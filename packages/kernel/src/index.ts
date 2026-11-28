@@ -766,6 +766,22 @@ export {
   traceIdOf,
 } from './broker-telemetry.js';
 export type { BrokerOutcome, BrokerPoint, BrokerStateReport, BrokerStep, BrokerTelemetrySink } from './broker-telemetry.js';
+export { BROKER_WAIT_MAX_MS, BrokerRelay, exportOneVia, RELAY_SUBSCRIPTION } from './broker-relay.js';
+export type {
+  BrokerRelayOptions,
+  ExportOutcome,
+  RelayExports,
+  RelayHop,
+  RelayLocal,
+  RelayPass,
+  RelayReply,
+  RelayRequest,
+  RelayResume,
+  RelayRouter,
+  ResumeResult,
+  ResumeTarget,
+  WaitRecord,
+} from './broker-relay.js';
 export { CLEAN_ROOM_COPY_SQL, COPY_ORIGIN_DDL, capabilitiesForLoad, clearCopyMarker, emittedHere, isCopyLoad, IS_COPY_SQL, loadDropsRowsOf, markCopyOrigin, settleCopiedWork } from './scope-copy.js';
 // RFC wire-signing §4: the nonce store a signed call that changes state spends its nonce in.
 export {

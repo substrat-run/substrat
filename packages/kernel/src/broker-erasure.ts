@@ -46,6 +46,7 @@ import {
   redactedIntentPayload,
   sweepRunPayloadWithoutSubject,
 } from './subject-redaction.js';
+import { eraseSubjectFromRelay, RELAY_CONTENT_COLUMNS } from './broker-relay-erasure.js';
 import type { BrokerMessage, BrokerMessageKind, BrokerSql } from './delivery-broker.js';
 
 // The tombstones live in `broker_erased_subjects`, step 3 of `BROKER_SCHEMA` (`broker-schema.ts`).
@@ -61,6 +62,8 @@ import type { BrokerMessage, BrokerMessageKind, BrokerSql } from './delivery-bro
 export const BROKER_CONTENT_COLUMNS: readonly { table: string; column: string }[] = [
   { table: 'broker_messages', column: 'body' },
   { table: 'broker_deliveries', column: 'last_error' },
+  // #3469: the relay's requests, replies and failure texts, reached by `eraseSubjectFromRelay`.
+  ...RELAY_CONTENT_COLUMNS,
 ];
 
 /** Which subjects' erasure reached one broker, and how many of its messages it rewrote. */
@@ -163,6 +166,8 @@ export function eraseSubjectFromBroker(sql: BrokerSql, target: BrokerErasureTarg
     JSON.stringify(rewritten),
     subjectId,
   );
+  // #3469: what the relay keeps for this scope (`broker-relay-erasure.ts`).
+  eraseSubjectFromRelay(sql, target, rewritten);
   return { messages: rewritten.length };
 }
 

@@ -59,6 +59,17 @@ export {
   type DeliveryBrokerTelemetryFixture,
   type WrittenDataPoint,
 } from './delivery-broker-telemetry-suite.js';
+export {
+  brokerRelayContractSuite,
+  createRelayTestNetwork,
+  RELAY_EVENT,
+  RELAY_RECEIVER,
+  RELAY_SENDER,
+  RELAY_UNBROKERED,
+  type BrokerRelayFixture,
+  type RelayBrokerHandle,
+  type RelayTestNetwork,
+} from './broker-relay-suite.js';
 export { moduleLogContractSuite } from './module-log-suite.js';
 export { verifiedEmailContractSuite } from './verified-email-suite.js';
 export { checkTallyContractSuite } from './check-tally-suite.js';

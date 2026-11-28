@@ -76,6 +76,7 @@ export {
   type DeliveryBrokerDOClass,
   type DeliveryBrokerDeadLetterRpc,
   type DeliveryBrokerOptions,
+  type DeliveryBrokerRelayRpc,
   type DeliveryBrokerRpc,
   type DeliveryBrokerSubscription,
 } from './delivery-broker-do.js';

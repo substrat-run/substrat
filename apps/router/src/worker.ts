@@ -26,6 +26,7 @@ import {
   type RouteResolver,
 } from '@substrat-run/adapter-cloudflare/routing';
 import {
+  BROKER_RELAY_PATH,
   CONNECTOR_CALL_PATH,
   CONNECTOR_PROBE_PATH,
   connectorCallRequest,
@@ -46,6 +47,10 @@ import {
   peerCallResponse,
   peerCaller,
   type PeerCaller,
+  relayAnswer,
+  relayEnvelope,
+  relayHandoff,
+  type RelayAnswer,
   PLATFORM_REQUEST_HEADER,
   PLATFORM_SECRET_HEADER,
   PARENT_REQUEST_ID_HEADER,
@@ -990,6 +995,137 @@ export async function handlePeerCall(
   }
   return { ok: true, result: parsed.data.result };
 }
+
+/**
+ * Carry ONE message from an app's delivery broker to another app's broker in the same tenant (K-74,
+ * #3469) — the whole decision, as `handlePeerCall` is, so the node tests reach what runs. The router
+ * stores nothing: it names the caller, resolves the receiving instance, and hands the message on.
+ *
+ * **Who is calling is the dispatch's, never the message's.** `rawCaller` is a peer call's caller, the
+ * dispatch parameters the egress worker read, so the calling app, its tenant and its scope are as
+ * strong as on a peer call. The message names the sending scope, and it must be the dispatch's own:
+ * a message naming any other is refused before anything is read, so a fork or a preview of an app
+ * cannot relay as its primary instance. The peer resolver's gates 3 and 4 then hold that scope to a
+ * live primary instance of the calling app in this tenant (#2005), exactly as for a peer call. The
+ * envelope's K-66 lines (`caller`) are written here from those facts; the handoff is strict, so the
+ * sender has no field to put them in.
+ *
+ * **What admits the message is each end's own declaration**, as on #1705's path. A request is an
+ * outgoing call, so the caller must declare the target in `substrat.calls`, exactly as a peer call.
+ * An event is not: the sending broker has already read it through the producer's own export read,
+ * and the receiving scope's import door admits the producer as a peer. A reply answers a request the
+ * requesting broker recorded, and that broker refuses one from any app the request did not go to.
+ *
+ * **A mixed fleet.** A receiving deployment that predates the door, or runs no broker, answers 404:
+ * `no-broker`, which the sender settles rather than retries, since the existing path still carries
+ * the message there. A transient failure is `{ ok: false }`, which the sender retries; an answer is final.
+ */
+export async function handleBrokerRelay(
+  env: Env,
+  rawCaller: unknown,
+  rawHandoff: unknown,
+  ctx?: { waitUntil(promise: Promise<unknown>): void },
+): Promise<BrokerRelayOutcome> {
+  const secret = env.PLATFORM_SECRET;
+  if (!secret) {
+    console.error('router: PLATFORM_SECRET is not configured — refusing every broker relay');
+    return { ok: false, status: 503, message: 'this router is not configured for broker relays' };
+  }
+  const caller: PeerCaller = peerCaller.parse(rawCaller);
+  const parsed = relayHandoff.safeParse(rawHandoff);
+  if (!parsed.success) return refusedRelay('the handoff names one receiving app and one well-formed message');
+  const handoff = parsed.data;
+  // The sending scope is the dispatch's, never only the message's word: gates 3 and 4 below judge the
+  // dispatch's scope, so a message naming another (a fork naming its primary) would borrow its standing.
+  if (handoff.message.scopeId !== caller.scopeId) {
+    return refusedRelay(`the message names scope ${handoff.message.scopeId}, but this call was dispatched for scope ${caller.scopeId}`);
+  }
+  const decision = await createPeerCallResolver(env.CONTROL_PLANE, peerReadModelOf(env, ctx))(
+    {
+      ...caller,
+      // A request is an outgoing call and is held to `substrat.calls`. An event or a reply is not a
+      // call the sender chose to make (see above), so the declaration does not apply to it.
+      calls: handoff.message.kind === 'request' ? caller.calls : [handoff.to],
+    },
+    handoff.to,
+  );
+  if (decision.outcome === 'refused') {
+    if (decision.code === 'unavailable') return { ok: false, status: 503, message: decision.message };
+    return refusedRelay(decision.message);
+  }
+  if (!env.DISPATCH) return { ok: false, status: 503, message: 'this router cannot dispatch broker relays' };
+  const envelope = relayEnvelope.parse({
+    tenantId: decision.tenantId,
+    caller: { app: caller.vertical, scopeId: handoff.message.scopeId, actor: 'app' },
+    target: { app: decision.vertical, scopeId: decision.scopeId },
+    message: handoff.message,
+  });
+  const policy: OutboundPolicy = {
+    slug: decision.vertical,
+    tenant: decision.tenantId,
+    hosts: decision.outboundHosts,
+    scope: decision.scopeId,
+    calls: decision.calls,
+    stores: null,
+    depth: decision.depth,
+    primary: true,
+  };
+  const target = env.DISPATCH.get(decision.deploymentRef, {}, { outbound: { OUTBOUND_POLICY: policy } });
+  const body = JSON.stringify(envelope);
+  const unsigned = (): Request =>
+    new Request(`https://vertical${BROKER_RELAY_PATH}`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        [PLATFORM_SECRET_HEADER]: secret,
+        'x-substrat-vertical': decision.vertical,
+      },
+      body,
+    });
+  const signer = routerSignerOf(env);
+  const invocation = async (): Promise<Request> => {
+    if (!signer) return unsigned();
+    const result = await signer(unsigned(), {
+      iss: 'router',
+      kind: 'call',
+      aud: decision.deploymentRef,
+      tenantId: decision.tenantId,
+      scopeId: decision.scopeId,
+      vertical: decision.vertical,
+    });
+    console.log(JSON.stringify({ router: 'wire-sign', kind: 'call', aud: decision.deploymentRef, outcome: result.outcome, ...(result.outcome === 'failed' ? { reason: result.reason } : {}) }));
+    return sent(result, 'call', decision.deploymentRef);
+  };
+  // The one retry a peer call takes, for the same K-29 gap: `Worker not found` is raised before the
+  // target's code runs. Past it a failure is the sender's to retry, and the receiver drops the repeat.
+  let response: Response;
+  try {
+    try {
+      response = await target.fetch(await invocation());
+    } catch (e) {
+      if (!isTransientDispatchFailure(e)) throw e;
+      response = await target.fetch(await invocation());
+    }
+  } catch (e) {
+    return { ok: false, status: 503, message: `the receiving deployment did not answer: ${e instanceof Error ? e.message : String(e)}` };
+  }
+  if (response.status === 404) {
+    await response.body?.cancel();
+    return { ok: true, answer: { outcome: 'no-broker' } };
+  }
+  if (!response.ok) {
+    await response.body?.cancel();
+    return { ok: false, status: response.status >= 500 ? response.status : 502, message: `the receiving broker answered ${response.status}` };
+  }
+  const answer = relayAnswer.safeParse(await response.json().catch(() => null));
+  if (!answer.success) return { ok: false, status: 502, message: 'the receiving broker answered something other than a relay answer' };
+  return { ok: true, answer: answer.data };
+}
+
+const refusedRelay = (message: string): BrokerRelayOutcome => ({ ok: true, answer: { outcome: 'refused', reason: 'forbidden', message } });
+
+/** What the relay entrypoint answers: a final answer, or a failure the sending broker retries. */
+export type BrokerRelayOutcome = { ok: true; answer: RelayAnswer } | { ok: false; status: number; message: string };
 
 /** What the entrypoint answers: a result, or a refusal with the status the caller sees. */
 export type PeerCallOutcome =

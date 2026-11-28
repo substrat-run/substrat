@@ -196,18 +196,25 @@ function callerRowOf(callerApp: string, callerScope: string, actor: string): Wir
 /** The row a version 2 envelope's claims carry. */
 const callerRowOfClaims = (claims: WireClaims) => callerRowOf(claims.callerApp ?? '', claims.callerScope ?? '', claims.actor ?? '');
 
-/** The peer invocation's path: the one target at which the router's call names its caller. */
+/** The peer invocation's path: a target at which the router's call names its caller. */
 const PEER_INVOCATION_PATH = '/internal/vertical-invoke';
 
 /**
+ * The targets at which the router's call names its caller (K-66's `peer` row): the peer invocation,
+ * and a message one app's broker relays to another's (K-74, #3469), where the caller is the sending
+ * app and scope, acting as itself. Spelled out, as `ROUTER_CALLS` is.
+ */
+const CALLER_NAMING_PATHS: readonly string[] = Object.freeze([PEER_INVOCATION_PATH, '/internal/broker-relay']);
+
+/**
  * The row the router's call to `target` (a pathname, with or without its search) must carry: `peer`
- * at the peer invocation, `platform` at every other endpoint the router calls.
+ * at a caller-naming target, `platform` at every other endpoint the router calls.
  */
 export function wireCallerShapeOf(iss: WireIssuer, kind: WireKind, target: string): WireCallerShape {
   if (kind === 'route') return 'none';
   if (iss === 'platform') return 'platform';
-  const pathname = target.split('?', 1)[0];
-  return pathname === PEER_INVOCATION_PATH ? 'peer' : 'platform';
+  const pathname = target.split('?', 1)[0] ?? '';
+  return CALLER_NAMING_PATHS.includes(pathname) ? 'peer' : 'platform';
 }
 
 /** One envelope's fields. An absent field is `null`, never an empty string. */
@@ -919,11 +926,18 @@ const PEER_INVOKE_ENDPOINT: WireEndpoint = Object.freeze({ kind: 'call', issuers
 
 /**
  * The internal calls the router makes itself, so the router may sign them as well as the platform:
- * the peer invocation, and the connector call and probe (vertical-connectors.md §6.3). Spelled out
- * rather than imported from `vertical-connector.ts`, which would pull its schemas into every bundle
- * of this module; `wire-signing.test.ts` pins them to `CONNECTOR_CALL_PATH`/`CONNECTOR_PROBE_PATH`.
+ * the peer invocation, the connector call and probe (vertical-connectors.md §6.3), and a message one
+ * app's broker relays to another's (K-74, #3469). Spelled out rather than imported from
+ * `vertical-connector.ts` and `broker-relay.ts`, which would pull their schemas into every bundle of
+ * this module; `wire-signing.test.ts` pins them to `CONNECTOR_CALL_PATH`/`CONNECTOR_PROBE_PATH`/
+ * `BROKER_RELAY_PATH`.
  */
-const ROUTER_CALLS: readonly string[] = Object.freeze(['/internal/vertical-invoke', '/internal/connector-call', '/internal/connector-probe']);
+const ROUTER_CALLS: readonly string[] = Object.freeze([
+  '/internal/vertical-invoke',
+  '/internal/connector-call',
+  '/internal/connector-probe',
+  '/internal/broker-relay',
+]);
 
 /** Decode `path` with `decoder`, skipping any run of escapes it cannot decode: Hono's `tryDecode`. */
 function tryDecode(path: string, decoder: (text: string) => string): string {
