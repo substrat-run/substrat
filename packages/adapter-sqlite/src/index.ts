@@ -12981,6 +12981,12 @@ export class SqliteScopeHost implements ScopeHost {
         // intents, an issue's exemplar, a sweep record's error. Before the key, for the
         // ordering reason above.
         redactSubjectDirectoryText(redactionSqlOf(this.directory), { tenantId, scopeId, subjectId, intentIds });
+        // #3484: the delivery broker's copies, after the spine (the scope's actor serializes this
+        // erasure's turn with its handoffs, so every later handoff reads the outbox redacted) and
+        // before the key. A broker that throws refuses the erasure here, with the key untouched.
+        if (this.deliveryBroker) {
+          await this.deliveryBroker({ tenantId, scopeId }).eraseSubject({ tenantId, scopeId, subjectId, at });
+        }
         // Scope stores after the scope-side redaction and before the key (#2068). A store
         // that errors throws here, so the key below is untouched and a retry converges.
         // An orchestrated caller passes the serving script's result and this host does

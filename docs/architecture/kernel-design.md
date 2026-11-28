@@ -1640,6 +1640,21 @@ compare-and-set on `status = 'pending'`, so a stale pass cannot overwrite the re
 write a provider's reply — which can quote the person — back into `last_error`. Nothing
 legitimate is refused by that, because the drain only ever reads pending rows.
 
+**The delivery broker's copies are redacted by the same predicates (#3484, K-74).** A broker keeps
+each message a scope hands it as the row's JSON, held, due, retrying, delivered or dead-lettered
+(#3470: a dead letter is the same row, its delivery `dead`), for up to its retention bound (K-70). Its store is mutable, so by this section's own split it is redacted, not
+sealed: the scope's erasure, after its spine and before the key, asks its broker
+(`DeliveryBroker.eraseSubject`, shared by both adapters through `BrokerStore`), which rewrites
+every message of that scope carrying the subject with the outbox's and the intent journal's own
+predicates, and puts a note in place of each receiver's `last_error` about it. A broker that cannot be reached refuses
+the erasure before the key. The erasure leaves a tombstone per (tenant, scope, subject) in the
+broker, kept for good, and every handoff is screened against it before it is stored, so a handoff
+read before the erasure and arriving after it stores nothing in the clear. A delivery pass re-reads
+each message just before it goes. The window left open is the one above: a delivery already
+handed to its receiver when the erasure lands. Every broker column that keeps a body or text about
+one is listed in `BROKER_CONTENT_COLUMNS`, and a kernel test refuses one it misses, so a reply
+record (#3469) that keeps a body is reached by being listed.
+
 **The job-run tables are reached by the same link (#1632).** A resumable run (#1577) keeps its
 payload, its cursor and — for the pass in flight, or a failed run's last pass — a memo of each
 completed step in `_substrat_job_runs` / `_substrat_job_steps`, and those are whatever a host

@@ -751,6 +751,8 @@ export type {
   HandOffAnswer,
   HandoffMarks,
 } from './delivery-broker.js';
+// #3484: a subject's erasure reaching a delivery broker's stored messages.
+export type { BrokerErasure, BrokerErasureTarget } from './broker-erasure.js';
 export { BROKER_TIMING, DeliveryFailure } from './delivery-policy.js';
 export type { BrokerTiming, DeliveryPolicy, DeliveryPolicyInput, FailureClass } from './delivery-policy.js';
 // #3474: what a delivery broker reports — a point per step, and its state on change.

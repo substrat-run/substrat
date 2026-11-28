@@ -9964,10 +9964,37 @@ export function defineScopeDO(
       // one reads a failure as a reply missing its counts and refuses before the key, which is
       // the safe reading.
       try {
-        return this.revision.transactionSync(() => this.redactSubjectInTransaction(subjectId, at));
+        const counts = this.revision.transactionSync(() => this.redactSubjectInTransaction(subjectId, at));
+        // #3484: the broker's copies, after the spine (so a handoff that reads the outbox from here on
+        // reads it redacted) and before this answers, so before the coordinator reaches the key. A
+        // broker that cannot be reached answers a failure, and the erasure is refused before the key.
+        await this.eraseSubjectFromBroker(subjectId, at);
+        return counts;
       } catch (err) {
         return { failure: toWireFailure(err) };
       }
+    }
+
+    /**
+     * #3484: this scope's subject erasure reaching its delivery broker, whenever the script binds
+     * one: whatever a handoff switch says, since a broker keeps what it took while it was on.
+     *
+     * The broker and the ids its messages are kept under are named first from the handoff state:
+     * the (tenant, scope) every handoff of this scope used, written before its first broker call. A
+     * scope whose state is gone (a restore) falls back to its own identity, its `provisioned_for`
+     * receipt and its object name, as `wakeForReconcileAsk` reads them. So `redactSubject` takes no
+     * new argument, and a coordinator of any version reaches the broker. A scope that can name it by
+     * neither refuses: fail closed, before the key.
+     */
+    private async eraseSubjectFromBroker(subjectId: string, at: string): Promise<void> {
+      if (!this.env.SUBSTRAT_DELIVERY_BROKER) return;
+      const handed = (await this.ctx.storage.get<HandoffState>(DELIVERY_HANDOFF_KEY)) ?? null;
+      const tenant = tenantIdOf.safeParse(handed?.tenantId ?? this.provisionedFor() ?? this.soleRoleTenant());
+      const scope = scopeIdOf.safeParse(handed?.scopeId ?? this.ctx.id.name);
+      if (!tenant.success || !scope.success) {
+        throw substratError('unavailable', 'subject erasure: this scope cannot name its delivery broker, so its copies were not erased');
+      }
+      await this.deliveryBroker(tenant.data)!.eraseSubject({ tenantId: tenant.data, scopeId: scope.data, subjectId, at });
     }
 
     /**

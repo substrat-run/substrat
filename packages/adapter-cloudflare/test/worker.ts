@@ -44,7 +44,7 @@ import { CloudflareScopeHost } from './test-host.js';
 import { definePlatformSweeperDO } from '../src/platform-sweeper-do.js';
 import { defineScopeSweeperDO } from '../src/scope-sweeper-do.js';
 import { defineDeliveryBrokerDO } from '../src/delivery-broker-do.js';
-import type { BrokerMessage, DeliveryPass, HandOffAnswer } from '@substrat-run/kernel';
+import { DeliveryFailure, type BrokerErasure, type BrokerErasureTarget, type BrokerMessage, type DeliveryPass, type HandOffAnswer } from '@substrat-run/kernel';
 import { defineKickCoalescerDO } from '../src/kick-coalescer-do.js';
 import { defineConnectionSweepDO } from '../src/connection-sweep-do.js';
 import { defineCopyJobDO, type CopyJobDoRecord, type CopyJobStep } from '../src/copy-job-do.js';
@@ -420,9 +420,22 @@ export interface DeliveryBrokerTestState {
   received: BrokerMessage[];
   refusals: number;
   failures: number;
+  /** #3484: each batch a refused handoff carried. */
+  refused: BrokerMessage[][];
+  /** #3484: subject erasures still to refuse. */
+  erasureRefusals: number;
+  /** #3484: deliveries still to refuse permanently, so each is dead-lettered at once. */
+  rejections: number;
 }
 export const deliveryBrokerTest = (): DeliveryBrokerTestState =>
-  ((globalThis as Record<symbol, DeliveryBrokerTestState>)[DELIVERY_BROKER_TEST] ??= { received: [], refusals: 0, failures: 0 });
+  ((globalThis as Record<symbol, DeliveryBrokerTestState>)[DELIVERY_BROKER_TEST] ??= {
+    received: [],
+    refusals: 0,
+    failures: 0,
+    refused: [],
+    erasureRefusals: 0,
+    rejections: 0,
+  });
 const TestDeliveryBrokerBase = defineDeliveryBrokerDO({
   policy: { backoff: { initialMs: 0 }, jitter: 0 },
   receiver: () => ({
@@ -431,6 +444,11 @@ const TestDeliveryBrokerBase = defineDeliveryBrokerDO({
       if (state.failures > 0) {
         state.failures--;
         throw new Error('receiver down');
+      }
+      if (state.rejections > 0) {
+        state.rejections--;
+        // Its text echoes the payload, as a receiver's error can.
+        throw new DeliveryFailure(`receiver refused ${m.body}`, { permanent: true });
       }
       state.received.push(m);
     },
@@ -441,8 +459,21 @@ export class TestDeliveryBrokerDO extends TestDeliveryBrokerBase {
     const state = deliveryBrokerTest();
     if (state.refusals > 0) {
       state.refusals--;
+      state.refused.push([...messages]);
       throw new Error('broker unreachable');
     }
+    return super.handOff(messages);
+  }
+  override async eraseSubject(target: BrokerErasureTarget): Promise<BrokerErasure> {
+    const state = deliveryBrokerTest();
+    if (state.erasureRefusals > 0) {
+      state.erasureRefusals--;
+      throw new Error('broker unreachable');
+    }
+    return super.eraseSubject(target);
+  }
+  /** A handoff straight to this broker, past the refusals: one the scope read earlier, arriving late. */
+  async lateHandOff(messages: BrokerMessage[]): Promise<HandOffAnswer> {
     return super.handOff(messages);
   }
   /**
@@ -515,6 +546,9 @@ export const brokerTelemetryTest = (): BrokerTelemetryTestState =>
     received: [],
     refusals: 0,
     failures: 0,
+    refused: [],
+    erasureRefusals: 0,
+    rejections: 0,
     written: [],
   });
 const brokerTelemetryRecorder = {
