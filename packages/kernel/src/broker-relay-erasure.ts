@@ -29,13 +29,25 @@ export const RELAY_CONTENT_COLUMNS: readonly { table: string; column: string }[]
   { table: 'broker_waits', column: 'resume_error' },
 ];
 
-/** Is this value the marker alone, a body this module or `broker-erasure.ts` already replaced? */
-const isMarker = (v: unknown): boolean =>
-  typeof v === 'object' && v !== null && !Array.isArray(v) && Object.keys(v).length === 1 && REDACTED_INTENT_MARKER in v;
+/**
+ * Is this value exactly the marker an erasure of this subject writes, and nothing else? The key alone
+ * is no proof: an app's body may carry it with content inside. Only the marker's own shape is, since
+ * a body that is exactly that shape holds nothing but the subject's id and an instant, which is all
+ * the marker itself holds.
+ */
+function isMarkerFor(v: unknown, subjectId: string): boolean {
+  if (typeof v !== 'object' || v === null || Array.isArray(v)) return false;
+  if (Object.keys(v).length !== 1 || !(REDACTED_INTENT_MARKER in v)) return false;
+  const m = (v as Record<string, unknown>)[REDACTED_INTENT_MARKER];
+  if (typeof m !== 'object' || m === null || Array.isArray(m)) return false;
+  const keys = Object.keys(m).sort();
+  const r = m as Record<string, unknown>;
+  return keys.join() === 'at,reason,subjectId' && r.reason === 'subject-erasure' && r.subjectId === subjectId && typeof r.at === 'string';
+}
 
 /** A request's or reply's body without the subject: the marker when it names them, else null. */
 export function relayBodyWithoutSubject(body: unknown, subjectId: string, at: string): unknown | null {
-  if (isMarker(body)) return null;
+  if (isMarkerFor(body, subjectId)) return null;
   return JSON.stringify(body ?? null).includes(subjectId) ? (JSON.parse(redactedIntentPayload(subjectId, at)) as unknown) : null;
 }
 
@@ -52,6 +64,22 @@ export function screenRelayBody(sql: BrokerSql, tenantId: string, scopeId: strin
     if (redacted !== null) return redacted;
   }
   return body;
+}
+
+/**
+ * A failure's text about to be stored for a scope: the redacted note when it names a subject tombstoned
+ * there. A call that was out when the erasure ran may fail with the content in its message, and that
+ * text is written after the erasure's own rewrite.
+ */
+export function screenRelayError(sql: BrokerSql, tenantId: string, scopeId: string, text: string): string {
+  for (const t of sql.all<{ subject_id: string }>(
+    'SELECT subject_id FROM broker_erased_subjects WHERE tenant_id = ? AND scope_id = ?',
+    tenantId,
+    scopeId,
+  )) {
+    if (text.includes(t.subject_id)) return REDACTED_FAILURE_NOTE;
+  }
+  return text;
 }
 
 /**

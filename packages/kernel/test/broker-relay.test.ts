@@ -4,7 +4,7 @@
  */
 import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
-import type { RelayEnvelope, RelayHandoff } from '@substrat-run/contracts';
+import type { RelayAnswer, RelayEnvelope, RelayHandoff } from '@substrat-run/contracts';
 import { BrokerRelay, exportOneVia, idJustBefore, RELAY_SUBSCRIPTION } from '../src/broker-relay.js';
 import { BrokerStore, type BrokerMessage, type BrokerSql } from '../src/delivery-broker.js';
 import { REDACTED_FAILURE_NOTE, redactedIntentPayload } from '../src/subject-redaction.js';
@@ -185,5 +185,183 @@ describe('subject erasure in the relay’s tables (#3484 for #3469)', () => {
     await b.relay.pass();
     redacted(b.delivered[0]!.message.body);
     redacted(b.forwarded[0]!.message.body);
+  });
+});
+
+describe('the relay under a moving clock and an erasure that lands mid-pass (#3469 review)', () => {
+  const T = 'tenant-a';
+  const S = ulid();
+  const ALICE = ulid();
+  const START = Date.parse('2026-11-28T10:00:00.000Z');
+  const AT = new Date(START).toISOString();
+
+  type Seams = Partial<{
+    forward: (h: RelayHandoff) => Promise<RelayAnswer>;
+    deliver: (e: RelayEnvelope) => Promise<void>;
+    resume: (r: { requestId: string; result: unknown }) => Promise<void>;
+  }>;
+  const relayOver = (seams: Seams, opts: { retentionMs?: number } = {}) => {
+    const db = new DatabaseSync(':memory:');
+    let depth = 0;
+    const sql: BrokerSql = {
+      run: (q, ...p) => void db.prepare(q).run(...(p as never[])),
+      all: <R>(q: string, ...p: unknown[]) => db.prepare(q).all(...(p as never[])) as R[],
+      transaction: <R>(fn: () => R): R => {
+        const sp = `sp${depth++}`;
+        db.exec(`SAVEPOINT ${sp}`);
+        try {
+          const out = fn();
+          db.exec(`RELEASE ${sp}`);
+          return out;
+        } catch (err) {
+          db.exec(`ROLLBACK TO ${sp}`);
+          db.exec(`RELEASE ${sp}`);
+          throw err;
+        } finally {
+          depth--;
+        }
+      },
+    };
+    const clock = { now: START };
+    const store = new BrokerStore(sql, { subscriptions: [{ name: RELAY_SUBSCRIPTION }], now: () => clock.now });
+    const relay = new BrokerRelay(sql, {
+      now: () => clock.now,
+      retryMs: [0],
+      log: () => {},
+      ...(opts.retentionMs === undefined ? {} : { retentionMs: opts.retentionMs }),
+      router: { subscribers: async () => ['billing'], forward: (_t, h) => (seams.forward ? seams.forward(h) : Promise.resolve({ outcome: 'accepted', duplicate: false })) },
+      exports: { exportOne: async ({ message }) => ({ outcome: 'released', event: { id: message.id } as never }) },
+      local: { deliver: seams.deliver ?? (async () => {}) },
+      resume: { resume: seams.resume ?? (async () => {}) },
+    });
+    const erase = () => store.eraseSubject({ tenantId: T, scopeId: S, subjectId: ALICE, at: AT });
+    return { db, sql, store, relay, clock, erase };
+  };
+  const asking = (body: unknown, deadline: number, id = ulid()) => ({
+    id,
+    tenantId: T,
+    scopeId: S,
+    to: 'billing',
+    type: 'quote',
+    body,
+    deadline,
+    resume: { operation: 'o', attemptId: id },
+  });
+  const inbound = (body: unknown): RelayEnvelope => ({
+    tenantId: T as never,
+    caller: { app: 'billing', scopeId: ulid() as never, actor: 'app' },
+    target: { app: 'shop', scopeId: S as never },
+    message: { id: ulid(), kind: 'request', scopeId: ulid() as never, type: 't', body, committedAt: AT, deadline: START + 60_000 } as RelayEnvelope['message'],
+  });
+  const isRedacted = (v: unknown) => JSON.stringify(v) === redactedIntentPayload(ALICE, AT);
+
+  it('does not take an app’s own marker key for an erasure', async () => {
+    const sent: RelayHandoff[] = [];
+    const b = relayOver({ forward: async (h) => (sent.push(h), { outcome: 'accepted', duplicate: false }) });
+    const forged = { _substratRedacted: { note: `still about ${ALICE}` } };
+    b.relay.request(asking(forged, START + 60_000));
+    b.erase();
+    await b.relay.pass();
+    expect(isRedacted(sent[0]!.message.body)).toBe(true);
+  });
+
+  it('sends, delivers and resumes what an erasure left, when it lands during an earlier call of the pass', async () => {
+    const sent: unknown[] = [];
+    const delivered: unknown[] = [];
+    const resumed: unknown[] = [];
+    let erased = false;
+    const eraseOnce = () => {
+      if (!erased) {
+        erased = true;
+        b.erase();
+      }
+    };
+    const b = relayOver({
+      forward: async (h) => {
+        eraseOnce();
+        sent.push(h.message.body);
+        return { outcome: 'accepted', duplicate: false };
+      },
+      deliver: async (e) => {
+        eraseOnce();
+        delivered.push(e.message.body);
+      },
+      resume: async (r) => {
+        eraseOnce();
+        resumed.push(r.result);
+      },
+    });
+    b.relay.request(asking({ for: 'nobody' }, START + 60_000));
+    b.relay.request(asking({ for: ALICE }, START + 60_000));
+    await b.relay.pass();
+    expect(isRedacted(sent[1])).toBe(true);
+
+    erased = false;
+    b.relay.accept(inbound({ first: true }));
+    b.relay.accept(inbound({ about: ALICE }));
+    await b.relay.pass();
+    expect(isRedacted(delivered[1])).toBe(true);
+
+    erased = false;
+    const [one, two] = [ulid(), ulid()];
+    for (const id of [one, two]) {
+      b.relay.request(asking({}, START + 60_000, id));
+      b.relay.accept({ ...inbound({ answer: ALICE }), message: { id: ulid(), kind: 'reply', requestId: id, scopeId: ulid(), type: 'r', body: { answer: ALICE }, committedAt: AT } as RelayEnvelope['message'] });
+    }
+    await b.relay.pass();
+    const replies = resumed.map((r) => (r as { reply?: { body: unknown } }).reply?.body);
+    expect(replies.filter((r) => r !== undefined).every(isRedacted)).toBe(true);
+  });
+
+  it('keeps erased content out of a failure that comes back after the erasure', async () => {
+    const b = relayOver({
+      forward: async (h) => {
+        b.erase();
+        throw new Error(`receiver said no to ${JSON.stringify(h.message.body)}`);
+      },
+    });
+    b.relay.request(asking({ for: ALICE }, START + 60_000));
+    await b.relay.pass();
+    const [row] = b.db.prepare('SELECT last_error FROM broker_relay_outgoing').all() as { last_error: string }[];
+    expect(row!.last_error).toBe(REDACTED_FAILURE_NOTE);
+  });
+
+  it('answers a repeated request with its wait even at its deadline, and sends none past it', async () => {
+    const sent: string[] = [];
+    const b = relayOver({
+      forward: async (h) => {
+        // The first send takes the pass past the second request's deadline.
+        b.clock.now = START + 2_000;
+        sent.push(h.message.id);
+        return { outcome: 'accepted', duplicate: false };
+      },
+    });
+    const first = asking({}, START + 60_000);
+    const second = asking({}, START + 1_000);
+    b.relay.request(first);
+    b.relay.request(second);
+    await b.relay.pass();
+    expect(sent).toEqual([first.id]);
+    expect(b.relay.waitOf(second.id)).toMatchObject({ state: 'expired', reason: 'deadline' });
+    expect(b.relay.outgoingState(second.id)).toBe('abandoned');
+    // A repeat after the deadline is the same wait, not a refusal.
+    expect(b.relay.request(second)).toMatchObject({ requestId: second.id, state: 'expired' });
+  });
+
+  it("keeps an event's hops for the retention after its last hop settles, not after it was resolved", async () => {
+    let refuse = true;
+    const b = relayOver({ forward: async () => (refuse ? Promise.reject(new Error('down')) : { outcome: 'accepted', duplicate: false }) }, { retentionMs: 1_000 });
+    const receiver = b.relay.receiver();
+    const id = ulid();
+    const message = { id, kind: 'event' as const, tenantId: T, scopeId: S, type: 't', body: JSON.stringify({ id, schema_version: 1 }), committedAt: AT };
+    await expect(receiver.deliver(message)).rejects.toThrow();
+    // Owed well past the retention, then accepted.
+    b.clock.now = START + 5_000;
+    refuse = false;
+    await receiver.deliver(message);
+    b.relay.prune(b.clock.now + 500);
+    expect(b.relay.hops(id).map((h) => h.state)).toEqual(['accepted']);
+    b.relay.prune(b.clock.now + 1_000);
+    expect(b.relay.hops(id)).toEqual([]);
   });
 });

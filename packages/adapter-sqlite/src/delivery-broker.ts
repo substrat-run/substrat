@@ -166,7 +166,9 @@ export class InProcessDeliveryBroker implements DeliveryBroker {
     const relayed = this.relay ? await this.relay.pass() : null;
     this.telemetry?.settle(this.now());
     if (!relayed) return pass;
-    const at = [pass.nextAt, relayed.nextAt].filter((t): t is number => t !== null);
+    // The store's wake read again: the relay's pass may have handed it new work (a local delivery
+    // that hands off), which the delivery pass's own answer predates.
+    const at = [this.store.nextWakeAt(), relayed.nextAt].filter((t): t is number => t !== null);
     return { ...pass, nextAt: at.length ? Math.min(...at) : null };
   }
 

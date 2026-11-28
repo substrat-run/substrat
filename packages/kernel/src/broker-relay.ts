@@ -45,7 +45,7 @@ import type {
   RelayRefusal,
   WithheldEvent,
 } from '@substrat-run/contracts';
-import { screenRelayBody } from './broker-relay-erasure.js';
+import { screenRelayBody, screenRelayError } from './broker-relay-erasure.js';
 import { migrateBrokerStore } from './broker-schema.js';
 import { BROKER_DELIVERED_RETENTION_MS, retryAfter, type BrokerMessage, type BrokerSql, type DeliveryReceiver } from './delivery-broker.js';
 
@@ -205,6 +205,15 @@ export interface BrokerRelayOptions {
 
 const refused = (reason: RelayRefusal, message: string): RelayAnswer => ({ outcome: 'refused', reason, message });
 
+/**
+ * Each event whose every hop is settled, with when the last of them settled: the dedup window runs
+ * from the final settlement, not from when the subscribers were resolved, so a hop that stayed owed
+ * past the retention still keeps its window once it settles. An event with no subscribers has only
+ * the resolution row, whose time is the fallback.
+ */
+const HOPS_SETTLED = `SELECT message_id, MAX(updated_at) AS last FROM broker_relay_hops
+   GROUP BY message_id HAVING SUM(state = 'owed') = 0`;
+
 const REFUSAL_TEXT: Record<RelayRefusal, string> = {
   late: 'the reply arrived after its request’s deadline, and is refused (K-62)',
   'unknown-request': 'no request of this broker has that id',
@@ -325,7 +334,9 @@ export class BrokerRelay {
         });
         this.settleHop(message.id, hop.app, answer.outcome === 'refused' ? 'refused' : answer.outcome, answer.outcome === 'refused' ? answer.reason : null);
       } catch (err) {
-        const error = err instanceof Error ? err.message : String(err);
+        // Screened against the scope's tombstones as it is stored: an erasure that landed while the
+        // call was out must not come back through the text of its failure.
+        const error = screenRelayError(this.sql, message.tenantId, message.scopeId, err instanceof Error ? err.message : String(err));
         this.sql.run(
           'UPDATE broker_relay_hops SET attempts = attempts + 1, last_error = ?, updated_at = ? WHERE message_id = ? AND app = ?',
           error.slice(0, 500),
@@ -372,12 +383,13 @@ export class BrokerRelay {
    */
   request(req: RelayRequest): WaitRecord {
     const now = this.now();
-    if (!Number.isInteger(req.deadline) || req.deadline <= now) throw new Error('relay: a request’s deadline is in the future');
     const max = this.opts.maxWaitMs ?? BROKER_WAIT_MAX_MS;
-    if (req.deadline > now + max) throw new Error(`relay: a request waits at most ${max} ms`);
     return this.sql.transaction(() => {
+      // A repeat is answered with the wait as it stands, whatever the clock says now.
       const existing = this.waitRow(req.id);
       if (!existing) {
+        if (!Number.isInteger(req.deadline) || req.deadline <= now) throw new Error('relay: a request’s deadline is in the future');
+        if (req.deadline > now + max) throw new Error(`relay: a request waits at most ${max} ms`);
         this.sql.run(
           `INSERT INTO broker_waits (request_id, tenant_id, scope_id, to_app, resume, deadline, state) VALUES (?, ?, ?, ?, ?, ?, 'waiting')`,
           req.id,
@@ -583,17 +595,27 @@ export class BrokerRelay {
       return due;
     });
     for (const r of rows) {
-      // A request whose wait is over is not sent: nobody would take its answer.
-      if (r.kind === 'request' && this.waitRow(r.id)?.state !== 'waiting') {
-        this.settleOutgoing(r.id, 'abandoned');
-        continue;
+      // A request whose wait is over is not sent: nobody would take its answer. Judged by the clock
+      // now, since an earlier send in this pass may have taken it past its deadline.
+      if (r.kind === 'request') {
+        const over = this.sql.transaction(() => {
+          const wait = this.waitRow(r.id);
+          if (wait?.state === 'waiting' && this.now() >= Number(wait.deadline)) this.expire(r.id, 'deadline', this.now());
+          if (this.waitRow(r.id)?.state === 'waiting') return false;
+          this.settleOutgoing(r.id, 'abandoned');
+          return true;
+        });
+        if (over) continue;
       }
+      // The body as it stands now, and screened: an erasure may have landed during an earlier send.
+      const current = this.sql.all<{ body: string }>('SELECT body FROM broker_relay_outgoing WHERE id = ?', r.id)[0];
+      if (!current) continue;
       const message: RelayMessage = {
         id: r.id,
         kind: r.kind,
         scopeId: r.scope_id as RelayMessage['scopeId'],
         type: r.type,
-        body: JSON.parse(r.body) as unknown,
+        body: screenRelayBody(this.sql, r.tenant_id, r.scope_id, JSON.parse(current.body) as unknown),
         committedAt: r.committed_at,
         ...(r.request_id ? { requestId: r.request_id } : {}),
         ...(r.deadline !== null ? { deadline: Number(r.deadline) } : {}),
@@ -607,7 +629,7 @@ export class BrokerRelay {
         });
         out.sent += 1;
       } catch (err) {
-        this.retryLater('broker_relay_outgoing', 'id = ?', [r.id], r.attempts, err);
+        this.retryLater('broker_relay_outgoing', 'id = ?', [r.id], r.attempts, err, r.tenant_id, r.scope_id);
         out.failed += 1;
       }
     }
@@ -623,8 +645,8 @@ export class BrokerRelay {
     );
   }
 
-  private retryLater(table: string, keySql: string, keys: unknown[], attempts: number, err: unknown): void {
-    const error = (err instanceof Error ? err.message : String(err)).slice(0, 500);
+  private retryLater(table: string, keySql: string, keys: unknown[], attempts: number, err: unknown, tenantId: string, scopeId: string): void {
+    const error = screenRelayError(this.sql, tenantId, scopeId, err instanceof Error ? err.message : String(err)).slice(0, 500);
     this.sql.run(
       `UPDATE ${table} SET attempts = ?, next_at = ?, last_error = ? WHERE ${keySql}`,
       attempts + 1,
@@ -646,8 +668,21 @@ export class BrokerRelay {
       return due;
     });
     for (const r of rows) {
+      // The envelope as it stands now, and its request screened: an erasure may have landed during an
+      // earlier delivery in this pass.
+      const current = this.sql.all<{ envelope_body: string }>(
+        'SELECT envelope_body FROM broker_relay_inbox WHERE caller_app = ? AND id = ?',
+        r.caller_app,
+        r.id,
+      )[0];
+      if (!current) continue;
+      const stored = JSON.parse(current.envelope_body) as RelayEnvelope;
+      const envelope: RelayEnvelope =
+        stored.message.kind === 'event'
+          ? stored
+          : { ...stored, message: { ...stored.message, body: screenRelayBody(this.sql, stored.tenantId, stored.target.scopeId, stored.message.body) } };
       try {
-        await this.opts.local.deliver(JSON.parse(r.envelope_body) as RelayEnvelope);
+        await this.opts.local.deliver(envelope);
         this.sql.run(
           'UPDATE broker_relay_inbox SET next_at = NULL, last_error = NULL, settled_at = ? WHERE caller_app = ? AND id = ?',
           this.now(),
@@ -656,7 +691,7 @@ export class BrokerRelay {
         );
         out.delivered += 1;
       } catch (err) {
-        this.retryLater('broker_relay_inbox', 'caller_app = ? AND id = ?', [r.caller_app, r.id], r.attempts, err);
+        this.retryLater('broker_relay_inbox', 'caller_app = ? AND id = ?', [r.caller_app, r.id], r.attempts, err, stored.tenantId, stored.target.scopeId);
         out.failed += 1;
       }
     }
@@ -679,7 +714,10 @@ export class BrokerRelay {
       }
       return due;
     });
-    for (const w of rows) {
+    for (const leased of rows) {
+      // The wait as it stands now: an erasure may have rewritten its reply during an earlier resume.
+      const w = this.waitRow(leased.request_id);
+      if (!w || w.resumed_at !== null) continue;
       const result: ResumeResult =
         w.state === 'answered'
           ? { outcome: 'answered', reply: JSON.parse(w.reply_body!) as Extract<ResumeResult, { outcome: 'answered' }>['reply'] }
@@ -699,7 +737,7 @@ export class BrokerRelay {
         );
         out.resumed += 1;
       } catch (err) {
-        const error = (err instanceof Error ? err.message : String(err)).slice(0, 500);
+        const error = screenRelayError(this.sql, w.tenant_id, w.scope_id, err instanceof Error ? err.message : String(err)).slice(0, 500);
         this.sql.run(
           'UPDATE broker_waits SET resume_attempts = ?, resume_next_at = ?, resume_error = ? WHERE request_id = ?',
           w.resume_attempts + 1,
@@ -727,19 +765,17 @@ export class BrokerRelay {
       return at === null ? null : at + keep;
     };
     const times = [
-      one('SELECT MIN(next_at) AS at FROM broker_relay_outgoing'),
-      one('SELECT MIN(next_at) AS at FROM broker_relay_inbox'),
+      // Each with its partial index's own predicate, so the read is a seek, not a scan of history.
+      one('SELECT MIN(next_at) AS at FROM broker_relay_outgoing WHERE next_at IS NOT NULL'),
+      one('SELECT MIN(next_at) AS at FROM broker_relay_inbox WHERE next_at IS NOT NULL'),
       one("SELECT MIN(deadline) AS at FROM broker_waits WHERE state = 'waiting'"),
-      one('SELECT MIN(resume_next_at) AS at FROM broker_waits WHERE resumed_at IS NULL'),
+      one('SELECT MIN(resume_next_at) AS at FROM broker_waits WHERE resume_next_at IS NOT NULL AND resumed_at IS NULL'),
       settled('SELECT MIN(settled_at) AS at FROM broker_relay_outgoing WHERE next_at IS NULL'),
       settled('SELECT MIN(settled_at) AS at FROM broker_relay_inbox WHERE next_at IS NULL'),
       settled('SELECT MIN(resumed_at) AS at FROM broker_waits'),
-      // Only an event whose every hop is settled: one still owed is the broker's store's to retry,
-      // and a wake for a row the prune keeps would fire again at once.
-      settled(
-        `SELECT MIN(h.updated_at) AS at FROM broker_relay_hops h WHERE h.app = ''
-           AND NOT EXISTS (SELECT 1 FROM broker_relay_hops o WHERE o.message_id = h.message_id AND o.state = 'owed')`,
-      ),
+      // Only an event whose every hop is settled, counted from its last settlement (`HOPS_SETTLED`):
+      // one still owed is the store's to retry, and a wake for a row the prune keeps would fire again.
+      settled(`SELECT MIN(last) AS at FROM (${HOPS_SETTLED})`),
     ].filter((t): t is number => t !== null);
     return times.length ? Math.min(...times) : null;
   }
@@ -753,12 +789,7 @@ export class BrokerRelay {
     this.sql.run('DELETE FROM broker_relay_outgoing WHERE next_at IS NULL AND settled_at <= ?', before);
     this.sql.run('DELETE FROM broker_relay_inbox WHERE next_at IS NULL AND settled_at <= ?', before);
     this.sql.run('DELETE FROM broker_waits WHERE resumed_at IS NOT NULL AND resumed_at <= ?', before);
-    this.sql.run(
-      `DELETE FROM broker_relay_hops WHERE message_id IN (
-         SELECT message_id FROM broker_relay_hops WHERE app = '' AND updated_at <= ?
-       ) AND message_id NOT IN (SELECT message_id FROM broker_relay_hops WHERE state = 'owed')`,
-      before,
-    );
+    this.sql.run(`DELETE FROM broker_relay_hops WHERE message_id IN (SELECT message_id FROM (${HOPS_SETTLED}) WHERE last <= ?)`, before);
   }
 }
 
