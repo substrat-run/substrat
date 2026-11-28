@@ -12,8 +12,8 @@ import { handleBrokerRelay, type Env } from '../src/worker.js';
 
 const TENANT = '01JZ0000000000000000TENANT';
 const SENDER_SCOPE = '01JZ0000000000000000SENDER';
-/** The scope the calling dispatch served: not the message's, so the test shows which one is judged. */
-const DISPATCH_SCOPE = '01JZ000000000000000000PASS';
+/** Another scope of the same app in the tenant: its primary, say, which a fork's dispatch might name. */
+const PRIMARY_SCOPE = '01JZ000000000000000000PASS';
 const TARGET_SCOPE = '01JZ0000000000000000TARGET';
 const MESSAGE_ID = '01JZ00000000000000000MSG01';
 const SECRET = 'platform-shhh';
@@ -65,7 +65,7 @@ function dispatch(status = 200, body: unknown = { outcome: 'accepted', duplicate
 const caller = (over: Record<string, unknown> = {}) => ({
   vertical: 'shop',
   tenantId: TENANT,
-  scopeId: DISPATCH_SCOPE,
+  scopeId: SENDER_SCOPE,
   calls: ['billing'],
   depth: 0,
   ...over,
@@ -114,6 +114,16 @@ describe('the broker relay (K-74, #3469)', () => {
     const d = dispatch();
     const out = await relay({ CONTROL_PLANE: directory(), DISPATCH: d as never }, caller(), handoff({}, { caller: { app: 'admin' } }));
     expect(out).toMatchObject({ ok: true, answer: { outcome: 'refused', reason: 'forbidden' } });
+    expect(d.seen()).toHaveLength(0);
+  });
+
+  it('refuses a message naming a scope other than the one its call was dispatched for', async () => {
+    // A fork's dispatch naming its app's primary, which the directory would call live and primary.
+    const cp = directory();
+    const d = dispatch();
+    const out = await relay({ CONTROL_PLANE: cp, DISPATCH: d as never }, caller(), handoff({ scopeId: PRIMARY_SCOPE }));
+    expect(out).toMatchObject({ ok: true, answer: { outcome: 'refused', reason: 'forbidden', message: expect.stringContaining('dispatched for') } });
+    expect(cp.asked()).toHaveLength(0);
     expect(d.seen()).toHaveLength(0);
   });
 

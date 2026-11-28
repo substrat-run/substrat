@@ -1002,12 +1002,13 @@ export async function handlePeerCall(
  * stores nothing: it names the caller, resolves the receiving instance, and hands the message on.
  *
  * **Who is calling is the dispatch's, never the message's.** `rawCaller` is a peer call's caller, the
- * dispatch parameters the egress worker read, so the calling app and its tenant are as strong as on
- * a peer call. The message names the sending scope, and that is only a claim until the peer
- * resolver's gates 3 and 4 hold it to a live primary instance of the calling app in this tenant: an
- * app relays from its own scopes, never another app's, and never from a fork or a preview (#2005).
- * The envelope's K-66 lines (`caller`) are written here from those facts; the handoff is strict, so
- * the sender has no field to put them in.
+ * dispatch parameters the egress worker read, so the calling app, its tenant and its scope are as
+ * strong as on a peer call. The message names the sending scope, and it must be the dispatch's own:
+ * a message naming any other is refused before anything is read, so a fork or a preview of an app
+ * cannot relay as its primary instance. The peer resolver's gates 3 and 4 then hold that scope to a
+ * live primary instance of the calling app in this tenant (#2005), exactly as for a peer call. The
+ * envelope's K-66 lines (`caller`) are written here from those facts; the handoff is strict, so the
+ * sender has no field to put them in.
  *
  * **What admits the message is each end's own declaration**, as on #1705's path. A request is an
  * outgoing call, so the caller must declare the target in `substrat.calls`, exactly as a peer call.
@@ -1034,11 +1035,14 @@ export async function handleBrokerRelay(
   const parsed = relayHandoff.safeParse(rawHandoff);
   if (!parsed.success) return refusedRelay('the handoff names one receiving app and one well-formed message');
   const handoff = parsed.data;
+  // The sending scope is the dispatch's, never only the message's word: gates 3 and 4 below judge the
+  // dispatch's scope, so a message naming another (a fork naming its primary) would borrow its standing.
+  if (handoff.message.scopeId !== caller.scopeId) {
+    return refusedRelay(`the message names scope ${handoff.message.scopeId}, but this call was dispatched for scope ${caller.scopeId}`);
+  }
   const decision = await createPeerCallResolver(env.CONTROL_PLANE, peerReadModelOf(env, ctx))(
     {
       ...caller,
-      // Gates 3 and 4 judge the message's scope: an instance of the calling app, live and primary.
-      scopeId: handoff.message.scopeId,
       // A request is an outgoing call and is held to `substrat.calls`. An event or a reply is not a
       // call the sender chose to make (see above), so the declaration does not apply to it.
       calls: handoff.message.kind === 'request' ? caller.calls : [handoff.to],
