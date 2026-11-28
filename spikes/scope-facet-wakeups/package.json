@@ -1,0 +1,12 @@
+{
+  "name": "scope-facet-wakeups-spike",
+  "private": true,
+  "type": "module",
+  "description": "Evidence for #3466 (RFC broker-and-tenant-isolation section 6.5): alarms, WebSockets and the script's own isolate when a scope runs as a facet. Not a workspace member.",
+  "dependencies": {
+    "miniflare": "4.20260730.0",
+    "miniflare5": "npm:miniflare@5.20261127.0-beta",
+    "wrangler": "4.169.0"
+  },
+  "pnpm": { "onlyBuiltDependencies": ["workerd", "esbuild"] }
+}
