@@ -135,6 +135,7 @@ import type {
   DirectoryDump,
   DirectoryCopyByReference,
   DirectoryDumpPage,
+  ScopeDumpTable,
   IdentityMembership,
   PrincipalId,
   ResolvedIdentity,
@@ -3878,6 +3879,19 @@ export interface HostAdmin {
    * replaced — so the first entry after a restored history is the restore.
    */
   restoreDirectory(actor: PlatformActorId, dump: DirectoryDump): Promise<void>;
+
+  /**
+   * `restoreDirectory` from a copy's pages, one at a time (#3494), for a directory too large to
+   * hold or hand over as one value: a copy of today's directory is hundreds of megabytes, an RPC
+   * carries 32 MiB, and an isolate holds 128 MB. `pages` yields each stored page's table fragments
+   * in order; a table may span pages. The same REPLACE, refusals and audit row as
+   * `restoreDirectory`, in one unit: a restore that throws part-way, or is cut off, leaves the
+   * directory as it was. A host without it is restored whole.
+   */
+  restoreDirectoryPaged?(
+    actor: PlatformActorId,
+    copy: { capturedAt: string; pages: AsyncIterable<readonly ScopeDumpTable[]> },
+  ): Promise<void>;
 
   // -- scope lifecycle (control-plane.md §4.2) -------------------------------
   // The §3.3 transitions that existed only on paper. Each fails closed on an

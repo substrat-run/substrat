@@ -8240,10 +8240,17 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   app.post('/directory/restore', async (c) => {
     if (!options.directoryBackups) return refuseStatus(c, 501, 'no directory backup target configured');
     const body = restoreDirectoryBody.parse(await c.req.json().catch(() => ({})));
-    const dump = await options.directoryBackups.get({ capturedAt: body.capturedAt });
-    if (!dump) return refuse(c, 'not_found', `no directory backup at ${body.capturedAt}`);
+    const store = options.directoryBackups;
+    const admin = c.var.admin;
+    // #3494: a copy of today's directory is hundreds of megabytes. Read whole, it is more than this
+    // isolate holds and more than one RPC carries, so where the store and the host both page, the
+    // restore reads one page at a time and the host stages each. A host or store without pages
+    // restores whole, as before.
+    const pages = store.pages && admin.restoreDirectoryPaged ? await store.pages({ capturedAt: body.capturedAt }) : undefined;
+    const dump = pages === undefined ? await store.get({ capturedAt: body.capturedAt }) : null;
+    if (pages === null || (pages === undefined && !dump)) return refuse(c, 'not_found', `no directory backup at ${body.capturedAt}`);
     const actor = c.get('actor');
-    const live = await c.var.admin.listTenants(actor, { limit: 1 });
+    const live = await admin.listTenants(actor, { limit: 1 });
     if (live.length > 0 && !body.overwrite) {
       return refuse(
         c,
@@ -8252,8 +8259,23 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           'since this copy was taken would be lost; pass overwrite=true to confirm',
       );
     }
-    await c.var.admin.restoreDirectory(actor, dump);
-    return c.json({ capturedAt: dump.capturedAt, tables: dump.tables.length });
+    if (pages) {
+      const names = new Set<string>();
+      let read = 0;
+      await admin.restoreDirectoryPaged!(actor, {
+        capturedAt: body.capturedAt,
+        pages: (async function* () {
+          for await (const page of pages) {
+            for (const t of page) names.add(t.name);
+            read++;
+            yield page;
+          }
+        })(),
+      });
+      return c.json({ capturedAt: body.capturedAt, tables: names.size, pages: read });
+    }
+    await admin.restoreDirectory(actor, dump!);
+    return c.json({ capturedAt: dump!.capturedAt, tables: dump!.tables.length });
   });
 
   // -- one-time repair of previews that kept a production serving pin (#1724) --------------

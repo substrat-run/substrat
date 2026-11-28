@@ -50,8 +50,8 @@ const ROUTING = 'Routing read model';
 const MIRROR = 'Dual-write (step 3b)';
 
 /**
- * `transactionSync` and `storage.transaction` sites: 51 in code (the rfc's 48, plus the routing read
- * model's two, #3395, and the dual-write's one, step 3b).
+ * `transactionSync` and `storage.transaction` sites: 53 in code (the rfc's 48, plus the routing read
+ * model's two, #3395, the dual-write's one, step 3b, and the paged restore's stage, #3494).
  */
 export const DIRECTORY_TRANSACTION_SITES: readonly SiteRow[] = [
   row('alarm', SCHEMA, 'registry', 'none',
@@ -63,7 +63,8 @@ export const DIRECTORY_TRANSACTION_SITES: readonly SiteRow[] = [
   row('ensureDirectoryColumns', SCHEMA, 'every'),
 
   row('snapshotDirectory', BACKUP, 'retired', 'none', 'D-78: PITR and an incremental export per object.'),
-  row('importDump', BACKUP, 'retired', 'none', 'D-78: a tenant restores into a fresh object under a new epoch.'),
+  row('loadDump', BACKUP, 'retired', 'none', 'D-78: a tenant restores into a fresh object under a new epoch. The load both restores run: `importDump`\'s and the paged one\'s (#3494).'),
+  row('stageRestorePage', BACKUP, 'retired', 'none', 'The paged restore (#3494): opening the stage, and staging one page. D-78: a tenant restores into a fresh object.', 2),
 
   row('recordStoreDriverRevokeWalk', DRIVERS, 'registry'),
   row('storeDriverState', DRIVERS, 'registry'),
@@ -165,6 +166,6 @@ export const RFC_COUNTED_NOT_SITES: readonly { name: string; why: string }[] = [
   { name: 'addColumn', why: 'a comment above `rebuildAtomically` mentions `transactionSync`; `addColumn` itself runs one ALTER' },
   { name: 'ensureAdminLogTenantNullable', why: 'calls `rebuildAtomically`, the site' },
   { name: 'ensureSweepRunsIntentKind', why: 'calls `rebuildAtomically`, the site' },
-  { name: 'importDump (sync)', why: '`importDump` holds one async `transaction`; the sync one counted is a comment inside it' },
+  { name: 'importDump (sync)', why: '`importDump` held one async `transaction` (now in `loadDump`, #3494); the sync one counted is a comment inside it' },
   { name: 'swapConnectorState', why: 'one compare-and-set `UPDATE … WHERE`, atomic without a transaction; the count matched the comment on `putConnectorStateFenced`' },
 ];

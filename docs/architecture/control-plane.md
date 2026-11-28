@@ -1366,10 +1366,24 @@ restore → keep serving), which is what turns this from a claim into a procedur
    the backup actually running?*, and the reason the routes 501 rather than answering an empty
    list when no store is bound: "nothing held" and "nobody is looking" must not read alike.
 2. `GET /api/directory/backups/:capturedAt` — pull the dump to disk if you want it off-platform.
+   It joins the copy's pages into one answer, so a copy larger than the control plane's isolate
+   (today's are) cannot be served this way; read its manifest and pages from the bucket
+   (`directory/<capturedAt>.json`, then `directory/<capturedAt>/<stageId>/<n>.json`) instead. The
+   restore in step 3 does not depend on this step.
 3. `POST /api/directory/restore` with `{ capturedAt, overwrite }`. The directory is replaced,
    the schema is re-asserted forward (a copy taken before a directory migration is carried to
    the running code's shape, never rolled back to the old one), and the restore is audited as
-   `restoreDirectory` in the log it just replaced. Every directory table is built from the
+   `restoreDirectory` in the log it just replaced. **A copy is read a page at a time**
+   ([#3494](https://github.com/substrat-run/substrat/issues/3494)): today's copies are hundreds of
+   megabytes, more than the control plane's isolate holds (128 MB) and far more than one RPC to the
+   directory carries (32 MiB). So the route reads the stored pages one by one (the store's `pages`),
+   and the host stages each in the directory object (`stageRestorePage`, one RPC per piece of at
+   most 8 MiB). The directory then replaces itself from that stage in one transaction
+   (`commitStagedRestoreAndAudit`), with the same refusals, epoch and audit row as a whole dump; the
+   row's `after` says `paged: true` and how many pieces were staged. A restore that fails or is cut
+   off part-way leaves the directory as it was and its stage is discarded; a stage nobody wrote to
+   for 15 minutes is replaced by the next restore. The stage is the directory object's own: no dump
+   carries it, and a dump that names it is refused. Every directory table is built from the
    running code's schema and takes only the dump's rows, by column name: the `_substrat_*` tables
    since #1898, so a dump cannot decide how the tenant-level tuples and roles the checker reads
    compare, and the registries (`tenants`, `scopes`, `verticals`, …) since #1912, so a dump cannot

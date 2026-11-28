@@ -54,7 +54,7 @@ export const verticalOwnerNow = (): string => new Date().toISOString();
  * the slug, in the words the loader's other refusals use. Nothing was changed: it runs first.
  */
 export function assertOneOpenVerticalOwnerPeriod(
-  tables: readonly { name: string; columns: readonly string[]; rows: readonly (readonly unknown[])[] }[],
+  tables: readonly { name: string; columns: readonly string[]; rows: Iterable<readonly unknown[]> }[],
 ): void {
   const owners = tables.find((t) => t.name.toLowerCase() === '_substrat_vertical_owners');
   if (!owners) return;

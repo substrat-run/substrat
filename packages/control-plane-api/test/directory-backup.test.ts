@@ -309,6 +309,31 @@ describe('scheduled directory backup (#40)', () => {
     expect(await store.get({ capturedAt })).toEqual({ capturedAt, tables: [TENANTS] });
   });
 
+  it('hands a copy out a page at a time for a paged restore (#3494), and fails at the page that is missing', async () => {
+    const { store, objects } = fakeStore();
+    const now = new Date('2026-08-06T00:00:00.000Z');
+    await backupDirectoryIfDue({ admin: pagedAdmin(() => now), store, actor: ACTOR, now: () => now });
+    const capturedAt = now.toISOString();
+    const read: ScopeDumpTable[][] = [];
+    for await (const page of (await store.pages!({ capturedAt }))!) read.push(page);
+    // As stored: `tenants` spans two pages, and nothing is joined.
+    expect(read.map((p) => p.map((t) => [t.name, t.rows]))).toEqual([
+      [['tenants', [['t1'], ['t2']]]],
+      [['tenants', [['t3']]]],
+      [['verticals', [['todo']]]],
+    ]);
+    expect(await store.pages!({ capturedAt: '2020-01-01T00:00:00.000Z' })).toBeNull();
+
+    objects.delete([...objects.keys()].find((k) => k.startsWith(`directory/${capturedAt}/`) && k.endsWith('/1.json'))!);
+    const pages = (await store.pages!({ capturedAt }))!;
+    const seen: string[] = [];
+    await expect(async () => {
+      for await (const page of pages) seen.push(...page.map((t) => t.name));
+    }).rejects.toThrow(`directory backup ${capturedAt} is missing page 1`);
+    // Page 0 was read before the missing one was reached; a restore staging it never commits.
+    expect(seen).toEqual(['tenants']);
+  });
+
   it('waits a failed copy out instead of trying again every pass', async () => {
     const { store } = fakeStore();
     let exports = 0;
