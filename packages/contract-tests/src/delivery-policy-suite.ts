@@ -217,8 +217,11 @@ export function deliveryPolicyContractSuite(
       const { broker, message, answers, delivered, attempts } = await fresh();
       const m = message();
       let slowDowns = 5;
+      let failures = 1;
       answers((receiver) => {
-        if (receiver === 'plain' && slowDowns-- > 0) throw new DeliveryFailure('too many', { status: 429, retryAfterMs: 5_000 });
+        if (receiver !== 'plain') return;
+        if (slowDowns-- > 0) throw new DeliveryFailure('too many', { status: 429, retryAfterMs: 5_000 });
+        if (failures-- > 0) throw new DeliveryFailure('unavailable', { status: 503 });
       });
       await broker.handOff([m]);
       // More slow-downs than the policy's attempts and the pause's run: neither is reached.
@@ -230,6 +233,9 @@ export function deliveryPolicyContractSuite(
         expect(attempts('plain')).toBe(i);
         fixture.advance(1);
       }
+      // Then a real failure: the first attempt spent, so its backoff is the first step, and no dead letter.
+      expect(await broker.deliverDue()).toMatchObject({ failed: 1, deadLettered: 0 });
+      fixture.advance(1_000);
       await broker.deliverDue();
       expect(delivered('plain')).toEqual([m.id]);
       expect(await broker.deadLetters()).toEqual([]);
