@@ -73,6 +73,7 @@ export class InProcessDeliveryBroker implements DeliveryBroker {
           subscriptions: subscriptions.map((s) => ({ name: s.name, ...(s.policy ? { policy: s.policy } : {}) })),
           ...(options.timing ? { timing: options.timing } : {}),
           ...(options.random ? { random: options.random } : {}),
+          now: this.now,
         },
       );
     } catch (err) {
@@ -123,7 +124,7 @@ export class InProcessDeliveryBroker implements DeliveryBroker {
 
   /** The dead letters, oldest first; `content` adds each message's body. */
   deadLetters(opts: { receiver?: string; limit?: number; content?: boolean } = {}): DeadLetter[] {
-    return this.store.deadLetters(opts);
+    return this.store.deadLetters(opts, this.now());
   }
 
   /** Resend a dead letter (at `receiver`, or wherever it is dead). Idempotent; returns the deliveries moved. */

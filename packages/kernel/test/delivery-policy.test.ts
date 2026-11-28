@@ -53,6 +53,9 @@ describe('delivery policy (K-74, A4)', () => {
     });
     // Read by shape, so a failure that crossed an RPC hop as a plain object still says what it was.
     expect(kind({ message: 'x', status: 410 })).toBe('fail');
+    // A throw that cannot even be turned into text is still read, and its status still counts.
+    const unreadable = Object.assign(Object.create(null) as object, { status: 503 });
+    expect(classifyFailure(unreadable)).toEqual({ kind: 'retry', error: 'delivery failed (the error could not be read)', status: 503 });
   });
 
   it('grows the backoff to its cap, and jitter only ever shortens a wait', () => {

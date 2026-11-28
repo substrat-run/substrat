@@ -257,10 +257,11 @@ export function deliveryPolicyContractSuite(
       fixture.advance(pass.nextAt! - deadAt - 1);
       await broker.deliverDue();
       expect(await broker.deadLetters()).toHaveLength(1);
+      // At its expiry, before any pass has pruned it: no longer listed, no longer resendable.
       fixture.advance(1);
-      await broker.deliverDue();
       expect(await broker.deadLetters()).toEqual([]);
       expect(await broker.resend(k17a.id)).toBe(0);
+      await broker.deliverDue();
       expect(delivered('ordered')).toEqual([k17b.id]);
     });
   });

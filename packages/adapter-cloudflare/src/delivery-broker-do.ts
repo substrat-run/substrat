@@ -96,6 +96,7 @@ export function defineDeliveryBrokerDO<Env = unknown>(options: DeliveryBrokerOpt
           subscriptions: subscriptions.map((s) => ({ name: s.name, ...(s.policy ? { policy: s.policy } : {}) })),
           ...(options.timing ? { timing: options.timing } : {}),
           ...(options.random ? { random: options.random } : {}),
+          now,
         },
       );
     }
@@ -111,7 +112,7 @@ export function defineDeliveryBrokerDO<Env = unknown>(options: DeliveryBrokerOpt
     }
 
     async deadLetters(opts: { receiver?: string; limit?: number; content?: boolean } = {}): Promise<DeadLetter[]> {
-      return this.store.deadLetters(opts);
+      return this.store.deadLetters(opts, now());
     }
 
     async resend(messageId: string, receiver?: string): Promise<number> {

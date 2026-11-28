@@ -1,7 +1,8 @@
 /**
  * K-74 (A4) on the pure host: the shared policy suite over `InProcessDeliveryBroker`, on a clock the
- * fixture moves, plus what only a store opened over an older database shows: A1's rows carried into
- * the per-receiver deliveries by the schema's second step.
+ * fixture moves, plus what only the in-process broker can stage: a handoff committing while a pass
+ * awaits a receiver, a store reopened over what it held, and A1's rows carried into the per-receiver
+ * deliveries by the schema's second step.
  */
 import Database from 'better-sqlite3';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -9,6 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { deliveryPolicyContractSuite, POLICY_SUITE_SUBSCRIPTIONS, POLICY_SUITE_TIMING } from '@substrat-run/contract-tests';
+import { ulid, type BrokerMessage } from '@substrat-run/kernel';
 import { InProcessDeliveryBroker } from '../src/index.js';
 
 deliveryPolicyContractSuite('adapter-sqlite', async (deliver) => {
@@ -36,6 +38,67 @@ deliveryPolicyContractSuite('adapter-sqlite', async (deliver) => {
       for (const b of brokers) b.close();
     },
   };
+});
+
+describe('the in-process broker under policy (K-74, A4)', () => {
+  const message = (key?: string): BrokerMessage => ({
+    id: ulid(),
+    kind: 'event',
+    tenantId: 't',
+    scopeId: 's',
+    type: 'x',
+    body: '{}',
+    committedAt: '2026-11-28T10:00:00.000Z',
+    ...(key === undefined ? {} : { key }),
+  });
+
+  it('a handoff that commits mid-pass a lower id on a lane is delivered before the later one the pass had picked', async () => {
+    const [low, free, high] = [message('17'), message(), message('17')];
+    const got: string[] = [];
+    let broker!: InProcessDeliveryBroker;
+    broker = new InProcessDeliveryBroker({
+      subscriptions: [
+        {
+          name: 'ordered',
+          policy: { ordered: true },
+          receiver: {
+            async deliver(m) {
+              // While the first send awaits, the lower id of key 17 commits.
+              if (m.id === free.id) await broker.handOff([low]);
+              got.push(m.id);
+            },
+          },
+        },
+      ],
+    });
+    await broker.handOff([free, high]);
+    await broker.deliverDue();
+    expect(got).toEqual([free.id, low.id, high.id]);
+    broker.close();
+  });
+
+  it('a store reopened with a receiver drops what it held past the bound, and makes the rest due', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'substrat-broker-held-bound-'));
+    const file = join(dir, 'broker.sqlite');
+    let now = Date.parse('2026-11-28T10:00:00Z');
+    const timing = { heldRetentionMs: 1_000 };
+    const [old, recent] = [message(), message()];
+    const holding = new InProcessDeliveryBroker({ file, now: () => now, timing });
+    await holding.handOff([old]);
+    now += 600;
+    await holding.handOff([recent]);
+    holding.close();
+
+    now += 400;
+    const got: string[] = [];
+    const delivering = new InProcessDeliveryBroker({ file, now: () => now, timing, receiver: { deliver: async (m) => void got.push(m.id) } });
+    await delivering.deliverDue();
+    expect(got).toEqual([recent.id]);
+    // Its marks stay, so the scope does not hand the dropped one off again.
+    expect(await delivering.marks('t', 's')).toEqual({ event: recent.id });
+    delivering.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
 });
 
 describe('a broker store opened over A1 tables (broker-schema.ts step 2)', () => {

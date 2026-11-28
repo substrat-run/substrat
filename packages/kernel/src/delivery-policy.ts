@@ -118,10 +118,20 @@ export type FailureClass =
   | { kind: 'fail'; error: string; status?: number }
   | { kind: 'slow'; error: string; status?: number; afterMs?: number };
 
+/** A throw's text. Never throws itself: a null-prototype object has no `toString` to call. */
+function describe(message: unknown, err: unknown): string {
+  if (typeof message === 'string') return message;
+  try {
+    return String(err);
+  } catch {
+    return 'delivery failed (the error could not be read)';
+  }
+}
+
 /** The platform's reading of a receiver's throw (see the header). */
 export function classifyFailure(err: unknown): FailureClass {
   const e = (err ?? {}) as { message?: unknown; name?: unknown; status?: unknown; retryAfterMs?: unknown; permanent?: unknown };
-  const error = (typeof e.message === 'string' ? e.message : String(err)).slice(0, 500);
+  const error = describe(e.message, err).slice(0, 500);
   const status = typeof e.status === 'number' ? e.status : undefined;
   const withStatus = status === undefined ? {} : { status };
   const retryAfterMs = typeof e.retryAfterMs === 'number' && e.retryAfterMs >= 0 ? e.retryAfterMs : undefined;

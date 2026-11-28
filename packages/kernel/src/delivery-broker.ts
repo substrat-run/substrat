@@ -193,6 +193,8 @@ export interface BrokerStoreOptions {
   timing?: Partial<BrokerTiming>;
   /** The jitter's draw, 0 ≤ r < 1. Defaults to `Math.random`. */
   random?: () => number;
+  /** Epoch ms when the store opens, to judge what it held against its bound. Defaults to `Date.now`. */
+  now?: () => number;
 }
 
 /** One delivery due: a message, and the receiver it is for. */
@@ -289,10 +291,13 @@ export class BrokerStore {
     this.timing = { ...BROKER_TIMING, ...opts.timing };
     this.random = opts.random ?? Math.random;
     migrateBrokerStore(sql);
-    // A store opened with receivers over rows held while it had none: those become due, from when
-    // they arrived, at every receiver it has now.
+    // A store opened with receivers over rows held while it had none: those still inside their bound
+    // become due, from when they arrived, at every receiver it has now. One past it is dropped first,
+    // as the prune would have, so it is never sent (its marks stay).
     if (this.policies.size) {
+      const now = (opts.now ?? Date.now)();
       sql.transaction(() => {
+        this.pruneHeld(now);
         const held = sql.all<{ id: string; ordering_key: string | null; received_at: number }>(
           `SELECT id, ordering_key, received_at FROM broker_messages m
             WHERE NOT EXISTS (SELECT 1 FROM broker_deliveries d WHERE d.message_id = m.id)`,
@@ -394,6 +399,22 @@ export class BrokerStore {
     return row?.blocked_until != null && row.blocked_until > now;
   }
 
+  /**
+   * Whether a delivery `due` returned may still go now: still pending, its receiver neither paused
+   * nor slowed, and still its lane's head. A pass asks right before each send, because a handoff (or
+   * a resend) that commits while an earlier send awaits can put a lower id at the head of its lane.
+   */
+  sendable(id: string, receiver: string, now: number): boolean {
+    if (this.blocked(receiver, now)) return false;
+    return (
+      this.sql.all(
+        `SELECT 1 FROM broker_deliveries d WHERE d.message_id = ? AND d.receiver = ? AND d.state = 'pending' AND ${LANE_HEAD}`,
+        id,
+        receiver,
+      ).length > 0
+    );
+  }
+
   /** A delivery landed: it settles, and the receiver's pause, if any, is over. */
   delivered(id: string, receiver: string, now: number): void {
     this.sql.transaction(() => {
@@ -477,16 +498,20 @@ export class BrokerStore {
     );
   }
 
-  /** The dead letters, oldest first; `content` adds each message's body. */
-  deadLetters(opts: { receiver?: string; limit?: number; content?: boolean } = {}): DeadLetter[] {
+  /**
+   * The dead letters at `now`, oldest first; `content` adds each message's body. One past its
+   * retention is not listed, whether or not a prune has expired it yet.
+   */
+  deadLetters(opts: { receiver?: string; limit?: number; content?: boolean }, now: number): DeadLetter[] {
     const rows = this.sql.all<DueRow & {
       dead_at: number; last_error: string | null; last_status: number | null; resends: number;
     }>(
       `SELECT d.message_id, d.receiver, d.attempts, d.dead_at, d.last_error, d.last_status, d.resends,
               m.kind, m.tenant_id, m.scope_id, m.type, m.body, m.committed_at, m.ordering_key
          FROM broker_deliveries d JOIN broker_messages m ON m.id = d.message_id
-        WHERE d.state = 'dead' AND (? IS NULL OR d.receiver = ?)
+        WHERE d.state = 'dead' AND d.dead_at > ? AND (? IS NULL OR d.receiver = ?)
         ORDER BY d.dead_at, d.message_id LIMIT ?`,
+      now - this.timing.deadLetterRetentionMs,
       opts.receiver ?? null,
       opts.receiver ?? null,
       opts.limit ?? 50,
@@ -512,8 +537,8 @@ export class BrokerStore {
 
   /**
    * Resend a dead letter: due now, with its attempts afresh, back at the head of its lane. Only a
-   * dead delivery moves, so a resend repeated, or sent after the message landed, changes nothing and
-   * the receiver gets it once. `receiver` omitted: at every receiver where it is dead. Returns how
+   * dead delivery inside its retention moves, so a resend repeated, sent after the message landed, or
+   * after the dead letter expired, changes nothing and the receiver gets it at most once. `receiver` omitted: at every receiver where it is dead. Returns how
    * many deliveries it moved.
    */
   resend(id: string, receiver: string | undefined, now: number): number {
@@ -532,9 +557,10 @@ export class BrokerStore {
 
   private settleDead(update: string, id: string, receiver: string | undefined, now: number): number {
     return this.sql.transaction(() => {
-      const where = "WHERE message_id = ? AND state = 'dead' AND (? IS NULL OR receiver = ?)";
-      const n = this.sql.all<{ n: number }>(`SELECT COUNT(*) AS n FROM broker_deliveries ${where}`, id, receiver ?? null, receiver ?? null)[0];
-      this.sql.run(`${update} ${where}`, now, id, receiver ?? null, receiver ?? null);
+      const where = "WHERE message_id = ? AND state = 'dead' AND dead_at > ? AND (? IS NULL OR receiver = ?)";
+      const args = [id, now - this.timing.deadLetterRetentionMs, receiver ?? null, receiver ?? null];
+      const n = this.sql.all<{ n: number }>(`SELECT COUNT(*) AS n FROM broker_deliveries ${where}`, ...args)[0];
+      this.sql.run(`${update} ${where}`, now, ...args);
       return Number(n?.n ?? 0);
     });
   }
@@ -591,12 +617,17 @@ export class BrokerStore {
         this.sql.run('DELETE FROM broker_deliveries WHERE message_id IN (SELECT value FROM json_each(?))', ids);
         this.sql.run('DELETE FROM broker_messages WHERE id IN (SELECT value FROM json_each(?))', ids);
       }
-      this.sql.run(
-        `DELETE FROM broker_messages WHERE received_at <= ?
-           AND NOT EXISTS (SELECT 1 FROM broker_deliveries d WHERE d.message_id = broker_messages.id)`,
-        now - this.timing.heldRetentionMs,
-      );
+      this.pruneHeld(now);
     });
+  }
+
+  /** Drop the held messages (no delivery row) past `heldRetentionMs`. */
+  private pruneHeld(now: number): void {
+    this.sql.run(
+      `DELETE FROM broker_messages WHERE received_at <= ?
+         AND NOT EXISTS (SELECT 1 FROM broker_deliveries d WHERE d.message_id = broker_messages.id)`,
+      now - this.timing.heldRetentionMs,
+    );
   }
 
   /** How many messages it holds that some receiver is still owed (held, or pending somewhere). */
@@ -629,24 +660,31 @@ export async function runDeliveryPass(
   let delivered = 0;
   let failed = 0;
   let deadLettered = 0;
+  // Attempted this pass. One `due` returned but no longer sendable is not in it: it may go later in
+  // the pass, once the head that overtook it has landed.
   const tried: string[] = [];
   // First, so a dead letter that expired releases its lane to this pass.
   store.prune(now());
-  while (tried.length < limit) {
+  // `due` only returns what `sendable` admits, so a round attempts something unless a send raced it;
+  // the rounds are bounded all the same.
+  for (let round = 0; round < limit && tried.length < limit; round++) {
     const batch = store.due(now(), limit - tried.length, tried);
     if (!batch.length) break;
     for (const d of batch) {
-      tried.push(deliveryKey(d));
+      if (tried.length >= limit) break;
       const receiver = receivers[d.receiver];
-      if (!receiver || store.blocked(d.receiver, now())) continue;
+      if (!receiver || !store.sendable(d.message.id, d.receiver, now())) continue;
+      tried.push(deliveryKey(d));
       try {
         await receiver.deliver(d.message);
-        store.delivered(d.message.id, d.receiver, now());
-        delivered++;
       } catch (err) {
         if (store.failed(d.message.id, d.receiver, classifyFailure(err), now()) === 'dead') deadLettered++;
         else failed++;
+        continue;
       }
+      // Outside the receiver's `try`: a storage error here is the broker's, never the receiver's failure.
+      store.delivered(d.message.id, d.receiver, now());
+      delivered++;
     }
   }
   return { delivered, failed, deadLettered, nextAt: store.nextWakeAt() };
