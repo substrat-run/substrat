@@ -110,6 +110,19 @@ export const BROKER_SCHEMA: readonly BrokerSchemaStep[] = [
       'ALTER TABLE broker_messages DROP COLUMN delivered_at',
     ],
   },
+  {
+    by: '#3484: subject erasure, the tombstone a late handoff is screened against',
+    statements: [
+      // One row per erased (tenant, scope, subject), kept for good (`broker-erasure.ts`).
+      `CREATE TABLE broker_erased_subjects (
+         tenant_id TEXT NOT NULL,
+         scope_id TEXT NOT NULL,
+         subject_id TEXT NOT NULL,
+         erased_at TEXT NOT NULL,
+         PRIMARY KEY (tenant_id, scope_id, subject_id)
+       )`,
+    ],
+  },
 ];
 
 /** Run the steps a broker's database has not run yet, each in one transaction. */

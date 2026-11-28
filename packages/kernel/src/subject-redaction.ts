@@ -585,29 +585,37 @@ export function redactSubjectSweepRunIntents(sql: RedactionSql, subjectId: strin
     [SWEEP_RUNS_KIND, subjectNeedle(subjectId)],
   ) as { id: string; payload: string }[];
   for (const row of rows) {
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(row.payload);
-    } catch {
-      continue;
-    }
-    if (typeof parsed !== 'object' || parsed === null) continue;
-    const entries = (parsed as { entries?: unknown }).entries;
-    if (!Array.isArray(entries)) continue;
-    let changed = false;
-    const rewritten = entries.map((entry: unknown) => {
-      if (typeof entry !== 'object' || entry === null) return entry;
-      const error = (entry as { error?: unknown }).error;
-      if (typeof error !== 'string' || !error.includes(subjectId)) return entry;
-      changed = true;
-      return { ...entry, error: REDACTED_FAILURE_NOTE };
-    });
-    if (!changed) continue;
-    sql('UPDATE _substrat_platform_requests SET payload = ? WHERE id = ?', [
-      JSON.stringify({ ...parsed, entries: rewritten }),
-      row.id,
-    ]);
+    const rewritten = sweepRunPayloadWithoutSubject(row.payload, subjectId);
+    if (rewritten === null) continue;
+    sql('UPDATE _substrat_platform_requests SET payload = ? WHERE id = ?', [rewritten, row.id]);
   }
+}
+
+/**
+ * A `sweep-runs` intent's payload text with every `entries[].error` naming the subject replaced by
+ * the note, or null when none does (or the text is not that shape). The rewrite
+ * `redactSubjectSweepRunIntents` writes, as a pure function, so the delivery broker's copy of the
+ * same intent (#3484) is rewritten by the identical rule.
+ */
+export function sweepRunPayloadWithoutSubject(payloadText: string, subjectId: string): string | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(payloadText);
+  } catch {
+    return null;
+  }
+  if (typeof parsed !== 'object' || parsed === null) return null;
+  const entries = (parsed as { entries?: unknown }).entries;
+  if (!Array.isArray(entries)) return null;
+  let changed = false;
+  const rewritten = entries.map((entry: unknown) => {
+    if (typeof entry !== 'object' || entry === null) return entry;
+    const error = (entry as { error?: unknown }).error;
+    if (typeof error !== 'string' || !error.includes(subjectId)) return entry;
+    changed = true;
+    return { ...entry, error: REDACTED_FAILURE_NOTE };
+  });
+  return changed ? JSON.stringify({ ...parsed, entries: rewritten }) : null;
 }
 
 const PLATFORM_INTENT_FAILURE_PREFIX = 'platform intent ';

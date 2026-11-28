@@ -10,9 +10,13 @@
  *
  * The fixture's host runs `contractTestBareOps` (`test/emit-event`, `platform/request`), with a
  * receiver that records what it is given.
+ *
+ * #3484 adds subject erasure: a scope's `shredSubject` reaches every copy its broker holds (delivered,
+ * retrying, an intent carrying the event), a handoff read before the erasure and arriving after it is
+ * stored redacted, and a broker that cannot erase refuses the erasure before the key goes.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import { platformActorId, principalId, scopeId, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
+import { dataSubjectId, platformActorId, principalId, scopeId, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import { ulid, type BrokerMessage, type ScopeHost } from '@substrat-run/kernel';
 
 export interface DeliveryBrokerFixture {
@@ -27,6 +31,19 @@ export interface DeliveryBrokerFixture {
   retryHandoffs(tenant: TenantId, scope: ScopeId): Promise<void>;
   /** Run one delivery pass for the tenant's broker, with every retry already due. */
   deliverDue(tenant: TenantId): Promise<void>;
+  /** #3484: every batch a refused handoff carried, as the scope read it. */
+  refusedHandoffs(): readonly BrokerMessage[][];
+  /** #3484: hand messages straight to the tenant's broker, as a handoff read earlier arrives late. */
+  lateHandoff(tenant: TenantId, messages: readonly BrokerMessage[]): Promise<void>;
+  /** #3484: the broker refuses the next `n` subject erasures, as an unreachable one would. */
+  refuseErasures(n: number): void;
+  /**
+   * #3484: the receiver refuses the next `n` deliveries permanently, so each is dead-lettered at once,
+   * with an error text that echoes the message's body.
+   */
+  rejectDeliveries(n: number): void;
+  /** #3484: what the tenant's broker stores, read off its own tables: each body, and every receiver's error text. */
+  stored(tenant: TenantId): Promise<readonly { id: string; scopeId: string; body: string; lastError: string | null }[]>;
   cleanup(): Promise<void>;
 }
 
@@ -119,6 +136,87 @@ export function deliveryBrokerContractSuite(adapterName: string, makeFixture: ()
       expect(got).toHaveLength(60);
       expect(new Set(got).size).toBe(60);
       expect(of(s).every((m) => m.kind === 'event')).toBe(true);
+    });
+
+    describe('subject erasure (#3484)', () => {
+      /** Every stored body and error of one scope, as one text: what a reader of the broker could see. */
+      const held = async (scope: ScopeId) =>
+        (await fixture.stored(t1))
+          .filter((r) => r.scopeId === scope)
+          .map((r) => `${r.body} ${r.lastError ?? ''}`)
+          .join('\n');
+
+      it('reaches every copy the broker holds: delivered, retrying, dead-lettered, and an intent carrying the event', async () => {
+        const s = await freshScope();
+        const stub = await host.getScope(alice, t1, s);
+        const subject = ulid();
+        await stub.invoke('test/emit-event', { subject, secret: 'erased-delivered' });
+        await stub.invoke('platform/request', {
+          kind: 'provision-sibling',
+          payload: { event: { subjectId: subject, piiClass: 'pseudonymous', payload: { secret: 'erased-carried' } } },
+        });
+        await stub.invoke('test/emit-event', { subject: ulid(), secret: 'kept-other-subject' });
+        await fixture.deliverDue(t1);
+        fixture.rejectDeliveries(1);
+        await stub.invoke('test/emit-event', { subject, secret: 'erased-dead' });
+        await fixture.deliverDue(t1);
+        // Last, so no later pass retries it before the erasure.
+        fixture.failDeliveries(1);
+        await stub.invoke('test/emit-event', { subject, secret: 'erased-retrying' });
+        await fixture.deliverDue(t1);
+        expect(of(s)).toHaveLength(3);
+        expect(await held(s)).toContain('erased-retrying');
+        // The dead letter's error text echoes its payload.
+        const { id: deadId, lastError } = (await fixture.stored(t1)).find((r) => r.scopeId === s && r.body.includes('erased-dead'))!;
+        expect(lastError).toContain('erased-dead');
+
+        await host.admin.shredSubject(staff, t1, s, dataSubjectId.parse(subject));
+
+        const after = await held(s);
+        expect(after).not.toContain('erased-');
+        expect(after).toContain('kept-other-subject');
+        // The dead letter is still there, redacted, and its error text is the note.
+        const dead = (await fixture.stored(t1)).find((r) => r.id === deadId)!;
+        expect(dead.lastError).toContain('redacted by subject erasure');
+        // The retry delivers what the broker now holds.
+        await fixture.deliverDue(t1);
+        expect(of(s)).toHaveLength(4);
+        expect(of(s).at(-1)!.body).not.toContain('erased-');
+      });
+
+      it('stores a handoff read before the erasure and arriving after it redacted', async () => {
+        const s = await freshScope();
+        const stub = await host.getScope(alice, t1, s);
+        const subject = ulid();
+        const before = fixture.refusedHandoffs().length;
+        fixture.refuseHandoffs(1);
+        await stub.invoke('test/emit-event', { subject, secret: 'erased-late' });
+        const stale = fixture.refusedHandoffs().slice(before).flat().filter((m) => m.scopeId === s);
+        expect(stale.map((m) => m.body).join()).toContain('erased-late');
+
+        await host.admin.shredSubject(staff, t1, s, dataSubjectId.parse(subject));
+        await fixture.lateHandoff(t1, stale);
+        await fixture.retryHandoffs(t1, s);
+
+        const rows = (await fixture.stored(t1)).filter((r) => r.scopeId === s);
+        expect(rows.map((r) => r.id)).toEqual(stale.map((m) => m.id));
+        expect(await held(s)).not.toContain('erased-');
+      });
+
+      it('refuses the erasure before the key when the broker cannot erase, and a retry converges', async () => {
+        const s = await freshScope();
+        const stub = await host.getScope(alice, t1, s);
+        const subject = dataSubjectId.parse(ulid());
+        await stub.invoke('test/emit-event', { subject, secret: 'erased-after-retry' });
+        fixture.refuseErasures(1);
+        await expect(host.admin.shredSubject(staff, t1, s, subject)).rejects.toThrow();
+        // The key is not tombstoned: the irreversible half was never reached.
+        const [sealed] = await host.admin.sealSubjectPayloads(staff, t1, s, [{ subjectId: subject, plaintext: 'probe' }]);
+        expect(sealed).not.toBeNull();
+
+        await host.admin.shredSubject(staff, t1, s, subject);
+        expect(await held(s)).not.toContain('erased-');
+      });
     });
   });
 }

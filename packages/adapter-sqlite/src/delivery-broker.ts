@@ -19,6 +19,8 @@ import {
   type BrokerStateReport,
   type BrokerTelemetrySink,
   runDeliveryPass,
+  type BrokerErasure,
+  type BrokerErasureTarget,
   type BrokerMessage,
   type BrokerTiming,
   type DeadLetter,
@@ -109,6 +111,11 @@ export class InProcessDeliveryBroker implements DeliveryBroker {
 
   async marks(tenantId: string, scopeId: string): Promise<HandoffMarks> {
     return this.store.marks(tenantId, scopeId);
+  }
+
+  /** #3484: a subject's erasure reaching what this broker holds, dead letters included (one transaction). */
+  async eraseSubject(target: BrokerErasureTarget): Promise<BrokerErasure> {
+    return this.store.eraseSubject(target);
   }
 
   /** The pass now running, if any: passes run one at a time, as the Durable Object's alarm runs them. */

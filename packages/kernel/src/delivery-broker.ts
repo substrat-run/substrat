@@ -27,6 +27,12 @@
  */
 import { migrateBrokerStore } from './broker-schema.js';
 import {
+  eraseSubjectFromBroker,
+  screenErasedSubjects,
+  type BrokerErasure,
+  type BrokerErasureTarget,
+} from './broker-erasure.js';
+import {
   BROKER_TIMING,
   DEFAULT_DELIVERY_POLICY,
   backoffMs,
@@ -76,6 +82,12 @@ export interface DeliveryBroker {
   handOff(messages: readonly BrokerMessage[]): Promise<HandOffAnswer>;
   /** What this broker holds for one scope, so a scope that lost its marks resumes past them. */
   marks(tenantId: string, scopeId: string): Promise<HandoffMarks>;
+  /**
+   * #3484: a subject's erasure reaching this broker's copies (`broker-erasure.ts`). The scope's
+   * erasure calls it after its spine redaction and before the key is destroyed, so a throw here
+   * refuses the erasure before its irreversible half.
+   */
+  eraseSubject(target: BrokerErasureTarget): Promise<BrokerErasure>;
 }
 
 /**
@@ -346,7 +358,8 @@ export class BrokerStore {
   /** Take custody. Idempotent by id; every id handed in is acknowledged, a duplicate too. */
   accept(messages: readonly BrokerMessage[], now: number): HandOffAnswer {
     return this.sql.transaction(() => {
-      for (const m of messages) {
+      // #3484: an erased subject's content is refused before it is stored, however late the handoff.
+      for (const m of screenErasedSubjects(this.sql, messages)) {
         const known = this.sql.all('SELECT 1 FROM broker_messages WHERE id = ?', m.id).length > 0;
         if (!known) {
           this.sql.run(
@@ -364,6 +377,30 @@ export class BrokerStore {
       }
       return { acked: messages.map((m) => m.id) };
     });
+  }
+
+  /** #3484: one message as the store holds it now, or null when it holds none by that id. */
+  current(id: string): BrokerMessage | null {
+    const r = this.sql.all<{
+      id: string; kind: BrokerMessageKind; tenant_id: string; scope_id: string; type: string; body: string;
+      committed_at: string; ordering_key: string | null;
+    }>('SELECT id, kind, tenant_id, scope_id, type, body, committed_at, ordering_key FROM broker_messages WHERE id = ?', id)[0];
+    if (!r) return null;
+    return {
+      id: r.id,
+      kind: r.kind,
+      tenantId: r.tenant_id,
+      scopeId: r.scope_id,
+      type: r.type,
+      body: r.body,
+      committedAt: r.committed_at,
+      ...(r.ordering_key === null ? {} : { key: r.ordering_key }),
+    };
+  }
+
+  /** #3484: erase one subject from what this store holds, dead letters included, in one transaction. */
+  eraseSubject(target: BrokerErasureTarget): BrokerErasure {
+    return this.sql.transaction(() => eraseSubjectFromBroker(this.sql, target));
   }
 
   marks(tenantId: string, scopeId: string): HandoffMarks {
@@ -764,9 +801,13 @@ export async function runDeliveryPass(
       const receiver = receivers[d.receiver];
       if (!receiver || !store.sendable(d.message.id, d.receiver, now())) continue;
       tried.push(deliveryKey(d));
+      // #3484: read again just before it goes. A delivery awaits its receiver, and an erasure can run
+      // meanwhile; the rest of a batch read before it must go as the store now holds it.
+      const message = store.current(d.message.id);
+      if (!message) continue;
       const startedAt = now();
       try {
-        await receiver.deliver(d.message);
+        await receiver.deliver(message);
       } catch (err) {
         const outcome = store.failed(d.message.id, d.receiver, classifyFailure(err), now());
         if (outcome === 'dead') deadLettered++;

@@ -5,10 +5,11 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import Database from 'better-sqlite3';
 import { afterAll, describe, expect, it } from 'vitest';
 import { platformActorId, principalId, scopeId, tenantId, type TenantId } from '@substrat-run/contracts';
 import { contractTestBareOps, deliveryBrokerContractSuite } from '@substrat-run/contract-tests';
-import { ulid, type BrokerMessage, type DeliveryBroker } from '@substrat-run/kernel';
+import { DeliveryFailure, ulid, webCryptoSecretBox, type BrokerMessage, type DeliveryBroker } from '@substrat-run/kernel';
 import { InProcessDeliveryBroker, SqliteScopeHost } from '../src/index.js';
 
 const bareHost = (options: ConstructorParameters<typeof SqliteScopeHost>[0]) => {
@@ -22,11 +23,16 @@ deliveryBrokerContractSuite('adapter-sqlite', async () => {
   const received: BrokerMessage[] = [];
   let refusals = 0;
   let failures = 0;
+  let erasureRefusals = 0;
+  let rejections = 0;
+  const refused: BrokerMessage[][] = [];
   const brokers = new Map<string, InProcessDeliveryBroker>();
   const brokerOf = (tenant: string) => {
     let b = brokers.get(tenant);
     if (!b) {
       b = new InProcessDeliveryBroker({
+        // On a file, so the suite can read what it stores off its own tables (`stored`).
+        file: join(dir, `broker-${tenant}.sqlite`),
         // Every retry due at once: the suite runs passes back to back, on no clock of its own.
         policy: { backoff: { initialMs: 0 }, jitter: 0 },
         receiver: {
@@ -34,6 +40,11 @@ deliveryBrokerContractSuite('adapter-sqlite', async () => {
             if (failures > 0) {
               failures--;
               throw new Error('receiver down');
+            }
+            if (rejections > 0) {
+              rejections--;
+              // Its text echoes the payload, as a receiver's error can.
+              throw new DeliveryFailure(`receiver refused ${m.body}`, { permanent: true });
             }
             received.push(m);
           },
@@ -48,13 +59,26 @@ deliveryBrokerContractSuite('adapter-sqlite', async () => {
     handOff: async (messages) => {
       if (refusals > 0) {
         refusals--;
+        refused.push([...messages]);
         throw new Error('broker unreachable');
       }
       return brokerOf(tenant).handOff(messages);
     },
     marks: (t, s) => brokerOf(tenant).marks(t, s),
+    eraseSubject: async (target) => {
+      if (erasureRefusals > 0) {
+        erasureRefusals--;
+        throw new Error('broker unreachable');
+      }
+      return brokerOf(tenant).eraseSubject(target);
+    },
   });
-  const host = bareHost({ dir, deliveryBroker: ({ tenantId: t }) => reached(t) });
+  const host = bareHost({
+    dir,
+    deliveryBroker: ({ tenantId: t }) => reached(t),
+    // #3484: the erasure cases probe the subject's key, which a host seals under its SecretBox.
+    secretBox: webCryptoSecretBox('k', new Uint8Array(32).fill(5)),
+  });
   return {
     host,
     received: () => received,
@@ -62,6 +86,27 @@ deliveryBrokerContractSuite('adapter-sqlite', async () => {
     failDeliveries: (n) => void (failures = n),
     retryHandoffs: (t, s) => host.retryHandoffs(t, s),
     deliverDue: async (t: TenantId) => void (await brokerOf(t).deliverDue()),
+    refusedHandoffs: () => refused,
+    lateHandoff: async (t, messages) => void (await brokerOf(t).handOff(messages)),
+    refuseErasures: (n) => void (erasureRefusals = n),
+    rejectDeliveries: (n) => void (rejections = n),
+    stored: async (t) => {
+      brokerOf(t);
+      const db = new Database(join(dir, `broker-${t}.sqlite`), { readonly: true });
+      try {
+        return (db.prepare(
+          `SELECT m.id, m.scope_id, m.body, group_concat(d.last_error, ' ') AS last_error
+              FROM broker_messages m LEFT JOIN broker_deliveries d ON d.message_id = m.id GROUP BY m.id ORDER BY m.id`,
+        ).all() as {
+          id: string;
+          scope_id: string;
+          body: string;
+          last_error: string | null;
+        }[]).map((r) => ({ id: r.id, scopeId: r.scope_id, body: r.body, lastError: r.last_error }));
+      } finally {
+        db.close();
+      }
+    },
     cleanup: async () => {
       await host.close();
       for (const b of brokers.values()) b.close();

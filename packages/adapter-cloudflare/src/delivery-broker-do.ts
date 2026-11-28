@@ -28,6 +28,8 @@ import {
   BrokerTelemetry,
   type BrokerStateReport,
   runDeliveryPass,
+  type BrokerErasure,
+  type BrokerErasureTarget,
   type BrokerMessage,
   type BrokerTiming,
   type DeadLetter,
@@ -67,6 +69,8 @@ export interface DeliveryBrokerRpc {
   marks(tenantId: string, scopeId: string): Promise<HandoffMarks>;
   /** #3474: the broker's state now, for staff. Null when telemetry is not bound. */
   state(): Promise<BrokerStateReport | null>;
+  /** #3484: a subject's erasure, from the erasing scope's `redactSubject`. */
+  eraseSubject(target: BrokerErasureTarget): Promise<BrokerErasure>;
 }
 
 /** The broker's dead letter, over RPC: read, resend, discard. */
@@ -130,6 +134,15 @@ export function defineDeliveryBrokerDO<Env = unknown>(options: DeliveryBrokerOpt
 
     async marks(tenantId: string, scopeId: string): Promise<HandoffMarks> {
       return this.store.marks(tenantId, scopeId);
+    }
+
+    /**
+     * #3484: erase one subject from what this broker holds, dead letters included, in one
+     * transaction. Answered before the erasing scope's coordinator destroys the key, so a throw here
+     * refuses the erasure first.
+     */
+    async eraseSubject(target: BrokerErasureTarget): Promise<BrokerErasure> {
+      return this.store.eraseSubject(target);
     }
 
     async deadLetters(opts: { receiver?: string; limit?: number; content?: boolean } = {}): Promise<DeadLetter[]> {

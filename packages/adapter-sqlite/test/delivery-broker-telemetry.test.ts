@@ -71,6 +71,7 @@ deliveryBrokerTelemetryContractSuite('adapter-sqlite', async () => {
       return brokerOf(tenant).handOff(messages);
     },
     marks: (t, s) => brokerOf(tenant).marks(t, s),
+    eraseSubject: (target) => brokerOf(tenant).eraseSubject(target),
   });
   const host = new SqliteScopeHost({
     dir,

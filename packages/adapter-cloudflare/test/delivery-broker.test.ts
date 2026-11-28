@@ -8,7 +8,7 @@ import { env, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test'
 import { describe, expect, it } from 'vitest';
 import { platformActorId, principalId, scopeId, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import { deliveryBrokerContractSuite } from '@substrat-run/contract-tests';
-import { BROKER_HELD_RETENTION_MS, HANDOFF_RETRY_MS, brokerName, ulid, type BrokerMessage } from '@substrat-run/kernel';
+import { BROKER_HELD_RETENTION_MS, HANDOFF_RETRY_MS, brokerName, ulid, webCryptoSecretBox, type BrokerMessage } from '@substrat-run/kernel';
 import { DELIVERY_HANDOFF_KEY, handoffAfterFailure, handoffDue, handoffPending, mergeHandoff, sameMarks, type HandoffState } from '../src/delivery-handoff.js';
 import { CloudflareScopeHost } from './test-host.js';
 import { DELIVERY_BROKER_APP, deliveryBrokerTest, type TestDeliveryBrokerDO } from './worker.js';
@@ -34,13 +34,40 @@ deliveryBrokerContractSuite('adapter-cloudflare', async () => {
   state.received.length = 0;
   state.refusals = 0;
   state.failures = 0;
+  state.refused.length = 0;
+  state.erasureRefusals = 0;
+  state.rejections = 0;
   return {
-    host: new CloudflareScopeHost({ scope: env.BROKER_SCOPE, controlPlane: env.CONTROL_PLANE }),
+    host: new CloudflareScopeHost({
+      scope: env.BROKER_SCOPE,
+      controlPlane: env.CONTROL_PLANE,
+      // #3484: the erasure cases probe the subject's key, which a host seals under its SecretBox.
+      secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)),
+    }),
     received: () => state.received,
     refuseHandoffs: (n) => void (state.refusals = n),
     failDeliveries: (n) => void (state.failures = n),
     retryHandoffs: (_t, s) => fireHandoffRetry(env.BROKER_SCOPE, s),
     deliverDue: (t) => drive(t),
+    refusedHandoffs: () => state.refused,
+    lateHandoff: async (t, messages) =>
+      void (await runInDurableObject(brokerStub(env.TEST_DELIVERY_BROKER, t), (instance) =>
+        (instance as unknown as TestDeliveryBrokerDO).lateHandOff([...messages]),
+      )),
+    refuseErasures: (n) => void (state.erasureRefusals = n),
+    rejectDeliveries: (n) => void (state.rejections = n),
+    stored: (t) =>
+      runInDurableObject(brokerStub(env.TEST_DELIVERY_BROKER, t), async (_i, s) =>
+        (s.storage.sql.exec(
+          `SELECT m.id, m.scope_id, m.body, group_concat(d.last_error, ' ') AS last_error
+              FROM broker_messages m LEFT JOIN broker_deliveries d ON d.message_id = m.id GROUP BY m.id ORDER BY m.id`,
+        ).toArray() as {
+          id: string;
+          scope_id: string;
+          body: string;
+          last_error: string | null;
+        }[]).map((r) => ({ id: r.id, scopeId: r.scope_id, body: r.body, lastError: r.last_error })),
+      ),
     cleanup: async () => {},
   };
 });
