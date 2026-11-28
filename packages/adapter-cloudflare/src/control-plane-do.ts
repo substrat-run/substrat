@@ -1835,8 +1835,10 @@ const restoreRowsTable = (ord: number): string => `_directory_restore_rows_${ord
  * cut off waits minutes, not hours.
  */
 export const RESTORE_STAGE_MAX_AGE_MS = 15 * 60_000;
-/** How many staged rows a restore's load reads at a time: one batch is held, never a table. */
+/** The most staged rows a restore's load reads at a time: one batch is held, never a table. */
 const RESTORE_READ_BATCH = 200;
+/** The most bytes of cells one batch of staged rows holds; a single larger row is read alone. */
+const RESTORE_READ_BATCH_BYTES = 8 * 1024 * 1024;
 /** The refusal of a restore whose stage is not (or no longer) the one this directory holds. */
 export const RESTORE_STAGE_GONE = 'this directory restore is no longer staged here: another restore replaced it, or it was discarded';
 /** The refusal of a second restore while one is being staged. */
@@ -3054,7 +3056,7 @@ export class ControlPlaneDO extends DurableObject {
       name: t.name,
       ddl: t.ddl,
       columns: JSON.parse(t.columns) as string[],
-      rows: this.stagedRestoreRows(Number(t.ord), Number(t.row_count)),
+      rows: this.stagedRestoreRows(Number(t.ord), Number(t.row_count), (JSON.parse(t.columns) as string[]).length),
     }));
     assertLoadableDirectoryDump(tables);
     await this.loadDump(tables, audit);
@@ -3099,22 +3101,37 @@ export class ControlPlaneDO extends DurableObject {
     }
   }
 
-  /** One staged table's rows, in the order they were staged, a batch at a time (#3494). */
-  private stagedRestoreRows(ord: number, count: number): DirectoryDumpRows {
+  /**
+   * One staged table's rows, in the order they were staged, a batch at a time (#3494). A batch is
+   * bounded by bytes as well as rows: a staged `vertical_versions` row is a whole pushed manifest,
+   * so 200 of them could be more than the isolate. Each batch's rows are sized in SQLite first
+   * (rowids and lengths only), then read up to `RESTORE_READ_BATCH_BYTES`; a single larger row is
+   * read alone. Each iteration reads from the start, so the rows can be walked more than once.
+   */
+  private stagedRestoreRows(ord: number, count: number, columns: number): DirectoryDumpRows {
     const sql = this.sql;
     const table = `"${restoreRowsTable(ord)}"`;
+    const size = Array.from({ length: columns }, (_, i) => `COALESCE(LENGTH(CAST(c${i} AS BLOB)), 0)`).join(' + ') || '0';
     return {
       length: count,
       *[Symbol.iterator]() {
         let after = 0;
         for (;;) {
-          const batch = Array.from(
-            sql.exec(`SELECT rowid, * FROM ${table} WHERE rowid > ? ORDER BY rowid LIMIT ?`, after, RESTORE_READ_BATCH).raw(),
-            (row) => row as unknown[],
-          );
-          for (const row of batch) yield row.slice(1);
-          if (batch.length < RESTORE_READ_BATCH) return;
-          after = Number(batch[batch.length - 1]![0]);
+          const sized = sql
+            .exec(`SELECT rowid AS r, ${size} AS b FROM ${table} WHERE rowid > ? ORDER BY rowid LIMIT ?`, after, RESTORE_READ_BATCH)
+            .toArray() as { r: number; b: number }[];
+          if (sized.length === 0) return;
+          let upTo = Number(sized[0]!.r);
+          let bytes = Number(sized[0]!.b);
+          for (const { r, b } of sized.slice(1)) {
+            if (bytes + Number(b) > RESTORE_READ_BATCH_BYTES) break;
+            bytes += Number(b);
+            upTo = Number(r);
+          }
+          // Read whole before yielding: the load writes between yields, and no cursor is held open across them.
+          const batch = Array.from(sql.exec(`SELECT * FROM ${table} WHERE rowid > ? AND rowid <= ? ORDER BY rowid`, after, upTo).raw(), (row) => row as unknown[]);
+          for (const row of batch) yield row;
+          after = upTo;
         }
       },
     };
