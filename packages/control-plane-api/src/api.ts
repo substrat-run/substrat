@@ -156,6 +156,7 @@ import {
   capabilityId as capabilityIdSchema,
   PLATFORM_FEATURES_HEADER,
   PLATFORM_FEATURE_SCOPE_SWEEPER,
+  PLATFORM_BROKER_CLASS,
   PLATFORM_FEATURE_SOURCE_BUILDS,
   type ScopeStoreNeed,
   type StoreErasure,
@@ -423,7 +424,7 @@ import {
 } from './store-move-ends.js';
 import { backupDirectoryIfDue } from './directory-backup.js';
 import { readReconcileProgress } from './reconcile-progress.js';
-import { deployedDoClasses, platformSweeperDecision } from './platform-entry.js';
+import { deployedDoClasses, platformBrokerDecision, platformSweeperDecision } from './platform-entry.js';
 import {
   extractedMigrationsDigest,
   extractedMigrationsProblem,
@@ -3410,6 +3411,23 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const raw = c.req.query('tenantId');
     const tenantId = raw ? tenantIdSchema.parse(raw) : undefined;
     return c.json(await c.var.admin.readMeters(c.get('actor'), tenantId ? { tenantId } : undefined));
+  });
+
+  // K-74, A5 (#3471): the delivery broker's shadow comparison for one (tenant, app): per kind, the
+  // messages the drain delivered and the broker did not, the reverse, and both sides' latency, read
+  // from the broker in the app's serving deployment. Staff-only like `/meters`. Ids, types and times
+  // only. The deployment is the one an active, primary install of the app resolves to; a tenant with
+  // none has no broker to read (404).
+  app.get('/delivery-broker/comparison', async (c) => {
+    const q = z
+      .object({ tenantId: tenantIdSchema, vertical: z.string().min(1), cursor: z.string().optional() })
+      .parse({ tenantId: c.req.query('tenantId'), vertical: c.req.query('vertical'), cursor: c.req.query('cursor') || undefined });
+    const scopes = await c.var.admin.listScopes(c.get('actor'), { tenantId: q.tenantId, vertical: q.vertical, status: 'active' });
+    const install = scopes.find((s) => s.vertical === q.vertical && s.status === 'active' && isPrimaryScope(s));
+    if (!install) throw new ControlPlaneError(404, `tenant ${q.tenantId} has no active install of ${q.vertical}`);
+    const vertical = await verticalForScope(c, install);
+    if (!vertical) throw new ControlPlaneError(502, `no deployment resolves for vertical ${q.vertical}`);
+    return c.json(await vertical.deliveryComparison(q.tenantId, q.cursor));
   });
 
   // Storage, read on demand (#1524): one tenant's scope-database sizes and their sum.
@@ -11085,8 +11103,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // the version's recorded decision supplies it. The upload, the migration delta and the
     // serving record below all read this one set; the manifest's own `doClasses` would leave
     // the record a class short of the script, and the next serve re-declaring a live class.
-    const doClasses = deployedDoClasses(manifest.doClasses, manifest.platformSweeper);
     const serving = await admin.verticalServing(actor, slug);
+    // A5 (#3471): the broker as the version recorded it, and kept on a serving script that already
+    // has its class, so a backout to a version pushed before it never leaves a live class unexported.
+    // The class only forwards: with no broker registered by the bundle, nothing calls it.
+    const supplyBroker = manifest.platformBroker === true || (serving?.doClasses.includes(PLATFORM_BROKER_CLASS) ?? false);
+    const doClasses = deployedDoClasses(manifest.doClasses, manifest.platformSweeper, supplyBroker);
     const ref = serving?.ref ?? stableDeploymentRefFor(slug);
     // #1923: the serving upload is the other door a script name is minted through.
     const collision = platformScriptCollision(slug) ?? (PLATFORM_SCRIPT_NAMES.has(ref) ? ref : null);
@@ -11151,6 +11173,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         // promote or a backout cannot refuse a version that was accepted. A version pushed
         // before the record existed has none and keeps what it had: no platform sweeper.
         ...(manifest.platformSweeper ? { supplySweeper: true } : {}),
+        // A5 (#3471): the broker decision the push recorded, reused the same way; none before it.
+        ...(supplyBroker ? { supplyBroker: true } : {}),
         // #340/#578: the version's static files travel with it onto the serving script —
         // from the RETAINED manifest, with no bytes. The runtime's asset store dedupes
         // per SCRIPT (not namespace-wide — the #578 finding), so the serving script only
@@ -11962,6 +11986,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // while it is still a push; it can never become a promote or a backout that refuses.
     const sweeper = platformSweeperDecision(manifest, { entry: manifest.entry, modules });
     if ('refuse' in sweeper) return refuseStatus(c, 422, sweeper.refuse);
+    // K-74, A5 (#3471): the platform's delivery broker, decided and recorded the same way. Never a refusal.
+    const brokerSupply = platformBrokerDecision(manifest, { entry: manifest.entry, modules });
 
     // #2351: the migrations the bundle registers, read before anything is uploaded. Where the
     // manifest carries migrations they must be the registered ones, or the push is refused, and
@@ -12013,6 +12039,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           versionId: id,
           // #1902: the platform's scope sweeper, as decided above and recorded with the version.
           ...(sweeper.supply ? { supplySweeper: true } : {}),
+          ...(brokerSupply.supply ? { supplyBroker: true } : {}),
           // #340: the verified bytes go up with the bundle. The manifest's routing config
           // rides along untouched — it decides what the RUNTIME does with paths, and carries
           // no reach, so there is nothing in it for the sandbox contract to refuse.
@@ -12103,7 +12130,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         // Retained for the serving upload (#286): the archive script keeps the module
         // bytes, this keeps their shape (entry, compat, doClasses, bindings).
         // #1902: with the sweeper decision the push made, which no later upload re-makes.
-        manifestJson: JSON.stringify({ ...manifest, platformSweeper: sweeper.supply }),
+        manifestJson: JSON.stringify({ ...manifest, platformSweeper: sweeper.supply, platformBroker: brokerSupply.supply }),
       });
       return { wire };
     });

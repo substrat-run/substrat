@@ -1,4 +1,4 @@
-import { PERSONAS_PATH, SEED_WORLD_PATH, seededPersonas, subjectReadPage, z, type PersonasBody, type SeedWorldBody, type SeededPersona, type SubjectReadPage, type SubjectReadRequest } from '@substrat-run/contracts';
+import { DELIVERY_COMPARISON_PATH, PERSONAS_PATH, SEED_WORLD_PATH, seededPersonas, subjectReadPage, z, type PersonasBody, type SeedWorldBody, type SeededPersona, type SubjectReadPage, type SubjectReadRequest } from '@substrat-run/contracts';
 import type {
   EntityGrantShape,
   AttachmentRecord,
@@ -2531,6 +2531,16 @@ export class VerticalClient {
       throw new ControlPlaneError(502, `vertical answered scope-object-id without an object id for scope ${scopeId}`);
     }
     return answer.objectId;
+  }
+
+  /**
+   * K-74, A5 (#3471): one tenant's shadow comparison from this deployment's delivery broker: what the
+   * drain delivered against what the broker recorded, with latency. Ids, types and times only. A
+   * deployment with no broker answers 404, one whose broker records nothing 501; both throw.
+   */
+  async deliveryComparison(tenantId: TenantId, cursor?: string): Promise<unknown> {
+    const q = new URLSearchParams({ tenantId, ...(cursor ? { cursor } : {}) });
+    return this.getInternal<unknown>(`${DELIVERY_COMPARISON_PATH}?${q}`);
   }
 
   /** One `/internal/<route>?scopeId=` size read; a 200 without a non-negative integer throws. */

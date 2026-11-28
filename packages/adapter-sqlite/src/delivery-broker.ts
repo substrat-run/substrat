@@ -12,6 +12,11 @@
  * #3474: given `telemetry`, it reports what the Durable Object broker reports, through the same
  * kernel `BrokerTelemetry`: a point per receipt and delivery attempt, its state when that moves.
  *
+ * A5 (#3471): with `shadow`, it records every message owed under `SHADOW_RECEIVER` (ids and times,
+ * never a body) and answers `deliveryComparison` against each scope's witness (`witness`); with
+ * `live`, intents handed off live are also owed to that receiver. As on the Durable Object, which
+ * receivers a message is owed is the mode its handoff named.
+ *
  * Given a `relay` (#3469), it also hands events to other apps' brokers and takes theirs
  * (`acceptRelayed`), sends requests and pairs their replies: the kernel's `BrokerRelay`, in the same
  * database, registered as the subscription `RELAY_SUBSCRIPTION`. `deliverDue()` then runs the relay's
@@ -21,6 +26,13 @@ import Database from 'better-sqlite3';
 import {
   BrokerRelay,
   BrokerStore,
+  compareDeliveries,
+  LIVE_RECEIVER,
+  SHADOW_RECEIVER,
+  ShadowRecorder,
+  type DeliveryComparison,
+  type HandOffOptions,
+  type WitnessReader,
   BrokerTelemetry,
   type BrokerStateReport,
   type BrokerTelemetrySink,
@@ -68,6 +80,14 @@ export interface InProcessDeliveryBrokerOptions {
    * app's broker `no-broker`.
    */
   relay?: Omit<BrokerRelayOptions, 'now'> & { policy?: DeliveryPolicyInput };
+  /** A5: record every message owed under `SHADOW_RECEIVER`, and answer `deliveryComparison`. */
+  shadow?: boolean;
+  /** A5: the real receiver for intents handed off live (`LIVE_RECEIVER`). */
+  live?: { receiver: DeliveryReceiver; policy?: DeliveryPolicyInput };
+  /** A5: how the comparison reads a scope's witness (`SqliteScopeHost.deliveryWitness`). */
+  witness?: WitnessReader;
+  /** A5: the identity the comparison reports under. */
+  ids?: { tenantId: string; app: string };
 }
 
 /** One receiver of an in-process broker. */
@@ -84,8 +104,12 @@ export class InProcessDeliveryBroker implements DeliveryBroker {
   private readonly now: () => number;
   private readonly telemetry: BrokerTelemetry | null;
   private readonly relay: BrokerRelay | null;
+  private readonly windows: ShadowRecorder;
+  private readonly recorder: ShadowRecorder | null;
+  private readonly options: InProcessDeliveryBrokerOptions;
 
   constructor(options: InProcessDeliveryBrokerOptions = {}) {
+    this.options = options;
     this.db = new Database(options.file ?? ':memory:');
     this.now = options.now ?? Date.now;
     const sql = {
@@ -96,7 +120,11 @@ export class InProcessDeliveryBroker implements DeliveryBroker {
     const { policy: relayPolicy, ...relay } = options.relay ?? {};
     try {
       this.relay = options.relay ? new BrokerRelay(sql, { ...(relay as BrokerRelayOptions), now: this.now }) : null;
+      this.windows = new ShadowRecorder(sql);
+      this.recorder = options.shadow ? this.windows : null;
       const subscriptions: InProcessSubscription[] = [
+        ...(this.recorder ? [{ name: SHADOW_RECEIVER, receiver: this.recorder.receiver(this.now) }] : []),
+        ...(options.live ? [{ name: LIVE_RECEIVER, receiver: options.live.receiver, ...(options.live.policy ? { policy: options.live.policy } : {}) }] : []),
         ...(options.receiver ? [{ name: 'default', receiver: options.receiver, ...(options.policy ? { policy: options.policy } : {}) }] : []),
         ...(options.subscriptions ?? []),
         ...(this.relay ? [{ name: RELAY_SUBSCRIPTION, receiver: this.relay.receiver(), ...(relayPolicy ? { policy: relayPolicy } : {}) }] : []),
@@ -117,12 +145,23 @@ export class InProcessDeliveryBroker implements DeliveryBroker {
     this.telemetry = t ? new BrokerTelemetry(this.store, t.sink, { tenantId: t.tenantId, app: t.app }) : null;
   }
 
-  async handOff(messages: readonly BrokerMessage[]): Promise<HandOffAnswer> {
+  async handOff(messages: readonly BrokerMessage[], options: HandOffOptions = {}): Promise<HandOffAnswer> {
     const held = this.telemetry?.heldBefore(messages);
     const now = this.now();
-    const answer = this.store.accept(messages, now);
+    if (options.start) this.windows.start(options.start.tenantId, options.start.scopeId, options.start.after, now);
+    const answer = this.store.accept(messages, now, options);
     if (held !== undefined) this.telemetry!.received(messages, held, now);
     return answer;
+  }
+
+  /** A5: the shadow comparison. Null when it records nothing or reads no witness. */
+  async deliveryComparison(opts: { cursor?: string; graceMs?: number } = {}): Promise<DeliveryComparison | null> {
+    if (!this.recorder || !this.options.witness) return null;
+    return compareDeliveries(this.recorder, this.options.witness, this.options.ids ?? { tenantId: '', app: '' }, {
+      now: this.now(),
+      ...(opts.cursor ? { cursor: opts.cursor } : {}),
+      ...(opts.graceMs !== undefined ? { graceMs: opts.graceMs } : {}),
+    });
   }
 
   /** #3474: the broker's state now, as a staff read sees it. Null without telemetry. */
@@ -164,6 +203,7 @@ export class InProcessDeliveryBroker implements DeliveryBroker {
   private async pass(): Promise<DeliveryPass> {
     const pass = await runDeliveryPass(this.store, this.receivers, this.now, undefined, this.telemetry?.passObserver());
     const relayed = this.relay ? await this.relay.pass() : null;
+    this.recorder?.prune(this.now());
     this.telemetry?.settle(this.now());
     if (!relayed) return pass;
     // The store's wake read again: the relay's pass may have handed it new work (a local delivery

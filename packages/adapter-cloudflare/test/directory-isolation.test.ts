@@ -55,9 +55,12 @@ const SHARED_SCOPES = [
   'OWN_PARENT_SCOPE',
   'REMOVED_PEER_SCOPE',
   'SET_CHECK_SCOPE',
+  // #3471 (A5): scopes that hand off by mode, to the platform's broker wiring and to the supplied class (broker-shadow.test.ts).
+  'SHADOW_BROKER_SCOPE',
   'SPINE_DROP_SCOPE',
   'SPINE_PARENT_SCOPE',
   'SPINE_SHADOW_SCOPE',
+  'SUPPLIED_BROKER_SCOPE',
   // #3474: scopes that hand off to a broker with telemetry bound (delivery-broker-telemetry.test.ts) — the worker's own directory.
   'TELEMETRY_BROKER_SCOPE',
   'UNBROKERED_SCOPE',

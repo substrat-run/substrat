@@ -270,6 +270,8 @@ export {
   withPlatformEntry,
   platformEntrySkipReason,
   platformSweeperDecision,
+  platformBrokerDecision,
+  PLATFORM_BROKER_MODULE,
   PLATFORM_ENTRY_MODULE,
   PLATFORM_SWEEPER_MODULE,
 } from './platform-entry.js';

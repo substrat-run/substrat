@@ -1035,6 +1035,16 @@ import {
 import { canonicalInstant } from '@substrat-run/kernel';
 import { advanceMarks, handoffQueries, messagesOf, type DeliveryBroker, type HandoffMarks } from '@substrat-run/kernel';
 import {
+  intentStateOf,
+  intentStateQuery,
+  witnessesOf,
+  witnessQueries,
+  type DeliveryMode,
+  type DeliveryWitness,
+  type HandOffOptions,
+  type IntentState,
+} from '@substrat-run/kernel';
+import {
   MARKUP_INSERT_SQL,
   MARKUP_SELECT_FOR_TENANT_SQL,
   MARKUP_SELECT_SQL,
@@ -1478,6 +1488,12 @@ export interface SqliteScopeHostOptions {
    * knows which broker to resolve. Omitted, nothing is reported.
    */
   brokerTelemetry?: { sink: BrokerTelemetrySink; appOf: (ids: { tenantId: TenantId; scopeId: ScopeId }) => string };
+  /**
+   * A5 (#3471): `always` (the default, and A1–A4's behaviour) hands off every commit naming no
+   * mode, so the broker owes every receiver. `by-mode` hands off only while the scope's mode is
+   * shadow or live (`applyDeliveryMode`), as a hosted scope does under its control plane.
+   */
+  deliveryHandoff?: 'always' | 'by-mode';
 }
 
 /**
@@ -2649,6 +2665,9 @@ export class SqliteScopeHost implements ScopeHost {
   private readonly brokerTelemetry: SqliteScopeHostOptions['brokerTelemetry'] | null;
   /** K-74: each scope's handoff marks, a cache of what its broker holds (`DeliveryBroker.marks`). */
   private readonly handoffMarks = new Map<string, HandoffMarks>();
+  /** A5: `deliveryHandoff`, and each scope's mode with its window start (in memory, as the marks are). */
+  private readonly deliveryHandoff: 'always' | 'by-mode';
+  private readonly deliveryModes = new Map<string, { mode: 'shadow' | 'live'; start: HandoffMarks; startPending: boolean }>();
   private readonly migrationsDigest: string | undefined;
   /** #1746: where `ctx.log` lines go — the console unless a caller (a test) says otherwise. */
   private readonly logSink: ModuleLogSink;
@@ -2673,6 +2692,7 @@ export class SqliteScopeHost implements ScopeHost {
     this.clock = options.clock ?? (() => instant.parse(new Date().toISOString()));
     this.versionId = options.versionId ?? null;
     this.deliveryBroker = options.deliveryBroker ?? null;
+    this.deliveryHandoff = options.deliveryHandoff ?? 'always';
     this.brokerTelemetry = options.brokerTelemetry ?? null;
     this.migrationsDigest = options.migrationsDigest;
     this.permissions = options.permissions;
@@ -8456,6 +8476,12 @@ export class SqliteScopeHost implements ScopeHost {
     if (!this.deliveryBroker) return;
     const ids = { tenantId: rt.tenantId, scopeId: rt.scopeId };
     const key = `${rt.tenantId}/${rt.scopeId}`;
+    // A5 (#3471): under `by-mode`, only while the scope's mode is on, and under it.
+    const mode = this.deliveryModes.get(key);
+    if (this.deliveryHandoff === 'by-mode' && !mode) return;
+    const options: HandOffOptions = mode
+      ? { mode: mode.mode, ...(mode.startPending ? { start: { ...ids, after: mode.start } } : {}) }
+      : {};
     /** #3474: the round now with the broker, so a throw reports what it tried. */
     let inFlight: { sent: BrokerMessage[]; startedAt: number } | null = null;
     try {
@@ -8466,9 +8492,20 @@ export class SqliteScopeHost implements ScopeHost {
         const sent = handoffQueries(marks).flatMap((q) =>
           messagesOf(q.kind, rt.db.prepare(q.sql).all(...q.params) as Record<string, unknown>[], ids),
         );
-        if (sent.length === 0) break;
+        if (sent.length === 0) {
+          // A5: a window's start the broker has not acknowledged goes on its own.
+          if (options.start) {
+            await broker.handOff([], options);
+            if (mode) mode.startPending = false;
+          }
+          break;
+        }
         inFlight = { sent, startedAt: Date.now() };
-        const answer = await broker.handOff(sent);
+        const answer = await broker.handOff(sent, options);
+        if (options.start) {
+          if (mode) mode.startPending = false;
+          delete options.start;
+        }
         const next = advanceMarks(marks, sent, answer);
         this.reportHandoffRound(rt, inFlight, handoffOutcome(sent, answer));
         inFlight = null;
@@ -8503,6 +8540,54 @@ export class SqliteScopeHost implements ScopeHost {
     } catch (err) {
       console.error('substrat: delivery telemetry failed; the handoff continues', err);
     }
+  }
+
+  /**
+   * A5 (#3471): the delivery mode for one scope, as a hosted scope's control plane answers it. Going
+   * on from off seeds the handoff at what the scope holds now, so nothing committed while it was off
+   * is handed off, and a new comparison window starts there. Off stops the handoff. Only under
+   * `deliveryHandoff: 'by-mode'` does it decide what is handed off; it is recorded either way.
+   */
+  async applyDeliveryMode(tenantId: TenantId, scopeId: ScopeId, mode: DeliveryMode): Promise<void> {
+    const key = `${tenantId}/${scopeId}`;
+    const rt = await this.openActiveScope(tenantId, scopeId);
+    await rt.actor.enqueue(async () => {
+      const prior = this.deliveryModes.get(key);
+      if (mode === 'off') {
+        this.deliveryModes.delete(key);
+        return;
+      }
+      if (prior) {
+        prior.mode = mode;
+        return;
+      }
+      const newest = (sql: string) => (rt.db.prepare(sql).get() as { id: string } | undefined)?.id;
+      const seed: HandoffMarks = {};
+      const event = newest(`SELECT id FROM _substrat_outbox WHERE ${emittedHere()} ORDER BY id DESC LIMIT 1`);
+      const intent = newest(`SELECT id FROM _substrat_platform_requests WHERE ${emittedHere()} ORDER BY id DESC LIMIT 1`);
+      if (event) seed.event = event;
+      if (intent) seed.intent = intent;
+      const known = this.handoffMarks.get(key) ?? {};
+      this.handoffMarks.set(key, {
+        ...((known.event ?? '') > (seed.event ?? '') ? { event: known.event } : seed.event ? { event: seed.event } : {}),
+        ...((known.intent ?? '') > (seed.intent ?? '') ? { intent: known.intent } : seed.intent ? { intent: seed.intent } : {}),
+      });
+      this.deliveryModes.set(key, { mode, start: seed, startPending: true });
+      await this.handOffCommitted(rt);
+    });
+  }
+
+  /** A5: the drain's witness for the shadow comparison: this scope's own messages past `after` (`witnessQueries`). */
+  async deliveryWitness(tenantId: TenantId, scopeId: ScopeId, after: HandoffMarks, before: string, limit: number): Promise<DeliveryWitness[]> {
+    const rt = await this.openActiveScope(tenantId, scopeId);
+    return witnessQueries(after, before, limit).flatMap((q) => witnessesOf(q.kind, rt.db.prepare(q.sql).all(...q.params) as Record<string, unknown>[]));
+  }
+
+  /** A5: an intent's state, for a broker's live receiver. */
+  async intentDeliveryState(tenantId: TenantId, scopeId: ScopeId, id: string): Promise<IntentState> {
+    const rt = await this.openActiveScope(tenantId, scopeId);
+    const q = intentStateQuery(id);
+    return intentStateOf(rt.db.prepare(q.sql).all(...q.params) as { status?: unknown }[]);
   }
 
   /**
@@ -11766,7 +11851,7 @@ export class SqliteScopeHost implements ScopeHost {
         // K-74: with a broker bound, only what it has acknowledged may go. Its marks are read
         // before the turn, which cannot await; a mark read early is only ever lower than the
         // truth, so the prune keeps more, never less.
-        const handedOffThrough = this.deliveryBroker
+        const handedOffThrough = this.deliveryBroker && (this.deliveryHandoff === 'always' || this.deliveryModes.has(`${tenantId}/${scopeId}`))
           ? ((this.handoffMarks.get(`${tenantId}/${scopeId}`) ??
               (await this.deliveryBroker({ tenantId, scopeId }).marks(tenantId, scopeId).catch(() => ({})))) as HandoffMarks).event ?? null
           : undefined;

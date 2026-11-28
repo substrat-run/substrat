@@ -70,6 +70,11 @@ export type WakeOwner = 'scope' | 'pass';
 export interface WakeAnswer {
   platformRequests?: WakeOwner;
   events?: WakeOwner;
+  /**
+   * A5 (#3471): the delivery mode the control plane holds for this scope's tenant. Absent (a control
+   * plane from before it): unchanged.
+   */
+  broker?: 'off' | 'shadow' | 'live';
 }
 
 /** The body a scope's kick carries — the router kick's, with `events` and its source. */
@@ -266,10 +271,11 @@ export async function kickControlPlane(
     await res.body?.cancel();
     return null;
   }
-  const answer = (await res.json().catch(() => ({}))) as { wake?: { platformRequests?: unknown; events?: unknown } };
+  const answer = (await res.json().catch(() => ({}))) as { wake?: { platformRequests?: unknown; events?: unknown; broker?: unknown } };
   const ownerOf = (v: unknown): WakeOwner | undefined => (v === 'scope' || v === 'pass' ? v : undefined);
   const wake = answer.wake ?? {};
   const platformRequests = ownerOf(wake.platformRequests);
   const events = ownerOf(wake.events);
-  return { ...(platformRequests ? { platformRequests } : {}), ...(events ? { events } : {}) };
+  const broker = wake.broker === 'off' || wake.broker === 'shadow' || wake.broker === 'live' ? wake.broker : undefined;
+  return { ...(platformRequests ? { platformRequests } : {}), ...(events ? { events } : {}), ...(broker ? { broker } : {}) };
 }

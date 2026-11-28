@@ -60,6 +60,12 @@ export const INDEX_VALUE_EXPORTS = [
   'CARRIED_AWAY_KEY',
   // #3108: the guard a seeded preview's persona link is behind.
   'CLEAN_ROOM_COPY_SQL',
+  // #3471 (A5): how many messages per scope one comparison read pairs.
+  'COMPARISON_PER_SCOPE',
+  // #3471 (A5): how many differing ids a comparison names.
+  'COMPARISON_SAMPLE',
+  // #3471 (A5): how many scopes one comparison read covers.
+  'COMPARISON_SCOPES',
   // #2732: the live-connection key, owner included, as both adapters build it.
   'CONNECTIONS_LIVE_INDEX',
   'CONNECTOR_DISPATCH_REQUESTED_BY',
@@ -93,6 +99,10 @@ export const INDEX_VALUE_EXPORTS = [
   'DEFAULT_ATTACHMENT_TEXT_BOUNDS',
   'DEFAULT_SEARCH_LIMIT',
   'DELIVERY_ERROR_REDACTION_SQL',
+  // #3471 (A5): the env var a script without a control plane hands off with.
+  'DELIVERY_HANDOFF_ENV',
+  // #3471 (A5): off, shadow, live.
+  'DELIVERY_MODES',
   'DENIAL_WINDOW_QUERY',
   // RFC wire-signing §7: the capability record's directory table and its statements, shared by both adapters.
   'DEPLOYMENT_WIRE_AUTH_DDL',
@@ -153,6 +163,10 @@ export const INDEX_VALUE_EXPORTS = [
   'KEPT_COPY_REFUSAL',
   'KEPT_DIVERGENT_KEY',
   'LEGACY_SCOPE_ROWS_BACKFILL',
+  // #3471 (A5): the real receiver's subscription name.
+  'LIVE_RECEIVER',
+  // #3471 (A5): how long the live receiver looks after asking the drain.
+  'LIVE_SETTLE_WAITS_MS',
   'LOAD_STAMP_KEY',
   // #3316: the markup schedule's one write, its two reads, and the row both adapters store and list.
   'MARKUP_INSERT_SQL',
@@ -245,6 +259,12 @@ export const INDEX_VALUE_EXPORTS = [
   'SETTLED_COPY_STATES',
   'SETTLE_INTENT_SQL',
   'SETTLE_OUTCOME_SQL',
+  // #3471 (A5): how young a message is still in flight for the comparison.
+  'SHADOW_GRACE_MS',
+  // #3471 (A5): the recorder's subscription name.
+  'SHADOW_RECEIVER',
+  // #3471 (A5): how long a shadow record is kept.
+  'SHADOW_RETENTION_MS',
   'SHAPE_MARKER_INDEX_DDL',
   'SHAPE_MARKER_READS_PER_ROW',
   // #3313: the daily stale-scopes report, shared by both directories.
@@ -272,6 +292,8 @@ export const INDEX_VALUE_EXPORTS = [
   'SealedKeyUnavailableError',
   'SearchTermTooShort',
   'SecretBoxUnconfiguredError',
+  // #3471 (A5): the recorder and its comparison windows; both adapters' brokers.
+  'ShadowRecorder',
   'SortNotDeclared',
   'StateColumnLost',
   'StorageReadUnsupported',
@@ -430,6 +452,10 @@ export const INDEX_VALUE_EXPORTS = [
   'clearSwitchOwed',
   'closeVerticalOwnerRow',
   'collectPeers',
+  // #3471 (A5): the shadow comparison per (tenant, app); both adapters' brokers.
+  'compareDeliveries',
+  // #3471 (A5): one kind of the comparison, recorder against drain.
+  'compareKind',
   'condemnLicensedOrphanAttachments',
   'condemnOrphanAttachments',
   // K-68 (directory split), step 3a: the registry confirm, run by the Cloudflare registry object.
@@ -576,6 +602,10 @@ export const INDEX_VALUE_EXPORTS = [
   'installsReconciledNote',
   'installsReconciledOf',
   'intentPayloadCarriesSubject',
+  // #3471 (A5): an intent's state for the live receiver; both adapters' scopes.
+  'intentStateOf',
+  // #3471 (A5): the one read behind it.
+  'intentStateQuery',
   'invocationLine',
   'isActiveContentType',
   'isBindExportBreakRefusal',
@@ -583,6 +613,8 @@ export const INDEX_VALUE_EXPORTS = [
   'isConnectorRefusal',
   'isCopyLoad',
   'isCopyMarkInsert',
+  // #3471 (A5): a mode as the control plane answers it.
+  'isDeliveryMode',
   'isDeliveryRefusal',
   // #2349: which migration versions the set digest leaves out.
   'isDerivedMigrationVersion',
@@ -642,6 +674,8 @@ export const INDEX_VALUE_EXPORTS = [
   'listSystemSwitchRecords',
   'listVerticalOwnerRows',
   'listedPromoteRefusal',
+  // #3471 (A5): the real receiver for intents, both adapters' brokers.
+  'liveIntentReceiver',
   'liveStoreDriverApprovalIn',
   'loadDirectoryDump',
   // #2450: a staged load drops a copy's capability rows by table name, never holding them as an array.
@@ -813,6 +847,8 @@ export const INDEX_VALUE_EXPORTS = [
   'rebindRaceRefusal',
   'rebindReviewDigest',
   'rebindReviewRefusalOf',
+  // #3471 (A5): which receivers a message is owed by its handoff mode.
+  'receiversFor',
   'reconcileAttachmentText',
   'reconcileProgressOf',
   'recordAttachmentText',
@@ -1057,8 +1093,12 @@ export const INDEX_VALUE_EXPORTS = [
   // #2554: a tenant-filed failure whose text only staff read, for every writer, the hosts' included.
   'withheldOpsFailure',
   'withheldStaffFailure',
+  // #3471 (A5): a scope's witness reads; both adapters' scopes.
+  'witnessQueries',
   // #2365: a platform review upload witnesses the complete compressed source digest.
   'witnessedStream',
+  // #3471 (A5): the drain's witness rows as witnesses.
+  'witnessesOf',
   // RFC wire-signing §7: the capability record's write, which the adapters' recordWireAuth runs.
   'writeDeploymentWireAuth',
   'writeExplicitTupleIn',

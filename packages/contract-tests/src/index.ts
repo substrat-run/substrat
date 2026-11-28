@@ -44,6 +44,8 @@ export { timelineContractSuite } from './timeline-suite.js';
 export { concurrencyContractSuite } from './concurrency-suite.js';
 export { emittedReportContractSuite } from './emitted-suite.js';
 export { deliveryBrokerContractSuite, type DeliveryBrokerFixture } from './delivery-broker-suite.js';
+// #3471 (A5): the broker in shadow beside the drain, and the switch to it and back.
+export { brokerShadowContractSuite, type BrokerShadowFixture, type DriveHandler } from './broker-shadow-suite.js';
 export {
   deliveryPolicyContractSuite,
   POLICY_SUITE_SUBSCRIPTIONS,

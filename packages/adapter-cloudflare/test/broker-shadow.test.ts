@@ -1,0 +1,194 @@
+/**
+ * A5 (#3471) on the Durable Object: the shared shadow-and-switch suite through the platform's broker
+ * wiring (`ShadowDeliveryBrokerDO`, test/worker.ts), and what only this adapter has: the class the
+ * uploader supplies, forwarding to the broker the bundle's `defineScopeDO` registered, whose live
+ * receiver makes a real call to the control plane, and in shadow makes none; the mode as the wake's
+ * answer carries it; and, opt-in, what shadow costs in rows written per message.
+ */
+import { env, runInDurableObject } from 'cloudflare:test';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { PLATFORM_DELIVERY_BROKER_KEY, platformActorId, principalId, scopeId, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
+import { brokerShadowContractSuite, type DriveHandler } from '@substrat-run/contract-tests';
+import {
+  BrokerStore,
+  brokerName,
+  LIVE_RECEIVER,
+  messagesOf,
+  runDeliveryPass,
+  SHADOW_RECEIVER,
+  ShadowRecorder,
+  ulid,
+  type BrokerSql,
+  type DeliveryMode,
+} from '@substrat-run/kernel';
+import { kickControlPlane } from '../src/scope-wake.js';
+import { CloudflareScopeHost } from './test-host.js';
+import { brokerShadowTest, DELIVERY_BROKER_APP, SUPPLIED_CONTROL_PLANE_URL, type ShadowDeliveryBrokerDO, type SuppliedDeliveryBrokerDO } from './worker.js';
+
+declare const __PROBE_BROKER_SHADOW__: boolean;
+
+const brokerOf = (ns: DurableObjectNamespace, t: TenantId) => ns.get(ns.idFromName(brokerName(t, DELIVERY_BROKER_APP)));
+const scopeOf = (ns: DurableObjectNamespace, s: ScopeId) =>
+  ns.get(ns.idFromName(s)) as unknown as { applyDeliveryMode(t: TenantId, s: ScopeId, mode: DeliveryMode): Promise<void> };
+const recordedIn = (stub: DurableObjectStub) =>
+  runInDurableObject(stub, (_i, state) =>
+    (state.storage.sql.exec('SELECT message_id FROM broker_shadow_records ORDER BY message_id').toArray() as { message_id: string }[]).map(
+      (r) => r.message_id,
+    ),
+  );
+
+brokerShadowContractSuite('adapter-cloudflare', async () => {
+  const host = new CloudflareScopeHost({ scope: env.SHADOW_BROKER_SCOPE, controlPlane: env.CONTROL_PLANE });
+  let drive: DriveHandler = async () => 'not-live';
+  return {
+    host,
+    applyMode: (t, s, mode) => scopeOf(env.SHADOW_BROKER_SCOPE, s).applyDeliveryMode(t, s, mode),
+    // The pass, then the asks it made, answered outside the broker (test/worker.ts says why).
+    deliverDue: async (t) => {
+      await runInDurableObject(brokerOf(env.SHADOW_DELIVERY_BROKER, t), (i) => (i as unknown as ShadowDeliveryBrokerDO).drive());
+      for (const ask of brokerShadowTest().asks.splice(0)) await drive(ask);
+    },
+    setDrive: (handler) => void (drive = handler),
+    recorded: (t) => recordedIn(brokerOf(env.SHADOW_DELIVERY_BROKER, t)),
+    comparison: (t) =>
+      (brokerOf(env.SHADOW_DELIVERY_BROKER, t) as unknown as { deliveryComparison(o: { graceMs: number }): Promise<never> }).deliveryComparison({
+        graceMs: 0,
+      }),
+    cleanup: async () => {},
+  };
+});
+
+describe('the supplied broker class (A5)', () => {
+  const staff = platformActorId.parse(ulid());
+  const alice = principalId.parse(ulid());
+  const host = new CloudflareScopeHost({ scope: env.SUPPLIED_BROKER_SCOPE, controlPlane: env.CONTROL_PLANE });
+  const realFetch = globalThis.fetch;
+  const asked: unknown[] = [];
+
+  const fresh = async () => {
+    const t = tenantId.parse(ulid());
+    const s = scopeId.parse(ulid());
+    await host.admin.createTenant(staff, { id: t, slug: `supplied-${t.slice(-6).toLowerCase()}`, name: 'Supplied' });
+    await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: DELIVERY_BROKER_APP });
+    await host.admin.activateScope(staff, t, s);
+    return { t, s };
+  };
+  const raise = async (t: TenantId, s: ScopeId) =>
+    (await host.getScope(alice, t, s)).invoke<string>('platform/request', { kind: 'provision-sibling', payload: { slug: 'cafe' } });
+  /** Every call to the control plane is answered here, as one that no longer holds the tenant live. */
+  const answerControlPlane = () =>
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      if (url.origin !== SUPPLIED_CONTROL_PLANE_URL) return realFetch(input, init);
+      asked.push(JSON.parse(String(init?.body ?? '{}')));
+      return Response.json({ broker: 'declined' });
+    });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    asked.length = 0;
+  });
+
+  it('forwards to the broker this bundle registered; in shadow it calls nothing outside, live it asks the control plane', async () => {
+    answerControlPlane();
+    const { t, s } = await fresh();
+    const broker = brokerOf(env.SUPPLIED_DELIVERY_BROKER, t);
+    await scopeOf(env.SUPPLIED_BROKER_SCOPE, s).applyDeliveryMode(t, s, 'shadow');
+    const shadowed = await raise(t, s);
+    await runInDurableObject(broker, (i) => (i as unknown as SuppliedDeliveryBrokerDO).drive());
+    expect(await recordedIn(broker)).toEqual([shadowed]);
+    expect(asked).toEqual([]);
+
+    await scopeOf(env.SUPPLIED_BROKER_SCOPE, s).applyDeliveryMode(t, s, 'live');
+    const owned = await raise(t, s);
+    await runInDurableObject(broker, (i) => (i as unknown as SuppliedDeliveryBrokerDO).drive());
+    expect(asked).toEqual([{ tenantId: t, scopeId: s, platformRequests: true, events: false, broker: true }]);
+    expect(await recordedIn(broker)).toEqual([shadowed, owned].sort());
+    // Declined: handed back to the drain, and settled at the broker, so it is never asked twice.
+    await runInDurableObject(broker, (i) => (i as unknown as SuppliedDeliveryBrokerDO).drive());
+    expect(asked).toHaveLength(1);
+  });
+
+  it('says why when the bundle registered no broker, rather than holding anything', async () => {
+    const slot = globalThis as unknown as Record<symbol, unknown>;
+    const key = Symbol.for(PLATFORM_DELIVERY_BROKER_KEY);
+    const registered = slot[key];
+    delete slot[key];
+    try {
+      const stub = brokerOf(env.SUPPLIED_DELIVERY_BROKER, tenantId.parse(ulid())) as unknown as { marks(t: string, s: string): Promise<unknown> };
+      await expect(() => stub.marks('t', 's')).rejects.toThrow(/predates/);
+    } finally {
+      slot[key] = registered;
+    }
+  });
+});
+
+describe('the delivery mode on the wake answer (A5)', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it('reads the tenant’s mode off the control plane’s answer, and nothing it does not know', async () => {
+    const answers = [{ wake: { platformRequests: 'pass', broker: 'live' } }, { wake: { broker: 'everything' } }, { wake: {} }];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json(answers.shift()));
+    const kick = () =>
+      kickControlPlane(
+        { controlPlaneUrl: 'https://control-plane.mode.test', secret: 's' },
+        { tenantId: tenantId.parse(ulid()), scopeId: scopeId.parse(ulid()), platformRequests: true, events: false, source: 'scope' },
+      );
+    expect(await kick()).toEqual({ platformRequests: 'pass', broker: 'live' });
+    expect(await kick()).toEqual({});
+    expect(await kick()).toEqual({});
+  });
+});
+
+// Opt-in (`SUBSTRAT_PROBE_BROKER_SHADOW=1`): the rows the broker writes per message in shadow, on a real
+// Durable Object's SQLite, through the store's own statements: the handoff's accept (one message per
+// handoff, the worst case), the pass that records it, and the prunes past both retentions.
+it.runIf(__PROBE_BROKER_SHADOW__)('probe: rows written per message in shadow and live', async () => {
+  const N = 50;
+  const stub = env.SHADOW_DELIVERY_BROKER.get(env.SHADOW_DELIVERY_BROKER.idFromName(`probe-${ulid()}`));
+  const report = await runInDurableObject(stub, async (_i, state) => {
+    const counted = { rows: 0 };
+    const sql: BrokerSql = {
+      run: (q, ...p) => void (counted.rows += state.storage.sql.exec(q, ...p).rowsWritten),
+      all: <T>(q: string, ...p: unknown[]) => {
+        const c = state.storage.sql.exec(q, ...p);
+        const rows = c.toArray() as T[];
+        counted.rows += c.rowsWritten;
+        return rows;
+      },
+      transaction: <T>(fn: () => T) => state.storage.transactionSync(fn),
+    };
+    const measure = async (mode: 'shadow' | 'live', kind: 'event' | 'intent') => {
+      let now = Date.now();
+      const store = new BrokerStore(sql, { subscriptions: [{ name: SHADOW_RECEIVER }, { name: LIVE_RECEIVER }], now: () => now });
+      const recorder = new ShadowRecorder(sql);
+      const receivers = { [SHADOW_RECEIVER]: recorder.receiver(() => now), [LIVE_RECEIVER]: { deliver: async () => {} } };
+      const phase = { accept: 0, pass: 0, prune: 0 };
+      for (let i = 0; i < N; i++) {
+        const m = messagesOf(kind, [{ id: ulid(), type: 't', kind: 't', occurred_at: new Date(now).toISOString(), requested_at: new Date(now).toISOString() }], {
+          tenantId: 't',
+          scopeId: 's',
+        });
+        counted.rows = 0;
+        store.accept(m, now, { mode });
+        phase.accept += counted.rows;
+        counted.rows = 0;
+        await runDeliveryPass(store, receivers, () => now);
+        phase.pass += counted.rows;
+      }
+      now += 9 * 24 * 60 * 60_000;
+      counted.rows = 0;
+      store.prune(now);
+      recorder.prune(now);
+      phase.prune += counted.rows;
+      return { accept: phase.accept / N, pass: phase.pass / N, prune: phase.prune / N };
+    };
+    return {
+      shadowEvent: await measure('shadow', 'event'),
+      shadowIntent: await measure('shadow', 'intent'),
+      liveIntent: await measure('live', 'intent'),
+    };
+  });
+  console.log(JSON.stringify({ probe: 'broker-shadow-rows-per-message', N, ...report }));
+  expect(report.shadowEvent.accept).toBeGreaterThan(0);
+});

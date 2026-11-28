@@ -7,6 +7,9 @@ import { invocationLog } from '@substrat-run/vertical-host';
 import { createWfpUploader } from '../src/wfp.js';
 import type { VerticalBundle } from '../src/deploy.js';
 import {
+  PLATFORM_BROKER_BINDING,
+  PLATFORM_BROKER_CLASS,
+  PLATFORM_DELIVERY_BROKER_KEY,
   PLATFORM_SWEEPER_BINDING,
   PLATFORM_SWEEPER_CLASS,
   PLATFORM_SWEEPER_VAR,
@@ -18,12 +21,15 @@ import {
   SCOPE_SWEEP_HOST_KEY as VERTICAL_HOST_SWEEP_HOST_KEY,
 } from '@substrat-run/vertical-host';
 import { observeStoreCall } from '@substrat-run/kernel';
-import { PLATFORM_ENTRY_ALS_FALLBACK, PLATFORM_ENTRY_ALS_IMPORT } from '../src/platform-entry.generated.js';
+import { PLATFORM_BROKER_SOURCE, PLATFORM_ENTRY_ALS_FALLBACK, PLATFORM_ENTRY_ALS_IMPORT } from '../src/platform-entry.generated.js';
 import {
   ASYNC_LOCAL_STORAGE_FLAG,
+  deployedDoClasses,
+  PLATFORM_BROKER_MODULE,
   PLATFORM_ENTRY_MODULE,
   PLATFORM_SWEEPER_MODULE,
   platformEntryFlags,
+  platformBrokerDecision,
   platformEntrySkipReason,
   platformSweeperDecision,
   withPlatformEntry,
@@ -286,6 +292,55 @@ describe('the generated entry, run (#1893)', () => {
  * DECLARATION — `sweeperClasses`, or the conventional names when an older CLI sent none — and
  * never from the bundle's bytes; then carried out by every upload of the version as recorded.
  */
+describe('the platform supplies the delivery broker (K-74, A5)', () => {
+  const scope = { type: 'durable_object_namespace', name: 'SCOPE', class_name: 'ScopeDO' };
+  /** A vertical's module as a current adapter-cloudflare builds it: `defineScopeDO` registers its broker. */
+  const registers = js('worker.js', `globalThis[Symbol.for("${PLATFORM_DELIVERY_BROKER_KEY}")] ??= () => B; export default {}`);
+  const older = js('worker.js', 'export default {}');
+  const vertical = (extra: Partial<VerticalBundle> = {}) => ({ ...bundle([registers]), doClasses: ['ScopeDO'], bindings: [scope], ...extra });
+
+  it('spells the registry key one way, in contracts and in the supplied class that imports nothing', () => {
+    expect(PLATFORM_BROKER_SOURCE).toContain(JSON.stringify(PLATFORM_DELIVERY_BROKER_KEY));
+    expect(PLATFORM_BROKER_SOURCE).toContain(PLATFORM_BROKER_CLASS);
+  });
+
+  it('supplies it to a bundle whose kernel registers a broker, and to no other', () => {
+    expect(platformBrokerDecision({ bindings: [scope] }, bundle([registers]))).toEqual({ supply: true });
+    // An older kernel's scopes never hand off: a broker would be a class nobody calls.
+    expect(platformBrokerDecision({ bindings: [scope] }, bundle([older]))).toEqual({ supply: false });
+    // The key in a platform module of an archive read back is not the vertical's registration.
+    expect(platformBrokerDecision({ bindings: [scope] }, bundle([older, js(PLATFORM_BROKER_MODULE, PLATFORM_BROKER_SOURCE)]))).toEqual({ supply: false });
+    // A vertical that brings its own broker, under the name or the class, keeps it.
+    for (const own of [
+      { type: 'durable_object_namespace', name: PLATFORM_BROKER_BINDING, class_name: 'MyBroker' },
+      { type: 'durable_object_namespace', name: 'BROKER', class_name: PLATFORM_BROKER_CLASS },
+    ]) {
+      expect(platformBrokerDecision({ bindings: [scope, own] }, bundle([registers]))).toEqual({ supply: false });
+    }
+  });
+
+  it('adds the module, the re-export, the class and the binding when the version records it, beside the sweeper', () => {
+    const out = withPlatformEntry(vertical({ supplyBroker: true, supplySweeper: true }));
+    expect(out.modules.map((m) => m.name)).toEqual([PLATFORM_ENTRY_MODULE, PLATFORM_SWEEPER_MODULE, PLATFORM_BROKER_MODULE, 'worker.js']);
+    expect(textOf(out.modules[0]!)).toContain(`export { ${PLATFORM_BROKER_CLASS} } from "./${PLATFORM_BROKER_MODULE}"`);
+    expect(out.doClasses).toEqual(['ScopeDO', PLATFORM_SWEEPER_CLASS, PLATFORM_BROKER_CLASS]);
+    expect(out.doClasses).toEqual(deployedDoClasses(['ScopeDO'], true, true));
+    expect(out.bindings).toContainEqual({ type: 'durable_object_namespace', name: PLATFORM_BROKER_BINDING, class_name: PLATFORM_BROKER_CLASS });
+    // A re-served archive's broker module is replaced, never stacked.
+    const again = withPlatformEntry(vertical({ supplyBroker: true, modules: out.modules }));
+    expect(again.modules.map((m) => m.name)).toEqual([PLATFORM_ENTRY_MODULE, PLATFORM_BROKER_MODULE, 'worker.js']);
+  });
+
+  it('adds nothing for a version that records no broker, one pushed before the record included', () => {
+    for (const v of [vertical(), vertical({ supplyBroker: false })]) {
+      const out = withPlatformEntry(v);
+      expect(out.modules.map((m) => m.name)).toEqual([PLATFORM_ENTRY_MODULE, 'worker.js']);
+      expect(out.doClasses).toEqual(['ScopeDO']);
+      expect(out.bindings).toEqual([scope]);
+    }
+  });
+});
+
 describe('the platform supplies the scope sweeper (#1902)', () => {
   const scope = { type: 'durable_object_namespace', name: 'SCOPE', class_name: 'ScopeDO' };
   const ownSweeper = { type: 'durable_object_namespace', name: 'SWEEPER', class_name: 'SweeperDO' };

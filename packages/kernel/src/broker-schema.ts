@@ -202,6 +202,37 @@ export const BROKER_SCHEMA: readonly BrokerSchemaStep[] = [
       'CREATE INDEX broker_waits_resume ON broker_waits (resume_next_at) WHERE resume_next_at IS NOT NULL',
     ],
   },
+  {
+    by: '#3471 (A5): the mode a message was handed off under, the shadow recorder and its windows',
+    // `broker-shadow.ts`. Ids, types and times only: no table here holds a message's body.
+    statements: [
+      // 'shadow' | 'live', or NULL for a handoff that named no mode (every receiver, as A1–A4).
+      // Which receivers a held message is owed when receivers appear is read from it.
+      'ALTER TABLE broker_messages ADD COLUMN handoff_mode TEXT',
+      // One row per message the recorder got: the message row without its body, and when.
+      `CREATE TABLE broker_shadow_records (
+         message_id TEXT PRIMARY KEY,
+         kind TEXT NOT NULL,
+         tenant_id TEXT NOT NULL,
+         scope_id TEXT NOT NULL,
+         type TEXT NOT NULL,
+         committed_at TEXT NOT NULL,
+         received_at INTEGER NOT NULL,
+         recorded_at INTEGER NOT NULL
+       )`,
+      'CREATE INDEX broker_shadow_records_scope ON broker_shadow_records (scope_id, kind, message_id)',
+      'CREATE INDEX broker_shadow_records_age ON broker_shadow_records (recorded_at)',
+      // Where each scope's comparison window starts: the marks its handoff was seeded at.
+      `CREATE TABLE broker_shadow_starts (
+         tenant_id TEXT NOT NULL,
+         scope_id TEXT NOT NULL,
+         kind TEXT NOT NULL,
+         start_after TEXT NOT NULL,
+         started_at INTEGER NOT NULL,
+         PRIMARY KEY (tenant_id, scope_id, kind)
+       )`,
+    ],
+  },
 ];
 
 /** Run the steps a broker's database has not run yet, each in one transaction. */

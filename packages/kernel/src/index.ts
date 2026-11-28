@@ -766,6 +766,44 @@ export {
   traceIdOf,
 } from './broker-telemetry.js';
 export type { BrokerOutcome, BrokerPoint, BrokerStateReport, BrokerStep, BrokerTelemetrySink } from './broker-telemetry.js';
+// #3471 (A5): the broker in shadow beside the drain, the comparison, and the live switch.
+export {
+  COMPARISON_PER_SCOPE,
+  COMPARISON_SAMPLE,
+  COMPARISON_SCOPES,
+  compareDeliveries,
+  compareKind,
+  DELIVERY_HANDOFF_ENV,
+  DELIVERY_MODES,
+  intentStateOf,
+  intentStateQuery,
+  isDeliveryMode,
+  LIVE_RECEIVER,
+  LIVE_SETTLE_WAITS_MS,
+  liveIntentReceiver,
+  receiversFor,
+  SHADOW_GRACE_MS,
+  SHADOW_RECEIVER,
+  SHADOW_RETENTION_MS,
+  ShadowRecorder,
+  witnessesOf,
+  witnessQueries,
+} from './broker-shadow.js';
+export type {
+  DeliveryComparison,
+  DeliveryMode,
+  DeliveryWitness,
+  DriveAnswer,
+  HandOffOptions,
+  IntentState,
+  KindComparison,
+  LatencyStats,
+  LiveIntentReceiverDeps,
+  ShadowRecord,
+  ShadowScope,
+  UnreadScope,
+  WitnessReader,
+} from './broker-shadow.js';
 export { BROKER_WAIT_MAX_MS, BrokerRelay, exportOneVia, RELAY_SUBSCRIPTION } from './broker-relay.js';
 export type {
   BrokerRelayOptions,
