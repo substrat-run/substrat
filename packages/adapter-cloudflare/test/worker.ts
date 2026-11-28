@@ -35,13 +35,16 @@ import {
   listMod,
   spineDropMod,
   spineShadowMod,
+  POLICY_SUITE_SUBSCRIPTIONS,
+  POLICY_SUITE_TIMING,
+  type PolicySuiteDeliver,
 } from '@substrat-run/contract-tests';
 import { defineScopeDO, type ScopeDoEnv } from '../src/scope-do.js';
 import { CloudflareScopeHost } from './test-host.js';
 import { definePlatformSweeperDO } from '../src/platform-sweeper-do.js';
 import { defineScopeSweeperDO } from '../src/scope-sweeper-do.js';
 import { defineDeliveryBrokerDO } from '../src/delivery-broker-do.js';
-import type { BrokerMessage, HandOffAnswer } from '@substrat-run/kernel';
+import type { BrokerMessage, DeliveryPass, HandOffAnswer } from '@substrat-run/kernel';
 import { defineKickCoalescerDO } from '../src/kick-coalescer-do.js';
 import { defineConnectionSweepDO } from '../src/connection-sweep-do.js';
 import { defineCopyJobDO, type CopyJobDoRecord, type CopyJobStep } from '../src/copy-job-do.js';
@@ -453,6 +456,37 @@ export class TestDeliveryBrokerDO extends TestDeliveryBrokerBase {
 }
 /** A broker with no receiver, as A1 ships it: it holds what it accepts. */
 export const HoldingDeliveryBrokerDO = defineDeliveryBrokerDO();
+
+/**
+ * K-74 (A4): a broker with the policy suite's receivers and timing (delivery-policy.test.ts), on a
+ * clock the suite moves. The receivers call the suite's `deliver`, held in the isolate's state.
+ */
+export const DELIVERY_POLICY_TEST = Symbol.for('substrat.test.delivery-policy');
+export interface DeliveryPolicyTestState {
+  now: number;
+  deliver: PolicySuiteDeliver;
+}
+export const deliveryPolicyTest = (): DeliveryPolicyTestState =>
+  ((globalThis as Record<symbol, DeliveryPolicyTestState>)[DELIVERY_POLICY_TEST] ??= {
+    now: Date.parse('2026-11-28T10:00:00Z'),
+    deliver: async () => {},
+  });
+const PolicyDeliveryBrokerBase = defineDeliveryBrokerDO({
+  now: () => deliveryPolicyTest().now,
+  timing: POLICY_SUITE_TIMING,
+  subscriptions: POLICY_SUITE_SUBSCRIPTIONS.map((s) => ({
+    ...s,
+    receiver: () => ({ deliver: (m: BrokerMessage) => deliveryPolicyTest().deliver(s.name, m) }),
+  })),
+});
+export class PolicyDeliveryBrokerDO extends PolicyDeliveryBrokerBase {
+  /** The suite drives each pass (`drive`); an alarm armed on the suite's clock would race it. */
+  override async alarm(): Promise<void> {}
+  async drive(): Promise<DeliveryPass> {
+    // `runPass` is protected, which the class type `defineDeliveryBrokerDO` returns cannot carry.
+    return (this as unknown as { runPass(): Promise<DeliveryPass> }).runPass();
+  }
+}
 /** The app slug the broker scopes hand off under. */
 export const DELIVERY_BROKER_APP = 'broker-vertical';
 const BrokerScopeBase = defineScopeDO([], contractTestBareOps);

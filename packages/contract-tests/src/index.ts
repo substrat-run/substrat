@@ -44,6 +44,14 @@ export { timelineContractSuite } from './timeline-suite.js';
 export { concurrencyContractSuite } from './concurrency-suite.js';
 export { emittedReportContractSuite } from './emitted-suite.js';
 export { deliveryBrokerContractSuite, type DeliveryBrokerFixture } from './delivery-broker-suite.js';
+export {
+  deliveryPolicyContractSuite,
+  POLICY_SUITE_SUBSCRIPTIONS,
+  POLICY_SUITE_TIMING,
+  type DeliveryPolicyFixture,
+  type PolicyBroker,
+  type PolicySuiteDeliver,
+} from './delivery-policy-suite.js';
 export { moduleLogContractSuite } from './module-log-suite.js';
 export { verifiedEmailContractSuite } from './verified-email-suite.js';
 export { checkTallyContractSuite } from './check-tally-suite.js';

@@ -618,7 +618,7 @@ const deliveryKey = (d: { message: { id: string }; receiver: string }) => `${d.m
  * outcome, and say when the next is due. A receiver's throw is a failure of that delivery alone,
  * read by `classifyFailure`. The pass re-reads what is due as it goes, so the message behind a lane's
  * head goes in the same pass once the head landed, and a receiver that a failure paused (or a probe
- * that failed) is sent nothing more in it. At most `limit` attempts.
+ * that failed) is sent nothing more in it. At most `limit` attempts. It prunes first (`prune`).
  */
 export async function runDeliveryPass(
   store: BrokerStore,
@@ -630,6 +630,8 @@ export async function runDeliveryPass(
   let failed = 0;
   let deadLettered = 0;
   const tried: string[] = [];
+  // First, so a dead letter that expired releases its lane to this pass.
+  store.prune(now());
   while (tried.length < limit) {
     const batch = store.due(now(), limit - tried.length, tried);
     if (!batch.length) break;
@@ -647,6 +649,5 @@ export async function runDeliveryPass(
       }
     }
   }
-  store.prune(now());
   return { delivered, failed, deadLettered, nextAt: store.nextWakeAt() };
 }

@@ -25,6 +25,7 @@ import {
   type BrokerMessage,
   type BrokerTiming,
   type DeadLetter,
+  type DeliveryPass,
   type DeliveryPolicyInput,
   type DeliveryReceiver,
   type HandOffAnswer,
@@ -49,6 +50,8 @@ export interface DeliveryBrokerOptions<Env> {
   timing?: Partial<BrokerTiming>;
   /** The jitter's draw. Defaults to `Math.random`. */
   random?: () => number;
+  /** Epoch ms. Defaults to `Date.now`; a test script judges pauses and expiry on its own clock. */
+  now?: () => number;
 }
 
 /** The broker as a scope reaches it over RPC. */
@@ -74,6 +77,7 @@ export function defineDeliveryBrokerDO<Env = unknown>(options: DeliveryBrokerOpt
     ...(options.receiver ? [{ name: 'default', receiver: options.receiver, ...(options.policy ? { policy: options.policy } : {}) }] : []),
     ...(options.subscriptions ?? []),
   ];
+  const now = options.now ?? Date.now;
   return class DeliveryBrokerDO extends DurableObject<Env> implements DeliveryBrokerRpc, DeliveryBrokerDeadLetterRpc {
     private readonly store: BrokerStore;
     private readonly receivers: Record<string, DeliveryReceiver>;
@@ -97,7 +101,7 @@ export function defineDeliveryBrokerDO<Env = unknown>(options: DeliveryBrokerOpt
     }
 
     async handOff(messages: BrokerMessage[]): Promise<HandOffAnswer> {
-      const answer = this.store.accept(messages, Date.now());
+      const answer = this.store.accept(messages, now());
       await this.armFor();
       return answer;
     }
@@ -111,21 +115,27 @@ export function defineDeliveryBrokerDO<Env = unknown>(options: DeliveryBrokerOpt
     }
 
     async resend(messageId: string, receiver?: string): Promise<number> {
-      const moved = this.store.resend(messageId, receiver, Date.now());
+      const moved = this.store.resend(messageId, receiver, now());
       if (moved) await this.armFor();
       return moved;
     }
 
     async discard(messageId: string, receiver?: string): Promise<number> {
-      const settled = this.store.discard(messageId, receiver, Date.now());
+      const settled = this.store.discard(messageId, receiver, now());
       // A discarded head lets its lane move on: what waited behind it is due now.
       if (settled) await this.armFor();
       return settled;
     }
 
     async alarm(): Promise<void> {
-      await runDeliveryPass(this.store, this.receivers, Date.now);
+      await this.runPass();
+    }
+
+    /** One delivery pass, then the alarm re-armed for what it left. */
+    protected async runPass(): Promise<DeliveryPass> {
+      const pass = await runDeliveryPass(this.store, this.receivers, now);
       await this.armFor();
+      return pass;
     }
 
     /**
