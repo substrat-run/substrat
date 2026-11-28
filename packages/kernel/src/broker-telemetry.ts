@@ -286,13 +286,14 @@ export class BrokerTelemetry {
    */
   received(messages: readonly BrokerMessage[], heldBefore: ReadonlySet<string>, at: number, traceId: string | null = null): void {
     const groups = new Map<string, { scopeId: string; channel: BrokerMessageKind; n: number; dup: number; oldest: string }>();
-    let fresh = 0;
+    // Distinct ids: a batch repeating a new id stores one row.
+    const fresh = new Set<string>();
     for (const m of messages) {
       const key = `${m.scopeId}|${m.kind}`;
       const g = groups.get(key) ?? { scopeId: m.scopeId, channel: m.kind, n: 0, dup: 0, oldest: m.committedAt };
       g.n++;
       if (heldBefore.has(m.id)) g.dup++;
-      else fresh++;
+      else fresh.add(m.id);
       if (m.committedAt < g.oldest) g.oldest = m.committedAt;
       groups.set(key, g);
     }
@@ -314,8 +315,8 @@ export class BrokerTelemetry {
       this.settle(at);
       return;
     }
-    if (fresh > 0) {
-      this.known = { ...this.known, depth: this.known.depth + fresh, oldestAt: this.known.oldestAt ?? at };
+    if (fresh.size > 0) {
+      this.known = { ...this.known, depth: this.known.depth + fresh.size, oldestAt: this.known.oldestAt ?? at };
     }
     this.report(at);
   }

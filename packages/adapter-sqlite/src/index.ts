@@ -8496,11 +8496,16 @@ export class SqliteScopeHost implements ScopeHost {
     const t = this.brokerTelemetry;
     if (!t) return;
     const ids = { tenantId: rt.tenantId, scopeId: rt.scopeId };
-    reportHandoff(
-      t.sink,
-      { ...ids, app: t.appOf(ids) },
-      { ...round, outcome, at: Date.now(), traceId: traceIdOf(currentTraceparent()) },
-    );
+    // Telemetry never fails the handoff it follows: the harness's `appOf` may throw.
+    try {
+      reportHandoff(
+        t.sink,
+        { ...ids, app: t.appOf(ids) },
+        { ...round, outcome, at: Date.now(), traceId: traceIdOf(currentTraceparent()) },
+      );
+    } catch (err) {
+      console.error('substrat: delivery telemetry failed; the handoff continues', err);
+    }
   }
 
   /**

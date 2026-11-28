@@ -190,6 +190,12 @@ describe('BrokerTelemetry over a store (#3474)', () => {
       ['receipt', 2, 2],
     ]);
     expect(states.map((s) => s.depth)).toEqual([2]);
+    // A batch repeating a new id stores one row, and the depth in memory moves by one.
+    const repeated = [message(3), message(3)];
+    const held = telemetry.heldBefore(repeated);
+    store.accept(repeated, 1_000);
+    telemetry.received(repeated, held, 1_000);
+    expect(states.at(-1)?.depth).toBe(3);
     db.close();
   });
 
