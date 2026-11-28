@@ -7663,7 +7663,8 @@ export class SqliteScopeHost implements ScopeHost {
             await this.dispatch(rt, rt.invocationId);
             await this.dispatchExecutors(rt, rt.invocationId, executorOutcomes);
             // K-74: after the consumers and executors, whose own emits and intents count too.
-            await this.handOffCommitted(rt);
+            // #3474: the rows this call wrote carry its trace.
+            await this.handOffCommitted(rt, { invocationId: rt.invocationId ?? null, traceId: traceIdOf(currentTraceparent()) });
           }
           if (exportMark !== null && !replayed) {
             const q = exportedSinceQuery(exportTypes, exportMark);
@@ -8552,7 +8553,11 @@ export class SqliteScopeHost implements ScopeHost {
    * the dispatch does. Never throws: a handoff that fails is retried by the next commit, or by
    * `retryHandoffs`, and the broker drops what it already holds.
    */
-  private async handOffCommitted(rt: ScopeRuntime): Promise<void> {
+  private async handOffCommitted(
+    rt: ScopeRuntime,
+    /** #3474: the invocation whose commit this follows, and its trace: its own rows carry the trace. */
+    commit?: { invocationId: string | null; traceId: string | null },
+  ): Promise<void> {
     if (!this.deliveryBroker) return;
     const ids = { tenantId: rt.tenantId, scopeId: rt.scopeId };
     const key = `${rt.tenantId}/${rt.scopeId}`;
@@ -8570,7 +8575,7 @@ export class SqliteScopeHost implements ScopeHost {
       // A backlog larger than one batch follows in the next round; bounded, so a commit never spins.
       for (let round = 0; round < 20; round++) {
         const sent = handoffQueries(marks).flatMap((q) =>
-          messagesOf(q.kind, rt.db.prepare(q.sql).all(...q.params) as Record<string, unknown>[], ids),
+          messagesOf(q.kind, rt.db.prepare(q.sql).all(...q.params) as Record<string, unknown>[], ids, commit),
         );
         if (sent.length === 0) {
           // A5: a window's start the broker has not acknowledged goes on its own.

@@ -804,6 +804,9 @@ export type {
   UnreadScope,
   WitnessReader,
 } from './broker-shadow.js';
+// #3474: the broker's exact counts per day, and their shape in the lake.
+export { BROKER_COUNT_OUTCOMES, BROKER_COUNT_SHIP_MS, BROKER_LAKE_BINDING, brokerLakeRows } from './broker-counts.js';
+export type { BrokerCountDay, BrokerCountOutcome, BrokerLakeRow, BrokerLakeSink } from './broker-counts.js';
 export { BROKER_WAIT_MAX_MS, BrokerRelay, exportOneVia, RELAY_SUBSCRIPTION } from './broker-relay.js';
 export type {
   BrokerRelayOptions,

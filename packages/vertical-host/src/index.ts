@@ -1393,6 +1393,8 @@ export interface DeploymentBroker {
       messageId: string; receiver: string; kind: 'event' | 'intent'; type: string; tenantId: string; scopeId: string; committedAt: string;
       key: string | null; attempts: number; lastError: string | null; lastStatus: number | null;
       deadAt: number; expiresAt: number; resends: number; body?: string;
+      /** #3474: brokers from the trace step on carry these. */
+      traceId?: string | null; invocationId?: string | null;
     }[]
   >;
   resend?(messageId: string, receiver?: string): Promise<number>;
@@ -2783,6 +2785,8 @@ export function mountPlatformSurface<Env extends object>(
         deadAt: new Date(r.deadAt).toISOString(),
         expiresAt: new Date(r.expiresAt).toISOString(),
         resends: r.resends,
+        traceId: r.traceId ?? null,
+        invocationId: r.invocationId ?? null,
         ...(body.content ? { lastError: r.lastError, ...(r.body === undefined ? {} : { body: r.body }) } : {}),
       }));
     return externalJson(c, deadLetterView({ entries }, body.content));

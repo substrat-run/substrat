@@ -29,6 +29,11 @@
  * (`receiversFor`), so a message handed off in shadow is never sent to the real one.
  * `definePlatformDeliveryBrokerDO` (`delivery-broker-platform.ts`) is the hosted wiring of both.
  *
+ * #3474: it counts exactly what it receives, delivers, retries, dead-letters, and what a person
+ * resends or discards, per UTC day (the kernel's `broker-counts.ts`), and with `SUBSTRAT_BROKER_LAKE`
+ * bound it ships those counts to the lake at most every five minutes, from its alarm. `counts()`
+ * answers them to a staff read. Unbound, they are kept, bounded, and shipped nowhere.
+ *
  * Given a `relay` (#3469), the broker also hands events to other apps' brokers through the router
  * and takes theirs (`acceptRelayed`, which vertical-host's `/internal/broker-relay` door calls), sends
  * requests and pairs their replies: the kernel's `BrokerRelay`, over the same SQLite, registered as
@@ -51,6 +56,9 @@ import {
   type BrokerStateReport,
   RELAY_SUBSCRIPTION,
   runDeliveryPass,
+  BROKER_COUNT_SHIP_MS,
+  type BrokerCountDay,
+  type BrokerLakeSink,
   type BrokerErasure,
   type BrokerErasureTarget,
   type BrokerMessage,
@@ -68,6 +76,7 @@ import {
   type WaitRecord,
 } from '@substrat-run/kernel';
 import { analyticsBrokerSink, brokerIdsOf, brokerTelemetryDataset } from './broker-telemetry.js';
+import { brokerLakeStream, pipelineBrokerLakeSink } from './broker-lake.js';
 import { relayEnvelope, type RelayAnswer, type RelayEnvelope } from '@substrat-run/contracts';
 
 /** One receiver of the broker, made from the script's env. */
@@ -105,6 +114,11 @@ export interface DeliveryBrokerOptions<Env> {
   live?: { receiver: (env: Env) => DeliveryReceiver; policy?: DeliveryPolicyInput };
   /** A5: how the comparison reads a scope's own witness of what the drain did. Without it, nothing is compared. */
   witness?: (env: Env) => WitnessReader;
+  /**
+   * #3474: where the exact counts are shipped. Omitted, the `SUBSTRAT_BROKER_LAKE` Pipelines binding
+   * when the script binds one; null, nowhere. A test passes a recorder.
+   */
+  lake?: (env: Env) => BrokerLakeSink | null;
 }
 
 /** The broker as a scope reaches it over RPC. */
@@ -118,6 +132,8 @@ export interface DeliveryBrokerRpc {
   eraseSubject(target: BrokerErasureTarget): Promise<BrokerErasure>;
   /** A5 (#3471): the shadow comparison, for staff. Null when this broker records nothing. */
   deliveryComparison(opts?: { cursor?: string; graceMs?: number }): Promise<DeliveryComparison | null>;
+  /** #3474: the exact counts on or after `since` (a UTC day), for staff and billing reads. */
+  counts(since?: string): Promise<BrokerCountDay[]>;
 }
 
 /** The relay's half of the broker, as the receiving door and the app's host code reach it (#3469). */
@@ -156,6 +172,10 @@ export function defineDeliveryBrokerDO<Env = unknown>(options: DeliveryBrokerOpt
     private readonly windows: ShadowRecorder;
     private readonly recorder: ShadowRecorder | null;
     private readonly witness: WitnessReader | null;
+    private readonly lake: BrokerLakeSink | null;
+    private readonly app: string;
+    /** #3474: epoch ms before which no ship is tried again, after one that failed. In memory: a reset retries at once. */
+    private shipBlockedUntil = 0;
 
     constructor(ctx: DurableObjectState, env: Env) {
       super(ctx, env);
@@ -193,6 +213,31 @@ export function defineDeliveryBrokerDO<Env = unknown>(options: DeliveryBrokerOpt
       // #3474: points and state reports, only when the script binds the dataset.
       const dataset = brokerTelemetryDataset(env);
       this.telemetry = dataset ? new BrokerTelemetry(this.store, analyticsBrokerSink(dataset), brokerIdsOf(ctx.id.name)) : null;
+      this.app = brokerIdsOf(ctx.id.name).app;
+      if (options.lake) {
+        this.lake = options.lake(env);
+      } else {
+        const stream = brokerLakeStream(env);
+        this.lake = stream ? pipelineBrokerLakeSink(stream) : null;
+      }
+    }
+
+    async counts(since?: string): Promise<BrokerCountDay[]> {
+      return this.store.counts(since);
+    }
+
+    /** #3474: ship the counts the lake does not have, when a lake is bound and a ship is due. Never throws. */
+    private async shipCountsIfDue(): Promise<void> {
+      if (!this.lake) return;
+      const at = now();
+      const due = this.store.nextCountShipAt();
+      if (due === null || due > at || this.shipBlockedUntil > at) return;
+      try {
+        await this.store.shipCounts(this.lake, this.app, at);
+      } catch (err) {
+        this.shipBlockedUntil = at + BROKER_COUNT_SHIP_MS;
+        console.error('substrat: broker counts could not be shipped; the next ship retries them', err);
+      }
     }
 
     async handOff(messages: BrokerMessage[], options: HandOffOptions = {}): Promise<HandOffAnswer> {
@@ -262,6 +307,7 @@ export function defineDeliveryBrokerDO<Env = unknown>(options: DeliveryBrokerOpt
       if (this.relay) await this.relay.pass();
       this.recorder?.prune(now());
       this.telemetry?.settle(now());
+      await this.shipCountsIfDue();
       await this.armFor();
       return pass;
     }
@@ -305,9 +351,14 @@ export function defineDeliveryBrokerDO<Env = unknown>(options: DeliveryBrokerOpt
      * the broker holds nothing.
      */
     private async armFor(): Promise<void> {
-      const times = [this.store.nextWakeAt(), this.relay?.nextWakeAt() ?? null, this.recorder?.nextWakeAt() ?? null].filter(
-        (t): t is number => t !== null,
-      );
+      // #3474: a due ship of the counts wakes the broker too, but only with a lake to ship to.
+      const ship = this.lake ? this.store.nextCountShipAt() : null;
+      const times = [
+        this.store.nextWakeAt(),
+        this.relay?.nextWakeAt() ?? null,
+        this.recorder?.nextWakeAt() ?? null,
+        ship === null ? null : Math.max(ship, this.shipBlockedUntil),
+      ].filter((t): t is number => t !== null);
       const at = times.length ? Math.min(...times) : null;
       if (at === null) return;
       const current = await this.ctx.storage.getAlarm();

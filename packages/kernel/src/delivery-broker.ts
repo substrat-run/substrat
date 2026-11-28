@@ -27,6 +27,16 @@
  */
 import { migrateBrokerStore } from './broker-schema.js';
 import {
+  addBrokerCounts,
+  nextBrokerCountShipAt,
+  pruneBrokerCounts,
+  readBrokerCounts,
+  shipBrokerCounts,
+  type BrokerCountDay,
+  type BrokerCountOutcome,
+  type BrokerLakeSink,
+} from './broker-counts.js';
+import {
   eraseSubjectFromBroker,
   screenErasedSubjects,
   type BrokerErasure,
@@ -68,6 +78,14 @@ export interface BrokerMessage {
    * with one key are delivered one at a time, in id order. Absent: unordered everywhere.
    */
   key?: string;
+  /**
+   * #3474: the W3C trace id (#3386) of the request whose commit handed the message off, when the
+   * handoff ran inside it and the row is that invocation's own. Absent on a retried handoff for an
+   * earlier commit, and on an intent (its journal row names no invocation). Never decides anything.
+   */
+  traceId?: string;
+  /** #3474: the invocation that wrote the outbox row (`invocation_id`), which joins to its trace. */
+  invocationId?: string;
 }
 
 /** The broker's answer to a handoff: every id it now holds, a duplicate included. */
@@ -155,16 +173,28 @@ export function messagesOf(
   kind: BrokerMessageKind,
   rows: readonly Record<string, unknown>[],
   ids: { tenantId: string; scopeId: string },
+  /**
+   * #3474: the invocation whose commit this handoff follows, and the trace it ran under. A row that
+   * invocation wrote carries the trace; any other (a backlog from an earlier commit) does not, so a
+   * message is never stamped with a trace it was not committed under.
+   */
+  commit?: { invocationId: string | null; traceId: string | null },
 ): BrokerMessage[] {
-  return rows.map((row) => ({
-    id: String(row.id),
-    kind,
-    tenantId: ids.tenantId,
-    scopeId: ids.scopeId,
-    type: String(kind === 'event' ? row.type : row.kind),
-    body: JSON.stringify(row),
-    committedAt: String(kind === 'event' ? row.occurred_at : row.requested_at),
-  }));
+  return rows.map((row) => {
+    const invocation = typeof row.invocation_id === 'string' && row.invocation_id !== '' ? row.invocation_id : null;
+    const traced = commit?.traceId && invocation !== null && invocation === commit.invocationId ? commit.traceId : null;
+    return {
+      id: String(row.id),
+      kind,
+      tenantId: ids.tenantId,
+      scopeId: ids.scopeId,
+      type: String(kind === 'event' ? row.type : row.kind),
+      body: JSON.stringify(row),
+      committedAt: String(kind === 'event' ? row.occurred_at : row.requested_at),
+      ...(invocation === null ? {} : { invocationId: invocation }),
+      ...(traced === null ? {} : { traceId: traced }),
+    };
+  });
 }
 
 /**
@@ -239,6 +269,9 @@ export interface DeadLetter {
   deadAt: number;
   expiresAt: number;
   resends: number;
+  /** #3474: the trace and invocation the message was committed under, where known. Ids only. */
+  traceId: string | null;
+  invocationId: string | null;
   /** The message's row, only when content was asked for: the tenant's admin sees it, the platform does not. */
   body?: string;
 }
@@ -302,6 +335,8 @@ interface DueRow {
   body: string;
   committed_at: string;
   ordering_key: string | null;
+  trace_id: string | null;
+  invocation_id: string | null;
 }
 
 /** A delivery row joined with its message, as the message it carries. */
@@ -314,7 +349,12 @@ const messageOf = (r: DueRow): BrokerMessage => ({
   body: r.body,
   committedAt: r.committed_at,
   ...(r.ordering_key === null ? {} : { key: r.ordering_key }),
+  ...(r.trace_id == null ? {} : { traceId: r.trace_id }),
+  ...(r.invocation_id == null ? {} : { invocationId: r.invocation_id }),
 });
+
+/** The message columns a `DueRow` reads, from `broker_messages m`. */
+const MESSAGE_COLUMNS = 'm.kind, m.tenant_id, m.scope_id, m.type, m.body, m.committed_at, m.ordering_key, m.trace_id, m.invocation_id';
 
 /**
  * The broker's store (schema: `broker-schema.ts`). Each method is synchronous over `BrokerSql`, and
@@ -386,11 +426,14 @@ export class BrokerStore {
         const known = this.sql.all('SELECT 1 FROM broker_messages WHERE id = ?', m.id).length > 0;
         if (!known) {
           this.sql.run(
-            `INSERT INTO broker_messages (id, kind, tenant_id, scope_id, type, body, committed_at, received_at, ordering_key, handoff_mode)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            `INSERT INTO broker_messages
+               (id, kind, tenant_id, scope_id, type, body, committed_at, received_at, ordering_key, handoff_mode, trace_id, invocation_id)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             m.id, m.kind, m.tenantId, m.scopeId, m.type, m.body, m.committedAt, now, m.key ?? null, options.mode ?? null,
+            m.traceId ?? null, m.invocationId ?? null,
           );
           this.owe(m.id, m.key ?? null, now, receiversFor(options.mode, m.kind));
+          addBrokerCounts(this.sql, [{ tenantId: m.tenantId, scopeId: m.scopeId, channel: m.kind, receiver: '', outcome: 'received', n: 1 }], now);
         }
         this.sql.run(
           `INSERT INTO broker_marks (tenant_id, scope_id, kind, mark) VALUES (?, ?, ?, ?)
@@ -404,21 +447,11 @@ export class BrokerStore {
 
   /** #3484: one message as the store holds it now, or null when it holds none by that id. */
   current(id: string): BrokerMessage | null {
-    const r = this.sql.all<{
-      id: string; kind: BrokerMessageKind; tenant_id: string; scope_id: string; type: string; body: string;
-      committed_at: string; ordering_key: string | null;
-    }>('SELECT id, kind, tenant_id, scope_id, type, body, committed_at, ordering_key FROM broker_messages WHERE id = ?', id)[0];
-    if (!r) return null;
-    return {
-      id: r.id,
-      kind: r.kind,
-      tenantId: r.tenant_id,
-      scopeId: r.scope_id,
-      type: r.type,
-      body: r.body,
-      committedAt: r.committed_at,
-      ...(r.ordering_key === null ? {} : { key: r.ordering_key }),
-    };
+    const r = this.sql.all<DueRow>(
+      `SELECT m.id AS message_id, '' AS receiver, 0 AS attempts, ${MESSAGE_COLUMNS} FROM broker_messages m WHERE m.id = ?`,
+      id,
+    )[0];
+    return r ? messageOf(r) : null;
   }
 
   /** #3484: erase one subject from what this store holds, dead letters included, in one transaction. */
@@ -443,8 +476,7 @@ export class BrokerStore {
   due(now: number, limit = BROKER_DELIVERY_BATCH, skip: readonly string[] = []): DueDelivery[] {
     return this.sql
       .all<DueRow>(
-        `SELECT d.message_id, d.receiver, d.attempts,
-                m.kind, m.tenant_id, m.scope_id, m.type, m.body, m.committed_at, m.ordering_key
+        `SELECT d.message_id, d.receiver, d.attempts, ${MESSAGE_COLUMNS}
            FROM broker_deliveries d
            JOIN broker_messages m ON m.id = d.message_id
            LEFT JOIN broker_receivers r ON r.receiver = d.receiver
@@ -488,6 +520,7 @@ export class BrokerStore {
   /** A delivery landed: it settles, and the receiver's pause, if any, is over. */
   delivered(id: string, receiver: string, now: number): void {
     this.sql.transaction(() => {
+      this.count(id, receiver, 'delivered', "d.state = 'pending'", now);
       this.sql.run(
         `UPDATE broker_deliveries SET state = 'delivered', next_at = NULL, settled_at = ?, last_error = NULL, last_status = NULL
           WHERE message_id = ? AND receiver = ? AND state = 'pending'`,
@@ -541,6 +574,7 @@ export class BrokerStore {
       const attempts = row.attempts + 1;
       const policy = this.policies.get(receiver) ?? DEFAULT_DELIVERY_POLICY;
       if (failure.kind === 'fail' || attempts >= policy.attempts) {
+        this.count(id, receiver, 'dead', "d.state = 'pending'", now);
         this.sql.run(
           `UPDATE broker_deliveries SET state = 'dead', attempts = ?, next_at = NULL, dead_at = ?, last_error = ?, last_status = ?
             WHERE message_id = ? AND receiver = ?`,
@@ -548,6 +582,7 @@ export class BrokerStore {
         );
         return 'dead';
       }
+      this.count(id, receiver, 'retried', "d.state = 'pending'", now);
       this.sql.run(
         'UPDATE broker_deliveries SET attempts = ?, next_at = ?, last_error = ?, last_status = ? WHERE message_id = ? AND receiver = ?',
         attempts, now + backoffMs(policy, attempts, this.random), failure.error, status, id, receiver,
@@ -576,8 +611,7 @@ export class BrokerStore {
     const rows = this.sql.all<DueRow & {
       dead_at: number; last_error: string | null; last_status: number | null; resends: number;
     }>(
-      `SELECT d.message_id, d.receiver, d.attempts, d.dead_at, d.last_error, d.last_status, d.resends,
-              m.kind, m.tenant_id, m.scope_id, m.type, m.body, m.committed_at, m.ordering_key
+      `SELECT d.message_id, d.receiver, d.attempts, d.dead_at, d.last_error, d.last_status, d.resends, ${MESSAGE_COLUMNS}
          FROM broker_deliveries d JOIN broker_messages m ON m.id = d.message_id
         WHERE d.state = 'dead' AND d.dead_at > ? AND (? IS NULL OR d.receiver = ?)
         ORDER BY d.dead_at, d.message_id LIMIT ?`,
@@ -608,6 +642,8 @@ export class BrokerStore {
       deadAt: r.dead_at,
       expiresAt: r.dead_at + this.timing.deadLetterRetentionMs,
       resends: r.resends,
+      traceId: r.trace_id ?? null,
+      invocationId: r.invocation_id ?? null,
       ...(opts.content ? { body: bodies[i]!.body } : {}),
     }));
   }
@@ -620,6 +656,7 @@ export class BrokerStore {
    */
   resend(id: string, receiver: string | undefined, now: number): number {
     return this.settleDead(
+      'resent',
       `UPDATE broker_deliveries SET state = 'pending', attempts = 0, next_at = ?, dead_at = NULL, resends = resends + 1`,
       id,
       receiver,
@@ -629,17 +666,48 @@ export class BrokerStore {
 
   /** Discard a dead letter: it settles, and its lane moves on. Idempotent as `resend` is. */
   discard(id: string, receiver: string | undefined, now: number): number {
-    return this.settleDead(`UPDATE broker_deliveries SET state = 'discarded', settled_at = ?`, id, receiver, now);
+    return this.settleDead('discarded', `UPDATE broker_deliveries SET state = 'discarded', settled_at = ?`, id, receiver, now);
   }
 
-  private settleDead(update: string, id: string, receiver: string | undefined, now: number): number {
+  private settleDead(outcome: 'resent' | 'discarded', update: string, id: string, receiver: string | undefined, now: number): number {
     return this.sql.transaction(() => {
       const where = "WHERE message_id = ? AND state = 'dead' AND dead_at > ? AND (? IS NULL OR receiver = ?)";
       const args = [id, now - this.timing.deadLetterRetentionMs, receiver ?? null, receiver ?? null];
-      const n = this.sql.all<{ n: number }>(`SELECT COUNT(*) AS n FROM broker_deliveries ${where}`, ...args)[0];
+      const moved = this.sql.all<{ receiver: string }>(`SELECT receiver FROM broker_deliveries ${where}`, ...args);
+      for (const m of moved) this.count(id, m.receiver, outcome, "d.state = 'dead'", now);
       this.sql.run(`${update} ${where}`, now, ...args);
-      return Number(n?.n ?? 0);
+      return moved.length;
     });
+  }
+
+  /**
+   * #3474: count one decision about one delivery, in the transaction making it, when the delivery is
+   * in the state the decision moves it from (`guard`, over `broker_deliveries d`), so a decision that
+   * moves nothing counts nothing.
+   */
+  private count(id: string, receiver: string, outcome: BrokerCountOutcome, guard: string, now: number): void {
+    const rows = this.sql.all<{ tenant_id: string; scope_id: string; kind: BrokerMessageKind }>(
+      `SELECT m.tenant_id, m.scope_id, m.kind FROM broker_deliveries d JOIN broker_messages m ON m.id = d.message_id
+        WHERE d.message_id = ? AND d.receiver = ? AND ${guard}`,
+      id,
+      receiver,
+    );
+    addBrokerCounts(this.sql, rows.map((r) => ({ tenantId: r.tenant_id, scopeId: r.scope_id, channel: r.kind, receiver, outcome, n: 1 })), now);
+  }
+
+  /** #3474: the exact counts on or after `since` (a UTC day). */
+  counts(since?: string): BrokerCountDay[] {
+    return readBrokerCounts(this.sql, since);
+  }
+
+  /** #3474: ship one batch of the counts the lake does not have yet; a throwing sink marks nothing. */
+  shipCounts(sink: BrokerLakeSink, app: string, now: number): Promise<number> {
+    return shipBrokerCounts(this.sql, sink, app, now);
+  }
+
+  /** #3474: when the counts are next due to ship, or null when the lake has them all. */
+  nextCountShipAt(): number | null {
+    return nextBrokerCountShipAt(this.sql);
   }
 
   /**
@@ -679,6 +747,20 @@ export class BrokerStore {
    */
   prune(now: number): void {
     this.sql.transaction(() => {
+      // #3474: each dead letter expiring now is counted, per (scope, channel, receiver).
+      const expiring = this.sql.all<{ tenant_id: string; scope_id: string; kind: BrokerMessageKind; receiver: string; n: number }>(
+        `SELECT m.tenant_id, m.scope_id, m.kind, d.receiver, COUNT(*) AS n
+           FROM broker_deliveries d JOIN broker_messages m ON m.id = d.message_id
+          WHERE d.state = 'dead' AND d.dead_at <= ?
+          GROUP BY m.tenant_id, m.scope_id, m.kind, d.receiver`,
+        now - this.timing.deadLetterRetentionMs,
+      );
+      addBrokerCounts(
+        this.sql,
+        expiring.map((r) => ({ tenantId: r.tenant_id, scopeId: r.scope_id, channel: r.kind, receiver: r.receiver, outcome: 'expired', n: Number(r.n) })),
+        now,
+      );
+      pruneBrokerCounts(this.sql, now);
       this.sql.run(
         "UPDATE broker_deliveries SET state = 'expired', settled_at = dead_at WHERE state = 'dead' AND dead_at <= ?",
         now - this.timing.deadLetterRetentionMs,

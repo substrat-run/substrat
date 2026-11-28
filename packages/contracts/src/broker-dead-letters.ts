@@ -47,6 +47,9 @@ export const brokerDeadLetter = z
     /** When the broker drops it unless it is resent first. */
     expiresAt: instant,
     resends: z.number().int().nonnegative(),
+    /** The W3C trace id the message was committed under, and the invocation that wrote it, where known. Ids, not content. */
+    traceId: z.string().nullable().optional(),
+    invocationId: z.string().nullable().optional(),
     /** Content: the receiver's error text about the last attempt. The tenant's view only. */
     lastError: z.string().nullable().optional(),
     /** Content: the message's row, as JSON text. The tenant's view only. */

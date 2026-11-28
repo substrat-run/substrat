@@ -95,6 +95,19 @@ export function deliveryBrokerContractSuite(adapterName: string, makeFixture: ()
       expect(new Set(of(s).map((m) => m.id)).size).toBe(3);
     });
 
+    it('carries the invocation that wrote an event to its delivery, and none for an intent (#3474)', async () => {
+      const s = await freshScope();
+      const stub = await host.getScope(alice, t1, s);
+      const invocationId = ulid();
+      await stub.invoke('test/emit-event', {}, { invocationId });
+      await stub.invoke('platform/request', { kind: 'provision-sibling', payload: { slug: 'cafe' } });
+      await fixture.deliverDue(t1);
+      const event = of(s).find((m) => m.kind === 'event')!;
+      expect((JSON.parse(event.body) as { invocation_id: string | null }).invocation_id).toBe(invocationId);
+      expect(event.invocationId).toBe(invocationId);
+      expect(of(s).find((m) => m.kind === 'intent')!.invocationId).toBeUndefined();
+    });
+
     it('retries a refused handoff, and the message arrives once', async () => {
       const s = await freshScope();
       const stub = await host.getScope(alice, t1, s);

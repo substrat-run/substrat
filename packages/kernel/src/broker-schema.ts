@@ -233,6 +233,33 @@ export const BROKER_SCHEMA: readonly BrokerSchemaStep[] = [
        )`,
     ],
   },
+  {
+    by: '#3474: the trace a message was committed under, and the exact counts the lake keeps',
+    statements: [
+      // The W3C trace id (#3386) of the request whose commit handed the message off, when the
+      // handoff ran inside it, and the invocation that wrote the outbox row (#1525's
+      // correlation, which joins to the trace through the invocation's own line). Ids only.
+      'ALTER TABLE broker_messages ADD COLUMN trace_id TEXT',
+      'ALTER TABLE broker_messages ADD COLUMN invocation_id TEXT',
+      // Exact counts per UTC day (`broker-counts.ts`): `n` counted, `shipped_n` of it in the lake.
+      `CREATE TABLE broker_count_days (
+         day TEXT NOT NULL,
+         tenant_id TEXT NOT NULL,
+         scope_id TEXT NOT NULL,
+         channel TEXT NOT NULL,
+         -- '' for a count that is not about a receiver (received)
+         receiver TEXT NOT NULL,
+         -- received | delivered | retried | dead | resent | discarded | expired
+         outcome TEXT NOT NULL,
+         n INTEGER NOT NULL DEFAULT 0,
+         shipped_n INTEGER NOT NULL DEFAULT 0,
+         -- epoch ms the count last moved: when it is due to ship
+         updated_at INTEGER NOT NULL,
+         PRIMARY KEY (day, tenant_id, scope_id, channel, receiver, outcome)
+       )`,
+      'CREATE INDEX broker_count_days_unshipped ON broker_count_days (updated_at) WHERE n > shipped_n',
+    ],
+  },
 ];
 
 /** Run the steps a broker's database has not run yet, each in one transaction. */

@@ -44,6 +44,7 @@ export class SubstratDeliveryBrokerDO extends DurableObject {
   state(...args: unknown[]) { return this.#call('state', args); }
   eraseSubject(...args: unknown[]) { return this.#call('eraseSubject', args); }
   deliveryComparison(...args: unknown[]) { return this.#call('deliveryComparison', args); }
+  counts(...args: unknown[]) { return this.#call('counts', args); }
   deadLetters(...args: unknown[]) { return this.#call('deadLetters', args); }
   resend(...args: unknown[]) { return this.#call('resend', args); }
   discard(...args: unknown[]) { return this.#call('discard', args); }
