@@ -1,0 +1,13 @@
+// The spike's supervisor, uploaded to the spike's OWN dispatch namespace on a TEST account only.
+// Prebuilt by build.mjs, so wrangler uploads dist/ as is; the scope bundle travels as a Text module.
+{
+  "name": "substrat-spike-scope-facet-kernel",
+  "main": "dist/supervisor.js",
+  "no_bundle": true,
+  "compatibility_date": "2026-07-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "rules": [{ "type": "Text", "globs": ["**/*.txt"], "fallthrough": false }],
+  "durable_objects": { "bindings": [{ "name": "SUPERVISOR", "class_name": "Supervisor" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Supervisor"] }],
+  "worker_loaders": [{ "binding": "LOADER" }]
+}
