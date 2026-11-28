@@ -92,6 +92,8 @@ declare namespace Cloudflare {
     UNBROKERED_SCOPE: DurableObjectNamespace;
     TEST_DELIVERY_BROKER: DurableObjectNamespace;
     HOLDING_DELIVERY_BROKER: DurableObjectNamespace;
+    /** K-74 (A4): the broker the policy suite drives. */
+    POLICY_DELIVERY_BROKER: DurableObjectNamespace;
     /** #2498: a real R2 bucket for the streamed upload — attachment-stream.test.ts. */
     STREAM_BUCKET: R2Bucket;
   }
