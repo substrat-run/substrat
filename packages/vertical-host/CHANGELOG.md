@@ -1,5 +1,40 @@
 # @substrat-run/vertical-host
 
+## 0.217.0
+
+### Minor Changes
+
+- c4253aa: Broker to broker and request-reply (K-74, A3): a delivery broker given a `relay` hands each event it holds to every subscribing app's broker through the router, once per app, and takes theirs; each hop drops a repeat by message id. An event crosses only as the producer's own export read releases it (`exportOneVia`), and an app with no broker yet is a settled hop, not a retry.
+  A request records who waits for it and until when; its reply is paired once and handed to a resume target, and a reply at or after the deadline is refused and logged. `BrokerRelay`, `RELAY_SUBSCRIPTION`, `BROKER_WAIT_MAX_MS`; the relay's tables are step 4 of `BROKER_SCHEMA`, and a subject's erasure in the broker reaches the requests, replies and failure texts it keeps there, and screens what arrives after.
+  Contracts: `relayMessage`, `relayHandoff`, `relayEnvelope` (K-66's caller lines), `relayAnswer` and `BROKER_RELAY_PATH`, which the router may sign.
+  `InProcessDeliveryBroker` and `defineDeliveryBrokerDO` take `relay` and expose `acceptRelayed`, `request`, `reply`, `waitOf` and `relayHops`. vertical-host's `/internal/broker-relay` door takes a `deliveryBroker` dep, and answers 404 without one.
+  `brokerRelayContractSuite` and `createRelayTestNetwork`, run by both adapters. The platform entry is re-emitted for the new router-signed path.
+- 7dcef43: Speech-to-text calls are metered (#3321): `createModelHost(...).transcribe` runs a transcription on the Workers AI binding through AI Gateway and records one `ModelUsageLine` counting the audio bytes sent (`unit: 'audio-byte'`, `quantity`), priced from the new unit rate card at a stated bytes-per-second basis. The line and the model-usage ledger carry `unit` and `quantity`, NULL on token lines.
+
+### Patch Changes
+
+- 8565b2f: A model call through the Workers AI binding now passes AI Gateway (#3320). `bindingGatewayFor(provider, { attribution, env })` gives the binding's `gateway` option: the five attribution keys as metadata, the gateway `CLOUDFLARE_AI_GATEWAY_ID` names (the account's `default` gateway otherwise), and `collectLog: false`, so no prompt or answer is kept. The model host passes it on every binding call, so the call is counted per tenant, scope and vertical as an HTTP call is. A vertical picks it up by upgrading and re-pushing.
+- ee22045: A plugin whose master runs several instances in the tenant, with none bound, now answers 409 `conflict` naming the remedy (a tenant admin binds the instance) instead of 503 "retry", both for a person signing in and for a call made for a person (#3436). The person contract gains the refusal `master-conflict`.
+- Updated dependencies [8565b2f]
+- Updated dependencies [d818f4b]
+- Updated dependencies [c1f350b]
+- Updated dependencies [7e7e5af]
+- Updated dependencies [66c2875]
+- Updated dependencies [c4253aa]
+- Updated dependencies [ad88c1a]
+- Updated dependencies [d923f9b]
+- Updated dependencies [ee22045]
+- Updated dependencies [0516ad7]
+- Updated dependencies [5db4c15]
+- Updated dependencies [1c3b47f]
+- Updated dependencies [5f58671]
+- Updated dependencies [cc4a402]
+- Updated dependencies [7dcef43]
+  - @substrat-run/model-providers@0.6.0
+  - @substrat-run/kernel@0.217.0
+  - @substrat-run/contracts@0.215.0
+  - @substrat-run/vertical-auth@0.39.0
+
 ## 0.216.0
 
 ### Patch Changes
