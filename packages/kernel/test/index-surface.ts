@@ -41,7 +41,11 @@ export const INDEX_VALUE_EXPORTS = [
   'BROKER_TELEMETRY_BINDING',
   // K-74 (A4): the platform's pause, slow-down and retention for every receiver, production's values.
   'BROKER_TIMING',
+  // K-74 (#3469): the longest a request waits for its reply at the requesting broker.
+  'BROKER_WAIT_MAX_MS',
   'BUILD_USAGE_RETENTION_DAYS',
+  // K-74 (#3469): broker to broker and request-reply, one implementation both adapters' brokers run.
+  'BrokerRelay',
   // K-74: the broker's own tables and statements, shared so both adapters' brokers cannot drift.
   'BrokerStore',
   // #3474: a broker's reporter — a point per step, its state on change; both adapters' brokers.
@@ -215,6 +219,8 @@ export const INDEX_VALUE_EXPORTS = [
   'REGISTERED_MIGRATIONS',
   // K-68 (directory split), step 3a: the registry's ledger owner, which the Cloudflare adapter's objects check.
   'REGISTRY_OWNER',
+  // K-74 (#3469): the subscription a broker's relay delivers under, beside A4's receivers.
+  'RELAY_SUBSCRIPTION',
   'REQUEST_ROLLUP_DDL',
   'REQUEST_ROLLUP_LIMIT_DEFAULT',
   'REQUEST_ROLLUP_LIMIT_MAX',
@@ -515,6 +521,8 @@ export const INDEX_VALUE_EXPORTS = [
   'executorOutcomeOf',
   'exportBreakRefusal',
   'exportBreaksOf',
+  // K-74 (#3469): a broker relays an event only through the producer's own export read.
+  'exportOneVia',
   'exportReadPlan',
   'exportReadQuery',
   'exportedSinceQuery',

@@ -8,7 +8,16 @@ import { join } from 'node:path';
 import Database from 'better-sqlite3';
 import { afterAll, describe, expect, it } from 'vitest';
 import { platformActorId, principalId, scopeId, tenantId, type TenantId } from '@substrat-run/contracts';
-import { contractTestBareOps, deliveryBrokerContractSuite } from '@substrat-run/contract-tests';
+import {
+  brokerRelayContractSuite,
+  contractTestBareOps,
+  createRelayTestNetwork,
+  deliveryBrokerContractSuite,
+  RELAY_RECEIVER,
+  RELAY_SENDER,
+  RELAY_UNBROKERED,
+  type RelayBrokerHandle,
+} from '@substrat-run/contract-tests';
 import { DeliveryFailure, ulid, webCryptoSecretBox, type BrokerMessage, type DeliveryBroker } from '@substrat-run/kernel';
 import { InProcessDeliveryBroker, SqliteScopeHost } from '../src/index.js';
 
@@ -214,4 +223,39 @@ describe('the in-process broker (K-74)', () => {
     expect(await broker.deliverDue()).toEqual({ delivered: 0, failed: 0, deadLettered: 0, nextAt: null });
     broker.close();
   });
+});
+
+brokerRelayContractSuite('adapter-sqlite', async () => {
+  const network = createRelayTestNetwork();
+  const brokers = new Map<string, InProcessDeliveryBroker>();
+  for (const app of [RELAY_SENDER, RELAY_RECEIVER]) {
+    // Every retry due at once, the relay subscription's and the relay's own: the suite runs passes
+    // back to back, on its own clock.
+    const seams = network.seamsFor(app);
+    const broker = new InProcessDeliveryBroker({
+      now: seams.now,
+      relay: { ...seams, retryMs: [0], policy: { backoff: { initialMs: 0 }, jitter: 0 } },
+    });
+    brokers.set(app, broker);
+    network.attach(app, (envelope) => broker.acceptRelayed(envelope));
+  }
+  network.attach(RELAY_UNBROKERED, null);
+  const handle = (app: string): RelayBrokerHandle => {
+    const b = brokers.get(app)!;
+    return {
+      handOff: (m) => b.handOff(m),
+      request: (r) => b.request(r),
+      reply: (r) => b.reply(r),
+      waitOf: (id) => b.waitOf(id),
+      relayHops: (id) => b.relayHops(id),
+      pass: async () => void (await b.deliverDue()),
+    };
+  };
+  return {
+    network,
+    broker: handle,
+    cleanup: async () => {
+      for (const b of brokers.values()) b.close();
+    },
+  };
 });

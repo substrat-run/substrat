@@ -97,6 +97,8 @@ declare namespace Cloudflare {
     /** #3474: a scope and broker with broker telemetry bound to a recorder. */
     TELEMETRY_BROKER_SCOPE: DurableObjectNamespace;
     TELEMETRY_DELIVERY_BROKER: DurableObjectNamespace;
+    RELAY_SENDER_BROKER: DurableObjectNamespace;
+    RELAY_RECEIVER_BROKER: DurableObjectNamespace;
     /** #2498: a real R2 bucket for the streamed upload — attachment-stream.test.ts. */
     STREAM_BUCKET: R2Bucket;
   }

@@ -38,13 +38,18 @@ import {
   POLICY_SUITE_SUBSCRIPTIONS,
   POLICY_SUITE_TIMING,
   type PolicySuiteDeliver,
+  createRelayTestNetwork,
+  RELAY_RECEIVER,
+  RELAY_SENDER,
+  RELAY_UNBROKERED,
+  type RelayTestNetwork,
 } from '@substrat-run/contract-tests';
 import { defineScopeDO, type ScopeDoEnv } from '../src/scope-do.js';
 import { CloudflareScopeHost } from './test-host.js';
 import { definePlatformSweeperDO } from '../src/platform-sweeper-do.js';
 import { defineScopeSweeperDO } from '../src/scope-sweeper-do.js';
-import { defineDeliveryBrokerDO } from '../src/delivery-broker-do.js';
-import { DeliveryFailure, type BrokerErasure, type BrokerErasureTarget, type BrokerMessage, type DeliveryPass, type HandOffAnswer } from '@substrat-run/kernel';
+import { defineDeliveryBrokerDO, type DeliveryBrokerRelayRpc, type DeliveryBrokerRpc } from '../src/delivery-broker-do.js';
+import { brokerName, DeliveryFailure, type BrokerErasure, type BrokerErasureTarget, type BrokerMessage, type DeliveryPass, type HandOffAnswer } from '@substrat-run/kernel';
 import { defineKickCoalescerDO } from '../src/kick-coalescer-do.js';
 import { defineConnectionSweepDO } from '../src/connection-sweep-do.js';
 import { defineCopyJobDO, type CopyJobDoRecord, type CopyJobStep } from '../src/copy-job-do.js';
@@ -515,6 +520,48 @@ export class PolicyDeliveryBrokerDO extends PolicyDeliveryBrokerBase {
   override async alarm(): Promise<void> {}
   async drive(): Promise<DeliveryPass> {
     // `runPass` is protected, which the class type `defineDeliveryBrokerDO` returns cannot carry.
+    return (this as unknown as { runPass(): Promise<DeliveryPass> }).runPass();
+  }
+}
+/**
+ * K-74 (#3469): two brokers with a relay, the sending app's and the receiving app's, over the shared
+ * suite's router (`createRelayTestNetwork`), held in the isolate's state with its clock. The router
+ * reaches each broker by its binding, a fresh stub per call: a stub belongs to the request that made it.
+ */
+export const BROKER_RELAY_TEST = Symbol.for('substrat.test.broker-relay');
+export const brokerRelayTest = (): RelayTestNetwork =>
+  ((globalThis as Record<symbol, RelayTestNetwork>)[BROKER_RELAY_TEST] ??= createRelayTestNetwork());
+interface RelayBrokerEnv {
+  RELAY_SENDER_BROKER: DurableObjectNamespace;
+  RELAY_RECEIVER_BROKER: DurableObjectNamespace;
+}
+/** The relay broker of `app` in the suite's tenant, as the router addresses it. */
+export const relayBrokerStub = (ns: DurableObjectNamespace, app: string): DeliveryBrokerRelayRpc & DeliveryBrokerRpc =>
+  ns.get(ns.idFromName(brokerName(brokerRelayTest().tenantId, app))) as unknown as DeliveryBrokerRelayRpc & DeliveryBrokerRpc;
+const relayBrokerOf = (app: string) =>
+  defineDeliveryBrokerDO<RelayBrokerEnv>({
+    now: () => brokerRelayTest().now,
+    relay: (env) => {
+      const net = brokerRelayTest();
+      net.attach(RELAY_SENDER, (e) => relayBrokerStub(env.RELAY_SENDER_BROKER, RELAY_SENDER).acceptRelayed(e));
+      net.attach(RELAY_RECEIVER, (e) => relayBrokerStub(env.RELAY_RECEIVER_BROKER, RELAY_RECEIVER).acceptRelayed(e));
+      net.attach(RELAY_UNBROKERED, null);
+      // Every retry due at once: the suite runs passes back to back, on its own clock.
+      return { ...net.seamsFor(app), retryMs: [0], policy: { backoff: { initialMs: 0 }, jitter: 0 } };
+    },
+  });
+const RelaySenderBrokerBase = relayBrokerOf(RELAY_SENDER);
+const RelayReceiverBrokerBase = relayBrokerOf(RELAY_RECEIVER);
+export class RelaySenderBrokerDO extends RelaySenderBrokerBase {
+  /** The suite drives each pass (`drive`); an alarm armed on the suite's clock would race it. */
+  override async alarm(): Promise<void> {}
+  async drive(): Promise<DeliveryPass> {
+    return (this as unknown as { runPass(): Promise<DeliveryPass> }).runPass();
+  }
+}
+export class RelayReceiverBrokerDO extends RelayReceiverBrokerBase {
+  override async alarm(): Promise<void> {}
+  async drive(): Promise<DeliveryPass> {
     return (this as unknown as { runPass(): Promise<DeliveryPass> }).runPass();
   }
 }

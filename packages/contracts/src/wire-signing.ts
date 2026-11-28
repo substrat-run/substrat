@@ -919,11 +919,18 @@ const PEER_INVOKE_ENDPOINT: WireEndpoint = Object.freeze({ kind: 'call', issuers
 
 /**
  * The internal calls the router makes itself, so the router may sign them as well as the platform:
- * the peer invocation, and the connector call and probe (vertical-connectors.md §6.3). Spelled out
- * rather than imported from `vertical-connector.ts`, which would pull its schemas into every bundle
- * of this module; `wire-signing.test.ts` pins them to `CONNECTOR_CALL_PATH`/`CONNECTOR_PROBE_PATH`.
+ * the peer invocation, the connector call and probe (vertical-connectors.md §6.3), and a message one
+ * app's broker relays to another's (K-74, #3469). Spelled out rather than imported from
+ * `vertical-connector.ts` and `broker-relay.ts`, which would pull their schemas into every bundle of
+ * this module; `wire-signing.test.ts` pins them to `CONNECTOR_CALL_PATH`/`CONNECTOR_PROBE_PATH`/
+ * `BROKER_RELAY_PATH`.
  */
-const ROUTER_CALLS: readonly string[] = Object.freeze(['/internal/vertical-invoke', '/internal/connector-call', '/internal/connector-probe']);
+const ROUTER_CALLS: readonly string[] = Object.freeze([
+  '/internal/vertical-invoke',
+  '/internal/connector-call',
+  '/internal/connector-probe',
+  '/internal/broker-relay',
+]);
 
 /** Decode `path` with `decoder`, skipping any run of escapes it cannot decode: Hono's `tryDecode`. */
 function tryDecode(path: string, decoder: (text: string) => string): string {

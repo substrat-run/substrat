@@ -11,17 +11,25 @@
  *
  * #3474: given `telemetry`, it reports what the Durable Object broker reports, through the same
  * kernel `BrokerTelemetry`: a point per receipt and delivery attempt, its state when that moves.
+ *
+ * Given a `relay` (#3469), it also hands events to other apps' brokers and takes theirs
+ * (`acceptRelayed`), sends requests and pairs their replies: the kernel's `BrokerRelay`, in the same
+ * database, registered as the subscription `RELAY_SUBSCRIPTION`. `deliverDue()` then runs the relay's
+ * own pass after the delivery pass.
  */
 import Database from 'better-sqlite3';
 import {
+  BrokerRelay,
   BrokerStore,
   BrokerTelemetry,
   type BrokerStateReport,
   type BrokerTelemetrySink,
+  RELAY_SUBSCRIPTION,
   runDeliveryPass,
   type BrokerErasure,
   type BrokerErasureTarget,
   type BrokerMessage,
+  type BrokerRelayOptions,
   type BrokerTiming,
   type DeadLetter,
   type DeliveryBroker,
@@ -30,7 +38,12 @@ import {
   type DeliveryReceiver,
   type HandOffAnswer,
   type HandoffMarks,
+  type RelayHop,
+  type RelayReply,
+  type RelayRequest,
+  type WaitRecord,
 } from '@substrat-run/kernel';
+import { relayEnvelope, type RelayAnswer, type RelayEnvelope } from '@substrat-run/contracts';
 
 export interface InProcessDeliveryBrokerOptions {
   /** The database file; omitted, an in-memory database (lost with the process). */
@@ -49,6 +62,12 @@ export interface InProcessDeliveryBrokerOptions {
   now?: () => number;
   /** #3474: where its points and state reports go, and the (tenant, app) it is the broker of. */
   telemetry?: { sink: BrokerTelemetrySink; tenantId: string; app: string };
+  /**
+   * Broker to broker and request-reply (#3469): the router and the scope ends this broker relays
+   * through, and the relay subscription's policy. Omitted, it relays nothing and answers another
+   * app's broker `no-broker`.
+   */
+  relay?: Omit<BrokerRelayOptions, 'now'> & { policy?: DeliveryPolicyInput };
 }
 
 /** One receiver of an in-process broker. */
@@ -64,29 +83,31 @@ export class InProcessDeliveryBroker implements DeliveryBroker {
   private readonly receivers: Record<string, DeliveryReceiver>;
   private readonly now: () => number;
   private readonly telemetry: BrokerTelemetry | null;
+  private readonly relay: BrokerRelay | null;
 
   constructor(options: InProcessDeliveryBrokerOptions = {}) {
     this.db = new Database(options.file ?? ':memory:');
-    const subscriptions: InProcessSubscription[] = [
-      ...(options.receiver ? [{ name: 'default', receiver: options.receiver, ...(options.policy ? { policy: options.policy } : {}) }] : []),
-      ...(options.subscriptions ?? []),
-    ];
-    this.receivers = Object.fromEntries(subscriptions.map((s) => [s.name, s.receiver]));
     this.now = options.now ?? Date.now;
+    const sql = {
+      run: (q: string, ...params: unknown[]) => void this.db.prepare(q).run(...params),
+      all: <T>(q: string, ...params: unknown[]) => this.db.prepare(q).all(...params) as T[],
+      transaction: <T>(fn: () => T): T => this.db.transaction(fn)(),
+    };
+    const { policy: relayPolicy, ...relay } = options.relay ?? {};
     try {
-      this.store = new BrokerStore(
-        {
-          run: (sql, ...params) => void this.db.prepare(sql).run(...params),
-          all: <T>(sql: string, ...params: unknown[]) => this.db.prepare(sql).all(...params) as T[],
-          transaction: (fn) => this.db.transaction(fn)(),
-        },
-        {
-          subscriptions: subscriptions.map((s) => ({ name: s.name, ...(s.policy ? { policy: s.policy } : {}) })),
-          ...(options.timing ? { timing: options.timing } : {}),
-          ...(options.random ? { random: options.random } : {}),
-          now: this.now,
-        },
-      );
+      this.relay = options.relay ? new BrokerRelay(sql, { ...(relay as BrokerRelayOptions), now: this.now }) : null;
+      const subscriptions: InProcessSubscription[] = [
+        ...(options.receiver ? [{ name: 'default', receiver: options.receiver, ...(options.policy ? { policy: options.policy } : {}) }] : []),
+        ...(options.subscriptions ?? []),
+        ...(this.relay ? [{ name: RELAY_SUBSCRIPTION, receiver: this.relay.receiver(), ...(relayPolicy ? { policy: relayPolicy } : {}) }] : []),
+      ];
+      this.receivers = Object.fromEntries(subscriptions.map((s) => [s.name, s.receiver]));
+      this.store = new BrokerStore(sql, {
+        subscriptions: subscriptions.map((s) => ({ name: s.name, ...(s.policy ? { policy: s.policy } : {}) })),
+        ...(options.timing ? { timing: options.timing } : {}),
+        ...(options.random ? { random: options.random } : {}),
+        now: this.now,
+      });
     } catch (err) {
       // No broker is returned (two subscriptions share a name, a step failed), so nobody else can close it.
       this.db.close();
@@ -142,8 +163,43 @@ export class InProcessDeliveryBroker implements DeliveryBroker {
 
   private async pass(): Promise<DeliveryPass> {
     const pass = await runDeliveryPass(this.store, this.receivers, this.now, undefined, this.telemetry?.passObserver());
+    const relayed = this.relay ? await this.relay.pass() : null;
     this.telemetry?.settle(this.now());
-    return pass;
+    if (!relayed) return pass;
+    const at = [pass.nextAt, relayed.nextAt].filter((t): t is number => t !== null);
+    return { ...pass, nextAt: at.length ? Math.min(...at) : null };
+  }
+
+  // -- broker to broker (#3469) ----------------------------------------------------------------
+
+  private relayOrThrow(): BrokerRelay {
+    if (!this.relay) throw new Error('this broker relays nothing: it was given no relay');
+    return this.relay;
+  }
+
+  /** What another app's broker relayed here, as the router hands it. A broker with no relay has none. */
+  async acceptRelayed(envelope: RelayEnvelope): Promise<RelayAnswer> {
+    if (!this.relay) return { outcome: 'no-broker' };
+    return this.relay.accept(relayEnvelope.parse(envelope));
+  }
+
+  /** Send a request and record who waits for its reply, until its deadline. */
+  async request(req: RelayRequest): Promise<WaitRecord> {
+    return this.relayOrThrow().request(req);
+  }
+
+  /** Answer a request this app received. */
+  async reply(rep: RelayReply): Promise<void> {
+    this.relayOrThrow().reply(rep);
+  }
+
+  async waitOf(requestId: string): Promise<WaitRecord | null> {
+    return this.relayOrThrow().waitOf(requestId);
+  }
+
+  /** Where one event went: one row per subscribing app. */
+  async relayHops(messageId: string): Promise<RelayHop[]> {
+    return this.relayOrThrow().hops(messageId);
   }
 
   /** How many messages it holds that some receiver is still owed. */

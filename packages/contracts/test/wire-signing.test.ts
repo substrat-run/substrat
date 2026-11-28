@@ -69,6 +69,7 @@ import {
 import { FIELD_COVERAGE_HEADER, PARENT_REQUEST_ID_HEADER } from '../src/invocation-record.js';
 import { wireAuthRecord } from '../src/control-plane.js';
 import { CONNECTOR_CALL_PATH, CONNECTOR_PROBE_PATH } from '../src/vertical-connector.js';
+import { BROKER_RELAY_PATH } from '../src/broker-relay.js';
 
 interface Vector {
   readonly name: string;
@@ -1053,8 +1054,8 @@ describe('wireEndpoint: which envelope an endpoint accepts', () => {
     expect(wireEndpoint('/internal/vertical-invoke')).toEqual({ kind: 'call', issuers: ['platform', 'router'] });
   });
 
-  it('admits the router on the connector call and probe paths, spelled as vertical-connector.ts names them', () => {
-    for (const path of [CONNECTOR_CALL_PATH, CONNECTOR_PROBE_PATH]) {
+  it('admits the router on the connector call and probe paths and the broker relay, spelled as their modules name them', () => {
+    for (const path of [CONNECTOR_CALL_PATH, CONNECTOR_PROBE_PATH, BROKER_RELAY_PATH]) {
       expect(wireEndpoint(path)).toEqual({ kind: 'call', issuers: ['platform', 'router'] });
       expect(wireEndpoint(`${path}/`)).toEqual({ kind: 'call', issuers: ['platform'] });
     }

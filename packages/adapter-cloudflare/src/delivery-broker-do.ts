@@ -21,16 +21,26 @@
  * #3474: with `SUBSTRAT_BROKER_TELEMETRY` bound, it writes a data point at each receipt and delivery
  * attempt, and its state (depth, oldest age, paused receivers, dead letters) whenever that moves
  * (`BrokerTelemetry`, `broker-telemetry.ts`). `state()` answers the same report to a staff read.
+ *
+ * Given a `relay` (#3469), the broker also hands events to other apps' brokers through the router
+ * and takes theirs (`acceptRelayed`, which vertical-host's `/internal/broker-relay` door calls), sends
+ * requests and pairs their replies: the kernel's `BrokerRelay`, over the same SQLite, registered as
+ * the subscription `RELAY_SUBSCRIPTION`. The alarm runs its pass after the delivery pass. No
+ * deployment is given a relay yet: how a broker's call reaches the router under its own app's
+ * identity is the hosted half still to build.
  */
 import { DurableObject } from 'cloudflare:workers';
 import {
+  BrokerRelay,
   BrokerStore,
   BrokerTelemetry,
   type BrokerStateReport,
+  RELAY_SUBSCRIPTION,
   runDeliveryPass,
   type BrokerErasure,
   type BrokerErasureTarget,
   type BrokerMessage,
+  type BrokerRelayOptions,
   type BrokerTiming,
   type DeadLetter,
   type DeliveryPass,
@@ -38,8 +48,13 @@ import {
   type DeliveryReceiver,
   type HandOffAnswer,
   type HandoffMarks,
+  type RelayHop,
+  type RelayReply,
+  type RelayRequest,
+  type WaitRecord,
 } from '@substrat-run/kernel';
 import { analyticsBrokerSink, brokerIdsOf, brokerTelemetryDataset } from './broker-telemetry.js';
+import { relayEnvelope, type RelayAnswer, type RelayEnvelope } from '@substrat-run/contracts';
 
 /** One receiver of the broker, made from the script's env. */
 export interface DeliveryBrokerSubscription<Env> {
@@ -61,6 +76,12 @@ export interface DeliveryBrokerOptions<Env> {
   random?: () => number;
   /** Epoch ms. Defaults to `Date.now`; a test script judges pauses and expiry on its own clock. */
   now?: () => number;
+  /**
+   * Broker to broker and request-reply (#3469): the router and the scope ends this broker relays
+   * through, and the relay subscription's policy. Omitted, it relays nothing, and `acceptRelayed`
+   * answers `no-broker`, as a deployment without a broker does. The relay judges deadlines on `now`.
+   */
+  relay?: (env: Env) => Omit<BrokerRelayOptions, 'now'> & { policy?: DeliveryPolicyInput };
 }
 
 /** The broker as a scope reaches it over RPC. */
@@ -73,6 +94,15 @@ export interface DeliveryBrokerRpc {
   eraseSubject(target: BrokerErasureTarget): Promise<BrokerErasure>;
 }
 
+/** The relay's half of the broker, as the receiving door and the app's host code reach it (#3469). */
+export interface DeliveryBrokerRelayRpc {
+  acceptRelayed(envelope: RelayEnvelope): Promise<RelayAnswer>;
+  request(req: RelayRequest): Promise<WaitRecord>;
+  reply(rep: RelayReply): Promise<void>;
+  waitOf(requestId: string): Promise<WaitRecord | null>;
+  relayHops(messageId: string): Promise<RelayHop[]>;
+}
+
 /** The broker's dead letter, over RPC: read, resend, discard. */
 export interface DeliveryBrokerDeadLetterRpc {
   deadLetters(opts?: { receiver?: string; limit?: number; content?: boolean }): Promise<DeadLetter[]>;
@@ -83,7 +113,7 @@ export interface DeliveryBrokerDeadLetterRpc {
 export type DeliveryBrokerDOClass<Env> = new (
   ctx: DurableObjectState,
   env: Env,
-) => DurableObject<Env> & DeliveryBrokerRpc & DeliveryBrokerDeadLetterRpc & { alarm(): Promise<void> };
+) => DurableObject<Env> & DeliveryBrokerRpc & DeliveryBrokerDeadLetterRpc & DeliveryBrokerRelayRpc & { alarm(): Promise<void> };
 
 export function defineDeliveryBrokerDO<Env = unknown>(options: DeliveryBrokerOptions<Env> = {}): DeliveryBrokerDOClass<Env> {
   const subscriptions: DeliveryBrokerSubscription<Env>[] = [
@@ -91,23 +121,32 @@ export function defineDeliveryBrokerDO<Env = unknown>(options: DeliveryBrokerOpt
     ...(options.subscriptions ?? []),
   ];
   const now = options.now ?? Date.now;
-  return class DeliveryBrokerDO extends DurableObject<Env> implements DeliveryBrokerRpc, DeliveryBrokerDeadLetterRpc {
+  return class DeliveryBrokerDO extends DurableObject<Env> implements DeliveryBrokerRpc, DeliveryBrokerDeadLetterRpc, DeliveryBrokerRelayRpc {
     private readonly store: BrokerStore;
     private readonly receivers: Record<string, DeliveryReceiver>;
     private readonly telemetry: BrokerTelemetry | null;
+    private readonly relay: BrokerRelay | null;
 
     constructor(ctx: DurableObjectState, env: Env) {
       super(ctx, env);
-      this.receivers = Object.fromEntries(subscriptions.map((s) => [s.name, s.receiver(env)]));
       const sql = ctx.storage.sql;
+      const brokerSql = {
+        run: (q: string, ...params: unknown[]) => void sql.exec(q, ...params),
+        all: <T>(q: string, ...params: unknown[]) => sql.exec(q, ...params).toArray() as T[],
+        transaction: <T>(fn: () => T): T => ctx.storage.transactionSync(fn),
+      };
+      const relayed = options.relay ? options.relay(env) : null;
+      const { policy: relayPolicy, ...relayOptions } = relayed ?? {};
+      this.relay = relayed ? new BrokerRelay(brokerSql, { ...(relayOptions as BrokerRelayOptions), now }) : null;
+      const all: { name: string; receiver: DeliveryReceiver; policy?: DeliveryPolicyInput }[] = [
+        ...subscriptions.map((s) => ({ name: s.name, receiver: s.receiver(env), ...(s.policy ? { policy: s.policy } : {}) })),
+        ...(this.relay ? [{ name: RELAY_SUBSCRIPTION, receiver: this.relay.receiver(), ...(relayPolicy ? { policy: relayPolicy } : {}) }] : []),
+      ];
+      this.receivers = Object.fromEntries(all.map((s) => [s.name, s.receiver]));
       this.store = new BrokerStore(
+        brokerSql,
         {
-          run: (q, ...params) => void sql.exec(q, ...params),
-          all: <T>(q: string, ...params: unknown[]) => sql.exec(q, ...params).toArray() as T[],
-          transaction: (fn) => ctx.storage.transactionSync(fn),
-        },
-        {
-          subscriptions: subscriptions.map((s) => ({ name: s.name, ...(s.policy ? { policy: s.policy } : {}) })),
+          subscriptions: all.map((s) => ({ name: s.name, ...(s.policy ? { policy: s.policy } : {}) })),
           ...(options.timing ? { timing: options.timing } : {}),
           ...(options.random ? { random: options.random } : {}),
           now,
@@ -169,20 +208,56 @@ export function defineDeliveryBrokerDO<Env = unknown>(options: DeliveryBrokerOpt
       await this.runPass();
     }
 
-    /** One delivery pass, then the alarm re-armed for what it left. */
+    /** One delivery pass and, with a relay, the relay's pass, then the alarm re-armed for what they left. */
     protected async runPass(): Promise<DeliveryPass> {
       const pass = await runDeliveryPass(this.store, this.receivers, now, undefined, this.telemetry?.passObserver());
+      if (this.relay) await this.relay.pass();
       this.telemetry?.settle(now());
       await this.armFor();
       return pass;
     }
 
+    // -- broker to broker (#3469) --------------------------------------------------------------
+
+    private relayOrThrow(): BrokerRelay {
+      if (!this.relay) throw new Error('this broker relays nothing: it was given no relay');
+      return this.relay;
+    }
+
+    async acceptRelayed(envelope: RelayEnvelope): Promise<RelayAnswer> {
+      if (!this.relay) return { outcome: 'no-broker' };
+      const answer = this.relay.accept(relayEnvelope.parse(envelope));
+      await this.armFor();
+      return answer;
+    }
+
+    async request(req: RelayRequest): Promise<WaitRecord> {
+      const wait = this.relayOrThrow().request(req);
+      await this.armFor();
+      return wait;
+    }
+
+    async reply(rep: RelayReply): Promise<void> {
+      this.relayOrThrow().reply(rep);
+      await this.armFor();
+    }
+
+    async waitOf(requestId: string): Promise<WaitRecord | null> {
+      return this.relayOrThrow().waitOf(requestId);
+    }
+
+    async relayHops(messageId: string): Promise<RelayHop[]> {
+      return this.relayOrThrow().hops(messageId);
+    }
+
     /**
-     * The one alarm, moved only earlier: the next due delivery or the next row whose bound runs out
-     * (`BrokerStore.nextWakeAt`), and nothing when the broker holds nothing.
+     * The one alarm, moved only earlier: the next due delivery, relay item or deadline, or the next
+     * row whose bound runs out (`BrokerStore.nextWakeAt`, `BrokerRelay.nextWakeAt`), and nothing when
+     * the broker holds nothing.
      */
     private async armFor(): Promise<void> {
-      const at = this.store.nextWakeAt();
+      const times = [this.store.nextWakeAt(), this.relay?.nextWakeAt() ?? null].filter((t): t is number => t !== null);
+      const at = times.length ? Math.min(...times) : null;
       if (at === null) return;
       const current = await this.ctx.storage.getAlarm();
       if (current === null || current > at) await this.ctx.storage.setAlarm(at);

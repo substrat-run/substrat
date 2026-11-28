@@ -233,6 +233,11 @@ import {
   type SeededPersona,
   type SubjectReadPage,
   type SubjectReadRequest,
+  BROKER_RELAY_PATH,
+  relayAnswer,
+  relayEnvelope,
+  type RelayAnswer,
+  type RelayEnvelope,
 } from '@substrat-run/contracts';
 
 /**
@@ -1478,6 +1483,14 @@ export interface PlatformSurfaceDeps<Env> {
   connectors?: VerticalConnectors;
 
   /**
+   * K-74 (#3469): this deployment's delivery broker for a tenant, which takes what another app's
+   * broker relays here through the router (`/internal/broker-relay`). Omitted, or answering null,
+   * the door answers 404, which the router reads as `no-broker`: the sender settles it and the
+   * existing path still carries the message. No vertical passes one yet.
+   */
+  deliveryBroker?: (env: Env, tenantId: string) => { acceptRelayed(envelope: RelayEnvelope): Promise<RelayAnswer> } | null;
+
+  /**
    * The vertical's sample world (#3108), for a seeded preview: `/internal/seed-world` seats it and
    * `/internal/personas` lists who it offers. `workerDoor`'s `platform` supplies it when the worker
    * names its `world`. Omit ⇒ both routes answer 501.
@@ -2667,6 +2680,21 @@ export function mountPlatformSurface<Env extends object>(
   // person its token names, only once `delegatedPeer` verified it and admitted them, with the
   // token's scope as the kernel's ceiling, and only while the calling vertical passes the scope's
   // peer admission (declared, switched on); it never falls back to running as the peer.
+  // K-74 (#3469): a message another app's broker relayed here, through the router. The router wrote
+  // the caller from its dispatch and resolved this instance; a version 2 envelope the entry verified
+  // must name the same app and scope, or nothing is taken (K-66). With no broker, 404: `no-broker`.
+  app.post(BROKER_RELAY_PATH, async (c) => {
+    const envelope = relayEnvelope.parse(await c.req.json());
+    const signed = wireVerifiedCallerOf(c.req.raw);
+    if (signed && (signed.callerApp !== envelope.caller.app || signed.callerScope !== envelope.caller.scopeId || signed.actor !== 'app')) {
+      console.warn(JSON.stringify({ host: 'broker-relay-signed-caller-refused', tenantId: envelope.tenantId, caller: envelope.caller.app }));
+      throw substratError('forbidden', SIGNED_CALLER_REFUSED);
+    }
+    const broker = deps.deliveryBroker?.(c.env, envelope.tenantId) ?? null;
+    if (!broker) return refuseStatus(c, 404, 'this deployment runs no delivery broker (K-74)');
+    return externalJson(c, relayAnswer.parse(await broker.acceptRelayed(envelope)));
+  });
+
   app.post('/internal/vertical-invoke', async (c) => {
     const body = verticalInvokeBody.parse(await c.req.json());
     const host = deps.hostFor(c.env);

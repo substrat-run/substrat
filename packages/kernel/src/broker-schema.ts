@@ -123,6 +123,85 @@ export const BROKER_SCHEMA: readonly BrokerSchemaStep[] = [
        )`,
     ],
   },
+  {
+    by: '#3469 (A3): broker to broker, and request-reply',
+    // The relay's tables (`broker-relay.ts`). None is the store's, and the store reads none of them.
+    // - broker_relay_hops: the sending side of an event, one row per (message, receiving app). The
+    //   row with app = '' records that the subscribers were resolved, so a retry asks only when not.
+    // - broker_relay_outgoing: the requests and replies this broker originates (no outbox row has them).
+    // - broker_relay_inbox: what another app's broker relayed here, once per (calling app, id). A
+    //   reply settles as it arrives; refusal keeps why one was refused, so a repeat is answered alike.
+    // - broker_waits: who waits for which request, until when, and what they were handed.
+    statements: [
+      `CREATE TABLE broker_relay_hops (
+         message_id TEXT NOT NULL,
+         app TEXT NOT NULL,
+         -- owed | accepted | no-broker | refused | unexported
+         state TEXT NOT NULL,
+         attempts INTEGER NOT NULL DEFAULT 0,
+         last_error TEXT,
+         updated_at INTEGER NOT NULL,
+         PRIMARY KEY (message_id, app)
+       )`,
+      `CREATE TABLE broker_relay_outgoing (
+         id TEXT PRIMARY KEY,
+         kind TEXT NOT NULL,
+         tenant_id TEXT NOT NULL,
+         scope_id TEXT NOT NULL,
+         to_app TEXT NOT NULL,
+         type TEXT NOT NULL,
+         body TEXT NOT NULL,
+         committed_at TEXT NOT NULL,
+         request_id TEXT,
+         deadline INTEGER,
+         -- due | accepted | no-broker | refused | abandoned
+         state TEXT NOT NULL,
+         attempts INTEGER NOT NULL DEFAULT 0,
+         next_at INTEGER,
+         last_error TEXT,
+         created_at INTEGER NOT NULL,
+         settled_at INTEGER
+       )`,
+      'CREATE INDEX broker_relay_outgoing_due ON broker_relay_outgoing (next_at) WHERE next_at IS NOT NULL',
+      `CREATE TABLE broker_relay_inbox (
+         caller_app TEXT NOT NULL,
+         id TEXT NOT NULL,
+         kind TEXT NOT NULL,
+         -- the envelope as the router handed it, its message's body within: content erasure reaches
+         envelope_body TEXT NOT NULL,
+         received_at INTEGER NOT NULL,
+         attempts INTEGER NOT NULL DEFAULT 0,
+         -- epoch ms of the next delivery to the scope, NULL once settled
+         next_at INTEGER,
+         last_error TEXT,
+         refusal TEXT,
+         settled_at INTEGER,
+         PRIMARY KEY (caller_app, id)
+       )`,
+      'CREATE INDEX broker_relay_inbox_due ON broker_relay_inbox (next_at) WHERE next_at IS NOT NULL',
+      `CREATE TABLE broker_waits (
+         request_id TEXT PRIMARY KEY,
+         tenant_id TEXT NOT NULL,
+         scope_id TEXT NOT NULL,
+         to_app TEXT NOT NULL,
+         resume TEXT NOT NULL,
+         deadline INTEGER NOT NULL,
+         -- waiting | answered | expired
+         state TEXT NOT NULL,
+         reason TEXT,
+         reply_id TEXT,
+         -- the paired reply, its body within: content erasure reaches
+         reply_body TEXT,
+         settled_at INTEGER,
+         resume_attempts INTEGER NOT NULL DEFAULT 0,
+         resume_next_at INTEGER,
+         resume_error TEXT,
+         resumed_at INTEGER
+       )`,
+      `CREATE INDEX broker_waits_waiting ON broker_waits (deadline) WHERE state = 'waiting'`,
+      'CREATE INDEX broker_waits_resume ON broker_waits (resume_next_at) WHERE resume_next_at IS NOT NULL',
+    ],
+  },
 ];
 
 /** Run the steps a broker's database has not run yet, each in one transaction. */
