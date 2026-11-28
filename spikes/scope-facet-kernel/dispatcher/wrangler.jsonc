@@ -1,8 +1,0 @@
-// The spike's front door. Holds no token; the supervisor checks it.
-{
-  "name": "substrat-spike-scope-facet-kernel-dispatcher",
-  "main": "index.mjs",
-  "compatibility_date": "2026-07-01",
-  "workers_dev": true,
-  "dispatch_namespaces": [{ "binding": "DISPATCH", "namespace": "substrat-spike-scope-facet-kernel" }]
-}
