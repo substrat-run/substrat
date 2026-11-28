@@ -62,18 +62,24 @@ export class InProcessDeliveryBroker implements DeliveryBroker {
     ];
     this.receivers = Object.fromEntries(subscriptions.map((s) => [s.name, s.receiver]));
     this.now = options.now ?? Date.now;
-    this.store = new BrokerStore(
-      {
-        run: (sql, ...params) => void this.db.prepare(sql).run(...params),
-        all: <T>(sql: string, ...params: unknown[]) => this.db.prepare(sql).all(...params) as T[],
-        transaction: (fn) => this.db.transaction(fn)(),
-      },
-      {
-        subscriptions: subscriptions.map((s) => ({ name: s.name, ...(s.policy ? { policy: s.policy } : {}) })),
-        ...(options.timing ? { timing: options.timing } : {}),
-        ...(options.random ? { random: options.random } : {}),
-      },
-    );
+    try {
+      this.store = new BrokerStore(
+        {
+          run: (sql, ...params) => void this.db.prepare(sql).run(...params),
+          all: <T>(sql: string, ...params: unknown[]) => this.db.prepare(sql).all(...params) as T[],
+          transaction: (fn) => this.db.transaction(fn)(),
+        },
+        {
+          subscriptions: subscriptions.map((s) => ({ name: s.name, ...(s.policy ? { policy: s.policy } : {}) })),
+          ...(options.timing ? { timing: options.timing } : {}),
+          ...(options.random ? { random: options.random } : {}),
+        },
+      );
+    } catch (err) {
+      // No broker is returned (two subscriptions share a name, a step failed), so nobody else can close it.
+      this.db.close();
+      throw err;
+    }
   }
 
   async handOff(messages: readonly BrokerMessage[]): Promise<HandOffAnswer> {
