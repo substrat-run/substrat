@@ -97,7 +97,7 @@ export const COMPUTED_TARGETS = {
   'packages/kernel/src/module-erasure.ts': { sites: 2, reason: "an FTS5 'secure-delete' control row on a search index" },
   'packages/kernel/src/search-index.ts': { sites: 5, reason: 'FTS5 index control rows and the triggers that keep a search index in step' },
   'packages/adapter-cloudflare/src/control-plane-do.ts':
-    { sites: 1, reason: "a directory copy's snapshot (#2868): its own numbered row tables, in the control plane, which holds no scope's attachments" },
+    { sites: 4, reason: "a directory copy's snapshot (#2868) and a paged restore's stage (#3494): their own tables and numbered row tables, in the control plane, which holds no scope's attachments" },
   'packages/adapter-cloudflare/src/directory-mirror.ts':
     { sites: 5, reason: "K-68 step 3b: the dual-write's own outbox (appended by its triggers, re-queued by its flush) and its claims-due list, in the control plane, which holds no scope's attachments" },
   'packages/adapter-cloudflare/src/directory-mirror-apply.ts':
