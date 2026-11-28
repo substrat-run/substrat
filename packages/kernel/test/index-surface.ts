@@ -542,6 +542,8 @@ export const INDEX_VALUE_EXPORTS = [
   'guardSecrets',
   'guardSpine',
   'guardSqlLimits',
+  // #3474: a handoff round's outcome by what the broker acknowledged; both adapters' scopes.
+  'handoffOutcome',
   // K-74: the reads a scope's handoff makes past its marks; both adapters.
   'handoffQueries',
   // #3360: the keys a person could pass a check for, one helper so both adapters answer `heldPermissions` alike.

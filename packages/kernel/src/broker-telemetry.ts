@@ -29,7 +29,7 @@
  * and the receiver's breaker (`BrokerStore.paused`), after each attempt. A dead letter resent or
  * discarded moves the state, which the adapter settles after the call.
  */
-import type { BrokerMessage, BrokerMessageKind, BrokerStats, BrokerStore, DeliveryObserver } from './delivery-broker.js';
+import type { BrokerMessage, BrokerMessageKind, BrokerStats, BrokerStore, DeliveryObserver, HandOffAnswer } from './delivery-broker.js';
 
 /**
  * The Analytics Engine dataset binding the broker and the scopes that hand off to it write through.
@@ -223,6 +223,17 @@ const ageOf = (committedAt: string, at: number): number => {
 };
 
 /**
+ * A handoff round's outcome, by how many of the sent messages the broker acknowledged: all, some (the
+ * rest go again), or none. Not by whether the marks moved: they stop at the first unacknowledged id,
+ * so an answer acknowledging only later ids moves no mark and is still `partial`.
+ */
+export function handoffOutcome(sent: readonly BrokerMessage[], answer: HandOffAnswer): 'acked' | 'partial' | 'failed' {
+  const acked = new Set(answer.acked);
+  const n = sent.filter((m) => acked.has(m.id)).length;
+  return n === 0 ? 'failed' : n === sent.length ? 'acked' : 'partial';
+}
+
+/**
  * The scope's side: one point per handoff round, written where the scope calls its broker. A
  * failed round carries what it tried to send. Never throws.
  */
@@ -271,20 +282,21 @@ export class BrokerTelemetry {
     private readonly ids: { tenantId: string; app: string },
   ) {}
 
-  /** Before `accept`: which of the messages the store holds already. Empty when the read fails. */
-  heldBefore(messages: readonly BrokerMessage[]): Set<string> {
+  /** Before `accept`: which of the messages the store holds already, or null when the read failed (unknown). */
+  heldBefore(messages: readonly BrokerMessage[]): Set<string> | null {
     try {
       return this.store.held(messages.map((m) => m.id));
     } catch {
-      return new Set();
+      return null;
     }
   }
 
   /**
    * After `accept` committed: one receipt per (scope, channel) in the batch, and the state moved by
-   * the new messages in memory (read whole once, on the first receipt after a wake).
+   * the new messages in memory (read whole once, on the first receipt after a wake). With `heldBefore`
+   * unknown (its probe failed), the receipts count no duplicates and the state is read whole instead.
    */
-  received(messages: readonly BrokerMessage[], heldBefore: ReadonlySet<string>, at: number, traceId: string | null = null): void {
+  received(messages: readonly BrokerMessage[], heldBefore: ReadonlySet<string> | null, at: number, traceId: string | null = null): void {
     const groups = new Map<string, { scopeId: string; channel: BrokerMessageKind; n: number; dup: number; oldest: string }>();
     // Distinct ids: a batch repeating a new id stores one row.
     const fresh = new Set<string>();
@@ -292,7 +304,7 @@ export class BrokerTelemetry {
       const key = `${m.scopeId}|${m.kind}`;
       const g = groups.get(key) ?? { scopeId: m.scopeId, channel: m.kind, n: 0, dup: 0, oldest: m.committedAt };
       g.n++;
-      if (heldBefore.has(m.id)) g.dup++;
+      if (heldBefore?.has(m.id)) g.dup++;
       else fresh.add(m.id);
       if (m.committedAt < g.oldest) g.oldest = m.committedAt;
       groups.set(key, g);
@@ -311,7 +323,7 @@ export class BrokerTelemetry {
         ageMs: ageOf(g.oldest, at),
       });
     }
-    if (this.known === null) {
+    if (this.known === null || heldBefore === null) {
       this.settle(at);
       return;
     }
@@ -324,12 +336,21 @@ export class BrokerTelemetry {
   /**
    * What `runDeliveryPass` tells of each attempt, after the store recorded it: a delivery, a retry
    * (with the wait the store scheduled), a slow-down, or a dead letter; and a receiver's pause starting
-   * or ending, read off its breaker (one primary-key read per attempt). A pause already open when the
-   * object woke is reported as starting at its next failed probe.
+   * or ending, read off its breaker (one primary-key read per attempt). The pauses already open when
+   * the object woke are read once, when its first pass starts, so one that ends after a wake reports its end
+   * (with no length: when it began is not kept) and none is reported starting twice.
    */
   passObserver(): DeliveryObserver {
+    // Before the pass's first attempt, so a pause that attempt opens is not mistaken for one inherited.
+    if (!this.openLoaded) {
+      this.openLoaded = true;
+      for (const r of this.read(() => this.store.openReceivers(), [] as string[])) this.openSince.set(r, null);
+    }
     return {
       attempted: (d, outcome, startedAt, at) => {
+        // The store committed this outcome: the state in memory is stale until the next read whole
+        // (a receipt or `state()` while the pass awaits a receiver must not build on it).
+        this.known = null;
         const m = d.message;
         const timing = { durationMs: Math.max(0, at - startedAt), ageMs: ageOf(m.committedAt, at) };
         if (outcome === 'delivered') {
@@ -361,10 +382,19 @@ export class BrokerTelemetry {
       this.write({ ...EMPTY, step: 'pause-start', outcome: 'paused', ...this.ids, receiver });
     } else if (!paused && since !== undefined) {
       this.openSince.delete(receiver);
-      this.write({ ...EMPTY, step: 'pause-end', outcome: 'resumed', ...this.ids, receiver, durationMs: Math.max(0, at - since) });
+      this.write({
+        ...EMPTY,
+        step: 'pause-end',
+        outcome: 'resumed',
+        ...this.ids,
+        receiver,
+        durationMs: since === null ? 0 : Math.max(0, at - since),
+      });
     }
   }
-  private readonly openSince = new Map<string, number>();
+  /** Open pauses, by receiver: when this object saw each start, or null for one open before it woke. */
+  private readonly openSince = new Map<string, number | null>();
+  private openLoaded = false;
 
   private read<T>(fn: () => T, fallback: T): T {
     try {

@@ -119,7 +119,7 @@ export function defineDeliveryBrokerDO<Env = unknown>(options: DeliveryBrokerOpt
       const held = this.telemetry?.heldBefore(messages);
       const at = now();
       const answer = this.store.accept(messages, at);
-      if (held) this.telemetry!.received(messages, held, at);
+      if (held !== undefined) this.telemetry!.received(messages, held, at);
       await this.armFor();
       return answer;
     }

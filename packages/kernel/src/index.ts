@@ -759,6 +759,7 @@ export {
   BROKER_TELEMETRY_BINDING,
   BrokerTelemetry,
   brokerDataPoint,
+  handoffOutcome,
   reportHandoff,
   traceIdOf,
 } from './broker-telemetry.js';

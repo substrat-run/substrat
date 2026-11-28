@@ -6,7 +6,7 @@
  *
  * `writeDataPoint` is buffered by the runtime and never awaited; a throw drops the point.
  */
-import { BROKER_TELEMETRY_BINDING, brokerDataPoint, type BrokerMessage, type BrokerTelemetrySink, type HandOffAnswer } from '@substrat-run/kernel';
+import { BROKER_TELEMETRY_BINDING, brokerDataPoint, type BrokerTelemetrySink } from '@substrat-run/kernel';
 import type { AnalyticsEngineDatasetLike } from './connector-calls.js';
 
 /** The dataset an env binds for broker telemetry, or null. Read structurally: the env is the app's. */
@@ -31,8 +31,3 @@ export function brokerIdsOf(name: string | undefined): { tenantId: string; app: 
   return at > 0 ? { tenantId: name!.slice(0, at), app: name!.slice(at + 1) } : { tenantId: name ?? '', app: '' };
 }
 
-/** A round's outcome: every message acknowledged, or some (the rest go again). */
-export function handoffOutcome(sent: readonly BrokerMessage[], answer: HandOffAnswer): 'acked' | 'partial' {
-  const acked = new Set(answer.acked);
-  return sent.every((m) => acked.has(m.id)) ? 'acked' : 'partial';
-}

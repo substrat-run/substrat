@@ -20,6 +20,7 @@ import {
   BrokerStore,
   BrokerTelemetry,
   brokerDataPoint,
+  handoffOutcome,
   traceIdOf,
   type BrokerMessage,
   type BrokerPoint,
@@ -237,6 +238,8 @@ describe('BrokerTelemetry over a store (#3474)', () => {
       'state:changed', 'retry:scheduled', 'pause-start:paused', 'state:changed', 'delivery:delivered', 'pause-end:resumed', 'state:changed',
     ]);
     expect(got().find((p) => p['substrat.broker.step'] === 'pause-end')).toMatchObject({ 'substrat.broker.duration': 2_000, 'substrat.broker.receiver': 'default' });
+    // The retry waits for the pause, not its own zero backoff.
+    expect(got().find((p) => p['substrat.broker.step'] === 'retry')).toMatchObject({ 'substrat.broker.wait': 1_000 });
 
     written.length = 0;
     fail = true;
@@ -252,6 +255,57 @@ describe('BrokerTelemetry over a store (#3474)', () => {
     expect(got().at(-1)).toMatchObject({ 'substrat.broker.step': 'state', 'substrat.broker.dead_letters': 0, 'substrat.broker.queue.depth': 1 });
     expect(JSON.stringify(written)).not.toMatch(/zz-content-marker|thing\.happened|receiver down/);
     broker.close();
+  });
+
+  it('reports a pause that ends after a wake, and does not report it starting twice', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'substrat-broker-wake-'));
+    const file = join(dir, 'broker.db');
+    let fail = true;
+    const written: WrittenDataPoint[] = [];
+    const open = (now: number) =>
+      new InProcessDeliveryBroker({
+        file,
+        now: () => now,
+        receiver: {
+          async deliver() {
+            if (fail) throw new Error('receiver down');
+          },
+        },
+        policy: { backoff: { initialMs: 0 }, jitter: 0 },
+        timing: { pauseAfterFailures: 1, pauseMs: 1_000 },
+        telemetry: { sink: layoutSink(written), ...ids },
+      });
+    const before = open(0);
+    await before.handOff([message(1)]);
+    await before.deliverDue();
+    before.close();
+    // A new object over the same storage, as after a wake: the probe lands.
+    fail = false;
+    const after = open(2_000);
+    await after.deliverDue();
+    after.close();
+    const pauses = written.map(decodeBrokerDataPoint).map((p) => p['substrat.broker.step']).filter((s) => String(s).startsWith('pause'));
+    expect(pauses).toEqual(['pause-start', 'pause-end']);
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("names a round's outcome by what was acknowledged, and reads the state whole when the probe is unknown", () => {
+    const [a, b] = [message(1), message(2)];
+    expect(handoffOutcome([a, b], { acked: [a.id, b.id] })).toBe('acked');
+    // Only the later id: no mark moves, and still partial rather than a refusal.
+    expect(handoffOutcome([a, b], { acked: [b.id] })).toBe('partial');
+    expect(handoffOutcome([a, b], { acked: [] })).toBe('failed');
+
+    const { db, store } = counted();
+    const { sink, points, states } = recorder();
+    const telemetry = new BrokerTelemetry(store, sink, ids);
+    store.accept([a], 1_000);
+    telemetry.received([a], new Set(), 1_000);
+    store.accept([a], 1_000); // a repeat, its probe having failed
+    telemetry.received([a], null, 1_000);
+    expect(points.at(-1)).toMatchObject({ step: 'receipt', duplicates: 0 });
+    expect(states.map((s) => s.depth)).toEqual([1]);
+    db.close();
   });
 
   it('takes the trace id from a traceparent, and nothing else', () => {

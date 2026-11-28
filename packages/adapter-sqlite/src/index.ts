@@ -1008,7 +1008,7 @@ import {
   type ScopeStoreRunner,
   type StoreErasureReplay,
 } from '@substrat-run/kernel';
-import { reportHandoff, traceIdOf, type BrokerMessage, type BrokerTelemetrySink } from '@substrat-run/kernel';
+import { handoffOutcome, reportHandoff, traceIdOf, type BrokerMessage, type BrokerTelemetrySink } from '@substrat-run/kernel';
 import { currentTraceparent } from '@substrat-run/kernel/invocation-line';
 import {
   attributedView,
@@ -8470,10 +8470,7 @@ export class SqliteScopeHost implements ScopeHost {
         inFlight = { sent, startedAt: Date.now() };
         const answer = await broker.handOff(sent);
         const next = advanceMarks(marks, sent, answer);
-        const acked = new Set(answer.acked);
-        this.reportHandoffRound(rt, inFlight, next.event === marks.event && next.intent === marks.intent
-          ? 'failed'
-          : sent.every((m) => acked.has(m.id)) ? 'acked' : 'partial');
+        this.reportHandoffRound(rt, inFlight, handoffOutcome(sent, answer));
         inFlight = null;
         // An answer that acknowledges nothing new: stop; the next commit or `retryHandoffs` tries again.
         if (next.event === marks.event && next.intent === marks.intent) break;

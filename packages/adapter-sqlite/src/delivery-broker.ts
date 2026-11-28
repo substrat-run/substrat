@@ -98,7 +98,7 @@ export class InProcessDeliveryBroker implements DeliveryBroker {
     const held = this.telemetry?.heldBefore(messages);
     const now = this.now();
     const answer = this.store.accept(messages, now);
-    if (held) this.telemetry!.received(messages, held, now);
+    if (held !== undefined) this.telemetry!.received(messages, held, now);
     return answer;
   }
 

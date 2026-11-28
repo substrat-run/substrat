@@ -522,9 +522,9 @@ import type {
 import { createDoTupleChecker, createLocalControlPlaneReader, scopeTupleReader, type ControlPlaneReader } from './checker.js';
 import { settlePlatformRequestIn, type PlatformRequestSettle } from '@substrat-run/kernel';
 import { loadDropsRowsOf, SCOPE_COPY_LEASE_MS, ulidTime } from '@substrat-run/kernel';
-import { reportHandoff, traceIdOf, type BrokerMessage, type BrokerTelemetrySink } from '@substrat-run/kernel';
+import { handoffOutcome, reportHandoff, traceIdOf, type BrokerMessage, type BrokerTelemetrySink } from '@substrat-run/kernel';
 import { currentTraceparent } from '@substrat-run/kernel/invocation-line';
-import { analyticsBrokerSink, brokerTelemetryDataset, handoffOutcome } from './broker-telemetry.js';
+import { analyticsBrokerSink, brokerTelemetryDataset } from './broker-telemetry.js';
 import { DELIVERY_HANDOFF_KEY, HANDOFF_ROUNDS, handoffAfterFailure, handoffDue, handoffPending, mergeHandoff, sameMarks, type HandoffState } from './delivery-handoff.js';
 import { advanceMarks, brokerName, handoffQueries, messagesOf } from '@substrat-run/kernel';
 import type { DeliveryBrokerRpc } from './delivery-broker-do.js';
@@ -4361,10 +4361,10 @@ export function defineScopeDO(
           inFlight = { sent, startedAt: Date.now() };
           const answer = await broker.handOff(sent);
           const next = advanceMarks(marks, sent, answer);
-          // An answer that acknowledges nothing new: stop, and leave the retry armed.
-          if (sameMarks(next, marks)) throw new Error('the broker acknowledged none of the handoff');
           this.reportHandoffRound(tenantId, scopeId, inFlight, handoffOutcome(sent, answer));
           inFlight = null;
+          // An answer that acknowledges nothing new: stop, and leave the retry armed.
+          if (sameMarks(next, marks)) throw new Error('the broker acknowledged none of the handoff');
           marks = next;
           await this.keepHandoff({ ...retry, marks });
         }

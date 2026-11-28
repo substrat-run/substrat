@@ -697,15 +697,25 @@ export class BrokerStore {
     return this.sql.all<{ open: number }>('SELECT open FROM broker_receivers WHERE receiver = ?', receiver)[0]?.open === 1;
   }
 
-  /** #3474: when a delivery is next attempted, or null when none is scheduled. One primary-key read. */
+  /**
+   * #3474: when a delivery can next be attempted: its own `next_at`, or the receiver's pause or
+   * slow-down if that ends later; null when none is scheduled. Two primary-key reads in one statement.
+   */
   nextAttemptAt(id: string, receiver: string): number | null {
-    return (
-      this.sql.all<{ next_at: number | null }>(
-        'SELECT next_at FROM broker_deliveries WHERE message_id = ? AND receiver = ?',
-        id,
-        receiver,
-      )[0]?.next_at ?? null
-    );
+    const row = this.sql.all<{ next_at: number | null; blocked_until: number | null }>(
+      `SELECT d.next_at, r.blocked_until FROM broker_deliveries d
+         LEFT JOIN broker_receivers r ON r.receiver = d.receiver
+        WHERE d.message_id = ? AND d.receiver = ?`,
+      id,
+      receiver,
+    )[0];
+    if (row?.next_at == null) return null;
+    return Math.max(row.next_at, row.blocked_until ?? 0);
+  }
+
+  /** #3474: the receivers whose breaker is open now, so a reporter that woke knows which pauses it inherits. */
+  openReceivers(): string[] {
+    return this.sql.all<{ receiver: string }>('SELECT receiver FROM broker_receivers WHERE open = 1').map((r) => r.receiver);
   }
 
   /** How many messages it holds that some receiver is still owed (held, or pending somewhere). */
