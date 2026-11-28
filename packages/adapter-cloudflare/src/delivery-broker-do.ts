@@ -139,15 +139,16 @@ export function defineDeliveryBrokerDO<Env = unknown>(options: DeliveryBrokerOpt
     async resend(messageId: string, receiver?: string): Promise<number> {
       const moved = this.store.resend(messageId, receiver, now());
       if (moved) this.telemetry?.settle(now());
-      if (moved) await this.armFor();
+      // Every path: a retry after an arm that failed finds nothing to move, and must still arm.
+      await this.armFor();
       return moved;
     }
 
     async discard(messageId: string, receiver?: string): Promise<number> {
       const settled = this.store.discard(messageId, receiver, now());
       if (settled) this.telemetry?.settle(now());
-      // A discarded head lets its lane move on: what waited behind it is due now.
-      if (settled) await this.armFor();
+      // A discarded head lets its lane move on: what waited behind it is due now. Every path, as in `resend`.
+      await this.armFor();
       return settled;
     }
 
