@@ -4,7 +4,7 @@ Evidence for Track B of [broker-and-tenant-isolation.md](../../docs/rfc/broker-a
 (§6, scopes as facets loaded per (release, tenant, app)), run on [celld](https://github.com/denoland/celld)
 rather than Cloudflare. celld is Deno's self-hosted Durable Objects runtime. It deploys the same
 `wrangler.json`, and it marks both Durable Object Facets and the Worker Loader as supported. Only the
-findings are kept here. The experiment code is not: it ran from commit `SPIKE_SHA` of this directory's PR,
+findings are kept here. The experiment code is not: it ran from commit `b219e9680` of this directory's PR,
 whose commits hold it, and **What was run** below says what it did.
 
 ## The answer

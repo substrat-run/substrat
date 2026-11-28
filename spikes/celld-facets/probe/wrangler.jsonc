@@ -1,9 +1,0 @@
-{
-  "name": "facet-isolation-spike",
-  "main": "index.js",
-  "compatibility_date": "2026-01-01",
-  "compatibility_flags": ["js_rpc"],
-  "worker_loaders": [{ "binding": "LOADER" }],
-  "durable_objects": { "bindings": [{ "name": "SUP", "class_name": "Supervisor" }] },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Supervisor"] }]
-}
