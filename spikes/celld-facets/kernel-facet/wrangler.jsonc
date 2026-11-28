@@ -1,0 +1,15 @@
+{
+  "name": "external-vertical-facets",
+  "main": "src/worker.ts",
+  "compatibility_date": "2025-01-01",
+  "compatibility_flags": ["js_rpc"],
+  "worker_loaders": [{ "binding": "LOADER" }],
+  "rules": [{ "type": "Text", "globs": ["**/*.txt"] }],
+  "durable_objects": {
+    "bindings": [
+      { "name": "SCOPE", "class_name": "ScopeDO" },
+      { "name": "CONTROL_PLANE", "class_name": "ControlPlaneDO" }
+    ]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["ScopeDO", "ControlPlaneDO"] }]
+}
