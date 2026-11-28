@@ -8,10 +8,16 @@
  * timer, or by a test. Without a receiver it only holds what it accepts, as the hosted broker does
  * until its receivers exist (A5). Retries, the pause per receiver, ordering per key and dead letter
  * (A4) are the kernel's `BrokerStore`, so they hold here exactly as on the Durable Object.
+ *
+ * #3474: given `telemetry`, it reports what the Durable Object broker reports, through the same
+ * kernel `BrokerTelemetry`: a point per receipt and delivery attempt, its state when that moves.
  */
 import Database from 'better-sqlite3';
 import {
   BrokerStore,
+  BrokerTelemetry,
+  type BrokerStateReport,
+  type BrokerTelemetrySink,
   runDeliveryPass,
   type BrokerMessage,
   type BrokerTiming,
@@ -39,6 +45,8 @@ export interface InProcessDeliveryBrokerOptions {
   random?: () => number;
   /** Epoch ms, for a test that judges retries on its own clock. */
   now?: () => number;
+  /** #3474: where its points and state reports go, and the (tenant, app) it is the broker of. */
+  telemetry?: { sink: BrokerTelemetrySink; tenantId: string; app: string };
 }
 
 /** One receiver of an in-process broker. */
@@ -53,6 +61,7 @@ export class InProcessDeliveryBroker implements DeliveryBroker {
   private readonly store: BrokerStore;
   private readonly receivers: Record<string, DeliveryReceiver>;
   private readonly now: () => number;
+  private readonly telemetry: BrokerTelemetry | null;
 
   constructor(options: InProcessDeliveryBrokerOptions = {}) {
     this.db = new Database(options.file ?? ':memory:');
@@ -81,10 +90,21 @@ export class InProcessDeliveryBroker implements DeliveryBroker {
       this.db.close();
       throw err;
     }
+    const t = options.telemetry;
+    this.telemetry = t ? new BrokerTelemetry(this.store, t.sink, { tenantId: t.tenantId, app: t.app }) : null;
   }
 
   async handOff(messages: readonly BrokerMessage[]): Promise<HandOffAnswer> {
-    return this.store.accept(messages, this.now());
+    const held = this.telemetry?.heldBefore(messages);
+    const now = this.now();
+    const answer = this.store.accept(messages, now);
+    if (held) this.telemetry!.received(messages, held, now);
+    return answer;
+  }
+
+  /** #3474: the broker's state now, as a staff read sees it. Null without telemetry. */
+  state(): BrokerStateReport | null {
+    return this.telemetry?.current(this.now()) ?? null;
   }
 
   async marks(tenantId: string, scopeId: string): Promise<HandoffMarks> {
@@ -114,7 +134,9 @@ export class InProcessDeliveryBroker implements DeliveryBroker {
   }
 
   private async pass(): Promise<DeliveryPass> {
-    return runDeliveryPass(this.store, this.receivers, this.now);
+    const pass = await runDeliveryPass(this.store, this.receivers, this.now, undefined, this.telemetry?.passObserver());
+    this.telemetry?.settle(this.now());
+    return pass;
   }
 
   /** How many messages it holds that some receiver is still owed. */
@@ -129,12 +151,16 @@ export class InProcessDeliveryBroker implements DeliveryBroker {
 
   /** Resend a dead letter (at `receiver`, or wherever it is dead). Idempotent; returns the deliveries moved. */
   resend(messageId: string, receiver?: string): number {
-    return this.store.resend(messageId, receiver, this.now());
+    const moved = this.store.resend(messageId, receiver, this.now());
+    if (moved) this.telemetry?.settle(this.now());
+    return moved;
   }
 
   /** Discard a dead letter, so its lane moves on. Idempotent; returns the deliveries settled. */
   discard(messageId: string, receiver?: string): number {
-    return this.store.discard(messageId, receiver, this.now());
+    const settled = this.store.discard(messageId, receiver, this.now());
+    if (settled) this.telemetry?.settle(this.now());
+    return settled;
   }
 
   close(): void {

@@ -109,6 +109,9 @@
       { "name": "HOLDING_DELIVERY_BROKER", "class_name": "HoldingDeliveryBrokerDO" },
       // K-74 (A4): the broker the policy suite drives — delivery-policy.test.ts.
       { "name": "POLICY_DELIVERY_BROKER", "class_name": "PolicyDeliveryBrokerDO" },
+      // #3474: the same, with broker telemetry bound to a recorder — delivery-broker-telemetry.test.ts.
+      { "name": "TELEMETRY_BROKER_SCOPE", "class_name": "TelemetryBrokerScopeDO" },
+      { "name": "TELEMETRY_DELIVERY_BROKER", "class_name": "TelemetryDeliveryBrokerDO" },
       // #2209: the scope-store door's same-script counter. The cross-script binding is the spike's.
       { "name": "SUBSTRAT_STORE_GRAPH", "class_name": "ScopeStoreCounterDO" },
       // #1686: vertical-auth's real identity directory, for the owner claim link suite — the
@@ -250,6 +253,10 @@
     {
       "tag": "v31",
       "new_sqlite_classes": ["PolicyDeliveryBrokerDO"]
+    },
+    {
+      "tag": "v32",
+      "new_sqlite_classes": ["TelemetryBrokerScopeDO", "TelemetryDeliveryBrokerDO"]
     }
   ],
   // #3395: the routing read model's namespace, seen by RoutesControlPlaneDO alone (as `ROUTES`).

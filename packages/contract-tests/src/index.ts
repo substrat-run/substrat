@@ -52,6 +52,13 @@ export {
   type PolicyBroker,
   type PolicySuiteDeliver,
 } from './delivery-policy-suite.js';
+export {
+  decodeBrokerDataPoint,
+  deliveryBrokerTelemetryContractSuite,
+  type DecodedBrokerPoint,
+  type DeliveryBrokerTelemetryFixture,
+  type WrittenDataPoint,
+} from './delivery-broker-telemetry-suite.js';
 export { moduleLogContractSuite } from './module-log-suite.js';
 export { verifiedEmailContractSuite } from './verified-email-suite.js';
 export { checkTallyContractSuite } from './check-tally-suite.js';
