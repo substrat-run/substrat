@@ -58,6 +58,8 @@ const SHARED_SCOPES = [
   'SPINE_DROP_SCOPE',
   'SPINE_PARENT_SCOPE',
   'SPINE_SHADOW_SCOPE',
+  // #3474: scopes that hand off to a broker with telemetry bound (delivery-broker-telemetry.test.ts) — the worker's own directory.
+  'TELEMETRY_BROKER_SCOPE',
   'UNBROKERED_SCOPE',
   'UNMETERED_SCOPE',
   // K-69: scopes that wake themselves (scope-wake.test.ts) — the worker's own directory.
