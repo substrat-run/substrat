@@ -229,6 +229,29 @@ export interface DeadLetter {
 /** What a failed attempt led to. */
 export type FailureOutcome = 'retry' | 'dead' | 'slow';
 
+/** What `BrokerStore.held` probes per statement: under the Durable Object's 100 bound parameters. */
+const HELD_PROBE_CHUNK = 50;
+
+/** A broker's state, as `BrokerStore.stats` reads it (#3474). */
+export interface BrokerStats {
+  /** Messages some receiver is still owed: held, or pending somewhere (`pending()`'s count). */
+  depth: number;
+  /** Epoch ms the oldest of them arrived, or null when there are none. */
+  oldestAt: number | null;
+  /** Receivers whose breaker is open now. A slow-down is not a pause. */
+  pausedReceivers: number;
+  /** Deliveries in dead letter now. */
+  deadLetters: number;
+}
+
+/**
+ * Told the outcome of each attempt in a pass (#3474, `BrokerTelemetry.passObserver`), after the
+ * store recorded it. It must not throw.
+ */
+export interface DeliveryObserver {
+  attempted(delivery: DueDelivery, outcome: 'delivered' | FailureOutcome, startedAt: number, at: number): void;
+}
+
 /** One delivery pass's outcome, for the caller to re-arm on. */
 export interface DeliveryPass {
   delivered: number;
@@ -630,6 +653,71 @@ export class BrokerStore {
     );
   }
 
+  /**
+   * #3474: which of `ids` the store already holds, so a receipt can tell a new message from a repeated
+   * handoff. Primary-key reads only, in chunks under the Durable Object's bound-parameter limit.
+   */
+  held(ids: readonly string[]): Set<string> {
+    const found = new Set<string>();
+    for (let i = 0; i < ids.length; i += HELD_PROBE_CHUNK) {
+      const chunk = ids.slice(i, i + HELD_PROBE_CHUNK);
+      const rows = this.sql.all<{ id: string }>(
+        `SELECT id FROM broker_messages WHERE id IN (${chunk.map(() => '?').join(', ')})`,
+        ...chunk,
+      );
+      for (const r of rows) found.add(r.id);
+    }
+    return found;
+  }
+
+  /**
+   * #3474: the broker's state in one read — what `pending()` counts and its oldest arrival, the
+   * receivers whose breaker is open, and the dead letters. Run once per wake and after each pass,
+   * never on a handoff.
+   */
+  stats(): BrokerStats {
+    const row = this.sql.all<{ depth: number; oldest: number | null; paused: number; dead: number }>(
+      `SELECT COUNT(*) AS depth, MIN(m.received_at) AS oldest,
+              (SELECT COUNT(*) FROM broker_receivers WHERE open = 1) AS paused,
+              (SELECT COUNT(*) FROM broker_deliveries WHERE state = 'dead') AS dead
+         FROM broker_messages m
+        WHERE NOT EXISTS (SELECT 1 FROM broker_deliveries d WHERE d.message_id = m.id)
+           OR EXISTS (SELECT 1 FROM broker_deliveries d WHERE d.message_id = m.id AND d.state = 'pending')`,
+    )[0];
+    return {
+      depth: Number(row?.depth ?? 0),
+      oldestAt: row?.oldest ?? null,
+      pausedReceivers: Number(row?.paused ?? 0),
+      deadLetters: Number(row?.dead ?? 0),
+    };
+  }
+
+  /** #3474: whether a receiver's breaker is open (paused, as against slowed). One primary-key read. */
+  paused(receiver: string): boolean {
+    return this.sql.all<{ open: number }>('SELECT open FROM broker_receivers WHERE receiver = ?', receiver)[0]?.open === 1;
+  }
+
+  /**
+   * #3474: when a delivery can next be attempted: its own `next_at`, or the receiver's pause or
+   * slow-down if that ends later; null when none is scheduled. Two primary-key reads in one statement.
+   */
+  nextAttemptAt(id: string, receiver: string): number | null {
+    const row = this.sql.all<{ next_at: number | null; blocked_until: number | null }>(
+      `SELECT d.next_at, r.blocked_until FROM broker_deliveries d
+         LEFT JOIN broker_receivers r ON r.receiver = d.receiver
+        WHERE d.message_id = ? AND d.receiver = ?`,
+      id,
+      receiver,
+    )[0];
+    if (row?.next_at == null) return null;
+    return Math.max(row.next_at, row.blocked_until ?? 0);
+  }
+
+  /** #3474: the receivers whose breaker is open now, so a reporter that woke knows which pauses it inherits. */
+  openReceivers(): string[] {
+    return this.sql.all<{ receiver: string }>('SELECT receiver FROM broker_receivers WHERE open = 1').map((r) => r.receiver);
+  }
+
   /** How many messages it holds that some receiver is still owed (held, or pending somewhere). */
   pending(): number {
     const row = this.sql.all<{ n: number }>(
@@ -656,6 +744,7 @@ export async function runDeliveryPass(
   receivers: Readonly<Record<string, DeliveryReceiver>>,
   now: () => number,
   limit = BROKER_DELIVERY_BATCH,
+  observer?: DeliveryObserver,
 ): Promise<DeliveryPass> {
   let delivered = 0;
   let failed = 0;
@@ -675,16 +764,20 @@ export async function runDeliveryPass(
       const receiver = receivers[d.receiver];
       if (!receiver || !store.sendable(d.message.id, d.receiver, now())) continue;
       tried.push(deliveryKey(d));
+      const startedAt = now();
       try {
         await receiver.deliver(d.message);
       } catch (err) {
-        if (store.failed(d.message.id, d.receiver, classifyFailure(err), now()) === 'dead') deadLettered++;
+        const outcome = store.failed(d.message.id, d.receiver, classifyFailure(err), now());
+        if (outcome === 'dead') deadLettered++;
         else failed++;
+        observer?.attempted(d, outcome, startedAt, now());
         continue;
       }
       // Outside the receiver's `try`: a storage error here is the broker's, never the receiver's failure.
       store.delivered(d.message.id, d.receiver, now());
       delivered++;
+      observer?.attempted(d, 'delivered', startedAt, now());
     }
   }
   return { delivered, failed, deadLettered, nextAt: store.nextWakeAt() };

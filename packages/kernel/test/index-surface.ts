@@ -34,13 +34,18 @@ export const INDEX_VALUE_EXPORTS = [
   'BACKFILL_MOVE_ID',
   'BILLING_ROLLUP_RETENTION_MONTHS',
   'BIND_EXPORT_BREAK_REFUSAL',
+  // #3474: the broker telemetry's published Analytics Engine layout, and the binding both sides write through.
+  'BROKER_DATA_POINT_LAYOUT',
   // K-74: how long a broker with no receiver holds a message; the Durable Object broker arms its prune on it.
   'BROKER_HELD_RETENTION_MS',
+  'BROKER_TELEMETRY_BINDING',
   // K-74 (A4): the platform's pause, slow-down and retention for every receiver, production's values.
   'BROKER_TIMING',
   'BUILD_USAGE_RETENTION_DAYS',
   // K-74: the broker's own tables and statements, shared so both adapters' brokers cannot drift.
   'BrokerStore',
+  // #3474: a broker's reporter — a point per step, its state on change; both adapters' brokers.
+  'BrokerTelemetry',
   'CANCELLED_JOB_NOTE',
   'CAPABILITY_BECOME_MINT_OPERATION',
   // #2817: a principal's bind link mint — the pseudo-operation, the bound, and the write.
@@ -390,6 +395,8 @@ export const INDEX_VALUE_EXPORTS = [
   'boundShapesOfColumn',
   // #2263: a peer holds only what the running declaration names; both adapters wrap their checker.
   'boundToPeerDeclarations',
+  // #3474: a broker point or state report as the data point it becomes.
+  'brokerDataPoint',
   // K-74: a broker's name, one per (tenant, app); the scope and the harness resolve it alike.
   'brokerName',
   'bytesStream',
@@ -535,6 +542,8 @@ export const INDEX_VALUE_EXPORTS = [
   'guardSecrets',
   'guardSpine',
   'guardSqlLimits',
+  // #3474: a handoff round's outcome by what the broker acknowledged; both adapters' scopes.
+  'handoffOutcome',
   // K-74: the reads a scope's handoff makes past its marks; both adapters.
   'handoffQueries',
   // #3360: the keys a person could pass a check for, one helper so both adapters answer `heldPermissions` alike.
@@ -855,6 +864,8 @@ export const INDEX_VALUE_EXPORTS = [
   'replayMigrations',
   'replayStoreErasures',
   'repointScopeGrants',
+  // #3474: the scope's handoff point, both adapters' scopes.
+  'reportHandoff',
   'requestEmail',
   'requiredEntitlementFor',
   // #2430: the refusal both adapters' raw grant doors and `ctx.grant` answer for a reserved key.
@@ -1003,6 +1014,8 @@ export const INDEX_VALUE_EXPORTS = [
   'tooManyResultColumns',
   'tooManyTableColumns',
   'topUpEntityGrantShapes',
+  // #3474: a traceparent's trace id, for the handoff point.
+  'traceIdOf',
   'ulid',
   'ulidTime',
   'unbindEntityHolderBounded',

@@ -17,10 +17,16 @@
  * `BrokerStore` over this object's SQLite; the alarm is what runs them. Each receiver is a
  * subscription: `receiver` alone is the one named `'default'`. A dead letter is resent or discarded
  * over RPC (`resend`, `discard`), and read with `deadLetters`.
+ *
+ * #3474: with `SUBSTRAT_BROKER_TELEMETRY` bound, it writes a data point at each receipt and delivery
+ * attempt, and its state (depth, oldest age, paused receivers, dead letters) whenever that moves
+ * (`BrokerTelemetry`, `broker-telemetry.ts`). `state()` answers the same report to a staff read.
  */
 import { DurableObject } from 'cloudflare:workers';
 import {
   BrokerStore,
+  BrokerTelemetry,
+  type BrokerStateReport,
   runDeliveryPass,
   type BrokerMessage,
   type BrokerTiming,
@@ -31,6 +37,7 @@ import {
   type HandOffAnswer,
   type HandoffMarks,
 } from '@substrat-run/kernel';
+import { analyticsBrokerSink, brokerIdsOf, brokerTelemetryDataset } from './broker-telemetry.js';
 
 /** One receiver of the broker, made from the script's env. */
 export interface DeliveryBrokerSubscription<Env> {
@@ -58,6 +65,8 @@ export interface DeliveryBrokerOptions<Env> {
 export interface DeliveryBrokerRpc {
   handOff(messages: BrokerMessage[]): Promise<HandOffAnswer>;
   marks(tenantId: string, scopeId: string): Promise<HandoffMarks>;
+  /** #3474: the broker's state now, for staff. Null when telemetry is not bound. */
+  state(): Promise<BrokerStateReport | null>;
 }
 
 /** The broker's dead letter, over RPC: read, resend, discard. */
@@ -81,6 +90,7 @@ export function defineDeliveryBrokerDO<Env = unknown>(options: DeliveryBrokerOpt
   return class DeliveryBrokerDO extends DurableObject<Env> implements DeliveryBrokerRpc, DeliveryBrokerDeadLetterRpc {
     private readonly store: BrokerStore;
     private readonly receivers: Record<string, DeliveryReceiver>;
+    private readonly telemetry: BrokerTelemetry | null;
 
     constructor(ctx: DurableObjectState, env: Env) {
       super(ctx, env);
@@ -99,12 +109,23 @@ export function defineDeliveryBrokerDO<Env = unknown>(options: DeliveryBrokerOpt
           now,
         },
       );
+      // #3474: points and state reports, only when the script binds the dataset.
+      const dataset = brokerTelemetryDataset(env);
+      this.telemetry = dataset ? new BrokerTelemetry(this.store, analyticsBrokerSink(dataset), brokerIdsOf(ctx.id.name)) : null;
     }
 
     async handOff(messages: BrokerMessage[]): Promise<HandOffAnswer> {
-      const answer = this.store.accept(messages, now());
+      // Read before the accept, with no await between: nothing else runs on the object.
+      const held = this.telemetry?.heldBefore(messages);
+      const at = now();
+      const answer = this.store.accept(messages, at);
+      if (held !== undefined) this.telemetry!.received(messages, held, at);
       await this.armFor();
       return answer;
+    }
+
+    async state(): Promise<BrokerStateReport | null> {
+      return this.telemetry?.current(now()) ?? null;
     }
 
     async marks(tenantId: string, scopeId: string): Promise<HandoffMarks> {
@@ -117,14 +138,17 @@ export function defineDeliveryBrokerDO<Env = unknown>(options: DeliveryBrokerOpt
 
     async resend(messageId: string, receiver?: string): Promise<number> {
       const moved = this.store.resend(messageId, receiver, now());
-      if (moved) await this.armFor();
+      if (moved) this.telemetry?.settle(now());
+      // Every path: a retry after an arm that failed finds nothing to move, and must still arm.
+      await this.armFor();
       return moved;
     }
 
     async discard(messageId: string, receiver?: string): Promise<number> {
       const settled = this.store.discard(messageId, receiver, now());
-      // A discarded head lets its lane move on: what waited behind it is due now.
-      if (settled) await this.armFor();
+      if (settled) this.telemetry?.settle(now());
+      // A discarded head lets its lane move on: what waited behind it is due now. Every path, as in `resend`.
+      await this.armFor();
       return settled;
     }
 
@@ -134,7 +158,8 @@ export function defineDeliveryBrokerDO<Env = unknown>(options: DeliveryBrokerOpt
 
     /** One delivery pass, then the alarm re-armed for what it left. */
     protected async runPass(): Promise<DeliveryPass> {
-      const pass = await runDeliveryPass(this.store, this.receivers, now);
+      const pass = await runDeliveryPass(this.store, this.receivers, now, undefined, this.telemetry?.passObserver());
+      this.telemetry?.settle(now());
       await this.armFor();
       return pass;
     }
