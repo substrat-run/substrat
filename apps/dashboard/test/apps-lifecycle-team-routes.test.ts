@@ -356,6 +356,8 @@ describe('the Apps lifecycle writes take their team from the path (#2170)', () =
       'DELETE /apps/{scopeId}/snapshots/{snapshotId} dashboard/delete-app-snapshot',
       'POST /apps dashboard/install-app',
       'POST /apps/{scopeId}/bind dashboard/bind-installed-app',
+      'POST /apps/{scopeId}/broker-dead-letters/discard dashboard/discard-app-broker-dead-letter',
+      'POST /apps/{scopeId}/broker-dead-letters/resend dashboard/resend-app-broker-dead-letter',
       'POST /apps/{scopeId}/edges/move dashboard/move-app-edge',
       'POST /apps/{scopeId}/email-sender dashboard/set-app-email-sender',
       'POST /apps/{scopeId}/integrations/{provider} dashboard/connect-app-integration',

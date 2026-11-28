@@ -18,11 +18,11 @@ import { shortId } from './format';
 const PAST: Record<string, string> = {
   activate: 'activated', add: 'added', admit: 'admitted', approve: 'approved', archive: 'archived', assign: 'assigned', backfill: 'backfilled',
   begin: 'began', bind: 'bound', clear: 'cleared', consume: 'consumed', create: 'created', define: 'defined', delete: 'deleted',
-  drain: 'drained', end: 'ended', grant: 'granted', import: 'imported', link: 'linked',
+  discard: 'discarded', drain: 'drained', end: 'ended', grant: 'granted', import: 'imported', link: 'linked',
   manage: 'managed', mark: 'marked', mint: 'minted', move: 'moved', promote: 'promoted', provision: 'provisioned',
   prune: 'pruned', publish: 'published', put: 'put', reap: 'reaped', reassert: 'reasserted', reconcile: 'reconciled', record: 'recorded',
   rebuild: 'rebuilt', redrain: 'redrained', redrive: 'redrove', register: 'registered', reject: 'rejected', remove: 'removed', roll: 'rolled',
-  request: 'requested', reset: 'reset', resolve: 'resolved', restore: 'restored', revoke: 'revoked', rewind: 'rewound',
+  request: 'requested', resend: 'resent', reset: 'reset', resolve: 'resolved', restore: 'restored', revoke: 'revoked', rewind: 'rewound',
   set: 'set', shred: 'shredded', suspend: 'suspended', sweep: 'swept', transfer: 'transferred', unarchive: 'unarchived',
   unassign: 'unassigned', unbind: 'unbound', unlink: 'unlinked', unsuspend: 'unsuspended', update: 'updated', upload: 'uploaded',
   walk: 'walked',

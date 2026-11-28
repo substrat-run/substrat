@@ -1,5 +1,8 @@
 import { capabilityQuery, denialQuery } from '@substrat-run/contracts';
 import type {
+  BrokerDeadLetterActionAnswer,
+  BrokerDeadLetterTarget,
+  BrokerDeadLettersPage,
   AdminAction,
   AdminLogEntry,
   BuilderTurnDetail,
@@ -486,6 +489,19 @@ export class ControlPlaneStaffClient extends ControlPlaneTransport {
   // manifest id (e.g. '@substrat-run/engine-absence'), always read off a status entry
   // rather than typed by hand. A deployment predating the route answers 501, which
   // `ControlPlaneError` relays verbatim (never a wrong `on`).
+  // #3474: the app's delivery-broker dead letter, through one of its instances. Staff are given
+  // metadata only: the plane strips the content server-side (and asks the deployment without it), so
+  // nothing here can ask for more. A plane predating the route, or an app running no broker, is a 404.
+  brokerDeadLetters = (t: TenantId, s: ScopeId): Promise<BrokerDeadLettersPage> =>
+    this.call(`/tenants/${t}/scopes/${s}/broker/dead-letters`);
+  // …resend or discard one, audited on the admin log under the staff actor.
+  moveBrokerDeadLetter = (
+    t: TenantId,
+    s: ScopeId,
+    verb: 'resend' | 'discard',
+    target: BrokerDeadLetterTarget,
+  ): Promise<BrokerDeadLetterActionAnswer> => this.post(`/tenants/${t}/scopes/${s}/broker/dead-letters/${verb}`, target);
+
   systemGrantsStatus = (t: TenantId, s: ScopeId): Promise<SystemGrantsStatusEntry[]> =>
     this.call(`/tenants/${t}/scopes/${s}/system-grants`);
   // DELETE on the switch route (#1676) — `reason` is required server-side

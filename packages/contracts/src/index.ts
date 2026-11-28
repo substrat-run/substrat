@@ -87,6 +87,7 @@ export * from './capability.js';
 export * from './peer.js';
 export * from './peer-transport.js';
 export * from './broker-relay.js';
+export * from './broker-dead-letters.js';
 export * from './relay-caller.js';
 export * from './errors.js';
 export * from './rate-limit.js';

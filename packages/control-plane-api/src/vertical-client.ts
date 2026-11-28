@@ -1,3 +1,12 @@
+import {
+  BROKER_DEAD_LETTERS_PATH,
+  BROKER_DEAD_LETTER_DISCARD_PATH,
+  BROKER_DEAD_LETTER_RESEND_PATH,
+  brokerDeadLetterActionAnswer,
+  type BrokerDeadLetterActionAnswer,
+  type BrokerDeadLetterTarget,
+  type BrokerDeadLettersQuery,
+} from '@substrat-run/contracts';
 import { DELIVERY_COMPARISON_PATH, PERSONAS_PATH, SEED_WORLD_PATH, seededPersonas, subjectReadPage, z, type PersonasBody, type SeedWorldBody, type SeededPersona, type SubjectReadPage, type SubjectReadRequest } from '@substrat-run/contracts';
 import type {
   EntityGrantShape,
@@ -1797,6 +1806,37 @@ export class VerticalClient {
   /** #3365: re-drive a `failed` connector intent. `moved` is false when it was not (or no longer) failed. */
   async retryPlatformRequest(tenantId: TenantId, scopeId: ScopeId, id: PlatformRequestId): Promise<{ moved: boolean }> {
     return this.postInternal<{ moved: boolean }>('/internal/platform-requests/retry', { tenantId, scopeId, id }, 'retry-platform-request');
+  }
+
+  /**
+   * #3474: the app's delivery-broker dead letter for one tenant, raw: the caller passes the answer
+   * through `deadLetterView`, which is where the content rule is applied. `content` is the control
+   * plane's decision. Null when the deployment runs no broker (404).
+   */
+  async brokerDeadLetters(tenantId: TenantId, query: BrokerDeadLettersQuery, content: boolean): Promise<unknown | null> {
+    try {
+      return await this.postInternal<unknown>(BROKER_DEAD_LETTERS_PATH, { tenantId, ...query, content }, 'broker-dead-letters');
+    } catch (err) {
+      if (err instanceof ControlPlaneError && err.status === 404) return null;
+      throw err;
+    }
+  }
+
+  /** #3474: resend or discard one broker dead letter. Null when the deployment runs no broker (404). */
+  async moveBrokerDeadLetter(
+    tenantId: TenantId,
+    verb: 'resend' | 'discard',
+    target: BrokerDeadLetterTarget,
+  ): Promise<BrokerDeadLetterActionAnswer | null> {
+    const path = verb === 'resend' ? BROKER_DEAD_LETTER_RESEND_PATH : BROKER_DEAD_LETTER_DISCARD_PATH;
+    try {
+      return brokerDeadLetterActionAnswer.parse(
+        await this.postInternal<unknown>(path, { tenantId, ...target }, `broker-dead-letter-${verb}`),
+      );
+    } catch (err) {
+      if (err instanceof ControlPlaneError && err.status === 404) return null;
+      throw err;
+    }
   }
 
   /** #3365: re-drive a dead-lettered executor delivery. `moved` is false when it was not (or no longer) dead. */

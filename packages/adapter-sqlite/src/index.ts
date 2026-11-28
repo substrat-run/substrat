@@ -257,6 +257,7 @@ import {
   copyMarkAudit,
   orphanSweepAudit,
   deliveryRedriveAudit,
+  brokerDeadLetterAudit,
   redrainEventsInput,
   REDRAIN_BATCH,
   type OperationTarget,
@@ -14160,6 +14161,11 @@ export class SqliteScopeHost implements ScopeHost {
       recordDeliveryRedrive: async (actor, entry) => {
         const { tenantId, scopeId, ...after } = deliveryRedriveAudit.parse(entry);
         this.recordAdmin(actor, 'redriveDelivery', { tenantId, scopeId }, null, after);
+      },
+      /** #3474: one resend or discard of a broker dead letter, written after the broker's own move. */
+      recordBrokerDeadLetter: async (actor, entry) => {
+        const { tenantId, scopeId, action, ...after } = brokerDeadLetterAudit.parse(entry);
+        this.recordAdmin(actor, action === 'resend' ? 'resendBrokerDeadLetter' : 'discardBrokerDeadLetter', { tenantId, scopeId }, null, after);
       },
       /** #2314: one orphan-attachment pass over a scope, written after the vertical's own pass. */
       recordOrphanSweep: async (actor, entry) => {

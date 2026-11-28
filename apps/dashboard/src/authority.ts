@@ -33,6 +33,10 @@ import type {
   EntitlementGrant,
   InvocationEvents,
   DeadLetter,
+  BrokerDeadLetterActionAnswer,
+  BrokerDeadLetterTarget,
+  BrokerDeadLettersPage,
+  BrokerDeadLettersQuery,
   LifecycleFlowInput,
   LifecycleFlowResult,
   OperationSeriesInput,
@@ -2596,6 +2600,30 @@ export class TenantNarrowedControlPlane {
     if (input.limit !== undefined) q.set('limit', String(input.limit));
     if (input.cursor !== undefined) q.set('cursor', input.cursor);
     return this.call(`/tenants/${this.tenantId}/scopes/${scopeId}/dead-letters?${q}`);
+  }
+
+  /**
+   * The app's delivery-broker dead letter (#3474), with content: this credential is the tenant's own.
+   * Null when the app runs no broker (the plane's 404). The caller checks `dashboard:manage-dead-letters` first.
+   */
+  async brokerDeadLetters(scopeId: ScopeId, query: BrokerDeadLettersQuery = {}): Promise<BrokerDeadLettersPage | null> {
+    const q = new URLSearchParams();
+    if (query.receiver !== undefined) q.set('receiver', query.receiver);
+    if (query.limit !== undefined) q.set('limit', String(query.limit));
+    try {
+      return await this.call(`/tenants/${this.tenantId}/scopes/${scopeId}/broker/dead-letters?${q}`);
+    } catch (err) {
+      if (err instanceof ControlPlaneError && err.status === 404) return null;
+      throw err;
+    }
+  }
+
+  /** #3474: resend or discard one broker dead letter. The plane writes the admin-log row. */
+  moveBrokerDeadLetter(scopeId: ScopeId, verb: 'resend' | 'discard', target: BrokerDeadLetterTarget): Promise<BrokerDeadLetterActionAnswer> {
+    // Each path spelled out, so the credential's path pin can be read off this file (credential-reach.test.ts).
+    return verb === 'resend'
+      ? this.post(`/tenants/${this.tenantId}/scopes/${scopeId}/broker/dead-letters/resend`, target)
+      : this.post(`/tenants/${this.tenantId}/scopes/${scopeId}/broker/dead-letters/discard`, target);
   }
 
   /**

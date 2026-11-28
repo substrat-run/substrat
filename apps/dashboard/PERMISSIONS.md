@@ -5,12 +5,13 @@
 
 # Permission snapshot — @substrat-run/dashboard
 
-12 keys · 2 modules · 4 roles
+13 keys · 2 modules · 4 roles
 
 ## 1. Registry — every key a registered manifest declares
 
 | Key | Description | Declared by |
 | --- | --- | --- |
+| `dashboard:manage-dead-letters` | Read an app’s undelivered messages with their content, and resend or discard them | `@substrat-run/dashboard` |
 | `dashboard:manage-findings` | Acknowledge, resolve or reopen findings, and create or revoke suppress rules | `@substrat-run/dashboard` |
 | `dashboard:manage-integrations` | Connect and disconnect third-party providers (GitHub, Scrive) for this tenant | `@substrat-run/dashboard` |
 | `dashboard:manage-members` | Invite and remove team members and see the roster | `@substrat-run/dashboard` |
@@ -30,15 +31,16 @@ Identical in every tenant. Per-tenant customisation is a runtime concern.
 
 | Role | Permissions |
 | --- | --- |
-| `admin` | `dashboard:manage-findings`, `dashboard:manage-integrations`, `dashboard:manage-members`, `dashboard:provision-app`, `dashboard:read`, `dashboard:read-event-lake`, `dashboard:read-findings`, `dashboard:restore-app-data`, `dashboard:subject-access`, `invites:read`, `invites:revoke`, `invites:send` |
+| `admin` | `dashboard:manage-dead-letters`, `dashboard:manage-findings`, `dashboard:manage-integrations`, `dashboard:manage-members`, `dashboard:provision-app`, `dashboard:read`, `dashboard:read-event-lake`, `dashboard:read-findings`, `dashboard:restore-app-data`, `dashboard:subject-access`, `invites:read`, `invites:revoke`, `invites:send` |
 | `member` | `dashboard:manage-findings`, `dashboard:provision-app`, `dashboard:read`, `dashboard:read-findings` |
-| `owner` | `dashboard:manage-findings`, `dashboard:manage-integrations`, `dashboard:manage-members`, `dashboard:provision-app`, `dashboard:read`, `dashboard:read-event-lake`, `dashboard:read-findings`, `dashboard:restore-app-data`, `dashboard:subject-access`, `invites:read`, `invites:revoke`, `invites:send` |
+| `owner` | `dashboard:manage-dead-letters`, `dashboard:manage-findings`, `dashboard:manage-integrations`, `dashboard:manage-members`, `dashboard:provision-app`, `dashboard:read`, `dashboard:read-event-lake`, `dashboard:read-findings`, `dashboard:restore-app-data`, `dashboard:subject-access`, `invites:read`, `invites:revoke`, `invites:send` |
 | `viewer` | `dashboard:read`, `dashboard:read-findings` |
 
 ## 3. Coverage — which roles hold each key
 
 | Key | Held by |
 | --- | --- |
+| `dashboard:manage-dead-letters` | `admin`, `owner` |
 | `dashboard:manage-findings` | `admin`, `member`, `owner` |
 | `dashboard:manage-integrations` | `admin`, `owner` |
 | `dashboard:manage-members` | `admin`, `owner` |
@@ -64,6 +66,7 @@ shapes.
 | --- | --- | --- | --- |
 | `dashboard/accept-invite` | — none — | nothing: Runs before the caller is a member, so there is no role to check: the invites engine verifies the identifier hash against the invitation, and that hash is the authority | `@substrat-run/dashboard` |
 | `dashboard/app-events` | `dashboard:read` | the scope | `@substrat-run/dashboard` |
+| `dashboard/authorize-dead-letters` | `dashboard:manage-dead-letters` | the scope | `@substrat-run/dashboard` |
 | `dashboard/authorize-event-lake-read` | `dashboard:read-event-lake` | the scope | `@substrat-run/dashboard` |
 | `dashboard/authorize-findings-change` | `dashboard:manage-findings` | the scope | `@substrat-run/dashboard` |
 | `dashboard/authorize-findings-read` | `dashboard:read-findings` | the scope | `@substrat-run/dashboard` |

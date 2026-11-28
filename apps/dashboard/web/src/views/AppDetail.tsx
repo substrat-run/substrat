@@ -23,6 +23,7 @@ import { ReleaseComparisonCard, ReleasesCard, SchemaHistoryCard, useLedger, type
 import { AppPeers } from './AppPeers';
 import { AppEdges } from './AppEdges';
 import { AppSchedulesCard } from './AppSchedulesCard';
+import { AppDeadLetters } from './AppDeadLetters';
 import { AppHeader } from './AppHeader';
 import { EntityTimeline } from './EventHistory';
 import { RequestSlideOver } from './RequestSlideOver';
@@ -3204,6 +3205,7 @@ const DATA_SECTIONS = [
   { value: 'previews', label: 'Previews' },
   { value: 'export', label: 'Export & import' },
   { value: 'personal-data', label: 'Personal data' },
+  { value: 'dead-letter', label: 'Dead letter' },
 ];
 
 /**
@@ -3232,6 +3234,8 @@ export function Data({ teamId, app, section, onSection, canRestore }: { teamId: 
       {/* Owner and admin hold both restore and subject access, so the same hint draws both. */}
       {/* Keyed, so a package collected for one app never stays downloadable under another's heading. */}
       {section === 'personal-data' && <PersonalData key={`${teamId}/${app.app_scope_id}`} teamId={teamId} app={app} canRequest={canRestore} />}
+      {/* #3474: the broker's undelivered messages, with content — the same owner/admin hint as above. */}
+      {section === 'dead-letter' && <AppDeadLetters key={`${teamId}/${app.app_scope_id}`} teamId={teamId} app={app} canManage={canRestore} />}
     </div>
   );
 }

@@ -29,6 +29,10 @@ import {
   connectionSendTestResult,
   causeChain,
   deadLetter,
+  brokerDeadLettersPage,
+  brokerDeadLetter,
+  brokerDeadLetterActionAnswer,
+  BROKER_DEAD_LETTERS_MAX,
   defineRoutes,
   subjectAccessBody,
   dnsRecord,
@@ -1153,6 +1157,34 @@ export const dashboardRoutes = defineRoutes({
     input: z.object({ scopeId: z.string().min(1), limit: z.coerce.number().optional(), cursor: z.string().optional() }),
     output: pageOutput(deadLetter),
     http: { method: 'GET', path: '/apps/{scopeId}/dead-letters' },
+  },
+  'dashboard/list-app-broker-dead-letters': {
+    summary:
+      "The messages this app's delivery broker gave up on, oldest first, with their content: owners and admins only",
+    input: z.object({
+      scopeId: z.string().min(1),
+      receiver: z.string().min(1).max(200).optional(),
+      limit: z.coerce.number().int().min(1).max(BROKER_DEAD_LETTERS_MAX).optional(),
+    }),
+    // `available: false` while the app runs no broker (K-74 is rolled out per tenant).
+    // `kind` opened to a string (#2401): the vocabulary is the plane's, which ships separately.
+    output: brokerDeadLettersPage.extend({
+      available: z.boolean(),
+      entries: z.array(brokerDeadLetter.extend({ kind: z.string() })),
+    }),
+    http: { method: 'GET', path: '/apps/{scopeId}/broker-dead-letters' },
+  },
+  'dashboard/resend-app-broker-dead-letter': {
+    summary: "Resend one message this app's delivery broker gave up on: it is due again, its attempts afresh",
+    input: z.object({ scopeId: z.string().min(1), messageId: z.string().min(1).max(64), receiver: z.string().min(1).max(200).optional() }),
+    output: brokerDeadLetterActionAnswer,
+    http: { method: 'POST', path: '/apps/{scopeId}/broker-dead-letters/resend' },
+  },
+  'dashboard/discard-app-broker-dead-letter': {
+    summary: "Discard one message this app's delivery broker gave up on: it is not delivered, and its key's later messages move on",
+    input: z.object({ scopeId: z.string().min(1), messageId: z.string().min(1).max(64), receiver: z.string().min(1).max(200).optional() }),
+    output: brokerDeadLetterActionAnswer,
+    http: { method: 'POST', path: '/apps/{scopeId}/broker-dead-letters/discard' },
   },
   'dashboard/query-app-scope': {
     summary: "Run one read-only SQL statement against this app scope",

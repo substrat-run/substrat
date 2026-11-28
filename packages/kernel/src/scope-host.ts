@@ -54,6 +54,7 @@ import type {
   CopyMarkAudit,
   OrphanSweepAudit,
   DeliveryRedriveAudit,
+  BrokerDeadLetterAudit,
   BindHostnameInput,
   AdminLogEntry,
   OpsFailureEntry,
@@ -4909,6 +4910,13 @@ export interface HostAdmin {
    * moved. `recordCopyMark`'s shape. Throws when the row cannot be written.
    */
   recordDeliveryRedrive(actor: PlatformActorId, entry: DeliveryRedriveAudit): Promise<void>;
+  /**
+   * #3474: one resend or discard of a message an app's delivery broker gave up on (K-74), written
+   * after the broker's own move, whether or not a delivery moved. The broker lives in the app's
+   * deployment, so the control plane writes this around its call there. `recordCopyMark`'s shape.
+   * Throws when the row cannot be written.
+   */
+  recordBrokerDeadLetter(actor: PlatformActorId, entry: BrokerDeadLetterAudit): Promise<void>;
 
   /**
    * Record one phase of a dashboard member change (#1150) — an invite, a role move or a removal
