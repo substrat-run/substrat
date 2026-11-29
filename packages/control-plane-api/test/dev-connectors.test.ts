@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
+import { devConnectorNetwork, SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import {
   assertAllowed,
   ulid,
@@ -96,14 +96,14 @@ describe('a local run of a vertical-defined connector', () => {
     sent.push(url);
     return new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } }) as unknown as ConnectorResponse;
   };
-  const platformFor = (outbound: string[], log: (line: string) => void = () => {}) =>
+  const platformFor = (outbound: string[], log: (line: string) => void = () => {}, fetch: FetchLike = network) =>
     devConnectorPlatform({
       host,
       actor: staff,
       vertical: SLUG,
       declarations: connectors.declarations(),
       outbound,
-      call: localConnectorCalls({ connectors, host: connectorDoorOf(host), fetch: network }),
+      call: localConnectorCalls({ connectors, host: connectorDoorOf(host), fetch }),
       log,
     });
 
@@ -157,5 +157,32 @@ describe('a local run of a vertical-defined connector', () => {
     );
     expect(sent).toEqual([]);
     expect(await host.admin.listConnections(staff, { tenantId: t })).toEqual([]);
+  });
+
+  it('records a sweep once and replays it with the provider unreachable, still held to the declared hosts', async () => {
+    const dataDir = join(dir, '.data');
+    // One platform per dev host, as a dev server has; the run is restarted in another mode by its network.
+    let net = devConnectorNetwork({ dataDir, mode: 'record', fetch: network }).fetch;
+    const platform = platformFor(['box.example'], () => {}, (url, init) => net(url, init));
+    const { connectionId } = await platform.connect({ tenantId: t, scopeId: a, provider: PROVIDER, secret: { token: 't0k' } });
+    await platform.bind(connectionId, { scopeId: a, operation: 'docs/land', permission: LAND });
+    await platform.sweep();
+    await platform.settled();
+    const recorded = sent.length;
+
+    const unreachable: FetchLike = async () => {
+      throw new Error('the provider was reached');
+    };
+    net = devConnectorNetwork({ dataDir, mode: 'replay', fetch: unreachable }).fetch;
+    // A replay repeats a recorded run from where it started, as a freshly seeded dev world does: with
+    // the cursor the sweep advanced, it asks for a page nobody recorded, and fails naming it.
+    await host.admin.putConnectorState(connectionId, verticalConnectorStateKey(a, 'cursor'), null);
+    expect(await platform.sweep(connectionId)).toEqual([{ connectionId, provider: PROVIDER, result: { found: 1, failed: [], landed: 1 } }]);
+    await platform.settled();
+
+    expect(sent).toHaveLength(recorded);
+    expect(acks).toEqual(['doc-1', 'doc-1']);
+    // The undeclared host is refused before the recording is asked, in replay as in record.
+    expect(refusals.map((r) => r.egress)).toEqual(['refused', 'refused']);
   });
 });

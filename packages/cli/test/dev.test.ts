@@ -38,12 +38,13 @@ describe('substrat dev', () => {
     expect(existsSync(join(dir, '.data'))).toBe(false);
   });
 
-  it('hands the dev script the declared outbound hosts a push would send (#3379)', async () => {
+  it('hands the dev script the declared outbound hosts a push would send, and the connector mode (#3379)', async () => {
     const dir = temp();
-    writeFileSync(join(dir, 'outbound.cjs'), `require('node:fs').writeFileSync('seen.txt', process.env.SUBSTRAT_DEV_OUTBOUND ?? 'unset')`);
+    writeFileSync(join(dir, 'outbound.cjs'), `require('node:fs').writeFileSync('seen.txt', JSON.stringify([process.env.SUBSTRAT_DEV_OUTBOUND, process.env.SUBSTRAT_DEV_CONNECTORS]))`);
     writeFileSync(join(dir, 'package.json'), JSON.stringify({ scripts: { dev: 'node outbound.cjs' }, substrat: { outbound: ['api.example.com', '*.box.example'] } }));
-    expect(await dev({ dir, trace: false, models: false })).toBe(0);
-    expect(JSON.parse(readFileSync(join(dir, 'seen.txt'), 'utf8'))).toEqual(['api.example.com', '*.box.example']);
+    expect(await dev({ dir, trace: false, models: false, connectors: 'replay' })).toBe(0);
+    const [outbound, mode] = JSON.parse(readFileSync(join(dir, 'seen.txt'), 'utf8')) as [string, string];
+    expect([JSON.parse(outbound), mode]).toEqual([['api.example.com', '*.box.example'], 'replay']);
   });
 
   it('hands over no outbound surface a push would refuse', () => {

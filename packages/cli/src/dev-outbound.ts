@@ -1,7 +1,7 @@
 /** `substrat dev`'s declared outbound hosts (#3379), loaded on demand by `dev.ts`. */
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { DEV_OUTBOUND_ENV, outboundHost, z } from '@substrat-run/contracts';
+import { DEV_CONNECTORS_ENV, DEV_OUTBOUND_ENV, outboundHost, z, type DevConnectorMode } from '@substrat-run/contracts';
 
 /**
  * The declared outbound surface (package.json `substrat.outbound`, #303), as a push sends it: `[]`
@@ -22,8 +22,12 @@ export function devOutbound(project: string): { hosts: string[] } | { problem: s
   return { problem: `package.json substrat.outbound is not a list of hosts a push accepts (${issue?.path.join('.') || 'outbound'}: ${issue?.message ?? 'invalid'})` };
 }
 
-/** Hand `env` the declared hosts, or none and one warning when they would not push. */
-export function applyDevOutbound(project: string, env: NodeJS.ProcessEnv, log: (line: string) => void): void {
+/**
+ * Hand `env` the declared hosts, or none and one warning when they would not push; and the
+ * connector mode `--connectors` names (record or replay), when it names one.
+ */
+export function applyDevOutbound(project: string, env: NodeJS.ProcessEnv, log: (line: string) => void, connectors?: DevConnectorMode): void {
+  if (connectors) env[DEV_CONNECTORS_ENV] = connectors;
   const outbound = devOutbound(project);
   if ('hosts' in outbound) {
     env[DEV_OUTBOUND_ENV] = JSON.stringify(outbound.hosts);

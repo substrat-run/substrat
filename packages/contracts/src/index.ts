@@ -98,6 +98,7 @@ export * from './refusal.js';
 export * from './manifest.js';
 export * from './openapi.js';
 export * from './deploy.js';
+export * from './dev-recording.js';
 export * from './reserved-keys.js';
 export * from './delegation-surface.js';
 export * from './entitlement-namespace.js';

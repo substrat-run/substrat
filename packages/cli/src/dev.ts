@@ -2,6 +2,7 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { constants } from 'node:os';
 import { resolve } from 'node:path';
+import type { DevConnectorMode } from '@substrat-run/contracts';
 
 export interface DevOptions {
   dir?: string;
@@ -10,6 +11,8 @@ export interface DevOptions {
   models?: boolean;
   /** The workspace model calls are made for (`--tenant`); else SUBSTRAT_TENANT, the project's pin, the login's default. */
   tenant?: string;
+  /** `--connectors`: a local connector run's network — the provider, the provider recorded, or the recording (#3379). */
+  connectors?: DevConnectorMode;
 }
 
 /** The relay `dev-models.ts` starts, as far as `dev` needs it. */
@@ -38,11 +41,11 @@ async function devModelRelay(project: string, env: NodeJS.ProcessEnv, options: D
  * The declared outbound hosts a local connector run is held to (#3379), loaded on demand for the
  * reason model access is: a missing or broken piece of the CLI must not stop the dev script.
  */
-async function devOutboundEnv(project: string, env: NodeJS.ProcessEnv): Promise<void> {
+async function devOutboundEnv(project: string, env: NodeJS.ProcessEnv, connectors: DevConnectorMode | undefined): Promise<void> {
   const log = (line: string) => process.stderr.write(`${line}\n`);
   try {
     const { applyDevOutbound } = await import('./dev-outbound.js');
-    applyDevOutbound(project, env, log);
+    applyDevOutbound(project, env, log, connectors);
   } catch (error) {
     log(`warning: declared outbound hosts unavailable, a local connector call is refused every host: ${String(error)}`);
   }
@@ -52,7 +55,7 @@ export async function dev(options: DevOptions = {}): Promise<number> {
   const project = resolve(options.dir ?? '.');
   const env = { ...process.env };
   // What a vertical's local connector calls are held to, as the egress worker holds hosted ones.
-  await devOutboundEnv(project, env);
+  await devOutboundEnv(project, env, options.connectors);
   const relay = await devModelRelay(project, env, options);
   if (relay) {
     env.CLOUDFLARE_AI_BASE_URL = relay.baseUrl;

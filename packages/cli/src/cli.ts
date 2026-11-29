@@ -76,6 +76,8 @@ import { CannotRun, changesetCommand } from './changeset.js';
 import { syncConceptFile } from './concept.js';
 import { planCommand } from './plan.js';
 import { dev } from './dev.js';
+import { scrubRecordingFile } from './recording.js';
+import { devConnectorMode } from '@substrat-run/contracts';
 import {
   listVerticalHostnames,
   bindSurfaceHostname,
@@ -162,10 +164,15 @@ Usage:
   substrat review <id> [--wait]                print your review in the checklist's report
                                                shape; --wait polls until it has run (10 min)
   substrat review list                         list your reviews (a builder: its workspace's)
-  substrat dev      [dir] [--no-trace] [--no-models] [--tenant <slug>]
+  substrat dev      [dir] [--no-trace] [--no-models] [--tenant <slug>] [--connectors live|record|replay]
                                                run the project's dev script with local request traces;
                                                a project with substrat.usesModels reaches Workers AI
-                                               through your login's workspace (no Cloudflare token)
+                                               through your login's workspace (no Cloudflare token);
+                                               --connectors records a local connector run's calls or
+                                               answers them from the recording
+  substrat recording scrub <in> <out> [--secret-env <NAME>]…
+                                               a recording fit to leave .data/: credentials, e-mail
+                                               addresses and files removed; read it before you commit it
   substrat push     [dir] [--promote prod]     push a vertical (slug/name/version default
                                                from package.json; version auto-bumps);
                                                --promote prod points the serving channel at
@@ -1706,8 +1713,16 @@ async function main(): Promise<void> {
         trace: !argv.includes('--no-trace'),
         models: !argv.includes('--no-models'),
         ...(flag('tenant') ? { tenant: flag('tenant') } : {}),
+        ...(flag('connectors') ? { connectors: devConnectorMode.parse(flag('connectors')) } : {}),
       });
       return;
+    case 'recording': {
+      if (argv[1] !== 'scrub' || !argv[2] || !argv[3] || argv[2].startsWith('--') || argv[3].startsWith('--')) {
+        throw new Error('usage: substrat recording scrub <recording.json> <out.json> [--secret-env <NAME>]…');
+      }
+      process.stdout.write(`${scrubRecordingFile(argv[2], argv[3], { secretEnv: repeatedFlag('secret-env') })}\n`);
+      return;
+    }
     case 'login':
       return cmdLogin();
     case 'doctor':
