@@ -1,0 +1,311 @@
+/**
+ * `substrat entry [dir] [--check]` — a vertical's generated worker entry, emitted where the
+ * vertical is (#3525, D-76).
+ *
+ * In this repository `tools/entry-emit.mts` emits each opted-in vertical's entry and
+ * `lint:entry --check` gates it. A vertical built anywhere else had no way to run the same
+ * emitter, so this command is that tool's job for one vertical, from the vertical's own
+ * directory: read `substrat.entry`, refuse a declaration the modules do not bear out, render,
+ * then write the file or, with `--check`, diff it.
+ *
+ * ## At the model-emit version the vertical pinned
+ *
+ * The rendering is `renderEntry` from the VERTICAL's own `@substrat-run/model-emit`, imported
+ * where the vertical resolves it, the way a push reaches the vertical's own kernel (#1677). The
+ * entry is part of the vertical's source and the output is a function of the emitter's version
+ * (D-76), so the version that decides it is the one in the vertical's lockfile, not whichever
+ * copy came with this CLI. That also keeps the CLI free of a model-emit dependency.
+ *
+ * The vertical's modules are imported as data through the same bundle-and-import a push uses
+ * (`importBundledAsData`), so a `.ts` provision module or model needs no loader of its own.
+ *
+ * Exit codes follow the repo tool's: 0 = written or clean, 1 = drift (`--check`), 2 = cannot run.
+ */
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join, relative, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { CannotRun } from './changeset.js';
+import { importBundledAsData } from './push.js';
+
+const MODEL_EMIT = '@substrat-run/model-emit';
+
+/** `substrat.entry` in the vertical's package.json; `docs/architecture/generated-entry.md` says what each field does. */
+export interface EntryDeclaration {
+  out?: string;
+  model?: string | string[];
+  operations?: string | string[];
+  ownerRole?: string;
+  join?: string;
+  world?: string;
+  document?: string;
+  attachments?: boolean;
+  /** A module of the vertical's own routes, exporting `mountRoutes` (#3523). */
+  routes?: string;
+}
+
+interface Pkg {
+  substrat?: {
+    name?: string;
+    permissions?: string;
+    entry?: EntryDeclaration;
+    runtimeNeeds?: { entry?: string };
+  };
+}
+
+/** The part of the vertical's model-emit this command calls. Typed here, never imported. */
+interface EntryEmitter {
+  renderEntry?: (config: unknown) => string;
+  EntryEmitError?: new (...args: never[]) => Error;
+}
+
+export interface EntryResult {
+  /** 0 written or clean, 1 drifted under `--check`. Cannot-run is a thrown `CannotRun`. */
+  readonly code: 0 | 1;
+  /** The emitted file, relative to the vertical. */
+  readonly out: string;
+  /** The model-emit version that rendered it, when its package.json could be read. */
+  readonly version: string | undefined;
+  /** What happened: written, unchanged, clean or drifted. */
+  readonly status: 'written' | 'unchanged' | 'clean' | 'drifted';
+}
+
+const list = (v: string | string[] | undefined): string[] => (v === undefined ? [] : typeof v === 'string' ? [v] : v);
+const toPosix = (p: string) => p.split('\\').join('/');
+
+/** The import specifier the emitted file uses for `file`, both relative to the vertical. */
+function specifierFor(out: string, file: string): string {
+  const rel = toPosix(relative(dirname(out), file)).replace(/\.ts$/, '.js');
+  return rel.startsWith('.') ? rel : `./${rel}`;
+}
+
+/** The version in the package.json above `url`, the resolved entry of `name`. */
+function versionAt(url: string, name: string): string | undefined {
+  let dir = dirname(fileURLToPath(url));
+  for (;;) {
+    const pkg = join(dir, 'package.json');
+    if (existsSync(pkg)) {
+      try {
+        const p = JSON.parse(readFileSync(pkg, 'utf8')) as { name?: string; version?: string };
+        if (p.name === name) return p.version;
+      } catch {
+        // an unreadable package.json on the way up is not this package's; keep climbing
+      }
+    }
+    const up = dirname(dir);
+    if (up === dir) return undefined;
+    dir = up;
+  }
+}
+
+/**
+ * Emit (or with `check`, diff) the generated entry of the vertical at `dir`. Throws `CannotRun`
+ * for anything the author must fix, always naming the remedy.
+ */
+export async function emitEntry(dirArg: string, opts: { readonly check?: boolean } = {}): Promise<EntryResult> {
+  const dir = resolve(dirArg);
+  const pkgPath = join(dir, 'package.json');
+  if (!existsSync(pkgPath)) {
+    throw new CannotRun(`no package.json under ${dir} — run this from the vertical's directory, or name it (\`substrat entry <dir>\`).`);
+  }
+  const pkg = JSON.parse(readFileSync(pkgPath, 'utf8')) as Pkg;
+  const s = pkg.substrat ?? {};
+  const decl = s.entry;
+  if (!decl) {
+    throw new CannotRun(
+      'package.json declares no `substrat.entry`, so there is no generated entry to emit.\n' +
+        '  Declare one (out, model, operations, ownerRole): see https://substrat.net/reference/cli#entry',
+    );
+  }
+  for (const field of ['out', 'model', 'operations', 'ownerRole'] as const) {
+    const v = decl[field];
+    if (!v || (Array.isArray(v) && v.length === 0)) throw new CannotRun(`substrat.entry is missing \`${field}\``);
+  }
+  const out = decl.out!;
+  if (!/^src\/[A-Za-z0-9_/-]+\.generated\.ts$/.test(out)) {
+    throw new CannotRun(`substrat.entry.out is ${out}; an emitted entry is a src/*.generated.ts file`);
+  }
+  // The emitted file is only the entry if the push deploys it: a second, hand-written entry
+  // beside it would be what runs, and the generated one a reviewed file nobody executes.
+  if (s.runtimeNeeds?.entry !== out) {
+    throw new CannotRun(
+      `substrat.runtimeNeeds.entry is ${s.runtimeNeeds?.entry ?? 'unset'}, not ${out}.\n  Remedy: point runtimeNeeds.entry at the emitted file.`,
+    );
+  }
+  if (existsSync(join(dir, 'src', 'worker.ts'))) {
+    throw new CannotRun(
+      "has both src/worker.ts and an emitted entry.\n  Remedy: delete src/worker.ts; one entry is the vertical's, and it is the generated one.",
+    );
+  }
+  if (!s.permissions) throw new CannotRun('substrat.entry needs substrat.permissions, the provision module the host is built from');
+
+  // ── The emitter: the vertical's own model-emit, resolved from its node_modules.
+  // The specifier is spelled through `q` so `lint:deps`, which reads text, does not count it as
+  // this CLI's dependency: it is the vertical's.
+  const q = JSON.stringify;
+  const emitter = await importBundledAsData<{ emit: EntryEmitter | null; url: string | null; error: string | null }>(
+    dir,
+    'entry-emitter',
+    `let emit = null, error = null;\n` +
+      `try { emit = await import(${q(MODEL_EMIT)}); } catch (e) { error = String(e && e.message || e); }\n` +
+      `export { emit, error };\n` +
+      `export const url = (() => { try { return import.meta.resolve(${q(MODEL_EMIT)}); } catch { return null; } })();\n`,
+  );
+  const version = emitter.url ? versionAt(emitter.url, MODEL_EMIT) : undefined;
+  if (!emitter.emit) {
+    throw new CannotRun(
+      `${MODEL_EMIT} does not resolve from ${dir}${emitter.error ? ` (${emitter.error.split('\n')[0]})` : ''}.\n` +
+        `  Remedy: add it as a devDependency (npm i -D ${MODEL_EMIT}); the entry is rendered by the version the vertical pins.`,
+    );
+  }
+  const { renderEntry, EntryEmitError } = emitter.emit;
+  if (typeof renderEntry !== 'function') {
+    throw new CannotRun(
+      `${MODEL_EMIT}${version ? ` ${version}` : ''} has no renderEntry.\n  Remedy: upgrade it to a release that exports renderEntry.`,
+    );
+  }
+
+  const load = async (field: string, file: string): Promise<Record<string, unknown>> => {
+    if (!/\.ts$/.test(file) || file.startsWith('/') || file.includes('..')) {
+      throw new CannotRun(`${field} names ${file}; name a .ts file inside the vertical`);
+    }
+    const path = join(dir, file);
+    if (!existsSync(path)) throw new CannotRun(`${field} names ${file}, which does not exist`);
+    try {
+      return await importBundledAsData<Record<string, unknown>>(dir, 'entry-input', `export * from ${q(path)};\n`);
+    } catch (e) {
+      throw new CannotRun(
+        `${file} could not be bundled and imported as data.\n  ${e instanceof Error ? e.message : String(e)}`,
+      );
+    }
+  };
+
+  // ── The provision module: what the host registers and seats.
+  const provision = await load('substrat.permissions', s.permissions);
+  if (!Array.isArray(provision.MODULES) || provision.MODULES.length === 0) {
+    throw new CannotRun(`${s.permissions} exports no non-empty MODULES`);
+  }
+  if (!Array.isArray(provision.ROLES)) throw new CannotRun(`${s.permissions} exports no ROLES`);
+  if (!provision.permissions || typeof provision.permissions !== 'object') {
+    throw new CannotRun(`${s.permissions} exports no permissions (definePermissions(...))`);
+  }
+  if ('envSpec' in provision && !Array.isArray(provision.envSpec)) {
+    throw new CannotRun(`${s.permissions} exports an envSpec that is not a list`);
+  }
+  const roles = (provision.ROLES as { key: string }[]).map((r) => r.key);
+  if (!roles.includes(decl.ownerRole!)) {
+    throw new CannotRun(
+      `substrat.entry.ownerRole is '${decl.ownerRole}', which no role in ${s.permissions} defines (${roles.join(', ')})`,
+    );
+  }
+
+  // ── The operations, resolved to the model module that exports each bag.
+  const models = list(decl.model);
+  const loaded: { file: string; exports: Record<string, unknown> }[] = [];
+  for (const m of models) loaded.push({ file: m, exports: await load('substrat.entry.model', m) });
+  const imports = new Map<string, string[]>();
+  const operations: Record<string, { input?: { shape?: Record<string, unknown> } }> = {};
+  for (const bag of list(decl.operations)) {
+    const hits = loaded.filter((m) => bag in m.exports);
+    if (hits.length === 0) throw new CannotRun(`${models.join(' + ')} exports no \`${bag}\``);
+    if (hits.length > 1) throw new CannotRun(`\`${bag}\` is exported by ${hits.map((h) => h.file).join(' and ')}; name it in one`);
+    const value = hits[0]!.exports[bag];
+    if (!value || typeof value !== 'object') throw new CannotRun(`\`${bag}\` is not a bag of declared operations`);
+    for (const [name, op] of Object.entries(value as Record<string, unknown>)) {
+      if (name in operations) throw new CannotRun(`'${name}' appears in two operation bags; bind it in one`);
+      operations[name] = op as (typeof operations)[string];
+    }
+    const spec = specifierFor(out, hits[0]!.file);
+    imports.set(spec, [...(imports.get(spec) ?? []), bag]);
+  }
+
+  if (decl.join !== undefined) {
+    const op = operations[decl.join];
+    if (!op) {
+      throw new CannotRun(`substrat.entry.join names '${decl.join}', which ${list(decl.operations).join(' + ')} does not declare`);
+    }
+    const keys = Object.keys(op.input?.shape ?? {});
+    if (keys.length !== 1 || keys[0] !== 'displayName') {
+      throw new CannotRun(`'${decl.join}' takes { ${keys.join(', ')} }; the door joins a person with { displayName } only`);
+    }
+  }
+  for (const [field, name] of [['world', 'WORLD'], ['document', 'API_DOCUMENT']] as const) {
+    const file = decl[field];
+    if (file === undefined) continue;
+    const mod = await load(`substrat.entry.${field}`, file);
+    if (!(name in mod)) throw new CannotRun(`substrat.entry.${field} names ${file}, which exports no ${name}`);
+  }
+
+  // The vertical's own routes (#3523): a module the entry imports, so it must hold the export the
+  // entry calls. Its signature is the compiler's to judge; this refuses a name that would fail at import.
+  const routes = decl.routes !== undefined ? specifierFor(out, decl.routes) : undefined;
+  if (decl.routes !== undefined) {
+    if (decl.routes === out) throw new CannotRun("substrat.entry.routes names the emitted entry itself; name the module of the vertical's own routes");
+    const mod = await load('substrat.entry.routes', decl.routes);
+    if (typeof mod.mountRoutes !== 'function') {
+      throw new CannotRun(`substrat.entry.routes names ${decl.routes}, which exports no mountRoutes function`);
+    }
+  }
+
+  let content: string;
+  try {
+    content = renderEntry({
+      name: s.name ?? (pkg as { name?: string }).name ?? '.',
+      sources: ['package.json', ...models, s.permissions],
+      provision: specifierFor(out, s.permissions),
+      envSpec: 'envSpec' in provision,
+      operations: [...imports].map(([from, names]) => ({ from, names })),
+      ownerRole: decl.ownerRole!,
+      ...(decl.join !== undefined ? { join: decl.join } : {}),
+      ...(decl.world !== undefined ? { world: specifierFor(out, decl.world) } : {}),
+      ...(decl.document !== undefined ? { document: specifierFor(out, decl.document) } : {}),
+      ...(decl.attachments ? { attachments: true } : {}),
+      ...(routes !== undefined ? { routes } : {}),
+    });
+  } catch (err) {
+    const isEmitError =
+      (typeof EntryEmitError === 'function' && err instanceof EntryEmitError) ||
+      (err instanceof Error && err.name === 'EntryEmitError');
+    if (isEmitError) throw new CannotRun((err as Error).message);
+    throw err;
+  }
+
+  // An emitter that predates a field ignores it rather than refusing it, so a declared routes
+  // module the entry never imports would mean the vertical's routes are silently not served.
+  if (routes !== undefined && !content.includes(q(routes)) && !content.includes(`'${routes}'`)) {
+    throw new CannotRun(
+      `${MODEL_EMIT}${version ? ` ${version}` : ''} does not render substrat.entry.routes.\n  Remedy: upgrade it to a release that mounts a vertical's own routes.`,
+    );
+  }
+
+  const artifact = join(dir, out);
+  // Compared with line endings normalised: a Windows checkout (git's autocrlf) holds the emitted
+  // `\n` file as `\r\n`, which is the same entry, not a hand edit.
+  const current = existsSync(artifact) ? readFileSync(artifact, 'utf8').replace(/\r\n/g, '\n') : undefined;
+  if (opts.check) {
+    if (current === undefined) {
+      throw new CannotRun(`${out} does not exist.\n  A missing artifact is a broken setup, not drift.\n  Remedy: run \`substrat entry\` and commit the result.`);
+    }
+    return { code: current === content ? 0 : 1, out, version, status: current === content ? 'clean' : 'drifted' };
+  }
+  if (current === content) return { code: 0, out, version, status: 'unchanged' };
+  writeFileSync(artifact, content);
+  return { code: 0, out, version, status: 'written' };
+}
+
+/** The one line the command prints for `result`. */
+export function formatEntryResult(result: EntryResult): string {
+  const by = `${MODEL_EMIT}${result.version ? ` ${result.version}` : ''}`;
+  switch (result.status) {
+    case 'written':
+      return `✓ wrote ${result.out} (rendered by ${by})`;
+    case 'unchanged':
+      return `✓ ${result.out} is up to date (rendered by ${by})`;
+    case 'clean':
+      return `✓ ${result.out} matches its declarations (rendered by ${by})`;
+    case 'drifted':
+      return (
+        `✗ ${result.out} has drifted: the declarations no longer match it, or it was edited by hand.\n` +
+        '  Run `substrat entry` and commit the diff.'
+      );
+  }
+}
