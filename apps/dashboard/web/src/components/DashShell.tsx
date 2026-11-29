@@ -9,7 +9,6 @@ import { OBS_SECTIONS, defaultView, type ObsSection } from '../lib/obs-sections'
 export type NavKey =
   | 'overview'
   | 'apps'
-  | 'verticals'
   | 'observability'
   | 'audit'
   | 'domains'
@@ -28,7 +27,7 @@ interface NavItem {
  * run, what you configure — the three audiences observability.md names, and the split
  * the app page's tab bar could not carry once Observability and Audit moved up here. A
  * left menu scales where a tab bar does not, which is the whole reason those two moved;
- * ten items under three headings is what that scaling looks like. Overview stands alone
+ * nine items under three headings is what that scaling looks like. Overview stands alone
  * above the groups because it is the one page that is about none of them in particular.
  */
 interface NavGroup {
@@ -40,10 +39,9 @@ const GROUPS: NavGroup[] = [
   { items: [{ key: 'overview', label: 'Overview', icon: 'grid' }] },
   {
     title: 'Build',
-    items: [
-      { key: 'apps', label: 'Apps', icon: 'box' },
-      { key: 'verticals', label: 'Verticals', icon: 'layers' },
-    ],
+    // One item: an app and its installs are one object (D-83 step 1, #3530). Verticals —
+    // the versions and promotion of the apps the team pushes — is part of each app now.
+    items: [{ key: 'apps', label: 'Apps', icon: 'box' }],
   },
   {
     title: 'Operate',

@@ -123,7 +123,7 @@ describe('Bound scopes — Move acknowledges the review it shows (#2347)', () =>
     const move = client.moveScopes.mockResolvedValue({ moved: ['S1'], refusal: null });
     await open();
     await click(moveButton());
-    expect(dialog().textContent).toContain('Their SQL is shown only to the team that owns both verticals.');
+    expect(dialog().textContent).toContain('Their SQL is shown only to the team that owns both apps.');
     expect(dialog().textContent).not.toContain('SQL not available');
     expect(disabled(moveButton())).toBe(true);
     await tickBox(tick(/I have read the migrations above/)!);

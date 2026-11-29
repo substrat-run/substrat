@@ -231,7 +231,7 @@ export function BoundScopes({
     // The last install just left — say so, and that the removal is now possible. With no
     // outcome to report there is nothing to render at all (and while loading, likewise).
     return notice ? (
-      <div style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>{notice} Nothing is bound to this vertical now, so it can be removed.</div>
+      <div style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>{notice} Nothing is bound to this app now, so it can be removed.</div>
     ) : null;
   }
 
@@ -252,7 +252,7 @@ export function BoundScopes({
   const visible = showForks ? scopes : installs;
   const allSelected = visible.length > 0 && visible.every((s) => selected.has(s.id));
   const versionLabel = (s: BoundScopeRow) =>
-    s.verticalVersionId === null ? 'follows prod' : (d.versions.find((v) => v.id === s.verticalVersionId)?.version ?? 'another vertical’s version');
+    s.verticalVersionId === null ? 'follows prod' : (d.versions.find((v) => v.id === s.verticalVersionId)?.version ?? 'another app’s version');
 
   const columns = (first: string): TableColumn<BoundScopeRow>[] => [
     {
@@ -298,7 +298,7 @@ export function BoundScopes({
         </span>
       </div>
       <p style={{ margin: 0, fontSize: 12.5, color: 'var(--text-tertiary)' }}>
-        This vertical can’t be removed while anything is bound to it. Move installs to the vertical your versions now land under; retire the ones that are finished.
+        This app can’t be removed while anything is bound to it. Move installs to the app your versions now land under; retire the ones that are finished.
       </p>
       {stranded && (
         <p style={{ margin: 0, fontSize: 12.5, color: 'var(--text-secondary)' }}>
@@ -327,7 +327,7 @@ export function BoundScopes({
       </div>
       {targets.length === 0 && (
         <span style={{ fontSize: 12, color: 'var(--text-tertiary)' }}>
-          Move needs another vertical of yours with a version in prod to land on — push and promote one first.
+          Move needs another app of yours with a version in prod to land on — push and promote one first.
         </span>
       )}
 
@@ -362,8 +362,8 @@ export function BoundScopes({
 
       <Dialog
         open={dialog === 'move'}
-        title={`Move ${plural(movable.length, 'install')} to another vertical`}
-        description="Each install is rebound onto the target’s serving version, data first. This vertical keeps its copy of the data."
+        title={`Move ${plural(movable.length, 'install')} to another app`}
+        description="Each install is rebound onto the target’s serving version, data first. This app keeps its copy of the data."
         confirmLabel="Move"
         confirmDisabled={movable.length === 0 || target === '' || (shown.length > 0 && !ack)}
         busy={busy}
@@ -405,7 +405,7 @@ export function BoundScopes({
               </span>
               {r.migrationsWithheld ? (
                 <span style={{ fontSize: 12.5, color: 'var(--text-secondary)', lineHeight: 1.5 }}>
-                  The migration histories differ. Their SQL is shown only to the team that owns both verticals.
+                  The migration histories differ. Their SQL is shown only to the team that owns both apps.
                 </span>
               ) : (
                 <PromoteMigrations section={{ digests: null, sql: r.migrations, enforced: true }} />

@@ -23,7 +23,8 @@ import { SignIn, Interstitial, InviteBlocked } from './views/SignIn';
 import { Onboarding } from './views/Onboarding';
 import { Apps } from './views/Apps';
 import { Overview } from './views/Overview';
-import { Verticals, VerticalDetail, VerticalDetailSkeleton } from './views/Verticals';
+import { AddFromCode, VerticalDetail, VerticalDetailSkeleton } from './views/Verticals';
+import { installsOf, ownedVerticalOf } from './lib/app-objects';
 import { CreateApp } from './views/CreateApp';
 import { AppDetail } from './views/AppDetail';
 import { Team } from './views/Team';
@@ -37,7 +38,7 @@ import { PreviewRequest } from './views/PreviewRequest';
 
 /** The path route, parsed. `section` maps to the sidebar; `app`/`tab`/`vertical` drive detail. */
 interface Route {
-  section: NavKey | 'new' | 'preview-request';
+  section: NavKey | 'verticals' | 'new' | 'preview-request';
   /**
    * For `preview-request`, the pull request a "No preview yet" comment links to. `team` is
    * the team's id: the link is written by the repo's link DO, which knows the team's id and
@@ -68,7 +69,12 @@ interface Route {
   team?: string;
 }
 
-const SECTIONS: NavKey[] = ['overview', 'apps', 'verticals', 'observability', 'audit', 'domains', 'team', 'integrations', 'billing', 'settings'];
+/**
+ * Every first path segment that names a page. `verticals` is no longer in the menu — the
+ * Verticals page merged into Apps (D-83 step 1, #3530) — but every link that named it still
+ * resolves, so it stays a section here and is drawn as the app.
+ */
+const SECTIONS: Route['section'][] = ['overview', 'apps', 'verticals', 'observability', 'audit', 'domains', 'team', 'integrations', 'billing', 'settings'];
 
 function decodeSegment(segment: string): string {
   try {
@@ -87,7 +93,7 @@ function parsePath(): Route {
   // `/analytics` would otherwise be read as a team called "analytics" and land on the
   // overview, and the alias would be unreachable.
   let team: string | undefined;
-  if (parts[0] && !SECTIONS.includes(parts[0] as NavKey) && !['invite', 'deployments', 'analytics', 'api', 'preview-request'].includes(parts[0])) {
+  if (parts[0] && !SECTIONS.includes(parts[0] as Route['section']) && !['invite', 'deployments', 'analytics', 'api', 'preview-request'].includes(parts[0])) {
     team = parts[0];
     parts = parts.slice(1);
   }
@@ -131,9 +137,10 @@ function parsePath(): Route {
       to: q.get('to') ?? undefined,
     };
   }
-  // Legacy alias: the page was called "Deployments" before the apps/verticals split.
+  // Legacy alias: the page was called "Deployments" before the apps/verticals split. Both
+  // land on the one Apps list now (#3530).
   if (parts[0] === 'deployments') return { section: 'verticals', team };
-  const section = (SECTIONS.includes(parts[0] as NavKey) ? parts[0] : 'overview') as NavKey;
+  const section = (SECTIONS.includes(parts[0] as Route['section']) ? parts[0] : 'overview') as Route['section'];
   return { section, team };
 }
 
@@ -722,7 +729,7 @@ export function App() {
           await teamClient().deleteDeployment({ slug });
           await reloadDeployments();
         }
-        setToast({ status: 'success', title: 'Vertical removed', detail: `${slug} was removed from the registry.` });
+        setToast({ status: 'success', title: 'App removed', detail: `${slug} was removed from the registry.` });
       } catch (e) {
         // The registry's one 409 on this route is "still backs N scope(s)" — a count with
         // nowhere to go. The vertical's page lists exactly those installs and lets you move
@@ -1040,7 +1047,9 @@ export function App() {
 
   const currentTeam = me.teams?.find((t) => t.id === me.currentTeamId);
   const org = currentTeam?.name ?? orgFrom(me.email);
-  const activeNav: NavKey = route.section === 'new' ? 'apps' : route.section === 'preview-request' ? 'verticals' : route.section;
+  // One object, the app (#3530): an install, an app across its installs and a preview request
+  // are all under Apps.
+  const activeNav: NavKey = route.section === 'new' || route.section === 'preview-request' || route.section === 'verticals' ? 'apps' : route.section;
 
   const authServers = apps.filter((a) => oidcProviderSlugs.has(a.vertical_slug) && a.status === 'active' && a.hostname);
 
@@ -1048,9 +1057,9 @@ export function App() {
   if (route.section === 'apps' || route.section === 'new') crumbs.push({ label: 'Apps', onClick: () => go('/apps') });
   if (route.section === 'new') crumbs.push({ label: 'New app' });
   if (route.section === 'apps' && openApp) crumbs.push({ label: openApp.name });
-  if (route.section === 'preview-request') crumbs.push({ label: 'Verticals', onClick: () => go('/verticals') }, { label: 'Build preview' });
+  if (route.section === 'preview-request') crumbs.push({ label: 'Apps', onClick: () => go('/apps') }, { label: 'Build preview' });
   if (route.section === 'verticals') {
-    crumbs.push({ label: 'Verticals', onClick: route.vertical ? () => go('/verticals') : undefined });
+    crumbs.push({ label: 'Apps', onClick: route.vertical ? () => go('/apps') : undefined });
     if (openVertical) crumbs.push({ label: openVertical.name });
   }
   const obsSection = sectionOf(route.view);
@@ -1116,6 +1125,9 @@ export function App() {
           teamApps={apps.map((a) => a.app_scope_id)}
           canRestore={isTeamAdmin}
           canManageApp={canManageApp}
+          ownedVertical={ownedVerticalOf(openApp, deployments)}
+          promoting={promoting}
+          onPromote={(versionId) => promoteDeployment(openApp.vertical_slug, versionId, 'prod')}
         />
       ) : appsFailed && (route.section === 'apps' || route.section === 'overview') ? (
         // A failed first read of the apps is said as one — never the "Create your first
@@ -1132,17 +1144,17 @@ export function App() {
         )
       ) : route.section === 'overview' ? (
         <Overview teamId={me.currentTeamId} apps={apps} loading={appsLoading} teamName={org} onCreate={() => go('/apps/new')} onOpen={(s) => go(`/apps/${s}/overview`)} onRetry={(s) => void retryApp(s)} onResume={(s) => void resumeApp(s)} loadSteps={loadInstallSteps} hasMore={appsCursor !== null} loadingMore={appsLoadingMore} onLoadMore={loadMoreApps} personName={personName} />
-      ) : route.section === 'apps' ? (
-        <Apps teamId={me.currentTeamId} apps={apps} loading={appsLoading} onCreate={() => go('/apps/new')} onOpen={(s) => go(`/apps/${s}/overview`)} onRetry={(s) => void retryApp(s)} onResume={(s) => void resumeApp(s)} loadSteps={loadInstallSteps} hasMore={appsCursor !== null} loadingMore={appsLoadingMore} onLoadMore={() => void loadMoreApps()} />
       ) : route.section === 'verticals' && openVertical ? (
         <VerticalDetail
           teamId={me.currentTeamId}
           d={openVertical}
           deployments={deployments}
+          installs={installsOf(openVertical.slug, apps)}
           busy={promoting}
           onPromote={(vid, ch) => void promoteDeployment(openVertical.slug, vid, ch)}
           onRemove={() => void removeDeployment(openVertical.slug)}
-          onBack={() => go('/verticals')}
+          onBack={() => go('/apps')}
+          onOpenInstall={(s) => go(`/apps/${s}/overview`)}
         />
       ) : route.section === 'verticals' && route.vertical ? (
         // While the deployments read is in flight the vertical is unresolved, not missing
@@ -1150,12 +1162,32 @@ export function App() {
         deploymentsReq.state === 'loading' ? (
           <VerticalDetailSkeleton />
         ) : deploymentsReq.state === 'error' ? (
-          <RequestError what="this team's verticals" error={deploymentsReq.error} onRetry={retryDeployments} style={{ margin: 24 }} />
+          <RequestError what="this team's own apps" error={deploymentsReq.error} onRetry={retryDeployments} style={{ margin: 24 }} />
         ) : (
-          <NotFound label="That vertical could not be found." backLabel="Back to verticals" onBack={() => go('/verticals')} />
+          <NotFound label="That app could not be found." onBack={() => go('/apps')} />
         )
-      ) : route.section === 'verticals' ? (
-        <Verticals teamId={me.currentTeamId} deployments={deploymentsReq} onRetry={retryDeployments} onPromote={(slug, vid, ch) => void promoteDeployment(slug, vid, ch)} onRemove={(slug) => void removeDeployment(slug)} onOpen={(slug) => go(`/verticals/${encodeURIComponent(slug)}`)} busy={promoting} loadGitRepos={loadGitRepos} />
+      ) : route.section === 'apps' || route.section === 'verticals' ? (
+        // The one list (#3530): `/apps`, and `/verticals` and `/deployments` that every
+        // older link names, land on it.
+        appsFailed ?? (
+          <Apps
+            teamId={me.currentTeamId}
+            apps={apps}
+            loading={appsLoading}
+            onCreate={() => go('/apps/new')}
+            onOpen={(s) => go(`/apps/${s}/overview`)}
+            onRetry={(s) => void retryApp(s)}
+            onResume={(s) => void resumeApp(s)}
+            loadSteps={loadInstallSteps}
+            hasMore={appsCursor !== null}
+            loadingMore={appsLoadingMore}
+            onLoadMore={() => void loadMoreApps()}
+            verticals={deploymentsReq}
+            onRetryVerticals={retryDeployments}
+            onOpenVertical={(slug) => go(`/verticals/${encodeURIComponent(slug)}`)}
+            fromCode={<AddFromCode teamId={me.currentTeamId} loadGitRepos={loadGitRepos} />}
+          />
+        )
       ) : route.section === 'team' ? (
         <Team
           members={membersReq}

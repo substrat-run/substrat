@@ -6,11 +6,15 @@ import { VERDICTS, appVerdict } from '../lib/fleet-rows';
 import { navigate, obsPath, teamPath, isPlainClick } from '../lib/router';
 import { Ic } from '../lib/icons';
 import { Pill, type PillKind } from '../components/ui';
+import { EnvironmentSwitcher } from '../components/EnvironmentSwitcher';
 
 /**
  * The app page's header (#1767): the name with the app's fleet-health verdict beside it,
  * the vertical and hostname under it, and the two ways into Observability narrowed to
  * this app — the flow map and the logs — beside the app's own actions.
+ *
+ * The environment switcher sits beside the name (D-83, #3530): the page is about one
+ * environment of the app, and today that is always production.
  *
  * The verdict is the Apps table's, by the same rule (`appVerdict`), so the row a reader
  * clicked and the page it opened say the same word. Until the health read answers, the
@@ -80,6 +84,7 @@ export function AppHeader({
           ) : (
             <Pill kind={statusKind}>{statusLabel}</Pill>
           )}
+          <EnvironmentSwitcher />
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginTop: 2, fontSize: 12.5, color: 'var(--text-tertiary)', minWidth: 0 }}>
           <span style={{ fontFamily: 'var(--font-mono)' }}>{app.vertical_slug}</span>

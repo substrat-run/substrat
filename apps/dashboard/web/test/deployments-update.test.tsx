@@ -30,6 +30,8 @@ vi.mock('../src/lib/api', async (importOriginal) => ({
 const V300 = '01J2Q8Z3V9K4W7X2M5N6P7V300';
 const V400 = '01J2Q8Z3V9K4W7X2M5N6P7V400';
 const app = { app_scope_id: 'S1', name: 'Acme HR', vertical_slug: 'acme/helpdesk', status: 'active' } as AppRow;
+// The app's own team promotes from this tab (#3530): the app page hands it the promote.
+const promote = async () => {};
 
 describe('updatePlacement', () => {
   it('puts Update in the card, the Running bar when prod is off the page, or nowhere', () => {
@@ -66,7 +68,7 @@ describe('Deployments tab — the Update action', () => {
 
   const render = async (dep: AppDeployments, canManageApp = true) => {
     vi.spyOn(api, 'appDeployments').mockResolvedValue(dep);
-    await act(async () => root.render(<Deployments teamId="T1" app={app} canManageApp={canManageApp} />));
+    await act(async () => root.render(<Deployments teamId="T1" app={app} canManageApp={canManageApp} onPromote={promote} />));
   };
   const updateButtons = () => buttons(container).filter((b) => /^Update (this app|to latest)$/.test(b.textContent ?? ''));
   const comparisonHeader = () => [...container.querySelectorAll('span')].find((s) => s.textContent === 'Release comparison')!.parentElement!;
@@ -108,7 +110,7 @@ describe('Deployments tab — the Update action', () => {
     const header = comparisonHeader();
     expect(header.textContent).toContain('0.4.0-beta.7');
     expect(header.textContent).toContain('not live');
-    expect(buttons(header).map((b) => b.textContent)).toEqual(['Promote on Verticals']);
+    expect(buttons(header).map((b) => b.textContent)).toEqual(['Promote to prod']);
     // A vertical the team does not promote itself says who does.
     act(() => root.unmount());
     root = createRoot(container);
@@ -123,11 +125,11 @@ describe('Deployments tab — the Update action', () => {
 
     it('walks older pages until an admitted version is found, then offers the promotion', async () => {
       const spy = vi.spyOn(api, 'appDeployments').mockImplementation((_t, _s, o) => Promise.resolve(o?.cursor === 'c1' ? page2 : page1));
-      await act(async () => root.render(<Deployments teamId="T1" app={app} canManageApp />));
+      await act(async () => root.render(<Deployments teamId="T1" app={app} canManageApp onPromote={promote} />));
       expect(spy).toHaveBeenCalledTimes(2);
       const header = comparisonHeader();
       expect(header.textContent).toContain('0.4.0-beta.7');
-      expect(buttons(header).map((b) => b.textContent)).toEqual(['Promote on Verticals']);
+      expect(buttons(header).map((b) => b.textContent)).toEqual(['Promote to prod']);
     });
 
     it('when the look fails, says it does not know rather than claiming the latest', async () => {
