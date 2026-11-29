@@ -266,6 +266,8 @@ export interface AppHealthRow {
   sweepFailures: number;
   stale: number;
   lastSweepAt: string | null;
+  /** A setting the app cannot run without and does not have (#3462), with its remedy. */
+  setup: { setting: 'sign-in'; reason: string; remedy: string } | null;
 }
 
 /**

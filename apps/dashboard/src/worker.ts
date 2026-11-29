@@ -24,7 +24,7 @@ import { pricedModelCatalog } from '@substrat-run/model-providers';
 import { refuseUnlistedModels } from './model-setting.js';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
-import { MAIL_IN_PROVIDER, type SubjectAccessBody, type VerticalTraceSampling } from '@substrat-run/contracts';
+import { MAIL_IN_PROVIDER, SECRET_SETTING_PRESENT, SIGN_IN_PROVIDER_SETTING, signInSetupOf, type SubjectAccessBody, type VerticalTraceSampling } from '@substrat-run/contracts';
 import { grantableEntitlements, FINDINGS_LIMIT_MAX, findingKind, findingStatus, isSubstratError, type EdgeHealth, type FindingEntry, type ModelUsageLine, type OpsFailureEntry, type SweepRunEntry, type VerticalConnectorDeclaration, isVerticalConnectorProvider } from '@substrat-run/contracts';
 import { importCursorAcknowledgementMissing, isPlatformRequest, isUndecodablePlatformRequest, memberInviteInput, memberRoleInput, importCursorMove, promoteReviewReasonIn, substratError, parsePlatformBaseDomains, OPERATION_SERIES_MAX_MOVES, principalId, scopeId, tenantId, orgId, platformActorId, connectionId, connectLinkId, queryScopeInput, readScopeTableInput, listPageQuery, pageOf, LIST_PAGE_MAX, DENIAL_LIMIT_MAX, z, errorCodeOf, PROBLEM_CONTENT_TYPE, problemForStatus, toProblem, type BindAcknowledgement, type ScopeDumpTable, type ScopeStoreDump, type Connection, type EnvVarSpec, type PlatformRequestEntry, type PermissionKey, type PermissionRegistry, type EmittedModel, type TenantId, type ScopeId, type DeployManifest, type RouteImpl, type ListPageQuery, type Page, type PromotionReviewBinding } from '@substrat-run/contracts';
 import { defineScopeDO, defineScopeSweeperDO, ControlPlaneDO, CloudflareScopeHost, SCOPE_SWEEPER_NAME, type DirectoryInventory, type ScopeSweeperDo } from '@substrat-run/adapter-cloudflare';
@@ -80,7 +80,7 @@ import { reconcileClientRedirects, redirectsReconcile, settleClientRedirects } f
 import { delegationsReconcile, logDelegations, reconcileDelegations, runningDelegationsReader, type DelegationsReconcile } from './delegations.js';
 import { deriveOperationHealth } from './operation-health.js';
 import { deriveConnectionSweep, sweepWindowCutoff, type SweepSighting } from './connection-sweep.js';
-import { deriveFleetHealth, followUpUnsweptApps, resolveSweepable } from './fleet-health.js';
+import { deriveFleetHealth, followUpUnsweptApps, resolveSweepable, type UnmetSetup } from './fleet-health.js';
 import { deriveAppMetrics } from './app-metrics.js';
 import {
   deriveIdentityDivergence,
@@ -2253,7 +2253,8 @@ async function fleetHealthIn({ c, host, node }: TeamContext) {
     cp.readSweepRuns({ since, limit: FLEET_HEALTH_ROW_MAX }),
     resolveSweepable(cp, named),
   ]);
-  const fleet = named.map((a) => ({ ...a, sweepable: sweepable.get(a.scopeId) ?? null }));
+  const setups = await signInSetupsFor(host, cp, dash, apps).catch(() => new Map<string, UnmetSetup>());
+  const fleet = named.map((a) => ({ ...a, sweepable: sweepable.get(a.scopeId) ?? null, setup: setups.get(a.scopeId) ?? null }));
 
   // The failed rows come from the narrow read; the broad read contributes its clean
   // firings — `lastSweepAt`, and the later `ok` that marks a failed unit recovered —
@@ -2295,6 +2296,64 @@ async function fleetHealthIn({ c, host, node }: TeamContext) {
       },
     }),
   };
+}
+
+/**
+ * The apps that cannot sign anyone in (#3462), judged from what this dashboard delivered to
+ * each: its Settings → Identity choice and its Environment values, read against the vertical's
+ * declared settings by `signInSetupOf`, the rule the running app's provider selection follows.
+ * An app installed this way and never given an issuer serves its pages and fails every
+ * sign-in, and nothing else on the page says so.
+ *
+ * Only active apps of a vertical that declares `AUTH_PROVIDER` are read, two in-scope reads
+ * each; the declared settings are resolved once per vertical, by the Env tab's lookup ladder.
+ * That ladder reads the vertical's LATEST registration, not the app's running version: no
+ * plane route answers a version's `envSpec` yet. An app pinned to an older version is judged
+ * by the newer declaration, as its Env tab already is; a version-scoped read would fix both.
+ * A read that fails judges nothing for that app: an unmet setting is a claim, never a guess.
+ */
+async function signInSetupsFor(
+  host: ReturnType<typeof hostFor>,
+  cp: TenantNarrowedControlPlane,
+  dash: Awaited<ReturnType<ScopeHost['getScope']>>,
+  apps: ReadonlyArray<{ app_scope_id: string; vertical_slug: string; status: string }>,
+): Promise<Map<string, UnmetSetup>> {
+  const active = apps.filter((a) => a.status === 'active' && a.vertical_slug !== 'auth-server');
+  if (active.length === 0) return new Map();
+  await ensureCatalogOnce(host);
+  const registered = await host.admin.listVerticals(STAFF);
+  let remote: Awaited<ReturnType<TenantNarrowedControlPlane['listCatalog']>> | null | undefined;
+  const specs = new Map<string, EnvVarSpec[]>();
+  for (const slug of new Set(active.map((a) => a.vertical_slug))) {
+    let spec = (registered.find((v) => v.slug === slug)?.envSpec ?? CATALOG[slug]?.envSpec) as EnvVarSpec[] | undefined;
+    if (!spec) {
+      // A failed catalog read leaves only the verticals that needed it unjudged.
+      remote ??= await cp.listCatalog().catch(() => null);
+      if (!remote) continue;
+      spec = (remote.find((v) => v.slug === slug)?.envSpec as EnvVarSpec[] | undefined) ?? [];
+    }
+    specs.set(slug, spec);
+  }
+  const out = new Map<string, UnmetSetup>();
+  await Promise.all(
+    active.map(async (a) => {
+      const envSpec = specs.get(a.vertical_slug) ?? [];
+      if (!envSpec.some((s) => s.key === SIGN_IN_PROVIDER_SETTING)) return;
+      try {
+        const [auth, values] = await Promise.all([
+          dash.invoke('dashboard/get-app-auth', { appScopeId: a.app_scope_id }) as Promise<{ issuer: string; clientId: string } | null>,
+          walkAll(dash, 'dashboard/list-app-env', { appScopeId: a.app_scope_id }) as Promise<Array<{ key: string; value: string | null; hasValue: boolean }>>,
+        ]);
+        // A secret setting's value is never read back; its presence is what counts.
+        const delivered = Object.fromEntries(values.flatMap((v) => (v.value ? [[v.key, v.value]] : v.hasValue ? [[v.key, SECRET_SETTING_PRESENT]] : [])));
+        const judged = signInSetupOf({ envSpec, delivered, identity: auth });
+        if (judged.state === 'unconfigured') out.set(a.app_scope_id, { setting: 'sign-in', reason: judged.reason, remedy: judged.remedy });
+      } catch {
+        // Unread is not unmet.
+      }
+    }),
+  );
+  return out;
 }
 
 /**

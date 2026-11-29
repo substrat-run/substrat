@@ -354,6 +354,76 @@ export function resolveScopedEnvSpec(
 }
 
 /**
+ * The setting a vertical on `@substrat-run/vertical-auth` declares to choose its deployment
+ * default sign-in. Declaring it is what says the vertical's sign-in is that package's: an
+ * OIDC-only vertical runs no credential store of its own, so without a delivered issuer, or
+ * this setting naming `oidc` with an `OIDC_ISSUER`, nobody can sign in.
+ */
+export const SIGN_IN_PROVIDER_SETTING = 'AUTH_PROVIDER';
+
+/**
+ * Whether an installed app can sign anyone in, as its configuration decides it (#3462).
+ *
+ * `unconfigured` is the state that used to look healthy: the app serves its pages, and every
+ * sign-in answers an error. It is an unmet required setting, though no single declared key is
+ * `required`, because either of two settings meets it. `not-applicable` is a vertical that does
+ * not declare {@link SIGN_IN_PROVIDER_SETTING}: its sign-in is its own, and nothing here can
+ * judge it.
+ */
+export type SignInSetup =
+  | { state: 'configured' }
+  | { state: 'unconfigured'; reason: string; remedy: string }
+  | { state: 'not-applicable' };
+
+/**
+ * Stands in for a secret setting's value in `signInSetupOf`'s `delivered` map: a secret is never
+ * read back, and whether it is set is all the judgement needs.
+ */
+export const SECRET_SETTING_PRESENT = '(set)';
+
+/** What an unconfigured app's owner does about it, in the dashboard's words. */
+export const SIGN_IN_SETUP_REMEDY =
+  "Pick an issuer under Settings → Identity (your team's Auth Server, or an external OIDC issuer), or set OIDC issuer under Settings → Environment.";
+
+/**
+ * Judge one install's sign-in setup from its configuration, the way the running app selects
+ * its provider (`selectAuthProvider` in `@substrat-run/vertical-auth`, whose suite pins the two
+ * together): a delivered `substrat:auth` choice naming an issuer and a client first; then the
+ * declared settings, delivered over the declared default.
+ *
+ * `delivered` is the install's per-scope config as its author stores it. The deployment's own
+ * bindings are not read: for a hosted vertical they carry only the declared defaults, which
+ * `resolveScopedEnvSpec` already applies. An issuer the running app refuses (not https) still
+ * reads `configured` here; that refusal is the app's, and it answers it with a 503 of its own.
+ */
+export function signInSetupOf(input: {
+  /** The declared settings; only each key and its default are read. */
+  envSpec: ReadonlyArray<Pick<EnvVarSpec, 'key' | 'default'>>;
+  delivered: Record<string, string | undefined>;
+  /** The delivered `substrat:auth` choice, or null when none is. */
+  identity: { issuer?: string | undefined; clientId?: string | undefined } | null;
+}): SignInSetup {
+  if (!input.envSpec.some((s) => s.key === SIGN_IN_PROVIDER_SETTING)) return { state: 'not-applicable' };
+  if (input.identity) {
+    if (input.identity.issuer && input.identity.clientId) return { state: 'configured' };
+    return {
+      state: 'unconfigured',
+      reason: 'Sign-in is not configured: the identity choice names no issuer or no client.',
+      remedy: SIGN_IN_SETUP_REMEDY,
+    };
+  }
+  // `resolveScopedEnvSpec`'s precedence over an empty environment: a delivered value, else the default.
+  const setting = (key: string): string | undefined =>
+    input.delivered[key] || input.envSpec.find((s) => s.key === key)?.default || undefined;
+  if (setting(SIGN_IN_PROVIDER_SETTING) === 'oidc' && setting('OIDC_ISSUER')) return { state: 'configured' };
+  return {
+    state: 'unconfigured',
+    reason: 'Sign-in is not configured: no issuer is chosen, and this app has no sign-in of its own, so every sign-in fails.',
+    remedy: SIGN_IN_SETUP_REMEDY,
+  };
+}
+
+/**
  * An entity type a module declares (#1869): the `entityRelations` edges `ctx.link` writes as
  * `<type>:<id>`, the targets whose reads are checked per entity, and every other manifest
  * position naming one. A kernel namespace in any case (`scope`, `Scope`, …) is refused here,

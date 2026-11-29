@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { EnvVarSpec } from '@substrat-run/contracts';
+import { resolveScopedEnvSpec, signInSetupOf, type EnvVarSpec } from '@substrat-run/contracts';
 import {
   AUTH_CONFIG_KEY,
   AuthConfigError,
@@ -195,5 +195,39 @@ describe('authorizationServersOf', () => {
     const halfConfigured = { identity: { mode: 'oidc' as const, clientId: 'c' }, settings: settingsOf() };
     expect(authorizationServersOf(halfConfigured)).toEqual([]);
     expect(() => selectAuthProvider({ ...halfConfigured, sessionSecret: 's' })).toThrow(AuthConfigError);
+  });
+});
+
+/**
+ * `signInSetupOf` (contracts) is how the dashboard tells an app with no sign-in from a healthy
+ * one (#3462), and it restates this package's precedence without importing it. Each row is one
+ * install's delivered config; the dashboard's verdict must be `unconfigured` exactly where the
+ * running app could select no provider.
+ */
+describe('signInSetupOf agrees with selectAuthProvider', () => {
+  const choice = JSON.stringify({ mode: 'oidc', issuer: 'https://auth.example.com', clientId: 'c' });
+  const rows: Array<[string, Record<string, string>]> = [
+    ['nothing delivered — the manifest default `oidc` with no issuer (the reported installs)', {}],
+    ['an issuer chosen in Settings → Identity', { [AUTH_CONFIG_KEY]: choice }],
+    ['an issuer set in Settings → Environment', { OIDC_ISSUER: 'https://auth.example.com' }],
+    ['the provider switched off', { AUTH_PROVIDER: 'none', OIDC_ISSUER: 'https://auth.example.com' }],
+    ['a choice with no client', { [AUTH_CONFIG_KEY]: JSON.stringify({ mode: 'oidc', issuer: 'https://auth.example.com' }) }],
+  ];
+  it.each(rows)('%s', (_why, delivered) => {
+    const identity = parseAuthChoice(delivered[AUTH_CONFIG_KEY]);
+    const settings = resolveScopedEnvSpec(ENV_SPEC, {}, delivered).values;
+    let selects = true;
+    try {
+      selectAuthProvider({ identity, settings, sessionSecret: 's' });
+    } catch (err) {
+      expect(err).toBeInstanceOf(AuthConfigError);
+      selects = false;
+    }
+    expect(signInSetupOf({ envSpec: ENV_SPEC, delivered, identity }).state).toBe(selects ? 'configured' : 'unconfigured');
+  });
+
+  it('judges nothing for a vertical whose sign-in is not this package\'s', () => {
+    const own = ENV_SPEC.filter((s) => s.key !== 'AUTH_PROVIDER');
+    expect(signInSetupOf({ envSpec: own, delivered: {}, identity: null })).toEqual({ state: 'not-applicable' });
   });
 });

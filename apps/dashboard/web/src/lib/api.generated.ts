@@ -849,7 +849,7 @@ export interface DashboardClient {
    *
    * `GET /fleet-health` — `dashboard/fleet-health`
    */
-  fleetHealth(): Promise<{ rows: ({ scopeId: string; name: string; vertical: string; state: "failing" | "stale" | "silent" | "unknown" | "ok"; reason: string; failures: number; sweepFailures: number; stale: number; lastSweepAt: string | null })[] }>;
+  fleetHealth(): Promise<{ rows: ({ scopeId: string; name: string; vertical: string; state: "failing" | "stale" | "silent" | "unknown" | "ok"; reason: string; failures: number; sweepFailures: number; stale: number; lastSweepAt: string | null; setup: { setting: "sign-in"; reason: string; remedy: string } | null })[] }>;
 
   /**
    * One app's stored identity choice with its write-only secret redacted and its callback URL

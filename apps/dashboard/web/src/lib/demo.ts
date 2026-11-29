@@ -114,6 +114,16 @@ export const ENV_VARS: EnvVar[] = [
 
 /** Dev-preview sample for the Env tab — an env-spec + values so the form isn't empty
  *  without a backend (VITE_DEV_MOCK). Mirrors the real team-scoped app environment response. */
+/** An OIDC-only vertical's declared sign-in settings with nothing set — the Identity card's "not configured" state (#3462). */
+export const MOCK_SIGN_IN_ENV: AppEnvView = {
+  modelCatalog: [],
+  spec: [
+    { key: 'AUTH_PROVIDER', label: 'Auth provider', description: 'OIDC-only: the vertical runs no built-in credential store.', placeholder: 'oidc', default: 'oidc', required: false, secret: false, group: 'Auth' },
+    { key: 'OIDC_ISSUER', label: 'OIDC issuer', description: 'The issuer URL bearer tokens are verified against.', placeholder: 'https://auth.example.com', required: false, secret: false, group: 'Auth' },
+  ],
+  values: [],
+};
+
 export const MOCK_APP_ENV: AppEnvView = {
   modelCatalog: [],
   spec: [

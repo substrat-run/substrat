@@ -8596,6 +8596,36 @@
                                 "type": "null"
                               }
                             ]
+                          },
+                          "setup": {
+                            "anyOf": [
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "setting": {
+                                    "type": "string",
+                                    "enum": [
+                                      "sign-in"
+                                    ]
+                                  },
+                                  "reason": {
+                                    "type": "string"
+                                  },
+                                  "remedy": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "setting",
+                                  "reason",
+                                  "remedy"
+                                ],
+                                "additionalProperties": false
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
                           }
                         },
                         "required": [
@@ -8607,7 +8637,8 @@
                           "failures",
                           "sweepFailures",
                           "stale",
-                          "lastSweepAt"
+                          "lastSweepAt",
+                          "setup"
                         ],
                         "additionalProperties": false
                       }

@@ -1216,6 +1216,8 @@ export const dashboardRoutes = defineRoutes({
       state: z.enum(['failing', 'stale', 'silent', 'unknown', 'ok']),
       reason: z.string(), failures: z.number(), sweepFailures: z.number(), stale: z.number(),
       lastSweepAt: z.string().nullable(),
+      // #3462: a setting the app cannot run without and does not have, beside the verdict.
+      setup: z.object({ setting: z.enum(['sign-in']), reason: z.string(), remedy: z.string() }).nullable(),
     })) }),
     http: { method: 'GET', path: '/fleet-health' },
   },

@@ -5,7 +5,8 @@ import { api, teamApi, isApiError, type FieldCoverageView, type AppRow, type App
 import { delegationNote, diffRegistries, grantShapeHolderNotes, hasRegistryChange, RESERVED_KEY_MARK, reservationNote, roleHolderNote } from '../lib/registry-diff';
 import { timelineTargets, type TimelineTarget } from '../lib/history';
 import { readOwnerSeat } from '../lib/owner-seat';
-import { verticalMeta, APP_TABS, MOCK_SCOPE_TABLES, MOCK_SCOPE_TABLE_PAGES, MOCK_APP_ENV, MOCK_APP_SCOPES } from '../lib/demo';
+import { signInSetupFromViews } from '../lib/sign-in-setup';
+import { verticalMeta, APP_TABS, MOCK_SIGN_IN_ENV, MOCK_SCOPE_TABLES, MOCK_SCOPE_TABLE_PAGES, MOCK_APP_ENV, MOCK_APP_SCOPES } from '../lib/demo';
 import { MOCK_TIMELINE_TARGETS } from '../lib/mock-timeline';
 import { DEV_MOCK, MOCK_APP_HOSTNAMES, MOCK_APP_MODEL, MOCK_APP_PERMISSIONS, MOCK_DEPLOYMENTS, MOCK_SNAPSHOTS } from '../lib/mock';
 import { MOCK_APP_DEPLOYMENTS } from '../lib/mock-deployments';
@@ -3660,10 +3661,15 @@ function IdentityCard({ teamId, app, authServers }: { teamId: string; app: AppRo
   const [audience, setAudience] = useState('');
   const [saving, setSaving] = useState(false);
   const [note, setNote] = useState<string | null>(null);
+  // The declared settings and stored values, to judge whether the app can sign anyone in
+  // without an issuer here (#3462). Null while loading or when it could not be read: the card
+  // then says only what the Identity choice says.
+  const [env, setEnv] = useState<AppEnvView | null>(null);
 
   useEffect(() => {
     if (DEV_MOCK) {
       setView({ auth: null, callbackUrl: app.hostname ? `https://${app.hostname}/api/auth/callback` : null });
+      setEnv(MOCK_SIGN_IN_ENV);
       return;
     }
     let live = true;
@@ -3673,6 +3679,10 @@ function IdentityCard({ teamId, app, authServers }: { teamId: string; app: AppRo
       .getAppAuth({ scopeId: app.app_scope_id })
       .then((v) => live && setView(v))
       .catch((e) => live && setErr(e instanceof Error ? e.message : String(e)));
+    teamApi(teamId)
+      .getAppEnv({ scopeId: app.app_scope_id })
+      .then((v) => live && setEnv(v))
+      .catch(() => live && setEnv(null));
     return () => {
       live = false;
     };
@@ -3697,8 +3707,11 @@ function IdentityCard({ teamId, app, authServers }: { teamId: string; app: AppRo
   if (err) return <div style={{ ...card, padding: 20, fontSize: 13, color: 'var(--status-danger-fg)' }}>Couldn’t load the identity settings — {err}</div>;
   if (!view) return <div style={{ ...card, padding: 20, fontSize: 13, color: 'var(--text-tertiary)' }}>Loading identity settings…</div>;
 
+  const setup = env ? signInSetupFromViews(env, view.auth) : null;
+  // An app whose vertical has no sign-in of its own has no "builtin" to fall back to.
+  const noOwnSignIn = setup !== null && setup.state !== 'not-applicable';
   const options = [
-    { value: 'builtin', label: 'Builtin — the app handles sign-in itself' },
+    { value: 'builtin', label: noOwnSignIn ? 'None — this app has no sign-in of its own' : 'Builtin — the app handles sign-in itself' },
     { value: 'external', label: 'External OIDC issuer' },
     ...authServers.filter((a) => a.app_scope_id !== app.app_scope_id).map((a) => ({ value: a.app_scope_id, label: `Auth Server — ${a.name}` })),
   ];
@@ -3737,13 +3750,21 @@ function IdentityCard({ teamId, app, authServers }: { teamId: string; app: AppRo
   return (
     <div style={{ ...card, padding: 20, display: 'flex', flexDirection: 'column', gap: 14 }}>
       <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-primary)' }}>Identity</div>
-      <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', lineHeight: 1.5 }}>
+      {(view.auth || !noOwnSignIn || setup?.state === 'configured') && <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', lineHeight: 1.5 }}>
         {view.auth ? (
           <>Users sign in via <span style={{ fontFamily: 'var(--font-mono)' }}>{view.auth.issuer}</span> (client <span style={{ fontFamily: 'var(--font-mono)' }}>{view.auth.clientId}</span>{view.auth.hasClientSecret ? ', secret set' : ''}).</>
+        ) : setup?.state === 'configured' ? (
+          <>No issuer is wired here — users sign in at the issuer set under Environment.</>
         ) : (
           <>No issuer is wired — the app’s builtin sign-in is in use.</>
         )}
-      </div>
+      </div>}
+      {setup?.state === 'unconfigured' && (
+        <div role="alert" style={{ background: 'var(--status-danger-bg)', color: 'var(--status-danger-fg)', borderRadius: 6, padding: '10px 12px', fontSize: 12.5, lineHeight: 1.5 }}>
+          <div style={{ fontWeight: 600 }}>Sign-in not configured</div>
+          <div>{setup.reason} {setup.remedy}</div>
+        </div>
+      )}
       <Select label="Issuer" options={options} value={identity} onChange={(e) => setIdentity(e.target.value)} style={{ maxWidth: 420 }} />
       {revertingToBuiltin && (
         <div style={{ fontSize: 12, color: 'var(--text-tertiary)' }}>
