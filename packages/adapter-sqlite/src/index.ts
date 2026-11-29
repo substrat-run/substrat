@@ -1103,6 +1103,7 @@ import { decidedByOf, entityString, forgetInvocationTrace, invocationTrace, trac
 export { scopeStoreRunnersFor } from './scope-store-runners.js';
 export { InProcessDeliveryBroker, type InProcessDeliveryBrokerOptions, type InProcessSubscription } from './delivery-broker.js';
 export { devMailOutbox, MAIL_OUTBOX_ENV, type DevMailOutbox, type DevMailOutboxOptions, type OutboxNode } from './dev-mail-outbox.js';
+export { devConnectorNetwork, DEV_RECORDING_FILE, type DevConnectorNetwork, type DevConnectorNetworkOptions } from './dev-connector-network.js';
 
 /**
  * A fault in the database itself (full, corrupt, I/O), as opposed to one statement failing.

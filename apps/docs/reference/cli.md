@@ -44,7 +44,8 @@ whatever the setting says.
 | `substrat login` | Sign in via the browser (per-human), or store a CI service token with `--token`. |
 | `substrat doctor [dir]` | Check that this machine and project can push: Node, the project's wrangler and, on Windows, long paths. `--fix` turns long paths on. |
 | `substrat whoami` | Print who you are and the workspaces you can build for. |
-| `substrat dev [dir]` | Run the project's dev script with local request traces, your declared outbound hosts for a local connector run, and — for a project that uses models — real Workers AI through your login's workspace, with no Cloudflare token. |
+| `substrat dev [dir]` | Run the project's dev script with local request traces, your declared outbound hosts and recorded calls for a local connector run, and — for a project that uses models — real Workers AI through your login's workspace, with no Cloudflare token. |
+| `substrat recording scrub <in> <out>` | Write a copy of a recorded local connector run that is fit to commit: credentials, e-mail addresses and files removed. |
 | `substrat push [dir]` | Build the vertical and push a version — **admitted** for a private vertical, **pending** for a listed one. No flags needed from inside the project. |
 | `substrat promote <slug> --version <id>` | Point **`prod`** (the only channel) at a version. `--channel` defaults to `prod`. |
 | `substrat versions <slug>` | List a vertical's versions + whether `prod` points at each. |
@@ -306,6 +307,8 @@ substrat dev                      # the project's `dev` script, with local reque
 substrat dev --tenant acme-co     # model calls for this workspace instead
 substrat dev --no-models          # leave model access out
 substrat dev --no-trace           # leave the trace preload out
+substrat dev --connectors record  # keep every exchange a local connector run makes
+substrat dev --connectors replay  # answer a local connector run from that recording
 ```
 
 It runs `pnpm run dev` in the project and stops the whole process tree on Ctrl-C.
@@ -354,6 +357,21 @@ In every case the dev script still starts.
 connector you run locally is held to it the way the platform holds it hosted; see
 [Running it locally](/connectors/your-own#running-it-locally). If the list is one a push would
 refuse, `dev` hands over none and prints one warning, and every host is refused.
+
+`--connectors record` and `--connectors replay` are handed to the dev script as
+`SUBSTRAT_DEV_CONNECTORS`. Your dev server's connector network reads them; see
+[Recorded calls](/connectors/your-own#recorded-calls).
+
+### `recording scrub`
+
+```bash
+substrat recording scrub <recording.json> <out.json> [--secret-env <NAME>]…
+```
+
+It writes a copy of a recording fit to keep outside `.data/`. Credential headers, query parameters
+and body fields are removed, and so are the values of the named environment variables, e-mail
+addresses and binary bodies. It cannot tell which other strings are a person's data, so read the
+copy before you commit it.
 
 ### `whoami`
 

@@ -156,10 +156,14 @@ runs over your dev server's SQLite host, so it keeps the credential, the binding
 
 ```ts
 // src/server.ts: the dev entrypoint, never the worker
-import { devOutboundOf, DEV_OUTBOUND_ENV } from '@substrat-run/contracts';
+import { devConnectorNetwork } from '@substrat-run/adapter-sqlite';
+import { devConnectorModeOf, devOutboundOf, DEV_CONNECTORS_ENV, DEV_OUTBOUND_ENV } from '@substrat-run/contracts';
 import { devConnectorPlatform } from '@substrat-run/control-plane-api';
 import { connectorDoorOf, localConnectorCalls } from '@substrat-run/vertical-host/connectors';
 import { connectors } from './connectors.js';
+
+// The provider, the provider recorded, or the recording: `substrat dev --connectors <mode>`.
+const network = devConnectorNetwork({ dataDir, mode: devConnectorModeOf(process.env[DEV_CONNECTORS_ENV]) });
 
 const platform = devConnectorPlatform({
   host,                       // the dev server's SqliteScopeHost
@@ -167,7 +171,7 @@ const platform = devConnectorPlatform({
   vertical: 'acme-docs',      // the slug your seed provisions scopes as
   declarations: connectors.declarations(),
   outbound: devOutboundOf(process.env[DEV_OUTBOUND_ENV]) ?? [],
-  call: localConnectorCalls({ connectors, host: connectorDoorOf(host) }),
+  call: localConnectorCalls({ connectors, host: connectorDoorOf(host), fetch: network.fetch }),
 });
 
 const { connectionId } = await platform.connect({
@@ -190,6 +194,40 @@ await platform.sweep();
 from your `package.json`, the same list a push sends. A request to any other host is not sent: your
 connector gets the 403 the platform answers hosted, marked `x-substrat-egress: refused`, naming the
 host. A dev script started without `substrat dev` is handed no list, and every host is refused.
+
+### Recorded calls
+
+`substrat dev --connectors record` runs your connector against the provider and keeps every
+exchange in `.data/connector-recordings/recording.json`. `substrat dev --connectors replay` answers
+from that file instead, so you can run the connector again with no provider and no credential:
+
+- A request is answered by its method and URL. Several calls to one URL are answered in the order
+  they were recorded, and once they run out the last answer is repeated.
+- A request with no recorded call fails, and the error names it. A replay repeats a recorded run
+  from where that run started. So reseed your dev data (or reset the connector's cursor) before
+  you replay.
+- The hold to your declared hosts comes first in every mode, so a replay still refuses a host you
+  do not declare.
+
+**A recording holds your credential and the provider's data.** That is why it is written under
+`.data/`, which a project made by `npm create substrat` does not commit. To keep one with your code,
+for a test or for a colleague, scrub it first:
+
+```bash
+substrat recording scrub .data/connector-recordings/recording.json test/recordings/docbox.json \
+  --secret-env DOCBOX_TOKEN
+```
+
+The scrub removes:
+
+- credential headers, query parameters and body fields, judged by their names;
+- the value of every `--secret-env` variable, wherever it appears;
+- every e-mail address;
+- every binary body.
+
+It cannot know which other strings are a person's data, so read the file before you commit it. To
+replay a kept recording, pass it as `file` to `devConnectorNetwork`. A recording outside `.data/`
+that was not scrubbed is refused.
 
 ## Push checks
 
