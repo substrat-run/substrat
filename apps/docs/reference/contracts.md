@@ -67,6 +67,13 @@ path is still `open` and until when, and whether a `claimLink` is outstanding �
 rides one exchange from the vertical through the control plane to the dashboard and is
 persisted by nobody (the vertical keeps only its hash).
 
+The control plane's operator reads and acts have their shapes here too: `deliveryRedriveInput` /
+`deliveryRedriveAudit` (a dead-lettered delivery sent again, and its audit row), `ACCESS_LOG_METHODS`
+(every read the access log records), `connectionBindingHealth` / `connectionBindingIssue` and the
+connection checkout (`connectionCheckoutRequest` / `connectionCheckoutResult`), the cost rollups
+(`costDay`, `costAttribution`, `costRollupReading`, the Cloudflare usage and container readings,
+`OBSERVABILITY_RETENTION_DAYS`), and `staleScopesReading` (scopes left behind, by `staleScopeFindingKind`).
+
 ## Errors (`errors.ts`)
 
 The failure vocabulary, one closed taxonomy for every layer (D-22 / RFC 9457):
@@ -78,7 +85,7 @@ The failure vocabulary, one closed taxonomy for every layer (D-22 / RFC 9457):
 - `problem` / `Problem` — the wire body: the RFC 9457 members plus `code` and the
   per-code extensions in `PROBLEM_EXTENSIONS` (`permission_denied.permission` /
   `.entity`, `validation_failed.errors` as `validationIssue[]` — path, message, code —
-  `precondition_failed.entity`, `rate_limited.retryAfter`). `PROBLEM_CONTENT_TYPE`,
+  `precondition_failed.entity`, `rate_limited.retryAfter` and its optional `reason`). `PROBLEM_CONTENT_TYPE`,
   `PROBLEM_TYPE_BASE` and `problemTypeFor(code)` name the `type` URIs; `PROBLEM_CATALOG`
   and `DOCUMENTED_ERROR_CODES` are what the OpenAPI emitter documents.
 - `substratError(code, message, extensions?)` — the one way to throw: it types *and*
@@ -192,7 +199,8 @@ session carries), `impersonationFilter`, and the bounds — `IMPERSONATION_MAX_M
 The refused-check log's shapes (K-35): `permissionDenial` / `PermissionDenial`,
 `denialFilter` (actor, permission, operation, `since`/`until`), `denialBucket` and
 `denialSummary` (per actor and key, busiest first, with the window's own floor), and
-`DEFAULT_DENIAL_LIMIT` / `DENIAL_LIMIT_MAX`. Read through `HostAdmin.listDenials` /
+`DEFAULT_DENIAL_LIMIT` / `DENIAL_LIMIT_MAX`. A denial made while another app acted for a person
+carries that app's `delegation` stamp (#3161), as an event does. Read through `HostAdmin.listDenials` /
 `summarizeDenials`. See [Denials are recorded](/concepts/permissions#denials-are-recorded).
 
 ## Refusals (`refusal.ts`)
@@ -256,6 +264,11 @@ and is not resent), and `repeatSafe: false` says a second delivery is not harmle
 platform. Each vertical's `asyncapi.json` states them, re-emitted by `pnpm lint:asyncapi --check`.
 Field-by-field walkthrough in [Modules & the manifest](/concepts/modules).
 
+The platform's names for what an upload supplies beside the sweeper live here
+(`PLATFORM_BROKER_CLASS`, `PLATFORM_BROKER_BINDING`, `PLATFORM_DELIVERY_BROKER_KEY`,
+`DELIVERY_COMPARISON_PATH`, K-74), and `signInSetupOf` judges one install's sign-in setup the way
+the running app selects its provider.
+
 `checkSubject` — who a permission check is *about*: `{ kind: 'principal' | 'connection'
 | 'system' | 'capability', id }`, or `{ kind: 'vertical', id, scope }`. `systemGrant` grants a permission to a module's system principal
 (`{ moduleId, permission, node, … }`), the scheduler analogue of `connectionGrant`.
@@ -267,7 +280,9 @@ declared `envSpec`, install spec — entitlements/grants/capabilities/surfaces),
 `verticalVersion` (digests + admission status — so *push is not live*), the channel
 records promotion moves a scope between, and `verticalOwnerPeriod` — one period of a slug's
 ownership (#2501), which is what bills a past period to the builder who owned it then. A
-vertical record also carries the `connectors` its latest push declared. This is what turns the scope's nullable
+vertical record also carries the `connectors` its latest push declared, and
+`verticalTraceSampling` the owner's Workers trace rates (#3358), which `effectiveTraceSampling`
+never lets fall below the environment's default. This is what turns the scope's nullable
 `vertical` string into a pinnable record. See [The platform layer](/concepts/platform).
 
 ## Deploy manifest (`deploy.ts`)
@@ -283,6 +298,10 @@ key, description, holder? }], ownerGrants? }` declarations. When present, the co
 recomputes the registry's key rows at publish and refuses a disagreement; absence keeps older
 CLI manifests readable and publishable. These declarations are builder-supplied. The next step
 of #2446 will verify known engine manifests; third-party modules remain author-asserted.
+The registry also carries `delegations` (`permissionRegistryDelegation`, #3161): a widening is a
+permission change the promote checkpoint acknowledges, and `pushedDelegationProblems` refuses a
+copy that says other than the modules declare. `delegationsOf` reads them back from a stored
+version, `null` when the version cannot say.
 One schema, two parses, no drift.
 
 ## Connections (`connections.ts`)
@@ -296,7 +315,8 @@ is tenant-owned unless `ownerScopeId` names the scope that made it through the c
 hold its own, and only the owning scope binds it. `connectionRevoke` takes one key back from a
 connection on one scope while the connection stays live, and `connectionSendTest` /
 `connectionSenders` / `connectionSendTestResult` are the send test of a connection that sends
-mail. Everything here is metadata — the sealed credential never appears in these shapes. See [The connector seam](/concepts/events#the-connector-seam).
+mail. `connectionConsent` is what a connection's consent covers as the provider reports it
+(#2422), apart from whether its credential works. Everything here is metadata — the sealed credential never appears in these shapes. See [The connector seam](/concepts/events#the-connector-seam).
 
 ## Vertical-defined connectors (`vertical-connector.ts`)
 
@@ -306,6 +326,10 @@ into the vertical's worker (`connectorCallRequest`) and the vertical's answer
 (`connectorCallResponse`), each parsed on both ends. The platform keeps the sealed credential,
 the bindings and the connector state, and hands the vertical one connection's worth per call.
 `connectorCallTarget` (`connector-call-target.ts`) is where the router dispatches one such call.
+A first-party connector deployed as its own platform script (`firstPartyConnectorProvider`, a
+plain slug) takes the same call as `connectorScriptCallRequest`, with the deployment's
+`connectorScriptConfig` and never a configuration of its own, dispatched by
+`connectorScriptCallTarget` with the connector's declared egress as the outbound policy.
 
 ## Inbound mail (`mail-in.ts`)
 
@@ -313,19 +337,47 @@ What a vertical sees of a message mailed to one of its scopes (#2611) and what c
 when a scope asks for, rotates or gives up its address: `mailInAddress`, `mailInChange`,
 `mailInRelayRequest` / `mailInRelayResult`. An address is a capability for one scope, backed by
 its own `mail-in` connection; a vertical opts in by declaring a `mail-in` landing.
+`MAIL_IN_MAX_MESSAGES_PER_HOUR` and `MAIL_IN_MAX_BYTES_PER_DAY` are an address's abuse limits,
+refused at SMTP time. A team acts on its apps' addresses through the control plane with
+`mailInAddressAct`, and reads a scope's `mailInStanding`.
 
 ## Source builds (`source-build.ts`)
 
 `sourceSnapshot` and `sourceBuildRequest` / `sourceBuildResult`: a release built from persisted
 source rather than client-built uploads (D-66, `PLATFORM_FEATURE_SOURCE_BUILDS`). Paths are
 repository-relative; credential and generated paths are excluded by `excludedSourcePath`, and a
-snapshot is bounded by `SOURCE_BYTES_MAX` and `SOURCE_FILES_MAX`.
+snapshot is bounded by `SOURCE_BYTES_MAX` and `SOURCE_FILES_MAX`. `sourceBuilderToolchain` names the
+CLI and contracts a hosted build runs with, which are the builder's, never the commit's (#3503).
 
 ## Scope introspection (`introspection.ts`)
 
 The read-only "Data" window into a scope's own database (kernel-design §5.4):
 `scopeTable`, `scopeTablePage` / `readScopeTableInput`, and the free-SQL `queryScope`
 shapes — table-shaped and bounded, no write path to forge the spine.
+
+A preview fork's copy shapes are here too: `scopeDumpSample` (the newest rows of each table, parents
+first, bounded by `SCOPE_DUMP_SAMPLE_MAX_ROWS`, #3232) and `scopeCopyEstimate` (the rows a copy
+would move, read before it starts). `directoryCopyByReference` / `directoryCopyReferenceCheck` are
+how the directory's daily copy carries an append-only table by reference (#3325).
+
+## Cross-vertical events (`vertical-events.ts`)
+
+The edge between two apps of a tenant (#1705): the producer's release (`exportReadInput`,
+`exportedBatch`, `exportedEvent`, and `withheldEvent` with its `withheldReason`, a row named
+without its payload), the consumer's state (`importState`, `importCursor`), and the batch it is
+handed (`importBatch`, a compare-and-set on its watermark) and what applying it did
+(`importResult`). `pushedImport` (#3492) is the same batch with no watermark: an event another
+app's broker pushed, which is journaled by id and moves nothing, so the pull path counts it a
+duplicate. The replay lever's shapes (`importCursorMove`, `REPLAY_EFFECT`, `SKIP_EFFECT`) are here
+too. See [Events & audit](/concepts/events).
+
+## Broker relay (`broker-relay.ts`)
+
+What one app's delivery broker hands another's through the router (K-74): `relayMessage` (an event,
+a request or a reply, deduplicated by id at every hop), `relayHandoff`, `relayEnvelope` with the
+caller the router writes (`brokerRelayCaller`, K-66's lines), and `relayAnswer` with its
+`relayRefusal`. A relayed event's body is `relayEventBody`, one of #1705's two shapes, and a
+request's outcome reaches its K-62 record operation as `relayResumeInput`.
 
 ## Routing (`routing.ts`)
 
@@ -344,7 +396,8 @@ published contract cannot drift from the enforcement (D-22).
 
 `money` / `Money` (decimal-string amount + ISO 4217 currency, both branded) and the
 sanctioned arithmetic: `addMoney`, `mulMoney`, `moneyOf`, `addDecimal`, `mulDecimal`,
-`compareDecimal` — exact micro-unit (6 dp) bigint arithmetic, half-up rounding. See
+`compareDecimal`, and `mulDivDecimal` (a × b ÷ divisor rounded once, for a rate quoted per many
+units) — exact micro-unit (6 dp) bigint arithmetic, half-up rounding. See
 [Money](/concepts/money).
 
 ## CSV (`csv.ts`)
@@ -369,7 +422,7 @@ The one fact a platform-provided model call produces, and the meter built from i
   the card does not know — *unpriced*, not $0), `elapsedMs`, and `attribution`. A model
   billed by something other than tokens sends a unit line instead: `unit`
   (`modelUsageUnit`, today `audio-byte`) and `quantity` together, with every token count
-  zero.
+  zero (`unitIsWhole`, refused with `UNIT_MESSAGE`).
   `UNREPORTED_MESSAGE` is what refuses a line that claims tokens it also says were
   unreported.
 - `modelAttribution` / `ModelAttribution` — **fixed at five keys**: `tenant`, `scope`,
@@ -394,6 +447,9 @@ The one fact a platform-provided model call produces, and the meter built from i
   tenant on its own day. A schedule change is dated, so it never re-prices the days before
   it.
 
+`modelReconciliation` / `modelReconciliationDay` / `modelReconciliationRow` set the ledger beside
+the provider's own report, per day, with a `modelReconciliationStatus` for each row.
+
 The producer side is `createModelHost` in
 [`@substrat-run/vertical-host`](/reference/vertical-host).
 
@@ -410,6 +466,12 @@ per request). The operation names the field in `mcp: { images: [...] }`. See
 
 `visibility` — `'internal' | 'customer'`, the mandatory classification on every
 attachment item that could reach a customer portal.
+
+A download link (`ctx.attachments.mintDownloadUrl`) is minted from `downloadLinkMintInput`: a
+`sbdl_` secret (`isDownloadLinkSecretShape`), `DOWNLOAD_LINK_DEFAULT_TTL_SECONDS` unless asked
+otherwise and at most `DOWNLOAD_LINK_MAX_TTL_SECONDS`, served under `DOWNLOAD_LINK_PATH_PREFIX`
+(`downloadLinkPath`). Minting and revoking are events, `ATTACHMENT_DOWNLOAD_LINK_MINTED` and
+`ATTACHMENT_DOWNLOAD_LINK_REVOKED`, with their payload schemas.
 
 ## File sources (`file-source.ts`)
 
