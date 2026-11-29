@@ -7,7 +7,7 @@ the entry carries the full rationale.
 `D-*` are plan-layer decisions (strategy, architecture); `K-*` are kernel-layer (contracts,
 data models, lifecycles). The two sequences are historical — one log, two id vocabularies.
 
-156 decisions · 82 plan · 74 kernel
+157 decisions · 83 plan · 74 kernel
 
 | id | date | layer | decision | tracking |
 |---|---|---|---|---|
@@ -88,7 +88,7 @@ data models, lifecycles). The two sequences are historical — one log, two id v
 | [D-42](decisions/D-042-the-platform-delivers-a-tenant-s-entitlements-with-provision.md) | 2026-07-28 | plan | The platform delivers a tenant's entitlements WITH provisioning, and grant/revoke… | #310 |
 | [K-34](decisions/K-034-the-event-envelope-records-what-authorized-it.md) | 2026-07-28 | kernel | The event envelope records what authorized it |  |
 | [K-35](decisions/K-035-permission-denials-are-recorded-in-a-scope-local-denial-log-.md) | 2026-07-28 | kernel | Permission denials are recorded in a scope-local denial log, never the admin log | #867 |
-| [D-43](decisions/D-043-per-pr-preview-instances-a-private-vertical-s-pr-forks-prod-.md) | 2026-07-30 | plan | Per-PR preview instances: a private vertical's PR forks prod, runs the PR's code against… |  |
+| [D-43](decisions/D-043-per-pr-preview-instances-a-private-vertical-s-pr-forks-prod-.md) | 2026-07-30 | plan | Per-PR preview instances: a private vertical's PR forks prod, runs the PR's code against… <br>*amended by D-83* |  |
 | [D-47](decisions/D-047-permission-registry-is-a-required-typescript-derived-manifes.md) | 2026-07-30 | plan | Permission registry is a required, TypeScript-derived manifest field |  |
 | [K-36](decisions/K-036-kv-s-disqualifier-is-missing-data-residency-not-a-regional-s.md) | 2026-07-31 | kernel | KV's disqualifier is missing data-residency, not a Regional-Services binding ban — and… |  |
 | [D-44](decisions/D-044-native-static-assets-are-an-additive-allow-to-the-hosted-ver.md) | 2026-08-06 | plan | Native static assets are an additive allow to the hosted-vertical sandbox — the bytes are… | #340, #286 |
@@ -147,7 +147,7 @@ data models, lifecycles). The two sequences are historical — one log, two id v
 | [D-73](decisions/D-073-a-connector-is-its-own-deployable-unit-with-one-call-contract.md) | 2026-11-18 | plan | A connector is its own deployable unit with one call contract, and where it runs is a choice <br>*amends D-64* | #2855 |
 | [K-62](decisions/K-062-an-operation-does-not-await-an-outside-call-inside-its-transaction.md) | 2026-11-18 | kernel | An operation does not await an outside call inside its transaction; an exchange that decides a commit is an attempt committed before the request leaves | #3289 |
 | [D-74](decisions/D-074-a-subject-access-export-reads-what-erasure-reaches-from-the-dashboard-data-tab-audited-and-outside-the-residency-gate.md) | 2026-11-20 | plan | A subject access export (Art. 15) reads what erasure reaches, through one shared plan; a team's owner or admin runs it from the dashboard's Data tab, recorded under their name, outside the residency gate, and without recipients until the disclosure register exists <br>*awaiting ratification* |  |
-| [D-75](decisions/D-075-five-concepts-and-one-glossary-scope-module-app-store-dependency.md) | 2026-11-24 | plan | Five concepts and one glossary: scope, module, app, store and dependency |  |
+| [D-75](decisions/D-075-five-concepts-and-one-glossary-scope-module-app-store-dependency.md) | 2026-11-24 | plan | Five concepts and one glossary: scope, module, app, store and dependency <br>*amended by D-83* |  |
 | [D-76](decisions/D-076-a-generator-writes-typed-typescript-and-the-platform-refuses-a-release-whose-re-emitted-surface-differs-by-a-byte.md) | 2026-11-24 | plan | A generator writes typed TypeScript, and the platform refuses a release whose re-emitted surface differs by a byte | #3378, #3381 |
 | [K-63](decisions/K-063-a-tenant-s-people-are-owned-by-one-app-and-its-plugins-keep-the-master-s-answer-for-a-bounded-time.md) | 2026-11-24 | kernel | A tenant's people are owned by one app, and its plugins keep the master's answer for a bounded time | #3161 |
 | [K-64](decisions/K-064-a-scope-has-a-declared-type-and-may-have-a-parent-and-nothing-crosses-a-scope-s-boundary-inside-its-transaction.md) | 2026-11-24 | kernel | A scope has a declared type and may have a parent, and nothing crosses a scope's boundary inside its transaction <br>*supersedes K-53* <br>*amends K-49* | #2992, #2993, #2994, #2995, #2996 |
@@ -167,3 +167,4 @@ data models, lifecycles). The two sequences are historical — one log, two id v
 | [K-74](decisions/K-074-a-broker-per-tenant-and-app-owns-every-message-a-scope-sends-once-the-scope-has-handed-it-off.md) | 2026-11-27 | kernel | A broker per tenant and app owns every message a scope sends, once the scope has handed it off <br>*amends K-69* | #3463, #3467, #3468, #3469, #3470, #3471, #3472, #3473, #3474 |
 | [D-81](decisions/D-081-a-connection-s-credential-is-bound-to-the-host-its-connector-declares-and-is-never-sent-to-another.md) | 2026-11-28 | plan | A connection's credential is bound to the host its connector declares, and is never sent to another <br>*awaiting ratification* <br>*amends D-64* | #3465, #3463 |
 | [D-82](decisions/D-082-a-record-nothing-depends-on-leaves-the-tree-and-the-history-keeps-it.md) | 2026-11-29 | plan | A record nothing depends on leaves the tree, and the history keeps it <br>*amends D-57* |  |
+| [D-83](decisions/D-083-an-app-has-environments-production-always-and-others-beside-it-and-the-dashboard-shows-an-app-and-its-installs-as-one-object.md) | 2026-11-29 | plan | An app has environments: production always, and others beside it, and the dashboard shows an app and its installs as one object <br>*awaiting ratification* <br>*amends D-43, D-75* | #3530 |

@@ -127,6 +127,13 @@ a human vouches. Publishing is the checkpoint, not every push.
 
 ## The one channel: `prod`
 
+::: info Target architecture
+This page describes what runs today. An app is to have environments: production, which is what
+`prod` names here, and named ones you add beside it, each with scopes and data of its own. A
+pinned preview is the closest thing today. Nothing changes for an app that runs now.
+[What is decided and what is built](https://github.com/substrat-run/substrat/blob/main/docs/target-architecture.md#9-versions-and-releases).
+:::
+
 A vertical has exactly **one channel — `prod`**: the pointer at the version its scopes serve.
 There is no `dev` or `staging`. Those existed once and were *write-only* — nothing ever read or
 served them (#509) — because a channel names a *pointer at code*, and an immutable version id

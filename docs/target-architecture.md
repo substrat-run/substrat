@@ -90,6 +90,7 @@ is kept in this document and nowhere else, so that it can be wrong in only one p
 | 8 | A credential is bound to the host its connector declares | `proposed` D-81 | `not built` |
 | 8 | Credentials are injected by the platform; app code never sees one | `rfc` | `not built` |
 | 9 | One version rule: follow within a major, a breaking change is a new major | `ratified` K-65 | `partly` |
+| 9 | An app has environments: production always, and named ones beside it | `proposed` D-83 | `partly` |
 | 10 | The router reads routes from an edge read model | `proposed` K-72, D-77 | `switched` |
 | 10 | The directory is a small registry and one object per tenant | `proposed` K-68 | `partly` |
 | 10 | Nothing walks every tenant on a schedule | `proposed` K-69 | `partly` |
@@ -372,6 +373,11 @@ major, which lives beside the old one until a stated date.
 An app is served from one script per major. A tenant that installed a listed app follows the
 publisher within a major. A breaking promote of a listed app is refused within its major.
 
+An app has environments. Production always exists, and it is what `prod` names today. A named
+environment beside it has scopes of its own, a version bound to them, and its own hostnames,
+settings and connections. A preview is an environment with an expiry. The dashboard shows an app
+and its installs as one object.
+
 | Part | Decision | Build | On `main`, and what is missing |
 |---|---|---|---|
 | A module, an engine included, is pinned in the app's `package.json` and bundled at build | `ratified` [K-65](decisions/K-065-one-version-rule-an-install-follows-its-app-within-a-major-and-a-breaking-change-is-a-new-major-served-beside-the-old.md), D-66 | `built` | |
@@ -379,12 +385,22 @@ publisher within a major. A breaking promote of a listed app is refused within i
 | A serving script per major; a major's end date; the notice to an install; the refusal of a breaking promote of a listed app; `adopt-serving` between majors | `ratified` K-65 | `not built` | The badge, the bookmark, `rewindScope`, the listed reconcile and the classifier are built. |
 | A changed event payload is a replace, never emitted twice | `ratified` [K-39](decisions/K-039-payload-changes-are-loud-failure-replaces-until-dispatch-rou.md) | `built` | Unchanged. Entity contracts (§3) will need two majors of one contract carried side by side, which this does not give. |
 | A store driver's release runs once a person approves its uploaded bytes | `ratified` D-65 | `partly` | See §2. |
+| The dashboard shows an app and its installs as one object | `proposed` [D-83](decisions/D-083-an-app-has-environments-production-always-and-others-beside-it-and-the-dashboard-shows-an-app-and-its-installs-as-one-object.md) | `not built` | Two pages: Verticals for versions and promotion, Apps for installs. The merge is presentation only and changes no contract. Tracked in #3530. |
+| Production is an environment, and a named environment beside it has its own scopes, bound version, hostnames, settings and connections | `proposed` D-83 | `partly` | Production is what runs, unchanged, and the registry's one channel is `prod`. A tagged, pinned preview (`preview create --tag … --ttl none`) is a named set of scopes with its own bound version and hostname, with data that is empty, seeded or forked, and it causes no outside effects. Missing: the environment as a name in the directory, its place in the dashboard and the CLI, a serving script of its own, and connections of its own. |
+| An edge between two apps is bound per environment, and the two checkpoints are judged per environment | `proposed` D-83 | `not built` | A preview is never an end of an edge. A promotion's migration and permission diffs are taken against the `prod` channel, the only one there is. |
 
 **Replaces.** The promise that an installed instance pins its version and a publisher
 cannot force an upgrade ([marketplace-publish.md](architecture/marketplace-publish.md) §5.1
-was rewritten to the new rule; the mechanism behind the new rule is what is missing).
+was rewritten to the new rule; the mechanism behind the new rule is what is missing). A vertical
+and its installs shown as two objects. A preview as the only thing beside production, named by a
+tag in a CI file and nowhere else.
 
-Source: [one-model-for-shipped-code.md](rfc/one-model-for-shipped-code.md) §6, §7.5.
+**What does not move.** An app that runs today is its production environment, with no step by
+anyone: no scope moves, nothing is pushed again, and a command or a link that names no environment
+means production (D-83).
+
+Source: [one-model-for-shipped-code.md](rfc/one-model-for-shipped-code.md) §6, §7.5;
+[D-83](decisions/D-083-an-app-has-environments-production-always-and-others-beside-it-and-the-dashboard-shows-an-app-and-its-installs-as-one-object.md).
 
 ## 10. The platform's own data, at scale
 
@@ -477,7 +493,7 @@ carry a banner too, and are named under each section's **Source** line, not here
 | §6 | Strict serialisation per operation as the whole contract; the committed attempt written by hand | [kernel-design.md](architecture/kernel-design.md), [synchronous-port.md](rfc/synchronous-port.md) |
 | §7 | Durable-Object egress observed and never refused; isolates shared between tenants | [self-serve-deploy.md](architecture/self-serve-deploy.md), [observability.md](architecture/observability.md), [kernel-design.md](architecture/kernel-design.md) |
 | §8 | First-party connectors in the control plane's process; the plaintext credential handed to connector code | [connections.md](architecture/connections.md), [vertical-connectors.md](architecture/vertical-connectors.md), [kernel-design.md](architecture/kernel-design.md), [self-serve-deploy.md](architecture/self-serve-deploy.md), [commercial-model.md](strategy/commercial-model.md), [outside-connectors.md](rfc/outside-connectors.md), [file-bearing-sources.md](rfc/file-bearing-sources.md) |
-| §9 | One serving script for every major; an install that follows every promote | [marketplace-publish.md](architecture/marketplace-publish.md), [orchestration.md](architecture/orchestration.md), [kernel-design.md](architecture/kernel-design.md) |
+| §9 | One serving script for every major; an install that follows every promote; a vertical and its installs as two objects; a preview as the only thing beside production | [marketplace-publish.md](architecture/marketplace-publish.md), [orchestration.md](architecture/orchestration.md), [kernel-design.md](architecture/kernel-design.md), [preview-and-snapshots.md](architecture/preview-and-snapshots.md), [dashboard.md](architecture/dashboard.md), [plane.md](architecture/builder/plane.md) |
 | §10 | One directory object for every tenant; the router's per-request read; the pass that walks every scope; logs kept in the directory; the daily whole copy | [control-plane.md](architecture/control-plane.md), [kernel-design.md](architecture/kernel-design.md), [scheduler.md](architecture/scheduler.md), [connections.md](architecture/connections.md), [scope-local-permissions.md](architecture/scope-local-permissions.md), [dashboard.md](architecture/dashboard.md), [dashboard-teams.md](architecture/dashboard-teams.md), [membership.md](architecture/membership.md), [observability.md](architecture/observability.md), [orchestration.md](architecture/orchestration.md), [orphan-attachment-sweep.md](architecture/orphan-attachment-sweep.md), [preview-and-snapshots.md](architecture/preview-and-snapshots.md), [cross-vertical-events.md](architecture/cross-vertical-events.md), [dashboard-control-plane-retirement.md](briefs/dashboard-control-plane-retirement.md), [hostadmin-cross-store-audit.md](rfc/hostadmin-cross-store-audit.md), [master-plan.md](master-plan.md) |
 | §11 | A trace that stops at a hop | [observability.md](architecture/observability.md) |
 
@@ -488,7 +504,7 @@ proof: a reader who finds one adds the marker and the row. The published manual
 
 ## 14. Records that wait for ratification
 
-Nineteen records are `proposed`. Several are built in part or in full, which means code on
+Twenty records are `proposed`. Several are built in part or in full, which means code on
 `main` rests on a record the owner has not ratified. They are listed so that can be seen in
 one place.
 
@@ -500,6 +516,7 @@ one place.
 | D-77, D-78, D-79 | Five-minute bound; recovery; idle tenant cost | §10 |
 | D-80 | Any tenant may own apps | `not built` |
 | D-81 | A credential is bound to its declared host | `not built` |
+| D-83 | An app has environments, and the dashboard shows an app and its installs as one object | §9 |
 | [K-44](decisions/K-044-a-paged-read-is-served-in-its-declared-order-and-its-cursor.md) | A paged read is served in its declared order | `built` |
 | [K-45](decisions/K-045-archive-and-trash-are-two-kernel-gated-states-on-the-entity.md) | Archive and trash are kernel-gated states | `built` |
 | [K-46](decisions/K-046-subject-erasure-reaches-a-module-s-own-tables-by-declaration-or.md) | Erasure reaches a module's own tables | `built` |
@@ -525,7 +542,7 @@ notes carry none.
 | §3 | `guide/architecture.md`, `platform/router.md`, `concepts/cross-vertical.md`, `concepts/modules.md`, `book/03-one-request.md` |
 | §5 | `concepts/platform.md`, `concepts/events.md`, `guide/architecture.md`, `book/05-one-event.md` |
 | §8 | `connectors/your-own.md` |
-| §9 | `concepts/deploying.md` |
+| §9 | `concepts/deploying.md`, `book/10-one-deploy.md` |
 | §10 | `platform/control-plane.md`, `platform/router.md`, `book/11-the-two-clocks.md` |
 | §11 | `guide/running-locally.md` |
 
