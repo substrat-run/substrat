@@ -743,6 +743,12 @@ its flags do not give it, and `nodejs_als` gives `node:async_hooks` alone. worke
 package growing a `node:async_hooks` import would fail every flagless deploy at once, #2245. The
 platform entry in front of a pushed vertical is the exception the uploader answers for itself, by
 adding `nodejs_als`),
+`lint:worker-entry-exports` (`tools/worker-entry-exports.mjs`, fixtures via `pnpm test:worker-entry-exports`:
+a worker's entry module exports only functions and classes, besides its default handler. Local workerd reads
+every export of an entry as an entrypoint, so one exported constant stops `wrangler dev`, while a deploy
+accepts the bundle and no suite runs a module as an entry. It imports each bundled entry inside workerd and
+reads what every export is. Declare a value another module needs outside the entry
+(`apps/control-plane/src/constants.ts`), #3495),
 `lint:publish-manifests` (`tools/publish-manifests.mjs`: the package.json each public package
 SHIPS — read out of the tarball `pnpm pack` writes, not the source file, because `pnpm publish`
 rewrites `workspace:` and `catalog:` at pack time — names no specifier npm cannot resolve, only
