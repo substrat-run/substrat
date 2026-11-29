@@ -155,6 +155,7 @@ import {
   capabilityFilterQuery,
   capabilityId as capabilityIdSchema,
   PLATFORM_FEATURES_HEADER,
+  PLATFORM_FEATURE_SOURCE_BUILDER_TOOLCHAIN,
   PLATFORM_FEATURE_SCOPE_SWEEPER,
   PLATFORM_BROKER_CLASS,
   PLATFORM_FEATURE_SOURCE_BUILDS,
@@ -2497,7 +2498,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   const advisory = options.cliAdvisory;
   app.use('*', async (c, next) => {
     await next();
-    c.header(PLATFORM_FEATURES_HEADER, [PLATFORM_FEATURE_SCOPE_SWEEPER, ...(options.sourceBuilds ? [PLATFORM_FEATURE_SOURCE_BUILDS] : [])].join(','));
+    c.header(PLATFORM_FEATURES_HEADER, [
+      PLATFORM_FEATURE_SCOPE_SWEEPER,
+      ...(options.sourceBuilds ? [PLATFORM_FEATURE_SOURCE_BUILDS] : []),
+      ...(options.sourceBuilds?.toolchain ? [PLATFORM_FEATURE_SOURCE_BUILDER_TOOLCHAIN] : []),
+    ].join(','));
     if (advisory?.minVersion) c.header(CLI_MIN_VERSION_HEADER, advisory.minVersion);
     if (advisory?.latestVersion) c.header(CLI_LATEST_VERSION_HEADER, advisory.latestVersion);
   });
@@ -2605,6 +2610,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // 409 already hands a builder, so `substrat promote --review-only` shows the whole review
     // without promoting. Owner-checked and narrowed to the caller in the handler.
     { method: 'GET', re: /\/verticals\/[^/]+\/channels\/[^/]+\/promote-impact$/ },
+    // The package versions the source builder builds with (#3503) — platform-wide and public on
+    // npm, so it names no tenant; a deploy waits on it for the builder its release ships.
+    { method: 'GET', re: /\/source-builds\/toolchain$/ },
     { method: 'GET', re: /\/projects$/ },
     { method: 'POST', re: /\/projects$/ },
     { method: 'POST', re: /\/verticals\/[^/]+\/deploy$/ },
@@ -11756,6 +11764,19 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     return options.sourceBuilds.projects(tenant, new Request('https://source/projects', {
       method: c.req.method, ...(body ? { headers: { 'content-type': 'application/json' }, body } : {}),
     }));
+  });
+
+  // What the source builder builds with (#3503): the CLI and contracts versions its deploy bundled.
+  // A build applies THOSE versions' decisions, never the pushed commit's, so a deploy that must be
+  // built by its own release waits until these reach its checkout's. A builder that cannot say is a
+  // 404 rather than a 5xx: a deploy polls this through a release, and a builder from before #3503
+  // is an expected state there, not a failure the 5xx backstop should file once a poll.
+  app.get('/source-builds/toolchain', async (c) => {
+    const p = c.get('principal');
+    if (p.kind !== 'builder' && p.kind !== 'staff') return refuse(c, 'forbidden', 'forbidden');
+    if (!options.sourceBuilds) return refuseStatus(c, 501, 'source builds are not configured');
+    const toolchain = await options.sourceBuilds.toolchain?.() ?? null;
+    return toolchain ? c.json(toolchain) : refuse(c, 'not_found', 'the build service does not report the versions it builds with yet');
   });
 
   app.post('/source/github-access', async (c) => {

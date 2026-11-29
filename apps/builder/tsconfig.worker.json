@@ -18,6 +18,7 @@
 		"src/providers-worker.ts",
 		"src/metering.ts",
 		"src/studio.ts",
-		"src/record.ts"
+		"src/record.ts",
+		"src/toolchain-version.ts"
 	]
 }

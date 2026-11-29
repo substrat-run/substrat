@@ -48,7 +48,8 @@
     "./trace-sink": {
       "types": "./dist/trace-sink.d.ts",
       "default": "./dist/trace-sink.js"
-    }
+    },
+    "./package.json": "./package.json"
   },
   "files": [
     "dist"

@@ -127,7 +127,24 @@ export const sourceBuildRecord = z.object({
 });
 export type SourceBuildRecord = z.infer<typeof sourceBuildRecord>;
 
+/**
+ * The packages a hosted build runs with (#3503). A source build runs the CLI and contracts the
+ * builder was deployed with, never the ones in the commit it builds, so what the build decides —
+ * the compatibility date, the platform entry, the push gates — is theirs. A deploy that must be
+ * built by the release it ships compares these with its own checkout before it pushes.
+ */
+export const sourceBuilderToolchain = z.object({
+  cli: z.string().min(1),
+  contracts: z.string().min(1),
+});
+export type SourceBuilderToolchain = z.infer<typeof sourceBuilderToolchain>;
+
 export interface SourceBuildService {
+  /**
+   * The package versions the builder builds with; null when the builder does not say (one from
+   * before #3503). Optional for the same reason on the control plane's side.
+   */
+  toolchain?(): Promise<SourceBuilderToolchain | null>;
   build(tenantId: string, slug: string, request: SourceBuildRequest): Promise<BuiltSource>;
   projects(tenantId: string, request: Request): Promise<Response>;
   /** Null when the tenant's builder holds no record of that build. */

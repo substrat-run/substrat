@@ -1,4 +1,4 @@
-import { hostedChanges, sourceBuildRecord, sourceBuildResult, type BuiltSource, type SourceBuildService } from '@substrat-run/contracts';
+import { hostedChanges, sourceBuilderToolchain, sourceBuildRecord, sourceBuildResult, type BuiltSource, type SourceBuildService } from '@substrat-run/contracts';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 
 /**
@@ -81,6 +81,16 @@ export function sourceBuildService(service: { fetch(request: Request): Promise<R
       const changes = hostedChanges.safeParse(await response.json().catch(() => null));
       if (!changes.success) throw new ControlPlaneError(502, 'the build service answered changes in a shape this control plane does not know');
       return changes.data;
+    },
+    async toolchain() {
+      // Platform-wide, so no team's builder answers it; the tenant header is only the transport's.
+      const response = await request('platform', 'toolchain');
+      // A builder from before #3503 has no such route and answers 404: it cannot say, so neither can we.
+      if (response.status === 404) return null;
+      if (!response.ok) throw new ControlPlaneError(502, 'the build service refused the read');
+      const toolchain = sourceBuilderToolchain.safeParse(await response.json().catch(() => null));
+      if (!toolchain.success) throw new ControlPlaneError(502, 'the build service answered its versions in a shape this control plane does not know');
+      return toolchain.data;
     },
     async projects(tenantId, input) {
       return request(tenantId, 'projects', {

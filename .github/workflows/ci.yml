@@ -82,6 +82,8 @@ jobs:
       # uploads (meridian-deploy.yml, substrat-deploy.yml). After the build, because one test holds
       # its closure rule to the CLI's own built `collectSourceSnapshot` on both verticals.
       - run: pnpm test:preview-scope
+      # The deploy workflows' wait for the builder a release ships (#3503): what each answer means.
+      - run: pnpm test:builder-toolchain-wait
       # The layer rules run from packages/boundary-lint (published as
       # @substrat-run/boundary-lint), so they need the build above — the repo
       # lints itself with the same code a from-scratch vertical runs.
