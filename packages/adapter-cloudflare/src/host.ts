@@ -15,6 +15,8 @@ import {
   exportedBatch,
   importBatch,
   importResult,
+  pushedImport,
+  type PushedImport,
   importState,
   type ExportedBatch,
   type ExportReadInput,
@@ -589,6 +591,7 @@ import {
   assertRowLimit,
   assertRowOffset,
   emptyImportResult,
+  type RelayScopeDoors,
   INERT_SCOPE_REASON,
   lifecycleReceipt,
   lifecycleRefusal,
@@ -2410,6 +2413,14 @@ interface ScopeStubRpc {
    *  `SystemDoorMoved` and nothing is applied. */
   importApply(
     batch: ImportBatch,
+    tenantId: TenantId,
+    scopeId: ScopeId,
+    doorInstance: string,
+  ): Promise<ImportResult | SystemDoorMoved>;
+  /** K-74 (#3492): `importApply` for an event another app's broker pushed: no compare-and-set,
+   *  no watermark move. */
+  importPushed(
+    pushed: PushedImport,
     tenantId: TenantId,
     scopeId: ScopeId,
     doorInstance: string,
@@ -6821,24 +6832,72 @@ export class CloudflareScopeHost implements ScopeHost {
    */
   async deliverToPeer(tenantId: TenantId, scopeId: ScopeId, raw: ImportBatch): Promise<ImportResult> {
     const batch = importBatch.parse(raw);
+    return this.applyImportThroughDoor(tenantId, scopeId, batch, batch.after, 'deliverToPeer', (instance) =>
+      this.scopeStub(scopeId).importApply(batch, tenantId, scopeId, instance),
+    );
+  }
+
+  /**
+   * K-74 (#3492): an event another app's broker PUSHED here. `deliverToPeer`'s gates, door and
+   * tail, and the ScopeDO's `importPushed`, which journals by event id and moves no watermark.
+   * `source` is the caller the router verified, as the receiving broker read it.
+   */
+  async deliverPushedToPeer(tenantId: TenantId, scopeId: ScopeId, raw: PushedImport): Promise<ImportResult> {
+    const pushed = pushedImport.parse(raw);
+    return this.applyImportThroughDoor(tenantId, scopeId, pushed, null, 'deliverPushedToPeer', (instance) =>
+      this.scopeStub(scopeId).importPushed(pushed, tenantId, scopeId, instance),
+    );
+  }
+
+  /** A pushed event (#3492) for a scope served HERE, through the peer door's gate. */
+  async importPushedLocal(tenantId: TenantId, scopeId: ScopeId, pushed: PushedImport): Promise<ImportResult> {
+    await this.assertServesLocally(tenantId, scopeId, 'deliverPushedToPeer');
+    return this.deliverPushedToPeer(tenantId, scopeId, pushed);
+  }
+
+  /**
+   * The relay's doors over this host (#3492), for `relayScopeEnds` in the app's own broker: the
+   * export read and the pushed import for a scope served HERE (`exportedEventsLocal`,
+   * `importPushedLocal`), and the system door a resume target is invoked through. `requests` is
+   * what the app's host code does with a request it is sent.
+   */
+  relayScopeDoors(requests?: RelayScopeDoors['requests']): RelayScopeDoors {
+    return {
+      readExports: (t, s, input) => this.exportedEventsLocal(t as TenantId, s as ScopeId, input),
+      importPushed: (t, s, pushed) => this.importPushedLocal(t as TenantId, s as ScopeId, pushed),
+      invokeAsSystem: async ({ module, tenantId: t, scopeId: s, operation, input, idempotencyKey }) =>
+        (await this.getSystemScope(module as ModuleId, t as TenantId, s as ScopeId)).invoke(operation, input, { idempotencyKey }),
+      ...(requests ? { requests } : {}),
+    };
+  }
+
+  private async applyImportThroughDoor(
+    tenantId: TenantId,
+    scopeId: ScopeId,
+    batch: PushedImport,
+    /** The pulled batch's compare-and-set watermark, which a refusal answers with; null when pushed. */
+    after: ImportBatch['after'],
+    verb: 'deliverToPeer' | 'deliverPushedToPeer',
+    apply: (instance: string) => Promise<ImportResult | SystemDoorMoved>,
+  ): Promise<ImportResult> {
     // The peer door's own gate (#1706): K-3's pair check, the refusal for a scope served
     // elsewhere, the lifecycle check and the migration. A delivery is a write into the
     // consumer's scope, so it takes the gate an invoke through that door takes.
-    const record = await this.peerScopeGate(tenantId, scopeId, 'deliverToPeer');
+    const record = await this.peerScopeGate(tenantId, scopeId, verb);
     // #2004: a copy consumes no other vertical's events, at the door as in the sweep
     // (`scope-copy.ts`). A pause: nothing runs and the watermark stays.
     if (await this.isInertScope(tenantId, scopeId, record)) {
-      return { ...emptyImportResult(batch), paused: { reason: INERT_SCOPE_REASON } };
+      return { ...emptyImportResult({ after }), paused: { reason: INERT_SCOPE_REASON } };
     }
     // #2029: the producer is a peer, so the delivery goes through its door: a producer the rewind
     // hold keeps off pauses the edge, exactly as a switched-off one does inside the DO.
     const door = await this.openDoor('peer', batch.source.vertical, scopeId);
     let applied: ImportResult;
     try {
-      applied = await door.through((instance) => this.scopeStub(scopeId).importApply(batch, tenantId, scopeId, instance));
+      applied = await door.through(apply);
     } catch (err) {
       if (!this.isHeldRefusal(err)) throw err;
-      return { ...emptyImportResult(batch), paused: { reason: (err as Error).message } };
+      return { ...emptyImportResult({ after }), paused: { reason: (err as Error).message } };
     }
     const result = importResult.parse(applied);
     if (result.delivered > 0) {

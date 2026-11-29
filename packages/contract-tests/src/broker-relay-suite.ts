@@ -10,6 +10,10 @@
  * same for both: it names the caller from the broker it is attached to and never from the message,
  * holds the message's scope to an instance of that app, and repeats or loses a hop on request. The
  * producer's export read, the receiving scope's door and the resume target are its recording seams.
+ *
+ * #3492 runs it once more over real scopes on both adapters: each app's broker is handed its host's
+ * own ends (`relayScopeEnds`), which the network's seams record and fault in front of, and the
+ * scope cases hold the pushed import door to the pull path it stands beside.
  */
 import { describe, it, expect, beforeAll, beforeEach, afterAll } from 'vitest';
 import { relayEnvelope, scopeId, tenantId, type RelayAnswer, type RelayEnvelope } from '@substrat-run/contracts';
@@ -25,6 +29,10 @@ import {
   type ResumeResult,
   type WaitRecord,
 } from '@substrat-run/kernel';
+import { RELAY_RESUME_OPERATION, RELAY_SENDER_MODULE, type RelayScopes } from './broker-relay-scopes.js';
+
+/** The seams `relayScopeEnds` makes over an app's host (#3492). */
+export type RelayEnds = Pick<BrokerRelayOptions, 'exports' | 'local' | 'resume'>;
 
 /** The sending app, and the receiving app: both run a broker with a relay. */
 export const RELAY_SENDER = 'relay-sender';
@@ -43,6 +51,11 @@ export interface RelayTestNetwork {
   now: number;
   /** Plug an app's broker into the router; `null` installs the app with no broker. */
   attach(app: string, accept: ((envelope: RelayEnvelope) => Promise<RelayAnswer>) | null): void;
+  /**
+   * Give an app's seams its real scope ends (#3492). The faults, overrides and records stay in
+   * front of them; without, the seams are the network's own fakes.
+   */
+  useEnds(app: string, ends: RelayEnds): void;
   /** The seams an app's broker relays through. The adapter adds `retryMs` and the transaction. */
   seamsFor(app: string): Omit<BrokerRelayOptions, 'transaction' | 'retryMs'> & { now: () => number };
   faults: {
@@ -54,6 +67,8 @@ export interface RelayTestNetwork {
     failLocal: number;
     /** The resume target fails the next `n` times. */
     failResume: number;
+    /** The resume target runs the next `n` times and its answer is lost, so the relay hands it over again. */
+    loseResumeAck: number;
     /** The producer's export read answers `paused` the next `n` times. */
     pauseExports: number;
   };
@@ -73,6 +88,7 @@ export interface RelayTestNetwork {
 /** One router and its three apps. One per fixture; the Durable Object fixture keeps it on the isolate. */
 export function createRelayTestNetwork(): RelayTestNetwork {
   const accepts = new Map<string, ((envelope: RelayEnvelope) => Promise<RelayAnswer>) | null>();
+  const ends = new Map<string, RelayEnds>();
   const subscriptions: Record<string, string[]> = { [RELAY_EVENT]: [RELAY_RECEIVER, RELAY_UNBROKERED] };
   const net: RelayTestNetwork = {
     tenantId: tenantId.parse(ulid()),
@@ -83,7 +99,8 @@ export function createRelayTestNetwork(): RelayTestNetwork {
     },
     now: Date.parse('2026-11-28T10:00:00Z'),
     attach: (app, accept) => void accepts.set(app, accept),
-    faults: { loseForwardAck: 0, duplicateForward: 0, failLocal: 0, failResume: 0, pauseExports: 0 },
+    useEnds: (app, e) => void ends.set(app, e),
+    faults: { loseForwardAck: 0, duplicateForward: 0, failLocal: 0, failResume: 0, loseResumeAck: 0, pauseExports: 0 },
     exportOverrides: new Map(),
     forwards: [],
     delivered: [],
@@ -95,7 +112,7 @@ export function createRelayTestNetwork(): RelayTestNetwork {
       net.resumed.length = 0;
       net.logged.length = 0;
       net.exportOverrides.clear();
-      Object.assign(net.faults, { loseForwardAck: 0, duplicateForward: 0, failLocal: 0, failResume: 0, pauseExports: 0 });
+      Object.assign(net.faults, { loseForwardAck: 0, duplicateForward: 0, failLocal: 0, failResume: 0, loseResumeAck: 0, pauseExports: 0 });
     },
     seamsFor: (app) => ({
       now: () => net.now,
@@ -134,13 +151,16 @@ export function createRelayTestNetwork(): RelayTestNetwork {
         },
       },
       exports: {
-        exportOne: async ({ message }) => {
+        exportOne: async (input) => {
+          const { message } = input;
           if (net.faults.pauseExports > 0) {
             net.faults.pauseExports--;
             return { outcome: 'paused', missing: ['relay:read'] };
           }
           const override = net.exportOverrides.get(message.id);
           if (override) return override;
+          const real = ends.get(app);
+          if (real) return real.exports.exportOne(input);
           return {
             outcome: 'released',
             event: {
@@ -161,14 +181,21 @@ export function createRelayTestNetwork(): RelayTestNetwork {
             net.faults.failLocal--;
             throw new Error('scope unavailable');
           }
+          await ends.get(app)?.local.deliver(envelope);
           net.delivered.push({ app, envelope });
         },
       },
       resume: {
-        resume: async ({ requestId, scopeId: s, target, result }) => {
+        resume: async (input) => {
+          const { requestId, scopeId: s, target, result } = input;
           if (net.faults.failResume > 0) {
             net.faults.failResume--;
             throw new Error('resume target unavailable');
+          }
+          await ends.get(app)?.resume.resume(input);
+          if (net.faults.loseResumeAck > 0) {
+            net.faults.loseResumeAck--;
+            throw new Error('the resume target ran, and its answer was lost');
           }
           net.resumed.push({ app, requestId, scopeId: s, target, result });
         },
@@ -193,11 +220,22 @@ export interface BrokerRelayFixture {
   /** The router the brokers are attached to, `RELAY_UNBROKERED` attached with none. */
   network: RelayTestNetwork;
   broker(app: typeof RELAY_SENDER | typeof RELAY_RECEIVER): RelayBrokerHandle;
+  /**
+   * #3492: the two apps' real scopes (`setUpRelayScopes`), each broker relaying through its host's
+   * own ends. Present, every event is a real commit, and the scope cases run.
+   */
+  scopes?: RelayScopes;
   cleanup(): Promise<void>;
 }
 
-export function brokerRelayContractSuite(adapterName: string, makeFixture: () => Promise<BrokerRelayFixture>): void {
-  describe(`broker to broker and request-reply (K-74, #3469): ${adapterName}`, () => {
+export function brokerRelayContractSuite(
+  adapterName: string,
+  makeFixture: () => Promise<BrokerRelayFixture>,
+  /** #3492: the fixture has real scopes, so the cases about the scope ends run too. */
+  options: { scopes?: boolean } = {},
+): void {
+  const over = options.scopes ? ' over real scopes (#3492)' : '';
+  describe(`broker to broker and request-reply (K-74, #3469)${over}: ${adapterName}`, () => {
     let fixture: BrokerRelayFixture;
     let net: RelayTestNetwork;
     let sender: RelayBrokerHandle;
@@ -214,8 +252,9 @@ export function brokerRelayContractSuite(adapterName: string, makeFixture: () =>
       await fixture.cleanup();
     });
 
-    /** An event the sender's scope emitted, as its handoff carries it. */
-    const emitted = (): BrokerMessage => {
+    /** An event the sender's scope emitted, as its handoff carries it: a real commit when the fixture has scopes. */
+    const emitted = async (): Promise<BrokerMessage> => {
+      if (fixture.scopes) return fixture.scopes.emit();
       const id = ulid();
       return {
         id,
@@ -240,7 +279,7 @@ export function brokerRelayContractSuite(adapterName: string, makeFixture: () =>
       type: 'relay.quote',
       body: { amount: '10.00' },
       deadline: net.now + waitMs,
-      resume: { operation: 'relay/record-quote', attemptId: ulid() },
+      resume: { module: RELAY_SENDER_MODULE, operation: RELAY_RESUME_OPERATION, attemptId: ulid() },
     });
     /** The receiving app's answer to a request its scope was handed. */
     const answer = (requestId: string, to = RELAY_SENDER): RelayReply => ({
@@ -261,7 +300,7 @@ export function brokerRelayContractSuite(adapterName: string, makeFixture: () =>
     };
 
     it("reaches the subscribing app's scope once, with a repeat at every hop", async () => {
-      const m = emitted();
+      const m = await emitted();
       // Hop 1, scope to broker: the same handoff twice.
       expect((await sender.handOff([m])).acked).toEqual([m.id]);
       expect((await sender.handOff([m])).acked).toEqual([m.id]);
@@ -287,7 +326,7 @@ export function brokerRelayContractSuite(adapterName: string, makeFixture: () =>
     });
 
     it('settles a hop to an app that runs no broker yet, and still delivers to the one that does', async () => {
-      const m = emitted();
+      const m = await emitted();
       await sender.handOff([m]);
       await passes(sender, 3);
       await passes(receiver, 2);
@@ -301,9 +340,9 @@ export function brokerRelayContractSuite(adapterName: string, makeFixture: () =>
     });
 
     it("relays only what the producer's export read releases, and a withheld row without its payload", async () => {
-      const hidden = emitted();
+      const hidden = await emitted();
       net.exportOverrides.set(hidden.id, { outcome: 'unexported' });
-      const withheld = emitted();
+      const withheld = await emitted();
       net.exportOverrides.set(withheld.id, {
         outcome: 'withheld',
         withheld: {
@@ -315,7 +354,7 @@ export function brokerRelayContractSuite(adapterName: string, makeFixture: () =>
           reason: 'pii',
         },
       });
-      const paused = emitted();
+      const paused = await emitted();
       await sender.handOff([hidden, withheld]);
       await passes(sender, 2);
       await passes(receiver, 2);
@@ -421,6 +460,54 @@ export function brokerRelayContractSuite(adapterName: string, makeFixture: () =>
       await passes(sender, 2);
       expect(await sender.waitOf(req.id)).toMatchObject({ state: 'expired', reason: 'no-broker' });
       expect(net.resumed.map((r) => r.result)).toEqual([{ outcome: 'expired', reason: 'no-broker' }]);
+    });
+
+    if (!options.scopes) return;
+    const scopes = (): RelayScopes => {
+      if (!fixture.scopes) throw new Error('brokerRelayContractSuite: `scopes: true` needs a fixture with `scopes`');
+      return fixture.scopes;
+    };
+    const pushed = async (m: BrokerMessage) => {
+      await sender.handOff([m]);
+      await passes(sender, 2);
+      await passes(receiver, 2);
+    };
+
+    it('applies a pushed event once, leaves the watermark, and the pull path neither skips the earlier event nor repeats it', async () => {
+      const s = scopes();
+      // Earlier cases committed events of their own: the edge is caught up first.
+      await s.pull();
+      const before = await s.cursor();
+      const earlier = await s.emit();
+      const later = await s.emit();
+      // Earlier cases pushed into the same scope too: these two are the subject.
+      const applied = async () => (await s.applied()).filter((id) => id === earlier.id || id === later.id).sort();
+      // Pushed ahead of the earlier one: applied, and the watermark is where it was.
+      await pushed(later);
+      expect(await applied()).toEqual([later.id]);
+      expect(await s.cursor()).toBe(before);
+      // The pull path then delivers the earlier one, finds the pushed one journaled, and moves on.
+      expect(await s.pull()).toMatchObject({ delivered: 1, duplicates: 1, stale: false, cursor: later.id });
+      // Pushed after it was pulled: the door's journal drops it.
+      await pushed(earlier);
+      expect(deliveredOf(earlier.id)).toHaveLength(1);
+      expect(await applied()).toEqual([earlier.id, later.id].sort());
+      expect(await s.cursor()).toBe(later.id);
+    });
+
+    it("runs the resume target's record operation once, as the system, in the waiting scope", async () => {
+      const s = scopes();
+      const req = asked();
+      await carried(req);
+      await receiver.reply(answer(req.id));
+      // The operation runs and its answer is lost: the hand-over repeats under the same key.
+      net.faults.loseResumeAck = 1;
+      await passes(receiver, 2);
+      await passes(sender, 3);
+      expect(net.resumed.map((r) => r.requestId)).toEqual([req.id]);
+      expect((await s.recorded()).filter((r) => r.requestId === req.id)).toEqual([
+        { requestId: req.id, attemptId: req.resume.attemptId, outcome: 'answered' },
+      ]);
     });
   });
 }

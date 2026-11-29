@@ -343,6 +343,7 @@ import type {
   ExportReadInput,
   ImportBatch,
   ImportedEvent,
+  PushedImport,
   ImportResult,
   ImportState,
   ImportCursorMoveAt,
@@ -2710,12 +2711,37 @@ export function defineScopeDO(
       /** #2029: the instance the peer door's gate read for the producer; on another, nothing applies. */
       doorInstance?: string,
     ): Promise<ImportResult | SystemDoorMoved> {
+      return this.applyImport(batch, tenantId, scopeId, doorInstance, { after: batch.after, next: batch.next });
+    }
+
+    /**
+     * K-74 (#3492): an event another app's broker PUSHED here. `importApply`'s body with no
+     * compare-and-set and no watermark move, so a pushed event that arrives ahead of an earlier
+     * one cannot make the pull path skip that one; the pull path finds this one journaled.
+     */
+    async importPushed(
+      pushed: PushedImport,
+      tenantId: TenantId,
+      scopeId: ScopeId,
+      doorInstance?: string,
+    ): Promise<ImportResult | SystemDoorMoved> {
+      return this.applyImport(pushed, tenantId, scopeId, doorInstance, null);
+    }
+
+    /** One import, pulled (`edge`: the compare-and-set and the advance) or pushed (`edge` null). */
+    private async applyImport(
+      batch: PushedImport,
+      tenantId: TenantId,
+      scopeId: ScopeId,
+      doorInstance: string | undefined,
+      edge: { after: ImportBatch['after']; next: ImportBatch['next'] } | null,
+    ): Promise<ImportResult | SystemDoorMoved> {
       const source = batch.source;
       if (this.peerDoorMoved(source.vertical, doorInstance)) return SYSTEM_DOOR_MOVED;
       await this.ensureMigrations();
       return await this.queue.enqueue(async () => {
         const liveSince = this.liveHighWaterMark();
-        const result: ImportResult = emptyImportResult(batch);
+        const result: ImportResult = emptyImportResult({ after: edge?.after ?? null });
         // #1706's door, for a delivery (`operation: null`), inside the queued body: the producer
         // is a declared peer with its switch on, or nothing runs and the edge pauses.
         let peerSubject: CheckSubject;
@@ -2727,7 +2753,8 @@ export function defineScopeDO(
         const current =
           ((this.sql.exec(IMPORT_CURSOR_OF_SQL, source.scopeId).toArray()[0] as { cursor: string } | undefined)
             ?.cursor ?? null);
-        if (current !== batch.after) return { ...result, cursor: current as ImportResult['cursor'], stale: true };
+        if (edge === null) result.cursor = current as ImportResult['cursor'];
+        else if (current !== edge.after) return { ...result, cursor: current as ImportResult['cursor'], stale: true };
 
         const at = new Date().toISOString();
         const journaled = (id: string, moduleId: string): boolean =>
@@ -2818,8 +2845,11 @@ export function defineScopeDO(
           if (!ran) result.duplicates += 1;
         }
 
-        this.sql.exec(IMPORT_CURSOR_ADVANCE_SQL, source.scopeId, source.vertical, batch.next, at);
-        result.cursor = batch.next;
+        // A pushed event moves nothing (#3492).
+        if (edge !== null) {
+          this.sql.exec(IMPORT_CURSOR_ADVANCE_SQL, source.scopeId, source.vertical, edge.next, at);
+          result.cursor = edge.next;
+        }
         lines.end();
         await this.settleCommitted(tenantId, scopeId, liveSince, null);
         return result;

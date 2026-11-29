@@ -918,6 +918,9 @@ export const INDEX_VALUE_EXPORTS = [
   'registryImportCandidates',
   // #2446: the reservation a pushed registry marks, and the promote's question of a scope it moves.
   'registryReservations',
+  // #3492: the relay's three seams over a host's own doors, and the key a resume is handed over under.
+  'relayResumeKey',
+  'relayScopeEnds',
   // K-68 (directory split), step 3a: a claim release or tombstone, run by the Cloudflare registry object.
   'releaseClaimIn',
   'releaseRoleSetRefusal',

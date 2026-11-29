@@ -164,6 +164,16 @@ export const importBatch = z.object({
 export type ImportBatch = z.infer<typeof importBatch>;
 
 /**
+ * An event another app's broker PUSHED to this scope (K-74, #3492), as the receiving broker
+ * hands it to the scope's import door: a batch with no watermark. The pull path's batch is a
+ * compare-and-set on the producer's watermark and moves it; a pushed event may arrive ahead
+ * of an earlier one, so it moves nothing. It is journaled by event id like any import, so the
+ * pull path finds it a duplicate when it reaches it.
+ */
+export const pushedImport = importBatch.omit({ after: true, next: true });
+export type PushedImport = z.infer<typeof pushedImport>;
+
+/**
  * What applying one batch did (#1705).
  *
  * `stale`: the compare-and-set refused the batch, and nothing ran. `paused`: this scope

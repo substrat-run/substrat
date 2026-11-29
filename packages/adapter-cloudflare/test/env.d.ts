@@ -99,6 +99,12 @@ declare namespace Cloudflare {
     TELEMETRY_DELIVERY_BROKER: DurableObjectNamespace;
     RELAY_SENDER_BROKER: DurableObjectNamespace;
     RELAY_RECEIVER_BROKER: DurableObjectNamespace;
+    /** #3492: the relay verticals' scopes, their directory, and the brokers relaying through them. */
+    RELAY_SENDER_SCOPE: DurableObjectNamespace;
+    RELAY_RECEIVER_SCOPE: DurableObjectNamespace;
+    RELAY_CONTROL_PLANE: DurableObjectNamespace;
+    REAL_RELAY_SENDER_BROKER: DurableObjectNamespace;
+    REAL_RELAY_RECEIVER_BROKER: DurableObjectNamespace;
     /** #3471 (A5): the platform's broker wiring and its scopes; the supplied forwarding class and its scopes. */
     SHADOW_BROKER_SCOPE: DurableObjectNamespace;
     SHADOW_DELIVERY_BROKER: DurableObjectNamespace;

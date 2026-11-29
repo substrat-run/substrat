@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { scopeId, tenantId, verticalSlug } from './ids.js';
+import { exportedEvent, withheldEvent } from './vertical-events.js';
 
 // Broker to broker (K-74, rfc/broker-and-tenant-isolation.md §4.3–§4.4, #3469): the messages one
 // app's delivery broker hands another's, through the router, in the same tenant.
@@ -110,3 +111,36 @@ export const relayAnswer = z.discriminatedUnion('outcome', [
   z.object({ outcome: z.literal('refused'), reason: relayRefusal, message: z.string() }).strict(),
 ]);
 export type RelayAnswer = z.infer<typeof relayAnswer>;
+
+/**
+ * A relayed event's `body` (#3492): exactly one of #1705's two shapes, as the producer's own
+ * export read released it. The receiving scope's door parses it with this, never the sender's types.
+ */
+export const relayEventBody = z.union([
+  z.object({ event: exportedEvent }).strict(),
+  z.object({ withheld: withheldEvent }).strict(),
+]);
+export type RelayEventBody = z.infer<typeof relayEventBody>;
+
+/**
+ * What a request's resume target is invoked with (#3492): a K-62 attempt's record operation, run as
+ * the system of the module the target names, in the scope that waits. `answered` carries the
+ * reply; `expired` says why the attempt is to be abandoned. A record operation parses this as its
+ * input. It is handed over under one idempotency key per request, so a repeated hand-over replays.
+ */
+export const relayResumeInput = z
+  .object({
+    attemptId: z.string().min(1),
+    requestId: messageId,
+    result: z.discriminatedUnion('outcome', [
+      z
+        .object({
+          outcome: z.literal('answered'),
+          reply: z.object({ id: messageId, type: z.string().min(1), body: z.unknown(), from: brokerRelayCaller }).strict(),
+        })
+        .strict(),
+      z.object({ outcome: z.literal('expired'), reason: z.enum(['deadline', 'no-broker', 'refused']) }).strict(),
+    ]),
+  })
+  .strict();
+export type RelayResumeInput = z.infer<typeof relayResumeInput>;

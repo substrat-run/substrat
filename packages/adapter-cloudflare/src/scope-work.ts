@@ -68,7 +68,7 @@ export const SCOPE_WORK_ORIGINS = {
     'pendingPlatformRequests', 'platformRequestHistory', 'settlePlatformRequest', 'settlePlatformRequestWithEvent',
     'routeExecutorEventToPlatform', 'retryPlatformRequest', 'retryExecutorDelivery',
   ],
-  'event-import': ['importApply', 'importCursorMove', 'importStateRead'],
+  'event-import': ['importApply', 'importPushed', 'importCursorMove', 'importStateRead'],
   export: ['exportDump', 'exportDumpPage', 'exportDumpChanges', 'exportDumpStamped', 'endDumpCapture', 'estimateDump'],
   load: [
     'importDump', 'importDumpChecked', 'importDumpJudged', 'importDumpProjected', 'stageDumpPage', 'stageDumpChanges',

@@ -16,6 +16,7 @@ import { warmControlPlane } from './do-warmup.js';
 // MIRROR_CONTROL_PLANE (K-68 step 3b) is the one with the dual-write on; no scope reads it either.
 const DIRECTORIES = [
   'CONTROL_PLANE', 'SCHED_CONTROL_PLANE', 'SWEEP_CONTROL_PLANE', 'VE_CONTROL_PLANE', 'PC_CONTROL_PLANE', 'ROUTES_CONTROL_PLANE', 'MIRROR_CONTROL_PLANE',
+  'RELAY_CONTROL_PLANE',
 ] as const;
 type Directory = (typeof DIRECTORIES)[number];
 
@@ -33,6 +34,9 @@ const SCOPES = [
   ['PC_V1_SCOPE', 'PC_CONTROL_PLANE'],
   ['PC_V2_SCOPE', 'PC_CONTROL_PLANE'],
   ['PC_V3_SCOPE', 'PC_CONTROL_PLANE'],
+  // #3492: the broker relay's two apps over real scopes (broker-relay.test.ts).
+  ['RELAY_SENDER_SCOPE', 'RELAY_CONTROL_PLANE'],
+  ['RELAY_RECEIVER_SCOPE', 'RELAY_CONTROL_PLANE'],
 ] as const;
 
 /**
