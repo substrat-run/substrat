@@ -158,6 +158,13 @@ export interface DirectoryBackupStore {
   list(): Promise<DirectoryBackup[]>;
   /** One copy's dump, by its capture time, its pages joined. Null when no such copy is held. */
   get(input: { capturedAt: string }): Promise<DirectoryDump | null>;
+  /**
+   * One copy's pages, in order, read one at a time (#3494): what a restore of a directory too large
+   * to hold as one value reads instead of `get`. A copy written before pages existed is one page.
+   * Each page is read and checked when the iteration reaches it, so a corrupted or missing page
+   * fails the restore there, before the restore commits. Null when no such copy is held.
+   */
+  pages?(input: { capturedAt: string }): Promise<AsyncIterable<ScopeDumpTable[]> | null>;
   /** Drop one copy, its pages included — how the retention window is enforced. Missing is not an error. */
   delete(input: { capturedAt: string }): Promise<void>;
   /**

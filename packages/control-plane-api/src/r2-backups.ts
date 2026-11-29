@@ -470,8 +470,30 @@ export function createR2DirectoryBackupStore(bucket: unknown): DirectoryBackupSt
         if (!part) throw new Error(`directory backup ${capturedAt} is missing page ${seq}`);
         pages.push(directoryPage.parse(JSON.parse(await part.text())).tables);
       }
-      // `restoreDirectory` takes one dump, so the pages are joined here (a paged restore is #2868's follow-up).
+      // The pages joined into one dump: for a reader that wants the whole copy. A restore reads `pages` instead (#3494).
       return { capturedAt, tables: mergeDumpPages(pages) };
+    },
+
+    async pages({ capturedAt }) {
+      const obj = await r2.get(directoryKey(capturedAt));
+      if (!obj) return null;
+      const raw: unknown = JSON.parse(await obj.text());
+      // A copy from before pages (#2868) is one value, and so one page.
+      if ((raw as { format?: unknown } | null)?.format !== 'paged') {
+        const whole = directoryDump.parse(raw) as DirectoryDump;
+        return (async function* () {
+          yield whole.tables;
+        })();
+      }
+      const manifest = directoryManifest.parse(raw);
+      // #3494: a page is fetched and parsed when the restore reaches it, so only one is ever held.
+      return (async function* () {
+        for (let seq = 0; seq < manifest.entries; seq++) {
+          const part = await r2.get(directoryPageKey(capturedAt, manifest.stageId, seq));
+          if (!part) throw new Error(`directory backup ${capturedAt} is missing page ${seq}`);
+          yield directoryPage.parse(JSON.parse(await part.text())).tables as ScopeDumpTable[];
+        }
+      })();
     },
 
     async delete({ capturedAt }) {

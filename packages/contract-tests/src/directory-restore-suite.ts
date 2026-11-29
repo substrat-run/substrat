@@ -18,6 +18,11 @@ export interface RestorableDirectory {
   snapshot(): Promise<ScopeDumpTable[]>;
   /** The adapter's directory restore. */
   restore(tables: ScopeDumpTable[]): Promise<void>;
+  /**
+   * The adapter's paged restore (#3494): the same restore, from a copy's pages handed over one at a
+   * time, where a table may span pages. Optional: a harness without one skips its case.
+   */
+  restorePaged?(pages: ScopeDumpTable[][]): Promise<void>;
   /** A vertical registered by the adapter's own INSERT, which names no capability column. */
   registerVertical(slug: string): Promise<void>;
   /** Runs what a restore leaves to run after it: the #1764 split, where it is not run inline. */
@@ -315,29 +320,54 @@ export function directoryRestoreSuite(name: string, harness: DirectoryRestoreHar
       });
     });
 
+    /** A directory holding a row in every registry, settled, as `snapshot` reads it. */
+    async function populated(dir: RestorableDirectory, fresh: ScopeDumpTable[]): Promise<ScopeDumpTable[]> {
+      await dir.restore(fresh.map((t) => (!namesSpineTable(t.name) ? { ...t, rows: [crafted(t.name, t.columns)] } : t)));
+      // The crafted version is one the #1764 split has not reached; it moves before the copy.
+      await dir.settle();
+      const before = await dir.snapshot();
+      expect(before.filter((t) => !namesSpineTable(t.name) && t.rows.length !== 1)).toEqual([]);
+      return before;
+    }
+
+    /** The directory after a restore of `before` holds exactly `before`, beside the restore's own admin row. */
+    function expectRestored(after: ScopeDumpTable[], before: ScopeDumpTable[]): void {
+      expect(shapeOf(after)).toEqual(shapeOf(before));
+      for (const t of after) {
+        const was = find(before, t.name);
+        // The pure adapter records the restore in the admin log it just loaded; the Durable
+        // Object leaves that to its host.
+        if (t.name === '_substrat_admin_log') {
+          const action = t.columns.indexOf('action');
+          expect(t.rows.slice(0, was.rows.length)).toEqual(was.rows);
+          for (const r of t.rows.slice(was.rows.length)) expect(r[action]).toBe('restoreDirectory');
+        } else {
+          expect(t.rows).toEqual(was.rows);
+        }
+      }
+    }
+
     it('export → restore → export round-trips, every registry holding a row', async () => {
       await using(async (dir, fresh) => {
-        await dir.restore(fresh.map((t) => (!namesSpineTable(t.name) ? { ...t, rows: [crafted(t.name, t.columns)] } : t)));
-        // The crafted version is one the #1764 split has not reached; it moves before the copy.
-        await dir.settle();
-        const before = await dir.snapshot();
-        expect(before.filter((t) => !namesSpineTable(t.name) && t.rows.length !== 1)).toEqual([]);
+        const before = await populated(dir, fresh);
         await dir.restore(before);
         await dir.settle();
-        const after = await dir.snapshot();
-        expect(shapeOf(after)).toEqual(shapeOf(before));
-        for (const t of after) {
-          const was = find(before, t.name);
-          // The pure adapter records the restore in the admin log it just loaded; the Durable
-          // Object leaves that to its host.
-          if (t.name === '_substrat_admin_log') {
-            const action = t.columns.indexOf('action');
-            expect(t.rows.slice(0, was.rows.length)).toEqual(was.rows);
-            for (const r of t.rows.slice(was.rows.length)) expect(r[action]).toBe('restoreDirectory');
-          } else {
-            expect(t.rows).toEqual(was.rows);
-          }
-        }
+        expectRestored(await dir.snapshot(), before);
+      });
+    });
+
+    it('a paged restore (#3494) loads what a whole one does, every table with rows spanning its pages', async () => {
+      await using(async (dir, fresh) => {
+        if (!dir.restorePaged) return;
+        const before = await populated(dir, fresh);
+        // Every table on the first page with no rows, then every row a page of its own: each table
+        // with rows spans pages, as a large table spans a stored copy's.
+        const pages: ScopeDumpTable[][] = [before.map((t) => ({ ...t, rows: [] }))];
+        for (const t of before) for (const row of t.rows) pages.push([{ ...t, rows: [row] }]);
+        expect(pages.length).toBeGreaterThan(before.filter((t) => t.rows.length > 0).length);
+        await dir.restorePaged(pages);
+        await dir.settle();
+        expectRestored(await dir.snapshot(), before);
       });
     });
 

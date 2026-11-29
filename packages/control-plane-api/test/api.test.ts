@@ -4008,7 +4008,8 @@ describe('control-plane API', () => {
         body: JSON.stringify({ capturedAt, overwrite: true }),
       });
       expect(done.status).toBe(200);
-      expect(await done.json()).toMatchObject({ capturedAt });
+      // #3494: the store and the host both page, so the copy was restored a page at a time.
+      expect(await done.json()).toMatchObject({ capturedAt, pages: expect.any(Number) });
       // A restore REPLACES: what was created after the copy is gone, and the platform
       // still answers through the directory it just rewrote.
       expect(await host.admin.getTenant(staff, later)).toBeUndefined();
@@ -4019,7 +4020,7 @@ describe('control-plane API', () => {
       // restore itself, which is what makes the seam legible rather than silent.
       const log = await host.admin.auditLog(staff, { action: 'restoreDirectory' });
       expect(log).toHaveLength(1);
-      expect(log[0]!.after).toMatchObject({ capturedAt });
+      expect(log[0]!.after).toMatchObject({ capturedAt, paged: true });
     });
 
     it('answers 501 with no store bound — loudly unconfigured, never an empty list', async () => {

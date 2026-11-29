@@ -233,7 +233,7 @@ export function legacyStoreDriverConflict(tables: readonly string[], hasRows: (t
  * is refused, since loading both would merge two histories.
  */
 export function mapLegacyStoreDriverDump<
-  T extends { readonly name: string; readonly columns: readonly string[]; readonly rows: readonly unknown[] },
+  T extends { readonly name: string; readonly columns: readonly string[]; readonly rows: { readonly length: number } },
 >(tables: readonly T[]): T[] {
   const byName = new Map(tables.map((t) => [t.name.toLowerCase(), t]));
   const dropped = new Set<T>();

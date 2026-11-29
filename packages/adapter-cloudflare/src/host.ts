@@ -1,4 +1,5 @@
 import type { EntityGrantShape } from '@substrat-run/contracts';
+import { restoreChunksOf } from './directory-restore-chunks.js';
 import type { LoadProjection, LoadRoleRepair, RoleJudge, TenantVerdict } from './scope-do.js';
 import { env as ambientEnv } from 'cloudflare:workers';
 import { isRewindRefusal, REWIND_REFUSED } from './rewind-refusal.js';
@@ -1504,6 +1505,11 @@ interface ControlPlaneStub {
   beginStoreDriverRolloutAndAudit: AuditRequired<ControlPlaneStub['beginStoreDriverRollout']>;
   finishStoreDriverRolloutAndAudit: AuditRequired<ControlPlaneStub['finishStoreDriverRollout']>;
   importDumpAndAudit: AuditRequired<ControlPlaneStub['importDump']>;
+  // #3494: the paged restore. Pages are staged one RPC each, then committed in one directory unit.
+  stageRestorePage(stageId: string, seq: number, tables: ScopeDumpTable[]): Promise<{ staged: boolean }>;
+  commitStagedRestore(stageId: string, audit?: AdminEntry, opts?: { overwrite?: boolean }): Promise<{ tables: number; rows: number }>;
+  commitStagedRestoreAndAudit: AuditRequired<ControlPlaneStub['commitStagedRestore']>;
+  discardStagedRestore(stageId: string): Promise<{ discarded: boolean }>;
   registerIdentityPoolAndAudit: AuditRequired<ControlPlaneStub['registerIdentityPool']>;
   insertConnectionAndAudit: AuditRequired<ControlPlaneStub['insertConnection']>;
   updateConnectionSecretAndAudit: AuditRequired<ControlPlaneStub['updateConnectionSecret']>;
@@ -10494,6 +10500,34 @@ export class CloudflareScopeHost implements ScopeHost {
             copiedTables ?? page.tables.length);
         }
         return page;
+      },
+      restoreDirectoryPaged: async (actor, copy): Promise<void> => {
+        // #3494: the copy's pages are staged one RPC each, so no call carries more than a page and
+        // this isolate never holds the whole copy; then one directory unit replaces the directory
+        // from the stage, as `importDump` does from a dump. The before-state and the audit row are
+        // `restoreDirectory`'s, for the same reasons.
+        const before = (await this.cp.listTenants({ limit: 1000 })).length;
+        const stageId = ulid();
+        const names = new Set<string>();
+        let seq = 0;
+        try {
+          for await (const page of copy.pages) {
+            for (const chunk of restoreChunksOf(page)) {
+              await this.directory('stageRestorePage', stageId, seq++, chunk);
+            }
+            for (const t of page) names.add(t.name);
+          }
+          if (seq === 0) throw substratError('validation_failed', `directory copy ${copy.capturedAt} has no pages to restore`);
+          await this.directory('commitStagedRestoreAndAudit', stageId,
+            this.adminEntry(actor, 'restoreDirectory', { tenantId: null },
+              { tenants: before }, { capturedAt: copy.capturedAt, tables: names.size, paged: true, stagedPages: seq }),
+            // The consent travels to the commit, which judges it against the directory as it is then.
+            { overwrite: copy.overwrite === true });
+        } catch (err) {
+          // A restore that stopped part-way leaves the directory as it was; its stage goes too.
+          await this.directory('discardStagedRestore', stageId).catch(() => undefined);
+          throw err;
+        }
       },
       restoreDirectory: async (actor, dump: DirectoryDump): Promise<void> => {
         // The before-state is read BEFORE the replace, because after it the old counts

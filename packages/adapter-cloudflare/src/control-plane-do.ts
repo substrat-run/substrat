@@ -249,6 +249,7 @@ import {
   type AuditedOperationRef,
   type AuditedOperationRow,
   type AuditedOperationSqlRow,
+  type DirectoryDumpRows,
 } from '@substrat-run/kernel';
 import {
   MARKUP_INSERT_SQL,
@@ -1773,6 +1774,10 @@ export const REPLIED_METHODS = [
   'beginStoreDriverRolloutAndAudit',
   'finishStoreDriverRolloutAndAudit',
   'importDumpAndAudit',
+  // #3494: the paged restore's three steps.
+  'stageRestorePage',
+  'commitStagedRestoreAndAudit',
+  'discardStagedRestore',
   'registerIdentityPoolAndAudit',
   'insertConnectionAndAudit',
   'updateConnectionSecretAndAudit',
@@ -1809,6 +1814,55 @@ const COPY_GLOB = '_directory_copy*';
 const COPY_TABLE = '_directory_copy';
 const COPY_TABLES_TABLE = '_directory_copy_tables';
 const copyRowsTable = (ord: number): string => `_directory_copy_rows_${ord}`;
+
+/**
+ * A paged restore's stage (#3494): `_directory_restore` names the restore and the next page it
+ * takes, `_directory_restore_tables` lists the staged tables (each one's DDL, columns and row count
+ * as the copy's pages carried them), and `_directory_restore_rows_<ord>` holds each table's rows,
+ * untyped, so every cell is kept as it arrived. A copy of today's directory is far larger than one
+ * RPC (32 MiB) or an isolate (128 MB), so its pages are staged one call at a time and the restore
+ * then loads from here in one transaction. This store's own, never its data: no dump carries it,
+ * a dump naming it is refused, and the restore's drops leave it to the load that reads it.
+ */
+const RESTORE_GLOB = '_directory_restore*';
+const RESTORE_TABLE = '_directory_restore';
+const RESTORE_TABLES_TABLE = '_directory_restore_tables';
+const restoreRowsTable = (ord: number): string => `_directory_restore_rows_${ord}`;
+/**
+ * How long a stage holds off another restore's first page, counted from its last page. A restore
+ * stages its pages back to back, seconds apart, so a stage idle this long was abandoned (its caller
+ * cut off or gone), and the next restore may replace it: an operator retrying a restore that was
+ * cut off waits minutes, not hours.
+ */
+export const RESTORE_STAGE_MAX_AGE_MS = 15 * 60_000;
+/** The most staged rows a restore's load reads at a time: one batch is held, never a table. */
+const RESTORE_READ_BATCH = 200;
+/** The most bytes of cells one batch of staged rows holds; a single larger row is read alone. */
+const RESTORE_READ_BATCH_BYTES = 8 * 1024 * 1024;
+/** The refusal of a restore whose stage is not (or no longer) the one this directory holds. */
+export const RESTORE_STAGE_GONE = 'this directory restore is no longer staged here: another restore replaced it, or it was discarded';
+/** The refusal of a second restore while one is being staged. */
+export const RESTORE_STAGE_IN_PROGRESS = 'another directory restore is being staged here; retry when it has finished or expired';
+/** A restore without `overwrite` meeting a directory that holds tenants: the route's own words. */
+export const RESTORE_OVERWRITE_REFUSAL =
+  'the directory is not empty — a restore REPLACES it, so anything created since this copy was taken would be lost; pass overwrite=true to confirm';
+
+/**
+ * What either restore holds a dump's tables to before it touches anything (#1143, #3395, #3494):
+ * names that reach SQL as identifiers and a `ddl` of one CREATE TABLE, and no table this store
+ * keeps for itself. The routing read model's tables describe KV, the dual-write's describe the
+ * objects, and a restore's stage is the restore's own: none is in a dump this code exported, so
+ * one a dump names (in any case: SQLite's names are) is crafted. Pure validation: a refused dump
+ * touches nothing.
+ */
+function assertLoadableDirectoryDump(tables: readonly { name: string; ddl: string; columns: readonly string[] }[]): void {
+  assertReplayableDump(tables as ScopeDumpTable[], { maxColumns: DO_SQL_LIMITS.columns });
+  const own = tables.find((t) => {
+    const name = t.name.toLowerCase();
+    return name.startsWith('route_read_model_') || isDirectoryMirrorTable(t.name) || name.startsWith(RESTORE_TABLE);
+  });
+  if (own) throw substratError('validation_failed', `refusing this dump: it names ${own.name}, a table no directory dump carries`);
+}
 /**
  * How many rows a dump page reads at a time. Small, because a batch is held whole before the byte
  * cap is asked: `vertical_versions` keeps every pushed manifest, and a few hundred of them would
@@ -1900,6 +1954,8 @@ export class ControlPlaneDO extends DurableObject {
 
   /** Set where a `ROUTES` KV namespace is bound; null otherwise, and the read model is off. */
   private routePublisher: RouteReadModelPublisher | null = null;
+  /** #3494: the restore stage's cleanup in flight, which every stage door awaits (`dropRestoreStage`). */
+  private restoreCleanup: Promise<void> = Promise.resolve();
   private routeFlushing: Promise<void> | null = null;
   private routeFlushAgain = false;
   /**
@@ -2793,13 +2849,15 @@ export class ControlPlaneDO extends DurableObject {
       .exec(
         `SELECT name, sql FROM sqlite_master
           WHERE type = 'table' AND name NOT GLOB 'sqlite_*' AND name NOT GLOB '_cf_*'
-            AND name NOT GLOB ? AND name NOT GLOB ? AND name NOT GLOB ? AND sql IS NOT NULL
+            AND name NOT GLOB ? AND name NOT GLOB ? AND name NOT GLOB ? AND name NOT GLOB ? AND sql IS NOT NULL
           ORDER BY name`,
         COPY_GLOB,
         // #3395: the read model's ledger describes KV, not the directory (route-read-model-publisher.ts).
         ROUTE_READ_MODEL_TABLE_GLOB,
         // K-68 step 3b: the dual-write's queue and version describe the objects (directory-mirror.ts).
         DIRECTORY_MIRROR_TABLE_GLOB,
+        // #3494: a restore being staged is the next directory, not this one.
+        RESTORE_GLOB,
       )
       .toArray() as unknown as { name: string; sql: string }[];
   }
@@ -2825,19 +2883,26 @@ export class ControlPlaneDO extends DurableObject {
    * directory as it was.
    */
   async importDump(tables: ScopeDumpTable[], audit?: AdminEntryInput): Promise<void> {
-    // Same untrusted dump, same two holes as the scope path (#1143): names reaching SQL as
-    // identifiers, and a `ddl` that is never executed here but is still held to one CREATE
-    // TABLE. Pure input validation, so it runs before the first DROP: a refused dump touches
-    // nothing.
-    assertReplayableDump(tables, { maxColumns: DO_SQL_LIMITS.columns });
-    // #3395: the routing read model's tables describe KV, survive a restore, and are never in a dump
-    // this code exported. One a dump names (in any case: SQLite's names are) is crafted, and loading
-    // it would make the ledger lie about what KV holds.
-    const routeTable = tables.find((t) => t.name.toLowerCase().startsWith('route_read_model_') || isDirectoryMirrorTable(t.name));
-    if (routeTable) {
-      throw substratError('validation_failed', `refusing this dump: it names ${routeTable.name}, a table no directory dump carries`);
-    }
+    assertLoadableDirectoryDump(tables);
+    await this.loadDump(tables, audit);
+  }
+
+  /**
+   * The load both restores run (#3494): `importDump`'s, over rows handed in whole, and
+   * `commitStagedRestore`'s, over rows read from the stage a batch at a time. The tables have
+   * been held to `assertLoadableDirectoryDump` before they reach it.
+   */
+  private async loadDump(
+    tables: readonly { name: string; ddl: string; columns: string[]; rows: DirectoryDumpRows }[],
+    audit: AdminEntryInput | undefined,
+    opts: { requireEmpty?: boolean } = {},
+  ): Promise<void> {
     await this.ctx.storage.transaction(async () => {
+      // #3494: the paged restore's consent, judged in the unit that replaces the directory. Its pages
+      // took a while to stage, and a tenant created meanwhile is not one anyone agreed to drop.
+      if (opts.requireEmpty && this.sql.exec('SELECT 1 FROM tenants LIMIT 1').toArray().length > 0) {
+        throw substratError('conflict', RESTORE_OVERWRITE_REFUSAL);
+      }
       // #1713: the epoch this directory was in, read before the drops take it.
       const epochBefore = this.lifecycleEpoch();
       this.sql.exec('PRAGMA defer_foreign_keys = ON');
@@ -2847,10 +2912,13 @@ export class ControlPlaneDO extends DurableObject {
       const existing = this.sql
         .exec(
           `SELECT name FROM sqlite_master
-            WHERE type = 'table' AND name NOT GLOB 'sqlite_*' AND name NOT GLOB '_cf_*' AND name NOT GLOB ? AND name NOT GLOB ?`,
+            WHERE type = 'table' AND name NOT GLOB 'sqlite_*' AND name NOT GLOB '_cf_*' AND name NOT GLOB ? AND name NOT GLOB ?
+              AND name NOT GLOB ?`,
           ROUTE_READ_MODEL_TABLE_GLOB,
           // K-68 step 3b: the dual-write's version must never go back, so its tables survive too.
           DIRECTORY_MIRROR_TABLE_GLOB,
+          // #3494: a staged restore is read by this very load, so its stage outlives the drops.
+          RESTORE_GLOB,
         )
         .toArray() as unknown as { name: string }[];
       for (const { name } of existing) this.sql.exec(`DROP TABLE IF EXISTS "${name}"`);
@@ -2907,6 +2975,197 @@ export class ControlPlaneDO extends DurableObject {
     } catch (err) {
       console.error('substrat: the restore committed, but its version-migrations backfill was not armed', err);
     }
+  }
+
+  // -- paged restore (#3494) ----------------------------------------------------
+
+  /**
+   * Stage one page of a directory copy for `commitStagedRestoreAndAudit` (#3494). A copy of today's
+   * directory is hundreds of megabytes, and one RPC carries 32 MiB, so a restore hands its pages
+   * over one call at a time. The rows go into this store's own stage tables, untyped, so every cell
+   * is kept as it arrived; nothing of the directory is touched until the commit.
+   *
+   * Pages arrive in order from 0. A page already staged answers `staged: false` and changes
+   * nothing, so a retried page is harmless; one that skips ahead is refused. A table's DDL and
+   * columns are held to what its first page carried, since a copy is of one instant. Page 0 of
+   * another restore is refused while this stage is being written to; a stage left idle for
+   * `RESTORE_STAGE_MAX_AGE_MS` was abandoned, and is dropped for the new one.
+   */
+  async stageRestorePage(stageId: string, seq: number, tables: ScopeDumpTable[]): Promise<{ staged: boolean }> {
+    if (typeof stageId !== 'string' || stageId.length === 0) throw substratError('validation_failed', 'a restore stage needs an id');
+    if (!Number.isSafeInteger(seq) || seq < 0) throw substratError('validation_failed', 'a restore page is numbered from 0');
+    // The identifiers reach SQL below as text, so they are held to the replay rules first.
+    assertLoadableDirectoryDump(tables);
+    await this.restoreCleanup;
+    const held = this.restoreHead();
+    if (seq === 0 && held?.stageId !== stageId) {
+      if (held && Date.now() - Date.parse(held.touchedAt) <= RESTORE_STAGE_MAX_AGE_MS) {
+        throw substratError('conflict', RESTORE_STAGE_IN_PROGRESS);
+      }
+      // What an abandoned restore staged can be a whole directory: dropped a table a turn (#3422),
+      // never inside the transaction that opens the new stage.
+      await this.dropRestoreStage();
+      this.ctx.storage.transactionSync(() => {
+        this.sql.exec(`CREATE TABLE ${RESTORE_TABLE} (stage_id TEXT NOT NULL, next_seq INTEGER NOT NULL, touched_at TEXT NOT NULL)`);
+        this.sql.exec(
+          `CREATE TABLE ${RESTORE_TABLES_TABLE} (ord INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, ddl TEXT NOT NULL,
+             columns TEXT NOT NULL, row_count INTEGER NOT NULL)`,
+        );
+        this.sql.exec(`INSERT INTO ${RESTORE_TABLE} (stage_id, next_seq, touched_at) VALUES (?, 0, ?)`, stageId, new Date().toISOString());
+      });
+    }
+    return this.ctx.storage.transactionSync(() => {
+      const head = this.restoreHead();
+      if (head?.stageId !== stageId) throw substratError('precondition_failed', RESTORE_STAGE_GONE);
+      if (seq < head.nextSeq) return { staged: false };
+      if (seq > head.nextSeq) throw substratError('precondition_failed', `restore page ${seq} arrived before page ${head.nextSeq}`);
+      for (const t of tables) {
+        const columns = JSON.stringify(t.columns);
+        const found = this.sql
+          .exec(`SELECT ord, ddl, columns FROM ${RESTORE_TABLES_TABLE} WHERE name = ?`, t.name)
+          .toArray()[0] as { ord: number; ddl: string; columns: string } | undefined;
+        let ord: number;
+        if (!found) {
+          ord = Number((this.sql.exec(`SELECT COUNT(*) AS n FROM ${RESTORE_TABLES_TABLE}`).one() as { n: number }).n);
+          this.sql.exec(
+            `INSERT INTO ${RESTORE_TABLES_TABLE} (ord, name, ddl, columns, row_count) VALUES (?, ?, ?, ?, 0)`,
+            ord, t.name, t.ddl, columns,
+          );
+          // Untyped columns: no affinity, so a cell is stored exactly as it came.
+          this.sql.exec(`CREATE TABLE "${restoreRowsTable(ord)}" (${t.columns.map((_, i) => `c${i}`).join(', ')})`);
+        } else if (found.ddl !== t.ddl || found.columns !== columns) {
+          throw substratError('precondition_failed', `table ${t.name} changed between the copy's pages; nothing more was staged`);
+        } else {
+          ord = Number(found.ord);
+        }
+        const insert = `INSERT INTO "${restoreRowsTable(ord)}" VALUES (${t.columns.map(() => '?').join(', ')})`;
+        for (const row of t.rows) {
+          if (row.length !== t.columns.length) {
+            throw substratError('validation_failed', `a row of ${t.name} holds ${row.length} cells for ${t.columns.length} columns`);
+          }
+          this.sql.exec(insert, ...(row as unknown[]));
+        }
+        this.sql.exec(`UPDATE ${RESTORE_TABLES_TABLE} SET row_count = row_count + ? WHERE ord = ?`, t.rows.length, ord);
+      }
+      this.sql.exec(`UPDATE ${RESTORE_TABLE} SET next_seq = ?, touched_at = ?`, seq + 1, new Date().toISOString());
+      return { staged: true };
+    });
+  }
+
+  /**
+   * Replace the directory with the copy staged under `stageId` (#3494): `importDump`'s load, its
+   * rows read from the stage a batch at a time rather than handed over whole, in the same one
+   * transaction with the same refusals, epoch and audit row. `overwrite` is the caller's consent to
+   * replace a directory holding tenants; without it one that holds any is refused (`conflict`)
+   * inside that transaction, before the first drop. A refused or failed load leaves the
+   * directory as it was, and keeps the stage. The stage is dropped after the load commits, a table
+   * a turn: dropped inside it, it would be a second directory's worth of work in the one unit.
+   */
+  async commitStagedRestore(
+    stageId: string,
+    audit?: AdminEntryInput,
+    opts: { overwrite?: boolean } = {},
+  ): Promise<{ tables: number; rows: number }> {
+    await this.restoreCleanup;
+    if (this.restoreHead()?.stageId !== stageId) throw substratError('precondition_failed', RESTORE_STAGE_GONE);
+    const staged = this.sql
+      .exec(`SELECT ord, name, ddl, columns, row_count FROM ${RESTORE_TABLES_TABLE} ORDER BY ord`)
+      .toArray() as unknown as { ord: number; name: string; ddl: string; columns: string; row_count: number }[];
+    const tables = staged.map((t) => ({
+      name: t.name,
+      ddl: t.ddl,
+      columns: JSON.parse(t.columns) as string[],
+      rows: this.stagedRestoreRows(Number(t.ord), Number(t.row_count), (JSON.parse(t.columns) as string[]).length),
+    }));
+    assertLoadableDirectoryDump(tables);
+    // Without `overwrite`, a directory that holds a tenant now is refused, and the stage kept.
+    await this.loadDump(tables, audit, { requireEmpty: opts.overwrite !== true });
+    try {
+      await this.dropRestoreStage();
+    } catch (err) {
+      // The restore has committed; a stage left behind is dropped by the next restore's first page.
+      console.error('substrat: the directory restore committed, but its stage was not dropped', err);
+    }
+    return { tables: tables.length, rows: tables.reduce((n, t) => n + t.rows.length, 0) };
+  }
+
+  /** Drop the stage of a restore that gave up (#3494), if it is still `stageId`'s. */
+  async discardStagedRestore(stageId: string): Promise<{ discarded: boolean }> {
+    await this.restoreCleanup;
+    if (this.restoreHead()?.stageId !== stageId) return { discarded: false };
+    await this.dropRestoreStage();
+    return { discarded: true };
+  }
+
+  /** The restore this directory has staged (#3494), or null. */
+  private restoreHead(): { stageId: string; nextSeq: number; touchedAt: string } | null {
+    const present = this.sql.exec(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?`, RESTORE_TABLE).toArray();
+    if (present.length === 0) return null;
+    const row = this.sql.exec(`SELECT stage_id, next_seq, touched_at FROM ${RESTORE_TABLE}`).toArray()[0] as
+      | { stage_id: string; next_seq: number; touched_at: string }
+      | undefined;
+    return row ? { stageId: row.stage_id, nextSeq: Number(row.next_seq), touchedAt: row.touched_at } : null;
+  }
+
+  /**
+   * Drop a restore's stage, one table per turn (#3422's reason: a stage can hold a whole directory).
+   * The head first, so a drop cut off part-way leaves no stage that refuses the next restore, only
+   * rows tables its first page drops.
+   *
+   * Each drop yields a turn, and another call can run in it, so drops are chained on
+   * `restoreCleanup` and every stage door awaits that before it reads the head: a new stage is never
+   * opened while an earlier cleanup still holds a list of tables to drop.
+   */
+  private dropRestoreStage(): Promise<void> {
+    const run = this.restoreCleanup.then(() => this.dropRestoreStageTables());
+    this.restoreCleanup = run.catch(() => undefined);
+    return run;
+  }
+
+  private async dropRestoreStageTables(): Promise<void> {
+    const tables = this.sql
+      .exec(`SELECT name FROM sqlite_master WHERE type = 'table' AND name GLOB ? ORDER BY name = ? DESC, name`, RESTORE_GLOB, RESTORE_TABLE)
+      .toArray() as unknown as { name: string }[];
+    for (const { name } of tables) {
+      this.sql.exec(`DROP TABLE IF EXISTS "${name}"`);
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    }
+  }
+
+  /**
+   * One staged table's rows, in the order they were staged, a batch at a time (#3494). A batch is
+   * bounded by bytes as well as rows: a staged `vertical_versions` row is a whole pushed manifest,
+   * so 200 of them could be more than the isolate. Each batch's rows are sized in SQLite first
+   * (rowids and lengths only), then read up to `RESTORE_READ_BATCH_BYTES`; a single larger row is
+   * read alone. Each iteration reads from the start, so the rows can be walked more than once.
+   */
+  private stagedRestoreRows(ord: number, count: number, columns: number): DirectoryDumpRows {
+    const sql = this.sql;
+    const table = `"${restoreRowsTable(ord)}"`;
+    const size = Array.from({ length: columns }, (_, i) => `COALESCE(LENGTH(CAST(c${i} AS BLOB)), 0)`).join(' + ') || '0';
+    return {
+      length: count,
+      *[Symbol.iterator]() {
+        let after = 0;
+        for (;;) {
+          const sized = sql
+            .exec(`SELECT rowid AS r, ${size} AS b FROM ${table} WHERE rowid > ? ORDER BY rowid LIMIT ?`, after, RESTORE_READ_BATCH)
+            .toArray() as { r: number; b: number }[];
+          if (sized.length === 0) return;
+          let upTo = Number(sized[0]!.r);
+          let bytes = Number(sized[0]!.b);
+          for (const { r, b } of sized.slice(1)) {
+            if (bytes + Number(b) > RESTORE_READ_BATCH_BYTES) break;
+            bytes += Number(b);
+            upTo = Number(r);
+          }
+          // Read whole before yielding: the load writes between yields, and no cursor is held open across them.
+          const batch = Array.from(sql.exec(`SELECT * FROM ${table} WHERE rowid > ? AND rowid <= ? ORDER BY rowid`, after, upTo).raw(), (row) => row as unknown[]);
+          for (const row of batch) yield row;
+          after = upTo;
+        }
+      },
+    };
   }
 
   // -- tenant registry (control-plane.md §4.1) --------------------------------
@@ -4904,6 +5163,11 @@ export class ControlPlaneDO extends DurableObject {
   }
   importDumpAndAudit(...args: Required<Parameters<ControlPlaneDO['importDump']>>): ReturnType<ControlPlaneDO['importDump']> {
     return this.importDump(...args);
+  }
+  commitStagedRestoreAndAudit(
+    ...args: Required<Parameters<ControlPlaneDO['commitStagedRestore']>>
+  ): ReturnType<ControlPlaneDO['commitStagedRestore']> {
+    return this.commitStagedRestore(...args);
   }
   registerIdentityPoolAndAudit(...args: Required<Parameters<ControlPlaneDO['registerIdentityPool']>>): ReturnType<ControlPlaneDO['registerIdentityPool']> {
     return this.registerIdentityPool(...args);

@@ -245,6 +245,17 @@ function assertWithinColumnCap(
 }
 
 /**
+ * A dumped table's rows as a directory restore reads them (#3494): an array, or a source read
+ * lazily that knows how many rows it holds. The paged restore hands the loader the rows it staged,
+ * read a batch at a time, so a directory larger than an isolate's memory still loads in one
+ * transaction. A source must be repeatable: every iteration yields every row from the first, in
+ * the same order. The loader walks a table more than once (`_substrat_vertical_owners` is judged
+ * by `assertOneOpenVerticalOwnerPeriod`, then inserted), so a single-pass source would arrive at
+ * the insert empty.
+ */
+export type DirectoryDumpRows = Iterable<readonly unknown[]> & { readonly length: number };
+
+/**
  * Load a directory dump's rows into the tables the host has just built from its own schema
  * (#1912): the one sequence both adapters' directory restores run, inside their transaction,
  * after dropping the old directory and running the schema pass.
@@ -271,11 +282,11 @@ function assertWithinColumnCap(
  * A throw anywhere is the caller's transaction rolling back, so the directory keeps what it held.
  */
 export function loadDirectoryDump(
-  tables: readonly { name: string; columns: readonly string[]; rows: readonly (readonly unknown[])[] }[],
+  tables: readonly { name: string; columns: readonly string[]; rows: DirectoryDumpRows }[],
   host: {
     columnsOf: KernelColumnsOf;
     exec: (sql: string) => void;
-    insert: (sql: string, rows: readonly (readonly unknown[])[]) => void;
+    insert: (sql: string, rows: DirectoryDumpRows) => void;
     /**
      * The most columns a table here may hold: a Durable Object's cap. `assertReplayableDump`
      * holds the dump's own column list to it, but a table grows by this code's columns plus the

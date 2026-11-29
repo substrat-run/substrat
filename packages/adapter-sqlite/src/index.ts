@@ -204,6 +204,7 @@ import {
   type ScopeDump,
   type ScopeDumpInput,
   type ScopeDumpTable,
+  mergeDumpPages,
   type ScopeId,
   type ReservedStoreOperation,
   subjectShredReceipt,
@@ -3442,6 +3443,84 @@ export class SqliteScopeHost implements ScopeHost {
     this.ensureDirectoryColumns();
     // K-70: a capture trigger held to its table as this code built it (a column added above ships).
     ensureDirectoryLakeTriggers(redactionSqlOf(this.directory));
+  }
+
+  /** `restoreDirectory`'s body (#40), shared with `restoreDirectoryPaged` (#3494). `after` joins the audit row's after-state. */
+  private restoreDirectoryFrom(
+    actor: PlatformActorId,
+    dump: DirectoryDump,
+    after: Record<string, unknown> = {},
+    opts: { requireEmpty?: boolean } = {},
+  ): void {
+    // Counted before the replace — afterwards the old directory is gone, and
+    // "restored over N tenants" is the fact the audit entry exists to carry.
+    const before = (
+      this.directory.prepare('SELECT COUNT(*) AS n FROM tenants').get() as { n: number }
+    ).n;
+    // #3494: a paged restore's consent, judged here, synchronously with the replacement below: no
+    // await separates them, so a tenant created while the pages were read is seen and not dropped.
+    if (opts.requireEmpty && before > 0) {
+      throw substratError(
+        'conflict',
+        'the directory is not empty — a restore REPLACES it, so anything created since this copy was taken would be lost; pass overwrite=true to confirm',
+      );
+    }
+    // The dump is untrusted input, as it is on the DO path (#1143). Its names reach SQL
+    // as identifiers, and its `ddl`, never executed here since #1912, is still held to one
+    // CREATE TABLE. Judged as a whole before the first DROP, so a refused dump leaves the
+    // directory untouched.
+    // Older backup producers and local migration fixtures may include these
+    // tables. Ignore them entirely: neither their DDL nor their rows may set
+    // a restored key epoch or make an old hidden locator valid again.
+    const publicTables = dump.tables.filter((table) =>
+      !['private_continuation_keys', 'private_continuation_positions'].includes(table.name.toLowerCase()));
+    assertReplayableDump(publicTables);
+    // One transaction, foreign keys deferred to commit: the dump is ordered by table NAME
+    // (which says nothing about references — a `tenants` row can name another as
+    // `provisioned_by_tenant`), and the DROPs themselves delete rows a populated child would
+    // still be referencing. better-sqlite3 runs the function synchronously inside
+    // BEGIN/COMMIT, and rolls back if it throws.
+    this.directory.pragma('defer_foreign_keys = ON');
+    this.directory.transaction(() => {
+      const existing = this.directory
+        .prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT GLOB 'sqlite_*'`)
+        .all() as { name: string }[];
+      for (const { name } of existing) this.directory.exec(`DROP TABLE IF EXISTS "${name}"`);
+      // The dump contributes rows only (#1912, extending #1898's spine rule to every table).
+      // Every directory table is built by the pass a cold start runs, never from the dump's
+      // DDL: these are the platform's own registries, so a dump's `DEFAULT 1` on
+      // `verticals.tenant_provisioner`, a `COLLATE NOCASE` on `tenants.slug` or an extra
+      // table that `REFERENCES tenants` would otherwise decide how the platform behaves
+      // after the restore. A copy taken before a directory migration carries the OLD shape;
+      // its rows go in by column name, so a column it lacks takes the running code's default.
+      this.buildDirectorySchema();
+      // Refuses a table this code does not build, adds unknown columns bare, loads the rows
+      // by name, then the legacy scope and #1674 backfills, all inside this transaction.
+      loadDirectoryDump(publicTables, {
+        columnsOf: (name) => builtColumnsOf(this.directory, name),
+        exec: (sql) => this.directory.exec(sql),
+        now: () => this.clock(),
+        insert: (sql, rows) => {
+          const insert = this.directory.prepare(sql);
+          for (const row of rows) insert.run(...(row as unknown[]));
+        },
+      });
+      // The dump's rows have landed in the rebuilt tables. Append this restore's
+      // own row before commit, so a failed insert rolls the imported state back.
+      this.recordAdmin(
+        actor,
+        'restoreDirectory',
+        { tenantId: null },
+        { tenants: before },
+        { capturedAt: dump.capturedAt, tables: dump.tables.length, ...after },
+      );
+    })();
+    // #1764's split, over any version the dump stored before it.
+    this.splitVersionMigrations();
+    // Roles are held in memory (`loadRoles`), so a restore that only rewrote the
+    // table would leave every permission check reading the PRE-restore roles until
+    // the process restarted — the exact silent-divergence a recovery must not have.
+    this.loadRoles();
   }
 
   /**
@@ -12766,67 +12845,16 @@ export class SqliteScopeHost implements ScopeHost {
         return { capturedAt: new Date().toISOString(), tables };
       },
       restoreDirectory: async (actor, dump: DirectoryDump): Promise<void> => {
-        // Counted before the replace — afterwards the old directory is gone, and
-        // "restored over N tenants" is the fact the audit entry exists to carry.
-        const before = (
-          this.directory.prepare('SELECT COUNT(*) AS n FROM tenants').get() as { n: number }
-        ).n;
-        // The dump is untrusted input, as it is on the DO path (#1143). Its names reach SQL
-        // as identifiers, and its `ddl`, never executed here since #1912, is still held to one
-        // CREATE TABLE. Judged as a whole before the first DROP, so a refused dump leaves the
-        // directory untouched.
-        // Older backup producers and local migration fixtures may include these
-        // tables. Ignore them entirely: neither their DDL nor their rows may set
-        // a restored key epoch or make an old hidden locator valid again.
-        const publicTables = dump.tables.filter((table) =>
-          !['private_continuation_keys', 'private_continuation_positions'].includes(table.name.toLowerCase()));
-        assertReplayableDump(publicTables);
-        // One transaction, foreign keys deferred to commit: the dump is ordered by table NAME
-        // (which says nothing about references — a `tenants` row can name another as
-        // `provisioned_by_tenant`), and the DROPs themselves delete rows a populated child would
-        // still be referencing. better-sqlite3 runs the function synchronously inside
-        // BEGIN/COMMIT, and rolls back if it throws.
-        this.directory.pragma('defer_foreign_keys = ON');
-        this.directory.transaction(() => {
-          const existing = this.directory
-            .prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT GLOB 'sqlite_*'`)
-            .all() as { name: string }[];
-          for (const { name } of existing) this.directory.exec(`DROP TABLE IF EXISTS "${name}"`);
-          // The dump contributes rows only (#1912, extending #1898's spine rule to every table).
-          // Every directory table is built by the pass a cold start runs, never from the dump's
-          // DDL: these are the platform's own registries, so a dump's `DEFAULT 1` on
-          // `verticals.tenant_provisioner`, a `COLLATE NOCASE` on `tenants.slug` or an extra
-          // table that `REFERENCES tenants` would otherwise decide how the platform behaves
-          // after the restore. A copy taken before a directory migration carries the OLD shape;
-          // its rows go in by column name, so a column it lacks takes the running code's default.
-          this.buildDirectorySchema();
-          // Refuses a table this code does not build, adds unknown columns bare, loads the rows
-          // by name, then the legacy scope and #1674 backfills, all inside this transaction.
-          loadDirectoryDump(publicTables, {
-            columnsOf: (name) => builtColumnsOf(this.directory, name),
-            exec: (sql) => this.directory.exec(sql),
-            now: () => this.clock(),
-            insert: (sql, rows) => {
-              const insert = this.directory.prepare(sql);
-              for (const row of rows) insert.run(...(row as unknown[]));
-            },
-          });
-          // The dump's rows have landed in the rebuilt tables. Append this restore's
-          // own row before commit, so a failed insert rolls the imported state back.
-          this.recordAdmin(
-            actor,
-            'restoreDirectory',
-            { tenantId: null },
-            { tenants: before },
-            { capturedAt: dump.capturedAt, tables: dump.tables.length },
-          );
-        })();
-        // #1764's split, over any version the dump stored before it.
-        this.splitVersionMigrations();
-        // Roles are held in memory (`loadRoles`), so a restore that only rewrote the
-        // table would leave every permission check reading the PRE-restore roles until
-        // the process restarted — the exact silent-divergence a recovery must not have.
-        this.loadRoles();
+        this.restoreDirectoryFrom(actor, dump);
+      },
+      // #3494: one local database and no RPC to cross, so the pages are joined and restored whole,
+      // the audit row saying it was paged as the Durable Object host's does.
+      restoreDirectoryPaged: async (actor, copy): Promise<void> => {
+        const pages: (readonly ScopeDumpTable[])[] = [];
+        for await (const page of copy.pages) pages.push(page);
+        if (pages.length === 0) throw substratError('validation_failed', `directory copy ${copy.capturedAt} has no pages to restore`);
+        this.restoreDirectoryFrom(actor, { capturedAt: copy.capturedAt, tables: mergeDumpPages(pages) },
+          { paged: true, stagedPages: pages.length }, { requireEmpty: copy.overwrite !== true });
       },
       activateScope: async (actor, tenantId, scopeId) => {
         // Idempotent on `active`, unaudited because nothing changed. Provisioning is

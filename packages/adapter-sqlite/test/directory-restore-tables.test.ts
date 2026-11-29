@@ -21,6 +21,15 @@ directoryRestoreSuite('adapter-sqlite', {
     return {
       snapshot: async () => readDirectoryFile(dir).filter((t) => !t.name.startsWith('private_continuation_')),
       restore: (tables) => host.admin.restoreDirectory(staff, { capturedAt: '2026-09-29T00:00:00.000Z', tables }),
+      restorePaged: (pages) =>
+        host.admin.restoreDirectoryPaged!(staff, {
+          capturedAt: '2026-09-29T00:00:00.000Z',
+          // The suite restores over the directory it populated.
+          overwrite: true,
+          pages: (async function* () {
+            yield* pages;
+          })(),
+        }),
       registerVertical: (slug) => host.admin.registerVertical(staff, { slug, name: slug, source: 'builtin' }),
       // The restore runs #1764's split itself, before it returns.
       settle: async () => {},
