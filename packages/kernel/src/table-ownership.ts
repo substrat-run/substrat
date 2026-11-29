@@ -27,7 +27,7 @@
  * (its module no longer registered) makes every table it could have touched unowned. Unowned
  * means the erasure refuses that table — the conservative answer, never a guess.
  */
-import { namesSpineTable, substratError, tokenizeSql, type SqlToken } from '@substrat-run/contracts';
+import { isRuntimeTable, namesSpineTable, substratError, tokenizeSql, type SqlToken } from '@substrat-run/contracts';
 import { fenceMigration } from './migration-fence.js';
 import type { ScopedSql, SqlMigration } from './scope-host.js';
 import { executableSqlStatements, splitSqlStatements } from './sql-statements.js';
@@ -66,13 +66,13 @@ export function assertMigrationLeavesLedgerAlone(sql: string, what: string): voi
   }
 }
 
-/** The scope's own tables, lowercased: no spine, no SQLite or workerd internals, no views. */
+/** The scope's own tables, lowercased: no spine, no SQLite or runtime internals, no views. */
 function moduleTableNames(sql: ScopedSql): Set<string> {
   return new Set(
     sql
       .query<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table'")
       .map((r) => r.name.toLowerCase())
-      .filter((n) => !namesSpineTable(n) && !n.startsWith('sqlite_') && !n.startsWith('_cf_')),
+      .filter((n) => !namesSpineTable(n) && !n.startsWith('sqlite_') && !isRuntimeTable(n)),
   );
 }
 
@@ -82,6 +82,24 @@ function nameOf(token: SqlToken | undefined): string | undefined {
   const parts = token.text.toLowerCase().split('.');
   if (parts.length === 1) return parts[0];
   return parts.length === 2 && parts[0] === 'main' ? parts[1] : undefined;
+}
+
+/**
+ * Refuse SQL that would create a runtime-owned table, or rename one into that name (#3499): every
+ * walk leaves such a table out, so its rows would be missing from every dump and unmeasured by the
+ * data-loss fence. `what` names the SQL's source in the message.
+ */
+export function assertNoRuntimeTable(sql: string, what: string): void {
+  for (const st of tableStatements(sql)) {
+    const table = st.kind === 'create' ? st.table : st.kind === 'rename' ? st.to : undefined;
+    if (table !== undefined && isRuntimeTable(table)) {
+      throw substratError(
+        'forbidden',
+        `${what} cannot create the table '${table}': the name is reserved for the runtime's own storage, ` +
+          'which no dump carries',
+      );
+    }
+  }
 }
 
 /** One statement's effect on the table set, as its text states it. */

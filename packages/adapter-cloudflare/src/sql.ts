@@ -1,11 +1,11 @@
 import { guardSpine, type RedactionSql, type ScopedSql, type SqlValue } from '@substrat-run/kernel';
-import { substratError, tokenizeSql } from '@substrat-run/contracts';
+import { isRuntimeTable, substratError, tokenizeSql } from '@substrat-run/contracts';
 
-/** Workerd's `_cf_*` tables back runtime-owned KV and alarms, not module data. */
-export function assertNoWorkerdStorage(sql: string): void {
+/** A runtime's own tables (`isRuntimeTable`) back its KV, alarms and replication, not module data. */
+export function assertNoRuntimeStorage(sql: string): void {
   const tokens = tokenizeSql(sql);
   if (tokens.some((token, index) => {
-    if (!token.text.split('.').some((part) => part.toLowerCase().startsWith('_cf_'))) return false;
+    if (!token.text.split('.').some(isRuntimeTable)) return false;
     // Quoted tokens can also be string literals in an expression. A table name
     // there still follows a source/target keyword, including when quoted.
     if (!token.quoted) return true;
@@ -13,7 +13,7 @@ export function assertNoWorkerdStorage(sql: string): void {
     return before && !before.quoted &&
       ['FROM', 'JOIN', 'INTO', 'UPDATE', 'TABLE', 'REFERENCES', 'ON'].includes(before.text.toUpperCase());
   })) {
-    throw substratError('forbidden', 'ctx.sql cannot read workerd internal storage');
+    throw substratError('forbidden', 'ctx.sql cannot read the runtime\'s internal storage');
   }
 }
 
@@ -45,11 +45,11 @@ export function doScopedSql(
 ): ScopedSql {
   return guardSpine({
     query: <T = Record<string, SqlValue>>(q: string, params: readonly SqlValue[] = []): T[] => {
-      assertNoWorkerdStorage(q);
+      assertNoRuntimeStorage(q);
       return sql.exec(q, ...(params as SqlValue[])).toArray() as T[];
     },
     exec: (q: string, params: readonly SqlValue[] = []) => {
-      assertNoWorkerdStorage(q);
+      assertNoRuntimeStorage(q);
       const cursor = sql.exec(q, ...(params as SqlValue[]));
       return { changes: cursor.rowsWritten };
     },
@@ -85,12 +85,12 @@ export function doRedactionSql(sql: SqlStorage): RedactionSql {
  * table name: a dump's `_Substrat_tuples` is the kernel's tuples table.
  */
 export function doBuiltColumnsOf(sql: SqlStorage, name: string): string[] | undefined {
-  // SQLite's own tables and workerd's (`_cf_*`) are never ones this DO built, and an export never
+  // SQLite's own tables and the runtime's are never ones this DO built, and an export never
   // dumps them, so a dump naming one is refused by name rather than failing on its SELECT (#1912).
+  if (isRuntimeTable(name)) return undefined;
   const built = sql
     .exec(
-      `SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ? COLLATE NOCASE
-          AND name NOT GLOB 'sqlite_*' AND name NOT GLOB '_cf_*'`,
+      `SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ? COLLATE NOCASE AND name NOT GLOB 'sqlite_*'`,
       name,
     )
     .toArray();

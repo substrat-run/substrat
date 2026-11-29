@@ -36,6 +36,7 @@
  */
 import { namesSpineTable, referencedTablesIn, substratError, tokenizeSql, type SqlToken } from '@substrat-run/contracts';
 import { blankSqlComments, executableSqlStatements, splitSqlStatements } from './sql-statements.js';
+import { assertNoRuntimeTable } from './table-ownership.js';
 import type { ScopedSql, SqlValue } from './scope-host.js';
 
 /**
@@ -503,6 +504,7 @@ export function guardSpine(
   const follow = <R>(sql: string, params: readonly SqlValue[] | undefined, last: (statement: string) => R): R => {
     assertNoSpineWrite(sql, statefulTables);
     if (!changesSchema(sql)) return last(sql);
+    assertNoRuntimeTable(sql, 'ctx.sql');
     const statements = executableSqlStatements(sql);
     const refuse = (message: string): never => {
       throw substratError(

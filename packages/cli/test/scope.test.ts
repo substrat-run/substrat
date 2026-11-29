@@ -21,6 +21,8 @@ describe('scope restore backup provenance (#1880)', () => {
     const { DatabaseSync } = await import('node:sqlite');
     const db = new DatabaseSync(file);
     db.exec("CREATE TABLE notes (id TEXT PRIMARY KEY); INSERT INTO notes VALUES ('n1')");
+    // #3499: a replicated file also holds Litestream's own table, which no restore is sent.
+    db.exec('CREATE TABLE _litestream_seq (id INTEGER PRIMARY KEY, seq INTEGER)');
     db.close();
   };
 

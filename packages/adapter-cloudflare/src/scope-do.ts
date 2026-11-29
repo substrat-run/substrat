@@ -72,6 +72,7 @@ import {
   assertReplayableDump,
   DUMP_OBJECTS_QUERY,
   dumpObjectsOf,
+  isRuntimeTable,
   type DumpObjectRow,
   replayDumpObjects,
   dumpObjectsAudit,
@@ -374,7 +375,7 @@ import { OperationQueue } from './serialization.js';
 import type { AnalyticsEngineDatasetLike } from './connector-calls.js';
 import { reconcileOnWake } from './reconcile-on-wake.js';
 import { meterScopeWorkEntries, ScopeWorkMeter } from './scope-work.js';
-import { assertNoWorkerdStorage, doScopedSql, doBuiltColumnsOf, doRedactionSql, doSpineSql } from './sql.js';
+import { assertNoRuntimeStorage, doScopedSql, doBuiltColumnsOf, doRedactionSql, doSpineSql } from './sql.js';
 import {
   actorOf,
   admitPeer,
@@ -4245,8 +4246,8 @@ export function defineScopeDO(
      *
      * The live reaper is this DO's only alarm use. A second one must share `alarm()` and
      * this "earliest wins" rule, not call `setAlarm` on its own. The alarm makes workerd
-     * keep a `_cf_METADATA` table in the scope's SQLite; every table walk here skips
-     * `_cf_*` for that reason (`exportDump`, `importDump`, `introspectTables`).
+     * keep a `_cf_METADATA` table in the scope's SQLite; every table walk here skips the
+     * runtime's own tables (`isRuntimeTable`) for that reason (`exportDump`, `importDump`, `introspectTables`).
      */
     private async armLiveExpiry(): Promise<void> {
       let earliest: string | undefined;
@@ -8279,13 +8280,16 @@ export function defineScopeDO(
     // Authorization + the (tenantId, scopeId) K-3 cross-check happen on the
     // coordinator BEFORE this RPC is reached (host.ts admin.listScopeTables).
 
+    /** Every table in this scope's DB by name, without the runtime's own. */
+    private tableNames(): string[] {
+      return (this.sql.exec(`SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name`).toArray() as unknown as { name: string }[])
+        .map((r) => r.name)
+        .filter((name) => !isRuntimeTable(name));
+    }
+
     /** Every table in this scope's DB, with row counts; spine/internal tables flagged. */
     introspectTables(): ScopeTable[] {
-      const names = (
-        this.sql
-          .exec(`SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT GLOB '_cf_*' ORDER BY name`)
-          .toArray() as unknown as { name: string }[]
-      ).map((r) => r.name);
+      const names = this.tableNames();
       const known = new Set(names);
       const count = (sql: string) => Number((this.sql.exec(sql).toArray()[0] as { c: number }).c);
       return names.map((name) => ({
@@ -8312,13 +8316,7 @@ export function defineScopeDO(
     }
 
     private tablePage(table: string, limit: number, offset: number): ScopeTablePage {
-      const known = new Set(
-        (
-          this.sql
-            .exec(`SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT GLOB '_cf_*'`)
-            .toArray() as unknown as { name: string }[]
-        ).map((r) => r.name),
-      );
+      const known = new Set(this.tableNames());
       if (!known.has(table)) throw substratError('not_found', `unknown table '${table}'`);
       // The ceiling clamps; a bound SQLite would misread (NaN, non-finite, fractional,
       // negative) is refused instead of reaching LIMIT / OFFSET (#1632).
@@ -8354,7 +8352,7 @@ export function defineScopeDO(
 
     private async readOnlyQuery(sql: string): Promise<ScopeQueryResult> {
       const stmt = assertReadOnlyQuery(sql);
-      assertNoWorkerdStorage(stmt);
+      assertNoRuntimeStorage(stmt);
       let result: ScopeQueryResult | undefined;
       const rollback = new Error('read-only console rollback');
       try {
@@ -8465,12 +8463,12 @@ export function defineScopeDO(
         this.sql
           .exec(
             `SELECT name, sql FROM sqlite_master
-              WHERE type = 'table' AND name NOT GLOB 'sqlite_*' AND name NOT GLOB '_cf_*'
+              WHERE type = 'table' AND name NOT GLOB 'sqlite_*'
                 AND name NOT GLOB '${STAGE_GLOB}' AND name NOT GLOB '${CAPTURE_GLOB}' AND sql IS NOT NULL
               ORDER BY name`,
           )
           .toArray() as unknown as { name: string; sql: string }[]
-      ).filter(({ name }) => !isSearchIndexTable(name) && !isWireNonceTable(name));
+      ).filter(({ name }) => !isRuntimeTable(name) && !isSearchIndexTable(name) && !isWireNonceTable(name));
     }
 
     /**
@@ -9199,7 +9197,7 @@ export function defineScopeDO(
       // The wire nonce store is this store's own (RFC wire-signing §4): never replayed, so a load
       // starts it empty.
       const replayable = tables
-        .filter((t) => !isSearchIndexTable(t.name.toLowerCase()) && !isWireNonceTable(t.name))
+        .filter((t) => !isRuntimeTable(t.name) && !isSearchIndexTable(t.name.toLowerCase()) && !isWireNonceTable(t.name))
         .map((t) => (loadDropsRowsOf(t.name, destScopeId, sourceScopeId) ? { ...t, rows: () => [] } : t));
       // The dump is untrusted input (#1143). `SqlStorage.exec` runs every statement
       // in the string it is given, so a `ddl` with anything appended to its CREATE
@@ -9284,11 +9282,9 @@ export function defineScopeDO(
           this.sql.exec('PRAGMA defer_foreign_keys = ON');
           // Real tables only; `sqlite_*` internals are auto-managed and un-droppable.
           const existing = this.sql
-            // Nor workerd's own `_cf_*` (the live reaper's alarm keeps `_cf_METADATA`), which
-            // it refuses to drop.
             // Nor a staged load's own tables (#2450): this commit reads its rows from them below.
             .exec(
-              `SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT GLOB 'sqlite_*' AND name NOT GLOB '_cf_*'
+              `SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT GLOB 'sqlite_*'
                  AND name NOT GLOB '${STAGE_GLOB}'`,
             )
             .toArray() as unknown as { name: string }[];
@@ -9296,7 +9292,8 @@ export function defineScopeDO(
           // shadow table directly is an error, and `sqlite_master` order would reach one
           // before its virtual table.
           for (const { name } of existing) {
-            if (isSearchIndexTable(name.toLowerCase())) continue;
+            // The runtime's own (the live reaper's alarm keeps `_cf_METADATA`) it refuses to drop.
+            if (isRuntimeTable(name) || isSearchIndexTable(name.toLowerCase())) continue;
             this.sql.exec(`DROP TABLE IF EXISTS "${name}"`);
           }
           // A vertical's tables take the dump's own DDL. The spine never does (#1883): a dump
