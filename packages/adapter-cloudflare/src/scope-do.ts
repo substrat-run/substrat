@@ -525,8 +525,33 @@ import { loadDropsRowsOf, SCOPE_COPY_LEASE_MS, ulidTime } from '@substrat-run/ke
 import { handoffOutcome, reportHandoff, traceIdOf, type BrokerMessage, type BrokerTelemetrySink } from '@substrat-run/kernel';
 import { currentTraceparent } from '@substrat-run/kernel/invocation-line';
 import { analyticsBrokerSink, brokerTelemetryDataset } from './broker-telemetry.js';
-import { DELIVERY_HANDOFF_KEY, HANDOFF_ROUNDS, handoffAfterFailure, handoffDue, handoffPending, mergeHandoff, sameMarks, type HandoffState } from './delivery-handoff.js';
+import {
+  DELIVERY_HANDOFF_KEY,
+  DELIVERY_MODE_KEY,
+  HANDOFF_ROUNDS,
+  deliveryModeAfter,
+  handoffAfterFailure,
+  handoffDue,
+  handoffPending,
+  mergeHandoff,
+  sameMarks,
+  type DeliveryModeState,
+  type HandoffState,
+} from './delivery-handoff.js';
+import { registerPlatformDeliveryBroker } from './delivery-broker-platform.js';
 import { advanceMarks, brokerName, handoffQueries, messagesOf } from '@substrat-run/kernel';
+import {
+  DELIVERY_HANDOFF_ENV,
+  intentStateOf,
+  intentStateQuery,
+  witnessesOf,
+  witnessQueries,
+  type DeliveryMode,
+  type DeliveryWitness,
+  type HandOffOptions,
+  type HandoffMarks,
+  type IntentState,
+} from '@substrat-run/kernel';
 import type { DeliveryBrokerRpc } from './delivery-broker-do.js';
 import { SCOPE_WAKE_KEY, keepRegisteredMeanwhile, kickControlPlane, runWake, wakeAfterCommit, wakeDueAt, type CommitWork, type ScopeWakeState, type WakeWork } from './scope-wake.js';
 import { CARRIED_AWAY_KEY, COPY_MARK_CLEARED_KEY, KEPT_COPY_REFUSAL, KEPT_DIVERGENT_KEY, LOAD_STAMP_KEY, STORE_LOCAL_META_KEYS, WRITE_REVISION_KEY, carriedAwayDump, isCopyMarkInsert, isWriteStatement, type CarriedAway, type KeptCopy, type LoadMarker, assertSpineTablesBuilt, clearCopyMarker, dumpRowsInsert, isSpineTable, markCopyOrigin, repointScopeGrants, settleCopiedWork, emittedHere, IS_COPY_SQL, CLEAN_ROOM_COPY_SQL, isCopyLoad, isLifecycleWrite, readLifecycle, settleLifecycleAfterLoad, writeLifecycle, spineColumnAdditions, type RepointSource } from '@substrat-run/kernel';
@@ -591,9 +616,16 @@ export interface ScopeDoEnv {
   /**
    * K-74: the app's delivery brokers (`defineDeliveryBrokerDO`), one per (tenant, app). Bound, every
    * commit hands off the events the scope emitted and the intents it raised; unbound, nothing is
-   * handed off and delivery stays the control plane's drain. The upload does not bind it yet (A5).
+   * handed off and delivery stays the control plane's drain. A5 (#3471): the upload binds the
+   * platform's (`SubstratDeliveryBrokerDO`), and a scope hands off only while the control plane
+   * says its tenant is in shadow or live (`DELIVERY_MODE_KEY`), unless `SUBSTRAT_DELIVERY_HANDOFF`.
    */
   SUBSTRAT_DELIVERY_BROKER?: DurableObjectNamespace;
+  /**
+   * A5: `always` hands off whatever the control plane says, owing every receiver, as A1–A4 did: for
+   * a test worker or a self-hosted script with no control plane. The uploader never sets it.
+   */
+  SUBSTRAT_DELIVERY_HANDOFF?: string;
   /**
    * #3474: the Analytics Engine dataset the handoff and the broker write their points into
    * (`BROKER_TELEMETRY_BINDING`). Unbound, nothing is written.
@@ -1716,6 +1748,8 @@ export function defineScopeDO(
   // At definition, not at construction: a worker whose module list drifted fails at its first
   // import, rather than at the first scope it wakes.
   for (const registration of modules) assertModuleDeclared(options.permissions, registration.manifest.id);
+  // A5 (#3471): the broker the platform's supplied class forwards to is this kernel's.
+  registerPlatformDeliveryBroker();
   // What the declared surface reserves holds in every instance too, whatever registers under its ids.
   const declaredReserved = new Set<string>();
   const declaredListed = new Set<string>();
@@ -2880,7 +2914,8 @@ export function defineScopeDO(
     ): Promise<number> {
       // K-74: with a broker bound, only what it has acknowledged may go: the scope's own marks,
       // which are only ever at or below what the broker holds, so the prune keeps more, never less.
-      const handedOffThrough = this.env.SUBSTRAT_DELIVERY_BROKER
+      // A5: only while this scope hands off at all; off, the broker holds nothing it still owes.
+      const handedOffThrough = this.env.SUBSTRAT_DELIVERY_BROKER && (await this.handoffOptions()) !== null
         ? ((await this.ctx.storage.get<HandoffState>(DELIVERY_HANDOFF_KEY))?.marks?.event ?? null)
         : undefined;
       return this.queue.enqueue(() =>
@@ -4297,7 +4332,14 @@ export function defineScopeDO(
           await this.ctx.storage.delete(SCOPE_WAKE_KEY);
           return;
         }
-        const ran = await runWake(state, Date.now(), () => this.wakeWork(), (body) => kickControlPlane(transport, body));
+        let answered: DeliveryMode | undefined;
+        const ran = await runWake(state, Date.now(), () => this.wakeWork(), async (body) => {
+          const answer = await kickControlPlane(transport, body);
+          answered = answer?.broker;
+          return answer;
+        });
+        // A5: the delivery mode the control plane holds for this tenant, on the same answer.
+        if (answered) await this.applyDeliveryMode(state.tenantId, state.scopeId, answered);
         // The object took other calls while the kick was out: keep what a commit stored meanwhile.
         const next = keepRegisteredMeanwhile(state, ran, (await this.ctx.storage.get<ScopeWakeState>(SCOPE_WAKE_KEY)) ?? null);
         if (!next) {
@@ -4334,6 +4376,9 @@ export function defineScopeDO(
     private async handOffCommitted(tenantId: TenantId, scopeId: ScopeId): Promise<void> {
       const broker = this.deliveryBroker(tenantId);
       if (!broker) return;
+      // A5 (#3471): only while the tenant is in shadow or live, and under that mode.
+      const options = await this.handoffOptions(tenantId, scopeId);
+      if (options === null) return;
       const ids = { tenantId, scopeId };
       const stored = (await this.ctx.storage.get<HandoffState>(DELIVERY_HANDOFF_KEY)) ?? null;
       let marks = stored?.marks;
@@ -4350,6 +4395,13 @@ export function defineScopeDO(
             messagesOf(q.kind, this.sql.exec(q.sql, ...q.params).toArray() as Record<string, unknown>[], ids),
           );
           if (sent.length === 0) {
+            // A5: a window's start the broker has not acknowledged goes on its own.
+            if (options.start) {
+              inFlight = { sent, startedAt: Date.now() };
+              await broker.handOff([], options);
+              inFlight = null;
+              await this.startAcknowledged(options);
+            }
             drained = true;
             break;
           }
@@ -4359,7 +4411,11 @@ export function defineScopeDO(
             await this.armAlarmBy(retry.due!);
           }
           inFlight = { sent, startedAt: Date.now() };
-          const answer = await broker.handOff(sent);
+          const answer = await broker.handOff(sent, options);
+          if (options.start) {
+            await this.startAcknowledged(options);
+            delete options.start;
+          }
           const next = advanceMarks(marks, sent, answer);
           this.reportHandoffRound(tenantId, scopeId, inFlight, handoffOutcome(sent, answer));
           inFlight = null;
@@ -4383,6 +4439,81 @@ export function defineScopeDO(
         await this.keepHandoff(next);
         await this.armAlarmBy(next.due!);
       }
+    }
+
+    /**
+     * A5: what a handoff names, or null when this scope hands off nothing (its tenant is off).
+     * `SUBSTRAT_DELIVERY_HANDOFF=always` hands off naming no mode, owing every receiver (A1–A4).
+     */
+    private async handoffOptions(tenantId?: TenantId, scopeId?: ScopeId): Promise<HandOffOptions | null> {
+      if (this.env.SUBSTRAT_DELIVERY_HANDOFF === 'always') return {};
+      const state = (await this.ctx.storage.get<DeliveryModeState>(DELIVERY_MODE_KEY)) ?? null;
+      if (!state) return null;
+      return {
+        mode: state.mode,
+        ...(state.startPending && tenantId && scopeId ? { start: { tenantId, scopeId, after: state.start } } : {}),
+      };
+    }
+
+    /** A5: the broker took the window's start; stop sending it, unless the mode went on again meanwhile. */
+    private async startAcknowledged(options: HandOffOptions): Promise<void> {
+      const state = (await this.ctx.storage.get<DeliveryModeState>(DELIVERY_MODE_KEY)) ?? null;
+      if (!state?.startPending || !options.start || !sameMarks(state.start, options.start.after)) return;
+      const { startPending: _sent, ...rest } = state;
+      await this.ctx.storage.put(DELIVERY_MODE_KEY, rest);
+    }
+
+    /** A5: what this scope holds now, past which a handoff seeded here starts. */
+    private handoffSeed(): HandoffMarks {
+      const event = this.sql.exec(`SELECT id FROM _substrat_outbox WHERE ${emittedHere()} ORDER BY id DESC LIMIT 1`).toArray()[0] as
+        | { id: string }
+        | undefined;
+      const intent = this.sql.exec(`SELECT id FROM _substrat_platform_requests WHERE ${emittedHere()} ORDER BY id DESC LIMIT 1`).toArray()[0] as
+        | { id: string }
+        | undefined;
+      return { ...(event ? { event: event.id } : {}), ...(intent ? { intent: intent.id } : {}) };
+    }
+
+    /**
+     * A5 (#3471): the delivery mode the control plane holds for this scope's tenant, as its wake's
+     * answer carried it. Going on from off seeds the handoff at what the scope holds now: the drain
+     * delivers everything committed before, and the broker sees only what follows. Off stops the
+     * handoff; what the broker already holds stays with it, owed the receivers it was owed.
+     *
+     * Public for the platform and the suites; a caller in the script can only change which receivers
+     * its own next messages are owed, never what the control plane lets the broker drive.
+     */
+    async applyDeliveryMode(tenantId: TenantId, scopeId: ScopeId, mode: DeliveryMode): Promise<void> {
+      await this.ensureMigrations();
+      const prior = (await this.ctx.storage.get<DeliveryModeState>(DELIVERY_MODE_KEY)) ?? null;
+      const { next, seeded } = deliveryModeAfter(prior, mode, () => this.handoffSeed());
+      if (next === prior) return;
+      if (!next) {
+        await this.ctx.storage.delete(DELIVERY_MODE_KEY);
+        return;
+      }
+      if (seeded) await this.keepHandoff({ tenantId, scopeId, marks: seeded });
+      await this.ctx.storage.put(DELIVERY_MODE_KEY, next);
+      // The window's start reaches the broker with the next handoff; one now, so a quiet scope has one too.
+      if (seeded) await this.handOffCommitted(tenantId, scopeId);
+    }
+
+    /**
+     * A5: the drain's witness for the shadow comparison — this scope's own messages past `after`,
+     * committed before `before`, with when the drain delivered each (`witnessQueries`). Reads only.
+     */
+    async deliveryWitness(after: HandoffMarks, before: string, limit: number): Promise<DeliveryWitness[]> {
+      await this.ensureMigrations();
+      return witnessQueries(after, before, Math.min(Math.max(1, limit), 1_000)).flatMap((q) =>
+        witnessesOf(q.kind, this.sql.exec(q.sql, ...q.params).toArray() as Record<string, unknown>[]),
+      );
+    }
+
+    /** A5: an intent's state, for the broker's live receiver. One primary-key read. */
+    async intentDeliveryState(id: string): Promise<IntentState> {
+      await this.ensureMigrations();
+      const q = intentStateQuery(id);
+      return intentStateOf(this.sql.exec(q.sql, ...q.params).toArray() as { status?: unknown }[]);
     }
 
     /** #3474: one point per handoff round, when the script binds `SUBSTRAT_BROKER_TELEMETRY`. */

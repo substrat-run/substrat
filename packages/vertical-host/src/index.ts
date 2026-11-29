@@ -51,6 +51,7 @@ import {
   globalFetch,
   type ScopeStub,
   type PersonScopeOptions,
+  brokerName,
 } from '@substrat-run/kernel';
 import type { DelegatedRefusal } from '@substrat-run/vertical-auth/people';
 import { assertPlatformCall, PlatformCallError } from '@substrat-run/contracts/wire-auth';
@@ -234,6 +235,8 @@ import {
   type SubjectReadPage,
   type SubjectReadRequest,
   BROKER_RELAY_PATH,
+  DELIVERY_COMPARISON_PATH,
+  PLATFORM_BROKER_BINDING,
   relayAnswer,
   relayEnvelope,
   type RelayAnswer,
@@ -2119,6 +2122,23 @@ export function mountPlatformSurface<Env extends object>(
       return refuseStatus(c, 501, 'this deployment cannot read a database size (#1524). Redeploy it');
     }
     return c.json({ bytes: await host.databaseSizeLocal(scope) });
+  });
+
+  // K-74, A5 (#3471): the shadow comparison for one tenant of this app — what the drain delivered
+  // against what the broker recorded, with latency — read from the broker the upload binds as
+  // `SUBSTRAT_DELIVERY_BROKER`. Ids, types and times only. 404 with no broker bound; 501 when the
+  // broker records nothing (one from before A5).
+  app.get(DELIVERY_COMPARISON_PATH, async (c) => {
+    const tenant = tenantIdOf.parse(c.req.query('tenantId'));
+    const cursor = c.req.query('cursor') || undefined;
+    const env = c.env as Record<string, unknown>;
+    const ns = env[PLATFORM_BROKER_BINDING] as { idFromName(n: string): unknown; get(id: unknown): unknown } | undefined;
+    if (!ns || typeof ns.idFromName !== 'function') return refuseStatus(c, 404, 'this deployment runs no delivery broker (K-74)');
+    const app = typeof env.SUBSTRAT_VERTICAL === 'string' ? env.SUBSTRAT_VERTICAL : 'vertical';
+    const broker = ns.get(ns.idFromName(brokerName(tenant, app))) as { deliveryComparison?(o: { cursor?: string }): Promise<unknown> };
+    const out = await broker.deliveryComparison?.(cursor ? { cursor } : {});
+    if (out == null) return refuseStatus(c, 501, "this deployment's delivery broker records nothing to compare (#3471). Redeploy it");
+    return c.json(out);
   });
 
   // #3316: the Durable Object id this deployment derives for one scope, so the platform maps

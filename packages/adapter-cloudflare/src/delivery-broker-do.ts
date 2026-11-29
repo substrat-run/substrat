@@ -8,10 +8,10 @@
  * Acceptance is idempotent by message id: a handoff repeated after a lost acknowledgement stores
  * nothing twice.
  *
- * Delivery runs from the object's alarm, and only when a receiver is configured. A1 ships none
- * (A5 adds the shadow recorder), so in production the broker holds what it accepts, bounded by
- * `BROKER_HELD_RETENTION_MS`, with one alarm to prune it. An object holding nothing arms nothing
- * (D-79).
+ * Delivery runs from the object's alarm, and only when a receiver is configured. A broker with none
+ * holds what it accepts, bounded by `BROKER_HELD_RETENTION_MS`, with one alarm to prune it; the one
+ * the platform supplies (A5, `delivery-broker-platform.ts`) has the recorder and the live receiver.
+ * An object holding nothing arms nothing (D-79).
  *
  * Retries, the pause per receiver, ordering per key and dead letter (A4, #3470) are the kernel's
  * `BrokerStore` over this object's SQLite; the alarm is what runs them. Each receiver is a
@@ -21,6 +21,13 @@
  * #3474: with `SUBSTRAT_BROKER_TELEMETRY` bound, it writes a data point at each receipt and delivery
  * attempt, and its state (depth, oldest age, paused receivers, dead letters) whenever that moves
  * (`BrokerTelemetry`, `broker-telemetry.ts`). `state()` answers the same report to a staff read.
+ *
+ * A5 (#3471): with `shadow`, the broker records every message it is owed under `SHADOW_RECEIVER`
+ * (ids, types and times, never a body) and answers `deliveryComparison` from those records and
+ * each scope's own witness (`witness`); with `live`, intents handed off live are also owed to that
+ * receiver (`LIVE_RECEIVER`). Which receivers a message is owed is the mode its handoff named
+ * (`receiversFor`), so a message handed off in shadow is never sent to the real one.
+ * `definePlatformDeliveryBrokerDO` (`delivery-broker-platform.ts`) is the hosted wiring of both.
  *
  * Given a `relay` (#3469), the broker also hands events to other apps' brokers through the router
  * and takes theirs (`acceptRelayed`, which vertical-host's `/internal/broker-relay` door calls), sends
@@ -33,6 +40,13 @@ import { DurableObject } from 'cloudflare:workers';
 import {
   BrokerRelay,
   BrokerStore,
+  compareDeliveries,
+  LIVE_RECEIVER,
+  SHADOW_RECEIVER,
+  ShadowRecorder,
+  type DeliveryComparison,
+  type HandOffOptions,
+  type WitnessReader,
   BrokerTelemetry,
   type BrokerStateReport,
   RELAY_SUBSCRIPTION,
@@ -82,16 +96,28 @@ export interface DeliveryBrokerOptions<Env> {
    * answers `no-broker`, as a deployment without a broker does. The relay judges deadlines on `now`.
    */
   relay?: (env: Env) => Omit<BrokerRelayOptions, 'now'> & { policy?: DeliveryPolicyInput };
+  /**
+   * A5 (#3471): record every message owed under `SHADOW_RECEIVER` (the recorder, which writes one
+   * row of ids and times into this object and does nothing else), and answer `deliveryComparison`.
+   */
+  shadow?: boolean;
+  /** A5: the real receiver for intents handed off live (`LIVE_RECEIVER`), and its policy. */
+  live?: { receiver: (env: Env) => DeliveryReceiver; policy?: DeliveryPolicyInput };
+  /** A5: how the comparison reads a scope's own witness of what the drain did. Without it, nothing is compared. */
+  witness?: (env: Env) => WitnessReader;
 }
 
 /** The broker as a scope reaches it over RPC. */
 export interface DeliveryBrokerRpc {
-  handOff(messages: BrokerMessage[]): Promise<HandOffAnswer>;
+  /** `options` (A5): the mode they were handed off under, and the scope's comparison start. */
+  handOff(messages: BrokerMessage[], options?: HandOffOptions): Promise<HandOffAnswer>;
   marks(tenantId: string, scopeId: string): Promise<HandoffMarks>;
   /** #3474: the broker's state now, for staff. Null when telemetry is not bound. */
   state(): Promise<BrokerStateReport | null>;
   /** #3484: a subject's erasure, from the erasing scope's `redactSubject`. */
   eraseSubject(target: BrokerErasureTarget): Promise<BrokerErasure>;
+  /** A5 (#3471): the shadow comparison, for staff. Null when this broker records nothing. */
+  deliveryComparison(opts?: { cursor?: string; graceMs?: number }): Promise<DeliveryComparison | null>;
 }
 
 /** The relay's half of the broker, as the receiving door and the app's host code reach it (#3469). */
@@ -126,6 +152,10 @@ export function defineDeliveryBrokerDO<Env = unknown>(options: DeliveryBrokerOpt
     private readonly receivers: Record<string, DeliveryReceiver>;
     private readonly telemetry: BrokerTelemetry | null;
     private readonly relay: BrokerRelay | null;
+    /** A5: the comparison's windows, kept whether or not this broker records, and the recorder when it does. */
+    private readonly windows: ShadowRecorder;
+    private readonly recorder: ShadowRecorder | null;
+    private readonly witness: WitnessReader | null;
 
     constructor(ctx: DurableObjectState, env: Env) {
       super(ctx, env);
@@ -138,8 +168,16 @@ export function defineDeliveryBrokerDO<Env = unknown>(options: DeliveryBrokerOpt
       const relayed = options.relay ? options.relay(env) : null;
       const { policy: relayPolicy, ...relayOptions } = relayed ?? {};
       this.relay = relayed ? new BrokerRelay(brokerSql, { ...(relayOptions as BrokerRelayOptions), now }) : null;
+      // A5: the recorder writes into this object's own database, beside the store.
+      this.windows = new ShadowRecorder(brokerSql);
+      this.recorder = options.shadow ? this.windows : null;
+      this.witness = options.shadow && options.witness ? options.witness(env) : null;
       const all: { name: string; receiver: DeliveryReceiver; policy?: DeliveryPolicyInput }[] = [
         ...subscriptions.map((s) => ({ name: s.name, receiver: s.receiver(env), ...(s.policy ? { policy: s.policy } : {}) })),
+        ...(this.recorder ? [{ name: SHADOW_RECEIVER, receiver: this.recorder.receiver(now) }] : []),
+        ...(options.live
+          ? [{ name: LIVE_RECEIVER, receiver: options.live.receiver(env), ...(options.live.policy ? { policy: options.live.policy } : {}) }]
+          : []),
         ...(this.relay ? [{ name: RELAY_SUBSCRIPTION, receiver: this.relay.receiver(), ...(relayPolicy ? { policy: relayPolicy } : {}) }] : []),
       ];
       this.receivers = Object.fromEntries(all.map((s) => [s.name, s.receiver]));
@@ -157,14 +195,24 @@ export function defineDeliveryBrokerDO<Env = unknown>(options: DeliveryBrokerOpt
       this.telemetry = dataset ? new BrokerTelemetry(this.store, analyticsBrokerSink(dataset), brokerIdsOf(ctx.id.name)) : null;
     }
 
-    async handOff(messages: BrokerMessage[]): Promise<HandOffAnswer> {
+    async handOff(messages: BrokerMessage[], options: HandOffOptions = {}): Promise<HandOffAnswer> {
       // Read before the accept, with no await between: nothing else runs on the object.
       const held = this.telemetry?.heldBefore(messages);
       const at = now();
-      const answer = this.store.accept(messages, at);
+      if (options.start) this.windows.start(options.start.tenantId, options.start.scopeId, options.start.after, at);
+      const answer = this.store.accept(messages, at, options);
       if (held !== undefined) this.telemetry!.received(messages, held, at);
       await this.armFor();
       return answer;
+    }
+
+    async deliveryComparison(opts: { cursor?: string; graceMs?: number } = {}): Promise<DeliveryComparison | null> {
+      if (!this.recorder || !this.witness) return null;
+      return compareDeliveries(this.recorder, this.witness, brokerIdsOf(this.ctx.id.name), {
+        now: now(),
+        ...(opts.cursor ? { cursor: opts.cursor } : {}),
+        ...(opts.graceMs !== undefined ? { graceMs: Math.max(0, opts.graceMs) } : {}),
+      });
     }
 
     async state(): Promise<BrokerStateReport | null> {
@@ -212,6 +260,7 @@ export function defineDeliveryBrokerDO<Env = unknown>(options: DeliveryBrokerOpt
     protected async runPass(): Promise<DeliveryPass> {
       const pass = await runDeliveryPass(this.store, this.receivers, now, undefined, this.telemetry?.passObserver());
       if (this.relay) await this.relay.pass();
+      this.recorder?.prune(now());
       this.telemetry?.settle(now());
       await this.armFor();
       return pass;
@@ -256,7 +305,9 @@ export function defineDeliveryBrokerDO<Env = unknown>(options: DeliveryBrokerOpt
      * the broker holds nothing.
      */
     private async armFor(): Promise<void> {
-      const times = [this.store.nextWakeAt(), this.relay?.nextWakeAt() ?? null].filter((t): t is number => t !== null);
+      const times = [this.store.nextWakeAt(), this.relay?.nextWakeAt() ?? null, this.recorder?.nextWakeAt() ?? null].filter(
+        (t): t is number => t !== null,
+      );
       const at = times.length ? Math.min(...times) : null;
       if (at === null) return;
       const current = await this.ctx.storage.getAlarm();

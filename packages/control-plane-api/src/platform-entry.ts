@@ -30,6 +30,9 @@
  * keeps that answer for every later upload.
  */
 import {
+  PLATFORM_BROKER_BINDING,
+  PLATFORM_BROKER_CLASS,
+  PLATFORM_DELIVERY_BROKER_KEY,
   PLATFORM_SWEEPER_BINDING,
   PLATFORM_SWEEPER_CLASS,
   PLATFORM_SWEEPER_VAR,
@@ -46,12 +49,14 @@ import {
   PLATFORM_ENTRY_SOURCE,
   PLATFORM_SWEEPER_MODULE,
   PLATFORM_SWEEPER_SOURCE,
+  PLATFORM_BROKER_MODULE,
+  PLATFORM_BROKER_SOURCE,
 } from './platform-entry.generated.js';
 
-export { PLATFORM_ENTRY_MODULE, PLATFORM_SWEEPER_MODULE };
+export { PLATFORM_BROKER_MODULE, PLATFORM_ENTRY_MODULE, PLATFORM_SWEEPER_MODULE };
 
 /** The modules the uploader adds to a bundle; an archive script read back carries them too. */
-export const PLATFORM_MODULES: ReadonlySet<string> = new Set([PLATFORM_ENTRY_MODULE, PLATFORM_SWEEPER_MODULE]);
+export const PLATFORM_MODULES: ReadonlySet<string> = new Set([PLATFORM_ENTRY_MODULE, PLATFORM_SWEEPER_MODULE, PLATFORM_BROKER_MODULE]);
 
 /** The line `invocationLog` writes, as it appears in any build: `substrat:"invocation"`. */
 const WRITES_THE_LINE = /substrat['"]?\s*:\s*["']invocation["']/;
@@ -202,15 +207,40 @@ export function platformSweeperDecision(
 }
 
 /**
+ * Whether the platform supplies a version's delivery broker (K-74, A5, #3471) — decided once, by the
+ * push route, and recorded with the version (`platformBroker`), as the sweeper's decision is. Never
+ * a refusal: a version that cannot take the platform's broker simply gets none, and its scopes hand
+ * off nothing, which is the drain-only world it was built for. It is supplied when:
+ *
+ * - the platform entry wraps the bundle (it re-exports the class);
+ * - the bundle registers a broker for the class to forward to: its adapter-cloudflare's
+ *   `defineScopeDO` registers one under `PLATFORM_DELIVERY_BROKER_KEY`, a string every build keeps.
+ *   A bundle without it (an older kernel) has scopes that never hand off, so a broker would only be a
+ *   class nobody calls;
+ * - and the version binds neither the binding name nor the class name itself: a vertical that brings
+ *   its own broker keeps it.
+ */
+export function platformBrokerDecision(
+  declared: { bindings: DeployManifest['bindings'] },
+  bundle: Pick<VerticalBundle, 'entry' | 'modules'>,
+): { supply: boolean } {
+  if (declared.bindings.some((b) => b.name === PLATFORM_BROKER_BINDING)) return { supply: false };
+  if (declared.bindings.some((b) => b.type === 'durable_object_namespace' && b.class_name === PLATFORM_BROKER_CLASS)) return { supply: false };
+  if (platformEntrySkipReason(bundle) !== undefined) return { supply: false };
+  for (const text of ownScripts(bundle)) if (text.includes(PLATFORM_DELIVERY_BROKER_KEY)) return { supply: true };
+  return { supply: false };
+}
+
+/**
  * The Durable Object classes an upload of a version actually DEPLOYS (#1902): the ones its
  * manifest declares, plus the platform's sweeper class when the version's recorded decision
- * supplies it. The one answer for every reader — `withPlatformEntry` builds the upload from
+ * supplies it, and the platform's broker class when its decision supplies that (A5). The one answer for every reader — `withPlatformEntry` builds the upload from
  * it, and the serving record (`verticalServing`) stores it and derives each in-place
  * migration delta from it — so the record can never name fewer classes than the script holds,
  * and a later upload never re-declares one that is already live.
  */
-export function deployedDoClasses(doClasses: readonly string[], supplySweeper: boolean | undefined): string[] {
-  return supplySweeper ? [...new Set([...doClasses, PLATFORM_SWEEPER_CLASS])] : [...doClasses];
+export function deployedDoClasses(doClasses: readonly string[], supplySweeper: boolean | undefined, supplyBroker?: boolean): string[] {
+  return [...new Set([...doClasses, ...(supplySweeper ? [PLATFORM_SWEEPER_CLASS] : []), ...(supplyBroker ? [PLATFORM_BROKER_CLASS] : [])])];
 }
 
 /** The flag that gives a script `node:async_hooks` and nothing else of node (#2245). */
@@ -251,9 +281,10 @@ export function platformEntryFlags(declared: readonly string[] | undefined): { f
  */
 export function withPlatformEntry<
   B extends Pick<VerticalBundle, 'entry' | 'modules'> &
-    Partial<Pick<VerticalBundle, 'doClasses' | 'bindings' | 'supplySweeper' | 'compatibilityFlags'>>,
+    Partial<Pick<VerticalBundle, 'doClasses' | 'bindings' | 'supplySweeper' | 'supplyBroker' | 'compatibilityFlags'>>,
 >(bundle: B): B {
   const supply = bundle.supplySweeper === true;
+  const broker = bundle.supplyBroker === true;
   if (platformEntrySkipReason(bundle) !== undefined) return bundle;
   const own = bundle.modules.filter((m) => !PLATFORM_MODULES.has(m.name));
   const encode = (text: string) => new TextEncoder().encode(text);
@@ -262,6 +293,7 @@ export function withPlatformEntry<
   let source = PLATFORM_ENTRY_SOURCE.split(PLATFORM_ENTRY_PLACEHOLDER).join(`./${bundle.entry}`);
   if (!asyncLocalStorage) source = source.split(PLATFORM_ENTRY_ALS_IMPORT).join(PLATFORM_ENTRY_ALS_FALLBACK);
   if (supply) source += `export { ${PLATFORM_SWEEPER_CLASS} } from "./${PLATFORM_SWEEPER_MODULE}";\n`;
+  if (broker) source += `export { ${PLATFORM_BROKER_CLASS} } from "./${PLATFORM_BROKER_MODULE}";\n`;
   const kind = 'application/javascript+module';
   return {
     ...bundle,
@@ -270,18 +302,27 @@ export function withPlatformEntry<
     modules: [
       { name: PLATFORM_ENTRY_MODULE, content: encode(source), contentType: kind },
       ...(supply ? [{ name: PLATFORM_SWEEPER_MODULE, content: encode(PLATFORM_SWEEPER_SOURCE), contentType: kind }] : []),
+      ...(broker ? [{ name: PLATFORM_BROKER_MODULE, content: encode(PLATFORM_BROKER_SOURCE), contentType: kind }] : []),
       ...own,
     ],
-    ...(supply
+    ...(supply || broker
       ? {
           // Deduplicated: a vertical that dropped its own `SweeperDO` keeps the class in its
           // migration history, and the class must be declared once.
-          doClasses: deployedDoClasses(bundle.doClasses ?? [], true),
+          doClasses: deployedDoClasses(bundle.doClasses ?? [], supply, broker),
           bindings: [
             ...(bundle.bindings ?? []),
-            { type: 'durable_object_namespace', name: PLATFORM_SWEEPER_BINDING, class_name: PLATFORM_SWEEPER_CLASS },
-            // `text` is not a declared binding's field — this one the platform writes, never the vertical.
-            { type: 'plain_text', name: PLATFORM_SWEEPER_VAR, text: PLATFORM_SWEEPER_BINDING } as VerticalBundle['bindings'][number],
+            ...(supply
+              ? [
+                  { type: 'durable_object_namespace', name: PLATFORM_SWEEPER_BINDING, class_name: PLATFORM_SWEEPER_CLASS } as VerticalBundle['bindings'][number],
+                  // `text` is not a declared binding's field — this one the platform writes, never the vertical.
+                  { type: 'plain_text', name: PLATFORM_SWEEPER_VAR, text: PLATFORM_SWEEPER_BINDING } as VerticalBundle['bindings'][number],
+                ]
+              : []),
+            // A5: the binding every scope in the script looks its (tenant, app) broker up by.
+            ...(broker
+              ? [{ type: 'durable_object_namespace', name: PLATFORM_BROKER_BINDING, class_name: PLATFORM_BROKER_CLASS } as VerticalBundle['bindings'][number]]
+              : []),
           ],
         }
       : {}),

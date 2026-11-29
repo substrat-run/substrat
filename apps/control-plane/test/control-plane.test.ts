@@ -25,7 +25,7 @@ import worker, { drainKickOf, kickCrossVertical, platformStoreClients, sameDeplo
 // vitest.config.ts) trusts this header verbatim.
 const ACTOR = ulid();
 /** K-69: every kick is answered who owns each phase; with `SCOPE_WAKE_PHASES` unset, the pass owns both. */
-const PASS_OWNS_BOTH = { platformRequests: 'pass', events: 'pass' };
+const PASS_OWNS_BOTH = { platformRequests: 'pass', events: 'pass', broker: 'off' };
 const authed = {
   [DEV_ACTOR_HEADER]: ACTOR,
   'content-type': 'application/json',
@@ -425,6 +425,25 @@ describe('router kick — /internal/drain-scope', () => {
       expect(spy.asked).toEqual([]);
     });
 
+    it("A5: tells an install its tenant's delivery mode, a fork always off, and declines a broker's ask unless the tenant is live", async () => {
+      const intentsKick = (scopeId: string, extra: object = {}) => ({ tenantId: t, scopeId, platformRequests: true, exports: false, ...extra });
+      const wakeOf = async (over: Record<string, unknown>, body: object) => ((await (await kickRoute(over, body)).json()) as { wake: unknown }).wake;
+      expect(await wakeOf({ DELIVERY_BROKER_SHADOW: t }, intentsKick(producers[0]!))).toEqual({ ...PASS_OWNS_BOTH, broker: 'shadow' });
+      // Live: the scope keeps looking on its back-off, which is the backstop behind its broker.
+      expect(await wakeOf({ DELIVERY_BROKER_LIVE: 'all' }, intentsKick(producers[0]!))).toEqual({ ...PASS_OWNS_BOTH, platformRequests: 'scope', broker: 'live' });
+      expect(await wakeOf({ DELIVERY_BROKER_LIVE: 'all' }, intentsKick(fork))).toMatchObject({ broker: 'off' });
+      // A value the switch cannot read switches nothing on.
+      expect(await wakeOf({ DELIVERY_BROKER_SHADOW: `${t},not-a-tenant` }, intentsKick(producers[0]!))).toMatchObject({ broker: 'off' });
+
+      const spy = spyNamespace();
+      const declined = await (await kickRoute({ PLATFORM_DRAIN_KICK: spy.ns, DELIVERY_BROKER_SHADOW: t }, intentsKick(producers[0]!, { broker: true }))).json();
+      expect(declined).toMatchObject({ broker: 'declined', drained: 0 });
+      expect(spy.asked).toEqual([]);
+      const driven = await (await kickRoute({ PLATFORM_DRAIN_KICK: spy.ns, DELIVERY_BROKER_LIVE: t }, intentsKick(producers[0]!, { broker: true }))).json();
+      expect(driven).toMatchObject({ drain: 'ran' });
+      expect(spy.asked).toHaveLength(1);
+    });
+
     it('a coalescer that is unavailable loses the kick quietly: 200, and the sweep is the backstop', async () => {
       const broken = {
         idFromName: () => ({}),
@@ -462,13 +481,16 @@ describe('router kick — /internal/drain-scope', () => {
   });
 
   it('reads what the kick asks for: a legacy router means the intent drain, and only `true` runs edges', () => {
-    expect(drainKickOf({})).toEqual({ intents: true, exports: false, events: false });
-    expect(drainKickOf({ platformRequests: true, exports: false })).toEqual({ intents: true, exports: false, events: false });
-    expect(drainKickOf({ platformRequests: false, exports: true })).toEqual({ intents: false, exports: true, events: false });
-    expect(drainKickOf({ platformRequests: true, exports: true })).toEqual({ intents: true, exports: true, events: false });
-    expect(drainKickOf({ platformRequests: false, exports: 'yes' })).toEqual({ intents: false, exports: false, events: false });
+    expect(drainKickOf({})).toEqual({ intents: true, exports: false, events: false, broker: false });
+    expect(drainKickOf({ platformRequests: true, exports: false })).toEqual({ intents: true, exports: false, events: false, broker: false });
+    expect(drainKickOf({ platformRequests: false, exports: true })).toEqual({ intents: false, exports: true, events: false, broker: false });
+    expect(drainKickOf({ platformRequests: true, exports: true })).toEqual({ intents: true, exports: true, events: false, broker: false });
+    expect(drainKickOf({ platformRequests: false, exports: 'yes' })).toEqual({ intents: false, exports: false, events: false, broker: false });
     // K-69: a scope's own wake asking for its lake shipment alone is not a legacy kick.
-    expect(drainKickOf({ platformRequests: false, events: true })).toEqual({ intents: false, exports: false, events: true });
+    expect(drainKickOf({ platformRequests: false, events: true })).toEqual({ intents: false, exports: false, events: true, broker: false });
+    // A5 (#3471): a delivery broker's ask, only on a literal `true`.
+    expect(drainKickOf({ platformRequests: true, broker: true })).toMatchObject({ intents: true, broker: true });
+    expect(drainKickOf({ platformRequests: true, broker: 'yes' })).toMatchObject({ broker: false });
   });
 });
 

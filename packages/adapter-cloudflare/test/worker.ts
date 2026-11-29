@@ -49,6 +49,9 @@ import { CloudflareScopeHost } from './test-host.js';
 import { definePlatformSweeperDO } from '../src/platform-sweeper-do.js';
 import { defineScopeSweeperDO } from '../src/scope-sweeper-do.js';
 import { defineDeliveryBrokerDO, type DeliveryBrokerRelayRpc, type DeliveryBrokerRpc } from '../src/delivery-broker-do.js';
+import { definePlatformDeliveryBrokerDO, type PlatformBrokerEnv } from '../src/delivery-broker-platform.js';
+import { SubstratDeliveryBrokerDO } from '../src/supplied-delivery-broker.js';
+import type { DriveHandler } from '@substrat-run/contract-tests';
 import { brokerName, DeliveryFailure, type BrokerErasure, type BrokerErasureTarget, type BrokerMessage, type DeliveryPass, type HandOffAnswer } from '@substrat-run/kernel';
 import { defineKickCoalescerDO } from '../src/kick-coalescer-do.js';
 import { defineConnectionSweepDO } from '../src/connection-sweep-do.js';
@@ -571,13 +574,13 @@ const BrokerScopeBase = defineScopeDO([], contractTestBareOps);
 /** Scopes with the broker bound, as an app's script binds `SUBSTRAT_DELIVERY_BROKER`. */
 export class BrokerScopeDO extends BrokerScopeBase {
   constructor(ctx: DurableObjectState, env: ScopeDoEnv & { TEST_DELIVERY_BROKER: DurableObjectNamespace; HOLDING_DELIVERY_BROKER: DurableObjectNamespace }) {
-    super(ctx, { ...env, SUBSTRAT_DELIVERY_BROKER: env.TEST_DELIVERY_BROKER, SUBSTRAT_VERTICAL: DELIVERY_BROKER_APP });
+    super(ctx, { ...env, SUBSTRAT_DELIVERY_BROKER: env.TEST_DELIVERY_BROKER, SUBSTRAT_DELIVERY_HANDOFF: 'always', SUBSTRAT_VERTICAL: DELIVERY_BROKER_APP });
   }
 }
 /** …and scopes over the holding broker. */
 export class HoldingBrokerScopeDO extends BrokerScopeBase {
   constructor(ctx: DurableObjectState, env: ScopeDoEnv & { TEST_DELIVERY_BROKER: DurableObjectNamespace; HOLDING_DELIVERY_BROKER: DurableObjectNamespace }) {
-    super(ctx, { ...env, SUBSTRAT_DELIVERY_BROKER: env.HOLDING_DELIVERY_BROKER, SUBSTRAT_VERTICAL: DELIVERY_BROKER_APP });
+    super(ctx, { ...env, SUBSTRAT_DELIVERY_BROKER: env.HOLDING_DELIVERY_BROKER, SUBSTRAT_DELIVERY_HANDOFF: 'always', SUBSTRAT_VERTICAL: DELIVERY_BROKER_APP });
   }
 }
 /**
@@ -639,6 +642,7 @@ export class TelemetryBrokerScopeDO extends BrokerScopeBase {
     super(ctx, {
       ...env,
       SUBSTRAT_DELIVERY_BROKER: env.TELEMETRY_DELIVERY_BROKER,
+      SUBSTRAT_DELIVERY_HANDOFF: 'always',
       SUBSTRAT_VERTICAL: DELIVERY_BROKER_APP,
       SUBSTRAT_BROKER_TELEMETRY: brokerTelemetryRecorder,
     });
@@ -646,6 +650,66 @@ export class TelemetryBrokerScopeDO extends BrokerScopeBase {
 }
 /** …and scopes with no broker bound: the switch off. */
 export const UnbrokeredScopeDO = defineScopeDO([], contractTestBareOps);
+/**
+ * #3471 (A5): the platform's broker wiring (`definePlatformDeliveryBrokerDO`) — the recorder, the
+ * live receiver reading the scope's state, the witness — and its scopes, which hand off by mode.
+ * The live receiver's ask of the control plane is recorded (`brokerShadowTest().asks`) and answered
+ * by the suite after the pass: workerd refuses I/O made inside one object on another's behalf, and
+ * the suite's drain reaches the scopes. The real ask and its answer are the supplied class's test.
+ */
+export const BROKER_SHADOW_TEST = Symbol.for('substrat.test.broker-shadow');
+export interface BrokerShadowTestState {
+  asks: Parameters<DriveHandler>[0][];
+}
+export const brokerShadowTest = (): BrokerShadowTestState =>
+  ((globalThis as Record<symbol, BrokerShadowTestState>)[BROKER_SHADOW_TEST] ??= { asks: [] });
+type ShadowBrokerEnv = PlatformBrokerEnv & { SHADOW_BROKER_SCOPE: DurableObjectNamespace };
+const ShadowDeliveryBrokerBase = definePlatformDeliveryBrokerDO<ShadowBrokerEnv>({
+  settleWaitsMs: [0],
+  drive: async (_env, m) => {
+    brokerShadowTest().asks.push({ tenantId: m.tenantId, scopeId: m.scopeId, intentId: m.id });
+    return 'driven';
+  },
+});
+export class ShadowDeliveryBrokerDO extends ShadowDeliveryBrokerBase {
+  constructor(ctx: DurableObjectState, env: ShadowBrokerEnv) {
+    super(ctx, { ...env, SCOPE: env.SHADOW_BROKER_SCOPE });
+  }
+  /** The suite drives each pass (`drive`); an alarm armed by a handoff would race it. */
+  override async alarm(): Promise<void> {}
+  /** One delivery pass, driven by the suite. */
+  async drive(): Promise<DeliveryPass> {
+    return (this as unknown as { runPass(): Promise<DeliveryPass> }).runPass();
+  }
+}
+export class ShadowBrokerScopeDO extends BrokerScopeBase {
+  constructor(ctx: DurableObjectState, env: ScopeDoEnv & { SHADOW_DELIVERY_BROKER: DurableObjectNamespace }) {
+    super(ctx, { ...env, SUBSTRAT_DELIVERY_BROKER: env.SHADOW_DELIVERY_BROKER, SUBSTRAT_VERTICAL: DELIVERY_BROKER_APP });
+  }
+}
+
+/**
+ * #3471 (A5): the class the uploader supplies, forwarding to the broker this bundle's `defineScopeDO`
+ * registered. Its control plane is an origin the suite answers itself (`fetch` is spied on), so
+ * the live receiver's real ask is what a test sees.
+ */
+export const SUPPLIED_CONTROL_PLANE_URL = 'https://control-plane.supplied-broker.test';
+export class SuppliedDeliveryBrokerDO extends SubstratDeliveryBrokerDO {
+  constructor(ctx: DurableObjectState, env: { SUPPLIED_BROKER_SCOPE: DurableObjectNamespace }) {
+    super(ctx, { ...env, SCOPE: env.SUPPLIED_BROKER_SCOPE, CONTROL_PLANE_URL: SUPPLIED_CONTROL_PLANE_URL, PLATFORM_SECRET: 'supplied-broker-secret' });
+  }
+  /** The suite runs the forwarded alarm itself (`drive`); one armed by a handoff would race it. */
+  override async alarm(): Promise<void> {}
+  async drive(): Promise<void> {
+    await super.alarm();
+  }
+}
+export class SuppliedBrokerScopeDO extends BrokerScopeBase {
+  constructor(ctx: DurableObjectState, env: ScopeDoEnv & { SUPPLIED_DELIVERY_BROKER: DurableObjectNamespace }) {
+    super(ctx, { ...env, SUBSTRAT_DELIVERY_BROKER: env.SUPPLIED_DELIVERY_BROKER, SUBSTRAT_VERTICAL: DELIVERY_BROKER_APP });
+  }
+}
+
 
 export const NarrowedPeerScopeDO = defineScopeDO([peerModNarrowed], {});
 export const RemovedPeerScopeDO = defineScopeDO([peerModWithoutCaller], {});

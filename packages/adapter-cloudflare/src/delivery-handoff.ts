@@ -86,3 +86,34 @@ export function mergeHandoff(fresh: HandoffState | null, next: HandoffState): Ha
   const { marks: _drop, ...rest } = next;
   return fresh?.marks || next.marks ? { ...rest, marks } : rest;
 }
+
+/**
+ * A5 (#3471): the delivery mode the control plane last told this scope (`wake.broker` on its
+ * wake's answer), in storage KV under its own key, so a mode change never races the marks a handoff
+ * merges. Absent: off, and nothing is handed off.
+ */
+export const DELIVERY_MODE_KEY = 'delivery-mode';
+
+export interface DeliveryModeState {
+  mode: 'shadow' | 'live';
+  /** The marks the handoff was seeded at when the mode went on: the comparison window's start. */
+  start: HandoffMarks;
+  /** The broker has not yet acknowledged a handoff carrying `start`. */
+  startPending?: true;
+}
+
+/**
+ * The mode state after the control plane answered `mode`. Off clears it. Going on from off seeds:
+ * the handoff starts at what the scope holds now (`seed`), so nothing committed while it was off is
+ * handed off, and a new comparison window starts there. Shadow ⇄ live keeps the window.
+ */
+export function deliveryModeAfter(
+  prior: DeliveryModeState | null,
+  mode: 'off' | 'shadow' | 'live',
+  seed: () => HandoffMarks,
+): { next: DeliveryModeState | null; seeded: HandoffMarks | null } {
+  if (mode === 'off') return { next: null, seeded: null };
+  if (prior) return { next: prior.mode === mode ? prior : { ...prior, mode }, seeded: null };
+  const start = seed();
+  return { next: { mode, start, startPending: true }, seeded: start };
+}

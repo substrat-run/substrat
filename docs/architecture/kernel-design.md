@@ -1655,6 +1655,14 @@ handed to its receiver when the erasure lands. Every broker column that keeps a 
 one is listed in `BROKER_CONTENT_COLUMNS`, and a kernel test refuses one it misses, so a reply
 record (#3469) that keeps a body is reached by being listed.
 
+**The broker's shadow recorder keeps no content (#3471, A5).** While a tenant runs the broker in
+shadow beside the drain, the broker delivers each message to a recorder instead of a real receiver,
+and the recorder keeps one row per message: its id, kind, scope, type, commit time and when it was
+recorded, copied from the broker's own message row without its body. The drain's side of the
+comparison is read from the scope's own rows when staff ask for it, never copied. So an erasure has
+nothing in the recorder to reach, and the kernel test above, which refuses a broker column holding a
+body, payload or error that `BROKER_CONTENT_COLUMNS` does not list, holds the recorder to that too.
+
 **The job-run tables are reached by the same link (#1632).** A resumable run (#1577) keeps its
 payload, its cursor and — for the pass in flight, or a failed run's last pass — a memo of each
 completed step in `_substrat_job_runs` / `_substrat_job_steps`, and those are whatever a host

@@ -3094,6 +3094,13 @@ export const storedDeployManifest = deployManifest.extend({
    * exactly what it had: no platform sweeper.
    */
   platformSweeper: z.boolean().optional(),
+  /**
+   * K-74, A5 (#3471): the control plane's decision, recorded at push as `platformSweeper` is,
+   * whether this version's uploads carry the platform's delivery broker (`SubstratDeliveryBrokerDO`
+   * bound as `SUBSTRAT_DELIVERY_BROKER`). Never refused, and never read from the push. ABSENT: a
+   * version pushed before it, which keeps what it had: no broker.
+   */
+  platformBroker: z.boolean().optional(),
   // The caps are the push boundary's, not history's: lowering one must never make a
   // stored version unreadable.
   migrations: z.array(declaredMigration).optional(),

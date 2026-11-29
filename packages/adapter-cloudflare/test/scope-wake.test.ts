@@ -22,6 +22,7 @@ import {
   type WakeAnswer,
   type WakeKick,
 } from '../src/scope-wake.js';
+import { DELIVERY_MODE_KEY, type DeliveryModeState } from '../src/delivery-handoff.js';
 import { CloudflareScopeHost } from './test-host.js';
 import { WAKE_CONTROL_PLANE_URL } from './worker.js';
 
@@ -196,6 +197,21 @@ describe('a real scope object wakes itself (WakeScopeDO)', () => {
     // A read commits nothing a platform drain wants: still nothing armed.
     await stub.invoke('platform/read-requests');
     expect(await wakeOf(s)).toEqual({ wake: null, alarm: null });
+  });
+
+  it('A5: keeps the delivery mode the answer carries, seeded at what the scope held, and drops it when the answer says off', async () => {
+    const s = scopeId.parse(ulid());
+    await provision(s);
+    const modeOf = () => runInDurableObject(stubOf(s), async (_i, state) => (await state.storage.get<DeliveryModeState>(DELIVERY_MODE_KEY)) ?? null);
+    const intent = await (await host.getScope(owner, t, s)).invoke<string>('platform/request', { kind: 'test.wake', payload: {} });
+    answer = { platformRequests: 'scope', events: 'scope', broker: 'shadow' };
+    await fireWake(s, ['intents']);
+    // What the scope held before the mode went on is the drain's: the window starts after it.
+    expect(await modeOf()).toMatchObject({ mode: 'shadow', start: { intent }, startPending: true });
+    await (await host.getScope(owner, t, s)).invoke('platform/request', { kind: 'test.wake', payload: {} });
+    answer = { platformRequests: 'scope', events: 'scope', broker: 'off' };
+    await fireWake(s, ['intents']);
+    expect(await modeOf()).toBeNull();
   });
 
   it('a control plane whose pass owns both phases gets the one kick and no retries', async () => {

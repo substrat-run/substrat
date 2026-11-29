@@ -80,7 +80,16 @@ export {
   type DeliveryBrokerRpc,
   type DeliveryBrokerSubscription,
 } from './delivery-broker-do.js';
-export { DELIVERY_HANDOFF_KEY, type HandoffState } from './delivery-handoff.js';
+export { DELIVERY_HANDOFF_KEY, DELIVERY_MODE_KEY, type DeliveryModeState, type HandoffState } from './delivery-handoff.js';
+// A5 (#3471): the broker the platform supplies to a pushed vertical, and what it reads.
+export {
+  askControlPlaneToDrain,
+  definePlatformDeliveryBrokerDO,
+  registerPlatformDeliveryBroker,
+  type PlatformBrokerEnv,
+  type PlatformBrokerFactory,
+  type ScopeDeliveryRpc,
+} from './delivery-broker-platform.js';
 export type {
   ScopeSweeperDo,
   ScopeSweeperDoConfig,

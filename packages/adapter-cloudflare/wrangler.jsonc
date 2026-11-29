@@ -114,6 +114,12 @@
       { "name": "TELEMETRY_DELIVERY_BROKER", "class_name": "TelemetryDeliveryBrokerDO" },
       { "name": "RELAY_SENDER_BROKER", "class_name": "RelaySenderBrokerDO" },
       { "name": "RELAY_RECEIVER_BROKER", "class_name": "RelayReceiverBrokerDO" },
+      // #3471 (A5): the platform's broker wiring (recorder, live receiver, witness) and its scopes;
+      // the supplied class, forwarding to the broker `defineScopeDO` registered, and its scopes.
+      { "name": "SHADOW_BROKER_SCOPE", "class_name": "ShadowBrokerScopeDO" },
+      { "name": "SHADOW_DELIVERY_BROKER", "class_name": "ShadowDeliveryBrokerDO" },
+      { "name": "SUPPLIED_BROKER_SCOPE", "class_name": "SuppliedBrokerScopeDO" },
+      { "name": "SUPPLIED_DELIVERY_BROKER", "class_name": "SuppliedDeliveryBrokerDO" },
       // #2209: the scope-store door's same-script counter. The cross-script binding is the spike's.
       { "name": "SUBSTRAT_STORE_GRAPH", "class_name": "ScopeStoreCounterDO" },
       // #1686: vertical-auth's real identity directory, for the owner claim link suite — the
@@ -263,6 +269,10 @@
     {
       "tag": "v33",
       "new_sqlite_classes": ["RelaySenderBrokerDO", "RelayReceiverBrokerDO"]
+    },
+    {
+      "tag": "v34",
+      "new_sqlite_classes": ["ShadowBrokerScopeDO", "ShadowDeliveryBrokerDO", "SuppliedBrokerScopeDO", "SuppliedDeliveryBrokerDO"]
     }
   ],
   // #3395: the routing read model's namespace, seen by RoutesControlPlaneDO alone (as `ROUTES`).

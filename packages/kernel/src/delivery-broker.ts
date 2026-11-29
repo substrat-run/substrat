@@ -22,8 +22,8 @@
  * Delivery is effectively once inside the platform: dedup by id at every hop. Toward the internet it
  * is at least once (K-74). A broker delivers to the receivers it was given, one delivery per
  * (message, receiver), each under its subscription's policy (`delivery-policy.ts`, A4); with none it
- * holds what it accepted, bounded by `BROKER_HELD_RETENTION_MS`, until A5's shadow recorder and the
- * real receivers arrive. Its tables are `broker-schema.ts`.
+ * holds what it accepted, bounded by `BROKER_HELD_RETENTION_MS`. Which receivers a message is owed is
+ * the mode its handoff named (A5, `broker-shadow.ts`): the recorder alone in shadow. Its tables are `broker-schema.ts`.
  */
 import { migrateBrokerStore } from './broker-schema.js';
 import {
@@ -44,6 +44,7 @@ import {
   type FailureClass,
 } from './delivery-policy.js';
 import { emittedHere } from './scope-copy.js';
+import { receiversFor, type HandOffOptions } from './broker-shadow.js';
 
 /** What a scope hands off: an event it emitted, or a platform intent it raised. */
 export type BrokerMessageKind = 'event' | 'intent';
@@ -79,7 +80,11 @@ export type HandoffMarks = Partial<Record<BrokerMessageKind, string>>;
 
 /** One broker, as a scope reaches it. */
 export interface DeliveryBroker {
-  handOff(messages: readonly BrokerMessage[]): Promise<HandOffAnswer>;
+  /**
+   * `options` (A5, #3471): the mode the scope handed these off under, which fixes the receivers each
+   * is owed (`receiversFor`), and the start of the scope's comparison window. Omitted, every receiver.
+   */
+  handOff(messages: readonly BrokerMessage[], options?: HandOffOptions): Promise<HandOffAnswer>;
   /** What this broker holds for one scope, so a scope that lost its marks resumes past them. */
   marks(tenantId: string, scopeId: string): Promise<HandoffMarks>;
   /**
@@ -110,7 +115,7 @@ export const HANDOFF_RETRY_MS: readonly number[] = [1_000, 5_000, 30_000, 2 * 60
 /** How long a settled message is kept, for a duplicate handoff to find it (`BrokerTiming.deliveredRetentionMs`). */
 export const BROKER_DELIVERED_RETENTION_MS = BROKER_TIMING.deliveredRetentionMs;
 
-/** How long a message nobody delivers is held (no receiver yet): the K-70 bound until A5 exists. */
+/** How long a message nobody delivers is held (a broker with no receiver): the K-70 bound. */
 export const BROKER_HELD_RETENTION_MS = BROKER_TIMING.heldRetentionMs;
 
 /** The wait after `attempts` failures, on a schedule: its last step repeats. */
@@ -333,18 +338,20 @@ export class BrokerStore {
       const now = (opts.now ?? Date.now)();
       sql.transaction(() => {
         this.pruneHeld(now);
-        const held = sql.all<{ id: string; ordering_key: string | null; received_at: number }>(
-          `SELECT id, ordering_key, received_at FROM broker_messages m
+        const held = sql.all<{ id: string; kind: BrokerMessageKind; ordering_key: string | null; received_at: number; handoff_mode: string | null }>(
+          `SELECT id, kind, ordering_key, received_at, handoff_mode FROM broker_messages m
             WHERE NOT EXISTS (SELECT 1 FROM broker_deliveries d WHERE d.message_id = m.id)`,
         );
-        for (const m of held) this.owe(m.id, m.ordering_key, m.received_at);
+        // A5: only the receivers its handoff's mode named, so a message held in shadow never reaches a real one.
+        for (const m of held) this.owe(m.id, m.ordering_key, m.received_at, receiversFor(m.handoff_mode, m.kind));
       });
     }
   }
 
-  /** The deliveries a new message is owed: one per receiver, due at `at`. */
-  private owe(id: string, key: string | null, at: number): void {
+  /** The deliveries a new message is owed: one per receiver (of `only`, when given), due at `at`. */
+  private owe(id: string, key: string | null, at: number, only?: readonly string[]): void {
     for (const [receiver, policy] of this.policies) {
+      if (only && !only.includes(receiver)) continue;
       this.sql.run(
         `INSERT OR IGNORE INTO broker_deliveries (message_id, receiver, lane, state, next_at) VALUES (?, ?, ?, 'pending', ?)`,
         id,
@@ -355,19 +362,23 @@ export class BrokerStore {
     }
   }
 
-  /** Take custody. Idempotent by id; every id handed in is acknowledged, a duplicate too. */
-  accept(messages: readonly BrokerMessage[], now: number): HandOffAnswer {
+  /**
+   * Take custody. Idempotent by id; every id handed in is acknowledged, a duplicate too. `options.mode`
+   * (A5) fixes which receivers each new message is owed, and is kept with it; a duplicate keeps the
+   * receivers it was first owed, whatever mode it is handed off under again.
+   */
+  accept(messages: readonly BrokerMessage[], now: number, options: HandOffOptions = {}): HandOffAnswer {
     return this.sql.transaction(() => {
       // #3484: an erased subject's content is refused before it is stored, however late the handoff.
       for (const m of screenErasedSubjects(this.sql, messages)) {
         const known = this.sql.all('SELECT 1 FROM broker_messages WHERE id = ?', m.id).length > 0;
         if (!known) {
           this.sql.run(
-            `INSERT INTO broker_messages (id, kind, tenant_id, scope_id, type, body, committed_at, received_at, ordering_key)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-            m.id, m.kind, m.tenantId, m.scopeId, m.type, m.body, m.committedAt, now, m.key ?? null,
+            `INSERT INTO broker_messages (id, kind, tenant_id, scope_id, type, body, committed_at, received_at, ordering_key, handoff_mode)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            m.id, m.kind, m.tenantId, m.scopeId, m.type, m.body, m.committedAt, now, m.key ?? null, options.mode ?? null,
           );
-          this.owe(m.id, m.key ?? null, now);
+          this.owe(m.id, m.key ?? null, now, receiversFor(options.mode, m.kind));
         }
         this.sql.run(
           `INSERT INTO broker_marks (tenant_id, scope_id, kind, mark) VALUES (?, ?, ?, ?)

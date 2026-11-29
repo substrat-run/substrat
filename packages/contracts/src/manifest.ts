@@ -199,6 +199,19 @@ export const PLATFORM_SWEEPER_VAR = 'SUBSTRAT_SCOPE_SWEEPER';
  */
 export const PLATFORM_SWEEP_HOST_KEY = 'substrat.scope-sweep-host';
 
+/**
+ * K-74, A5 (#3471): the names the platform's delivery broker takes in an upload, beside the
+ * sweeper's. The class is a small platform module that forwards to the broker the vertical's own
+ * `defineScopeDO` registers under {@link PLATFORM_DELIVERY_BROKER_KEY}, so a scope and its broker
+ * always run one kernel. The binding is the name a scope looks its broker up by.
+ */
+export const PLATFORM_BROKER_CLASS = 'SubstratDeliveryBrokerDO';
+export const PLATFORM_BROKER_BINDING = 'SUBSTRAT_DELIVERY_BROKER';
+/** The `Symbol.for` key adapter-cloudflare's `defineScopeDO` registers its broker class under. */
+export const PLATFORM_DELIVERY_BROKER_KEY = 'substrat.delivery-broker';
+/** A5: the door a deployment answers its tenant's shadow comparison at, for the control plane's staff read. */
+export const DELIVERY_COMPARISON_PATH = '/internal/delivery-comparison';
+
 /** Why a vertical's sweeper wiring cannot work, as {@link sweeperConflict} reads it. */
 export type SweeperConflict =
   /** It exports its own sweeper class(es), and no Durable Object binding names one. */

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { scopeNotHeldRefusal, ulid, webCryptoSecretBox } from '@substrat-run/kernel';
-import { PLATFORM_SWEEP_HOST_KEY, assetHash, deployManifest, migrationDigestOf, connectionId, denialFilter, orgId, permissionKey, platformActorId, principalId, scopeId, tenantId, type EntitlementGrant, type ScopeId, type ScopeBackup, type ScopeDump, type ScopeDumpTable } from '@substrat-run/contracts';
+import { PLATFORM_DELIVERY_BROKER_KEY, PLATFORM_SWEEP_HOST_KEY, assetHash, deployManifest, migrationDigestOf, connectionId, denialFilter, orgId, permissionKey, platformActorId, principalId, scopeId, tenantId, type EntitlementGrant, type ScopeId, type ScopeBackup, type ScopeDump, type ScopeDumpTable } from '@substrat-run/contracts';
 import { PROBLEM_CONTENT_TYPE, problemForStatus } from '@substrat-run/contracts';
 import { denialLogQuery } from '../src/api.js';
 import { takeNonProblemRefusals } from './setup/problem-tripwire.js';
@@ -5143,6 +5143,7 @@ describe('control-plane API — deploy', () => {
       compatibilityFlags: string[];
       versionId?: string;
       supplySweeper?: boolean;
+      supplyBroker?: boolean;
     };
   }[] = [];
 
@@ -5248,6 +5249,20 @@ describe('control-plane API — deploy', () => {
     // No schedules, nothing owed.
     expect((await push('fsm-sweep', form(manifest({ version: '0.1.3', sweeperClasses: [] })))).status).toBe(201);
     expect('supplySweeper' in deployed.at(-1)!.bundle).toBe(false);
+  });
+
+  it('supplies the delivery broker to a bundle whose kernel registers one, and records it (A5, #3471)', async () => {
+    const brokered = `globalThis[Symbol.for("${PLATFORM_DELIVERY_BROKER_KEY}")] ??= () => null; export default {}`;
+    const res = await push('fsm-broker', form(manifest(), 'worker.js', brokered));
+    expect(res.status).toBe(201);
+    const v = await res.json();
+    expect(deployed.at(-1)!.bundle.supplyBroker).toBe(true);
+    expect(JSON.parse((await host.admin.versionManifest(staff, v.verticalSlug, v.id))!)).toMatchObject({ platformBroker: true });
+    // An older kernel registers none: nothing supplied, never refused.
+    const older = await push('fsm-broker', form(manifest({ version: '0.1.1' })));
+    expect(older.status).toBe(201);
+    expect('supplyBroker' in deployed.at(-1)!.bundle).toBe(false);
+    expect(JSON.parse((await host.admin.versionManifest(staff, v.verticalSlug, (await older.json()).id))!)).toMatchObject({ platformBroker: false });
   });
 
   /**

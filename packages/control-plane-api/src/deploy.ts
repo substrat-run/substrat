@@ -87,6 +87,8 @@ export interface VerticalBundle {
   /** Carry the platform's scope sweeper (#1902) — the decision the push made and the
    *  version records (`platformSweeper`), never re-made by an upload. */
   supplySweeper?: boolean;
+  /** Carry the platform's delivery broker (K-74, A5) — the push's recorded decision (`platformBroker`). */
+  supplyBroker?: boolean;
   /** The version REGISTRY id this bundle deploys (#1242) — injected as the
    *  `SUBSTRAT_VERSION_ID` plain-text binding so the running scope host can stamp the
    *  signals `version` dimension (#1231) on the records it writes. Optional: a caller
