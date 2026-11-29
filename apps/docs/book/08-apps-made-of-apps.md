@@ -188,6 +188,11 @@ imports between packages in one build.
 
 ## A second app that owns no people
 
+> **Target architecture.** A plugin is a second app in this chapter, and that stays one way to run
+> one. The other is to be inside the host app, as a scope of its own that the host's home scope
+> owns, so that the plugin needs no script and no people contract of its own.
+> [What is decided and what is built](https://github.com/substrat-run/substrat/blob/main/docs/target-architecture.md#1-the-model-and-its-words).
+
 Peer calls and imports both act as an *app*. The board-room above still owns its people. It
 signs them in, invites them, seats their roles. A **plugin** is the case where it would rather
 not: a second app that adds to the first and should let in exactly the people the first app

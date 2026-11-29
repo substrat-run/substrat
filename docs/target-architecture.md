@@ -71,6 +71,7 @@ is kept in this document and nowhere else, so that it can be wrong in only one p
 | 1 | Five concepts and one glossary | `ratified` D-75 | `partly` |
 | 1 | Scope types, a parent link, a home scope | `ratified` K-64 | `not built` |
 | 1 | Any tenant may own apps | `proposed` D-80 | `not built` |
+| 1 | A plugin is a module the host's home scope owns, placed as an app or inside the host app | `proposed` D-84 | `partly` |
 | 2 | A generated entry replaces the hand-written worker entry | `ratified` D-76 | `partly` |
 | 2 | A release is refused when its re-emitted surface differs | `ratified` D-76 | `not built` |
 | 2 | Stores per scope, run by the platform in a loaded isolate | `ratified` K-49, D-63, D-65, D-70, D-71 | `partly` |
@@ -119,12 +120,18 @@ directories keep their names.
 | A scope has a declared type and may have a parent | `ratified` [K-64](decisions/K-064-a-scope-has-a-declared-type-and-may-have-a-parent-and-nothing-crosses-a-scope-s-boundary-inside-its-transaction.md) | `not built` | No scope type exists in the manifest or the directory. Tracked in #2992 and #2993. |
 | A home scope holds what concerns the whole tenant within an app | `ratified` K-64, D-75 | `not built` | Follows scope types. The home scope is measured before storage per tenant is removed. |
 | Any tenant may own apps; a host never co-owns them; a managed tenant is billed through its manager | `proposed` [D-80](decisions/D-080-any-tenant-may-own-apps-a-host-it-depends-on-never-co-owns-them-and-a-managed-tenant-is-billed-through-its-manager.md) | `not built` | |
+| A plugin is a module with a scope the host's home scope owns, in an object of its own; where it runs is a registration fact | `proposed` [D-84](decisions/D-084-a-plugin-is-a-module-with-a-scope-the-host-s-home-scope-owns-in-an-object-of-its-own-and-where-it-runs-is-a-registration-fact.md) | `partly` | On `main`: a plugin as an app of its own (`demos/notes` beside `demos/todo`, K-63's person contract, the delegated call of #3161). Missing: the plugin as a listed module with an admission of its bytes and a checkpoint at install, what a host declares as extensible, and the placement inside the host app, which needs scope types (K-64) and facets (§7). Tracked in #3535. |
 
 **Replaces.** Eight names for shipped code (engine, module, vertical, plugin, first-party
 connector, vertical-defined connector, store kind, extension). Two-level tenancy as the
 whole story (D-3): scopes gain types and a parent.
 
-**Open between sources.** K-64 gives a scope one parent.
+**Open between sources.** D-75 calls a plugin an app with a dependency on its host, and the
+paragraph above says so. D-84, which is proposed, makes it a module with a scope the host's home
+scope owns, and keeps the app of its own as one of two placements. D-75 holds until D-84 is
+ratified.
+
+K-64 gives a scope one parent.
 [broker-and-tenant-isolation.md](rfc/broker-and-tenant-isolation.md) §7 proposes replacing
 the parent link with link types an app declares, with ownership as a property of a link
 type. K-64 is the ratified one and it holds until a record amends it. Nothing of either is
@@ -506,7 +513,7 @@ proof: a reader who finds one adds the marker and the row. The published manual
 
 ## 14. Records that wait for ratification
 
-Twenty records are `proposed`. Several are built in part or in full, which means code on
+Twenty-one records are `proposed`. Several are built in part or in full, which means code on
 `main` rests on a record the owner has not ratified. They are listed so that can be seen in
 one place.
 
@@ -519,6 +526,7 @@ one place.
 | D-80 | Any tenant may own apps | `not built` |
 | D-81 | A credential is bound to its declared host | `not built` |
 | D-83 | An app has environments, and the dashboard shows an app and its installs as one object | §9 |
+| D-84 | A plugin is a module the host's home scope owns, placed as an app or inside the host app | §1 |
 | [K-44](decisions/K-044-a-paged-read-is-served-in-its-declared-order-and-its-cursor.md) | A paged read is served in its declared order | `built` |
 | [K-45](decisions/K-045-archive-and-trash-are-two-kernel-gated-states-on-the-entity.md) | Archive and trash are kernel-gated states | `built` |
 | [K-46](decisions/K-046-subject-erasure-reaches-a-module-s-own-tables-by-declaration-or.md) | Erasure reaches a module's own tables | `built` |
@@ -539,7 +547,7 @@ notes carry none.
 | Target | Published page |
 |---|---|
 | The whole document | `guide/architecture.md`, `book/index.md` |
-| §1 | `concepts/tenancy.md` |
+| §1 | `concepts/tenancy.md`, `book/08-apps-made-of-apps.md` |
 | §2 | `concepts/scope-stores.md` |
 | §3 | `guide/architecture.md`, `platform/router.md`, `concepts/cross-vertical.md`, `concepts/modules.md`, `book/03-one-request.md` |
 | §5 | `concepts/platform.md`, `concepts/events.md`, `guide/architecture.md`, `book/05-one-event.md` |
