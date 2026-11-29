@@ -35,6 +35,7 @@ import { MODULES, ROLES, permissions } from './provision.js';
 import { todoOperations } from '../spec/model.js';
 import { API_DOCUMENT } from './api.js';
 import { WORLD } from './world.js';
+import { mountRoutes } from './export-routes.js';
 
 /** The scope class: the kernel, the engines and this vertical, on one database per scope. */
 export const ScopeDO = defineScopeDO(MODULES, {}, { permissions });
@@ -49,7 +50,8 @@ export const SweeperDO = defineScopeSweeperDO<Env>({
   host: hostFor,
 });
 
-interface Env {
+/** The bindings this entry runs with. Exported for the routes module, which is written against it. */
+export interface Env {
   /** Injected at deploy (#1242); absent locally. */
   SUBSTRAT_VERSION_ID?: string;
   SCOPE: DurableObjectNamespace;
@@ -64,6 +66,16 @@ interface Env {
 interface Node {
   tenantId: TenantId;
   scopeId: ScopeId;
+}
+
+/** What the routes this vertical declares are handed (#3523): the same door the declared operations go through. */
+export interface EntryRoutes {
+  /** Sign-in and the caller: their scope, their files, the scope's settings, a call to another app as them. */
+  readonly door: typeof door;
+  /** The caller's scope stub, flagged as the declared operations' stubs are. 401 for nobody. */
+  readonly stub: typeof stub;
+  /** The routed (tenant, scope), from the router's verified assertion. */
+  readonly nodeFor: typeof nodeFor;
 }
 
 /** An address for an un-routed local request, never an identity. Only under ALLOW_DEV_NODE. */
@@ -126,6 +138,8 @@ app.use(
 door.mount(app);
 
 app.onError((err, c) => problemResponse(c, err));
+// The vertical's own routes: behind the door, ahead of the declared operations and the catch-alls.
+mountRoutes(app, { door, stub, nodeFor });
 mountOperations(app, todoOperations, stub, { docs: { document: API_DOCUMENT } });
 
 mountPlatformSurface<Env>(app, {

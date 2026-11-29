@@ -20,7 +20,10 @@
  *
  * The shape of the scaffold template's `src/worker.ts`, which was written to fit any vertical
  * whose provision module exports the same few names, plus meridian's refusal of an unknown
- * `/internal/*` verb with a 501, so a platform call never reads a 200 fallback. The list of what
+ * `/internal/*` verb with a 501, so a platform call never reads a 200 fallback. A vertical's own
+ * HTTP routes, when it declares a `routes` module, are mounted between the door and the declared
+ * operations, and the entry then exports the `Env` and `EntryRoutes` types that module is written
+ * against (#3523). The list of what
  * the hand-written entries do, and which of it is emitted, is `docs/architecture/generated-entry.md`.
  *
  * ## Deterministic
@@ -71,6 +74,13 @@ export interface EntryConfig {
   readonly document?: string;
   /** Whether the door serves and removes files at `/api/attachments/:attachmentId`. */
   readonly attachments?: boolean;
+  /**
+   * The module exporting `mountRoutes`, the vertical's HTTP routes of its own outside its declared
+   * operations (#3523). Mounted after the door and before the declared operations, and handed the
+   * door, the caller's stub and the routed node. With it the entry exports the types `Env` and
+   * `EntryRoutes`, which that module's signature is written against.
+   */
+  readonly routes?: string;
 }
 
 /** The names the emitted module binds itself; an operations export may not take one. */
@@ -82,6 +92,7 @@ const RESERVED = new Set([
   'RouterAssertionError', 'IdentityDO', 'workerDoor', 'MODULES', 'ROLES', 'permissions', 'envSpec',
   'WORLD', 'API_DOCUMENT', 'ScopeDO', 'SweeperDO', 'Env', 'Node', 'DEV_NODE', 'OWNER_ROLE_KEY',
   'ENV_SPEC', 'OPERATIONS', 'nodeFor', 'hostFor', 'sweeper', 'door', 'stub', 'app',
+  'mountRoutes', 'EntryRoutes',
 ]);
 
 const IDENTIFIER = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
@@ -102,6 +113,7 @@ export function renderEntry(config: EntryConfig): string {
   specifier('provision', config.provision);
   if (config.world !== undefined) specifier('world', config.world);
   if (config.document !== undefined) specifier('document', config.document);
+  if (config.routes !== undefined) specifier('routes', config.routes);
 
   const seen = new Set<string>();
   for (const imp of config.operations) {
@@ -158,6 +170,7 @@ export function renderEntry(config: EntryConfig): string {
   for (const imp of config.operations) line(`import { ${imp.names.join(', ')} } from ${lit(imp.from)};`);
   if (config.document !== undefined) line(`import { API_DOCUMENT } from ${lit(config.document)};`);
   if (config.world !== undefined) line(`import { WORLD } from ${lit(config.world)};`);
+  if (config.routes !== undefined) line(`import { mountRoutes } from ${lit(config.routes)};`);
   line();
   line('/** The scope class: the kernel, the engines and this vertical, on one database per scope. */');
   line('export const ScopeDO = defineScopeDO(MODULES, {}, { permissions });');
@@ -172,7 +185,10 @@ export function renderEntry(config: EntryConfig): string {
   line('  host: hostFor,');
   line('});');
   line();
-  line('interface Env {');
+  if (config.routes !== undefined) {
+    line('/** The bindings this entry runs with. Exported for the routes module, which is written against it. */');
+  }
+  line(`${config.routes !== undefined ? 'export ' : ''}interface Env {`);
   line('  /** Injected at deploy (#1242); absent locally. */');
   line('  SUBSTRAT_VERSION_ID?: string;');
   line('  SCOPE: DurableObjectNamespace;');
@@ -189,6 +205,18 @@ export function renderEntry(config: EntryConfig): string {
   line('  scopeId: ScopeId;');
   line('}');
   line();
+  if (config.routes !== undefined) {
+    line('/** What the routes this vertical declares are handed (#3523): the same door the declared operations go through. */');
+    line('export interface EntryRoutes {');
+    line('  /** Sign-in and the caller: their scope, their files, the scope\'s settings, a call to another app as them. */');
+    line('  readonly door: typeof door;');
+    line('  /** The caller\'s scope stub, flagged as the declared operations\' stubs are. 401 for nobody. */');
+    line('  readonly stub: typeof stub;');
+    line('  /** The routed (tenant, scope), from the router\'s verified assertion. */');
+    line('  readonly nodeFor: typeof nodeFor;');
+    line('}');
+    line();
+  }
   line('/** An address for an un-routed local request, never an identity. Only under ALLOW_DEV_NODE. */');
   line('const DEV_NODE: Node = {');
   line("  tenantId: tenantId.parse('01JZ00000000000000000DEV01'),");
@@ -250,6 +278,10 @@ export function renderEntry(config: EntryConfig): string {
   line('door.mount(app);');
   line();
   line('app.onError((err, c) => problemResponse(c, err));');
+  if (config.routes !== undefined) {
+    line('// The vertical\'s own routes: behind the door, ahead of the declared operations and the catch-alls.');
+    line('mountRoutes(app, { door, stub, nodeFor });');
+  }
   const bag = names.length === 1 ? names[0] : `{ ${names.map((n) => `...${n}`).join(', ')} }`;
   const docs = config.document !== undefined ? ', { docs: { document: API_DOCUMENT } }' : '';
   line(`mountOperations(app, ${bag}, stub${docs});`);
