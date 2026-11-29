@@ -5,5 +5,6 @@
     "rootDir": ".",
     "types": ["node"]
   },
-  "include": ["spec", "src", "test", "tools"]
+  "include": ["spec", "src", "test", "tools"],
+  "exclude": ["src/worker.generated.ts"]
 }

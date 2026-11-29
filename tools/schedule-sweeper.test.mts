@@ -125,7 +125,7 @@ test('every current deployable vertical loads, and every schedule it declares (c
   const { pathToFileURL } = await import('node:url');
 
   const offenders: string[] = [];
-  for (const { dir, permissionsEntry, stores } of dirs) {
+  for (const { dir, permissionsEntry, entry, stores } of dirs) {
     const entryPath = join(dir, permissionsEntry);
     assert.ok(existsSync(entryPath), `${entryPath} should exist for a declared substrat.permissions entry`);
     const mod = (await import(pathToFileURL(entryPath).href)) as {
@@ -138,7 +138,7 @@ test('every current deployable vertical loads, and every schedule it declares (c
       for (const s of m.manifest.schedules ?? []) schedules.push({ moduleId: m.manifest.id, operation: s.operation });
     }
 
-    const workerPath = join(dir, 'src', 'worker.ts');
+    const workerPath = join(dir, entry);
     const exportedNames = parseExportedSweeperNames(readFileSync(workerPath, 'utf8'));
     const wranglerPath = join(dir, 'wrangler.jsonc');
     const bound = [

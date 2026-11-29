@@ -1,0 +1,280 @@
+/**
+ * A vertical's worker entry, rendered from its declarations (#3378, D-76).
+ *
+ * The pure half of `tools/entry-emit.mts`, as `renderClient` is the pure half of
+ * `tools/client-emit.mts`: from resolved declarations to a string of TypeScript, with no
+ * filesystem and no `process.exit`. The tool loads the vertical's model and provision module,
+ * refuses a declaration they do not bear out, and hands this the names.
+ *
+ * ## Why it is the same chain, not a second generator
+ *
+ * Everything it writes is a call into the API a hand-written entry already uses: the scope class
+ * from `defineScopeDO`, sign-in from `workerDoor`, the routes from `mountOperations` over the
+ * operations `spec/model.ts` declares, the `/internal/*` contract from `mountPlatformSurface`. It
+ * reads the same declarations the client, the surface and the migrations are emitted from, and
+ * it adds none of its own beyond what an entry has to choose: the owner seat's role, the join
+ * operation, the world a seeded preview holds. What runs is typed TypeScript, checked by the
+ * compiler like every other file the vertical ships.
+ *
+ * ## What it emits
+ *
+ * The shape of the scaffold template's `src/worker.ts`, which was written to fit any vertical
+ * whose provision module exports the same few names, plus meridian's refusal of an unknown
+ * `/internal/*` verb with a 501, so a platform call never reads a 200 fallback. The list of what
+ * the hand-written entries do, and which of it is emitted, is `docs/architecture/generated-entry.md`.
+ *
+ * ## Deterministic
+ *
+ * The output is a pure function of the config: a fixed order, `\n` line endings, and no time,
+ * path or machine in it (D-76: an emitter's output is part of its contract).
+ */
+
+/** Raised for anything the caller must fix. The CLI turns it into exit 2 and a remedy. */
+export class EntryEmitError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'EntryEmitError';
+  }
+}
+
+function fail(message: string): never {
+  throw new EntryEmitError(message);
+}
+
+/** The declared operations of one module: the import specifier and the exports it holds. */
+export interface EntryOperationsImport {
+  /** Relative to the emitted file, ending in `.js` (`../spec/model.js`). */
+  readonly from: string;
+  /** Exported bags of declared operations (`todoOperations`). */
+  readonly names: readonly string[];
+}
+
+/** What `renderEntry` needs, already resolved against the vertical's modules. */
+export interface EntryConfig {
+  /** The vertical's display name, for the file's header. */
+  readonly name: string;
+  /** The files the entry was emitted from, repo-relative to the vertical, for the header. */
+  readonly sources: readonly string[];
+  /** The provision module, relative to the emitted file: exports `MODULES`, `ROLES`, `permissions`. */
+  readonly provision: string;
+  /** Whether the provision module exports `envSpec` (the declared per-instance settings). */
+  readonly envSpec: boolean;
+  /** The declared operations whose `http` the routes are mounted from. */
+  readonly operations: readonly EntryOperationsImport[];
+  /** The role the owner seat takes; one of `ROLES`. */
+  readonly ownerRole: string;
+  /** The operation a person's first arrival runs with `{ displayName }`. */
+  readonly join?: string;
+  /** The module exporting `WORLD`, the sample a seeded preview holds. */
+  readonly world?: string;
+  /** The module exporting `API_DOCUMENT`, served at `/api/openapi.json` and `/api/docs`. */
+  readonly document?: string;
+  /** Whether the door serves and removes files at `/api/attachments/:attachmentId`. */
+  readonly attachments?: boolean;
+}
+
+/** The names the emitted module binds itself; an operations export may not take one. */
+const RESERVED = new Set([
+  'Hono', 'Context', 'HTTPException', 'scopeId', 'tenantId', 'ScopeId', 'TenantId',
+  'CloudflareScopeHost', 'defineScopeDO', 'defineScopeSweeperDO', 'SCOPE_SWEEPER_NAME', 'ScopeSweeperDo',
+  'ScopeStub', 'defaultAttachmentExtractors', 'invocationLog', 'kickFlags', 'mountOperations',
+  'mountPlatformSurface', 'problemResponse', 'readRoutedNode', 'refuse', 'refuseStatus',
+  'RouterAssertionError', 'IdentityDO', 'workerDoor', 'MODULES', 'ROLES', 'permissions', 'envSpec',
+  'WORLD', 'API_DOCUMENT', 'ScopeDO', 'SweeperDO', 'Env', 'Node', 'DEV_NODE', 'OWNER_ROLE_KEY',
+  'ENV_SPEC', 'OPERATIONS', 'nodeFor', 'hostFor', 'sweeper', 'door', 'stub', 'app',
+]);
+
+const IDENTIFIER = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
+const SPECIFIER = /^\.\.?\/[A-Za-z0-9_./-]+\.js$/;
+
+function specifier(field: string, value: string): string {
+  if (!SPECIFIER.test(value) || value.includes('//')) {
+    fail(`${field}: "${value}" is not a relative import ending in .js`);
+  }
+  return value;
+}
+
+/** Render the entry module for `config`. Throws `EntryEmitError` on a config it cannot spell. */
+export function renderEntry(config: EntryConfig): string {
+  if (config.sources.length === 0) fail('sources: name at least one file the entry is emitted from');
+  if (config.operations.length === 0) fail('operations: name at least one export of declared operations');
+  if (!config.ownerRole) fail('ownerRole: name the role the owner seat takes');
+  specifier('provision', config.provision);
+  if (config.world !== undefined) specifier('world', config.world);
+  if (config.document !== undefined) specifier('document', config.document);
+
+  const seen = new Set<string>();
+  for (const imp of config.operations) {
+    specifier('operations', imp.from);
+    if (imp.names.length === 0) fail(`operations: ${imp.from} names no export`);
+    for (const n of imp.names) {
+      if (!IDENTIFIER.test(n)) fail(`operations: "${n}" is not an identifier`);
+      if (RESERVED.has(n)) fail(`operations: "${n}" is a name the entry binds itself; re-export it under another`);
+      if (seen.has(n)) fail(`operations: "${n}" is named twice`);
+      seen.add(n);
+    }
+  }
+  const names = config.operations.flatMap((i) => i.names);
+
+  // A single-quoted literal, escaped as JSON escapes it: the file reads in one quote style.
+  const lit = (s: string) => `'${JSON.stringify(s).slice(1, -1).replace(/\\"/g, '"').replace(/'/g, "\\'")}'`;
+  const out: string[] = [];
+  const line = (s = '') => out.push(s);
+
+  line(`// GENERATED by tools/entry-emit.mts from ${config.sources.join(', ')} — do not edit by hand.`);
+  line('/**');
+  line(` * ${config.name}'s worker entry: the module \`substrat push\` names as \`runtimeNeeds.entry\`.`);
+  line(' *');
+  line(' * Emitted from the declarations named above (#3378, D-76), so it changes when they do and is');
+  line(' * re-emitted with `pnpm lint:entry`. What it covers and what it does not yet is');
+  line(' * docs/architecture/generated-entry.md. The platform entry stays in front of it.');
+  line(' */');
+  line("import { Hono } from 'hono';");
+  line("import type { Context } from 'hono';");
+  line("import { HTTPException } from 'hono/http-exception';");
+  line("import { scopeId, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';");
+  line('import {');
+  line('  CloudflareScopeHost,');
+  line('  defineScopeDO,');
+  line('  defineScopeSweeperDO,');
+  line('  SCOPE_SWEEPER_NAME,');
+  line('  type ScopeSweeperDo,');
+  line("} from '@substrat-run/adapter-cloudflare';");
+  line("import type { ScopeStub } from '@substrat-run/kernel';");
+  line("import { defaultAttachmentExtractors } from '@substrat-run/attachment-extractors';");
+  line('import {');
+  line('  invocationLog,');
+  line('  kickFlags,');
+  line('  mountOperations,');
+  line('  mountPlatformSurface,');
+  line('  problemResponse,');
+  line('  readRoutedNode,');
+  line('  refuse,');
+  line('  refuseStatus,');
+  line('  RouterAssertionError,');
+  line("} from '@substrat-run/vertical-host';");
+  line("import { IdentityDO, workerDoor } from '@substrat-run/vertical-host/worker-door';");
+  line(`import { MODULES, ROLES, ${config.envSpec ? 'envSpec, ' : ''}permissions } from ${lit(config.provision)};`);
+  for (const imp of config.operations) line(`import { ${imp.names.join(', ')} } from ${lit(imp.from)};`);
+  if (config.document !== undefined) line(`import { API_DOCUMENT } from ${lit(config.document)};`);
+  if (config.world !== undefined) line(`import { WORLD } from ${lit(config.world)};`);
+  line();
+  line('/** The scope class: the kernel, the engines and this vertical, on one database per scope. */');
+  line('export const ScopeDO = defineScopeDO(MODULES, {}, { permissions });');
+  line();
+  line('/** The tenant\'s identity directory. Re-exported: workerd reads a class from the entry\'s exports. */');
+  line('export { IdentityDO };');
+  line();
+  line('/** The deployment\'s own timer (#461): runs each provisioned scope\'s due work. */');
+  line('export const SweeperDO = defineScopeSweeperDO<Env>({');
+  line('  versionId: (env) => env.SUBSTRAT_VERSION_ID ?? null,');
+  line('  intervalMs: 120_000,');
+  line('  host: hostFor,');
+  line('});');
+  line();
+  line('interface Env {');
+  line('  /** Injected at deploy (#1242); absent locally. */');
+  line('  SUBSTRAT_VERSION_ID?: string;');
+  line('  SCOPE: DurableObjectNamespace;');
+  line('  SWEEPER: DurableObjectNamespace;');
+  line('  AUTH: DurableObjectNamespace<IdentityDO>;');
+  line('  /** Local `wrangler dev` only: fall back to DEV_NODE when no router asserted a node. */');
+  line('  ALLOW_DEV_NODE?: string;');
+  line('  ROUTER_SECRET?: string;');
+  line('  PLATFORM_SECRET?: string;');
+  line('}');
+  line();
+  line('interface Node {');
+  line('  tenantId: TenantId;');
+  line('  scopeId: ScopeId;');
+  line('}');
+  line();
+  line('/** An address for an un-routed local request, never an identity. Only under ALLOW_DEV_NODE. */');
+  line('const DEV_NODE: Node = {');
+  line("  tenantId: tenantId.parse('01JZ00000000000000000DEV01'),");
+  line("  scopeId: scopeId.parse('01JZ00000000000000000DEV02'),");
+  line('};');
+  line();
+  line(`const OWNER_ROLE_KEY = ${lit(config.ownerRole)};`);
+  line();
+  line('/** The routed (tenant, scope): from a verified router assertion, or the dev node. */');
+  line('function nodeFor(req: Request, env: Env): Node {');
+  line('  let routed;');
+  line('  try {');
+  line("    routed = readRoutedNode(req.headers, { expectedSecret: env.ROUTER_SECRET, allowUnsigned: env.ALLOW_DEV_NODE === 'true' });");
+  line('  } catch (e) {');
+  line('    if (e instanceof RouterAssertionError) throw new HTTPException(400, { message: e.message });');
+  line('    throw e;');
+  line('  }');
+  line('  if (routed) return { tenantId: routed.tenantId, scopeId: routed.scopeId };');
+  line("  if (env.ALLOW_DEV_NODE === 'true') return DEV_NODE;");
+  line("  throw new HTTPException(503, { message: 'no scope was asserted for this request (missing router assertion)' });");
+  line('}');
+  line();
+  line('function hostFor(env: Env): CloudflareScopeHost {');
+  line('  const host = new CloudflareScopeHost({ scope: env.SCOPE, attachmentExtractors: defaultAttachmentExtractors(), permissions });');
+  line('  for (const m of MODULES) host.registerModule(m);');
+  line('  return host;');
+  line('}');
+  line();
+  line('function sweeper(env: Env): DurableObjectStub & ScopeSweeperDo {');
+  line('  return env.SWEEPER.get(env.SWEEPER.idFromName(SCOPE_SWEEPER_NAME)) as DurableObjectStub & ScopeSweeperDo;');
+  line('}');
+  line();
+  line('const door = workerDoor<Env>({');
+  line('  directory: (env, node) => env.AUTH.get(env.AUTH.idFromName(node.tenantId)),');
+  line('  nodeFor,');
+  line('  hostFor,');
+  line(`  envSpec: ${config.envSpec ? 'envSpec' : '[]'},`);
+  if (config.join !== undefined) line(`  join: (scope, who) => scope.invoke(${lit(config.join)}, { displayName: who.display }),`);
+  if (config.world !== undefined) line('  world: WORLD,');
+  if (config.attachments) line('  attachments: true,');
+  line('});');
+  line();
+  line('/** The caller\'s scope stub, flagged so a committed intent or export is drained in seconds. 401 if nobody. */');
+  line('function stub(c: Context<{ Bindings: Env }>): Promise<ScopeStub> {');
+  line('  return door.scope(c, { ...kickFlags((name, value) => c.header(name, value)) });');
+  line('}');
+  line();
+  line('const app = new Hono<{ Bindings: Env }>();');
+  line();
+  line('// FIRST: Hono composes in registration order, so a route above this line would go unlogged.');
+  line('app.use(');
+  line("  '*',");
+  line('  invocationLog<Env>({');
+  line('    routerSecret: (env) => env.ROUTER_SECRET,');
+  line("    allowUnsigned: (env) => env.ALLOW_DEV_NODE === 'true',");
+  line('  }),');
+  line(');');
+  line();
+  line('door.mount(app);');
+  line();
+  line('app.onError((err, c) => problemResponse(c, err));');
+  const bag = names.length === 1 ? names[0] : `{ ${names.map((n) => `...${n}`).join(', ')} }`;
+  const docs = config.document !== undefined ? ', { docs: { document: API_DOCUMENT } }' : '';
+  line(`mountOperations(app, ${bag}, stub${docs});`);
+  line();
+  line('mountPlatformSurface<Env>(app, {');
+  line('  platformSecret: (env) => env.PLATFORM_SECRET,');
+  line('  hostFor,');
+  line('  roles: ROLES,');
+  line('  ownerRoleKey: OWNER_ROLE_KEY,');
+  line('  ...door.platform,');
+  line('  onProvision: async (env, b) => {');
+  line('    const seat = await door.platform.onProvision(env, b);');
+  line('    await sweeper(env).noteScope(b.tenantId, b.scopeId);');
+  line('    return seat;');
+  line('  },');
+  line('  onDeleteScope: async (env, s, tenantId) => {');
+  line('    await door.platform.onDeleteScope(env, s, tenantId);');
+  line('    await sweeper(env).forgetScope(s);');
+  line('  },');
+  line('});');
+  line();
+  line('// Any other platform verb is unimplemented: a 501, never a 200 fallback the platform would misread.');
+  line("app.all('/internal/*', (c) => refuseStatus(c, 501, `not implemented: ${c.req.method} ${new URL(c.req.url).pathname}`));");
+  line("app.all('*', (c) => refuse(c, 'not_found', `unknown route: ${new URL(c.req.url).pathname}`));");
+  line();
+  line('export default app;');
+  return `${out.join('\n')}\n`;
+}

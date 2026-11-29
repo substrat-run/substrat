@@ -25,6 +25,12 @@ export {
   type ClientConfig,
 } from './emit-client.js';
 export {
+  renderEntry,
+  EntryEmitError,
+  type EntryConfig,
+  type EntryOperationsImport,
+} from './emit-entry.js';
+export {
   emitXState,
   type EmitXStateOptions,
   type GuardWiring,

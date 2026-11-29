@@ -37,7 +37,7 @@
  *
  * The same deployable-vertical definition `tools/invocation-log.mjs` uses: a package
  * under `demos/`, `engines/` or `apps/` that declares `substrat.slug` in package.json AND
- * ships `src/worker.ts` (the entry the router dispatches to), plus the scaffold template
+ * ships the entry its `runtimeNeeds.entry` names, else `src/worker.ts` (the entry the router dispatches to), plus the scaffold template
  * named directly (it is not a workspace member, so no package.json sweep finds it). A
  * local-only demo with a `server.ts` harness and no worker entry runs with no router in
  * front of it and is out of scope for the same reason invocation-log excludes it: no
@@ -211,6 +211,8 @@ export function parseWranglerBindings(text: string): { name?: string; class_name
 interface Deployable {
   dir: string;
   permissionsEntry: string;
+  /** The deployed entry, relative to `dir`: `runtimeNeeds.entry` (a generated one, #3378), else `src/worker.ts`. */
+  entry: string;
   /** `substrat.runtimeNeeds.stores`, or `[]` for a vertical using wrangler.jsonc. */
   stores: { binding?: string; class?: string }[];
 }
@@ -224,12 +226,12 @@ export function deployables(): Deployable[] {
       const dir = join(root, name);
       if (!statSync(dir).isDirectory()) continue;
       const manifestPath = join(dir, 'package.json');
-      if (!existsSync(manifestPath) || !existsSync(join(dir, 'src', 'worker.ts'))) continue;
+      if (!existsSync(manifestPath)) continue;
       let pkg: {
         substrat?: {
           slug?: string;
           permissions?: string;
-          runtimeNeeds?: { stores?: { binding?: string; class?: string }[] };
+          runtimeNeeds?: { entry?: string; stores?: { binding?: string; class?: string }[] };
         };
       };
       try {
@@ -238,17 +240,19 @@ export function deployables(): Deployable[] {
         continue;
       }
       if (!pkg.substrat?.slug) continue;
+      const entry = pkg.substrat.runtimeNeeds?.entry ?? 'src/worker.ts';
+      if (!existsSync(join(dir, entry))) continue;
       const permissionsEntry = pkg.substrat.permissions;
       if (typeof permissionsEntry !== 'string' || permissionsEntry.trim() === '') {
         cannot(
-          `${dir} is a deployable vertical (declares substrat.slug and ships src/worker.ts)\n` +
+          `${dir} is a deployable vertical (declares substrat.slug and ships ${entry})\n` +
             `  but declares no \`substrat.permissions\` in package.json — without it this tool\n` +
             `  cannot load the module registrations that would tell it whether a schedule is\n` +
             `  declared, and skipping it would be a green light over a surface nobody checked.\n` +
             `  Remedy: add \`"substrat": { "permissions": "src/provision.ts" }\`. See demos/ticket0.`,
         );
       }
-      found.push({ dir, permissionsEntry, stores: pkg.substrat.runtimeNeeds?.stores ?? [] });
+      found.push({ dir, permissionsEntry, entry, stores: pkg.substrat.runtimeNeeds?.stores ?? [] });
     }
   }
   if (existsSync(join(TEMPLATE, 'src', 'worker.ts'))) {
@@ -256,7 +260,7 @@ export function deployables(): Deployable[] {
     // (syncTemplate's own failure mode) is exit 2 before any offense is collected —
     // the same "cannot do its job" distinction every other early exit in this file draws.
     const checkDir = syncTemplate();
-    found.push({ dir: checkDir, permissionsEntry: TEMPLATE_PERMISSIONS_ENTRY, stores: TEMPLATE_STORES });
+    found.push({ dir: checkDir, permissionsEntry: TEMPLATE_PERMISSIONS_ENTRY, entry: 'src/worker.ts', stores: TEMPLATE_STORES });
   }
   return found;
 }
@@ -310,7 +314,7 @@ async function main() {
 
   const offenders: string[] = [];
   let checked = 0;
-  for (const { dir, permissionsEntry, stores } of dirs) {
+  for (const { dir, permissionsEntry, entry, stores } of dirs) {
     checked++;
     const entryPath = join(dir, permissionsEntry);
     if (!existsSync(entryPath)) {
@@ -340,7 +344,7 @@ async function main() {
       }
     }
 
-    const workerPath = join(dir, 'src', 'worker.ts');
+    const workerPath = join(dir, entry);
     const exportedNames = exportedSweeperNamesOf(workerPath);
 
     const wranglerPath = join(dir, 'wrangler.jsonc');
