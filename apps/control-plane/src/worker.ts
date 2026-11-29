@@ -295,6 +295,8 @@ import {
   scopeWakeAnswerOf,
   scopeWakeCheckLogOf,
   scopeWakePhasesOf,
+  SCOPE_WAKE_KICK,
+  SCOPE_WOKE_AT_KEY,
 } from './scope-wake.js';
 import { lakePayloadSealOf } from './lake-seal.js';
 import { BROKER_KICK, brokerHoldFrom, deliveryBrokerSwitchesOf, type DeliveryBrokerMode } from './delivery-broker-switch.js';
@@ -338,7 +340,7 @@ export const CrossVerticalKickDO = defineKickCoalescerDO<Env>({
  * one scope's backlog never waits behind another's. The drain is the sweep's own `drainOneScope`, so
  * the object holds no authority; it is handed only a scope the route found on record.
  */
-export const PlatformDrainKickDO = defineKickCoalescerDO<Env>({
+const PlatformDrainKickBase = defineKickCoalescerDO<Env>({
   windowMs: PLATFORM_DRAIN_KICK_WINDOW_MS,
   passesFromAlarm: true,
   run: async (env, { tenantId: t, scopeId: s }, wants) => {
@@ -369,6 +371,41 @@ export const PlatformDrainKickDO = defineKickCoalescerDO<Env>({
   },
   onError: (err) => console.error('platform drain kick: the drain failed; the sweep is the backstop', err),
 });
+
+/**
+ * #3461: the scope's drain object also remembers when the scope's own wake last asked it for the
+ * scope's intents (`SCOPE_WAKE_KICK` among a kick's wants), across its windows. The pass's check
+ * mode holds an intent only if that ask came after it (`scopeWokeAtFor`): that ask's drain runs
+ * every pending intent, and the wake keeps asking while one stays. A scope on an adapter that does
+ * not wake itself never asks, so its intents are the pass's, as before. One key per scope whose
+ * wake ever asked, and no alarm of its own.
+ */
+export class PlatformDrainKickDO extends PlatformDrainKickBase {
+  override async kick(tenantId: TenantId, scopeId: ScopeId, wants?: readonly string[]): Promise<KickOutcome> {
+    if (wants?.includes(SCOPE_WAKE_KICK)) {
+      await this.ctx.storage.put(SCOPE_WOKE_AT_KEY, new Date().toISOString());
+      return super.kick(tenantId, scopeId, wants.filter((w) => w !== SCOPE_WAKE_KICK));
+    }
+    return super.kick(tenantId, scopeId, wants);
+  }
+
+  /** When the scope's own wake last asked for its intents, or null when it never has. */
+  async scopeWokeAt(): Promise<string | null> {
+    return (await this.ctx.storage.get<string>(SCOPE_WOKE_AT_KEY)) ?? null;
+  }
+}
+
+/**
+ * #3461: when the scope's own wake last asked for its intents, read from its drain object. Null
+ * where the object is not bound (no scope owns a phase then). A failed read throws; the drain reads
+ * that as "never asked", and runs the intent.
+ */
+export async function scopeWokeAtFor(env: Pick<Env, 'PLATFORM_DRAIN_KICK'>, t: TenantId, s: ScopeId): Promise<string | null> {
+  const ns = env.PLATFORM_DRAIN_KICK;
+  if (!ns) return null;
+  const stub = ns.get(ns.idFromName(kickCoalescerName(t, s))) as unknown as Pick<PlatformDrainKickDO, 'scopeWokeAt'>;
+  return stub.scopeWokeAt();
+}
 
 /**
  * K-69, step 4.2 (#3376): one object per connection, whose alarm runs that connection's sweep when
@@ -428,7 +465,7 @@ export async function kickPlatformDrain(
   env: Pick<Env, 'PLATFORM_DRAIN_KICK'>,
   scope: { tenantId: TenantId; scopeId: ScopeId },
   // A5 (#3471): `broker` marks the kick a delivery broker's, which a live tenant's hold does not apply to.
-  wants: readonly ((typeof PLATFORM_DRAIN_PARTS)[number] | typeof BROKER_KICK)[] = ['intents'],
+  wants: readonly ((typeof PLATFORM_DRAIN_PARTS)[number] | typeof BROKER_KICK | typeof SCOPE_WAKE_KICK)[] = ['intents'],
 ): Promise<KickOutcome | 'unwired' | 'lost'> {
   const ns = env.PLATFORM_DRAIN_KICK;
   if (!ns) return 'unwired';
@@ -3098,6 +3135,8 @@ async function drainOneScope(
     byBroker?: boolean;
     /** A5: how long a live tenant's young intents are left to its broker; `BROKER_LIVE_HOLD_MS` unless said. */
     brokerHoldMs?: number;
+    /** #3461: the pass's check mode holds only what the scope's own wake asked about since. */
+    scopeWokeAt?: () => Promise<string | null>;
   },
 ): Promise<ScopeDrainReport & { attempted: string[] }> {
   const host = hostFor(env);
@@ -3201,6 +3240,7 @@ async function drainOneScope(
       ...(opts?.deadline !== undefined ? { deadline: opts.deadline } : {}),
       // K-69: the pass's check mode — an intent younger than this is its scope's own wake's.
       ...(holdFrom !== undefined ? { holdFrom } : {}),
+      ...(opts?.scopeWokeAt ? { scopeWokeAt: opts.scopeWokeAt } : {}),
       attempted,
     },
   );
@@ -3439,7 +3479,9 @@ export default {
       const intentCheck = wakePhases.platformRequests === 'scope' ? intentCheckTally() : null;
       const platformDrain = timedDrain(async (t: TenantId, s: ScopeId, o?: { skip?: readonly string[] }) => {
         // A5: a live tenant's intents younger than K-69's hour are its broker's; older ones are rescued here.
-        const r = await drainOneScope(env, t, s, { ...(intentCheck ? { ...o, holdFrom } : o), brokerHoldMs: SCOPE_WAKE_CHECK_GRACE_MS });
+        // #3461: and holds only what the scope's own wake has asked about since it was requested.
+        const check = intentCheck ? { holdFrom, scopeWokeAt: () => scopeWokeAtFor(env, t, s) } : {};
+        const r = await drainOneScope(env, t, s, { ...o, ...check, brokerHoldMs: SCOPE_WAKE_CHECK_GRACE_MS });
         intentCheck?.add(r);
         return r;
       });
@@ -4131,6 +4173,7 @@ export default {
         events?: unknown;
         namedScopeId?: unknown;
         broker?: unknown;
+        source?: unknown;
       };
       const ids = tenantId.safeParse(body.tenantId);
       const sids = scopeId.safeParse(body.scopeId);
@@ -4172,7 +4215,7 @@ export default {
           // #3365: handed to the scope's drain object, which runs it from its alarm and again while
           // a backlog remains. Only for a scope on record with a vertical: a secret-holder naming
           // fresh ids mints no objects (the #1737 rule), and such a scope holds no intents anyway.
-          const queue = async (s: { scopeId: ScopeId; rec: Scope | undefined }, wants: ('intents' | 'events' | typeof BROKER_KICK)[]) =>
+          const queue = async (s: { scopeId: ScopeId; rec: Scope | undefined }, wants: ('intents' | 'events' | typeof BROKER_KICK | typeof SCOPE_WAKE_KICK)[]) =>
             s.rec?.vertical ? kickPlatformDrain(c.env, { tenantId: ids.data, scopeId: s.scopeId }, wants) : ('not-on-record' as const);
           // A scope's own wake that also asked for its lake gets both from the one pass.
           const answer: ScopeDrainReport & { drain?: string; namedDrain?: string } = {
@@ -4180,6 +4223,8 @@ export default {
             drain: await queue(routed!, [
               ...(shipsLake ? (['intents', 'events'] as const) : (['intents'] as const)),
               ...(kick.broker ? ([BROKER_KICK] as const) : []),
+              // #3461: the scope's own wake asking for its intents, which its drain object remembers.
+              ...(body.source === 'scope' ? ([SCOPE_WAKE_KICK] as const) : []),
             ]),
           };
           if (named) answer.namedDrain = await queue(named, ['intents']);

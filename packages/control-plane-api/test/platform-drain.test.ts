@@ -41,7 +41,7 @@ import {
   ControlPlaneError,
   VerticalClient,
 } from '../src/index.js';
-import { UNSETTLEABLE_IDS } from '../src/platform-drain.js';
+import { PLATFORM_REQUEST_HOLD_CEILING, UNSETTLEABLE_IDS } from '../src/platform-drain.js';
 
 /** A primary install's kind and lineage, and a clean-room preview's (#2005). */
 const INSTALL = { kind: 'app', forkedFrom: null };
@@ -226,6 +226,66 @@ describe('drainScopePlatformRequests — the kind→handler dispatcher', () => {
     const report = await drainScopePlatformRequests(client, ctx, { 'provision-sibling': handler }, { holdFrom: hold });
     expect(settled.map((s) => s.id)).toEqual([old.id]);
     expect(report).toEqual({ drained: 1, done: 1, failed: 0, pending: 1, leftToScope: 1 });
+  });
+
+  describe('#3461: the hold can only delay an intent, never fail an operation', () => {
+    const hold = '2026-11-25T10:00:00.000Z';
+    const at = (minute: number) => `2026-11-25T10:${String(minute).padStart(2, '0')}:00.000Z` as never;
+    const done: PlatformRequestHandler = async () => ({ status: 'done', result: null });
+
+    it("holds only what the scope's own wake asked about since; the rest is the pass's, and an old one it was told of is overdue", async () => {
+      const told = intent('provision-sibling', { requestedAt: at(5) });
+      const newer = intent('provision-sibling', { requestedAt: at(20) });
+      const old = intent('provision-sibling', { requestedAt: '2026-11-25T08:00:00.000Z' as never });
+      const { client, settled } = fakeTransport([old, told, newer]);
+      const asked = vi.fn(async () => at(10));
+      const report = await drainScopePlatformRequests(client, ctx, { 'provision-sibling': done }, { holdFrom: hold, scopeWokeAt: asked });
+      expect(settled.map((s) => s.id)).toEqual([old.id, newer.id]);
+      expect(report).toEqual({ drained: 2, done: 2, failed: 0, pending: 1, leftToScope: 1, unwoken: 1, overdue: 1 });
+      expect(asked).toHaveBeenCalledTimes(1);
+    });
+
+    it('a scope whose wake never asked (an older adapter) is drained whole, 20 young intents and all', async () => {
+      const young = Array.from({ length: 20 }, (_, i) => intent('provision-sibling', { requestedAt: at(i + 1) }));
+      const { client, settled } = fakeTransport(young);
+      const report = await drainScopePlatformRequests(client, ctx, { 'provision-sibling': done }, { holdFrom: hold, scopeWokeAt: async () => null });
+      expect(settled).toHaveLength(20);
+      expect(report).toEqual({ drained: 20, done: 20, failed: 0, pending: 0, unwoken: 20 });
+    });
+
+    it('a waking scope at half the cap is not held, whichever hold asks (the broker has no reader)', async () => {
+      const young = Array.from({ length: PLATFORM_REQUEST_HOLD_CEILING }, (_, i) => intent('provision-sibling', { requestedAt: at(i + 1) }));
+      for (const reader of [{ scopeWokeAt: async () => at(59) }, {}]) {
+        const { client, settled } = fakeTransport(young);
+        const report = await drainScopePlatformRequests(client, ctx, { 'provision-sibling': done }, { holdFrom: hold, ...reader });
+        expect(settled).toHaveLength(PLATFORM_REQUEST_HOLD_CEILING);
+        expect(report).toEqual({ drained: 16, done: 16, failed: 0, pending: 0, crowded: 16 });
+      }
+      // One fewer is held whole: the twin that says the ceiling, not the reader, decided.
+      const { client, settled } = fakeTransport(young.slice(1));
+      const report = await drainScopePlatformRequests(client, ctx, { 'provision-sibling': done }, { holdFrom: hold, scopeWokeAt: async () => at(59) });
+      expect(settled).toEqual([]);
+      expect(report).toMatchObject({ drained: 0, leftToScope: 15 });
+    });
+
+    it('a reader that fails runs the intent', async () => {
+      const young = intent('provision-sibling', { requestedAt: at(1) });
+      const { client, settled } = fakeTransport([young]);
+      const failing = async (): Promise<string | null> => {
+        throw new Error('drain object overloaded');
+      };
+      const report = await drainScopePlatformRequests(client, ctx, { 'provision-sibling': done }, { holdFrom: hold, scopeWokeAt: failing });
+      expect(settled.map((s) => s.id)).toEqual([young.id]);
+      expect(report).toMatchObject({ unwoken: 1 });
+    });
+
+    it('a held intent stays held in every round of a kicked drain, and is counted once', async () => {
+      const young = intent('provision-sibling', { requestedAt: at(1) });
+      const { client, settled } = fakeTransport([young]);
+      const report = await drainScopePlatformRequests(client, ctx, { 'provision-sibling': done }, { holdFrom: hold, rounds: 3 });
+      expect(settled).toEqual([]);
+      expect(report).toEqual({ drained: 0, done: 0, failed: 0, pending: 1, leftToScope: 1 });
+    });
   });
 
   it('settles an unknown kind as failed — never a silent drop', async () => {

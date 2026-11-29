@@ -130,9 +130,10 @@ export function defineKickCoalescerDO<Env>(
 
     /**
      * The window's end: the trailing pass if a kick arrived that no pass has covered, and
-     * otherwise the end of this object. Its storage is deleted, so a producer that kicked once
-     * leaves nothing behind. That waits for the window's end, so a kick after the delete may run
-     * at once without breaking the bound.
+     * otherwise the end of this object. Its state is deleted, so a producer that kicked once
+     * leaves nothing of the coalescer's behind. That waits for the window's end, so a kick after
+     * the delete may run at once without breaking the bound. Only its own key: a subclass that
+     * keeps something of its own across windows (#3461) keeps it.
      */
     async alarm(): Promise<void> {
       const state = await this.ctx.storage.get<KickState>('state');
@@ -147,7 +148,7 @@ export function defineKickCoalescerDO<Env>(
         return;
       }
       await this.ctx.storage.deleteAlarm();
-      await this.ctx.storage.deleteAll();
+      await this.ctx.storage.delete('state');
     }
 
     async #pass(state: KickState): Promise<void> {

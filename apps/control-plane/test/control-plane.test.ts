@@ -1,12 +1,13 @@
-import { SELF, env } from 'cloudflare:test';
+import { SELF, env, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { CloudflareScopeHost } from '@substrat-run/adapter-cloudflare';
+import { CloudflareScopeHost, kickCoalescerName } from '@substrat-run/adapter-cloudflare';
 import { DEV_ACTOR_HEADER } from '@substrat-run/control-plane-api';
 import { platformActorId, principalId, tenantId } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { mintSession, type OidcEnv } from '@substrat-run/oidc-rp';
 import { d1StaffRoster, listStaff } from '../src/staff-roster.js';
-import worker, { drainKickOf, kickCrossVertical, platformStoreClients, sameDeploymentScope } from '../src/worker.js';
+import worker, { drainKickOf, kickCrossVertical, platformStoreClients, sameDeploymentScope, scopeWokeAtFor } from '../src/worker.js';
+import { SCOPE_WOKE_AT_KEY } from '../src/scope-wake.js';
 
 /**
  * Slice 1's definition of done, as an automated workerd test (first-flow.md §4):
@@ -423,6 +424,29 @@ describe('router kick — /internal/drain-scope', () => {
       const spy = spyNamespace();
       expect(await (await kickRoute({ PLATFORM_DRAIN_KICK: spy.ns }, intentsKick(ulid()))).json()).toMatchObject({ drain: 'not-on-record' });
       expect(spy.asked).toEqual([]);
+    });
+
+    it("#3461: a scope's own wake asking for its intents is remembered past the coalescer's cleanup; a router kick is not", async () => {
+      const scope = producers[1]!;
+      const kicks = { PLATFORM_DRAIN_KICK: (env as unknown as { PLATFORM_DRAIN_KICK: DurableObjectNamespace }).PLATFORM_DRAIN_KICK };
+      const ask = (extra: object) => kickRoute({}, { tenantId: t, scopeId: scope, platformRequests: true, exports: false, ...extra });
+      expect(await (await ask({})).json()).toMatchObject({ drain: expect.any(String) });
+      expect(await scopeWokeAtFor(kicks, t, scope as never)).toBeNull();
+      const before = new Date().toISOString();
+      expect(await (await ask({ source: 'scope' })).json()).toMatchObject({ drain: expect.any(String) });
+      const woke = await scopeWokeAtFor(kicks, t, scope as never);
+      expect(woke !== null && woke >= before).toBe(true);
+      // The window's end with nothing left to run clears the coalescer's own state, and only that.
+      const stub = kicks.PLATFORM_DRAIN_KICK.get(kicks.PLATFORM_DRAIN_KICK.idFromName(kickCoalescerName(t, scope as never)));
+      await runInDurableObject(stub, async (_o, state) => {
+        const prior = await state.storage.get<Record<string, unknown>>('state');
+        await state.storage.put('state', { ...prior, dirty: false, lastStartedAt: 0 });
+        // Ahead, so only the test runs it.
+        await state.storage.setAlarm(Date.now() + 60_000);
+      });
+      expect(await runDurableObjectAlarm(stub)).toBe(true);
+      expect(await runInDurableObject(stub, async (_o, state) => [...(await state.storage.list()).keys()])).toEqual([SCOPE_WOKE_AT_KEY]);
+      expect(await scopeWokeAtFor(kicks, t, scope as never)).toBe(woke);
     });
 
     it("A5: tells an install its tenant's delivery mode, a fork always off, and declines a broker's ask unless the tenant is live", async () => {
