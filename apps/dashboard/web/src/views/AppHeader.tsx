@@ -104,8 +104,8 @@ export function AppHeader({
 
 /**
  * The verdict with its reason on hover and on keyboard focus, tied to it by
- * `aria-describedby` so a screen reader reads the reason too. `Tooltip` from the ui
- * package opens on the pointer only, and a `title` is out of reach of keyboard and touch.
+ * `aria-describedby` so a screen reader reads the reason too. A `title` is out of reach
+ * of keyboard and touch.
  */
 function VerdictReason({ verdict, why, children, path }: { verdict: string; why: string; children: ReactNode; path?: string }) {
   const id = useId();
