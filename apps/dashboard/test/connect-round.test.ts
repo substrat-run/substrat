@@ -88,10 +88,12 @@ describe('connect rounds — telling a dashboard link from a vertical-started ro
   it.each([
     ['unset', { SESSION_SECRET, PLATFORM_SECRET }],
     ['equal to the platform secret', { SESSION_SECRET, CONNECT_STATE_KEY: PLATFORM_SECRET, PLATFORM_SECRET }],
+    ['set with no platform secret to judge it by', { SESSION_SECRET, CONNECT_STATE_KEY }],
   ])('accepts links but no platform rounds when the key is %s', async (_, held) => {
     expect(platformRoundsConfigured(held)).toBe(false);
     expect(await resolveConnectRound(held, await linkToken(), now)).toMatchObject({ kind: 'link' });
     expect(await resolveConnectRound(held, await signConnectState({ connectStateKey: PLATFORM_SECRET }, platformClaim), now)).toBeNull();
+    expect(await resolveConnectRound(held, await platformToken(), now)).toBeNull();
     expect(platformRoundsConfigured(env)).toBe(true);
   });
 

@@ -60,6 +60,19 @@ describe('connect state — the signed half of a platform-minted consent round',
 
   // What both workers read their env through: the key binding alone, never the platform
   // secret in its place, and the platform secret beside it so an equal key is refused.
+  // Every other secret a worker holds is compared, and a worker env without the platform
+  // secret cannot compare at all: it judges no key, so it signs and verifies nothing.
+  it('refuses a key equal to any other secret the worker holds, and judges none without the platform secret', async () => {
+    const env = { CONNECT_STATE_KEY: KEY, PLATFORM_SECRET };
+    expect(connectStateKeyProblem(connectStateKeysOf(env))).toBeNull();
+    for (const name of ['ROUTER_SECRET', 'PUSH_TOKEN_SECRET', 'TENANT_TOKEN_SECRET', 'SERVICE_TOKEN', 'CP_SERVICE_TOKEN', 'SESSION_SECRET']) {
+      expect(connectStateKeyProblem(connectStateKeysOf({ ...env, [name]: KEY })), name).toMatch(/a value of its own/);
+    }
+    const unbound = connectStateKeysOf({ CONNECT_STATE_KEY: KEY });
+    expect(connectStateKeyProblem(unbound)).toMatch(/PLATFORM_SECRET is unbound/);
+    expect(await verifyConnectState(unbound, await signConnectState(KEYS, claim()), Date.now())).toBeNull();
+  });
+
   it('reads a worker env as its key, with nothing standing in for an unset one', async () => {
     const fromPlatform = await signConnectState({ connectStateKey: PLATFORM_SECRET }, claim());
     for (const env of [{ PLATFORM_SECRET }, { CONNECT_STATE_KEY: PLATFORM_SECRET, PLATFORM_SECRET }]) {

@@ -105,7 +105,7 @@ The env file holds one canonical key; the tool sets it under each worker's own n
 | Env file key | control-plane | dashboard | router |
 |---|---|---|---|
 | `SERVICE_TOKEN` | `SERVICE_TOKEN` | `CP_SERVICE_TOKEN` | — |
-| `PLATFORM_SECRET` | `PLATFORM_SECRET` | — | `PLATFORM_SECRET` |
+| `PLATFORM_SECRET` | `PLATFORM_SECRET` | `PLATFORM_SECRET` | `PLATFORM_SECRET` |
 | `ROUTER_SECRET` | `ROUTER_SECRET` | — | `ROUTER_SECRET` |
 | `CONNECT_STATE_KEY` | `CONNECT_STATE_KEY` | `CONNECT_STATE_KEY` | — |
 | `OIDC_ISSUER` | `OIDC_ISSUER` | `OIDC_ISSUER` | — |
@@ -163,7 +163,10 @@ control plane must hold the values (hence they're set here).
 plane) and verified with (the dashboard): in-session rounds, a scope's own rounds and mailed
 connect links alike. Set it on both workers, to the same value, before deploying a release
 that reads it; it is generatable (`generate --keys CONNECT_STATE_KEY`). It must be its own
-value: both workers refuse one equal to `PLATFORM_SECRET`, or shorter than 32 characters.
+value: both workers refuse one equal to another secret they hold, or shorter than 32
+characters, and the dashboard reads its `PLATFORM_SECRET` only to make that comparison
+(unbound, it recognises no consent round). `check` and `push` refuse a key equal to any other
+value in the file.
 Unset or refused, consent rounds answer "not configured" (503) and nothing else changes. It
 is never given to a pushed vertical: the uploader refuses to inject it and the deploy check
 refuses a vertical declaring a binding of that name. Rotating it ends every round in

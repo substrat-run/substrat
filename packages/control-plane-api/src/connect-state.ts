@@ -56,27 +56,55 @@ export const CONNECT_STATE_KEY_NAME = 'CONNECT_STATE_KEY';
 export const CONNECT_STATE_KEY_MIN_LENGTH = 32;
 
 /**
- * What a deployment holds for the state: its dedicated key, and the platform secret, which
- * is read only to refuse a key set to the same value. Passed as one object so that no caller
- * can hand the platform secret in where the key belongs: a bare string does not compile.
+ * What a deployment holds for the state: its dedicated key, and the other secrets it holds,
+ * which are read only to refuse a key set to the same value as one of them. Passed as one
+ * object so that no caller can hand another secret in where the key belongs: a bare string
+ * does not compile.
  */
 export interface ConnectStateKeys {
   connectStateKey?: string | undefined;
+  /** The platform secret. With `requirePlatformSecret`, its absence refuses the key. */
   platformSecret?: string | undefined;
+  /** Every other secret this deployment holds; the key must equal none of them. */
+  otherSecrets?: readonly (string | undefined)[];
+  /**
+   * Set when read from a worker's env: a deployment that cannot compare the key with the
+   * platform secret cannot judge it, so it signs and verifies nothing.
+   */
+  requirePlatformSecret?: boolean;
 }
 
+/** The other secret bindings a platform worker may hold, each compared with the key. */
+const OTHER_SECRET_BINDINGS = [
+  'ROUTER_SECRET',
+  'PUSH_TOKEN_SECRET',
+  'TENANT_TOKEN_SECRET',
+  'SERVICE_TOKEN',
+  'CP_SERVICE_TOKEN',
+  'SESSION_SECRET',
+] as const;
+
+type ConnectStateEnv = { CONNECT_STATE_KEY?: string | undefined; PLATFORM_SECRET?: string | undefined } & {
+  [K in (typeof OTHER_SECRET_BINDINGS)[number]]?: string | undefined;
+};
+
 /**
- * A worker's env, read as what it holds for the state. The one place the two binding names
+ * A worker's env, read as what it holds for the state. The one place the binding names
  * become the keys object, so the control plane and the dashboard cannot read them apart.
  */
-export function connectStateKeysOf(env: { CONNECT_STATE_KEY?: string | undefined; PLATFORM_SECRET?: string | undefined }): ConnectStateKeys {
-  return { connectStateKey: env.CONNECT_STATE_KEY, platformSecret: env.PLATFORM_SECRET };
+export function connectStateKeysOf(env: ConnectStateEnv): ConnectStateKeys {
+  return {
+    connectStateKey: env.CONNECT_STATE_KEY,
+    platformSecret: env.PLATFORM_SECRET,
+    otherSecrets: OTHER_SECRET_BINDINGS.map((name) => env[name]),
+    requirePlatformSecret: true,
+  };
 }
 
 /**
  * Why this deployment cannot sign or verify a state, or `null` when it can. Fails closed: an
- * unset key, a short one and one equal to the platform secret are each refused, never replaced
- * by another secret.
+ * unset key, a short one and one equal to another secret this deployment holds are each
+ * refused, never replaced by another secret.
  */
 export function connectStateKeyProblem(keys: ConnectStateKeys | undefined): string | null {
   const key = keys?.connectStateKey;
@@ -84,7 +112,10 @@ export function connectStateKeyProblem(keys: ConnectStateKeys | undefined): stri
   if (key.length < CONNECT_STATE_KEY_MIN_LENGTH) {
     return `${CONNECT_STATE_KEY_NAME} is shorter than ${CONNECT_STATE_KEY_MIN_LENGTH} characters`;
   }
-  if (keys?.platformSecret && key === keys.platformSecret) {
+  if (keys?.requirePlatformSecret && !keys.platformSecret) {
+    return `${CONNECT_STATE_KEY_NAME} cannot be checked on this deployment: PLATFORM_SECRET is unbound`;
+  }
+  if ([keys?.platformSecret, ...(keys?.otherSecrets ?? [])].some((other) => other && other === key)) {
     return `${CONNECT_STATE_KEY_NAME} must be a value of its own, not another platform secret's`;
   }
   return null;

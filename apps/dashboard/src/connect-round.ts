@@ -54,13 +54,18 @@ export interface ConnectRoundSecrets {
   SESSION_SECRET: string;
   /**
    * The connect-state key, the same value the control plane that mints platform rounds
-   * holds. Unusable (unset, short, or equal to `PLATFORM_SECRET`) ⇒ this deployment
+   * holds. Unusable (unset, short, equal to another secret this worker holds, or with `PLATFORM_SECRET` unbound) ⇒ this deployment
    * recognises none of them, and connect links keep working exactly as before. Fails
    * closed, never open.
    */
   CONNECT_STATE_KEY?: string;
-  /** Read only to refuse a `CONNECT_STATE_KEY` set to the same value. */
+  /**
+   * Read only to refuse a `CONNECT_STATE_KEY` set to the same value; unbound, no platform
+   * round is recognised, since the key cannot be judged.
+   */
   PLATFORM_SECRET?: string;
+  /** Compared with the key too: it must equal no secret this worker holds. */
+  CP_SERVICE_TOKEN?: string;
 }
 
 /**

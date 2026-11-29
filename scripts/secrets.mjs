@@ -467,6 +467,19 @@ function parseEnvText(text) {
 const defaultFile = cmd === 'dev' ? 'secrets/platform.dev.env' : `secrets/platform.${env}.env`;
 const filePath = join(ROOT, flag('file') ?? defaultFile);
 
+/**
+ * Why the file's CONNECT_STATE_KEY cannot be pushed, or `null`. The workers refuse a key that is
+ * short or equal to another secret they hold, but each sees only its own; the file sees every
+ * value, so this refuses a key equal to ANY other key in it, whichever worker holds that one.
+ */
+function connectStateKeyGap(values) {
+  const key = values.CONNECT_STATE_KEY;
+  if (!key) return null; // a blank one is the `required` gate's to report
+  if (key.length < 32) return 'CONNECT_STATE_KEY is shorter than 32 characters';
+  const same = Object.keys(values).filter((k) => k !== 'CONNECT_STATE_KEY' && values[k] === key);
+  return same.length ? `CONNECT_STATE_KEY must be a value of its own, but equals ${same.join(', ')}` : null;
+}
+
 // ── commands ───────────────────────────────────────────────────────────────────
 function resolveForWorker(cfg, values) {
   const set = {}; // { secretName: value }
@@ -520,6 +533,11 @@ function cmdCheck() {
   if (unmapped.length) {
     console.log(`\n· ${unmapped.length} key(s) in the file that nothing reads (typo? belongs in connectors.env?):`);
     for (const k of unmapped) console.log(`    ${k}`);
+  }
+  const keyGap = connectStateKeyGap(values);
+  if (keyGap) {
+    console.error(`\n✗ ${keyGap} — regenerate it: node scripts/secrets.mjs generate --env ${env} --keys CONNECT_STATE_KEY --force`);
+    if (enforcingRequired) process.exit(1);
   }
   if (gaps.length) {
     const out = enforcingRequired ? console.error : console.log;
@@ -605,6 +623,8 @@ async function cmdPush() {
     for (const g of gaps) console.error(`    ${g.worker}: ${g.secretName}  ← ${g.canonical}`);
     fail('fill them, or pass --allow-incomplete to push anyway');
   }
+  const keyGap = connectStateKeyGap(values);
+  if (keyGap && enforcingRequired) fail(`${keyGap} — nothing pushed`);
   // Same discipline for step 2, and for a sharper reason: refusing here costs a retry,
   // whereas discovering it after the workers are pushed leaves the platform on the new
   // values and the whole fleet on the old ones — the 2026-08-01 outage exactly.
@@ -875,6 +895,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
 
 export {
   MANIFEST,
+  connectStateKeyGap,
   GENERATABLE,
   STORE_KEY_AUDIENCES,
   STORE_KEY_UPLOADER,
