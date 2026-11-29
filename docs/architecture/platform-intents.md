@@ -298,8 +298,19 @@ the scope asks instead (`packages/adapter-cloudflare/src/scope-wake.ts`):
 The control plane's `SCOPE_WAKE_PHASES` names the phases the scopes own: `platform-requests`,
 `events`, or both. Unset, the default, the pass owns both and nothing changes but the commit's kick.
 A phase the scopes own runs in check mode in the pass: work younger than an hour is left to its
-scope and counted `held`, older work is drained as before and counted `rescued` (a vertical on an
-older adapter, a lost alarm), and each pass logs the counts as `scope-wake-check`. Replacing the
+scope and counted `held`, older work is drained as before and counted `rescued` (a lost alarm, a
+drain that keeps failing), and each pass logs the counts as `scope-wake-check`.
+
+For intents, check mode holds only where holding can delay an intent and never fail an operation
+(#3461). A scope's drain object remembers when the scope's own wake last asked for its intents
+(`source: 'scope'`), and the pass holds an intent only if that ask came after the intent was
+requested. That ask's drain runs every pending intent, and the wake keeps asking while one stays.
+An intent no such ask covers is drained by the pass as before check mode and counted `unwoken`.
+These are mostly verticals on an adapter that does not wake itself, whose intents made outside a
+router-served request would otherwise wait the full hour and fill the scope toward the cap. And
+no hold applies in a scope that already holds half of `MAX_PENDING_PLATFORM_REQUESTS`; those
+intents are counted `crowded`, since `ctx.requestPlatform` refuses at the cap. `unwoken` falling to
+about zero is the evidence that the pass's phase can be replaced. Replacing the
 pass's phase with a safety net over a due index is the next step; until then the walk still reads
 every scope, so the idle cost falls only when that lands.
 

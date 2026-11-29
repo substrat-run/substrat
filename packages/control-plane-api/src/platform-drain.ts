@@ -27,6 +27,7 @@ import {
   setEntitlementsPayload,
   connectorDispatchPayload,
   CONNECTOR_DISPATCH_KIND_PREFIX,
+  MAX_PENDING_PLATFORM_REQUESTS,
   modelUsageLine,
   MODEL_USAGE_KIND,
   SWEEP_RUNS_KIND,
@@ -187,7 +188,32 @@ export interface PlatformDrainReport {
    * hold, left to their scope's own wake and counted in `pending`, not run. Absent when none were.
    */
   leftToScope?: number;
+  /**
+   * #3461, with `PlatformDrainOptions.scopeWokeAt`: intents run because the scope's own wake had not
+   * asked for a drain since they were requested (an older adapter that never wakes itself, or a
+   * kick that was lost). Young or old, they are the pass's, as before check mode. Absent when none.
+   */
+  unwoken?: number;
+  /**
+   * #3461: intents older than the hold that the scope's own wake had been told of, and that were
+   * still pending: the wake missed them, so the pass ran them. What check mode is watching for.
+   */
+  overdue?: number;
+  /**
+   * #3461: young intents the hold would have left to the scope, run instead because the scope
+   * already holds {@link PLATFORM_REQUEST_HOLD_CEILING} pending or more. Absent when none were.
+   */
+  crowded?: number;
 }
+
+/**
+ * #3461: a hold never applies in a scope that already holds this many pending intents (half of
+ * `MAX_PENDING_PLATFORM_REQUESTS`). `ctx.requestPlatform` refuses at the cap, so a hold that let a
+ * scope fill up would turn a delivery that waits longer into an operation that fails. Counted over
+ * every pending row the scope lists, routed connector deliveries included, which over-counts the
+ * module room they do not share: the safe side, since it only drains more.
+ */
+export const PLATFORM_REQUEST_HOLD_CEILING = MAX_PENDING_PLATFORM_REQUESTS / 2;
 
 /** How many stored ids an `unsettleable` report names; `count` stays exact. */
 export const UNSETTLEABLE_IDS = 10;
@@ -252,6 +278,17 @@ export interface PlatformDrainOptions {
    * come. Unset: every pending intent is run.
    */
   holdFrom?: string;
+  /**
+   * #3461: when this scope's own wake last asked the control plane to drain its intents (an ISO
+   * instant), or null when it never has. With `holdFrom`, an intent is held only if it was
+   * requested at or before that ask: the drain the wake asked for runs every pending intent, so the
+   * wake has seen it and keeps asking while it stays. One that is newer, or in a scope whose wake
+   * never asked (an adapter that does not wake itself), is run here and counted `unwoken`. Asked at
+   * most once per drain, and only when the listing has an intent to classify. Absent, `holdFrom`
+   * holds every young intent, as it did before. Whichever way, a scope at
+   * {@link PLATFORM_REQUEST_HOLD_CEILING} is never held.
+   */
+  scopeWokeAt?: () => Promise<string | null>;
   /**
    * The handler for a kind `handlers` has no entry for (a vertical-defined provider's
    * `connector:<namespace>.<name>`). Asked only when the record has none; absent, or answering
@@ -414,6 +451,10 @@ export async function drainScopePlatformRequests(
   const tried = new Set<string>(opts?.skip ?? []);
   const primary = isPrimaryScope(ctx.scope);
   let report: PlatformDrainReport | undefined;
+  // #3461: the scope's own wake's last ask, read once per drain and only when an intent needs it.
+  let woke: Promise<string | null> | undefined;
+  const scopeWokeAt = opts?.scopeWokeAt;
+  const wokeAt = scopeWokeAt ? () => (woke ??= scopeWokeAt().catch(() => null)) : undefined;
   // The work for one intent: dispatch it, and settle what its handler decided.
   const drainOne = async (request: PlatformRequestEntry, report: PlatformDrainReport): Promise<void> => {
     // A row whose identity did not decode has no kind to dispatch on; its id parses (above).
@@ -547,12 +588,9 @@ export async function drainScopePlatformRequests(
     const unsettleable = listed.filter((e) => isUndecodablePlatformRequest(e) && !platformRequestId.safeParse(e.id).success);
     const untried = listed.filter((e) => !unsettleable.includes(e) && !(e.id !== null && tried.has(e.id)));
     // K-69: what the scope's own wake will drain. A row that did not decode is never held: it is
-    // refused below, and its `requestedAt` cannot be trusted to say how old it is.
-    const leftToScope =
-      opts?.holdFrom === undefined
-        ? []
-        : untried.filter((e) => !isUndecodablePlatformRequest(e) && e.decodeError === undefined && e.requestedAt >= opts.holdFrom!);
-    const pending = untried.filter((e) => !leftToScope.includes(e));
+    // refused below, and its `requestedAt` cannot be trusted to say how old it is. Every round
+    // holds; only the first listing is counted, since a later one lists the same rows again.
+    const first = report === undefined;
     const reported = unsettleable.length
       ? { unsettleable: { count: unsettleable.length, ids: unsettleable.slice(0, UNSETTLEABLE_IDS).map((e) => e.id) } }
       : {};
@@ -564,15 +602,21 @@ export async function drainScopePlatformRequests(
       }
       report = { drained: 0, done: 0, failed: 0, pending: 0, ...reported };
     } else {
-      // Counted on the first listing only: a later round's are the ones it already counted, or new.
-      leftToScope.length = 0;
       // The newest listing's count: an unsettleable row stays until an operator repairs it.
       delete report.unsettleable;
       Object.assign(report, reported);
     }
-    if (leftToScope.length > 0) {
-      report.pending += leftToScope.length;
-      report.leftToScope = leftToScope.length;
+    const hold = opts?.holdFrom !== undefined ? await holdOf(listed, untried, opts.holdFrom, wokeAt) : null;
+    const leftToScope = hold?.leftToScope ?? [];
+    const pending = untried.filter((e) => !leftToScope.includes(e));
+    if (first && hold) {
+      if (leftToScope.length > 0) {
+        report.pending += leftToScope.length;
+        report.leftToScope = leftToScope.length;
+      }
+      if (hold.unwoken) report.unwoken = hold.unwoken;
+      if (hold.overdue) report.overdue = hold.overdue;
+      if (hold.crowded) report.crowded = hold.crowded;
     }
     if (pending.length === 0) break;
     const settledBefore = report.done + report.failed;
@@ -600,6 +644,37 @@ export async function drainScopePlatformRequests(
     }
   }
   return report!;
+}
+
+/**
+ * K-69 check mode, made safe (#3461): which of a listing's untried intents the drain leaves to the
+ * scope's own wake, and how it classified the rest. The hold can only delay an intent, never fail
+ * an operation, because it applies only where the scope drives its own drain (`scopeWokeAt`) and
+ * never where the scope is near the cap (`PLATFORM_REQUEST_HOLD_CEILING`).
+ */
+async function holdOf(
+  listed: readonly PlatformRequestEntry[],
+  untried: readonly PlatformRequestEntry[],
+  holdFrom: string,
+  scopeWokeAt: PlatformDrainOptions['scopeWokeAt'],
+): Promise<{ leftToScope: PlatformRequestEntry[]; unwoken: number; overdue: number; crowded: number }> {
+  const decoded = untried.filter((e): e is PlatformRequest => !isUndecodablePlatformRequest(e) && e.decodeError === undefined);
+  const out = { leftToScope: [] as PlatformRequestEntry[], unwoken: 0, overdue: 0, crowded: 0 };
+  if (decoded.length === 0) return out;
+  // A reader that fails is read as "never asked": the intent is run, which is the safe side.
+  const wokeAt = scopeWokeAt ? await scopeWokeAt().catch(() => null) : undefined;
+  // Every pending row counts toward the cap, whatever this drain has tried or will.
+
+  const crowded = listed.length >= PLATFORM_REQUEST_HOLD_CEILING;
+  for (const e of decoded) {
+    if (wokeAt !== undefined && (wokeAt === null || e.requestedAt > wokeAt)) out.unwoken++;
+    else if (e.requestedAt < holdFrom) out.overdue++;
+    else if (crowded) out.crowded++;
+    else out.leftToScope.push(e);
+  }
+  // Without a reader nothing says the scope wakes itself, so an old intent is just old.
+  if (wokeAt === undefined) out.overdue = 0;
+  return out;
 }
 
 /**

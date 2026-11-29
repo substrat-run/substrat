@@ -13,8 +13,17 @@
  *   stays, and its per-scope drain object (`PlatformDrainKickDO`) drains the phase;
  * - the pass's phase runs in check mode: work younger than `SCOPE_WAKE_CHECK_GRACE_MS` is left to
  *   its scope and counted `held`; older work is drained here as before and counted `rescued`, since
- *   that scope's wake did not come (a vertical on an older adapter, a lost alarm). What the check
+ *   that scope's wake did not come (a lost alarm, a drain that keeps failing). What the check
  *   found is the `scope-wake-check` log line of every pass.
+ *
+ * #3461: an intent is held only where the hold can delay it and never fail an operation. That is,
+ * where the scope's own wake has asked for a drain since the intent was requested (its drain object
+ * remembers the ask, `SCOPE_WAKE_KICK`): that drain runs every pending intent, and the wake keeps
+ * asking while one stays. An intent no such ask covers (a vertical on an adapter that does not wake
+ * itself, whose intents made outside a router-served request wait for the pass) is drained here as
+ * before check mode, and counted `unwoken`. And never in a scope already holding half the pending
+ * cap (`PLATFORM_REQUEST_HOLD_CEILING`), counted `crowded`: `ctx.requestPlatform` refuses at the
+ * cap, and a hold must not be what fills it.
  *
  * The pass's walk is unchanged in this phase: replacing it with the safety net's query over a due
  * index is the next PR, once the `rescued` counts have been watched.
@@ -32,6 +41,16 @@ export interface ScopeWakePhases {
  * the most (its back-off's cap), so an hour is several missed looks, not one slow one.
  */
 export const SCOPE_WAKE_CHECK_GRACE_MS = 60 * 60_000;
+
+/**
+ * #3461: the name the drain route adds to a kick's wants when the kick is a scope's own wake asking
+ * for its intents (`source: 'scope'`). The scope's drain object stores when, under
+ * {@link SCOPE_WOKE_AT_KEY}, and runs the kick as it runs any other.
+ */
+export const SCOPE_WAKE_KICK = 'scope-wake';
+
+/** #3461: the storage key of the scope's drain object that holds its wake's last ask (ISO 8601). */
+export const SCOPE_WOKE_AT_KEY = 'scope-woke-at';
 
 /** Events one kicked lake drain ships for a scope; a full batch runs again at the window's end. */
 export const SCOPE_WAKE_EVENT_BATCH = 200;
@@ -75,27 +94,53 @@ export interface IntentCheckTally {
   /** Scopes with intents younger than the grace, left to their own wake. */
   held: number;
   heldIntents: number;
-  /** Scopes whose older intents the pass ran, because their wake did not. */
+  /**
+   * Scopes whose wake had asked about an intent and still left it pending past the grace, so the
+   * pass ran it (#3461: before, any intent the pass ran, which mostly counted older adapters).
+   */
   rescued: number;
   rescuedIntents: number;
+  /**
+   * #3461: scopes with intents no ask of their own wake covered, run by the pass as before check
+   * mode. Mostly verticals on an adapter that does not wake itself: what has to reach about zero
+   * before the pass's walk can go.
+   */
+  unwoken: number;
+  unwokenIntents: number;
+  /** #3461: scopes near the pending cap, whose young intents the pass ran instead of holding. */
+  crowded: number;
+  crowdedIntents: number;
+}
+
+/** The parts of a scope's drain report the tally reads (`PlatformDrainReport` in control-plane-api). */
+export interface IntentCheckReport {
+  leftToScope?: number;
+  overdue?: number;
+  unwoken?: number;
+  crowded?: number;
 }
 
 /** A counter the pass's intent drain adds each scope's answer to. */
-export function intentCheckTally(): IntentCheckTally & { add(r: { drained: number; leftToScope?: number }): void } {
+export function intentCheckTally(): IntentCheckTally & { add(r: IntentCheckReport): void } {
   const tally = {
     held: 0,
     heldIntents: 0,
     rescued: 0,
     rescuedIntents: 0,
-    add(r: { drained: number; leftToScope?: number }) {
-      if (r.leftToScope) {
-        tally.held += 1;
-        tally.heldIntents += r.leftToScope;
-      }
-      if (r.drained > 0) {
-        tally.rescued += 1;
-        tally.rescuedIntents += r.drained;
-      }
+    unwoken: 0,
+    unwokenIntents: 0,
+    crowded: 0,
+    crowdedIntents: 0,
+    add(r: IntentCheckReport) {
+      const count = (n: number | undefined, scopes: 'held' | 'rescued' | 'unwoken' | 'crowded') => {
+        if (!n) return;
+        tally[scopes] += 1;
+        tally[`${scopes}Intents`] += n;
+      };
+      count(r.leftToScope, 'held');
+      count(r.overdue, 'rescued');
+      count(r.unwoken, 'unwoken');
+      count(r.crowded, 'crowded');
     },
   };
   return tally;
@@ -113,7 +158,18 @@ export function scopeWakeCheckLogOf(
   if (!intents && !events) return null;
   return {
     ...(intents
-      ? { platformRequests: { held: intents.held, heldIntents: intents.heldIntents, rescued: intents.rescued, rescuedIntents: intents.rescuedIntents } }
+      ? {
+          platformRequests: {
+            held: intents.held,
+            heldIntents: intents.heldIntents,
+            rescued: intents.rescued,
+            rescuedIntents: intents.rescuedIntents,
+            unwoken: intents.unwoken,
+            unwokenIntents: intents.unwokenIntents,
+            crowded: intents.crowded,
+            crowdedIntents: intents.crowdedIntents,
+          },
+        }
       : {}),
     ...(events ? { events } : {}),
   };
