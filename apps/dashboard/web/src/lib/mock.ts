@@ -555,6 +555,9 @@ export const MOCK_APPS: AppRow[] = [
   { id: '3', app_scope_id: '01J2Q8Z3V9K4W7X2M5N6P7FIEL', vertical_slug: 'workorder', name: 'Acme Field Ops', status: 'provisioning', hostname: null, created_by: 'dana@acme.com', created_at: ago(20e3) },
   { id: '4', app_scope_id: '01J2Q8Z3V9K4W7X2M5N6P7FINA', vertical_slug: 'invoicing', name: 'Acme Finance', status: 'failed', hostname: null, created_by: 'dana@acme.com', created_at: ago(3 * 86400e3) },
   { id: '5', app_scope_id: '01J2Q8Z3V9K4W7X2M5N6P7SUPP', vertical_slug: 'ticket0', name: 'Acme Support', status: 'active', hostname: 'acme-support.substrat.run', created_by: 'dana@acme.com', created_at: ago(9 * 86400e3) },
+  // The one install of an app this team pushes (`MOCK_DEPLOYMENTS[0]`), so the merged Apps
+  // list (#3530) has an owned app with an install beside the two it has none of.
+  { id: '6', app_scope_id: '01J2Q8Z3V9K4W7X2M5N6P7HELP', vertical_slug: 'acme/helpdesk', name: 'Helpdesk', status: 'active', hostname: 'helpdesk-acme.substrat.run', created_by: 'dana@acme.com', created_at: ago(6 * 86400e3) },
 ];
 
 /**

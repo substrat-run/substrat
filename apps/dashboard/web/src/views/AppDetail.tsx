@@ -8,8 +8,8 @@ import { readOwnerSeat } from '../lib/owner-seat';
 import { signInSetupFromViews } from '../lib/sign-in-setup';
 import { verticalMeta, APP_TABS, MOCK_SIGN_IN_ENV, MOCK_SCOPE_TABLES, MOCK_SCOPE_TABLE_PAGES, MOCK_APP_ENV, MOCK_APP_SCOPES } from '../lib/demo';
 import { MOCK_TIMELINE_TARGETS } from '../lib/mock-timeline';
-import { DEV_MOCK, MOCK_APP_HOSTNAMES, MOCK_APP_MODEL, MOCK_APP_PERMISSIONS, MOCK_DEPLOYMENTS, MOCK_SNAPSHOTS } from '../lib/mock';
-import { MOCK_APP_DEPLOYMENTS } from '../lib/mock-deployments';
+import { DEV_MOCK, MOCK_INSTALLED_APP_SCOPE, MOCK_APP_HOSTNAMES, MOCK_APP_MODEL, MOCK_APP_PERMISSIONS, MOCK_DEPLOYMENTS, MOCK_SNAPSHOTS } from '../lib/mock';
+import { MOCK_APP_DEPLOYMENTS, MOCK_INSTALLED_APP_DEPLOYMENTS } from '../lib/mock-deployments';
 import { updatePlacement } from '../lib/release-ledger';
 import { renderModelHtml } from '@substrat-run/model-view';
 import { oidcCallbackUrl } from '@substrat-run/contracts';
@@ -26,6 +26,7 @@ import { AppEdges } from './AppEdges';
 import { AppSchedulesCard } from './AppSchedulesCard';
 import { AppDeadLetters } from './AppDeadLetters';
 import { AppHeader } from './AppHeader';
+import { OwnerPanels } from './Verticals';
 import { EntityTimeline } from './EventHistory';
 import { RequestSlideOver } from './RequestSlideOver';
 import { closeRecordInUrl, closeRequestInUrl, useRecordInUrl, useRequestInUrl } from '../lib/request-url';
@@ -134,6 +135,9 @@ export function AppDetail({
   teamApps = [],
   canRestore,
   canManageApp,
+  ownedVertical,
+  promoting = false,
+  onPromote,
 }: {
   /** The team the tab is on — hostname calls name it in their URL (#2170). */
   teamId: string;
@@ -149,6 +153,15 @@ export function AppDetail({
   canRestore: boolean;
   /** Whether to draw version changes and Back out; the server checks dashboard:provision-app. */
   canManageApp: boolean;
+  /**
+   * The vertical this install runs, when this team pushes it (#3530): its owner sees the
+   * app's versions and promotes them from the Deployments tab. Absent for an install of
+   * somebody else's listed app, whose page carries nothing of the publisher's.
+   */
+  ownedVertical?: Deployment;
+  promoting?: boolean;
+  /** Promote a version of this app to prod — the checkpointed promote the app page has always made. */
+  onPromote?: (versionId: string) => Promise<void>;
 }) {
   const meta = verticalMeta(app.vertical_slug);
   const statusKind = app.status === 'provisioning' ? 'info' : app.status === 'failed' ? 'danger' : 'success';
@@ -229,7 +242,7 @@ export function AppDetail({
           canRestore={canRestore}
         />
       )}
-      {main === 'deployments' && <Deployments teamId={teamId} app={app} canManageApp={canManageApp} />}
+      {main === 'deployments' && <Deployments teamId={teamId} app={app} canManageApp={canManageApp} ownedVertical={ownedVertical} promoting={promoting} onPromote={onPromote} />}
       {main === 'settings' && (
         <Settings
           teamId={teamId}
@@ -740,7 +753,33 @@ function Timeline({ items }: { items: Array<{ dot: TimelineDot; body: React.Reac
 /** Versions read while looking for the newest admitted push, before the look is given up. */
 const ADMITTED_SEARCH_CAP = 200;
 
-export function Deployments({ teamId, app, canManageApp }: { teamId: string; app: AppRow; canManageApp: boolean }) {
+/**
+ * One install's Deployments tab. Two readers, decided by whether the team pushes the app
+ * (D-83 step 1, #3530):
+ *
+ * - **The owner** sees the app's versions and promotes them here — the table, the go-live
+ *   history, previews, issues and failures that were the Verticals page — beside what this
+ *   install runs and the Update that moves it.
+ * - **A team that installed somebody else's listed app** sees its own install: what it runs,
+ *   the update its publisher has put in production, its backout and its schema history.
+ *   Nothing of the publisher's: no version list, no admission, no channel, and no "a newer
+ *   version is waiting for prod" — which is a fact about the publisher's pushes.
+ */
+export function Deployments({
+  teamId,
+  app,
+  canManageApp,
+  ownedVertical,
+  promoting = false,
+  onPromote,
+}: {
+  teamId: string;
+  app: AppRow;
+  canManageApp: boolean;
+  ownedVertical?: Deployment;
+  promoting?: boolean;
+  onPromote?: (versionId: string) => Promise<void>;
+}) {
   const [dep, setDep] = useState<AppDeployments | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [nonce, setNonce] = useState(0);
@@ -764,7 +803,7 @@ export function Deployments({ teamId, app, canManageApp }: { teamId: string; app
   const [bookmarks, setBookmarks] = useState<MigrationBookmark[]>([]);
   useEffect(() => {
     if (DEV_MOCK) {
-      setDep(MOCK_APP_DEPLOYMENTS);
+      setDep(app.app_scope_id === MOCK_INSTALLED_APP_SCOPE ? MOCK_INSTALLED_APP_DEPLOYMENTS : MOCK_APP_DEPLOYMENTS);
       return;
     }
     let live = true;
@@ -808,7 +847,8 @@ export function Deployments({ teamId, app, canManageApp }: { teamId: string; app
   // and the first page can hold only pending or rejected pushes. Keep walking older pages
   // until one is found, the history ends, or the cap is hit — the answer must come from
   // complete data, or the card must say it does not have it (#1782 review).
-  const lookingForAdmitted = !DEV_MOCK && !!dep && !!dep.nextCursor && !dep.versions.some((v) => v.admission === 'admitted') && !searchGaveUp;
+  // Only the owner asks it: an install of somebody else's app is shown nothing of their pushes.
+  const lookingForAdmitted = !DEV_MOCK && !!dep && dep.owned && !!dep.nextCursor && !dep.versions.some((v) => v.admission === 'admitted') && !searchGaveUp;
   useEffect(() => {
     if (!lookingForAdmitted || loadingOlder || !dep) return;
     if (dep.versions.length >= ADMITTED_SEARCH_CAP) {
@@ -837,13 +877,21 @@ export function Deployments({ teamId, app, canManageApp }: { teamId: string; app
   // Owned + private ⇒ prod promotion is self-serve (Verticals page); listed hands prod
   // back to staff, and someone else's vertical was never this team's to promote.
   const selfServe = !!dep.owned && !dep.listed;
+  // The app's own team, whatever its listing: it sees the versions. Anyone else sees its install.
+  const owner = !!dep.owned;
+  const canPromote = selfServe && canManageApp && !!onPromote;
+  const promote = async (versionId: string) => {
+    if (!onPromote) return;
+    await onPromote(versionId);
+    setNonce((n) => n + 1); // re-read: the channel moved, and so may the offered update
+  };
   // The stuck state this tab must not leave unexplained: the newest admitted version
   // isn't what prod points at, so no update can be offered until someone promotes it.
   const newestAdmitted = dep.versions.find((v) => v.admission === 'admitted');
   // Newest-first pages: the first admitted one found IS the newest. Not found and more
   // history unread is "not known", never "there is none".
   const admittedKnown = !!newestAdmitted || !dep.nextCursor;
-  const awaitingPromotion = !updateAvailable && !!newestAdmitted && newestAdmitted.id !== prod?.versionId;
+  const awaitingPromotion = owner && !updateAvailable && !!newestAdmitted && newestAdmitted.id !== prod?.versionId;
   // Prod was promoted but its in-place serve failed (#321): the channel points at a version
   // the scopes are NOT running. Surface it — this is exactly the silent state the field
   // report spent a migration-journal diff to uncover.
@@ -861,7 +909,7 @@ export function Deployments({ teamId, app, canManageApp }: { teamId: string; app
   const unknown: string | null =
     updateIn === 'bar'
       ? 'An update is available, but prod’s version is older than the releases loaded here, so it cannot be compared. Use “Update to latest” above.'
-      : target === null && !updateAvailable && !admittedKnown
+      : owner && target === null && !updateAvailable && !admittedKnown
         ? searchGaveUp
           ? 'Could not check whether a newer version is waiting for prod.'
           : 'Checking for a newer version…'
@@ -1000,10 +1048,12 @@ export function Deployments({ teamId, app, canManageApp }: { teamId: string; app
               {canManageApp && <Button size="sm" onClick={doUpdate} disabled={updating}>{updating ? 'Updating…' : 'Update this app'}</Button>}
             </div>
           ) : target?.state === 'unpromoted' ? (
-            // Promoting is a fleet move with its own permission and migration review, which
-            // lives on Verticals; this tab links there rather than growing a second one.
-            selfServe ? (
-              <Button size="sm" variant="secondary" onClick={() => navigate('/verticals')}>Promote on Verticals</Button>
+            // Promoting is a fleet move with its own permission and migration review: the same
+            // checkpointed promote the app's versions table makes, so there is one, not two.
+            canPromote && newestAdmitted ? (
+              <Button size="sm" variant="secondary" disabled={promoting} onClick={() => void promote(newestAdmitted.id)}>Promote to prod</Button>
+            ) : selfServe ? (
+              <span style={{ fontSize: 12, color: 'var(--text-tertiary)' }}>a member of the team promotes it to prod</span>
             ) : (
               <span style={{ fontSize: 12, color: 'var(--text-tertiary)' }}>the Substrat team promotes it to prod</span>
             )
@@ -1017,7 +1067,7 @@ export function Deployments({ teamId, app, canManageApp }: { teamId: string; app
             <b>prod</b> was promoted to <MonoTag>{promotedVersion?.version ?? prod!.versionId}</MonoTag> but its in-place
             serve failed — your app still runs <MonoTag>{servingVersion?.version ?? prod!.servingVersionId}</MonoTag>.
             {selfServe ? (
-              <> Re-promote on <a href="/verticals" onClick={(e) => { e.preventDefault(); navigate('/verticals'); }} style={{ color: 'var(--text-brand)' }}>Verticals →</a> to retry the serve.</>
+              <> Re-promote it from <a href={teamPath(verticalPath(dep.slug))} onClick={(e) => { e.preventDefault(); navigate(verticalPath(dep.slug)); }} style={{ color: 'var(--text-brand)' }}>the app’s versions →</a> to retry the serve.</>
             ) : (
               <> The Substrat team can re-promote it to retry.</>
             )}
@@ -1044,21 +1094,28 @@ export function Deployments({ teamId, app, canManageApp }: { teamId: string; app
       })()}
       <HonestyBanner>
         {selfServe ? (
-          <>Read live from the registry. “Running” is the version the router serves for this app. To ship a newer one, promote it to <b>prod</b> on the <a href="/verticals" onClick={(e) => { e.preventDefault(); navigate('/verticals'); }} style={{ color: 'inherit' }}>Verticals page</a>, then update here.</>
+          <>Read live from the registry. “Running” is the version the router serves for this app. To ship a newer one, promote it to <b>prod</b> in the versions below, then update here.</>
+        ) : owner ? (
+          <>Read live from the registry. “Running” is the version the router serves for this app. The Substrat team promotes versions of a listed app to prod; updating here moves this app to the current prod version.</>
         ) : (
-          <>Read live from the registry. “Running” is the version the router serves for this app. The Substrat team promotes versions to prod; updating here moves this app to the current prod version.</>
+          <>“Running” is the version the router serves for this app. Its publisher decides which version is in production; updating here moves this app to it.</>
         )}
       </HonestyBanner>
-      <div className="t-stack" style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1.2fr) minmax(0, 1fr)', gap: 16, alignItems: 'start' }}>
-        <ReleasesCard ledger={ledger} onPick={pickVersion} />
+      {owner ? (
+        <div className="t-stack" style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1.2fr) minmax(0, 1fr)', gap: 16, alignItems: 'start' }}>
+          <ReleasesCard ledger={ledger} onPick={pickVersion} />
+          <SchemaHistoryCard teamId={teamId} app={app} />
+        </div>
+      ) : (
+        // An install's own history is its schema's; the release list is the publisher's.
         <SchemaHistoryCard teamId={teamId} app={app} />
-      </div>
-      {dep.versions.length === 0 ? (
+      )}
+      {!owner ? null : dep.versions.length === 0 ? (
         <div style={{ ...card, padding: 20, fontSize: 13, color: 'var(--text-tertiary)' }}>No versions pushed to the registry yet.</div>
       ) : (
         <div style={{ ...card, overflow: 'hidden' }}>
           <div className="m-hide" style={{ display: 'grid', gridTemplateColumns: COLS, alignItems: 'center', height: 36, padding: '0 16px', fontSize: 11, fontWeight: 500, letterSpacing: '0.06em', textTransform: 'uppercase', color: 'var(--text-tertiary)', borderBottom: '1px solid var(--border-subtle)' }}>
-            <span>Version</span><span>Admission</span><span>Channels</span><span>Pushed</span><span style={{ textAlign: 'right' }}>Bind</span>
+            <span>Version</span><span>Admission</span><span>Channels</span><span>Pushed</span><span style={{ textAlign: 'right' }}>{canPromote ? 'Promote · Bind' : 'Bind'}</span>
           </div>
           {dep.versions.map((v, i) => {
             const chans = channelsOf(v.id);
@@ -1083,6 +1140,11 @@ export function Deployments({ teamId, app, canManageApp }: { teamId: string; app
                   <Button variant="ghost" size="sm" onClick={() => setOpenAssets(openAssets === v.id ? null : v.id)}>
                     {openAssets === v.id ? 'Hide assets' : 'Assets'}
                   </Button>
+                  {/* Promote moves the APP's prod — every install following it — through the same
+                      checkpointed promote as the app's own page; Bind moves this install alone. */}
+                  {canPromote && v.admission === 'admitted' && !chans.includes('prod') ? (
+                    <Button variant="ghost" size="sm" disabled={promoting} onClick={() => void promote(v.id)}>→ prod</Button>
+                  ) : null}
                   {canManageApp && v.admission === 'admitted' && v.id !== dep.boundVersionId ? (
                     <Button variant="ghost" size="sm" disabled={updating} onClick={() => void doBind(v)}>Bind</Button>
                   ) : null}
@@ -1101,9 +1163,27 @@ export function Deployments({ teamId, app, canManageApp }: { teamId: string; app
           )}
         </div>
       )}
+      {owner && ownedVertical && (
+        <>
+          <OwnerPanels teamId={teamId} d={ownedVertical} busy={promoting} onPromote={(versionId) => void promote(versionId)} />
+          <a
+            href={teamPath(verticalPath(dep.slug))}
+            onClick={(e) => {
+              e.preventDefault();
+              navigate(verticalPath(dep.slug));
+            }}
+            style={{ fontSize: 12.5, color: 'var(--text-link)', width: 'fit-content' }}
+          >
+            Every install of this app, and removing it →
+          </a>
+        </>
+      )}
     </div>
   );
 }
+
+/** The app across its installs — the address every link to a vertical has always named. */
+const verticalPath = (slug: string) => `/verticals/${encodeURIComponent(slug)}`;
 
 /** Bytes as a short human size — asset lists are read for scale, not for exact counts. */
 function fileSize(bytes: number): string {

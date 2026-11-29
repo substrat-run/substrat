@@ -3,7 +3,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { requestFailed, requestLoading, requestOk, type RequestState } from '@substrat-run/ui/wa';
 import type { AppRow, CatalogEntry, Deployment, Member } from '../src/lib/api';
-import { Verticals } from '../src/views/Verticals';
+import { OwnApps } from '../src/views/Apps';
 import { Team } from '../src/views/Team';
 import { CreateApp } from '../src/views/CreateApp';
 import { Observability } from '../src/views/Observability';
@@ -18,7 +18,6 @@ import { button } from './wa';
 
 // Every read the views make besides the one under test stays in flight, so nothing else on
 // the page settles into text the assertions could trip on.
-const never = () => new Promise<never>(() => {});
 const domainsRead = vi.hoisted(() => ({ listDomains: vi.fn(), listApps: vi.fn() }));
 vi.mock('../src/lib/api', async (importOriginal) => {
   const pending = new Proxy({}, { get: (_t, key) => (key === 'then' ? undefined : () => new Promise(() => {})) });
@@ -39,11 +38,10 @@ interface PropView {
 
 const VIEWS: PropView[] = [
   {
-    view: 'Verticals',
+    // The Verticals list merged into Apps (#3530); the team's own apps are its section now.
+    view: 'Apps (your own apps)',
     empty: 'Nothing pushed yet',
-    render: (s, onRetry) => (
-      <Verticals teamId="T" deployments={s as RequestState<Deployment[]>} onRetry={onRetry} onPromote={() => {}} onRemove={() => {}} onOpen={() => {}} busy={false} loadGitRepos={never} />
-    ),
+    render: (s, onRetry) => <OwnApps verticals={s as RequestState<Deployment[]>} installs={[]} onRetry={onRetry} onOpen={() => {}} />,
   },
   {
     view: 'Team',

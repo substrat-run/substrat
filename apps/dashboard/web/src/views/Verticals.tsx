@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
-import { Button, Checkbox, Input, RequestView, Select, Skeleton, SkeletonRegion, Table, type RequestState, type TableColumn } from '@substrat-run/ui/wa';
+import { Button, Checkbox, Input, Select, Skeleton, SkeletonRegion, Table, type TableColumn } from '@substrat-run/ui/wa';
 import {
   api,
   connectGithub,
@@ -15,6 +15,7 @@ import {
   type PreviewMode,
   type VerticalPreview,
   type WorkflowPreview,
+  type AppRow,
 } from '../lib/api';
 import { ApiError as TeamApiError } from '../lib/api.generated';
 import { Ic } from '../lib/icons';
@@ -23,18 +24,23 @@ import { Page } from '../components/layout';
 import { relativeTime } from '../lib/format';
 import { TrafficChart } from '../components/TrafficChart';
 import { BoundScopes } from './BoundScopes';
+import { EnvironmentSwitcher } from '../components/EnvironmentSwitcher';
+import { isPlainClick, teamPath } from '../lib/router';
 import { card, CopyButton, OriginTag, Pill, PageTitle, MonoTag, type PillKind } from '../components/ui';
 
 /**
- * Verticals (builder-plane.md Phase 4; formerly "Deployments") — the supply side of the
- * marketplace split. An APP is an installed instance with its own data; a VERTICAL is the
- * software it runs: pushed versions, admission state, channels, and (later) marketplace
- * publishing. This page owns everything vertical-level: the pushed list, channel
- * promotion — every channel of a PRIVATE vertical including prod (rollback = promote an
- * older version; prod of a LISTED vertical stays a staff decision), the prod go-live
- * history, and the ways a vertical comes into existence — the GitHub import + one-click
- * CI scaffold (moved here from Create-app: a repo import produces a pushed VERSION, not
- * a running app) and the CLI push.
+ * The owner's half of an app (builder-plane.md Phase 4; D-83 step 1, #3530). This used to be
+ * a page of its own, Verticals, beside Apps; the two are one object now, the app. What is
+ * here is what only the team that pushes an app sees of it: its pushed versions, their
+ * admission, promotion to `prod` (every channel of a PRIVATE app, prod included — rollback is
+ * promoting an older version; prod of a LISTED app stays a staff decision), the go-live
+ * history, previews, and the ways an app comes from code — the GitHub import with its
+ * one-click CI scaffold, and the CLI push.
+ *
+ * Where it is drawn: the app's page across its installs (`/verticals/<slug>`, which is every
+ * link that named a vertical) and, for an install, that install's Deployments tab. The Apps
+ * list carries the add-from-code section. A team that installed somebody else's listed app
+ * reaches none of it: nothing of a publisher's versions is drawn for an install.
  */
 
 // A Map, not an object literal: an admission named like an Object.prototype key must not find one.
@@ -254,99 +260,6 @@ function ProdHistory({
   );
 }
 
-/** How many version rows a card shows before the "all versions" link expands it. */
-const VERSIONS_PREVIEW = 3;
-
-function VerticalCard({
-  d,
-  busy,
-  onPromote,
-  onRemove,
-  onOpen,
-}: {
-  d: Deployment;
-  busy: boolean;
-  onPromote: (versionId: string, channel: 'prod') => void;
-  onRemove: () => void;
-  onOpen: () => void;
-}) {
-  const prod = d.channels.find((c) => c.channel === 'prod');
-  // The card is a summary: newest few versions, with the full list (and the go-live
-  // history) living on the vertical's detail page — the title and the count both open it.
-  const shown = d.versions.slice(0, VERSIONS_PREVIEW);
-  const hidden = d.versions.length - shown.length;
-  return (
-    <div style={{ display: 'grid', gap: 12 }}>
-      <div style={{ display: 'flex', alignItems: 'baseline', gap: 12, flexWrap: 'wrap' }}>
-        <a
-          href="#"
-          onClick={(e) => {
-            e.preventDefault();
-            onOpen();
-          }}
-          style={{ textDecoration: 'none' }}
-        >
-          <h3 style={{ margin: 0, fontSize: 16, color: 'var(--text-primary)' }}>{d.name}</h3>
-        </a>
-        <MonoTag>{d.displaySlug}</MonoTag>
-        {/* Marketplace visibility (marketplace-publish.md §2): private on push; the
-            staff-reviewed publish action flips it. The request button is a later phase. */}
-        <Pill kind={d.listed ? 'success' : 'neutral'}>{d.listed ? 'Published' : 'Private'}</Pill>
-        <span style={{ marginLeft: 'auto', display: 'flex', alignItems: 'baseline', gap: 12 }}>
-          <span style={{ fontSize: 12, color: 'var(--text-tertiary)' }}>
-            {prod ? (
-              <>
-                prod at <MonoTag>{d.versions.find((v) => v.id === prod.versionId)?.version ?? prod.versionId}</MonoTag>
-              </>
-            ) : (
-              'not in production'
-            )}
-          </span>
-          {/* Removing a PUBLISHED vertical is a staff decision (same split as prod
-              promotion), so the button only renders while it's private. */}
-          {!d.listed && (
-            <Button
-              variant="ghost"
-              size="sm"
-              disabled={busy}
-              onClick={onRemove}
-              style={{ color: 'var(--status-danger-fg)' }}
-            >
-              Remove
-            </Button>
-          )}
-        </span>
-      </div>
-      {d.versions.length === 0 ? (
-        <div style={{ padding: 16, color: 'var(--text-tertiary)', fontSize: 13 }}>
-          No versions yet — <code>substrat push</code> one.
-        </div>
-      ) : (
-        <>
-          <div style={{ ...card, overflow: 'hidden' }}>
-            <Table label={`${d.name} versions`} columns={versionColumns(d, busy, onPromote)} rows={shown} rowKey={(v) => v.id} />
-          </div>
-          <a
-            href="#"
-            onClick={(e) => {
-              e.preventDefault();
-              onOpen();
-            }}
-            style={{ fontSize: 12, color: 'var(--text-tertiary)', width: 'fit-content' }}
-          >
-            {hidden > 0 ? `View all ${d.versions.length} versions →` : 'View details →'}
-          </a>
-        </>
-      )}
-    </div>
-  );
-}
-
-/**
- * A single vertical, full-page (builder-plane.md Phase 4) — the detail the summary card
- * links to. Every pushed version (not just the newest few), the same self-serve channel
- * promotion, and the prod go-live history / rollback that used to be an inline expand.
- */
 /**
  * Previews & environments (#509) — the builder-facing half of `substrat preview`. A
  * non-production environment is not a second channel; it is a scope with data bound to a
@@ -880,24 +793,62 @@ function FailuresPanel({ teamId, d }: { teamId: string; d: Deployment }) {
   );
 }
 
+/**
+ * What the owner of an app sees of it beyond one install's own state: the go-live history
+ * with its rollback, previews, push issues and failed deploys. Drawn on the app's page across
+ * its installs and on an owned install's Deployments tab — the same panels, so the two
+ * cannot drift. Never drawn for an install of somebody else's app.
+ */
+export function OwnerPanels({
+  teamId,
+  d,
+  busy,
+  onPromote,
+}: {
+  teamId: string;
+  d: Deployment;
+  busy: boolean;
+  onPromote: (versionId: string, channel: 'prod') => void;
+}) {
+  return (
+    <>
+      <ProdHistory teamId={teamId} d={d} busy={busy} onPromote={onPromote} />
+      <PreviewsPanel teamId={teamId} d={d} busy={busy} />
+      <IssuesPanel teamId={teamId} d={d} />
+      <FailuresPanel teamId={teamId} d={d} />
+    </>
+  );
+}
+
+/**
+ * The app across its installs (`/verticals/<slug>`), for the team that pushes it. Every
+ * link that named a vertical lands here, on what it always showed — every pushed version,
+ * self-serve promotion, the go-live history, the installs bound to it — now drawn as the
+ * app, in its production environment, with this team's own installs one click away.
+ */
 export function VerticalDetail({
   teamId,
   d,
   deployments,
+  installs,
   busy,
   onPromote,
   onRemove,
   onBack,
+  onOpenInstall,
 }: {
   /** The team the tab is on: every call below names it in its own URL (#2170). */
   teamId: string;
   d: Deployment;
   /** Every vertical this team owns — where a Move can land, and what a rename left behind. */
   deployments: readonly Deployment[];
+  /** This team's installs of the app: its production installs, here. */
+  installs: readonly AppRow[];
   busy: boolean;
   onPromote: (versionId: string, channel: 'prod') => void;
   onRemove: () => void;
   onBack: () => void;
+  onOpenInstall: (scopeId: string) => void;
 }) {
   const prod = d.channels.find((c) => c.channel === 'prod');
   // Bumped when installs are moved or retired: the Releases panel's adoption counts
@@ -917,14 +868,15 @@ export function VerticalDetail({
             }}
             style={{ fontSize: 12.5, color: 'var(--text-tertiary)', width: 'fit-content' }}
           >
-            ← All verticals
+            ← All apps
           </a>
-          <div style={{ display: 'flex', alignItems: 'baseline', gap: 12, flexWrap: 'wrap' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
             <h2 style={{ margin: 0, fontSize: 20 }}>{d.name}</h2>
             <MonoTag>{d.displaySlug}</MonoTag>
             {/* Marketplace visibility (marketplace-publish.md §2): private on push; the
                 staff-reviewed publish action flips it. */}
             <Pill kind={d.listed ? 'success' : 'neutral'}>{d.listed ? 'Published' : 'Private'}</Pill>
+            <EnvironmentSwitcher />
             <span style={{ marginLeft: 'auto', display: 'flex', alignItems: 'baseline', gap: 12 }}>
               <span style={{ fontSize: 12, color: 'var(--text-tertiary)' }}>
                 {prod ? (
@@ -953,6 +905,7 @@ export function VerticalDetail({
               )}
             </span>
           </div>
+          <TeamInstalls installs={installs} onOpen={onOpenInstall} />
         </div>
         {/* Above the versions on purpose: it is what a refused Remove is counting, and a
             vertical with no versions can still back installs (the rename case). */}
@@ -979,11 +932,8 @@ export function VerticalDetail({
                 <Table label="Versions" columns={versionColumns(d, busy, onPromote)} rows={d.versions} rowKey={(v) => v.id} />
               </div>
             </div>
-            <ProdHistory teamId={teamId} d={d} busy={busy} onPromote={onPromote} />
             <ReleasesPanel teamId={teamId} d={d} revision={installsRevision} />
-            <PreviewsPanel teamId={teamId} d={d} busy={busy} />
-            <IssuesPanel teamId={teamId} d={d} />
-            <FailuresPanel teamId={teamId} d={d} />
+            <OwnerPanels teamId={teamId} d={d} busy={busy} onPromote={onPromote} />
           </>
         )}
       </div>
@@ -991,27 +941,44 @@ export function VerticalDetail({
   );
 }
 
-export function Verticals({
-  teamId,
-  deployments,
-  onRetry,
-  onPromote,
-  onRemove,
-  onOpen,
-  busy,
-  loadGitRepos,
-}: {
-  teamId: string;
-  /** A request, not an array (#3244): "Nothing pushed yet" waits for an answer. */
-  deployments: RequestState<Deployment[]>;
-  onRetry: () => void;
-  onPromote: (slug: string, versionId: string, channel: 'prod') => void;
-  onRemove: (slug: string) => void;
-  onOpen: (slug: string) => void;
-  busy: boolean;
-  loadGitRepos: (account?: string) => Promise<GitReposResult>;
-}) {
-  // The repo picked for CI setup — swaps the add-a-vertical section for the scaffold panel.
+/**
+ * This team's installs of the app, each opening its own page with the four tabs. An app
+ * pushed and never installed here says so, rather than leaving the reader to wonder where
+ * its data is.
+ */
+function TeamInstalls({ installs, onOpen }: { installs: readonly AppRow[]; onOpen: (scopeId: string) => void }) {
+  if (installs.length === 0) {
+    return <div style={{ fontSize: 12.5, color: 'var(--text-tertiary)' }}>Not installed in this team yet — create an app from it to give it data and a hostname.</div>;
+  }
+  return (
+    <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 12.5, color: 'var(--text-tertiary)' }}>
+      <span>Installed here:</span>
+      {installs.map((a) => (
+        <a
+          key={a.app_scope_id}
+          href={teamPath(`/apps/${a.app_scope_id}/overview`)}
+          onClick={(e) => {
+            if (!isPlainClick(e)) return;
+            e.preventDefault();
+            onOpen(a.app_scope_id);
+          }}
+          style={{ color: 'var(--text-link)' }}
+        >
+          {a.name}
+          {a.hostname && <span style={{ fontFamily: 'var(--font-mono)', marginLeft: 6, color: 'var(--text-tertiary)' }}>{a.hostname}</span>}
+        </a>
+      ))}
+    </div>
+  );
+}
+
+/**
+ * Where an app comes from code: the GitHub import with its CI scaffold, and the CLI push.
+ * It was the foot of the Verticals page; it is the foot of the Apps list now, beside the
+ * catalog's Create App, since both are how an app comes to exist.
+ */
+export function AddFromCode({ teamId, loadGitRepos }: { teamId: string; loadGitRepos: (account?: string) => Promise<GitReposResult> }) {
+  // The repo picked for CI setup — swaps the import section for the scaffold panel.
   const [repo, setRepo] = useState<{ fullName: string; branch: string; account?: string } | null>(null);
   const [git, setGit] = useState<GitReposResult | null>(null);
   // Which connected GitHub account (namespace) the repo list shows — undefined = default.
@@ -1029,52 +996,18 @@ export function Verticals({
     };
   }, [loadGitRepos, gitAccount]);
 
-  // Sort newest-active first by the most recent version id.
-  const sorted = useMemo(
-    () => (deployments.state === 'ok' ? [...deployments.value].sort((a, b) => (a.versions[0]?.id ?? '') < (b.versions[0]?.id ?? '') ? 1 : -1) : []),
-    [deployments],
-  );
-  const listed = deployments.state === 'ok' && sorted.length > 0;
-
   return (
-    <Page>
-      <PageTitle
-        title="Verticals"
-        subtitle="The software your team builds — every app is an install of a vertical. A private vertical is yours end to end: promote any channel, prod included, and roll back from the go-live history. Marketplace listing — and prod of a listed vertical — is reviewed by the Substrat team."
-      />
-      <RequestView
-        state={deployments}
-        what="this team's verticals"
-        onRetry={onRetry}
-        errorStyle={{ ...card }}
-        skeleton={<VerticalsSkeleton />}
-        empty={
-          <div style={{ padding: '24px 0', color: 'var(--text-tertiary)', fontSize: 13 }}>
-            Nothing pushed yet — import a repository or push from your terminal below.
-          </div>
-        }
-      >
-        {() => (
-          <div style={{ display: 'grid', gap: 28 }}>
-            {sorted.map((d) => (
-              <VerticalCard key={d.slug} d={d} busy={busy} onPromote={(vid, ch) => onPromote(d.slug, vid, ch)} onRemove={() => onRemove(d.slug)} onOpen={() => onOpen(d.slug)} />
-            ))}
-          </div>
-        )}
-      </RequestView>
-
-      <div style={{ marginTop: listed ? 16 : 0, display: 'grid', gap: 12 }}>
-        <h3 style={{ margin: 0, fontSize: 15 }}>Add a vertical</h3>
-        {repo ? (
-          <RepoDeploy teamId={teamId} repo={repo} onBack={() => setRepo(null)} onDone={() => setRepo(null)} />
-        ) : (
-          <div className="t-stack" style={{ display: 'grid', gridTemplateColumns: '1.15fr 1fr', gap: 16, alignItems: 'start' }}>
-            <GitImportCard teamId={teamId} git={git} error={gitError} onPick={setRepo} onSelectAccount={setGitAccount} />
-            <CliPushPanel />
-          </div>
-        )}
-      </div>
-    </Page>
+    <div id="from-code" style={{ display: 'grid', gap: 12 }}>
+      <h3 style={{ margin: 0, fontSize: 15 }}>Add an app from code</h3>
+      {repo ? (
+        <RepoDeploy teamId={teamId} repo={repo} onBack={() => setRepo(null)} onDone={() => setRepo(null)} />
+      ) : (
+        <div className="t-stack" style={{ display: 'grid', gridTemplateColumns: '1.15fr 1fr', gap: 16, alignItems: 'start' }}>
+          <GitImportCard teamId={teamId} git={git} error={gitError} onPick={setRepo} onSelectAccount={setGitAccount} />
+          <CliPushPanel />
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -1107,20 +1040,6 @@ function VersionRowsSkeleton({ rows }: { rows: number }) {
         </div>
       ))}
     </div>
-  );
-}
-
-/** The loading vertical list: two cards laid out as `VerticalCard` draws them (#3244). */
-function VerticalsSkeleton() {
-  return (
-    <SkeletonRegion label="Loading verticals…" style={{ display: 'grid', gap: 28 }}>
-      {[0, 1].map((i) => (
-        <div key={i} style={{ display: 'grid', gap: 12 }}>
-          <VerticalHeadSkeleton title={16} />
-          <VersionRowsSkeleton rows={VERSIONS_PREVIEW} />
-        </div>
-      ))}
-    </SkeletonRegion>
   );
 }
 

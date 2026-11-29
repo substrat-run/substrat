@@ -1,15 +1,16 @@
 import { compareNamed } from '../lib/name-order';
-import { useEffect, useMemo, useState } from 'react';
-import { Button, Input, Segmented, Select, Skeleton as Sk, SkeletonRegion, skeletonPulse } from '@substrat-run/ui/wa';
-import type { AppRow, InstallStep } from '../lib/api';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { Button, Input, RequestView, Segmented, Select, Skeleton as Sk, SkeletonRegion, Table, requestOk, skeletonPulse, type RequestState } from '@substrat-run/ui/wa';
+import type { AppRow, Deployment, InstallStep } from '../lib/api';
+import { uninstalledVerticals } from '../lib/app-objects';
 import { verticalMeta } from '../lib/demo';
 import { relativeTime } from '../lib/format';
 import { Ic } from '../lib/icons';
 import { AppCard, type AppCardData } from '../components/AppCard';
 import { FleetHealth } from './FleetHealth';
 import { Page } from '../components/layout';
-import { PageTitle, card } from '../components/ui';
-import { teamPath } from '../lib/router';
+import { MonoTag, PageTitle, Pill, card } from '../components/ui';
+import { isPlainClick, teamPath } from '../lib/router';
 
 /** A normal install completes in seconds; past this, a `provisioning` row is STUCK (#424). */
 const STALL_AFTER_MS = 2 * 60 * 1000;
@@ -33,11 +34,18 @@ export function toCard(a: AppRow): AppCardData & { scopeId: string } {
 /** `health` is the redesign's fleet table (#1767) and the default; `grid` keeps the cards. */
 type Mode = 'health' | 'grid';
 
+/** No pushed apps: the list with nothing of the team's own to add. */
+const NO_VERTICALS = requestOk<Deployment[]>([]);
+
 /**
- * Overview / My Apps (screens 1d, 1e, 1f). Real data from the worker. Loading →
- * the skeleton (never the empty state: flashing "Create your first app" at someone
- * who HAS apps reads as data loss); empty → the onboarding state; otherwise the
- * grid or list, filtered by search + status.
+ * Apps (screens 1d, 1e, 1f; D-83 step 1, #3530) — the one list of the team's apps. It used to
+ * be two pages, Apps for installs and Verticals for the software the team pushes; an app is
+ * one object now, so both are here: every install (the fleet table or the cards), then the
+ * team's own apps that have no install here yet, then the ways an app comes from code.
+ *
+ * Loading → the skeleton (never the empty state: flashing "Create your first app" at
+ * someone who HAS apps reads as data loss); nothing installed and nothing pushed → the
+ * onboarding state; otherwise the grid or list, filtered by search + status.
  */
 export function Apps({
   teamId,
@@ -51,6 +59,10 @@ export function Apps({
   hasMore,
   loadingMore,
   onLoadMore,
+  verticals = NO_VERTICALS,
+  onRetryVerticals,
+  onOpenVertical,
+  fromCode,
 }: {
   teamId: string;
   apps: AppRow[];
@@ -65,6 +77,13 @@ export function Apps({
   hasMore?: boolean;
   loadingMore?: boolean;
   onLoadMore?: () => void;
+  /** The apps this team pushes — a request (#3244): "nothing of yours" waits for an answer. */
+  verticals?: RequestState<Deployment[]>;
+  onRetryVerticals?: () => void;
+  /** Open one of the team's own apps across its installs (`/verticals/<slug>`). */
+  onOpenVertical?: (slug: string) => void;
+  /** The add-from-code section (repo import, CLI push), drawn at the foot of the list. */
+  fromCode?: ReactNode;
 }) {
   const [mode, setMode] = useState<Mode>('health');
   const [q, setQ] = useState('');
@@ -93,13 +112,41 @@ export function Apps({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- see above
   }, [walking, apps.length]);
 
+  // The team's own apps with no install here. Only answerable over the whole install list.
+  const ownSection = !hasMore && (
+    <OwnApps verticals={verticals} installs={apps} onRetry={onRetryVerticals ?? (() => {})} onOpen={onOpenVertical ?? (() => {})} />
+  );
+
   if (loading) return <AppsSkeleton />;
-  if (apps.length === 0) return <Onboarding onCreate={onCreate} />;
+  if (apps.length === 0) {
+    // Nothing installed is the first run only if nothing is pushed either; until the pushed
+    // list answers it is not known, so the skeleton stays rather than flashing onboarding.
+    if (verticals.state === 'loading') return <AppsSkeleton />;
+    if (verticals.state === 'ok' && verticals.value.length === 0) {
+      return (
+        <>
+          <Onboarding onCreate={onCreate} />
+          {fromCode && <Page>{fromCode}</Page>}
+        </>
+      );
+    }
+    return (
+      <Page style={{ gap: 16 }}>
+        <div style={{ display: 'flex', alignItems: 'flex-end', gap: 16 }}>
+          <PageTitle title="Apps" subtitle="Nothing is installed in this team yet. Your own apps are below — create an app from one to give it data and a hostname." />
+          <div style={{ flex: 1 }} />
+          <span className="apps-create"><Button icon={<Ic name="plus" />} onClick={onCreate}><span className="apps-create-label">Create App</span></Button></span>
+        </div>
+        {ownSection}
+        {fromCode}
+      </Page>
+    );
+  }
 
   return (
     <Page style={{ gap: 16 }}>
       <div style={{ display: 'flex', alignItems: 'flex-end', gap: 16 }}>
-        <PageTitle title="Apps" subtitle={mode === 'health' ? 'Fleet health · one row per app, ordered by name. Open a row for its traffic, schedules and releases.' : 'The tools your team runs — each app is its own isolated scope.'} />
+        <PageTitle title="Apps" subtitle={mode === 'health' ? 'Fleet health · one row per app, ordered by name. Open a row for its traffic, versions and releases, data and settings.' : 'The tools your team runs and builds — each app is its own isolated scope.'} />
         <div style={{ flex: 1 }} />
         <span className="apps-create"><Button icon={<Ic name="plus" />} onClick={onCreate}><span className="apps-create-label">Create App</span></Button></span>
       </div>
@@ -157,7 +204,96 @@ export function Apps({
           </Button>
         </div>
       )}
+
+      {ownSection}
+      {fromCode}
     </Page>
+  );
+}
+
+/**
+ * The team's own apps that are not installed in this team: pushed, with versions and a
+ * promotion history, and no data here. Each opens the app across its installs, which is the
+ * page the Verticals list opened. A team's own app that IS installed here is its install's
+ * row above, and its versions are on that install's Deployments tab.
+ */
+export function OwnApps({
+  verticals,
+  installs,
+  onRetry,
+  onOpen,
+}: {
+  verticals: RequestState<Deployment[]>;
+  installs: readonly AppRow[];
+  onRetry: () => void;
+  onOpen: (slug: string) => void;
+}) {
+  return (
+    <RequestView
+      state={verticals}
+      what="this team's own apps"
+      onRetry={onRetry}
+      errorStyle={{ ...card }}
+      skeleton={<SkeletonRegion label="Loading your apps…"><Sk w="100%" h={88} r={12} /></SkeletonRegion>}
+      empty={
+        <div style={{ padding: '8px 0', color: 'var(--text-tertiary)', fontSize: 13 }}>
+          Nothing pushed yet — import a repository or push from your terminal below.
+        </div>
+      }
+    >
+      {(all) => {
+        const rows = uninstalledVerticals(installs, all);
+        if (rows.length === 0) return null;
+        return (
+          <div style={{ display: 'grid', gap: 8 }}>
+            <h3 style={{ margin: 0, fontSize: 15 }}>Not installed here</h3>
+            <div style={{ fontSize: 12.5, color: 'var(--text-tertiary)' }}>Apps your team pushes that have no install in this team: their versions, promotion and installs elsewhere.</div>
+            <div style={{ ...card, overflow: 'hidden' }}>
+              <Table
+                label="Your apps not installed here"
+                rows={rows}
+                rowKey={(d) => d.slug}
+                columns={[
+                  {
+                    header: 'App',
+                    render: (d) => (
+                      <a
+                        href={teamPath(`/verticals/${encodeURIComponent(d.slug)}`)}
+                        onClick={(e) => {
+                          if (!isPlainClick(e)) return;
+                          e.preventDefault();
+                          onOpen(d.slug);
+                        }}
+                        style={{ fontWeight: 500, color: 'var(--text-primary)' }}
+                      >
+                        {d.name}
+                      </a>
+                    ),
+                  },
+                  { header: 'Slug', render: (d) => <MonoTag>{d.displaySlug}</MonoTag> },
+                  { header: 'Visibility', render: (d) => <Pill kind={d.listed ? 'success' : 'neutral'}>{d.listed ? 'Published' : 'Private'}</Pill> },
+                  {
+                    header: 'Production',
+                    render: (d) => {
+                      const prod = d.channels.find((c) => c.channel === 'prod');
+                      return prod ? (
+                        <MonoTag>{d.versions.find((v) => v.id === prod.versionId)?.version ?? prod.versionId}</MonoTag>
+                      ) : (
+                        <span style={{ color: 'var(--text-tertiary)', fontSize: 12.5 }}>not in production</span>
+                      );
+                    },
+                  },
+                  {
+                    header: 'Last push',
+                    render: (d) => <span style={{ color: 'var(--text-tertiary)', fontSize: 12.5 }}>{d.versions[0] ? relativeTime(d.versions[0].createdAt) : '—'}</span>,
+                  },
+                ]}
+              />
+            </div>
+          </div>
+        );
+      }}
+    </RequestView>
   );
 }
 

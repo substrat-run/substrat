@@ -24,6 +24,20 @@ export const MOCK_APP_DEPLOYMENTS: AppDeployments = {
   nextCursor: null,
 };
 
+/**
+ * The tab's read for `MOCK_INSTALLED_APP_SCOPE` — an install of a listed app another team
+ * publishes. The worker answers it with the publisher's versions; the tab draws none of them
+ * (#3530), only what this install runs and the update its publisher put in production.
+ */
+export const MOCK_INSTALLED_APP_DEPLOYMENTS: AppDeployments = {
+  ...MOCK_APP_DEPLOYMENTS,
+  slug: 'protocol',
+  displaySlug: 'protocol',
+  name: 'Documents',
+  owned: false,
+  listed: true,
+};
+
 /** Prod's moves, newest first: 0.4.0-beta.7 live at 09:36, back to 0.3.0 at 09:42. */
 export const MOCK_PROD_HISTORY: ChannelHistoryEntry[] = [
   { id: '01J2Q8Z3V9K4W7X2M5N6P7H005', versionId: V.v300, fromVersionId: V.v400, actor: 'dana@acme.com', at: '2026-07-23T09:42:00Z' },

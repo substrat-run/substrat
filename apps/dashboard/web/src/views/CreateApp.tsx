@@ -7,7 +7,7 @@ import { ModelSettingPicker } from './ModelSettingPicker';
 import { ENV_OPTS, verticalMeta } from '../lib/demo';
 import { Ic } from '../lib/icons';
 import { slugify } from '../lib/format';
-import { navigate } from '../lib/router';
+import { navigate, teamPath } from '../lib/router';
 import { Page } from '../components/layout';
 import { card, Pill } from '../components/ui';
 
@@ -41,8 +41,9 @@ const TEMPLATE_BLURBS: Record<string, string> = {
  * picks a vertical from the team's live catalog (`GET /api/teams/:teamId/catalog`), grouped **Marketplace**
  * (published) and **Your verticals** (your team's own, private unless published). Step 2
  * configures + creates: `POST /api/teams/:teamId/apps` provisions an instance — your data, your domain.
- * Building a NEW vertical (GitHub import, CLI push) lives on the Verticals page: a repo
- * import produces a pushed version, not a running app, so it isn't a create-app source.
+ * Building a NEW app from code (GitHub import, CLI push) lives at the foot of the Apps list
+ * (it was the Verticals page until #3530): a repo import produces a pushed version, not a
+ * running app, so it isn't a create-app source.
  */
 export function CreateApp({
   catalog,
@@ -122,11 +123,11 @@ function CatalogSkeleton() {
 function VerticalRow({ entry, onPick }: { entry: CatalogEntry; onPick: (s: Source) => void }) {
   const meta = verticalMeta(entry.slug);
   // An owned vertical shows its visibility; a not-yet-promoted one can't be installed
-  // (provisioning would fail without a prod version) — point at the Verticals page instead.
+  // (provisioning would fail without a prod version) — point at its versions instead.
   const subtitle = entry.owned
     ? entry.installable
       ? 'Your vertical'
-      : 'No version in production yet — promote one from Verticals'
+      : 'No version in production yet — promote one from its versions'
     : TEMPLATE_BLURBS[entry.slug] ?? `${meta.label} vertical`;
   return (
     <div style={{ display: 'flex', alignItems: 'center', gap: 10, height: 56, padding: '0 16px', borderBottom: '1px solid var(--border-subtle)' }}>
@@ -211,7 +212,7 @@ function ChooseVertical({
       <div style={{ fontSize: 12.5, color: 'var(--text-tertiary)' }}>
         Every install is your own instance — your data, your domain, upgraded only when you choose.
         Building your own?{' '}
-        <a href="/verticals" onClick={(e) => { e.preventDefault(); navigate('/verticals'); }}>Import a repository or push from the CLI on Verticals →</a>
+        <a href={teamPath('/apps')} onClick={(e) => { e.preventDefault(); navigate('/apps'); }}>Import a repository or push from the CLI on Apps →</a>
       </div>
     </Page>
   );
