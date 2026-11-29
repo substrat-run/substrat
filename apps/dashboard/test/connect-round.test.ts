@@ -3,6 +3,7 @@ import { signConnectState, type ConnectStateClaim } from '@substrat-run/control-
 import { signClaim, CONNECT_LINK_PURPOSE, GITHUB_STATE_PURPOSE, INVITE_TOKEN_PURPOSE } from '../src/signed-token.js';
 import {
   resolveConnectRound,
+  platformRoundsConfigured,
   connectionScopeOf,
   connectReturn,
   type ConnectLinkClaim,
@@ -19,7 +20,8 @@ import {
 describe('connect rounds — telling a dashboard link from a vertical-started round', () => {
   const SESSION_SECRET = 'dashboard-session-secret-32-bytes';
   const PLATFORM_SECRET = 'platform-shared-script-secret-32b';
-  const env = { SESSION_SECRET, PLATFORM_SECRET };
+  const CONNECT_STATE_KEY = 'connect-state-key-of-its-own-32-chars';
+  const env = { SESSION_SECRET, CONNECT_STATE_KEY, PLATFORM_SECRET };
   const now = Date.now();
 
   const linkClaim: ConnectLinkClaim = {
@@ -42,7 +44,7 @@ describe('connect rounds — telling a dashboard link from a vertical-started ro
 
   const linkToken = () => signClaim(SESSION_SECRET, CONNECT_LINK_PURPOSE, linkClaim);
   const platformToken = (over: Partial<ConnectStateClaim> = {}) =>
-    signConnectState(PLATFORM_SECRET, { ...platformClaim, ...over });
+    signConnectState({ connectStateKey: CONNECT_STATE_KEY }, { ...platformClaim, ...over });
 
   it('recognises a dashboard connect link', async () => {
     const round = await resolveConnectRound(env, await linkToken(), now);
@@ -55,22 +57,44 @@ describe('connect rounds — telling a dashboard link from a vertical-started ro
     expect(round?.claim).toMatchObject({ vertical: 'bureau-books', principal: platformClaim.principal });
   });
 
-  // The whole reason the two are separate HMAC families. If either secret could sign for
-  // the other, a vertical holding PLATFORM_SECRET could mint a claim naming the dashboard
-  // scope — and the callback would run the dashboard's consume path against it.
-  it('will not let one secret speak for the other', async () => {
-    expect(await resolveConnectRound({ SESSION_SECRET, PLATFORM_SECRET: SESSION_SECRET }, await platformToken(), now)).toBeNull();
-    expect(
-      await resolveConnectRound({ SESSION_SECRET: PLATFORM_SECRET, PLATFORM_SECRET }, await linkToken(), now),
-    ).toBeNull();
+  // The whole reason the two are separate HMAC families: neither key can sign for the other,
+  // or the callback would run the dashboard's consume path against a claim it never minted.
+  it('will not let one key speak for the other', async () => {
+    expect(await resolveConnectRound({ ...env, CONNECT_STATE_KEY: SESSION_SECRET }, await platformToken(), now)).toBeNull();
+    expect(await resolveConnectRound({ ...env, SESSION_SECRET: CONNECT_STATE_KEY }, await linkToken(), now)).toBeNull();
   });
 
-  // A deployment that has never been given the platform secret is not thereby broken —
-  // it simply recognises no vertical-started rounds. Fails closed, never open.
-  it('accepts links but no platform rounds when PLATFORM_SECRET is unset', async () => {
-    const bare = { SESSION_SECRET };
-    expect(await resolveConnectRound(bare, await linkToken(), now)).toMatchObject({ kind: 'link' });
-    expect(await resolveConnectRound(bare, await platformToken(), now)).toBeNull();
+  // The platform round's key is its own. A state signed with the platform secret, as the
+  // key or in the derivation rounds were minted in before it, verifies here as nothing.
+  it('refuses a platform round signed with the platform secret', async () => {
+    expect(await resolveConnectRound(env, await signConnectState({ connectStateKey: PLATFORM_SECRET }, platformClaim), now)).toBeNull();
+    const enc = new TextEncoder();
+    const body = Buffer.from(JSON.stringify(platformClaim)).toString('base64url');
+    const ikm = await crypto.subtle.importKey('raw', enc.encode(PLATFORM_SECRET), 'HKDF', false, ['deriveKey']);
+    const v1 = await crypto.subtle.deriveKey(
+      { name: 'HKDF', hash: 'SHA-256', salt: enc.encode('substrat-platform'), info: enc.encode('substrat-platform:connect-state:v1') },
+      ikm,
+      { name: 'HMAC', hash: 'SHA-256', length: 256 },
+      false,
+      ['sign'],
+    );
+    const sig = Buffer.from(await crypto.subtle.sign('HMAC', v1, enc.encode(body))).toString('base64url');
+    expect(await resolveConnectRound(env, `${body}.${sig}`, now)).toBeNull();
+  });
+
+  // A deployment without a usable key is not thereby broken — it recognises no
+  // vertical-started rounds, says it is not configured, and its own links keep working.
+  // A key set to the platform secret's value is as good as none. Fails closed, never open.
+  it.each([
+    ['unset', { SESSION_SECRET, PLATFORM_SECRET }],
+    ['equal to the platform secret', { SESSION_SECRET, CONNECT_STATE_KEY: PLATFORM_SECRET, PLATFORM_SECRET }],
+    ['set with no platform secret to judge it by', { SESSION_SECRET, CONNECT_STATE_KEY }],
+  ])('accepts links but no platform rounds when the key is %s', async (_, held) => {
+    expect(platformRoundsConfigured(held)).toBe(false);
+    expect(await resolveConnectRound(held, await linkToken(), now)).toMatchObject({ kind: 'link' });
+    expect(await resolveConnectRound(held, await signConnectState({ connectStateKey: PLATFORM_SECRET }, platformClaim), now)).toBeNull();
+    expect(await resolveConnectRound(held, await platformToken(), now)).toBeNull();
+    expect(platformRoundsConfigured(env)).toBe(true);
   });
 
   it('refuses a token minted for another purpose under the same session secret', async () => {

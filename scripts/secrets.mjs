@@ -82,6 +82,9 @@ const MANIFEST = {
       // makes through it comes back a 503. Deploy this on the control plane BEFORE
       // the dashboard that expects it.
       'TENANT_TOKEN_SECRET',
+      // Signs a provider consent round's state. Without it every consent round answers 503
+      // "not configured"; nothing else changes. Same value on the dashboard, which verifies it.
+      'CONNECT_STATE_KEY',
       // Without it the host falls back to `unconfiguredSecretBox` and every connection
       // upsert rejects — the plane cannot store a provider credential at all.
       'SECRET_BOX_KEY',
@@ -131,6 +134,10 @@ const MANIFEST = {
       // so a compromised push token and a compromised tenant credential stay two
       // separate incidents.
       TENANT_TOKEN_SECRET: 'CP_TENANT_TOKEN_SECRET',
+      // Signs (here) and verifies (the dashboard) a provider consent round's state. One shared
+      // canonical key, because both halves must agree; its own value, never PLATFORM_SECRET's
+      // (both workers refuse an equal one). Never given to a pushed vertical.
+      CONNECT_STATE_KEY: 'CONNECT_STATE_KEY',
       // Seals connection credentials in the directory (#574) — the CP's own box,
       // deliberately NOT the dashboard's key (different stores, independent rotation).
       SECRET_BOX_KEY: 'CP_SECRET_BOX_KEY',
@@ -242,8 +249,10 @@ const MANIFEST = {
       'GITHUB_APP_ID',
       'GITHUB_APP_SLUG',
       'GITHUB_APP_PRIVATE_KEY',
-      // Verifies the connect links a vertical mints (#2448). Without it every one
-      // lands as "not valid", while the dashboard's own links keep working.
+      // Verifies the consent rounds and connect links a vertical starts. Without it each one
+      // lands as "not configured", while the dashboard's own links keep working.
+      'CONNECT_STATE_KEY',
+      // Read only to refuse a CONNECT_STATE_KEY set to the same value.
       'PLATFORM_SECRET',
     ],
     secrets: {
@@ -264,6 +273,7 @@ const MANIFEST = {
       // The control plane's SERVICE_TOKEN, under the dashboard's name for it.
       CP_SERVICE_TOKEN: 'SERVICE_TOKEN',
       PLATFORM_SECRET: 'PLATFORM_SECRET',
+      CONNECT_STATE_KEY: 'CONNECT_STATE_KEY',
       SECRET_BOX_KEY: 'SECRET_BOX_KEY',
       SECRET_BOX_KEY_ID: 'SECRET_BOX_KEY_ID',
       GITHUB_APP_ID: 'GITHUB_APP_ID',
@@ -396,6 +406,7 @@ const GENERATABLE = [
   'BUILDER_SESSION_SECRET',
   'CP_PUSH_TOKEN_SECRET',
   'CP_TENANT_TOKEN_SECRET',
+  'CONNECT_STATE_KEY',
   'SECRET_BOX_KEY', // base64 of 32 bytes (AES-256); the rest are hex
   'CP_SECRET_BOX_KEY', // base64 of 32 bytes — the control plane's connection box (#574)
 ];
@@ -456,6 +467,19 @@ function parseEnvText(text) {
 const defaultFile = cmd === 'dev' ? 'secrets/platform.dev.env' : `secrets/platform.${env}.env`;
 const filePath = join(ROOT, flag('file') ?? defaultFile);
 
+/**
+ * Why the file's CONNECT_STATE_KEY cannot be pushed, or `null`. The workers refuse a key that is
+ * short or equal to another secret they hold, but each sees only its own; the file sees every
+ * value, so this refuses a key equal to ANY other key in it, whichever worker holds that one.
+ */
+function connectStateKeyGap(values) {
+  const key = values.CONNECT_STATE_KEY;
+  if (!key) return null; // a blank one is the `required` gate's to report
+  if (key.length < 32) return 'CONNECT_STATE_KEY is shorter than 32 characters';
+  const same = Object.keys(values).filter((k) => k !== 'CONNECT_STATE_KEY' && values[k] === key);
+  return same.length ? `CONNECT_STATE_KEY must be a value of its own, but equals ${same.join(', ')}` : null;
+}
+
 // ── commands ───────────────────────────────────────────────────────────────────
 function resolveForWorker(cfg, values) {
   const set = {}; // { secretName: value }
@@ -509,6 +533,11 @@ function cmdCheck() {
   if (unmapped.length) {
     console.log(`\n· ${unmapped.length} key(s) in the file that nothing reads (typo? belongs in connectors.env?):`);
     for (const k of unmapped) console.log(`    ${k}`);
+  }
+  const keyGap = connectStateKeyGap(values);
+  if (keyGap) {
+    console.error(`\n✗ ${keyGap} — regenerate it: node scripts/secrets.mjs generate --env ${env} --keys CONNECT_STATE_KEY --force`);
+    if (enforcingRequired) process.exit(1);
   }
   if (gaps.length) {
     const out = enforcingRequired ? console.error : console.log;
@@ -594,6 +623,8 @@ async function cmdPush() {
     for (const g of gaps) console.error(`    ${g.worker}: ${g.secretName}  ← ${g.canonical}`);
     fail('fill them, or pass --allow-incomplete to push anyway');
   }
+  const keyGap = connectStateKeyGap(values);
+  if (keyGap && enforcingRequired) fail(`${keyGap} — nothing pushed`);
   // Same discipline for step 2, and for a sharper reason: refusing here costs a retry,
   // whereas discovering it after the workers are pushed leaves the platform on the new
   // values and the whole fleet on the old ones — the 2026-08-01 outage exactly.
@@ -864,6 +895,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
 
 export {
   MANIFEST,
+  connectStateKeyGap,
   GENERATABLE,
   STORE_KEY_AUDIENCES,
   STORE_KEY_UPLOADER,

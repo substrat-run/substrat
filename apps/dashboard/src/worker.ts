@@ -104,6 +104,7 @@ import { PROVIDER, ensureIdentityPool, forgetLogin, forgetTenant, loginMembershi
 import { signClaim, verifyClaim, INVITE_TOKEN_PURPOSE, GITHUB_STATE_PURPOSE, CONNECT_LINK_PURPOSE } from './signed-token.js';
 import {
   resolveConnectRound,
+  platformRoundsConfigured,
   connectionScopeOf,
   connectReturn,
   linkRefusalAtLanding,
@@ -285,19 +286,17 @@ interface Env extends OidcEnv, EmailIdentityEnv {
   SECRET_BOX_KEY?: string;
   SECRET_BOX_KEY_ID?: string;
   /**
-   * The platform's shared script secret — the SAME value the control plane holds and
-   * injects into every pushed vertical. Read for exactly one thing here: verifying the
-   * state of a consent round a VERTICAL started through
-   * `/internal/connections/connect-url` (connections.md §3.5.3), whose signing key is
-   * HKDF-derived from it.
-   *
-   * This worker never PRESENTS it — it holds a service credential for the control plane
-   * already (`CP_SERVICE_TOKEN`) and reaches the plane with that. It only needs to
-   * recognise what the plane signed, because the platform's provider `redirect_uri` is
-   * registered here and moving it is a portal round-trip per provider.
-   *
-   * Absent ⇒ platform-minted rounds do not verify and the dashboard's own connect links
-   * keep working exactly as before. Fails closed, never open.
+   * The key a provider consent round's state is verified with: the state of a round a
+   * VERTICAL started through `/internal/connections/connect-url` (connections.md §3.5.3),
+   * which the control plane signed with the same key. It must be set, to the control plane's
+   * value. Unset, short or equal to `PLATFORM_SECRET`, platform-minted rounds answer "not
+   * configured" and the dashboard's own connect links keep working exactly as before. Fails
+   * closed, never open.
+   */
+  CONNECT_STATE_KEY?: string;
+  /**
+   * Read for one thing here: refusing a `CONNECT_STATE_KEY` set to the same value. This worker
+   * never PRESENTS it — it reaches the control plane with `CP_SERVICE_TOKEN`.
    */
   PLATFORM_SECRET?: string;
 }
@@ -3779,6 +3778,16 @@ async function revokeAppConnectLinkIn(ctx: TeamContext, appScopeId: string, prov
 }
 
 /**
+ * A round that verifies under nothing, on a deployment with no usable connect-state key.
+ * Said as a deployment fact (the token is not judged), so an operator reading it knows what
+ * to set, and nothing is connected.
+ */
+const connectRoundsNotConfigured = (): Response =>
+  connectPage('Connect is not configured', [
+    'This deployment cannot check a provider connect round yet. Nothing was connected.',
+  ], 503);
+
+/**
  * A connect link's landing: verify the signature, check the row still stands, and
  * hand the browser to Fortnox's consent screen. NO session — the recipient is often
  * not a dashboard member. The row is NOT consumed here (a preview fetcher or a
@@ -3789,9 +3798,10 @@ app.get('/api/integrations/:provider/connect', async (c) => {
   const spec = PROVIDERS[c.req.param('provider')];
   if (!spec || spec.connectFlow !== 'redirect') throw new HTTPException(404, { message: 'provider has no connect flow' });
   const round = await resolveConnectRound(c.env, c.req.query('token') ?? '', Date.now());
+  if (!round && !platformRoundsConfigured(c.env)) return connectRoundsNotConfigured();
   if (!round || round.claim.provider !== spec.provider) {
     return connectPage('This connect link is not valid', [
-      'The link is malformed or has expired. Ask whoever sent it to you for a new one.',
+      'The link is malformed, has expired or is no longer accepted. Ask whoever sent it to you for a new one.',
     ], 403);
   }
   const cfg = fortnoxConfig(c.env);
@@ -3841,6 +3851,7 @@ app.get('/api/integrations/:provider/connect', async (c) => {
  */
 app.get('/api/integrations/fortnox/callback', async (c) => {
   const round = await resolveConnectRound(c.env, c.req.query('state') ?? '', Date.now());
+  if (!round && !platformRoundsConfigured(c.env)) return connectRoundsNotConfigured();
   if (!round || round.claim.provider !== 'fortnox') {
     return connectPage('Not a connect round this platform started', [
       'The callback carried no valid state. Nothing was connected.',

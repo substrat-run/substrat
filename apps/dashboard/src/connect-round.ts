@@ -26,7 +26,7 @@
  * signature is good is exactly the kind of thing that must be.
  */
 
-import { verifyConnectState, type ConnectStateClaim } from '@substrat-run/control-plane-api';
+import { connectStateKeyProblem, connectStateKeysOf, verifyConnectState, type ConnectStateClaim } from '@substrat-run/control-plane-api';
 import { scopeId, type ConnectLink, type ConnectLinkConsume, type ScopeId } from '@substrat-run/contracts';
 import { verifyClaim, CONNECT_LINK_PURPOSE } from './signed-token.js';
 
@@ -48,23 +48,39 @@ export type ConnectRound =
   | { kind: 'link'; claim: ConnectLinkClaim }
   | { kind: 'platform'; claim: ConnectStateClaim };
 
-/** The two secrets a round can be signed under. Structural, so tests need no worker `Env`. */
+/** The secrets a round can be signed under. Structural, so tests need no worker `Env`. */
 export interface ConnectRoundSecrets {
   /** The dashboard's own signing secret — connect links derive their key from it. */
   SESSION_SECRET: string;
   /**
-   * The platform's shared script secret, held by the control plane that mints
-   * platform rounds. Absent ⇒ this deployment recognises none of them, and connect
-   * links keep working exactly as before. Fails closed, never open.
+   * The connect-state key, the same value the control plane that mints platform rounds
+   * holds. Unusable (unset, short, equal to another secret this worker holds, or with `PLATFORM_SECRET` unbound) ⇒ this deployment
+   * recognises none of them, and connect links keep working exactly as before. Fails
+   * closed, never open.
+   */
+  CONNECT_STATE_KEY?: string;
+  /**
+   * Read only to refuse a `CONNECT_STATE_KEY` set to the same value; unbound, no platform
+   * round is recognised, since the key cannot be judged.
    */
   PLATFORM_SECRET?: string;
+  /** Compared with the key too: it must equal no secret this worker holds. */
+  CP_SERVICE_TOKEN?: string;
 }
+
+/**
+ * Whether this deployment can recognise a platform round at all. A fact about the
+ * deployment, never about a token, so saying it is no oracle: a round that does not
+ * verify while this is false is answered "not configured" rather than "not valid".
+ */
+export const platformRoundsConfigured = (env: ConnectRoundSecrets): boolean =>
+  connectStateKeyProblem(connectStateKeysOf(env)) === null;
 
 /**
  * Which round this token is, or `null` for none.
  *
  * The dashboard's own purpose key is tried first and the platform's second. They are
- * independent HMAC families — different secrets, and HKDF with different `info` labels —
+ * independent HMAC families — different keys, and HKDF with different `info` labels —
  * so a token can verify under at most one, and the order is cost rather than precedence.
  *
  * `null` covers forged, expired, malformed, and minted-somewhere-else alike. One answer
@@ -79,7 +95,7 @@ export async function resolveConnectRound(
   if (!token) return null;
   const link = await verifyClaim<ConnectLinkClaim>(env.SESSION_SECRET, CONNECT_LINK_PURPOSE, token, nowMs);
   if (link) return { kind: 'link', claim: link };
-  const platform = await verifyConnectState(env.PLATFORM_SECRET, token, nowMs);
+  const platform = await verifyConnectState(connectStateKeysOf(env), token, nowMs);
   return platform ? { kind: 'platform', claim: platform } : null;
 }
 

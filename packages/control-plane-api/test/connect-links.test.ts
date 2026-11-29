@@ -38,9 +38,10 @@ describe('connect-link relays — /internal/connections/connect-links{,/list,/re
   const admin = principalId.parse(ulid());
 
   const PLATFORM_SECRET = 'platform-secret-value-32-bytes-min';
+  const CONNECT_STATE = { connectStateKey: 'connect-state-key-of-its-own-32-chars', platformSecret: PLATFORM_SECRET };
   const options = {
     connectOrigin: 'https://app.substrat.net',
-    platformSecret: PLATFORM_SECRET,
+    connectState: CONNECT_STATE,
     flows: { fortnox: { startPath: '/api/integrations/fortnox/connect' } },
   };
 
@@ -77,7 +78,7 @@ describe('connect-link relays — /internal/connections/connect-links{,/list,/re
     ...over,
   });
   const stateOf = async (url: string) =>
-    verifyConnectState(PLATFORM_SECRET, new URL(url).searchParams.get('token') ?? '', Date.now());
+    verifyConnectState(CONNECT_STATE, new URL(url).searchParams.get('token') ?? '', Date.now());
 
   it('writes a row and answers a URL whose state names it, on the platform connect origin', async () => {
     const before = Date.now();
@@ -156,8 +157,8 @@ describe('connect-link relays — /internal/connections/connect-links{,/list,/re
       relayConnectLinkMint(host, relayActor, request({ scopeId: bare }), { ...options, connectOrigin: undefined }),
     ).rejects.toMatchObject({ status: 503, message: expect.stringContaining('PLATFORM_CONNECT_URL') });
     await expect(
-      relayConnectLinkMint(host, relayActor, request(), { ...options, platformSecret: undefined }),
-    ).rejects.toMatchObject({ status: 503, message: expect.stringContaining('PLATFORM_SECRET') });
+      relayConnectLinkMint(host, relayActor, request(), { ...options, connectState: { platformSecret: PLATFORM_SECRET } }),
+    ).rejects.toMatchObject({ status: 503, message: expect.stringContaining('CONNECT_STATE_KEY is unset') });
     await expect(relayConnectLinkMint(host, relayActor, request({ provider: 'scrive' }), options)).rejects.toMatchObject({
       status: 404,
     });

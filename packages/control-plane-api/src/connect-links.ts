@@ -1,5 +1,5 @@
 import { isPrimaryScope, type ScopeHost } from '@substrat-run/kernel';
-import { signConnectState } from './connect-state.js';
+import { connectStateKeyProblem, signConnectState } from './connect-state.js';
 import {
   CONNECT_LINK_DEFAULT_TTL_SECONDS,
   connectLinkListRelayRequest,
@@ -97,10 +97,10 @@ export async function relayConnectLinkMint(
       503,
     );
   }
-  if (!options.platformSecret) {
+  const keyProblem = connectStateKeyProblem(options.connectState);
+  if (keyProblem) {
     throw new ConnectUrlRelayError(
-      'provider consent rounds are not configured on this deployment: PLATFORM_SECRET is unset, ' +
-        'so no state can be signed',
+      `provider consent rounds are not configured on this deployment: ${keyProblem}, so no state can be signed`,
       503,
     );
   }
@@ -134,7 +134,7 @@ export async function relayConnectLinkMint(
   });
   // The signature's life is the row's: past it the token is dead on its own, and before it
   // the row is what can still say no.
-  const token = await signConnectState(options.platformSecret, {
+  const token = await signConnectState(options.connectState!, {
     tenantId: input.tenantId,
     scopeId: input.scopeId,
     vertical,

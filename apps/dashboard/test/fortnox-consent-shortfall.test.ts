@@ -31,6 +31,7 @@ const { default: app } = (await import(/* @vite-ignore */ workerModule)) as {
 };
 
 const PLATFORM_SECRET = 'platform-secret-value-32-bytes-min';
+const CONNECT_STATE_KEY = 'connect-state-key-of-its-own-32-chars';
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -49,7 +50,7 @@ const callback = async (grantedScope: string, returnUrl?: string) => {
       return Response.json({ connectionId: ulid(), created: true, granted: [] });
     },
   };
-  const state = await signConnectState(PLATFORM_SECRET, {
+  const state = await signConnectState({ connectStateKey: CONNECT_STATE_KEY }, {
     tenantId: ulid(),
     scopeId: ulid(),
     vertical: 'bureau-books',
@@ -64,6 +65,7 @@ const callback = async (grantedScope: string, returnUrl?: string) => {
     {
       SESSION_SECRET: 'dashboard-session-secret-32-bytes',
       PLATFORM_SECRET,
+      CONNECT_STATE_KEY,
       FORTNOX_CLIENT_ID: 'client-id',
       FORTNOX_CLIENT_SECRET: 'client-secret',
       FORTNOX_OAUTH_BASE: fortnox.oauthBase,

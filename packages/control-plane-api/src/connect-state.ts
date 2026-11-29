@@ -37,14 +37,89 @@ export class ConnectStateError extends Error {
 }
 
 /**
- * The purpose label, and the `:v1` is the key-derivation version. Signing key is
- * HKDF(PLATFORM_SECRET, info = this), so a token minted here can never verify anywhere
- * else the platform secret is presented — `/internal/provision` and the two relays
- * compare the secret raw, and a MAC family shared with them would let a signature minted
- * for one be replayed as the other wherever the shapes overlap (the same trap #968 fixed
- * inside the dashboard).
+ * The purpose label, and the `:v2` is the key-derivation version. Signing key is
+ * HKDF(CONNECT_STATE_KEY, info = this). `v1` derived it from a different input key; a `v1`
+ * token verifies under nothing now, and the label moved with the input so that it never
+ * could again, whatever value a deployment is given.
  */
-export const CONNECT_STATE_PURPOSE = 'substrat-platform:connect-state:v1';
+export const CONNECT_STATE_PURPOSE = 'substrat-platform:connect-state:v2';
+
+/**
+ * The binding name the state's key is held under, on the two workers that sign and verify
+ * it (the control plane and the dashboard). A pushed vertical is never given it and may not
+ * declare it: the uploader refuses to inject it and the §4 sandbox check refuses a declared
+ * binding of that name (`wfp.ts`, `deploy.ts`).
+ */
+export const CONNECT_STATE_KEY_NAME = 'CONNECT_STATE_KEY';
+
+/** The shortest key accepted: 32 characters, as `secrets.mjs generate` writes 64 hex. */
+export const CONNECT_STATE_KEY_MIN_LENGTH = 32;
+
+/**
+ * What a deployment holds for the state: its dedicated key, and the other secrets it holds,
+ * which are read only to refuse a key set to the same value as one of them. Passed as one
+ * object so that no caller can hand another secret in where the key belongs: a bare string
+ * does not compile.
+ */
+export interface ConnectStateKeys {
+  connectStateKey?: string | undefined;
+  /** The platform secret. With `requirePlatformSecret`, its absence refuses the key. */
+  platformSecret?: string | undefined;
+  /** Every other secret this deployment holds; the key must equal none of them. */
+  otherSecrets?: readonly (string | undefined)[];
+  /**
+   * Set when read from a worker's env: a deployment that cannot compare the key with the
+   * platform secret cannot judge it, so it signs and verifies nothing.
+   */
+  requirePlatformSecret?: boolean;
+}
+
+/** The other secret bindings a platform worker may hold, each compared with the key. */
+const OTHER_SECRET_BINDINGS = [
+  'ROUTER_SECRET',
+  'PUSH_TOKEN_SECRET',
+  'TENANT_TOKEN_SECRET',
+  'SERVICE_TOKEN',
+  'CP_SERVICE_TOKEN',
+  'SESSION_SECRET',
+] as const;
+
+type ConnectStateEnv = { CONNECT_STATE_KEY?: string | undefined; PLATFORM_SECRET?: string | undefined } & {
+  [K in (typeof OTHER_SECRET_BINDINGS)[number]]?: string | undefined;
+};
+
+/**
+ * A worker's env, read as what it holds for the state. The one place the binding names
+ * become the keys object, so the control plane and the dashboard cannot read them apart.
+ */
+export function connectStateKeysOf(env: ConnectStateEnv): ConnectStateKeys {
+  return {
+    connectStateKey: env.CONNECT_STATE_KEY,
+    platformSecret: env.PLATFORM_SECRET,
+    otherSecrets: OTHER_SECRET_BINDINGS.map((name) => env[name]),
+    requirePlatformSecret: true,
+  };
+}
+
+/**
+ * Why this deployment cannot sign or verify a state, or `null` when it can. Fails closed: an
+ * unset key, a short one and one equal to another secret this deployment holds are each
+ * refused, never replaced by another secret.
+ */
+export function connectStateKeyProblem(keys: ConnectStateKeys | undefined): string | null {
+  const key = keys?.connectStateKey;
+  if (!key) return `${CONNECT_STATE_KEY_NAME} is unset on this deployment`;
+  if (key.length < CONNECT_STATE_KEY_MIN_LENGTH) {
+    return `${CONNECT_STATE_KEY_NAME} is shorter than ${CONNECT_STATE_KEY_MIN_LENGTH} characters`;
+  }
+  if (keys?.requirePlatformSecret && !keys.platformSecret) {
+    return `${CONNECT_STATE_KEY_NAME} cannot be checked on this deployment: PLATFORM_SECRET is unbound`;
+  }
+  if ([keys?.platformSecret, ...(keys?.otherSecrets ?? [])].some((other) => other && other === key)) {
+    return `${CONNECT_STATE_KEY_NAME} must be a value of its own, not another platform secret's`;
+  }
+  return null;
+}
 
 /**
  * What a platform-minted consent round proves. Every field is decided by the control
@@ -144,9 +219,9 @@ const b64urlToBytes = (s: string): Uint8Array => {
   return out;
 };
 
-/** HKDF-SHA-256(ikm = the platform secret, info = the purpose) → an HMAC-SHA-256 key. */
-async function stateKey(platformSecret: string): Promise<CryptoKeyLike> {
-  const ikm = await crypto.subtle.importKey('raw', enc(platformSecret), 'HKDF', false, ['deriveKey']);
+/** HKDF-SHA-256(ikm = the connect-state key, info = the purpose) → an HMAC-SHA-256 key. */
+async function stateKey(secret: string): Promise<CryptoKeyLike> {
+  const ikm = await crypto.subtle.importKey('raw', enc(secret), 'HKDF', false, ['deriveKey']);
   return crypto.subtle.deriveKey(
     { name: 'HKDF', hash: 'SHA-256', salt: enc('substrat-platform'), info: enc(CONNECT_STATE_PURPOSE) },
     ikm,
@@ -159,41 +234,40 @@ async function stateKey(platformSecret: string): Promise<CryptoKeyLike> {
 /**
  * `<base64url(JSON claim)>.<base64url(HMAC)>`.
  *
- * Refuses an unset secret rather than signing with `''` — the same law
- * `assertPlatformCall` states: an unset secret is a failure, not a bypass. A token
- * signed under the empty string would verify for anyone who guessed that it was.
+ * Refuses a deployment whose key is unusable (`connectStateKeyProblem`) rather than signing
+ * with anything else: an unset key is a failure, not a bypass.
  */
-export async function signConnectState(platformSecret: string, claim: ConnectStateClaim): Promise<string> {
-  if (!platformSecret) {
-    throw new ConnectStateError('cannot mint a connect state: PLATFORM_SECRET is unset on this deployment');
-  }
+export async function signConnectState(keys: ConnectStateKeys, claim: ConnectStateClaim): Promise<string> {
+  const problem = connectStateKeyProblem(keys);
+  if (problem) throw new ConnectStateError(`cannot mint a connect state: ${problem}`);
   const body = b64url(enc(JSON.stringify(claim)));
-  const sig = new Uint8Array(await crypto.subtle.sign('HMAC', await stateKey(platformSecret), enc(body)));
+  const sig = new Uint8Array(await crypto.subtle.sign('HMAC', await stateKey(keys.connectStateKey!), enc(body)));
   return `${body}.${b64url(sig)}`;
 }
 
 /**
- * The claim if the signature verifies under this deployment's platform secret and `exp`
- * is still ahead of `now`; `null` for everything else — a forgery, a token minted with
- * the raw secret, an expired round, a malformed string. One `null` for every failure on
+ * The claim if the signature verifies under this deployment's connect-state key and `exp`
+ * is still ahead of `now`; `null` for everything else — a forgery, a token minted under any
+ * other key, an expired round, a malformed string. One `null` for every failure on
  * purpose: the caller renders one refusal, and a distinguishable error is an oracle.
  *
- * An unset secret verifies nothing (never throws): a deployment holding no platform
- * secret has no platform-minted rounds to accept.
+ * A deployment whose key is unusable verifies nothing (never throws): it has no rounds to
+ * accept, and says so through `connectStateKeyProblem`, which is a fact about the deployment
+ * rather than about the token.
  */
 export async function verifyConnectState(
-  platformSecret: string | undefined,
+  keys: ConnectStateKeys | undefined,
   token: string,
   now: number,
 ): Promise<ConnectStateClaim | null> {
-  if (!platformSecret || !token) return null;
+  if (connectStateKeyProblem(keys) || !token) return null;
   const parts = token.split('.');
   if (parts.length !== 2) return null;
   const [body, sig] = parts;
   if (!body || !sig) return null;
   let ok = false;
   try {
-    ok = await crypto.subtle.verify('HMAC', await stateKey(platformSecret), b64urlToBytes(sig), enc(body));
+    ok = await crypto.subtle.verify('HMAC', await stateKey(keys!.connectStateKey!), b64urlToBytes(sig), enc(body));
   } catch {
     return null;
   }

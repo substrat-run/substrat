@@ -10,6 +10,7 @@ import {
   type ScopeStoreNeed,
   type StoreDriverRegistration,
 } from '@substrat-run/contracts';
+import { CONNECT_STATE_KEY_NAME } from './connect-state.js';
 import type { AssetRouting, DeclaredBinding, DeclaredMigration, DeployManifest } from '@substrat-run/contracts';
 import {
   MIGRATIONS_DIGEST_BINDING,
@@ -354,6 +355,11 @@ export function assertSandboxContract(m: DeployManifest, drivers: readonly Store
     // unforgeability `domainEventInput` gives the kernel-stamped envelope fields
     // for free, a binding channel has to be given here. Prefix-refused so the
     // namespace stays the platform's as it grows.
+    // The consent rounds' key lives on the control plane and the dashboard only. A vertical
+    // declaring a binding of that name is refused, so no script ever carries one.
+    if (b.name === CONNECT_STATE_KEY_NAME) {
+      refuse(`'${CONNECT_STATE_KEY_NAME}' is a platform key, never a vertical's binding`);
+    }
     if (b.name.startsWith(PLATFORM_BINDING_PREFIX)) {
       refuse(`the '${PLATFORM_BINDING_PREFIX}' binding namespace is the platform's — these names are injected at deploy, never declared`);
     }

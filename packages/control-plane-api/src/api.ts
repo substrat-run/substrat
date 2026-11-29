@@ -285,6 +285,7 @@ import { reconcileConnectionGrants } from './connection-grants.js';
 import { reconcileOutcomeOf, reconcileThenReassert, reviewedEntityGrants, switchCarryFor } from './reconcile.js';
 import { chooseScopeConnection, readScopeConnectionChoice } from './connection-choice.js';
 import { relayConsentedConnection } from './consented-connection.js';
+import type { ConnectStateKeys } from './connect-state.js';
 import { ConnectionRelayError, relayConnectionUpsert, type ConnectionCandidatePrepare, type ConnectionCandidateProbe, type VerticalConnectorDeclarationOf } from './connection-relay.js';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { provisionSiblingScope } from './platform-drain.js';
@@ -924,12 +925,12 @@ export interface ControlPlaneApiOptions {
    */
   connectionLandings?: ConnectionLandingOptionsInput;
   /**
-   * #3410: this deployment's `PLATFORM_SECRET`, read only to verify a consent round's signed state
+   * #3410: this deployment's connect-state key, read only to verify a consent round's signed state
    * at `POST …/connections/consented`. The control plane minted that state, and checks its own
    * signature again rather than taking the caller's word that a round was asked for as a scope's
-   * own. Absent, that route answers 503.
+   * own. Unusable (`connectStateKeyProblem`), that route answers 503.
    */
-  connectStateSecret?: string;
+  connectState?: ConnectStateKeys;
   /**
    * The mail sender each provider that sends as a tenant's own addresses registers (#2098), by
    * provider — the same `{ provider → sender }` the email relay routes through. Behind
@@ -4143,7 +4144,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     try {
       return c.json(
         await relayConsentedConnection(c.var.host, c.get('actor'), tenantId, await c.req.json().catch(() => undefined), {
-          ...(options.connectStateSecret ? { platformSecret: options.connectStateSecret } : {}),
+          ...(options.connectState ? { connectState: options.connectState } : {}),
           ...(options.connectionLandings ? { landings: options.connectionLandings } : {}),
           scopeOwnable: (provider) => options.connectionInspectors?.[provider]?.scopeOwned === true,
           upsert: {
