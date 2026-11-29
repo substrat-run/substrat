@@ -1,6 +1,6 @@
 import type { ConnectionLandingOptionsInput, ScopeHost } from '@substrat-run/kernel';
 import { scopeId as scopeIdSchema, z, type ConnectionProbe, type PlatformActorId, type TenantId } from '@substrat-run/contracts';
-import { verifyConnectState } from './connect-state.js';
+import { connectStateKeyProblem, verifyConnectState, type ConnectStateKeys } from './connect-state.js';
 import { heldScopeBinding, relayConnectionBind } from './connection-binding-relay.js';
 import { ConnectionRelayError, relayConnectionUpsert } from './connection-relay.js';
 
@@ -53,8 +53,8 @@ export interface ConsentedConnectionResult {
 }
 
 export interface ConsentedConnectionOptions {
-  /** The platform secret the state was signed under. Absent: 503, nothing verified. */
-  platformSecret?: string;
+  /** The connect-state key the state was signed under. Unusable: 503, nothing verified. */
+  connectState?: ConnectStateKeys;
   /** The connector pass's reader and binders, so the round binds as the pass and the bind relay do. */
   landings?: ConnectionLandingOptionsInput;
   /** Whether a provider's connector opens a scope's own connection. */
@@ -83,15 +83,16 @@ export async function relayConsentedConnection(
     );
   }
   const input = parsed.data;
-  if (!options.platformSecret) {
-    throw new ConnectionRelayError('consent rounds are not configured on this deployment: no platform secret to verify a round with', 503);
+  const keyProblem = connectStateKeyProblem(options.connectState);
+  if (keyProblem) {
+    throw new ConnectionRelayError(`consent rounds are not configured on this deployment: ${keyProblem}, so no round can be verified`, 503);
   }
   const landings = options.landings;
   if (!landings) throw new ConnectionRelayError("this deployment is not configured for a scope's own connections", 503);
 
   // A forgery, an expired round, a tenant's round and another tenant's round all read alike: an
   // oracle telling them apart is worth nothing to a caller.
-  const claim = await verifyConnectState(options.platformSecret, input.state, options.now?.() ?? Date.now());
+  const claim = await verifyConnectState(options.connectState, input.state, options.now?.() ?? Date.now());
   if (!claim || claim.tenantId !== tenantId || claim.owner !== 'scope') throw new ConnectionRelayError(NOT_A_SCOPE_ROUND, 403);
   const scope = scopeIdSchema.parse(claim.scopeId);
 

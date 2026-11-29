@@ -24,7 +24,8 @@ describe('connect-state, moved here from the kernel (#1978)', () => {
       principal: 'p',
       exp: Date.now() + 60_000,
     };
-    const token = await api.signConnectState('a-platform-secret-value', claim);
-    expect(await api.verifyConnectState('a-platform-secret-value', token, Date.now())).toEqual(claim);
+    const keys = { connectStateKey: 'a-connect-state-key-of-32-characters' };
+    const token = await api.signConnectState(keys, claim);
+    expect(await api.verifyConnectState(keys, token, Date.now())).toEqual(claim);
   });
 });

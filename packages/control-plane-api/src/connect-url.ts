@@ -1,5 +1,5 @@
 import { isPrimaryScope, onRequestLandingFor, type ConnectionLandingOptionsInput, type ScopeHost } from '@substrat-run/kernel';
-import { signConnectState } from './connect-state.js';
+import { connectStateKeyProblem, signConnectState, type ConnectStateKeys } from './connect-state.js';
 import {
   codeForRefusalStatus,
   connectUrlRelayRequest,
@@ -69,8 +69,8 @@ export interface ConnectUrlRelayOptions {
   connectOrigin?: string;
   /** The providers this deployment can run a round for. A provider absent here is a 404. */
   flows: Readonly<Record<string, ConnectFlowSpec | undefined>>;
-  /** This deployment's `PLATFORM_SECRET` — the state's signing key (via HKDF). */
-  platformSecret?: string;
+  /** This deployment's connect-state key — the state's signing key (via HKDF). Unusable: 503, nothing signed. */
+  connectState?: ConnectStateKeys;
   /**
    * #3410: what a round asked for as the scope's own (`owner: 'scope'`) is held to, the upsert
    * relay's own three (#2732); a host without them refuses one. `proven` is whether the call's
@@ -158,10 +158,10 @@ export async function relayConnectUrl(
       503,
     );
   }
-  if (!options.platformSecret) {
+  const keyProblem = connectStateKeyProblem(options.connectState);
+  if (keyProblem) {
     throw new ConnectUrlRelayError(
-      'provider consent rounds are not configured on this deployment: PLATFORM_SECRET is unset, ' +
-        'so no state can be signed',
+      `provider consent rounds are not configured on this deployment: ${keyProblem}, so no state can be signed`,
       503,
     );
   }
@@ -210,7 +210,7 @@ export async function relayConnectUrl(
   }
 
   const expiresAtMs = Date.now() + (input.ttlSeconds ?? DEFAULT_TTL_SECONDS) * 1000;
-  const token = await signConnectState(options.platformSecret, {
+  const token = await signConnectState(options.connectState!, {
     tenantId: input.tenantId,
     scopeId: input.scopeId,
     vertical: rec.vertical,

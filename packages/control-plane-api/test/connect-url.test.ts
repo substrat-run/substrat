@@ -28,9 +28,10 @@ describe('relayConnectUrl — /internal/connections/connect-url logic', () => {
   const admin = principalId.parse(ulid()); // the bureau's own admin, not a dashboard member
 
   const PLATFORM_SECRET = 'platform-secret-value-32-bytes-min';
+  const CONNECT_STATE = { connectStateKey: 'connect-state-key-of-its-own-32-chars', platformSecret: PLATFORM_SECRET };
   const options = {
     connectOrigin: 'https://app.substrat.net',
-    platformSecret: PLATFORM_SECRET,
+    connectState: CONNECT_STATE,
     flows: { fortnox: { startPath: '/api/integrations/fortnox/connect' } },
   };
 
@@ -78,7 +79,7 @@ describe('relayConnectUrl — /internal/connections/connect-url logic', () => {
   });
 
   const stateOf = async (url: string) =>
-    verifyConnectState(PLATFORM_SECRET, new URL(url).searchParams.get('token') ?? '', Date.now());
+    verifyConnectState(CONNECT_STATE, new URL(url).searchParams.get('token') ?? '', Date.now());
 
   it('mints a URL on the platform connect origin, carrying a state only the platform could sign', async () => {
     const result = await relayConnectUrl(host, relayActor, request(), options);
@@ -121,7 +122,7 @@ describe('relayConnectUrl — /internal/connections/connect-url logic', () => {
     });
   });
 
-  // The whole trust posture: PLATFORM_SECRET is shared across every dispatch script, so a
+  // The whole trust posture: the relay's caller credential is not a scope's, so a
   // caller naming another tenant's scope must not thereby borrow that tenant's vertical.
   it('derives the vertical from the named scope, so a caller cannot mint for a foreign one', async () => {
     const result = await relayConnectUrl(host, relayActor, request({ tenantId: t2, scopeId: s2 }), options);
@@ -181,10 +182,16 @@ describe('relayConnectUrl — /internal/connections/connect-url logic', () => {
       ).rejects.toMatchObject({ status: 503, message: expect.stringContaining('PLATFORM_CONNECT_URL') });
     });
 
-    it('503s with no platform secret to sign with', async () => {
+    it('503s with no connect-state key to sign with, and with one equal to the platform secret', async () => {
       await expect(
-        relayConnectUrl(host, relayActor, request(), { ...options, platformSecret: undefined }),
-      ).rejects.toMatchObject({ status: 503, message: expect.stringContaining('PLATFORM_SECRET') });
+        relayConnectUrl(host, relayActor, request(), { ...options, connectState: { platformSecret: PLATFORM_SECRET } }),
+      ).rejects.toMatchObject({ status: 503, message: expect.stringContaining('CONNECT_STATE_KEY is unset') });
+      await expect(
+        relayConnectUrl(host, relayActor, request(), {
+          ...options,
+          connectState: { connectStateKey: PLATFORM_SECRET, platformSecret: PLATFORM_SECRET },
+        }),
+      ).rejects.toMatchObject({ status: 503, message: expect.stringContaining('a value of its own') });
     });
 
     // Ahead of the directory read: both are knowable at boot, and an operator reading
@@ -214,7 +221,7 @@ describe('relayConnectUrl — no consent round for a preview or a fork (#2005)',
   const admin = principalId.parse(ulid());
   const options = {
     connectOrigin: 'https://app.substrat.net',
-    platformSecret: 'platform-secret-value-32-bytes-min',
+    connectState: { connectStateKey: 'connect-state-key-of-its-own-32-chars' },
     flows: { fortnox: { startPath: '/api/integrations/fortnox/connect' } },
   };
   const copies: [string, Record<string, unknown>][] = [

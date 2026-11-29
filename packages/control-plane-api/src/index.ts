@@ -43,8 +43,16 @@ export {
 } from './connection-binding-relay.js';
 export { chooseScopeConnection, readScopeConnectionChoice, type ScopeConnectionChoice, type ConnectionChoiceOptions } from './connection-choice.js';
 export type { ConnectionAccountFromProbe, ConnectionCandidateContext, ConnectionCandidatePrepare, ConnectionCandidatePreparer, ConnectionCandidateProbe, VerticalConnectorDeclarationOf } from './connection-relay.js';
-export { signConnectState, verifyConnectState, ConnectStateError } from './connect-state.js';
-export type { ConnectStateClaim } from './connect-state.js';
+export {
+  signConnectState,
+  verifyConnectState,
+  connectStateKeyProblem,
+  connectStateKeysOf,
+  ConnectStateError,
+  CONNECT_STATE_KEY_NAME,
+  CONNECT_STATE_KEY_MIN_LENGTH,
+} from './connect-state.js';
+export type { ConnectStateClaim, ConnectStateKeys } from './connect-state.js';
 export { relayConnectUrl, ConnectUrlRelayError } from './connect-url.js';
 export type { ConnectFlowSpec, ConnectUrlRelayOptions } from './connect-url.js';
 export { relayConnectLinkMint, relayConnectLinkList, relayConnectLinkRevoke, connectLinkViewOf } from './connect-links.js';

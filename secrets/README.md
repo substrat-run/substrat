@@ -107,6 +107,7 @@ The env file holds one canonical key; the tool sets it under each worker's own n
 | `SERVICE_TOKEN` | `SERVICE_TOKEN` | `CP_SERVICE_TOKEN` | — |
 | `PLATFORM_SECRET` | `PLATFORM_SECRET` | — | `PLATFORM_SECRET` |
 | `ROUTER_SECRET` | `ROUTER_SECRET` | — | `ROUTER_SECRET` |
+| `CONNECT_STATE_KEY` | `CONNECT_STATE_KEY` | `CONNECT_STATE_KEY` | — |
 | `OIDC_ISSUER` | `OIDC_ISSUER` | `OIDC_ISSUER` | — |
 | `CP_OIDC_CLIENT_ID` / `_SECRET` | `OIDC_CLIENT_ID` / `_SECRET` | — | — |
 | `DASH_OIDC_CLIENT_ID` / `_SECRET` | — | `OIDC_CLIENT_ID` / `_SECRET` | — |
@@ -157,6 +158,16 @@ lists to (`off`, `canary:<vertical>`, `fleet`); the same holds for going back to
 `PLATFORM_SECRET` and `ROUTER_SECRET` are also injected into every pushed vertical by
 the control plane's WfP uploader — verticals need no secret setup of their own, but the
 control plane must hold the values (hence they're set here).
+
+`CONNECT_STATE_KEY` is the key a provider consent round's state is signed with (the control
+plane) and verified with (the dashboard): in-session rounds, a scope's own rounds and mailed
+connect links alike. Set it on both workers, to the same value, before deploying a release
+that reads it; it is generatable (`generate --keys CONNECT_STATE_KEY`). It must be its own
+value: both workers refuse one equal to `PLATFORM_SECRET`, or shorter than 32 characters.
+Unset or refused, consent rounds answer "not configured" (503) and nothing else changes. It
+is never given to a pushed vertical: the uploader refuses to inject it and the deploy check
+refuses a vertical declaring a binding of that name. Rotating it ends every round in
+flight, mailed links included; a link's sender mints a new one.
 
 Optional keys (`CF_SAAS_ROUTING_TARGET`, `CF_SAAS_SSL_METHOD`, `PLATFORM_BASE_DOMAINS`,
 `SECRET_BOX_KEY_ID`, `EMAIL_FROM`) are normally wrangler.jsonc `vars`; set

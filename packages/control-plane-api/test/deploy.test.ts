@@ -131,6 +131,12 @@ describe('assertSandboxContract', () => {
     expectRefusal([{ type: 'secret_text', name: 'SUBSTRAT_FUTURE_THING' }], /binding namespace is the platform's/);
   });
 
+  it('refuses a binding named for the connect-state key, whatever its type', () => {
+    for (const type of ['secret_text', 'plain_text']) {
+      expectRefusal([{ type, name: 'CONNECT_STATE_KEY' }], /is a platform key, never a vertical's binding/);
+    }
+  });
+
   it('refuses a service binding — a vertical reaches the platform via the router (K-27)', () => {
     expectRefusal([{ type: 'service', name: 'CP' }], /router \(K-27\)/);
   });

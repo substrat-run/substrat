@@ -48,10 +48,11 @@ describe('a vertical-minted connect link at the landing and the callback', () =>
   const sibling = scopeId.parse(ulid());
   const bureauAdmin = principalId.parse(ulid());
   const PLATFORM_SECRET = 'platform-secret-value-32-bytes-min';
-  const env = { SESSION_SECRET: 'dashboard-session-secret-32-bytes', PLATFORM_SECRET };
+  const CONNECT_STATE_KEY = 'connect-state-key-of-its-own-32-chars';
+  const env = { SESSION_SECRET: 'dashboard-session-secret-32-bytes', CONNECT_STATE_KEY, PLATFORM_SECRET };
   const relayOptions = {
     connectOrigin: 'https://app.substrat.net',
-    platformSecret: PLATFORM_SECRET,
+    connectState: { connectStateKey: CONNECT_STATE_KEY, platformSecret: PLATFORM_SECRET },
     flows: { fortnox: { startPath: '/api/integrations/fortnox/connect' } },
   };
   const TENANT_TOKEN_SECRET = 'connect-link-round-tenant-token-secret';
@@ -195,7 +196,7 @@ describe('a vertical-minted connect link at the landing and the callback', () =>
     const round = await mintRound();
     if (round.kind !== 'platform') throw new Error('unreachable');
     // Even a validly signed claim cannot borrow a row by naming its id under a sibling scope.
-    const token = await signConnectState(PLATFORM_SECRET, { ...round.claim, scopeId: sibling });
+    const token = await signConnectState({ connectStateKey: CONNECT_STATE_KEY }, { ...round.claim, scopeId: sibling });
     const borrowed = (await resolveConnectRound(env, token, Date.now()))!;
     expect(await linkRefusalAtLanding(rowOf(borrowed))).toBe('unknown');
     const spend = stored();

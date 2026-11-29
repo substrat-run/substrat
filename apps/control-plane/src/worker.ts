@@ -121,6 +121,7 @@ import {
   claimScopeScriptReap,
   drainScopeScriptCopies,
   createWfpUploader,
+  connectStateKeysOf,
   createScopeStoreEnsurer,
   createStoreCanaryEnsurer,
   readStoreScriptSettings,
@@ -946,6 +947,13 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   PLATFORM_SECRET?: string;
   /**
+   * The key a provider consent round's signed state is made with, shared with the dashboard,
+   * which verifies it (`signConnectState`). It must be set on both, to the same value, and to a
+   * value of its own: unset, short or equal to another platform secret, every consent round
+   * answers 503 "not configured" and nothing else changes. Never given to a pushed vertical.
+   */
+  CONNECT_STATE_KEY?: string;
+  /**
    * The router's shared secret (K-27). Injected into every pushed vertical so it can
    * verify the router-asserted node; the router presents the same value. Platform-owned,
    * like PLATFORM_SECRET — the vertical receives it, never declares it.
@@ -1202,6 +1210,7 @@ function deployVerticalFor(env: Env): DeployVerticalFn | undefined {
       ROUTER_SECRET: env.ROUTER_SECRET,
       CONTROL_PLANE_URL: env.PLATFORM_CP_URL,
     },
+    withheld: [env.CONNECT_STATE_KEY],
     // `env.AI` on every pushed vertical (#1054): the desk picks WHICH model, the platform
     // pays for it, and no credential exists on the script to be read or rotated.
     bindAi: true,
@@ -4583,7 +4592,7 @@ export default {
           body,
           {
             ...(c.env.PLATFORM_CONNECT_URL ? { connectOrigin: c.env.PLATFORM_CONNECT_URL } : {}),
-            ...(c.env.PLATFORM_SECRET ? { platformSecret: c.env.PLATFORM_SECRET } : {}),
+            connectState: connectStateKeysOf(c.env),
             flows: connectFlowsFor(),
             // #3410: a round asked for as the scope's own is held to the upsert relay's proof.
             scopeOwned: {
@@ -4630,7 +4639,7 @@ export default {
       connectLinkRelay((host, body, env) =>
         relayConnectLinkMint(host, CONNECTION_RELAY_ACTOR, body, {
           ...(env.PLATFORM_CONNECT_URL ? { connectOrigin: env.PLATFORM_CONNECT_URL } : {}),
-          ...(env.PLATFORM_SECRET ? { platformSecret: env.PLATFORM_SECRET } : {}),
+          connectState: connectStateKeysOf(env),
           flows: connectFlowsFor(),
         }),
       ),
@@ -4855,7 +4864,7 @@ export default {
           binderFor: verticalConnectorBinderFor(env, apiHost, SERVICE_ACTOR),
         },
         // #3410: verifies a scope's own consent round, which this plane signed at connect-url.
-        ...(env.PLATFORM_SECRET ? { connectStateSecret: env.PLATFORM_SECRET } : {}),
+        connectState: connectStateKeysOf(env),
         // #2343: a mail connection's send test, through the senders the email relay uses.
         mailSenders: mailSendersFor(env),
         // #2611: a team's door to its apps' mail-in addresses (the dashboard's Integrations tab).

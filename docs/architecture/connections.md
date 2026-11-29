@@ -542,11 +542,10 @@ at one callback, which asks the row about liveness only when there is a row. (A 
 that needs to MAIL a round to someone else is the other case again, and gets a row — §3.5.4.)
 
 **The two states are separate MAC families.** The link's key is HKDF from the dashboard's
-`SESSION_SECRET`; the platform round's is HKDF from `PLATFORM_SECRET` under its own purpose
-label (`signConnectState`, in `control-plane-api` — two workers hold the
-halves, so it must not be written twice). A token verifies under at most one. If either
-could sign for the other, a vertical holding the shared script secret could mint a claim
-naming the dashboard's own scope.
+`SESSION_SECRET`; the platform round's is HKDF from `CONNECT_STATE_KEY`, a key of its own held
+by the control plane and the dashboard alone, under its own purpose label (`signConnectState`,
+in `control-plane-api` — two workers hold the halves, so it must not be written twice). A token
+verifies under at most one, and neither key can sign for the other.
 
 **The return URL is checked against the hostname map**, and must be. The round lands on the
 platform's consent origin first — the origin the dashboard's session cookie lives on — so an

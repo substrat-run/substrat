@@ -49,7 +49,8 @@ describe("a store's own Fortnox company lands in that store alone (#3410)", () =
   const SLUG = 'acme-stores';
   const RECORD = permissionKey.parse('ledger:record');
   const OPERATION = 'stores/record-ledger';
-  const SECRET = 'platform-secret-for-tests';
+  const PLATFORM_SECRET = 'platform-secret-value-32-bytes-min';
+  const SECRET = { connectStateKey: 'connect-state-key-of-its-own-32-chars', platformSecret: PLATFORM_SECRET };
   const actor = platformActorId.parse(ulid());
   const person = principalId.parse(ulid());
   const COMPANY_A = '111111';
@@ -102,7 +103,7 @@ describe("a store's own Fortnox company lands in that store alone (#3410)", () =
       { tenantId: t, scopeId: s, provider: 'fortnox', createdBy: person, owner: 'scope' },
       {
         connectOrigin: 'https://app.example.com',
-        platformSecret: SECRET,
+        connectState: SECRET,
         flows: { fortnox: { startPath: '/api/integrations/fortnox/connect' } },
         scopeOwned: { proven, scopeOwnable, readLandings: (slug, v) => host.versionConnectionLandings(slug, v) },
       },
@@ -111,13 +112,13 @@ describe("a store's own Fortnox company lands in that store alone (#3410)", () =
   };
 
   /** The callback, once the company consented: the credential and the state, relayed. */
-  const consented = (state: string, company: string, b: ConnectionBinder = binder) =>
+  const consented = (state: string, company: string, b: ConnectionBinder = binder, keys: typeof SECRET | { platformSecret: string } = SECRET) =>
     relayConsentedConnection(
       host,
       actor,
       t,
       { state, label: `Fortnox — ${company}`, externalAccountRef: company, secret: { clientId: 'client-id', clientSecret: 'client-secret', tenantId: company } },
-      { platformSecret: SECRET, landings: landings(b), scopeOwnable },
+      { connectState: keys, landings: landings(b), scopeOwnable },
     );
 
   const pass = () =>
@@ -271,11 +272,16 @@ describe("a store's own Fortnox company lands in that store alone (#3410)", () =
     // A tenant round's state (no owner), as every round before this one, is not a scope's own.
     const tenantRound = await signConnectState(SECRET, { tenantId: t, scopeId: a, vertical: SLUG, provider: 'fortnox', principal: person, exp: Date.now() + 60_000 });
     await expect(consented(tenantRound, COMPANY_A)).rejects.toMatchObject({ status: 403, message: NOT_A_SCOPE_ROUND });
-    // Nor is one signed under another secret, or minted for another tenant.
-    const forged = await signConnectState('another-secret', { tenantId: t, scopeId: a, vertical: SLUG, provider: 'fortnox', principal: person, owner: 'scope', exp: Date.now() + 60_000 });
-    await expect(consented(forged, COMPANY_A)).rejects.toMatchObject({ status: 403 });
+    // Nor is one signed with the platform secret, or minted for another tenant.
+    const underPlatformSecret = await signConnectState({ connectStateKey: PLATFORM_SECRET }, { tenantId: t, scopeId: a, vertical: SLUG, provider: 'fortnox', principal: person, owner: 'scope', exp: Date.now() + 60_000 });
+    await expect(consented(underPlatformSecret, COMPANY_A)).rejects.toMatchObject({ status: 403 });
     const otherTenant = await signConnectState(SECRET, { tenantId: ulid(), scopeId: a, vertical: SLUG, provider: 'fortnox', principal: person, owner: 'scope', exp: Date.now() + 60_000 });
     await expect(consented(otherTenant, COMPANY_A)).rejects.toMatchObject({ status: 403 });
+    // A plane holding no connect-state key verifies nothing, its own rounds included: 503, nothing stored.
+    await expect(consented(await mint(a), COMPANY_A, binder, { platformSecret: PLATFORM_SECRET })).rejects.toMatchObject({
+      status: 503,
+      message: expect.stringContaining('not configured'),
+    });
     // A round minted while the version landed Fortnox on request, ending after it lands it on every
     // install: the store judges the version as it stands, so nothing is stored.
     const state = await mint(a);

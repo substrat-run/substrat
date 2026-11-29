@@ -81,6 +81,18 @@ describe('createWfpUploader — secret injection', () => {
     const secrets = (meta['bindings'] as { type: string; name: string }[]).filter((b) => b.type === 'secret_text');
     expect(secrets.map((s) => s.name)).toEqual(['PLATFORM_SECRET']);
   });
+
+  // The consent rounds' key lives on the control plane and the dashboard only. Refused when the
+  // uploader is made, so a wiring mistake stops every upload rather than reaching one script.
+  it('never binds the connect-state key, by name or by value', () => {
+    const key = 'connect-state-key-of-its-own-32-chars';
+    const make = (injectSecrets: Record<string, string | undefined>) => () =>
+      createWfpUploader({ accountId: 'acct', namespace: 'ns', apiToken: 'tok', injectSecrets, withheld: [key, undefined] });
+    expect(make({ CONNECT_STATE_KEY: key })).toThrow(/no pushed script is given/);
+    expect(make({ CONNECT_STATE_KEY: 'any-value' })).toThrow(/no pushed script is given/);
+    expect(make({ PLATFORM_SECRET: 'p-val', SOMETHING_ELSE: key })).toThrow(/'SOMETHING_ELSE'/);
+    expect(make({ PLATFORM_SECRET: 'p-val', ROUTER_SECRET: 'r-val' })).not.toThrow();
+  });
 });
 
 describe('createWfpUploader — version identity (#1242)', () => {
