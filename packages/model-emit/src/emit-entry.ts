@@ -23,7 +23,9 @@
  * `/internal/*` verb with a 501, so a platform call never reads a 200 fallback. A vertical's own
  * HTTP routes, when it declares a `routes` module, are mounted between the door and the declared
  * operations, and the entry then exports the `Env` and `EntryRoutes` types that module is written
- * against (#3523). The list of what
+ * against (#3523). A vertical's own door options, when it declares a `door` module, are spread into
+ * `workerDoor` beneath the ones the entry writes, typed by the `EntryDoor` the entry exports (#3524).
+ * The list of what
  * the hand-written entries do, and which of it is emitted, is `docs/architecture/generated-entry.md`.
  *
  * ## Deterministic
@@ -81,6 +83,13 @@ export interface EntryConfig {
    * `EntryRoutes`, which that module's signature is written against.
    */
   readonly routes?: string;
+  /**
+   * The module exporting `DOOR`, the vertical's own `workerDoor` options (#3524): what `/api/me`
+   * adds, invite links, the platform's member verbs. Spread into the door beneath the options the
+   * entry writes, so it cannot replace those. With it the entry exports the types `Env` and
+   * `EntryDoor`, which that module's `DOOR` is written against.
+   */
+  readonly door?: string;
 }
 
 /** The names the emitted module binds itself; an operations export may not take one. */
@@ -92,7 +101,7 @@ const RESERVED = new Set([
   'RouterAssertionError', 'IdentityDO', 'workerDoor', 'MODULES', 'ROLES', 'permissions', 'envSpec',
   'WORLD', 'API_DOCUMENT', 'ScopeDO', 'SweeperDO', 'Env', 'Node', 'DEV_NODE', 'OWNER_ROLE_KEY',
   'ENV_SPEC', 'OPERATIONS', 'nodeFor', 'hostFor', 'sweeper', 'door', 'stub', 'app',
-  'mountRoutes', 'EntryRoutes',
+  'mountRoutes', 'EntryRoutes', 'DOOR', 'EntryDoor', 'WorkerDoorDeps',
 ]);
 
 const IDENTIFIER = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
@@ -114,6 +123,8 @@ export function renderEntry(config: EntryConfig): string {
   if (config.world !== undefined) specifier('world', config.world);
   if (config.document !== undefined) specifier('document', config.document);
   if (config.routes !== undefined) specifier('routes', config.routes);
+  if (config.door !== undefined) specifier('door', config.door);
+  const exportsEnv = config.routes !== undefined || config.door !== undefined;
 
   const seen = new Set<string>();
   for (const imp of config.operations) {
@@ -165,12 +176,15 @@ export function renderEntry(config: EntryConfig): string {
   line('  refuseStatus,');
   line('  RouterAssertionError,');
   line("} from '@substrat-run/vertical-host';");
-  line("import { IdentityDO, workerDoor } from '@substrat-run/vertical-host/worker-door';");
+  line(
+    `import { IdentityDO, workerDoor${config.door !== undefined ? ', type WorkerDoorDeps' : ''} } from '@substrat-run/vertical-host/worker-door';`,
+  );
   line(`import { MODULES, ROLES, ${config.envSpec ? 'envSpec, ' : ''}permissions } from ${lit(config.provision)};`);
   for (const imp of config.operations) line(`import { ${imp.names.join(', ')} } from ${lit(imp.from)};`);
   if (config.document !== undefined) line(`import { API_DOCUMENT } from ${lit(config.document)};`);
   if (config.world !== undefined) line(`import { WORLD } from ${lit(config.world)};`);
   if (config.routes !== undefined) line(`import { mountRoutes } from ${lit(config.routes)};`);
+  if (config.door !== undefined) line(`import { DOOR } from ${lit(config.door)};`);
   line();
   line('/** The scope class: the kernel, the engines and this vertical, on one database per scope. */');
   line('export const ScopeDO = defineScopeDO(MODULES, {}, { permissions });');
@@ -185,10 +199,11 @@ export function renderEntry(config: EntryConfig): string {
   line('  host: hostFor,');
   line('});');
   line();
-  if (config.routes !== undefined) {
-    line('/** The bindings this entry runs with. Exported for the routes module, which is written against it. */');
+  if (exportsEnv) {
+    const readers = [config.routes !== undefined ? 'routes' : null, config.door !== undefined ? 'door' : null].filter(Boolean);
+    line(`/** The bindings this entry runs with. Exported for the ${readers.join(' and ')} module${readers.length > 1 ? 's, which are' : ', which is'} written against it. */`);
   }
-  line(`${config.routes !== undefined ? 'export ' : ''}interface Env {`);
+  line(`${exportsEnv ? 'export ' : ''}interface Env {`);
   line('  /** Injected at deploy (#1242); absent locally. */');
   line('  SUBSTRAT_VERSION_ID?: string;');
   line('  SCOPE: DurableObjectNamespace;');
@@ -215,6 +230,11 @@ export function renderEntry(config: EntryConfig): string {
     line('  /** The routed (tenant, scope), from the router\'s verified assertion. */');
     line('  readonly nodeFor: typeof nodeFor;');
     line('}');
+    line();
+  }
+  if (config.door !== undefined) {
+    line('/** What this vertical\'s door module adds (#3524): the door\'s options this entry does not write itself. */');
+    line("export type EntryDoor = Omit<WorkerDoorDeps<Env>, 'directory' | 'nodeFor' | 'hostFor' | 'envSpec' | 'join' | 'world' | 'attachments'>;");
     line();
   }
   line('/** An address for an un-routed local request, never an identity. Only under ALLOW_DEV_NODE. */');
@@ -250,6 +270,8 @@ export function renderEntry(config: EntryConfig): string {
   line('}');
   line();
   line('const door = workerDoor<Env>({');
+  // Beneath what the entry writes, so the module adds options and replaces none.
+  if (config.door !== undefined) line('  ...(DOOR satisfies EntryDoor),');
   line('  directory: (env, node) => env.AUTH.get(env.AUTH.idFromName(node.tenantId)),');
   line('  nodeFor,');
   line('  hostFor,');

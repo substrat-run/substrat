@@ -86,10 +86,23 @@ describe('renderEntry', () => {
     expect([...order].sort((a, b) => a - b)).toEqual(order);
   });
 
+  it('spreads a declared door module beneath the options it writes, and exports what it is typed against', () => {
+    expect(renderEntry(BASE)).not.toMatch(/DOOR|EntryDoor|WorkerDoorDeps/);
+    const out = renderEntry({ ...BASE, door: './door.js' });
+    expect(out).toContain("import { IdentityDO, workerDoor, type WorkerDoorDeps } from '@substrat-run/vertical-host/worker-door';");
+    expect(out).toContain("import { DOOR } from './door.js';");
+    expect(out).toContain('export interface Env {');
+    expect(out).toContain("export type EntryDoor = Omit<WorkerDoorDeps<Env>, 'directory' | 'nodeFor' | 'hostFor' | 'envSpec' | 'join' | 'world' | 'attachments'>;");
+    // First in the literal: an option the entry writes after it wins, so the module adds and replaces nothing.
+    expect(out).toContain('const door = workerDoor<Env>({\n  ...(DOOR satisfies EntryDoor),\n  directory: ');
+  });
+
   it.each<[string, Partial<EntryConfig>, RegExp]>([
     ['a package specifier', { provision: '@acme/provision' }, /provision: .* relative import ending in \.js/],
     ['a .ts specifier', { world: './world.ts' }, /world: .* relative import/],
     ['a routes module outside the vertical', { routes: 'routes.js' }, /routes: .* relative import/],
+    ['a door module outside the vertical', { door: 'door.js' }, /door: .* relative import/],
+    ['an operations bag named DOOR', { operations: [{ from: './a.js', names: ['DOOR'] }] }, /"DOOR" is a name/],
     ['an operations bag named mountRoutes', { operations: [{ from: './a.js', names: ['mountRoutes'] }] }, /"mountRoutes" is a name/],
     ['no operations', { operations: [] }, /operations: name at least one/],
     ['a name the entry binds', { operations: [{ from: './a.js', names: ['app'] }] }, /"app" is a name the entry binds/],

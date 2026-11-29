@@ -65,7 +65,9 @@ import {
   peerClientAnswer,
   principalId,
   substratError,
+  type BecomeLinkState,
   type CapabilityExchange,
+  type CapabilityExchangeOptions,
   type CapabilityId,
   type EntityRef,
   type EnvVarSpec,
@@ -103,6 +105,8 @@ import {
 import {
   MEMBER_INVITE_LABEL,
   admitByAddress,
+  membersHook,
+  mountInviteRoutes,
   mountMemberInvites,
   type MemberInvitation,
   type MemberInviteHost,
@@ -117,7 +121,7 @@ import { hardenFileResponse, serveAttachment } from './attachment-serve.js';
 import { mountDownloadLinkRedeem } from './download-link.js';
 import { problemResponse } from './errors.js';
 import { peerClient } from './peer-client.js';
-import type { PlatformSurfaceDeps, SeedWorldHook } from './index.js';
+import type { MembersHook, PlatformSurfaceDeps, SeedWorldHook } from './index.js';
 
 export { IdentityDO };
 
@@ -133,7 +137,7 @@ export interface WorkerDoorDeps<E extends object> {
   directory: (env: E, node: DoorNode) => IdentityStub;
   /** The routed (tenant, scope), from the router's assertion. */
   nodeFor: (req: Request, env: E) => DoorNode;
-  hostFor: (env: E) => Pick<ScopeHost, 'getScope'> & OwnerClaimMintHost & ReturnType<OwnerClaimRouteDeps<E, DoorNode>['host']> & SelfShapeHost & DoorInviteHost & PersonaSeatHost & PeopleSeatHost & Partial<Pick<ScopeHost, 'attachments'>> & Pick<ScopeHost, 'openDownloadLink'>;
+  hostFor: (env: E) => Pick<ScopeHost, 'getScope'> & OwnerClaimMintHost & ReturnType<OwnerClaimRouteDeps<E, DoorNode>['host']> & SelfShapeHost & DoorInviteHost & PersonaSeatHost & PeopleSeatHost & InviteLinkHost & Partial<Pick<ScopeHost, 'attachments'>> & Pick<ScopeHost, 'openDownloadLink'>;
   /** The vertical's declared settings, resolved per scope with the delivered values. */
   envSpec: EnvVarSpec[];
   /**
@@ -159,6 +163,32 @@ export interface WorkerDoorDeps<E extends object> {
    * invite names (made by the dashboard, say) is still admitted by their verified address.
    */
   invites?: DoorInvites;
+  /**
+   * Invite LINKS (#1150, #1686), for a vertical whose screens hand a teammate a link rather than
+   * naming their address: `mountInviteRoutes`' four routes, over this door's node, host and sign-in.
+   *
+   *   GET  /api/invites                       → { roles, invites }
+   *   POST /api/invites                       { email?, roleKey } → { principal, roleKey, email, acceptUrl }
+   *   POST /api/invites/:principal/revoke
+   *   POST /api/accept-invite                 { token }
+   *
+   * The first three are the vertical's to gate: `admits` is asked of the caller's own scope, and a
+   * caller it refuses is 403. Every role conferred is bounded by what the inviter holds. Not with
+   * `people`: a dependent owns no people.
+   */
+  inviteLinks?: DoorInviteLinks;
+  /**
+   * Let the platform manage this vertical's members (#1150), the dashboard's Members section:
+   * `door.platform.members`, over the tenant's directory. `roles` are those a person may be invited
+   * at or moved to. Omit it and every `/internal/members*` route answers 501.
+   */
+  members?: { roles: readonly string[] };
+  /**
+   * What `/api/me` says beyond who is signed in (#3524): the vertical's own reading of the caller, a
+   * role or a capability map a screen needs before its first operation, asked of their own scope.
+   * Set beside the standard fields, which win over a field of the same name.
+   */
+  me?: (scope: ScopeStub, who: { node: DoorNode; principal: PrincipalId }) => Promise<Record<string, unknown>>;
   /**
    * The door's own file routes (#3139), over `attachments(c)`:
    *
@@ -186,6 +216,23 @@ export interface WorkerDoorDeps<E extends object> {
    * can call another app as the signed-in person. Sign-in then also asks for `offline_access`.
    */
   refreshTokens?: true;
+}
+
+/** What a vertical names to hand out invite links through the door (#1150, #1686). */
+export interface DoorInviteLinks {
+  /** The role keys a teammate may be invited at: the vertical's own `ROLES`. */
+  roles: readonly string[];
+  /** Whether the signed-in caller may list, create and revoke invites, asked of their own scope. */
+  admits: (scope: ScopeStub) => Promise<boolean>;
+}
+
+/**
+ * The two scope verbs invite links need beyond `DoorInviteHost` (#1686). `CloudflareScopeHost` has
+ * both; they are optional so a worker that names no `inviteLinks` need not.
+ */
+export interface InviteLinkHost {
+  exchangeCapability?(tenantId: TenantId, scopeId: ScopeId, secret: string, options?: CapabilityExchangeOptions): Promise<CapabilityExchange | null>;
+  becomeLinkStates?(tenantId: TenantId, scopeId: ScopeId, ids: readonly CapabilityId[]): Promise<BecomeLinkState[]>;
 }
 
 /** Where this vertical's people come from (#3161): the master app and its person contract. */
@@ -320,12 +367,12 @@ export interface WorkerDoor<E extends object> {
   /** Spread into `mountPlatformSurface`, so what the platform delivers lands in the directory. */
   platform: DoorHooks<E> &
     Required<Pick<PlatformSurfaceDeps<E>, 'peerClient'>> &
-    Pick<PlatformSurfaceDeps<E>, 'delegatedPeer'> & { seedWorld?: SeedWorldHook<E> };
+    Pick<PlatformSurfaceDeps<E>, 'delegatedPeer'> & { seedWorld?: SeedWorldHook<E>; members?: MembersHook<E> };
 }
 
 export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoor<E> {
-  if (deps.people && (deps.invites || deps.join)) {
-    throw new Error('workerDoor: a vertical that takes its people from another app (`people`) owns none, so it names neither `invites` nor `join`');
+  if (deps.people && (deps.invites || deps.inviteLinks || deps.join)) {
+    throw new Error('workerDoor: a vertical that takes its people from another app (`people`) owns none, so it names neither `invites`, `inviteLinks` nor `join`');
   }
   const people = deps.people;
 
@@ -610,6 +657,44 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
     },
   });
 
+  /** The host's invite-link verb, or a refusal naming it: a host without it was deployed before #1686. */
+  const linkVerb = <K extends keyof InviteLinkHost>(env: E, verb: K): NonNullable<InviteLinkHost[K]> => {
+    const host = deps.hostFor(env);
+    const fn = host[verb];
+    if (typeof fn !== 'function') throw substratError('unavailable', `this scope host has no ${verb}, which invite links need — redeploy it`);
+    return fn.bind(host) as NonNullable<InviteLinkHost[K]>;
+  };
+
+  /** `mountInviteRoutes` over this door: its node, its host, its sign-in, and the vertical's gate. */
+  const mountInviteLinks = (app: Hono<{ Bindings: E }>, links: DoorInviteLinks) =>
+    mountInviteRoutes(app, {
+      nodeFor: deps.nodeFor,
+      requireAdmin: async (c) => {
+        const { principal, scope } = await signedIn(c);
+        if (!(await links.admits(scope))) throw new HTTPException(403, { message: 'only an admin can manage invites' });
+        return { principal };
+      },
+      roles: links.roles,
+      directory: deps.directory,
+      assignScopeRoleBounded: (env, node, caller, assignee, roleKey) =>
+        deps.hostFor(env).assignScopeRoleBounded(node.tenantId, node.scopeId, caller, assignee, roleKey),
+      revokeScopeRole: async (env, scopeId, principal, roleKey) => {
+        const host = deps.hostFor(env);
+        if (!host.revokeScopeRole) throw substratError('unavailable', 'this scope host has no revokeScopeRole, which invite links need — redeploy it');
+        return host.revokeScopeRole(scopeId, principal, roleKey);
+      },
+      revokeScopeRolesBounded: (env, node, caller, principal) =>
+        deps.hostFor(env).revokeScopeRolesBounded(node.tenantId, node.scopeId, caller, principal),
+      // The invite's link is a `become` capability in the scope (#1686).
+      mintBecomeCapabilityBounded: (env, node, caller, input) =>
+        deps.hostFor(env).mintBecomeCapabilityBounded(node.tenantId, node.scopeId, caller, input),
+      revokeBecomeCapability: (env, node, capabilityId, by) =>
+        deps.hostFor(env).revokeBecomeCapability(node.tenantId, node.scopeId, capabilityId, by),
+      exchangeCapability: (env, node, secret) => linkVerb(env, 'exchangeCapability')(node.tenantId, node.scopeId, secret, { mode: 'become' }),
+      becomeLinkStates: (env, node, ids) => linkVerb(env, 'becomeLinkStates')(node.tenantId, node.scopeId, ids),
+      authProvider,
+    });
+
   return {
     mount(app) {
       app.on(['GET', 'POST'], '/api/auth/*', async (c) => (await authProvider(c.env, c.req.raw)).handle(c.req.raw));
@@ -619,14 +704,16 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
         // Every screen asks this first, so it is where a person signed in from a browser arrives.
         extra: async (c, { node, principal, subject }) => {
           const who = principalId.parse(principal);
-          await arrive(c.env, node, who, subject, await scopeFor(c.env, node, who, subject));
-          return {};
+          const scope = await scopeFor(c.env, node, who, subject);
+          await arrive(c.env, node, who, subject, scope);
+          return deps.me ? deps.me(scope, { node, principal: who }) : {};
         },
       });
       if (!people) mountOwnerClaim(app, { nodeFor: deps.nodeFor, authProvider, directory: deps.directory, host: deps.hostFor });
       if (deps.invites) {
         mountMemberInvites(app, { signedIn, directory: deps.directory, host: deps.hostFor, invites: deps.invites });
       }
+      if (deps.inviteLinks) mountInviteLinks(app, deps.inviteLinks);
       if (deps.attachments) {
         app.get(DOOR_ATTACHMENT_PATH, async (c) => {
           hardenFileResponse(c);
@@ -726,6 +813,7 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
       abandonOwnerTransfer: (env, ref, input) =>
         deps.directory(env, ref).abandonOwnerTransfer(ref.scopeId, input.from, input.to, input.toHoldsRole),
       ...(deps.world ? { seedWorld: seedWorld(deps.world) } : {}),
+      ...(deps.members ? { members: membersHook({ roles: deps.members.roles, directory: deps.directory }) as MembersHook<E> } : {}),
       peerClient: async (env, node) => ({ clientId: clientOf(await wiring(env, node))?.clientId ?? null }),
       ...(people ? { delegatedPeer: delegatedPeer(people) } : {}),
     },

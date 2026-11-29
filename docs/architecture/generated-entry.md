@@ -42,7 +42,8 @@ platform's version. The generated entry is the vertical's, at the version it pin
     "join": "todo/join",
     "world": "src/world.ts",
     "document": "src/api.ts",
-    "routes": "src/export-routes.ts"
+    "routes": "src/export-routes.ts",
+    "door": "src/door.ts"
   },
   "runtimeNeeds": { "entry": "src/worker.generated.ts", "stores": [ … ] }
 }
@@ -59,11 +60,12 @@ platform's version. The generated entry is the vertical's, at the version it pin
 - `attachments` (optional, `true`): the door serves and removes files at `/api/attachments/:id`.
 - `routes` (optional): the module exporting `mountRoutes`, the vertical's HTTP routes of its own
   (below).
+- `door` (optional): the module exporting `DOOR`, the vertical's own options for the door (below).
 
 The provision module is the one `substrat.permissions` names. It must export `MODULES`, `ROLES` and
 `permissions`, and may export `envSpec`. The tool loads it and the model, and refuses a declaration
 that does not match them: an owner role no role defines, a join operation that is not declared or
-whose input is not `{ displayName }`, a `world`, `document` or `routes` module without the export.
+whose input is not `{ displayName }`, a `world`, `document` or `routes` module without the export, a `door` module exporting no `DOOR` object.
 
 ## Routes of a vertical's own
 
@@ -104,6 +106,44 @@ export function mountRoutes(app: Hono<{ Bindings: Env }>, { door, stub, nodeFor 
   cannot say what it answers. The tool refuses a module without a `mountRoutes` function; the
   compiler judges the rest.
 
+## Door options of a vertical's own
+
+`workerDoor` is the sign-in every generated entry mounts, and the entry writes its options from the
+declarations: the directory, the routed node, the host, the settings, the join, the world, the
+files. What a vertical decides about its people beyond that is a module of its own, which the
+entry spreads into the door beneath what it writes, so the module adds options and replaces none
+(#3524):
+
+```ts
+import type { EntryDoor } from './worker.generated.js';
+import { ROLES } from './provision.js';
+
+const roles = ROLES.map((r) => r.key);
+
+export const DOOR: EntryDoor = {
+  // `/api/me` beside the standard fields: what the screens read before their first operation.
+  me: async (scope) => ({ can: ((await scope.invoke('cms/whoami', undefined)) as { can: object }).can }),
+  // GET/POST /api/invites, POST /api/invites/:principal/revoke, POST /api/accept-invite.
+  inviteLinks: { roles, admits: async (scope) => ((await scope.invoke('cms/whoami', undefined)) as { can: { admin: boolean } }).can.admin },
+  // The platform's member verbs: the dashboard's Members section.
+  members: { roles },
+};
+```
+
+- **`me`** is asked of the caller's own scope stub, after they have arrived, and its fields go
+  beside `principal`, `display` and `email`, which win a clash.
+- **`inviteLinks`** mounts vertical-auth's four link routes over the door's node, host and
+  sign-in. `admits` gates listing, creating and revoking, asked of the caller's own scope; anyone it
+  refuses is 403, and every role an invite confers is bounded by what the inviter holds. The
+  door's other invite, by address (`invites`), is not declarable yet: it needs the vertical's own
+  invite operations.
+- **`members`** hands the platform the member verbs over the same directory, so a person invited
+  from the dashboard accepts at the vertical's own route. Without it, `/internal/members*` is 501.
+
+`EntryDoor` is `WorkerDoorDeps` without the options the entry writes, so the compiler refuses a
+module that names one of those. Like a routes module, it imports a type from the entry, so it
+compiles with the entry and not in the node program.
+
 ## What a hand-written entry does today
 
 The list the generated entry must cover before every vertical can move to it. "Generated" means
@@ -119,7 +159,7 @@ the first version of the renderer emits it. The rest are follow-ups.
 | Build the host: `CloudflareScopeHost` with the attachment extractors and `permissions`, every module registered (`lint:host-permissions`) | every entry | yes |
 | Mount `invocationLog` first, verifying the router's assertion (`lint:invocation-log`) | every entry | yes |
 | Sign-in through `workerDoor`: `/api/auth/*`, `/api/me`, the owner claim, join, self-held bootstrap shapes, invite by address | template | yes, with `join`; `invites` is a follow-up |
-| Sign-in hand-rolled: `authProviderFor`, `mountSession`, `mountOwnerClaim`, `mountInviteRoutes` with invite links | meridian, manyfold, ticket0 | no: each moves to `workerDoor` first |
+| Sign-in hand-rolled: `authProviderFor`, `mountSession`, `mountOwnerClaim`, `mountInviteRoutes` with invite links | meridian, manyfold, ticket0 | no: each moves to `workerDoor` first, which takes invite links and `/api/me`'s own fields with `door` (#3524) |
 | A scope stub carrying `kickFlags`, so a committed intent or export is drained in seconds | every entry | yes |
 | The declared operations' routes, `mountOperations`, with engine route bags beside the vertical's own | every entry | yes (`operations` takes a list) |
 | A generic `/api/invoke` (and meridian's `/api/op/*`) written by hand | template (`routes.ts`), meridian | no: the declared routes cover what todo serves; a generic door is a follow-up if a vertical's screens need one |
@@ -127,7 +167,7 @@ the first version of the renderer emits it. The rest are follow-ups.
 | A docs page of the vertical's own (`DOCS_HTML`) | meridian, manyfold | no |
 | `mountPlatformSurface`: the whole `/internal/*` contract, the owner seat, the door's hooks | every entry | yes |
 | Keep the sweep roster in step: `noteScope` on provision, `forgetScope` on delete | template, meridian, ticket0 | yes |
-| Provision hooks of its own: a pending owner, places reported to the identity pool (#1670), owner of record, members, config | meridian, manyfold | partly: the door's hooks cover the seat and config; places and members are follow-ups |
+| Provision hooks of its own: a pending owner, places reported to the identity pool (#1670), owner of record, members, config | meridian, manyfold | yes: the door's hooks cover the seat, places, owner of record and config; members with `door` (#3524) |
 | Answer any other `/internal/*` with 501, never a 200 fallback | meridian, ticket0 | yes |
 | Unknown `/api/*` as a problem document | template, manyfold, meridian | yes |
 | The SPA: inlined into the worker (`serveAsset`) or native assets with `runWorkerFirst` | manyfold, meridian (inlined), ticket0 (native) | no: native assets need nothing from the entry; the inlined form is a follow-up |
