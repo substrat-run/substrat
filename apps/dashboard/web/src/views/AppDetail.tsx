@@ -3750,15 +3750,15 @@ function IdentityCard({ teamId, app, authServers }: { teamId: string; app: AppRo
   return (
     <div style={{ ...card, padding: 20, display: 'flex', flexDirection: 'column', gap: 14 }}>
       <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-primary)' }}>Identity</div>
-      <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', lineHeight: 1.5 }}>
+      {(view.auth || !noOwnSignIn || setup?.state === 'configured') && <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', lineHeight: 1.5 }}>
         {view.auth ? (
           <>Users sign in via <span style={{ fontFamily: 'var(--font-mono)' }}>{view.auth.issuer}</span> (client <span style={{ fontFamily: 'var(--font-mono)' }}>{view.auth.clientId}</span>{view.auth.hasClientSecret ? ', secret set' : ''}).</>
         ) : setup?.state === 'configured' ? (
           <>No issuer is wired here — users sign in at the issuer set under Environment.</>
-        ) : noOwnSignIn ? null : (
+        ) : (
           <>No issuer is wired — the app’s builtin sign-in is in use.</>
         )}
-      </div>
+      </div>}
       {setup?.state === 'unconfigured' && (
         <div role="alert" style={{ background: 'var(--status-danger-bg)', color: 'var(--status-danger-fg)', borderRadius: 6, padding: '10px 12px', fontSize: 12.5, lineHeight: 1.5 }}>
           <div style={{ fontWeight: 600 }}>Sign-in not configured</div>

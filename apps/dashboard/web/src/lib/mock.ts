@@ -32,7 +32,15 @@ export const MOCK_CATALOG: CatalogEntry[] = [
   { slug: 'protocol', name: 'Documents', owned: false, listed: true, source: 'builtin', installable: true },
   // The dev-preview's own pushed verticals (mirrors MOCK_DEPLOYMENTS): one with a prod
   // version (installable), one still pending — so the New-app groups render both states.
-  { slug: 'acme/helpdesk', name: 'Helpdesk', owned: true, listed: false, source: 'cli', installable: true },
+  // OIDC-only, like the demo verticals (#3462): it declares the vertical-auth sign-in settings and
+  // keeps no accounts of its own, so the install form warns until an issuer is picked.
+  {
+    slug: 'acme/helpdesk', name: 'Helpdesk', owned: true, listed: false, source: 'cli', installable: true,
+    envSpec: [
+      { key: 'AUTH_PROVIDER', label: 'Auth provider', description: 'OIDC-only: the vertical runs no built-in credential store.', placeholder: 'oidc', default: 'oidc', required: false, secret: false, group: 'Auth' },
+      { key: 'OIDC_ISSUER', label: 'OIDC issuer', description: 'The issuer URL bearer tokens are verified against.', placeholder: 'https://auth.example.com', required: false, secret: false, group: 'Auth' },
+    ],
+  },
   { slug: 'acme/reports', name: 'Reports', owned: true, listed: false, source: 'cli', installable: false },
 ];
 
