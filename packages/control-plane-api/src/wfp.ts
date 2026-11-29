@@ -48,8 +48,10 @@ export interface WfpUploaderOptions {
   injectSecrets?: Record<string, string | undefined>;
   /**
    * Values the platform holds that no pushed script may receive: the connect-state key. An
-   * `injectSecrets` entry carrying one is refused when the uploader is made, so a wiring
-   * mistake stops every upload rather than reaching a vertical.
+   * `injectSecrets` entry carrying one makes every upload refuse, so a wiring mistake stops
+   * uploads rather than reaching a vertical. Judged at upload, never when the uploader is
+   * made: the control plane makes one per request, and a refusal there would stop every
+   * route rather than only deploys.
    */
   withheld?: readonly (string | undefined)[];
   /**
@@ -240,16 +242,17 @@ async function uploadAssets(
 
 export function createWfpUploader(opts: WfpUploaderOptions): DeployVerticalFn {
   const withheld = new Set((opts.withheld ?? []).filter((v): v is string => !!v));
-  for (const [name, text] of Object.entries(opts.injectSecrets ?? {})) {
-    if (name === CONNECT_STATE_KEY_NAME || (text && withheld.has(text))) {
-      throw new Error(`WfP uploader refused: '${name}' carries a value no pushed script is given`);
-    }
-  }
+  const refusedName = Object.entries(opts.injectSecrets ?? {}).find(
+    ([name, text]) => name === CONNECT_STATE_KEY_NAME || (text && withheld.has(text)),
+  )?.[0];
   const injected = Object.entries(opts.injectSecrets ?? {})
     .filter(([, text]) => text)
     .map(([name, text]) => ({ type: 'secret_text', name, text: text as string }));
 
   return async (deploymentRef, declared, inPlace) => {
+    if (refusedName !== undefined) {
+      throw new Error(`WfP uploader refused: '${refusedName}' carries a value no pushed script is given`);
+    }
     // #1893: the platform's entry goes in front of the vertical's, so every request the
     // script serves is stamped whether or not the vertical mounted `invocationLog`.
     const bundle = withPlatformEntry(declared);

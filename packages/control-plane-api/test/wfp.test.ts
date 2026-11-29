@@ -82,16 +82,24 @@ describe('createWfpUploader — secret injection', () => {
     expect(secrets.map((s) => s.name)).toEqual(['PLATFORM_SECRET']);
   });
 
-  // The consent rounds' key lives on the control plane and the dashboard only. Refused when the
-  // uploader is made, so a wiring mistake stops every upload rather than reaching one script.
-  it('never binds the connect-state key, by name or by value', () => {
+  // The consent rounds' key lives on the control plane and the dashboard only. A wiring mistake
+  // refuses every upload, sending nothing — and refuses at upload, not when the uploader is made,
+  // since the control plane makes one per request and must keep serving its other routes.
+  it('never binds the connect-state key, by name or by value', async () => {
     const key = 'connect-state-key-of-its-own-32-chars';
-    const make = (injectSecrets: Record<string, string | undefined>) => () =>
-      createWfpUploader({ accountId: 'acct', namespace: 'ns', apiToken: 'tok', injectSecrets, withheld: [key, undefined] });
-    expect(make({ CONNECT_STATE_KEY: key })).toThrow(/no pushed script is given/);
-    expect(make({ CONNECT_STATE_KEY: 'any-value' })).toThrow(/no pushed script is given/);
-    expect(make({ PLATFORM_SECRET: 'p-val', SOMETHING_ELSE: key })).toThrow(/'SOMETHING_ELSE'/);
-    expect(make({ PLATFORM_SECRET: 'p-val', ROUTER_SECRET: 'r-val' })).not.toThrow();
+    const sent = vi.fn(async () => new Response('{}', { status: 200 }));
+    vi.stubGlobal('fetch', sent);
+    const upload = (injectSecrets: Record<string, string | undefined>) =>
+      createWfpUploader({ accountId: 'acct', namespace: 'ns', apiToken: 'tok', injectSecrets, withheld: [key, undefined] })(
+        'callout-01k',
+        bundle,
+      );
+    await expect(upload({ CONNECT_STATE_KEY: key })).rejects.toThrow(/no pushed script is given/);
+    await expect(upload({ CONNECT_STATE_KEY: 'any-value' })).rejects.toThrow(/no pushed script is given/);
+    await expect(upload({ PLATFORM_SECRET: 'p-val', SOMETHING_ELSE: key })).rejects.toThrow(/'SOMETHING_ELSE'/);
+    expect(sent).not.toHaveBeenCalled();
+    await upload({ PLATFORM_SECRET: 'p-val', ROUTER_SECRET: 'r-val' });
+    expect(sent).toHaveBeenCalled();
   });
 });
 

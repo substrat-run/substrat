@@ -122,6 +122,7 @@ import {
   drainScopeScriptCopies,
   createWfpUploader,
   connectStateKeysOf,
+  connectStateKeyProblem,
   createScopeStoreEnsurer,
   createStoreCanaryEnsurer,
   readStoreScriptSettings,
@@ -1210,7 +1211,8 @@ function deployVerticalFor(env: Env): DeployVerticalFn | undefined {
       ROUTER_SECRET: env.ROUTER_SECRET,
       CONTROL_PLANE_URL: env.PLATFORM_CP_URL,
     },
-    withheld: [env.CONNECT_STATE_KEY],
+    // Only a usable key is one: an unusable one signs and verifies nothing anywhere.
+    withheld: connectStateKeyProblem(connectStateKeysOf(env)) === null ? [env.CONNECT_STATE_KEY] : [],
     // `env.AI` on every pushed vertical (#1054): the desk picks WHICH model, the platform
     // pays for it, and no credential exists on the script to be read or rotated.
     bindAi: true,
