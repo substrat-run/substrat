@@ -93,7 +93,7 @@ and it comes up with Manyfold's schema.
 - **`GET /api/sites`** in [`worker.ts`](../../demos/manyfold/src/worker.ts): read the registry,
   replacing the static `world.sites` the dev server returns
   ([`server.ts:67`](../../demos/manyfold/src/server.ts)).
-- **Site switcher** in Manyfold's UI (already the intended shape in `manyfold-ui.md`), picking
+- **Site switcher** in Manyfold's UI (already the intended shape in `demos/manyfold/spec/ui-brief.md`), picking
   the active scope via the existing `x-scope` header ([`worker.ts:79-81`](../../demos/manyfold/src/worker.ts)).
 - **Relay calls from a selected scope (#2803).** The router dispatches the hostname's scope, so
   that is the relay's proven caller even when `x-scope`/`x-site` selected a sibling. A relay body

@@ -112,7 +112,7 @@ no row: every one of them is `private`, and ships inside its parent's deploy.
 | `apps/social-relay` | The platform's social sign-in relay — one OAuth client per upstream (Google, GitHub, Apple), held where no tenant can reach it, behind one OIDC issuer per provider (#1544) | private |
 | `apps/docs` | Docs site | private |
 | `examples/external-vertical` | A vertical built from PUBLISHED packages — deliberately **not** a workspace member, so it proves an npm install works | not a member |
-| `spikes/*` | Evidence for an RFC, kept because the argument cites it | not published |
+| `spikes/*` | What a spike found — one file each, naming the commit that holds the experiment's code, which is not kept (D-82) | not published |
 
 ## Commands
 

@@ -144,8 +144,9 @@ is worth more than my argument from `definePermissions`.
 ### 3.1 Spiked, and the claim held — `spikes/model-phase/`
 
 435 lines, ~1 hour, `tsc --strict`. **Nine of the 22 checks are compile errors in a typed TS
-model, plus the SDL adopter's `satisfies Impl` seam.** Run it with
-`npx tsc -p spikes/model-phase`.
+model, plus the SDL adopter's `satisfies Impl` seam.** The findings are in
+[`spikes/model-phase/`](../../spikes/model-phase/README.md); the code is in the history at the
+commit that README names.
 
 | check | what it catches | bites |
 |---|---|---|

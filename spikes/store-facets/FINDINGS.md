@@ -1,5 +1,12 @@
 # Findings
 
+> **Only the findings are kept here.** The experiment code was removed from the tree on
+> 2026-11-29. It is in the history at commit `bd174c58e`, under `spikes/store-facets/`, and every file
+> name below refers to that commit. Evidence for
+> [D-70](../../docs/decisions/D-070-a-store-driver-s-code-runs-in-its-own-loaded-isolate-outside-the-verifier-with-no-network.md)
+> and [#2830](https://github.com/substrat-run/substrat/issues/2830): whether a store driver's code can run in an isolate of its own,
+> per object, with no network, beside a supervisor that holds everything the driver must not reach.
+
 ## Local workerd (2026-11-04)
 
 `node run-local.mjs` ran on workerd 1.20260730.1 through Miniflare 4.20260730.0, on macOS arm64.
@@ -35,8 +42,9 @@ All 23 checks passed.
 
 ## What this does not show
 
-The answers that decide D-70 come from [RUNBOOK.md](RUNBOOK.md) on a real dispatch namespace. This
-run cannot show any of them:
+The answers that decide D-70 come from the runbook (`RUNBOOK.md` at the commit above), run by a
+person on a real dispatch namespace of a test account. Their figures are D-70's **Measured** table.
+This run cannot show any of them:
 
 - whether a dispatch-namespace script may bind a Worker Loader;
 - how isolates are placed on the edge rather than on one local process;

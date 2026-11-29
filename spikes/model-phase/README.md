@@ -3,10 +3,9 @@
 Evidence for [`docs/rfc/model-phase-plan.md`](../../docs/rfc/model-phase-plan.md) §3: **can a typed TypeScript
 model make CRM-EFF's `validate` checks compile errors, instead of a bespoke validator?**
 
-```
-pnpm install            # the spike resolves zod from the workspace
-npx tsc -p spikes/model-phase
-```
+> **Only the findings are kept here.** The experiment code was removed from the tree on
+> 2026-11-29. It is in the history at commit `bd174c58e`, under `spikes/model-phase/`, and every
+> file name below refers to that commit. It was run with `npx tsc -p spikes/model-phase`.
 
 A **clean run means every check bites.** The harness inverts `@ts-expect-error`, so a check
 that stops being enforced turns the build red with *"Unused '@ts-expect-error' directive"*.
@@ -48,9 +47,3 @@ open set, which TypeScript cannot express. See plan §3.3.
 
 Nothing here is proposed as final API. The question is only what the type system can carry, and
 at what ergonomic cost.
-
-## Note
-
-`tsconfig.json` maps `zod` to a pinned path under `node_modules/.pnpm`, so the spike typechecks
-without being a workspace package. That path contains an exact version and will need updating
-when zod moves.

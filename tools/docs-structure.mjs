@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * The internal-docs checkpoint (docs/rfc/docs-restructure.md §8).
+ * The internal-docs checkpoint.
  *
  * `tools/docs-drift.mjs` asks whether the PUBLISHED pages have fallen behind their
  * source. This asks a different question of the INTERNAL corpus: does every document
@@ -128,8 +128,6 @@ const GROUPS = [
   ['engines', '`engines/`', 'One per engine, mirroring `engines/*`.'],
   ['rfc', '`rfc/`', 'Open proposals. A document leaves when it is decided — to `architecture/` rewritten in present tense, or marked `superseded` / `historical` in place. One that never leaves is a signal.'],
   ['briefs', '`briefs/`', 'Handoffs with a short shelf life by design. They become `historical` once consumed.'],
-  ['research', '`research/`', 'Dated snapshots of the outside world. Never revised.'],
-  ['acceptance', '`acceptance/`', 'Agent-loop run records. **Closed** — the practice is retired (D-57); the records stay because later work cites them.'],
 ];
 
 const index = [];

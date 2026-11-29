@@ -6,9 +6,8 @@ the entry carries the full rationale.
 
 `D-*` are plan-layer decisions (strategy, architecture); `K-*` are kernel-layer (contracts,
 data models, lifecycles). The two sequences are historical — one log, two id vocabularies.
-See [rfc/docs-restructure.md](rfc/docs-restructure.md) §7.
 
-155 decisions · 81 plan · 74 kernel
+156 decisions · 82 plan · 74 kernel
 
 | id | date | layer | decision | tracking |
 |---|---|---|---|---|
@@ -105,7 +104,7 @@ See [rfc/docs-restructure.md](rfc/docs-restructure.md) §7.
 | [D-54](decisions/D-054-the-generated-vertical-is-the-customer-s-code-the-studio-is-.md) | 2026-08-15 | plan | The generated vertical is the customer's code; the studio is a tool, not the author |  |
 | [D-55](decisions/D-055-the-generator-s-skills-are-builder-distilled-documents-owned.md) | 2026-08-15 | plan | The generator's skills are builder-distilled documents owned by the studio |  |
 | [D-56](decisions/D-056-which-skills-ride-a-turn-is-decided-by-a-phase-ladder-derive.md) | 2026-08-15 | plan | Which skills ride a turn is decided by a phase ladder derived from workspace facts |  |
-| [D-57](decisions/D-057-the-agent-loop-acceptance-benchmark-is-retired-the-run-record.md) | 2026-08-19 | plan | The agent-loop acceptance benchmark is retired; the run records are kept <br>*amends D-2* |  |
+| [D-57](decisions/D-057-the-agent-loop-acceptance-benchmark-is-retired-the-run-record.md) | 2026-08-19 | plan | The agent-loop acceptance benchmark is retired; the run records are kept <br>*amends D-2* <br>*amended by D-82* |  |
 | [K-38](decisions/K-038-cross-engine-transition-guards-ship-as-both-poles-chosen-per.md) | 2026-08-19 | kernel | Cross-engine transition guards ship as both poles, chosen per case |  |
 | [K-39](decisions/K-039-payload-changes-are-loud-failure-replaces-until-dispatch-rou.md) | 2026-08-19 | kernel | Payload changes are loud-failure replaces; dual-emit is unavailable, not merely awkward <br>*amends D-28* | #128 |
 | [K-40](decisions/K-040-an-entity-s-state-machine-is-declared-in-the-model-not-w.md) | 2026-08-21 | kernel | An entity's state machine is declared in the model, not written a second time as guards | #844 |
@@ -167,3 +166,4 @@ See [rfc/docs-restructure.md](rfc/docs-restructure.md) §7.
 | [D-80](decisions/D-080-any-tenant-may-own-apps-a-host-it-depends-on-never-co-owns-them-and-a-managed-tenant-is-billed-through-its-manager.md) | 2026-11-27 | plan | Any tenant may own apps, a host it depends on never co-owns them, and a managed tenant is billed through its manager <br>*awaiting ratification* <br>*amends D-33* | #3439 |
 | [K-74](decisions/K-074-a-broker-per-tenant-and-app-owns-every-message-a-scope-sends-once-the-scope-has-handed-it-off.md) | 2026-11-27 | kernel | A broker per tenant and app owns every message a scope sends, once the scope has handed it off <br>*amends K-69* | #3463, #3467, #3468, #3469, #3470, #3471, #3472, #3473, #3474 |
 | [D-81](decisions/D-081-a-connection-s-credential-is-bound-to-the-host-its-connector-declares-and-is-never-sent-to-another.md) | 2026-11-28 | plan | A connection's credential is bound to the host its connector declares, and is never sent to another <br>*awaiting ratification* <br>*amends D-64* | #3465, #3463 |
+| [D-82](decisions/D-082-a-record-nothing-depends-on-leaves-the-tree-and-the-history-keeps-it.md) | 2026-11-29 | plan | A record nothing depends on leaves the tree, and the history keeps it <br>*amends D-57* |  |

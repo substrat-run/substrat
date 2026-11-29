@@ -1,5 +1,10 @@
 # Findings: a scope store reached across scripts
 
+> **Only the findings are kept here.** The experiment code was removed from the tree on
+> 2026-11-29. It is in the history at commit `bd174c58e`, under `spikes/scope-store-binding/`, and every file
+> name below refers to that commit. Evidence for [the scope-stores RFC](../../docs/rfc/scope-stores.md)
+> and [#2207](https://github.com/substrat-run/substrat/issues/2207).
+
 Run locally on Windows, 12 October 2026. `node run.mjs` (miniflare 4.20260730.0, workerd)
 passed 21 assertions. `node python/probe.mjs` (`uv run pywrangler dev`, Python 3.12.10,
 workers-py 1.17.7) passed 4. Neither run used a Cloudflare account or a dispatch namespace.

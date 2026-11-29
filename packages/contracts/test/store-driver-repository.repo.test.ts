@@ -18,7 +18,6 @@ const PRIVATE_WORKSPACE_PACKAGES = [
   'demos/tock', 'demos/tock/app', 'demos/todo', 'demos/todo/app',
   'packages/adapter-email', 'packages/builder-generator', 'packages/builder-workspace', 'packages/console-data',
   'packages/engine-test-kit', 'packages/portal-starter', 'packages/template-check', 'packages/ui',
-  'spikes/k3s-sharding',
 ] as const;
 
 // Enumerate the package-root workspace globs from pnpm-workspace.yaml. The gitignored
@@ -32,7 +31,6 @@ function workspacePackageDirs(): string[] {
       const top = join(ROOT, root, entry.name);
       return [top, ...['app', 'admin', 'web'].map((child) => join(top, child)).filter((child) => existsSync(child))];
     }));
-  dirs.push(join(ROOT, 'spikes/k3s-sharding'));
   return dirs.filter((dir) => existsSync(join(dir, 'package.json'))).map((dir) => relative(ROOT, dir).replaceAll('\\', '/')).sort();
 }
 

@@ -3,7 +3,7 @@
 Status: draft v0.1 · Last updated: 2026-07-15
 
 > A third vertical whose job is different from the first two. Callout
-> ([docs/rfc/callout-concept.md](../../../docs/rfc/callout-concept.md) — the demo itself was removed) and Handlebar ([demos/handlebar](../../handlebar/spec/concept.md))
+> (the first demo, a field-service vertical, since removed) and Handlebar ([demos/handlebar](../../handlebar/spec/concept.md))
 > are both **work-order-shaped** — they prove *same engine, new vocabulary*. This one is
 > a **different domain** (retail) that (a) reuses `engine-invoicing` across that domain
 > boundary and (b) introduces a **new class of invariant** the current engines don't have:

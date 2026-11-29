@@ -99,7 +99,7 @@ import {
 } from '@substrat-run/kernel';
 
 // ============================================================================
-// The invoicing engine (docs/rfc/callout-testrun.md §4.3/§5.3). Consumes
+// The invoicing engine (docs/engines/invoicing.md). Consumes
 // `workorder.completed` — snapshot, not join: prices and quantities are frozen
 // from the event payload, provenance kept as EntityRef columns. Zero imports
 // from the workorder engine (star topology, D-19).

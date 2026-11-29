@@ -166,7 +166,7 @@ connection graph. Discipline: capacity-bound, expire, revocable.
 
 The friend/group graph is *the* thing that ends the company if it leaks, so it is
 **never** kernel-resident: "keep the graph out of the kernel, build it as a
-[consumer] fed by [events]" ([agent-loop-007.md](../acceptance/agent-loop-007.md)).
+[consumer] fed by [events]" (agent-loop run 007).
 It lives in the player tier, fed by the outbox, unreadable by any scope.
 
 ## 7. The outbox seam — one source, three kinds of subscriber
