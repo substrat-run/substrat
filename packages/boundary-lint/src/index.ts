@@ -1997,16 +1997,23 @@ function deployedAppFiles(entry: string): string[] {
   return found;
 }
 
-/** A package is a deployable vertical when its `src/worker.ts` sits beside a `substrat.slug`. */
+/**
+ * A package is a deployable vertical when its entry sits beside a `substrat.slug`: the
+ * `runtimeNeeds.entry` it declares (a generated `src/worker.generated.ts`, #3378), else
+ * `src/worker.ts`. An entry outside the package is not read.
+ */
 function deployableEntry(srcDir: string): string | null {
-  const entry = join(srcDir, 'worker.ts');
-  if (!existsSync(entry)) return null;
+  let pkg: { substrat?: { slug?: unknown; runtimeNeeds?: { entry?: unknown } } };
   try {
-    const pkg = JSON.parse(readFileSync(join(srcDir, '..', 'package.json'), 'utf8')) as { substrat?: { slug?: unknown } };
-    return typeof pkg.substrat?.slug === 'string' ? entry : null;
+    pkg = JSON.parse(readFileSync(join(srcDir, '..', 'package.json'), 'utf8'));
   } catch {
     return null;
   }
+  if (typeof pkg.substrat?.slug !== 'string') return null;
+  const declared = pkg.substrat.runtimeNeeds?.entry;
+  const rel = typeof declared === 'string' && !declared.startsWith('/') && !declared.split('/').includes('..') ? declared : 'src/worker.ts';
+  const entry = join(srcDir, '..', rel);
+  return existsSync(entry) ? entry : null;
 }
 
 function checkInvocationLog(root: string, pkg: PackageSpec, violations: Violation[]): void {

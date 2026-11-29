@@ -288,6 +288,10 @@ jobs:
       # gate that did not exist when demos/todo's hand-written client silently fell
       # two releases behind its own model — no paging, no search, nothing red.
       - run: pnpm lint:client --check
+      # The worker-entry checkpoint (tools/entry-emit.mts, #3378, D-76): re-emit each
+      # opted-in vertical's runtimeNeeds.entry from its model and provision module and
+      # fail on drift, so the entry a push deploys is the one its declarations produce.
+      - run: pnpm lint:entry --check
       # The migration checkpoint (CLAUDE.md), both halves: the journal must not be
       # behind the model, AND the generated module must still match the journal. The
       # second half is the one a "do not edit" comment was doing on its own.

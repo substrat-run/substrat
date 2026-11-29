@@ -1,0 +1,231 @@
+#!/usr/bin/env tsx
+/**
+ * The worker-entry checkpoint (#3378, D-76): a vertical's `runtimeNeeds.entry`, emitted from
+ * its declarations instead of written beside them.
+ *
+ * This file is the repo entry point: it finds the verticals that opted in, loads the model and
+ * provision modules their `package.json` names, refuses a declaration those modules do not bear
+ * out, and writes or diffs the artifact. The rendering lives in `@substrat-run/model-emit` as
+ * `renderEntry`, beside `renderClient`, as the last link of the same chain: the entry is mounted
+ * from the operations `spec/model.ts` declares and the modules `substrat.permissions` names,
+ * which are the declarations the client, the surface and the migrations come from.
+ *
+ * ## Opting in
+ *
+ * ```json
+ * "substrat": {
+ *   "permissions": "src/provision.ts",
+ *   "entry": {
+ *     "out": "src/worker.generated.ts",
+ *     "model": "spec/model.ts",
+ *     "operations": "todoOperations",
+ *     "ownerRole": "admin",
+ *     "join": "todo/join",
+ *     "world": "src/world.ts",
+ *     "document": "src/api.ts"
+ *   },
+ *   "runtimeNeeds": { "entry": "src/worker.generated.ts", … }
+ * }
+ * ```
+ *
+ * `docs/architecture/generated-entry.md` says what each field does and what the entry covers.
+ *
+ *   pnpm lint:entry            re-emit every opted-in entry
+ *   pnpm lint:entry --check    CI: exit 1 if an emitted entry has drifted
+ *
+ * Exit codes follow boundary-lint's: 0 = fine, 1 = drift, 2 = cannot run.
+ */
+import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, join, relative, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { EntryEmitError, renderEntry, type EntryOperationsImport } from '../packages/model-emit/src/emit-entry.js';
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const check = process.argv.includes('--check');
+
+/** Exit 2: the tool cannot do its job. Always names the remedy. */
+function cannot(message: string): never {
+  console.error(`entry-emit: ${message}\n`);
+  process.exit(2);
+}
+
+interface EntryDeclaration {
+  out?: string;
+  model?: string | string[];
+  operations?: string | string[];
+  ownerRole?: string;
+  join?: string;
+  world?: string;
+  document?: string;
+  attachments?: boolean;
+}
+
+interface Pkg {
+  substrat?: {
+    name?: string;
+    permissions?: string;
+    entry?: EntryDeclaration;
+    runtimeNeeds?: { entry?: string };
+  };
+}
+
+const list = (v: string | string[] | undefined): string[] => (v === undefined ? [] : typeof v === 'string' ? [v] : v);
+const toPosix = (p: string) => p.split('\\').join('/');
+
+/** The import specifier the emitted file uses for `file`, both relative to the vertical. */
+function specifierFor(out: string, file: string): string {
+  const rel = toPosix(relative(dirname(out), file)).replace(/\.ts$/, '.js');
+  return rel.startsWith('.') ? rel : `./${rel}`;
+}
+
+async function load(rel: string, dir: string, field: string, file: string): Promise<Record<string, unknown>> {
+  if (!/\.ts$/.test(file) || file.startsWith('/') || file.includes('..')) {
+    cannot(`${rel}: ${field} names ${file}; name a .ts file inside the vertical`);
+  }
+  const path = join(dir, file);
+  if (!existsSync(path)) cannot(`${rel}: ${field} names ${file}, which does not exist`);
+  try {
+    return (await import(pathToFileURL(path).href)) as Record<string, unknown>;
+  } catch (err) {
+    cannot(`${rel}: ${file} would not import.\n  ${(err as Error).message}\n  Remedy: build the workspace first (pnpm build).`);
+  }
+}
+
+const opted: { rel: string; dir: string; pkg: Pkg; decl: EntryDeclaration }[] = [];
+for (const group of ['demos', 'apps']) {
+  const groupDir = join(ROOT, group);
+  if (!existsSync(groupDir)) continue;
+  for (const n of readdirSync(groupDir).sort()) {
+    const dir = join(groupDir, n);
+    if (!statSync(dir).isDirectory()) continue;
+    const pkgPath = join(dir, 'package.json');
+    if (!existsSync(pkgPath)) continue;
+    const pkg = JSON.parse(readFileSync(pkgPath, 'utf8')) as Pkg;
+    const decl = pkg.substrat?.entry;
+    if (decl) opted.push({ rel: `${group}/${n}`, dir, pkg, decl });
+  }
+}
+
+if (opted.length === 0) {
+  cannot(
+    'no vertical declares `substrat.entry` in its package.json.\n' +
+      '  demos/todo is expected to — a checkpoint that checks nothing must never print a green light.',
+  );
+}
+
+const drifted: string[] = [];
+for (const { rel, dir, pkg, decl } of opted) {
+  const s = pkg.substrat!;
+  for (const field of ['out', 'model', 'operations', 'ownerRole'] as const) {
+    if (!decl[field] || (Array.isArray(decl[field]) && decl[field].length === 0)) {
+      cannot(`${rel}: substrat.entry is missing \`${field}\``);
+    }
+  }
+  const out = decl.out!;
+  if (!/^src\/[A-Za-z0-9_/-]+\.generated\.ts$/.test(out)) {
+    cannot(`${rel}: substrat.entry.out is ${out}; an emitted entry is a src/*.generated.ts file (the generated-file marks)`);
+  }
+  // The emitted file is only the entry if the push deploys it: a second, hand-written entry
+  // beside it would be what runs, and the generated one a reviewed file nobody executes.
+  if (s.runtimeNeeds?.entry !== out) {
+    cannot(`${rel}: substrat.runtimeNeeds.entry is ${s.runtimeNeeds?.entry ?? 'unset'}, not ${out}.\n  Remedy: point runtimeNeeds.entry at the emitted file.`);
+  }
+  if (existsSync(join(dir, 'src', 'worker.ts'))) {
+    cannot(`${rel}: has both src/worker.ts and an emitted entry.\n  Remedy: delete src/worker.ts; one entry is the vertical's, and it is the generated one.`);
+  }
+  if (!s.permissions) cannot(`${rel}: substrat.entry needs substrat.permissions, the provision module the host is built from`);
+
+  // ── The provision module: what the host registers and seats.
+  const provision = await load(rel, dir, 'substrat.permissions', s.permissions);
+  if (!Array.isArray(provision.MODULES) || provision.MODULES.length === 0) {
+    cannot(`${rel}: ${s.permissions} exports no non-empty MODULES`);
+  }
+  if (!Array.isArray(provision.ROLES)) cannot(`${rel}: ${s.permissions} exports no ROLES`);
+  if (!provision.permissions || typeof provision.permissions !== 'object') {
+    cannot(`${rel}: ${s.permissions} exports no permissions (definePermissions(...))`);
+  }
+  if ('envSpec' in provision && !Array.isArray(provision.envSpec)) {
+    cannot(`${rel}: ${s.permissions} exports an envSpec that is not a list`);
+  }
+  const roles = (provision.ROLES as { key: string }[]).map((r) => r.key);
+  if (!roles.includes(decl.ownerRole!)) {
+    cannot(`${rel}: substrat.entry.ownerRole is '${decl.ownerRole}', which no role in ${s.permissions} defines (${roles.join(', ')})`);
+  }
+
+  // ── The operations, resolved to the model module that exports each bag.
+  const models = list(decl.model);
+  const loaded: { file: string; exports: Record<string, unknown> }[] = [];
+  for (const m of models) loaded.push({ file: m, exports: await load(rel, dir, 'substrat.entry.model', m) });
+  const imports = new Map<string, string[]>();
+  const operations: Record<string, { input?: { shape?: Record<string, unknown> } }> = {};
+  for (const bag of list(decl.operations)) {
+    const hits = loaded.filter((m) => bag in m.exports);
+    if (hits.length === 0) cannot(`${rel}: ${models.join(' + ')} exports no \`${bag}\``);
+    if (hits.length > 1) cannot(`${rel}: \`${bag}\` is exported by ${hits.map((h) => h.file).join(' and ')}; name it in one`);
+    const value = hits[0]!.exports[bag];
+    if (!value || typeof value !== 'object') cannot(`${rel}: \`${bag}\` is not a bag of declared operations`);
+    for (const [name, op] of Object.entries(value as Record<string, unknown>)) {
+      if (name in operations) cannot(`${rel}: '${name}' appears in two operation bags; bind it in one`);
+      operations[name] = op as (typeof operations)[string];
+    }
+    const spec = specifierFor(out, hits[0]!.file);
+    imports.set(spec, [...(imports.get(spec) ?? []), bag]);
+  }
+
+  if (decl.join !== undefined) {
+    const op = operations[decl.join];
+    if (!op) cannot(`${rel}: substrat.entry.join names '${decl.join}', which ${list(decl.operations).join(' + ')} does not declare`);
+    const keys = Object.keys(op.input?.shape ?? {});
+    if (keys.length !== 1 || keys[0] !== 'displayName') {
+      cannot(`${rel}: '${decl.join}' takes { ${keys.join(', ')} }; the door joins a person with { displayName } only`);
+    }
+  }
+  for (const [field, name] of [['world', 'WORLD'], ['document', 'API_DOCUMENT']] as const) {
+    const file = decl[field];
+    if (file === undefined) continue;
+    const mod = await load(rel, dir, `substrat.entry.${field}`, file);
+    if (!(name in mod)) cannot(`${rel}: substrat.entry.${field} names ${file}, which exports no ${name}`);
+  }
+
+  let content: string;
+  try {
+    content = renderEntry({
+      name: s.name ?? rel,
+      sources: ['package.json', ...models, s.permissions],
+      provision: specifierFor(out, s.permissions),
+      envSpec: 'envSpec' in provision,
+      operations: [...imports].map(([from, names]): EntryOperationsImport => ({ from, names })),
+      ownerRole: decl.ownerRole!,
+      ...(decl.join !== undefined ? { join: decl.join } : {}),
+      ...(decl.world !== undefined ? { world: specifierFor(out, decl.world) } : {}),
+      ...(decl.document !== undefined ? { document: specifierFor(out, decl.document) } : {}),
+      ...(decl.attachments ? { attachments: true } : {}),
+    });
+  } catch (err) {
+    if (err instanceof EntryEmitError) cannot(`${rel}: ${err.message}`);
+    throw err;
+  }
+
+  const artifact = join(dir, out);
+  if (!check) {
+    writeFileSync(artifact, content);
+    console.log(`entry-emit: wrote ${rel}/${out}`);
+    continue;
+  }
+  if (!existsSync(artifact)) {
+    cannot(`${rel}/${out} does not exist.\n  A missing artifact is a broken setup, not drift.\n  Remedy: run \`pnpm lint:entry\` and commit the result.`);
+  }
+  if (readFileSync(artifact, 'utf8') !== content) drifted.push(`${rel}/${out}`);
+}
+
+if (check) {
+  if (drifted.length) {
+    console.error(
+      `entry-emit: entry drift in ${drifted.join(', ')}.\n` +
+        '  The declarations no longer match the checked-in entry, or the entry was edited by hand.\n' +
+        '  Run `pnpm lint:entry` and commit the diff.',
+    );
+    process.exit(1);
+  }
+  console.log(`entry-emit: ${opted.length} entr${opted.length === 1 ? 'y' : 'ies'} clean`);
+}

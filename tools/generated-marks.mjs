@@ -86,6 +86,8 @@ const EMITS_THE_HEADER = [
   /^packages\/model-providers\/scripts\/update-unit-rate-card\.mjs$/,
   /^packages\/model-emit\/src\/emit-client\.ts$/,
   /^packages\/model-emit\/test\/emit-client\.test\.ts$/,
+  /^packages\/model-emit\/src\/emit-entry\.ts$/,
+  /^packages\/model-emit\/test\/emit-entry\.test\.ts$/,
   /^apps\/docs\/\.vitepress\/headers\.mts$/,
   /^demos\/[^/]+\/scripts\/gen-assets\.mjs$/,
   /^demos\/auth-server\/scripts\/gen-schema\.mts$/,

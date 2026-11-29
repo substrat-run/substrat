@@ -33,8 +33,8 @@
  *
  * ## Scope
  *
- * A package is in scope when it declares `substrat.slug` (it is a vertical) AND has a
- * `src/worker.ts` (it is deployable). Local-only demos — the ones with a `server.ts`
+ * A package is in scope when it declares `substrat.slug` (it is a vertical) AND has the entry its
+ * `runtimeNeeds.entry` names, else `src/worker.ts` (it is deployable). Local-only demos — the ones with a `server.ts`
  * harness and no worker entry — are deliberately out: they run with no router in front,
  * so no request carries an asserted tenant and the middleware would emit nothing anyway.
  * The scaffold template is in scope explicitly, since every future vertical starts there.
@@ -78,7 +78,13 @@ if (drift.length > 0) {
   process.exit(2);
 }
 
-/** Every directory that declares a vertical slug and ships a worker entry. */
+/**
+ * The entry a vertical deploys: the `runtimeNeeds.entry` it declares, which is the generated
+ * `src/worker.generated.ts` for one on a generated entry (#3378), else `src/worker.ts`.
+ */
+const entryOf = (pkg) => pkg.substrat?.runtimeNeeds?.entry ?? 'src/worker.ts';
+
+/** Every directory that declares a vertical slug and ships a worker entry, with that entry. */
 function verticals() {
   const found = [];
   for (const root of ROOTS) {
@@ -86,23 +92,24 @@ function verticals() {
     for (const name of readdirSync(root)) {
       const dir = join(root, name);
       const manifest = join(dir, 'package.json');
-      if (!existsSync(manifest) || !existsSync(join(dir, 'src', 'worker.ts'))) continue;
+      if (!existsSync(manifest)) continue;
       let pkg;
       try {
         pkg = JSON.parse(readFileSync(manifest, 'utf8'));
       } catch {
         continue;
       }
-      if (pkg.substrat?.slug) found.push(dir);
+      const entry = join(dir, entryOf(pkg));
+      if (pkg.substrat?.slug && existsSync(entry)) found.push({ dir, entry });
     }
   }
-  if (existsSync(join(TEMPLATE, 'src', 'worker.ts'))) found.push(TEMPLATE);
+  if (existsSync(join(TEMPLATE, 'src', 'worker.ts'))) found.push({ dir: TEMPLATE, entry: join(TEMPLATE, 'src', 'worker.ts') });
   return found;
 }
 
 /**
  * The app-constructing files reachable from the DEPLOYED entry, found by walking relative
- * imports out from `src/worker.ts`.
+ * imports out from the entry (`src/worker.ts`, or the generated one).
  *
  * Not "every file under src/ that constructs an app", which was the first cut and was
  * wrong: most of these packages also ship a `server.ts` local dev harness that builds its
@@ -112,8 +119,7 @@ function verticals() {
  * that do nothing. The deployed entry is the one the router dispatches to, and reachability
  * from `worker.ts` is exactly that distinction.
  */
-function appFiles(dir) {
-  const entry = join(dir, 'src', 'worker.ts');
+function appFiles(entry) {
   const seen = new Set();
   const found = [];
   const queue = [entry];
@@ -140,8 +146,8 @@ if (dirs.length === 0) {
 
 const offenders = [];
 let checked = 0;
-for (const dir of dirs) {
-  const files = appFiles(dir);
+for (const { dir, entry } of dirs) {
+  const files = appFiles(entry);
   if (files.length === 0) {
     // A vertical with a worker entry but no constructed app is a shape this gate does not
     // understand. Say so rather than counting it as a pass.
