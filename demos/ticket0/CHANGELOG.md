@@ -1,5 +1,15 @@
 # @substrat-run/demo-ticket0
 
+## 0.6.75
+
+### Patch Changes
+
+- Updated dependencies [9290962]
+  - @substrat-run/kernel@0.219.0
+  - @substrat-run/adapter-sqlite@0.219.0
+  - @substrat-run/adapter-cloudflare@0.219.0
+  - @substrat-run/vertical-host@0.219.0
+
 ## 0.6.74
 
 ### Patch Changes

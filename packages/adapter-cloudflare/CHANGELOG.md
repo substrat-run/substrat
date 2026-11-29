@@ -1,5 +1,18 @@
 # @substrat-run/adapter-cloudflare
 
+## 0.219.0
+
+### Minor Changes
+
+- 9290962: An attachment recorded `unsupported` is read again once the host has an extractor for its type (#1575 follow-up). Before, a file uploaded while a host had no extractor for it, such as a PDF uploaded before `pdfExtractor` joined `defaultAttachmentExtractors()`, stayed unsearchable for good: the backfill only queues attachments with no text row, and it runs once per scope.
+  The job driver (`runDueJobs`) now starts a kernel job, `attachment-text-recheck`, whenever the host's extractor set differs from the one the scope's newest recheck was for. The set is keyed by the host's sorted extractor names (`attachmentExtractorSetKey`). A change back to an earlier set walks again too, so what a rollback recorded `unsupported` is read once the release that reads it returns, and a walk an earlier set began ends without work when a host with another set picks it up. The job walks the text rows `ATTACHMENT_TEXT_BACKFILL_BATCH` (200) at a time and queues extraction again for the `unsupported` ones an extractor of this host accepts. The others, such as an image no extractor reads, stay as they were, and no run is spent on them. A host whose extractors do not change never walks a scope again, and one with no extractors never starts the job. On Cloudflare the start rides the backfill's existing per-drive request, so the drive makes no extra request to the scope.
+  Kernel: `ATTACHMENT_TEXT_RECHECK_JOB`, `attachmentExtractorSetKey`, `startAttachmentTextRecheck`, `readAttachmentTextRecheckPage`, `requeueUnsupportedAttachmentText` (re-queues a row only while it is still `unsupported` and no extraction run for it is live, so a removed attachment stays removed, a replayed page queues nothing twice, and no run ends over a `pending` row), `attachmentTextRecheckJob`, and a third entry in `KernelJobHandlers`. Both adapters supply it. The `attachmentTextContractSuite` fixture gains `recordUnsupported(tenantId, scopeId, attachmentIds)`.
+
+### Patch Changes
+
+- Updated dependencies [9290962]
+  - @substrat-run/kernel@0.219.0
+
 ## 0.218.0
 
 ### Minor Changes
