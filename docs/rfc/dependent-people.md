@@ -10,7 +10,8 @@ description: A vertical takes its people from another app of the same tenant. It
 > [target §4](../target-architecture.md#4-people-and-master-data): one app owns a tenant's people
 > and the others ask it. What this document says is built, or not built, was true on the day it
 > merged; the current state is in [target-architecture.md](../target-architecture.md) and only
-> there.
+> there. A plugin is an app of its own throughout this document. The target also places one inside
+> its host app ([target §1](../target-architecture.md#1-the-model-and-its-words)).
 
 **Status:** building; decided as [K-63](../decisions/K-063-a-tenant-s-people-are-owned-by-one-app-and-its-plugins-keep-the-master-s-answer-for-a-bounded-time.md) on 2026-11-24. The door and the
 call made as a person are built on both hosts (#3161), with
