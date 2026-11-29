@@ -6,6 +6,17 @@ description: Run a version against a copy of the data.
 
 # RFC: preview & snapshots — run a version against a copy of the data
 
+> **Target architecture — this document describes today's shape.** The target changes the singleton
+> directory this document places its data operations beside
+> ([target §10](../target-architecture.md#10-the-platforms-own-data-at-scale)), and the credential
+> its internal calls carry
+> ([target §3](../target-architecture.md#3-between-apps-one-door-one-envelope-one-dependency)). A
+> preview is still never an end of an edge between apps
+> ([target §3](../target-architecture.md#3-between-apps-one-door-one-envelope-one-dependency)).
+> Whether each change is decided, and how much of it is built, is in
+> [target-architecture.md](../target-architecture.md) and only there. A marker below stands at each
+> place this document describes something the target replaces.
+
 **Status:** **built** — per-PR previews ship (D-43); `substrat preview`. **Depends on:** [builder-plane.md](./builder/plane.md) (versions,
 channels, promote), [control-plane.md](./control-plane.md) §4.7 (the router, hostname
 bindings), [kernel-design.md](./kernel-design.md) (the scope-host contract, both adapters).
@@ -383,6 +394,12 @@ substrat dev --scope ./.substrat/<tenant>__<scope>.sqlite
 Mirrors `vercel env pull` / `wrangler d1 export` / `planetscale connect`.
 
 ## 9. Execution topology — where the data ops run (the control-plane ↔ vertical split)
+
+> **Target architecture — the target changes both ends of this hop.** The directory becomes a
+> registry and one object per tenant
+> ([target §10](../target-architecture.md#10-the-platforms-own-data-at-scale)), and the control
+> plane's calls into a vertical carry a signed envelope
+> ([target §3](../target-architecture.md#3-between-apps-one-door-one-envelope-one-dependency)).
 
 §3–§8 describe the primitives as if one process owned both the directory and the scope's
 SQLite. Production splits them, and that split decides where every data op executes.

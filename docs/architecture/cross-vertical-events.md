@@ -6,6 +6,14 @@ description: How one vertical receives another vertical's events in the same ten
 
 # Cross-vertical events: exports, imports, and a consumer-held watermark
 
+> **Target architecture — this document describes today's shape.** The target changes who delivers
+> an event to another app ([target §5](../target-architecture.md#5-delivery-the-broker)) and how
+> the edge between two apps is declared
+> ([target §3](../target-architecture.md#3-between-apps-one-door-one-envelope-one-dependency)).
+> Whether each change is decided, and how much of it is built, is in
+> [target-architecture.md](../target-architecture.md) and only there. A marker below stands at each
+> place this document describes something the target replaces.
+
 **Status:** building. The contract, both adapters and the platform-sweep phase are in #1705's
 first PR. The hosted transport (the control plane reaching both scopes over `/internal`, with the
 router kick for prompt delivery) is in the second. The third adds the replay lever, the edge-health
@@ -23,6 +31,10 @@ was no equivalent. A consumer had to build a pull with a hand-kept cursor, or a 
 shared secret. Either was a weaker copy of a guarantee the kernel already had.
 
 ## The shape
+
+> **Target architecture — the target replaces the declarations.** Exports and imports become part
+> of one dependency both apps declare
+> ([target §3](../target-architecture.md#3-between-apps-one-door-one-envelope-one-dependency)).
 
 ```ts
 // The producer (a CRM vertical): what may leave, and the key a receiver must hold.
@@ -168,6 +180,11 @@ attributable.
 
 ## Cost on a fleet-wide cron
 
+> **Target architecture — the target replaces the pass.** Delivery is handed from the sending app's
+> broker to the receiving app's broker through the router, right after commit. No phase of a
+> fleet-wide pass delivers it ([target §5](../target-architecture.md#5-delivery-the-broker),
+> [target §10](../target-architecture.md#10-the-platforms-own-data-at-scale)).
+
 A per-scope call is a Durable Object wake, and on the hosted path an `/internal` hop too. So the
 phase never asks every scope whether it imports anything:
 
@@ -261,6 +278,9 @@ predates the route. On the shared control plane the directory's own gate (`asser
 still refuses a hosted scope outright.
 
 ### The router kick
+
+> **Target architecture — the target replaces the kick as the delivery path**
+> ([target §5](../target-architecture.md#5-delivery-the-broker)).
 
 The sweep is the backstop, and one tick is a long time for an event another app is waiting on. An
 invoke that commits an event of an exported type (its own emit, or one a consumer made in its

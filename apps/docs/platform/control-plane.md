@@ -13,6 +13,13 @@ instantiates one; decoupling that is later work.)
 
 ## Where it sits
 
+::: info Target architecture
+This page describes what runs today. The one directory is to become a small registry and one
+directory object per tenant, its logs and meters move to the lake with a recent window kept, and
+recurring work starts from the owning object's own alarm in place of a pass over every scope.
+[What is decided and what is built](https://github.com/substrat-run/substrat/blob/main/docs/target-architecture.md#10-the-platforms-own-data-at-scale).
+:::
+
 It is the concrete form of the [platform layer](/concepts/platform): the durable authority for
 [tenancy](/concepts/tenancy) and, at write time, [permissions](/concepts/permissions#where-tuples-live-a-scope-reads-only-its-own-state).
 Under scope-local permissions it is a **write-time** authority that projects roles and

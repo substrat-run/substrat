@@ -6,6 +6,11 @@ description: "A proposal for recording HostAdmin changes that cross scope storag
 
 # RFC: audit rows for HostAdmin writes across scope storage and the directory
 
+> **Target architecture — read this RFC with the directory split.** The directory this RFC writes
+> its intent and outcome rows to becomes a registry and one object per tenant, the admin log is
+> written in the object that makes the change, and a change across two objects commits its intent
+> first ([target §10](../target-architecture.md#10-the-platforms-own-data-at-scale)).
+
 **Status: proposed.** This is a recommendation for [#2527](https://github.com/substrat-run/substrat/issues/2527), not a change to the HostAdmin contract or an implementation decision. The directory transaction rule in [control-plane.md](../architecture/control-plane.md) §4.4 covers writes whose state is in the directory. A scope tuple, capability, event stamp or restored database is elsewhere: a per-scope SQLite file in adapter-sqlite, or a ScopeDO in adapter-cloudflare. Neither adapter can commit that store and its directory admin log in one transaction.
 
 ## What the code does today

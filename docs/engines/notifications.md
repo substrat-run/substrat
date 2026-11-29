@@ -39,6 +39,11 @@ runs as the engine's system principal under `notifications:send-digests`, a key 
 declares `holder: 'system'`, which reserves it to system principals. A person is due once their oldest held message is a day old. Nothing waits
 much longer than that, and a person with no more than 50 held gets one digest a day.
 
+> **Target architecture — the target removes the limit the paragraph below works around.** The
+> backlog of 32 pending sends refuses today, and this engine is written against it. A broker owns
+> delivery after commit, and the cap stops being a refusal once every tenant is switched
+> ([target §5](../target-architecture.md#5-delivery-the-broker)).
+
 Each due person gets one mail through the same `requestEmail` and delivery row, under the
 reserved topic `@digest`, and `notifications.digest-sent` names the occasions it carried. A
 digest carries at most 50, oldest first. The rest stay held and are due once the oldest of them

@@ -10,6 +10,13 @@ up to date when the CRM announces a change. Those needs use different paths.
 
 ## Choose the path by what you need
 
+::: info Target architecture
+This page describes what runs today. The three paths stay as ways to talk. What is to change is how
+they are declared, as one dependency both apps state, and that a call can be made as the signed-in
+person in both directions.
+[What is decided and what is built](https://github.com/substrat-run/substrat/blob/main/docs/target-architecture.md#3-between-apps-one-door-one-envelope-one-dependency).
+:::
+
 | Need | Use | Where it runs | What comes back |
 |---|---|---|---|
 | Current data or an immediate operation result | **Peer call** with `peerClient` | The caller's host, outside a module transaction | The target operation's result or refusal |

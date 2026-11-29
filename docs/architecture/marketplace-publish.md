@@ -6,6 +6,14 @@ description: Push to your team, publish to everyone.
 
 # RFC: the marketplace — push to your team, publish to everyone
 
+> **Target architecture — this document describes today's shape.** The target changes how a version
+> reaches an install ([target §9](../target-architecture.md#9-versions-and-releases)) and how an
+> app declares what it provides and requires
+> ([target §3](../target-architecture.md#3-between-apps-one-door-one-envelope-one-dependency)).
+> Whether each change is decided, and how much of it is built, is in
+> [target-architecture.md](../target-architecture.md) and only there. A marker below stands at each
+> place this document describes something the target replaces.
+
 **Status:** **built** — listing and installs ship (#213, #691). **Extends:** [builder-plane.md](./builder/plane.md) (tenant-owned
 verticals, the ownership claim, builder authz). **Depends on:** the manifest env-spec work
 (the registry already carries `envSpec`), [self-serve-deploy.md](./self-serve-deploy.md) (push
@@ -124,6 +132,10 @@ expired ones marked, to a server-side `entitlement-denied` log line keyed by the
 
 ## 4. Capabilities, not kinds — verticals provide/require, connections wire them
 
+> **Target architecture — the target replaces the declaration.** `provides` and `requires` become
+> part of one dependency between two apps
+> ([target §3](../target-architecture.md#3-between-apps-one-door-one-envelope-one-dependency)).
+
 "Dispatch vs standalone" is the wrong axis — both are verticals/workers. What differs is the
 **consumption model**, and it's cleaner (and more honest — the auth-server is just a vertical
 other verticals talk to) to declare it as capabilities than a rigid `kind` flag:
@@ -178,6 +190,10 @@ owner may *request* the `listed` flip; the flip itself is staff-admitted, the sa
 only prerequisite; there is no additional publish entitlement.
 
 ## 5.1 Versioning — installs follow within a major, and a breaking change is a new major
+
+> **Target architecture — this section states the target, and its mechanism is not what runs.**
+> What runs is one serving script per app, where an install follows every promote
+> ([target §9](../target-architecture.md#9-versions-and-releases)).
 
 [K-65](../decisions/K-065-one-version-rule-an-install-follows-its-app-within-a-major-and-a-breaking-change-is-a-new-major-served-beside-the-old.md)
 decides this. It replaces what this section used to promise: that an install pins its version, and

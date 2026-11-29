@@ -6,6 +6,19 @@ description: "One target model for apps, the code they ship and how they depend 
 
 # RFC: one model for apps, the code they ship and how they depend
 
+> **Target architecture — this RFC is a source of the target.** Its model, its one door, its one
+> edge between apps, its people and its version rule are
+> [target §1](../target-architecture.md#1-the-model-and-its-words),
+> [target §2](../target-architecture.md#2-inside-an-app-scope-worker-store),
+> [target §3](../target-architecture.md#3-between-apps-one-door-one-envelope-one-dependency),
+> [target §4](../target-architecture.md#4-people-and-master-data),
+> [target §8](../target-architecture.md#8-egress-credentials-and-connectors),
+> [target §9](../target-architecture.md#9-versions-and-releases) and
+> [target §11](../target-architecture.md#11-tracing-and-the-local-run). What this document says is
+> built, or not built, was true on the day it merged; the current state is in
+> [target-architecture.md](../target-architecture.md) and only there. Two of its leans were
+> replaced by a later RFC and are marked below.
+
 **Status: proposed.** This combines two proposals. One is about which code exists, where it runs
 and how its version is fixed. The other is about how apps hang together: dependencies, people,
 master data, stores and processes. It decides nothing, adds no decision record and amends none.
@@ -100,6 +113,10 @@ or failed. There is never a shared transaction. If the receiver fails, the first
 and the flow has to handle that.
 
 ## 4. Today
+
+> **Target architecture — "today" in this section is 2026-11-23.** Several rows have moved since:
+> the broker, the routing read model, the scope's own wake and the envelope's second version among
+> them. The current state of each part is in [target-architecture.md](../target-architecture.md).
 
 ### 4.1 Where code runs
 
@@ -383,6 +400,11 @@ a new major in its own script, and the installer moves there with the adopt-serv
 already has. Less certain: how often a new major is needed. If often, that hop is an everyday
 routine, and it is not proven as one. *Decided in K-65*, as leaned.
 
+> **Target architecture — the lean below on what the engine runs on is replaced.** The later broker
+> RFC puts the step journal in the scope and drops Cloudflare Workflows as the default, and the
+> spike found Workflows fails the rule §8 sets for keeping it. The lean on who a step acts as is
+> replaced too ([target §6](../target-architecture.md#6-waiting-segments-and-processes)).
+
 **7.6 The process engine: when, and on what.** For building now: the contract's shape reaches every
 client. For waiting: nothing uses one, the one written need
 ([#3289](https://github.com/substrat-run/substrat/issues/3289)) is met by K-62's committed attempt,
@@ -435,6 +457,9 @@ is answered from recorded calls. *Lean:* recorded calls first, then read-only. I
 any app is split in two.
 
 ## 8. Order
+
+> **Target architecture — the order stands, and progress is not tracked here.** Which items of each
+> phase are built is in [target-architecture.md](../target-architecture.md).
 
 Four phases in sequence, a storage track beside them, and a list that waits on need. Each phase
 removes something, and none rests on a record that is not decided. The phases are not dated.

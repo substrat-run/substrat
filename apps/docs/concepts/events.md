@@ -259,6 +259,13 @@ dead-lettered, read off the delivery journal.
 
 ## How work leaves the scope {#drain}
 
+::: info Target architecture
+This page describes what runs today. A broker per tenant and app is to own every message a scope
+sends from the moment it commits, with retries, ordering per key and a dead letter the tenant's
+admin can read.
+[What is decided and what is built](https://github.com/substrat-run/substrat/blob/main/docs/target-architecture.md#5-delivery-the-broker).
+:::
+
 Consumers run inside the scope. Two kinds of work cannot: a **platform intent** needs
 authority the vertical does not hold, and an **event bound for the long-term lake** has to
 leave the scope's storage. Both are written in the operation's own transaction, and both

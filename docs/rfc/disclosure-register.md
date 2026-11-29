@@ -6,6 +6,10 @@ description: Can the platform say which processors hold data about one subject? 
 
 # RFC: the disclosure register — who holds a copy, and what we may say about it
 
+> **Target architecture — one of the limits this RFC argues from has moved.** The lake's payloads
+> are sealed per subject on the way out, so an erasure reaches the lake's copy of an event
+> ([target §5](../target-architecture.md#5-delivery-the-broker)).
+
 **Status: proposed. Nothing here is agreed.** It answers
 [#860](https://github.com/substrat-run/substrat/issues/860), which asks for an RFC before
 implementation *"because it has to argue against two positions already recorded rather than

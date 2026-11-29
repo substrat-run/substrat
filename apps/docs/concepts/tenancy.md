@@ -11,6 +11,13 @@ to retrofit — which is why it's kernel-owned and first-class rather than a con
 
 ## The entities
 
+::: info Target architecture
+This page describes what runs today. A scope is to get a declared type and may get a parent, and an
+app is to have a home scope for what concerns the whole tenant. None of it exists yet, so model
+several scopes as this page describes.
+[What is decided and what is built](https://github.com/substrat-run/substrat/blob/main/docs/target-architecture.md#1-the-model-and-its-words).
+:::
+
 ```ts
 import { tenant, scope } from '@substrat-run/contracts';
 

@@ -66,7 +66,7 @@ exactly those — the failures whose symptom is somewhere other than their cause
 `AGENTS.md` in the project, and <https://substrat.net/guide/agent-rules> published. Read
 the row before debugging from first principles.
 
-## Two things that hold in every situation
+## Three things that hold in every situation
 
 - **The two human checkpoints are hard stops.** A migration diff and a permission diff are
   read and approved by a person. You may never self-approve them, and neither may any
@@ -74,3 +74,6 @@ the row before debugging from first principles.
 - **The design gate is a hard stop too**, and it is upstream of both. A user with zero
   Substrat knowledge gets to say "yes, that's the app I want" before implementation, not
   after.
+- **Design on what the installed version does.** A page of the Substrat docs that carries a
+  "Target architecture" note describes something that is changing. What the note says is
+  coming does not exist yet: build against what the page describes, never against the note.

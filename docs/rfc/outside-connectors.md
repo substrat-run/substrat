@@ -6,6 +6,12 @@ description: "Outside connector packages can be uploaded as versioned worker bun
 
 # RFC: connectors that live outside this repo
 
+> **Target architecture — read this RFC with the connector contract of the target.** Code from a
+> third party is run by the platform as a script of its own, over the one call contract every
+> connector speaks, and it never sees a credential
+> ([target §8](../target-architecture.md#8-egress-credentials-and-connectors)). What is decided and
+> what is built is in [target-architecture.md](../target-architecture.md) and only there.
+
 **Status: proposed.** This is a design for [#2614](https://github.com/substrat-run/substrat/issues/2614), not an implemented upload or execution path. The questions in §6 need a maintainer decision before the contracts or runtime change.
 
 ## 1. Boundary and release

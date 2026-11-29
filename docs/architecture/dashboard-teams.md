@@ -6,6 +6,14 @@ description: One login, many teams; team = tenant.
 
 # Multiple teams in the Dashboard
 
+> **Target architecture — this document describes today's shape.** The target changes where a
+> team's rows live: in the tenant's own directory object
+> ([target §10](../target-architecture.md#10-the-platforms-own-data-at-scale)); and it adds that
+> any tenant may own apps ([target §1](../target-architecture.md#1-the-model-and-its-words)).
+> Whether each change is decided, and how much of it is built, is in
+> [target-architecture.md](../target-architecture.md) and only there. A marker below stands at each
+> place this document describes something the target replaces.
+
 **Status:** Phases 1–3 built (switcher, create-team, onboarding, invites + roster). Two
 follow-ups flagged (§8). Extends
 [dashboard.md](dashboard.md) (the tenant-facing surface) and [membership.md](membership.md)
@@ -60,6 +68,10 @@ Multi-team is therefore mostly a **dashboard + thin control-plane-surface** feat
 kernel change.
 
 ## 3. It does not create a DO per team
+
+> **Target architecture — the target reverses this for the platform's directory.** One directory
+> object per tenant is the target
+> ([target §10](../target-architecture.md#10-the-platforms-own-data-at-scale)).
 
 Durable Objects are per **scope**, not per tenant.
 

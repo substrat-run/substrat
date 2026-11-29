@@ -6,6 +6,12 @@ description: One-way trust between the platform and a deployed vertical. The rou
 
 # RFC: wire signing
 
+> **Target architecture — this RFC is a source of the target.** It is
+> [target §3](../target-architecture.md#3-between-apps-one-door-one-envelope-one-dependency): the
+> signed envelope, public keys only in an app, and the end of an app's calls up to the control
+> plane. What this document says is built, or not built, was true on the day it merged; the current
+> state is in [target-architecture.md](../target-architecture.md) and only there.
+
 **Status:** building; its ten design questions are decided (§12) · **Decision:**
 [K-58](../decisions/K-058-a-call-from-the-platform-to-a-vertical-carries-an-ed25519-envelope-and-a-deployed-vertical-holds-public-keys-only.md),
 ratified 2026-11-23 · **Primitives:**

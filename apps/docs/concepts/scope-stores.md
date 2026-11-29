@@ -62,6 +62,12 @@ assuming every script moved together.
 
 ## Calling it
 
+::: info Target architecture
+This page describes what runs today. The door is to start requiring a proof that an operation
+checked the permission first, so the check is no longer left to the caller.
+[What is decided and what is built](https://github.com/substrat-run/substrat/blob/main/docs/target-architecture.md#2-inside-an-app-scope-worker-store).
+:::
+
 `getScopeStore` is the door. It does not check a permission. The operation that calls does that first.
 
 ```ts

@@ -5,6 +5,14 @@ and a request path across **isolated databases** (how it *runs*). Both pictures 
 
 ## The three layers
 
+::: info Target architecture
+This page describes what runs today. The layers stand. What is changing is how apps reach each
+other, how work leaves a scope, and where the platform keeps its own data. The words are changing
+too: outward, a vertical is an app, and an engine and a connector are kinds of module.
+[Where the platform is going](https://github.com/substrat-run/substrat/blob/main/docs/target-architecture.md)
+says, part by part, what is decided and what is built.
+:::
+
 Everything hangs off one split — humans and hard guarantees below the line, AI velocity
 above it. Every band is a real, shipping package.
 
@@ -116,6 +124,13 @@ names, or takes it away on a removal, only within the authority of whoever asked
 [the connector seam](/concepts/events#membership-executor).
 
 ## Calling another vertical: the peer door
+
+::: info Target architecture
+This page describes what runs today. The separate declarations between two apps (`calls`, `peers`,
+exports and imports) are to become one dependency that both apps declare, and every call is to
+carry a signed envelope naming the calling app and who it acts for.
+[What is decided and what is built](https://github.com/substrat-run/substrat/blob/main/docs/target-architecture.md#3-between-apps-one-door-one-envelope-one-dependency).
+:::
 
 Start with [Cross-vertical communication](/concepts/cross-vertical) to choose between a
 synchronous call, a queued request and an event import. It diagrams the transaction and
@@ -372,6 +387,12 @@ synchronous communication, they are one engine drawn wrong* — which is why "wo
 time reporting" is one engine, not two.
 
 ## Between verticals: exports and imports
+
+::: info Target architecture
+This page describes what runs today. Delivery between apps is moving to a broker that owns a
+message from the moment it commits.
+[What is decided and what is built](https://github.com/substrat-run/substrat/blob/main/docs/target-architecture.md#5-delivery-the-broker).
+:::
 
 The same rule holds one level up. Two verticals of one tenant, such as a CRM and a board-room
 app, each in its own scope with its own audience, integrate by event. Neither reaches into the

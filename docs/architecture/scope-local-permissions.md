@@ -6,6 +6,14 @@ description: Permission checks off the control-plane hot path.
 
 # Scope-local permissions — taking the control plane off the request hot path
 
+> **Target architecture — this document describes today's shape.** The target changes what the hot
+> path reads from: the target has no global object on the request path, and a tenant's roles and
+> grants move to its own directory object
+> ([target §10](../target-architecture.md#10-the-platforms-own-data-at-scale)). Whether each change
+> is decided, and how much of it is built, is in
+> [target-architecture.md](../target-architecture.md) and only there. A marker below stands at each
+> place this document describes something the target replaces.
+
 **Status:** **built.** All three stages of §8 have shipped — the pluggable local reader (#163),
 projection-on-write (#165), and CP-less verticals with Callout as the first (#166/#167). The
 design below is preserved as the rationale; `scopeLocalPermissions` / `provisionScopeLocal` on
@@ -50,6 +58,10 @@ what makes a scope actually isolated — and deployable as its own WfP worker wi
 binding.
 
 ## 3. What is already local, and what is not
+
+> **Target architecture — the target moves the rows this table names as `ControlPlaneDO`.** They
+> become the tenant's own directory object's
+> ([target §10](../target-architecture.md#10-the-platforms-own-data-at-scale)).
 
 | Checker input | Today | |
 |---|---|---|

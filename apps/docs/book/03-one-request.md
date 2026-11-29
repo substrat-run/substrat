@@ -35,6 +35,11 @@ response                      x-substrat-request-id: <the request's id>
 
 ## [1] The router finds the door
 
+> **Target architecture.** The shared secret this section describes is being replaced by a signed
+> envelope, with public keys only in the app, and the router's read of the directory by an edge
+> copy of the routes.
+> [What is decided and what is built](https://github.com/substrat-run/substrat/blob/main/docs/target-architecture.md#3-between-apps-one-door-one-envelope-one-dependency).
+
 One worker sits in front of every vertical. Its entire job is: turn a hostname into a
 `(tenant, scope, vertical, surface)` target, and forward.
 

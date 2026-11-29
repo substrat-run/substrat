@@ -1,10 +1,20 @@
 ---
-status: proposed
+status: building
 layer: kernel
-description: "Everything that leaves a scope, and how a tenant's code is kept apart from another tenant's while it runs. A broker per (tenant, app) owns delivery after commit and replaces the pending-intent cap, the drain kick and the 15-minute pass; scopes become facets loaded per (release, tenant, app) with no network of their own; a write that waits on an outside answer becomes a kernel process that holds the entity it addresses; outbound calls leave through a policy gate and the platform's outbound worker, which is the only place a credential is injected. Four tracks with different risk, decided and built separately. Track A is buildable now; B needs spikes; C and D wait for B and a consumer."
+description: "Everything that leaves a scope, and how a tenant's code is kept apart from another tenant's while it runs. A broker per (tenant, app) owns delivery after commit and replaces the pending-intent cap, the drain kick and the 15-minute pass; scopes become facets loaded per (release, tenant, app) with no network of their own; a write that waits on an outside answer becomes a kernel process that holds the entity it addresses; outbound calls leave through a policy gate and the platform's outbound worker, which is the only place a credential is injected. Four tracks with different risk, decided and built separately. Track A is decided as K-74 and being built; B has spikes and no record; C and D wait for B and a consumer."
 ---
 
 # RFC: one broker per app, scopes as facets, and a kernel that waits outside the queue
+
+> **Target architecture — this RFC is a source of the target.** Track A is
+> [target §5](../target-architecture.md#5-delivery-the-broker), Track C is
+> [target §6](../target-architecture.md#6-waiting-segments-and-processes), Track B is
+> [target §7](../target-architecture.md#7-isolation-scopes-as-facets) and Track D is
+> [target §8](../target-architecture.md#8-egress-credentials-and-connectors). What this document
+> says is built, or not built, was true on the day it merged; the current state is in
+> [target-architecture.md](../target-architecture.md) and only there. Its opening says nothing is
+> built and every record is proposed. Track A has since been ratified as K-74 and built in large
+> part. Tracks B, C and D have no record.
 
 **Status: proposed.** Design only. Nothing here is built. It proposes decision records, all
 `proposed`, numbered on merge (`lint:decisions` refuses gaps, so no number is reserved here). They
@@ -358,6 +368,10 @@ Scopes as today: shared isolates, no closed network, D-46 and D-58 as they stand
 until the move is complete.
 
 ## 7. Scope types and links
+
+> **Target architecture — this section proposes to amend a ratified record, and has not.** K-64
+> gives a scope one parent, and K-64 holds until a record says otherwise
+> ([target §1](../target-architecture.md#1-the-model-and-its-words)).
 
 K-64 lets an app declare scope types with a parent. Nothing of it is built, so changing it now is
 cheap. This RFC replaces the parent link with link types the app declares, and derives which types

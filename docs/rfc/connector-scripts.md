@@ -6,6 +6,11 @@ description: "A connector is its own deployable unit with one call contract, and
 
 # RFC: connectors as their own scripts
 
+> **Target architecture — this RFC is a source of the target.** It is the contract and the
+> placement rule of [target §8](../target-architecture.md#8-egress-credentials-and-connectors).
+> What this document says is built, or not built, was true on the day it merged; the current state
+> is in [target-architecture.md](../target-architecture.md) and only there.
+
 **Status: building.**
 [D-73](../decisions/D-073-a-connector-is-its-own-deployable-unit-with-one-call-contract.md) was
 ratified on 2026-11-23 as a contract and a placement rule; moving a connector into a script of its

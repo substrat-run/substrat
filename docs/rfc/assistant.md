@@ -6,6 +6,11 @@ description: One chat in every product — a thread with an AI, and sometimes a 
 
 # RFC: the assistant — one thread, any product, acting for the user
 
+> **Target architecture — the status line below is as of the day this RFC merged.** Two of the
+> records its first build rests on, K-51 and K-55, still wait for ratification, and code built on
+> them is on `main`
+> ([target §14](../target-architecture.md#14-records-that-wait-for-ratification)).
+
 **Status: proposed. Nothing here is agreed.** It recommends; a human decides. The decisions it
 asks for are collected in §16, where the ones taken as working decisions for P1 are marked. Written against `origin/main` at `c95e6d73a` and against the
 outside world as of 2026-10-14; revised on 2026-10-15 after three review rounds, mainly to

@@ -6,6 +6,11 @@ description: The graph driver is registered by its id, on D-67, the decision rec
 
 # Graph store registration
 
+> **Target architecture — this RFC is a source of the target.** It registers the first store driver
+> of [target §2](../target-architecture.md#2-inside-an-app-scope-worker-store). What this document
+> says is built, or not built, was true on the day it merged; the current state is in
+> [target-architecture.md](../target-architecture.md) and only there.
+
 `graph` is a store driver written outside this repo. It is **registered** in
 `STORE_DRIVERS` by its id and its isolation basis, and nothing about a release:
 

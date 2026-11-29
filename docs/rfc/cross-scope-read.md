@@ -6,6 +6,12 @@ description: A read for the screen that lists a principal's scopes — declared,
 
 # RFC: a cross-scope read
 
+> **Target architecture — read this RFC with K-64.** Nothing crosses a scope's boundary inside its
+> transaction, a call into another scope is made from host code through the door, and what concerns
+> a whole tenant within an app lives in a home scope
+> ([target §1](../target-architecture.md#1-the-model-and-its-words),
+> [target §3](../target-architecture.md#3-between-apps-one-door-one-envelope-one-dependency)).
+
 **Status:** proposed — argued, not agreed · **Tracking:** [#1581](https://github.com/substrat-run/substrat/issues/1581)
 · **Answers:** [kernel-design.md §13](../architecture/kernel-design.md), open question 18 (the read half)
 

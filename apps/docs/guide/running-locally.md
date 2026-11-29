@@ -250,6 +250,13 @@ view is the seeded one rather than the demos you have running.
 
 ## How production differs
 
+::: info Target architecture
+This page describes what runs today. A local run is to speak the same contract as the hosted
+platform, with a connector's network part answered from recorded calls. Today there is no router,
+no outbound policy and no dispatch on a laptop.
+[What is decided and what is built](https://github.com/substrat-run/substrat/blob/main/docs/target-architecture.md#11-tracing-and-the-local-run).
+:::
+
 A demo holding its own directory is a local convenience, not the topology. In production the
 control plane is its **own deployment** and
 each vertical is a **separate deployment**, all reaching one durable directory — the same

@@ -6,6 +6,15 @@ description: The shared platform layer N per-vertical deployments sit on.
 
 # Control plane design
 
+> **Target architecture — this document describes today's shape.** The target changes where the
+> directory lives ([target §10](../target-architecture.md#10-the-platforms-own-data-at-scale)), how
+> work reaches a scope ([target §5](../target-architecture.md#5-delivery-the-broker)) and how the
+> platform and an app authenticate each other
+> ([target §3](../target-architecture.md#3-between-apps-one-door-one-envelope-one-dependency)).
+> Whether each change is decided, and how much of it is built, is in
+> [target-architecture.md](../target-architecture.md) and only there. A marker below stands at each
+> place this document describes something the target replaces.
+
 **Status:** partly implemented. Implements plan decision 30; kernel design log K-20.
 §4.1 (tenant record), §4.2 (scope lifecycle, minus hostnames), §4.3 (entitlement store), and
 §4.4 (`PlatformActor` + admin audit log) are **shipped on both adapters and covered by
@@ -225,6 +234,12 @@ the tenant delete lifecycle; see §4.8.
 
 ### 4.2 Scope lifecycle
 
+> **Target architecture — the target replaces the delivery path.** A lifecycle change still has to
+> reach every scope it concerns, but not by a pass that walks them: work starts from an event or
+> the owning object's alarm, and a broker owns delivery after commit
+> ([target §10](../target-architecture.md#10-the-platforms-own-data-at-scale),
+> [target §5](../target-architecture.md#5-delivery-the-broker)).
+
 Implement the §3.3 transitions that exist only on paper: `suspend`, `unsuspend`, `archive`,
 `unarchive`. Two properties carry over from the design doc and must not be quietly softened:
 
@@ -412,6 +427,11 @@ scope DOs with event invalidation, the same project-on-write mechanism §4 (belo
 once for both the entitlement check and the routing/suspension cache, not to answer twice.
 
 ### 4.4 The platform actor and the admin audit log
+
+> **Target architecture — the target moves this.** The admin log is written in the object that
+> makes the change and shipped to the lake, and the one directory becomes a registry and one object
+> per tenant ([target §10](../target-architecture.md#10-the-platforms-own-data-at-scale)). The
+> guarantee described here, a change and its admin row in one transaction, is kept.
 
 The one thing that must not be retrofitted. Every control-plane mutation:
 
@@ -782,6 +802,10 @@ impersonation. This is that line item.
 
 ### 4.6 The staff access log (K-24)
 
+> **Target architecture — the target moves this.** The access log is one of the data sets that
+> leave the directory for the lake, with a bounded recent window kept
+> ([target §10](../target-architecture.md#10-the-platforms-own-data-at-scale)).
+
 §4.4 records who **changed** the directory. It does not record who **read** it, and
 until #42 there was no point: every operator shared one actor, so a read log would have
 said "someone" four thousand times.
@@ -926,6 +950,13 @@ directory metadata and never tenant business data. The exposure being closed is 
 directory — adding logging must not be the moment that limit quietly widens.
 
 ### 4.7 The router and the hostname map (K-26)
+
+> **Target architecture — the target replaces two things here.** The router reads routes from an
+> edge read model, not from the directory object on every request
+> ([target §10](../target-architecture.md#10-the-platforms-own-data-at-scale)). The shared secret
+> the router presents gives way to a signed envelope, and an app holds public keys only
+> ([target §3](../target-architecture.md#3-between-apps-one-door-one-envelope-one-dependency)). One
+> router per environment (K-26) stands.
 
 §4.2 provisions a scope. Nothing yet gives it a URL, so "validate it works in
 production" has nowhere to point — the console fakes it with a `VITE_PORTAL_BASE`
@@ -1269,6 +1300,10 @@ the platform is one a human named.
 
 ### 4.9 Directory backup and restore ([#40](https://github.com/substrat-run/substrat/issues/40))
 
+> **Target architecture — the target replaces the daily whole copy.** A directory object recovers
+> by point-in-time restore and an incremental export
+> ([target §10](../target-architecture.md#10-the-platforms-own-data-at-scale)).
+
 Everything above protects one tenant's world. This protects the map that makes every tenant
 addressable — and §7 already named the stake without resolving it: *the directory becomes a
 real database, with its own migrations and backup story… losing it is losing the platform, not
@@ -1522,6 +1557,10 @@ falls out of work you are doing anyway, show the numbers, and let the first invo
 actually paying — at which point the pricing conversation will have facts in it.
 
 ### 5.1 What the meter counts ([#38](https://github.com/substrat-run/substrat/issues/38))
+
+> **Target architecture — the target moves this.** Meter days, usage and cost days are data that
+> grows with tenants times time: shipped to the lake, with a window kept in the object
+> ([target §10](../target-architecture.md#10-the-platforms-own-data-at-scale)).
 
 Meters 1 and 2 are one directory read — `HostAdmin.readMeters(actor, { tenantId? })`,
 served at `GET /meters[?tenantId=]` (staff-only) and rendered in the console's **Meters**

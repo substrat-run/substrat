@@ -6,6 +6,15 @@ description: A vertical defines its own connector, ships it with substrat push, 
 
 # RFC: vertical-defined connectors
 
+> **Target architecture — this document describes today's shape.** The target changes who sees a
+> connection's credential
+> ([target §8](../target-architecture.md#8-egress-credentials-and-connectors)) and how two apps
+> declare what they use of each other
+> ([target §3](../target-architecture.md#3-between-apps-one-door-one-envelope-one-dependency)).
+> Whether each change is decided, and how much of it is built, is in
+> [target-architecture.md](../target-architecture.md) and only there. A marker below stands at each
+> place this document describes something the target replaces.
+
 **Status:** building. **Decision:** [D-64](../decisions/D-064-a-vertical-may-define-its-own-connector-and-it-runs-in-the-vertical-s-worker.md)
 (ratified 2026-11-23). **Extends:** [connections.md](./connections.md) §4 (the connector interface) and §4.2
 (where it runs). **Leaves for later:** the listed tier of [§8](#8-publishing--the-marketplace-tiers).
@@ -40,6 +49,11 @@ declared `outbound` hosts (D-46) bound what its connector can reach. First-party
 unchanged.
 
 ## 3. Why the trust argument holds
+
+> **Target architecture — the target replaces the plaintext.** A vertical-defined connector is
+> handed the credential today. The target binds a credential to its declared host and injects it
+> outside the app's code
+> ([target §8](../target-architecture.md#8-egress-credentials-and-connectors)).
 
 `docs/strategy/commercial-model.md` §5 keeps connectors first-party because *"a third-party connector
 is a credential-exfiltration and reportable-breach surface"*. That is true of code running **in the
@@ -130,6 +144,10 @@ Probes are **required**, as #1326 requires them of first-party connectors: a con
 cannot test is a door that 501s.
 
 ### 5.2 The capability a connector is handed
+
+> **Target architecture — the target changes this contract.** `secret` in `ConnectionContext` goes
+> away or becomes optional once the platform injects credentials
+> ([target §8](../target-architecture.md#8-egress-credentials-and-connectors)).
 
 Defined in `@substrat-run/kernel` (`connection-context.ts`), implemented by `vertical-host`:
 

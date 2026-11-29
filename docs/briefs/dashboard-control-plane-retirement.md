@@ -6,6 +6,12 @@ description: Inventory of what the dashboard's own ControlPlaneDO holds, and the
 
 # Retiring the dashboard's own control-plane directory
 
+> **Target architecture — this document describes today's shape.** The target changes the
+> destination of this move: the tenant's own directory object, not the one shared directory
+> ([target §10](../target-architecture.md#10-the-platforms-own-data-at-scale)). Whether each change
+> is decided, and how much of it is built, is in
+> [target-architecture.md](../target-architecture.md) and only there.
+
 Decision record for [#1343]. This is a source-code inventory and a migration plan, **not evidence that either live directory has been reconciled**. No live data has been read or changed for it. The dashboard's own `ControlPlaneDO` remains bound in both dashboard environments (`apps/dashboard/wrangler.jsonc`); `hostFor` still passes it to `CloudflareScopeHost` (`apps/dashboard/src/worker.ts`). The shared directory is a different DO, reached through `CONTROL_PLANE_SVC`.
 
 The first revision of this brief listed three options. This revision picks one, records two facts the first did not state, and turns the chosen option into phases, each with the human steps, the checks and the rollback that belong to it. The decisions still open are in the last section.
@@ -47,6 +53,11 @@ The local DO has three independent jobs today:
 **The scope-local switch is one-way per scope.** A scope that has received a projection reads its permissions from its own storage and has no path back. Turning `SCOPE_LOCAL_PERMISSIONS` off after scopes have switched stops the fan-out while those scopes keep reading their projection, so a later revocation would not reach them. Turning the flag off is therefore **not** a rollback for phase 1. Re-running `reconcileTenantProjection` is.
 
 ## Target shape
+
+> **Target architecture — the target replaces this destination.** The tenant-scale RFC folds this
+> retirement into its step 3 and moves the dashboard's rows to the tenant objects directly, so that
+> the same data is not moved twice
+> ([target §10](../target-architecture.md#10-the-platforms-own-data-at-scale)).
 
 The shared directory becomes the dashboard's only directory. Permissions are evaluated scope-locally (`scopeLocalPermissions` on), so no `ctx.check` reads the shared singleton per request. The remaining reads — which teams a login belongs to, scope admission, administration — go to the shared directory over a privileged path that only the platform's own dashboard holds, and builder-facing routes stay tenant-narrowed. The builtin catalog stops being written into a directory at all: it is already a deploy constant (`CATALOG`), merged at read.
 

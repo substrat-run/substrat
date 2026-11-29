@@ -1,0 +1,554 @@
+---
+status: canonical
+layer: plan
+description: "The target architecture in one place: what the platform is being built toward, each part marked with whether it is decided and whether it is built. Read it before any architecture/ or rfc/ document. Where one of them disagrees with it about where the platform is going, this document wins."
+---
+
+# Target architecture
+
+The platform is moving from one shape to another, and the two are described in different
+documents. `architecture/` describes what runs today. The target is argued across four RFCs
+and some thirty decision records, several of them built in part. Read one at a time, they
+contradict each other, and a reader cannot tell which sentence still holds.
+
+This document is the one place that answers three questions for every part of the platform:
+
+1. **What is the target?**
+2. **Is it decided?**
+3. **Is it built?**
+
+It argues nothing. The reasoning stays in the RFC and the record each row names.
+
+## How to read it, and which document wins
+
+| You want to know | Read | It wins over |
+|---|---|---|
+| where the platform is going | this document | every `architecture/` and `rfc/` document, the master plan and the kernel design |
+| whether a part of the target is built | the **Build** column here | an RFC's own "nothing here is built", which is true only on the day it merged |
+| what a decision says, exactly | the record in [`decisions/`](decisions/) | this document's one-line summary of it |
+| how something that is built works | the code, then `architecture/` | this document, which does not describe mechanisms |
+| what a rule for module code is | `CLAUDE.md`, and the lints behind it | everything else. None of those rules change under the target (§12) |
+
+Two consequences for anyone writing code or a design:
+
+- **Build on what is built.** A part marked `not built` does not exist. Do not call it, do
+  not assume it, and do not design as if it were there. Write against today's mechanism,
+  and say in the PR which part of the target will replace it.
+- **Do not extend what the target replaces.** Where a row's **Replaces** names today's
+  mechanism, a new feature does not deepen the dependence on it: no new caller of the
+  shared secret, no new phase in the scheduled pass, no new table in the one directory that
+  grows with tenants times time. If a change cannot avoid it, the PR says so.
+
+Other documents carry a marker where they describe something this document replaces. Every
+marker starts with the same words, so `git grep "Target architecture — "` lists them all.
+A marker says what is replaced and points here. It never says how far a part has come: that
+is kept in this document and nowhere else, so that it can be wrong in only one place.
+
+## Legend
+
+**Decision** says how firmly a part is agreed.
+
+| Value | Meaning |
+|---|---|
+| `ratified` | An accepted record in [`decisions/`](decisions/). This is the direction. |
+| `proposed` | A record exists and waits for the owner. Treat it as the direction unless the owner says otherwise; several are already built in part. |
+| `rfc` | Argued in an RFC with no record yet. It is the working assumption, and it may change before it is decided. |
+
+**Build** says what is on `main`.
+
+| Value | Meaning |
+|---|---|
+| `built` | On `main`, and the only path. |
+| `switched` | On `main` behind a switch that is off by default. The old path is what runs until an environment or a tenant is switched. Whether a given environment has switched is a fact about that environment, read from its settings, and is not recorded in this repository. |
+| `partly` | Some of it is on `main`. The row says what is missing. |
+| `spiked` | No code on `main`. A spike under `spikes/` answered some of its questions. |
+| `not built` | No code on `main`. |
+
+## The whole target on one screen
+
+| § | Part | Decision | Build |
+|---|---|---|---|
+| 1 | Five concepts and one glossary | `ratified` D-75 | `partly` |
+| 1 | Scope types, a parent link, a home scope | `ratified` K-64 | `not built` |
+| 1 | Any tenant may own apps | `proposed` D-80 | `not built` |
+| 2 | A generated entry replaces the hand-written worker entry | `ratified` D-76 | `not built` |
+| 2 | A release is refused when its re-emitted surface differs | `ratified` D-76 | `not built` |
+| 2 | Stores per scope, run by the platform in a loaded isolate | `ratified` K-49, D-63, D-65, D-70, D-71 | `partly` |
+| 2 | A store is reached with a proof an operation minted | `ratified` K-64 | `not built` |
+| 3 | A signed envelope on every platform call; an app holds public keys only | `ratified` K-58 | `partly` |
+| 3 | The envelope names the calling app, its scope and the actor | `ratified` K-66, K-67 | `partly` |
+| 3 | One dependency between two apps, in place of five declarations | `rfc` | `not built` |
+| 3 | A write in another app is queued, and a command has three outcomes | `rfc` | `not built` |
+| 3 | Entity contracts and master data | `rfc` | `not built` |
+| 4 | People are owned by one app; the others ask it | `ratified` K-63 | `partly` |
+| 4 | A shared issuer prunes what expires and partitions by person | `proposed` K-71 | `partly` |
+| 5 | A broker per (tenant, app) owns every message after commit | `ratified` K-74 | `switched`, and `partly` |
+| 5 | The lake's payloads are sealed per subject | `ratified` K-74 | `built` |
+| 6 | An operation waits outside the scope's queue; a waiting write is a process | `rfc` | `not built` |
+| 7 | Scope code runs as a facet per (release, tenant, app), with no network | `rfc` | `spiked` |
+| 8 | One connector contract; where a connector runs is a registration fact | `ratified` D-64, D-73 | `partly` |
+| 8 | A credential is bound to the host its connector declares | `proposed` D-81 | `not built` |
+| 8 | Credentials are injected by the platform; app code never sees one | `rfc` | `not built` |
+| 9 | One version rule: follow within a major, a breaking change is a new major | `ratified` K-65 | `partly` |
+| 10 | The router reads routes from an edge read model | `proposed` K-72, D-77 | `switched` |
+| 10 | The directory is a small registry and one object per tenant | `proposed` K-68 | `partly` |
+| 10 | Nothing walks every tenant on a schedule | `proposed` K-69 | `partly` |
+| 10 | Data that grows with tenants times time leaves the objects | `proposed` K-70 | `partly` |
+| 10 | Recovery by point-in-time restore and an incremental export | `proposed` D-78 | `partly` |
+| 10 | A tenant at rest costs storage only | `proposed` D-79 | a rule, held in review |
+| 11 | A trace id follows a call through every hop | `rfc` | `partly` |
+| 11 | A local run speaks the hosted contract | `rfc` | `not built` |
+
+---
+
+## 1. The model and its words
+
+**Target.** A tenant has a number of apps. An app is what is deployed: a set of modules at
+fixed versions. Five concepts carry everything: **scope, module, app, store and
+dependency**. An engine is a module published for reuse. A connector is a module with a
+network part. A plugin is an app with a dependency on its host. A rule attaches to one of
+the five or to a property of one, and never to a noun of its own.
+
+The words change outward only. The code keeps `vertical`, `engine` and `connector`, and the
+directories keep their names.
+
+| Part | Decision | Build | On `main`, and what is missing |
+|---|---|---|---|
+| Five concepts and one glossary | `ratified` [D-75](decisions/D-075-five-concepts-and-one-glossary-scope-module-app-store-dependency.md) | `partly` | The record fixes the words. The published manual, the CLI's output and most of `docs/` still say vertical, engine and connector as separate kinds. Nothing in code is renamed, by decision. |
+| A scope has a declared type and may have a parent | `ratified` [K-64](decisions/K-064-a-scope-has-a-declared-type-and-may-have-a-parent-and-nothing-crosses-a-scope-s-boundary-inside-its-transaction.md) | `not built` | No scope type exists in the manifest or the directory. Tracked in #2992 and #2993. |
+| A home scope holds what concerns the whole tenant within an app | `ratified` K-64, D-75 | `not built` | Follows scope types. The home scope is measured before storage per tenant is removed. |
+| Any tenant may own apps; a host never co-owns them; a managed tenant is billed through its manager | `proposed` [D-80](decisions/D-080-any-tenant-may-own-apps-a-host-it-depends-on-never-co-owns-them-and-a-managed-tenant-is-billed-through-its-manager.md) | `not built` | |
+
+**Replaces.** Eight names for shipped code (engine, module, vertical, plugin, first-party
+connector, vertical-defined connector, store kind, extension). Two-level tenancy as the
+whole story (D-3): scopes gain types and a parent.
+
+**Open between sources.** K-64 gives a scope one parent.
+[broker-and-tenant-isolation.md](rfc/broker-and-tenant-isolation.md) §7 proposes replacing
+the parent link with link types an app declares, with ownership as a property of a link
+type. K-64 is the ratified one and it holds until a record amends it. Nothing of either is
+built, so the choice is still cheap.
+
+Source: [one-model-for-shipped-code.md](rfc/one-model-for-shipped-code.md) §2, §5.1, §7.1.
+
+## 2. Inside an app: scope, worker, store
+
+**Target.** An app has three places.
+
+- **The scope** is the data: one database, one transaction at a time, one unit of
+  isolation. Operations run there and every permission is checked there.
+- **The worker** is the app's code outside the scope. It holds no state, takes HTTP,
+  composes answers and is the only part that calls anything else.
+- **The store** is data that belongs to a scope and lives in an object the platform runs:
+  a graph, files, a search index.
+
+An app's author writes the model and the modules. The entry and the wiring to the platform
+are generated, as the last link of the same chain that generates the migrations, the
+manifest and the client. The platform builds every release from a source revision, re-emits
+the surface from it, and refuses a release where a byte differs.
+
+| Part | Decision | Build | On `main`, and what is missing |
+|---|---|---|---|
+| The scope is a Durable Object holding the kernel and the app's modules on one SQLite database | `ratified` (K-28, K-6, K-11) | `built` | Unchanged by the target, except as §6 and §7 say. |
+| The platform builds every release from a repository revision | `ratified` [D-66](decisions/D-066-projects-use-github-or-artifacts-and-the-platform-builds-every-release.md) | `built` | |
+| A platform entry sits in front of every pushed bundle | `ratified` (D-61 as narrowed) | `built` | `tools/platform-entry-emit.mts`, gated by `lint:platform-entry`. It carries the invocation stamp, the envelope check and the supplied sweeper. It stays. |
+| A generated entry replaces the app's hand-written `src/worker.ts` | `ratified` [D-76](decisions/D-076-a-generator-writes-typed-typescript-and-the-platform-refuses-a-release-whose-re-emitted-surface-differs-by-a-byte.md) | `not built` | Every app still writes its own entry. Tracked in #3378. |
+| A release is refused when `model.json`, `openapi.json` or `PERMISSIONS.md`, re-emitted from its source, differs by a byte | `ratified` D-76 | `not built` | Today the same files are held by `lint:model`, `lint:api` and `lint:permissions` in the app's own CI, which an app outside this repository may not run. |
+| A store is a platform-run object per scope, its driver's code in its own loaded isolate with no network, a release approved by a person | `ratified` [K-49](decisions/K-049-a-scope-store-is-a-platform-run-object-per-scope-reached-by-its-own-door.md), [D-63](decisions/D-063-a-store-kind-is-platform-code-registered-and-pinned-like-a-connector.md), [D-65](decisions/D-065-a-store-driver-release-runs-after-a-person-approves-its-uploaded-bytes.md), [D-70](decisions/D-070-a-store-driver-s-code-runs-in-its-own-loaded-isolate-outside-the-verifier-with-no-network.md), [D-71](decisions/D-071-a-store-object-a-deletion-has-fenced-refuses-what-it-left-in-flight.md) | `partly` | The door, the envelope, the lifecycle, paging and the approval flow are on `main`. One driver (graph) is registered and no release of it is approved, so no store runs. The first-rollout attestation gate is missing. |
+| A store is reached only with a proof an operation minted after checking the permission | `ratified` K-64 | `not built` | Today the store's door checks the (tenant, scope) pair and the declared binding, and no permission. The spike in `spikes/scope-store-read` left K-64 as written: no read from inside the scope. |
+| A semantic index is scope-local; an external one only as a store driver | `ratified` [K-57](decisions/K-057-a-semantic-index-is-scope-local-a-semantic-read-is-declared-eventual-an-external-index-only-as-a-store-driver.md) | `not built` | Built when an app needs one. |
+
+**Replaces.** A tenant-level store instance that several apps connect to (K-53, superseded
+by K-64). A hand-written worker entry per app.
+
+Source: [one-model-for-shipped-code.md](rfc/one-model-for-shipped-code.md) §5.3, §5.8, §7.2;
+[scope-stores.md](rfc/scope-stores.md); [store-driver-release-approval.md](rfc/store-driver-release-approval.md).
+
+## 3. Between apps: one door, one envelope, one dependency
+
+**Target.** Everything between two apps passes one door. Every call carries a signed
+envelope that names the calling app and who it acts for, and the receiver checks for itself.
+A deployed app holds public keys only: it can verify a signature and cannot make one.
+Nothing a deployment holds is accepted by a platform worker.
+
+Between two apps there is a **dependency** and nothing else. Both sides declare it. It names
+the contracts used and how: as the app or as the signed-in person, with or without personal
+data. `substrat push` checks it against installed consumers, and an install binds the two.
+
+A read across apps is made directly, from the worker, never inside an operation. A write in
+another app is queued, because two apps are always two transactions. A command answers one
+of three ways: done, accepted with a request id, or failed.
+
+| Part | Decision | Build | On `main`, and what is missing |
+|---|---|---|---|
+| The platform signs what it sends an app with Ed25519; an app verifies | `ratified` [K-58](decisions/K-058-a-call-from-the-platform-to-a-vertical-carries-an-ed25519-envelope-and-a-deployed-vertical-holds-public-keys-only.md) | `partly` | On `main`: the primitives, the verifier in the platform entry, the signers in the router and the control plane (each off until its flag is set), the uploader's key lists, the fleet walk, the readiness report and the nonce store. Each environment's state (`legacy-only`, `dual`, `signed-only`) is a setting. |
+| An app's calls up to the control plane give way to its outbox | `ratified` K-58 | `not built` | Rollout step 6, #3374. Outbound email, connection consent and the drain prompt still call up with the shared credential. |
+| The shared secrets between router, control plane and app are retired | `ratified` K-58 (amends [K-27](decisions/K-027-the-router-presents-a-shared-secret-and-the-vertical-verifie.md)) | `not built` | Rollout step 7. It waits for step 6. The shared credential is still injected into every deployment. |
+| The envelope's second version names the calling app, its scope and the actor | `ratified` [K-66](decisions/K-066-the-wire-envelope-s-second-version-names-the-calling-app-its-scope-and-the-actor-and-the-router-signs-only-what-it-verified.md) | `partly` | The verifier accepts both versions. The router does not send version 2. Tracked in #3372. |
+| A store call's second envelope version names the actor | `ratified` [K-67](decisions/K-067-a-store-call-s-second-envelope-version-names-the-actor-and-the-router-names-a-person-only-after-verifying-their-token.md) | `not built` | |
+| One dependency in the manifest, replacing `calls`, `peers`, exported and consumed events, `provides` and `requires`, and `delegations` | `rfc` (one-model §5.4, phase 2) | `not built` | The five declarations are what an app writes today, and all of them work. |
+| A call as the signed-in person, in both directions, and a peer call that names a scope | `rfc` (one-model §5.6) | `partly` | A master can call its plugin as the person, with an exchanged token (#3161). A plugin cannot read the master's data as the person, and a peer call names an app, not a scope in it. |
+| A write in another app is queued; a command has three outcomes | `rfc` (one-model §5.11) | `not built` | Cross-app events are delivered today by [cross-vertical-events.md](architecture/cross-vertical-events.md), which is `building`. The broker (§5) is what the queue becomes. |
+| Entity contracts: lifecycle events, a paged list for start-up, a sequence number per entity; a consumer that does not handle merge and erasure is not installed | `rfc` (one-model §5.7, phase 3) | `not built` | |
+| A runtime-installed extension acts only as a capability the app mints | `ratified` [K-56](decisions/K-056-a-runtime-installed-extension-acts-only-as-a-capability-the-vertical-mints-for-it.md) | `built` | Unchanged by the target. |
+
+**Replaces.** The shared secret the router presents and an app verifies (K-27). An app's
+direct calls up to the control plane (K-31's exceptions). The separate declarations between
+two apps.
+
+Source: [wire-signing.md](rfc/wire-signing.md); [one-model-for-shipped-code.md](rfc/one-model-for-shipped-code.md)
+§3, §5.2, §5.4 to §5.7, §5.11, §8 phases 1 to 3.
+
+## 4. People and master data
+
+**Target.** One app of a tenant owns its people: the master. It decides who exists, who is
+blocked and which base roles each has. Every other app asks the master who a sign-in is and
+keeps the answer for a bounded time, which is also the revocation bound. A person has one id
+across the apps that share a master. Names and addresses come from a profile copy the
+platform holds, so that an erasure at the master is shown to reach every holder.
+
+Every entity has one master too: the module where it is created and removed. Other apps
+point at it, keep their own data beside it, and may hold copies they only read.
+
+| Part | Decision | Build | On `main`, and what is missing |
+|---|---|---|---|
+| A dependent asks the master through `identity.person@1` and keeps the answer 300 seconds | `ratified` [K-63](decisions/K-063-a-tenant-s-people-are-owned-by-one-app-and-its-plugins-keep-the-master-s-answer-for-a-bounded-time.md) | `built` | The contract, the door on both hosts and the reference pair `demos/todo` and `demos/notes`. |
+| A dependency may shorten the kept time and never lengthen it | `ratified` K-63 | `not built` | The door accepts any value today. |
+| An erasure at the master reaches every dependent | `ratified` K-63 | `not built` | Nothing deletes a person's login and seat rows in a dependent. |
+| The profile copy, held by the platform | `ratified` K-63 | `not built` | No contract carries a name. |
+| A declaration `substrat push` reads, and an install that binds a dependent to its master | `ratified` K-63 | `not built` | It belongs to the dependency of §3. |
+| A managed tenant signs in at its manager's auth server | `proposed` [D-72](decisions/D-072-a-managed-tenant-signs-in-at-its-provisioner-s-team-auth-server-and-the-platform-registers-its-client-and-place-there.md) | `built` | Built on a record that still waits for ratification. |
+| A shared issuer deletes what has expired | `proposed` [K-71](decisions/K-071-the-hosted-issuer-partitions-its-people-by-person-and-prunes-what-expires.md) | `built` | `demos/auth-server/src/expiry-prune.ts`, from the issuer's own alarm. |
+| A shared issuer partitions its people by person | `proposed` K-71 | `not built` | Built when a shared issuer is measured approaching a limit. |
+
+**Replaces.** Nothing that is built. The master's failure mode is new: every dependent
+closes when the master does not answer for longer than the answer lives.
+
+Source: [dependent-people.md](rfc/dependent-people.md); [one-model-for-shipped-code.md](rfc/one-model-for-shipped-code.md)
+§5.5, §7.3, §7.4; [tenant-scale.md](rfc/tenant-scale.md) §10.
+
+## 5. Delivery: the broker
+
+**Target.** Every message a scope sends leaves through a broker, one Durable Object per
+(tenant, app). That covers platform intents, events to other apps, connector deliveries,
+replies, and the outbox rows shipped to the lake. An operation writes the message to the
+scope's outbox in the same transaction as its data. Right after commit the scope hands it to
+its broker, and from the acknowledgement the broker owns it: delivery, retries, ordering,
+pairing a reply with its request, and dead letter. A handoff that fails is retried from the
+scope's own alarm. A pass over scopes is never the delivery path.
+
+Delivery is effectively once inside the platform and at least once outward, with an
+`Idempotency-Key` the kernel sets. A scope's outgoing work is not refused because a queue is
+full. The lake is one subscriber among others, and its payloads are sealed per subject so
+that an erasure reaches the lake's copy.
+
+| Part | Decision | Build | On `main`, and what is missing |
+|---|---|---|---|
+| Handoff after commit to a broker per (tenant, app), with dedup by message id | `ratified` [K-74](decisions/K-074-a-broker-per-tenant-and-app-owns-every-message-a-scope-sends-once-the-scope-has-handed-it-off.md) | `switched` | Two switches per tenant, both off by default: `DELIVERY_BROKER_SHADOW` (the broker delivers to a recorder beside the drain, and the two are compared) and `DELIVERY_BROKER_LIVE` (the broker is the real path for intents). A preview or a fork never hands off. |
+| The same contract on the pure SQLite host, held by one shared suite | `ratified` K-74 | `built` | `packages/adapter-sqlite/src/delivery-broker.ts`, `packages/contract-tests/src/delivery-broker-suite.ts`. |
+| Broker to broker through the router, and request-reply pairing | `ratified` K-74 | `built` | |
+| Retries, a pause per receiver, dead letter kept 14 days, ordering per key | `ratified` K-74 | `built` | The dead-letter view shows content to the tenant's admin and none to staff. |
+| A message keeps its trace; the broker counts exactly for the lake | `ratified` K-74 | `built` | |
+| Subject erasure reaches the broker's stored messages | `ratified` K-74 | `built` | |
+| The lake's payloads are sealed per subject on the way out | `ratified` K-74 (closes K-37's limit 6) | `built` | Open beside it: the directory's own shipping sends admin-log and access-log rows whole (#3481). |
+| The lake becomes a subscriber of the broker | `ratified` K-74 | `not built` | The control plane's drain still ships each scope's outbox. Tracked in #3472. |
+| The pending-intent caps stop being refusals; the drain kick stops being the delivery path; the pass is removed | `ratified` K-74 | `not built` | `MAX_PENDING_PLATFORM_REQUESTS` (32) and `MAX_PENDING_CONNECTOR_DISPATCHES` still refuse, and callers still route around them. Removed only once every tenant is switched. Tracked in #3473. |
+| The delivery rules appear in a generated AsyncAPI contract | `ratified` K-74 | `not built` | #3367. |
+
+**Replaces.** The control plane as the only drainer of every scope's messages. The
+`*/15` pass as the delivery path. The cap of 32 pending intents as a refusal. The lake drain
+run by the control plane.
+
+**What a writer of module code does today.** `ctx.requestPlatform` still refuses at 32
+pending intents, the same transaction's own included. A batch is still bounded by the
+headroom, with each unit in its own `ctx.atomic`. That stays true until #3473.
+
+Source: [broker-and-tenant-isolation.md](rfc/broker-and-tenant-isolation.md) §4, §9.2.
+
+## 6. Waiting: segments and processes
+
+**Target.** An operation that needs an answer from another app or an outside service does
+not hold the scope while it waits. The kernel splits an operation into segments: a segment
+runs in the scope's queue, and waiting happens outside it, between segments. A read fetches
+its remote answers outside the queue and answers 200. A write that needs an outside answer
+becomes a **process**: steps, each committed on its own, with progress saved in the scope.
+It holds the entity it addresses until it completes or the hold expires. It answers 200 when
+it finishes in time and 202 with a status URL otherwise.
+
+| Part | Decision | Build | On `main`, and what is missing |
+|---|---|---|---|
+| The kernel serialises per segment, not per operation; a read waits outside the queue | `rfc` (broker RFC §5, Track C) | `not built` | Today K-6 holds: strictly one operation at a time per scope, on both adapters. |
+| A write that waits is a kernel process with a step journal in the scope's own SQLite | `rfc` (Track C) | `not built` | Today's pattern is K-62's: commit an attempt, call from host code, record the answer in a second operation. It is written by hand each time. |
+| Entity holds: a waiting write refuses conflicting writes on the entity it addresses | `rfc` (Track C) | `not built` | |
+| A step runs as the person who started the process, re-checked at every step | `rfc` (Track C) | `not built` | |
+
+Track C is waiting (#3475). It is built at the first flow that waits on a person or a time
+across two apps, and no such flow exists today.
+
+**Two sources disagree, and this is which holds.**
+
+- **What the engine runs on.** [one-model-for-shipped-code.md](rfc/one-model-for-shipped-code.md)
+  §7.6 names Cloudflare Workflows as the default candidate.
+  [broker-and-tenant-isolation.md](rfc/broker-and-tenant-isolation.md) §5.8 replaces it with
+  a step journal in the scope. The spike (`spikes/workflows-wfp`) found Workflows fails the
+  rule the first RFC set for keeping it. **The step journal in the scope holds.** Do not
+  design on Workflows.
+- **Who a step acts as.** The first RFC leans to the app. The second says the person who
+  started the process, re-checked at every step. **The second holds**, as the working
+  assumption, until Track C has a record.
+- **No request and response verb in `OperationContext`.** [K-62](decisions/K-062-an-operation-does-not-await-an-outside-call-inside-its-transaction.md)
+  is ratified and built against. Track C would amend it and K-6. Until a record does, K-62
+  is the rule: an operation never awaits an outside call inside its transaction.
+
+Source: [broker-and-tenant-isolation.md](rfc/broker-and-tenant-isolation.md) §5;
+[synchronous-port.md](rfc/synchronous-port.md).
+
+## 7. Isolation: scopes as facets
+
+**Target.** The code that handles a tenant's data runs isolated from other tenants' code.
+Each scope stays one Durable Object, split in two layers. A **supervisor**, which is
+platform code, receives every call, checks the envelope, and holds the alarm and the
+WebSockets. A **facet** holds the kernel, the app's modules and the scope's data, loaded
+into an isolate the platform names per (release, tenant, app), with no network of its own
+and an empty environment. The script's own isolate runs no code the app wrote.
+
+| Part | Decision | Build | On `main`, and what is missing |
+|---|---|---|---|
+| Scope and broker code run as facets in an isolate per (release, tenant, app) | `rfc` (broker RFC §6, Track B) | `spiked` | `spikes/scope-facet-kernel` (the kernel runs unchanged as a facet, measured locally only), `spikes/scope-facet-wakeups` (alarms and WebSockets through a supervisor), `spikes/scope-no-network` (a facet loaded with `globalOutbound: null` is the one route that closes the network), `spikes/celld-facets`. The deployed half of the first waits for a test account. Tracked in #3466. |
+| Scope code has no network of its own | `rfc` (Track B) | `spiked` | Today a Durable Object's requests do not pass the outbound worker. They are observed and never refused ([D-58](decisions/D-058-d-46-s-durable-object-limit-is-enforcement-only-do-originat.md), [D-61](decisions/D-061-do-originated-egress-is-observed-and-never-refused-d-46-s-limit.md)). |
+| Existing scopes' data moves into facet storage, in stages | `rfc` (Track B, parked) | `not built` | Designed in detail before it is built. |
+
+**Today, and until Track B is decided and built.** Scopes of different tenants on one app
+may share an isolate, so two tenants' code may share JavaScript memory. Each scope has its
+own storage. The fallback is today's shape, and it stays runnable until a move is complete.
+
+**Replaces.** Shared isolates between tenants. The rule that Durable-Object egress can only
+be observed (D-58, D-61). The app's hand-written entry running in the script's own isolate
+(with §2's generated entry).
+
+Source: [broker-and-tenant-isolation.md](rfc/broker-and-tenant-isolation.md) §6.
+
+## 8. Egress, credentials and connectors
+
+**Target.** A connector speaks one call contract, whoever wrote it, and where it runs is a
+fact in its registration: the app's own worker for a network part the app's author wrote, a
+script of its own run by the platform for the platform's connectors and third-party code,
+and a mock profile for local runs, CI and previews. The control plane runs no provider code.
+
+Traffic to the internet leaves through one exit: a gate that checks policy, limits and
+meters and never touches a credential, then the outbound worker, which is the only place a
+credential is injected. A credential is bound to the host its connector declares. App code
+can use a credential and cannot read one. A connector is then structure and not a security
+boundary: everything that holds a customer's credential goes through one.
+
+| Part | Decision | Build | On `main`, and what is missing |
+|---|---|---|---|
+| A worker's outbound calls are held to the hosts its version declares | `ratified` [D-46](decisions/D-046-a-hosted-vertical-s-outbound-egress-is-a-declared-per-versio.md) | `built` | `apps/vertical-egress`. Unchanged by the target; it becomes the place of injection. |
+| A vertical may define its own connector, run in its own worker | `ratified` [D-64](decisions/D-064-a-vertical-may-define-its-own-connector-and-it-runs-in-the-vertical-s-worker.md) | `partly` | [vertical-connectors.md](architecture/vertical-connectors.md) is `building`. The listed tier is not built. The connector receives the credential's plaintext in every call. |
+| One call contract for every connector; placement is a registration fact | `ratified` [D-73](decisions/D-073-a-connector-is-its-own-deployable-unit-with-one-call-contract.md) | `partly` | One connector runs as its own script as a pilot, behind `REMOTE_CONNECTORS`, in the test environment only. Every other first-party connector runs in the control plane's process and is handed a `ScopeHost` whose `HostAdmin` reaches every tenant. |
+| A sweep role per connection, so a rate-limited provider is polled once per connection | `rfc` (one-model phase 1) | `partly` | A connection's sweep runs from its own alarm (§10). The role per connection is #3376. |
+| A credential is bound to the host its connector declares | `proposed` [D-81](decisions/D-081-a-connection-s-credential-is-bound-to-the-host-its-connector-declares-and-is-never-sent-to-another.md) | `not built` | No connector declares a host for a secret field, and no push refuses one that does not. |
+| The gate, credential injection in the outbound worker, and a write-only door for configuring a connection from inside an app | `rfc` (broker RFC §8, Track D) | `not built` | Waiting on Track B (#3476). |
+| Outside connector packages run after a staff approval of their exact bytes | `rfc` ([outside-connectors.md](rfc/outside-connectors.md)) | `not built` | |
+
+**Replaces.** First-party connectors in the control plane's process with a `HostAdmin` in
+reach. The plaintext credential in `ConnectionContext.secret` (D-64). Three connector
+implementations (in process, in the app's worker, the pilot script).
+
+**What a writer of a connector does today.** A first-party connector is still a registration
+in `apps/control-plane/src/connectors.ts` with its probe, held by `lint:connector-grants`.
+That rule in `CLAUDE.md` is unchanged.
+
+Source: [connector-scripts.md](rfc/connector-scripts.md);
+[one-model-for-shipped-code.md](rfc/one-model-for-shipped-code.md) §5.9;
+[broker-and-tenant-isolation.md](rfc/broker-and-tenant-isolation.md) §8.
+
+## 9. Versions and releases
+
+**Target.** One rule: code you import, you pin. What the platform or another app runs for
+you is versioned per major and changes only additively within it. A breaking change is a new
+major, which lives beside the old one until a stated date.
+
+An app is served from one script per major. A tenant that installed a listed app follows the
+publisher within a major. A breaking promote of a listed app is refused within its major.
+
+| Part | Decision | Build | On `main`, and what is missing |
+|---|---|---|---|
+| A module, an engine included, is pinned in the app's `package.json` and bundled at build | `ratified` [K-65](decisions/K-065-one-version-rule-an-install-follows-its-app-within-a-major-and-a-breaking-change-is-a-new-major-served-beside-the-old.md), D-66 | `built` | |
+| An app serves in place from one script, and every scope on it migrates on a promote | `ratified` [K-33](decisions/K-033-verticals-serve-in-place-from-one-stable-script-per-version-.md) | `built` | This is what runs. An install follows every promote, with no major boundary. |
+| A serving script per major; a major's end date; the notice to an install; the refusal of a breaking promote of a listed app; `adopt-serving` between majors | `ratified` K-65 | `not built` | The badge, the bookmark, `rewindScope`, the listed reconcile and the classifier are built. |
+| A changed event payload is a replace, never emitted twice | `ratified` [K-39](decisions/K-039-payload-changes-are-loud-failure-replaces-until-dispatch-rou.md) | `built` | Unchanged. Entity contracts (§3) will need two majors of one contract carried side by side, which this does not give. |
+| A store driver's release runs once a person approves its uploaded bytes | `ratified` D-65 | `partly` | See §2. |
+
+**Replaces.** The promise that an installed instance pins its version and a publisher
+cannot force an upgrade ([marketplace-publish.md](architecture/marketplace-publish.md) §5.1
+was rewritten to the new rule; the mechanism behind the new rule is what is missing).
+
+Source: [one-model-for-shipped-code.md](rfc/one-model-for-shipped-code.md) §6, §7.5.
+
+## 10. The platform's own data, at scale
+
+**Target.** Four rules, set for 100,000 tenants.
+
+1. **No global object on the request path.** The router reads routes and per-version policy
+   from an edge read model. A routing change or a suspension takes effect within five
+   minutes, as a target and not a guaranteed maximum.
+2. **Nothing iterates over all tenants on a schedule.** Work starts from an event or from
+   the owning object's alarm. A fleet-wide change is applied on each scope's next wake,
+   warmed by a queue and counted.
+3. **Anything that grows with tenants times time does not live in one SQLite database.**
+   Each object keeps a bounded recent window, and the rest is in the lake.
+4. **A tenant at rest costs storage only.**
+
+The control plane's directory becomes a small global registry, which owns only what must be
+unique across tenants, and one directory object per tenant, which owns everything that is
+the tenant's. A change across two objects commits its intent in the deciding object first.
+The pure SQLite host keeps one database.
+
+| Part | Decision | Build | On `main`, and what is missing |
+|---|---|---|---|
+| The router resolves routes and serving policy from a KV read model the directory publishes | `proposed` [K-72](decisions/K-072-the-router-reads-routes-from-a-kv-read-model-the-directory-publishes.md), [D-77](decisions/D-077-routing-changes-and-suspension-take-effect-within-five-minutes-through-the-edge-read-model.md) | `switched` | `ROUTE_READ_MODEL` (`compare`, then `on`), and `PEER_READ_MODEL` for peer-call answers. Off, the router reads the directory object on every request, as before. |
+| The directory is a registry and one object per tenant | `proposed` [K-68](decisions/K-068-the-control-plane-directory-is-a-small-global-registry-and-one-directory-object-per-tenant.md) | `partly` | Step 3a (the inventory of every transaction site, and the two classes) and step 3b (dual-write behind `DIRECTORY_MIRROR`, off by default) are on `main`. The one directory is still the only thing read and the only place anything is decided. Backfill, verify and both cut-overs (3c to 3f) are missing. |
+| The dashboard's own `ControlPlaneDO` is retired into the tenant objects | `proposed` K-68 (#1343) | `not built` | [dashboard-control-plane-retirement.md](briefs/dashboard-control-plane-retirement.md) plans it against the old shared directory. The target moves it to the tenant objects directly. |
+| Work starts from the owning object's alarm | `proposed` [K-69](decisions/K-069-nothing-iterates-over-every-tenant-on-a-schedule-work-starts-from-an-event-or-the-owning-object-s-alarm.md) | `partly` | A scope arms its own wake for the platform-intent drain and the lake drain (behind `SCOPE_WAKE_PHASES`, unset by default). A connection's sweep runs from its own alarm. Reaps, copies, the lifecycle heal and the gauge still run in the `*/15` pass, and the pass still walks every scope as the check. |
+| A promote's reconcile is applied on each scope's next wake | `proposed` K-69 | `partly` | A scope asks for its provision reconcile on wake. The batched phase (`PROVISION_RECONCILE_BATCH`, 50 a pass) still runs beside it until the count has been watched. |
+| Logs and meters are shipped to the lake; the directory keeps a window | `proposed` [K-70](decisions/K-070-data-that-grows-with-tenants-times-time-leaves-the-sqlite-objects-each-object-keeps-a-bounded-recent-window.md) | `partly` | Capture and shipping per data set, the lake reads and the backfill are on `main`, each data set off until switched. Pruning to a window exists and refuses until a data set is captured and backfilled. Admin-log and access-log rows are shipped whole (#3481). |
+| The platform's own bookkeeping reads are one access-log row per pass | `ratified` [K-73](decisions/K-073-the-platform-s-own-bookkeeping-reads-are-recorded-as-one-access-log-row-per-pass.md) | `built` | |
+| A directory object recovers by point-in-time restore and an incremental export to R2 | `proposed` [D-78](decisions/D-078-a-directory-object-recovers-by-point-in-time-restore-and-an-incremental-export-not-a-daily-whole-copy.md) | `partly` | The interim is on `main`: the daily copy reads append-only and log tables by reference, resumes across passes and restores a page at a time. The per-object export, the copy outside the account, and restore by point in time as the first tool are missing. |
+| A tenant at rest costs storage only | `proposed` [D-79](decisions/D-079-a-tenant-at-rest-costs-storage-only-and-every-platform-change-is-held-to-that.md) | a rule | Held in review. Cost per tenant is measured (#3316). |
+
+**Replaces.** One `ControlPlaneDO` that every request's route read, every tenant's rows and
+every log pass through. The `*/15` platform sweep as the thing that does the work. The daily
+whole-directory copy.
+
+Source: [tenant-scale.md](rfc/tenant-scale.md) §2, §7, §12, §13.
+
+## 11. Tracing and the local run
+
+**Target.** A W3C trace id follows a call through the router, egress, calls between apps,
+connector calls and the broker. What runs on a developer's machine speaks the contract the
+hosted platform does: `substrat dev` runs network parts through the hosted contract, holds
+them to the declared hosts and answers from recorded calls.
+
+| Part | Decision | Build | On `main`, and what is missing |
+|---|---|---|---|
+| A trace id follows a call through every hop | `rfc` (one-model §5.12) | `partly` | The router sets `traceparent` on what it dispatches, on connector, peer and store calls, the egress worker hands it on, and a broker message keeps the trace it was committed under. The trace view over the lake is missing. |
+| A local run speaks the hosted contract, with mock profiles and recorded answers | `rfc` (one-model §5.12; [connector-scripts.md](rfc/connector-scripts.md) §4) | `not built` | A vertical runs on node against the SQLite adapter with `@substrat-run/dev-issuer`. There is no router, no egress policy and no dispatch on a laptop. The differences are caught by the preloads `pnpm test` adds and by workerd suites. |
+
+Source: [one-model-for-shipped-code.md](rfc/one-model-for-shipped-code.md) §4.3, §5.12.
+
+## 12. What does not change
+
+The target changes how apps hang together and how the platform's own data is placed. It
+leaves the ground an app is written on where it is. All of this holds before, during and
+after:
+
+- **The three-layer rule.** The kernel owns no domain entities, engines own invariants,
+  verticals own vocabulary, pricing, screens and roles.
+- **Module code rules.** `ctx.sql` is the only data access. No network, no clock but
+  `ctx.now()`, no write to a `_substrat_*` table. Every operation checks a permission and
+  every mutation emits a fat event. Boundary-lint's rules are unchanged.
+- **Engines.** Composed by call or by event, star topology, additive surfaces, the seam
+  parsed on the way out.
+- **A scope is one database with one transaction at a time**, and a transaction never spans
+  two scopes. §6 changes how long the queue is held, not this.
+- **Every kernel contract has a pure SQLite counterpart** held by a shared suite in
+  `packages/contract-tests` (D-14). Every part of the target carries one.
+- **The two human checkpoints**: the migration diff and the permission diff.
+- **Generated files carry three marks.**
+- **The permission model** (K-12, K-48), reserved keys, archive and trash, subject erasure.
+
+When a document under `architecture/` describes one of these, it is right, and no marker is
+owed.
+
+## 13. Where today's documents describe what the target replaces
+
+Each document below carries a marker at the place it happens, and a banner at its top. This
+table is the index, by section of this document. The RFCs that are sources of the target
+carry a banner too, and are named under each section's **Source** line, not here.
+
+| Target | Today's mechanism | Described in |
+|---|---|---|
+| §1 | Eight names for shipped code; two-level tenancy as the whole story; who may own an app | [master-plan.md](master-plan.md), [kernel-design.md](architecture/kernel-design.md), [multi-scope-manyfold.md](architecture/multi-scope-manyfold.md), [dashboard-teams.md](architecture/dashboard-teams.md), [plane.md](architecture/builder/plane.md), [cross-scope-read.md](rfc/cross-scope-read.md) |
+| §2 | A hand-written worker entry; a surface held only by the app's own CI; a store shared at tenant level | [self-serve-deploy.md](architecture/self-serve-deploy.md), [studio.md](architecture/builder/studio.md), [model-phase-plan.md](rfc/model-phase-plan.md), [store-instances.md](rfc/store-instances.md) |
+| §3 | The shared secret between router and app; calls up to the control plane; separate declarations between two apps | [control-plane.md](architecture/control-plane.md), [kernel-design.md](architecture/kernel-design.md), [platform-intents.md](architecture/platform-intents.md), [self-serve-deploy.md](architecture/self-serve-deploy.md), [cross-vertical-events.md](architecture/cross-vertical-events.md), [marketplace-publish.md](architecture/marketplace-publish.md), [vertical-connectors.md](architecture/vertical-connectors.md), [preview-and-snapshots.md](architecture/preview-and-snapshots.md), [multi-scope-manyfold.md](architecture/multi-scope-manyfold.md), [master-plan.md](master-plan.md) |
+| §4 | Membership as one app's concern only | [membership.md](architecture/membership.md) |
+| §5 | The control plane drains every scope's messages; the `*/15` pass as delivery; the cap of 32; an unsealed lake | [platform-intents.md](architecture/platform-intents.md), [scheduler.md](architecture/scheduler.md), [control-plane.md](architecture/control-plane.md), [kernel-design.md](architecture/kernel-design.md), [cross-vertical-events.md](architecture/cross-vertical-events.md), [notifications.md](engines/notifications.md), [master-plan.md](master-plan.md), [disclosure-register.md](rfc/disclosure-register.md), [subject-access.md](rfc/subject-access.md) |
+| §6 | Strict serialisation per operation as the whole contract; the committed attempt written by hand | [kernel-design.md](architecture/kernel-design.md), [synchronous-port.md](rfc/synchronous-port.md) |
+| §7 | Durable-Object egress observed and never refused; isolates shared between tenants | [self-serve-deploy.md](architecture/self-serve-deploy.md), [observability.md](architecture/observability.md), [kernel-design.md](architecture/kernel-design.md) |
+| §8 | First-party connectors in the control plane's process; the plaintext credential handed to connector code | [connections.md](architecture/connections.md), [vertical-connectors.md](architecture/vertical-connectors.md), [kernel-design.md](architecture/kernel-design.md), [self-serve-deploy.md](architecture/self-serve-deploy.md), [commercial-model.md](strategy/commercial-model.md), [outside-connectors.md](rfc/outside-connectors.md), [file-bearing-sources.md](rfc/file-bearing-sources.md) |
+| §9 | One serving script for every major; an install that follows every promote | [marketplace-publish.md](architecture/marketplace-publish.md), [orchestration.md](architecture/orchestration.md), [kernel-design.md](architecture/kernel-design.md) |
+| §10 | One directory object for every tenant; the router's per-request read; the pass that walks every scope; logs kept in the directory; the daily whole copy | [control-plane.md](architecture/control-plane.md), [kernel-design.md](architecture/kernel-design.md), [scheduler.md](architecture/scheduler.md), [connections.md](architecture/connections.md), [scope-local-permissions.md](architecture/scope-local-permissions.md), [dashboard.md](architecture/dashboard.md), [dashboard-teams.md](architecture/dashboard-teams.md), [membership.md](architecture/membership.md), [observability.md](architecture/observability.md), [orchestration.md](architecture/orchestration.md), [orphan-attachment-sweep.md](architecture/orphan-attachment-sweep.md), [preview-and-snapshots.md](architecture/preview-and-snapshots.md), [cross-vertical-events.md](architecture/cross-vertical-events.md), [dashboard-control-plane-retirement.md](briefs/dashboard-control-plane-retirement.md), [hostadmin-cross-store-audit.md](rfc/hostadmin-cross-store-audit.md), [master-plan.md](master-plan.md) |
+| §11 | A trace that stops at a hop | [observability.md](architecture/observability.md) |
+
+A document under `architecture/`, `engines/` or `strategy/` that is not in this table was
+searched for the mechanisms named here and none was found in it. That is a search, not a
+proof: a reader who finds one adds the marker and the row. The published manual
+(`apps/docs/`) and the book carry their own notes, listed in §15.
+
+## 14. Records that wait for ratification
+
+Nineteen records are `proposed`. Several are built in part or in full, which means code on
+`main` rests on a record the owner has not ratified. They are listed so that can be seen in
+one place.
+
+| Record | Says | Build |
+|---|---|---|
+| [D-60](decisions/D-060-the-dashboard-is-an-ordinary-sandbox-clean-vertical-its-privile.md) | The dashboard is an ordinary sandbox-clean vertical | not assessed here; #1185 is open |
+| [D-72](decisions/D-072-a-managed-tenant-signs-in-at-its-provisioner-s-team-auth-server-and-the-platform-registers-its-client-and-place-there.md) | A managed tenant signs in at its manager's auth server | `built` |
+| [D-74](decisions/D-074-a-subject-access-export-reads-what-erasure-reaches-from-the-dashboard-data-tab-audited-and-outside-the-residency-gate.md) | A subject access export reads what erasure reaches | `built`, without the recipients section |
+| D-77, D-78, D-79 | Five-minute bound; recovery; idle tenant cost | §10 |
+| D-80 | Any tenant may own apps | `not built` |
+| D-81 | A credential is bound to its declared host | `not built` |
+| [K-44](decisions/K-044-a-paged-read-is-served-in-its-declared-order-and-its-cursor.md) | A paged read is served in its declared order | `built` |
+| [K-45](decisions/K-045-archive-and-trash-are-two-kernel-gated-states-on-the-entity.md) | Archive and trash are kernel-gated states | `built` |
+| [K-46](decisions/K-046-subject-erasure-reaches-a-module-s-own-tables-by-declaration-or.md) | Erasure reaches a module's own tables | `built` |
+| [K-47](decisions/K-047-notifications-are-an-engine-composed-by-call-the-kernel-s-part.md) | Notifications are an engine composed by call | `built` |
+| [K-51](decisions/K-051-the-assistant-s-record-is-an-engine-composed-by-call-the-run-is-host-code.md) | The assistant's record is an engine | `built` |
+| [K-55](decisions/K-055-a-platform-host-s-standing-principal-holds-a-system-only-key-through-a-role-declared-holder-system.md) | A system-only key through a role declared `holder: 'system'` | `built` |
+| K-68, K-69, K-70, K-71, K-72 | The directory split; no scheduled walk; data to the lake; the issuer; the routing read model | §10, §4 |
+
+## 15. Notes outside `docs/`
+
+**The published manual and the book** (`apps/docs/`) describe what runs today, for someone
+using the platform. A page that describes something the target replaces carries a note
+titled "Target architecture", in a builder's words, linking the section here.
+`git grep "Target architecture" -- apps/docs` lists them. Pages generated from another
+source, the reference pages held to their packages, the weekly changelog and the release
+notes carry none.
+
+| Target | Published page |
+|---|---|
+| The whole document | `guide/architecture.md`, `book/index.md` |
+| §1 | `concepts/tenancy.md` |
+| §2 | `concepts/scope-stores.md` |
+| §3 | `guide/architecture.md`, `platform/router.md`, `concepts/cross-vertical.md`, `concepts/modules.md`, `book/03-one-request.md` |
+| §5 | `concepts/platform.md`, `concepts/events.md`, `guide/architecture.md`, `book/05-one-event.md` |
+| §8 | `connectors/your-own.md` |
+| §9 | `concepts/deploying.md` |
+| §10 | `platform/control-plane.md`, `platform/router.md`, `book/11-the-two-clocks.md` |
+| §11 | `guide/running-locally.md` |
+
+**Agent rules.** `CLAUDE.md` carries the reading rule ("Where the platform is going, and which
+document wins"). `.claude/skills/new-vertical` and the plugin's `substrat` and `substrat-plan`
+skills each carry one line: build on what is built. `.claude/skills/substrat` carries none,
+because the scaffold's playbook is held to it by `lint:playbook` and a repository path does
+not belong in a scaffolded project.
+
+## 16. Keeping this document true
+
+- **A PR that builds a part changes its row here, in the same PR.** That is the only way
+  the **Build** column stays right. A row that says `not built` while the code exists is the
+  failure this document was written to end.
+- **A record that is ratified, proposed or superseded changes its row here** in the PR that
+  changes the record.
+- **A new RFC that changes the target adds or changes a section here** when it merges, and
+  says which earlier source it overrides. An RFC that does not is not part of the target.
+- **A marker in another document is added when a part is decided** and removed when the
+  document is rewritten to the target or the part is built and the old mechanism is gone.
+- **Switch state is not recorded here.** `switched` says the code is on `main` behind a
+  switch. Which environment or tenant has it on is read from that environment.
+
+The build statuses were read from `main` on 2026-11-29, by checking the code and the
+tracking issues, not the documents' own accounts of themselves. No gate holds them. A reader
+who finds one wrong fixes the row.

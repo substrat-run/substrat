@@ -18,6 +18,24 @@ a working system to someone using it, and carries no history.
 
 Both should exist. Nothing belongs in both.
 
+## Read this first: where the platform is going
+
+**[`target-architecture.md`](target-architecture.md) is the one document that says what the
+platform is being built toward, whether each part is decided, and whether it is built.**
+Read it before any document under `architecture/` or `rfc/`. Where one of them disagrees
+with it about the direction, it wins; where it says a part is `not built`, that part does
+not exist yet, whatever an RFC describes.
+
+Every other document that describes something the target replaces carries a marker at that
+place, and all markers start with the same words:
+
+```
+git grep "Target architecture — "
+```
+
+A marker points at the target document and never says how far a part has come. That is
+kept in the target document alone.
+
 ## Where to write a thing
 
 | You are writing… | It goes… |
@@ -25,6 +43,8 @@ Both should exist. Nothing belongs in both.
 | a proposal for a change nobody has agreed to yet | [`rfc/`](rfc/), `status: proposed` |
 | the record of a decision, once made | a new file in [`decisions/`](decisions/) — never a table row by hand |
 | how a shipped part of the platform works | [`architecture/`](architecture/), present tense, `status: built` |
+| a change to where the platform is going, once an RFC or a record carries it | the section of [`target-architecture.md`](target-architecture.md) it changes, in the same PR |
+| that a part of the target is now built | its row in [`target-architecture.md`](target-architecture.md), in the PR that builds it |
 | a spec for an engine | [`engines/`](engines/) |
 | positioning, pricing, market | [`strategy/`](strategy/) |
 | a brief for a design tool or an agent | [`briefs/`](briefs/) — expect it to become `historical` once consumed |
@@ -32,7 +52,8 @@ Both should exist. Nothing belongs in both.
 | ~~the result of an acceptance run~~ | the practice is retired (D-57); `acceptance/` is closed to new files |
 | a page for someone *using* Substrat | `apps/docs/` — not here |
 
-Two rules carry the structure, and both are meant to be enforceable:
+Three rules carry the structure. The first two are held by `lint:docs`; the third is held
+by the author and the reviewer:
 
 1. **`architecture/` is present tense.** A document there may not say "will", "proposed" or
    "not built". That single rule is what would have caught `dashboard.md` opening with
@@ -41,6 +62,10 @@ Two rules carry the structure, and both are meant to be enforceable:
    relabelled — or is marked `superseded` (naming its replacement) or `historical` in
    place, and lands an entry in [`decisions/`](decisions/). A document that never leaves
    `rfc/` is telling you something.
+3. **Build status lives in one place.** An RFC says what it proposes, and its "nothing here
+   is built" is true only on the day it merges. Which parts of the target are on `main` is
+   kept in [`target-architecture.md`](target-architecture.md), and a document that describes
+   a mechanism the target replaces says so with a marker at that place.
 
 ## Status vocabulary
 
@@ -109,11 +134,12 @@ entry that exists, and the count above is written by the same tool; `--check` ho
 
 ### Root
 
-The plan, the log, this map.
+The plan, the target, the log, this map.
 
 | document | status | |
 |---|---|---|
 | [master-plan.md](master-plan.md) | `canonical` | Strategy, architecture decisions, and the D log. Canonical; everything else derives. |
+| [target-architecture.md](target-architecture.md) | `canonical` | The target architecture in one place: what the platform is being built toward, each part marked with whether it is decided and whether it is built. Read it before any architecture/ or rfc/ document. Where one of them disagrees with it about where the platform is going, this document wins. |
 
 ### `strategy/`
 
@@ -200,7 +226,7 @@ Open proposals. A document leaves when it is decided — to `architecture/` rewr
 | [agent-surface.md](rfc/agent-surface.md) | `building` | How any agent discovers and works with Substrat. #749 open. |
 | [assistant.md](rfc/assistant.md) | `proposed` | One chat in every product — a thread with an AI, and sometimes a person, that answers and acts for the signed-in user, with the assistant stamped as actor under a ceiling. Argues the stream protocol, the record, the host loop, the UI element, context, memory and the support handoff, and the bar for the experience. An addendum (§19) adds voice as a channel onto the same thread, from a spike against ElevenLabs Agents. |
 | [booking-social.md](rfc/booking-social.md) | `building` | Booking engine shipped; the cross-tenant social tier is not. |
-| [broker-and-tenant-isolation.md](rfc/broker-and-tenant-isolation.md) | `proposed` | Everything that leaves a scope, and how a tenant's code is kept apart from another tenant's while it runs. A broker per (tenant, app) owns delivery after commit and replaces the pending-intent cap, the drain kick and the 15-minute pass; scopes become facets loaded per (release, tenant, app) with no network of their own; a write that waits on an outside answer becomes a kernel process that holds the entity it addresses; outbound calls leave through a policy gate and the platform's outbound worker, which is the only place a credential is injected. Four tracks with different risk, decided and built separately. Track A is buildable now; B needs spikes; C and D wait for B and a consumer. |
+| [broker-and-tenant-isolation.md](rfc/broker-and-tenant-isolation.md) | `building` | Everything that leaves a scope, and how a tenant's code is kept apart from another tenant's while it runs. A broker per (tenant, app) owns delivery after commit and replaces the pending-intent cap, the drain kick and the 15-minute pass; scopes become facets loaded per (release, tenant, app) with no network of their own; a write that waits on an outside answer becomes a kernel process that holds the entity it addresses; outbound calls leave through a policy gate and the platform's outbound worker, which is the only place a credential is injected. Four tracks with different risk, decided and built separately. Track A is decided as K-74 and being built; B has spikes and no record; C and D wait for B and a consumer. |
 | [callout-concept.md](rfc/callout-concept.md) | `historical` | The Callout field-service concept — the first demo vertical, which the workorder, invoicing and protocol engines were cut against; the demo is gone, the argument stays. |
 | [callout-testrun.md](rfc/callout-testrun.md) | `historical` | The original test-run spec the first engines (workorder, invoicing) were cut from — kept after the Callout demo was removed. |
 | [connector-scripts.md](rfc/connector-scripts.md) | `building` | A connector is its own deployable unit with one call contract, and where it runs is a choice. Phase 1 is a pilot: Bolagsverket as its own script in the dispatch namespace, called by the control plane through the router behind a flag, TEST only, to measure the extra hop. D-73 records it, ratified as a contract and a placement rule. |

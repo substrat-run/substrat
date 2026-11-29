@@ -160,6 +160,13 @@ Two things a promotion always respects:
 
 ## In-place updates: data carries forward
 
+::: info Target architecture
+This page describes what runs today. An app is to be served from one script per major version: an
+install follows its app within a major, and a breaking change is a new major served beside the old
+one. Today there is one serving script, and a promote reaches every install.
+[What is decided and what is built](https://github.com/substrat-run/substrat/blob/main/docs/target-architecture.md#9-versions-and-releases).
+:::
+
 The property that makes "promote prod from a laptop" safe is that a vertical serves **in place**
 (decision D-37). A version update is *not* a rebind to fresh, empty storage:
 
