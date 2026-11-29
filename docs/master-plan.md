@@ -228,9 +228,10 @@ erasure; pseudonymous keys and transaction facts remain. Bokföringslagen's 7-ye
 maps cleanly: PII erasable, facts retained. This is a kernel convention every event producer
 follows, not a per-vertical invention.
 
-> **Target architecture — the paragraph below is behind the code.** The lake's payloads are sealed
-> per subject on the way out, so an erasure reaches the lake's copy
-> ([target §5](target-architecture.md#5-delivery-the-broker)).
+> **Target architecture — the paragraph below is behind the code.** The drain can now seal each
+> payload that carries personal data under its subject's own key on the way out, so that an erasure
+> reaches the lake's copy. It is a switch, and what it does and does not cover is in
+> [target §5](target-architecture.md#5-delivery-the-broker).
 
 **Built, and narrower than this paragraph reads** (D-45, #37). The mechanism ships against
 the stores that exist *today* — the live spine (redacted, because Tier 1 is mutable) and
