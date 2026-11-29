@@ -88,6 +88,9 @@ export default defineConfig(async () => ({
           // 32 fixed bytes, base64 — lets the scrive-ingress test seed a sealed
           // connection credential the worker's `secretBoxFor` can open.
           SECRET_BOX_KEY: 'BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=',
+          // The connect-state key: the consent relays (connect-url, connect-links, consented)
+          // sign and verify with it, and answer 503 "not configured" without one.
+          CONNECT_STATE_KEY: 'test-connect-state-key-of-its-own-32-chars',
           // The pool loads `wrangler.jsonc`, so its `vars` ARE this suite's environment.
           // Pin the provider base here rather than inheriting whichever Scrive production
           // happens to point at: the suite stubs one host with net-connect
