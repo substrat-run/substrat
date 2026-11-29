@@ -1,4 +1,4 @@
-import { addDecimal, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, type SourceBuildRequest, type SourceBuildService, type BuiltSource, type VerticalChange, type VerticalChanges } from '@substrat-run/contracts';
+import { addDecimal, brokerDeadLetterTarget, brokerDeadLettersQuery, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, type SourceBuildRequest, type SourceBuildService, type BuiltSource, type VerticalChange, type VerticalChanges } from '@substrat-run/contracts';
 import type { BuilderTurnsService } from './builder-turns.js';
 import type { BuilderSandboxObjectsService } from './builder-sandbox-objects.js';
 import { SourceBuildInterrupted } from './source-builds.js';
@@ -1987,6 +1987,10 @@ const TENANT_ROUTES: readonly { method: string; re: RegExp; pin: TenantPin }[] =
   { method: 'GET', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/bookmarks$/, pin: 'path' },
   { method: 'GET', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/cause$/, pin: 'path' },
   { method: 'GET', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/dead-letters$/, pin: 'path' },
+  // #3474: the app's delivery-broker dead letter, read WITH content on this credential, and resent or
+  // discarded. The dashboard checks who inside the tenant may (its dead-letter permission) first.
+  { method: 'GET', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/broker\/dead-letters$/, pin: 'path' },
+  { method: 'POST', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/broker\/dead-letters\/(?:resend|discard)$/, pin: 'path' },
   { method: 'GET', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/denials$/, pin: 'path' },
   { method: 'GET', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/denials\/summary$/, pin: 'path' },
   { method: 'GET', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/effects$/, pin: 'path' },
@@ -7085,6 +7089,69 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if (moved && options.onDeliveryRedriven) afterResponse(c, options.onDeliveryRedriven({ tenantId, scopeId }));
     return c.json({ moved });
   });
+
+  // #3474 (K-74): the app's delivery-broker dead letter, through one of its instances. The broker is
+  // one per (tenant, app) in the app's own deployment, so the instance names which deployment to ask
+  // and every entry names its own scope. WHO SEES CONTENT IS DECIDED HERE, not by the caller: the
+  // tenant's own credential (the dashboard, which checks its dead-letter permission first) is given
+  // the message and the receiver's error text; staff are given neither, the deployment is asked
+  // without them, and `deadLetterView` strips them again from whatever it answered. An erased
+  // subject's content was already redacted in the broker (#3484). The read leaves an access row.
+  app.get('/tenants/:tenantId/scopes/:scopeId/broker/dead-letters', async (c) => {
+    const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
+    const scopeId = scopeIdSchema.parse(c.req.param('scopeId'));
+    const query = brokerDeadLettersQuery.safeParse(c.req.query());
+    if (!query.success) return refuse(c, 'validation_failed', 'the query takes `receiver` and `limit` (1 to 200) only');
+    const principal = c.get('principal');
+    const content = principal.kind === 'tenant' && principal.tenantId === tenantId;
+    const scope = await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId);
+    if (!scope) return refuse(c, 'not_found', `unknown scope for tenant: (${tenantId}, ${scopeId})`);
+    const vertical = await verticalForScope(c, scope);
+    if (!vertical) return refuseStatus(c, 501, await diagnoseUnboundScope(c.var.admin, c.get('actor'), scope));
+    let answer: unknown;
+    try {
+      answer = await vertical.brokerDeadLetters(tenantId, query.data, content);
+    } catch (e) {
+      if (e instanceof ControlPlaneError) return relayRefusal(c, e);
+      throw e;
+    }
+    if (answer === null) return refuse(c, 'not_found', 'this app runs no delivery broker yet (K-74), so nothing of it is in dead letter');
+    const page = deadLetterView(answer, content);
+    await c.var.admin.recordDelegatedRead(c.get('actor'), {
+      method: 'brokerDeadLetters',
+      tenantId,
+      scopeId,
+      params: { content, ...(query.data.receiver ? { receiver: query.data.receiver } : {}) },
+      resultCount: page.entries.length,
+    });
+    return c.json(page);
+  });
+
+  // #3474: resend a broker dead letter (due again, its attempts afresh) or discard it (its lane moves
+  // on). The tenant's own credential and staff alike; the admin log keeps who asked, what was named and
+  // how many deliveries moved, written after the broker's move whether or not one did.
+  for (const verb of ['resend', 'discard'] as const) {
+    app.post(`/tenants/:tenantId/scopes/:scopeId/broker/dead-letters/${verb}`, async (c) => {
+      const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
+      const scopeId = scopeIdSchema.parse(c.req.param('scopeId'));
+      const target = brokerDeadLetterTarget.safeParse(await c.req.json().catch(() => null));
+      if (!target.success) return refuse(c, 'validation_failed', `name the dead letter to ${verb}: { messageId, receiver? }`);
+      const scope = await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId);
+      if (!scope) return refuse(c, 'not_found', `unknown scope for tenant: (${tenantId}, ${scopeId})`);
+      const vertical = await verticalForScope(c, scope);
+      if (!vertical) return refuseStatus(c, 501, await diagnoseUnboundScope(c.var.admin, c.get('actor'), scope));
+      let answer;
+      try {
+        answer = await vertical.moveBrokerDeadLetter(tenantId, verb, target.data);
+      } catch (e) {
+        if (e instanceof ControlPlaneError) return relayRefusal(c, e);
+        throw e;
+      }
+      if (answer === null) return refuse(c, 'not_found', 'this app runs no delivery broker yet (K-74); nothing was moved');
+      await c.var.admin.recordBrokerDeadLetter(c.get('actor'), { action: verb, tenantId, scopeId, ...target.data, moved: answer.moved });
+      return c.json(answer);
+    });
+  }
 
   // The owner seat (#925). Both reads go to the VERTICAL — the seat lives in its identity
   // directory, in its deployment — after the same K-3 cross-check every scope-addressed read

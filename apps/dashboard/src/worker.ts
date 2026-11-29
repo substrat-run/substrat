@@ -5005,7 +5005,8 @@ async function assertMay(
     | 'dashboard/authorize-scope-change'
     | 'dashboard/authorize-findings-read'
     | 'dashboard/authorize-findings-change'
-    | 'dashboard/authorize-event-lake-read',
+    | 'dashboard/authorize-event-lake-read'
+    | 'dashboard/authorize-dead-letters',
 ): Promise<void> {
   const dash = await host.getScope(node.principal, node.tenantId, node.scopeId);
   await dash.invoke(gate, {});
@@ -6096,6 +6097,24 @@ const routeHandlers = {
   'dashboard/list-app-dead-letters': async (ctx, { scopeId: asked, limit, cursor }) => {
     const { cp, scope } = await browsableDataIn(ctx, asked);
     return cp.deadLetters(scope, { limit, cursor });
+  },
+  // #3474: the broker's dead letter, with content: owners and admins (the gate), then the plane,
+  // which gives content to this team credential and writes the admin-log row for a move.
+  'dashboard/list-app-broker-dead-letters': async (ctx, { scopeId: asked, receiver, limit }) => {
+    await assertMay(ctx.host, ctx.node, 'dashboard/authorize-dead-letters');
+    const { cp, scope } = await browsableDataIn(ctx, asked);
+    const page = await cp.brokerDeadLetters(scope, { ...(receiver ? { receiver } : {}), ...(limit ? { limit } : {}) });
+    return page === null ? { available: false, entries: [], content: false } : { available: true, ...page };
+  },
+  'dashboard/resend-app-broker-dead-letter': async (ctx, { scopeId: asked, messageId, receiver }) => {
+    await assertMay(ctx.host, ctx.node, 'dashboard/authorize-dead-letters');
+    const { cp, scope } = await browsableDataIn(ctx, asked);
+    return cp.moveBrokerDeadLetter(scope, 'resend', { messageId, ...(receiver ? { receiver } : {}) });
+  },
+  'dashboard/discard-app-broker-dead-letter': async (ctx, { scopeId: asked, messageId, receiver }) => {
+    await assertMay(ctx.host, ctx.node, 'dashboard/authorize-dead-letters');
+    const { cp, scope } = await browsableDataIn(ctx, asked);
+    return cp.moveBrokerDeadLetter(scope, 'discard', { messageId, ...(receiver ? { receiver } : {}) });
   },
   'dashboard/query-app-scope': async (ctx, { scopeId: asked, sql }) => {
     const { cp, scope } = await browsableDataIn(ctx, asked);

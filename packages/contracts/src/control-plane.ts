@@ -287,6 +287,11 @@ export const adminAction = z.enum([
   // #3365 — staff re-drove a delivery that gave up: a `failed` connector intent or a dead-lettered
   // executor delivery. Names the scope, the intent or the (event, executor), and whether a row moved.
   'redriveDelivery',
+  // #3474 — a person resent or discarded a message the app's delivery broker gave up on (K-74): the
+  // tenant's admin from the dashboard, or staff from the console. Names the app instance it was asked
+  // through, the message, the receiver when one was named, and how many deliveries moved. No content.
+  'resendBrokerDeadLetter',
+  'discardBrokerDeadLetter',
   // RFC wire-signing §7 (Q8) — the capability record of one upload: what the uploader gave the
   // script it went to (the state, the audience, the key ids of each list, or why it gave none).
   // Names the vertical, the script and the version; never a key.
@@ -1114,6 +1119,16 @@ export const delegatedReadRecord = z.union([
     method: z.literal('lakeEvents'),
     tenantId,
     scopeId: scopeId.nullable(),
+    params: z.unknown(),
+    resultCount: z.number().int().nonnegative(),
+  }),
+  // #3474: a read of an app's delivery-broker dead letter, through one of its instances. The broker
+  // lives only in the app's deployment, so there is no co-located twin. `params` says whether the
+  // reader was given content, which only the tenant's own credential is.
+  z.object({
+    method: z.literal('brokerDeadLetters'),
+    tenantId,
+    scopeId,
     params: z.unknown(),
     resultCount: z.number().int().nonnegative(),
   }),

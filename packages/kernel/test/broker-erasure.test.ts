@@ -130,6 +130,29 @@ describe('subject erasure in the broker store (#3484)', () => {
     expect(store.eraseSubject(target)).toEqual({ messages: 0 });
   });
 
+  it("shows no erased subject's content in the dead-letter view, even for a body that reached storage unscreened (#3474)", () => {
+    const { db, sql } = open();
+    const store = delivering(sql);
+    const erased = event(ALICE, 'alice-dead');
+    const kept = event(BOB, 'bob-dead');
+    store.accept([erased, kept], NOW);
+    for (const m of [erased, kept]) store.failed(m.id, 'default', { kind: 'fail', error: 'rejected' }, NOW);
+    store.eraseSubject({ tenantId: T, scopeId: S, subjectId: ALICE, at: AT });
+    // A row some later path stored without the screen: the read's own screen is what catches it.
+    const planted = event(ALICE, 'alice-planted');
+    db.prepare(
+      `INSERT INTO broker_messages (id, kind, tenant_id, scope_id, type, body, committed_at, received_at) VALUES (?, 'event', ?, ?, ?, ?, ?, ?)`,
+    ).run(planted.id, T, S, planted.type, planted.body, AT, NOW);
+    db.prepare(`INSERT INTO broker_deliveries (message_id, receiver, state, attempts, dead_at) VALUES (?, 'default', 'dead', 1, ?)`).run(planted.id, NOW);
+
+    const view = store.deadLetters({ content: true }, NOW);
+    expect(view.map((d) => d.messageId).sort()).toEqual([erased.id, kept.id, planted.id].sort());
+    expect(JSON.stringify(view)).not.toMatch(/alice-/);
+    expect(view.find((d) => d.messageId === kept.id)!.body).toBe(kept.body);
+    // Without content, no body at all.
+    expect(store.deadLetters({}, NOW).every((d) => d.body === undefined)).toBe(true);
+  });
+
   it('refuses an erased subject at a late handoff, storing it redacted and still acknowledging it', () => {
     const { db, sql } = open();
     const store = new BrokerStore(sql, { subscriptions: [], now: () => NOW });

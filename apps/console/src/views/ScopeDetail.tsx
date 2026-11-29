@@ -29,6 +29,7 @@ import { DenialLog } from '../patterns/DenialLog';
 import { PeersCard } from '../patterns/PeersCard';
 import { EdgesCard } from '../patterns/EdgesCard';
 import { SchedulesCard } from '../patterns/SchedulesCard';
+import { BrokerDeadLettersCard } from '../patterns/BrokerDeadLettersCard';
 
 export interface ScopeDetailProps {
   api: Api;
@@ -455,6 +456,8 @@ export function ScopeDetail({ api, scope, tenants, hostnames, runtime, onBack, o
       {/* The #1666 kill switch (#1675): one module's scheduled work, on or off, on
           THIS scope — pulled today by a curl on staff routes the console now fronts. */}
       <SchedulesCard api={api} scope={scope} onToast={onToast} />
+      {/* #3474: the app's delivery-broker dead letter, metadata only — the plane strips content for staff. */}
+      <BrokerDeadLettersCard api={api} scope={scope} onToast={onToast} />
       <PeersCard api={api} scope={scope} onToast={onToast} />
       {/* #1705 PR 3: cross-vertical edges into and out of this scope, with the replay lever. */}
       <EdgesCard api={api} scope={scope} onToast={onToast} />

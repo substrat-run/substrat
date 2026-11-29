@@ -237,6 +237,12 @@ import {
   BROKER_RELAY_PATH,
   DELIVERY_COMPARISON_PATH,
   PLATFORM_BROKER_BINDING,
+  BROKER_DEAD_LETTERS_PATH,
+  BROKER_DEAD_LETTER_RESEND_PATH,
+  BROKER_DEAD_LETTER_DISCARD_PATH,
+  brokerDeadLetterActionRequest,
+  brokerDeadLettersRequest,
+  deadLetterView,
   relayAnswer,
   relayEnvelope,
   type RelayAnswer,
@@ -1374,6 +1380,25 @@ const connectorGrantBody = z.object({
 /** `/internal/connector-revoke` body (#2732) — the delivery half of `revokeFromConnection`. */
 const connectorRevokeBody = connectorGrantBody.omit({ expiresAt: true });
 
+/**
+ * K-74: this deployment's delivery broker for one tenant, as the platform's doors reach it: the
+ * relay's door (#3469), and the dead letter's (#3474: read, resend, discard, which
+ * adapter-cloudflare's `DeliveryBrokerDeadLetterRpc` answers). A broker built before #3474 has no
+ * dead-letter methods, and those doors answer 501.
+ */
+export interface DeploymentBroker {
+  acceptRelayed(envelope: RelayEnvelope): Promise<RelayAnswer>;
+  deadLetters?(opts: { receiver?: string; limit?: number; content?: boolean }): Promise<
+    {
+      messageId: string; receiver: string; kind: 'event' | 'intent'; type: string; tenantId: string; scopeId: string; committedAt: string;
+      key: string | null; attempts: number; lastError: string | null; lastStatus: number | null;
+      deadAt: number; expiresAt: number; resends: number; body?: string;
+    }[]
+  >;
+  resend?(messageId: string, receiver?: string): Promise<number>;
+  discard?(messageId: string, receiver?: string): Promise<number>;
+}
+
 export interface PlatformSurfaceDeps<Env> {
   /**
    * The secret that gates every `/internal` call, read off the worker env. Unset ⇒ every
@@ -1491,7 +1516,7 @@ export interface PlatformSurfaceDeps<Env> {
    * the door answers 404, which the router reads as `no-broker`: the sender settles it and the
    * existing path still carries the message. No vertical passes one yet.
    */
-  deliveryBroker?: (env: Env, tenantId: string) => { acceptRelayed(envelope: RelayEnvelope): Promise<RelayAnswer> } | null;
+  deliveryBroker?: (env: Env, tenantId: string) => DeploymentBroker | null;
 
   /**
    * The vertical's sample world (#3108), for a seeded preview: `/internal/seed-world` seats it and
@@ -2714,6 +2739,66 @@ export function mountPlatformSurface<Env extends object>(
     if (!broker) return refuseStatus(c, 404, 'this deployment runs no delivery broker (K-74)');
     return externalJson(c, relayAnswer.parse(await broker.acceptRelayed(envelope)));
   });
+
+  // K-74 (#3474): the broker's dead letter, read and moved by the platform. The control plane decides
+  // whether a read carries content (the tenant's own read does, a staff read never does) and says so
+  // in `content`; without it, the message's body and the receiver's error text are left behind here,
+  // so they never leave this script. 404 with no broker, as the relay door; 501 for one built before.
+  // The broker is the deployment's own (`deliveryBroker`) or the platform's the upload supplies.
+  // The deployment's broker for a tenant: the one `deliveryBroker` names, else the one the upload
+  // supplies as `SUBSTRAT_DELIVERY_BROKER` (A5, #3471), reached as the comparison door reaches it.
+  const brokerFor = (env: Env, tenantId: string): DeploymentBroker | null => {
+    const given = deps.deliveryBroker?.(env, tenantId);
+    if (given) return given;
+    const e = env as Record<string, unknown>;
+    const ns = e[PLATFORM_BROKER_BINDING] as { idFromName(n: string): unknown; get(id: unknown): unknown } | undefined;
+    if (!ns || typeof ns.idFromName !== 'function') return null;
+    const appName = typeof e.SUBSTRAT_VERTICAL === 'string' ? e.SUBSTRAT_VERTICAL : 'vertical';
+    return ns.get(ns.idFromName(brokerName(tenantId, appName))) as DeploymentBroker;
+  };
+
+  app.post(BROKER_DEAD_LETTERS_PATH, async (c) => {
+    const body = brokerDeadLettersRequest.parse(await c.req.json());
+    const broker = brokerFor(c.env, body.tenantId);
+    if (!broker) return refuseStatus(c, 404, 'this deployment runs no delivery broker (K-74)');
+    if (!broker.deadLetters) return refuseStatus(c, 501, 'this deployment\'s broker cannot list its dead letter (#3474) — redeploy it');
+    const rows = await broker.deadLetters({
+      ...(body.receiver ? { receiver: body.receiver } : {}),
+      ...(body.limit ? { limit: body.limit } : {}),
+      content: body.content,
+    });
+    const entries = rows
+      // One broker per (tenant, app): every row is this tenant's, and one that is not is never shown.
+      .filter((r) => r.tenantId === body.tenantId)
+      .map((r) => ({
+        messageId: r.messageId,
+        receiver: r.receiver,
+        kind: r.kind,
+        type: r.type,
+        scopeId: r.scopeId,
+        committedAt: r.committedAt,
+        key: r.key,
+        attempts: r.attempts,
+        lastStatus: r.lastStatus,
+        deadAt: new Date(r.deadAt).toISOString(),
+        expiresAt: new Date(r.expiresAt).toISOString(),
+        resends: r.resends,
+        ...(body.content ? { lastError: r.lastError, ...(r.body === undefined ? {} : { body: r.body }) } : {}),
+      }));
+    return externalJson(c, deadLetterView({ entries }, body.content));
+  });
+
+  app.post(BROKER_DEAD_LETTER_RESEND_PATH, async (c) => brokerDeadLetterMove(c, 'resend'));
+  app.post(BROKER_DEAD_LETTER_DISCARD_PATH, async (c) => brokerDeadLetterMove(c, 'discard'));
+
+  async function brokerDeadLetterMove(c: Context<{ Bindings: Env }>, verb: 'resend' | 'discard'): Promise<Response> {
+    const body = brokerDeadLetterActionRequest.parse(await c.req.json());
+    const broker = brokerFor(c.env, body.tenantId);
+    if (!broker) return refuseStatus(c, 404, 'this deployment runs no delivery broker (K-74)');
+    const move = broker[verb];
+    if (!move) return refuseStatus(c, 501, `this deployment's broker cannot ${verb} a dead letter (#3474) — redeploy it. Nothing was moved.`);
+    return externalJson(c, { moved: await move.call(broker, body.messageId, body.receiver) });
+  }
 
   app.post('/internal/vertical-invoke', async (c) => {
     const body = verticalInvokeBody.parse(await c.req.json());

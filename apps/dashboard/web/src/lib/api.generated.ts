@@ -796,6 +796,13 @@ export interface DashboardClient {
   deleteTeam(input: { confirm: string }): Promise<{ deleted: true }>;
 
   /**
+   * Discard one message this app's delivery broker gave up on: it is not delivered, and its key's later messages move on
+   *
+   * `POST /apps/{scopeId}/broker-dead-letters/discard` — `dashboard/discard-app-broker-dead-letter`
+   */
+  discardAppBrokerDeadLetter(input: { scopeId: string; messageId: string; receiver?: string }): Promise<{ moved: number }>;
+
+  /**
    * Revoke one addressed live connection for an app provider
    *
    * `DELETE /apps/{scopeId}/integrations/{provider}/connections/{connectionId}` — `dashboard/disconnect-app-connection`
@@ -1095,6 +1102,13 @@ export interface DashboardClient {
    * `GET /apps/{scopeId}/bookmarks` — `dashboard/list-app-bookmarks`
    */
   listAppBookmarks(input: { scopeId: string }): Promise<{ bookmark: string; takenAt: string; pending: string[] }[]>;
+
+  /**
+   * The messages this app's delivery broker gave up on, oldest first, with their content: owners and admins only
+   *
+   * `GET /apps/{scopeId}/broker-dead-letters` — `dashboard/list-app-broker-dead-letters`
+   */
+  listAppBrokerDeadLetters(input: { scopeId: string; receiver?: string; limit?: number }): Promise<{ entries: ({ messageId: string; receiver: string; kind: string; type: string; scopeId: string; committedAt: string; key: string | null; attempts: number; lastStatus: number | null; deadAt: string; expiresAt: string; resends: number; lastError?: string | null; body?: string })[]; content: boolean; available: boolean }>;
 
   /**
    * The outstanding connect links for one app and provider: the dashboard's own and those the app mailed
@@ -1419,6 +1433,13 @@ export interface DashboardClient {
    * `POST /github/preview-request` — `dashboard/request-github-preview`
    */
   requestGithubPreview(input: { repo: string; pr: number }): Promise<{ ok: true } | { ok: false; needsPermissions: true }>;
+
+  /**
+   * Resend one message this app's delivery broker gave up on: it is due again, its attempts afresh
+   *
+   * `POST /apps/{scopeId}/broker-dead-letters/resend` — `dashboard/resend-app-broker-dead-letter`
+   */
+  resendAppBrokerDeadLetter(input: { scopeId: string; messageId: string; receiver?: string }): Promise<{ moved: number }>;
 
   /**
    * Re-send a pending invite's email (a lapsed invitation is renewed); 404 when there is no such pending invite
@@ -1779,6 +1800,8 @@ export function createClient(options: ClientOptions = {}): DashboardClient {
       send(`/deployments/${encodeURIComponent(String(input.slug))}/previews/${encodeURIComponent(String(input.tag))}`, "DELETE", undefined, omit(input, ["slug","tag"])),
     deleteTeam: (input: Args) =>
       send("/delete", "POST", input, undefined),
+    discardAppBrokerDeadLetter: (input: Args) =>
+      send(`/apps/${encodeURIComponent(String(input.scopeId))}/broker-dead-letters/discard`, "POST", omit(input, ["scopeId"]), undefined),
     disconnectAppConnection: (input: Args) =>
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/integrations/${encodeURIComponent(String(input.provider))}/connections/${encodeURIComponent(String(input.connectionId))}`, "DELETE", undefined, omit(input, ["scopeId","provider","connectionId"])),
     disconnectAppIntegration: (input: Args) =>
@@ -1865,6 +1888,8 @@ export function createClient(options: ClientOptions = {}): DashboardClient {
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/audit`, "GET", undefined, omit(input, ["scopeId"])),
     listAppBookmarks: (input: Args) =>
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/bookmarks`, "GET", undefined, omit(input, ["scopeId"])),
+    listAppBrokerDeadLetters: (input: Args) =>
+      send(`/apps/${encodeURIComponent(String(input.scopeId))}/broker-dead-letters`, "GET", undefined, omit(input, ["scopeId"])),
     listAppConnectLinks: (input: Args) =>
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/integrations/${encodeURIComponent(String(input.provider))}/connect-links`, "GET", undefined, omit(input, ["scopeId","provider"])),
     listAppDeadLetters: (input: Args) =>
@@ -1957,6 +1982,8 @@ export function createClient(options: ClientOptions = {}): DashboardClient {
       send(`/members/${encodeURIComponent(String(input.memberId))}`, "DELETE", undefined, omit(input, ["memberId"])),
     requestGithubPreview: (input: Args) =>
       send("/github/preview-request", "POST", input, undefined),
+    resendAppBrokerDeadLetter: (input: Args) =>
+      send(`/apps/${encodeURIComponent(String(input.scopeId))}/broker-dead-letters/resend`, "POST", omit(input, ["scopeId"]), undefined),
     resendInvite: (input: Args) =>
       send(`/members/invites/${encodeURIComponent(String(input.invitationId))}/resend`, "POST", omit(input, ["invitationId"]), undefined),
     restoreInstalledApp: (input: Args) =>

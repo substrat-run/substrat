@@ -88,6 +88,12 @@ export const DASHBOARD_PERM = {
    * Data › Tables, but this puts one person's rows, unmasked, into one file.
    */
   subjectAccess: dashboardKey('dashboard:subject-access'),
+  /**
+   * An app's undelivered messages (K-74, #3474): read the delivery broker's dead letter WITH the
+   * messages' content, and resend or discard them. Owner and admin only, as subject access is: the
+   * content is the tenant's data in the app's own words, and a resend re-runs a delivery.
+   */
+  manageDeadLetters: dashboardKey('dashboard:manage-dead-letters'),
 };
 
 /**
@@ -103,8 +109,8 @@ export const DASHBOARD_PERM = {
  * but cannot manage the team or replace an app's data; `viewer` is read-only.
  */
 export const MEMBER_ROLES: Record<string, PermissionKey[]> = {
-  owner: [DASHBOARD_PERM.provisionApp, DASHBOARD_PERM.read, DASHBOARD_PERM.manageMembers, DASHBOARD_PERM.manageIntegrations, DASHBOARD_PERM.readFindings, DASHBOARD_PERM.manageFindings, DASHBOARD_PERM.restoreAppData, DASHBOARD_PERM.readEventLake, DASHBOARD_PERM.subjectAccess, INVITES_PERM.send, INVITES_PERM.read, INVITES_PERM.revoke],
-  admin: [DASHBOARD_PERM.provisionApp, DASHBOARD_PERM.read, DASHBOARD_PERM.manageMembers, DASHBOARD_PERM.manageIntegrations, DASHBOARD_PERM.readFindings, DASHBOARD_PERM.manageFindings, DASHBOARD_PERM.restoreAppData, DASHBOARD_PERM.readEventLake, DASHBOARD_PERM.subjectAccess, INVITES_PERM.send, INVITES_PERM.read, INVITES_PERM.revoke],
+  owner: [DASHBOARD_PERM.provisionApp, DASHBOARD_PERM.read, DASHBOARD_PERM.manageMembers, DASHBOARD_PERM.manageIntegrations, DASHBOARD_PERM.readFindings, DASHBOARD_PERM.manageFindings, DASHBOARD_PERM.restoreAppData, DASHBOARD_PERM.readEventLake, DASHBOARD_PERM.subjectAccess, DASHBOARD_PERM.manageDeadLetters, INVITES_PERM.send, INVITES_PERM.read, INVITES_PERM.revoke],
+  admin: [DASHBOARD_PERM.provisionApp, DASHBOARD_PERM.read, DASHBOARD_PERM.manageMembers, DASHBOARD_PERM.manageIntegrations, DASHBOARD_PERM.readFindings, DASHBOARD_PERM.manageFindings, DASHBOARD_PERM.restoreAppData, DASHBOARD_PERM.readEventLake, DASHBOARD_PERM.subjectAccess, DASHBOARD_PERM.manageDeadLetters, INVITES_PERM.send, INVITES_PERM.read, INVITES_PERM.revoke],
   // A member runs the apps, so triaging what they do wrong is theirs too; a viewer only reads.
   member: [DASHBOARD_PERM.provisionApp, DASHBOARD_PERM.read, DASHBOARD_PERM.readFindings, DASHBOARD_PERM.manageFindings],
   viewer: [DASHBOARD_PERM.read, DASHBOARD_PERM.readFindings],
@@ -147,6 +153,10 @@ export const dashboardManifest = moduleManifest.parse({
     {
       key: 'dashboard:subject-access',
       description: 'Download everything an app holds about one person, to answer their access request',
+    },
+    {
+      key: 'dashboard:manage-dead-letters',
+      description: 'Read an app’s undelivered messages with their content, and resend or discard them',
     },
   ],
   // #1184: a removal is asked of the kernel's membership executor, as an add is by the invites engine.
@@ -827,6 +837,9 @@ const authorizeRestoreOp = checkOnly(DASHBOARD_PERM.restoreAppData);
  * called. The read, its receipt and the admin row naming the member are the plane's.
  */
 const authorizeSubjectAccessOp = checkOnly(DASHBOARD_PERM.subjectAccess);
+
+/** Whether the caller may see an app's dead letter with content and move it (#3474). The read and the move are the plane's. */
+const authorizeDeadLettersOp = checkOnly(DASHBOARD_PERM.manageDeadLetters);
 
 /** Whether the caller may read the team's lake events (#1334). The read is the plane's. */
 const authorizeEventLakeReadOp = checkOnly(DASHBOARD_PERM.readEventLake);
@@ -1933,6 +1946,7 @@ export const DASHBOARD_PERMISSIONS = [
   DASHBOARD_PERM.restoreAppData,
   DASHBOARD_PERM.readEventLake,
   DASHBOARD_PERM.subjectAccess,
+  DASHBOARD_PERM.manageDeadLetters,
 ] as const;
 
 export const dashboardOperations = defineOperations({}, DASHBOARD_PERMISSIONS)({
@@ -2024,6 +2038,11 @@ export const dashboardOperations = defineOperations({}, DASHBOARD_PERMISSIONS)({
   'dashboard/authorize-subject-access': {
     summary: 'Answer whether the caller may download everything an app holds about one person',
     permission: DASHBOARD_PERM.subjectAccess,
+    output: ok,
+  },
+  'dashboard/authorize-dead-letters': {
+    summary: 'Answer whether the caller may see an app’s undelivered messages with content, and resend or discard them',
+    permission: DASHBOARD_PERM.manageDeadLetters,
     output: ok,
   },
   'dashboard/authorize-rewind': {
@@ -2287,6 +2306,7 @@ export const dashboardModule: ModuleRegistration = {
     'dashboard/authorize-event-lake-read': authorizeEventLakeReadOp,
     'dashboard/authorize-restore': authorizeRestoreOp,
     'dashboard/authorize-subject-access': authorizeSubjectAccessOp,
+    'dashboard/authorize-dead-letters': authorizeDeadLettersOp,
     'dashboard/authorize-rewind': authorizeRewindOp,
     'dashboard/mark-app-failed': markAppFailedOp,
     'dashboard/record-install-step': recordInstallStepOp,

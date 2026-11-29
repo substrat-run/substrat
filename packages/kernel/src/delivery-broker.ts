@@ -304,6 +304,18 @@ interface DueRow {
   ordering_key: string | null;
 }
 
+/** A delivery row joined with its message, as the message it carries. */
+const messageOf = (r: DueRow): BrokerMessage => ({
+  id: r.message_id,
+  kind: r.kind,
+  tenantId: r.tenant_id,
+  scopeId: r.scope_id,
+  type: r.type,
+  body: r.body,
+  committedAt: r.committed_at,
+  ...(r.ordering_key === null ? {} : { key: r.ordering_key }),
+});
+
 /**
  * The broker's store (schema: `broker-schema.ts`). Each method is synchronous over `BrokerSql`, and
  * each that writes runs in one transaction.
@@ -448,20 +460,7 @@ export class BrokerStore {
         JSON.stringify(skip),
         limit,
       )
-      .map((r) => ({
-        receiver: r.receiver,
-        attempts: r.attempts,
-        message: {
-          id: r.message_id,
-          kind: r.kind,
-          tenantId: r.tenant_id,
-          scopeId: r.scope_id,
-          type: r.type,
-          body: r.body,
-          committedAt: r.committed_at,
-          ...(r.ordering_key === null ? {} : { key: r.ordering_key }),
-        },
-      }));
+      .map((r) => ({ receiver: r.receiver, attempts: r.attempts, message: messageOf(r) }));
   }
 
   /** Whether a receiver is paused or slowed at `now`: nothing is sent to it. */
@@ -587,7 +586,14 @@ export class BrokerStore {
       opts.receiver ?? null,
       opts.limit ?? 50,
     );
-    return rows.map((r) => ({
+    // #3474: a body shown is screened against the scope's erasure tombstones as it is read, as a
+    // handoff is screened as it is stored. The erasure already rewrote what was stored (#3484), so
+    // this changes nothing today; it is what keeps "an erased subject's content is never shown" true
+    // of a row some later path stores without the screen.
+    const bodies = opts.content
+      ? screenErasedSubjects(this.sql, rows.map(messageOf))
+      : [];
+    return rows.map((r, i) => ({
       messageId: r.message_id,
       receiver: r.receiver,
       kind: r.kind,
@@ -602,7 +608,7 @@ export class BrokerStore {
       deadAt: r.dead_at,
       expiresAt: r.dead_at + this.timing.deadLetterRetentionMs,
       resends: r.resends,
-      ...(opts.content ? { body: r.body } : {}),
+      ...(opts.content ? { body: bodies[i]!.body } : {}),
     }));
   }
 
