@@ -39,6 +39,21 @@ describe('the Bolagsverket connector script', () => {
     const connection = { id: '01J00000000000000000000001', tenantId: '01J00000000000000000000000', vertical: 'meridian', provider: 'bolagsverket', externalAccountRef: null, expiresAt: null, secret: CREDENTIAL };
     const bind = { role: 'bind', provider: 'bolagsverket', connection, scopeId: '01J00000000000000000000002', options: {} };
     expect(await serve(bind)).toEqual({ status: 400, body: { error: expect.stringMatching(/bind is not served/) } });
+    // A dispatch is scoped, and the script is handed no door into a scope to land it through.
+    const event = {
+      id: '01J0000000000000000000000E',
+      type: 'bolagsverket.organisation-lookup-requested',
+      schemaVersion: 1,
+      occurredAt: '2026-11-18T09:00:00.000Z',
+      tenantId: connection.tenantId,
+      scopeId: bind.scopeId,
+      actor: '01J0000000000000000000000A',
+      entity: { entityType: 'customer', entityId: 'cust-1' },
+      piiClass: 'none',
+      payload: { requestId: 'req-1', organisationNumber: '5560000001' },
+    };
+    const dispatch = { role: 'dispatch', provider: 'bolagsverket', connection, scopeId: bind.scopeId, binding: null, event, state: [] };
+    expect(await serve(dispatch)).toEqual({ status: 400, body: { error: expect.stringMatching(/dispatch is not served/) } });
     expect((await serveBolagsverketCall('/internal/connector-call', 'POST', candidate, fetchLikeOf(fakeFetch([]).fetch))).status).toBe(404);
     expect((await serveBolagsverketCall(CONNECTOR_PROBE_PATH, 'GET', null, fetchLikeOf(fakeFetch([]).fetch))).status).toBe(405);
   });

@@ -337,3 +337,110 @@ describe('connection binders (#2316)', () => {
     expect(connectionBindersFor(ENV)['planima']!.stale).toBeUndefined();
   });
 });
+
+/**
+ * Bolagsverket's dispatch over the one call contract, in this process (#3377): what the platform
+ * decides before the connector runs (the event, the binding it holds, the landing grant), and that
+ * what the connector throws reaches the drain as thrown, so its status still decides terminality.
+ */
+describe('a Bolagsverket dispatch, in process over the call contract (#3377)', () => {
+  const T = tenantId.parse(ulid());
+  const S = scopeId.parse(ulid());
+  const C = connectionId.parse(ulid());
+  const OPERATION = 'crm/record-organisation-lookup';
+  const PERMISSION = 'organisation:record';
+  const ENV = { BOLAGSVERKET_ENV: 'test', BOLAGSVERKET_TOKEN_URL: 'https://token.invalid/oauth2/token', BOLAGSVERKET_API_BASE: 'https://api.invalid/v1' };
+  const bolagsverket = () => CONNECTORS.find((c) => c.provider === 'bolagsverket')!;
+  const event = (organisationNumber: string, type = 'bolagsverket.organisation-lookup-requested') => ({
+    id: ulid(),
+    type,
+    schemaVersion: 1,
+    occurredAt: '2026-11-18T09:00:00.000Z',
+    tenantId: T,
+    scopeId: S,
+    actor: ulid(),
+    entity: { entityType: 'customer', entityId: 'cust-1' },
+    piiClass: 'none',
+    payload: { requestId: 'req-1', organisationNumber },
+  });
+
+  function world(opts: { grants?: string[]; token?: number } = {}) {
+    const grants = opts.grants ?? [PERMISSION];
+    const calls: string[] = [];
+    const landed: unknown[] = [];
+    const opened: string[] = [];
+    const fetch = async (url: string) => {
+      calls.push(url);
+      const status = opts.token ?? 200;
+      const body = JSON.stringify({ error: 'invalid_client' });
+      return { ok: status < 300, status, text: async () => body, json: async () => JSON.parse(body), arrayBuffer: async () => new ArrayBuffer(0) };
+    };
+    const binding = { scopeId: S, tenantId: T, vertical: 'todo', operation: OPERATION, permission: PERMISSION, boundAt: '2026-11-18T08:00:00.000Z' };
+    const ctx = {
+      tenantId: T,
+      scopeId: S,
+      vertical: 'todo',
+      admin: { getConnectorState: async (id: string, key: string) => (id === C && key === `bolagsverket:binding:${S}` ? binding : undefined) },
+      connection: async (provider: string) => {
+        opened.push(provider);
+        return { id: C, tenantId: T, vertical: 'todo', provider, expiresAt: null, secret: { clientId: 'client', clientSecret: 'client-secret' }, fetch, grants: async () => [...grants] };
+      },
+    };
+    const host = {
+      getConnectorScope: async (connection: string, scope: string) => ({
+        invoke: async (operation: string, input: unknown) => void landed.push({ connection, scope, operation, input }),
+      }),
+    } as unknown as ScopeHost;
+    const run = async (e: ReturnType<typeof event>) => bolagsverket().dispatch!(ENV, host)(ctx as never, e as never);
+    return { calls, landed, opened, grants, run };
+  }
+
+  it('lands through the binding the platform holds, into the event\'s scope as the connection, and opens nothing for an event it does not route', async () => {
+    const w = world();
+    await w.run(event('811218-9876'));
+    expect(w.landed).toEqual([{ connection: C, scope: S, operation: OPERATION, input: expect.objectContaining({ connectionId: C, outcome: 'invalid', reason: 'personnummer' }) }]);
+    expect(w.calls).toEqual([]);
+    await w.run(event('5560000001', 'crm.something-else'));
+    expect(w.opened).toEqual(['bolagsverket']);
+  });
+
+  it('retries a binding whose landing grant has not arrived, before any provider call', async () => {
+    const w = world({ grants: [] });
+    const err = await w.run(event('5560000001')).then(() => null, (e: unknown) => e);
+    expect((err as Error).message).toMatch(/does not hold 'organisation:record'/);
+    // No status on it, so the drain reads it as transient.
+    expect(err).not.toHaveProperty('status');
+    expect(w.calls).toEqual([]);
+    w.grants.push(PERMISSION);
+    await w.run(event('811218-9876'));
+    expect(w.landed).toHaveLength(1);
+  });
+
+  it("hands the drain the provider's refusal as thrown, status and all, after landing it", async () => {
+    const w = world({ token: 401 });
+    await expect(w.run(event('5560000001'))).rejects.toMatchObject({ code: 'refused', status: 401 });
+    expect(w.landed).toEqual([expect.objectContaining({ input: expect.objectContaining({ outcome: 'refused' }) })]);
+  });
+
+  it('refuses to bind a connection that cannot land, and unbinds by tombstone', async () => {
+    const records = new Map<string, unknown>();
+    let held: { connectionId: string; permission: string }[] = [];
+    const host = {
+      connectionGrantsInScope: async () => held,
+      admin: {
+        putConnectorState: async (_id: string, key: string, value: unknown) => void records.set(key, value),
+        listConnectorState: async (_id: string, prefix: string) => [...records].filter(([k]) => k.startsWith(prefix)).map(([key, value]) => ({ key, value })),
+      },
+    } as unknown as ScopeHost;
+    const inspector = connectionInspectorsFor(ENV)['bolagsverket']!;
+    const row = { id: C } as Parameters<NonNullable<typeof inspector.bindScope>>[1];
+    const target = { tenantId: T, scopeId: S, vertical: 'todo', operation: OPERATION, permission: PERMISSION };
+    await expect(inspector.bindScope!(host, row, target)).rejects.toThrow(/does not hold 'organisation:record'/);
+    expect(records.size).toBe(0);
+    held = [{ connectionId: C, permission: PERMISSION }];
+    await inspector.bindScope!(host, row, target);
+    await inspector.unbindScope!(host, row, S);
+    expect(await inspector.bindings!(host, row)).toEqual([]);
+    expect([...records.keys()]).toEqual([`bolagsverket:binding:${S}`]);
+  });
+});

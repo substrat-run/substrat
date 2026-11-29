@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { fetchLikeOf, type ScopeHost } from '@substrat-run/kernel';
+import { fetchLikeOf } from '@substrat-run/kernel';
 import { probeBolagsverketConnection, probeBolagsverketSecret } from '../src/connector.js';
 import { API_BASE, CREDENTIAL, TOKEN, TOKEN_URL, fakeFetch, type Reply } from './fixture.js';
 
@@ -78,25 +78,13 @@ describe('probeBolagsverketSecret', () => {
 });
 
 describe('probeBolagsverketConnection', () => {
-  it("probes the tenant's sealed pair and records the use against its connection", async () => {
-    const { options: o } = options([{ status: 200, body: '' }]);
-    const opened: unknown[][] = [];
-    const uses: string[] = [];
-    const host = {
-      admin: {
-        openConnection: async (...args: unknown[]) => {
-          opened.push(args);
-          return { id: 'conn-1', secret: CREDENTIAL };
-        },
-        recordConnectionUse: async (id: string) => {
-          uses.push(id);
-        },
-      },
-    } as unknown as ScopeHost;
-
-    expect(await probeBolagsverketConnection(host, { tenantId: TENANT, vertical: 'todo' }, o)).toMatchObject({ ok: true });
-    expect(opened).toEqual([[TENANT, 'todo', 'bolagsverket']]);
-    // The token mint and the ping are each a use of the connection.
-    expect(uses).toEqual(['conn-1', 'conn-1']);
+  it('probes the pair the platform opened through the fetch it was handed, and throws on one that does not read as a pair', async () => {
+    const { fake, options: o } = options([{ status: 200, body: '' }]);
+    const { fetch, ...config } = o;
+    expect(await probeBolagsverketConnection({ secret: CREDENTIAL, fetch }, config)).toMatchObject({ ok: true });
+    // The token mint and the ping: each a call the platform records as a use of the connection.
+    expect(fake.calls.map((c) => c.url)).toEqual([TOKEN_URL, `${API_BASE}/isalive`]);
+    // An unopenable stored credential is the platform's fault, not a refused one.
+    await expect(probeBolagsverketConnection({ secret: { clientId: 'placeholder-client' }, fetch }, config)).rejects.toThrow(/clientSecret/);
   });
 });

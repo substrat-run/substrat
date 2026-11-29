@@ -1,88 +1,76 @@
 import { describe, expect, it } from 'vitest';
-import type { DomainEvent } from '@substrat-run/contracts';
-import type { ConnectorContext, ScopeHost } from '@substrat-run/kernel';
-import {
-  BOLAGSVERKET_LOOKUP_REQUESTED,
-  bindBolagsverketScope,
-  bolagsverketConnector,
-  declareBolagsverketConnector,
-  listBolagsverketBindings,
-  unbindBolagsverketScope,
-  type BolagsverketBinding,
-} from '../src/dispatch.js';
+import { fetchLikeOf } from '@substrat-run/kernel';
+import { BOLAGSVERKET_LOOKUP_REQUESTED, declareBolagsverketConnector } from '../src/dispatch.js';
+import { runBolagsverketCall } from '../src/remote.js';
 import { ACTIVE, API_BASE, CREDENTIAL, TOKEN_URL, fakeFetch, type Reply } from './fixture.js';
 
 const TENANT = '01J00000000000000000000000';
 const SCOPE = '01J00000000000000000000001';
-const CONN = 'conn-1';
+const CONN = '01J00000000000000000000009';
 const NOW = Date.UTC(2026, 10, 18, 9, 0, 0);
 const SUBJECT = { entityType: 'customer', entityId: 'cust-1' };
+const OPERATION = 'crm/record-organisation-lookup';
 
-const BINDING: BolagsverketBinding = {
-  scopeId: SCOPE,
-  tenantId: TENANT,
-  vertical: 'todo',
-  operation: 'crm/record-organisation-lookup',
-  permission: 'crm:organisation-lookup:record',
-  boundAt: new Date(NOW).toISOString(),
-};
+/** The binding as the call contract carries it: the platform holds it and hands it in. */
+const BINDING = { scopeId: SCOPE, operation: OPERATION, permission: 'organisation:record', options: {}, declared: {}, boundAt: new Date(NOW).toISOString() };
 
-function world(api: Reply[], opts: { token?: Reply; binding?: BolagsverketBinding | null; grants?: string[] } = {}) {
+/**
+ * One lookup as the control plane makes it: a `dispatch` call over the contract, handed the opened
+ * connection, the binding and a door into the event's scope, and nothing of the platform.
+ */
+function world(api: Reply[], opts: { token?: Reply; binding?: typeof BINDING | null } = {}) {
   const fake = fakeFetch(api, opts.token);
-  const grants = opts.grants ?? [BINDING.permission];
   const landed: { connectionId: string; scopeId: string; operation: string; input: unknown }[] = [];
-  const ctx = {
-    tenantId: TENANT,
-    scopeId: SCOPE,
-    vertical: 'todo',
-    admin: {
-      getConnectorState: async (id: string, key: string) =>
-        id === CONN && key === `bolagsverket:binding:${SCOPE}` ? (opts.binding === undefined ? BINDING : opts.binding) : undefined,
-    },
-    connection: async (provider: string) => {
-      expect(provider).toBe('bolagsverket');
-      return { id: CONN, secret: CREDENTIAL, fetch: fake.fetch, grants: async () => [...grants] };
-    },
-  } as unknown as ConnectorContext;
-  const handler = bolagsverketConnector({
-    tokenUrl: TOKEN_URL,
-    apiBase: API_BASE,
-    environment: 'test',
-    now: () => NOW,
-    scope: async (connectionId, scopeId) => ({
-      invoke: async (operation, input) => {
-        landed.push({ connectionId, scopeId, operation, input });
-        return {};
+  const run = (organisationNumber: string, type = BOLAGSVERKET_LOOKUP_REQUESTED) =>
+    runBolagsverketCall(
+      {
+        role: 'dispatch',
+        provider: 'bolagsverket',
+        connection: { id: CONN, tenantId: TENANT, vertical: 'todo', provider: 'bolagsverket', externalAccountRef: null, expiresAt: null, secret: CREDENTIAL },
+        scopeId: SCOPE,
+        binding: opts.binding === undefined ? BINDING : opts.binding,
+        event: {
+          id: '01J0000000000000000000000E',
+          type,
+          schemaVersion: 1,
+          tenantId: TENANT,
+          scopeId: SCOPE,
+          entity: { entityType: 'customer', entityId: 'cust-1' },
+          piiClass: 'none',
+          actor: '01J0000000000000000000000A',
+          occurredAt: new Date(NOW).toISOString(),
+          payload: { requestId: 'req-1', organisationNumber, subject: SUBJECT },
+        },
+        state: [],
       },
-    }),
-  });
-  const run = (organisationNumber: string) =>
-    handler(ctx, {
-      id: 'evt-1',
-      type: BOLAGSVERKET_LOOKUP_REQUESTED,
-      tenantId: TENANT,
-      scopeId: SCOPE,
-      payload: { requestId: 'req-1', organisationNumber, subject: SUBJECT },
-    } as unknown as DomainEvent);
-  return { fake, landed, run, grants };
+      {
+        fetch: fetchLikeOf(fake.fetch),
+        config: { tokenUrl: TOKEN_URL, apiBase: API_BASE, environment: 'test' },
+        now: () => NOW,
+        rethrow: true,
+        scope: async (connectionId, scopeId) => ({
+          invoke: async (operation, input) => {
+            landed.push({ connectionId, scopeId, operation, input });
+            return {};
+          },
+        }),
+      },
+    );
+  return { fake, landed, run };
 }
 
 const base = { requestId: 'req-1', subject: SUBJECT, connectionId: CONN, checkedAt: new Date(NOW).toISOString() };
 
-describe('bolagsverketConnector', () => {
+describe('the Bolagsverket lookup, dispatched over the call contract', () => {
   it.each([
     ['a registered organisation as found', { status: 200, body: ACTIVE }, 'found', { exists: true, orgnr: '5560000001', name: 'Exempelbolaget Ö AB', status: 'active' }],
     ['a number the register does not know as not found', { status: 404, body: { message: 'Not found' } }, 'not_found', { exists: false, orgnr: '5560000001' }],
-  ])('lands %s, through the bound operation, as the connection', async (_, reply, outcome, result) => {
+  ])('lands %s, through the bound operation, as the connection, and reports each call as a use', async (_, reply, outcome, result) => {
     const { landed, run } = world([reply]);
-    await run('556000-0001');
+    const answer = await run('556000-0001');
+    expect(answer).toEqual({ status: 200, body: { ok: true, result: null, state: [], uses: [expect.objectContaining({ ok: true }), expect.objectContaining({ status: reply.status })] } });
     expect(landed).toEqual([
-      {
-        connectionId: CONN,
-        scopeId: SCOPE,
-        operation: BINDING.operation,
-        input: { ...base, outcome, reason: null, result: expect.objectContaining(result) },
-      },
+      { connectionId: CONN, scopeId: SCOPE, operation: OPERATION, input: { ...base, outcome, reason: null, result: expect.objectContaining(result) } },
     ]);
   });
 
@@ -113,54 +101,11 @@ describe('bolagsverketConnector', () => {
     expect(landed).toEqual([]);
   });
 
-  it('retries a binding whose landing grant has not arrived, and lands once it has', async () => {
-    // The landing pass binds before it grants: in between, an invoke would be a terminal 403.
-    const { fake, landed, run, grants } = world([{ status: 200, body: ACTIVE }], { grants: [] });
-    const err = await Promise.resolve(run('5560000001')).then(() => null, (e: unknown) => e);
-    expect(err).toBeInstanceOf(Error);
-    expect((err as Error).message).toMatch(/does not hold 'crm:organisation-lookup:record'/);
-    // No provider status on it, so the drain reads it as transient and retries.
-    expect(err).not.toHaveProperty('status');
+  it('ignores an event it does not route, calling and landing nothing', async () => {
+    const { fake, landed, run } = world([]);
+    expect(await run('5560000001', 'crm.something-else')).toMatchObject({ status: 200, body: { ok: true } });
     expect(fake.calls).toEqual([]);
     expect(landed).toEqual([]);
-
-    grants.push(BINDING.permission);
-    await run('5560000001');
-    expect(landed.map((l) => l.input)).toEqual([{ ...base, outcome: 'found', reason: null, result: expect.objectContaining({ exists: true }) }]);
-  });
-});
-
-describe('bindings', () => {
-  it('refuses a connection without the landing key, and binds, lists and unbinds one that holds it', async () => {
-    const state = new Map<string, unknown>();
-    let grants: { connectionId: string; permission: string }[] = [];
-    const host = {
-      connectionGrantsInScope: async () => grants,
-      admin: {
-        putConnectorState: async (_id: string, key: string, value: unknown) => void state.set(key, value),
-        listConnectorState: async (_id: string, prefix: string) =>
-          [...state].filter(([k]) => k.startsWith(prefix)).map(([key, value]) => ({ key, value })),
-      },
-    } as unknown as ScopeHost;
-    const target = {
-      connectionId: CONN as never,
-      tenantId: TENANT,
-      scopeId: SCOPE,
-      vertical: 'todo',
-      operation: BINDING.operation,
-      permission: BINDING.permission,
-      now: () => NOW,
-    };
-
-    await expect(bindBolagsverketScope(host, target)).rejects.toThrow(/does not hold 'crm:organisation-lookup:record'/);
-    expect(state.size).toBe(0);
-
-    grants = [{ connectionId: CONN, permission: BINDING.permission }];
-    await bindBolagsverketScope(host, target);
-    expect(await listBolagsverketBindings(host, CONN as never)).toEqual([BINDING]);
-
-    await unbindBolagsverketScope(host, CONN as never, SCOPE);
-    expect(await listBolagsverketBindings(host, CONN as never)).toEqual([]);
   });
 });
 
