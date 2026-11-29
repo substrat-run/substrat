@@ -27,6 +27,7 @@ const NOT_THE_PLANES: Record<string, string> = {
   'dashboard/get-app-integrations providers[].fields[].input': 'a field kind the dashboard’s own door declares (`integrations.ts`, #3281)',
   'dashboard/list-team-integrations providers[].fields[].input': 'a field kind the dashboard’s own door declares (`integrations.ts`, #3281)',
   'dashboard/fleet-health rows[].state': 'the worker derives each verdict itself (`fleet-health.ts`) from the reads it made',
+  'dashboard/fleet-health rows[].setup.setting': 'the worker names the unmet setting it judged itself (`signInSetupsFor`, #3462)',
   'dashboard/list-app-connect-links links[].source': 'the worker labels where it read each link: its own scope or the plane',
   'dashboard/get-app-install-steps [].status': 'an install step the dashboard scope records itself',
   'dashboard/get-app-concept unavailable': 'the worker’s own labels for an absent running version or unpublished application description',
