@@ -234,6 +234,10 @@ export async function backupDirectoryIfDue(
     await copy.discard().catch(() => undefined);
     return markFailed(e);
   }
+  // #3460: a resumed copy was noted as running again when it resumed, after its own `capturedAt`, so
+  // the next pass would read that note as a copy started since this one and report it cut off. The
+  // note is moved back to the copy's instant: no longer newer than the copy that finished it.
+  if (resumed) await store.markAttempt({ attemptedAt: capturedAt });
   return finish({ taken, referenceCheck, resumed, unfinishedAttempt: unreported });
 
   /** A copy that throws is reported by the caller it throws to, so the next copy does not report it again as cut off. */
