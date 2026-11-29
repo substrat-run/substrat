@@ -7,7 +7,9 @@ import {
   connectorCallResponse,
   CONNECTOR_CALL_STATE_MAX_BYTES,
   CONNECTOR_CALL_STATE_MAX_KEYS,
+  CONNECTOR_CONNECTION_SWEEP_MAX_BINDINGS,
   connectorCallState,
+  connectorConnectionSweepResult,
   connectorDispatchPayload,
   connectorSweepResult,
   scopeId as scopeIdSchema,
@@ -21,6 +23,7 @@ import {
   type ConnectionProbe,
   type ConnectorCallConnection,
   type ConnectorCallRequest,
+  type ConnectorCallResponse,
   type ConnectorCallState,
   type ManifestConnectors,
   type PlatformActorId,
@@ -69,6 +72,13 @@ export interface VerticalConnectorDeps {
   }): Promise<{ declaration: VerticalConnectorDeclaration; target: VerticalConnectorTarget } | { refused: string }>;
   call(target: VerticalConnectorTarget, request: ConnectorCallRequest): Promise<{ status: number; body: unknown }>;
   now(): string;
+  /**
+   * #3376: sweep a connection whose serving version declares `sweepsConnection` in ONE call
+   * (`sweep-connection`), and land what it answers in each bound scope. Set only where each
+   * connection is swept from its own alarm (`CONNECTOR_SWEEP_OWNER=connection`); unset, every binding
+   * is its own `sweep` call, as before.
+   */
+  connectionSweep?: boolean;
   /** How long a call made under a scope's state lease may run, from the lease's taking (its `until`, less the lease's length), before its answer is dropped. Defaults to {@link LEASE_CALL_MS}. */
   leaseCallMs?: number;
 }
@@ -218,29 +228,9 @@ async function applyConnectorCall(
   request: ConnectorCallRequest,
   held?: HeldLease,
 ): Promise<CallOutcome> {
-  const unanswered = async (error: string): Promise<CallOutcome> => {
-    await deps.host.admin.recordConnectionUse(connectionId, { ok: false, error: error.slice(0, USE_ERROR_MAX) });
-    return { ok: false, refused: false, error };
-  };
-  let answer: { status: number; body: unknown };
-  try {
-    answer = await (held === undefined ? deps.call(target, request) : answeredBy(deps, () => deps.call(target, request), held.callBy));
-  } catch (e) {
-    return unanswered(`the call into the vertical's connector did not complete: ${message(e)}`);
-  }
-  if (answer.status !== 200) return unanswered(`the vertical's connector answered HTTP ${answer.status}`);
-  const parsed = connectorCallResponse.safeParse(answer.body);
-  if (!parsed.success) return unanswered("the vertical's connector answered something that is not a connector-call response");
-  const response = parsed.data;
-  // The uses happened whatever becomes of the state, so every outcome records them; a succeeded
-  // call's state lands first.
-  const recordUses = async () => {
-    for (const use of response.uses) await deps.host.admin.recordConnectionUse(connectionId, use);
-  };
-  if (!response.ok) {
-    await recordUses();
-    return { ok: false, refused: response.refused, error: response.error };
-  }
+  const answered = await answerOf(deps, connectionId, target, request, held);
+  if (!answered.ok) return answered;
+  const { response, recordUses } = answered;
   // The cap holds the TOTAL a later call carries, not only this call's writes: state that grew
   // past it would refuse every later call, and the connector could never run to delete keys.
   const over = response.state.length > 0 ? await stateCapAfter(deps.host, connectionId, scopeId, response.state) : null;
@@ -262,6 +252,49 @@ async function applyConnectorCall(
   }
   await recordUses();
   return { ok: true, result: response.result };
+}
+
+/** A call that answered `ok: true`, with its uses not yet recorded; or why it did not. */
+type Answered =
+  | { ok: true; response: Extract<ConnectorCallResponse, { ok: true }>; recordUses(): Promise<void> }
+  | { ok: false; refused: boolean; error: string };
+
+/**
+ * Make one call and read its answer (§6.3): the half of {@link applyConnectorCall} that every role
+ * shares. A call that never produced an answer records one failed use; a failed answer records its
+ * own uses. A succeeded one is handed back with its uses unrecorded, so they are recorded after
+ * whatever the caller applies, as they always were.
+ */
+async function answerOf(
+  deps: VerticalConnectorDeps,
+  connectionId: ConnectionId,
+  target: VerticalConnectorTarget,
+  request: ConnectorCallRequest,
+  held?: HeldLease,
+): Promise<Answered> {
+  const unanswered = async (error: string): Promise<Answered> => {
+    await deps.host.admin.recordConnectionUse(connectionId, { ok: false, error: error.slice(0, USE_ERROR_MAX) });
+    return { ok: false, refused: false, error };
+  };
+  let answer: { status: number; body: unknown };
+  try {
+    answer = await (held === undefined ? deps.call(target, request) : answeredBy(deps, () => deps.call(target, request), held.callBy));
+  } catch (e) {
+    return unanswered(`the call into the vertical's connector did not complete: ${message(e)}`);
+  }
+  if (answer.status !== 200) return unanswered(`the vertical's connector answered HTTP ${answer.status}`);
+  const parsed = connectorCallResponse.safeParse(answer.body);
+  if (!parsed.success) return unanswered("the vertical's connector answered something that is not a connector-call response");
+  const response = parsed.data;
+  // The uses happened whatever becomes of the state, so every outcome records them.
+  const recordUses = async () => {
+    for (const use of response.uses) await deps.host.admin.recordConnectionUse(connectionId, use);
+  };
+  if (!response.ok) {
+    await recordUses();
+    return { ok: false, refused: response.refused, error: response.error };
+  }
+  return { ok: true, response, recordUses };
 }
 
 /**
@@ -442,6 +475,10 @@ export function verticalConnectorSweeper(deps: VerticalConnectorDeps, connection
     // connection's pass, not each of its bindings.
     const open = await openFor(deps, connection);
     const opened = async () => open;
+    if (deps.connectionSweep) {
+      const whole = await sweepWholeConnection(deps, connection, open, rows);
+      if (whole) return whole;
+    }
     for (const row of rows) {
       const scopeId = row.key.slice(VERTICAL_CONNECTOR_BINDING_PREFIX.length);
       const swept = await sweepBinding(deps, connection, opened, scopeId, row.value);
@@ -454,6 +491,135 @@ export function verticalConnectorSweeper(deps: VerticalConnectorDeps, connection
     }
     return { found, failed, landed };
   };
+}
+
+/** The lease key suffix a whole-connection sweep holds: the connection's own state, `vc:state:-:`. */
+const CONNECTION_LEASE = '-';
+
+/**
+ * #3376: sweep a whole vertical-defined connection in ONE call, so a provider is read once per tick
+ * however many scopes the connection is bound to, and land the answer in each bound scope.
+ *
+ * - The call goes where a connection-level call goes (the vertical's serving version), and only when
+ *   that version declares `sweepsConnection`; `null` otherwise, and the caller sweeps per binding.
+ * - Each binding is judged as a per-binding sweep judges it, against its own scope's running version
+ *   (a preview, a fork, a version without the connector: failed; a connector that sweeps nothing
+ *   there: left out), and only the ones that pass are carried.
+ * - What the connector answers for a scope is landed by the platform, in that scope's own deployment,
+ *   as the connection principal, through the binding's operation (`getConnectorScope`), in order. A
+ *   scope the call did not carry is refused, and so is the rest of a scope's inputs once one fails.
+ * - The answer's own state writes land with the call; a scope's writes only once all of its inputs
+ *   landed. Both are the connection's state, written fenced on the connection's lease, which a second
+ *   whole-connection sweep of the same connection stands back for.
+ */
+async function sweepWholeConnection(
+  deps: VerticalConnectorDeps,
+  connection: Connection,
+  open: ConnectorCallConnection,
+  rows: readonly { key: string; value: unknown }[],
+): Promise<{ found: number; failed: { scopeId: string; error: string }[]; landed: number } | null> {
+  if (rows.length > CONNECTOR_CONNECTION_SWEEP_MAX_BINDINGS) return null;
+  const level = await deps.resolve({ tenantId: connection.tenantId, vertical: connection.vertical, scopeId: null, provider: connection.provider });
+  if ('refused' in level || level.declaration.sweepsConnection !== true) return null;
+
+  const failed: { scopeId: string; error: string }[] = [];
+  const carried: VerticalConnectorBinding[] = [];
+  let found = 0;
+  let landed = 0;
+  for (const row of rows) {
+    const scopeId = row.key.slice(VERTICAL_CONNECTOR_BINDING_PREFIX.length);
+    const binding = verticalConnectorBinding.safeParse(row.value);
+    if (!binding.success || binding.data.scopeId !== scopeId) {
+      found += 1;
+      failed.push({ scopeId, error: 'its stored binding does not read as one' });
+      continue;
+    }
+    try {
+      const resolved = await deps.resolve({ tenantId: connection.tenantId, vertical: connection.vertical, scopeId: binding.data.scopeId, provider: connection.provider });
+      if ('refused' in resolved) {
+        found += 1;
+        failed.push({ scopeId, error: resolved.refused });
+        continue;
+      }
+      // A connector with no sweep in this scope's version polls nothing here; the binding is the dispatch's.
+      if (!resolved.declaration.sweeps) continue;
+    } catch (e) {
+      found += 1;
+      failed.push({ scopeId, error: message(e) });
+      continue;
+    }
+    found += 1;
+    carried.push(binding.data);
+  }
+  if (carried.length === 0) return { found, failed, landed };
+
+  const lease = await claimStateLease(deps, connection.id, CONNECTION_LEASE);
+  // Another sweep of this connection is running: it does this tick's work.
+  if (!lease) return { found, failed, landed };
+  const held = heldLease(deps, lease);
+  const failAll = (error: string) => {
+    for (const b of carried) failed.push({ scopeId: b.scopeId, error });
+  };
+  try {
+    const state = await stateOf(deps.host, connection.id, null);
+    const answered = await answerOf(deps, connection.id, level.target, {
+      role: 'sweep-connection',
+      provider: connection.provider,
+      connection: open,
+      bindings: carried,
+      state,
+    }, held);
+    if (!answered.ok) {
+      failAll(answered.error);
+      return { found, failed, landed };
+    }
+    const result = connectorConnectionSweepResult.safeParse(answered.response.result);
+    if (!result.success) {
+      await answered.recordUses();
+      failAll('the connector answered a sweep-connection result that does not read as one');
+      return { found, failed, landed };
+    }
+    const byScope = new Map(carried.map((b) => [b.scopeId, b]));
+    const writes = new Map<string, unknown>();
+    for (const w of answered.response.state) writes.set(w.key, w.value ?? null);
+    for (const answer of result.data.scopes) {
+      const binding = byScope.get(answer.scopeId);
+      if (!binding) {
+        failed.push({ scopeId: answer.scopeId, error: 'the connector answered for a scope this call did not carry; none of it was landed' });
+        continue;
+      }
+      try {
+        if (answer.land.length > 0) {
+          const scope = await deps.host.getConnectorScope(connection.id, binding.scopeId);
+          for (const input of answer.land) {
+            await scope.invoke(binding.operation, input);
+            landed += 1;
+          }
+        }
+        for (const w of answer.state) writes.set(w.key, w.value ?? null);
+      } catch (e) {
+        failed.push({ scopeId: answer.scopeId, error: `landing through ${binding.operation} failed: ${message(e)}` });
+      }
+    }
+    if (writes.size > 0) {
+      const batch = [...writes].map(([key, value]) => ({ key, value }));
+      const over = await stateCapAfter(deps.host, connection.id, null, batch);
+      const fence = { key: `${SWEEP_LEASE_PREFIX}${CONNECTION_LEASE}`, expected: held.mine };
+      const error = over
+        ?? ((await deps.host.admin.putConnectorStateFenced(connection.id, fence, batch.map((w) => ({ key: verticalConnectorStateKey(null, w.key), value: w.value }))))
+          ? null
+          : "the connection's state lease was lost before the answer's state was written; nothing was written");
+      // What landed stays landed; its cursor did not move, so the next tick lands it again.
+      if (error) failed.push({ scopeId: '*', error });
+    }
+    await answered.recordUses();
+    return { found, failed, landed };
+  } catch (e) {
+    failAll(message(e));
+    return { found, failed, landed };
+  } finally {
+    await releaseStateLease(deps, connection.id, CONNECTION_LEASE, lease);
+  }
 }
 
 /**

@@ -205,6 +205,26 @@ scope, dispatched to that scope's own deployment**, and the platform — which k
 makes those calls. The connector gets simpler for it: it says how to read and how to land, and keeps
 no binding bookkeeping.
 
+**A whole connection in one call (#3376), switched.** A per-scope call reads the provider once per
+bound scope, so a connection bound to five scopes spends five reads of one account's rate limit on
+every tick. A connector may also define `sweepConnection(ctx)`: one call with every binding
+(`sweep-connection`, connection-level, sent to the vertical's serving deployment), which reads the
+provider once and **answers** what each scope lands instead of landing it. The platform then lands
+each scope's inputs in **that scope's own deployment**, as the connection, through the binding's
+operation (`getConnectorScope(…).invoke`), so the wrong-script problem above does not arise: the
+connector never touches a scope. The answer per scope is `{ scopeId, land: [...], state }`. The
+answer's own state writes apply when the call succeeds; a scope's `state` writes, which are
+connection state too, apply only once every input of that scope landed, so a per-scope cursor never
+runs ahead of its scope, and a scope that fails is read again without holding the others back. A
+scope the call did not carry is refused. One whole-connection sweep of a connection runs at a time
+(the lease `vc:sweep:-`).
+
+It is used only where each connection is swept from its own alarm (`CONNECTOR_SWEEP_OWNER=connection`,
+off by default, [scheduler.md §3.2.2](scheduler.md)), and only when the serving version declares
+`sweepsConnection`. Otherwise, and for a connection with more than 100 bindings, the platform makes
+one `sweep` call per binding as above, which is why `defineConnectors` refuses a `sweepConnection`
+without a `sweep`.
+
 Bindings come from the same two doors a first-party connector's do: the landing pass, from a
 module's declared `connections` (#2316), and the staff binding door
 (`PUT …/connections/:id/bindings/:scopeId`).
@@ -246,11 +266,13 @@ One request/response, `connectorCallRequest` → `connectorCallResponse` in `@su
 | `probe` | `/internal/connector-probe` | the vertical's serving deployment | connection, connection state | `connectionProbe` |
 | `bind` | `/internal/connector-call` | the scope's deployment | connection, scope, raw options | normalised options |
 | `sweep` | `/internal/connector-call` | the scope's deployment | connection, binding, scope state | `{ landed, more }` |
+| `sweep-connection` | `/internal/connector-probe` | the vertical's serving deployment | connection, every binding carried, connection state | `{ scopes: [{ scopeId, land, state }], more }` |
 | `dispatch` | `/internal/connector-call` | the scope's deployment | connection, binding or null, event, scope state | nothing |
 
 Two paths because of wire signing (K-58). A scoped role changes the scope, so its envelope names
-tenant and scope and spends a nonce in that scope's store. A probe names no scope, changes nothing in
-the vertical (its state writes come back in the answer), and so is replay-free
+tenant and scope and spends a nonce in that scope's store. A probe, and a whole connection's sweep,
+names no scope, changes nothing in the vertical (its state writes and its landings come back in the
+answer, for the platform to apply), and so is replay-free
 (`WIRE_REPLAY_FREE_CALLS`). Each path serves only its own roles, and the router refuses a target whose
 scope does not match the role's shape, or whose vertical is not the connection's.
 

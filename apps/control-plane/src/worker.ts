@@ -3365,8 +3365,13 @@ function connectorSweepOptionsFor(env: Env, host: CloudflareScopeHost, writes: R
     // reference, and the text is staff's ledger row under it (`recordFailure` below).
     sweepers: connectorSweepersFor(env),
     // A vertical-defined provider (vertical-connectors.md §6.4) is swept, and bound below, by
-    // calling into its vertical: one call per bound scope, to that scope's own deployment.
-    sweeperFor: (c) => (isVerticalConnectorProvider(c.provider) ? verticalConnectorSweeper(verticalConnectorDepsFor(env, host, SWEEP_ACTOR), c) : undefined),
+    // calling into its vertical: one call per bound scope, to that scope's own deployment. #3376:
+    // with each connection swept from its own alarm, a connector that sweeps whole connections is
+    // called once for all of them instead, and the platform lands its answer in each scope.
+    sweeperFor: (c) =>
+      isVerticalConnectorProvider(c.provider)
+        ? verticalConnectorSweeper({ ...verticalConnectorDepsFor(env, host, SWEEP_ACTOR), connectionSweep: connectorSweepOwnerFor(env) === 'connection' }, c)
+        : undefined,
     sweepEveryMinutes: connectorSweepEveryMinutesFor(),
     // #2316: each live connection is granted and bound from the landings its vertical's running
     // version declares, before it is swept — so a company approved through a connect link lands

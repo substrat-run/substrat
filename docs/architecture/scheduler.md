@@ -201,6 +201,12 @@ connection, `apps/control-plane/src/connection-sweep.ts`).
   should stay at the number of new connections.
 - **First runs are spread** over five minutes by connection id, so the pass that hands every
   connection over does not start every sweep in the same second.
+- **One read per connection (#3376).** With the switch on, a vertical-defined connector whose
+  serving version declares `sweepsConnection` is called once per run for every scope the connection
+  is bound to (`sweep-connection`), and the platform lands its answer in each scope
+  ([vertical-connectors.md §6.1](vertical-connectors.md)). A first-party connector is already called
+  once per connection; reading its provider once for every binding comes with its move onto the call
+  contract (#3377).
 
 The pass still walks the connections in this phase. Replacing the walk with the safety net's query
 over a due index (rfc/tenant-scale.md §7.4) is the follow-up, once `started` has been watched.

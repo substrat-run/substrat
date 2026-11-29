@@ -58,6 +58,40 @@ export interface ScopedConnectionContext extends ConnectionContext {
   };
 }
 
+/** One binding as a connection-level sweep sees it (#3376): where it lands, and its options. */
+export interface ConnectionSweepBinding {
+  readonly scopeId: ScopeId;
+  /** The binding's landing operation; the platform invokes it with what the sweep answers for this scope. */
+  readonly operation: string;
+  readonly options: Record<string, unknown>;
+}
+
+/**
+ * What a connector's connection-level sweep is handed (#3376): the connection, its state, and every
+ * binding the platform sweeps in this call. No scope door: the connector answers what each scope
+ * should land ({@link ConnectionSweepOutput}), and the platform lands it in that scope's own
+ * deployment, as the connection principal, through the binding's operation.
+ */
+export interface ConnectionSweepContext extends ConnectionContext {
+  readonly bindings: readonly ConnectionSweepBinding[];
+}
+
+/** What a connection-level sweep answers for one bound scope. */
+export interface ConnectionSweepScopeOutput {
+  scopeId: string;
+  /** Inputs for the binding's operation, landed in order. A landing must be safe to repeat: a scope that failed is read again. */
+  land: unknown[];
+  /** Connection-state writes (`null` deletes) applied only once every one of this scope's inputs landed: its cursor. */
+  state?: Record<string, unknown>;
+}
+
+/** A connection-level sweep's answer. `ctx.state.put` writes apply whenever the sweep resolves. */
+export interface ConnectionSweepOutput {
+  scopes: ConnectionSweepScopeOutput[];
+  /** More is waiting at the provider; the next tick reads it. */
+  more?: boolean;
+}
+
 /**
  * Thrown by a connector to fail terminally: an intent settles `failed`, a probe answers
  * `refused: true`. Any other throw is retried by whoever called it.

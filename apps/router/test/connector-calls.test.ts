@@ -95,6 +95,7 @@ describe('ConnectorCalls', () => {
     ['a sweep of another scope', target({ scopeId: OTHER_SCOPE }), sweep(), /sweep call names another scope/],
     ['a bind with no target scope', target({ scopeId: null }), { role: 'bind', provider: 'acme.docbox', connection: CONNECTION, scopeId: SCOPE, options: {} }, /bind call is scoped, and its target names no scope/],
     ['a probe whose target names a scope', target(), { role: 'probe', provider: 'acme.docbox', connection: CONNECTION, state: [] }, /probe call is connection-level/],
+    ['a whole-connection sweep whose target names a scope (#3376)', target(), { role: 'sweep-connection', provider: 'acme.docbox', connection: CONNECTION, bindings: [BINDING], state: [] }, /sweep-connection call is connection-level/],
     ['a probe-candidate whose target names a scope', target(), { role: 'probe-candidate', provider: 'acme.docbox', secret: { user: 'u' } }, /probe-candidate call is connection-level/],
   ])('refuses %s without dispatching', async (_, t, r, message) => {
     const ns = dispatch();
@@ -120,9 +121,12 @@ describe('ConnectorCalls', () => {
     expect(await sent.json()).toEqual(sweep());
   });
 
-  it('dispatches a connection-level probe with an empty scope, so egress gives it no scope identity', async () => {
+  it.each([
+    ['probe', { role: 'probe', provider: 'acme.docbox', connection: CONNECTION, state: [] }],
+    ['sweep-connection (#3376)', { role: 'sweep-connection', provider: 'acme.docbox', connection: CONNECTION, bindings: [BINDING], state: [] }],
+  ])('dispatches a connection-level %s on the probe path with an empty scope, so egress gives it no scope identity', async (_, request) => {
     const ns = dispatch(() => new Response('upstream exploded', { status: 500 }));
-    const out = await call({ DISPATCH: ns }, target({ scopeId: null }), { role: 'probe', provider: 'acme.docbox', connection: CONNECTION, state: [] });
+    const out = await call({ DISPATCH: ns }, target({ scopeId: null }), request);
     // Status passes through; a body that is not JSON comes back as null.
     expect(out).toEqual({ status: 500, body: null });
     expect((ns.seen()[0]!.outbound!.OUTBOUND_POLICY as { scope: string }).scope).toBe('');

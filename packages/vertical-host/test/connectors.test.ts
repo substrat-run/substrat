@@ -81,6 +81,7 @@ describe('defineConnectors', () => {
     ['a provider without a dot', { scrive: def() }, /namespace>\.<name/],
     ['routed events with no dispatch', { [P]: def({ events: ['documents.files-requested'] }) }, /no dispatch/],
     ['a dispatch nothing routes to', { [P]: def({ dispatch: async () => {} }) }, /routes no events/],
+    ['a whole-connection sweep with no per-binding one (#3376)', { [P]: def({ sweepConnection: async () => ({ scopes: [] }) }) }, /defines sweepConnection but no sweep/],
   ])('refuses %s at define time', (_, defs, message) => {
     expect(() => defineConnectors(defs)).toThrow(message);
   });
@@ -91,6 +92,8 @@ describe('defineConnectors', () => {
       'acme.mailbox': def({ grants: ['documents:land'], events: ['documents.files-requested'], dispatch: async () => {}, bind: async (_, o) => o }),
     });
     expect(c.providers).toEqual([P, 'acme.mailbox']);
+    // #3376: the flag appears only when the hook does.
+    expect(defineConnectors({ [P]: def({ sweep: async () => {}, sweepConnection: async () => ({ scopes: [] }) }) }).declarations()[0]).toMatchObject({ sweeps: true, sweepsConnection: true });
     expect(c.declarations()).toEqual([
       { provider: P, label: 'docbox', description: 'A document box.', fields, grants: [], events: [], sweeps: true, binds: false, dispatches: false },
       {
@@ -203,6 +206,30 @@ describe('runConnectorCall', () => {
     expect(calls).toEqual([['open', CONN, TENANT, SCOPE, 'ATT1', EVENT]]);
   });
 
+  it('sweeps a whole connection in one call (#3376): every binding handed in, an answer per scope, no scope door', async () => {
+    const OTHER = '01JZ0000000000000000SCP002';
+    let seen: unknown;
+    const { run, calls } = harness(
+      def({
+        sweep: async () => { throw new Error('not this one'); },
+        sweepConnection: async (ctx) => {
+          seen = ctx.bindings;
+          await ctx.state.put('token', 'fresh');
+          return { scopes: [{ scopeId: SCOPE, land: [{ n: 1 }, { n: 2 }], state: { [`cursor:${SCOPE}`]: 7 } }, { scopeId: OTHER, land: [] }], more: true };
+        },
+      }),
+    );
+    const answer = await run({ role: 'sweep-connection', provider: P, connection, bindings: [binding, { ...binding, scopeId: OTHER }], state: [] });
+    expect(seen).toEqual([{ scopeId: SCOPE, operation: 'docs/land', options: { folder: 'inbox' } }, { scopeId: OTHER, operation: 'docs/land', options: { folder: 'inbox' } }]);
+    expect(answer).toEqual({
+      ok: true,
+      result: { scopes: [{ scopeId: SCOPE, land: [{ n: 1 }, { n: 2 }], state: [{ key: `cursor:${SCOPE}`, value: 7 }] }, { scopeId: OTHER, land: [], state: [] }], more: true },
+      state: [{ key: 'token', value: 'fresh' }],
+      uses: [],
+    });
+    expect(calls).toEqual([]); // the platform lands, not the connector
+  });
+
   it('binds through the hook, or refuses options a connector without one cannot take', async () => {
     const bindReq = (options: Record<string, unknown>) => ({ role: 'bind', provider: P, connection, scopeId: SCOPE, options });
     const hooked = harness(def({ bind: async (ctx, o) => ({ ...o, scope: ctx.scope.scopeId }) }));
@@ -265,6 +292,7 @@ describe('mountPlatformSurface — the connector routes', () => {
 
   it.each([
     [CONNECTOR_CALL_PATH, candidate],
+    [CONNECTOR_CALL_PATH, { role: 'sweep-connection', provider: P, connection, bindings: [binding], state: [] }],
     [CONNECTOR_PROBE_PATH, sweep],
   ])('%s refuses the other path\'s roles without running them', async (path, body) => {
     const res = await post(path, body, authed, connectors);

@@ -16,6 +16,7 @@ import {
   connectorBindResult,
   connectorCallRequest,
   connectorCallResponse,
+  connectorConnectionSweepResult,
   connectorSweepResult,
   verticalConnectorDeclarations,
   verticalConnectorProvider,
@@ -34,6 +35,8 @@ import {
   isConnectorRefusal,
   settleConnectionUse,
   type ConnectionContext,
+  type ConnectionSweepContext,
+  type ConnectionSweepOutput,
   type ConnectorOptions,
   type FetchLike,
   type OpenedAttachment,
@@ -71,6 +74,13 @@ export interface ConnectorDefinition {
   bind?(ctx: ScopedConnectionContext, options: Record<string, unknown>): Promise<Record<string, unknown>>;
   /** The poll floor, once per bound scope. */
   sweep?(ctx: ScopedConnectionContext): Promise<{ landed?: number; more?: boolean } | void>;
+  /**
+   * The poll floor for the whole connection in one call (#3376): read the provider once and answer
+   * what each bound scope lands; the platform lands it in each scope. Used when the platform sweeps
+   * each connection from its own alarm, and `sweep` otherwise, so a connector defining this one
+   * defines `sweep` too.
+   */
+  sweepConnection?(ctx: ConnectionSweepContext): Promise<ConnectionSweepOutput>;
   /** One routed event. */
   dispatch?(ctx: ScopedConnectionContext, event: DomainEvent): Promise<void>;
 }
@@ -98,6 +108,9 @@ export function defineConnectors(defs: Record<string, ConnectorDefinition>): Ver
     if (typeof def.probeCandidate !== 'function' || typeof def.probe !== 'function') {
       throw new Error(`defineConnectors: ${provider} must define probeCandidate and probe — a connection a tenant cannot test is a door that 501s`);
     }
+    if (def.sweepConnection && !def.sweep) {
+      throw new Error(`defineConnectors: ${provider} defines sweepConnection but no sweep — the platform sweeps per binding until every connection sweeps from its own alarm`);
+    }
     const routed = (def.events ?? []).length > 0;
     if (routed && !def.dispatch) {
       throw new Error(`defineConnectors: ${provider} routes events (${def.events!.join(', ')}) but defines no dispatch`);
@@ -121,6 +134,8 @@ export function defineConnectors(defs: Record<string, ConnectorDefinition>): Ver
           grants: d.grants ?? [],
           events: d.events ?? [],
           sweeps: typeof d.sweep === 'function',
+          // Present only when true, so a manifest without the hook is byte-for-byte the one before it.
+          ...(typeof d.sweepConnection === 'function' ? { sweepsConnection: true as const } : {}),
           binds: typeof d.bind === 'function',
           dispatches: typeof d.dispatch === 'function',
         })),
@@ -257,6 +272,21 @@ async function runRole(
     },
   };
   if (req.role === 'probe') return probeAnswer(await def.probe(base));
+  if (req.role === 'sweep-connection') {
+    if (!def.sweepConnection) throw new ConnectorRefusal(`${req.provider}: this connector defines no sweepConnection`);
+    const out = await def.sweepConnection({
+      ...base,
+      bindings: req.bindings.map((b) => ({ scopeId: b.scopeId, operation: b.operation, options: b.options })),
+    });
+    return connectorConnectionSweepResult.parse({
+      scopes: (out?.scopes ?? []).map((s) => ({
+        scopeId: s.scopeId,
+        land: s.land,
+        state: Object.entries(s.state ?? {}).map(([key, value]) => ({ key, value: value === undefined ? null : value })),
+      })),
+      more: out?.more ?? false,
+    });
+  }
 
   const scopeId = req.role === 'sweep' ? req.binding.scopeId : req.scopeId;
   const binding = req.role === 'bind' ? null : req.binding;
