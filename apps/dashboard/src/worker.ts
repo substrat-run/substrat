@@ -2307,6 +2307,9 @@ async function fleetHealthIn({ c, host, node }: TeamContext) {
  *
  * Only active apps of a vertical that declares `AUTH_PROVIDER` are read, two in-scope reads
  * each; the declared settings are resolved once per vertical, by the Env tab's lookup ladder.
+ * That ladder reads the vertical's LATEST registration, not the app's running version: no
+ * plane route answers a version's `envSpec` yet. An app pinned to an older version is judged
+ * by the newer declaration, as its Env tab already is; a version-scoped read would fix both.
  * A read that fails judges nothing for that app: an unmet setting is a claim, never a guess.
  */
 async function signInSetupsFor(
