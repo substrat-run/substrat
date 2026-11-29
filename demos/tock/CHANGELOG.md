@@ -1,5 +1,22 @@
 # @substrat-run/demo-tock
 
+## 0.0.111
+
+### Patch Changes
+
+- Updated dependencies [0c989be]
+- Updated dependencies [dd02b09]
+- Updated dependencies [2f73fad]
+- Updated dependencies [da60535]
+- Updated dependencies [33d7f4e]
+- Updated dependencies [facde08]
+- Updated dependencies [80a2aa4]
+- Updated dependencies [ac1eb7b]
+  - @substrat-run/contracts@0.216.0
+  - @substrat-run/kernel@0.218.0
+  - @substrat-run/adapter-sqlite@0.218.0
+  - @substrat-run/vertical-host@0.218.0
+
 ## 0.0.110
 
 ### Patch Changes

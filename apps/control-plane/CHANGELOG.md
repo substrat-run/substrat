@@ -1,5 +1,34 @@
 # @substrat-run/control-plane
 
+## 0.19.20
+
+### Patch Changes
+
+- 0c989be: The delivery broker's dead letter can be seen and acted on (#3474). A team's owner or admin finds an app's undelivered messages under Data › Dead letter, with each message's content and the receiver's error, and can resend or discard each one. Platform staff see the same entries on the console's scope page, without content. The control plane decides who sees content: only the tenant's own credential gets it, and a staff read never does. A resend or discard writes an admin-log row (`resendBrokerDeadLetter`, `discardBrokerDeadLetter`), and a read writes an access row. vertical-host serves the doors at `/internal/broker/dead-letters` (plus `/resend` and `/discard`) when a deployment passes a `deliveryBroker`. A deployment without one answers 404. A new dashboard key, `dashboard:manage-dead-letters`, is held by owners and admins.
+- 2f73fad: The control plane answers `GET /source-builds/toolchain` — the CLI and contracts versions the hosted builder builds with — and advertises it as the `source-builder-toolchain` platform feature, so a deploy can wait for the builder its release ships (#3503).
+- da60535: The delivery broker in shadow beside the drain, and a switch that makes it the real path for a tenant (K-74, A5, #3471). Both switches are per tenant and off by default.
+  A scope hands off only while the control plane tells it, on its wake's answer, that its tenant is in shadow or live; going on starts after what the scope already holds. In shadow the broker delivers every message to a recorder that keeps ids, types and times, never a body, and nothing else runs. Live, intents are also owed to a receiver that asks the platform's drain to run them; events keep their existing path. Which receivers a message is owed is fixed by the mode it was handed off under, so switching either way with messages in flight loses none and runs none twice.
+  Kernel: `ShadowRecorder`, `compareDeliveries`, `liveIntentReceiver`, `receiversFor`, `witnessQueries`, `DELIVERY_HANDOFF_ENV`; `DeliveryBroker.handOff` takes the mode and the comparison window's start; step 5 of `BROKER_SCHEMA`.
+  adapter-cloudflare: `definePlatformDeliveryBrokerDO`, registered by `defineScopeDO` for the class the platform supplies; `applyDeliveryMode`, `deliveryWitness` and `intentDeliveryState` on the scope; `SUBSTRAT_DELIVERY_HANDOFF=always` keeps the earlier behaviour for a script with no control plane. adapter-sqlite: `deliveryHandoff`, `applyDeliveryMode`, and the shadow options on `InProcessDeliveryBroker`.
+  control-plane-api: the uploader supplies `SubstratDeliveryBrokerDO`, bound as `SUBSTRAT_DELIVERY_BROKER`, to a version whose kernel registers a broker, decided at push and recorded as `platformBroker`; `GET /delivery-broker/comparison` reads a tenant's comparison for staff. vertical-host answers it at `/internal/delivery-comparison`.
+  The control plane reads `DELIVERY_BROKER_SHADOW` and `DELIVERY_BROKER_LIVE`. `brokerShadowContractSuite`, run by both adapters.
+- 84d5a55: The platform-intent drain's check mode holds only the intents a scope's own wake has asked about since they were requested, and never holds in a scope that already holds half of the pending cap. Holding can then only delay an intent, never cause an operation to be refused. The kick coalescer's cleanup deletes only its own state.
+- Updated dependencies [0c989be]
+- Updated dependencies [dd02b09]
+- Updated dependencies [2f73fad]
+- Updated dependencies [da60535]
+- Updated dependencies [33d7f4e]
+- Updated dependencies [52f069d]
+- Updated dependencies [facde08]
+- Updated dependencies [80a2aa4]
+- Updated dependencies [84d5a55]
+- Updated dependencies [ac1eb7b]
+  - @substrat-run/contracts@0.216.0
+  - @substrat-run/kernel@0.218.0
+  - @substrat-run/adapter-cloudflare@0.218.0
+  - @substrat-run/vertical-host@0.218.0
+  - @substrat-run/control-plane-api@0.218.0
+
 ## 0.19.19
 
 ### Patch Changes

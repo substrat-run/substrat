@@ -1,5 +1,28 @@
 # @substrat-run/dashboard
 
+## 0.49.36
+
+### Patch Changes
+
+- 0c989be: The delivery broker's dead letter can be seen and acted on (#3474). A team's owner or admin finds an app's undelivered messages under Data › Dead letter, with each message's content and the receiver's error, and can resend or discard each one. Platform staff see the same entries on the console's scope page, without content. The control plane decides who sees content: only the tenant's own credential gets it, and a staff read never does. A resend or discard writes an admin-log row (`resendBrokerDeadLetter`, `discardBrokerDeadLetter`), and a read writes an access row. vertical-host serves the doors at `/internal/broker/dead-letters` (plus `/resend` and `/discard`) when a deployment passes a `deliveryBroker`. A deployment without one answers 404. A new dashboard key, `dashboard:manage-dead-letters`, is held by owners and admins.
+- dd02b09: The delivery broker records the trace a message was committed under and counts exactly what it does (#3474). Each message keeps the invocation that wrote it, plus the W3C trace id of the request whose commit handed it off. A backlog row from an earlier commit is never stamped with a later trace. Receipt, delivery, retry and dead-letter points now carry that trace, and the dead-letter view shows it. The broker also keeps exact per-day counts: received, delivered, retried, dead, resent, discarded and expired, per scope, channel and receiver. Each count is written in the same transaction as the decision it counts. With a `SUBSTRAT_BROKER_LAKE` Pipelines binding, the broker ships the counts to the lake at most every five minutes from its alarm. A day is kept for 62 days once shipped, and for 400 days at most. `counts()` reads them, and `BrokerLakeSink` is the seam. Nothing binds the stream yet. This adds broker schema step 5: two message columns and a counts table.
+- ac1eb7b: An installed app with no sign-in configured no longer looks healthy (#3462). Contracts adds `signInSetupOf`, which judges from an install's configuration whether it can sign anyone in, the way `@substrat-run/vertical-auth` selects its provider: a delivered `substrat:auth` issuer, or `AUTH_PROVIDER=oidc` with an `OIDC_ISSUER`. It applies to a vertical that declares `AUTH_PROVIDER`; a secret setting counts by presence, through `SECRET_SETTING_PRESENT`. The dashboard uses it to show such an app as **Needs setup**, with the remedy, in the Apps table, on the app's page and on its Settings → Identity card. The install form warns before an app is created without an issuer.
+- Updated dependencies [0c989be]
+- Updated dependencies [dd02b09]
+- Updated dependencies [2f73fad]
+- Updated dependencies [da60535]
+- Updated dependencies [33d7f4e]
+- Updated dependencies [52f069d]
+- Updated dependencies [facde08]
+- Updated dependencies [80a2aa4]
+- Updated dependencies [84d5a55]
+- Updated dependencies [ac1eb7b]
+  - @substrat-run/contracts@0.216.0
+  - @substrat-run/kernel@0.218.0
+  - @substrat-run/adapter-cloudflare@0.218.0
+  - @substrat-run/vertical-host@0.218.0
+  - @substrat-run/control-plane-api@0.218.0
+
 ## 0.49.35
 
 ### Patch Changes
