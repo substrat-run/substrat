@@ -385,6 +385,41 @@ describe('scheduled directory backup (#40)', () => {
     expect([...objects.keys()].filter((k) => k.startsWith('directory/') && k.endsWith('/0.json'))).toHaveLength(1);
   });
 
+  it('reports a resumed copy as cut off only when it did not finish (#3460)', async () => {
+    // Paused in one pass, resumed in the next, and that pass's outcome judged by a pass a day on.
+    const resumedThen = async (outcome: 'commit' | 'cut off' | 'throw') => {
+      const { store: r2 } = fakeStore();
+      // A pass cut off at its wall limit writes nothing after the note it made on resuming.
+      let dead = false;
+      const store: DirectoryBackupStore = { ...r2, markAttempt: async (a) => (dead ? undefined : r2.markAttempt(a)) };
+      let at = Date.UTC(2026, 10, 27, 13, 45);
+      const clock = () => new Date((at += 60_000));
+      const admin = pagedAdmin(clock);
+      const exportPage = admin.exportDirectoryPage!.bind(admin);
+      const paused = await backupDirectoryIfDue({ admin, store, actor: ACTOR, budgetMs: 60_000, now: clock });
+      at += 15 * 60_000;
+      if (outcome === 'commit') {
+        expect(await backupDirectoryIfDue({ admin, store, actor: ACTOR, now: clock })).toMatchObject({
+          resumed: true, taken: { capturedAt: paused.paused!.capturedAt },
+        });
+      } else {
+        admin.exportDirectoryPage = async () => {
+          dead = outcome === 'cut off';
+          throw new Error('SQLITE_NOMEM');
+        };
+        await expect(backupDirectoryIfDue({ admin, store, actor: ACTOR, now: clock })).rejects.toThrow('SQLITE_NOMEM');
+        admin.exportDirectoryPage = exportPage;
+        dead = false;
+      }
+      at += 24 * 3_600_000;
+      return backupDirectoryIfDue({ admin, store, actor: ACTOR, now: clock });
+    };
+    expect((await resumedThen('commit')).unfinishedAttempt).toBeUndefined();
+    // A thrown copy was reported where it threw; only the cut-off one is reported here.
+    expect((await resumedThen('throw')).unfinishedAttempt).toBeUndefined();
+    expect((await resumedThen('cut off')).unfinishedAttempt).toEqual(expect.any(String));
+  });
+
   it('starts again when the host no longer holds a paused copy, and drops its pages (#3422)', async () => {
     const { store, objects } = fakeStore();
     let minutes = 0;
