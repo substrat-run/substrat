@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { LocalTraceStore } from '../src/dev-traces.js';
-import { dev } from '../src/dev.js';
+import { dev, devOutbound } from '../src/dev.js';
 
 const repo = fileURLToPath(new URL('../../..', import.meta.url));
 const cli = join(repo, 'packages/cli/dist/cli.js');
@@ -35,6 +35,20 @@ describe('substrat dev', () => {
     writeFileSync(join(dir, 'package.json'), JSON.stringify({ scripts: { dev: 'node -e "process.exit(7)"' } }));
     expect(await dev({ dir, trace: false })).toBe(7);
     expect(existsSync(join(dir, '.data'))).toBe(false);
+  });
+
+  it('hands the dev script the declared outbound hosts a push would send (#3379)', async () => {
+    const dir = temp();
+    writeFileSync(join(dir, 'outbound.cjs'), `require('node:fs').writeFileSync('seen.txt', process.env.SUBSTRAT_DEV_OUTBOUND ?? 'unset')`);
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ scripts: { dev: 'node outbound.cjs' }, substrat: { outbound: ['api.example.com', '*.box.example'] } }));
+    expect(await dev({ dir, trace: false, models: false })).toBe(0);
+    expect(JSON.parse(readFileSync(join(dir, 'seen.txt'), 'utf8'))).toEqual(['api.example.com', '*.box.example']);
+  });
+
+  it('hands over no outbound surface a push would refuse', () => {
+    const dir = temp();
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ substrat: { outbound: ['https://api.example.com/'] } }));
+    expect(devOutbound(dir)).toEqual({ problem: expect.stringContaining('substrat.outbound is not a list of hosts a push accepts') });
   });
 
   it('runs the project script if the tracing preload cannot load, with one warning', async () => {

@@ -146,6 +146,51 @@ work from their own copy, so a key both of them write is last-writer-wins: give 
 Throw `ConnectorRefusal` for a failure retrying cannot fix (a revoked password): a dispatch then
 fails for good and a probe answers `refused`. Any other throw is retried.
 
+## Running it locally
+
+A local dev server has no control plane and no router, so a connector would otherwise run only in
+your tests. Two pieces give it the hosted path on your laptop. `localConnectorCalls` calls your
+connector through the same routes a deployment serves, with its `fetch` held to the hosts you
+declare. `devConnectorPlatform` is the control plane's own code for a connector you define. Here it
+runs over your dev server's SQLite host, so it keeps the credential, the bindings and the state there:
+
+```ts
+// src/server.ts: the dev entrypoint, never the worker
+import { devOutboundOf, DEV_OUTBOUND_ENV } from '@substrat-run/contracts';
+import { devConnectorPlatform } from '@substrat-run/control-plane-api';
+import { connectorDoorOf, localConnectorCalls } from '@substrat-run/vertical-host/connectors';
+import { connectors } from './connectors.js';
+
+const platform = devConnectorPlatform({
+  host,                       // the dev server's SqliteScopeHost
+  actor: staffActor,          // the local platform actor
+  vertical: 'acme-docs',      // the slug your seed provisions scopes as
+  declarations: connectors.declarations(),
+  outbound: devOutboundOf(process.env[DEV_OUTBOUND_ENV]) ?? [],
+  call: localConnectorCalls({ connectors, host: connectorDoorOf(host) }),
+});
+
+const { connectionId } = await platform.connect({
+  tenantId, scopeId, provider: 'acme.docbox', secret: { token: process.env.DOCBOX_TOKEN! },
+});
+await platform.bind(connectionId, { scopeId, operation: 'docs/land', permission: 'documents:land' });
+await platform.sweep();
+```
+
+- `connect` probes the credential first, as the dashboard does, then grants the connection your
+  declared standing grants on that scope.
+- `sweep` runs one pass. There is no cron locally, so call it when you want one, or on a timer.
+- `probe` and `probeCandidate` are there too.
+- An event your connector routes is dispatched once the operation that emitted it has returned. A
+  dispatch that fails is logged, and it is not retried.
+- Do not also call `declareConnectorEvents` on the dev host. `devConnectorPlatform` registers the
+  routed events itself.
+
+**Held to your declared hosts.** Under `substrat dev`, the dev process is handed `substrat.outbound`
+from your `package.json`, the same list a push sends. A request to any other host is not sent: your
+connector gets the 403 the platform answers hosted, marked `x-substrat-egress: refused`, naming the
+host. A dev script started without `substrat dev` is handed no list, and every host is refused.
+
 ## Push checks
 
 `substrat push` refuses a connector that:

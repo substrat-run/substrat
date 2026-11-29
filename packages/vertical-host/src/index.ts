@@ -48,7 +48,6 @@ import {
   type SizedByteStream,
   isSizedByteStream,
   knownLengthInit,
-  globalFetch,
   type ScopeStub,
   type PersonScopeOptions,
   brokerName,
@@ -57,12 +56,9 @@ import type { DelegatedRefusal } from '@substrat-run/vertical-auth/people';
 import { assertPlatformCall, PlatformCallError } from '@substrat-run/contracts/wire-auth';
 import { wirePersonActor, wireVerifiedCallerOf, type WireVerifiedCaller } from '@substrat-run/contracts/wire-signing';
 import { platformSweeperOf, registerScopeSweepHost } from './scope-sweep-host.js';
-import { isVerticalConnectors, runConnectorCall, type VerticalConnectors } from './connectors.js';
+import { isVerticalConnectors, mountConnectorCalls, type VerticalConnectors } from './connectors.js';
 import {
   z,
-  CONNECTION_LEVEL_CONNECTOR_ROLES,
-  CONNECTOR_CALL_PATH,
-  CONNECTOR_PROBE_PATH,
   PROBLEM_CONTENT_TYPE,
   scopeLineage,
   type ScopeLineage,
@@ -2610,23 +2606,9 @@ export function mountPlatformSurface<Env extends object>(
   // A vertical-defined connector (vertical-connectors.md §6.3): the platform's call carries the
   // connection, its opened credential and its state; the answer carries the state writes.
   // The connection-level roles (the probes, and a whole connection's sweep, #3376) take their own
-  // path (no scope, no nonce); each path serves only its own roles.
-  for (const [path, roles] of [
-    [CONNECTOR_PROBE_PATH, CONNECTION_LEVEL_CONNECTOR_ROLES],
-    [CONNECTOR_CALL_PATH, ['bind', 'sweep', 'dispatch']],
-  ] as const) {
-    app.post(path, async (c) => {
-      const { connectors } = deps;
-      if (!connectors) return refuseStatus(c, 501, 'this deployment declares no connectors — redeploy it with connectors mounted');
-      const answer = await runConnectorCall(await c.req.json(), {
-        connectors,
-        host: deps.hostFor(c.env),
-        fetch: globalFetch,
-        allowed: { roles, path },
-      });
-      return externalJson(c, answer);
-    });
-  }
+  // path (no scope, no nonce); each path serves only its own roles. `mountConnectorCalls` is the
+  // same two routes a local run serves (`localConnectorCalls`).
+  mountConnectorCalls(app, { connectors: deps.connectors, hostFor: deps.hostFor });
 
   app.post('/internal/connector-grant', async (c) => {
     const body = connectorGrantBody.parse(await c.req.json());

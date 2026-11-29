@@ -514,3 +514,6 @@ export { gh, appJwt, installationToken, githubConfig, installUrl, type GithubCon
 export { SourceBuildInterrupted, sourceBuildService } from './source-builds.js';
 export { builderTurnsService, type BuilderTurnsService } from './builder-turns.js';
 export { builderSandboxObjectsService, type BuilderSandboxObjectsService } from './builder-sandbox-objects.js';
+// #3379: the platform's half of a vertical-defined connector, for a local run.
+export { devConnectorPlatform, DEV_CONNECTOR_DEPLOYMENT } from './dev-connectors.js';
+export type { DevConnectorNode, DevConnectorPlatform, DevConnectorPlatformOptions, DevConnectorSweep } from './dev-connectors.js';

@@ -1,7 +1,9 @@
 /** Transparent local dev-script wrapper with an optional request-trace preload. */
 import { execFileSync, spawn } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { constants } from 'node:os';
-import { resolve } from 'node:path';
+import { join, resolve } from 'node:path';
+import { DEV_OUTBOUND_ENV, outboundHost, z } from '@substrat-run/contracts';
 
 export interface DevOptions {
   dir?: string;
@@ -34,9 +36,35 @@ async function devModelRelay(project: string, env: NodeJS.ProcessEnv, options: D
   }
 }
 
+/**
+ * The declared outbound surface (package.json `substrat.outbound`, #303), as a push sends it: `[]`
+ * when undeclared. A local run of a connector is held to it (#3379). A declaration a push would
+ * refuse is not handed over, so the run holds the connector to nothing, and says why.
+ */
+export function devOutbound(project: string): { hosts: string[] } | { problem: string } {
+  let raw: unknown;
+  try {
+    raw = (JSON.parse(readFileSync(join(project, 'package.json'), 'utf8')) as { substrat?: { outbound?: unknown } }).substrat?.outbound;
+  } catch {
+    return { hosts: [] };
+  }
+  if (raw === undefined) return { hosts: [] };
+  const parsed = z.array(outboundHost).max(32).safeParse(raw);
+  if (parsed.success) return { hosts: parsed.data };
+  const issue = parsed.error.issues[0];
+  return { problem: `package.json substrat.outbound is not a list of hosts a push accepts (${issue?.path.join('.') || 'outbound'}: ${issue?.message ?? 'invalid'})` };
+}
+
 export async function dev(options: DevOptions = {}): Promise<number> {
   const project = resolve(options.dir ?? '.');
   const env = { ...process.env };
+  // What a vertical's local connector calls are held to, as the egress worker holds hosted ones.
+  const outbound = devOutbound(project);
+  if ('hosts' in outbound) env[DEV_OUTBOUND_ENV] = JSON.stringify(outbound.hosts);
+  else {
+    delete env[DEV_OUTBOUND_ENV];
+    process.stderr.write(`warning: ${outbound.problem}; a local connector call is refused every host\n`);
+  }
   const relay = await devModelRelay(project, env, options);
   if (relay) {
     env.CLOUDFLARE_AI_BASE_URL = relay.baseUrl;
