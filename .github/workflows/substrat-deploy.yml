@@ -42,22 +42,10 @@ on:
   # the platform build queue in front of the merges that deploy prod.
   pull_request:
     types: [opened, synchronize, reopened, labeled, closed]
-    # The outer bound: only a PR touching these can preview demos/ticket0 at all. Inside it, the
-    # `preview_scope` job reads demos/ticket0's upload closure off the workspace graph and skips
-    # `preview` when nothing in it changed (another workflow, a version bump, a lockfile change
-    # for other packages). Deliberately not widened to the whole closure (kernel, contracts,
-    # cli, …): that would roughly double the platform build queue (#3253, #3254). Widening is
-    # deleting this list, since the judge already reads the full closure.
-    paths:
-      - 'demos/ticket0/**'
-      # The CLI built from this checkout is the code that runs inside these jobs (it packages and
-      # submits the source), so a change to it is exercised here.
-      - 'packages/cli/**'
-      - '.github/workflows/**'
-      - 'package.json'
-      - 'pnpm-lock.yaml'
-      - 'yarn.lock'
-      - 'package-lock.json'
+    # No `paths:` list: the `preview_scope` job reads demos/ticket0's upload closure off the
+    # workspace graph and skips `preview` when nothing in it changed. A hand-written list here
+    # left out the kernel, contracts and the cli (#3254). So every PR starts this workflow, and
+    # one never labelled 'preview' costs one `preview_cleanup_scope` job when it closes.
 
 jobs:
   deploy:
@@ -218,8 +206,7 @@ jobs:
     # Decides whether this PR changes anything demos/ticket0's preview is built from — its upload
     # closure: the vertical, every workspace member it reaches, root files, tools/, scripts/,
     # the lockfile entries that resolve for those, and this workflow. Read off pnpm's graph by
-    # tools/preview-scope.mjs. It only narrows the `paths:` filter above: a PR that filter lets
-    # through still skips here when the change is outside the closure.
+    # tools/preview-scope.mjs, the only path filter a preview has (the trigger carries none).
     #
     # Outside the platform build queue on purpose (no `concurrency:`): it is what keeps a PR
     # that changed nothing demos/ticket0 uploads from taking a slot in it. No secrets, and the
@@ -412,6 +399,36 @@ jobs:
             gh api -X POST "repos/$REPO/issues/$PR/comments" -f body="$BODY" >/dev/null
           fi
 
+  preview_cleanup_scope:
+    # Whether the closed PR can have a preview to reap: only one that was ever labelled
+    # 'preview' (a removed label keeps the preview, so the labels it carries now are not the
+    # question). Everything else stops here, with the default read-only token and no secrets.
+    # Run from the BASE branch, like the reap.
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.action == 'closed' &&
+      github.event.pull_request.user.login != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      run: ${{ steps.scope.outputs.run }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.base.ref }}
+          sparse-checkout: tools
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - id: scope
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node tools/preview-scope.mjs --reap ${{ github.event.number }}
+
   preview_cleanup:
     # Reaps with the CLI built from this repo, like every other job here — not
     # `npx @substrat-run/cli`, which the generated workflow uses because a project outside
@@ -426,10 +443,17 @@ jobs:
     #
     # Not for a Dependabot PR either: it never had a preview to reap (see `preview`), and the
     # CLI has no token in that secret store either.
+    #
+    # And only when `preview_cleanup_scope` did not say no. `!cancelled()` and `!= 'false'`
+    # rather than `== 'true'`: if that job fails, reap anyway, which a PR without a preview
+    # answers with `{ deleted: null }`.
+    needs: preview_cleanup_scope
     if: >-
+      !cancelled() &&
       github.event_name == 'pull_request' &&
       github.event.action == 'closed' &&
-      github.event.pull_request.user.login != 'dependabot[bot]'
+      github.event.pull_request.user.login != 'dependabot[bot]' &&
+      needs.preview_cleanup_scope.outputs.run != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     concurrency: substrat-preview-${{ github.event.number }}

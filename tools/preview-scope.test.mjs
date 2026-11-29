@@ -4,12 +4,22 @@
 // (or at least @substrat-run/cli's closure) first; ci.yml runs it after the build.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
-import { changedFiles, closureDirs, decidePreview, inUpload, LIFECYCLE, memberManifestChange, rootManifestChange, summary } from './preview-scope.mjs';
+import {
+  changedFiles,
+  closureDirs,
+  decidePreview,
+  decideReap,
+  inUpload,
+  LIFECYCLE,
+  memberManifestChange,
+  rootManifestChange,
+  summary,
+} from './preview-scope.mjs';
 
 // A workspace in the repo's shape: a vertical with a nested app, an engine, the kernel it
 // reaches through the engine, a dev-only tool package, and an app nothing in it depends on.
@@ -132,6 +142,53 @@ test('the summary of a skip says it is not a failure and lists what did not coun
   assert.match(summary(verdict(['packages/kernel/src/a.ts']), 'demos/demo'), /^### demo preview: runs/);
 });
 
+test('a closed PR is reaped when it was ever labelled preview, and when that cannot be read', () => {
+  assert.equal(decideReap([]).run, false);
+  assert.equal(decideReap(['enhancement', 'previews']).run, false);
+  assert.equal(decideReap(['preview', 'bug']).run, true);
+
+  // The CLI around it, against a stand-in `gh`.
+  const bin = mkdtempSync(join(tmpdir(), 'preview-reap-'));
+  try {
+    const output = join(bin, 'output');
+    const reap = (gh) => {
+      writeFileSync(join(bin, 'gh'), `#!/bin/sh\n${gh}\n`);
+      chmodSync(join(bin, 'gh'), 0o755);
+      writeFileSync(output, '');
+      const env = { ...process.env, PATH: `${bin}${delimiter}${process.env.PATH}`, GITHUB_OUTPUT: output, GITHUB_REPOSITORY: 'o/r' };
+      delete env.GITHUB_STEP_SUMMARY;
+      execFileSync(process.execPath, ['tools/preview-scope.mjs', '--reap', '7'], { env, stdio: 'pipe' });
+      return readFileSync(output, 'utf8');
+    };
+    assert.equal(reap('echo bug'), 'run=false\n');
+    assert.equal(reap('echo bug; echo preview'), 'run=true\n');
+    assert.equal(reap('exit 1'), 'run=true\n', 'an unreadable history reaps');
+  } finally {
+    rmSync(bin, { recursive: true, force: true });
+  }
+});
+
+// Every PR starts the deploy workflows, so what keeps one cheap is in the files themselves.
+test('a pull request reaches the build queue or a secret only behind the judge', () => {
+  for (const file of ['.github/workflows/meridian-deploy.yml', '.github/workflows/substrat-deploy.yml']) {
+    const [trigger, jobsText] = readFileSync(file, 'utf8').split('\njobs:\n');
+    assert.doesNotMatch(trigger.slice(trigger.indexOf('\n  pull_request:\n')), /^\s+paths(-ignore)?:/m, `${file}: a paths filter restates the closure`);
+    // [name, body without comments] per job.
+    const parts = jobsText.replace(/^\s*#.*\n/gm, '').split(/^  (\w+):\n/m).slice(1);
+    const gated = [];
+    for (let i = 0; i < parts.length; i += 2) {
+      const [name, body] = [parts[i], parts[i + 1]];
+      if (body.includes("if: github.event_name == 'push'")) continue;
+      if (!/secrets\.|concurrency:/.test(body)) continue;
+      gated.push(name);
+      const judge = `${name}_scope`;
+      assert.match(body, new RegExp(`needs: ${judge}\n`), `${file}: ${name}`);
+      assert.match(body, new RegExp(`needs\\.${judge}\\.outputs\\.run (== 'true'|!= 'false')`), `${file}: ${name}`);
+    }
+    assert.deepEqual(gated, ['preview', 'preview_cleanup'], file);
+  }
+});
+
 // The tool restates the CLI's selection rule; this holds the two together on the real repo.
 // Every file the CLI would upload must be one `inUpload` keeps (the direction that matters:
 // otherwise a change the build sees could skip its preview), and every file `inUpload` keeps
@@ -145,7 +202,6 @@ test('inUpload agrees with the CLI snapshot of every deployed vertical', async (
   const listed = JSON.parse(execFileSync('pnpm', ['-r', 'list', '--depth', '-1', '--json'], { encoding: 'utf8', maxBuffer: 64e6 }));
   const root = process.cwd();
   const members = listed.filter((m) => m.path !== root).map((m) => ({ name: m.name, dir: m.path.slice(root.length + 1) }));
-  const { readFileSync } = await import('node:fs');
   const manifestOf = (d) => JSON.parse(readFileSync(`${d}/package.json`, 'utf8'));
   const tracked = execFileSync('git', ['ls-files', '-z'], { encoding: 'utf8', maxBuffer: 256e6 }).split('\0').filter(Boolean);
   for (const vertical of ['demos/meridian', 'demos/ticket0']) {
