@@ -329,7 +329,7 @@ import type {
   ErrorCode,
 } from '@substrat-run/contracts';
 import { assertReplayableDump, AUTO_ADMISSION_NOTE, instant, isRuntimeTable, opsFailureFingerprint, ROUTE_SCOPE_HOSTNAMES_MAX, SCOPE_DUMP_PAGE_MAX_BYTES, SCOPE_GATE_REASONS, substratError } from '@substrat-run/contracts';
-import type { DeploymentWireAuth, FindingEntry, FindingFilter, FindingRuleEntry, FindingRuleInput, FindingStatusInput } from '@substrat-run/contracts';
+import type { AccessLogMethod, DeploymentWireAuth, FindingEntry, FindingFilter, FindingRuleEntry, FindingRuleInput, FindingStatusInput } from '@substrat-run/contracts';
 import type { ConnectLink, ConnectLinkConsume } from '@substrat-run/contracts';
 
 /**
@@ -6924,7 +6924,7 @@ export class ControlPlaneDO extends DurableObject {
   recordAccess(entry: {
     id: string;
     actor: string;
-    method: string;
+    method: AccessLogMethod;
     tenantId: string | null;
     scopeId: string | null;
     params: string | null;

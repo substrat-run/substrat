@@ -9,7 +9,7 @@ description: Art. 15 subject access, the half the platform has not built. Reads 
 > **Target architecture — the status line below is as of the day this RFC merged.** Its record,
 > D-74, still waits for ratification, and code built on it is on `main`
 > ([target §14](../target-architecture.md#14-records-that-wait-for-ratification)). The limit it
-> cites for the lake was closed since
+> cites for the lake has a mechanism since, behind a switch
 > ([target §5](../target-architecture.md#5-delivery-the-broker)).
 
 **Status: proposed. Nothing here is agreed.** [D-74](../decisions/D-074-a-subject-access-export-reads-what-erasure-reaches-from-the-dashboard-data-tab-audited-and-outside-the-residency-gate.md)

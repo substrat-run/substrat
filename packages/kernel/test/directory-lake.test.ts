@@ -75,6 +75,8 @@ describe('the directory outbox (K-70)', () => {
     expect(JSON.parse(rows[0]!.row)).toEqual({
       id: 'A1', actor: 'staff', method: 'getTenant', tenant_id: 'T1', scope_id: null, params: '{}',
       result_count: 1, on_behalf_of: null, at: NOW,
+      // #3481: the access log's lake row is a projection, and says so.
+      _lake: { projection: 1, dropped: [] },
     });
     expect(rows.map((r) => r.seq)).toEqual([1, 2, 3]);
   });

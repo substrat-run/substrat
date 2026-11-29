@@ -7,11 +7,14 @@
  * should promise. Types are not listed; they are erased at run time and stay nameable.
  */
 export const INDEX_VALUE_EXPORTS = [
+  // #3481: the directory lake's projection of the admin and access logs.
+  'ACCESS_LOG_LAKE_KEEP',
   // K-73: the platform's bookkeeping reads as one access row a pass; both adapters write it.
   'ACCESS_SUMMARY_METHOD',
   'ACTIVE_CONTENT_TYPES',
   'ADMIN_LOG_INDEXES_SQL',
   'ADMIN_LOG_INDEX_DDL',
+  'ADMIN_LOG_LAKE_KEEP',
   'ASYNC_LINES_PER_PASS',
   // #2501: a scope's attachment bytes, the one statement both adapters read them with.
   'ATTACHMENT_BYTES_SQL',
@@ -119,6 +122,8 @@ export const INDEX_VALUE_EXPORTS = [
   'DIRECTORY_LAKE_DATASET_NAMES',
   // K-70: both adapters' directory DDL.
   'DIRECTORY_LAKE_DDL',
+  'DIRECTORY_LAKE_PROJECTED',
+  'DIRECTORY_LAKE_PROJECTION_VERSION',
   // K-70: the window a history read splits at (control-plane-api) and the prune cuts at.
   'DIRECTORY_LAKE_WINDOW_DAYS',
   // #3139: download links, the table both adapters build and the lookup they redeem through.
@@ -792,6 +797,8 @@ export const INDEX_VALUE_EXPORTS = [
   'plausibleSessionToken',
   // #3314: the expiry both adapters stamp on a pre-promote snapshot, so the two cannot differ.
   'prePromoteSnapshotExpiresAt',
+  'projectDirectoryLakeRow',
+  'projectLakeColumn',
   'promoteRaceRefusal',
   'promoteReviewDigest',
   'promoteReviewRefusalOf',
