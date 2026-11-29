@@ -23,6 +23,9 @@
  * is indistinguishable from no traffic. That is strictly worse than mounting nothing,
  * because it is a wrong answer wearing the clothes of a right one.
  *
+ * A helper handed the app (`door.mount(app)`) registers routes as surely as `app.get` does,
+ * so it counts as a registration (#3526).
+ *
  * ## Why a gate and not a sentence in CLAUDE.md
  *
  * The same reason `lint:vite-proxy` exists. That rule was prose for a year while nine of
@@ -69,6 +72,9 @@ const SELF_TEST = [
   ["const app = new Hono();\napp.use('*', invocationLog());\napp.get('/x', h);", true],
   // The one-line spelling, still configured.
   ["const app = new Hono();\napp.use('*', invocationLog<Env>({ routerSecret: (e) => e.ROUTER_SECRET }));\napp.get('/x', h);", false],
+  // A call handed the app registers routes too (#3526).
+  [`const app = new Hono();\ndoor.mount(app);\n${CONFIGURED}`, true],
+  [`const app = new Hono();\n${CONFIGURED}\ndoor.mount(app);`, false],
   ['const notAnApp = 1;\n', false],
 ];
 const drift = SELF_TEST.filter(([src, shouldFail]) => Boolean(offence(src)) !== shouldFail);

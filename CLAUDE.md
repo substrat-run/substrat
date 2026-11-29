@@ -756,7 +756,8 @@ which serves every tenant that installed the vertical, and a trace does not cros
 dispatch hop, so the router cannot stamp the tenant onto a vertical's log lines the way it
 does its metrics; the vertical writes the line itself. Order is the property checked, not
 presence: Hono composes handlers in registration order, so a mount below some routes logs
-part of the surface and is silent for the rest, which reads as no traffic. A bare
+part of the surface and is silent for the rest, which reads as no traffic. A call handed
+the app (`door.mount(app)`) counts as a registration, since it can add routes (#3526). A bare
 `invocationLog()` with no `routerSecret` is refused too — it mounts, verifies nothing and
 writes nothing, which from the outside is the same empty view. Same shape as
 `lint:vite-proxy`, for the same reason: no scenario suite drives the mounted app, #1418.
