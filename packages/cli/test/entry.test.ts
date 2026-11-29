@@ -70,6 +70,9 @@ describe('substrat entry (#3525)', () => {
     });
 
     expect(await emitEntry(root, { check: true })).toMatchObject({ code: 0, status: 'clean' });
+    // A Windows checkout holds it with CRLF: the same entry, not drift.
+    writeFileSync(join(root, 'src/worker.generated.ts'), file.replace(/\n/g, '\r\n'));
+    expect(await emitEntry(root, { check: true })).toMatchObject({ code: 0, status: 'clean' });
     writeFileSync(join(root, 'src/worker.generated.ts'), `${file}// a hand edit\n`);
     expect(await emitEntry(root, { check: true })).toMatchObject({ code: 1, status: 'drifted' });
   });

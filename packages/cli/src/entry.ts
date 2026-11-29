@@ -256,7 +256,9 @@ export async function emitEntry(dirArg: string, opts: { readonly check?: boolean
   }
 
   const artifact = join(dir, out);
-  const current = existsSync(artifact) ? readFileSync(artifact, 'utf8') : undefined;
+  // Compared with line endings normalised: a Windows checkout (git's autocrlf) holds the emitted
+  // `\n` file as `\r\n`, which is the same entry, not a hand edit.
+  const current = existsSync(artifact) ? readFileSync(artifact, 'utf8').replace(/\r\n/g, '\n') : undefined;
   if (opts.check) {
     if (current === undefined) {
       throw new CannotRun(`${out} does not exist.\n  A missing artifact is a broken setup, not drift.\n  Remedy: run \`substrat entry\` and commit the result.`);
