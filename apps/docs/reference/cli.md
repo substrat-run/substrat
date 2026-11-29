@@ -39,6 +39,7 @@ whatever the setting says.
 | `substrat model view [dir]` | Render the entity model as a self-contained HTML page and print its path — the design gate, as something you can look at. Offline. |
 | `substrat changeset [dir]` | Write a `.changeset` file whose bump is **computed** from what your model, API and permissions changed, instead of chosen. `--check` refuses a changeset that declares less. Offline. |
 | `substrat concept sync [dir]` | Rewrite the generated sections of `spec/concept.md` — roles and permissions, the entity diagram, one state diagram per lifecycle — from `model.json` and `PERMISSIONS.md`. Offline, idempotent; `--check` writes nothing and exits 1 when the file is stale. |
+| `substrat entry [dir]` | Emit the generated worker entry `substrat.entry` declares, rendered by the `@substrat-run/model-emit` your project pins. `--check` writes nothing and exits 1 when the checked-in entry has drifted. Offline. |
 | `substrat plan [dir]` | The **concept delta** a design gate shows: entities before and after, lifecycle and permission changes, the spec-version impact, and the decisions-log entry approving it writes. `--approve <digest>` records a person's approval. Offline. |
 | `substrat login` | Sign in via the browser (per-human), or store a CI service token with `--token`. |
 | `substrat doctor [dir]` | Check that this machine and project can push: Node, the project's wrangler and, on Windows, long paths. `--fix` turns long paths on. |
@@ -124,6 +125,43 @@ changes nothing.
 `--base <ref>`, when `model.json` or `PERMISSIONS.md` changed without a new entry in the
 document's *Decisions log*. Write that entry yourself; it is the part a tool cannot — or let
 [`substrat plan --approve`](#plan) write it when the change was approved at the design gate.
+
+### `entry`
+
+```bash
+substrat entry                            # write the entry substrat.entry declares
+substrat entry ./apps/helpdesk            # a project in another directory
+substrat entry --check                    # write nothing; exit 1 if the entry has drifted
+```
+
+A project that declares `substrat.entry` in its `package.json` runs on a **generated** worker
+entry instead of a hand-written `src/worker.ts`: the sign-in door, the routes of the operations
+`spec/model.ts` declares, the scope and its sweeper, and the platform's `/internal/*` calls, all
+written from the declarations the rest of the project is emitted from.
+
+```json
+"substrat": {
+  "permissions": "src/provision.ts",
+  "entry": {
+    "out": "src/worker.generated.ts",
+    "model": "spec/model.ts",
+    "operations": "helpdeskOperations",
+    "ownerRole": "admin"
+  },
+  "runtimeNeeds": { "entry": "src/worker.generated.ts" }
+}
+```
+
+`out`, `model`, `operations` and `ownerRole` are required. `join` (the operation a person's first
+arrival runs with `{ displayName }`), `world` (a module exporting `WORLD`, the sample a seeded
+preview holds), `document` (a module exporting `API_DOCUMENT`) and `attachments` are optional.
+
+The entry is rendered by the `@substrat-run/model-emit` the project itself depends on, so add it
+as a devDependency. The CLI loads it from your `node_modules`, never its own copy. The output is
+part of your source, so upgrading model-emit is the change that moves it. Commit the file, and run
+`substrat entry --check` in CI so a hand edit or a stale entry fails the build. It refuses (exit 2)
+a declaration the modules do not bear out, such as an `ownerRole` no role defines, and a
+`src/worker.ts` left beside the generated entry.
 
 ### `plan`
 

@@ -74,6 +74,7 @@ import { writeCiWorkflow, detectDefaultBranch, nextStepsMessage } from './init.j
 import { writeModelView } from './model.js';
 import { CannotRun, changesetCommand } from './changeset.js';
 import { syncConceptFile } from './concept.js';
+import { emitEntry, formatEntryResult } from './entry.js';
 import { planCommand } from './plan.js';
 import { dev } from './dev.js';
 import {
@@ -371,6 +372,10 @@ Usage:
                                               diagram per lifecycle — from model.json and
                                               PERMISSIONS.md. Idempotent; --check writes nothing
                                               and exits 1 when the file is stale
+  substrat entry [dir] [--check]              emit the generated worker entry substrat.entry
+                                              declares, rendered by the @substrat-run/model-emit
+                                              the project pins. Offline; --check writes nothing
+                                              and exits 1 when the checked-in entry has drifted
   substrat plan [dir] [--base <ref>]          the concept delta the design gate shows: entities
                     [--why <text>] [--json]   added/changed/removed (Mermaid before and after),
                                               lifecycle changes, the permission-diff table, the
@@ -1584,6 +1589,25 @@ async function cmdConcept(): Promise<void> {
 }
 
 /**
+ * `substrat entry [dir] [--check]` — the generated worker entry (#3525, D-76), emitted by the
+ * project's own model-emit. Offline: no control plane, no auth. Exit 2 is a setup to fix.
+ */
+async function cmdEntry(): Promise<void> {
+  try {
+    const result = await emitEntry(positional(0, ['check']) ?? '.', { check: argv.includes('--check') });
+    if (result.code === 0) console.log(formatEntryResult(result));
+    else console.error(formatEntryResult(result));
+    if (result.code !== 0) process.exit(result.code);
+  } catch (err) {
+    if (err instanceof CannotRun) {
+      console.error(`error: ${err.message}`);
+      process.exit(2);
+    }
+    throw err;
+  }
+}
+
+/**
  * `substrat plan [dir] [--base <ref>] [--why <text>] [--json]` — the concept delta the design gate
  * shows (#2363); `--approve <digest> --by <name> --why <text>` records a person's approval of it in
  * spec/concept.md's Decisions log. Offline like `changeset`: artifacts at the merge-base and now.
@@ -1760,6 +1784,8 @@ async function main(): Promise<void> {
       return cmdConcept();
     case 'plan':
       return cmdPlan();
+    case 'entry':
+      return cmdEntry();
     case 'version':
     case '--version':
     case '-v':

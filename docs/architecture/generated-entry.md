@@ -142,7 +142,7 @@ the first version of the renderer emits it. The rest are follow-ups.
 
 - It runs hosted only. The node server (`src/server.ts`) is still each vertical's own, so "the same
   entry runs locally and hosted" (RFC §5.3) is not true yet.
-- It is emitted by a repo tool. An outside vertical has no `substrat entry` command, and the
-  platform's build does not re-emit it (D-76, "Not built").
+- An outside vertical emits it with `substrat entry` (`--check` in its own CI), rendered by the
+  model-emit it pins. The platform's build does not re-emit it (D-76, "Not built").
 - `substrat push` does not refuse a hand-written entry. That waits until every vertical in this
   repository has moved.

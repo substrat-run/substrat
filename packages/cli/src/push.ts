@@ -402,7 +402,7 @@ export interface DeclaredSurface {
  * addon a node-ful entry pulls) from the vertical's own node_modules, import it, and remove it.
  * The unique name avoids the ESM import cache across pushes.
  */
-async function importBundledAsData<T>(dir: string, stem: string, contents: string): Promise<T> {
+export async function importBundledAsData<T>(dir: string, stem: string, contents: string): Promise<T> {
   const out = join(dir, `.substrat.${stem}.${Date.now()}.mjs`);
   try {
     await build({
