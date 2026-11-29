@@ -404,7 +404,26 @@ const attachmentHostFixture = async (options: AttachmentTextHostOptions = {}) =>
         );
       }
     });
-  return { host, forgetAttachmentText, plantIndexedAttachments, cleanup: async () => host.close() };
+  const recordUnsupported = async (_tenant: TenantId, scope: ScopeId, ids: readonly string[]) =>
+    // Straight to the DO's storage, as a host with no extractor for the type left it.
+    runInDurableObject(env.SCOPE.get(env.SCOPE.idFromName(scope)), (_, state) => {
+      for (const id of ids) {
+        state.storage.sql.exec(
+          `UPDATE _substrat_search__attachment_text
+              SET status = 'unsupported', extractor = NULL, body = NULL, body_bytes = NULL, truncated = 0,
+                  detail = 'no extractor for this content type'
+            WHERE attachment_id = ?`,
+          id,
+        );
+        state.storage.sql.exec(
+          'DELETE FROM _substrat_job_runs WHERE module_id = ? AND job = ? AND instance = ?',
+          ATTACHMENT_TEXT_MODULE,
+          ATTACHMENT_TEXT_JOB,
+          id,
+        );
+      }
+    });
+  return { host, forgetAttachmentText, plantIndexedAttachments, recordUnsupported, cleanup: async () => host.close() };
 };
 capabilityAttachmentContractSuite('adapter-cloudflare', attachmentHostFixture);
 

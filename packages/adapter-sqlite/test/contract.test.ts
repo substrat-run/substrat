@@ -828,6 +828,27 @@ attachmentTextContractSuite('adapter-sqlite', async (options = {}) => {
         db.close();
       }
     },
+    recordUnsupported: async (tenant, scope, ids) => {
+      // A second connection, as a host with no extractor for the type left the scope.
+      const db = new Database(join(dir, `${tenant}__${scope}.sqlite`));
+      try {
+        const text = db.prepare(
+          `UPDATE _substrat_search__attachment_text
+              SET status = 'unsupported', extractor = NULL, body = NULL, body_bytes = NULL, truncated = 0,
+                  detail = 'no extractor for this content type'
+            WHERE attachment_id = ?`,
+        );
+        const run = db.prepare('DELETE FROM _substrat_job_runs WHERE module_id = ? AND job = ? AND instance = ?');
+        db.transaction(() => {
+          for (const id of ids) {
+            text.run(id);
+            run.run(ATTACHMENT_TEXT_MODULE, ATTACHMENT_TEXT_JOB, id);
+          }
+        })();
+      } finally {
+        db.close();
+      }
+    },
     plantIndexedAttachments: async (tenant, scope, rows) => {
       const db = new Database(join(dir, `${tenant}__${scope}.sqlite`));
       const at = '2026-10-01T00:00:00.000Z';

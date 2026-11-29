@@ -473,13 +473,17 @@ import {
   assertJobRegistrable,
   ATTACHMENT_TEXT_BACKFILL_JOB,
   ATTACHMENT_TEXT_JOB,
+  ATTACHMENT_TEXT_RECHECK_JOB,
   kernelJobFor,
   attachmentTextBackfillJob,
+  attachmentExtractorSetKey,
+  attachmentTextRecheckJob,
   searchLimit,
   searchMatchExpression,
   type AttachmentExtractor,
   type AttachmentTextBackfillBatch,
   type AttachmentTextBounds,
+  type AttachmentTextRecheckPage,
   type ExtractionOutcome,
   type JobDriveReport,
   type JobDueKey,
@@ -2177,6 +2181,12 @@ interface ScopeStubRpc {
   attachmentTextBackfillStart(): Promise<void>;
   /** #1575: one backfill batch after `after`, in one transaction. */
   attachmentTextBackfillBatch(after: string | null): Promise<AttachmentTextBackfillBatch>;
+  /** Start the recheck for this extractor set unless the scope is marked for it or holds no attachments. */
+  attachmentTextRecheckStart(extractorSet: string): Promise<void>;
+  /** One page of the recheck's walk after `after` — a read. */
+  attachmentTextRecheckPage(after: string | null): Promise<AttachmentTextRecheckPage>;
+  /** Re-queue these attachments, each only while still `unsupported`, in one transaction. */
+  attachmentTextRequeueUnsupported(attachmentIds: readonly string[]): Promise<number>;
   /** Scope-local projection (scope-local-permissions.md): replace the tenant's roles + tuples and flip to local.
    *  `entitlements` (#304) rides the same snapshot — preserve-on-undefined, so a role-only re-projection
    *  leaves projected entitlements untouched. */
@@ -4029,9 +4039,19 @@ export class CloudflareScopeHost implements ScopeHost {
     // the drive, so a scope's first request never pays for attachments that predate it.
     const stub = this.scopeStub(scopeId);
     await stub.attachmentTextBackfillStart();
+    // The recheck likewise, once per extractor set: what an older set recorded `unsupported`
+    // and this one reads is queued again (`startAttachmentTextRecheck`).
+    await stub.attachmentTextRecheckStart(attachmentExtractorSetKey(this.attachmentExtractors));
     const kernelJobs = {
       [ATTACHMENT_TEXT_JOB]: this.attachmentTextHandler(tenantId, scopeId),
       [ATTACHMENT_TEXT_BACKFILL_JOB]: attachmentTextBackfillJob({ queueBatch: (after) => stub.attachmentTextBackfillBatch(after) }),
+      [ATTACHMENT_TEXT_RECHECK_JOB]: attachmentTextRecheckJob(
+        {
+          page: (after) => stub.attachmentTextRecheckPage(after),
+          requeue: (ids) => stub.attachmentTextRequeueUnsupported(ids),
+        },
+        this.attachmentExtractors,
+      ),
     };
     // #1834: the door is opened FOR a pass, so its "not now" is tied to that pass alone. #3443: one
     // door per pass, shared by `pass.scope()` and `pass.attachments()` — one gate, one answer.

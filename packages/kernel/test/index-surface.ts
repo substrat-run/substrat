@@ -31,6 +31,8 @@ export const INDEX_VALUE_EXPORTS = [
   'ATTACHMENT_TEXT_DDL',
   'ATTACHMENT_TEXT_JOB',
   'ATTACHMENT_TEXT_MODULE',
+  // #1575 follow-up: the recheck re-queues `unsupported` once an extractor reads it; both adapters run it.
+  'ATTACHMENT_TEXT_RECHECK_JOB',
   'AUDITED_CHANGE_ACTIONS',
   // K-73: the summary both adapters keep while it is open.
   'AccessSummary',
@@ -404,6 +406,7 @@ export const INDEX_VALUE_EXPORTS = [
   'asyncInvocationId',
   'asyncLinePass',
   'attachmentBlobKey',
+  'attachmentExtractorSetKey',
   // #3434: see assertSameAttachmentGate.
   'attachmentGateOf',
   'attachmentRecordOfRow',
@@ -411,6 +414,7 @@ export const INDEX_VALUE_EXPORTS = [
   'attachmentSweepFenceKey',
   'attachmentTextBackfillJob',
   'attachmentTextJob',
+  'attachmentTextRecheckJob',
   'attributeCostDay',
   'attributedView',
   'auditWarningOf',
@@ -825,6 +829,7 @@ export const INDEX_VALUE_EXPORTS = [
   'queueAttachmentTextBackfill',
   'reachesWithin',
   'readAttachmentText',
+  'readAttachmentTextRecheckPage',
   'readAuditedOperations',
   'readBecomeLinkStates',
   'readBoundedTenantStorageGauge',
@@ -925,6 +930,7 @@ export const INDEX_VALUE_EXPORTS = [
   // #3474: the scope's handoff point, both adapters' scopes.
   'reportHandoff',
   'requestEmail',
+  'requeueUnsupportedAttachmentText',
   'requiredEntitlementFor',
   // #2430: the refusal both adapters' raw grant doors and `ctx.grant` answer for a reserved key.
   'reservedGrantRefusal',
@@ -1023,6 +1029,7 @@ export const INDEX_VALUE_EXPORTS = [
   'staleCarryRevertRow',
   'staleCarryReverts',
   'startAttachmentTextBackfill',
+  'startAttachmentTextRecheck',
   'startJobRun',
   'startPlatformSweeper',
   'statefulTablesOf',

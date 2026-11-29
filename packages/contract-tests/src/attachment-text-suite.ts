@@ -30,6 +30,9 @@
  * 8. **The backfill.** Attachments that predate extraction — no text row, no run — are
  *    queued by a one-shot kernel job on the drive, a bounded batch per pass, and the scope
  *    is never walked again.
+ * 9. **The recheck.** An attachment an older host recorded `unsupported` is queued again by
+ *    a kernel job once per extractor set, when this host has an extractor for it; one that
+ *    nothing reads stays as it was.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import {
@@ -53,6 +56,7 @@ import {
   ATTACHMENT_TEXT_BACKFILL_JOB,
   ATTACHMENT_TEXT_JOB,
   ATTACHMENT_TEXT_MODULE,
+  ATTACHMENT_TEXT_RECHECK_JOB,
   DEFAULT_ATTACHMENT_TEXT_BOUNDS,
   SearchTermTooShort,
   isSearchIndexTable,
@@ -101,6 +105,12 @@ export interface AttachmentTextHostFixture extends ScopeHostFixture {
    * surface writes the spine, so a fixture reaches the store the way `forgetAttachmentText` does.
    */
   plantIndexedAttachments(tenantId: TenantId, scopeId: ScopeId, rows: readonly PlantedAttachment[]): Promise<void>;
+  /**
+   * Record these attachments `unsupported`, as a host with no extractor for their type would
+   * have, and drop their extraction runs. Straight to the store, like `forgetAttachmentText`.
+   * The recheck's own runs — its markers — are left alone.
+   */
+  recordUnsupported(tenantId: TenantId, scopeId: ScopeId, attachmentIds: readonly string[]): Promise<void>;
 }
 
 /** An attachment as an upload and its extraction would leave it: the row and its indexed text. */
@@ -670,6 +680,32 @@ export function attachmentTextContractSuite(
         // Walked once, and found the upload's own row there already: nothing queued twice.
         expect(await backfillRuns(s)).toMatchObject([{ status: 'done', counters: { scanned: 1, queued: 0 } }]);
         expect((await search(s, editor, 'hutia')).map((r) => r.id)).toEqual([rec.id]);
+      });
+    });
+
+    describe('the recheck: what an older host recorded unsupported, read again once per extractor set', () => {
+      const recheckRuns = (s: ScopeId) =>
+        host.jobRuns(t, s, { moduleId: ATTACHMENT_TEXT_MODULE, job: ATTACHMENT_TEXT_RECHECK_JOB });
+
+      it('re-queues what this host reads, leaves what nothing reads, and never walks the scope again for the set', async () => {
+        const s = await newScope();
+        const memo = await upload(s, item('i'), 'memo.txt', 'text/plain', bytes('the tenrec memo'));
+        const photo = await upload(s, item('i'), 'photo.png', 'image/png', bytes('not text at all'));
+        // As a host with no text extractor left it, before this host ever drove the scope.
+        await fixture.recordUnsupported(t, s, [memo.id]);
+        expect((await stateOf(s, memo.id))?.status).toBe('unsupported');
+
+        await extract(s);
+        expect((await stateOf(s, memo.id))?.status).toBe('indexed');
+        expect((await search(s, editor, 'tenrec')).map((r) => r.id)).toEqual([memo.id]);
+        expect((await stateOf(s, photo.id))?.status).toBe('unsupported');
+        expect(await recheckRuns(s)).toMatchObject([{ status: 'done', counters: { scanned: 2, queued: 1 } }]);
+
+        // The run is the marker: the same set, on a later drive, re-queues nothing.
+        await fixture.recordUnsupported(t, s, [memo.id]);
+        await extract(s);
+        expect((await stateOf(s, memo.id))?.status).toBe('unsupported');
+        expect(await recheckRuns(s)).toHaveLength(1);
       });
     });
   });

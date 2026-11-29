@@ -249,6 +249,10 @@ import {
   queueAttachmentTextBackfill,
   startAttachmentTextBackfill,
   type AttachmentTextBackfillBatch,
+  readAttachmentTextRecheckPage,
+  requeueUnsupportedAttachmentText,
+  startAttachmentTextRecheck,
+  type AttachmentTextRecheckPage,
   recordAttachmentText,
   searchAttachments,
   type AttachmentRowShape,
@@ -5750,6 +5754,37 @@ export function defineScopeDO(
       return this.queue.enqueue(async () =>
         this.revision.transactionSync(() =>
           queueAttachmentTextBackfill(doSpineSql(this.sql), after, ulid, new Date().toISOString()),
+        ),
+      );
+    }
+
+    /**
+     * Start the scope's recheck for this extractor set, unless it is marked for that set or
+     * the scope holds no attachments (`startAttachmentTextRecheck` reads before it writes, so a
+     * marked scope writes nothing on every drive). The set is the host's: the DO holds no
+     * extractors.
+     */
+    async attachmentTextRecheckStart(extractorSet: string): Promise<void> {
+      await this.ensureMigrations();
+      await this.queue.enqueue(async () =>
+        this.revision.transactionSync(() =>
+          startAttachmentTextRecheck(doSpineSql(this.sql), extractorSet, ulid(), new Date().toISOString()),
+        ),
+      );
+    }
+
+    /** One page of the recheck's walk — a read; which rows an extractor reads is the host's call. */
+    async attachmentTextRecheckPage(after: string | null): Promise<AttachmentTextRecheckPage> {
+      await this.ensureMigrations();
+      return this.queue.enqueue(async () => readAttachmentTextRecheckPage(doSpineSql(this.sql), after));
+    }
+
+    /** Re-queue these, each only while still `unsupported`, in one transaction (`requeueUnsupportedAttachmentText`). */
+    async attachmentTextRequeueUnsupported(attachmentIds: readonly string[]): Promise<number> {
+      await this.ensureMigrations();
+      return this.queue.enqueue(async () =>
+        this.revision.transactionSync(() =>
+          requeueUnsupportedAttachmentText(doSpineSql(this.sql), attachmentIds, ulid, new Date().toISOString()),
         ),
       );
     }
