@@ -3,6 +3,7 @@ import {
   assertSqlIdentifier,
   DUMP_OBJECTS_QUERY,
   dumpObjectsOf,
+  isRuntimeTable,
   type DumpObjectRow,
   replayDumpObjects,
   problemDetail,
@@ -227,7 +228,7 @@ async function readDump(file: string): Promise<Backup> {
     const rows = db
       .prepare(`SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name NOT GLOB 'sqlite_*'`)
       .all() as { name: string; sql: string }[];
-    for (const t of rows) {
+    for (const t of rows.filter((r) => !isRuntimeTable(r.name))) {
       // `sqlite_master` is data in the file we were handed, so its names are as
       // untrusted as a JSON dump's — check before interpolating, not after.
       assertSqlIdentifier(t.name, 'table name');

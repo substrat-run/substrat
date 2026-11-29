@@ -4,6 +4,8 @@ import { scopeId, type ScopeDumpTable } from '@substrat-run/contracts';
 import { ulid, webCryptoSecretBox } from '@substrat-run/kernel';
 import { CloudflareScopeHost } from './test-host.js';
 import { ControlPlaneDO } from '../src/control-plane-do.js';
+import type { ScopeDO } from '../src/scope-do.js';
+import { assertNoRuntimeStorage } from '../src/sql.js';
 import { warmControlPlane } from './do-warmup.js';
 
 /**
@@ -114,5 +116,70 @@ describe('the directory inventory counts every table it holds (#1343)', () => {
     expect(rows).toMatchObject({ tenants: 1, sqlitedata: 2, sqlitecounter: 1, _substrat_identities: 0 });
     expect(inv.tables.map((t) => t.table).filter((n) => n.startsWith('sqlite_') || n.startsWith('_cf_'))).toEqual([]);
     expect(inv.tenantsByStatus).toEqual({ active: 1 });
+  });
+});
+
+/**
+ * #3499: celld keeps `_litestream_seq` and `_litestream_lock` in every Durable Object, listed in
+ * `sqlite_master` and refused to any read or drop. workerd has no such tables, so they are planted
+ * and each instance's `sql` is made to refuse them as celld does: a walk that reaches one throws.
+ */
+describe("a runtime's own tables are left alone by every DO walk (#3499)", () => {
+  const PLANTED = ['_litestream_seq', '_litestream_lock'];
+  const celld = <T>(instance: object, state: DurableObjectState, fn: () => Promise<T>): Promise<T> => {
+    const real = state.storage.sql;
+    for (const name of PLANTED) {
+      real.exec(`CREATE TABLE ${name} (id INTEGER)`);
+      real.exec(`INSERT INTO ${name} VALUES (1)`);
+    }
+    const held = instance as { sql: SqlStorage };
+    held.sql = {
+      exec: (query: string, ...params: unknown[]) => {
+        if (/_litestream_/i.test(query)) throw new Error('not authorized');
+        return real.exec(query, ...params);
+      },
+    } as unknown as SqlStorage;
+    return fn().finally(() => {
+      held.sql = real;
+    });
+  };
+  const kept = (state: DurableObjectState) =>
+    PLANTED.map((name) => state.storage.sql.exec(`SELECT COUNT(*) AS n FROM ${name}`).one().n);
+  const claimed = table('_litestream_seq', [[2, 'from a dump']]);
+
+  it('on a scope: not listed, read, dumped, loaded or dropped', async () => {
+    const id = scopeId.parse(ulid());
+    const stub = env.SCOPE.get(env.SCOPE.idFromName(id));
+    await runInDurableObject(stub, async (instance, state) => {
+      const scope = instance as unknown as ScopeDO;
+      await celld(scope, state, async () => {
+        await scope.importDump([SQLITEDATA]);
+        expect(scope.introspectTables().map((t) => t.name).filter((n) => PLANTED.includes(n))).toEqual([]);
+        await expect(scope.introspectTable('_litestream_seq', 1, 0)).rejects.toThrow(/unknown table/);
+        const dump = await scope.exportDump();
+        expect(dump.map((t) => t.name).filter((n) => PLANTED.includes(n))).toEqual([]);
+        // A dump naming one (an export from before this rule) loads without it.
+        await scope.importDump([...dump, claimed]);
+      });
+      expect(kept(state)).toEqual([1, 1]);
+    });
+    expect(() => assertNoRuntimeStorage('SELECT * FROM _litestream_seq')).toThrow(/runtime's internal storage/);
+  });
+
+  it('on the directory: not counted, dumped or dropped, and a dump naming one is refused', async () => {
+    const stub = env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName(`runtime-${ulid()}`));
+    await inCp(stub, (i) => i.exportDump());
+    await runInDurableObject(stub, async (instance, state) => {
+      const directory = instance as unknown as ControlPlaneDO;
+      await celld(directory, state, async () => {
+        const dump = await directory.exportDump();
+        expect(dump.map((t) => t.name).filter((n) => PLANTED.includes(n))).toEqual([]);
+        const counted = directory.directoryInventory().tables.map((t) => t.table);
+        expect(counted.filter((n) => PLANTED.includes(n))).toEqual([]);
+        await directory.importDump(dump);
+        await expect(directory.importDump([...dump, claimed])).rejects.toThrow(/does not build: _litestream_seq\b/);
+      });
+      expect(kept(state)).toEqual([1, 1]);
+    });
   });
 });

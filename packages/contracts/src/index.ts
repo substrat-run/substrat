@@ -62,6 +62,7 @@ export * from './hostnames.js';
 export * from './tenancy.js';
 export * from './introspection.js';
 export * from './sql-tokens.js';
+export * from './runtime-tables.js';
 export * from './sql-in-list.js';
 export * from './csv.js';
 export * from './lifecycle-flow.js';

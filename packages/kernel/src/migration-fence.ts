@@ -65,7 +65,7 @@
  *
  * Kernel-derived DDL is exempt: its tables are indexes, rebuilt from the data this protects.
  */
-import { blankReason, namesSpineTable, substratError, tokenizeSql } from '@substrat-run/contracts';
+import { blankReason, isRuntimeTable, namesSpineTable, substratError, tokenizeSql } from '@substrat-run/contracts';
 import type { ScopedSql, SqlMigration } from './scope-host.js';
 import { DO_SQL_LIMITS } from './sql-limits.js';
 import { executableSqlStatements } from './sql-statements.js';
@@ -144,7 +144,7 @@ const SHADOW_SUFFIXES: Readonly<Record<string, readonly string[]>> = {
 
 /**
  * The tables the fence measures, as SQLite names them: the scope's own, without the spine,
- * SQLite's and workerd's internals, virtual tables (an index over data held elsewhere, or a
+ * SQLite's and the runtime's internals, virtual tables (an index over data held elsewhere, or a
  * module's own store the fence cannot count without its content table) and their shadow tables.
  * Exported so a replay outside a host (`lint:migration-fence`) populates exactly what is measured.
  */
@@ -152,7 +152,7 @@ export function fencedTables(sql: ScopedSql): string[] {
   const rows = sql.query<{ name: string; sql: string | null }>("SELECT name, sql FROM main.sqlite_master WHERE type = 'table'");
   const own = rows.filter((r) => {
     const n = lower(r.name);
-    return !namesSpineTable(n) && !n.startsWith('sqlite_') && !n.startsWith('_cf_');
+    return !namesSpineTable(n) && !n.startsWith('sqlite_') && !isRuntimeTable(n);
   });
   const skip = new Set<string>();
   for (const r of own) {

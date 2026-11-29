@@ -1,6 +1,7 @@
 import { substratError, tokenizeSql } from '@substrat-run/contracts';
 import { moduleMigrations } from './module-migrations.js';
 import { assertNoSpineReference, assertNoSpineWrite } from './spine-guard.js';
+import { assertNoRuntimeTable } from './table-ownership.js';
 import { attachmentSha256 } from './attachment-bytes.js';
 import type { SqlMigration } from './scope-host.js';
 
@@ -123,8 +124,8 @@ const REVIEWED_SPINE_MIGRATIONS: ReadonlySet<string> = new Set([
  * Refuse a migration's SQL before any of it runs, if it reaches where a migration must not.
  *
  * A migration runs on the kernel's own handle, not `ctx.sql`, so `ctx.sql`'s guard never sees it.
- * Every migration is held to: no foreign key to the spine (#1898), and nothing that names the
- * journal (`assertNoJournalSql`). An AUTHORED one is also held to the full spine write guard —
+ * Every migration is held to: no foreign key to the spine (#1898), no table under a runtime's
+ * reserved name (#3499), and nothing that names the journal (`assertNoJournalSql`). An AUTHORED one is also held to the full spine write guard —
  * no write, DDL or same-named TEMP object on any `_substrat_*` table — unless it is one of the
  * exact reviewed texts above. Kernel-derived DDL is exempt from that last rule: creating
  * `_substrat_*` indexes and triggers is what it is for.
@@ -132,6 +133,7 @@ const REVIEWED_SPINE_MIGRATIONS: ReadonlySet<string> = new Set([
 export function assertMigrationSql(sql: string, step: { key: string; digest: string; authored: boolean }): void {
   const what = `migration ${step.key}`;
   assertNoSpineReference(sql, what);
+  assertNoRuntimeTable(sql, what);
   assertNoJournalSql(sql, what);
   if (!step.authored || REVIEWED_SPINE_MIGRATIONS.has(`${step.key}#${step.digest}`)) return;
   try {

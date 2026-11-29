@@ -247,6 +247,7 @@ import {
   DUMP_OBJECTS_QUERY,
   dumpObjectsAudit,
   dumpObjectsOf,
+  isRuntimeTable,
   type DumpObjectRow,
   replayDumpObjects,
   type DumpObjectsPlan,
@@ -1238,7 +1239,8 @@ const builtColumnsOf = (db: Database.Database, name: string): string[] | undefin
   // A table, not a view or an index `pragma_table_info` would also answer for, and not one of
   // SQLite's own, which this code never built and an export never dumps: a dump naming one is
   // refused by name rather than failing on its write (#1912). `pragma_table_info` alone would
-  // call `sqlite_master` built.
+  // call `sqlite_master` built. Nor a runtime's own table (#3499), for the same reason.
+  if (isRuntimeTable(name)) return undefined;
   const built = db
     .prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ? COLLATE NOCASE AND name NOT GLOB 'sqlite_*'`)
     .get(name);
@@ -2295,15 +2297,20 @@ const databaseBytesOf = (db: Database.Database): number =>
 /** What a scope database's attachment rows sum to (#2501). */
 const attachmentBytesOf = (db: Database.Database): number => (db.prepare(ATTACHMENT_BYTES_SQL).get() as { bytes: number }).bytes;
 
+/** Every table in `db` by name, without a runtime's own (`isRuntimeTable`, #3499: a replicated file holds Litestream's). */
+function tableNamesOf(db: Database.Database): string[] {
+  return (db.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name`).all() as { name: string }[])
+    .map((r) => r.name)
+    .filter((name) => !isRuntimeTable(name));
+}
+
 /**
  * The introspection reads, over an already-resolved connection: the bodies behind both the
  * directory-checked admin verbs and the `*Local` verbs a vertical's `/internal/*` routes call by
  * scope id alone (#2544). How the connection was reached, and what is recorded, stay with the caller.
  */
 function scopeTablesOf(db: Database.Database): ScopeTable[] {
-  const names = (
-    db.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name`).all() as { name: string }[]
-  ).map((r) => r.name);
+  const names = tableNamesOf(db);
   const known = new Set(names);
   const count = (sql: string) => (db.prepare(sql).get() as { c: number }).c;
   const tombstones = (name: string) =>
@@ -2321,9 +2328,7 @@ function scopeTablePageOf(db: Database.Database, input: ReadScopeTableInput): Sc
   // Validate the table against the LIVE schema — an unknown name throws, it is
   // never interpolated blind. That validated name is the only thing that reaches
   // the query, so the quoted identifier below carries no user input.
-  const known = new Set(
-    (db.prepare(`SELECT name FROM sqlite_master WHERE type = 'table'`).all() as { name: string }[]).map((r) => r.name),
-  );
+  const known = new Set(tableNamesOf(db));
   if (!known.has(input.table)) throw substratError('not_found', `unknown table '${input.table}'`);
   // The ceiling clamps; a bound SQLite would misread (NaN, non-finite, fractional,
   // negative) is refused instead of reaching LIMIT / OFFSET (#1632).
@@ -3486,7 +3491,9 @@ export class SqliteScopeHost implements ScopeHost {
       const existing = this.directory
         .prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT GLOB 'sqlite_*'`)
         .all() as { name: string }[];
-      for (const { name } of existing) this.directory.exec(`DROP TABLE IF EXISTS "${name}"`);
+      for (const { name } of existing) {
+        if (!isRuntimeTable(name)) this.directory.exec(`DROP TABLE IF EXISTS "${name}"`);
+      }
       // The dump contributes rows only (#1912, extending #1898's spine rule to every table).
       // Every directory table is built by the pass a cold start runs, never from the dump's
       // DDL: these are the platform's own registries, so a dump's `DEFAULT 1` on
@@ -5047,7 +5054,9 @@ export class SqliteScopeHost implements ScopeHost {
       // Matched without case, as SQLite resolves a table name (#1883 review).
       // The wire nonce store is this store's own (RFC wire-signing §4): a dump that carries it is not
       // replayed, so a load starts it empty, as it starts a vertical's search index.
-      const replayable = dumped.filter((t) => !isSearchIndexTable(t.name.toLowerCase()) && !isWireNonceTable(t.name));
+      const replayable = dumped.filter(
+        (t) => !isRuntimeTable(t.name) && !isSearchIndexTable(t.name.toLowerCase()) && !isWireNonceTable(t.name),
+      );
       // A Durable Object's dump carries spine tables this adapter keeps in its directory, or does
       // not keep at all; they are skipped by name, and any other unknown spine table is refused.
       const loadable = replayable.filter((t) => !DO_SCOPE_ONLY_SPINE_TABLES.has(t.name.toLowerCase()));
@@ -5064,7 +5073,7 @@ export class SqliteScopeHost implements ScopeHost {
       // shadow table directly is an error, and dropping them in `sqlite_master` order
       // would reach one before its virtual table.
       for (const { name } of existing) {
-        if (isSearchIndexTable(name.toLowerCase())) continue;
+        if (isRuntimeTable(name) || isSearchIndexTable(name.toLowerCase())) continue;
         db.exec(`DROP TABLE IF EXISTS "${name}"`);
       }
       // The dump is untrusted input (#1143): its names reach SQL as identifiers, and
@@ -12805,7 +12814,7 @@ export class SqliteScopeHost implements ScopeHost {
                 ORDER BY name`,
             )
             .all() as { name: string; sql: string }[]
-        ).filter(({ name }) => !isSearchIndexTable(name) && !isWireNonceTable(name));
+        ).filter(({ name }) => !isRuntimeTable(name) && !isSearchIndexTable(name) && !isWireNonceTable(name));
         // #2820: each module table's own indexes and triggers ride with it; a spine table has none.
         const objects = dumpObjectsOf(db.prepare(DUMP_OBJECTS_QUERY).all() as DumpObjectRow[]);
         const tables: ScopeDumpTable[] = defs.map(({ name, sql }) => {
@@ -12840,7 +12849,8 @@ export class SqliteScopeHost implements ScopeHost {
           )
           .all() as { name: string; sql: string }[];
         const privateTables = new Set(['private_continuation_keys', 'private_continuation_positions']);
-        const tables: ScopeDumpTable[] = defs.filter(({ name }) => !privateTables.has(name)).map(({ name, sql }) => {
+        const carried = defs.filter(({ name }) => !privateTables.has(name) && !isRuntimeTable(name));
+        const tables: ScopeDumpTable[] = carried.map(({ name, sql }) => {
           const stmt = this.directory.prepare(`SELECT * FROM "${name}"`).raw(true);
           const rows = stmt.all() as unknown[][];
           const columns = stmt.columns().map((c) => c.name);

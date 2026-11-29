@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { eventId } from './ids.js';
+import { isRuntimeTable } from './runtime-tables.js';
 import { namesSpineTable, referencedTables, tokenizeSql, type SqlToken } from './sql-tokens.js';
 
 /**
@@ -906,10 +907,10 @@ export interface DumpObjectsPlan {
   readonly carried: number | null;
 }
 
-/** Object names a dump never carries: the kernel's, SQLite's, and workerd's own. */
+/** Object names a dump never carries: the kernel's, SQLite's, and a runtime's own. */
 function isReservedObjectName(name: string): boolean {
   const lower = name.toLowerCase();
-  return namesSpineTable(lower) || lower.startsWith('sqlite_') || lower.startsWith('_cf_');
+  return namesSpineTable(lower) || lower.startsWith('sqlite_') || isRuntimeTable(lower);
 }
 
 /**

@@ -328,7 +328,7 @@ import type {
   VerticalResolution,
   ErrorCode,
 } from '@substrat-run/contracts';
-import { assertReplayableDump, AUTO_ADMISSION_NOTE, instant, opsFailureFingerprint, ROUTE_SCOPE_HOSTNAMES_MAX, SCOPE_DUMP_PAGE_MAX_BYTES, SCOPE_GATE_REASONS, substratError } from '@substrat-run/contracts';
+import { assertReplayableDump, AUTO_ADMISSION_NOTE, instant, isRuntimeTable, opsFailureFingerprint, ROUTE_SCOPE_HOSTNAMES_MAX, SCOPE_DUMP_PAGE_MAX_BYTES, SCOPE_GATE_REASONS, substratError } from '@substrat-run/contracts';
 import type { DeploymentWireAuth, FindingEntry, FindingFilter, FindingRuleEntry, FindingRuleInput, FindingStatusInput } from '@substrat-run/contracts';
 import type { ConnectLink, ConnectLinkConsume } from '@substrat-run/contracts';
 
@@ -2840,15 +2840,15 @@ export class ControlPlaneDO extends DurableObject {
   }
 
   /**
-   * The tables a dump carries, by name. Not `_cf_*` either: workerd's own tables (the #1764
+   * The tables a dump carries, by name. Not the runtime's own (`isRuntimeTable`; the #1764
    * backfill's alarm creates `_cf_METADATA`), which are not the directory's and which it refuses
    * to drop on restore. Nor the routing read model's (#3395), which record what KV holds.
    */
   private dumpTableDefs(): { name: string; sql: string }[] {
-    return this.sql
+    return (this.sql
       .exec(
         `SELECT name, sql FROM sqlite_master
-          WHERE type = 'table' AND name NOT GLOB 'sqlite_*' AND name NOT GLOB '_cf_*'
+          WHERE type = 'table' AND name NOT GLOB 'sqlite_*'
             AND name NOT GLOB ? AND name NOT GLOB ? AND name NOT GLOB ? AND name NOT GLOB ? AND sql IS NOT NULL
           ORDER BY name`,
         COPY_GLOB,
@@ -2859,7 +2859,8 @@ export class ControlPlaneDO extends DurableObject {
         // #3494: a restore being staged is the next directory, not this one.
         RESTORE_GLOB,
       )
-      .toArray() as unknown as { name: string; sql: string }[];
+      .toArray() as unknown as { name: string; sql: string }[])
+      .filter(({ name }) => !isRuntimeTable(name));
   }
 
 
@@ -2906,13 +2907,13 @@ export class ControlPlaneDO extends DurableObject {
       // #1713: the epoch this directory was in, read before the drops take it.
       const epochBefore = this.lifecycleEpoch();
       this.sql.exec('PRAGMA defer_foreign_keys = ON');
-      // `_cf_*` is workerd's, and dropping it is refused (SQLITE_AUTH), as `exportDump` says.
+      // The runtime's own tables stay: dropping one is refused (SQLITE_AUTH), as `exportDump` says.
       // The routing read model's ledger survives too (#3395): it says what KV holds, which the
       // restore does not change, and the re-publish below needs it to delete what KV no longer may.
       const existing = this.sql
         .exec(
           `SELECT name FROM sqlite_master
-            WHERE type = 'table' AND name NOT GLOB 'sqlite_*' AND name NOT GLOB '_cf_*' AND name NOT GLOB ? AND name NOT GLOB ?
+            WHERE type = 'table' AND name NOT GLOB 'sqlite_*' AND name NOT GLOB ? AND name NOT GLOB ?
               AND name NOT GLOB ?`,
           ROUTE_READ_MODEL_TABLE_GLOB,
           // K-68 step 3b: the dual-write's version must never go back, so its tables survive too.
@@ -2921,7 +2922,7 @@ export class ControlPlaneDO extends DurableObject {
           RESTORE_GLOB,
         )
         .toArray() as unknown as { name: string }[];
-      for (const { name } of existing) this.sql.exec(`DROP TABLE IF EXISTS "${name}"`);
+      for (const { name } of existing) if (!isRuntimeTable(name)) this.sql.exec(`DROP TABLE IF EXISTS "${name}"`);
       // Every table from this code's DDL, onto an empty directory, so none of the pass's
       // rebuilds fires (each would reach `transactionSync`, which this async transaction cannot
       // hold): every table is created on the current shape.
@@ -3359,12 +3360,12 @@ export class ControlPlaneDO extends DurableObject {
    * Every table the schema holds is counted, read off `sqlite_master` rather than a list
    * here, so a table nobody remembered writing is counted too. That is the point: before a
    * directory is retired, a table with rows and no owner is the thing to find. The
-   * platform's own `_cf_*` tables and SQLite's are not the directory's and are skipped.
+   * runtime's own tables and SQLite's are not the directory's and are skipped.
    */
   directoryInventory(): DirectoryInventory {
     const names = (this.sql
-      .exec("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' AND name NOT LIKE '\\_cf\\_%' ESCAPE '\\' ORDER BY name")
-      .toArray() as Array<{ name: string }>).map((r) => r.name);
+      .exec("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' ORDER BY name")
+      .toArray() as Array<{ name: string }>).map((r) => r.name).filter((name) => !isRuntimeTable(name));
     const tables = names.map((table) => ({
       table,
       // The name is the schema's own, never input; quoted as an identifier all the same.
