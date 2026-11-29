@@ -1,6 +1,7 @@
 /**
- * The form and action primitives, drawn by Web Awesome. Same props as the ones in
- * `@substrat-run/ui`'s root export, so a view does not change with the renderer.
+ * The form and action primitives, drawn by Web Awesome. Three of them, `Button`,
+ * `IconButton` and `Switch`, also exist in plain React in `@substrat-run/ui`'s root export,
+ * for the apps that register no Web Awesome. The rest exist here only.
  *
  * React 18 sets a custom element's props as attributes, so three things recur here. A
  * boolean is `x || undefined`, since `false` would be written as a present attribute. A

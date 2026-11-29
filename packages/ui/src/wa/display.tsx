@@ -1,8 +1,15 @@
 /** The display primitives, drawn by Web Awesome. See `controls.tsx`. */
 import type { CSSProperties, ReactNode } from 'react';
 import type {} from '@substrat-run/elements/jsx';
-import type { BreadcrumbItem } from '../components';
 import { css } from './controls';
+
+export interface BreadcrumbItem {
+  label: string;
+  href?: string;
+  onClick?: () => void;
+  /** Mono for slugs. */
+  mono?: boolean;
+}
 
 export interface BadgeProps {
   status?: 'success' | 'warning' | 'danger' | 'info' | 'neutral' | 'brand';
