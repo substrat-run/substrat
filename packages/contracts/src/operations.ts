@@ -38,6 +38,7 @@ import {
   type EntityFields,
   type StampKind,
 } from './model.js';
+import type { McpImage } from './mcp-image.js';
 import { acceptsNull, baseDefOf } from './zod-read.js';
 
 // ---------------------------------------------------------------------------
@@ -52,6 +53,22 @@ type PathParams<S extends string> = S extends `${string}{${infer P}}${infer Rest
 type InputKeys<O> = O extends { input: infer I } ? (I extends z.ZodType ? keyof z.infer<I> & string : never) : never;
 
 type OutputKeys<O> = O extends { output: infer R } ? (R extends z.ZodType ? keyof z.infer<R> & string : never) : never;
+
+/**
+ * The OUTPUT fields that hold an image (`mcpImage`, optionally absent or null), which are
+ * the only ones `mcp.images` may name (#3459). None for a paged read: its answer is a page
+ * of entries, and the MCP mount lifts images from a single object only.
+ */
+type McpImageKeys<O> = O extends { paged: object }
+  ? never
+  : O extends { output: infer R }
+    ? R extends z.ZodType
+      ? {
+          [K in keyof z.infer<R>]-?: NonNullable<z.infer<R>[K]> extends McpImage ? K : never;
+        }[keyof z.infer<R>] &
+          string
+      : never
+    : never;
 
 /** Every `{var}` must name an input field, or the path type collapses. */
 type CheckedPath<O> = O extends { http: { path: infer P } }
@@ -647,10 +664,10 @@ type OperationShape<O, Entities, Engines, PermKey extends string> = {
    */
   readonly authored?: string;
   /**
-   * This operation's MCP rendering (#112) — the ONE knob, and it is optional.
+   * This operation's MCP rendering (#112) — optional.
    *
    * An operation that declares `http` is a tool, because `http` already says it faces
-   * the network; there is no `mcp: true`, and a new vertical writes nothing here. Two
+   * the network; there is no `mcp: true`, and a new vertical writes nothing here. Three
    * things a declaration cannot derive:
    *
    * - `false` — **never a tool, for anyone**. The recording and service operations a
@@ -662,8 +679,11 @@ type OperationShape<O, Entities, Engines, PermKey extends string> = {
    * - `description` — what the MODEL is told. `summary` is written for an API document
    *   ("The desk's settings") and answers "what is this", where tool selection needs
    *   "when would I reach for this". Say more only where the difference bites.
+   * - `images` — the output fields the tool answers as MCP image content (#3459), each
+   *   declared with `mcpImage`. The MCP mount sends them as image blocks, in this order,
+   *   ahead of the text block, which carries the rest of the output.
    */
-  readonly mcp?: false | { readonly description?: string };
+  readonly mcp?: false | { readonly description?: string; readonly images?: readonly McpImageKeys<O>[] };
   /**
    * This read returns a PAGE, not the whole table (#811, #129).
    *

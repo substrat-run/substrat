@@ -13,6 +13,7 @@
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { defineEntities } from '../src/model.js';
+import { mcpImage } from '../src/mcp-image.js';
 import {
   defineEngineRoutes,
   defineOperations,
@@ -871,4 +872,24 @@ describe('a join that takes the caller\'s own address (K-61)', () => {
   ])('leaves %s alone', (_label, name, input) => {
     expect(declared(name, input)).not.toThrow();
   });
+});
+
+// --- mcp.images: only an output field that holds an image (#3459) ------------
+const picture = z.object({ title: z.string(), picture: mcpImage, legend: mcpImage.nullable().optional() });
+ops({
+  'diagram/render': { summary: 's', permission: 'customer:manage', output: picture, mcp: { images: ['picture', 'legend'] } },
+});
+ops({
+  // @ts-expect-error 'title' is a string, not an image
+  'diagram/render': { summary: 's', permission: 'customer:manage', output: picture, mcp: { images: ['title'] } },
+});
+ops({
+  'diagram/list': {
+    summary: 's',
+    permission: 'customer:manage',
+    output: picture,
+    paged: { sortKey: 'title' },
+    // @ts-expect-error a page of entries has no image field of its own
+    mcp: { images: ['picture'] },
+  },
 });

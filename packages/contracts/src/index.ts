@@ -128,6 +128,7 @@ export * from './container-labels.js';
 export * from './seam.js';
 export * from './signals.js';
 export * from './mcp.js';
+export * from './mcp-image.js';
 export * from './auth-delivery.js';
 export * from './places.js';
 export * from './delegations.js';
