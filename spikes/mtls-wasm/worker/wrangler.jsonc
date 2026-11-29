@@ -1,6 +1,0 @@
-{
-  "name": "bankid-mtls-spike",
-  "main": "src/index.js",
-  "compatibility_date": "2026-10-01",
-  "observability": { "enabled": true }
-}

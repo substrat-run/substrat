@@ -1372,8 +1372,8 @@ isolation test suite and the 15-minute demo's failure moment:
    trust page, §7.8 commercial lessons).
 3. **Reconciliation invariant**: Tier 2 sums = Tier 1 balances on a seeded synthetic;
    runs continuously in staging.
-4. ~~**The agent loop as acceptance test**~~ **Retired (D-57).** Eight runs are kept in
-   `docs/acceptance/` as evidence — open question 15 was found by run 007 — but there is no
+4. ~~**The agent loop as acceptance test**~~ **Retired (D-57).** Eight runs were made — open
+   question 15 was found by run 007 — and their records left the tree with D-82. There is no
    standing obligation to run more, and `apps/builder/evals` covers the studio's generator
    rather than the unaided-agent claim. What remains mechanical: 1–3 above, plus
    `lint:permissions`, `lint:model`, `lint:api`, `lint:decisions`, boundary-lint and
@@ -1450,8 +1450,7 @@ translations are not).
     an engine version rollout across verticals, including engines licensed to strangers.
     Field evidence brackets the design space: Salesforce 2GP push upgrades (vendor executes
     centrally) vs Odoo/OCA OpenUpgrade (scripts mailed to the community, upgrades lag by a
-    year) — plan §7.8;
-    [platform-landscape drilldown](../research/platform-landscape-drilldown.md) §7.
+    year) — plan §7.8.
 13. **The escape hatches are designed but untested.** §5.2 and §7.3 promise that a scope
     which outgrows its execution domain *migrates to Shape B or splits* — and K-11's whole
     justification for banning cross-module FKs is that this keeps those moves "ops changes,
@@ -1798,7 +1797,7 @@ twelfth once a module's own tables were, #2068):
 1. **One subject per event.** The spine keys erasure on a single `subjectId`; a transcript
    naming a dozen people is keyed to one of them. *"I cannot do 'erase Jens Palmgren from
    everywhere' … That's a real Article 17 scenario. Don't promise it"*
-   ([agent-loop-008](../acceptance/agent-loop-008.md#L92-L99)).
+   (the agent's own verdict in agent-loop run 008).
 2. **An entity that declares no subject link is not reached.** A module's own table is
    reached when its entity declares `erasure` (K-46). One with `erasable` fields and no
    `erasure` is named in every receipt's `unreachedEntities` and warned on by `lint:model`,

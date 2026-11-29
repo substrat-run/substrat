@@ -8,8 +8,8 @@ description: The map of this directory. The prose is hand-written; the index bet
 
 **This directory answers *why*. [`apps/docs/`](../apps/docs) answers *what*.**
 
-`docs/` is where decisions are argued and recorded: the master plan, the kernel design, the
-RFCs behind them, and the research and acceptance runs that fed them. It is written for
+`docs/` is where decisions are argued and recorded: the master plan, the kernel design and the
+RFCs behind them. It is written for
 whoever has to change the platform, and it keeps the reasoning — including rejected
 alternatives — that a working system no longer shows.
 
@@ -48,9 +48,15 @@ kept in the target document alone.
 | a spec for an engine | [`engines/`](engines/) |
 | positioning, pricing, market | [`strategy/`](strategy/) |
 | a brief for a design tool or an agent | [`briefs/`](briefs/) — expect it to become `historical` once consumed |
-| a dated snapshot of the outside world | [`research/`](research/), `status: historical` |
-| ~~the result of an acceptance run~~ | the practice is retired (D-57); `acceptance/` is closed to new files |
+| a dated snapshot of the outside world | not here — put what it found, with links to its sources, in the proposal that needs it (D-82) |
+| a document about one demo | `demos/<name>/spec/` — not here |
+| what a spike found | `spikes/<name>/README.md`, naming the commit that holds the code. The code is not kept |
 | a page for someone *using* Substrat | `apps/docs/` — not here |
+
+**A record that nothing depends on leaves the tree** (D-82). This directory is for knowing what
+is decided, what is built and where the platform is going. A dated record no living document or
+code cites is deleted, and the history keeps it: `git log --diff-filter=D --name-only -- docs/`
+lists what left.
 
 Three rules carry the structure. The first two are held by `lint:docs`; the third is held
 by the author and the reviewer:
@@ -78,7 +84,7 @@ Every file carries frontmatter. `status` is one of:
 | `building` | agreed and in flight |
 | `built` | shipped; the document describes something that exists |
 | `superseded` | replaced — carries `superseded-by` |
-| `historical` | a dated record, never revised (research, acceptance, consumed briefs) |
+| `historical` | a dated record, never revised (a consumed brief, the concept of a removed demo) |
 
 There is deliberately **no `updated:` field**. Git knows when a file changed, and a
 hand-kept date is a field that exists only to go wrong — five of them were wrong when this
@@ -109,7 +115,7 @@ These are recorded rather than fixed, and are tracked in
 
 ## The decision log
 
-[`DECISIONS.md`](DECISIONS.md) is the whole log — <!-- DECISIONS:COUNT -->155 entries<!-- /DECISIONS:COUNT -->, both layers, oldest first —
+[`DECISIONS.md`](DECISIONS.md) is the whole log — <!-- DECISIONS:COUNT -->156 entries<!-- /DECISIONS:COUNT -->, both layers, oldest first —
 generated from [`decisions/`](decisions/), one file per decision. The tables in master plan
 §12 and kernel design §14 are generated from the same source and must not be hand-edited.
 
@@ -161,7 +167,6 @@ How the platform works **today** — present tense. A document here may not open
 | document | status | |
 |---|---|---|
 | [api-surface.md](architecture/api-surface.md) | `built` | Every vertical serves its own OpenAPI; Scalar renders it. |
-| [cms-content.md](architecture/cms-content.md) | `built` | Content types that compile to reviewed migrations. |
 | [connections.md](architecture/connections.md) | `built` | The integrations hub: connections, connectors, executor runtime. |
 | [console-data-source.md](architecture/console-data-source.md) | `building` | One query-first contract the console's views read; each source declares what it can answer. |
 | [control-plane.md](architecture/control-plane.md) | `built` | The shared platform layer N per-vertical deployments sit on. |
@@ -265,32 +270,6 @@ Handoffs with a short shelf life by design. They become `historical` once consum
 | [dashboard-control-plane-retirement.md](briefs/dashboard-control-plane-retirement.md) | `proposed` | Inventory of what the dashboard's own ControlPlaneDO holds, and the phased plan with rollback for moving it to the shared directory (#1343). Nothing here has been run. |
 | [dashboard-ui.md](briefs/dashboard-ui.md) | `historical` | Visual UI brief handed to a design tool. Consumed. |
 | [first-flow.md](briefs/first-flow.md) | `historical` | The first end-to-end flow. Milestone completed. |
-| [manyfold-ui.md](briefs/manyfold-ui.md) | `historical` | UI design brief for Manyfold. Consumed. |
 | [model-package-adoption.md](briefs/model-package-adoption.md) | `historical` | What an external adopter can generate from Substrat's model packages, and what it still cannot. Re-derived 2026-09-09. |
-
-### `research/`
-
-Dated snapshots of the outside world. Never revised.
-
-| document | status | |
-|---|---|---|
-| [fsm-vendor-feature-survey.md](research/fsm-vendor-feature-survey.md) | `historical` | Feature survey of the Nordic FSM market, surveyed 2026-07-13. |
-| [platform-landscape-drilldown.md](research/platform-landscape-drilldown.md) | `historical` | How platform incumbents handle extension, upgrades, tenancy. |
-| [support-desk-vendor-survey.md](research/support-desk-vendor-survey.md) | `historical` | Feature survey of the support-desk market (Zendesk, Freshdesk, Intercom, Help Scout), surveyed 2026-09-02. |
-
-### `acceptance/`
-
-Agent-loop run records. **Closed** — the practice is retired (D-57); the records stay because later work cites them.
-
-| document | status | |
-|---|---|---|
-| [agent-loop-001.md](acceptance/agent-loop-001.md) | `historical` | Agent-loop acceptance run 001. |
-| [agent-loop-002.md](acceptance/agent-loop-002.md) | `historical` | Agent-loop acceptance run 002. |
-| [agent-loop-003.md](acceptance/agent-loop-003.md) | `historical` | Agent-loop acceptance run 003. |
-| [agent-loop-004.md](acceptance/agent-loop-004.md) | `historical` | Agent-loop acceptance run 004. |
-| [agent-loop-005.md](acceptance/agent-loop-005.md) | `historical` | Agent-loop acceptance run 005. |
-| [agent-loop-006.md](acceptance/agent-loop-006.md) | `historical` | Agent-loop acceptance run 006. |
-| [agent-loop-007.md](acceptance/agent-loop-007.md) | `historical` | Agent-loop acceptance run 007. |
-| [agent-loop-008.md](acceptance/agent-loop-008.md) | `historical` | Agent-loop acceptance run 008. |
 
 <!-- INDEX:END -->

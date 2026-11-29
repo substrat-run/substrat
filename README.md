@@ -178,12 +178,7 @@ package references, and the weekly changelog. It is built from [`apps/docs`](app
   indexed in [`DECISIONS.md`](docs/DECISIONS.md).
 - [`docs/engines/`](docs/engines/) — one spec per engine.
 - [`docs/rfc/`](docs/rfc/) — proposals not yet agreed; [`docs/strategy/`](docs/strategy/)
-  — positioning, pricing, candidate verticals; [`docs/research/`](docs/research/) — dated
-  snapshots of the outside world, including the
-  [platform landscape](docs/research/platform-landscape-drilldown.md) that explains why
-  Substrat is a kernel and not an Odoo-class platform.
-- [`docs/acceptance/`](docs/acceptance/) — the "can an agent build a vertical unaided?"
-  runs, retired as a practice (decision 57) and kept as evidence.
+  — positioning, pricing, candidate verticals.
 
 ## Licensing
 

@@ -1,5 +1,10 @@
 # Findings: a client certificate presented from a Worker
 
+> **Only the findings are kept here.** The experiment code was removed from the tree on
+> 2026-11-29. It is in the history at commit `bd174c58e`, under `spikes/mtls-wasm/`, and every file
+> name below refers to that commit. What the social relay ships is
+> `apps/social-relay/mtls-wasm/`, built by `tools/mtls-wasm-emit.mjs`.
+
 Run locally on macOS, 29 October 2026, in `wrangler dev` (local workerd, wrangler from this
 repo's lockfile), against BankID's test API (`appapi2.test.bankid.com`) with BankID's published
 test certificate, `FPTestcert5_20240610.p12` (passphrase `qwerty123`). No Cloudflare account and

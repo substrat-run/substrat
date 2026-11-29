@@ -1,5 +1,11 @@
 # Findings: where a live assistant thread runs
 
+> **Only the findings are kept here.** The experiment code was removed from the tree on
+> 2026-11-29. It is in the history at commit `bd174c58e`, under `spikes/assistant-thread/`, and every file
+> name below refers to that commit. Evidence for [the assistant RFC](../../docs/rfc/assistant.md)
+> §5.3 and §16 Q2 ([#2283](https://github.com/substrat-run/substrat/issues/2283)): where a live assistant thread runs,
+> in the request that started it (A) or in a Durable Object per thread (B).
+
 Run locally on macOS, 14 to 15 October 2026. `node run.mjs` (miniflare 4.20260730.0, workerd,
 Node 22) has 41 assertions, and 43 with `SLOW=1`; the run history, corrected, is below. `node bundle.mjs`
 (esbuild 0.25.10, Lit 3.3.1) measured the element. No Cloudflare account, no deploy, no real

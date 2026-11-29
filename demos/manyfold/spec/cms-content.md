@@ -1,19 +1,13 @@
----
-status: built
-layer: plan
-description: Content types that compile to reviewed migrations.
----
-
 # Manyfold — content types that compile to reviewed migrations
 
 Status: **built** — `demos/manyfold` ships content types as reviewed migrations
 
 > **Relationship to canon.** This proposes; it doesn't decide. It sits on rails that already
-> exist: [generated-verticals](../strategy/generated-verticals.md) (authored `migrations` reach prod only
-> through CI admission), [builder-plane](./builder/plane.md) (tenant-owned verticals; prod
-> promotion is a human staff gate), [engine-protocol](../engines/protocol.md) (version-pinned
+> exist: [generated-verticals](../../../docs/strategy/generated-verticals.md) (authored `migrations` reach prod only
+> through CI admission), [builder-plane](../../../docs/architecture/builder/plane.md) (tenant-owned verticals; prod
+> promotion is a human staff gate), [engine-protocol](../../../docs/engines/protocol.md) (version-pinned
 > templates, freeze→immutable, opaque content the engine only hashes), and
-> [self-serve-deploy](self-serve-deploy.md) (the push seam + channels). It reuses those rather
+> [self-serve-deploy](../../../docs/architecture/self-serve-deploy.md) (the push seam + channels). It reuses those rather
 > than inventing a schema mechanism. The demo vertical is **Manyfold** — a generic multi-scope
 > content platform (model anything; connected, typed content types). "Many" is the thesis: one
 > tenant, many sites, **each site a scope**. The niche lives only in the seed *world* (an agency,
@@ -137,7 +131,7 @@ changes, and Substrat's append-only personality (protocol's version-pinned templ
    step copying `ct_post_v2 → ct_post_v3` with the transform.
 2. Applied **lazily per scope**: each site's DO, on next open, runs pending migrations inside
    its serialization domain (the `IdentityDO` already initializes this way in
-   [identity-do.ts](../../packages/vertical-auth/src/identity-do.ts)). New entries write v3;
+   [identity-do.ts](../../../packages/vertical-auth/src/identity-do.ts)). New entries write v3;
    existing entries are backfilled; the spine's `type_version` cuts over per entry.
 3. **Cost, stated honestly:** backfill *moves data*, per scope, on every structural change —
    including additive ones the document store would do for free. This is the price of native
@@ -193,7 +187,7 @@ which is exactly what builder-plane already models.
    un-migrated indefinitely; do we need an eager fan-out for a type retype, and who drives it?
 3. **Cross-type references.** `assetRef`/entity references across types — resolved at delivery by
    join (native, fast) vs. by a second fetch. Affects whether GraphQL ever earns its place.
-4. **Multi-scope roles in the catalog.** The current [catalog](../../apps/dashboard/src/catalog.ts)
+4. **Multi-scope roles in the catalog.** The current [catalog](../../../apps/dashboard/src/catalog.ts)
    hands the owner a flat per-principal grant in one scope; Manyfold wants Meridian's per-scope
    `assignScopeRole` + invites replicated per site. Confirm that is a vertical concern, not a
    catalog change.

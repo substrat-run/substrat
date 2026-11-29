@@ -902,8 +902,7 @@ Numbers are **targets to validate in the spike, not measurements.**
 - A bundle budget for the element, set from §5.5's measurements (it loads lazily and does not
   delay the host app's first paint).
 
-**How it is checked.** A scripted acceptance run (as `docs/acceptance/` does for other
-features) covering: a flaky network, a very long thread, a screen reader, a phone, a denied
+**How it is checked.** A scripted acceptance run covering: a flaky network, a very long thread, a screen reader, a phone, a denied
 permission, an injected instruction, a budget cut-off, a handoff and a return. The run is
 repeated for each new consumer.
 
