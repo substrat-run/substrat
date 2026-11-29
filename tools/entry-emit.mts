@@ -22,7 +22,8 @@
  *     "ownerRole": "admin",
  *     "join": "todo/join",
  *     "world": "src/world.ts",
- *     "document": "src/api.ts"
+ *     "document": "src/api.ts",
+ *     "routes": "src/export-routes.ts"
  *   },
  *   "runtimeNeeds": { "entry": "src/worker.generated.ts", … }
  * }
@@ -58,6 +59,7 @@ interface EntryDeclaration {
   world?: string;
   document?: string;
   attachments?: boolean;
+  routes?: string;
 }
 
 interface Pkg {
@@ -186,6 +188,16 @@ for (const { rel, dir, pkg, decl } of opted) {
     const mod = await load(rel, dir, `substrat.entry.${field}`, file);
     if (!(name in mod)) cannot(`${rel}: substrat.entry.${field} names ${file}, which exports no ${name}`);
   }
+  // The vertical's own routes (#3523): a module the entry imports, so it must hold the export the
+  // entry calls. Its signature is the compiler's to judge, against the `Env` and `EntryRoutes` the
+  // entry exports; this only refuses a name that would fail at import.
+  if (decl.routes !== undefined) {
+    if (decl.routes === out) cannot(`${rel}: substrat.entry.routes names the emitted entry itself; name the module of the vertical's own routes`);
+    const mod = await load(rel, dir, 'substrat.entry.routes', decl.routes);
+    if (typeof mod.mountRoutes !== 'function') {
+      cannot(`${rel}: substrat.entry.routes names ${decl.routes}, which exports no mountRoutes function`);
+    }
+  }
 
   let content: string;
   try {
@@ -200,6 +212,7 @@ for (const { rel, dir, pkg, decl } of opted) {
       ...(decl.world !== undefined ? { world: specifierFor(out, decl.world) } : {}),
       ...(decl.document !== undefined ? { document: specifierFor(out, decl.document) } : {}),
       ...(decl.attachments ? { attachments: true } : {}),
+      ...(decl.routes !== undefined ? { routes: specifierFor(out, decl.routes) } : {}),
     });
   } catch (err) {
     if (err instanceof EntryEmitError) cannot(`${rel}: ${err.message}`);

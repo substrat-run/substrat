@@ -16,7 +16,8 @@ vertical's migrations, client and surface, and under the rules for generated fil
 `renderClient`. The repo entry point is `tools/entry-emit.mts`, run as `pnpm lint:entry`, and CI
 runs it with `--check`. A vertical opts in with `substrat.entry` in its `package.json`, and points
 `runtimeNeeds.entry` at the file it writes. `demos/todo` is the first, with
-`src/worker.generated.ts`. Every other vertical, and the scaffold template, still has a hand-written
+`src/worker.generated.ts`, and serves one route of its own through it (a list as a Markdown file,
+below). Every other vertical, and the scaffold template, still has a hand-written
 `src/worker.ts`.
 
 The gates that read an entry read the declared one: boundary-lint's R10 (which `substrat push` runs),
@@ -40,7 +41,8 @@ platform's version. The generated entry is the vertical's, at the version it pin
     "ownerRole": "admin",
     "join": "todo/join",
     "world": "src/world.ts",
-    "document": "src/api.ts"
+    "document": "src/api.ts",
+    "routes": "src/export-routes.ts"
   },
   "runtimeNeeds": { "entry": "src/worker.generated.ts", "stores": [ … ] }
 }
@@ -55,11 +57,52 @@ platform's version. The generated entry is the vertical's, at the version it pin
 - `document` (optional): the module exporting `API_DOCUMENT`, served at `/openapi.json` and
   rendered at `/api/docs`.
 - `attachments` (optional, `true`): the door serves and removes files at `/api/attachments/:id`.
+- `routes` (optional): the module exporting `mountRoutes`, the vertical's HTTP routes of its own
+  (below).
 
 The provision module is the one `substrat.permissions` names. It must export `MODULES`, `ROLES` and
 `permissions`, and may export `envSpec`. The tool loads it and the model, and refuses a declaration
 that does not match them: an owner role no role defines, a join operation that is not declared or
-whose input is not `{ displayName }`, a `world` or `document` module without the export.
+whose input is not `{ displayName }`, a `world`, `document` or `routes` module without the export.
+
+## Routes of a vertical's own
+
+A declared operation answers JSON in the shape its `output` declares, and the client and the
+OpenAPI document are generated from that. A route that answers something else (a file to download,
+a page, a webhook that reads its raw body) is declared as a module of the vertical's own, which the
+entry mounts (#3523, RFC `one-model-for-shipped-code.md` §5.3):
+
+```ts
+import type { Hono } from 'hono';
+import type { EntryRoutes, Env } from './worker.generated.js';
+
+export function mountRoutes(app: Hono<{ Bindings: Env }>, { door, stub, nodeFor }: EntryRoutes): void {
+  app.get('/api/lists/:listId/export.md', async (c) => {
+    const scope = await stub(c); // the signed-in caller's, 401 for nobody
+    …
+  });
+}
+```
+
+- **Where it is mounted.** After `invocationLog` and `door.mount`, before the declared operations,
+  the platform's `/internal/*` contract and the catch-alls. So every route is logged, `/api/auth/*`
+  and `/api/me` stay the door's, and an unknown path still gets the 404 problem. A route on a
+  declared operation's method and path would shadow it, so do not write one.
+- **What it is handed.** `door` (the caller's scope, files and settings, and a call to another app
+  as them), `stub` (the caller's scope stub, flagged as the declared operations' are) and `nodeFor`
+  (the routed tenant and scope, from the router's verified assertion). Not the host: a route acts
+  as the person signed in, through the same checks an operation runs, never as the platform.
+- **How it is typed.** With `routes` declared, the entry exports the types `Env` and `EntryRoutes`,
+  and the module's signature is written against them, so a mismatch is a compile error at the
+  entry's call. The module imports a type from the entry and the entry imports the module, which
+  is fine for types. It also means the module compiles with the entry (`tsconfig.worker.json`), not
+  in the node program, so keep its logic in a plain module beside it that a node test can drive.
+  `demos/todo/src/export-routes.ts` mounts the route, `src/list-export.ts` walks the pages and
+  `test/list-export.test.ts` tests the walk.
+- **What it is not.** A declared route is in neither `openapi.json` nor the generated client, and
+  no gate reads what it does: the model does not describe it. Keep one only when an operation
+  cannot say what it answers. The tool refuses a module without a `mountRoutes` function; the
+  compiler judges the rest.
 
 ## What a hand-written entry does today
 
@@ -88,7 +131,7 @@ the first version of the renderer emits it. The rest are follow-ups.
 | Answer any other `/internal/*` with 501, never a 200 fallback | meridian, ticket0 | yes |
 | Unknown `/api/*` as a problem document | template, manyfold, meridian | yes |
 | The SPA: inlined into the worker (`serveAsset`) or native assets with `runWorkerFirst` | manyfold, meridian (inlined), ticket0 (native) | no: native assets need nothing from the entry; the inlined form is a follow-up |
-| Routes of the vertical's own outside its operations (manyfold's `/api/sites`, ticket0's widget, inbound mail, sign-up pages, replies) | manyfold, ticket0 | no: a declared HTTP route of the vertical's own (RFC §5.3) is the follow-up |
+| Routes of the vertical's own outside its operations (manyfold's `/api/sites`, ticket0's widget, inbound mail, sign-up pages, replies) | manyfold, ticket0 | yes, with `routes` (todo's list export); manyfold and ticket0 declare theirs when they move (#3524) |
 | Service principals minted at provision and kept in the identity directory | ticket0 | no |
 | A connector the vertical declares (`declareScriveConnector`), model host and attribution, mail transport | meridian, ticket0 | no |
 | Background work kept alive with `executionCtx.waitUntil` | ticket0 | no |

@@ -68,9 +68,29 @@ describe('renderEntry', () => {
     );
   });
 
+  it('mounts declared routes behind the door and ahead of the operations, and exports what they are typed against', () => {
+    const plain = renderEntry(BASE);
+    expect(plain).not.toMatch(/mountRoutes|EntryRoutes|export interface Env/);
+    const out = renderEntry({ ...BASE, routes: './export-routes.js' });
+    expect(out).toContain("import { mountRoutes } from './export-routes.js';");
+    expect(out).toContain('export interface Env {');
+    expect(out).toContain('export interface EntryRoutes {\n  /**');
+    const order = [
+      'door.mount(app);',
+      'mountRoutes(app, { door, stub, nodeFor });',
+      'mountOperations(app, todoOperations, stub);',
+      "app.all('/internal/*'",
+      "app.all('*'",
+    ].map((s) => out.indexOf(s));
+    expect(order.every((at) => at >= 0)).toBe(true);
+    expect([...order].sort((a, b) => a - b)).toEqual(order);
+  });
+
   it.each<[string, Partial<EntryConfig>, RegExp]>([
     ['a package specifier', { provision: '@acme/provision' }, /provision: .* relative import ending in \.js/],
     ['a .ts specifier', { world: './world.ts' }, /world: .* relative import/],
+    ['a routes module outside the vertical', { routes: 'routes.js' }, /routes: .* relative import/],
+    ['an operations bag named mountRoutes', { operations: [{ from: './a.js', names: ['mountRoutes'] }] }, /"mountRoutes" is a name/],
     ['no operations', { operations: [] }, /operations: name at least one/],
     ['a name the entry binds', { operations: [{ from: './a.js', names: ['app'] }] }, /"app" is a name the entry binds/],
     ['a name twice', { operations: [{ from: './a.js', names: ['x'] }, { from: './b.js', names: ['x'] }] }, /"x" is named twice/],

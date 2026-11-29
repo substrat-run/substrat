@@ -60,7 +60,8 @@
       "ownerRole": "admin",
       "join": "todo/join",
       "world": "src/world.ts",
-      "document": "src/api.ts"
+      "document": "src/api.ts",
+      "routes": "src/export-routes.ts"
     },
     "runtimeNeeds": {
       "entry": "src/worker.generated.ts",
