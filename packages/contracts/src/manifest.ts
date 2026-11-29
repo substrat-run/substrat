@@ -60,6 +60,38 @@ export const eventTypeRef = z.object({
 export type EventTypeRef = z.infer<typeof eventTypeRef>;
 
 /**
+ * The sender's half of delivery policy for one emitted type (K-74, rfc/broker-and-tenant-isolation.md
+ * §4.5–§4.6, #3488). Every field optional, and the whole declaration too: an undeclared type is
+ * unordered, lives until the broker's own bounds, and may be repeated, which is what every message
+ * was before the declaration existed.
+ *
+ * - `key` names the ordering lane. `'entity'` is the event's own entity, as `<type>:<id>`; `{ field }`
+ *   is a top-level field of the payload, read as text. A receiver whose subscription asks for order
+ *   gets the messages of one key one at a time, in commit order; every other receiver ignores it. A
+ *   key is an id, never a person's data: it is kept beside the message and no erasure rewrites it,
+ *   so `manifestOperations` refuses a field that is the event's subject.
+ * - `ttl` is how long a message is worth delivering, from its commit. One a receiver has not taken
+ *   by then goes to that receiver's dead letter, and is not resent from there.
+ * - `repeatSafe: false` says a second delivery of one message is not harmless outside the platform.
+ *   It travels with the message, so a receiver reaching the internet and the dead-letter view can
+ *   read it. Inside the platform a repeat is dropped by message id either way.
+ */
+export const senderDelivery = z
+  .object({
+    key: z.union([z.literal('entity'), z.object({ field: z.string().min(1) }).strict()]).optional(),
+    ttl: z.object({ minutes: z.number().int().positive() }).strict().optional(),
+    repeatSafe: z.boolean().optional(),
+  })
+  .strict();
+export type SenderDelivery = z.infer<typeof senderDelivery>;
+
+/** An event type this module emits, and the sender's delivery declaration for it (#3488). */
+export const emittedEventRef = eventTypeRef.extend({
+  delivery: senderDelivery.optional(),
+});
+export type EmittedEventRef = z.infer<typeof emittedEventRef>;
+
+/**
  * An event type this module consumes (#1705). Without `from` it means what `consumes` always
  * meant: an event emitted IN THIS SCOPE, delivered by the in-scope dispatch.
  *
@@ -443,7 +475,9 @@ export const moduleManifest = z.object({
   kernelContract: z.string().min(1), // semver range of the kernel API it targets
   permissions: z.array(permissionDeclaration),
   events: z.object({
-    emits: z.array(eventTypeRef),
+    // #3488: each entry may carry the sender's `delivery` (ordering key, time to live, repeat-safe).
+    // Optional and additive (D-28): every earlier manifest parses unchanged and declares none.
+    emits: z.array(emittedEventRef),
     // Star topology: in-scope consumes name TYPES, never sibling modules (D-19). A `from`
     // entry names a VERTICAL, not a module: another team's deployed code, reached only
     // through what it chose to export (#1705).

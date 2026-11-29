@@ -1,0 +1,172 @@
+{
+  "asyncapi": "3.0.0",
+  "info": {
+    "title": "@substrat-run/dashboard events",
+    "version": "0.0.1",
+    "description": "The events this vertical sends and receives, and the delivery policy each travels under (K-74). Delivery is effectively once inside the platform (a repeat is dropped by message id at every hop) and at least once toward the internet, with an Idempotency-Key the kernel sets."
+  },
+  "defaultContentType": "application/json",
+  "channels": {
+    "invites.accepted": {
+      "address": "invites.accepted",
+      "messages": {
+        "invites.accepted.v1": {
+          "name": "invites.accepted",
+          "contentType": "application/json",
+          "x-substrat-schema-version": 1
+        }
+      }
+    },
+    "invites.revoked": {
+      "address": "invites.revoked",
+      "messages": {
+        "invites.revoked.v1": {
+          "name": "invites.revoked",
+          "contentType": "application/json",
+          "x-substrat-schema-version": 1
+        }
+      }
+    },
+    "invites.sent": {
+      "address": "invites.sent",
+      "messages": {
+        "invites.sent.v1": {
+          "name": "invites.sent",
+          "contentType": "application/json",
+          "x-substrat-schema-version": 1
+        }
+      }
+    },
+    "member.add-requested": {
+      "address": "member.add-requested",
+      "messages": {
+        "member.add-requested.v1": {
+          "name": "member.add-requested",
+          "contentType": "application/json",
+          "x-substrat-schema-version": 1
+        }
+      }
+    },
+    "member.remove-requested": {
+      "address": "member.remove-requested",
+      "messages": {
+        "member.remove-requested.v1": {
+          "name": "member.remove-requested",
+          "contentType": "application/json",
+          "x-substrat-schema-version": 1
+        }
+      }
+    }
+  },
+  "operations": {
+    "substrat-run.dashboard.send.member.remove-requested": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/member.remove-requested"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/member.remove-requested/messages/member.remove-requested.v1"
+        }
+      ],
+      "x-substrat-module": "@substrat-run/dashboard",
+      "x-substrat-delivery": {
+        "key": null,
+        "ttlMinutes": null,
+        "repeatSafe": true
+      }
+    },
+    "substrat-run.engine-invites.send.invites.accepted": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/invites.accepted"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/invites.accepted/messages/invites.accepted.v1"
+        }
+      ],
+      "x-substrat-module": "@substrat-run/engine-invites",
+      "x-substrat-delivery": {
+        "key": null,
+        "ttlMinutes": null,
+        "repeatSafe": true
+      }
+    },
+    "substrat-run.engine-invites.send.invites.revoked": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/invites.revoked"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/invites.revoked/messages/invites.revoked.v1"
+        }
+      ],
+      "x-substrat-module": "@substrat-run/engine-invites",
+      "x-substrat-delivery": {
+        "key": null,
+        "ttlMinutes": null,
+        "repeatSafe": true
+      }
+    },
+    "substrat-run.engine-invites.send.invites.sent": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/invites.sent"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/invites.sent/messages/invites.sent.v1"
+        }
+      ],
+      "x-substrat-module": "@substrat-run/engine-invites",
+      "x-substrat-delivery": {
+        "key": null,
+        "ttlMinutes": null,
+        "repeatSafe": true
+      }
+    },
+    "substrat-run.engine-invites.send.member.add-requested": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/member.add-requested"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/member.add-requested/messages/member.add-requested.v1"
+        }
+      ],
+      "x-substrat-module": "@substrat-run/engine-invites",
+      "x-substrat-delivery": {
+        "key": null,
+        "ttlMinutes": null,
+        "repeatSafe": true
+      }
+    }
+  },
+  "x-substrat-platform": {
+    "receiver": {
+      "attempts": 8,
+      "backoff": {
+        "initialMs": 1000,
+        "multiplier": 4,
+        "maxMs": 600000
+      },
+      "jitter": 0.2,
+      "ordered": false
+    },
+    "timing": {
+      "pauseAfterFailures": 5,
+      "pauseMs": 30000,
+      "maxPauseMs": 600000,
+      "slowDownMs": 5000,
+      "maxSlowDownMs": 3600000,
+      "deadLetterRetentionMs": 1209600000,
+      "deliveredRetentionMs": 86400000,
+      "heldRetentionMs": 604800000
+    },
+    "retries": "a 5xx, a 408, a timeout or a network error is retried; any other 4xx or a schema error fails at once; a 429 or Retry-After slows down",
+    "ttl": "a delivery not taken within its time to live goes to dead letter and is not resent"
+  }
+}

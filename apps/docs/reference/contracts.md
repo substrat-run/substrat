@@ -242,8 +242,13 @@ input?, permissions }` the platform sweep runs on every live scope under a syste
 and `freshness` (`freshnessSpec[]` — freshness expectations: `{ eventType, within: { hours } }`,
 hours by design; the `eventType` must be in the module's own `events.emits ∪ consumes`, or
 `moduleManifest.parse` refuses it, since an expectation on a type that can never arrive would
-read as permanently stale). Field-by-field walkthrough in
-[Modules & the manifest](/concepts/modules).
+read as permanently stale). Each `events.emits` entry may carry the sender's `delivery`
+(`senderDelivery`, K-74): `key` (`'entity'`, the event's own entity, or `{ field }`, a top-level
+payload field) names the ordering lane a receiver that asks for order is held to, `ttl: { minutes }`
+is how long the message is worth delivering after its commit (past it, a delivery goes to dead letter
+and is not resent), and `repeatSafe: false` says a second delivery is not harmless outside the
+platform. Each vertical's `asyncapi.json` states them, re-emitted by `pnpm lint:asyncapi --check`.
+Field-by-field walkthrough in [Modules & the manifest](/concepts/modules).
 
 `checkSubject` — who a permission check is *about*: `{ kind: 'principal' | 'connection'
 | 'system', id }`. `systemGrant` grants a permission to a module's system principal
@@ -451,7 +456,8 @@ compiler checks the joins between them. Full walkthrough in
 |---|---|
 | `defineEntities` | declares entities — `table`, `fields`, `parents`, `key`, `erasable`, `outsideText`, `erasure`. `parents` is checked against the map's own keys; `key`, `erasable` and `outsideText` against each entity's own fields, and neither of the last two may ride an event payload |
 | `defineOperations(entities, permissions, engines?)` | declares operations against those entities, a declared permission set, and any composed engine registries |
-| `manifestOperations(ops, { permissions, checksDeclaredElsewhere?, consumes? })` | the operation half of the manifest — descriptions supplied, the permission key set and `events.emits` derived; a key checked but owned by a composed engine is listed under `checksDeclaredElsewhere` with its owner, and both an undescribed key and a stale exemption are load errors |
+| `manifestOperations(ops, { permissions, checksDeclaredElsewhere?, consumes?, delivery? })` | the operation half of the manifest — descriptions supplied, the permission key set and `events.emits` derived; a key checked but owned by a composed engine is listed under `checksDeclaredElsewhere` with its owner, and both an undescribed key and a stale exemption are load errors. `delivery` is the sender's declaration per emitted type, merged by `deliveryDeclaredBy` |
+| `deliveryDeclaredBy(ops, delivery)` | `events.emits` with each declared type's `delivery`; refuses a type no operation emits, a `{ field }` key some emitter's payload lacks, and a key that is the event's subject (a key is kept where no erasure rewrites it) |
 | `manifestEntities(entities, refs)` | composes the entity-referencing manifest fragments; derives `entityRelations` from each entity's `parents` |
 | `permissionsUsedBy` · `eventsEmittedBy` | derive the manifest's `permissions` and `events.emits` from the operations |
 | `operationInputsOf(ops)` | the `inputs` map a registration's `operations` carries — every operation's declared input schema, which the **host** parses on every path in before the guards and the handler. A module gets it from `operationsFor` in the kernel rather than calling it |

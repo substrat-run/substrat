@@ -8,8 +8,9 @@
  * doubled is exactly that difference. The fixture owns what differs — how the broker is made to
  * refuse, and how a retry or a delivery pass is run — and the suite only says what must hold.
  *
- * The fixture's host runs `contractTestBareOps` (`test/emit-event`, `platform/request`), with a
- * receiver that records what it is given.
+ * The fixture's host runs `contractTestBareOps` (`test/emit-event`, `platform/request`) and registers
+ * `orderedSenderMod` (#3488, `ordered/place`, keyed on `orderId`), with a receiver that records what it
+ * is given and whose subscription asks for order.
  *
  * #3484 adds subject erasure: a scope's `shredSubject` reaches every copy its broker holds (delivered,
  * retrying, an intent carrying the event), a handoff read before the erasure and arriving after it is
@@ -68,6 +69,7 @@ export function deliveryBrokerContractSuite(adapterName: string, makeFixture: ()
       fixture = await makeFixture();
       host = fixture.host;
       await host.admin.createTenant(staff, { id: t1, slug: 'broker-tenant', name: 'Broker Tenant' });
+      await host.admin.grantEntitlement(staff, t1, 'ordered-sender');
     });
 
     afterAll(async () => {
@@ -149,6 +151,22 @@ export function deliveryBrokerContractSuite(adapterName: string, makeFixture: ()
       expect(got).toHaveLength(60);
       expect(new Set(got).size).toBe(60);
       expect(of(s).every((m) => m.kind === 'event')).toBe(true);
+    });
+
+    it("delivers one declared key's messages in commit order past a failed head, and another key beside them (#3488)", async () => {
+      const s = await freshScope();
+      const stub = await host.getScope(alice, t1, s);
+      fixture.failDeliveries(1);
+      for (const orderId of ['o-1', 'o-1', 'o-2']) await stub.invoke('ordered/place', { orderId });
+      await fixture.deliverDue(t1);
+      // The first o-1 failed, so the second waits behind it at this receiver; o-2 is its own lane.
+      expect(of(s).map((m) => m.key)).toEqual(['o-2']);
+
+      await fixture.deliverDue(t1);
+      const got = of(s);
+      expect(got.map((m) => m.key)).toEqual(['o-2', 'o-1', 'o-1']);
+      const o1 = got.filter((m) => m.key === 'o-1').map((m) => m.id);
+      expect(o1).toEqual([...o1].sort());
     });
 
     describe('subject erasure (#3484)', () => {

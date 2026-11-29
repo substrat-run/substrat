@@ -22,6 +22,7 @@ import {
   causedByMod,
   contractTestModules,
   contractTestBareOps,
+  orderedSenderMod,
   crmExportMod,
   freshnessMod,
   liveMod,
@@ -445,7 +446,8 @@ export const deliveryBrokerTest = (): DeliveryBrokerTestState =>
     rejections: 0,
   });
 const TestDeliveryBrokerBase = defineDeliveryBrokerDO({
-  policy: { backoff: { initialMs: 0 }, jitter: 0 },
+  // In order per the sender's key (#3488): the suite's `orderedSenderMod` declares one.
+  policy: { backoff: { initialMs: 0 }, jitter: 0, ordered: true },
   receiver: () => ({
     async deliver(m) {
       const state = deliveryBrokerTest();
@@ -570,7 +572,7 @@ export class RelayReceiverBrokerDO extends RelayReceiverBrokerBase {
 }
 /** The app slug the broker scopes hand off under. */
 export const DELIVERY_BROKER_APP = 'broker-vertical';
-const BrokerScopeBase = defineScopeDO([], contractTestBareOps);
+const BrokerScopeBase = defineScopeDO([orderedSenderMod], contractTestBareOps);
 /** Scopes with the broker bound, as an app's script binds `SUBSTRAT_DELIVERY_BROKER`. */
 export class BrokerScopeDO extends BrokerScopeBase {
   constructor(ctx: DurableObjectState, env: ScopeDoEnv & { TEST_DELIVERY_BROKER: DurableObjectNamespace; HOLDING_DELIVERY_BROKER: DurableObjectNamespace }) {

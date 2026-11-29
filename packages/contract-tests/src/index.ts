@@ -192,6 +192,7 @@ export {
   jobsMod,
   testMod,
   freshnessMod,
+  orderedSenderMod,
   searchMod,
   searchModManifest,
   listDeclaredOps,

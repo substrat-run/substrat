@@ -25,6 +25,7 @@
  * holds what it accepted, bounded by `BROKER_HELD_RETENTION_MS`. Which receivers a message is owed is
  * the mode its handoff named (A5, `broker-shadow.ts`): the recorder alone in shadow. Its tables are `broker-schema.ts`.
  */
+import type { SenderDelivery } from '@substrat-run/contracts';
 import { migrateBrokerStore } from './broker-schema.js';
 import {
   addBrokerCounts,
@@ -78,6 +79,18 @@ export interface BrokerMessage {
    * with one key are delivered one at a time, in id order. Absent: unordered everywhere.
    */
   key?: string;
+  /**
+   * #3488: epoch ms the sender's time to live ends, counted from the commit. A receiver that has not
+   * taken it by then never gets it: its delivery goes to dead letter, and is not resent. Absent: the
+   * message lives until the broker's own bounds.
+   */
+  expiresAt?: number;
+  /**
+   * #3488: `false` when the sender declared that a second delivery is not harmless outside the
+   * platform. Absent: a repeat is safe. Carried for the receiver and the dead-letter view; inside the
+   * platform a repeat is dropped by id either way.
+   */
+  repeatSafe?: boolean;
   /**
    * #3474: the W3C trace id (#3386) of the request whose commit handed the message off, when the
    * handoff ran inside it and the row is that invocation's own. Absent on a retried handoff for an
@@ -168,6 +181,56 @@ export function handoffQueries(
   ];
 }
 
+/**
+ * #3488: the sender's delivery declaration of every type a scope's modules emit, as its handoff reads
+ * them. Built once from the registered manifests (`senderDeliveryOf`).
+ */
+export type SenderDeliveryIndex = ReadonlyMap<string, SenderDelivery>;
+
+/**
+ * The declarations the registered modules make, by type. Two modules declaring one type differently
+ * are refused, at registration: there is one sender's answer per message type.
+ */
+export function senderDeliveryOf(
+  manifests: readonly { id: string; events: { emits: readonly { type: string; delivery?: SenderDelivery }[] } }[],
+): SenderDeliveryIndex {
+  const out = new Map<string, SenderDelivery>();
+  const by = new Map<string, string>();
+  for (const m of manifests) {
+    for (const e of m.events.emits) {
+      if (!e.delivery) continue;
+      const seen = out.get(e.type);
+      if (seen && JSON.stringify(seen) !== JSON.stringify(e.delivery)) {
+        throw new Error(
+          `senderDeliveryOf: '${e.type}' is declared with two deliveries, by ${by.get(e.type)} and ${m.id} — one type has one sender's answer`,
+        );
+      }
+      out.set(e.type, e.delivery);
+      by.set(e.type, m.id);
+    }
+  }
+  return out;
+}
+
+/** The ordering key one outbox row carries under its type's declaration, or null for none. */
+function keyOf(row: Record<string, unknown>, delivery: SenderDelivery): string | null {
+  const key = delivery.key;
+  if (key === undefined) return null;
+  if (key === 'entity') {
+    return typeof row.entity_type === 'string' && typeof row.entity_id === 'string' ? `${row.entity_type}:${row.entity_id}` : null;
+  }
+  // An erased payload is null: that message is unordered, as one with no key.
+  if (typeof row.payload !== 'string') return null;
+  let payload: unknown;
+  try {
+    payload = JSON.parse(row.payload);
+  } catch {
+    return null;
+  }
+  const v = payload !== null && typeof payload === 'object' ? (payload as Record<string, unknown>)[key.field] : undefined;
+  return typeof v === 'string' && v !== '' ? v : typeof v === 'number' && Number.isFinite(v) ? String(v) : null;
+}
+
 /** A handoff read's rows, as the messages they become. */
 export function messagesOf(
   kind: BrokerMessageKind,
@@ -179,10 +242,20 @@ export function messagesOf(
    * message is never stamped with a trace it was not committed under.
    */
   commit?: { invocationId: string | null; traceId: string | null },
+  /**
+   * #3488: the sender's declarations by type. An event's declaration sets its key, its time to live
+   * and whether a repeat is safe; an intent has none (the platform authors its kinds).
+   */
+  senders?: SenderDeliveryIndex,
 ): BrokerMessage[] {
   return rows.map((row) => {
     const invocation = typeof row.invocation_id === 'string' && row.invocation_id !== '' ? row.invocation_id : null;
     const traced = commit?.traceId && invocation !== null && invocation === commit.invocationId ? commit.traceId : null;
+    const committedAt = String(kind === 'event' ? row.occurred_at : row.requested_at);
+    const delivery = kind === 'event' ? senders?.get(String(row.type)) : undefined;
+    const key = delivery ? keyOf(row, delivery) : null;
+    const committedMs = Date.parse(committedAt);
+    const expiresAt = delivery?.ttl && Number.isFinite(committedMs) ? committedMs + delivery.ttl.minutes * 60_000 : null;
     return {
       id: String(row.id),
       kind,
@@ -190,7 +263,10 @@ export function messagesOf(
       scopeId: ids.scopeId,
       type: String(kind === 'event' ? row.type : row.kind),
       body: JSON.stringify(row),
-      committedAt: String(kind === 'event' ? row.occurred_at : row.requested_at),
+      committedAt,
+      ...(key === null ? {} : { key }),
+      ...(expiresAt === null ? {} : { expiresAt }),
+      ...(delivery?.repeatSafe === undefined ? {} : { repeatSafe: delivery.repeatSafe }),
       ...(invocation === null ? {} : { invocationId: invocation }),
       ...(traced === null ? {} : { traceId: traced }),
     };
@@ -272,6 +348,10 @@ export interface DeadLetter {
   /** #3474: the trace and invocation the message was committed under, where known. Ids only. */
   traceId: string | null;
   invocationId: string | null;
+  /** #3488: epoch ms the sender's time to live ended or ends, or null when it declared none. Past it, a resend moves nothing. */
+  ttlEndsAt: number | null;
+  /** #3488: whether the sender declared a repeat safe (true unless it said otherwise). */
+  repeatSafe: boolean;
   /** The message's row, only when content was asked for: the tenant's admin sees it, the platform does not. */
   body?: string;
 }
@@ -337,6 +417,8 @@ interface DueRow {
   ordering_key: string | null;
   trace_id: string | null;
   invocation_id: string | null;
+  expires_at: number | null;
+  repeat_safe: number | null;
 }
 
 /** A delivery row joined with its message, as the message it carries. */
@@ -351,10 +433,16 @@ const messageOf = (r: DueRow): BrokerMessage => ({
   ...(r.ordering_key === null ? {} : { key: r.ordering_key }),
   ...(r.trace_id == null ? {} : { traceId: r.trace_id }),
   ...(r.invocation_id == null ? {} : { invocationId: r.invocation_id }),
+  ...(r.expires_at == null ? {} : { expiresAt: r.expires_at }),
+  ...(r.repeat_safe == null ? {} : { repeatSafe: r.repeat_safe === 1 }),
 });
 
 /** The message columns a `DueRow` reads, from `broker_messages m`. */
-const MESSAGE_COLUMNS = 'm.kind, m.tenant_id, m.scope_id, m.type, m.body, m.committed_at, m.ordering_key, m.trace_id, m.invocation_id';
+const MESSAGE_COLUMNS =
+  'm.kind, m.tenant_id, m.scope_id, m.type, m.body, m.committed_at, m.ordering_key, m.trace_id, m.invocation_id, m.expires_at, m.repeat_safe';
+
+/** #3488: the error a delivery is dead-lettered with when the sender's time to live ran out. */
+export const TTL_PASSED = 'time to live passed';
 
 /**
  * The broker's store (schema: `broker-schema.ts`). Each method is synchronous over `BrokerSql`, and
@@ -427,10 +515,13 @@ export class BrokerStore {
         if (!known) {
           this.sql.run(
             `INSERT INTO broker_messages
-               (id, kind, tenant_id, scope_id, type, body, committed_at, received_at, ordering_key, handoff_mode, trace_id, invocation_id)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+               (id, kind, tenant_id, scope_id, type, body, committed_at, received_at, ordering_key, handoff_mode, trace_id, invocation_id,
+                expires_at, repeat_safe)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             m.id, m.kind, m.tenantId, m.scopeId, m.type, m.body, m.committedAt, now, m.key ?? null, options.mode ?? null,
             m.traceId ?? null, m.invocationId ?? null,
+            typeof m.expiresAt === 'number' && Number.isFinite(m.expiresAt) ? m.expiresAt : null,
+            m.repeatSafe === undefined ? null : m.repeatSafe ? 1 : 0,
           );
           this.owe(m.id, m.key ?? null, now, receiversFor(options.mode, m.kind));
           addBrokerCounts(this.sql, [{ tenantId: m.tenantId, scopeId: m.scopeId, channel: m.kind, receiver: '', outcome: 'received', n: 1 }], now);
@@ -483,11 +574,13 @@ export class BrokerStore {
           WHERE d.state = 'pending' AND d.next_at <= ?
             AND d.receiver IN (SELECT value FROM json_each(?))
             AND (r.blocked_until IS NULL OR r.blocked_until <= ?)
+            AND (m.expires_at IS NULL OR m.expires_at > ?)
             AND ${LANE_HEAD}
             AND (d.message_id || ' ' || d.receiver) NOT IN (SELECT value FROM json_each(?))
           ORDER BY d.next_at, d.message_id LIMIT ?`,
         now,
         this.receivers,
+        now,
         now,
         JSON.stringify(skip),
         limit,
@@ -644,6 +737,8 @@ export class BrokerStore {
       resends: r.resends,
       traceId: r.trace_id ?? null,
       invocationId: r.invocation_id ?? null,
+      ttlEndsAt: r.expires_at ?? null,
+      repeatSafe: r.repeat_safe !== 0,
       ...(opts.content ? { body: bodies[i]!.body } : {}),
     }));
   }
@@ -655,6 +750,10 @@ export class BrokerStore {
    * many deliveries it moved.
    */
   resend(id: string, receiver: string | undefined, now: number): number {
+    // #3488: a message past its sender's time to live is not worth delivering, by the sender's own
+    // declaration: it stays a dead letter, to be discarded or to expire.
+    const expired = this.sql.all('SELECT 1 FROM broker_messages WHERE id = ? AND expires_at IS NOT NULL AND expires_at <= ?', id, now);
+    if (expired.length) return 0;
     return this.settleDead(
       'resent',
       `UPDATE broker_deliveries SET state = 'pending', attempts = 0, next_at = ?, dead_at = NULL, resends = resends + 1`,
@@ -719,7 +818,7 @@ export class BrokerStore {
    * lane's head is not work: the head's settling is what wakes it.
    */
   nextWakeAt(): number | null {
-    const row = this.sql.all<{ due: number | null; settled: number | null; dead: number | null; held: number | null }>(
+    const row = this.sql.all<{ due: number | null; settled: number | null; dead: number | null; held: number | null; ttl: number | null }>(
       `SELECT
          (SELECT MIN(MAX(d.next_at, COALESCE(r.blocked_until, 0)))
             FROM broker_deliveries d LEFT JOIN broker_receivers r ON r.receiver = d.receiver
@@ -728,7 +827,10 @@ export class BrokerStore {
             GROUP BY message_id HAVING SUM(state IN ${OPEN}) = 0)) AS settled,
          (SELECT MIN(dead_at) FROM broker_deliveries WHERE state = 'dead') AS dead,
          (SELECT MIN(received_at) FROM broker_messages m
-           WHERE NOT EXISTS (SELECT 1 FROM broker_deliveries d WHERE d.message_id = m.id)) AS held`,
+           WHERE NOT EXISTS (SELECT 1 FROM broker_deliveries d WHERE d.message_id = m.id)) AS held,
+         (SELECT MIN(m.expires_at) FROM broker_deliveries d JOIN broker_messages m ON m.id = d.message_id
+           WHERE d.state = 'pending' AND m.expires_at IS NOT NULL AND d.receiver IN (SELECT value FROM json_each(?))) AS ttl`,
+      this.receivers,
       this.receivers,
     )[0];
     const times = [
@@ -736,6 +838,7 @@ export class BrokerStore {
       row?.settled == null ? null : row.settled + this.timing.deliveredRetentionMs,
       row?.dead == null ? null : row.dead + this.timing.deadLetterRetentionMs,
       row?.held == null ? null : row.held + this.timing.heldRetentionMs,
+      row?.ttl ?? null,
     ].filter((t): t is number => t !== null);
     return times.length ? Math.min(...times) : null;
   }
@@ -747,6 +850,7 @@ export class BrokerStore {
    */
   prune(now: number): void {
     this.sql.transaction(() => {
+      this.expireTtl(now);
       // #3474: each dead letter expiring now is counted, per (scope, channel, receiver).
       const expiring = this.sql.all<{ tenant_id: string; scope_id: string; kind: BrokerMessageKind; receiver: string; n: number }>(
         `SELECT m.tenant_id, m.scope_id, m.kind, d.receiver, COUNT(*) AS n
@@ -778,6 +882,36 @@ export class BrokerStore {
       }
       this.pruneHeld(now);
     });
+  }
+
+  /**
+   * #3488: every delivery still pending whose message's time to live has ended goes to dead letter,
+   * counted as a dead delivery. Whether it was waiting on a retry, a pause or its lane's head, the
+   * sender said it is no longer worth delivering. Its lane, if ordered, stays stopped behind it as
+   * behind any dead head, until it is discarded or expires.
+   */
+  private expireTtl(now: number): void {
+    const expiring = this.sql.all<{ tenant_id: string; scope_id: string; kind: BrokerMessageKind; receiver: string; n: number }>(
+      `SELECT m.tenant_id, m.scope_id, m.kind, d.receiver, COUNT(*) AS n
+         FROM broker_deliveries d JOIN broker_messages m ON m.id = d.message_id
+        WHERE d.state = 'pending' AND m.expires_at IS NOT NULL AND m.expires_at <= ?
+        GROUP BY m.tenant_id, m.scope_id, m.kind, d.receiver`,
+      now,
+    );
+    if (!expiring.length) return;
+    addBrokerCounts(
+      this.sql,
+      expiring.map((r) => ({ tenantId: r.tenant_id, scopeId: r.scope_id, channel: r.kind, receiver: r.receiver, outcome: 'dead', n: Number(r.n) })),
+      now,
+    );
+    this.sql.run(
+      `UPDATE broker_deliveries SET state = 'dead', next_at = NULL, dead_at = ?, last_error = ?, last_status = NULL
+        WHERE state = 'pending'
+          AND message_id IN (SELECT id FROM broker_messages WHERE expires_at IS NOT NULL AND expires_at <= ?)`,
+      now,
+      TTL_PASSED,
+      now,
+    );
   }
 
   /** Drop the held messages (no delivery row) past `heldRetentionMs`. */

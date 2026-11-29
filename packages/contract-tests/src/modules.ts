@@ -181,6 +181,42 @@ export const freshnessModManifest = moduleManifest.parse({
   freshness: [{ eventType: 'sched.ticked', within: { hours: 48 } }],
 });
 
+/**
+ * #3488: a sender that declares an ordering key. `test.order-placed` is keyed on its payload's
+ * `orderId`, so a receiver whose subscription asks for order takes one order's messages one at a
+ * time. No permission: the broker suite drives it as a person holding nothing, as it does the bare
+ * `test/emit-event`.
+ */
+export const orderedSenderManifest = moduleManifest.parse({
+  id: '@test/ordered-sender',
+  version: '1.0.0',
+  kernelContract: '^0.0.1',
+  permissions: [],
+  events: {
+    emits: [{ type: 'test.order-placed', schemaVersion: 1, delivery: { key: { field: 'orderId' } } }],
+    consumes: [],
+  },
+  migrations: { journalDir: './migrations', compatibleFrom: '1.0.0' },
+  attachmentTargets: [],
+  entitlementKey: 'ordered-sender',
+});
+
+export const orderedSenderMod: ModuleRegistration = {
+  manifest: orderedSenderManifest,
+  migrations: [],
+  ...testOperations({
+    'ordered/place': ((ctx, input: { orderId: string }) => {
+      ctx.emit({
+        type: 'test.order-placed',
+        schemaVersion: 1,
+        entity: { entityType: 'test-order', entityId: input.orderId },
+        piiClass: 'none',
+        payload: { orderId: input.orderId },
+      });
+    }) as OperationHandler<never, unknown>,
+  }),
+};
+
 export const freshnessMod: ModuleRegistration = {
   manifest: freshnessModManifest,
   migrations: [],
