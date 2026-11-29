@@ -96,6 +96,7 @@ import { fieldCoverageArmed, INVOCATION_RECORD_KEY, invocationStampOf, requestId
 import { classifyError, messageOf, problemResponse } from './errors.js';
 import { observeOutputFields, outputWalkOf, type OutputWalk } from './field-coverage.js';
 import { assertDistinctToolNames, assertMcpPathFree, bearerClaims, carriesAct } from './mcp-guard.js';
+import { liftImages, type ImageBudget, type LiftedImages } from './mcp-images.js';
 
 /** What `invocationLog` handed this request (#1746, #1237). Both absent without the middleware. */
 interface McpInvocation {
@@ -106,6 +107,8 @@ interface McpInvocation {
    * Hono context is, so a tool call in a batch pays nothing per call to find out.
    */
   fieldCoverage: boolean;
+  /** #3459: what this request's tool results have used of the image byte limit. */
+  imageBudget: ImageBudget;
 }
 
 /**
@@ -130,8 +133,8 @@ interface McpDecl {
   readonly output?: z.ZodType;
   readonly http?: { readonly method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'; readonly path: string };
   readonly paged?: { readonly sortKey?: string; readonly order?: 'asc' | 'desc'; readonly total?: boolean };
-  /** `false` ⇒ never a tool. An object may enrich what the model is told. */
-  readonly mcp?: false | { readonly description?: string };
+  /** `false` ⇒ never a tool. An object may enrich what the model is told, or name image fields. */
+  readonly mcp?: false | { readonly description?: string; readonly images?: readonly string[] };
 }
 
 /** One derived tool, plus what dispatching it needs. */
@@ -164,6 +167,8 @@ export interface McpTool {
    * projection needs a list to be chosen from.
    */
   readonly selectable?: readonly string[];
+  /** The output fields answered as MCP image content (`mcp.images`, #3459). */
+  readonly images?: readonly string[];
 }
 
 /**
@@ -364,6 +369,7 @@ export function mcpToolsOf(operations: Readonly<Record<string, object>>): McpToo
       ...(permission === undefined ? {} : { permission }),
       ...(outputWalk ? { outputWalk } : {}),
       ...(selectable ? { selectable } : {}),
+      ...(op.mcp?.images?.length ? { images: op.mcp.images } : {}),
     });
   }
   return tools;
@@ -478,12 +484,27 @@ const rpcError = (id: Id, code: number, message: string, data?: unknown) => ({
  * and without a declared `outputSchema` (which would oblige us to match it, while a paged
  * read's declared `output` is the ENTRY and the result is a `Page`) it adds no guarantee.
  * Indentation is for a human reading a terminal, which a tool result is not.
+ *
+ * #3459: a tool that declares `mcp.images` answers those fields as image blocks ahead of the
+ * text block, which carries the rest. An image that cannot be sent makes the result an error
+ * that says why, with the rest still beside it: the operation has already run, and a
+ * mutation's answer is how the agent learns what it did.
  */
-function toolResult(result: unknown, select?: { walk: OutputWalk | undefined; fields: readonly string[] }) {
+function toolResult(
+  result: unknown,
+  select: { walk: OutputWalk | undefined; fields: readonly string[] } | undefined,
+  images: { fields: readonly string[]; budget: ImageBudget } | undefined,
+) {
   // #2073: the egress every transport shares (`wire.ts`).
   const external = externalResult(result);
   const value = select ? project(external, select.walk, select.fields) : external;
-  return { content: [{ type: 'text', text: JSON.stringify(value ?? null) }] };
+  const lifted: LiftedImages = images ? liftImages(value, images.fields, images.budget) : { images: [], rest: value };
+  const text = { type: 'text', text: JSON.stringify(lifted.rest ?? null) };
+  if (lifted.refusal !== undefined) {
+    const why = `The operation ran, but its images could not be sent: ${lifted.refusal}. The rest of its answer follows.`;
+    return { content: [{ type: 'text', text: why }, text], isError: true };
+  }
+  return { content: [...lifted.images, text] };
 }
 
 /**
@@ -836,7 +857,18 @@ export function mountMcp(
         const observed = observeOutputFields(result, tool.outputWalk);
         if (observed) record.outputFields = observed;
       }
-      return rpcResult(id, toolResult(result, select));
+      const answer = toolResult(
+        result,
+        select,
+        tool.images ? { fields: tool.images, budget: invocation.imageBudget } : undefined,
+      );
+      // #3459: an image the vertical declared and the mount cannot send is the vertical's
+      // fault, and the line says the call failed, with no fields as for any failed call.
+      if (record && 'isError' in answer) {
+        record.problemCode = 'internal';
+        delete record.outputFields;
+      }
+      return rpcResult(id, answer);
     } catch (err) {
       // #1331: a failed call reports no fields, including one whose serialisation threw
       // after the walk (a `BigInt` in the result), since no response carried them.
@@ -1067,6 +1099,7 @@ export function mountMcp(
         invocationId: requestIdOf(c),
         // #1923: armed by the router for this request, decided when it was stamped.
         fieldCoverage: fieldCoverageArmed(c.req.raw),
+        imageBudget: { used: 0 },
       };
       if (invocation.record && stub.subjectKind !== undefined) invocation.record.principalKind = stub.subjectKind;
       // #1824: after `resolveStub`, which is where a vertical hands its delegation over.

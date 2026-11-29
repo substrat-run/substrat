@@ -217,7 +217,11 @@ record its refusal is about. Read through `HostAdmin.listRefusals`. See
 - `domainEventInput` — what module code passes to `emit()`; origin fields deliberately
   absent.
 - `domainEvent` — the full kernel-stamped envelope.
-- `actor` — a `PrincipalId` or `{ system: ModuleId }`.
+- `actor` — who acted: a `PrincipalId`, `{ system: ModuleId }` (a schedule),
+  `{ connection }` (a connector's callback), `{ capability }` (whoever held a shared
+  secret) or `{ vertical, scope }` (another vertical of the same tenant). On a call an app
+  made *for* a person, `actor` stays the person and the envelope's `delegation` stamp names
+  the app; a history entry and a denial carry the same stamp.
 
 The schema enforces the crypto-shredding invariant: a PII-classed event without a
 `subjectId` fails validation. See [Events & audit](/concepts/events).
@@ -239,6 +243,8 @@ kernel derives a per-scope FTS5 index from the result), UI contributions, `envSp
 (`envVarSpec[]` — the declared environment that the Dashboard's Env form renders from; a non-secret setting may opt in to `previewCarry`, re-delivered to a preview on every push, and a secret or `kind: 'model'` setting may not),
 `schedules` (`scheduleSpec[]` — recurring work: `{ operation, cadence: { everyMinutes },
 input?, permissions }` the platform sweep runs on every live scope under a system actor),
+`peers` (other verticals that may call this one, and the keys each holds), `delegations`
+(apps that may act for a person here, and the keys each is capped to),
 and `freshness` (`freshnessSpec[]` — freshness expectations: `{ eventType, within: { hours } }`,
 hours by design; the `eventType` must be in the module's own `events.emits ∪ consumes`, or
 `moduleManifest.parse` refuses it, since an expectation on a type that can never arrive would
@@ -246,7 +252,7 @@ read as permanently stale). Field-by-field walkthrough in
 [Modules & the manifest](/concepts/modules).
 
 `checkSubject` — who a permission check is *about*: `{ kind: 'principal' | 'connection'
-| 'system', id }`. `systemGrant` grants a permission to a module's system principal
+| 'system' | 'capability', id }`, or `{ kind: 'vertical', id, scope }`. `systemGrant` grants a permission to a module's system principal
 (`{ moduleId, permission, node, … }`), the scheduler analogue of `connectionGrant`.
 
 ## Vertical & version registry (`registry.ts`)
@@ -355,7 +361,10 @@ The one fact a platform-provided model call produces, and the meter built from i
 - `modelUsageLine` / `ModelUsageLine` — token counts **as the provider reported them**
   (`reported: false` and zeros when it reported none, never an estimate that becomes a
   bill), `listUsd` computed on our side from the generated rate card (`null` for a model
-  the card does not know — *unpriced*, not $0), `elapsedMs`, and `attribution`.
+  the card does not know — *unpriced*, not $0), `elapsedMs`, and `attribution`. A model
+  billed by something other than tokens sends a unit line instead: `unit`
+  (`modelUsageUnit`, today `audio-byte`) and `quantity` together, with every token count
+  zero.
   `UNREPORTED_MESSAGE` is what refuses a line that claims tokens it also says were
   unreported.
 - `modelAttribution` / `ModelAttribution` — **fixed at five keys**: `tenant`, `scope`,
@@ -371,14 +380,26 @@ The one fact a platform-provided model call produces, and the meter built from i
   platform's two stamps (`id`, `requestId`).
 - `modelUsageSummary` / `modelUsageSummaryRow` — meter 3, one row per (tenant, vertical,
   model). Money is folded with `addDecimal`, never floated, and `unpriced` counts the calls
-  the rate card did not know: shown beside the money, never folded into it as $0.
+  the rate card did not know: shown beside the money, never folded into it as $0. Calls
+  priced at zero for now are left out of `billedUsd` and reported as `zeroRatedCalls` and
+  `zeroRatedUsd`.
 - `marginFactor(percent)` — a whole-percent margin as the exact decimal factor `mulDecimal`
   takes (`20` → `'1.2'`). `billedUsd` is `listUsd × marginFactor` applied at **read** time,
-  so a margin change re-prices history consistently instead of leaving two rates in one
-  table.
+  each line at the `model-calls` row of the markup schedule (`markup.ts`) in force for its
+  tenant on its own day. A schedule change is dated, so it never re-prices the days before
+  it.
 
 The producer side is `createModelHost` in
 [`@substrat-run/vertical-host`](/reference/vertical-host).
+
+## MCP image content (`mcp-image.ts`)
+
+What an operation declares for a tool that answers with a picture: `mcpImage` / `McpImage`
+(`{ data, mimeType }`, `data` in standard base64) for the output field,
+`MCP_IMAGE_MIME_TYPES` (PNG, JPEG, GIF, WebP), and the limits the mount holds,
+`MCP_IMAGE_MAX_BYTES` (1 MiB per image, decoded) and `MCP_REQUEST_IMAGES_MAX_BYTES` (4 MiB
+per request). The operation names the field in `mcp: { images: [...] }`. See
+[Answering with a picture](/concepts/mcp#answering-with-a-picture).
 
 ## Attachments (`attachments.ts`)
 
@@ -432,7 +453,7 @@ router need has subpaths of its own, each importing nothing at run time but one 
 | `@substrat-run/contracts/wire-headers` | the wire header names (`PLATFORM_SECRET_HEADER`, `LIVE_MODE_HEADER`, …), also exported from the root |
 | `@substrat-run/contracts/invocation-record` | the invocation record the router meters a request by, and `invocationLevelOf`, also exported from the root |
 | `@substrat-run/contracts/wire-auth` | `assertPlatformCall`, `PlatformCallError` and `secretMatches`: is the platform itself calling? It **fails closed with no configuration at all** — an unset secret is a refusal, never a bypass, because an open provisioning endpoint lets a stranger mint tenants inside a vertical. Its callers are verticals (through [`@substrat-run/vertical-host`](/reference/vertical-host), which re-exports the first two), the control plane and the social relay. `secretMatches` is the constant-time compare behind it and behind `readRoutedNode` |
-| `@substrat-run/contracts/wire-signing` | The Ed25519 envelope the router and the control plane are to put on a call to a vertical, so that a deployment holds public keys only. Proposed in RFC wire-signing. The router and the control plane sign one beside the legacy headers once their own `sign` flag is on (`wireSigningOn`: exactly `on`); the platform's entry module verifies one, inert until a deployment is given key lists. `signWireEnvelope` and `importWireSigningKey` sign, `wireSigningKeyOf` imports a signer's key once per isolate, `wireSignerOf` is a signer's whole decision (`null` while its flag is off; on, sign or hand the request back whole with the reason), and `signWireRequest` puts a fresh envelope on a request about to be sent, every other header kept and a call's exact body bound; `WIRE_UNSIGNED_HEADERS` names the two router headers listed as carrying no authority, and `wireUnsignedHeadersOf` the ones a request of a kind hands on (one ULID each); `verifyWireEnvelope` checks in one fixed order and returns the one refusal `WIRE_REFUSED` for every failure the caller caused. `wireVerificationKeys` builds the only key set it accepts, and any other throws. Also `canonicalWireEnvelope`/`parseWireEnvelope`, `wireRequestBinding`, `wireDigest`, and the `WireNonceCache` interface behind a call's required replay policy (`'none'` or a cache). What a deployment is given and writes: the setting names (`WIRE_ROUTER_KEYS_VAR`, `WIRE_PLATFORM_KEYS_VAR`, `WIRE_AUDIENCE_VAR`, `WIRE_STATE_VAR`), `wireUploadSettings` (what one upload gives a deployment: both lists, judged as the entry loads them, its own name and `WIRE_UPLOAD_STATE`, which is `dual`, with each list's key ids), `wireStateOf` (no key lists is `legacy-only`, an unknown state with keys is `dual`), `wireEndpoint` (which kind of envelope, from which issuers, a path accepts), `wireReplayOf` with its `WIRE_REPLAY_FREE_CALLS` table (a call keeps nonces unless its method is safe or the table lists it), `decodeWireEnvelope` (the verifier's own decode, nothing verified), a call's body as a `WireBodyReader` (read only once the signature, audience, time, method and target have passed), and the per-request `WireVerificationLine` with its `WIRE_OUTCOMES` and `WIRE_FAULTS`. The key forms and key ids are the scope-store envelope's, through the `./scope-store-envelope` subpath it imports |
+| `@substrat-run/contracts/wire-signing` | The Ed25519 envelope the router and the control plane are to put on a call to a vertical, so that a deployment holds public keys only. Proposed in RFC wire-signing. It has two versions (`WIRE_ENVELOPE_VERSIONS`): `substrat-wire/2` adds the caller app, caller scope and actor (K-66), and the verifier reads both. The router and the control plane sign one beside the legacy headers once their own `sign` flag is on (`wireSigningOn`: exactly `on`); the platform's entry module verifies one, inert until a deployment is given key lists. `signWireEnvelope` and `importWireSigningKey` sign, `wireSigningKeyOf` imports a signer's key once per isolate, `wireSignerOf` is a signer's whole decision (`null` while its flag is off; on, sign or hand the request back whole with the reason), and `signWireRequest` puts a fresh envelope on a request about to be sent, every other header kept and a call's exact body bound; `WIRE_UNSIGNED_HEADERS` names the two router headers listed as carrying no authority, and `wireUnsignedHeadersOf` the ones a request of a kind hands on (one ULID each); `verifyWireEnvelope` checks in one fixed order and returns the one refusal `WIRE_REFUSED` for every failure the caller caused. `wireVerificationKeys` builds the only key set it accepts, and any other throws. Also `canonicalWireEnvelope`/`parseWireEnvelope`, `wireRequestBinding`, `wireDigest`, and the `WireNonceCache` interface behind a call's required replay policy (`'none'` or a cache). What a deployment is given and writes: the setting names (`WIRE_ROUTER_KEYS_VAR`, `WIRE_PLATFORM_KEYS_VAR`, `WIRE_AUDIENCE_VAR`, `WIRE_STATE_VAR`), `wireUploadSettings` (what one upload gives a deployment: both lists, judged as the entry loads them, its own name and `WIRE_UPLOAD_STATE`, which is `dual`, with each list's key ids), `wireStateOf` (no key lists is `legacy-only`, an unknown state with keys is `dual`), `wireEndpoint` (which kind of envelope, from which issuers, a path accepts), `wireReplayOf` with its `WIRE_REPLAY_FREE_CALLS` table (a call keeps nonces unless its method is safe or the table lists it), `decodeWireEnvelope` (the verifier's own decode, nothing verified), a call's body as a `WireBodyReader` (read only once the signature, audience, time, method and target have passed), and the per-request `WireVerificationLine` with its `WIRE_OUTCOMES` and `WIRE_FAULTS`. The key forms and key ids are the scope-store envelope's, through the `./scope-store-envelope` subpath it imports |
 | `@substrat-run/contracts/trace-sink` | `TraceSink`, the slot a host reads it from (`TRACE_SINK_KEY`), the plain types of a trace's head and steps, and the shared time axis (`markTraceStart`, `traceOffsetMs`) every recorder stamps a step with. `substrat dev` installs a sink; a host with none records nothing. The matching schemas (`requestTrace`, `traceStep`) are in the root |
 
 ## Versioning

@@ -199,7 +199,8 @@ The same call renders those operations a second way: an
 operation that declares `http`, dispatching through the same `resolveStub` and the same
 permission checks. On by default and zero rows of setup — `mcp: false` in the options
 turns it off, and `mcp: { path, serverInfo }` configures it. Per operation, `mcp: false`
-keeps a machine-facing route out of the tool list.
+keeps a machine-facing route out of the tool list, and `mcp: { images: [...] }` answers the
+named output fields as [MCP image content](/concepts/mcp#answering-with-a-picture).
 
 `mcpToolsOf(operations)` is exported so a vertical can see or assert its own tool surface
 without standing up a server. See [the MCP surface](/concepts/mcp).
