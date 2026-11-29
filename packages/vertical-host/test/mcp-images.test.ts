@@ -117,6 +117,6 @@ describe('a tool answering with images', () => {
     const fit = MCP_REQUEST_IMAGES_MAX_BYTES / MCP_IMAGE_MAX_BYTES;
     const replies = await post(Array.from({ length: fit + 1 }, (_, i) => request(i, 'draw_render')));
     expect(replies.map((r: any) => r.result.isError ?? false)).toEqual([...Array(fit).fill(false), true]);
-    expect(replies[fit].result.content[0].text).toContain('per request');
+    expect(replies[fit].result.content[0].text).toMatch(/image "picture" would bring .* per request/);
   });
 });

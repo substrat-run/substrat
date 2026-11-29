@@ -75,7 +75,7 @@ export function liftImages(value: unknown, fields: readonly string[], budget: Im
       images: [],
       rest,
       refusal:
-        `these images would bring this request to ${budget.used + bytes} image bytes, ` +
+        `${present.map((f) => `image "${f}"`).join(', ')} would bring this request to ${budget.used + bytes} image bytes, ` +
         `over the limit of ${MCP_REQUEST_IMAGES_MAX_BYTES} bytes per request`,
     };
   }
