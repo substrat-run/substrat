@@ -6,6 +6,13 @@ description: Tenant-owned verticals, self-serve.
 
 # RFC: the builder plane — tenant-owned verticals, self-serve
 
+> **Target architecture — this document describes today's shape.** The target changes who may own
+> an app: any tenant, including a managed one
+> ([target §1](../../target-architecture.md#1-the-model-and-its-words)). Whether each change is
+> decided, and how much of it is built, is in
+> [target-architecture.md](../../target-architecture.md) and only there. A marker below stands at
+> each place this document describes something the target replaces.
+
 **Status:** **built** — `apps/builder` and the builder plane ship. **Depends on:** [self-serve-deploy.md](../self-serve-deploy.md) (the push
 seam + §4 sandbox contract + models A/B/C), [scope-local-permissions.md](../scope-local-permissions.md)
 (CP-less verticals, already shipped).

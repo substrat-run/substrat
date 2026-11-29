@@ -3,7 +3,8 @@
 Substrat is a hosted substrate for vertical business software: a multi-tenant kernel
 (tenancy, permissions, events, migrations) + headless **engines** owning invariants +
 **verticals** owning everything a user touches. Canonical docs: [docs/master-plan.md](docs/master-plan.md)
-(strategy, decision log) and [docs/architecture/kernel-design.md](docs/architecture/kernel-design.md) (architecture).
+(strategy, decision log), [docs/architecture/kernel-design.md](docs/architecture/kernel-design.md) (architecture)
+and [docs/target-architecture.md](docs/target-architecture.md) (where the platform is going, and how much of that is built).
 
 ## This repo is public, and it names no customer
 
@@ -32,6 +33,35 @@ document reads once the name is out of it.
 This rule is prose, not a gate — nothing in CI refuses a name today, so it is the
 reviewer and the author who hold it. It is written down because the hourly issue→PR
 automation reads this file and had no other way to know.
+
+## Where the platform is going, and which document wins
+
+The platform is moving from one shape to another, and both are written down: `docs/architecture/`
+describes what runs, and the target is argued across several RFCs and some thirty decision
+records, parts of them built. [docs/target-architecture.md](docs/target-architecture.md) is the
+one document that says, for every part of the target, **whether it is decided and whether it is
+built**. Read it before any document under `docs/architecture/` or `docs/rfc/`.
+
+- **For the direction, the target document wins** over an RFC, an `architecture/` document, the
+  master plan and the kernel design. An RFC argues for a change. It does not say what holds today,
+  and its "nothing here is built" is true only on the day it merged.
+- **For what exists, the code wins.** A part the target document marks `not built` does not
+  exist, whatever an RFC says about it: do not call it, assume it or design on it. `switched`
+  means the code is on `main` behind a switch that is off by default, so the old path is what
+  runs. Write against today's mechanism and say in the PR which part of the target replaces it.
+- **For module code, this file wins**, with the lints behind it. None of the rules below change
+  under the target.
+- **Do not deepen what the target replaces.** No new caller of the shared credential between the
+  router and a vertical, no new phase in the scheduled pass over every scope, no new table in the
+  one directory that grows with tenants times time. If a change cannot avoid it, the PR says so.
+- **The words change outward only** (D-75). In code, in this file and in directory names,
+  `vertical`, `engine` and `connector` stay. Rename nothing.
+- **A marker stands where another document describes something the target replaces.** Every one
+  starts with the same words, so `git grep "Target architecture — "` lists them. A marker points at
+  the target document and never says how far a part has come.
+- **Keep it true.** A PR that builds a part of the target, or that ratifies, proposes or
+  supersedes a record it names, changes that row of the target document in the same PR. This is
+  prose, not a gate: nothing in CI refuses a stale row, so the author and the reviewer hold it.
 
 ## Layout
 

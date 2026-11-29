@@ -314,6 +314,11 @@ kill`, then boot fresh.
 
 ## Conventions the references don't show
 
+- **Build on what is built.** `docs/target-architecture.md` says, part by part, where the
+  platform is going and how much of it is on `main`. A part it marks `not built` (one
+  dependency between two apps, scope types, a generated entry, processes that wait) does not
+  exist: write the vertical against today's mechanism, as the two references do, and never
+  against an RFC.
 - **Permission keys** are host-local: two verticals never registered on the same host may
   reuse a key (`customer:manage`); rename only when the meaning differs. Roles are
   vertical vocabulary — name them for the persona (`workshop-admin`), don't copy a

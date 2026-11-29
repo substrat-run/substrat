@@ -6,6 +6,15 @@ description: Strategy, architecture decisions, and the D log. Canonical; everyth
 
 # Substrat — Master Plan
 
+> **Target architecture — read this plan with [target-architecture.md](target-architecture.md)
+> beside it.** The plan is the strategy and it stands. Its architecture sections describe the shape
+> the platform was built in. The target changes the words for shipped code
+> ([target §1](target-architecture.md#1-the-model-and-its-words)), how apps reach each other
+> ([target §3](target-architecture.md#3-between-apps-one-door-one-envelope-one-dependency)),
+> delivery ([target §5](target-architecture.md#5-delivery-the-broker)) and where the platform's own
+> data lives ([target §10](target-architecture.md#10-the-platforms-own-data-at-scale)). A marker
+> below stands at each place this plan describes something the target replaces.
+
 > **The hard parts, hosted.**
 >
 > Working document. This is the canonical source; the operator narrative, the technical RFC,
@@ -64,6 +73,11 @@ are strongest (screens, forms, workflows, reports) is the layer where mistakes a
 Substrat puts humans and hard guarantees under the line, and AI velocity above it.
 
 ## 3. The three-layer model
+
+> **Target architecture — the layers stand, and the words change outward.** Five concepts carry the
+> model: scope, module, app, store and dependency. An engine is a module published for reuse, a
+> connector is a module with a network part, and what this plan calls a vertical is an app
+> ([target §1](target-architecture.md#1-the-model-and-its-words)).
 
 Everything in this plan hangs off one architectural and commercial decomposition:
 
@@ -149,6 +163,10 @@ iterates at AI speed with contained blast radius.
 
 ### 5.1 Tenancy: two levels, tree-shaped
 
+> **Target architecture — the target adds to this.** A scope has a declared type and may have a
+> parent, and an app has a home scope for what concerns the whole tenant
+> ([target §1](target-architecture.md#1-the-model-and-its-words)).
+
 The tenant is the business (förvaltningsbolag, retail chain, publisher); beneath it are
 **scopes** (BRF customers, filialer, client companies, brands, clinics). Users belong to the
 tenant, to a scope, or to several scopes with different roles; permissions are assignable at
@@ -210,6 +228,10 @@ erasure; pseudonymous keys and transaction facts remain. Bokföringslagen's 7-ye
 maps cleanly: PII erasable, facts retained. This is a kernel convention every event producer
 follows, not a per-vertical invention.
 
+> **Target architecture — the paragraph below is behind the code.** The lake's payloads are sealed
+> per subject on the way out, so an erasure reaches the lake's copy
+> ([target §5](target-architecture.md#5-delivery-the-broker)).
+
 **Built, and narrower than this paragraph reads** (D-45, #37). The mechanism ships against
 the stores that exist *today* — the live spine (redacted, because Tier 1 is mutable) and
 the platform-retained copies of it (crypto-shredded, because a backup is not). Tier 2 was
@@ -224,6 +246,10 @@ design. Six limits are enumerated in
 sales deck, because *"erase X from everywhere"* is not among the things it can do.
 
 ### 5.4 Cross-tenant calls
+
+> **Target architecture — the target makes this one door.** Every call between two apps carries a
+> signed envelope naming the calling app and who it acts for, and the receiver checks for itself
+> ([target §3](target-architecture.md#3-between-apps-one-door-one-envelope-one-dependency)).
 
 Authorization is enforced by the **data owner**, not trusted from the caller. Cross-scope
 and cross-tenant access is capability-mediated RPC into the owning DO, which validates,

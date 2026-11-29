@@ -6,6 +6,11 @@ description: "A store driver's release runs once a person approves its uploaded 
 
 # RFC: store driver releases are uploaded and approved, not pinned in source
 
+> **Target architecture — this RFC is a source of the target.** It is how a store driver's release
+> comes to run, in [target §2](../target-architecture.md#2-inside-an-app-scope-worker-store). What
+> this document says is built, or not built, was true on the day it merged; the current state is in
+> [target-architecture.md](../target-architecture.md) and only there.
+
 **Status: building.** The maintainer decided all sixteen questions on 2026-10-19 (§8), and
 [D-65](../decisions/D-065-a-store-driver-release-runs-after-a-person-approves-its-uploaded-bytes.md)
 is the amendment to D-63 (step 1). Steps 2 to 4 of §5 are on `main`, and step 5 registers

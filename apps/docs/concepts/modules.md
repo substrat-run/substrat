@@ -28,6 +28,13 @@ written a second time — see [the parse the host owns](#the-parse-the-host-owns
 
 ## The manifest
 
+::: info Target architecture
+This page describes what runs today. The fields that describe another app (`peers`, `provides` and
+`requires`, the exported and consumed events) are to be replaced by one dependency. All of them
+work today, and a manifest written now is written with them.
+[What is decided and what is built](https://github.com/substrat-run/substrat/blob/main/docs/target-architecture.md#3-between-apps-one-door-one-envelope-one-dependency).
+:::
+
 The manifest is what makes a module **self-describing** — to the kernel that loads it,
 to the app shell that renders it, and to the agents that build on it. It's a Zod-validated
 document (`moduleManifest` in `@substrat-run/contracts`):

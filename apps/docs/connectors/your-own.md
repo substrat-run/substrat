@@ -116,6 +116,13 @@ choose one, and the event is retried until the attempt ceiling.
 
 ## What the context gives you
 
+::: info Target architecture
+This page describes what runs today. `ctx.secret` hands your connector the credential itself. The
+platform is to bind a credential to the host its connector declares and add it to the request
+outside your code, so a connector can use a credential and never read one.
+[What is decided and what is built](https://github.com/substrat-run/substrat/blob/main/docs/target-architecture.md#8-egress-credentials-and-connectors).
+:::
+
 | | |
 |---|---|
 | `ctx.secret` | the fields the tenant entered, for this connection |

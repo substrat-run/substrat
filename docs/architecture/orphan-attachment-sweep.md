@@ -6,6 +6,13 @@ description: How the platform collects attachment bytes no row names, and the ru
 
 # The orphan-attachment sweep, and how to turn it on
 
+> **Target architecture — this document describes today's shape.** The target changes what starts a
+> sweep: the owning object's alarm, never a pass over every scope
+> ([target §10](../target-architecture.md#10-the-platforms-own-data-at-scale)). Whether each change
+> is decided, and how much of it is built, is in
+> [target-architecture.md](../target-architecture.md) and only there. A marker below stands at each
+> place this document describes something the target replaces.
+
 An attachment write puts its bytes in the tenant's attachment store before its row. A crash
 between the two, a transport failure whose commit is unknown, or a PITR rewind past a row can
 leave an object no row names. Nothing reads it, but it costs storage and the storage meter counts

@@ -7,6 +7,10 @@ description: A tenant-level store instance that several verticals of one tenant 
 
 # RFC: store instances
 
+> **Target architecture — this RFC is not part of the target.** Its direction, a store instance at
+> tenant level that several apps connect to, was recorded as K-53 and superseded by K-64. A store
+> belongs to one scope ([target §2](../target-architecture.md#2-inside-an-app-scope-worker-store)).
+
 **Status: superseded** by [K-64](../decisions/K-064-a-scope-has-a-declared-type-and-may-have-a-parent-and-nothing-crosses-a-scope-s-boundary-inside-its-transaction.md)
 on 2026-11-24: no store is shared between a tenant's apps, and every driver is scope-grain. Before
 that it was accepted (the 22 questions of §12 answered 2026-10-15, §12.1; the direction

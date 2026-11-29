@@ -6,6 +6,13 @@ description: Tiers, marketplace, what may be metered. Not ratified.
 
 # Commercial model — tiers, marketplace, and what may be metered
 
+> **Target architecture — the target changes one premise of this document.** Its case for keeping
+> connectors curated longest rests on a connector being host code that holds a credential. The
+> target has the platform inject credentials so that connector code never sees one, and a vertical
+> may already define its own connector
+> ([target §8](../target-architecture.md#8-egress-credentials-and-connectors)). What is decided and
+> what is built is in [target-architecture.md](../target-architecture.md) and only there.
+
 **Status:** design synthesis, **not ratified**. This doc expands master-plan §9 (Commercial
 structure) and decision 32 ([hosting-and-certification](./hosting-and-certification.md))
 into an operational pricing position: the tier ladder, the self-serve floor math, the
@@ -232,6 +239,10 @@ breaks the promise.
   VAT setup with a tax advisor** — not asserted here.
 
 ## 5. Connectors as paid marketplace objects
+
+> **Target architecture — the trust caveat in this section is what the target removes.** Security
+> comes from injection, and a connector becomes structure, not a security boundary
+> ([target §8](../target-architecture.md#8-egress-credentials-and-connectors)).
 
 Per-connection recurring pricing is doctrine (§9 revenue stream c): **table-stakes bundled,
 premium per-connection**; anchors Fieldly EDI 399 SEK/mo, Merge $65/account/mo, Nango

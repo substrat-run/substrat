@@ -6,6 +6,15 @@ description: Multi-scope Manyfold and the Data-tab scope switcher.
 
 # Multi-scope Manyfold, self-serve sites, and the Data-tab scope switcher
 
+> **Target architecture — this document describes today's shape.** The target changes how an app
+> with several scopes declares them: scope types, a parent link and a home scope
+> ([target §1](../target-architecture.md#1-the-model-and-its-words)); and the shared credential its
+> calls carry
+> ([target §3](../target-architecture.md#3-between-apps-one-door-one-envelope-one-dependency)).
+> Whether each change is decided, and how much of it is built, is in
+> [target-architecture.md](../target-architecture.md) and only there. A marker below stands at each
+> place this document describes something the target replaces.
+
 **Status:** **built** — tracking #360 closed 2026-08-04. **Motivating case:** a deployed Manyfold (CMS) app whose Data tab
 shows only `_substrat_*` system tables and no content — because hosted Manyfold is
 single-scope today, and even that one scope never received Manyfold's schema.

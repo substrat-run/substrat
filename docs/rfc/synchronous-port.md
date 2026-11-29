@@ -6,6 +6,11 @@ description: "Can an operation wait on an outside service whose answer decides w
 
 # RFC: an outside answer that decides a commit — the synchronous port of #3289
 
+> **Target architecture — this RFC states today's rule.** K-62 holds: an operation never awaits an
+> outside call inside its transaction. A later RFC proposes to generalise its committed attempt
+> into kernel processes and to let an operation wait outside the scope's queue. That proposal has
+> no record ([target §6](../target-architecture.md#6-waiting-segments-and-processes)).
+
 **Status: accepted.** [K-62](../decisions/K-062-an-operation-does-not-await-an-outside-call-inside-its-transaction.md)
 records the recommendation, ratified 2026-11-23. Nothing is built, and nothing in this document changes code.
 **Answers:** [#3289](https://github.com/substrat-run/substrat/issues/3289). **Reads against:**

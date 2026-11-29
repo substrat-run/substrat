@@ -6,6 +6,12 @@ description: The model phase. Umbrella #685 open.
 
 # The model phase — a plan
 
+> **Target architecture — the target adds to this plan.** A generator writes typed TypeScript
+> against the same API a hand-written app uses, the entry is generated as the last link of the same
+> chain, and the platform's build refuses a release whose re-emitted surface differs
+> ([target §2](../target-architecture.md#2-inside-an-app-scope-worker-store)). Where the model's
+> boundary runs is open.
+
 Status: **building** (#685 open). Written **before** reading the SDL adopter's implementation (§10.2), deliberately, so
 that it and their implementation are two independent descriptions and every disagreement
 between them is a defect in one of the two. **Proposes** changes to #680/#681/#684/#685 — it

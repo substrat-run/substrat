@@ -297,6 +297,10 @@ something it already says.
 
 ## Platform intents: asking rather than calling
 
+> **Target architecture.** The kick and the sweep this section describes are being replaced as the
+> way an intent is delivered: a broker per tenant and app is to own it from the moment it commits.
+> [What is decided and what is built](https://github.com/substrat-run/substrat/blob/main/docs/target-architecture.md#5-delivery-the-broker).
+
 There is a third shape, for when a sandbox-clean vertical needs a privileged action —
 provisioning a sibling scope, say — and holds no privilege at all.
 

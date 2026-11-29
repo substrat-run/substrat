@@ -6,6 +6,21 @@ description: Technical shape of the plan's decisions, and the K log.
 
 # Substrat Kernel — Design Document
 
+> **Target architecture — read this document with
+> [target-architecture.md](../target-architecture.md) beside it.** This is the kernel's design as
+> it was argued and built. The target changes the directory's shape and what runs on a schedule
+> ([target §10](../target-architecture.md#10-the-platforms-own-data-at-scale)), delivery
+> ([target §5](../target-architecture.md#5-delivery-the-broker)), the calls between the platform
+> and an app
+> ([target §3](../target-architecture.md#3-between-apps-one-door-one-envelope-one-dependency)), the
+> words for shipped code ([target §1](../target-architecture.md#1-the-model-and-its-words)) and,
+> undecided, serialisation and isolation
+> ([target §6](../target-architecture.md#6-waiting-segments-and-processes),
+> [target §7](../target-architecture.md#7-isolation-scopes-as-facets)). The module system, the
+> permission model, migrations and the event envelope are unchanged
+> ([target §12](../target-architecture.md#12-what-does-not-change)). A marker below stands at each
+> place this document describes something the target replaces.
+
 Status: **canonical** · living document — see `git log` for currency, not this line
 
 > **Relationship to the master plan.** [docs/master-plan.md](../master-plan.md) is canonical
@@ -143,6 +158,10 @@ Decisions embedded here, open to challenge:
 - **`kind` is vertical vocabulary, not kernel enum.** The kernel never branches on it.
 
 ### 3.2 Directory
+
+> **Target architecture — the target changes the directory's shape.** What runs today is one
+> directory object for every tenant. The target is a small global registry and one directory object
+> per tenant ([target §10](../target-architecture.md#10-the-platforms-own-data-at-scale)).
 
 DOs are not enumerable (§5.2), so the directory is load-bearing: it is the **only**
 complete inventory of tenants and scopes, and the input to reconciliation, migration
@@ -409,6 +428,13 @@ are runtime data, audited but not human-gated.
 
 ### 5.1 The contract
 
+> **Target architecture — two proposals touch this contract, neither decided.** Serialising per
+> segment so that an operation can wait outside the queue
+> ([target §6](../target-architecture.md#6-waiting-segments-and-processes)), and running scope code
+> as a facet with no network of its own
+> ([target §7](../target-architecture.md#7-isolation-scopes-as-facets)). Until a record amends K-6
+> and K-62, this section is the rule.
+
 > For the contract stated substrate-neutrally — the four exposed surfaces, and a
 > concept-by-concept mapping onto a non-Cloudflare substrate (Kubernetes) — see
 > [platform-neutral-surface.md](platform-neutral-surface.md).
@@ -637,6 +663,10 @@ shared across a tenant's verticals is §13 question 21.
 
 ### 5.4 Operating the scope fleet
 
+> **Target architecture — the target adds a rule.** Nothing iterates over every scope on a
+> schedule; a fleet-wide change is applied on each scope's next wake
+> ([target §10](../target-architecture.md#10-the-platforms-own-data-at-scale)).
+
 - **Inspection.** Cloudflare's Data Studio (dashboard) views and writes SQLite-backed DO
   storage per instance, and Local Explorer gives the same SQL studio in `wrangler dev`.
   Both are per-instance: finding "the DO for BRF X" always goes through the directory.
@@ -654,6 +684,13 @@ shared across a tenant's verticals is §13 question 21.
   than per-scope).
 
 ### 5.5 Deployment topology and routing
+
+> **Target architecture — the target replaces three things here.** The router reads routes from an
+> edge read model ([target §10](../target-architecture.md#10-the-platforms-own-data-at-scale)). The
+> platform signs what it sends an app, and the shared secret is retired
+> ([target §3](../target-architecture.md#3-between-apps-one-door-one-envelope-one-dependency)). An
+> app is served from one script per major
+> ([target §9](../target-architecture.md#9-versions-and-releases)).
 
 - **One kernel-runtime deployment per vertical** hosts that vertical's scope-DO class —
   the scope schema is kernel + engines + the vertical's modules, and module code
@@ -794,6 +831,10 @@ Non-negotiables:
 
 ### 6.2 Consumption
 
+> **Target architecture — the target names who delivers.** A broker per (tenant, app) owns a
+> message once the scope has handed it off: effectively once inside the platform, at least once
+> outward ([target §5](../target-architecture.md#5-delivery-the-broker)).
+
 Engines subscribe to event types (declared in their manifest), never to each other's
 internals — the star topology (D-19). Delivery is at-least-once with the event `id` as
 idempotency key; consumers are required-idempotent, and the contract test suite includes
@@ -803,6 +844,11 @@ never across modules or globally (§7.3, K-11).
 ## 7. Module system: manifest + attachment contracts
 
 ### 7.1 Manifest
+
+> **Target architecture — the target replaces the separate declarations between apps.** `calls`,
+> `peers`, exported and consumed events, `provides`, `requires` and `delegations` become one
+> dependency
+> ([target §3](../target-architecture.md#3-between-apps-one-door-one-envelope-one-dependency)).
 
 The manifest is what makes an engine self-describing to agents and buyers (§5.6). One
 file, spec-first, checked into the module package:
@@ -1196,6 +1242,10 @@ retrofit does. Salesforce indexes declared custom fields for precisely this reas
 SharePoint list views collapsing past a few thousand items is the counterexample.
 
 ## 8. Adapter matrix (D-14, D-18)
+
+> **Target architecture — the target changes connectors.** One call contract, placement as a
+> registration fact, and credentials injected by the platform
+> ([target §8](../target-architecture.md#8-egress-credentials-and-connectors)).
 
 Every row: pure TypeScript interface; two adapters minimum; contract tests pass on both.
 

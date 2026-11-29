@@ -6,6 +6,14 @@ description: The platform scheduler.
 
 # The platform scheduler — the timer nothing has yet
 
+> **Target architecture — this document describes today's shape.** The target changes what starts
+> recurring work: the owning object's alarm, never a pass over every tenant
+> ([target §10](../target-architecture.md#10-the-platforms-own-data-at-scale)), with a broker
+> owning delivery ([target §5](../target-architecture.md#5-delivery-the-broker)). Whether each
+> change is decided, and how much of it is built, is in
+> [target-architecture.md](../target-architecture.md) and only there. A marker below stands at each
+> place this document describes something the target replaces.
+
 **Status:** **built** — design A (the sweep pass) runs in `apps/control-plane`. Depends on: [connections.md §2.1](connections.md) (the retry driver),
 `HostAdmin.listConnectorState` / `sweepScriveReconciliations` (landed), `drainDue` (landed).
 
@@ -50,6 +58,11 @@ So: **do not change from poll to push. Add push beside poll**, sharing one recon
 decision that matters is not poll-vs-push; it is *where the poll timer lives* (§3 vs §4).
 
 ## 3. Design A — one sweep pass on a timer (landed, minus the call site)
+
+> **Target architecture — the target retires this as the thing that does the work.** Nothing
+> iterates over every tenant on a schedule. Each phase of the pass moves to the owning object's
+> alarm, and the pass shrinks to a check
+> ([target §10](../target-architecture.md#10-the-platforms-own-data-at-scale)).
 
 > **Landed.** The unit of work is `runPlatformSweep(host, options)` and the node/long-lived
 > trigger is `startPlatformSweeper(host, { intervalMs, … })`, both exported from
@@ -329,6 +342,9 @@ pins the one thing that still fails there, an engine schedule on a standard inst
 verticals came to declare schedules that nothing ran.
 
 ## 4. Design B — per-scope DO alarms (the scale target)
+
+> **Target architecture — this is the target.** Per-object alarms are what K-69 builds on
+> ([target §10](../target-architecture.md#10-the-platforms-own-data-at-scale)).
 
 Cloudflare's idiom is *work lives with the Durable Object that owns the state*. `ScopeDO extends
 DurableObject`, and its `alarm()` is unused. The scale-target design:

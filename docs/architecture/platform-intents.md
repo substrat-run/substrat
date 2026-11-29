@@ -6,6 +6,14 @@ description: How a sandbox-clean vertical requests a privileged platform action.
 
 # Platform intents — how a sandbox-clean vertical requests a privileged platform action
 
+> **Target architecture — this document describes today's shape.** The target changes who delivers
+> an intent after it commits ([target §5](../target-architecture.md#5-delivery-the-broker)) and
+> which credential a vertical holds
+> ([target §3](../target-architecture.md#3-between-apps-one-door-one-envelope-one-dependency)).
+> Whether each change is decided, and how much of it is built, is in
+> [target-architecture.md](../target-architecture.md) and only there. A marker below stands at each
+> place this document describes something the target replaces.
+
 **Status:** **built** — the durable pull, the router kick and the sweep backstop run in
 production (#444, verified against the prod cron). · **First consumer:** Manyfold self-serve
 site creation (`multi-scope-manyfold.md` M3) · **Related:** #303 (outbound policy), K-27 (verticals
@@ -63,6 +71,11 @@ Nothing here is an outbound call. The vertical writes to its own DO (allowed) �
 contract is **untouched**.
 
 ## Latency: durable pull, router-kicked, sweep-backstopped
+
+> **Target architecture — the target replaces the delivery path.** A broker per (tenant, app) takes
+> ownership of an intent right after commit. The router kick and the 15-minute sweep stop being how
+> an intent is delivered ([target §5](../target-architecture.md#5-delivery-the-broker)). The intent
+> record and `ctx.requestPlatform` stay.
 
 Naive pull is too slow — the hosted control plane runs the platform sweep from its
 `scheduled()` handler on a cron of **every 15 minutes** (`*/15 * * * *`,
@@ -146,6 +159,11 @@ types. Intent vocabulary is the *platform's*, keeping the kernel domain-free (th
 
 ### 2b. The kernel read — `ctx.platformRequests` (#618)
 
+> **Target architecture — the target removes the cap as a refusal.**
+> `MAX_PENDING_PLATFORM_REQUESTS` and `MAX_PENDING_CONNECTOR_DISPATCHES` refuse today and are what
+> module code has to write against until every tenant is switched to the broker
+> ([target §5](../target-architecture.md#5-delivery-the-broker)).
+
 The write had been a first-class verb since day one and the read was nothing, which meant a
 vertical could ask the platform to do something and then had no supported way to learn whether
 it happened. An app showed a contract as "out for signature" while its `connector:scrive` intent
@@ -187,6 +205,9 @@ scope's `MAX_PENDING_PLATFORM_REQUESTS` slots** until an operator repairs it, in
 or with a corrected dump.
 
 ### 3. The drain-executor (platform / control plane)
+
+> **Target architecture — the target replaces the drainer.** The control plane stops being the
+> drainer of every scope's messages ([target §5](../target-architecture.md#5-delivery-the-broker)).
 
 A registry of `kind → handler`, run in two places that share one code path:
 - **the prompt scoped drain** (router-kicked, one scope), and
@@ -315,6 +336,11 @@ pass's phase with a safety net over a due index is the next step; until then the
 every scope, so the idle cost falls only when that lands.
 
 ## Authorization & isolation
+
+> **Target architecture — the target replaces the shared credential.** Calls down to a vertical
+> carry a signed envelope, a vertical holds public keys only, and its few calls up to the control
+> plane move to its outbox
+> ([target §3](../target-architecture.md#3-between-apps-one-door-one-envelope-one-dependency)).
 
 - **Authorization is the vertical's.** It calls `ctx.requestPlatform` only after checking its own
   role (Manyfold: the tenant-wide `admin`, or a `manyfold:manage-sites` permission). The platform

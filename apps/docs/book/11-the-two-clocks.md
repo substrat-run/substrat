@@ -99,6 +99,11 @@ the loop when the first scope arrives. A vertical with no scopes burns no alarms
 
 ## Clock two: the platform sweeper
 
+> **Target architecture.** The second clock is being wound down as the thing that does the work.
+> Each phase of the pass is to move to the alarm of the object that owns the work, and the pass
+> shrinks to a check that nothing was left.
+> [What is decided and what is built](https://github.com/substrat-run/substrat/blob/main/docs/target-architecture.md#10-the-platforms-own-data-at-scale).
+
 **Where:** the platform's own deployment.
 **What fires it:** either trigger, over the same `runPlatformSweep`. The adapter ships
 `definePlatformSweeperDO` — singleton `platform-sweeper`, the alarm loop clock one uses —

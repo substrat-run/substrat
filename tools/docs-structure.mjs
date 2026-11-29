@@ -121,7 +121,7 @@ for (const f of files) {
 
 /* ---- the generated index inside docs/README.md ---- */
 const GROUPS = [
-  ['.', 'Root', 'The plan, the log, this map.'],
+  ['.', 'Root', 'The plan, the target, the log, this map.'],
   ['strategy', '`strategy/`', 'Why we build this, for whom, at what price. These are **satellites of the master plan**, not rivals to it: where one disagrees with the plan, the plan wins and the satellite is stale. Several are cited as normative by `architecture/` documents and open questions, so none of them is idle background.'],
   ['architecture', '`architecture/`', 'How the platform works **today** — present tense. A document here may not open by calling itself unbuilt.'],
   ['architecture/builder', '`architecture/builder/`', 'The builder subsystem — one plane, three documents.'],

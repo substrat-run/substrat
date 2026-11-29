@@ -6,6 +6,11 @@ description: A connector shape for sources that hold files rather than records (
 
 # RFC: file-bearing sources
 
+> **Target architecture — read this RFC with the connector contract of the target.** Where a
+> connector runs is a registration fact, and the platform's own connectors are leaving the control
+> plane's process ([target §8](../target-architecture.md#8-egress-credentials-and-connectors)). The
+> walk this RFC places "where the credential is" follows that placement.
+
 **Status: proposed. Nothing here is agreed.** It answers
 [#1578](https://github.com/substrat-run/substrat/issues/1578), which asks whether the connector
 framework survives a second shape. It recommends; a human decides. The decisions it asks for

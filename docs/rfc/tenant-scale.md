@@ -6,6 +6,14 @@ description: "How the platform's own data scales to 100,000 tenants. Every data 
 
 # RFC: the platform's data at 100,000 tenants
 
+> **Target architecture — this RFC is a source of the target.** Its four rules, the directory
+> split, the lake and recovery are
+> [target §10](../target-architecture.md#10-the-platforms-own-data-at-scale), and the issuer is
+> [target §4](../target-architecture.md#4-people-and-master-data). What this document says is
+> built, or not built, was true on the day it merged; the current state is in
+> [target-architecture.md](../target-architecture.md) and only there. Its opening says nothing is
+> built. Parts of every step of §12 are on `main` since.
+
 **Status: proposed.** Design only. Nothing here is built, and no production data was changed to
 write it. Production was read through Cloudflare's GraphQL analytics only. It proposes seven
 decision records, [K-68 (directory split)](../decisions/K-068-the-control-plane-directory-is-a-small-global-registry-and-one-directory-object-per-tenant.md),
@@ -732,6 +740,10 @@ No method is removed. A `HostAdmin` caller written for one directory keeps worki
 with lists that may be up to the projection's lag behind.
 
 ## 12. Migration order
+
+> **Target architecture — this is the plan, and progress is not tracked here.** Which steps are on
+> `main`, and behind which switch, is in
+> [target §10](../target-architecture.md#10-the-platforms-own-data-at-scale).
 
 Each step ships alone, can be reverted alone, and leaves production working. A human checkpoint
 applies wherever data moves (the migration-diff checkpoint), and every step that moves data has a

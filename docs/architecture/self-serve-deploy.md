@@ -6,6 +6,17 @@ description: The untrusted trust model and the sandbox contract.
 
 # Self-serve vertical deploy — the untrusted trust model
 
+> **Target architecture — this document describes today's shape.** The target changes what an app's
+> code can reach on the network
+> ([target §7](../target-architecture.md#7-isolation-scopes-as-facets),
+> [target §8](../target-architecture.md#8-egress-credentials-and-connectors)), which credential a
+> deployment holds
+> ([target §3](../target-architecture.md#3-between-apps-one-door-one-envelope-one-dependency)) and
+> who writes its entry ([target §2](../target-architecture.md#2-inside-an-app-scope-worker-store)).
+> Whether each change is decided, and how much of it is built, is in
+> [target-architecture.md](../target-architecture.md) and only there. A marker below stands at each
+> place this document describes something the target replaces.
+
 **Source builds (D-66):** the public deploy route accepts a source snapshot or a pinned
 project revision as JSON. The platform persists source, runs checks and builds in a fresh
 container, then feeds the produced manifest, modules and assets into the admission and
@@ -123,6 +134,11 @@ code; see [the current trust boundary](../strategy/hosting-and-certification.md#
   (§4.2, D-46). Durable-Object-originated requests remain outside that enforcement.
 
 ### 4.1 The binding allowlist (positive, not by omission)
+
+> **Target architecture — the target removes a binding from this list.** The shared credential
+> injected into every deployment is retired once the platform signs what it sends and the
+> up-channel is gone
+> ([target §3](../target-architecture.md#3-between-apps-one-door-one-envelope-one-dependency)).
 
 Admission is a **positive allowlist**, not a denylist: a binding type the check never
 anticipated is refused *by omission*, never allowed by it. The permitted set is one list
@@ -301,6 +317,12 @@ before it ever reaches the namespace. That refusal — not code inspection — i
 structural defense in model B.
 
 ### 4.2 The outbound contract (#303, D-46) — a declared allowlist, enforced at the egress seam
+
+> **Target architecture — the target closes the gap this section records.** Requests a Durable
+> Object makes are observed today and never refused. As a facet, scope code has no network of its
+> own, and every outward call passes a gate
+> ([target §7](../target-architecture.md#7-isolation-scopes-as-facets),
+> [target §8](../target-architecture.md#8-egress-credentials-and-connectors)).
 
 The §6.3 open question ("allowlist, none, or metered") is answered **allowlist *and*
 metered**, and the allowlist is the vertical's own declaration, not a staff grant:

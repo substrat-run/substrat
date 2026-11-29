@@ -6,6 +6,13 @@ description: Membership, invites, and the admin as first consumer.
 
 # Membership, invites, and the admin as first consumer
 
+> **Target architecture — the target adds to this document.** Membership inside one app works as
+> described here. When a tenant has several apps, one of them owns the people and the others ask it
+> ([target §4](../target-architecture.md#4-people-and-master-data)), and a tenant's membership rows
+> move with the tenant to its own directory object
+> ([target §10](../target-architecture.md#10-the-platforms-own-data-at-scale)). What is decided and
+> what is built is in [target-architecture.md](../target-architecture.md) and only there.
+
 **Status:** partly built. Implements plan decision 31; takes the option
 [control-plane](control-plane.md) §3 deferred ("decide it at the second vertical").
 Built so far: the tombstone with `removeMember`/`listMembers` (#53), the org record and

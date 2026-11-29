@@ -68,3 +68,6 @@ record instead. This skill runs it, shows it, and stops.
 - **Do not edit the generated sections of `spec/concept.md`** or write the decisions-log
   entry by hand to get past the gate. `--approve` writes it from the delta that was shown.
 - **Do not start the implementation** — handlers, migrations, screens — before approval.
+- **Do not plan on something that is only coming.** A page of the Substrat docs with a "Target
+  architecture" note describes a part that is changing. The delta you show is built from what
+  the installed version does.

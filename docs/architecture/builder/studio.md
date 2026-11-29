@@ -6,6 +6,14 @@ description: Chat to vertical, hosted. Its nine proposals landed as D-48..D-56.
 
 # The builder studio — chat → vertical, hosted
 
+> **Target architecture — this document describes today's shape.** The target changes what a
+> generator writes and what a release is checked against: typed TypeScript, a generated entry, and
+> a surface re-emitted by the platform's build
+> ([target §2](../../target-architecture.md#2-inside-an-app-scope-worker-store)). Whether each
+> change is decided, and how much of it is built, is in
+> [target-architecture.md](../../target-architecture.md) and only there. A marker below stands at
+> each place this document describes something the target replaces.
+
 **Status:** **built** — `apps/builder`, with `evals/`, team scoping and the `builder`
 entitlement. Still **staff-only by design** (§1.1): not a customer surface, not linked from
 substrat.net or the dashboard. Its nine proposed decisions landed as D-48…D-56.

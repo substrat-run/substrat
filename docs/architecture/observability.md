@@ -6,6 +6,15 @@ description: Piggyback Cloudflare; stamp only what Cloudflare cannot know.
 
 # RFC: observability — piggyback Cloudflare, stamp only what Cloudflare can't know
 
+> **Target architecture — this document describes today's shape.** The target changes where logs
+> and meters are kept ([target §10](../target-architecture.md#10-the-platforms-own-data-at-scale)),
+> what a trace follows ([target §11](../target-architecture.md#11-tracing-and-the-local-run)) and
+> whether a Durable Object's egress can be refused
+> ([target §7](../target-architecture.md#7-isolation-scopes-as-facets)). Whether each change is
+> decided, and how much of it is built, is in [target-architecture.md](../target-architecture.md)
+> and only there. A marker below stands at each place this document describes something the target
+> replaces.
+
 **Status:** **built** — metrics and logs surface in the console. **Extends:** [master-plan.md](../master-plan.md) §5.3 (Tier 3
 telemetry) and the "Observability per tenant" buy/build row. **Depends on:**
 [orchestration.md](./orchestration.md) (WfP dispatch namespace, D-34 platform-held

@@ -6,6 +6,14 @@ description: Portal-driven vertical deploy. Superseded in part by D-37/K-33.
 
 # Portal-driven vertical deploy — the orchestration layer
 
+> **Target architecture — this document describes today's shape.** The target changes how many
+> serving scripts an app has ([target §9](../target-architecture.md#9-versions-and-releases)) and
+> what applies a promote to its scopes
+> ([target §10](../target-architecture.md#10-the-platforms-own-data-at-scale)). Whether each change
+> is decided, and how much of it is built, is in
+> [target-architecture.md](../target-architecture.md) and only there. A marker below stands at each
+> place this document describes something the target replaces.
+
 **Status:** **built** — `substrat push/promote/preview`, dispatch namespaces; the serving half is superseded by D-37/K-33. This is the layer [first-flow](../briefs/first-flow.md) §5
 deferred ("the deploy *trigger*") and D-34 named ("*we* deploy, with *our* credentials").
 It commits to a **target** — Workers for Platforms dispatch namespaces (K-28) — and to a
@@ -141,6 +149,12 @@ HTTP call) or from the same node context as the build — see the open decision 
 where the artifact lives between publish and deploy.
 
 ### 5.3 `deploymentRef` and naming — archive scripts per version, ONE serving script per vertical
+
+> **Target architecture — the target amends this again.** One serving script per major, with a
+> breaking change served beside the old major
+> ([target §9](../target-architecture.md#9-versions-and-releases)). The reconcile half of a promote
+> moves from a batched pass to each scope's next wake
+> ([target §10](../target-architecture.md#10-the-platforms-own-data-at-scale)).
 
 > **Superseded in part (K-33, #286).** The original decision — each version its own
 > dispatch script, scopes dispatched to their bound version's script — priced the

@@ -6,6 +6,15 @@ description: The integrations hub: connections, connectors, executor runtime.
 
 # The integrations hub — connections, connectors, and the executor runtime
 
+> **Target architecture — this document describes today's shape.** The target changes where a
+> connector runs and who can see a credential
+> ([target §8](../target-architecture.md#8-egress-credentials-and-connectors)), and where a
+> connection's record lives
+> ([target §10](../target-architecture.md#10-the-platforms-own-data-at-scale)). Whether each change
+> is decided, and how much of it is built, is in
+> [target-architecture.md](../target-architecture.md) and only there. A marker below stands at each
+> place this document describes something the target replaces.
+
 Status: **built** — the hub and `connectors/scrive` are live
 
 > **Relationship to canon.** Master plan §6 and the decision log rule; this document
@@ -180,6 +189,11 @@ the wrong tenant account is worse than failing.
 
 ### 3.2 It lives in the directory, not the scope
 
+> **Target architecture — the target moves this.** A tenant's connections, their sealed secrets and
+> their connector state move with the tenant to its own directory object
+> ([target §10](../target-architecture.md#10-the-platforms-own-data-at-scale)). They still do not
+> live in a scope, for the reasons given here.
+
 Three reasons, in order of force:
 
 - A connection is **tenant-wide**, and a scope database is not. One Scrive account serves every
@@ -193,6 +207,11 @@ Three reasons, in order of force:
   hold"*).
 
 ### 3.3 Secrets — a new adapter surface
+
+> **Target architecture — the target adds to this.** A credential is bound to the host its
+> connector declares, and is injected by the platform's outbound worker so that connector code can
+> use it and never read it
+> ([target §8](../target-architecture.md#8-egress-credentials-and-connectors)).
 
 **There is no encryption primitive in this codebase.** Every `crypto.subtle` call today is a
 one-way digest. Every secret is a plaintext Worker binding compared in constant time
@@ -996,6 +1015,11 @@ timeouts and health recording enforceable instead of advisory — the same move 
 for module code.
 
 ### 4.2 Where it runs
+
+> **Target architecture — the target replaces the first placement.** Every connector speaks one
+> call contract and where it runs is a registration fact. The control plane running provider code
+> in its own process, with a `HostAdmin` in reach, is the interim placement
+> ([target §8](../target-architecture.md#8-egress-credentials-and-connectors)).
 
 Coordinator/host code, not the ScopeDO — already the stated intent
 ([scope-do.ts:391](../../packages/adapter-cloudflare/src/scope-do.ts): *"Executors run on the

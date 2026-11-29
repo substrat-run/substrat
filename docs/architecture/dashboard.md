@@ -6,6 +6,13 @@ description: The tenant-facing self-service surface. apps/dashboard.
 
 # The Dashboard — the tenant-facing self-service surface
 
+> **Target architecture — this document describes today's shape.** The target changes where the
+> dashboard's own control-plane state goes: to the tenant's directory object, not to the one shared
+> directory ([target §10](../target-architecture.md#10-the-platforms-own-data-at-scale)). Whether
+> each change is decided, and how much of it is built, is in
+> [target-architecture.md](../target-architecture.md) and only there. A marker below stands at each
+> place this document describes something the target replaces.
+
 **Status:** **built** — `apps/dashboard`. §4's authority model is enforced by the control plane,
 and the audit row names the customer's own member beside the service that carried it (#977). Sibling to
 [control-plane.md](control-plane.md) (the operator console) and

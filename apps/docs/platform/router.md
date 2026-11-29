@@ -29,6 +29,15 @@ This does not erode the decision against bundling verticals into one DO class (D
 
 ## The trust boundary
 
+::: info Target architecture
+This page describes what runs today. The shared secret described below is being replaced: the router and
+the control plane sign what they send a vertical, and a deployed vertical holds public keys only
+([what is decided and what is built](https://github.com/substrat-run/substrat/blob/main/docs/target-architecture.md#3-between-apps-one-door-one-envelope-one-dependency)).
+The router is also moving from reading the control plane's directory on each request to reading an
+edge copy of the routes
+([what is decided and what is built](https://github.com/substrat-run/substrat/blob/main/docs/target-architecture.md#10-the-platforms-own-data-at-scale)).
+:::
+
 A vertical trusts the `x-substrat-*` headers **absolutely** — they name the tenant whose data it
 will serve. Two things keep that safe, and both are required:
 

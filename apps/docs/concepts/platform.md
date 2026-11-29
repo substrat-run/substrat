@@ -117,6 +117,14 @@ transition is validated (an illegal one fails closed) and audited:
 
 ## Asking the platform for something: intents, not calls {#platform-intents}
 
+::: info Target architecture
+This page describes what runs today. `ctx.requestPlatform` stays. What changes is who delivers an
+intent once it has committed: a broker per tenant and app, in place of the control plane's drain
+and its periodic sweep. Until that is the path for every tenant, a scope still refuses a new intent
+when 32 are pending, and a batch has to be written against that limit.
+[What is decided and what is built](https://github.com/substrat-run/substrat/blob/main/docs/target-architecture.md#5-delivery-the-broker).
+:::
+
 A vertical sometimes needs a privileged action it structurally cannot perform: provision a
 sibling scope (a new Manyfold "site"), send mail, reach a third party. The obvious design is
 an upward call — the vertical holds a platform credential and invokes the control plane. It

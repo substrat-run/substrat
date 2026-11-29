@@ -6,6 +6,13 @@ description: A platform-run object per scope, declared as a driver and reached t
 
 # RFC: scope stores
 
+> **Target architecture — this RFC is a source of the target.** It is the store of
+> [target §2](../target-architecture.md#2-inside-an-app-scope-worker-store). What this document
+> says is built, or not built, was true on the day it merged; the current state is in
+> [target-architecture.md](../target-architecture.md) and only there. One thing changed after it: a
+> store is never shared between a tenant's apps, and it is reached with a proof an operation minted
+> (K-64).
+
 **Status:** accepted (K-49 and K-50 ratified 2026-10-15; D-63 ratified, with a hash-and-commit pin, once [#2306](https://github.com/substrat-run/substrat/pull/2306) merges; D-64 as proposed on [#2298](https://github.com/substrat-run/substrat/pull/2298) not accepted as written; the envelope's own record, K-52, proposed on the same pull request and ratified 2026-10-16; the open items of §10.8 remain open) · **Tracking:** [#2207](https://github.com/substrat-run/substrat/issues/2207)
 · **Evidence:** [spikes/scope-store-binding/FINDINGS.md](../../spikes/scope-store-binding/FINDINGS.md)
 · **Decisions:** [K-49](../decisions/K-049-a-scope-store-is-a-platform-run-object-per-scope-reached-by-its-own-door.md),

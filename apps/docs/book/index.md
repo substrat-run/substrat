@@ -13,6 +13,14 @@ book links to it and moves on.
 
 ## What you will know at the end
 
+::: info Target architecture
+The book describes the platform as it runs. Three things it walks through are being replaced: the
+shared secret between the router and an app, the control plane as the one that drains every scope,
+and the pass that runs every fifteen minutes. The chapters say so where they describe them.
+[Where the platform is going](https://github.com/substrat-run/substrat/blob/main/docs/target-architecture.md)
+says, part by part, what is decided and what is built.
+:::
+
 - What the words mean: tenant, scope, module, engine, vertical, door, plugin, the spine,
   consumer, executor, connector, platform intent, store, request id.
 - What a scope is, why every one of them is its own database, and what that buys.
