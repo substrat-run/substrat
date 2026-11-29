@@ -24,7 +24,7 @@ import { pricedModelCatalog } from '@substrat-run/model-providers';
 import { refuseUnlistedModels } from './model-setting.js';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
-import { MAIL_IN_PROVIDER, SIGN_IN_PROVIDER_SETTING, signInSetupOf, type SubjectAccessBody, type VerticalTraceSampling } from '@substrat-run/contracts';
+import { MAIL_IN_PROVIDER, SECRET_SETTING_PRESENT, SIGN_IN_PROVIDER_SETTING, signInSetupOf, type SubjectAccessBody, type VerticalTraceSampling } from '@substrat-run/contracts';
 import { grantableEntitlements, FINDINGS_LIMIT_MAX, findingKind, findingStatus, isSubstratError, type EdgeHealth, type FindingEntry, type ModelUsageLine, type OpsFailureEntry, type SweepRunEntry, type VerticalConnectorDeclaration, isVerticalConnectorProvider } from '@substrat-run/contracts';
 import { importCursorAcknowledgementMissing, isPlatformRequest, isUndecodablePlatformRequest, memberInviteInput, memberRoleInput, importCursorMove, promoteReviewReasonIn, substratError, parsePlatformBaseDomains, OPERATION_SERIES_MAX_MOVES, principalId, scopeId, tenantId, orgId, platformActorId, connectionId, connectLinkId, queryScopeInput, readScopeTableInput, listPageQuery, pageOf, LIST_PAGE_MAX, DENIAL_LIMIT_MAX, z, errorCodeOf, PROBLEM_CONTENT_TYPE, problemForStatus, toProblem, type BindAcknowledgement, type ScopeDumpTable, type ScopeStoreDump, type Connection, type EnvVarSpec, type PlatformRequestEntry, type PermissionKey, type PermissionRegistry, type EmittedModel, type TenantId, type ScopeId, type DeployManifest, type RouteImpl, type ListPageQuery, type Page, type PromotionReviewBinding } from '@substrat-run/contracts';
 import { defineScopeDO, defineScopeSweeperDO, ControlPlaneDO, CloudflareScopeHost, SCOPE_SWEEPER_NAME, type DirectoryInventory, type ScopeSweeperDo } from '@substrat-run/adapter-cloudflare';
@@ -2322,12 +2322,14 @@ async function signInSetupsFor(
   if (active.length === 0) return new Map();
   await ensureCatalogOnce(host);
   const registered = await host.admin.listVerticals(STAFF);
-  let remote: Awaited<ReturnType<TenantNarrowedControlPlane['listCatalog']>> | undefined;
+  let remote: Awaited<ReturnType<TenantNarrowedControlPlane['listCatalog']>> | null | undefined;
   const specs = new Map<string, EnvVarSpec[]>();
   for (const slug of new Set(active.map((a) => a.vertical_slug))) {
     let spec = (registered.find((v) => v.slug === slug)?.envSpec ?? CATALOG[slug]?.envSpec) as EnvVarSpec[] | undefined;
     if (!spec) {
-      remote ??= await cp.listCatalog();
+      // A failed catalog read leaves only the verticals that needed it unjudged.
+      remote ??= await cp.listCatalog().catch(() => null);
+      if (!remote) continue;
       spec = (remote.find((v) => v.slug === slug)?.envSpec as EnvVarSpec[] | undefined) ?? [];
     }
     specs.set(slug, spec);
@@ -2340,9 +2342,10 @@ async function signInSetupsFor(
       try {
         const [auth, values] = await Promise.all([
           dash.invoke('dashboard/get-app-auth', { appScopeId: a.app_scope_id }) as Promise<{ issuer: string; clientId: string } | null>,
-          walkAll(dash, 'dashboard/list-app-env', { appScopeId: a.app_scope_id }) as Promise<Array<{ key: string; value: string | null }>>,
+          walkAll(dash, 'dashboard/list-app-env', { appScopeId: a.app_scope_id }) as Promise<Array<{ key: string; value: string | null; hasValue: boolean }>>,
         ]);
-        const delivered = Object.fromEntries(values.flatMap((v) => (v.value ? [[v.key, v.value]] : [])));
+        // A secret setting's value is never read back; its presence is what counts.
+        const delivered = Object.fromEntries(values.flatMap((v) => (v.value ? [[v.key, v.value]] : v.hasValue ? [[v.key, SECRET_SETTING_PRESENT]] : [])));
         const judged = signInSetupOf({ envSpec, delivered, identity: auth });
         if (judged.state === 'unconfigured') out.set(a.app_scope_id, { setting: 'sign-in', reason: judged.reason, remedy: judged.remedy });
       } catch {

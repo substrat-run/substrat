@@ -369,6 +369,12 @@ export type SignInSetup =
   | { state: 'unconfigured'; reason: string; remedy: string }
   | { state: 'not-applicable' };
 
+/**
+ * Stands in for a secret setting's value in `signInSetupOf`'s `delivered` map: a secret is never
+ * read back, and whether it is set is all the judgement needs.
+ */
+export const SECRET_SETTING_PRESENT = '(set)';
+
 /** What an unconfigured app's owner does about it, in the dashboard's words. */
 export const SIGN_IN_SETUP_REMEDY =
   "Pick an issuer under Settings → Identity (your team's Auth Server, or an external OIDC issuer), or set OIDC issuer under Settings → Environment.";

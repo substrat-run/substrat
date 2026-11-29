@@ -1,4 +1,4 @@
-import { signInSetupOf, type SignInSetup } from '@substrat-run/contracts';
+import { SECRET_SETTING_PRESENT, signInSetupOf, type SignInSetup } from '@substrat-run/contracts';
 import type { AppAuthView, AppEnvView } from './api';
 
 /**
@@ -8,6 +8,9 @@ import type { AppAuthView, AppEnvView } from './api';
  * the row cannot disagree about the same app.
  */
 export function signInSetupFromViews(env: Pick<AppEnvView, 'spec' | 'values'>, auth: AppAuthView['auth']): SignInSetup {
-  const delivered = Object.fromEntries(env.values.flatMap((v) => (v.value ? [[v.key, v.value]] : [])));
+  // A secret setting comes back without its value; that it is set is what counts.
+  const delivered = Object.fromEntries(
+    env.values.flatMap((v) => (v.value ? [[v.key, v.value]] : v.hasValue ? [[v.key, SECRET_SETTING_PRESENT]] : [])),
+  );
   return signInSetupOf({ envSpec: env.spec, delivered, identity: auth });
 }

@@ -284,8 +284,10 @@ function Configure({ source, teamName, authServers, onBack, onCancel, onCreate, 
   // own, so "built-in" would install an app nobody can sign in to. The same rule the Apps
   // table judges an installed app by, over what this form would deliver.
   const signInApplies = identityApplies && signInSetupOf({ envSpec: source.envSpec, delivered: {}, identity: null }).state !== 'not-applicable';
+  // Judged over what `submit` sends: a blank-after-trim value is dropped there, so it is here.
+  const sent = Object.fromEntries(Object.entries(config).filter(([, v]) => v.trim() !== ''));
   const signInMissing =
-    signInApplies && identity === 'builtin' && signInSetupOf({ envSpec: source.envSpec, delivered: config, identity: null }).state === 'unconfigured';
+    signInApplies && identity === 'builtin' && signInSetupOf({ envSpec: source.envSpec, delivered: sent, identity: null }).state === 'unconfigured';
   const identityOptions = [
     { value: 'builtin', label: signInApplies ? 'None yet — set up sign-in later' : 'Built-in — this app manages its own users' },
     ...authServers.map((a) => ({ value: a.app_scope_id, label: `Auth Server — ${a.name}` })),
@@ -312,7 +314,7 @@ function Configure({ source, teamName, authServers, onBack, onCancel, onCreate, 
     setErrorRequestId(undefined);
     // Only touched fields ride: an empty optional stays undelivered, so the vertical's
     // own defaults apply instead of an explicit empty string overriding them.
-    const filled = Object.fromEntries(Object.entries(config).filter(([, v]) => v.trim() !== ''));
+    const filled = sent;
     try {
       await onCreate({
         verticalSlug: source.verticalSlug,
