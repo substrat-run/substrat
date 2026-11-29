@@ -1,0 +1,32 @@
+/**
+ * Values `worker.ts` uses that it must not export (#3495). `worker.ts` is the entry module
+ * (`main` in wrangler.jsonc), and local workerd reads every export of an entry as an entrypoint:
+ * a plain value there stops `wrangler dev` at startup, while a deploy of the same bundle is
+ * accepted. A value that something else has to import is declared here;
+ * `pnpm lint:worker-entry-exports` holds the entry to it.
+ */
+import { PROVIDERS } from '@substrat-run/model-providers';
+
+/**
+ * #3365: how long one scope's kicked intent drains coalesce. A burst of kicks inside it costs one
+ * drain plus a trailing one, and a drain that stops with more to do runs again at its end.
+ */
+export const PLATFORM_DRAIN_KICK_WINDOW_MS = 2_000;
+
+/** #3365: one kicked drain's bound — rounds of re-listing and refilling, and wall time. */
+export const PLATFORM_DRAIN_KICK_ROUNDS = 25;
+export const PLATFORM_DRAIN_KICK_BUDGET_MS = 2 * 60_000;
+
+/** K-69: the two kinds of work a scope's drain object runs, which a kick names. */
+export const PLATFORM_DRAIN_PARTS = ['intents', 'events'] as const;
+
+/**
+ * #1054: the provider rows whose calls go through AI Gateway, read off the provider table rather
+ * than named here, so a second gateway-routed row is reconciled without touching this file.
+ */
+export const GATEWAY_PROVIDERS: readonly string[] = Object.entries(PROVIDERS)
+  .filter(([, row]) => row.kind === 'compatible' && row.request === 'cloudflare-gateway')
+  .map(([name]) => name);
+
+/** What a preview or a fork is told when it asks the email relay to send (#2005). */
+export const PREVIEW_EMAIL_REFUSAL = 'previews and forks cannot send email: this scope is a preview or a fork';

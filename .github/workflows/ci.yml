@@ -390,6 +390,12 @@ jobs:
       # start the dashboard (and the scaffold) on workerd.
       - run: pnpm test:worker-node-imports
       - run: pnpm lint:worker-node-imports
+      # #3495: a worker entry exports only functions and classes. Local workerd reads every export
+      # of an entry as an entrypoint, so one plain constant stops `wrangler dev`, while a deploy
+      # accepts the bundle and no suite runs a module as an entry. Test first, so a rule that
+      # stopped refusing is red rather than quiet.
+      - run: pnpm test:worker-entry-exports
+      - run: pnpm lint:worker-entry-exports
       # The issuer-schema checkpoint (#987). `demos/auth-server`'s Drizzle schema and
       # raw DDL are emitted from Better Auth's own table declarations, and both carry
       # "do not edit by hand" — but the only `--check` was inside a vitest case, while
