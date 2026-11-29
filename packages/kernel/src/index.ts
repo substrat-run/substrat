@@ -819,6 +819,9 @@ export type {
 export { BROKER_COUNT_OUTCOMES, BROKER_COUNT_SHIP_MS, BROKER_LAKE_BINDING, brokerLakeRows } from './broker-counts.js';
 export type { BrokerCountDay, BrokerCountOutcome, BrokerLakeRow, BrokerLakeSink } from './broker-counts.js';
 export { BROKER_WAIT_MAX_MS, BrokerRelay, exportOneVia, RELAY_SUBSCRIPTION } from './broker-relay.js';
+// #3492: the relay's three seams over a host's own export, pushed-import and system doors.
+export { relayResumeKey, relayScopeEnds } from './broker-relay-scope.js';
+export type { RelayScopeDoors } from './broker-relay-scope.js';
 export type {
   BrokerRelayOptions,
   ExportOutcome,

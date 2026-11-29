@@ -17,9 +17,13 @@ import {
   RELAY_RECEIVER,
   RELAY_SENDER,
   RELAY_UNBROKERED,
+  relayReceiverMod,
+  relaySenderMod,
+  setUpRelayScopes,
   type RelayBrokerHandle,
+  type RelayTestNetwork,
 } from '@substrat-run/contract-tests';
-import { DeliveryFailure, ulid, webCryptoSecretBox, type BrokerMessage, type DeliveryBroker } from '@substrat-run/kernel';
+import { DeliveryFailure, relayScopeEnds, ulid, webCryptoSecretBox, type BrokerMessage, type DeliveryBroker } from '@substrat-run/kernel';
 import { InProcessDeliveryBroker, SqliteScopeHost } from '../src/index.js';
 
 const bareHost = (options: ConstructorParameters<typeof SqliteScopeHost>[0]) => {
@@ -228,8 +232,8 @@ describe('the in-process broker (K-74)', () => {
   });
 });
 
-brokerRelayContractSuite('adapter-sqlite', async () => {
-  const network = createRelayTestNetwork();
+/** The sending and receiving apps' brokers over `network`'s router, as the shared suite drives them. */
+const relayBrokers = (network: RelayTestNetwork) => {
   const brokers = new Map<string, InProcessDeliveryBroker>();
   for (const app of [RELAY_SENDER, RELAY_RECEIVER]) {
     // Every retry due at once, the relay subscription's and the relay's own: the suite runs passes
@@ -254,11 +258,46 @@ brokerRelayContractSuite('adapter-sqlite', async () => {
       pass: async () => void (await b.deliverDue()),
     };
   };
-  return {
-    network,
-    broker: handle,
-    cleanup: async () => {
-      for (const b of brokers.values()) b.close();
-    },
-  };
+  return { handle, close: () => brokers.forEach((b) => b.close()) };
+};
+
+brokerRelayContractSuite('adapter-sqlite', async () => {
+  const network = createRelayTestNetwork();
+  const { handle, close } = relayBrokers(network);
+  return { network, broker: handle, cleanup: async () => close() };
 });
+
+// #3492: the same suite over real scopes. Two deployments over one directory, the sending app's
+// and the receiving app's, each broker relaying through its own host's ends.
+brokerRelayContractSuite(
+  'adapter-sqlite',
+  async () => {
+    const network = createRelayTestNetwork();
+    const dir = mkdtempSync(join(tmpdir(), 'substrat-broker-relay-'));
+    const sender = new SqliteScopeHost({ dir });
+    sender.registerModule(relaySenderMod);
+    const receiver = new SqliteScopeHost({ dir });
+    receiver.registerModule(relayReceiverMod);
+    const scopes = await setUpRelayScopes(
+      { tenantId: network.tenantId, senderScope: network.scopes[RELAY_SENDER]!, receiverScope: network.scopes[RELAY_RECEIVER]! },
+      { sender, receiver },
+    );
+    const actor = platformActorId.parse(ulid());
+    network.useEnds(RELAY_SENDER, relayScopeEnds(sender.relayScopeDoors(actor)));
+    // The receiving app's host code takes a request and answers it later, as the suite does.
+    network.useEnds(RELAY_RECEIVER, relayScopeEnds(receiver.relayScopeDoors(actor, async () => {})));
+    const { handle, close } = relayBrokers(network);
+    return {
+      network,
+      broker: handle,
+      scopes,
+      cleanup: async () => {
+        close();
+        await sender.close();
+        await receiver.close();
+        rmSync(dir, { recursive: true, force: true });
+      },
+    };
+  },
+  { scopes: true },
+);

@@ -28,6 +28,8 @@ import {
   domainEventInput,
   exportReadInput,
   importBatch,
+  pushedImport,
+  moduleId,
   importCursorMove,
   type ImportCursorMoved,
   exportsOfManifestJson,
@@ -42,6 +44,7 @@ import {
   type ExportedBatch,
   type ExportReadInput,
   type ImportBatch,
+  type PushedImport,
   type ImportedEvent,
   type ImportResult,
   type ImportState,
@@ -883,6 +886,7 @@ import {
   VERTICAL_EVENTS_DDL,
   EXPORT_HOPS_SQL,
   emptyImportResult,
+  type RelayScopeDoors,
   IMPORT_CURSORS_SQL,
   IMPORT_CURSOR_OF_SQL,
   OUTBOX_MARK_SQL,
@@ -5874,10 +5878,50 @@ export class SqliteScopeHost implements ScopeHost {
     // Parsed at the door, like an operation's input: HostAdmin callers are trusted to be the
     // platform, not to have built a well-formed batch.
     const batch = importBatch.parse(raw);
+    return this.applyImport(tenantId, scopeId, batch, { after: batch.after, next: batch.next });
+  }
+
+  /**
+   * K-74 (#3492): an event another app's broker PUSHED here, as the receiving broker hands it
+   * on. `deliverToPeer`'s door, row for row (the inert-copy pause, the peer admission, a journal
+   * row per (event, module), a dead letter per withheld row, the tail), with no compare-and-set
+   * and no watermark move: pushed ahead of an earlier event, a moved watermark would make the
+   * pull path skip that one. The pull path finds what this journaled and counts it a duplicate.
+   * `source` is the caller the router verified, as the receiving broker read it from the envelope.
+   */
+  async deliverPushedToPeer(tenantId: TenantId, scopeId: ScopeId, raw: PushedImport): Promise<ImportResult> {
+    return this.applyImport(tenantId, scopeId, pushedImport.parse(raw), null);
+  }
+
+  /**
+   * The relay's doors over this host (#3492), for `relayScopeEnds`: the export read as the pull
+   * path reads it (audited under `actor`), the pushed import, and the system door a resume target
+   * is invoked through. `requests` is what the app's host code does with a request it is sent.
+   */
+  relayScopeDoors(actor: PlatformActorId, requests?: RelayScopeDoors['requests']): RelayScopeDoors {
+    return {
+      readExports: (t, s, input) => this.admin.readExportedEvents(actor, t as TenantId, s as ScopeId, input),
+      importPushed: (t, s, pushed) => this.deliverPushedToPeer(t as TenantId, s as ScopeId, pushed),
+      invokeAsSystem: async ({ module, tenantId: t, scopeId: s, operation, input, idempotencyKey }) =>
+        (await this.getSystemScope(moduleId.parse(module), t as TenantId, s as ScopeId)).invoke(operation, input, { idempotencyKey }),
+      ...(requests ? { requests } : {}),
+    };
+  }
+
+  /**
+   * One import, pulled (`edge`: the compare-and-set and the advance) or pushed (`edge` null:
+   * neither). Everything else is the same door.
+   */
+  private async applyImport(
+    tenantId: TenantId,
+    scopeId: ScopeId,
+    batch: PushedImport,
+    edge: { after: ImportBatch['after']; next: ImportBatch['next'] } | null,
+  ): Promise<ImportResult> {
     const source = batch.source;
     const rt = await this.openActiveScope(tenantId, scopeId);
     return rt.actor.enqueue(async () => {
-      const result: ImportResult = emptyImportResult(batch);
+      const result: ImportResult = emptyImportResult({ after: edge?.after ?? null });
       // #2004: a copy consumes no other vertical's events, at the door as in the sweep
       // (`scope-copy.ts`). A pause: nothing runs and the watermark stays.
       if (!this.isPrimaryInDirectory(scopeId)) return { ...result, paused: { reason: INERT_SCOPE_REASON } };
@@ -5900,7 +5944,8 @@ export class SqliteScopeHost implements ScopeHost {
       // read and the advance at the end.
       const current =
         (rt.db.prepare(IMPORT_CURSOR_OF_SQL).get(source.scopeId) as { cursor: string } | undefined)?.cursor ?? null;
-      if (current !== batch.after) return { ...result, cursor: current as ImportResult['cursor'], stale: true };
+      if (edge === null) result.cursor = current as ImportResult['cursor'];
+      else if (current !== edge.after) return { ...result, cursor: current as ImportResult['cursor'], stale: true };
 
       const at = new Date().toISOString();
       const record = rt.db.prepare(IMPORT_RECORD_SQL);
@@ -5992,9 +6037,11 @@ export class SqliteScopeHost implements ScopeHost {
       }
 
       // LAST, in this scope's store: a crash before here redelivers the batch, and the journal
-      // rows above absorb it.
-      rt.db.prepare(IMPORT_CURSOR_ADVANCE_SQL).run(source.scopeId, source.vertical, batch.next, at);
-      result.cursor = batch.next;
+      // rows above absorb it. A pushed event moves nothing (#3492).
+      if (edge !== null) {
+        rt.db.prepare(IMPORT_CURSOR_ADVANCE_SQL).run(source.scopeId, source.vertical, edge.next, at);
+        result.cursor = edge.next;
+      }
       lines.end();
       // What the handlers emitted reaches this scope's own consumers and executors in the same
       // tail, under the ordinary cascade cap.

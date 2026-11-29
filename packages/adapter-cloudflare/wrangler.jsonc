@@ -114,6 +114,13 @@
       { "name": "TELEMETRY_DELIVERY_BROKER", "class_name": "TelemetryDeliveryBrokerDO" },
       { "name": "RELAY_SENDER_BROKER", "class_name": "RelaySenderBrokerDO" },
       { "name": "RELAY_RECEIVER_BROKER", "class_name": "RelayReceiverBrokerDO" },
+      // #3492: the same over real scopes — the relay verticals' scopes, their directory, and brokers
+      // whose relay ends are those scopes' hosts.
+      { "name": "RELAY_SENDER_SCOPE", "class_name": "RelaySenderScopeDO" },
+      { "name": "RELAY_RECEIVER_SCOPE", "class_name": "RelayReceiverScopeDO" },
+      { "name": "RELAY_CONTROL_PLANE", "class_name": "RelayControlPlaneDO" },
+      { "name": "REAL_RELAY_SENDER_BROKER", "class_name": "RealRelaySenderBrokerDO" },
+      { "name": "REAL_RELAY_RECEIVER_BROKER", "class_name": "RealRelayReceiverBrokerDO" },
       // #3471 (A5): the platform's broker wiring (recorder, live receiver, witness) and its scopes;
       // the supplied class, forwarding to the broker `defineScopeDO` registered, and its scopes.
       { "name": "SHADOW_BROKER_SCOPE", "class_name": "ShadowBrokerScopeDO" },
@@ -273,6 +280,12 @@
     {
       "tag": "v34",
       "new_sqlite_classes": ["ShadowBrokerScopeDO", "ShadowDeliveryBrokerDO", "SuppliedBrokerScopeDO", "SuppliedDeliveryBrokerDO"]
+    },
+    {
+      "tag": "v35",
+      "new_sqlite_classes": [
+        "RelaySenderScopeDO", "RelayReceiverScopeDO", "RelayControlPlaneDO", "RealRelaySenderBrokerDO", "RealRelayReceiverBrokerDO"
+      ]
     }
   ],
   // #3395: the routing read model's namespace, seen by RoutesControlPlaneDO alone (as `ROUTES`).

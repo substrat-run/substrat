@@ -70,8 +70,19 @@ export {
   RELAY_UNBROKERED,
   type BrokerRelayFixture,
   type RelayBrokerHandle,
+  type RelayEnds,
   type RelayTestNetwork,
 } from './broker-relay-suite.js';
+// #3492: the relay suite's two fixture verticals, and their scopes under the network's ids.
+export {
+  relayReceiverMod,
+  relaySenderMod,
+  RELAY_RECEIVER_MODULE,
+  RELAY_RESUME_OPERATION,
+  RELAY_SENDER_MODULE,
+  setUpRelayScopes,
+  type RelayScopes,
+} from './broker-relay-scopes.js';
 export { moduleLogContractSuite } from './module-log-suite.js';
 export { verifiedEmailContractSuite } from './verified-email-suite.js';
 export { checkTallyContractSuite } from './check-tally-suite.js';

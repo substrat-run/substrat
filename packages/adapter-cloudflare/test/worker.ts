@@ -43,6 +43,8 @@ import {
   RELAY_RECEIVER,
   RELAY_SENDER,
   RELAY_UNBROKERED,
+  relayReceiverMod,
+  relaySenderMod,
   type RelayTestNetwork,
 } from '@substrat-run/contract-tests';
 import { defineScopeDO, type ScopeDoEnv } from '../src/scope-do.js';
@@ -53,7 +55,7 @@ import { defineDeliveryBrokerDO, type DeliveryBrokerRelayRpc, type DeliveryBroke
 import { definePlatformDeliveryBrokerDO, type PlatformBrokerEnv } from '../src/delivery-broker-platform.js';
 import { SubstratDeliveryBrokerDO } from '../src/supplied-delivery-broker.js';
 import type { DriveHandler } from '@substrat-run/contract-tests';
-import { brokerName, DeliveryFailure, type BrokerErasure, type BrokerErasureTarget, type BrokerMessage, type DeliveryPass, type HandOffAnswer } from '@substrat-run/kernel';
+import { brokerName, DeliveryFailure, relayScopeEnds, type BrokerErasure, type BrokerErasureTarget, type BrokerMessage, type DeliveryPass, type HandOffAnswer } from '@substrat-run/kernel';
 import { defineKickCoalescerDO } from '../src/kick-coalescer-do.js';
 import { defineConnectionSweepDO } from '../src/connection-sweep-do.js';
 import { defineCopyJobDO, type CopyJobDoRecord, type CopyJobStep } from '../src/copy-job-do.js';
@@ -565,6 +567,65 @@ export class RelaySenderBrokerDO extends RelaySenderBrokerBase {
   }
 }
 export class RelayReceiverBrokerDO extends RelayReceiverBrokerBase {
+  override async alarm(): Promise<void> {}
+  async drive(): Promise<DeliveryPass> {
+    return (this as unknown as { runPass(): Promise<DeliveryPass> }).runPass();
+  }
+}
+/**
+ * #3492: the same two brokers over REAL scopes. The relay verticals' scope classes, on a directory
+ * of their own, and two brokers whose relay ends are `relayScopeEnds` over a host of their own app,
+ * built from this script's env as an app's broker builds its host: the sender's exports and resume
+ * target, the receiver's pushed import. The router between them is a second network on the isolate.
+ */
+export class RelayControlPlaneDO extends ControlPlaneDO {}
+export const RelaySenderScopeDO = onDirectory(defineScopeDO([relaySenderMod], {}), 'RELAY_CONTROL_PLANE');
+export const RelayReceiverScopeDO = onDirectory(defineScopeDO([relayReceiverMod], {}), 'RELAY_CONTROL_PLANE');
+export const BROKER_RELAY_SCOPES_TEST = Symbol.for('substrat.test.broker-relay-scopes');
+export const brokerRelayScopesTest = (): RelayTestNetwork =>
+  ((globalThis as Record<symbol, RelayTestNetwork>)[BROKER_RELAY_SCOPES_TEST] ??= createRelayTestNetwork());
+interface RelayScopesEnv {
+  REAL_RELAY_SENDER_BROKER: DurableObjectNamespace;
+  REAL_RELAY_RECEIVER_BROKER: DurableObjectNamespace;
+  RELAY_SENDER_SCOPE: DurableObjectNamespace;
+  RELAY_RECEIVER_SCOPE: DurableObjectNamespace;
+  RELAY_CONTROL_PLANE: DurableObjectNamespace;
+}
+/** The host an app's broker reaches its own scopes through: one module, that app's. */
+export const relayAppHost = (env: RelayScopesEnv, app: string): CloudflareScopeHost => {
+  const host = new CloudflareScopeHost({
+    scope: app === RELAY_SENDER ? env.RELAY_SENDER_SCOPE : env.RELAY_RECEIVER_SCOPE,
+    controlPlane: env.RELAY_CONTROL_PLANE,
+    secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)),
+  });
+  host.registerModule(app === RELAY_SENDER ? relaySenderMod : relayReceiverMod);
+  return host;
+};
+const realRelayBrokerOf = (app: string) =>
+  defineDeliveryBrokerDO<RelayScopesEnv>({
+    now: () => brokerRelayScopesTest().now,
+    relay: (env) => {
+      const net = brokerRelayScopesTest();
+      net.attach(RELAY_SENDER, (e) => relayBrokerStubIn(net, env.REAL_RELAY_SENDER_BROKER, RELAY_SENDER).acceptRelayed(e));
+      net.attach(RELAY_RECEIVER, (e) => relayBrokerStubIn(net, env.REAL_RELAY_RECEIVER_BROKER, RELAY_RECEIVER).acceptRelayed(e));
+      net.attach(RELAY_UNBROKERED, null);
+      // The receiving app's host code takes a request and answers it later, as the suite does.
+      net.useEnds(app, relayScopeEnds(relayAppHost(env, app).relayScopeDoors(app === RELAY_RECEIVER ? async () => {} : undefined)));
+      return { ...net.seamsFor(app), retryMs: [0], policy: { backoff: { initialMs: 0 }, jitter: 0 } };
+    },
+  });
+/** The broker of `app` in `net`'s tenant. */
+export const relayBrokerStubIn = (net: RelayTestNetwork, ns: DurableObjectNamespace, app: string): DeliveryBrokerRelayRpc & DeliveryBrokerRpc =>
+  ns.get(ns.idFromName(brokerName(net.tenantId, app))) as unknown as DeliveryBrokerRelayRpc & DeliveryBrokerRpc;
+const RealRelaySenderBrokerBase = realRelayBrokerOf(RELAY_SENDER);
+const RealRelayReceiverBrokerBase = realRelayBrokerOf(RELAY_RECEIVER);
+export class RealRelaySenderBrokerDO extends RealRelaySenderBrokerBase {
+  override async alarm(): Promise<void> {}
+  async drive(): Promise<DeliveryPass> {
+    return (this as unknown as { runPass(): Promise<DeliveryPass> }).runPass();
+  }
+}
+export class RealRelayReceiverBrokerDO extends RealRelayReceiverBrokerBase {
   override async alarm(): Promise<void> {}
   async drive(): Promise<DeliveryPass> {
     return (this as unknown as { runPass(): Promise<DeliveryPass> }).runPass();

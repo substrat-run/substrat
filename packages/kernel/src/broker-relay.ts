@@ -80,8 +80,12 @@ export interface RelayLocal {
   deliver(envelope: RelayEnvelope): Promise<void>;
 }
 
-/** Where a request's outcome is handed: a K-62 attempt's record operation, in the waiting scope. */
+/**
+ * Where a request's outcome is handed: a K-62 attempt's record operation, in the waiting scope,
+ * run as the system of `module` (whose `system:<module>` grants decide what it may do, #3492).
+ */
 export interface ResumeTarget {
+  module: string;
   operation: string;
   attemptId: string;
 }

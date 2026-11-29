@@ -6,6 +6,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
 import type { RelayAnswer, RelayEnvelope, RelayHandoff } from '@substrat-run/contracts';
 import { BrokerRelay, exportOneVia, idJustBefore, RELAY_SUBSCRIPTION } from '../src/broker-relay.js';
+import { relayScopeEnds, type RelayScopeDoors } from '../src/broker-relay-scope.js';
 import { BrokerStore, type BrokerMessage, type BrokerSql } from '../src/delivery-broker.js';
 import { REDACTED_FAILURE_NOTE, redactedIntentPayload } from '../src/subject-redaction.js';
 import { ulid } from '../src/ulid.js';
@@ -70,6 +71,31 @@ describe('exportOneVia', () => {
       withheld: { reason: 'undecodable' },
     });
     expect(asked).toBe(false);
+  });
+});
+
+describe('relayScopeEnds (#3492)', () => {
+  const envelope = (kind: 'event' | 'request', body: unknown, id = ulid()): RelayEnvelope => ({
+    tenantId: ulid() as never,
+    caller: { app: 'billing', scopeId: ulid() as never, actor: 'app' },
+    target: { app: 'shop', scopeId: ulid() as never },
+    message: { id, kind, scopeId: ulid() as never, type: 'order.placed', body, committedAt: 'x', ...(kind === 'request' ? { deadline: 1 } : {}) } as RelayEnvelope['message'],
+  });
+  const doors = (paused: string | null): RelayScopeDoors => ({
+    readExports: async () => ({ events: [], withheld: [], unexported: [], paused: null, next: null, more: false }),
+    importPushed: async () => ({ delivered: 0, deadLettered: 0, duplicates: 0, withheld: 0, cursor: null, stale: false, paused: paused ? { reason: paused } : null }),
+    invokeAsSystem: async () => undefined,
+  });
+
+  it('retries what can change and refuses what is not its to deliver, rather than settling it', async () => {
+    const id = ulid();
+    const event = { id, type: 'order.placed', schemaVersion: 1, occurredAt: '2026-11-28T10:00:00.000Z', entity: { entityType: 'order', entityId: 'o' }, payload: {}, hops: 1 };
+    // A producer the receiving scope does not admit yet: nothing ran, so the delivery is retried.
+    await expect(relayScopeEnds(doors('not a declared peer')).local.deliver(envelope('event', { event }, id))).rejects.toThrow(/paused: not a declared peer/);
+    await expect(relayScopeEnds(doors(null)).local.deliver(envelope('event', { event }, id))).resolves.toBeUndefined();
+    // A body naming another event than the message, and a request in an app that takes none.
+    await expect(relayScopeEnds(doors(null)).local.deliver(envelope('event', { event }))).rejects.toThrow(/carries event/);
+    await expect(relayScopeEnds(doors(null)).local.deliver(envelope('request', {}))).rejects.toThrow(/takes no requests/);
   });
 });
 
@@ -147,10 +173,10 @@ describe('subject erasure in the relay’s tables (#3484 for #3469)', () => {
 
   it('reaches every request, reply and failure text that names the subject, and nothing else', async () => {
     const b = broker();
-    b.relay.request({ id: ulid(), tenantId: T, scopeId: S, to: 'billing', type: 'quote', body: { for: ALICE }, deadline: NOW + 60_000, resume: { operation: 'o', attemptId: 'a' } });
-    b.relay.request({ id: ulid(), tenantId: T, scopeId: S, to: 'billing', type: 'quote', body: { for: BOB }, deadline: NOW + 60_000, resume: { operation: 'o', attemptId: 'b' } });
+    b.relay.request({ id: ulid(), tenantId: T, scopeId: S, to: 'billing', type: 'quote', body: { for: ALICE }, deadline: NOW + 60_000, resume: { module: 'm', operation: 'o', attemptId: 'a' } });
+    b.relay.request({ id: ulid(), tenantId: T, scopeId: S, to: 'billing', type: 'quote', body: { for: BOB }, deadline: NOW + 60_000, resume: { module: 'm', operation: 'o', attemptId: 'b' } });
     const asked = ulid();
-    b.relay.request({ id: asked, tenantId: T, scopeId: S, to: 'billing', type: 'quote', body: {}, deadline: NOW + 60_000, resume: { operation: 'o', attemptId: 'c' } });
+    b.relay.request({ id: asked, tenantId: T, scopeId: S, to: 'billing', type: 'quote', body: {}, deadline: NOW + 60_000, resume: { module: 'm', operation: 'o', attemptId: 'c' } });
     b.relay.accept(inbound('request', { about: ALICE }));
     const event = inbound('event', { event: { id: ALICE } });
     b.relay.accept(event);
@@ -181,7 +207,7 @@ describe('subject erasure in the relay’s tables (#3484 for #3469)', () => {
     b.store.eraseSubject({ tenantId: T, scopeId: S, subjectId: ALICE, at: AT });
     b.recover();
     b.relay.accept(inbound('request', { about: ALICE }));
-    b.relay.request({ id: ulid(), tenantId: T, scopeId: S, to: 'billing', type: 'quote', body: { for: ALICE }, deadline: NOW + 60_000, resume: { operation: 'o', attemptId: 'a' } });
+    b.relay.request({ id: ulid(), tenantId: T, scopeId: S, to: 'billing', type: 'quote', body: { for: ALICE }, deadline: NOW + 60_000, resume: { module: 'm', operation: 'o', attemptId: 'a' } });
     await b.relay.pass();
     redacted(b.delivered[0]!.message.body);
     redacted(b.forwarded[0]!.message.body);
@@ -245,7 +271,7 @@ describe('the relay under a moving clock and an erasure that lands mid-pass (#34
     type: 'quote',
     body,
     deadline,
-    resume: { operation: 'o', attemptId: id },
+    resume: { module: 'm', operation: 'o', attemptId: id },
   });
   const inbound = (body: unknown): RelayEnvelope => ({
     tenantId: T as never,
