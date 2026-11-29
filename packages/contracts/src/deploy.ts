@@ -1313,6 +1313,28 @@ export function matchesOutboundHost(hostname: string, declared: readonly string[
 }
 
 /**
+ * The variable `substrat dev` hands a vertical's dev process its declared outbound surface in
+ * (#3379): package.json `substrat.outbound` as JSON, the list a push sends, `[]` when undeclared.
+ * A local run of a connector is held to it as the egress worker holds a dispatched one.
+ */
+export const DEV_OUTBOUND_ENV = 'SUBSTRAT_DEV_OUTBOUND';
+
+/**
+ * The declared outbound surface a dev process was handed ({@link DEV_OUTBOUND_ENV}), or null when
+ * none was (the dev script was not started by `substrat dev`) or the value does not parse. A
+ * caller treats null as `[]`, every host refused, which is what a version declaring none meets.
+ */
+export function devOutboundOf(raw: string | undefined): string[] | null {
+  if (raw === undefined) return null;
+  try {
+    const parsed = z.array(outboundHost).max(32).safeParse(JSON.parse(raw));
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Lift the declared `outbound` surface out of a STORED manifest's JSON (#303) without
  * re-parsing the whole manifest through the schema — a version list should not pay a full
  * manifest validation per row, and a legacy manifest predating the field must read as

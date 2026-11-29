@@ -10,9 +10,18 @@
  * invokes as the connection principal and nothing else. State writes leave in the response and
  * the platform applies them only when the call succeeded.
  */
+import { Hono } from 'hono';
 import {
   attachmentRecord,
   connectionProbe,
+  matchesOutboundHost,
+  substratError,
+  toProblem,
+  CONNECTION_LEVEL_CONNECTOR_ROLES,
+  isConnectionLevelConnectorRole,
+  CONNECTOR_CALL_PATH,
+  CONNECTOR_PROBE_PATH,
+  PROBLEM_CONTENT_TYPE,
   connectorBindResult,
   connectorCallRequest,
   connectorCallResponse,
@@ -32,19 +41,22 @@ import {
 import {
   ConnectorRefusal,
   deadlineFetch,
+  globalFetch,
   isConnectorRefusal,
   settleConnectionUse,
   type ConnectionContext,
   type ConnectionSweepContext,
   type ConnectionSweepOutput,
   type ConnectorOptions,
+  type ConnectorResponse,
   type FetchLike,
   type OpenedAttachment,
   type ScopeHost,
   type ScopedConnectionContext,
 } from '@substrat-run/kernel';
 import type { VerticalScopeHost } from './index.js';
-import { externalInput } from './wire.js';
+import { refuseStatus } from './errors.js';
+import { externalInput, externalJson } from './wire.js';
 
 type ProbeNullables = 'accountRef' | 'accountLabel' | 'error';
 /** What a probe answers: `{ ok: true }` alone is enough; the three nullables default to null. */
@@ -327,4 +339,151 @@ async function runRole(
       await def.dispatch(ctx, req.event);
       return null;
   }
+}
+
+/** What {@link mountConnectorCalls} serves the two routes with. */
+export interface ConnectorCallsMount<Env> {
+  /** Absent: both routes answer 501, as a deployment that mounted no connectors does. */
+  connectors: VerticalConnectors | undefined;
+  hostFor: (env: Env) => ConnectorCallDeps['host'];
+  /**
+   * The `fetch` a call's connector is handed. Default `globalFetch`: hosted, the egress worker
+   * the router dispatched the call under holds it to the version's declared `outbound`. A local
+   * run has no egress worker, so {@link localConnectorCalls} passes one held here instead.
+   */
+  fetchFor?: (env: Env) => FetchLike;
+}
+
+/**
+ * The two routes the platform calls a vertical-defined connector through (§6.3): the
+ * connection-level roles (the probes and a whole connection's sweep, #3376) on
+ * `/internal/connector-probe`, the scoped roles on `/internal/connector-call`, each serving only
+ * its own. `mountPlatformSurface` mounts them behind its platform gate; {@link localConnectorCalls}
+ * mounts the same routes for a local run, so a call made on a laptop meets the code a hosted one
+ * meets.
+ */
+export function mountConnectorCalls<Env extends object>(app: Hono<{ Bindings: Env }>, deps: ConnectorCallsMount<Env>): void {
+  for (const [path, roles] of [
+    [CONNECTOR_PROBE_PATH, CONNECTION_LEVEL_CONNECTOR_ROLES],
+    [CONNECTOR_CALL_PATH, ['bind', 'sweep', 'dispatch']],
+  ] as const) {
+    app.post(path, async (c) => {
+      const { connectors } = deps;
+      if (!connectors) return refuseStatus(c, 501, 'this deployment declares no connectors — redeploy it with connectors mounted');
+      const answer = await runConnectorCall(await c.req.json(), {
+        connectors,
+        host: deps.hostFor(c.env),
+        fetch: deps.fetchFor?.(c.env) ?? globalFetch,
+        allowed: { roles, path },
+      });
+      return externalJson(c, answer);
+    });
+  }
+}
+
+/** The header the egress worker marks its own refusal with, so it reads apart from a destination's 403 (#2192). */
+export const EGRESS_HEADER = 'x-substrat-egress';
+
+/** The outbound policy a call is dispatched under: the hosts the version declares, and whose they are. */
+export interface OutboundHold {
+  /** The version's declared `outbound` (package.json `substrat.outbound`). Empty: every host is refused. */
+  hosts: readonly string[];
+  /** The vertical's slug, named in the refusal as the egress worker names it. */
+  slug: string | null;
+}
+
+/**
+ * `fetch`, held to a declared outbound surface the way the egress worker holds a dispatched
+ * vertical (`apps/vertical-egress`, D-46): a host `matchesOutboundHost` admits is sent; any other
+ * is answered, without being sent, with the egress worker's own refusal — a 403 `forbidden`
+ * problem marked `x-substrat-egress: refused`, carrying `error`, `host` and `vertical`. The
+ * matcher is the one the egress worker enforces with, so allowed means the same thing here.
+ *
+ * What it does not hold: the platform's own hosts, the relay and peer calls, which the egress
+ * worker passes before it reads the policy. A connector calls a provider, so none is reached.
+ */
+export function heldToOutbound(fetch: FetchLike, hold: OutboundHold): FetchLike {
+  return async (input, init) => {
+    // A URL that does not parse cannot be sent: the runtime's fetch throws before any egress.
+    const hostname = new URL(input).hostname.toLowerCase();
+    if (matchesOutboundHost(hostname, hold.hosts)) return fetch(input, init);
+    const detail =
+      `'${hostname}' is not in this vertical's declared outbound surface. ` +
+      `Add it to package.json substrat.outbound (e.g. ["${hostname}"]); hosted, the egress worker ` +
+      'refuses this request the same way (self-serve-deploy.md §4.2, #303).';
+    const body = { ...toProblem(substratError('forbidden', detail)), error: 'outbound refused', host: hostname, vertical: hold.slug };
+    return new Response(JSON.stringify(body), {
+      status: 403,
+      headers: { 'content-type': PROBLEM_CONTENT_TYPE, [EGRESS_HEADER]: 'refused' },
+    }) as unknown as ConnectorResponse;
+  };
+}
+
+/** The connection doors of a node scope host, as the kernel names them. */
+export type ConnectorDoorHost = Pick<ScopeHost, 'getConnectorScope' | 'getConnectorAttachments'>;
+
+/**
+ * The far end of a connector call on a host that is not a Durable Object (the SQLite host a dev
+ * server runs on): the three doors a call reaches back through, over the kernel's connection
+ * doors. `getConnectorScope` and `getConnectorAttachments` admit only a scope of the connection's
+ * tenant running its vertical, and check every operation and attachment against the
+ * `connection:<id>` grants, as the Durable Object's `connectorInvokeLocal` does.
+ */
+export function connectorDoorOf(host: ConnectorDoorHost): ConnectorCallDeps['host'] {
+  return {
+    connectorInvokeLocal: async (connectionId, _tenantId, scopeId, operation, input) =>
+      (await host.getConnectorScope(connectionId, scopeId)).invoke(operation, input),
+    connectorAttachmentUploadLocal: async (connectionId, _tenantId, scopeId, upload) =>
+      (await host.getConnectorAttachments(connectionId, scopeId)).upload(upload),
+    connectorAttachmentOpenLocal: async (connectionId, _tenantId, scopeId, attachmentId, eventId) =>
+      (await host.getConnectorAttachments(connectionId, scopeId, eventId === undefined ? undefined : { eventId })).open(attachmentId),
+  };
+}
+
+/** Where a call goes and the policy it runs under: the fields of the platform's call target a local run reads. */
+export interface LocalConnectorTarget {
+  slug: string;
+  hosts: readonly string[];
+}
+
+export interface LocalConnectorCallsOptions {
+  connectors: VerticalConnectors;
+  /** The doors the call reaches back through: {@link connectorDoorOf} over the dev server's host. */
+  host: ConnectorCallDeps['host'];
+  /** What an admitted request is sent on. Default `globalFetch`. */
+  fetch?: FetchLike;
+}
+
+/** One call, as the platform's transport makes it: the target, the request, and the HTTP answer. */
+export type LocalConnectorCall = (target: LocalConnectorTarget, request: ConnectorCallRequest) => Promise<{ status: number; body: unknown }>;
+
+/**
+ * The transport a local run calls a vertical's connector with (#3379): the platform's
+ * `VerticalConnectorDeps.call`, made without a router. The request is serialised and posted to the
+ * routes {@link mountConnectorCalls} mounts — the role picks the path as the router picks it — and
+ * the connector's `fetch` is held to the target's declared hosts ({@link heldToOutbound}), as the
+ * egress worker the router dispatches under would hold it. The answer is read back off the wire.
+ */
+export function localConnectorCalls(options: LocalConnectorCallsOptions): LocalConnectorCall {
+  type LocalEnv = { fetch: FetchLike };
+  const app = new Hono<{ Bindings: LocalEnv }>();
+  mountConnectorCalls(app, { connectors: options.connectors, hostFor: () => options.host, fetchFor: (env) => env.fetch });
+  const network = options.fetch ?? globalFetch;
+  return async (target, request) => {
+    const path = isConnectionLevelConnectorRole(request.role) ? CONNECTOR_PROBE_PATH : CONNECTOR_CALL_PATH;
+    const env: LocalEnv = { fetch: heldToOutbound(network, { hosts: target.hosts, slug: target.slug }) };
+    const response = await app.request(
+      path,
+      { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(request) },
+      env,
+    );
+    const text = await response.text();
+    let body: unknown = text;
+    try {
+      body = JSON.parse(text);
+    } catch {
+      // Not JSON: the platform reads it as an answer that is not a connector-call response.
+    }
+    return { status: response.status, body };
+  };
 }

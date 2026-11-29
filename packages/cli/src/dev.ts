@@ -34,9 +34,25 @@ async function devModelRelay(project: string, env: NodeJS.ProcessEnv, options: D
   }
 }
 
+/**
+ * The declared outbound hosts a local connector run is held to (#3379), loaded on demand for the
+ * reason model access is: a missing or broken piece of the CLI must not stop the dev script.
+ */
+async function devOutboundEnv(project: string, env: NodeJS.ProcessEnv): Promise<void> {
+  const log = (line: string) => process.stderr.write(`${line}\n`);
+  try {
+    const { applyDevOutbound } = await import('./dev-outbound.js');
+    applyDevOutbound(project, env, log);
+  } catch (error) {
+    log(`warning: declared outbound hosts unavailable, a local connector call is refused every host: ${String(error)}`);
+  }
+}
+
 export async function dev(options: DevOptions = {}): Promise<number> {
   const project = resolve(options.dir ?? '.');
   const env = { ...process.env };
+  // What a vertical's local connector calls are held to, as the egress worker holds hosted ones.
+  await devOutboundEnv(project, env);
   const relay = await devModelRelay(project, env, options);
   if (relay) {
     env.CLOUDFLARE_AI_BASE_URL = relay.baseUrl;

@@ -99,7 +99,7 @@ is kept in this document and nowhere else, so that it can be wrong in only one p
 | 10 | Recovery by point-in-time restore and an incremental export | `proposed` D-78 | `partly` |
 | 10 | A tenant at rest costs storage only | `proposed` D-79 | a rule, held in review |
 | 11 | A trace id follows a call through every hop | `rfc` | `partly` |
-| 11 | A local run speaks the hosted contract | `rfc` | `not built` |
+| 11 | A local run speaks the hosted contract | `rfc` | `partly` |
 
 ---
 
@@ -458,7 +458,7 @@ them to the declared hosts and answers from recorded calls.
 | Part | Decision | Build | On `main`, and what is missing |
 |---|---|---|---|
 | A trace id follows a call through every hop | `rfc` (one-model §5.12) | `partly` | The router sets `traceparent` on what it dispatches, on connector, peer and store calls, the egress worker hands it on, and a broker message keeps the trace it was committed under. The trace view over the lake is missing. |
-| A local run speaks the hosted contract, with mock profiles and recorded answers | `rfc` (one-model §5.12; [connector-scripts.md](rfc/connector-scripts.md) §4) | `not built` | A vertical runs on node against the SQLite adapter with `@substrat-run/dev-issuer`. There is no router, no egress policy and no dispatch on a laptop. The differences are caught by the preloads `pnpm test` adds and by workerd suites. |
+| A local run speaks the hosted contract, with mock profiles and recorded answers | `rfc` (one-model §5.12; [connector-scripts.md](rfc/connector-scripts.md) §4) | `partly` | A vertical-defined connector runs locally through the hosted call contract (#3379): `localConnectorCalls` in `@substrat-run/vertical-host/connectors` posts each call to the routes a deployment serves, with the connector's `fetch` held to `substrat.outbound` by the egress worker's own matcher and refusal, and `devConnectorPlatform` in `@substrat-run/control-plane-api` runs the control plane's proxy over the dev server's SQLite host. `substrat dev` hands the dev process the declared hosts. Missing: recorded calls and replay, a mock profile, the platform's first-party connectors (they still run in the control plane), and the rest of the vertical's own network, which still runs on node with no router and no egress policy. The differences there are caught by the preloads `pnpm test` adds and by workerd suites. |
 
 Source: [one-model-for-shipped-code.md](rfc/one-model-for-shipped-code.md) §4.3, §5.12.
 

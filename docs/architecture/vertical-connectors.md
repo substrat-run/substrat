@@ -371,7 +371,9 @@ and what the consumer's permission diff shows for writes that arrive from anothe
 - **Porting the first-party connectors** onto `ConnectionContext`. They keep `HostAdmin` until a
   separate change moves them.
 - **Self-host in-process running.** The proxy takes its transport as a parameter, and the node suites
-  run it in-process; wiring that into a self-hosted deployment's sweep is a follow-up.
+  run it in-process. A local dev run does too (`devConnectorPlatform`, #3379), with
+  `localConnectorCalls` as the transport; wiring it into a self-hosted deployment's sweep is a
+  follow-up.
 
 ## 10. Open questions
 
