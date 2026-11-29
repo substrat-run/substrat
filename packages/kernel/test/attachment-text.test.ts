@@ -291,22 +291,29 @@ describe('the recheck: `unsupported` read again once the host has an extractor f
       .prepare(`INSERT INTO _substrat_attachments VALUES (?, 'item', 'e1', ?, ?, 1, ?, 'internal', 'p', 't')`)
       .run(id, `${id}.bin`, contentType, '0'.repeat(64));
 
-  it('marks a scope once per extractor set: the same set never walks again, a grown one walks once', () => {
+  it('walks once per change of extractor set, back to an earlier set included, and never for the same set twice', () => {
     const s = scope();
     expect(attachmentExtractorSetKey([plainText, pdf])).toBe('pdf,text');
     expect(attachmentExtractorSetKey([pdf, plainText])).toBe('pdf,text');
+    const instances = () => s.db.prepare('SELECT instance FROM _substrat_job_runs ORDER BY id').all().map((r) => r.instance);
+    const finish = () => s.db.prepare(`UPDATE _substrat_job_runs SET status = 'done'`).run();
     // Nothing to walk yet, or nothing that could read anything: not marked.
     expect(startAttachmentTextRecheck(s.sql, 'text', 'K0', 't')).toBe(false);
     s.attach('A1');
     expect(startAttachmentTextRecheck(s.sql, '', 'K1', 't')).toBe(false);
     expect(startAttachmentTextRecheck(s.sql, 'text', 'K2', 't')).toBe(true);
-    s.db.prepare('UPDATE _substrat_job_runs SET status = ?').run('done');
+    finish();
     expect(startAttachmentTextRecheck(s.sql, 'text', 'K3', 't')).toBe(false);
     expect(startAttachmentTextRecheck(s.sql, 'pdf,text', 'K4', 't')).toBe(true);
-    expect(s.db.prepare('SELECT instance FROM _substrat_job_runs ORDER BY id').all()).toEqual([
-      { instance: 'text' },
-      { instance: 'pdf,text' },
-    ]);
+    finish();
+    // A roll back to `text` records PDFs `unsupported` again, so the roll forward must walk again.
+    expect(startAttachmentTextRecheck(s.sql, 'text', 'K5', 't')).toBe(true);
+    finish();
+    expect(startAttachmentTextRecheck(s.sql, 'pdf,text', 'K6', 't')).toBe(true);
+    // A set whose walk is still live is coalesced with, not started twice.
+    expect(startAttachmentTextRecheck(s.sql, 'text', 'K7', 't')).toBe(true);
+    expect(startAttachmentTextRecheck(s.sql, 'pdf,text', 'K8', 't')).toBe(false);
+    expect(instances()).toEqual(['text', 'pdf,text', 'text', 'pdf,text', 'text']);
   });
 
   it('pages over text rows by id, re-queues only what is still unsupported, and replays to nothing', () => {
@@ -346,6 +353,19 @@ describe('the recheck: `unsupported` read again once the host has an extractor f
     expect(runs(s, ATTACHMENT_TEXT_JOB)).toBe(1);
   });
 
+  it('leaves an unsupported row alone while its extraction run is live, so no run ends over a pending row', () => {
+    const s = scope();
+    attachTyped(s, 'A1', 'application/pdf');
+    // An extraction under the last set: it wrote `unsupported`, and its run has not yet ended.
+    enqueueAttachmentText(s.sql, 'A1', 'R0', 't');
+    recordAttachmentText(s.sql, 'A1', unsupported('application/pdf'), 't');
+    expect(requeueUnsupportedAttachmentText(s.sql, ['A1'], () => 'R1', 'u')).toBe(0);
+    expect(readAttachmentText(s.ctx, 'A1')).toMatchObject({ status: 'unsupported' });
+    s.db.prepare(`UPDATE _substrat_job_runs SET status = 'done'`).run();
+    expect(requeueUnsupportedAttachmentText(s.sql, ['A1'], () => 'R1', 'u')).toBe(1);
+    expect(s.db.prepare(`SELECT id FROM _substrat_job_runs WHERE status = 'running'`).all()).toEqual([{ id: 'R1' }]);
+  });
+
   it('the job: re-queues the unsupported an extractor of this host accepts, leaves the rest, one page a pass', async () => {
     const asked: (readonly string[])[] = [];
     const handler = attachmentTextRecheckJob(
@@ -370,13 +390,17 @@ describe('the recheck: `unsupported` read again once the host has an extractor f
       [plainText, pdf],
     );
     const counters: Record<string, number> = {};
-    const pass = (cursor: unknown) =>
-      ({ cursor, count: (k: string, by = 1) => (counters[k] = (counters[k] ?? 0) + by) }) as unknown as JobPassContext;
+    const pass = (cursor: unknown, instance = 'pdf,text') =>
+      ({ run: { instance }, cursor, count: (k: string, by = 1) => (counters[k] = (counters[k] ?? 0) + by) }) as unknown as JobPassContext;
     expect(await handler(pass(null))).toEqual({ cursor: 'A199', done: false });
     expect(await handler(pass('A199'))).toEqual({ cursor: 'A204', done: true });
     // A page with nothing readable asks the store for nothing.
     expect(asked).toEqual([['A1']]);
     expect(counters).toEqual({ scanned: 205, queued: 1 });
+    // The walk an earlier set began, handed to this host after a deploy: ended, nothing read.
+    expect(await handler(pass('A199', 'text'))).toEqual({ done: true });
+    expect(asked).toEqual([['A1']]);
+    expect(counters).toEqual({ scanned: 205, queued: 1, superseded: 1 });
   });
 });
 

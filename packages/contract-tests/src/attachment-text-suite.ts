@@ -31,8 +31,8 @@
  *    queued by a one-shot kernel job on the drive, a bounded batch per pass, and the scope
  *    is never walked again.
  * 9. **The recheck.** An attachment an older host recorded `unsupported` is queued again by
- *    a kernel job once per extractor set, when this host has an extractor for it; one that
- *    nothing reads stays as it was.
+ *    a kernel job once per change of extractor set, when this host has an extractor for it;
+ *    one that nothing reads stays as it was.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import {
@@ -701,7 +701,7 @@ export function attachmentTextContractSuite(
         expect((await stateOf(s, photo.id))?.status).toBe('unsupported');
         expect(await recheckRuns(s)).toMatchObject([{ status: 'done', counters: { scanned: 2, queued: 1 } }]);
 
-        // The run is the marker: the same set, on a later drive, re-queues nothing.
+        // The newest recheck run is the marker: the same set, on a later drive, re-queues nothing.
         await fixture.recordUnsupported(t, s, [memo.id]);
         await extract(s);
         expect((await stateOf(s, memo.id))?.status).toBe('unsupported');

@@ -8313,11 +8313,13 @@ export class SqliteScopeHost implements ScopeHost {
     // #1575: the kernel's extraction jobs are this host's own, bound to this scope — no
     // deployment registers them, and none can shadow them. The backfill starts here, on
     // the drive, so a scope's first request never pays for attachments that predate it.
-    await rt.actor.enqueue(() => startAttachmentTextBackfill(spineSql(rt.db), ulid(), this.clock()));
-    // The recheck likewise, once per extractor set: what an older set recorded `unsupported`
-    // and this one reads is queued again (`startAttachmentTextRecheck`).
+    // The recheck likewise, in the same turn, once per change of extractor set: what an older
+    // set recorded `unsupported` and this one reads is queued again (`startAttachmentTextRecheck`).
     const extractorSet = attachmentExtractorSetKey(this.attachmentExtractors);
-    await rt.actor.enqueue(() => startAttachmentTextRecheck(spineSql(rt.db), extractorSet, ulid(), this.clock()));
+    await rt.actor.enqueue(() => {
+      startAttachmentTextBackfill(spineSql(rt.db), ulid(), this.clock());
+      startAttachmentTextRecheck(spineSql(rt.db), extractorSet, ulid(), this.clock());
+    });
     const kernelJobs = {
       [ATTACHMENT_TEXT_JOB]: this.attachmentTextHandler(rt),
       [ATTACHMENT_TEXT_BACKFILL_JOB]: attachmentTextBackfillJob({

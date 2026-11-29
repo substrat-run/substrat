@@ -263,8 +263,8 @@ function startKernelRun(
   payload: Record<string, string>,
   runId: string,
   at: string,
-): void {
-  sql.exec(
+): boolean {
+  const { changes } = sql.exec(
     `INSERT INTO _substrat_job_runs
        (id, module_id, job, instance, payload, subject_id, status, cursor, counters, attempts,
         last_error, started_at, updated_at, next_attempt_at, ended_at)
@@ -275,6 +275,7 @@ function startKernelRun(
       )`,
     [runId, ATTACHMENT_TEXT_MODULE, job, instance, JSON.stringify(payload), at, at, ATTACHMENT_TEXT_MODULE, job, instance],
   );
+  return changes > 0;
 }
 
 /** Start one attachment's extraction run, coalesced with a live one. */
@@ -482,26 +483,35 @@ export function attachmentExtractorSetKey(extractors: readonly AttachmentExtract
 }
 
 /**
- * Start the scope's recheck for this extractor set — once per set in its life, and only once
- * it holds attachments and the host has an extractor at all.
+ * Start the scope's recheck for this extractor set, unless the scope's newest recheck is for
+ * this set already, or it holds no attachments, or the host has no extractor at all.
  *
- * **The run row is the marker**, as for the backfill (`startAttachmentTextBackfill`), but
- * per set: its instance is the set's key. A deployment whose extractors grow starts one new
- * walk in each scope it drives; one that keeps them walks nothing again. A rollout that
- * alternates two releases starts at most one walk for each. Read before it writes, so the
- * drive that calls it on every pass writes nothing once the scope is marked. Returns whether
- * it started the run.
+ * **The newest recheck run is the marker**, as the run row is for the backfill
+ * (`startAttachmentTextBackfill`), but compared by set: its instance is the set's key. A
+ * deployment that keeps its extractors walks nothing again, and one whose extractors change
+ * starts one walk in each scope it drives. That includes a change BACK: a release rolled
+ * back to a set without some extractor records what it cannot read `unsupported`, and the
+ * release rolled forward again must read those, so "this set has walked once" is not the
+ * test — "this set is the last one that walked" is. Alternating two sets costs a walk per
+ * change, and one script drives a scope with one set, so a change is a deploy.
+ *
+ * A host whose set is empty starts nothing: it reads nothing, so there is nothing to queue.
+ * Its window is not covered — a release that drops every extractor and one that restores the
+ * same set leave what was uploaded between them `unsupported`.
+ *
+ * Read before it writes, so the drive that calls it on every pass writes nothing once the
+ * scope is marked: two index reads. Returns whether it started a run (a live run for the
+ * set already, which `startKernelRun` coalesces with, is not a start).
  */
 export function startAttachmentTextRecheck(sql: ScopedSql, extractorSet: string, runId: string, at: string): boolean {
   if (extractorSet === '') return false;
-  const [row] = sql.query<{ has: number; marked: number }>(
+  const [row] = sql.query<{ has: number; latest: string | null }>(
     `SELECT EXISTS (SELECT 1 FROM _substrat_attachments) AS has,
-            EXISTS (SELECT 1 FROM _substrat_job_runs WHERE module_id = ? AND job = ? AND instance = ?) AS marked`,
-    [ATTACHMENT_TEXT_MODULE, ATTACHMENT_TEXT_RECHECK_JOB, extractorSet],
+            (SELECT instance FROM _substrat_job_runs WHERE module_id = ? AND job = ? ORDER BY id DESC LIMIT 1) AS latest`,
+    [ATTACHMENT_TEXT_MODULE, ATTACHMENT_TEXT_RECHECK_JOB],
   );
-  if (!row || Number(row.has) !== 1 || Number(row.marked) === 1) return false;
-  startKernelRun(sql, ATTACHMENT_TEXT_RECHECK_JOB, extractorSet, {}, runId, at);
-  return true;
+  if (!row || Number(row.has) !== 1 || row.latest === extractorSet) return false;
+  return startKernelRun(sql, ATTACHMENT_TEXT_RECHECK_JOB, extractorSet, {}, runId, at);
 }
 
 /** An attachment recorded `unsupported`, with what an extractor's `accepts` is asked about. */
@@ -551,11 +561,13 @@ export function readAttachmentTextRecheckPage(
 
 /**
  * Queue extraction again for these attachments, inside the caller's transaction — each only
- * while its row is still `unsupported`. The page was read in an earlier call, so by now an
- * attachment may be gone (its trigger took the row), re-uploaded or already re-queued: none
- * of those is touched, which also makes a replayed page queue nothing twice. The row goes
- * back to `pending` — it had no body to keep searchable — and gets one coalesced run.
- * Returns how many were queued.
+ * while its row is still `unsupported` and no extraction run for it is live. The page was
+ * read in an earlier call, so by now an attachment may be gone (its trigger took the row),
+ * re-uploaded or already re-queued: none of those is touched, which also makes a replayed
+ * page queue nothing twice. A live run is left to write its own outcome: re-queueing under
+ * it would coalesce with it, and a run that had already written `unsupported` would then end
+ * `done` over a `pending` row nothing is coming for. The row goes back to `pending` — it had
+ * no body to keep searchable — and gets a run of its own. Returns how many were queued.
  */
 export function requeueUnsupportedAttachmentText(
   sql: ScopedSql,
@@ -568,8 +580,12 @@ export function requeueUnsupportedAttachmentText(
     const { changes } = sql.exec(
       `UPDATE _substrat_search__attachment_text
           SET status = 'pending', extractor = NULL, detail = NULL, updated_at = ?
-        WHERE attachment_id = ? AND status = 'unsupported'`,
-      [at, id],
+        WHERE attachment_id = ? AND status = 'unsupported'
+          AND NOT EXISTS (
+            SELECT 1 FROM _substrat_job_runs
+             WHERE module_id = ? AND job = ? AND instance = ? AND status = 'running'
+          )`,
+      [at, id, ATTACHMENT_TEXT_MODULE, ATTACHMENT_TEXT_JOB, id],
     );
     if (changes === 0) continue;
     startAttachmentTextRun(sql, id, mintId(), at);
@@ -584,6 +600,12 @@ export function requeueUnsupportedAttachmentText(
  * (`chooseAttachmentExtractor`, the choice the extraction run makes), and leaves the rest:
  * an image no extractor reads stays `unsupported`, with no run spent on finding that out
  * again. Replays like the backfill: the page is re-read and the re-queue is guarded.
+ *
+ * **A run keyed to another set ends on its first pass here, having walked nothing.** The
+ * handler is found by job name, so after a deploy changes the set, this host is handed the
+ * walk the last one began. Finishing it with these extractors would mark that set walked over
+ * rows it never judged, and a roll back to it would read them as done. This host's own walk
+ * is the one `startAttachmentTextRecheck` starts for its set.
  */
 export function attachmentTextRecheckJob(
   source: {
@@ -592,7 +614,12 @@ export function attachmentTextRecheckJob(
   },
   extractors: readonly AttachmentExtractor[],
 ): JobHandler {
+  const extractorSet = attachmentExtractorSetKey(extractors);
   return async (pass) => {
+    if (pass.run.instance !== extractorSet) {
+      pass.count('superseded', 1);
+      return { done: true };
+    }
     const after = typeof pass.cursor === 'string' ? pass.cursor : null;
     const { scanned, unsupported, last, done } = await source.page(after);
     const readable = unsupported
