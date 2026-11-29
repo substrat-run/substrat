@@ -1,4 +1,4 @@
-import type { EntityGrantShape } from '@substrat-run/contracts';
+import type { AccessLogMethod, EntityGrantShape } from '@substrat-run/contracts';
 import { restoreChunksOf } from './directory-restore-chunks.js';
 import type { LoadProjection, LoadRoleRepair, RoleJudge, TenantVerdict } from './scope-do.js';
 import { env as ambientEnv } from 'cloudflare:workers';
@@ -12185,7 +12185,7 @@ export class CloudflareScopeHost implements ScopeHost {
    */
   private async recordAccess(
     actor: PlatformActorId,
-    method: string,
+    method: AccessLogMethod,
     target: { tenantId?: TenantId | null; scopeId?: ScopeId | null },
     params: unknown,
     resultCount: number,

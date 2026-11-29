@@ -1846,6 +1846,17 @@ twelfth once a module's own tables were, #2068):
     a copy that does not carry them uses the source scope's. Erase is idempotent, so a
     failed call leaves the restore incomplete and the next attempt finishes it. What a
     restore cannot reach is the backup file itself, sitting unread in the bucket.
+14. **The platform's own audit records are not reached, and the directory lake holds only a
+    projection of them** (#3481). The admin log and the access log name actors and targets by id
+    and are keyed by no data subject, so an erasure rewrites neither. They also hold what a writer
+    handed them: an identity provider's subject id, a name a person chose for a team or a scope, a
+    reason staff typed, the SQL of a staff query. The directory keeps those rows whole, and so does
+    the access log's export to R2 (K-24). The directory lake (K-70) gets each row's envelope and,
+    of `before`/`after` and `params`, only the paths `directory-lake-keep.ts` names for that action
+    or read method: ids, statuses, counts, digests and times, never typed text, names or outside
+    identifiers. A field added later is dropped until a reviewed change names it. So the lake's
+    copy is not the record, and neither log is pruned from the directory on its strength. The
+    basis and the retention for keeping the whole rows are the owner's to state (#3481).
 
 
 ## 14. Design log

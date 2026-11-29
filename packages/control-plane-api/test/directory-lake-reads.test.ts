@@ -97,18 +97,15 @@ describe('admin log history across the window (K-70)', () => {
     expect(lake.queries).toEqual([]);
   });
 
-  it('on reads the window from the directory and the rest from the lake, one page crossing the seam either way', async () => {
-    // The directory has been pruned to its window; the old rows are the lake's alone.
-    const { admin, reads } = adminOf(all.slice(2));
-    const lake = lakeOf(all.slice(0, 2));
-    const d = deps(admin, lake.engine, 'on');
-    const desc = await readAdminLogHistory(d, { tenantId: T1 as never, order: 'desc', limit: 3 });
-    expect(desc.map((e) => e.id)).toEqual(['B2', 'B1', 'A2']);
-    expect(desc[2]).toMatchObject({ after: { n: 'A2' }, at: OLD });
-    expect((await readAdminLogHistory(d, { order: 'desc', cursor: 'A2', limit: 3 })).map((e) => e.id)).toEqual(['A1']);
-    expect((await readAdminLogHistory(d, { order: 'asc', limit: 3 })).map((e) => e.id)).toEqual(['A1', 'A2', 'B1']);
+  it('on answers the admin log from the directory and still checks the lake: its lake row is a projection (#3481)', async () => {
+    // Ops failures, sweep runs and model usage are read across the seam (directory-lake-history.test.ts).
+    const { admin } = adminOf(all);
+    const lake = lakeOf([all[0]!]);
+    const reported: Record<string, unknown>[] = [];
+    const d = deps(admin, lake.engine, 'on', (l) => reported.push(l));
+    expect((await readAdminLogHistory(d, { order: 'desc', limit: 10 })).map((e) => e.id)).toEqual(['B2', 'B1', 'A2', 'A1']);
     expect((await readWholeAdminLog(d, { tenantId: T1 as never })).map((e) => e.id)).toEqual(['A1', 'A2', 'B1', 'B2']);
-    expect(reads[0]).toMatchObject({ method: 'lakeDirectory', tenantId: T1, resultCount: 1, params: { dataset: 'admin_log' } });
+    expect(reported[0]).toEqual({ compare: 'admin_log', directory: 2, lake: 1, missing: ['A2'], first: 'A2' });
   });
 
   it('compare answers from the directory and reports the rows the lake does not hold', async () => {
@@ -122,17 +119,19 @@ describe('admin log history across the window (K-70)', () => {
 });
 
 describe('which data sets the prune may take (K-70)', () => {
-  it('allows only a data set whose history is read from the lake, and only while reads are on', () => {
+  it('allows only a data set whose history is read from the lake and whose lake row is whole, and only while reads are on', () => {
+    const projection = 'its lake row is a projection, so the directory keeps the whole record (#3481)';
     expect(prunableDirectoryDatasets(['admin_log', 'ops_failures', 'sweep_runs', 'model_usage', 'access_log'], 'on')).toEqual({
-      allowed: ['admin_log', 'ops_failures', 'sweep_runs'],
+      allowed: ['ops_failures', 'sweep_runs'],
       refused: [
+        { dataset: 'admin_log', reason: projection },
         { dataset: 'model_usage', reason: 'its history readers do not read the lake yet' },
-        { dataset: 'access_log', reason: 'its history readers do not read the lake yet' },
+        { dataset: 'access_log', reason: projection },
       ],
     });
-    expect(prunableDirectoryDatasets(['admin_log'], 'compare')).toEqual({
+    expect(prunableDirectoryDatasets(['sweep_runs'], 'compare')).toEqual({
       allowed: [],
-      refused: [{ dataset: 'admin_log', reason: 'DIRECTORY_LAKE_READS is compare, not on' }],
+      refused: [{ dataset: 'sweep_runs', reason: 'DIRECTORY_LAKE_READS is compare, not on' }],
     });
   });
 });

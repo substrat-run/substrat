@@ -16,6 +16,7 @@ import {
   type TenantId,
 } from '@substrat-run/contracts';
 import {
+  DIRECTORY_LAKE_PROJECTED,
   DIRECTORY_LAKE_WINDOW_DAYS,
   type AuditLogFilter,
   type DirectoryLakeDataset,
@@ -43,6 +44,8 @@ import type { LakeQueryEngine } from './lake-gateway.js';
  *   from the lake and the two are compared, the difference logged. The verify phase.
  * - `on`: the part before the window comes from the lake. Turned on before the prune, then the
  *   prune; switched back off, the directory answers again for what it still holds.
+ * A data set whose lake row is a projection (the admin log, #3481) is read as `compare` under `on`:
+ * its lake copy is not the whole row, so it never answers for the directory.
  *
  * **Isolation**, as `lake-gateway.ts` holds it for events: no caller supplies SQL; every value is a
  * literal from `LAKE_LITERAL`'s alphabet or refused; the data set and, for a tenant's read, the
@@ -340,7 +343,12 @@ export async function readDirectoryHistory<E, F extends DirectoryHistoryFilter>(
   filter: F,
   read: (filter: F) => Promise<E[]>,
 ): Promise<DirectoryHistoryPage<E>> {
-  const { lake, mode } = deps;
+  const { lake } = deps;
+  // #3481: a projected data set's lake row is not the whole row (`DIRECTORY_LAKE_PROJECTED`), so the
+  // lake never answers for it. `on` reads it as `compare`: the directory answers, and the lake is
+  // still checked for holding every row.
+  const projected = (DIRECTORY_LAKE_PROJECTED as readonly string[]).includes(spec.dataset);
+  const mode = deps.mode === 'on' && projected ? 'compare' : deps.mode;
   const whole = async (): Promise<DirectoryHistoryPage<E>> => ({ entries: await read(filter), resume: null });
   if (mode === 'off' || !lake) return whole();
   const ws = directoryWindowStart(deps.nowMs);
@@ -569,13 +577,16 @@ export async function readWholeAdminLog(deps: DirectoryHistoryDeps, filter: Audi
  * must still name it, reads must be `on`, and the kernel still refuses a data set that is not
  * captured and backfilled (`pruneDirectoryLakeWindow`).
  *
- * - `admin_log`: `GET /admin-log` and the export (#3405).
  * - `ops_failures`: `GET /ops-failures`, which every history reader goes through (#3425). The other
  *   readers ask for days (the connection-health and backlog counts, the digest, the refile checks).
  * - `sweep_runs`: `GET /sweep-runs` (#3425). The cadence guards read the last outcome per unit, and
  *   the table is already pruned on write at `SWEEP_RUN_RETENTION_DAYS`, inside the window.
  *
  * Not listed, and why:
+ * - `admin_log`: its lake row is a projection that leaves out the free text and the external ids in
+ *   `before` and `after` (#3481), so the directory keeps the whole record and is never pruned to its
+ *   window on the strength of the lake. Its history reads go through this file all the same, and
+ *   `on` reads it as `compare`.
  * - `access_log`: no product reader, but its own drain to R2 (K-24) reads every row not yet drained,
  *   however old, and `pruneAccessLog` deletes only drained rows ("age alone is not a licence").
  * - `model_usage`: the ledger list reads the lake, but the summary, billing, reconciliation and
@@ -583,7 +594,7 @@ export async function readWholeAdminLog(deps: DirectoryHistoryDeps, filter: Audi
  * - `build_usage`, `request_days`, `cost_days`, `meter_days`: their readers (Billing, Meters) fold
  *   per day over the directory; none reads the lake yet.
  */
-export const DIRECTORY_LAKE_HISTORY_READ: readonly DirectoryLakeDataset[] = ['admin_log', 'ops_failures', 'sweep_runs'];
+export const DIRECTORY_LAKE_HISTORY_READ: readonly DirectoryLakeDataset[] = ['ops_failures', 'sweep_runs'];
 
 /**
  * Of the data sets the prune switch lists, those that may be pruned now: their history is read
@@ -597,7 +608,9 @@ export function prunableDirectoryDatasets(
   const allowed: DirectoryLakeDataset[] = [];
   const refused: { dataset: DirectoryLakeDataset; reason: string }[] = [];
   for (const dataset of wanted) {
-    if (!DIRECTORY_LAKE_HISTORY_READ.includes(dataset)) refused.push({ dataset, reason: 'its history readers do not read the lake yet' });
+    if ((DIRECTORY_LAKE_PROJECTED as readonly string[]).includes(dataset)) {
+      refused.push({ dataset, reason: 'its lake row is a projection, so the directory keeps the whole record (#3481)' });
+    } else if (!DIRECTORY_LAKE_HISTORY_READ.includes(dataset)) refused.push({ dataset, reason: 'its history readers do not read the lake yet' });
     else if (reads !== 'on') refused.push({ dataset, reason: `DIRECTORY_LAKE_READS is ${reads}, not on` });
     else allowed.push(dataset);
   }
