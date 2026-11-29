@@ -81,7 +81,7 @@ function Stepper({ step }: { step: 1 | 2 }) {
         <span style={{ width: 20, height: 20, borderRadius: '50%', background: step === 1 ? 'var(--brand-600)' : 'var(--surface-active)', color: step === 1 ? '#fff' : undefined, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', fontSize: 11, fontWeight: 600 }}>
           {step === 1 ? '1' : <Ic name="check" size={12} color="var(--status-success-fg)" />}
         </span>
-        Vertical
+        App
       </span>
       <span style={{ width: 48, height: 1, background: 'var(--border-strong)' }} />
       <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontSize: 13, fontWeight: step === 2 ? 500 : 400, color: step === 2 ? 'var(--text-primary)' : 'var(--text-tertiary)' }}>
@@ -126,9 +126,9 @@ function VerticalRow({ entry, onPick }: { entry: CatalogEntry; onPick: (s: Sourc
   // (provisioning would fail without a prod version) — point at its versions instead.
   const subtitle = entry.owned
     ? entry.installable
-      ? 'Your vertical'
+      ? 'Your app'
       : 'No version in production yet — promote one from its versions'
-    : TEMPLATE_BLURBS[entry.slug] ?? `${meta.label} vertical`;
+    : TEMPLATE_BLURBS[entry.slug] ?? `${meta.label} app`;
   return (
     <div style={{ display: 'flex', alignItems: 'center', gap: 10, height: 56, padding: '0 16px', borderBottom: '1px solid var(--border-subtle)' }}>
       <span style={{ width: 8, height: 8, borderRadius: '50%', background: meta.accent }} />
@@ -202,7 +202,7 @@ function ChooseVertical({
       {mine.length > 0 && (
         <div style={{ ...card, overflow: 'hidden' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '16px 16px 12px', borderBottom: '1px solid var(--border-subtle)' }}>
-            <span style={{ fontSize: 14, fontWeight: 600, color: 'var(--text-primary)' }}>Your verticals</span>
+            <span style={{ fontSize: 14, fontWeight: 600, color: 'var(--text-primary)' }}>Your apps</span>
             <span style={{ fontSize: 12, color: 'var(--text-tertiary)' }}>what your team pushed</span>
           </div>
           {mine.map((entry) => <VerticalRow key={entry.slug} entry={entry} onPick={onPick} />)}
@@ -347,7 +347,7 @@ function Configure({ source, teamName, authServers, onBack, onCancel, onCreate, 
           <a href="#" onClick={(e) => { e.preventDefault(); onBack(); }} style={{ fontSize: 12.5 }}>Change</a>
         </div>
 
-        <Input label="Name" value={name} onChange={(e) => setName(e.target.value)} hint="Prefilled from the vertical — you can rename later." />
+        <Input label="Name" value={name} onChange={(e) => setName(e.target.value)} hint="Prefilled from the app — you can rename later." />
 
         <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
           <div style={{ fontSize: 12.5, fontWeight: 500, color: 'var(--text-secondary)' }}>URL</div>

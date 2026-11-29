@@ -100,7 +100,7 @@ export function looksStrandedByRename(current: DeploymentLike, all: readonly Dep
  * include others), and unknown (the read failed, so promise nothing about the list).
  */
 export function removalRefusalDetail(message: string, ours: number | null): string {
-  if (ours === 0) return `${message}. None of them are your team’s — another team has this vertical installed.`;
+  if (ours === 0) return `${message}. None of them are your team’s — another team has this app installed.`;
   if (ours === null) return `${message}. Your team’s installs are listed under Bound scopes on this page.`;
   return `${message}. Your team’s are listed under Bound scopes on this page — move or retire them; the count can also include other teams’ installs, which only they can clear.`;
 }

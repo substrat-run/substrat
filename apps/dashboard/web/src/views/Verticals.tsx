@@ -1047,7 +1047,7 @@ function VersionRowsSkeleton({ rows }: { rows: number }) {
 export function VerticalDetailSkeleton() {
   return (
     <Page>
-      <SkeletonRegion label="Loading vertical…" style={{ display: 'grid', gap: 20 }}>
+      <SkeletonRegion label="Loading app…" style={{ display: 'grid', gap: 20 }}>
         <div style={{ display: 'grid', gap: 12 }}>
           <Skeleton w={90} h={12} />
           <VerticalHeadSkeleton title={20} />
@@ -1078,7 +1078,7 @@ function CliPushPanel() {
         <CopyButton text={cmd} />
       </div>
       <div style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>
-        Run <span style={{ fontFamily: 'var(--font-mono)' }}>login</span> first, then push from your vertical's directory —
+        Run <span style={{ fontFamily: 'var(--font-mono)' }}>login</span> first, then push from your app's directory —
         the name comes from package.json and the version bumps itself. Add{' '}
         <span style={{ fontFamily: 'var(--font-mono)' }}>--promote prod</span> to go live in one step.
       </div>
@@ -1346,7 +1346,7 @@ function RepoDeploy({ teamId, repo, onBack, onDone }: { teamId: string; repo: { 
             />
             <div style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>
               Off: a PR is previewed when someone asks — its comment carries a Build preview link, or label it{' '}
-              <span style={{ fontFamily: 'var(--font-mono)' }}>preview</span>. Builds run one at a time per vertical, so previewing
+              <span style={{ fontFamily: 'var(--font-mono)' }}>preview</span>. Builds run one at a time per app, so previewing
               every push to every PR makes merges wait behind them.{linked ? ' Changing this re-commits the workflow.' : ''}
             </div>
           </div>

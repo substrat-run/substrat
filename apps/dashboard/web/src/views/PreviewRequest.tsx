@@ -170,7 +170,7 @@ function Status({
       <div style={text}>
         {gaveUp ? (
           <>
-            Still no preview after 30 minutes. Check the pull request&apos;s checks on GitHub: a change outside what this vertical
+            Still no preview after 30 minutes. Check the pull request&apos;s checks on GitHub: a change outside what this app
             uploads is skipped, and a failed gate stops the build.
           </>
         ) : (

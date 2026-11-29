@@ -729,7 +729,7 @@ export function App() {
           await teamClient().deleteDeployment({ slug });
           await reloadDeployments();
         }
-        setToast({ status: 'success', title: 'Vertical removed', detail: `${slug} was removed from the registry.` });
+        setToast({ status: 'success', title: 'App removed', detail: `${slug} was removed from the registry.` });
       } catch (e) {
         // The registry's one 409 on this route is "still backs N scope(s)" — a count with
         // nowhere to go. The vertical's page lists exactly those installs and lets you move
@@ -1162,7 +1162,7 @@ export function App() {
         deploymentsReq.state === 'loading' ? (
           <VerticalDetailSkeleton />
         ) : deploymentsReq.state === 'error' ? (
-          <RequestError what="this team's verticals" error={deploymentsReq.error} onRetry={retryDeployments} style={{ margin: 24 }} />
+          <RequestError what="this team's own apps" error={deploymentsReq.error} onRetry={retryDeployments} style={{ margin: 24 }} />
         ) : (
           <NotFound label="That app could not be found." onBack={() => go('/apps')} />
         )
