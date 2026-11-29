@@ -321,7 +321,61 @@ mcp: { description: 'Search the knowledge base. Use before answering any questio
 
 `summary` is written for an API document — it answers *what is this*, where tool
 selection needs *when would I reach for this*. Say more only where the difference bites.
-A new vertical writes neither of these.
+A new vertical writes neither of these. The third thing `mcp` can say is which output fields
+are [images](#answering-with-a-picture).
+
+## Answering with a picture
+
+A tool that renders something, such as a drawing of a diagram, can answer with MCP image
+content, so the agent sees the picture instead of a wall of base64. Declare the output field
+with `mcpImage` and name it in `mcp.images`:
+
+```ts
+import { mcpImage, z } from '@substrat-run/contracts';
+
+'diagram/render': {
+  summary: 'Draw a diagram',
+  permission: 'diagram:read',
+  input: z.object({ diagramId: z.string() }),
+  output: z.object({ title: z.string(), picture: mcpImage }),   // { data, mimeType }
+  mcp: { images: ['picture'] },
+  http: { method: 'GET', path: '/diagrams/{diagramId}/picture' },
+}
+```
+
+The handler returns its declared output as usual, with `data` as standard base64 (no `data:`
+prefix, no line breaks). The tool result is then:
+
+```json
+{
+  "content": [
+    { "type": "image", "data": "iVBORw0KGgo…", "mimeType": "image/png" },
+    { "type": "text", "text": "{\"title\":\"Order flow\"}" }
+  ]
+}
+```
+
+Image blocks come first, in the order `images` names them, then one text block with the rest
+of the output. Only the MCP rendering differs: REST answers the declared output whole, and
+OpenAPI describes it as declared.
+
+- **Opt-in.** Only the named fields become images. Nothing is recognised by its shape, so a
+  tool that declares none answers exactly as before. The compiler refuses a name that is not
+  an image field of the output.
+- **One image per field.** A field that is `null` or absent sends no block. Name several
+  fields to send several images. A paged read cannot declare images.
+- **Types.** `image/png`, `image/jpeg`, `image/gif` and `image/webp`. Not SVG, which can
+  carry script.
+- **Size.** At most 1 MiB per image, decoded (`MCP_IMAGE_MAX_BYTES`), and 4 MiB across the
+  calls of one request (`MCP_REQUEST_IMAGES_MAX_BYTES`). A client may set a lower limit of
+  its own, so render no larger than the picture needs.
+- **Refused, never cut.** An image over a limit, of another type or not valid base64 makes
+  the result `isError: true`: the first text block names the field and the reason, the second
+  holds the rest of the output, and no image is sent. The operation has already run by then,
+  so what it changed stays changed.
+
+On a read that takes [`fields`](#keeping-answers-small), leaving the image field out of the
+list leaves the image out of the answer.
 
 ## What this does not solve
 
@@ -374,7 +428,8 @@ theirs, and decides for itself whether to continue.
 ## Keeping answers small
 
 A tool result is tokens the model pays for, so it is sent once, as compact JSON in the
-text block. There is no `structuredContent` copy and no indentation.
+text block. There is no `structuredContent` copy and no indentation. A field sent as an
+[image](#answering-with-a-picture) is not repeated in the text.
 
 A read (`GET`) whose `output` names its columns also takes an optional `fields` argument, a
 list of column names to keep:

@@ -98,7 +98,7 @@ describe('a tool answering with images', () => {
   it.each([
     ['one byte over the limit', image(MCP_IMAGE_MAX_BYTES + 1), `is ${MCP_IMAGE_MAX_BYTES + 1} bytes, over the limit`],
     ['of a type not allowed', image(3, 'image/svg+xml'), 'has a mimeType that is not one of'],
-    ['a data: URL', { data: 'data:image/png;base64,AAAA', mimeType: 'image/png' }, 'is not standard base64'],
+    ['base64 with a line break', { data: 'AA\nA', mimeType: 'image/png' }, 'is not standard base64'],
     ['not an image object', 'AAAA', 'is not an image'],
   ])('refuses an image that is %s, naming the field and keeping the rest', async (_label, legend, why) => {
     // The first image is fine: one refusal withholds them all rather than sending a part.
