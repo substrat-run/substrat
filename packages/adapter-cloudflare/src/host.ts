@@ -1507,7 +1507,7 @@ interface ControlPlaneStub {
   importDumpAndAudit: AuditRequired<ControlPlaneStub['importDump']>;
   // #3494: the paged restore. Pages are staged one RPC each, then committed in one directory unit.
   stageRestorePage(stageId: string, seq: number, tables: ScopeDumpTable[]): Promise<{ staged: boolean }>;
-  commitStagedRestore(stageId: string, audit?: AdminEntry): Promise<{ tables: number; rows: number }>;
+  commitStagedRestore(stageId: string, audit?: AdminEntry, opts?: { overwrite?: boolean }): Promise<{ tables: number; rows: number }>;
   commitStagedRestoreAndAudit: AuditRequired<ControlPlaneStub['commitStagedRestore']>;
   discardStagedRestore(stageId: string): Promise<{ discarded: boolean }>;
   registerIdentityPoolAndAudit: AuditRequired<ControlPlaneStub['registerIdentityPool']>;
@@ -10520,7 +10520,9 @@ export class CloudflareScopeHost implements ScopeHost {
           if (seq === 0) throw substratError('validation_failed', `directory copy ${copy.capturedAt} has no pages to restore`);
           await this.directory('commitStagedRestoreAndAudit', stageId,
             this.adminEntry(actor, 'restoreDirectory', { tenantId: null },
-              { tenants: before }, { capturedAt: copy.capturedAt, tables: names.size, paged: true, stagedPages: seq }));
+              { tenants: before }, { capturedAt: copy.capturedAt, tables: names.size, paged: true, stagedPages: seq }),
+            // The consent travels to the commit, which judges it against the directory as it is then.
+            { overwrite: copy.overwrite === true });
         } catch (err) {
           // A restore that stopped part-way leaves the directory as it was; its stage goes too.
           await this.directory('discardStagedRestore', stageId).catch(() => undefined);

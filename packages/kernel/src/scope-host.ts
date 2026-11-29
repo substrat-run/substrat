@@ -3887,10 +3887,15 @@ export interface HostAdmin {
    * in order; a table may span pages. The same REPLACE, refusals and audit row as
    * `restoreDirectory`, in one unit: a restore that throws part-way, or is cut off, leaves the
    * directory as it was. A host without it is restored whole.
+   *
+   * `overwrite` is the caller's consent to replace a directory that holds tenants. Without it the
+   * replacement refuses (`conflict`) a directory that holds any, judged in the same unit as the
+   * replacement: reading the pages takes a while, and a tenant created meanwhile must not be
+   * dropped by a restore nobody confirmed over it.
    */
   restoreDirectoryPaged?(
     actor: PlatformActorId,
-    copy: { capturedAt: string; pages: AsyncIterable<readonly ScopeDumpTable[]> },
+    copy: { capturedAt: string; pages: AsyncIterable<readonly ScopeDumpTable[]>; overwrite?: boolean },
   ): Promise<void>;
 
   // -- scope lifecycle (control-plane.md §4.2) -------------------------------

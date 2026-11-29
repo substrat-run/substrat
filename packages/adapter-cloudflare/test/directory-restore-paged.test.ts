@@ -15,7 +15,7 @@ interface Directory {
   exportDump(): Promise<ScopeDumpTable[]>;
   importDump(tables: ScopeDumpTable[]): Promise<void>;
   stageRestorePage(stageId: string, seq: number, tables: ScopeDumpTable[]): Promise<{ staged: boolean }>;
-  commitStagedRestore(stageId: string): Promise<{ tables: number; rows: number }>;
+  commitStagedRestore(stageId: string, audit?: unknown, opts?: { overwrite?: boolean }): Promise<{ tables: number; rows: number }>;
   discardStagedRestore(stageId: string): Promise<{ discarded: boolean }>;
   createTenant(id: string, slug: string, name: string, createdAt: string, by: null, audit: unknown): Promise<unknown>;
   listTenants(): Promise<{ id: string }[]>;
@@ -66,7 +66,7 @@ it('restores a copy over 32 MiB a page per RPC, where the whole dump is refused 
 
     await expect(() => host.admin.restoreDirectory(staff, { capturedAt: AT, tables })).rejects.toThrow(/32\s*MiB/);
     // As a copy written before pages existed arrives: the whole directory as one page.
-    await host.admin.restoreDirectoryPaged!(staff, { capturedAt: AT, pages: pagesOf(tables) });
+    await host.admin.restoreDirectoryPaged!(staff, { capturedAt: AT, pages: pagesOf(tables), overwrite: true });
 
     expect((await host.admin.listTenants(staff)).map((t) => t.id).sort()).toEqual([a, b].sort());
     const stub = env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName('control-plane'));
@@ -85,7 +85,7 @@ it('restores a copy over 32 MiB a page per RPC, where the whole dump is refused 
   }
 }, 30_000);
 
-it('a paged restore that fails part-way leaves the directory as it was, and no stage behind', async () => {
+it('a paged restore that fails part-way, or has no consent over tenants, leaves the directory as it was and no stage behind', async () => {
   const host = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE });
   try {
     await host.admin.createTenant(staff, { id: tenantId.parse(ulid()), slug: 'cut-keep', name: 'keep' });
@@ -97,7 +97,12 @@ it('a paged restore that fails part-way leaves the directory as it was, and no s
       yield tables.slice(0, 3);
       throw new Error('directory backup is missing page 1');
     }
-    await expect(() => host.admin.restoreDirectoryPaged!(staff, { capturedAt: AT, pages: cutOff() })).rejects.toThrow(/missing page 1/);
+    await expect(() => host.admin.restoreDirectoryPaged!(staff, { capturedAt: AT, pages: cutOff(), overwrite: true })).rejects.toThrow(/missing page 1/);
+    expect((await host.admin.listTenants(staff)).map((t) => t.id).sort()).toEqual(before);
+    expect(await stageTables(env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName('control-plane')))).toEqual([]);
+    // Every page read, but no consent, over a directory that holds tenants: refused when it would
+    // replace them, nothing changed, and no stage left.
+    await expect(() => host.admin.restoreDirectoryPaged!(staff, { capturedAt: AT, pages: pagesOf(tables) })).rejects.toThrow(/not empty/);
     expect((await host.admin.listTenants(staff)).map((t) => t.id).sort()).toEqual(before);
     expect(await stageTables(env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName('control-plane')))).toEqual([]);
   } finally {
@@ -105,7 +110,7 @@ it('a paged restore that fails part-way leaves the directory as it was, and no s
   }
 });
 
-it('the stage takes pages in order, refuses a changed table, a foreign restore and its own tables in a dump, and a refused commit changes nothing', async () => {
+it('the stage takes pages in order, refuses a changed table, a foreign restore and its own tables in a dump, and a refused commit (no consent, or a bad table) changes nothing', async () => {
   const stub = env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName(`restore-paged-${ulid()}`));
   const dir = stub as unknown as Directory;
   await dir.createTenant('t-keep', 'keep', 'Keep', AT, null, {
@@ -129,7 +134,9 @@ it('the stage takes pages in order, refuses a changed table, a foreign restore a
 
   // A table this directory does not build is staged, then refused at the commit, before any drop.
   await dir.stageRestorePage(stageId, 1, [{ name: 'not_built_here', ddl: 'CREATE TABLE not_built_here (a TEXT)', columns: ['a'], rows: [['v']] }]);
-  await expect(() => dir.commitStagedRestore(stageId)).rejects.toThrow(/not_built_here/);
+  // No consent over a directory holding a tenant: refused before the load reads anything.
+  await expect(() => dir.commitStagedRestore(stageId)).rejects.toThrow(/not empty/);
+  await expect(() => dir.commitStagedRestore(stageId, undefined, { overwrite: true })).rejects.toThrow(/not_built_here/);
   expect((await dir.listTenants()).map((t) => t.id)).toEqual(['t-keep']);
   expect((await stageTables(stub)).length).toBeGreaterThan(0);
 

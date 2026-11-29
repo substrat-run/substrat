@@ -3426,12 +3426,25 @@ export class SqliteScopeHost implements ScopeHost {
   }
 
   /** `restoreDirectory`'s body (#40), shared with `restoreDirectoryPaged` (#3494). `after` joins the audit row's after-state. */
-  private restoreDirectoryFrom(actor: PlatformActorId, dump: DirectoryDump, after: Record<string, unknown> = {}): void {
+  private restoreDirectoryFrom(
+    actor: PlatformActorId,
+    dump: DirectoryDump,
+    after: Record<string, unknown> = {},
+    opts: { requireEmpty?: boolean } = {},
+  ): void {
     // Counted before the replace — afterwards the old directory is gone, and
     // "restored over N tenants" is the fact the audit entry exists to carry.
     const before = (
       this.directory.prepare('SELECT COUNT(*) AS n FROM tenants').get() as { n: number }
     ).n;
+    // #3494: a paged restore's consent, judged here, synchronously with the replacement below: no
+    // await separates them, so a tenant created while the pages were read is seen and not dropped.
+    if (opts.requireEmpty && before > 0) {
+      throw substratError(
+        'conflict',
+        'the directory is not empty — a restore REPLACES it, so anything created since this copy was taken would be lost; pass overwrite=true to confirm',
+      );
+    }
     // The dump is untrusted input, as it is on the DO path (#1143). Its names reach SQL
     // as identifiers, and its `ddl`, never executed here since #1912, is still held to one
     // CREATE TABLE. Judged as a whole before the first DROP, so a refused dump leaves the
@@ -12756,7 +12769,7 @@ export class SqliteScopeHost implements ScopeHost {
         for await (const page of copy.pages) pages.push(page);
         if (pages.length === 0) throw substratError('validation_failed', `directory copy ${copy.capturedAt} has no pages to restore`);
         this.restoreDirectoryFrom(actor, { capturedAt: copy.capturedAt, tables: mergeDumpPages(pages) },
-          { paged: true, stagedPages: pages.length });
+          { paged: true, stagedPages: pages.length }, { requireEmpty: copy.overwrite !== true });
       },
       activateScope: async (actor, tenantId, scopeId) => {
         // Idempotent on `active`, unaudited because nothing changed. Provisioning is

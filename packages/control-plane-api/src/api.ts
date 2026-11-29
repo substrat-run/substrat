@@ -8264,6 +8264,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       let read = 0;
       await admin.restoreDirectoryPaged!(actor, {
         capturedAt: body.capturedAt,
+        // The guard above is read before the pages; the host judges the consent again when it
+        // replaces the directory, so a tenant created while they were read is not dropped unasked.
+        overwrite: body.overwrite === true,
         pages: (async function* () {
           for await (const page of pages) {
             for (const t of page) names.add(t.name);

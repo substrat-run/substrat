@@ -1843,6 +1843,9 @@ const RESTORE_READ_BATCH_BYTES = 8 * 1024 * 1024;
 export const RESTORE_STAGE_GONE = 'this directory restore is no longer staged here: another restore replaced it, or it was discarded';
 /** The refusal of a second restore while one is being staged. */
 export const RESTORE_STAGE_IN_PROGRESS = 'another directory restore is being staged here; retry when it has finished or expired';
+/** A restore without `overwrite` meeting a directory that holds tenants: the route's own words. */
+export const RESTORE_OVERWRITE_REFUSAL =
+  'the directory is not empty — a restore REPLACES it, so anything created since this copy was taken would be lost; pass overwrite=true to confirm';
 
 /**
  * What either restore holds a dump's tables to before it touches anything (#1143, #3395, #3494):
@@ -2890,8 +2893,14 @@ export class ControlPlaneDO extends DurableObject {
   private async loadDump(
     tables: readonly { name: string; ddl: string; columns: string[]; rows: DirectoryDumpRows }[],
     audit: AdminEntryInput | undefined,
+    opts: { requireEmpty?: boolean } = {},
   ): Promise<void> {
     await this.ctx.storage.transaction(async () => {
+      // #3494: the paged restore's consent, judged in the unit that replaces the directory. Its pages
+      // took a while to stage, and a tenant created meanwhile is not one anyone agreed to drop.
+      if (opts.requireEmpty && this.sql.exec('SELECT 1 FROM tenants LIMIT 1').toArray().length > 0) {
+        throw substratError('conflict', RESTORE_OVERWRITE_REFUSAL);
+      }
       // #1713: the epoch this directory was in, read before the drops take it.
       const epochBefore = this.lifecycleEpoch();
       this.sql.exec('PRAGMA defer_foreign_keys = ON');
@@ -3043,11 +3052,17 @@ export class ControlPlaneDO extends DurableObject {
   /**
    * Replace the directory with the copy staged under `stageId` (#3494): `importDump`'s load, its
    * rows read from the stage a batch at a time rather than handed over whole, in the same one
-   * transaction with the same refusals, epoch and audit row. A refused or failed load leaves the
+   * transaction with the same refusals, epoch and audit row. `overwrite` is the caller's consent to
+   * replace a directory holding tenants; without it one that holds any is refused (`conflict`)
+   * inside that transaction, before the first drop. A refused or failed load leaves the
    * directory as it was, and keeps the stage. The stage is dropped after the load commits, a table
    * a turn: dropped inside it, it would be a second directory's worth of work in the one unit.
    */
-  async commitStagedRestore(stageId: string, audit?: AdminEntryInput): Promise<{ tables: number; rows: number }> {
+  async commitStagedRestore(
+    stageId: string,
+    audit?: AdminEntryInput,
+    opts: { overwrite?: boolean } = {},
+  ): Promise<{ tables: number; rows: number }> {
     if (this.restoreHead()?.stageId !== stageId) throw substratError('precondition_failed', RESTORE_STAGE_GONE);
     const staged = this.sql
       .exec(`SELECT ord, name, ddl, columns, row_count FROM ${RESTORE_TABLES_TABLE} ORDER BY ord`)
@@ -3059,7 +3074,8 @@ export class ControlPlaneDO extends DurableObject {
       rows: this.stagedRestoreRows(Number(t.ord), Number(t.row_count), (JSON.parse(t.columns) as string[]).length),
     }));
     assertLoadableDirectoryDump(tables);
-    await this.loadDump(tables, audit);
+    // Without `overwrite`, a directory that holds a tenant now is refused, and the stage kept.
+    await this.loadDump(tables, audit, { requireEmpty: opts.overwrite !== true });
     try {
       await this.dropRestoreStage();
     } catch (err) {

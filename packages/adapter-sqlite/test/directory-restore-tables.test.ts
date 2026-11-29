@@ -24,6 +24,8 @@ directoryRestoreSuite('adapter-sqlite', {
       restorePaged: (pages) =>
         host.admin.restoreDirectoryPaged!(staff, {
           capturedAt: '2026-09-29T00:00:00.000Z',
+          // The suite restores over the directory it populated.
+          overwrite: true,
           pages: (async function* () {
             yield* pages;
           })(),

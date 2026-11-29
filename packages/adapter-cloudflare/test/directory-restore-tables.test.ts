@@ -17,7 +17,7 @@ interface Directory {
   exportDump(): Promise<ScopeDumpTable[]>;
   importDump(tables: ScopeDumpTable[]): Promise<void>;
   stageRestorePage(stageId: string, seq: number, tables: ScopeDumpTable[]): Promise<{ staged: boolean }>;
-  commitStagedRestore(stageId: string): Promise<{ tables: number; rows: number }>;
+  commitStagedRestore(stageId: string, audit?: unknown, opts?: { overwrite?: boolean }): Promise<{ tables: number; rows: number }>;
   insertVertical(
     slug: string, name: string, source: string, ownerTenant: string | null,
     envSpec: string | null, installSpec: string | null, listed: number, createdAt: string,
@@ -37,7 +37,8 @@ directoryRestoreSuite('ControlPlaneDO', {
       restorePaged: async (pages) => {
         const stageId = ulid();
         for (const [seq, page] of pages.entries()) await dir.stageRestorePage(stageId, seq, page);
-        await dir.commitStagedRestore(stageId);
+        // The suite restores over the directory it populated: consent, as the route's overwrite gives it.
+        await dir.commitStagedRestore(stageId, undefined, { overwrite: true });
       },
       // The INSERT the host's `registerVertical` runs, which names no capability column.
       registerVertical: (slug) => dir.insertVertical(slug, slug, 'builtin', null, null, null, 0, '2026-09-29T00:00:00.000Z'),
