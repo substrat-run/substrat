@@ -17,7 +17,7 @@ const NOW = '2026-11-29T10:00:00.000Z';
 const NEVER = [
   'reason', 'note', 'label', 'name', 'title', 'description', 'sql', 'query', 'error', 'message', 'detail', 'text',
   'externalId', 'externalAccountRef', 'accountRef', 'accountLabel', 'reference', 'folder', 'hostname', 'email', 'address',
-  'gitRepo', 'gitRef', 'keys', 'entrySkipped', 'skipped', 'evidence', 'revokedReason',
+  'gitRepo', 'gitRef', 'keys', 'entrySkipped', 'skipped', 'evidence', 'revokedReason', 'plan', 'organizationId',
 ];
 /** `slug` is a vertical's slug in these and a person's choice (a tenant's, an org's, a scope's) anywhere else. */
 const VERTICAL_SLUG = ['registerVertical', 'deleteVertical', 'requestPublish', 'listVerticalOwners'];
@@ -109,12 +109,22 @@ describe('the directory lake projection of the admin and access logs (#3481)', (
     { what: 'a filter keeps its keys', method: 'listScopes', params: '{"tenantId":"T1","status":"active","limit":5}', want: { tenantId: 'T1', status: 'active', limit: 5 }, dropped: [] },
     { what: 'a staff query keeps none of its SQL', method: 'queryScope', params: '{"sql":"SELECT 1"}', want: null, dropped: ['params'] },
     { what: 'a filter drops a key outside the list', method: 'listConnections', params: '{"tenantId":"T1","externalAccountRef":"acct"}', want: { tenantId: 'T1' }, dropped: ['params'] },
+    // A cursor is the last row's sort key, and `listHostnames` pages by hostname.
+    { what: 'a filter drops its cursor', method: 'listHostnames', params: '{"limit":50,"cursor":"a-hostname.example"}', want: { limit: 50 }, dropped: ['params'] },
     { what: 'params cut mid-JSON at the 500-character cap are dropped', method: 'listScopes', params: '{"tenantId":"T1","sta', want: null, dropped: ['params'] },
     { what: 'a method with no entry keeps nothing', method: 'retiredRead', params: '{"tenantId":"T1"}', want: null, dropped: ['params'] },
     { what: 'no params drops nothing', method: 'listTenants', params: null, want: null, dropped: [] },
   ])('access log: $what', ({ method, params, want, dropped }) => {
     const p = parsed('access_log', access(method, params));
     expect({ params: p.params, lake: p.lake }).toEqual({ params: want, lake: { projection: 1, dropped } });
+  });
+
+  it('reads an own __proto__ or constructor key as unnamed, never through the prototype', () => {
+    // JSON.parse makes both own keys; built by hand, since an object literal's __proto__ is not one.
+    const after = '{"phase":"applied","node":{"tenantId":"T1","__proto__":{"x":{"y":1}},"constructor":"x"},"__proto__":{"a":1}}';
+    const row = admin('grant', null, null).replace('"after":null', `"after":${JSON.stringify(after)}`);
+    const p = parsed('admin_log', row);
+    expect({ after: p.after, lake: p.lake }).toEqual({ after: { phase: 'applied', node: { tenantId: 'T1' } }, lake: { projection: 1, dropped: ['after'] } });
   });
 
   it('passes every other data set through unchanged', () => {

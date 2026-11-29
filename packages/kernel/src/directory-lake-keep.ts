@@ -32,7 +32,8 @@ const STATUS = both(['status'], ['status']);
 const ROLE = [...PHASE, ...NODE, 'principalId', 'orgId', 'roleKey', 'expiresAt'] as const;
 const SWITCH_PEER = [...PHASE, 'vertical', 'calls', 'permissions'] as const;
 const SWITCH_SYSTEM = [...PHASE, 'moduleId', 'permissions', 'schedules'] as const;
-const ENTITLEMENT = ['entitlementKey', 'expiresAt', 'plan', 'quota'] as const;
+/** Never `plan`: it is stored as whatever string the grant was given. */
+const ENTITLEMENT = ['entitlementKey', 'expiresAt', 'quota'] as const;
 const SESSION = ['id', 'actor', 'principal', 'tenantId', 'scopeId', 'mode', 'startedAt', 'expiresAt', 'endedAt'] as const;
 const LINK = ['id', 'provider', 'status'] as const;
 const DRIVER = ['driver', 'sha256', 'sourceCommit', 'seq', 'action'] as const;
@@ -196,7 +197,7 @@ export const ADMIN_LOG_LAKE_KEEP: { readonly [A in AdminAction]: AdminLakeKeep }
   beginImpersonation: after(...SESSION),
   endImpersonation: both(SESSION, SESSION),
   // Entitlements, identities, connections and connect links: never an external subject id, an
-  // account reference, a label, a folder or a failed phase's text.
+  // account reference or a provider's organization number, a label, a folder or a failed phase's text.
   grantEntitlement: both(ENTITLEMENT, ENTITLEMENT),
   revokeEntitlement: both(ENTITLEMENT, ENTITLEMENT),
   registerIdentityPool: after('provider', 'topology', 'tenantId'),
@@ -207,7 +208,7 @@ export const ADMIN_LOG_LAKE_KEEP: { readonly [A in AdminAction]: AdminLakeKeep }
   revokeConnection: both(['status'], ['id', 'provider', 'status', 'revokedAt']),
   bindConnectionScope: after(
     ...PHASE, 'connectionId', 'provider', 'operation', 'permission', 'kind', 'form', 'years', 'firstPass', 'writeback.read',
-    'writeback.record', 'organizationId', 'currency', 'window.fromYear', 'window.toYear', 'horizonYears', 'requestedBy',
+    'writeback.record', 'currency', 'window.fromYear', 'window.toYear', 'horizonYears', 'requestedBy',
   ),
   mintConnectLink: after('id', 'provider', 'createdBy', 'expiresAt'),
   revokeConnectLink: both(['status'], LINK),
@@ -227,7 +228,8 @@ export const ADMIN_LOG_LAKE_KEEP: { readonly [A in AdminAction]: AdminLakeKeep }
 /**
  * A read's filter: the keys a list or lookup names, none of them typed text. One list for every read,
  * since a key a read does not carry is simply absent; a method whose params need less (or more) has
- * its own entry below.
+ * its own entry below. Never `cursor`: it is the last row's sort key, which is a value from the data
+ * for a list that pages by one (`listHostnames` pages by hostname), and the audit needs no position.
  */
 const FILTER: LakeKeep = [
   'tenantId', 'scopeId', 'actor', 'principal', 'orgId', 'vertical', 'verticalSlug', 'version', 'versionId', 'servingRef', 'channel',
@@ -236,7 +238,7 @@ const FILTER: LakeKeep = [
   'invocationId', 'consumer', 'subjectId', 'subjects', 'type', 'groupBy', 'reach', 'active', 'latest', 'includeRevoked',
   'entity', 'permission', 'source', 'attribution', 'position', 'moduleIds',
   'outstandingOnly', 'ownerScopeId', 'countOnly', 'referenceInText', 'withheldPersonal', 'withheldReason', 'drained',
-  'drainedBefore', 'since', 'until', 'after', 'cursor', 'limit', 'offset', 'order', 'operations', 'paged', 'byReference',
+  'drainedBefore', 'since', 'until', 'after', 'limit', 'offset', 'order', 'operations', 'paged', 'byReference',
 ];
 
 export const ACCESS_LOG_LAKE_KEEP: { readonly [M in AccessLogMethod]: LakeKeep } = {

@@ -1856,7 +1856,11 @@ twelfth once a module's own tables were, #2068):
     or read method: ids, statuses, counts, digests and times, never typed text, names or outside
     identifiers. A field added later is dropped until a reviewed change names it. So the lake's
     copy is not the record, and neither log is pruned from the directory on its strength. The
-    basis and the retention for keeping the whole rows are the owner's to state (#3481).
+    projection covers rows shipped from it on: rows the lake took before (captured from
+    2026-11-26 until capture was switched off on 2026-11-29) keep their whole columns, free text
+    and outside identifiers included, until the lake table is recreated and re-backfilled, which
+    is the owner's decision. The basis and the retention for keeping the whole rows are the
+    owner's to state too (#3481).
 
 
 ## 14. Design log

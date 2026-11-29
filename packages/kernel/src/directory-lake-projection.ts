@@ -43,22 +43,26 @@ export interface AdminLakeKeep {
 
 type KeepTree = true | { [key: string]: KeepTree };
 
+// Null-prototype nodes, so a lookup finds only the names a policy added: an own `__proto__` or
+// `constructor` key in a column must read as unnamed, never as `Object.prototype`.
+const node = (): { [key: string]: KeepTree } => Object.create(null) as { [key: string]: KeepTree };
+
 function treeOf(keep: LakeKeep): KeepTree | null {
   if (keep.length === 0) return null;
-  const root: { [key: string]: KeepTree } = {};
+  const root = node();
   for (const path of keep) {
     const parts = path.split('.');
     if (parts.some((p) => p === '')) throw new Error(`directory lake projection: malformed path ${JSON.stringify(path)}`);
-    let node = root;
+    let at = root;
     for (let i = 0; i < parts.length; i++) {
       const part = parts[i]!;
       if (i === parts.length - 1) {
-        node[part] = true;
+        at[part] = true;
         break;
       }
-      const next = node[part];
+      const next = at[part];
       if (next === true) break; // a shorter path already keeps the whole value
-      node = node[part] = next ?? {};
+      at = at[part] = next ?? node();
     }
   }
   return root;
@@ -82,6 +86,11 @@ function project(value: unknown, tree: KeepTree): { value: unknown; dropped: boo
   const out: Record<string, unknown> = {};
   let dropped = false;
   for (const key of Object.keys(source)) {
+    // Never assigned through: `out['__proto__'] = …` would set the prototype, not a key.
+    if (key === '__proto__') {
+      dropped = true;
+      continue;
+    }
     const sub = tree[key];
     if (sub === undefined) {
       dropped = true;
