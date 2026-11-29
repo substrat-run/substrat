@@ -1,5 +1,10 @@
 # Findings: scopes sharded across processes (#1638, layer 1)
 
+> **Only the findings are kept here.** The spike's code and tests were removed from the tree on
+> 2026-11-29. They are in the history at commit `bd174c58e`, under `spikes/k3s-sharding/`, and every
+> file name below refers to that commit. The suite ran in CI as a workspace member until then, and
+> does not any more.
+
 Answers to questions 1, 2, 4 and 6 of #1638, from the code and tests in this directory.
 Layer 1 only: processes on one machine, no cluster. Layers 2 (k3d in CI) and 3 (real
 hardware) were not attempted. Questions 3 and 5 are open; what this run says about them is

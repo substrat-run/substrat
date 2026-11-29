@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * The internal-docs checkpoint (docs/rfc/docs-restructure.md §8).
+ * The internal-docs checkpoint.
  *
  * `tools/docs-drift.mjs` asks whether the PUBLISHED pages have fallen behind their
  * source. This asks a different question of the INTERNAL corpus: does every document

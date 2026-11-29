@@ -51,6 +51,7 @@ kept in the target document alone.
 | a dated snapshot of the outside world | not here — put what it found, with links to its sources, in the proposal that needs it (D-82) |
 | a document about one demo | `demos/<name>/spec/` — not here |
 | what a spike found | `spikes/<name>/README.md`, naming the commit that holds the code. The code is not kept |
+| an idea or a use case nobody has scheduled | a GitHub issue labelled `parked`, saying what would restart it — not here |
 | a page for someone *using* Substrat | `apps/docs/` — not here |
 
 **A record that nothing depends on leaves the tree** (D-82). This directory is for knowing what
@@ -84,7 +85,7 @@ Every file carries frontmatter. `status` is one of:
 | `building` | agreed and in flight |
 | `built` | shipped; the document describes something that exists |
 | `superseded` | replaced — carries `superseded-by` |
-| `historical` | a dated record, never revised (a consumed brief, the concept of a removed demo) |
+| `historical` | a dated record, never revised (a consumed brief) |
 
 There is deliberately **no `updated:` field**. Git knows when a file changed, and a
 hand-kept date is a field that exists only to go wrong — five of them were wrong when this
@@ -92,22 +93,21 @@ index was written.
 
 ## Known gaps
 
-These are recorded rather than fixed, and are tracked in
-[rfc/docs-restructure.md](rfc/docs-restructure.md):
+These are recorded rather than fixed:
 
-- **Eleven entries were written late.** The Phase-2 split found decisions that had shipped
+- **Eleven entries were written late.** The split into one file per decision found decisions that had shipped
   but were never logged: the TypeScript-derived permission registry (D-47 — its own draft
   had claimed the already-taken number 41), builder-studio's nine (D-48…D-56) and kernel
   open question 11 (K-38). Transcribed from their authors' text and ratified 2026-08-19.
 - **`strategy/commerce-gaps.md` §6.1 is out of date.** It says engines have no tests and
   there is no engine analogue of `contract-tests`; all seven engines now have test scripts
   and `packages/engine-test-kit` exists. The rest of the document still reads true.
-- **~~`engines/{workorder,invoicing,invites}` have no design doc~~** — written in Phase 4,
+- **~~`engines/{workorder,invoicing,invites}` have no design doc~~** — written later,
   from the source rather than from a prior argument, and each says so in its header.
 - **Kernel open question 16 has passed its own deadline.** It says decide before a third
   party consumes an engine event; all seven engines are on public npm.
   ([#128](https://github.com/substrat-run/substrat/issues/128))
-- **`architecture/` is present tense but not yet *rewritten*.** Phase 1 corrected the
+- **`architecture/` is present tense but not yet *rewritten*.** The August 2026 restructure corrected the
   status lines of 18 documents that described shipped work as unbuilt, and the gate now
   refuses new ones. The bodies below those headers are still written as proposals in
   places — an honest header on an argued-in-future-tense document. That is the remaining
@@ -125,7 +125,7 @@ pnpm lint:decisions --check    # CI: fail if any generated table is stale
 ```
 
 `D-*` are plan-layer, `K-*` kernel-layer. The two id vocabularies are historical: one log,
-ids never reused. See [rfc/docs-restructure.md](rfc/docs-restructure.md) §7.
+ids never reused.
 
 An entry's `status` is `accepted`, `proposed` (rendered as awaiting ratification) or
 `superseded` (carries `superseded-by`, and every rendering of the row names the
@@ -232,13 +232,10 @@ Open proposals. A document leaves when it is decided — to `architecture/` rewr
 | [assistant.md](rfc/assistant.md) | `proposed` | One chat in every product — a thread with an AI, and sometimes a person, that answers and acts for the signed-in user, with the assistant stamped as actor under a ceiling. Argues the stream protocol, the record, the host loop, the UI element, context, memory and the support handoff, and the bar for the experience. An addendum (§19) adds voice as a channel onto the same thread, from a spike against ElevenLabs Agents. |
 | [booking-social.md](rfc/booking-social.md) | `building` | Booking engine shipped; the cross-tenant social tier is not. |
 | [broker-and-tenant-isolation.md](rfc/broker-and-tenant-isolation.md) | `building` | Everything that leaves a scope, and how a tenant's code is kept apart from another tenant's while it runs. A broker per (tenant, app) owns delivery after commit and replaces the pending-intent cap, the drain kick and the 15-minute pass; scopes become facets loaded per (release, tenant, app) with no network of their own; a write that waits on an outside answer becomes a kernel process that holds the entity it addresses; outbound calls leave through a policy gate and the platform's outbound worker, which is the only place a credential is injected. Four tracks with different risk, decided and built separately. Track A is decided as K-74 and being built; B has spikes and no record; C and D wait for B and a consumer. |
-| [callout-concept.md](rfc/callout-concept.md) | `historical` | The Callout field-service concept — the first demo vertical, which the workorder, invoicing and protocol engines were cut against; the demo is gone, the argument stays. |
-| [callout-testrun.md](rfc/callout-testrun.md) | `historical` | The original test-run spec the first engines (workorder, invoicing) were cut from — kept after the Callout demo was removed. |
 | [connector-scripts.md](rfc/connector-scripts.md) | `building` | A connector is its own deployable unit with one call contract, and where it runs is a choice. Phase 1 is a pilot: Bolagsverket as its own script in the dispatch namespace, called by the control plane through the router behind a flag, TEST only, to measure the extra hop. D-73 records it, ratified as a contract and a placement rule. |
 | [cross-scope-read.md](rfc/cross-scope-read.md) | `proposed` | A read for the screen that lists a principal's scopes — declared, run by the host, checked by every scope it touches. #1581. |
 | [dependent-people.md](rfc/dependent-people.md) | `building` | A vertical takes its people from another app of the same tenant. It signs them in at the shared issuer, asks the other app who each login is by a peer call, and keeps the answer for a bounded time. The other app may also call it as the person signed in, with a token the issuer exchanged for them. Built on both hosts, with a demo pair. |
 | [disclosure-register.md](rfc/disclosure-register.md) | `proposed` | Can the platform say which processors hold data about one subject? Argues #860 against the two positions it must survive; lands on not-yet-in-this-shape, and on one live erasure hole found while arguing. Revision 2 takes the forks and recommends a derived register plus a declared superset. |
-| [docs-restructure.md](rfc/docs-restructure.md) | `building` | Audit of docs/ and the restructure. All four phases executed; the prose rewrite is what remains. |
 | [error-model.md](rfc/error-model.md) | `superseded` | Moved — the error-model RFC shipped in @substrat-run/contracts and now lives in architecture/. |
 | [file-bearing-sources.md](rfc/file-bearing-sources.md) | `proposed` | A connector shape for sources that hold files rather than records (#1578) — enumerate a tree incrementally and resumably, move bytes as streams, follow a change feed with a walk as the floor, write back only where the binding allows it. Recommends running the walk as a #1577 job run whose record lives in the scope and whose passes run where the credential is; leaves five forks to a human. Partly answered 2026-10-23: Microsoft 365 channel files (#2353) are file source #1, Q3 is overtaken, Q4 is keep, and Q1 with the facet waits for a second provider, a vertical needing its mirror's freshness, or a large-library first sync that cannot finish. |
 | [graph-store-registration.md](rfc/graph-store-registration.md) | `building` | The graph driver is registered by its id, on D-67, the decision record that lifts D-63's isolation sentence for it. No release of it is approved yet, so no store script runs and a hosted push that declares it is refused before anything is uploaded. |
@@ -249,7 +246,6 @@ Open proposals. A document leaves when it is decided — to `architecture/` rewr
 | [one-model-for-shipped-code.md](rfc/one-model-for-shipped-code.md) | `proposed` | One target model for apps, the code they ship and how they depend on each other: five concepts (scope, module, app, store, dependency), one door, one edge between apps, one version rule. It combines two proposals, sets them against the repository, names what gets worse and what is uncertain, and proposes an order. It decides nothing. |
 | [online-copy-catchup.md](rfc/online-copy-catchup.md) | `proposed` | Copy a changing scope from paged base data and a bounded source change log, then briefly fence writes to finish and switch. Proposes a preview-first rollout, adapter contract, failure bounds, and decisions for #2450. |
 | [outside-connectors.md](rfc/outside-connectors.md) | `proposed` | Outside connector packages can be uploaded as versioned worker bundles and run only after a staff approval of their exact bytes. Connections select an approved release without adding a package or release pin to the control-plane build. |
-| [rallypoint-concept.md](rfc/rallypoint-concept.md) | `historical` | The RallyPoint concept — the racket-club demo that drove engine-booking; the demo is gone, the argument stays. |
 | [scope-stores.md](rfc/scope-stores.md) | `proposed` | A platform-run object per scope, declared as a driver and reached through its own door. #2207. |
 | [store-driver-release-approval.md](rfc/store-driver-release-approval.md) | `building` | A store driver's release runs once a person approves its uploaded bytes in the control plane, instead of once this repo pins its sha256. The maintainer decided the RFC's sixteen questions on 2026-10-19, and D-65 amends D-63. Steps 1 to 4 are on main, and graph is registered at step 5 under D-67; the first-rollout attestation gate is not built. Keeps D-63's person, canary, rollback, schema and isolation rules; moves the per-release pin into a revocable, audited approval keyed by (driver, sha256); keeps the driver id and its isolation basis in source. |
 | [store-instances.md](rfc/store-instances.md) | `superseded` | A tenant-level store instance that several verticals of one tenant connect to, weighed against the per-scope store of K-49/K-50. Four options, three authorization shapes, the lifecycle a shared object needs, and what it does to the open scope-store stack. Records the maintainer's direction of 2026-10-15: named tenant-level instances with explicit connections and platform-addressed partitions (B), a script per partition as the upgrade for stronger separation (B′), and per-scope stores kept for scope-grain drivers. Accepted: its 22 questions were answered on 2026-10-15 and the direction is K-53. |

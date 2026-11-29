@@ -6,7 +6,6 @@ the entry carries the full rationale.
 
 `D-*` are plan-layer decisions (strategy, architecture); `K-*` are kernel-layer (contracts,
 data models, lifecycles). The two sequences are historical — one log, two id vocabularies.
-See [rfc/docs-restructure.md](rfc/docs-restructure.md) §7.
 
 156 decisions · 82 plan · 74 kernel
 
@@ -167,4 +166,4 @@ See [rfc/docs-restructure.md](rfc/docs-restructure.md) §7.
 | [D-80](decisions/D-080-any-tenant-may-own-apps-a-host-it-depends-on-never-co-owns-them-and-a-managed-tenant-is-billed-through-its-manager.md) | 2026-11-27 | plan | Any tenant may own apps, a host it depends on never co-owns them, and a managed tenant is billed through its manager <br>*awaiting ratification* <br>*amends D-33* | #3439 |
 | [K-74](decisions/K-074-a-broker-per-tenant-and-app-owns-every-message-a-scope-sends-once-the-scope-has-handed-it-off.md) | 2026-11-27 | kernel | A broker per tenant and app owns every message a scope sends, once the scope has handed it off <br>*amends K-69* | #3463, #3467, #3468, #3469, #3470, #3471, #3472, #3473, #3474 |
 | [D-81](decisions/D-081-a-connection-s-credential-is-bound-to-the-host-its-connector-declares-and-is-never-sent-to-another.md) | 2026-11-28 | plan | A connection's credential is bound to the host its connector declares, and is never sent to another <br>*awaiting ratification* <br>*amends D-64* | #3465, #3463 |
-| [D-82](decisions/D-082-a-record-nothing-depends-on-leaves-the-tree-and-the-history-keeps-it.md) | 2026-11-29 | plan | A record nothing depends on leaves the tree, and the history keeps it <br>*awaiting ratification* <br>*amends D-57* |  |
+| [D-82](decisions/D-082-a-record-nothing-depends-on-leaves-the-tree-and-the-history-keeps-it.md) | 2026-11-29 | plan | A record nothing depends on leaves the tree, and the history keeps it <br>*amends D-57* |  |

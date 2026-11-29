@@ -2,7 +2,7 @@
 
 Status: draft v0.1 · Last updated: 2026-07-14
 
-> The v2 bike-shop skin from [docs/rfc/callout-concept.md](../../../docs/rfc/callout-concept.md) §2:
+> The bike-shop skin of Callout, the first demo (a field-service vertical, since removed):
 > the *same engines* as Callout (`engine-workorder`, `engine-invoicing`) with
 > different vocabulary. Two verticals on shared engines is the thesis demonstrated,
 > not claimed. The vertical owns vocabulary, extra fields, price list, roles and

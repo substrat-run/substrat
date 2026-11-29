@@ -218,7 +218,6 @@ const idx = [
   '',
   '`D-*` are plan-layer decisions (strategy, architecture); `K-*` are kernel-layer (contracts,',
   'data models, lifecycles). The two sequences are historical — one log, two id vocabularies.',
-  'See [rfc/docs-restructure.md](rfc/docs-restructure.md) §7.',
   '',
   `${entries.length} decisions · ${entries.filter(e => e.layer === 'plan').length} plan · ${entries.filter(e => e.layer === 'kernel').length} kernel`,
   '',
