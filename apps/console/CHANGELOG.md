@@ -1,5 +1,24 @@
 # @substrat-run/console
 
+## 0.14.135
+
+### Patch Changes
+
+- 0c989be: The delivery broker's dead letter can be seen and acted on (#3474). A team's owner or admin finds an app's undelivered messages under Data › Dead letter, with each message's content and the receiver's error, and can resend or discard each one. Platform staff see the same entries on the console's scope page, without content. The control plane decides who sees content: only the tenant's own credential gets it, and a staff read never does. A resend or discard writes an admin-log row (`resendBrokerDeadLetter`, `discardBrokerDeadLetter`), and a read writes an access row. vertical-host serves the doors at `/internal/broker/dead-letters` (plus `/resend` and `/discard`) when a deployment passes a `deliveryBroker`. A deployment without one answers 404. A new dashboard key, `dashboard:manage-dead-letters`, is held by owners and admins.
+- Updated dependencies [0c989be]
+- Updated dependencies [dd02b09]
+- Updated dependencies [2f73fad]
+- Updated dependencies [da60535]
+- Updated dependencies [33d7f4e]
+- Updated dependencies [52f069d]
+- Updated dependencies [facde08]
+- Updated dependencies [80a2aa4]
+- Updated dependencies [84d5a55]
+- Updated dependencies [ac1eb7b]
+  - @substrat-run/contracts@0.216.0
+  - @substrat-run/kernel@0.218.0
+  - @substrat-run/control-plane-api@0.218.0
+
 ## 0.14.134
 
 ### Patch Changes

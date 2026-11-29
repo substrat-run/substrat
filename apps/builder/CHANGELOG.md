@@ -1,5 +1,31 @@
 # @substrat-run/builder
 
+## 0.14.22
+
+### Patch Changes
+
+- 2f73fad: The control plane answers `GET /source-builds/toolchain` — the CLI and contracts versions the hosted builder builds with — and advertises it as the `source-builder-toolchain` platform feature, so a deploy can wait for the builder its release ships (#3503).
+- Updated dependencies [0c989be]
+- Updated dependencies [dd02b09]
+- Updated dependencies [2f73fad]
+- Updated dependencies [da60535]
+- Updated dependencies [33d7f4e]
+- Updated dependencies [52f069d]
+- Updated dependencies [facde08]
+- Updated dependencies [80a2aa4]
+- Updated dependencies [84d5a55]
+- Updated dependencies [ac1eb7b]
+  - @substrat-run/contracts@0.216.0
+  - @substrat-run/kernel@0.218.0
+  - @substrat-run/adapter-cloudflare@0.218.0
+  - @substrat-run/control-plane-api@0.218.0
+  - @substrat-run/cli@0.63.1
+  - @substrat-run/engine-assistant@0.2.0
+  - @substrat-run/engine-metering@0.7.0
+  - @substrat-run/builder-workspace@0.13.32
+  - @substrat-run/model-providers@0.6.1
+  - @substrat-run/builder-generator@0.12.33
+
 ## 0.14.21
 
 ### Patch Changes
