@@ -28,6 +28,13 @@ describe('fleetRows (#1767)', () => {
     expect(rows.map((r) => [r.scopeId, r.verdict])).toEqual([['f', 'install-failed'], ['p', 'installing']]);
   });
 
+  it('reads an app nobody can sign in to as needing setup, with the remedy, whatever its sweeps say (#3462)', () => {
+    const setup = { setting: 'sign-in' as const, reason: 'Sign-in is not configured.', remedy: 'Pick an issuer under Settings → Identity.' };
+    const rows = fleetRows({ apps: [app('a'), app('b')], health: [{ ...health('a', 'ok'), setup }, health('b', 'ok')], metrics: null });
+    expect(rows.map((r) => [r.scopeId, r.verdict])).toEqual([['a', 'needs-setup'], ['b', 'ok']]);
+    expect(rows[0]!.why).toBe('Sign-in is not configured. Pick an issuer under Settings → Identity.');
+  });
+
   it('reads unknown traffic as null, never zero, and a quiet app as zero', () => {
     expect(fleetRows({ apps: [app('a')], health: null, metrics: null })[0]).toMatchObject({ verdict: 'unknown', requests: null, errors: null, p95: null });
     expect(fleetRows({ apps: [app('a')], health: null, metrics: { available: false, cap: null, rows: [] } })[0]!.requests).toBeNull();

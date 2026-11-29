@@ -27,6 +27,18 @@ export interface FleetApp {
    * reading the sweep record alone.
    */
   sweepable?: boolean | null;
+  /**
+   * A setting the app cannot run without and does not have (#3462): today, sign-in. Absent
+   * or null when nothing is unmet, or when it could not be judged.
+   */
+  setup?: UnmetSetup | null;
+}
+
+/** What an app needs set up before it works, and what its owner does about it. */
+export interface UnmetSetup {
+  setting: 'sign-in';
+  reason: string;
+  remedy: string;
 }
 
 export interface AppHealthRow {
@@ -50,6 +62,11 @@ export interface AppHealthRow {
   stale: number;
   /** The newest sweep of any kind — null when the sweeper has not reached this scope. */
   lastSweepAt: string | null;
+  /**
+   * Beside the verdict, not in it (#3462): an app with no sign-in still runs its schedules, and
+   * what the sweep record says about it stays true. The web side shows it first.
+   */
+  setup: UnmetSetup | null;
 }
 
 /** Worst first: the ordering IS the feature. */
@@ -107,7 +124,7 @@ export function deriveFleetHealth(input: {
   const coverage = input.coverage ?? { failures: true, sweeps: true };
 
   const rows = apps.map((app): AppHealthRow => {
-    const id = { scopeId: app.scopeId, name: app.name, vertical: app.vertical };
+    const id = { scopeId: app.scopeId, name: app.name, vertical: app.vertical, setup: app.setup ?? null };
     const blank = { failures: 0, sweepFailures: 0, stale: 0, lastSweepAt: null };
     if (!available) {
       return { ...id, state: 'unknown', reason: 'Health signals are unavailable.', ...blank };

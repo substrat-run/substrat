@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { signInSetupOf } from '@substrat-run/contracts';
 import { RequestIdNote, requestIdOf } from '../components/RequestIdNote';
 import { Button, Input, RequestView, Select, Skeleton, SkeletonRegion, mapOk, valueOr, type RequestState } from '@substrat-run/ui/wa';
 import { type AppAuthChoice, type AppRow, type CatalogEntry, type EnvVarSpec, type ModelCatalogOption } from '../lib/api';
@@ -279,8 +280,14 @@ function Configure({ source, teamName, authServers, onBack, onCancel, onCreate, 
   const [issuer, setIssuer] = useState('');
   const [clientId, setClientId] = useState('');
   const [clientSecret, setClientSecret] = useState('');
+  // #3462: a vertical that declares the vertical-auth sign-in settings has no accounts of its
+  // own, so "built-in" would install an app nobody can sign in to. The same rule the Apps
+  // table judges an installed app by, over what this form would deliver.
+  const signInApplies = identityApplies && signInSetupOf({ envSpec: source.envSpec, delivered: {}, identity: null }).state !== 'not-applicable';
+  const signInMissing =
+    signInApplies && identity === 'builtin' && signInSetupOf({ envSpec: source.envSpec, delivered: config, identity: null }).state === 'unconfigured';
   const identityOptions = [
-    { value: 'builtin', label: 'Built-in — this app manages its own users' },
+    { value: 'builtin', label: signInApplies ? 'None yet — set up sign-in later' : 'Built-in — this app manages its own users' },
     ...authServers.map((a) => ({ value: a.app_scope_id, label: `Auth Server — ${a.name}` })),
     { value: 'external', label: 'External OIDC issuer…' },
   ];
@@ -388,7 +395,12 @@ function Configure({ source, teamName, authServers, onBack, onCancel, onCreate, 
               onChange={(e) => setIdentity(e.target.value)}
               style={{ maxWidth: 420 }}
             />
-            {declaresOidc && identity === 'builtin' && (
+            {signInMissing && (
+              <div role="alert" style={{ background: 'var(--status-warning-bg)', color: 'var(--status-warning-fg)', borderRadius: 6, padding: '10px 12px', fontSize: 12, lineHeight: 1.5 }}>
+                This app has no sign-in of its own. Without an issuer, nobody can sign in to it: pick one of your Auth Servers or an external OIDC issuer here, or set OIDC issuer above. You can also do it after install, under Settings → Identity.
+              </div>
+            )}
+            {declaresOidc && identity === 'builtin' && !signInMissing && (
               <div style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>
                 This app can delegate sign-in to an OIDC issuer — pick one of your issuer apps for team-wide SSO, or keep built-in accounts.
               </div>

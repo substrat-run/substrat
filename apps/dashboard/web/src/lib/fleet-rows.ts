@@ -10,16 +10,17 @@ import type { AppHealthRow, AppMetricsView, AppRow } from './api';
  * app with nothing deployed would read "silent" and send the reader looking for a
  * schedule problem that is really an install.
  */
-export type FleetVerdict = 'install-failed' | 'failing' | 'stale' | 'silent' | 'unknown' | 'installing' | 'ok';
+export type FleetVerdict = 'install-failed' | 'needs-setup' | 'failing' | 'stale' | 'silent' | 'unknown' | 'installing' | 'ok';
 
 export const VERDICTS: Record<FleetVerdict, { label: string; status: 'danger' | 'warning' | 'neutral' | 'info' | 'success'; rank: number }> = {
   'install-failed': { label: 'Install failed', status: 'danger', rank: 0 },
-  failing: { label: 'Failing', status: 'danger', rank: 1 },
-  stale: { label: 'Stale', status: 'warning', rank: 2 },
-  silent: { label: 'Silent', status: 'warning', rank: 3 },
-  unknown: { label: 'Unknown', status: 'neutral', rank: 4 },
-  installing: { label: 'Installing', status: 'info', rank: 5 },
-  ok: { label: 'OK', status: 'success', rank: 6 },
+  'needs-setup': { label: 'Needs setup', status: 'danger', rank: 1 },
+  failing: { label: 'Failing', status: 'danger', rank: 2 },
+  stale: { label: 'Stale', status: 'warning', rank: 3 },
+  silent: { label: 'Silent', status: 'warning', rank: 4 },
+  unknown: { label: 'Unknown', status: 'neutral', rank: 5 },
+  installing: { label: 'Installing', status: 'info', rank: 6 },
+  ok: { label: 'OK', status: 'success', rank: 7 },
 };
 
 export interface FleetRow {
@@ -67,6 +68,9 @@ export function fleetRows(input: { apps: AppRow[]; health: AppHealthRow[] | null
 export function appVerdict(app: Pick<AppRow, 'status'>, health: AppHealthRow | undefined): { verdict: FleetVerdict; why: string } {
   if (app.status === 'failed') return { verdict: 'install-failed', why: 'Provisioning failed before the app could run.' };
   if (app.status === 'provisioning') return { verdict: 'installing', why: 'Installing — assigning a hostname.' };
+  // Before the sweep's verdict (#3462): an app nobody can sign in to is not OK however its
+  // schedules run, and its pages answering is what made it look healthy.
+  if (health?.setup) return { verdict: 'needs-setup', why: `${health.setup.reason} ${health.setup.remedy}` };
   return health ? { verdict: health.state, why: health.reason } : { verdict: 'unknown', why: 'Health could not be read for this app.' };
 }
 

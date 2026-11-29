@@ -20,14 +20,15 @@ import { obsPath } from './router';
 export type Read<T> = T | null | 'failed';
 
 /** An app verdict that puts the app on Needs attention. `installing` is on its way, not wrong. */
-const ATTENTION: ReadonlySet<FleetVerdict> = new Set(['install-failed', 'failing', 'stale', 'silent', 'unknown']);
+const ATTENTION: ReadonlySet<FleetVerdict> = new Set(['install-failed', 'needs-setup', 'failing', 'stale', 'silent', 'unknown']);
 
 export function needsAttention(v: FleetVerdict): boolean {
   return ATTENTION.has(v);
 }
 
-/** Stale and silent are schedule questions; the rest open the app itself. */
+/** Stale and silent are schedule questions, a missing setting is the app's Settings; the rest open the app itself. */
 export function appHref(row: Pick<FleetRow, 'scopeId' | 'verdict'>): string {
+  if (row.verdict === 'needs-setup') return `/apps/${row.scopeId}/settings`; // the Identity card (#3462)
   return row.verdict === 'stale' || row.verdict === 'silent' ? obsPath({ app: row.scopeId, view: 'schedules' }) : `/apps/${row.scopeId}/overview`;
 }
 
@@ -54,6 +55,7 @@ function usedBy(c: OverviewConnection['connection']): string {
 /** How one app's problem reads, naming whose side it is on where the verdict says so. */
 const APP_PHRASE: Partial<Record<FleetVerdict, string>> = {
   'install-failed': 'failed to install',
+  'needs-setup': 'cannot sign anyone in',
   failing: 'is failing on the app’s side',
   stale: 'is stale on the app’s side',
   silent: 'is not being checked',
@@ -197,7 +199,7 @@ export interface AttentionRow {
   href: string;
 }
 
-const APP_ACTION: Partial<Record<FleetVerdict, string>> = { stale: 'Schedules →', silent: 'Schedules →' };
+const APP_ACTION: Partial<Record<FleetVerdict, string>> = { 'needs-setup': 'Set up sign-in →', stale: 'Schedules →', silent: 'Schedules →' };
 
 /** Every app that is not OK and every connection in trouble, worst first, ranked as the fleet table ranks. */
 export function attentionRows(input: { apps: FleetRow[]; integrations: AccountIntegration[] | 'failed' | null }): AttentionRow[] {
