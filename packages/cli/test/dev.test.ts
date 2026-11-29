@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { LocalTraceStore } from '../src/dev-traces.js';
-import { dev, devOutbound } from '../src/dev.js';
+import { dev } from '../src/dev.js';
+import { devOutbound } from '../src/dev-outbound.js';
 
 const repo = fileURLToPath(new URL('../../..', import.meta.url));
 const cli = join(repo, 'packages/cli/dist/cli.js');

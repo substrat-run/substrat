@@ -1,9 +1,7 @@
 /** Transparent local dev-script wrapper with an optional request-trace preload. */
 import { execFileSync, spawn } from 'node:child_process';
-import { readFileSync } from 'node:fs';
 import { constants } from 'node:os';
-import { join, resolve } from 'node:path';
-import { DEV_OUTBOUND_ENV, outboundHost, z } from '@substrat-run/contracts';
+import { resolve } from 'node:path';
 
 export interface DevOptions {
   dir?: string;
@@ -37,34 +35,24 @@ async function devModelRelay(project: string, env: NodeJS.ProcessEnv, options: D
 }
 
 /**
- * The declared outbound surface (package.json `substrat.outbound`, #303), as a push sends it: `[]`
- * when undeclared. A local run of a connector is held to it (#3379). A declaration a push would
- * refuse is not handed over, so the run holds the connector to nothing, and says why.
+ * The declared outbound hosts a local connector run is held to (#3379), loaded on demand for the
+ * reason model access is: a missing or broken piece of the CLI must not stop the dev script.
  */
-export function devOutbound(project: string): { hosts: string[] } | { problem: string } {
-  let raw: unknown;
+async function devOutboundEnv(project: string, env: NodeJS.ProcessEnv): Promise<void> {
+  const log = (line: string) => process.stderr.write(`${line}\n`);
   try {
-    raw = (JSON.parse(readFileSync(join(project, 'package.json'), 'utf8')) as { substrat?: { outbound?: unknown } }).substrat?.outbound;
-  } catch {
-    return { hosts: [] };
+    const { applyDevOutbound } = await import('./dev-outbound.js');
+    applyDevOutbound(project, env, log);
+  } catch (error) {
+    log(`warning: declared outbound hosts unavailable, a local connector call is refused every host: ${String(error)}`);
   }
-  if (raw === undefined) return { hosts: [] };
-  const parsed = z.array(outboundHost).max(32).safeParse(raw);
-  if (parsed.success) return { hosts: parsed.data };
-  const issue = parsed.error.issues[0];
-  return { problem: `package.json substrat.outbound is not a list of hosts a push accepts (${issue?.path.join('.') || 'outbound'}: ${issue?.message ?? 'invalid'})` };
 }
 
 export async function dev(options: DevOptions = {}): Promise<number> {
   const project = resolve(options.dir ?? '.');
   const env = { ...process.env };
   // What a vertical's local connector calls are held to, as the egress worker holds hosted ones.
-  const outbound = devOutbound(project);
-  if ('hosts' in outbound) env[DEV_OUTBOUND_ENV] = JSON.stringify(outbound.hosts);
-  else {
-    delete env[DEV_OUTBOUND_ENV];
-    process.stderr.write(`warning: ${outbound.problem}; a local connector call is refused every host\n`);
-  }
+  await devOutboundEnv(project, env);
   const relay = await devModelRelay(project, env, options);
   if (relay) {
     env.CLOUDFLARE_AI_BASE_URL = relay.baseUrl;
