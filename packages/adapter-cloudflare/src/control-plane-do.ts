@@ -1954,6 +1954,8 @@ export class ControlPlaneDO extends DurableObject {
 
   /** Set where a `ROUTES` KV namespace is bound; null otherwise, and the read model is off. */
   private routePublisher: RouteReadModelPublisher | null = null;
+  /** #3494: the restore stage's cleanup in flight, which every stage door awaits (`dropRestoreStage`). */
+  private restoreCleanup: Promise<void> = Promise.resolve();
   private routeFlushing: Promise<void> | null = null;
   private routeFlushAgain = false;
   /**
@@ -2994,6 +2996,7 @@ export class ControlPlaneDO extends DurableObject {
     if (!Number.isSafeInteger(seq) || seq < 0) throw substratError('validation_failed', 'a restore page is numbered from 0');
     // The identifiers reach SQL below as text, so they are held to the replay rules first.
     assertLoadableDirectoryDump(tables);
+    await this.restoreCleanup;
     const held = this.restoreHead();
     if (seq === 0 && held?.stageId !== stageId) {
       if (held && Date.now() - Date.parse(held.touchedAt) <= RESTORE_STAGE_MAX_AGE_MS) {
@@ -3063,6 +3066,7 @@ export class ControlPlaneDO extends DurableObject {
     audit?: AdminEntryInput,
     opts: { overwrite?: boolean } = {},
   ): Promise<{ tables: number; rows: number }> {
+    await this.restoreCleanup;
     if (this.restoreHead()?.stageId !== stageId) throw substratError('precondition_failed', RESTORE_STAGE_GONE);
     const staged = this.sql
       .exec(`SELECT ord, name, ddl, columns, row_count FROM ${RESTORE_TABLES_TABLE} ORDER BY ord`)
@@ -3087,6 +3091,7 @@ export class ControlPlaneDO extends DurableObject {
 
   /** Drop the stage of a restore that gave up (#3494), if it is still `stageId`'s. */
   async discardStagedRestore(stageId: string): Promise<{ discarded: boolean }> {
+    await this.restoreCleanup;
     if (this.restoreHead()?.stageId !== stageId) return { discarded: false };
     await this.dropRestoreStage();
     return { discarded: true };
@@ -3106,8 +3111,18 @@ export class ControlPlaneDO extends DurableObject {
    * Drop a restore's stage, one table per turn (#3422's reason: a stage can hold a whole directory).
    * The head first, so a drop cut off part-way leaves no stage that refuses the next restore, only
    * rows tables its first page drops.
+   *
+   * Each drop yields a turn, and another call can run in it, so drops are chained on
+   * `restoreCleanup` and every stage door awaits that before it reads the head: a new stage is never
+   * opened while an earlier cleanup still holds a list of tables to drop.
    */
-  private async dropRestoreStage(): Promise<void> {
+  private dropRestoreStage(): Promise<void> {
+    const run = this.restoreCleanup.then(() => this.dropRestoreStageTables());
+    this.restoreCleanup = run.catch(() => undefined);
+    return run;
+  }
+
+  private async dropRestoreStageTables(): Promise<void> {
     const tables = this.sql
       .exec(`SELECT name FROM sqlite_master WHERE type = 'table' AND name GLOB ? ORDER BY name = ? DESC, name`, RESTORE_GLOB, RESTORE_TABLE)
       .toArray() as unknown as { name: string }[];
