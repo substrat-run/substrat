@@ -106,7 +106,9 @@
  *                      request, and the dashboard's Logs (Lines, Requests, Patterns)
  *                      is empty for it — silently, and a redeploy does not help.
  *                      First, because Hono wraps only what is registered after a
- *                      middleware; with a secret, because an unverifiable mount
+ *                      middleware — and a call handed the app (`door.mount(app)`,
+ *                      `mountOperations(app, …)`) counts as a registration, since it
+ *                      can register routes (#3526); with a secret, because an unverifiable mount
  *                      writes nothing. Applies to a package whose `src/worker.ts`
  *                      and `substrat.slug` make it deployable, over the app files
  *                      reachable from that entry by relative import — a node-only
@@ -1939,6 +1941,67 @@ const REGISTRATION = /^app\.(\w+)\s*\(/gm;
 const MOUNT = /^app\.use\(\s*['"`]\*['"`]\s*,\s*invocationLog[<(]/;
 /** …and the option it must carry to verify anything. */
 const VERIFIES = /invocationLog\s*(?:<[^>]*>)?\s*\(\s*\{[\s\S]{0,600}?routerSecret\s*:/m;
+/** The app as a value: not a property named `app` (`x.app`), though a spread (`...app`) is one. */
+const APP_VALUE = /(?<![\w$])(?<!(?<!\.\.)\.)app(?![\w$])/g;
+/** A `(` after one of these opens a condition or a parameter list, never an argument list. */
+const NOT_A_CALL = new Set(['if', 'while', 'for', 'switch', 'catch', 'function']);
+/** …and after one of these it only groups, so the call (if any) is further out. */
+const GROUPS = new Set(['return', 'await', 'typeof', 'void', 'delete', 'throw', 'case', 'in', 'of', 'instanceof', 'yield', 'else', 'do']);
+
+/**
+ * The `(` of the call that is handed the value at `at`, or -1 when it is no call's argument.
+ * Walks outward through grouping parentheses and array and object literals, and stops at a
+ * block, a condition or a parameter list.
+ */
+function callTaking(masked: string, at: number): number {
+  let depth = 0;
+  for (let i = at - 1; i >= 0; i--) {
+    const c = masked[i]!;
+    if (c === ')' || c === ']' || c === '}') depth++;
+    if (c !== '(' && c !== '[' && c !== '{') continue;
+    if (depth > 0) {
+      depth--;
+      continue;
+    }
+    if (c === '[') continue;
+    const before = masked.slice(0, i).trimEnd();
+    if (c === '{') {
+      if (/(?:[(,[:=?|&.]|\breturn)$/.test(before)) continue; // an object literal
+      return -1;
+    }
+    const close = matchDelim(masked, i, '(', ')');
+    if (close >= 0 && /^\s*(?:=>|\{)/.test(masked.slice(close + 1))) return -1;
+    if (/\bfunction\b\s*\*?\s*[\w$]*\s*(?:<[^()]*>)?$/.test(before)) return -1;
+    const word = /[\w$]+$/.exec(before)?.[0];
+    if (word) {
+      if (NOT_A_CALL.has(word)) return -1;
+      if (GROUPS.has(word)) continue;
+      return i;
+    }
+    // `f()(app)`, `fs[0](app)`, `mount<Env>(app)`, `mount?.(app)`, `mount!(app)`.
+    if (/(?:[)\]]|(?<!=)>|\?\.|[\w$)\]]!)$/.test(before)) return i;
+  }
+  return -1;
+}
+
+/**
+ * The offset of the first call after `from` that is handed the app, or -1. Such a call can
+ * register routes on it (`door.mount(app)`, `mountOperations(app, …)`), and no text rule can
+ * tell which ones do, so each counts. `app.fetch` and its like hand over a member rather than
+ * the app; `app.basePath(…)` shares the app's router, so it does count.
+ */
+function firstCallTakingApp(masked: string, from: number): number {
+  APP_VALUE.lastIndex = from;
+  for (let m: RegExpExecArray | null; (m = APP_VALUE.exec(masked)); ) {
+    const after = masked.slice(m.index + m[0].length);
+    if (/^\s*!?\s*(?:\??\.(?!\s*basePath\b)|\[)/.test(after)) continue;
+    // An object key or a typed parameter: `{ app: x }`, `(app: Hono)`.
+    if (/^\s*\??\s*:/.test(after) && /[({,]$/.test(masked.slice(0, m.index).trimEnd())) continue;
+    const call = callTaking(masked, m.index);
+    if (call >= 0) return call;
+  }
+  return -1;
+}
 
 /**
  * R10's offence in one source file, or null when it is fine — also what this repo's own
@@ -1946,20 +2009,29 @@ const VERIFIES = /invocationLog\s*(?:<[^>]*>)?\s*\(\s*\{[\s\S]{0,600}?routerSecr
  *
  * Anchored on the FIRST registration rather than searching for the mount anywhere:
  * "present" is not the property that matters, "present before everything else" is, and a
- * check for mere presence would pass the exact arrangement that breaks.
+ * check for mere presence would pass the exact arrangement that breaks. A registration is
+ * an `app.<verb>(` or a call handed the app. Not seen: a helper that reaches `app` by
+ * closure or under another name.
  */
 export function invocationLogOffence(source: string): string | null {
-  if (!CONSTRUCTS_APP.test(source)) return null;
+  const constructed = CONSTRUCTS_APP.exec(source);
+  if (!constructed) return null;
+  const masked = maskSource(source);
   REGISTRATION.lastIndex = 0;
-  const first = REGISTRATION.exec(source);
-  if (!first) return null;
-  const from = source.slice(first.index);
-  const line = from.split('\n')[0]!.trim();
+  const verb = REGISTRATION.exec(masked)?.index ?? -1;
+  const call = firstCallTakingApp(masked, constructed.index + constructed[0].length);
+  const handed = call >= 0 && (verb < 0 || call < verb);
+  const first = handed ? call : verb;
+  if (first < 0) return null;
+  const lineStart = source.lastIndexOf('\n', first) + 1;
+  const line = source.slice(lineStart).split('\n')[0]!.trim();
+  const from = source.slice(first);
   const head = from.split('\n').slice(0, 14).join('\n');
   if (!MOUNT.test(from)) {
-    return /invocationLog[<(]/.test(source)
-      ? `invocationLog() is mounted, but AFTER \`${line}\` — Hono will not wrap the routes above it`
-      : `no \`app.use('*', invocationLog({ routerSecret }))\` — the first registration is \`${line}\`, so this vertical writes no tenant stamp and its dashboard logs stay empty`;
+    const why = handed ? ' (a call handed `app` can register routes on it)' : '';
+    return /invocationLog[<(]/.test(masked)
+      ? `invocationLog() is mounted, but AFTER \`${line}\`${why} — Hono will not wrap the routes above it`
+      : `no \`app.use('*', invocationLog({ routerSecret }))\` — the first registration is \`${line}\`${why}, so this vertical writes no tenant stamp and its dashboard logs stay empty`;
   }
   if (!VERIFIES.test(head)) {
     return 'invocationLog() is mounted first but passes no `routerSecret` — it can verify nothing, so it writes nothing';
