@@ -666,6 +666,64 @@ Most of these calls are made by package code bundled into the vertical when it w
 step-6 PR changes what a version does only once that version is rebuilt and pushed. A version
 never rebuilt keeps the up-calls it was built with.
 
+**Step 6, proposed amendment (#3374). Not decided; the list above stands until it is.** The
+inventory on #3374 found nine kinds of up-call across fourteen control-plane routes, not three.
+Besides the three above, the newer ones are the scope's own wake (K-69), the sweeper's kick, the
+delivery broker's drain ask (K-74), the connection relays, the mail-in address and the social
+relay's self-heal. Writing each one to the outbox, as the list above does, fits only the calls
+that can wait. Several need an answer now: a consent URL for the person who just pressed Connect,
+a checkout, the bindings a screen lists. And the calls that matter most for latency are made from
+inside a scope object, where the egress hop proves no caller. The amendment therefore sorts the
+up-calls by whether they need an answer, and gives each kind one transport that the platform
+wires at push, so the deployment holds nothing:
+
+- **A call that can wait goes as a reference on a queue the platform binds per vertical** (#3367).
+  This covers the drain prompts from the wake, the sweeper and the broker, outbound email, and
+  writes recorded as intents. The message names a tenant, a scope and an id, and nothing else.
+  The consumer reads what the id names from that scope's own outbox or intent table, so the
+  scope's data stays the only copy. Which queue a message arrived on says which vertical sent it,
+  so no credential is presented. A forged reference can at most make one of the sender's own
+  scopes deliver its own pending work sooner, which is the bound `/internal/drain-scope` already
+  holds. A scope object can send on its script's bindings, so the wake and the broker need no
+  request path. This replaces both options the list above gives for the drain prompt: the prompt
+  is neither dropped nor reduced to an anonymous wake, it becomes a write.
+- **A call that needs an answer goes over a service binding to a control-plane entrypoint,**
+  bound at push, whose caller identity the platform sets in the binding and the script cannot
+  change. This covers the in-session consent URL, the checkout, the bindings read, the mail-in
+  address and the social relay's self-heal. The control plane holds any tenant or scope a call
+  names to that deployment's own, by the rule the relays already apply (a sibling its own install
+  serves included). The binding is not a value: it cannot be read, copied or presented to
+  another worker, so G1 holds.
+- **Mail that carries a capability asks for its body to be cleared once it settles.** A
+  confirmation or reset link is a capability. An email intent keeps its whole body in
+  `_substrat_platform_requests`, and nothing deletes that table, so moving such a mail onto the
+  intent as it stands would keep the capability at rest indefinitely. A vertical that stores the
+  token only as a hash (ticket0's signup confirmation) would lose exactly that property. With the
+  body cleared when the send is sent, refused or dead-lettered, the link is at rest only while its
+  send is pending. This is a kernel change to the spine's semantics, so its pull request is a
+  checkpoint, and it comes before any mail of that kind moves.
+- **The up-channel code moves into the platform's entry,** where the supplied sweeper already
+  is. A removal then reaches a deployment at its next upload or walk, rather than when its author
+  rebuilds. Q10's per-deployment values stay the path for versions uploaded without the entry.
+
+**Step 0 of the amendment is a spike,** on a test account, in a script dispatched the way a pushed
+vertical is. It has to show two things: that the script can send on a queue producer binding, from
+its fetch handler and from a Durable Object it defines; and that it can call a service binding to a
+platform entrypoint, from both places, with an identity the platform set and the script cannot
+change. If the queue half fails, the waiting calls stay intents, read by the pass and the scope's
+wake as the list above has them. If the binding half fails, the answering calls use the
+egress-proven caller on the request path, and a call made from inside a scope object moves onto
+that path, as the social relay's self-heal already does.
+
+**What it changes beside this step.** The delivery broker's drain ask is a waiting call. If the
+queue is adopted, the broker asks on it, decided before its live receiver is released, so no
+deployed version is ever built with the HTTP ask. The answers still owed on #3374 narrow as
+follows. The drain prompt is answered by the queue. The relays are answered by the split. Still
+open are the consent shape for a round started in session, which the binding makes possible but
+the list above does not yet describe; the vertical with no outbox of its own (the platform's auth
+server), which needs an intent table to write to; and the policy for versions never rebuilt, which
+the entry narrows but does not end.
+
 ## 10. The follow-on pull requests
 
 1. **The verifier** with `dual` acceptance, the counters and the agreement check, behind the
@@ -854,7 +912,10 @@ never rebuilt keeps the up-calls it was built with.
    streamed upload §3.6 leaves unsigned.
 6. **The up-channel removals**, one PR each (§9, step 6). On the critical path: they can start
    now, in parallel with 1 to 5, and the credential cannot be withdrawn until all are merged and
-   live.
+   live. Under §9's proposed amendment the order becomes: the spike; then the two transports (the
+   per-vertical queue and the push-wired binding) and the clear-on-settle for mail; then one PR
+   per up-call onto its transport, each keeping the old route accepted until step 7 and stating its
+   deploy order and how a mixed fleet behaves.
 7. **The flip**: the per-environment down-channel setting, triggered by a person, test first.
 8. **Withdrawing and retiring the shared secrets** from every vertical path, after 6.
 
