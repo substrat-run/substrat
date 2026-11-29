@@ -6047,6 +6047,9 @@ export class SqliteScopeHost implements ScopeHost {
       // tail, under the ordinary cascade cap.
       await this.dispatch(rt, null);
       await this.dispatchExecutors(rt, null);
+      // K-74: what the import's commits and their consumers emitted (never throws), as the
+      // Durable Object's `settleCommitted` hands it off.
+      await this.handOffCommitted(rt);
       return result;
     });
   }
