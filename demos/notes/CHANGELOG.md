@@ -1,5 +1,15 @@
 # @substrat-run/demo-notes
 
+## 0.2.21
+
+### Patch Changes
+
+- Updated dependencies [9290962]
+  - @substrat-run/kernel@0.219.0
+  - @substrat-run/adapter-sqlite@0.219.0
+  - @substrat-run/demo-todo@1.0.32
+  - @substrat-run/vertical-host@0.219.0
+
 ## 0.2.20
 
 ### Patch Changes

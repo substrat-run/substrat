@@ -1,5 +1,12 @@
 # @substrat-run/router
 
+## 0.6.56
+
+### Patch Changes
+
+- Updated dependencies [9290962]
+  - @substrat-run/adapter-cloudflare@0.219.0
+
 ## 0.6.55
 
 ### Patch Changes

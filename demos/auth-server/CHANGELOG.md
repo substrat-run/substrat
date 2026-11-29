@@ -1,5 +1,13 @@
 # @substrat-run/demo-auth-server
 
+## 0.22.8
+
+### Patch Changes
+
+- Updated dependencies [9290962]
+  - @substrat-run/kernel@0.219.0
+  - @substrat-run/vertical-host@0.219.0
+
 ## 0.22.7
 
 ### Patch Changes
