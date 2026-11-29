@@ -1108,7 +1108,7 @@ export interface DashboardClient {
    *
    * `GET /apps/{scopeId}/broker-dead-letters` — `dashboard/list-app-broker-dead-letters`
    */
-  listAppBrokerDeadLetters(input: { scopeId: string; receiver?: string; limit?: number }): Promise<{ entries: ({ messageId: string; receiver: string; kind: string; type: string; scopeId: string; committedAt: string; key: string | null; attempts: number; lastStatus: number | null; deadAt: string; expiresAt: string; resends: number; lastError?: string | null; body?: string })[]; content: boolean; available: boolean }>;
+  listAppBrokerDeadLetters(input: { scopeId: string; receiver?: string; limit?: number }): Promise<{ entries: ({ messageId: string; receiver: string; kind: string; type: string; scopeId: string; committedAt: string; key: string | null; attempts: number; lastStatus: number | null; deadAt: string; expiresAt: string; resends: number; traceId?: string | null; invocationId?: string | null; lastError?: string | null; body?: string })[]; content: boolean; available: boolean }>;
 
   /**
    * The outstanding connect links for one app and provider: the dashboard's own and those the app mailed

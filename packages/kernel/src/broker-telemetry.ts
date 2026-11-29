@@ -292,17 +292,18 @@ export class BrokerTelemetry {
   }
 
   /**
-   * After `accept` committed: one receipt per (scope, channel) in the batch, and the state moved by
+   * After `accept` committed: one receipt per (scope, channel, trace) in the batch (#3474: a message
+   * carries the trace it was committed under, so a batch spanning two commits writes two), and the state moved by
    * the new messages in memory (read whole once, on the first receipt after a wake). With `heldBefore`
    * unknown (its probe failed), the receipts count no duplicates and the state is read whole instead.
    */
-  received(messages: readonly BrokerMessage[], heldBefore: ReadonlySet<string> | null, at: number, traceId: string | null = null): void {
-    const groups = new Map<string, { scopeId: string; channel: BrokerMessageKind; n: number; dup: number; oldest: string }>();
+  received(messages: readonly BrokerMessage[], heldBefore: ReadonlySet<string> | null, at: number): void {
+    const groups = new Map<string, { scopeId: string; channel: BrokerMessageKind; traceId: string | null; n: number; dup: number; oldest: string }>();
     // Distinct ids: a batch repeating a new id stores one row.
     const fresh = new Set<string>();
     for (const m of messages) {
-      const key = `${m.scopeId}|${m.kind}`;
-      const g = groups.get(key) ?? { scopeId: m.scopeId, channel: m.kind, n: 0, dup: 0, oldest: m.committedAt };
+      const key = `${m.scopeId}|${m.kind}|${m.traceId ?? ''}`;
+      const g = groups.get(key) ?? { scopeId: m.scopeId, channel: m.kind, traceId: m.traceId ?? null, n: 0, dup: 0, oldest: m.committedAt };
       g.n++;
       if (heldBefore?.has(m.id)) g.dup++;
       else fresh.add(m.id);
@@ -317,7 +318,7 @@ export class BrokerTelemetry {
         ...this.ids,
         scopeId: g.scopeId,
         channel: g.channel,
-        traceId,
+        traceId: g.traceId,
         messages: g.n,
         duplicates: g.dup,
         ageMs: ageOf(g.oldest, at),
@@ -447,6 +448,7 @@ export class BrokerTelemetry {
       scopeId: m.scopeId,
       receiver,
       channel: m.kind,
+      traceId: m.traceId ?? null,
       messageId: m.id,
       messages: 1,
     };

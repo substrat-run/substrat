@@ -4373,7 +4373,12 @@ export function defineScopeDO(
      * makes no progress, or that stops at its round limit with work left keeps it, on
      * `HANDOFF_RETRY_MS`.
      */
-    private async handOffCommitted(tenantId: TenantId, scopeId: ScopeId): Promise<void> {
+    private async handOffCommitted(
+      tenantId: TenantId,
+      scopeId: ScopeId,
+      /** #3474: the invocation whose commit this follows, and its trace: its own rows carry the trace. */
+      commit?: { invocationId: string | null; traceId: string | null },
+    ): Promise<void> {
       const broker = this.deliveryBroker(tenantId);
       if (!broker) return;
       // A5 (#3471): only while the tenant is in shadow or live, and under that mode.
@@ -4392,7 +4397,7 @@ export function defineScopeDO(
         for (let round = 0; round < HANDOFF_ROUNDS; round++) {
           inFlight = null;
           const sent = handoffQueries(marks).flatMap((q) =>
-            messagesOf(q.kind, this.sql.exec(q.sql, ...q.params).toArray() as Record<string, unknown>[], ids),
+            messagesOf(q.kind, this.sql.exec(q.sql, ...q.params).toArray() as Record<string, unknown>[], ids, commit),
           );
           if (sent.length === 0) {
             // A5: a window's start the broker has not acknowledged goes on its own.
@@ -4702,8 +4707,8 @@ export function defineScopeDO(
       await this.dispatch(tenantId, scopeId, invocationId);
       // K-69: after the consumers, whose own emits and intents count too.
       await this.noteScopeWake(tenantId, scopeId);
-      // K-74: the same, for the delivery broker.
-      await this.handOffCommitted(tenantId, scopeId);
+      // K-74: the same, for the delivery broker. #3474: the rows this call wrote carry its trace.
+      await this.handOffCommitted(tenantId, scopeId, { invocationId, traceId: traceIdOf(currentTraceparent()) });
       if (liveSince === null) return;
       try {
         await this.fanOutLive(liveSince, tenantId, scopeId);

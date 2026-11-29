@@ -34,10 +34,15 @@ export const INDEX_VALUE_EXPORTS = [
   'BACKFILL_MOVE_ID',
   'BILLING_ROLLUP_RETENTION_MONTHS',
   'BIND_EXPORT_BREAK_REFUSAL',
+  // #3474: what a broker counts exactly, and the least time between two ships of its counts to the lake.
+  'BROKER_COUNT_OUTCOMES',
+  'BROKER_COUNT_SHIP_MS',
   // #3474: the broker telemetry's published Analytics Engine layout, and the binding both sides write through.
   'BROKER_DATA_POINT_LAYOUT',
   // K-74: how long a broker with no receiver holds a message; the Durable Object broker arms its prune on it.
   'BROKER_HELD_RETENTION_MS',
+  // #3474: the Pipelines binding a broker ships its exact counts through.
+  'BROKER_LAKE_BINDING',
   'BROKER_TELEMETRY_BINDING',
   // K-74 (A4): the platform's pause, slow-down and retention for every receiver, production's values.
   'BROKER_TIMING',
@@ -425,6 +430,8 @@ export const INDEX_VALUE_EXPORTS = [
   'boundToPeerDeclarations',
   // #3474: a broker point or state report as the data point it becomes.
   'brokerDataPoint',
+  // #3474: a broker's counts as the lake rows both adapters' brokers ship.
+  'brokerLakeRows',
   // K-74: a broker's name, one per (tenant, app); the scope and the harness resolve it alike.
   'brokerName',
   'bytesStream',

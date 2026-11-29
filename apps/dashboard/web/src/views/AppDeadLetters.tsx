@@ -171,6 +171,7 @@ export function AppDeadLetters({ teamId, app, canManage }: { teamId: string; app
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                     <div style={{ fontSize: 12, color: 'var(--text-tertiary)' }}>
                       Message <span style={{ fontFamily: 'var(--font-mono)' }} title={e.messageId}>{shortId(e.messageId)}</span> · committed {relativeTime(e.committedAt)}
+                      {e.traceId ? <> · trace <span style={{ fontFamily: 'var(--font-mono)' }} title={e.traceId}>{e.traceId.slice(0, 12)}…</span></> : null}
                       {e.key ? <> · ordering key <span style={{ fontFamily: 'var(--font-mono)' }}>{e.key}</span> (later messages with this key wait behind it)</> : null}
                     </div>
                     {erased && (

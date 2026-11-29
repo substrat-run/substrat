@@ -16,12 +16,14 @@ import {
   type WrittenDataPoint,
 } from '@substrat-run/contract-tests';
 import {
+  BROKER_COUNT_SHIP_MS,
   BROKER_DATA_POINT_LAYOUT,
   BrokerStore,
   BrokerTelemetry,
   brokerDataPoint,
   handoffOutcome,
   traceIdOf,
+  type BrokerLakeRow,
   type BrokerMessage,
   type BrokerPoint,
   type BrokerStateReport,
@@ -313,5 +315,40 @@ describe('BrokerTelemetry over a store (#3474)', () => {
     expect(traceIdOf('00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01')).toBe('4bf92f3577b34da6a3ce929d0e0e4736');
     expect(traceIdOf('garbage')).toBeNull();
     expect(traceIdOf(undefined)).toBeNull();
+  });
+});
+
+describe('the in-process broker ships its exact counts to a lake (#3474)', () => {
+  it('ships on a delivery pass once a ship is due, and keeps counting without a lake', async () => {
+    let now = Date.parse('2026-11-28T10:00:00.000Z');
+    const shipped: BrokerLakeRow[] = [];
+    const message = (n: number): BrokerMessage => ({
+      id: `01JD000000000000000000000${n}`, kind: 'event', tenantId: 'tenant-a', scopeId: 'scope-a', type: 't', body: '{}',
+      committedAt: '2026-11-28T09:59:00.000Z',
+    });
+    const withLake = new InProcessDeliveryBroker({
+      receiver: { deliver: async () => undefined },
+      now: () => now,
+      lake: { sink: { ship: async (rows) => void shipped.push(...rows) }, app: 'shop' },
+    });
+    const without = new InProcessDeliveryBroker({ receiver: { deliver: async () => undefined }, now: () => now });
+    for (const b of [withLake, without]) {
+      await b.handOff([message(1), message(2)]);
+      await b.deliverDue();
+    }
+    expect(shipped).toEqual([]); // not due: the first change is under five minutes old
+    now += BROKER_COUNT_SHIP_MS;
+    await withLake.deliverDue();
+    await without.deliverDue();
+    expect(shipped.map((r) => [r.kind, JSON.parse(r.row).n, JSON.parse(r.row).app]).sort()).toEqual([
+      ['delivered', 2, 'shop'],
+      ['received', 2, 'shop'],
+    ]);
+    expect(without.counts().map((c) => [c.outcome, c.n, c.shipped]).sort()).toEqual([
+      ['delivered', 2, 0],
+      ['received', 2, 0],
+    ]);
+    withLake.close();
+    without.close();
   });
 });

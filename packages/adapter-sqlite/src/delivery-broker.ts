@@ -17,6 +17,10 @@
  * `live`, intents handed off live are also owed to that receiver. As on the Durable Object, which
  * receivers a message is owed is the mode its handoff named.
  *
+ * #3474: it counts exactly what it receives and what becomes of each delivery, per UTC day, through
+ * the same kernel `BrokerStore`; given a `lake`, `deliverDue()` ships those counts when a ship is due
+ * (`shipCounts()` ships now), as the Durable Object's alarm does.
+ *
  * Given a `relay` (#3469), it also hands events to other apps' brokers and takes theirs
  * (`acceptRelayed`), sends requests and pairs their replies: the kernel's `BrokerRelay`, in the same
  * database, registered as the subscription `RELAY_SUBSCRIPTION`. `deliverDue()` then runs the relay's
@@ -38,6 +42,8 @@ import {
   type BrokerTelemetrySink,
   RELAY_SUBSCRIPTION,
   runDeliveryPass,
+  type BrokerCountDay,
+  type BrokerLakeSink,
   type BrokerErasure,
   type BrokerErasureTarget,
   type BrokerMessage,
@@ -88,6 +94,8 @@ export interface InProcessDeliveryBrokerOptions {
   witness?: WitnessReader;
   /** A5: the identity the comparison reports under. */
   ids?: { tenantId: string; app: string };
+  /** #3474: where its exact counts are shipped, and the app they are counted for. Omitted: kept, shipped nowhere. */
+  lake?: { sink: BrokerLakeSink; app: string };
 }
 
 /** One receiver of an in-process broker. */
@@ -107,6 +115,7 @@ export class InProcessDeliveryBroker implements DeliveryBroker {
   private readonly windows: ShadowRecorder;
   private readonly recorder: ShadowRecorder | null;
   private readonly options: InProcessDeliveryBrokerOptions;
+  private readonly lake: { sink: BrokerLakeSink; app: string } | null;
 
   constructor(options: InProcessDeliveryBrokerOptions = {}) {
     this.options = options;
@@ -141,6 +150,7 @@ export class InProcessDeliveryBroker implements DeliveryBroker {
       this.db.close();
       throw err;
     }
+    this.lake = options.lake ?? null;
     const t = options.telemetry;
     this.telemetry = t ? new BrokerTelemetry(this.store, t.sink, { tenantId: t.tenantId, app: t.app }) : null;
   }
@@ -205,6 +215,9 @@ export class InProcessDeliveryBroker implements DeliveryBroker {
     const relayed = this.relay ? await this.relay.pass() : null;
     this.recorder?.prune(this.now());
     this.telemetry?.settle(this.now());
+    // #3474: the counts, when a lake is given and a ship is due. A sink that throws marks nothing.
+    const ship = this.lake ? this.store.nextCountShipAt() : null;
+    if (ship !== null && ship <= this.now()) await this.shipCounts().catch(() => 0);
     if (!relayed) return pass;
     // The store's wake read again: the relay's pass may have handed it new work (a local delivery
     // that hands off), which the delivery pass's own answer predates.
@@ -242,6 +255,16 @@ export class InProcessDeliveryBroker implements DeliveryBroker {
   /** Where one event went: one row per subscribing app. */
   async relayHops(messageId: string): Promise<RelayHop[]> {
     return this.relayOrThrow().hops(messageId);
+  }
+
+  /** #3474: the exact counts on or after `since` (a UTC day). */
+  counts(since?: string): BrokerCountDay[] {
+    return this.store.counts(since);
+  }
+
+  /** #3474: ship one batch of the counts the lake does not have, now. 0 without a lake. */
+  async shipCounts(): Promise<number> {
+    return this.lake ? this.store.shipCounts(this.lake.sink, this.lake.app, this.now()) : 0;
   }
 
   /** How many messages it holds that some receiver is still owed. */

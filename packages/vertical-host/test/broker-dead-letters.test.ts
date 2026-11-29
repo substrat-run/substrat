@@ -31,6 +31,8 @@ const row = (tenant: string) => ({
   deadAt: Date.parse('2026-11-28T10:05:00.000Z'),
   expiresAt: Date.parse('2026-12-12T10:05:00.000Z'),
   resends: 0,
+  traceId: '4bf92f3577b34da6a3ce929d0e0e4736',
+  invocationId: null,
   body: '{"payload":"Ada"}',
 });
 
@@ -69,6 +71,7 @@ describe('/internal/broker/dead-letters (#3474)', () => {
         {
           messageId: mine.messageId, receiver: 'default', kind: 'event', type: 'order.placed', scopeId: mine.scopeId,
           committedAt: mine.committedAt, key: null, attempts: 5, lastStatus: 500, resends: 0,
+          traceId: '4bf92f3577b34da6a3ce929d0e0e4736', invocationId: null,
           deadAt: '2026-11-28T10:05:00.000Z', expiresAt: '2026-12-12T10:05:00.000Z',
           lastError: 'bad address for Ada', body: '{"payload":"Ada"}',
         },
