@@ -1942,7 +1942,7 @@ const MOUNT = /^app\.use\(\s*['"`]\*['"`]\s*,\s*invocationLog[<(]/;
 /** …and the option it must carry to verify anything. */
 const VERIFIES = /invocationLog\s*(?:<[^>]*>)?\s*\(\s*\{[\s\S]{0,600}?routerSecret\s*:/m;
 /** The app as a value: not a property named `app` (`x.app`), though a spread (`...app`) is one. */
-const APP_VALUE = /(?<![\w$])(?<!(?<!\.\.)\.)app(?![\w$])/g;
+const APP_VALUE = /(?<![\w$])(?<!(?<!\.\.)\.\s*)app(?![\w$])/g;
 /** A `(` after one of these opens a condition or a parameter list, never an argument list. */
 const NOT_A_CALL = new Set(['if', 'while', 'for', 'switch', 'catch', 'function']);
 /** …and after one of these it only groups, so the call (if any) is further out. */
@@ -1951,18 +1951,24 @@ const GROUPS = new Set(['return', 'await', 'typeof', 'void', 'delete', 'throw', 
 /**
  * The `(` of the call that is handed the value at `at`, or -1 when it is no call's argument.
  * Walks outward through grouping parentheses and array and object literals, and stops at a
- * block, a condition or a parameter list.
+ * block, a condition, a parameter list or an arrow's body — a function that returns the value
+ * is what its caller is handed.
  */
 function callTaking(masked: string, at: number): number {
   let depth = 0;
+  // A comma at this level: an arrow before it is a sibling argument's, not one around the value.
+  let sibling = false;
   for (let i = at - 1; i >= 0; i--) {
     const c = masked[i]!;
+    if (depth === 0 && c === ',') sibling = true;
+    if (depth === 0 && !sibling && c === '>' && masked[i - 1] === '=') return -1;
     if (c === ')' || c === ']' || c === '}') depth++;
     if (c !== '(' && c !== '[' && c !== '{') continue;
     if (depth > 0) {
       depth--;
       continue;
     }
+    sibling = false; // one level further out
     if (c === '[') continue;
     const before = masked.slice(0, i).trimEnd();
     if (c === '{') {

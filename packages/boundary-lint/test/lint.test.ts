@@ -1461,6 +1461,7 @@ describe('R10 — the deployed worker mounts invocationLog first (#1746)', () =>
     ['a generic helper spread over lines', 'mountPlatformSurface<Env>(app, {\n  hostFor,\n});', MOUNTED],
     ['the app inside an object argument', 'register({ routes, app });', MOUNTED],
     ['a basePath of the app', "mount(app.basePath('/api'));", MOUNTED],
+    ['the app after an arrow argument', 'mount((c) => c.text(name), app);', MOUNTED],
     ['a helper, with no mount anywhere', 'mountOperations(app, operations, stub);', ''],
   ])('flags %s above the mount', (_name, call, mount) => {
     const vs = r10(lint(vertical(`const app = new Hono();\n${call}\n${mount}\n`)));
@@ -1476,6 +1477,8 @@ describe('R10 — the deployed worker mounts invocationLog first (#1746)', () =>
       'if (app) {}',
       'serve({ fetch: app.fetch });',
       'configure({ app: other }, options.app);',
+      'configure(options. app);',
+      'const wrapped = decorate((app: Hono) => app);',
     ].join('\n');
     expect(r10(lint(vertical(`const app = new Hono();\n${above}\n${MOUNTED}\ndoor.mount(app);\n`)))).toEqual([]);
   });
