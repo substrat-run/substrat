@@ -34,14 +34,15 @@ const scope = () => {
 describe("a runtime's own tables, in the kernel's walks (#3499)", () => {
   it('are neither measured by the fence nor attributed to the migration they appear under', () => {
     const { db, sql } = scope();
-    const migration = { version: '1', sql: 'ALTER TABLE notes ADD COLUMN body TEXT' };
+    // A rewriting migration, so the fence measures; an additive one is not measured at all.
+    const migration = { version: '1', sql: 'UPDATE notes SET id = id' };
     const steps = runMigrationStatements(
       sql,
       migration,
       (statement) => {
         db.exec(statement);
         // The runtime makes another of its own while the migration runs.
-        db.exec('CREATE TABLE _cf_METADATA (k TEXT)');
+        db.exec('CREATE TABLE _litestream_lock (id INTEGER)');
       },
       { key: 'm@1', authored: true },
     );

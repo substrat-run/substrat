@@ -4,7 +4,6 @@ import { scopeId, type ScopeDumpTable } from '@substrat-run/contracts';
 import { ulid, webCryptoSecretBox } from '@substrat-run/kernel';
 import { CloudflareScopeHost } from './test-host.js';
 import { ControlPlaneDO } from '../src/control-plane-do.js';
-import type { ScopeDO } from '../src/scope-do.js';
 import { assertNoRuntimeStorage } from '../src/sql.js';
 import { warmControlPlane } from './do-warmup.js';
 
@@ -125,6 +124,13 @@ describe('the directory inventory counts every table it holds (#1343)', () => {
  * and each instance's `sql` is made to refuse them as celld does: a walk that reaches one throws.
  */
 describe("a runtime's own tables are left alone by every DO walk (#3499)", () => {
+  /** The slice of the ScopeDO's RPC surface the scope case calls directly. */
+  interface ScopeWalks {
+    introspectTables(): { name: string }[];
+    introspectTable(table: string, limit: number, offset: number): Promise<unknown>;
+    exportDump(): Promise<ScopeDumpTable[]>;
+    importDump(tables: ScopeDumpTable[]): Promise<unknown>;
+  }
   const PLANTED = ['_litestream_seq', '_litestream_lock'];
   const celld = <T>(instance: object, state: DurableObjectState, fn: () => Promise<T>): Promise<T> => {
     const real = state.storage.sql;
@@ -151,7 +157,7 @@ describe("a runtime's own tables are left alone by every DO walk (#3499)", () =>
     const id = scopeId.parse(ulid());
     const stub = env.SCOPE.get(env.SCOPE.idFromName(id));
     await runInDurableObject(stub, async (instance, state) => {
-      const scope = instance as unknown as ScopeDO;
+      const scope = instance as unknown as ScopeWalks;
       await celld(scope, state, async () => {
         await scope.importDump([SQLITEDATA]);
         expect(scope.introspectTables().map((t) => t.name).filter((n) => PLANTED.includes(n))).toEqual([]);
