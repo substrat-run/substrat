@@ -114,6 +114,8 @@
     "test:test-affected": "node --test tools/test-affected.test.mjs",
     "test:declared-deps": "node --test tools/declared-deps.test.mjs",
     "test:worker-node-imports": "pnpm --filter @substrat-run/cli... build && node --test tools/worker-node-imports.test.mjs",
+    "lint:worker-entry-exports": "pnpm --filter @substrat-run/cli... build && node tools/worker-entry-exports.mjs",
+    "test:worker-entry-exports": "node --test tools/worker-entry-exports.test.mjs",
     "test:repo-path": "node --test tools/repo-path.test.mjs",
     "test:override-advisories": "node --test tools/override-advisories.test.mjs",
     "lint:publish-manifests": "node tools/publish-manifests.mjs",

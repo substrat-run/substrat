@@ -248,7 +248,6 @@ import {
   runModelReconciliationPass,
   type ModelCostReader,
 } from '@substrat-run/control-plane-api';
-import { PROVIDERS } from '@substrat-run/model-providers';
 import { durableCopyJobs, durableStoreMoveJobs } from './copy-jobs.js';
 import { problemForThrow, refuse, refuseRelayed, refuseStatus } from './problem.js';
 import { controlPlaneRequestId } from './request-id.js';
@@ -299,6 +298,14 @@ import {
 } from './scope-wake.js';
 import { lakePayloadSealOf } from './lake-seal.js';
 import { BROKER_KICK, brokerHoldFrom, deliveryBrokerSwitchesOf, type DeliveryBrokerMode } from './delivery-broker-switch.js';
+import {
+  GATEWAY_PROVIDERS,
+  PLATFORM_DRAIN_KICK_BUDGET_MS,
+  PLATFORM_DRAIN_KICK_ROUNDS,
+  PLATFORM_DRAIN_KICK_WINDOW_MS,
+  PLATFORM_DRAIN_PARTS,
+  PREVIEW_EMAIL_REFUSAL,
+} from './constants.js';
 
 /**
  * Whether code reviews are priced at zero (hosted-review-runner.md Q1b: zero-rated in phases 1–2,
@@ -320,16 +327,6 @@ export const CrossVerticalKickDO = defineKickCoalescerDO<Env>({
   run: (env, producer) => runCrossVerticalPass(env, producer),
   onError: (err) => console.error('cross-vertical kick: the pass failed; the sweep is the backstop', err),
 });
-
-/**
- * #3365: how long one scope's kicked intent drains coalesce. A burst of kicks inside it costs one
- * drain plus a trailing one, and a drain that stops with more to do runs again at its end.
- */
-export const PLATFORM_DRAIN_KICK_WINDOW_MS = 2_000;
-
-/** #3365: one kicked drain's bound — rounds of re-listing and refilling, and wall time. */
-export const PLATFORM_DRAIN_KICK_ROUNDS = 25;
-export const PLATFORM_DRAIN_KICK_BUDGET_MS = 2 * 60_000;
 
 /**
  * #3365: one object per scope decides WHEN a kicked platform-intent drain runs, and runs it from
@@ -420,9 +417,6 @@ async function drainScopeLake(env: Env, t: TenantId, s: ScopeId): Promise<number
   });
   return shipped;
 }
-
-/** K-69: the two kinds of work a scope's drain object runs, which a kick names. */
-export const PLATFORM_DRAIN_PARTS = ['intents', 'events'] as const;
 
 /**
  * #3365: ask a scope's drain object for a drain. `unwired` where the namespace is not bound (the
@@ -1432,14 +1426,6 @@ export function requestRollupFor(
     }),
   };
 }
-
-/**
- * #1054: the provider rows whose calls go through AI Gateway, read off the provider table rather
- * than named here, so a second gateway-routed row is reconciled without touching this file.
- */
-export const GATEWAY_PROVIDERS: readonly string[] = Object.entries(PROVIDERS)
-  .filter(([, row]) => row.kind === 'compatible' && row.request === 'cloudflare-gateway')
-  .map(([name]) => name);
 
 /**
  * #1054: Cloudflare's AI Gateway and Workers AI analytics for one day, read with the platform's
@@ -3047,9 +3033,6 @@ export function timedDrain<A extends unknown[], R>(
     finishedAt: (fallback) => last ?? fallback,
   };
 }
-
-/** What a preview or a fork is told when it asks the email relay to send (#2005). */
-export const PREVIEW_EMAIL_REFUSAL = 'previews and forks cannot send email: this scope is a preview or a fork';
 
 /** What a scope's drain reports when it never reached a queue at all (#1840). */
 export type ScopeDrainReport = PlatformDrainReport & { unreachable?: boolean };

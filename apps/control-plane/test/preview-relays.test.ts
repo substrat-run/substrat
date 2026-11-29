@@ -4,7 +4,8 @@ import { CloudflareScopeHost } from '@substrat-run/adapter-cloudflare';
 import { DEV_ACTOR_HEADER, PREVIEW_CONNECTIONS_REFUSAL } from '@substrat-run/control-plane-api';
 import { platformActorId, principalId, scopeId, tenantId, type ScopeId } from '@substrat-run/contracts';
 import { ulid, webCryptoSecretBox } from '@substrat-run/kernel';
-import worker, { PREVIEW_EMAIL_REFUSAL } from '../src/worker.js';
+import worker from '../src/worker.js';
+import { PREVIEW_EMAIL_REFUSAL } from '../src/constants.js';
 import { warmControlPlane } from './do-warmup.js';
 
 /**
