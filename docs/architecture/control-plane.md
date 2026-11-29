@@ -234,11 +234,10 @@ the tenant delete lifecycle; see §4.8.
 
 ### 4.2 Scope lifecycle
 
-> **Target architecture — the target replaces the delivery path.** A lifecycle change still has to
-> reach every scope it concerns, but not by a pass that walks them: work starts from an event or
-> the owning object's alarm, and a broker owns delivery after commit
-> ([target §10](../target-architecture.md#10-the-platforms-own-data-at-scale),
-> [target §5](../target-architecture.md#5-delivery-the-broker)).
+> **Target architecture — the target changes how a lifecycle change takes effect.** A suspension
+> reaches the router through the edge read model, and the heal that delivers a lifecycle to a scope
+> again stops being a phase of a pass over every scope
+> ([target §10](../target-architecture.md#10-the-platforms-own-data-at-scale)).
 
 Implement the §3.3 transitions that exist only on paper: `suspend`, `unsuspend`, `archive`,
 `unarchive`. Two properties carry over from the design doc and must not be quietly softened:
