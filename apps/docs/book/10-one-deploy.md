@@ -117,6 +117,11 @@ The human gate did not disappear; it moved to the boundary where it means someth
 
 ## One channel, called `prod`
 
+> **Target architecture.** An app is to have environments: production, which is what `prod` names
+> in this chapter, and named ones added beside it, each with scopes and data of its own. That is
+> the reasoning below taken one step further, not reversed.
+> [What is decided and what is built](https://github.com/substrat-run/substrat/blob/main/docs/target-architecture.md#9-versions-and-releases).
+
 A vertical has exactly one channel. There is no `dev` and no `staging`.
 
 Those existed once and were write-only — nothing ever read or served them. The reasoning

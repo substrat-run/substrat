@@ -8,7 +8,9 @@ description: Tenant-owned verticals, self-serve.
 
 > **Target architecture — this document describes today's shape.** The target changes who may own
 > an app: any tenant, including a managed one
-> ([target §1](../../target-architecture.md#1-the-model-and-its-words)). Whether each change is
+> ([target §1](../../target-architecture.md#1-the-model-and-its-words)); and what is promoted to:
+> an environment of the app, of which `prod` is the one every app has
+> ([target §9](../../target-architecture.md#9-versions-and-releases)). Whether each change is
 > decided, and how much of it is built, is in
 > [target-architecture.md](../../target-architecture.md) and only there. A marker below stands at
 > each place this document describes something the target replaces.
@@ -60,6 +62,10 @@ split:
   `vertical_channel_history` (what/replaced/who/when — the rollback picker, and the `at` a
   PITR restore would rewind to); a migration-crossing rebind snapshots first (§4 fork-before-
   promote). The promotion-time digest acknowledgements still fire — the owner is the human.
+
+  > **Target architecture — the target names what `prod` is.** It is the production environment
+  > of the app, and a promotion is made to an environment
+  > ([target §9](../../target-architecture.md#9-versions-and-releases)).
 - **Listed vertical: the staff gate returns, exactly where the audience widened.** Publishing
   (`setVerticalListed`) refuses while prod points at an auto-admitted version — a staff
   `admitVersion` upgrades it to a recorded manual vouch first. Once listed, pushes land

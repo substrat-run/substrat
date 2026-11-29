@@ -8,7 +8,9 @@ description: The tenant-facing self-service surface. apps/dashboard.
 
 > **Target architecture — this document describes today's shape.** The target changes where the
 > dashboard's own control-plane state goes: to the tenant's directory object, not to the one shared
-> directory ([target §10](../target-architecture.md#10-the-platforms-own-data-at-scale)). Whether
+> directory ([target §10](../target-architecture.md#10-the-platforms-own-data-at-scale)); and it
+> shows an app and its installs as one object, where this document's **My apps** is a list of
+> installs ([target §9](../target-architecture.md#9-versions-and-releases)). Whether
 > each change is decided, and how much of it is built, is in
 > [target-architecture.md](../target-architecture.md) and only there. A marker below stands at each
 > place this document describes something the target replaces.
@@ -271,6 +273,10 @@ and binds a default hostname. The app appears in **My apps** with its URL.
 
 **My apps.** A projection of the tenant's scopes (excluding the dashboard scope itself): name,
 vertical, version, status, hostname — with live status if realtime is wired.
+
+> **Target architecture — the target merges this list with the list of verticals.** A row here is
+> an install. The target shows it as the production environment of its app, on the same page as the
+> app's versions ([target §9](../target-architecture.md#9-versions-and-releases)).
 
 **Invite a member.** By email → creates/links a principal in the tenant → grants a Dashboard role
 (and, later, roles inside chosen apps). Invitation *is* a grant; the roster is a projection of

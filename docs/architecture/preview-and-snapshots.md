@@ -13,6 +13,8 @@ description: Run a version against a copy of the data.
 > ([target §3](../target-architecture.md#3-between-apps-one-door-one-envelope-one-dependency)). A
 > preview is still never an end of an edge between apps
 > ([target §3](../target-architecture.md#3-between-apps-one-door-one-envelope-one-dependency)).
+> A preview becomes one kind of environment of an app, beside production
+> ([target §9](../target-architecture.md#9-versions-and-releases)).
 > Whether each change is decided, and how much of it is built, is in
 > [target-architecture.md](../target-architecture.md) and only there. A marker below stands at each
 > place this document describes something the target replaces.
@@ -242,6 +244,10 @@ separator (so a preview tag can't be confused with a tenant handle):
 (The middle two are the environment rows: a *sticky* URL whose binding moves, and an *immutable*
 per-build one whose binding never does. There is no `--staging` row — the staging channel was
 retired in #515; a staging environment is a scope with data, which is to say a preview.)
+
+> **Target architecture — the target names these rows.** A sticky tag in a CI file becomes an
+> environment of the app, with production as the one every app has
+> ([target §9](../target-architecture.md#9-versions-and-releases)).
 
 The four cardinalities are independent:
 
