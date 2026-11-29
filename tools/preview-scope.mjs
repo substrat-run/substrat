@@ -1,7 +1,8 @@
 #!/usr/bin/env node
-// Whether a PR changes anything a deployed vertical's preview would be built from — the
-// first job of meridian-deploy.yml and substrat-deploy.yml, which skip `preview` when it
-// says no.
+// The judge of the two deploy workflows, meridian-deploy.yml and substrat-deploy.yml:
+// whether a PR changes anything a deployed vertical's preview would be built from (`preview`
+// is skipped when it says no), and whether a closed PR can have a preview to reap
+// (`preview_cleanup` is skipped when it says no; see `decideReap`).
 //
 // Every preview and deploy shares ONE concurrency group (`substrat-platform-build`): the
 // hosted builder serves one build per tenant and answers 409 to a second. A preview of a PR
@@ -32,15 +33,18 @@
 // Plus the workflow file itself, which runs the preview. Anything this cannot read runs the
 // preview and says why: a gate that skips work must never guess.
 //
-// The workflows keep their hand-written `pull_request` `paths:` filters as the outer bound, and
-// this only narrows them: the full closure would roughly double the platform build queue
-// (#3253). The changes those filters never let through (the kernel, contracts, cli) are #3254.
+// This is the only path filter a preview has: the workflows' `pull_request` triggers carry no
+// `paths:` list, which would have to restate the closure by hand and had left out the kernel,
+// contracts and the cli (#3254). A preview is asked for with the `preview` label, so the
+// builds it adds are ones somebody wants.
 //
 //   node tools/preview-scope.mjs --vertical demos/meridian --workflow .github/workflows/meridian-deploy.yml
 //   node tools/preview-scope.mjs … --base <ref> --head <ref>   # a dry run between two commits
+//   node tools/preview-scope.mjs --reap <pr number>             # reads the PR's label history
 //
-// On a pull_request the base is HEAD^1 of GitHub's merge commit, as in ci-scope.mjs. Writes
-// `run=true|false` to $GITHUB_OUTPUT and the verdict to $GITHUB_STEP_SUMMARY when set.
+// On a pull_request the base is HEAD^1 of GitHub's merge commit, as in ci-scope.mjs. Either
+// mode writes `run=true|false` to $GITHUB_OUTPUT and the verdict to $GITHUB_STEP_SUMMARY when
+// set. `--reap` calls `gh api`, so it needs GH_TOKEN and GITHUB_REPOSITORY.
 
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, readFileSync } from 'node:fs';
@@ -226,6 +230,32 @@ export function summary(verdict, vertical) {
   return `${lines.join('\n')}\n`;
 }
 
+// ── Judging a closed PR ─────────────────────────────────────────────────────
+
+export const PREVIEW_LABEL = 'preview';
+
+/**
+ * Whether a closed PR can have a preview CI built. `added` is every label name ever added to
+ * the PR, not the ones it carries now: removing `preview` stops updates but keeps the preview,
+ * so closing must still reap it. A PR that never had the label never started `preview`, and
+ * its close then needs neither an install nor the platform credential. A preview built by hand
+ * on such a PR is its builder's to delete, with the TTL behind them.
+ */
+export function decideReap(added) {
+  return added.includes(PREVIEW_LABEL)
+    ? { run: true, reason: `the PR was labelled \`${PREVIEW_LABEL}\`` }
+    : { run: false, reason: `the PR was never labelled \`${PREVIEW_LABEL}\`, so CI built no preview of it` };
+}
+
+function labelsAdded(pr) {
+  const repo = process.env.GITHUB_REPOSITORY;
+  if (!repo || !/^\d+$/.test(pr ?? '')) throw new Error('--reap needs a PR number and GITHUB_REPOSITORY');
+  const jq = '.[] | select(.event == "labeled") | .label.name';
+  return execFileSync('gh', ['api', '--paginate', `repos/${repo}/issues/${pr}/events`, '--jq', jq], { encoding: 'utf8' })
+    .split('\n')
+    .filter(Boolean);
+}
+
 // ── CLI ─────────────────────────────────────────────────────────────────────
 
 const git = (...args) => execFileSync('git', args, { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
@@ -253,6 +283,13 @@ function main(argv) {
     const i = argv.indexOf(name);
     return i === -1 ? undefined : argv[i + 1];
   };
+  if (argv.includes('--reap')) {
+    const { run, reason } = decideReap(labelsAdded(arg('--reap')));
+    const line = `preview cleanup: ${run ? 'runs' : 'skipped'} — ${reason}`;
+    console.log(line);
+    emit(run, `${line}\n`);
+    return;
+  }
   const vertical = arg('--vertical');
   const workflow = arg('--workflow');
   if (!vertical || !workflow) throw new Error('usage: preview-scope.mjs --vertical <dir> --workflow <file> [--base <ref>] [--head <ref>]');
@@ -291,8 +328,12 @@ function main(argv) {
 
   console.log(`preview: ${verdict.run ? 'runs' : 'skipped'} — ${verdict.reason}`);
   for (const r of verdict.counted) console.log(`  counts  ${r.path} — ${r.why}`);
-  if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `run=${verdict.run}\n`);
-  if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, summary(verdict, vertical));
+  emit(verdict.run, summary(verdict, vertical));
+}
+
+function emit(run, text) {
+  if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `run=${run}\n`);
+  if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, text);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
@@ -300,8 +341,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     main(process.argv.slice(2));
   } catch (e) {
     // Never a red that blocks a merge for a tooling fault, and never a silent skip: run it.
-    console.log(`::warning::preview-scope could not decide (${e.message}) — running the preview`);
-    if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, 'run=true\n');
-    if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `preview-scope could not decide (${e.message}); the preview runs.\n`);
+    console.log(`::warning::preview-scope could not decide (${e.message}) — running the job it gates`);
+    emit(true, `preview-scope could not decide (${e.message}); the job it gates runs.\n`);
   }
 }

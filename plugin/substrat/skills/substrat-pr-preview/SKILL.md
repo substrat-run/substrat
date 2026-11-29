@@ -58,7 +58,9 @@ This repository's deploy workflows preview a PR only when it carries the `previe
 so a PR without it gets no CI preview at all. To have CI build and update one, label it
 (`gh pr edit <number> --add-label preview`); removing the label stops updates, and closing
 the PR still reaps it. A labelled PR that changes nothing the vertical uploads is still
-skipped.
+skipped; anything it does upload counts, the kernel, contracts and the cli included. CI reaps
+only for a PR that was labelled at some point, so a preview built by hand on any other PR is
+yours to delete (step 4).
 
 To build one by hand instead, once the PR number is known, run this from the affected
 vertical's directory, after confirming the intended workspace and vertical with the owner:
