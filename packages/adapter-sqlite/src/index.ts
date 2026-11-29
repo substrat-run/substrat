@@ -859,10 +859,16 @@ import {
   enqueueAttachmentText,
   ATTACHMENT_TEXT_BACKFILL_JOB,
   ATTACHMENT_TEXT_JOB,
+  ATTACHMENT_TEXT_RECHECK_JOB,
   kernelJobFor,
   queueAttachmentTextBackfill,
   startAttachmentTextBackfill,
   attachmentTextBackfillJob,
+  attachmentExtractorSetKey,
+  attachmentTextRecheckJob,
+  readAttachmentTextRecheckPage,
+  requeueUnsupportedAttachmentText,
+  startAttachmentTextRecheck,
   reconcileAttachmentText,
   recordAttachmentText,
   searchAttachments,
@@ -8307,7 +8313,13 @@ export class SqliteScopeHost implements ScopeHost {
     // #1575: the kernel's extraction jobs are this host's own, bound to this scope — no
     // deployment registers them, and none can shadow them. The backfill starts here, on
     // the drive, so a scope's first request never pays for attachments that predate it.
-    await rt.actor.enqueue(() => startAttachmentTextBackfill(spineSql(rt.db), ulid(), this.clock()));
+    // The recheck likewise, in the same turn, once per change of extractor set: what an older
+    // set recorded `unsupported` and this one reads is queued again (`startAttachmentTextRecheck`).
+    const extractorSet = attachmentExtractorSetKey(this.attachmentExtractors);
+    await rt.actor.enqueue(() => {
+      startAttachmentTextBackfill(spineSql(rt.db), ulid(), this.clock());
+      startAttachmentTextRecheck(spineSql(rt.db), extractorSet, ulid(), this.clock());
+    });
     const kernelJobs = {
       [ATTACHMENT_TEXT_JOB]: this.attachmentTextHandler(rt),
       [ATTACHMENT_TEXT_BACKFILL_JOB]: attachmentTextBackfillJob({
@@ -8316,6 +8328,16 @@ export class SqliteScopeHost implements ScopeHost {
             rt.db.transaction(() => queueAttachmentTextBackfill(spineSql(rt.db), after, ulid, this.clock()))(),
           ),
       }),
+      [ATTACHMENT_TEXT_RECHECK_JOB]: attachmentTextRecheckJob(
+        {
+          page: (after) => rt.actor.enqueue(() => readAttachmentTextRecheckPage(spineSql(rt.db), after)),
+          requeue: (ids) =>
+            rt.actor.enqueue(() =>
+              rt.db.transaction(() => requeueUnsupportedAttachmentText(spineSql(rt.db), ids, ulid, this.clock()))(),
+            ),
+        },
+        this.attachmentExtractors,
+      ),
     };
     return runDueJobRuns({
       store: this.jobStore(rt),

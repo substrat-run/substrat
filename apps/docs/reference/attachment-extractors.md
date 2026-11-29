@@ -41,6 +41,13 @@ A host given no extractor for a type records that type as `unsupported`, with th
 "no extractors" is a valid configuration rather than a broken one: uploads still land and
 stay searchable by filename, and their content is not indexed.
 
+`unsupported` describes the host, not the file. When the host later gains an extractor for
+the type, for example after an upgrade that adds one to `defaultAttachmentExtractors()`, the
+job driver walks each scope once and extracts what was recorded `unsupported` again. It does
+this once for each change to the set of extractor names: a host whose extractors stay the
+same walks nothing, and a host with none never starts the walk. Extractors are told apart by
+name, so a change to what one extractor reads that keeps its name does not start a walk.
+
 | Extractor | Reads |
 |---|---|
 | `textExtractor` | `text/*` other than HTML, and `.txt` `.md` `.csv` `.tsv` when the type says nothing |

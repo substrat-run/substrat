@@ -249,6 +249,10 @@ import {
   queueAttachmentTextBackfill,
   startAttachmentTextBackfill,
   type AttachmentTextBackfillBatch,
+  readAttachmentTextRecheckPage,
+  requeueUnsupportedAttachmentText,
+  startAttachmentTextRecheck,
+  type AttachmentTextRecheckPage,
   recordAttachmentText,
   searchAttachments,
   type AttachmentRowShape,
@@ -5731,16 +5735,25 @@ export function defineScopeDO(
     }
 
     /**
-     * #1575: start the scope's one-shot backfill, unless it is marked or holds no
-     * attachments (`startAttachmentTextBackfill` reads before it writes, so a marked scope
-     * writes nothing — and moves no write revision — on every drive).
+     * #1575: start the scope's kernel walks over its attachments — the one-shot backfill, and
+     * the recheck for `extractorSet` when the host names one — unless each is marked or the
+     * scope holds no attachments (both read before they write, so a marked scope writes
+     * nothing — and moves no write revision — on every drive). The set is the host's: the DO
+     * holds no extractors.
+     *
+     * One call for both, because the drive makes it for every scope on every pass: a second
+     * call would be a second DO request per scope per sweep. The name predates the recheck and
+     * stays, so a host and a DO a deploy has not yet brought level still talk: an older DO
+     * ignores the argument, and an older host sends none, which starts no recheck.
      */
-    async attachmentTextBackfillStart(): Promise<void> {
+    async attachmentTextBackfillStart(extractorSet?: string): Promise<void> {
       await this.ensureMigrations();
       await this.queue.enqueue(async () =>
-        this.revision.transactionSync(() =>
-          startAttachmentTextBackfill(doSpineSql(this.sql), ulid(), new Date().toISOString()),
-        ),
+        this.revision.transactionSync(() => {
+          const at = new Date().toISOString();
+          startAttachmentTextBackfill(doSpineSql(this.sql), ulid(), at);
+          if (typeof extractorSet === 'string') startAttachmentTextRecheck(doSpineSql(this.sql), extractorSet, ulid(), at);
+        }),
       );
     }
 
@@ -5750,6 +5763,22 @@ export function defineScopeDO(
       return this.queue.enqueue(async () =>
         this.revision.transactionSync(() =>
           queueAttachmentTextBackfill(doSpineSql(this.sql), after, ulid, new Date().toISOString()),
+        ),
+      );
+    }
+
+    /** One page of the recheck's walk — a read; which rows an extractor reads is the host's call. */
+    async attachmentTextRecheckPage(after: string | null): Promise<AttachmentTextRecheckPage> {
+      await this.ensureMigrations();
+      return this.queue.enqueue(async () => readAttachmentTextRecheckPage(doSpineSql(this.sql), after));
+    }
+
+    /** Re-queue these, each only while still `unsupported` with no live run, in one transaction (`requeueUnsupportedAttachmentText`). */
+    async attachmentTextRequeueUnsupported(attachmentIds: readonly string[]): Promise<number> {
+      await this.ensureMigrations();
+      return this.queue.enqueue(async () =>
+        this.revision.transactionSync(() =>
+          requeueUnsupportedAttachmentText(doSpineSql(this.sql), attachmentIds, ulid, new Date().toISOString()),
         ),
       );
     }

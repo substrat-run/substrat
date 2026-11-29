@@ -111,10 +111,17 @@ export const ATTACHMENT_TEXT_JOB = 'attachment-text';
 /** The backfill's job name: queues extraction for attachments that predate it. */
 export const ATTACHMENT_TEXT_BACKFILL_JOB = 'attachment-text-backfill';
 
+/**
+ * The recheck's job name: queues extraction again for attachments recorded `unsupported`
+ * that an extractor the host has now reads. One run per scope per extractor set.
+ */
+export const ATTACHMENT_TEXT_RECHECK_JOB = 'attachment-text-recheck';
+
 /** The kernel's own jobs, each bound by the adapter to the scope it is driving. */
 export interface KernelJobHandlers {
   readonly [ATTACHMENT_TEXT_JOB]: JobHandler;
   readonly [ATTACHMENT_TEXT_BACKFILL_JOB]: JobHandler;
+  readonly [ATTACHMENT_TEXT_RECHECK_JOB]: JobHandler;
 }
 
 /**
@@ -256,8 +263,8 @@ function startKernelRun(
   payload: Record<string, string>,
   runId: string,
   at: string,
-): void {
-  sql.exec(
+): boolean {
+  const { changes } = sql.exec(
     `INSERT INTO _substrat_job_runs
        (id, module_id, job, instance, payload, subject_id, status, cursor, counters, attempts,
         last_error, started_at, updated_at, next_attempt_at, ended_at)
@@ -268,6 +275,7 @@ function startKernelRun(
       )`,
     [runId, ATTACHMENT_TEXT_MODULE, job, instance, JSON.stringify(payload), at, at, ATTACHMENT_TEXT_MODULE, job, instance],
   );
+  return changes > 0;
 }
 
 /** Start one attachment's extraction run, coalesced with a live one. */
@@ -449,6 +457,175 @@ export function attachmentTextBackfillJob(source: {
   return async (pass) => {
     const after = typeof pass.cursor === 'string' ? pass.cursor : null;
     const { scanned, queued, last, done } = await source.queueBatch(after);
+    pass.count('scanned', scanned);
+    pass.count('queued', queued);
+    return { cursor: last, done };
+  };
+}
+
+// -- the recheck: `unsupported` read again once an extractor reads the type ------------
+
+/**
+ * The extractor set a recheck run is keyed by: the host's extractor names, sorted and
+ * comma-joined (`docx,html,pdf,pptx,text,xlsx`). Empty for a host with none.
+ *
+ * `unsupported` is a fact about the HOST, not about the file: it says no extractor that host
+ * had read the type. A host that gains one — a release that adds PDF to its parsers — would
+ * otherwise leave every attachment recorded before it unsearchable for good, since nothing
+ * ever queues an attachment that already has a text row. The name stands for what an
+ * extractor reads; a change to what one extractor accepts under the same name is not seen.
+ */
+export function attachmentExtractorSetKey(extractors: readonly AttachmentExtractor[]): string {
+  return extractors
+    .map((e) => e.name)
+    .sort()
+    .join(',');
+}
+
+/**
+ * Start the scope's recheck for this extractor set, unless the scope's newest recheck is for
+ * this set already, or it holds no attachments, or the host has no extractor at all.
+ *
+ * **The newest recheck run is the marker**, as the run row is for the backfill
+ * (`startAttachmentTextBackfill`), but compared by set: its instance is the set's key. A
+ * deployment that keeps its extractors walks nothing again, and one whose extractors change
+ * starts one walk in each scope it drives. That includes a change BACK: a release rolled
+ * back to a set without some extractor records what it cannot read `unsupported`, and the
+ * release rolled forward again must read those, so "this set has walked once" is not the
+ * test — "this set is the last one that walked" is. Alternating two sets costs a walk per
+ * change, and one script drives a scope with one set, so a change is a deploy.
+ *
+ * A host whose set is empty starts nothing: it reads nothing, so there is nothing to queue.
+ * Its window is not covered — a release that drops every extractor and one that restores the
+ * same set leave what was uploaded between them `unsupported`.
+ *
+ * Read before it writes, so the drive that calls it on every pass writes nothing once the
+ * scope is marked: two index reads. Returns whether it started a run (a live run for the
+ * set already, which `startKernelRun` coalesces with, is not a start).
+ */
+export function startAttachmentTextRecheck(sql: ScopedSql, extractorSet: string, runId: string, at: string): boolean {
+  if (extractorSet === '') return false;
+  const [row] = sql.query<{ has: number; latest: string | null }>(
+    `SELECT EXISTS (SELECT 1 FROM _substrat_attachments) AS has,
+            (SELECT instance FROM _substrat_job_runs WHERE module_id = ? AND job = ? ORDER BY id DESC LIMIT 1) AS latest`,
+    [ATTACHMENT_TEXT_MODULE, ATTACHMENT_TEXT_RECHECK_JOB],
+  );
+  if (!row || Number(row.has) !== 1 || row.latest === extractorSet) return false;
+  return startKernelRun(sql, ATTACHMENT_TEXT_RECHECK_JOB, extractorSet, {}, runId, at);
+}
+
+/** An attachment recorded `unsupported`, with what an extractor's `accepts` is asked about. */
+export interface UnsupportedAttachment {
+  readonly id: string;
+  readonly contentType: string;
+  readonly filename: string;
+}
+
+/** One page of the recheck's walk. `last` is the cursor the next page resumes after. */
+export interface AttachmentTextRecheckPage {
+  readonly scanned: number;
+  readonly unsupported: readonly UnsupportedAttachment[];
+  readonly last: string | null;
+  /** True when the page reached the end of the text rows. */
+  readonly done: boolean;
+}
+
+/**
+ * One page of the recheck: the next `batch` text rows after `after`, by attachment id, and
+ * those of them recorded `unsupported`. Bounded by what it LOOKS AT, like the backfill's
+ * batch, so a scope with no `unsupported` row costs the same pass as one full of them. Only
+ * reads: which of them an extractor now reads is the host's to decide (`accepts` is code),
+ * and the queueing is `requeueUnsupportedAttachmentText`.
+ */
+export function readAttachmentTextRecheckPage(
+  sql: ScopedSql,
+  after: string | null,
+  batch: number = ATTACHMENT_TEXT_BACKFILL_BATCH,
+): AttachmentTextRecheckPage {
+  const rows = sql.query<{ attachment_id: string; status: string; content_type: string | null; filename: string | null }>(
+    `SELECT t.attachment_id, t.status, a.content_type, a.filename
+       FROM _substrat_search__attachment_text t
+       LEFT JOIN _substrat_attachments a ON a.id = t.attachment_id
+      WHERE t.attachment_id > ?
+      ORDER BY t.attachment_id
+      LIMIT ?`,
+    [after ?? '', batch],
+  );
+  const unsupported: UnsupportedAttachment[] = [];
+  for (const r of rows) {
+    if (r.status !== 'unsupported' || r.content_type === null || r.filename === null) continue;
+    unsupported.push({ id: r.attachment_id, contentType: r.content_type, filename: r.filename });
+  }
+  return { scanned: rows.length, unsupported, last: rows.at(-1)?.attachment_id ?? after, done: rows.length < batch };
+}
+
+/**
+ * Queue extraction again for these attachments, inside the caller's transaction — each only
+ * while its row is still `unsupported` and no extraction run for it is live. The page was
+ * read in an earlier call, so by now an attachment may be gone (its trigger took the row),
+ * re-uploaded or already re-queued: none of those is touched, which also makes a replayed
+ * page queue nothing twice. A live run is left to write its own outcome: re-queueing under
+ * it would coalesce with it, and a run that had already written `unsupported` would then end
+ * `done` over a `pending` row nothing is coming for. The row goes back to `pending` — it had
+ * no body to keep searchable — and gets a run of its own. Returns how many were queued.
+ */
+export function requeueUnsupportedAttachmentText(
+  sql: ScopedSql,
+  attachmentIds: readonly string[],
+  mintId: () => string,
+  at: string,
+): number {
+  let queued = 0;
+  for (const id of attachmentIds) {
+    const { changes } = sql.exec(
+      `UPDATE _substrat_search__attachment_text
+          SET status = 'pending', extractor = NULL, detail = NULL, updated_at = ?
+        WHERE attachment_id = ? AND status = 'unsupported'
+          AND NOT EXISTS (
+            SELECT 1 FROM _substrat_job_runs
+             WHERE module_id = ? AND job = ? AND instance = ? AND status = 'running'
+          )`,
+      [at, id, ATTACHMENT_TEXT_MODULE, ATTACHMENT_TEXT_JOB, id],
+    );
+    if (changes === 0) continue;
+    startAttachmentTextRun(sql, id, mintId(), at);
+    queued += 1;
+  }
+  return queued;
+}
+
+/**
+ * The recheck job: one page per pass, the cursor the last attachment id it looked at. Of the
+ * page's `unsupported` rows it re-queues the ones an extractor of this host now accepts
+ * (`chooseAttachmentExtractor`, the choice the extraction run makes), and leaves the rest:
+ * an image no extractor reads stays `unsupported`, with no run spent on finding that out
+ * again. Replays like the backfill: the page is re-read and the re-queue is guarded.
+ *
+ * **A run keyed to another set ends on its first pass here, having walked nothing.** The
+ * handler is found by job name, so after a deploy changes the set, this host is handed the
+ * walk the last one began. Finishing it with these extractors would mark that set walked over
+ * rows it never judged, and a roll back to it would read them as done. This host's own walk
+ * is the one `startAttachmentTextRecheck` starts for its set.
+ */
+export function attachmentTextRecheckJob(
+  source: {
+    page(after: string | null): Promise<AttachmentTextRecheckPage>;
+    requeue(attachmentIds: readonly string[]): Promise<number>;
+  },
+  extractors: readonly AttachmentExtractor[],
+): JobHandler {
+  const extractorSet = attachmentExtractorSetKey(extractors);
+  return async (pass) => {
+    if (pass.run.instance !== extractorSet) {
+      pass.count('superseded', 1);
+      return { done: true };
+    }
+    const after = typeof pass.cursor === 'string' ? pass.cursor : null;
+    const { scanned, unsupported, last, done } = await source.page(after);
+    const readable = unsupported
+      .filter((a) => chooseAttachmentExtractor(extractors, a.contentType, a.filename) !== undefined)
+      .map((a) => a.id);
+    const queued = readable.length > 0 ? await source.requeue(readable) : 0;
     pass.count('scanned', scanned);
     pass.count('queued', queued);
     return { cursor: last, done };

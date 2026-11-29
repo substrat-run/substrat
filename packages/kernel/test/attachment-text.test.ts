@@ -9,14 +9,19 @@ import {
   ATTACHMENT_TEXT_JOB,
   ATTACHMENT_TEXT_MODULE,
   assertJobRegistrable,
+  attachmentExtractorSetKey,
   attachmentTextBackfillJob,
   attachmentTextJob,
+  attachmentTextRecheckJob,
   enqueueAttachmentText,
   queueAttachmentTextBackfill,
   startAttachmentTextBackfill,
+  startAttachmentTextRecheck,
   readAttachmentText,
+  readAttachmentTextRecheckPage,
   reconcileAttachmentText,
   recordAttachmentText,
+  requeueUnsupportedAttachmentText,
   searchAttachments,
   type AttachmentSearchGate,
   type AttachmentTextSource,
@@ -273,6 +278,129 @@ describe('the backfill: attachments that predate extraction, queued once, in bou
     expect(await handler(pass('A199'))).toEqual({ cursor: 'A202', done: true });
     expect(seen).toEqual([null, 'A199']);
     expect(counters).toEqual({ scanned: 203, queued: 7 });
+  });
+});
+
+describe('the recheck: `unsupported` read again once the host has an extractor for it', () => {
+  const runs = (s: ReturnType<typeof scope>, job: string) =>
+    s.count('SELECT count(*) AS n FROM _substrat_job_runs WHERE module_id = ? AND job = ?', ATTACHMENT_TEXT_MODULE, job);
+  const pdf: AttachmentExtractor = { name: 'pdf', accepts: (t) => t === 'application/pdf', extract: async () => ({ text: '' }) };
+  const unsupported = (type: string): ExtractionOutcome => ({ status: 'unsupported', detail: `no extractor for content type '${type}'` });
+  const attachTyped = (s: ReturnType<typeof scope>, id: string, contentType: string) =>
+    s.db
+      .prepare(`INSERT INTO _substrat_attachments VALUES (?, 'item', 'e1', ?, ?, 1, ?, 'internal', 'p', 't')`)
+      .run(id, `${id}.bin`, contentType, '0'.repeat(64));
+
+  it('walks once per change of extractor set, back to an earlier set included, and never for the same set twice', () => {
+    const s = scope();
+    expect(attachmentExtractorSetKey([plainText, pdf])).toBe('pdf,text');
+    expect(attachmentExtractorSetKey([pdf, plainText])).toBe('pdf,text');
+    const instances = () => s.db.prepare('SELECT instance FROM _substrat_job_runs ORDER BY id').all().map((r) => r.instance);
+    const finish = () => s.db.prepare(`UPDATE _substrat_job_runs SET status = 'done'`).run();
+    // Nothing to walk yet, or nothing that could read anything: not marked.
+    expect(startAttachmentTextRecheck(s.sql, 'text', 'K0', 't')).toBe(false);
+    s.attach('A1');
+    expect(startAttachmentTextRecheck(s.sql, '', 'K1', 't')).toBe(false);
+    expect(startAttachmentTextRecheck(s.sql, 'text', 'K2', 't')).toBe(true);
+    finish();
+    expect(startAttachmentTextRecheck(s.sql, 'text', 'K3', 't')).toBe(false);
+    expect(startAttachmentTextRecheck(s.sql, 'pdf,text', 'K4', 't')).toBe(true);
+    finish();
+    // A roll back to `text` records PDFs `unsupported` again, so the roll forward must walk again.
+    expect(startAttachmentTextRecheck(s.sql, 'text', 'K5', 't')).toBe(true);
+    finish();
+    expect(startAttachmentTextRecheck(s.sql, 'pdf,text', 'K6', 't')).toBe(true);
+    // A set whose walk is still live is coalesced with, not started twice.
+    expect(startAttachmentTextRecheck(s.sql, 'text', 'K7', 't')).toBe(true);
+    expect(startAttachmentTextRecheck(s.sql, 'pdf,text', 'K8', 't')).toBe(false);
+    expect(instances()).toEqual(['text', 'pdf,text', 'text', 'pdf,text', 'text']);
+  });
+
+  it('pages over text rows by id, re-queues only what is still unsupported, and replays to nothing', () => {
+    const s = scope();
+    attachTyped(s, 'A1', 'application/pdf');
+    attachTyped(s, 'A2', 'image/png');
+    attachTyped(s, 'A3', 'text/plain');
+    attachTyped(s, 'A4', 'application/pdf');
+    recordAttachmentText(s.sql, 'A1', unsupported('application/pdf'), 't');
+    recordAttachmentText(s.sql, 'A2', unsupported('image/png'), 't');
+    recordAttachmentText(s.sql, 'A3', indexed('kept'), 't');
+    recordAttachmentText(s.sql, 'A4', unsupported('application/pdf'), 't');
+
+    const first = readAttachmentTextRecheckPage(s.sql, null, 3);
+    expect(first).toEqual({
+      scanned: 3,
+      unsupported: [
+        { id: 'A1', contentType: 'application/pdf', filename: 'A1.bin' },
+        { id: 'A2', contentType: 'image/png', filename: 'A2.bin' },
+      ],
+      last: 'A3',
+      done: false,
+    });
+    expect(readAttachmentTextRecheckPage(s.sql, 'A3', 3)).toMatchObject({ scanned: 1, last: 'A4', done: true });
+
+    // A4 is removed between the read and the re-queue: its trigger took the row, nothing comes back.
+    s.db.prepare(`DELETE FROM _substrat_attachments WHERE id = 'A4'`).run();
+    let n = 0;
+    const mint = () => `R${(n += 1)}`;
+    expect(requeueUnsupportedAttachmentText(s.sql, ['A1', 'A4'], mint, 'u')).toBe(1);
+    expect(readAttachmentText(s.ctx, 'A1')).toMatchObject({ status: 'pending', extractor: null, detail: null });
+    expect(readAttachmentText(s.ctx, 'A4')).toBeNull();
+    expect(readAttachmentText(s.ctx, 'A3')).toMatchObject({ status: 'indexed' });
+    expect(runs(s, ATTACHMENT_TEXT_JOB)).toBe(1);
+    // The same page again, after a crash before its cursor committed: nothing queued twice.
+    expect(requeueUnsupportedAttachmentText(s.sql, ['A1', 'A4'], mint, 'u')).toBe(0);
+    expect(runs(s, ATTACHMENT_TEXT_JOB)).toBe(1);
+  });
+
+  it('leaves an unsupported row alone while its extraction run is live, so no run ends over a pending row', () => {
+    const s = scope();
+    attachTyped(s, 'A1', 'application/pdf');
+    // An extraction under the last set: it wrote `unsupported`, and its run has not yet ended.
+    enqueueAttachmentText(s.sql, 'A1', 'R0', 't');
+    recordAttachmentText(s.sql, 'A1', unsupported('application/pdf'), 't');
+    expect(requeueUnsupportedAttachmentText(s.sql, ['A1'], () => 'R1', 'u')).toBe(0);
+    expect(readAttachmentText(s.ctx, 'A1')).toMatchObject({ status: 'unsupported' });
+    s.db.prepare(`UPDATE _substrat_job_runs SET status = 'done'`).run();
+    expect(requeueUnsupportedAttachmentText(s.sql, ['A1'], () => 'R1', 'u')).toBe(1);
+    expect(s.db.prepare(`SELECT id FROM _substrat_job_runs WHERE status = 'running'`).all()).toEqual([{ id: 'R1' }]);
+  });
+
+  it('the job: re-queues the unsupported an extractor of this host accepts, leaves the rest, one page a pass', async () => {
+    const asked: (readonly string[])[] = [];
+    const handler = attachmentTextRecheckJob(
+      {
+        page: async (after) =>
+          after === null
+            ? {
+                scanned: 200,
+                unsupported: [
+                  { id: 'A1', contentType: 'application/pdf', filename: 'a.pdf' },
+                  { id: 'A2', contentType: 'image/png', filename: 'b.png' },
+                ],
+                last: 'A199',
+                done: false,
+              }
+            : { scanned: 5, unsupported: [{ id: 'A201', contentType: 'image/png', filename: 'c.png' }], last: 'A204', done: true },
+        requeue: async (ids) => {
+          asked.push(ids);
+          return ids.length;
+        },
+      },
+      [plainText, pdf],
+    );
+    const counters: Record<string, number> = {};
+    const pass = (cursor: unknown, instance = 'pdf,text') =>
+      ({ run: { instance }, cursor, count: (k: string, by = 1) => (counters[k] = (counters[k] ?? 0) + by) }) as unknown as JobPassContext;
+    expect(await handler(pass(null))).toEqual({ cursor: 'A199', done: false });
+    expect(await handler(pass('A199'))).toEqual({ cursor: 'A204', done: true });
+    // A page with nothing readable asks the store for nothing.
+    expect(asked).toEqual([['A1']]);
+    expect(counters).toEqual({ scanned: 205, queued: 1 });
+    // The walk an earlier set began, handed to this host after a deploy: ended, nothing read.
+    expect(await handler(pass('A199', 'text'))).toEqual({ done: true });
+    expect(asked).toEqual([['A1']]);
+    expect(counters).toEqual({ scanned: 205, queued: 1, superseded: 1 });
   });
 });
 
