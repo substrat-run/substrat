@@ -6,7 +6,9 @@
  * the same `wrangler deploy` of the same checkout, so the worker's copy is the one to report.
  */
 import cli from '@substrat-run/cli/package.json' with { type: 'json' };
-import contracts from '@substrat-run/contracts/package.json' with { type: 'json' };
+// Contracts' exports list only zero-import subpaths the platform entry bundles (kernel's
+// subpaths.test.ts holds that), so its package.json is read from the workspace instead.
+import contracts from '../../../packages/contracts/package.json' with { type: 'json' };
 import type { SourceBuilderToolchain } from '@substrat-run/contracts';
 
 export const BUILDER_TOOLCHAIN: SourceBuilderToolchain = { cli: cli.version, contracts: contracts.version };
