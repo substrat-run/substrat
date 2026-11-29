@@ -741,6 +741,8 @@ export {
   messagesOf,
   retryAfter,
   runDeliveryPass,
+  senderDeliveryOf,
+  TTL_PASSED,
 } from './delivery-broker.js';
 export type {
   BrokerMessage,
@@ -758,6 +760,7 @@ export type {
   FailureOutcome,
   HandOffAnswer,
   HandoffMarks,
+  SenderDeliveryIndex,
 } from './delivery-broker.js';
 // #3484: a subject's erasure reaching a delivery broker's stored messages.
 export type { BrokerErasure, BrokerErasureTarget } from './broker-erasure.js';

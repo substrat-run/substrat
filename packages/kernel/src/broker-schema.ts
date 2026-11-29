@@ -260,6 +260,18 @@ export const BROKER_SCHEMA: readonly BrokerSchemaStep[] = [
       'CREATE INDEX broker_count_days_unshipped ON broker_count_days (updated_at) WHERE n > shipped_n',
     ],
   },
+  {
+    by: "#3488: the sender's time to live, and whether a repeat is safe",
+    statements: [
+      // Epoch ms the sender's time to live ends, from the commit. NULL: none declared, so the message
+      // lives until the broker's own bounds. A pending delivery past it goes to dead letter.
+      'ALTER TABLE broker_messages ADD COLUMN expires_at INTEGER',
+      // 0 when the sender declared a repeat unsafe, 1 when it declared one safe, NULL when it said
+      // nothing (safe). Carried to the receiver and the dead-letter view.
+      'ALTER TABLE broker_messages ADD COLUMN repeat_safe INTEGER',
+      'CREATE INDEX broker_messages_expiry ON broker_messages (expires_at) WHERE expires_at IS NOT NULL',
+    ],
+  },
 ];
 
 /** Run the steps a broker's database has not run yet, each in one transaction. */

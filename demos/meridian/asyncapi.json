@@ -1,0 +1,604 @@
+{
+  "asyncapi": "3.0.0",
+  "info": {
+    "title": "@substrat-run/demo-meridian events",
+    "version": "0.0.1",
+    "description": "The events this vertical sends and receives, and the delivery policy each travels under (K-74). Delivery is effectively once inside the platform (a repeat is dropped by message id at every hop) and at least once toward the internet, with an Idempotency-Key the kernel sets."
+  },
+  "defaultContentType": "application/json",
+  "channels": {
+    "absence.cancelled": {
+      "address": "absence.cancelled",
+      "messages": {
+        "absence.cancelled.v1": {
+          "name": "absence.cancelled",
+          "contentType": "application/json",
+          "x-substrat-schema-version": 1
+        }
+      }
+    },
+    "absence.decided": {
+      "address": "absence.decided",
+      "messages": {
+        "absence.decided.v1": {
+          "name": "absence.decided",
+          "contentType": "application/json",
+          "x-substrat-schema-version": 1
+        }
+      }
+    },
+    "absence.entry-recorded": {
+      "address": "absence.entry-recorded",
+      "messages": {
+        "absence.entry-recorded.v1": {
+          "name": "absence.entry-recorded",
+          "contentType": "application/json",
+          "x-substrat-schema-version": 1
+        }
+      }
+    },
+    "absence.expired": {
+      "address": "absence.expired",
+      "messages": {
+        "absence.expired.v1": {
+          "name": "absence.expired",
+          "contentType": "application/json",
+          "x-substrat-schema-version": 1
+        }
+      }
+    },
+    "absence.leave-type-configured": {
+      "address": "absence.leave-type-configured",
+      "messages": {
+        "absence.leave-type-configured.v1": {
+          "name": "absence.leave-type-configured",
+          "contentType": "application/json",
+          "x-substrat-schema-version": 1
+        }
+      }
+    },
+    "absence.requested": {
+      "address": "absence.requested",
+      "messages": {
+        "absence.requested.v1": {
+          "name": "absence.requested",
+          "contentType": "application/json",
+          "x-substrat-schema-version": 1
+        }
+      }
+    },
+    "hr.employee-created": {
+      "address": "hr.employee-created",
+      "messages": {
+        "hr.employee-created.v1": {
+          "name": "hr.employee-created",
+          "contentType": "application/json",
+          "x-substrat-schema-version": 1
+        }
+      }
+    },
+    "hr.employment-terms-set": {
+      "address": "hr.employment-terms-set",
+      "messages": {
+        "hr.employment-terms-set.v1": {
+          "name": "hr.employment-terms-set",
+          "contentType": "application/json",
+          "x-substrat-schema-version": 1
+        }
+      }
+    },
+    "hr.expense-decided": {
+      "address": "hr.expense-decided",
+      "messages": {
+        "hr.expense-decided.v1": {
+          "name": "hr.expense-decided",
+          "contentType": "application/json",
+          "x-substrat-schema-version": 1
+        }
+      }
+    },
+    "hr.expense-submitted": {
+      "address": "hr.expense-submitted",
+      "messages": {
+        "hr.expense-submitted.v1": {
+          "name": "hr.expense-submitted",
+          "contentType": "application/json",
+          "x-substrat-schema-version": 1
+        }
+      }
+    },
+    "hr.payroll-exported": {
+      "address": "hr.payroll-exported",
+      "messages": {
+        "hr.payroll-exported.v1": {
+          "name": "hr.payroll-exported",
+          "contentType": "application/json",
+          "x-substrat-schema-version": 1
+        }
+      }
+    },
+    "hr.time-logged": {
+      "address": "hr.time-logged",
+      "messages": {
+        "hr.time-logged.v1": {
+          "name": "hr.time-logged",
+          "contentType": "application/json",
+          "x-substrat-schema-version": 1
+        }
+      }
+    },
+    "protocol.content-bound": {
+      "address": "protocol.content-bound",
+      "messages": {
+        "protocol.content-bound.v1": {
+          "name": "protocol.content-bound",
+          "contentType": "application/json",
+          "x-substrat-schema-version": 1
+        }
+      }
+    },
+    "protocol.countersigned": {
+      "address": "protocol.countersigned",
+      "messages": {
+        "protocol.countersigned.v1": {
+          "name": "protocol.countersigned",
+          "contentType": "application/json",
+          "x-substrat-schema-version": 1
+        }
+      }
+    },
+    "protocol.instantiated": {
+      "address": "protocol.instantiated",
+      "messages": {
+        "protocol.instantiated.v1": {
+          "name": "protocol.instantiated",
+          "contentType": "application/json",
+          "x-substrat-schema-version": 1
+        }
+      }
+    },
+    "protocol.response-recorded": {
+      "address": "protocol.response-recorded",
+      "messages": {
+        "protocol.response-recorded.v1": {
+          "name": "protocol.response-recorded",
+          "contentType": "application/json",
+          "x-substrat-schema-version": 1
+        }
+      }
+    },
+    "protocol.signature-declined": {
+      "address": "protocol.signature-declined",
+      "messages": {
+        "protocol.signature-declined.v1": {
+          "name": "protocol.signature-declined",
+          "contentType": "application/json",
+          "x-substrat-schema-version": 1
+        }
+      }
+    },
+    "protocol.signatures-cancelled": {
+      "address": "protocol.signatures-cancelled",
+      "messages": {
+        "protocol.signatures-cancelled.v1": {
+          "name": "protocol.signatures-cancelled",
+          "contentType": "application/json",
+          "x-substrat-schema-version": 1
+        }
+      }
+    },
+    "protocol.signatures-requested": {
+      "address": "protocol.signatures-requested",
+      "messages": {
+        "protocol.signatures-requested.v1": {
+          "name": "protocol.signatures-requested",
+          "contentType": "application/json",
+          "x-substrat-schema-version": 1
+        }
+      }
+    },
+    "protocol.signed": {
+      "address": "protocol.signed",
+      "messages": {
+        "protocol.signed.v1": {
+          "name": "protocol.signed",
+          "contentType": "application/json",
+          "x-substrat-schema-version": 1
+        }
+      }
+    },
+    "protocol.voided": {
+      "address": "protocol.voided",
+      "messages": {
+        "protocol.voided.v1": {
+          "name": "protocol.voided",
+          "contentType": "application/json",
+          "x-substrat-schema-version": 1
+        }
+      }
+    }
+  },
+  "operations": {
+    "substrat-run.demo-meridian.send.hr.employee-created": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/hr.employee-created"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/hr.employee-created/messages/hr.employee-created.v1"
+        }
+      ],
+      "x-substrat-module": "@substrat-run/demo-meridian",
+      "x-substrat-delivery": {
+        "key": null,
+        "ttlMinutes": null,
+        "repeatSafe": true
+      }
+    },
+    "substrat-run.demo-meridian.send.hr.employment-terms-set": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/hr.employment-terms-set"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/hr.employment-terms-set/messages/hr.employment-terms-set.v1"
+        }
+      ],
+      "x-substrat-module": "@substrat-run/demo-meridian",
+      "x-substrat-delivery": {
+        "key": null,
+        "ttlMinutes": null,
+        "repeatSafe": true
+      }
+    },
+    "substrat-run.demo-meridian.send.hr.expense-decided": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/hr.expense-decided"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/hr.expense-decided/messages/hr.expense-decided.v1"
+        }
+      ],
+      "x-substrat-module": "@substrat-run/demo-meridian",
+      "x-substrat-delivery": {
+        "key": null,
+        "ttlMinutes": null,
+        "repeatSafe": true
+      }
+    },
+    "substrat-run.demo-meridian.send.hr.expense-submitted": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/hr.expense-submitted"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/hr.expense-submitted/messages/hr.expense-submitted.v1"
+        }
+      ],
+      "x-substrat-module": "@substrat-run/demo-meridian",
+      "x-substrat-delivery": {
+        "key": null,
+        "ttlMinutes": null,
+        "repeatSafe": true
+      }
+    },
+    "substrat-run.demo-meridian.send.hr.payroll-exported": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/hr.payroll-exported"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/hr.payroll-exported/messages/hr.payroll-exported.v1"
+        }
+      ],
+      "x-substrat-module": "@substrat-run/demo-meridian",
+      "x-substrat-delivery": {
+        "key": null,
+        "ttlMinutes": null,
+        "repeatSafe": true
+      }
+    },
+    "substrat-run.demo-meridian.send.hr.time-logged": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/hr.time-logged"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/hr.time-logged/messages/hr.time-logged.v1"
+        }
+      ],
+      "x-substrat-module": "@substrat-run/demo-meridian",
+      "x-substrat-delivery": {
+        "key": null,
+        "ttlMinutes": null,
+        "repeatSafe": true
+      }
+    },
+    "substrat-run.engine-absence.send.absence.cancelled": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/absence.cancelled"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/absence.cancelled/messages/absence.cancelled.v1"
+        }
+      ],
+      "x-substrat-module": "@substrat-run/engine-absence",
+      "x-substrat-delivery": {
+        "key": null,
+        "ttlMinutes": null,
+        "repeatSafe": true
+      }
+    },
+    "substrat-run.engine-absence.send.absence.decided": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/absence.decided"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/absence.decided/messages/absence.decided.v1"
+        }
+      ],
+      "x-substrat-module": "@substrat-run/engine-absence",
+      "x-substrat-delivery": {
+        "key": null,
+        "ttlMinutes": null,
+        "repeatSafe": true
+      }
+    },
+    "substrat-run.engine-absence.send.absence.entry-recorded": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/absence.entry-recorded"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/absence.entry-recorded/messages/absence.entry-recorded.v1"
+        }
+      ],
+      "x-substrat-module": "@substrat-run/engine-absence",
+      "x-substrat-delivery": {
+        "key": null,
+        "ttlMinutes": null,
+        "repeatSafe": true
+      }
+    },
+    "substrat-run.engine-absence.send.absence.expired": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/absence.expired"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/absence.expired/messages/absence.expired.v1"
+        }
+      ],
+      "x-substrat-module": "@substrat-run/engine-absence",
+      "x-substrat-delivery": {
+        "key": null,
+        "ttlMinutes": null,
+        "repeatSafe": true
+      }
+    },
+    "substrat-run.engine-absence.send.absence.leave-type-configured": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/absence.leave-type-configured"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/absence.leave-type-configured/messages/absence.leave-type-configured.v1"
+        }
+      ],
+      "x-substrat-module": "@substrat-run/engine-absence",
+      "x-substrat-delivery": {
+        "key": null,
+        "ttlMinutes": null,
+        "repeatSafe": true
+      }
+    },
+    "substrat-run.engine-absence.send.absence.requested": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/absence.requested"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/absence.requested/messages/absence.requested.v1"
+        }
+      ],
+      "x-substrat-module": "@substrat-run/engine-absence",
+      "x-substrat-delivery": {
+        "key": null,
+        "ttlMinutes": null,
+        "repeatSafe": true
+      }
+    },
+    "substrat-run.engine-protocol.send.protocol.content-bound": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/protocol.content-bound"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/protocol.content-bound/messages/protocol.content-bound.v1"
+        }
+      ],
+      "x-substrat-module": "@substrat-run/engine-protocol",
+      "x-substrat-delivery": {
+        "key": null,
+        "ttlMinutes": null,
+        "repeatSafe": true
+      }
+    },
+    "substrat-run.engine-protocol.send.protocol.countersigned": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/protocol.countersigned"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/protocol.countersigned/messages/protocol.countersigned.v1"
+        }
+      ],
+      "x-substrat-module": "@substrat-run/engine-protocol",
+      "x-substrat-delivery": {
+        "key": null,
+        "ttlMinutes": null,
+        "repeatSafe": true
+      }
+    },
+    "substrat-run.engine-protocol.send.protocol.instantiated": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/protocol.instantiated"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/protocol.instantiated/messages/protocol.instantiated.v1"
+        }
+      ],
+      "x-substrat-module": "@substrat-run/engine-protocol",
+      "x-substrat-delivery": {
+        "key": null,
+        "ttlMinutes": null,
+        "repeatSafe": true
+      }
+    },
+    "substrat-run.engine-protocol.send.protocol.response-recorded": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/protocol.response-recorded"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/protocol.response-recorded/messages/protocol.response-recorded.v1"
+        }
+      ],
+      "x-substrat-module": "@substrat-run/engine-protocol",
+      "x-substrat-delivery": {
+        "key": null,
+        "ttlMinutes": null,
+        "repeatSafe": true
+      }
+    },
+    "substrat-run.engine-protocol.send.protocol.signature-declined": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/protocol.signature-declined"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/protocol.signature-declined/messages/protocol.signature-declined.v1"
+        }
+      ],
+      "x-substrat-module": "@substrat-run/engine-protocol",
+      "x-substrat-delivery": {
+        "key": null,
+        "ttlMinutes": null,
+        "repeatSafe": true
+      }
+    },
+    "substrat-run.engine-protocol.send.protocol.signatures-cancelled": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/protocol.signatures-cancelled"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/protocol.signatures-cancelled/messages/protocol.signatures-cancelled.v1"
+        }
+      ],
+      "x-substrat-module": "@substrat-run/engine-protocol",
+      "x-substrat-delivery": {
+        "key": null,
+        "ttlMinutes": null,
+        "repeatSafe": true
+      }
+    },
+    "substrat-run.engine-protocol.send.protocol.signatures-requested": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/protocol.signatures-requested"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/protocol.signatures-requested/messages/protocol.signatures-requested.v1"
+        }
+      ],
+      "x-substrat-module": "@substrat-run/engine-protocol",
+      "x-substrat-delivery": {
+        "key": null,
+        "ttlMinutes": null,
+        "repeatSafe": true
+      }
+    },
+    "substrat-run.engine-protocol.send.protocol.signed": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/protocol.signed"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/protocol.signed/messages/protocol.signed.v1"
+        }
+      ],
+      "x-substrat-module": "@substrat-run/engine-protocol",
+      "x-substrat-delivery": {
+        "key": null,
+        "ttlMinutes": null,
+        "repeatSafe": true
+      }
+    },
+    "substrat-run.engine-protocol.send.protocol.voided": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/protocol.voided"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/protocol.voided/messages/protocol.voided.v1"
+        }
+      ],
+      "x-substrat-module": "@substrat-run/engine-protocol",
+      "x-substrat-delivery": {
+        "key": null,
+        "ttlMinutes": null,
+        "repeatSafe": true
+      }
+    }
+  },
+  "x-substrat-platform": {
+    "receiver": {
+      "attempts": 8,
+      "backoff": {
+        "initialMs": 1000,
+        "multiplier": 4,
+        "maxMs": 600000
+      },
+      "jitter": 0.2,
+      "ordered": false
+    },
+    "timing": {
+      "pauseAfterFailures": 5,
+      "pauseMs": 30000,
+      "maxPauseMs": 600000,
+      "slowDownMs": 5000,
+      "maxSlowDownMs": 3600000,
+      "deadLetterRetentionMs": 1209600000,
+      "deliveredRetentionMs": 86400000,
+      "heldRetentionMs": 604800000
+    },
+    "retries": "a 5xx, a 408, a timeout or a network error is retried; any other 4xx or a schema error fails at once; a 429 or Retry-After slows down",
+    "ttl": "a delivery not taken within its time to live goes to dead letter and is not resent"
+  }
+}

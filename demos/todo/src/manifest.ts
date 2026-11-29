@@ -82,6 +82,13 @@ const surface = manifestOperations(todoOperations, {
     'people:resolve': { description: 'Ask who a login is here, when they sign in to a plugin', holder: 'system' },
     'people:vouch': { description: 'Ask whether a person may see a list or an item, for a plugin', holder: 'system' },
   },
+  // #3488: one item's events travel in the order they happened (added, ticked, deleted) to any
+  // receiver that asks for order. Keyed on the item itself: `item-deleted` carries nothing else.
+  delivery: {
+    'todo.item-added': { key: 'entity' },
+    'todo.item-done-changed': { key: 'entity' },
+    'todo.item-deleted': { key: 'entity' },
+  },
   });
 
 export const todoManifest = moduleManifest.parse({

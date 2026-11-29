@@ -248,12 +248,13 @@ that an erasure reaches the lake's copy.
 | The same contract on the pure SQLite host, held by one shared suite | `ratified` K-74 | `built` | `packages/adapter-sqlite/src/delivery-broker.ts`, `packages/contract-tests/src/delivery-broker-suite.ts`. |
 | Broker to broker through the router, and request-reply pairing | `ratified` K-74 | `built` | |
 | Retries, a pause per receiver, dead letter kept 14 days, ordering per key | `ratified` K-74 | `built` | The dead-letter view shows content to the tenant's admin and none to staff. |
+| The sender's half: an ordering key, a time to live and repeat-safe, declared per emitted type | `ratified` K-74 | `partly` | Declared on `events.emits[].delivery` and carried by the handoff on both adapters (#3488): the key reaches `BrokerMessage.key`, a delivery past its time to live goes to dead letter and is not resent. `repeatSafe: false` travels with the message and shows in the dead-letter view, and changes nothing the broker does yet. No subscription declares its own receiver policy, so every receiver runs the platform's. |
 | A message keeps its trace; the broker counts exactly for the lake | `ratified` K-74 | `built` | |
 | Subject erasure reaches the broker's stored messages | `ratified` K-74 | `built` | |
 | The lake's payloads are sealed per subject on the way out | `ratified` K-74 (closes K-37's limit 6) | `switched` | `LAKE_PAYLOAD_SEAL`, off by default. Only an event's payload is sealed, and only when the event is classified as carrying personal data. The envelope stays readable: `subject_id`, the actor and the entity's id. A row shipped while the switch was off stays unsealed, so an erasure does not reach it. Open beside it: the directory's own shipping sends admin-log and access-log rows whole (#3481). |
 | The lake becomes a subscriber of the broker | `ratified` K-74 | `not built` | The control plane's drain still ships each scope's outbox. Tracked in #3472. |
 | The pending-intent caps stop being refusals; the drain kick stops being the delivery path; the pass is removed | `ratified` K-74 | `not built` | `MAX_PENDING_PLATFORM_REQUESTS` (32) and `MAX_PENDING_CONNECTOR_DISPATCHES` still refuse, and callers still route around them. Removed only once every tenant is switched. Tracked in #3473. |
-| The delivery rules appear in a generated AsyncAPI contract | `ratified` K-74 | `not built` | #3367. |
+| The delivery rules appear in a generated AsyncAPI contract | `ratified` K-74 | `partly` | Each vertical's `asyncapi.json` (`pnpm lint:asyncapi --check`, #3488): its channels, what it sends with the sender's declaration, what it receives, its exports, and the platform's receiver defaults. No payload schemas yet; the exported ones are in `model.json`. #3367. |
 
 **Replaces.** The control plane as the only drainer of every scope's messages. The
 `*/15` pass as the delivery path. The cap of 32 pending intents as a refusal. The lake drain

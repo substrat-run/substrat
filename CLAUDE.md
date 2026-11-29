@@ -637,7 +637,7 @@ generated while nothing re-emits it. So a generated file has all three of:
    the comment for a year and no gate, so a hand-edit to shipped SQL passed every check
    in the repo.
 
-The re-emit gates today: `lint:permissions`, `lint:model`, `lint:api`, `lint:client`,
+The re-emit gates today: `lint:permissions`, `lint:model`, `lint:api`, `lint:asyncapi` (`tools/asyncapi-emit.mts`, #3488: each vertical's `asyncapi.json`, the events its registered modules send and receive and the delivery policy each travels under — the sender's ordering key, time to live and repeat-safe, the platform's receiver defaults), `lint:client`,
 `lint:conformance`, `lint:migrations`, `lint:migration-ledger` (`tools/migration-ledger.mts`, #2365:
 each package's `MIGRATIONS.md`, the digest of every migration its own modules author as the
 kernel's `migrationSteps` computes it; its `--base <ref>` half refuses a row the base branch
@@ -904,7 +904,7 @@ cannot be re-emitted hermetically in CI, so it gets marks 1 and 2 plus a `GENERA
 stamp instead of mark 3 — `packages/model-providers/src/rate-card.generated.ts` (models.dev),
 `packages/model-providers/src/unit-rate-card.generated.ts` (LiteLLM, #3321),
 `packages/psl/src/data.generated.ts` (the public suffix list). And one accepted shape, not a
-category: a **JSON** artifact cannot carry a comment, so `model.json`, `openapi.json` and
+category: a **JSON** artifact cannot carry a comment, so `model.json`, `openapi.json`, `asyncapi.json` and
 `.claude/launch.json` have mark 3 only — their producer is named in the gate list above and
 in the tool that emits them — and `scripts/lake/outbox-stream-schema.generated.json`, which
 does carry the suffix, names its producer in `lint:generated-marks`'s `COMMENTLESS` list

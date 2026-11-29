@@ -1,0 +1,1495 @@
+{
+  "asyncapi": "3.0.0",
+  "info": {
+    "title": "@substrat-run/demo-ticket0 events",
+    "version": "0.1.0",
+    "description": "The events this vertical sends and receives, and the delivery policy each travels under (K-74). Delivery is effectively once inside the platform (a repeat is dropped by message id at every hop) and at least once toward the internet, with an Idempotency-Key the kernel sets."
+  },
+  "defaultContentType": "application/json",
+  "channels": {
+    "metering.meter-configured": {
+      "address": "metering.meter-configured",
+      "messages": {
+        "metering.meter-configured.v1": {
+          "name": "metering.meter-configured",
+          "contentType": "application/json",
+          "x-substrat-schema-version": 1
+        }
+      }
+    },
+    "metering.period-closed": {
+      "address": "metering.period-closed",
+      "messages": {
+        "metering.period-closed.v1": {
+          "name": "metering.period-closed",
+          "contentType": "application/json",
+          "x-substrat-schema-version": 1
+        }
+      }
+    },
+    "metering.usage-recorded": {
+      "address": "metering.usage-recorded",
+      "messages": {
+        "metering.usage-recorded.v1": {
+          "name": "metering.usage-recorded",
+          "contentType": "application/json",
+          "x-substrat-schema-version": 1
+        }
+      }
+    },
+    "ticket0.agent-offboarding-set": {
+      "address": "ticket0.agent-offboarding-set",
+      "messages": {
+        "ticket0.agent-offboarding-set.v1": {
+          "name": "ticket0.agent-offboarding-set",
+          "contentType": "application/json",
+          "x-substrat-schema-version": 1
+        }
+      }
+    },
+    "ticket0.agent-profile-set": {
+      "address": "ticket0.agent-profile-set",
+      "messages": {
+        "ticket0.agent-profile-set.v1": {
+          "name": "ticket0.agent-profile-set",
+          "contentType": "application/json",
+          "x-substrat-schema-version": 1
+        }
+      }
+    },
+    "ticket0.answer-recorded": {
+      "address": "ticket0.answer-recorded",
+      "messages": {
+        "ticket0.answer-recorded.v1": {
+          "name": "ticket0.answer-recorded",
+          "contentType": "application/json",
+          "x-substrat-schema-version": 1
+        }
+      }
+    },
+    "ticket0.assistant-failed": {
+      "address": "ticket0.assistant-failed",
+      "messages": {
+        "ticket0.assistant-failed.v2": {
+          "name": "ticket0.assistant-failed",
+          "contentType": "application/json",
+          "x-substrat-schema-version": 2
+        }
+      }
+    },
+    "ticket0.block-rule-added": {
+      "address": "ticket0.block-rule-added",
+      "messages": {
+        "ticket0.block-rule-added.v1": {
+          "name": "ticket0.block-rule-added",
+          "contentType": "application/json",
+          "x-substrat-schema-version": 1
+        }
+      }
+    },
+    "ticket0.block-rule-removed": {
+      "address": "ticket0.block-rule-removed",
+      "messages": {
+        "ticket0.block-rule-removed.v1": {
+          "name": "ticket0.block-rule-removed",
+          "contentType": "application/json",
+          "x-substrat-schema-version": 1
+        }
+      }
+    },
+    "ticket0.conversation-assigned": {
+      "address": "ticket0.conversation-assigned",
+      "messages": {
+        "ticket0.conversation-assigned.v1": {
+          "name": "ticket0.conversation-assigned",
+          "contentType": "application/json",
+          "x-substrat-schema-version": 1
+        }
+      }
+    },
+    "ticket0.conversation-closed": {
+      "address": "ticket0.conversation-closed",
+      "messages": {
+        "ticket0.conversation-closed.v1": {
+          "name": "ticket0.conversation-closed",
+          "contentType": "application/json",
+          "x-substrat-schema-version": 1
+        }
+      }
+    },
+    "ticket0.conversation-discarded": {
+      "address": "ticket0.conversation-discarded",
+      "messages": {
+        "ticket0.conversation-discarded.v1": {
+          "name": "ticket0.conversation-discarded",
+          "contentType": "application/json",
+          "x-substrat-schema-version": 1
+        }
+      }
+    },
+    "ticket0.conversation-followed": {
+      "address": "ticket0.conversation-followed",
+      "messages": {
+        "ticket0.conversation-followed.v1": {
+          "name": "ticket0.conversation-followed",
+          "contentType": "application/json",
+          "x-substrat-schema-version": 1
+        }
+      }
+    },
+    "ticket0.conversation-merged": {
+      "address": "ticket0.conversation-merged",
+      "messages": {
+        "ticket0.conversation-merged.v1": {
+          "name": "ticket0.conversation-merged",
+          "contentType": "application/json",
+          "x-substrat-schema-version": 1
+        }
+      }
+    },
+    "ticket0.conversation-priority-set": {
+      "address": "ticket0.conversation-priority-set",
+      "messages": {
+        "ticket0.conversation-priority-set.v1": {
+          "name": "ticket0.conversation-priority-set",
+          "contentType": "application/json",
+          "x-substrat-schema-version": 1
+        }
+      }
+    },
+    "ticket0.conversation-resolved": {
+      "address": "ticket0.conversation-resolved",
+      "messages": {
+        "ticket0.conversation-resolved.v1": {
+          "name": "ticket0.conversation-resolved",
+          "contentType": "application/json",
+          "x-substrat-schema-version": 1
+        }
+      }
+    },
+    "ticket0.conversation-restored": {
+      "address": "ticket0.conversation-restored",
+      "messages": {
+        "ticket0.conversation-restored.v1": {
+          "name": "ticket0.conversation-restored",
+          "contentType": "application/json",
+          "x-substrat-schema-version": 1
+        }
+      }
+    },
+    "ticket0.conversation-snoozed": {
+      "address": "ticket0.conversation-snoozed",
+      "messages": {
+        "ticket0.conversation-snoozed.v1": {
+          "name": "ticket0.conversation-snoozed",
+          "contentType": "application/json",
+          "x-substrat-schema-version": 1
+        }
+      }
+    },
+    "ticket0.conversation-suspended": {
+      "address": "ticket0.conversation-suspended",
+      "messages": {
+        "ticket0.conversation-suspended.v1": {
+          "name": "ticket0.conversation-suspended",
+          "contentType": "application/json",
+          "x-substrat-schema-version": 1
+        }
+      }
+    },
+    "ticket0.conversation-tagged": {
+      "address": "ticket0.conversation-tagged",
+      "messages": {
+        "ticket0.conversation-tagged.v1": {
+          "name": "ticket0.conversation-tagged",
+          "contentType": "application/json",
+          "x-substrat-schema-version": 1
+        }
+      }
+    },
+    "ticket0.conversation-unfollowed": {
+      "address": "ticket0.conversation-unfollowed",
+      "messages": {
+        "ticket0.conversation-unfollowed.v1": {
+          "name": "ticket0.conversation-unfollowed",
+          "contentType": "application/json",
+          "x-substrat-schema-version": 1
+        }
+      }
+    },
+    "ticket0.conversation-untagged": {
+      "address": "ticket0.conversation-untagged",
+      "messages": {
+        "ticket0.conversation-untagged.v1": {
+          "name": "ticket0.conversation-untagged",
+          "contentType": "application/json",
+          "x-substrat-schema-version": 1
+        }
+      }
+    },
+    "ticket0.conversation-woke": {
+      "address": "ticket0.conversation-woke",
+      "messages": {
+        "ticket0.conversation-woke.v1": {
+          "name": "ticket0.conversation-woke",
+          "contentType": "application/json",
+          "x-substrat-schema-version": 1
+        }
+      }
+    },
+    "ticket0.csat-submitted": {
+      "address": "ticket0.csat-submitted",
+      "messages": {
+        "ticket0.csat-submitted.v1": {
+          "name": "ticket0.csat-submitted",
+          "contentType": "application/json",
+          "x-substrat-schema-version": 1
+        }
+      }
+    },
+    "ticket0.desk-configured": {
+      "address": "ticket0.desk-configured",
+      "messages": {
+        "ticket0.desk-configured.v1": {
+          "name": "ticket0.desk-configured",
+          "contentType": "application/json",
+          "x-substrat-schema-version": 1
+        }
+      }
+    },
+    "ticket0.forward-requested": {
+      "address": "ticket0.forward-requested",
+      "messages": {
+        "ticket0.forward-requested.v1": {
+          "name": "ticket0.forward-requested",
+          "contentType": "application/json",
+          "x-substrat-schema-version": 1
+        }
+      }
+    },
+    "ticket0.human-requested": {
+      "address": "ticket0.human-requested",
+      "messages": {
+        "ticket0.human-requested.v1": {
+          "name": "ticket0.human-requested",
+          "contentType": "application/json",
+          "x-substrat-schema-version": 1
+        }
+      }
+    },
+    "ticket0.kb-ingest-failed": {
+      "address": "ticket0.kb-ingest-failed",
+      "messages": {
+        "ticket0.kb-ingest-failed.v2": {
+          "name": "ticket0.kb-ingest-failed",
+          "contentType": "application/json",
+          "x-substrat-schema-version": 2
+        }
+      }
+    },
+    "ticket0.kb-ingest-requested": {
+      "address": "ticket0.kb-ingest-requested",
+      "messages": {
+        "ticket0.kb-ingest-requested.v1": {
+          "name": "ticket0.kb-ingest-requested",
+          "contentType": "application/json",
+          "x-substrat-schema-version": 1
+        }
+      }
+    },
+    "ticket0.kb-refresh-hook-redeemed": {
+      "address": "ticket0.kb-refresh-hook-redeemed",
+      "messages": {
+        "ticket0.kb-refresh-hook-redeemed.v1": {
+          "name": "ticket0.kb-refresh-hook-redeemed",
+          "contentType": "application/json",
+          "x-substrat-schema-version": 1
+        }
+      }
+    },
+    "ticket0.kb-refresh-token-minted": {
+      "address": "ticket0.kb-refresh-token-minted",
+      "messages": {
+        "ticket0.kb-refresh-token-minted.v1": {
+          "name": "ticket0.kb-refresh-token-minted",
+          "contentType": "application/json",
+          "x-substrat-schema-version": 1
+        }
+      }
+    },
+    "ticket0.kb-refresh-token-revoked": {
+      "address": "ticket0.kb-refresh-token-revoked",
+      "messages": {
+        "ticket0.kb-refresh-token-revoked.v1": {
+          "name": "ticket0.kb-refresh-token-revoked",
+          "contentType": "application/json",
+          "x-substrat-schema-version": 1
+        }
+      }
+    },
+    "ticket0.kb-source-added": {
+      "address": "ticket0.kb-source-added",
+      "messages": {
+        "ticket0.kb-source-added.v1": {
+          "name": "ticket0.kb-source-added",
+          "contentType": "application/json",
+          "x-substrat-schema-version": 1
+        }
+      }
+    },
+    "ticket0.kb-source-ingested": {
+      "address": "ticket0.kb-source-ingested",
+      "messages": {
+        "ticket0.kb-source-ingested.v1": {
+          "name": "ticket0.kb-source-ingested",
+          "contentType": "application/json",
+          "x-substrat-schema-version": 1
+        }
+      }
+    },
+    "ticket0.message-delivered": {
+      "address": "ticket0.message-delivered",
+      "messages": {
+        "ticket0.message-delivered.v1": {
+          "name": "ticket0.message-delivered",
+          "contentType": "application/json",
+          "x-substrat-schema-version": 1
+        }
+      }
+    },
+    "ticket0.message-ingested": {
+      "address": "ticket0.message-ingested",
+      "messages": {
+        "ticket0.message-ingested.v1": {
+          "name": "ticket0.message-ingested",
+          "contentType": "application/json",
+          "x-substrat-schema-version": 1
+        }
+      }
+    },
+    "ticket0.note-posted": {
+      "address": "ticket0.note-posted",
+      "messages": {
+        "ticket0.note-posted.v1": {
+          "name": "ticket0.note-posted",
+          "contentType": "application/json",
+          "x-substrat-schema-version": 1
+        }
+      }
+    },
+    "ticket0.notification-read": {
+      "address": "ticket0.notification-read",
+      "messages": {
+        "ticket0.notification-read.v1": {
+          "name": "ticket0.notification-read",
+          "contentType": "application/json",
+          "x-substrat-schema-version": 1
+        }
+      }
+    },
+    "ticket0.participant-added": {
+      "address": "ticket0.participant-added",
+      "messages": {
+        "ticket0.participant-added.v1": {
+          "name": "ticket0.participant-added",
+          "contentType": "application/json",
+          "x-substrat-schema-version": 1
+        }
+      }
+    },
+    "ticket0.participant-removed": {
+      "address": "ticket0.participant-removed",
+      "messages": {
+        "ticket0.participant-removed.v1": {
+          "name": "ticket0.participant-removed",
+          "contentType": "application/json",
+          "x-substrat-schema-version": 1
+        }
+      }
+    },
+    "ticket0.reply-requested": {
+      "address": "ticket0.reply-requested",
+      "messages": {
+        "ticket0.reply-requested.v1": {
+          "name": "ticket0.reply-requested",
+          "contentType": "application/json",
+          "x-substrat-schema-version": 1
+        }
+      }
+    },
+    "ticket0.saved-reply-applied": {
+      "address": "ticket0.saved-reply-applied",
+      "messages": {
+        "ticket0.saved-reply-applied.v2": {
+          "name": "ticket0.saved-reply-applied",
+          "contentType": "application/json",
+          "x-substrat-schema-version": 2
+        }
+      }
+    },
+    "ticket0.saved-reply-created": {
+      "address": "ticket0.saved-reply-created",
+      "messages": {
+        "ticket0.saved-reply-created.v2": {
+          "name": "ticket0.saved-reply-created",
+          "contentType": "application/json",
+          "x-substrat-schema-version": 2
+        }
+      }
+    },
+    "ticket0.saved-reply-deleted": {
+      "address": "ticket0.saved-reply-deleted",
+      "messages": {
+        "ticket0.saved-reply-deleted.v2": {
+          "name": "ticket0.saved-reply-deleted",
+          "contentType": "application/json",
+          "x-substrat-schema-version": 2
+        }
+      }
+    },
+    "ticket0.saved-reply-folder-created": {
+      "address": "ticket0.saved-reply-folder-created",
+      "messages": {
+        "ticket0.saved-reply-folder-created.v1": {
+          "name": "ticket0.saved-reply-folder-created",
+          "contentType": "application/json",
+          "x-substrat-schema-version": 1
+        }
+      }
+    },
+    "ticket0.saved-reply-folder-deleted": {
+      "address": "ticket0.saved-reply-folder-deleted",
+      "messages": {
+        "ticket0.saved-reply-folder-deleted.v1": {
+          "name": "ticket0.saved-reply-folder-deleted",
+          "contentType": "application/json",
+          "x-substrat-schema-version": 1
+        }
+      }
+    },
+    "ticket0.saved-reply-folder-renamed": {
+      "address": "ticket0.saved-reply-folder-renamed",
+      "messages": {
+        "ticket0.saved-reply-folder-renamed.v1": {
+          "name": "ticket0.saved-reply-folder-renamed",
+          "contentType": "application/json",
+          "x-substrat-schema-version": 1
+        }
+      }
+    },
+    "ticket0.saved-reply-shared": {
+      "address": "ticket0.saved-reply-shared",
+      "messages": {
+        "ticket0.saved-reply-shared.v1": {
+          "name": "ticket0.saved-reply-shared",
+          "contentType": "application/json",
+          "x-substrat-schema-version": 1
+        }
+      }
+    },
+    "ticket0.saved-reply-updated": {
+      "address": "ticket0.saved-reply-updated",
+      "messages": {
+        "ticket0.saved-reply-updated.v2": {
+          "name": "ticket0.saved-reply-updated",
+          "contentType": "application/json",
+          "x-substrat-schema-version": 2
+        }
+      }
+    },
+    "ticket0.signup-confirmed": {
+      "address": "ticket0.signup-confirmed",
+      "messages": {
+        "ticket0.signup-confirmed.v1": {
+          "name": "ticket0.signup-confirmed",
+          "contentType": "application/json",
+          "x-substrat-schema-version": 1
+        }
+      }
+    },
+    "ticket0.signup-requested": {
+      "address": "ticket0.signup-requested",
+      "messages": {
+        "ticket0.signup-requested.v1": {
+          "name": "ticket0.signup-requested",
+          "contentType": "application/json",
+          "x-substrat-schema-version": 1
+        }
+      }
+    },
+    "ticket0.signup-unsubscribed": {
+      "address": "ticket0.signup-unsubscribed",
+      "messages": {
+        "ticket0.signup-unsubscribed.v1": {
+          "name": "ticket0.signup-unsubscribed",
+          "contentType": "application/json",
+          "x-substrat-schema-version": 1
+        }
+      }
+    },
+    "ticket0.verification-secret-rotated": {
+      "address": "ticket0.verification-secret-rotated",
+      "messages": {
+        "ticket0.verification-secret-rotated.v1": {
+          "name": "ticket0.verification-secret-rotated",
+          "contentType": "application/json",
+          "x-substrat-schema-version": 1
+        }
+      }
+    },
+    "ticket0.widget-session-started": {
+      "address": "ticket0.widget-session-started",
+      "messages": {
+        "ticket0.widget-session-started.v2": {
+          "name": "ticket0.widget-session-started",
+          "contentType": "application/json",
+          "x-substrat-schema-version": 2
+        }
+      }
+    }
+  },
+  "operations": {
+    "substrat-run.demo-ticket0.send.ticket0.agent-offboarding-set": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/ticket0.agent-offboarding-set"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/ticket0.agent-offboarding-set/messages/ticket0.agent-offboarding-set.v1"
+        }
+      ],
+      "x-substrat-module": "@substrat-run/demo-ticket0",
+      "x-substrat-delivery": {
+        "key": null,
+        "ttlMinutes": null,
+        "repeatSafe": true
+      }
+    },
+    "substrat-run.demo-ticket0.send.ticket0.agent-profile-set": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/ticket0.agent-profile-set"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/ticket0.agent-profile-set/messages/ticket0.agent-profile-set.v1"
+        }
+      ],
+      "x-substrat-module": "@substrat-run/demo-ticket0",
+      "x-substrat-delivery": {
+        "key": null,
+        "ttlMinutes": null,
+        "repeatSafe": true
+      }
+    },
+    "substrat-run.demo-ticket0.send.ticket0.answer-recorded": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/ticket0.answer-recorded"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/ticket0.answer-recorded/messages/ticket0.answer-recorded.v1"
+        }
+      ],
+      "x-substrat-module": "@substrat-run/demo-ticket0",
+      "x-substrat-delivery": {
+        "key": null,
+        "ttlMinutes": null,
+        "repeatSafe": true
+      }
+    },
+    "substrat-run.demo-ticket0.send.ticket0.assistant-failed": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/ticket0.assistant-failed"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/ticket0.assistant-failed/messages/ticket0.assistant-failed.v2"
+        }
+      ],
+      "x-substrat-module": "@substrat-run/demo-ticket0",
+      "x-substrat-delivery": {
+        "key": null,
+        "ttlMinutes": null,
+        "repeatSafe": true
+      }
+    },
+    "substrat-run.demo-ticket0.send.ticket0.block-rule-added": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/ticket0.block-rule-added"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/ticket0.block-rule-added/messages/ticket0.block-rule-added.v1"
+        }
+      ],
+      "x-substrat-module": "@substrat-run/demo-ticket0",
+      "x-substrat-delivery": {
+        "key": null,
+        "ttlMinutes": null,
+        "repeatSafe": true
+      }
+    },
+    "substrat-run.demo-ticket0.send.ticket0.block-rule-removed": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/ticket0.block-rule-removed"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/ticket0.block-rule-removed/messages/ticket0.block-rule-removed.v1"
+        }
+      ],
+      "x-substrat-module": "@substrat-run/demo-ticket0",
+      "x-substrat-delivery": {
+        "key": null,
+        "ttlMinutes": null,
+        "repeatSafe": true
+      }
+    },
+    "substrat-run.demo-ticket0.send.ticket0.conversation-assigned": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/ticket0.conversation-assigned"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/ticket0.conversation-assigned/messages/ticket0.conversation-assigned.v1"
+        }
+      ],
+      "x-substrat-module": "@substrat-run/demo-ticket0",
+      "x-substrat-delivery": {
+        "key": null,
+        "ttlMinutes": null,
+        "repeatSafe": true
+      }
+    },
+    "substrat-run.demo-ticket0.send.ticket0.conversation-closed": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/ticket0.conversation-closed"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/ticket0.conversation-closed/messages/ticket0.conversation-closed.v1"
+        }
+      ],
+      "x-substrat-module": "@substrat-run/demo-ticket0",
+      "x-substrat-delivery": {
+        "key": null,
+        "ttlMinutes": null,
+        "repeatSafe": true
+      }
+    },
+    "substrat-run.demo-ticket0.send.ticket0.conversation-discarded": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/ticket0.conversation-discarded"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/ticket0.conversation-discarded/messages/ticket0.conversation-discarded.v1"
+        }
+      ],
+      "x-substrat-module": "@substrat-run/demo-ticket0",
+      "x-substrat-delivery": {
+        "key": null,
+        "ttlMinutes": null,
+        "repeatSafe": true
+      }
+    },
+    "substrat-run.demo-ticket0.send.ticket0.conversation-followed": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/ticket0.conversation-followed"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/ticket0.conversation-followed/messages/ticket0.conversation-followed.v1"
+        }
+      ],
+      "x-substrat-module": "@substrat-run/demo-ticket0",
+      "x-substrat-delivery": {
+        "key": null,
+        "ttlMinutes": null,
+        "repeatSafe": true
+      }
+    },
+    "substrat-run.demo-ticket0.send.ticket0.conversation-merged": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/ticket0.conversation-merged"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/ticket0.conversation-merged/messages/ticket0.conversation-merged.v1"
+        }
+      ],
+      "x-substrat-module": "@substrat-run/demo-ticket0",
+      "x-substrat-delivery": {
+        "key": null,
+        "ttlMinutes": null,
+        "repeatSafe": true
+      }
+    },
+    "substrat-run.demo-ticket0.send.ticket0.conversation-priority-set": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/ticket0.conversation-priority-set"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/ticket0.conversation-priority-set/messages/ticket0.conversation-priority-set.v1"
+        }
+      ],
+      "x-substrat-module": "@substrat-run/demo-ticket0",
+      "x-substrat-delivery": {
+        "key": null,
+        "ttlMinutes": null,
+        "repeatSafe": true
+      }
+    },
+    "substrat-run.demo-ticket0.send.ticket0.conversation-resolved": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/ticket0.conversation-resolved"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/ticket0.conversation-resolved/messages/ticket0.conversation-resolved.v1"
+        }
+      ],
+      "x-substrat-module": "@substrat-run/demo-ticket0",
+      "x-substrat-delivery": {
+        "key": null,
+        "ttlMinutes": null,
+        "repeatSafe": true
+      }
+    },
+    "substrat-run.demo-ticket0.send.ticket0.conversation-restored": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/ticket0.conversation-restored"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/ticket0.conversation-restored/messages/ticket0.conversation-restored.v1"
+        }
+      ],
+      "x-substrat-module": "@substrat-run/demo-ticket0",
+      "x-substrat-delivery": {
+        "key": null,
+        "ttlMinutes": null,
+        "repeatSafe": true
+      }
+    },
+    "substrat-run.demo-ticket0.send.ticket0.conversation-snoozed": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/ticket0.conversation-snoozed"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/ticket0.conversation-snoozed/messages/ticket0.conversation-snoozed.v1"
+        }
+      ],
+      "x-substrat-module": "@substrat-run/demo-ticket0",
+      "x-substrat-delivery": {
+        "key": null,
+        "ttlMinutes": null,
+        "repeatSafe": true
+      }
+    },
+    "substrat-run.demo-ticket0.send.ticket0.conversation-suspended": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/ticket0.conversation-suspended"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/ticket0.conversation-suspended/messages/ticket0.conversation-suspended.v1"
+        }
+      ],
+      "x-substrat-module": "@substrat-run/demo-ticket0",
+      "x-substrat-delivery": {
+        "key": null,
+        "ttlMinutes": null,
+        "repeatSafe": true
+      }
+    },
+    "substrat-run.demo-ticket0.send.ticket0.conversation-tagged": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/ticket0.conversation-tagged"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/ticket0.conversation-tagged/messages/ticket0.conversation-tagged.v1"
+        }
+      ],
+      "x-substrat-module": "@substrat-run/demo-ticket0",
+      "x-substrat-delivery": {
+        "key": null,
+        "ttlMinutes": null,
+        "repeatSafe": true
+      }
+    },
+    "substrat-run.demo-ticket0.send.ticket0.conversation-unfollowed": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/ticket0.conversation-unfollowed"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/ticket0.conversation-unfollowed/messages/ticket0.conversation-unfollowed.v1"
+        }
+      ],
+      "x-substrat-module": "@substrat-run/demo-ticket0",
+      "x-substrat-delivery": {
+        "key": null,
+        "ttlMinutes": null,
+        "repeatSafe": true
+      }
+    },
+    "substrat-run.demo-ticket0.send.ticket0.conversation-untagged": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/ticket0.conversation-untagged"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/ticket0.conversation-untagged/messages/ticket0.conversation-untagged.v1"
+        }
+      ],
+      "x-substrat-module": "@substrat-run/demo-ticket0",
+      "x-substrat-delivery": {
+        "key": null,
+        "ttlMinutes": null,
+        "repeatSafe": true
+      }
+    },
+    "substrat-run.demo-ticket0.send.ticket0.conversation-woke": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/ticket0.conversation-woke"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/ticket0.conversation-woke/messages/ticket0.conversation-woke.v1"
+        }
+      ],
+      "x-substrat-module": "@substrat-run/demo-ticket0",
+      "x-substrat-delivery": {
+        "key": null,
+        "ttlMinutes": null,
+        "repeatSafe": true
+      }
+    },
+    "substrat-run.demo-ticket0.send.ticket0.csat-submitted": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/ticket0.csat-submitted"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/ticket0.csat-submitted/messages/ticket0.csat-submitted.v1"
+        }
+      ],
+      "x-substrat-module": "@substrat-run/demo-ticket0",
+      "x-substrat-delivery": {
+        "key": null,
+        "ttlMinutes": null,
+        "repeatSafe": true
+      }
+    },
+    "substrat-run.demo-ticket0.send.ticket0.desk-configured": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/ticket0.desk-configured"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/ticket0.desk-configured/messages/ticket0.desk-configured.v1"
+        }
+      ],
+      "x-substrat-module": "@substrat-run/demo-ticket0",
+      "x-substrat-delivery": {
+        "key": null,
+        "ttlMinutes": null,
+        "repeatSafe": true
+      }
+    },
+    "substrat-run.demo-ticket0.send.ticket0.forward-requested": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/ticket0.forward-requested"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/ticket0.forward-requested/messages/ticket0.forward-requested.v1"
+        }
+      ],
+      "x-substrat-module": "@substrat-run/demo-ticket0",
+      "x-substrat-delivery": {
+        "key": null,
+        "ttlMinutes": null,
+        "repeatSafe": true
+      }
+    },
+    "substrat-run.demo-ticket0.send.ticket0.human-requested": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/ticket0.human-requested"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/ticket0.human-requested/messages/ticket0.human-requested.v1"
+        }
+      ],
+      "x-substrat-module": "@substrat-run/demo-ticket0",
+      "x-substrat-delivery": {
+        "key": null,
+        "ttlMinutes": null,
+        "repeatSafe": true
+      }
+    },
+    "substrat-run.demo-ticket0.send.ticket0.kb-ingest-failed": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/ticket0.kb-ingest-failed"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/ticket0.kb-ingest-failed/messages/ticket0.kb-ingest-failed.v2"
+        }
+      ],
+      "x-substrat-module": "@substrat-run/demo-ticket0",
+      "x-substrat-delivery": {
+        "key": null,
+        "ttlMinutes": null,
+        "repeatSafe": true
+      }
+    },
+    "substrat-run.demo-ticket0.send.ticket0.kb-ingest-requested": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/ticket0.kb-ingest-requested"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/ticket0.kb-ingest-requested/messages/ticket0.kb-ingest-requested.v1"
+        }
+      ],
+      "x-substrat-module": "@substrat-run/demo-ticket0",
+      "x-substrat-delivery": {
+        "key": null,
+        "ttlMinutes": null,
+        "repeatSafe": true
+      }
+    },
+    "substrat-run.demo-ticket0.send.ticket0.kb-refresh-hook-redeemed": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/ticket0.kb-refresh-hook-redeemed"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/ticket0.kb-refresh-hook-redeemed/messages/ticket0.kb-refresh-hook-redeemed.v1"
+        }
+      ],
+      "x-substrat-module": "@substrat-run/demo-ticket0",
+      "x-substrat-delivery": {
+        "key": null,
+        "ttlMinutes": null,
+        "repeatSafe": true
+      }
+    },
+    "substrat-run.demo-ticket0.send.ticket0.kb-refresh-token-minted": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/ticket0.kb-refresh-token-minted"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/ticket0.kb-refresh-token-minted/messages/ticket0.kb-refresh-token-minted.v1"
+        }
+      ],
+      "x-substrat-module": "@substrat-run/demo-ticket0",
+      "x-substrat-delivery": {
+        "key": null,
+        "ttlMinutes": null,
+        "repeatSafe": true
+      }
+    },
+    "substrat-run.demo-ticket0.send.ticket0.kb-refresh-token-revoked": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/ticket0.kb-refresh-token-revoked"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/ticket0.kb-refresh-token-revoked/messages/ticket0.kb-refresh-token-revoked.v1"
+        }
+      ],
+      "x-substrat-module": "@substrat-run/demo-ticket0",
+      "x-substrat-delivery": {
+        "key": null,
+        "ttlMinutes": null,
+        "repeatSafe": true
+      }
+    },
+    "substrat-run.demo-ticket0.send.ticket0.kb-source-added": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/ticket0.kb-source-added"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/ticket0.kb-source-added/messages/ticket0.kb-source-added.v1"
+        }
+      ],
+      "x-substrat-module": "@substrat-run/demo-ticket0",
+      "x-substrat-delivery": {
+        "key": null,
+        "ttlMinutes": null,
+        "repeatSafe": true
+      }
+    },
+    "substrat-run.demo-ticket0.send.ticket0.kb-source-ingested": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/ticket0.kb-source-ingested"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/ticket0.kb-source-ingested/messages/ticket0.kb-source-ingested.v1"
+        }
+      ],
+      "x-substrat-module": "@substrat-run/demo-ticket0",
+      "x-substrat-delivery": {
+        "key": null,
+        "ttlMinutes": null,
+        "repeatSafe": true
+      }
+    },
+    "substrat-run.demo-ticket0.send.ticket0.message-delivered": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/ticket0.message-delivered"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/ticket0.message-delivered/messages/ticket0.message-delivered.v1"
+        }
+      ],
+      "x-substrat-module": "@substrat-run/demo-ticket0",
+      "x-substrat-delivery": {
+        "key": null,
+        "ttlMinutes": null,
+        "repeatSafe": true
+      }
+    },
+    "substrat-run.demo-ticket0.send.ticket0.message-ingested": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/ticket0.message-ingested"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/ticket0.message-ingested/messages/ticket0.message-ingested.v1"
+        }
+      ],
+      "x-substrat-module": "@substrat-run/demo-ticket0",
+      "x-substrat-delivery": {
+        "key": null,
+        "ttlMinutes": null,
+        "repeatSafe": true
+      }
+    },
+    "substrat-run.demo-ticket0.send.ticket0.note-posted": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/ticket0.note-posted"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/ticket0.note-posted/messages/ticket0.note-posted.v1"
+        }
+      ],
+      "x-substrat-module": "@substrat-run/demo-ticket0",
+      "x-substrat-delivery": {
+        "key": null,
+        "ttlMinutes": null,
+        "repeatSafe": true
+      }
+    },
+    "substrat-run.demo-ticket0.send.ticket0.notification-read": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/ticket0.notification-read"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/ticket0.notification-read/messages/ticket0.notification-read.v1"
+        }
+      ],
+      "x-substrat-module": "@substrat-run/demo-ticket0",
+      "x-substrat-delivery": {
+        "key": null,
+        "ttlMinutes": null,
+        "repeatSafe": true
+      }
+    },
+    "substrat-run.demo-ticket0.send.ticket0.participant-added": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/ticket0.participant-added"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/ticket0.participant-added/messages/ticket0.participant-added.v1"
+        }
+      ],
+      "x-substrat-module": "@substrat-run/demo-ticket0",
+      "x-substrat-delivery": {
+        "key": null,
+        "ttlMinutes": null,
+        "repeatSafe": true
+      }
+    },
+    "substrat-run.demo-ticket0.send.ticket0.participant-removed": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/ticket0.participant-removed"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/ticket0.participant-removed/messages/ticket0.participant-removed.v1"
+        }
+      ],
+      "x-substrat-module": "@substrat-run/demo-ticket0",
+      "x-substrat-delivery": {
+        "key": null,
+        "ttlMinutes": null,
+        "repeatSafe": true
+      }
+    },
+    "substrat-run.demo-ticket0.send.ticket0.reply-requested": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/ticket0.reply-requested"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/ticket0.reply-requested/messages/ticket0.reply-requested.v1"
+        }
+      ],
+      "x-substrat-module": "@substrat-run/demo-ticket0",
+      "x-substrat-delivery": {
+        "key": null,
+        "ttlMinutes": null,
+        "repeatSafe": true
+      }
+    },
+    "substrat-run.demo-ticket0.send.ticket0.saved-reply-applied": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/ticket0.saved-reply-applied"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/ticket0.saved-reply-applied/messages/ticket0.saved-reply-applied.v2"
+        }
+      ],
+      "x-substrat-module": "@substrat-run/demo-ticket0",
+      "x-substrat-delivery": {
+        "key": null,
+        "ttlMinutes": null,
+        "repeatSafe": true
+      }
+    },
+    "substrat-run.demo-ticket0.send.ticket0.saved-reply-created": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/ticket0.saved-reply-created"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/ticket0.saved-reply-created/messages/ticket0.saved-reply-created.v2"
+        }
+      ],
+      "x-substrat-module": "@substrat-run/demo-ticket0",
+      "x-substrat-delivery": {
+        "key": null,
+        "ttlMinutes": null,
+        "repeatSafe": true
+      }
+    },
+    "substrat-run.demo-ticket0.send.ticket0.saved-reply-deleted": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/ticket0.saved-reply-deleted"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/ticket0.saved-reply-deleted/messages/ticket0.saved-reply-deleted.v2"
+        }
+      ],
+      "x-substrat-module": "@substrat-run/demo-ticket0",
+      "x-substrat-delivery": {
+        "key": null,
+        "ttlMinutes": null,
+        "repeatSafe": true
+      }
+    },
+    "substrat-run.demo-ticket0.send.ticket0.saved-reply-folder-created": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/ticket0.saved-reply-folder-created"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/ticket0.saved-reply-folder-created/messages/ticket0.saved-reply-folder-created.v1"
+        }
+      ],
+      "x-substrat-module": "@substrat-run/demo-ticket0",
+      "x-substrat-delivery": {
+        "key": null,
+        "ttlMinutes": null,
+        "repeatSafe": true
+      }
+    },
+    "substrat-run.demo-ticket0.send.ticket0.saved-reply-folder-deleted": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/ticket0.saved-reply-folder-deleted"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/ticket0.saved-reply-folder-deleted/messages/ticket0.saved-reply-folder-deleted.v1"
+        }
+      ],
+      "x-substrat-module": "@substrat-run/demo-ticket0",
+      "x-substrat-delivery": {
+        "key": null,
+        "ttlMinutes": null,
+        "repeatSafe": true
+      }
+    },
+    "substrat-run.demo-ticket0.send.ticket0.saved-reply-folder-renamed": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/ticket0.saved-reply-folder-renamed"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/ticket0.saved-reply-folder-renamed/messages/ticket0.saved-reply-folder-renamed.v1"
+        }
+      ],
+      "x-substrat-module": "@substrat-run/demo-ticket0",
+      "x-substrat-delivery": {
+        "key": null,
+        "ttlMinutes": null,
+        "repeatSafe": true
+      }
+    },
+    "substrat-run.demo-ticket0.send.ticket0.saved-reply-shared": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/ticket0.saved-reply-shared"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/ticket0.saved-reply-shared/messages/ticket0.saved-reply-shared.v1"
+        }
+      ],
+      "x-substrat-module": "@substrat-run/demo-ticket0",
+      "x-substrat-delivery": {
+        "key": null,
+        "ttlMinutes": null,
+        "repeatSafe": true
+      }
+    },
+    "substrat-run.demo-ticket0.send.ticket0.saved-reply-updated": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/ticket0.saved-reply-updated"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/ticket0.saved-reply-updated/messages/ticket0.saved-reply-updated.v2"
+        }
+      ],
+      "x-substrat-module": "@substrat-run/demo-ticket0",
+      "x-substrat-delivery": {
+        "key": null,
+        "ttlMinutes": null,
+        "repeatSafe": true
+      }
+    },
+    "substrat-run.demo-ticket0.send.ticket0.signup-confirmed": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/ticket0.signup-confirmed"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/ticket0.signup-confirmed/messages/ticket0.signup-confirmed.v1"
+        }
+      ],
+      "x-substrat-module": "@substrat-run/demo-ticket0",
+      "x-substrat-delivery": {
+        "key": null,
+        "ttlMinutes": null,
+        "repeatSafe": true
+      }
+    },
+    "substrat-run.demo-ticket0.send.ticket0.signup-requested": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/ticket0.signup-requested"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/ticket0.signup-requested/messages/ticket0.signup-requested.v1"
+        }
+      ],
+      "x-substrat-module": "@substrat-run/demo-ticket0",
+      "x-substrat-delivery": {
+        "key": null,
+        "ttlMinutes": null,
+        "repeatSafe": true
+      }
+    },
+    "substrat-run.demo-ticket0.send.ticket0.signup-unsubscribed": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/ticket0.signup-unsubscribed"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/ticket0.signup-unsubscribed/messages/ticket0.signup-unsubscribed.v1"
+        }
+      ],
+      "x-substrat-module": "@substrat-run/demo-ticket0",
+      "x-substrat-delivery": {
+        "key": null,
+        "ttlMinutes": null,
+        "repeatSafe": true
+      }
+    },
+    "substrat-run.demo-ticket0.send.ticket0.verification-secret-rotated": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/ticket0.verification-secret-rotated"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/ticket0.verification-secret-rotated/messages/ticket0.verification-secret-rotated.v1"
+        }
+      ],
+      "x-substrat-module": "@substrat-run/demo-ticket0",
+      "x-substrat-delivery": {
+        "key": null,
+        "ttlMinutes": null,
+        "repeatSafe": true
+      }
+    },
+    "substrat-run.demo-ticket0.send.ticket0.widget-session-started": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/ticket0.widget-session-started"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/ticket0.widget-session-started/messages/ticket0.widget-session-started.v2"
+        }
+      ],
+      "x-substrat-module": "@substrat-run/demo-ticket0",
+      "x-substrat-delivery": {
+        "key": null,
+        "ttlMinutes": null,
+        "repeatSafe": true
+      }
+    },
+    "substrat-run.engine-metering.send.metering.meter-configured": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/metering.meter-configured"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/metering.meter-configured/messages/metering.meter-configured.v1"
+        }
+      ],
+      "x-substrat-module": "@substrat-run/engine-metering",
+      "x-substrat-delivery": {
+        "key": null,
+        "ttlMinutes": null,
+        "repeatSafe": true
+      }
+    },
+    "substrat-run.engine-metering.send.metering.period-closed": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/metering.period-closed"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/metering.period-closed/messages/metering.period-closed.v1"
+        }
+      ],
+      "x-substrat-module": "@substrat-run/engine-metering",
+      "x-substrat-delivery": {
+        "key": null,
+        "ttlMinutes": null,
+        "repeatSafe": true
+      }
+    },
+    "substrat-run.engine-metering.send.metering.usage-recorded": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/metering.usage-recorded"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/metering.usage-recorded/messages/metering.usage-recorded.v1"
+        }
+      ],
+      "x-substrat-module": "@substrat-run/engine-metering",
+      "x-substrat-delivery": {
+        "key": null,
+        "ttlMinutes": null,
+        "repeatSafe": true
+      }
+    }
+  },
+  "x-substrat-platform": {
+    "receiver": {
+      "attempts": 8,
+      "backoff": {
+        "initialMs": 1000,
+        "multiplier": 4,
+        "maxMs": 600000
+      },
+      "jitter": 0.2,
+      "ordered": false
+    },
+    "timing": {
+      "pauseAfterFailures": 5,
+      "pauseMs": 30000,
+      "maxPauseMs": 600000,
+      "slowDownMs": 5000,
+      "maxSlowDownMs": 3600000,
+      "deadLetterRetentionMs": 1209600000,
+      "deliveredRetentionMs": 86400000,
+      "heldRetentionMs": 604800000
+    },
+    "retries": "a 5xx, a 408, a timeout or a network error is retried; any other 4xx or a schema error fails at once; a 429 or Retry-After slows down",
+    "ttl": "a delivery not taken within its time to live goes to dead letter and is not resent"
+  }
+}

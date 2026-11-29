@@ -40,6 +40,7 @@ import {
 } from './model.js';
 import type { McpImage } from './mcp-image.js';
 import { acceptsNull, baseDefOf } from './zod-read.js';
+import { senderDelivery, type SenderDelivery } from './manifest.js';
 
 // ---------------------------------------------------------------------------
 // Reading an operation's own declarations back off itself.
@@ -2774,6 +2775,66 @@ export function eventsEmittedBy(
 }
 
 /**
+ * The sender's delivery declarations (#3488, K-74), merged into `manifest.events.emits`: each emitted
+ * type the map names carries its `delivery`. `manifestOperations(ops, { …, delivery })` calls it.
+ *
+ * ```ts
+ * delivery: { 'shop.order-paid': { key: { field: 'orderId' }, ttl: { minutes: 60 } } },
+ * ```
+ *
+ * Held at declaration, so a typo is an error at module load rather than an unordered lane:
+ * - a type no operation emits is refused;
+ * - a `{ field }` key must be in the payload of EVERY operation emitting the type, or some of its
+ *   messages would carry no key and slip their lane;
+ * - a `{ field }` key must not be the event's `subjectId`: the key is kept beside the message,
+ *   where no erasure rewrites it, so it must be an id rather than a person.
+ */
+export function deliveryDeclaredBy(
+  operations: Readonly<Record<string, object>>,
+  delivery: Readonly<Record<string, SenderDelivery>>,
+): { type: string; schemaVersion: number; delivery?: SenderDelivery }[] {
+  const emitters = new Map<string, { name: string; payload: readonly string[]; subjectId?: string }[]>();
+  for (const [name, op] of Object.entries(operations)) {
+    const emits = (op as { emits?: { type?: unknown; payload?: readonly string[]; subjectId?: unknown } }).emits;
+    if (typeof emits?.type !== 'string') continue;
+    const list = emitters.get(emits.type) ?? [];
+    list.push({
+      name,
+      payload: emits.payload ?? [],
+      ...(typeof emits.subjectId === 'string' ? { subjectId: emits.subjectId } : {}),
+    });
+    emitters.set(emits.type, list);
+  }
+  for (const [type, declared] of Object.entries(delivery)) {
+    const parsed = senderDelivery.parse(declared);
+    const ops = emitters.get(type);
+    if (!ops) {
+      throw new Error(`deliveryDeclaredBy: '${type}' declares delivery but no operation emits it`);
+    }
+    const key = parsed.key;
+    if (key === undefined || key === 'entity') continue;
+    const missing = ops.filter((o) => !o.payload.includes(key.field)).map((o) => o.name);
+    if (missing.length) {
+      throw new Error(
+        `deliveryDeclaredBy: '${type}' is keyed on '${key.field}', which ${missing.join(', ')} ` +
+          `${missing.length === 1 ? 'does' : 'do'} not carry in its payload — every message of a keyed type needs its key`,
+      );
+    }
+    const subject = ops.find((o) => o.subjectId === key.field);
+    if (subject) {
+      throw new Error(
+        `deliveryDeclaredBy: '${type}' is keyed on '${key.field}', the subject of ${subject.name} — ` +
+          'a key is kept where no erasure rewrites it, so key on an id instead',
+      );
+    }
+  }
+  return eventsEmittedBy(operations).map((e) => {
+    const d = delivery[e.type];
+    return d === undefined ? e : { ...e, delivery: senderDelivery.parse(d) };
+  });
+}
+
+/**
  * The event types an operation set lets other verticals receive, for
  * `manifest.events.exports` (#1705) — derived from the same `emits` declarations
  * `eventsEmittedBy` reads, so an export and the event it names cannot describe
@@ -3206,11 +3267,13 @@ export function manifestOperations<const Ops extends Record<string, object>>(
     readonly checksDeclaredElsewhere?: Readonly<Record<string, string>>;
     /** Event types this module consumes — not derivable from its own operations. */
     readonly consumes?: readonly { readonly type: string; readonly schemaVersion: number }[];
+    /** #3488: the sender's delivery declaration per emitted type (`deliveryDeclaredBy`). */
+    readonly delivery?: Readonly<Record<string, SenderDelivery>>;
   },
 ): {
   permissions: { key: string; description: string; holder?: 'system' }[];
   events: {
-    emits: { type: string; schemaVersion: number }[];
+    emits: { type: string; schemaVersion: number; delivery?: SenderDelivery }[];
     consumes: { type: string; schemaVersion: number }[];
   };
 } {
@@ -3259,7 +3322,7 @@ export function manifestOperations<const Ops extends Record<string, object>>(
         return typeof d === 'string' ? { key, description: d } : { key, description: d.description, holder: d.holder };
       }),
     events: {
-      emits: eventsEmittedBy(operations),
+      emits: spec.delivery ? deliveryDeclaredBy(operations, spec.delivery) : eventsEmittedBy(operations),
       consumes: [...(spec.consumes ?? [])].sort((a, b) => a.type.localeCompare(b.type)),
     },
   };

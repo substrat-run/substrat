@@ -315,6 +315,8 @@ export const INDEX_VALUE_EXPORTS = [
   // #2762: the transition-note helpers, which both adapters build `ctx.noteTransition` and the
   // `onEmitted` report's `transitions` from.
   'TRANSITION_REPORT_CAP',
+  // #3488: the error a delivery is dead-lettered with once its sender's time to live ends.
+  'TTL_PASSED',
   'UNCHECKED_OPERATION_FINDING',
   'UNCHECKED_OPERATION_TEMPLATE',
   // The sweep's cap on unreadable directory rows named per pass, which the control plane's
@@ -1007,6 +1009,8 @@ export const INDEX_VALUE_EXPORTS = [
   // #3108: a vertical's sample world, seated alike by the dev server and a seeded preview.
   'seatWorld',
   'seatWorldWith',
+  // #3488: the sender's delivery declarations by type, as a scope's handoff reads them.
+  'senderDeliveryOf',
   'servedFromRow',
   'servesAsFrom',
   'servesNowParams',

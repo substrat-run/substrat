@@ -44,6 +44,7 @@
     "test:export-schemas": "tsx --test tools/export-schema-diff.test.mts",
     "lint:changeset-bump": "tsx tools/changeset-bump.mts",
     "lint:api": "tsx tools/api-diff.mts",
+    "lint:asyncapi": "tsx tools/asyncapi-emit.mts",
     "lint:client": "tsx tools/client-emit.mts",
     "lint:migrations": "pnpm -r --if-present --filter='!./.builder/projects/**' run emit:migrations",
     "lint:playbook": "tsx tools/playbook-sync.mts",

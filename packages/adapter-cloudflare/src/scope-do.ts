@@ -544,7 +544,7 @@ import {
   type HandoffState,
 } from './delivery-handoff.js';
 import { registerPlatformDeliveryBroker } from './delivery-broker-platform.js';
-import { advanceMarks, brokerName, handoffQueries, messagesOf } from '@substrat-run/kernel';
+import { advanceMarks, brokerName, handoffQueries, messagesOf, senderDeliveryOf } from '@substrat-run/kernel';
 import {
   DELIVERY_HANDOFF_ENV,
   intentStateOf,
@@ -1753,6 +1753,9 @@ export function defineScopeDO(
   // At definition, not at construction: a worker whose module list drifted fails at its first
   // import, rather than at the first scope it wakes.
   for (const registration of modules) assertModuleDeclared(options.permissions, registration.manifest.id);
+  // #3488: the sender's delivery declarations by type, which every handoff reads. Two modules
+  // declaring one type differently fail here, at the worker's first import.
+  const senders = senderDeliveryOf(modules.map((m) => m.manifest));
   // A5 (#3471): the broker the platform's supplied class forwards to is this kernel's.
   registerPlatformDeliveryBroker();
   // What the declared surface reserves holds in every instance too, whatever registers under its ids.
@@ -4402,7 +4405,7 @@ export function defineScopeDO(
         for (let round = 0; round < HANDOFF_ROUNDS; round++) {
           inFlight = null;
           const sent = handoffQueries(marks).flatMap((q) =>
-            messagesOf(q.kind, this.sql.exec(q.sql, ...q.params).toArray() as Record<string, unknown>[], ids, commit),
+            messagesOf(q.kind, this.sql.exec(q.sql, ...q.params).toArray() as Record<string, unknown>[], ids, commit, senders),
           );
           if (sent.length === 0) {
             // A5: a window's start the broker has not acknowledged goes on its own.

@@ -13,6 +13,7 @@ import {
   contractTestBareOps,
   createRelayTestNetwork,
   deliveryBrokerContractSuite,
+  orderedSenderMod,
   RELAY_RECEIVER,
   RELAY_SENDER,
   RELAY_UNBROKERED,
@@ -42,8 +43,9 @@ deliveryBrokerContractSuite('adapter-sqlite', async () => {
       b = new InProcessDeliveryBroker({
         // On a file, so the suite can read what it stores off its own tables (`stored`).
         file: join(dir, `broker-${tenant}.sqlite`),
-        // Every retry due at once: the suite runs passes back to back, on no clock of its own.
-        policy: { backoff: { initialMs: 0 }, jitter: 0 },
+        // Every retry due at once: the suite runs passes back to back, on no clock of its own. In
+        // order per the sender's key (#3488).
+        policy: { backoff: { initialMs: 0 }, jitter: 0, ordered: true },
         receiver: {
           async deliver(m) {
             if (failures > 0) {
@@ -88,6 +90,7 @@ deliveryBrokerContractSuite('adapter-sqlite', async () => {
     // #3484: the erasure cases probe the subject's key, which a host seals under its SecretBox.
     secretBox: webCryptoSecretBox('k', new Uint8Array(32).fill(5)),
   });
+  host.registerModule(orderedSenderMod);
   return {
     host,
     received: () => received,

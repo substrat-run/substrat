@@ -84,6 +84,7 @@ import {
   projectedConnectionGrant,
   projectedConnectionKey,
   moduleManifest,
+  type ModuleManifest,
   createOrgInput,
   promotionAcknowledgement,
   bindAcknowledgement,
@@ -1043,7 +1044,15 @@ import {
   type DirectoryObjects,
 } from '@substrat-run/kernel';
 import { canonicalInstant } from '@substrat-run/kernel';
-import { advanceMarks, handoffQueries, messagesOf, type DeliveryBroker, type HandoffMarks } from '@substrat-run/kernel';
+import {
+  advanceMarks,
+  handoffQueries,
+  messagesOf,
+  senderDeliveryOf,
+  type DeliveryBroker,
+  type HandoffMarks,
+  type SenderDeliveryIndex,
+} from '@substrat-run/kernel';
 import {
   intentStateOf,
   intentStateQuery,
@@ -3757,6 +3766,8 @@ export class SqliteScopeHost implements ScopeHost {
       throw new Error(`module already registered: ${manifest.id}`);
     }
     assertModuleDeclared(this.permissions, manifest.id); // #2430
+    // #3488: the sender's delivery declarations, refused before anything is kept when two disagree.
+    const senders = senderDeliveryOf([...this.senderManifests, manifest]);
     // #1835: the operations are the binder's own value, or the maps beside the handlers are a
     // copy nothing bound to them.
     assertBoundOperations(manifest.id, registration.operations);
@@ -3870,6 +3881,8 @@ export class SqliteScopeHost implements ScopeHost {
     // #1705: validated whole and kept only if it passes, so a refused module leaves nothing.
     this.crossVertical.register(manifest, registration.imports);
     this.peerUnion = undefined; // #2263: the next check reads the new module set's declarations
+    this.senderManifests.push(manifest);
+    this.senders = senders;
     this.modules.set(manifest.id, {
       id: manifest.id,
       // The order the kernel writes once (#1677): authored, then search, then list indexes.
@@ -6330,6 +6343,9 @@ export class SqliteScopeHost implements ScopeHost {
     return (this.peerUnion ??= collectPeers(this.modules.values()));
   }
   private peerUnion: PeerDeclarations | undefined;
+  /** #3488: the registered manifests' sender declarations by type, which every handoff reads. */
+  private senders: SenderDeliveryIndex = new Map();
+  private readonly senderManifests: ModuleManifest[] = [];
 
   /**
    * The peer door (#1706) — mirror of the connection, system and capability doors. The caller is
@@ -8607,7 +8623,7 @@ export class SqliteScopeHost implements ScopeHost {
       // A backlog larger than one batch follows in the next round; bounded, so a commit never spins.
       for (let round = 0; round < 20; round++) {
         const sent = handoffQueries(marks).flatMap((q) =>
-          messagesOf(q.kind, rt.db.prepare(q.sql).all(...q.params) as Record<string, unknown>[], ids, commit),
+          messagesOf(q.kind, rt.db.prepare(q.sql).all(...q.params) as Record<string, unknown>[], ids, commit, this.senders),
         );
         if (sent.length === 0) {
           // A5: a window's start the broker has not acknowledged goes on its own.

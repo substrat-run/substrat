@@ -1,0 +1,199 @@
+{
+  "asyncapi": "3.0.0",
+  "info": {
+    "title": "@substrat-run/demo-manyfold events",
+    "version": "0.0.1",
+    "description": "The events this vertical sends and receives, and the delivery policy each travels under (K-74). Delivery is effectively once inside the platform (a repeat is dropped by message id at every hop) and at least once toward the internet, with an Idempotency-Key the kernel sets."
+  },
+  "defaultContentType": "application/json",
+  "channels": {
+    "content.approved": {
+      "address": "content.approved",
+      "messages": {
+        "content.approved.v1": {
+          "name": "content.approved",
+          "contentType": "application/json",
+          "x-substrat-schema-version": 1
+        }
+      }
+    },
+    "content.archived": {
+      "address": "content.archived",
+      "messages": {
+        "content.archived.v1": {
+          "name": "content.archived",
+          "contentType": "application/json",
+          "x-substrat-schema-version": 1
+        }
+      }
+    },
+    "content.published": {
+      "address": "content.published",
+      "messages": {
+        "content.published.v1": {
+          "name": "content.published",
+          "contentType": "application/json",
+          "x-substrat-schema-version": 1
+        }
+      }
+    },
+    "content.rejected": {
+      "address": "content.rejected",
+      "messages": {
+        "content.rejected.v1": {
+          "name": "content.rejected",
+          "contentType": "application/json",
+          "x-substrat-schema-version": 1
+        }
+      }
+    },
+    "content.submitted": {
+      "address": "content.submitted",
+      "messages": {
+        "content.submitted.v1": {
+          "name": "content.submitted",
+          "contentType": "application/json",
+          "x-substrat-schema-version": 1
+        }
+      }
+    },
+    "content.unpublished": {
+      "address": "content.unpublished",
+      "messages": {
+        "content.unpublished.v1": {
+          "name": "content.unpublished",
+          "contentType": "application/json",
+          "x-substrat-schema-version": 1
+        }
+      }
+    }
+  },
+  "operations": {
+    "substrat-run.demo-manyfold.send.content.approved": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/content.approved"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/content.approved/messages/content.approved.v1"
+        }
+      ],
+      "x-substrat-module": "@substrat-run/demo-manyfold",
+      "x-substrat-delivery": {
+        "key": null,
+        "ttlMinutes": null,
+        "repeatSafe": true
+      }
+    },
+    "substrat-run.demo-manyfold.send.content.archived": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/content.archived"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/content.archived/messages/content.archived.v1"
+        }
+      ],
+      "x-substrat-module": "@substrat-run/demo-manyfold",
+      "x-substrat-delivery": {
+        "key": null,
+        "ttlMinutes": null,
+        "repeatSafe": true
+      }
+    },
+    "substrat-run.demo-manyfold.send.content.published": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/content.published"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/content.published/messages/content.published.v1"
+        }
+      ],
+      "x-substrat-module": "@substrat-run/demo-manyfold",
+      "x-substrat-delivery": {
+        "key": null,
+        "ttlMinutes": null,
+        "repeatSafe": true
+      }
+    },
+    "substrat-run.demo-manyfold.send.content.rejected": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/content.rejected"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/content.rejected/messages/content.rejected.v1"
+        }
+      ],
+      "x-substrat-module": "@substrat-run/demo-manyfold",
+      "x-substrat-delivery": {
+        "key": null,
+        "ttlMinutes": null,
+        "repeatSafe": true
+      }
+    },
+    "substrat-run.demo-manyfold.send.content.submitted": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/content.submitted"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/content.submitted/messages/content.submitted.v1"
+        }
+      ],
+      "x-substrat-module": "@substrat-run/demo-manyfold",
+      "x-substrat-delivery": {
+        "key": null,
+        "ttlMinutes": null,
+        "repeatSafe": true
+      }
+    },
+    "substrat-run.demo-manyfold.send.content.unpublished": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/content.unpublished"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/content.unpublished/messages/content.unpublished.v1"
+        }
+      ],
+      "x-substrat-module": "@substrat-run/demo-manyfold",
+      "x-substrat-delivery": {
+        "key": null,
+        "ttlMinutes": null,
+        "repeatSafe": true
+      }
+    }
+  },
+  "x-substrat-platform": {
+    "receiver": {
+      "attempts": 8,
+      "backoff": {
+        "initialMs": 1000,
+        "multiplier": 4,
+        "maxMs": 600000
+      },
+      "jitter": 0.2,
+      "ordered": false
+    },
+    "timing": {
+      "pauseAfterFailures": 5,
+      "pauseMs": 30000,
+      "maxPauseMs": 600000,
+      "slowDownMs": 5000,
+      "maxSlowDownMs": 3600000,
+      "deadLetterRetentionMs": 1209600000,
+      "deliveredRetentionMs": 86400000,
+      "heldRetentionMs": 604800000
+    },
+    "retries": "a 5xx, a 408, a timeout or a network error is retried; any other 4xx or a schema error fails at once; a 429 or Retry-After slows down",
+    "ttl": "a delivery not taken within its time to live goes to dead letter and is not resent"
+  }
+}
