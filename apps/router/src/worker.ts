@@ -29,6 +29,8 @@ import {
   BROKER_RELAY_PATH,
   CONNECTOR_CALL_PATH,
   CONNECTOR_PROBE_PATH,
+  isConnectionLevelConnectorRole,
+  type ConnectionLevelConnectorRole,
   connectorCallRequest,
   connectorCallTarget,
   connectorScriptCallRequest,
@@ -1196,9 +1198,10 @@ export async function handleConnectorCall(
   };
   const deployment = env.DISPATCH.get(target.deploymentRef, {}, { outbound: { OUTBOUND_POLICY: policy } });
   const body = JSON.stringify(request);
-  // A probe is connection-level and changes nothing in the vertical, so it has its own path, which
-  // the wire gate holds to no nonce; every scoped role takes the call path and keeps them.
-  const path = isProbe(request) ? CONNECTOR_PROBE_PATH : CONNECTOR_CALL_PATH;
+  // A connection-level role (a probe, a whole connection's sweep, #3376) changes nothing in the
+  // vertical, so it has its own path, which the wire gate holds to no nonce; every scoped role takes
+  // the call path and keeps them.
+  const path = isConnectionLevel(request) ? CONNECTOR_PROBE_PATH : CONNECTOR_CALL_PATH;
   const traceparent = traceparentFor(rawContext);
   // A fresh Request per attempt: a POST body is a stream and is consumed by the first one.
   const unsigned = (): Request =>
@@ -1221,7 +1224,7 @@ export async function handleConnectorCall(
       aud: target.deploymentRef,
       // The envelope carries a tenant and a scope together or neither, so a probe names neither (the
       // tenant still travels in the signed body); a scoped role always has both, checked above.
-      ...(isProbe(request) ? {} : { tenantId: target.tenantId, scopeId: target.scopeId }),
+      ...(isConnectionLevel(request) ? {} : { tenantId: target.tenantId, scopeId: target.scopeId }),
       vertical: target.slug,
     });
     console.log(JSON.stringify({
@@ -1350,8 +1353,9 @@ function incoherenceOf(
     if (request.connection.tenantId !== target.tenantId) return 'the connection belongs to another tenant than the target';
     if (request.connection.vertical !== target.slug) return 'the connection belongs to another vertical than the target';
   }
-  // One shape per role: a probe names no scope, and every other role names exactly the target's.
-  if (isProbe(request)) {
+  // One shape per role: a connection-level role names no scope, and every other role names exactly
+  // the target's.
+  if (isConnectionLevel(request)) {
     return target.scopeId === null ? null : `a ${request.role} call is connection-level, and its target names a scope`;
   }
   if (target.scopeId === null) return `a ${request.role} call is scoped, and its target names no scope`;
@@ -1366,8 +1370,8 @@ function incoherenceOf(
 }
 
 /** The connection-level roles, which serve no scope and change nothing in the vertical. */
-function isProbe(
+function isConnectionLevel(
   request: ConnectorCallRequest,
-): request is Extract<ConnectorCallRequest, { role: 'probe' | 'probe-candidate' }> {
-  return request.role === 'probe' || request.role === 'probe-candidate';
+): request is Extract<ConnectorCallRequest, { role: ConnectionLevelConnectorRole }> {
+  return isConnectionLevelConnectorRole(request.role);
 }

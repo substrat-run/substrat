@@ -6,7 +6,9 @@ import { describe, expect, it } from 'vitest';
 import {
   CONNECTOR_CALL_STATE_MAX_BYTES,
   CONNECTOR_CALL_STATE_MAX_KEYS,
+  CONNECTOR_CONNECTION_SWEEP_MAX_LANDS,
   connectionProvider,
+  connectorConnectionSweepResult,
   connectorCallRequest,
   connectorCallTarget,
   connectorCallState,
@@ -90,6 +92,25 @@ describe('vertical-defined connectors', () => {
     expect(() =>
       connectorCallRequest.parse({ role: 'probe', provider: 'acme.other', connection: CONNECTION, state: [] }),
     ).toThrow(/the connection is for acme.docbox, not acme.other/);
+  });
+
+  it('takes a whole connection in one sweep (#3376): its bindings once each, an answer per scope, and the flag only with sweeps', () => {
+    const binding = (scopeId: string) => ({ scopeId, operation: 'docs/land', permission: 'documents:land', options: {}, declared: {}, boundAt: '2026-10-01T00:00:00.000Z' });
+    const OTHER = '01HZZZZZZZZZZZZZZZZZZZZZZD';
+    const call = { role: 'sweep-connection', provider: 'acme.docbox', connection: CONNECTION, bindings: [binding(SCOPE), binding(OTHER)], state: [] };
+    expect(connectorCallRequest.parse(call).role).toBe('sweep-connection');
+    expect(() => connectorCallRequest.parse({ ...call, bindings: [binding(SCOPE), binding(SCOPE)] })).toThrow(/names a scope once/);
+    expect(connectorCallRequest.safeParse({ ...call, bindings: [] }).success).toBe(false);
+
+    expect(connectorConnectionSweepResult.parse({ scopes: [{ scopeId: SCOPE, land: [{ n: 1 }] }], more: false }).scopes[0]!.state).toEqual([]);
+    expect(() => connectorConnectionSweepResult.parse({ scopes: [{ scopeId: SCOPE, land: [] }, { scopeId: SCOPE, land: [] }], more: false })).toThrow(/names a scope once/);
+    const lands = Array.from({ length: CONNECTOR_CONNECTION_SWEEP_MAX_LANDS + 1 }, (_, n) => ({ n }));
+    expect(() => connectorConnectionSweepResult.parse({ scopes: [{ scopeId: SCOPE, land: lands }], more: true })).toThrow(/at most 500 inputs/);
+
+    // Absent unless true, so a manifest without it is the one it was; and never without `sweeps`.
+    expect(verticalConnectorDeclaration.parse({ ...DECL, sweepsConnection: true }).sweepsConnection).toBe(true);
+    expect(verticalConnectorDeclaration.safeParse({ ...DECL, sweepsConnection: false }).success).toBe(false);
+    expect(() => verticalConnectorDeclaration.parse({ ...DECL, sweeps: false, sweepsConnection: true })).toThrow(/also sweeps one binding/);
   });
 
   it('parses a call target with or without a scope, and refuses a host outside the outbound grammar', () => {

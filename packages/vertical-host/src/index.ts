@@ -60,6 +60,7 @@ import { platformSweeperOf, registerScopeSweepHost } from './scope-sweep-host.js
 import { isVerticalConnectors, runConnectorCall, type VerticalConnectors } from './connectors.js';
 import {
   z,
+  CONNECTION_LEVEL_CONNECTOR_ROLES,
   CONNECTOR_CALL_PATH,
   CONNECTOR_PROBE_PATH,
   PROBLEM_CONTENT_TYPE,
@@ -2608,9 +2609,10 @@ export function mountPlatformSurface<Env extends object>(
 
   // A vertical-defined connector (vertical-connectors.md §6.3): the platform's call carries the
   // connection, its opened credential and its state; the answer carries the state writes.
-  // The probes take their own path (no scope, no nonce); each path serves only its own roles.
+  // The connection-level roles (the probes, and a whole connection's sweep, #3376) take their own
+  // path (no scope, no nonce); each path serves only its own roles.
   for (const [path, roles] of [
-    [CONNECTOR_PROBE_PATH, ['probe', 'probe-candidate']],
+    [CONNECTOR_PROBE_PATH, CONNECTION_LEVEL_CONNECTOR_ROLES],
     [CONNECTOR_CALL_PATH, ['bind', 'sweep', 'dispatch']],
   ] as const) {
     app.post(path, async (c) => {

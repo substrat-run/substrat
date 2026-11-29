@@ -45,7 +45,9 @@ export type VerticalConnectorField = z.infer<typeof verticalConnectorField>;
  * The static half of one `defineConnectors` entry (§5.1), as the push manifest carries it.
  *
  * `sweeps`, `binds` and `dispatches` say which optional hooks the code supplies. The probes are
- * mandatory, so they carry no flag. `dispatches` is true exactly when `events` routes something:
+ * mandatory, so they carry no flag. `sweepsConnection` (#3376) says the code also sweeps a whole
+ * connection in one call (`sweep-connection`); it is optional and present only when true, so a
+ * manifest without it reads as it did before the field existed, and it implies `sweeps`. `dispatches` is true exactly when `events` routes something:
  * a routed event with no handler would fail every delivery, and a handler nothing routes to is
  * dead code the declaration should not advertise.
  */
@@ -68,11 +70,15 @@ export const verticalConnectorDeclaration = z
       .max(8)
       .refine((es) => new Set(es).size === es.length, { message: 'routed event types must be unique' }),
     sweeps: z.boolean(),
+    sweepsConnection: z.literal(true).optional(),
     binds: z.boolean(),
     dispatches: z.boolean(),
   })
   .strict()
   .superRefine((d, ctx) => {
+    if (d.sweepsConnection && !d.sweeps) {
+      ctx.addIssue({ code: 'custom', path: ['sweepsConnection'], message: 'a connector that sweeps a whole connection also sweeps one binding (sweeps: true)' });
+    }
     if (d.dispatches !== d.events.length > 0) {
       ctx.addIssue({
         code: 'custom',
@@ -96,7 +102,10 @@ export const verticalConnectorDeclarations = z
 
 /** The platform-surface route the platform calls a vertical's connector through (§6.3). */
 export const CONNECTOR_CALL_PATH = '/internal/connector-call';
-/** The route the connection-level roles (`probe`, `probe-candidate`) take: no scope, no nonce (§6.3). */
+/**
+ * The route the connection-level roles (`probe`, `probe-candidate`, `sweep-connection`) take: no
+ * scope, no nonce (§6.3). None of them reaches a scope or writes anything in the vertical.
+ */
 export const CONNECTOR_PROBE_PATH = '/internal/connector-probe';
 /** State per call, serialised, in and out (§6.2). */
 export const CONNECTOR_CALL_STATE_MAX_BYTES = 512 * 1024;
@@ -104,6 +113,17 @@ export const CONNECTOR_CALL_STATE_MAX_BYTES = 512 * 1024;
 export const CONNECTOR_CALL_STATE_MAX_KEYS = 2000;
 /** Recorded uses one call may report. */
 export const CONNECTOR_CALL_MAX_USES = 100;
+/** Bindings one `sweep-connection` call carries (#3376). A connection with more is swept per binding. */
+export const CONNECTOR_CONNECTION_SWEEP_MAX_BINDINGS = 100;
+/** Landing inputs one `sweep-connection` answer may carry, across every scope (#3376). More waits for `more`. */
+export const CONNECTOR_CONNECTION_SWEEP_MAX_LANDS = 500;
+
+/** The roles that serve no scope and change nothing in the vertical: the probe path's (§6.3). */
+export const CONNECTION_LEVEL_CONNECTOR_ROLES = ['probe-candidate', 'probe', 'sweep-connection'] as const;
+export type ConnectionLevelConnectorRole = (typeof CONNECTION_LEVEL_CONNECTOR_ROLES)[number];
+export function isConnectionLevelConnectorRole(role: string): role is ConnectionLevelConnectorRole {
+  return (CONNECTION_LEVEL_CONNECTOR_ROLES as readonly string[]).includes(role);
+}
 
 /** The connector-state key the platform keeps a scope's binding under (§6.1). */
 export const VERTICAL_CONNECTOR_BINDING_PREFIX = 'vc:binding:';
@@ -232,6 +252,22 @@ function connectorCallRequestOf<P extends z.ZodType<string, string>, C extends z
           state: connectorCallState,
         })
         .strict(),
+      // #3376: the whole connection in one call. Connection-level, like a probe: the connector reads
+      // the provider once and answers what each bound scope should land; the platform lands it, in
+      // each scope's own deployment, through the binding's operation. `state` is the connection's.
+      z
+        .object({
+          role: z.literal('sweep-connection'),
+          provider,
+          connection,
+          bindings: z
+            .array(verticalConnectorBinding)
+            .min(1)
+            .max(CONNECTOR_CONNECTION_SWEEP_MAX_BINDINGS)
+            .refine((bs) => new Set(bs.map((b) => b.scopeId)).size === bs.length, { message: 'a sweep-connection call names a scope once' }),
+          state: connectorCallState,
+        })
+        .strict(),
       z
         .object({
           role: z.literal('dispatch'),
@@ -297,6 +333,30 @@ export type ConnectorCallResponse = z.infer<typeof connectorCallResponse>;
 /** `result` of a `sweep` call. A `probe` or `probe-candidate` call answers `connectionProbe`. */
 export const connectorSweepResult = z.object({ landed: z.number().int().nonnegative(), more: z.boolean() });
 export type ConnectorSweepResult = z.infer<typeof connectorSweepResult>;
+
+/**
+ * `result` of a `sweep-connection` call (#3376): per bound scope, the inputs the platform lands through
+ * that scope's binding operation, in order, and connection-state writes that apply only once every one
+ * of that scope's inputs landed. The answer's own `state` writes apply whenever the call succeeded, so
+ * a cursor no scope may run ahead of is a per-scope write, and a value shared by every scope (a token,
+ * a rate window) is the answer's. A scope the call carried and the result leaves out had nothing to land.
+ */
+export const connectorConnectionSweepResult = z
+  .object({
+    scopes: z
+      .array(z.object({ scopeId, land: z.array(z.unknown()), state: connectorCallStateWrites.default([]) }).strict())
+      .max(CONNECTOR_CONNECTION_SWEEP_MAX_BINDINGS)
+      .superRefine((scopes, ctx) => {
+        if (new Set(scopes.map((s) => s.scopeId)).size !== scopes.length) ctx.addIssue({ code: 'custom', message: 'a sweep-connection result names a scope once' });
+        const lands = scopes.reduce((n, s) => n + s.land.length, 0);
+        if (lands > CONNECTOR_CONNECTION_SWEEP_MAX_LANDS) {
+          ctx.addIssue({ code: 'custom', message: `a sweep-connection result lands at most ${CONNECTOR_CONNECTION_SWEEP_MAX_LANDS} inputs, not ${lands}; answer more: true for the rest` });
+        }
+      }),
+    more: z.boolean(),
+  })
+  .strict();
+export type ConnectorConnectionSweepResult = z.infer<typeof connectorConnectionSweepResult>;
 
 /** `result` of a `bind` call: the options normalised, which the platform stores on the binding. */
 export const connectorBindResult = z.object({ options: z.record(z.string(), z.unknown()) });
