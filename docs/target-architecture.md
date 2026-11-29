@@ -83,7 +83,7 @@ is kept in this document and nowhere else, so that it can be wrong in only one p
 | 4 | People are owned by one app; the others ask it | `ratified` K-63 | `partly` |
 | 4 | A shared issuer prunes what expires and partitions by person | `proposed` K-71 | `partly` |
 | 5 | A broker per (tenant, app) owns every message after commit | `ratified` K-74 | `switched`, and `partly` |
-| 5 | The lake's payloads are sealed per subject | `ratified` K-74 | `built` |
+| 5 | The lake's payloads are sealed per subject | `ratified` K-74 | `switched` |
 | 6 | An operation waits outside the scope's queue; a waiting write is a process | `rfc` | `not built` |
 | 7 | Scope code runs as a facet per (release, tenant, app), with no network | `rfc` | `spiked` |
 | 8 | One connector contract; where a connector runs is a registration fact | `ratified` D-64, D-73 | `partly` |
@@ -250,7 +250,7 @@ that an erasure reaches the lake's copy.
 | Retries, a pause per receiver, dead letter kept 14 days, ordering per key | `ratified` K-74 | `built` | The dead-letter view shows content to the tenant's admin and none to staff. |
 | A message keeps its trace; the broker counts exactly for the lake | `ratified` K-74 | `built` | |
 | Subject erasure reaches the broker's stored messages | `ratified` K-74 | `built` | |
-| The lake's payloads are sealed per subject on the way out | `ratified` K-74 (closes K-37's limit 6) | `built` | Open beside it: the directory's own shipping sends admin-log and access-log rows whole (#3481). |
+| The lake's payloads are sealed per subject on the way out | `ratified` K-74 (closes K-37's limit 6) | `switched` | `LAKE_PAYLOAD_SEAL`, off by default. Only an event's payload is sealed, and only when the event is classified as carrying personal data. The envelope stays readable: `subject_id`, the actor and the entity's id. A row shipped while the switch was off stays unsealed, so an erasure does not reach it. Open beside it: the directory's own shipping sends admin-log and access-log rows whole (#3481). |
 | The lake becomes a subscriber of the broker | `ratified` K-74 | `not built` | The control plane's drain still ships each scope's outbox. Tracked in #3472. |
 | The pending-intent caps stop being refusals; the drain kick stops being the delivery path; the pass is removed | `ratified` K-74 | `not built` | `MAX_PENDING_PLATFORM_REQUESTS` (32) and `MAX_PENDING_CONNECTOR_DISPATCHES` still refuse, and callers still route around them. Removed only once every tenant is switched. Tracked in #3473. |
 | The delivery rules appear in a generated AsyncAPI contract | `ratified` K-74 | `not built` | #3367. |
