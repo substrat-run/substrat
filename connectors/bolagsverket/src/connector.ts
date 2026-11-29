@@ -1,16 +1,21 @@
-import { tenantId as tenantIdSchema, type ConnectionCredential, type ConnectionProbe } from '@substrat-run/contracts';
-import { deadlineFetch, settleConnectionUse, type FetchLike, type ScopeHost } from '@substrat-run/kernel';
+import type { ConnectionCredential, ConnectionProbe } from '@substrat-run/contracts';
+import { deadlineFetch, type ConnectionContext, type FetchLike } from '@substrat-run/kernel';
 import { BolagsverketApi } from './api.js';
 import { BOLAGSVERKET_READ_SCOPE, bolagsverketCredential, type BolagsverketConfig, type BolagsverketCredential } from './config.js';
 import { BolagsverketError } from './errors.js';
 import type { Fetch } from './token.js';
 
 /**
- * The platform half: what the control plane's registration calls (#2855).
+ * The connection-level half of the connector (#2855): the two probes and the credential summary.
  *
  * The credential is the tenant's own: a client id and secret Bolagsverket issued to them,
  * pasted into the dashboard's door and sealed in a per-tenant connection. The provider's
  * 60-a-minute limit is per client, so each tenant's traffic is metered on its own pair.
+ *
+ * Nothing here is handed the platform (#3377): a probe of a stored pair is handed one
+ * connection's worth of it, a `ConnectionContext` the platform opened, whose `fetch` the platform
+ * records as that connection's uses. The control plane calls these over the one call contract
+ * (D-73), in its own process or through the connector's script (`remote.ts`).
  */
 
 export const BOLAGSVERKET_PROVIDER = 'bolagsverket';
@@ -22,9 +27,14 @@ export const BOLAGSVERKET_PROVIDER = 'bolagsverket';
  */
 export const BOLAGSVERKET_CONNECTION_GRANTS = [] as const;
 
-export interface BolagsverketConnectorOptions extends BolagsverketConfig {
-  fetch: FetchLike;
+/** What a probe of a stored pair takes beside its connection: the deployment's configuration. */
+export interface BolagsverketProbeOptions extends BolagsverketConfig {
   timeoutMs?: number;
+}
+
+/** A candidate's probe, which has no connection yet, is handed the `fetch` it calls through. */
+export interface BolagsverketConnectorOptions extends BolagsverketProbeOptions {
+  fetch: FetchLike;
 }
 
 /** Probe a pasted credential before it is stored. Touches no connection and records no health. */
@@ -48,26 +58,15 @@ export async function probeBolagsverketSecret(
   return probeWith(parsed.data, deadlineFetch(options.fetch, options.timeoutMs ?? 15_000), options);
 }
 
-/** Probe the credential a live connection holds. Verifying is a use, so health is recorded. */
-export async function probeBolagsverketConnection(
-  host: ScopeHost,
-  connection: { tenantId: string; vertical: string },
-  options: BolagsverketConnectorOptions,
-): Promise<ConnectionProbe> {
-  const open = await openBolagsverket(host, connection);
-  const bounded = deadlineFetch(options.fetch, options.timeoutMs ?? 15_000);
-  const recorded: Fetch = async (input, init) => {
-    const started = Date.now();
-    try {
-      const res = await bounded(input, init);
-      await host.admin.recordConnectionUse(open.id, settleConnectionUse(BOLAGSVERKET_PROVIDER, Date.now() - started, { response: res }));
-      return res;
-    } catch (err) {
-      await host.admin.recordConnectionUse(open.id, settleConnectionUse(BOLAGSVERKET_PROVIDER, Date.now() - started, { error: err }));
-      throw err;
-    }
-  };
-  return probeWith(bolagsverketCredential.parse(open.secret), recorded, options);
+/**
+ * Probe the credential a live connection holds, as the platform opened it. Verifying is a use,
+ * so the platform records each call `ctx.fetch` makes against the connection.
+ *
+ * A stored pair that does not read as one throws: it is the platform's fault (an unopenable
+ * credential), never the tenant's credential being refused.
+ */
+export async function probeBolagsverketConnection(ctx: Pick<ConnectionContext, 'secret' | 'fetch'>, options: BolagsverketProbeOptions): Promise<ConnectionProbe> {
+  return probeWith(bolagsverketCredential.parse(ctx.secret), deadlineFetch(ctx.fetch, options.timeoutMs ?? 15_000), options);
 }
 
 /**
@@ -78,7 +77,7 @@ export async function probeBolagsverketConnection(
 async function probeWith(
   credential: BolagsverketCredential,
   fetch: Fetch,
-  options: BolagsverketConnectorOptions,
+  options: BolagsverketProbeOptions,
 ): Promise<ConnectionProbe> {
   const api = new BolagsverketApi(credential, fetch, { ...options, maxRateLimitRetries: 0 });
   try {
@@ -112,16 +111,16 @@ async function probeWith(
   }
 }
 
-/** The stored credential, reduced: the client id names the integration, the secret stays masked. */
-export async function bolagsverketCredentialSummary(
-  host: ScopeHost,
-  connection: { tenantId: string; vertical: string },
-): Promise<ConnectionCredential> {
-  const secret = bolagsverketCredential.parse((await openBolagsverket(host, connection)).secret);
+/**
+ * The stored credential, reduced: the client id names the integration, the secret stays masked.
+ * Handed the credential the platform opened; it reads nothing else.
+ */
+export function bolagsverketCredentialSummary(secret: Readonly<Record<string, unknown>>): ConnectionCredential {
+  const pair = bolagsverketCredential.parse(secret);
   return {
     fields: [
-      { key: 'clientId', label: 'Client ID', value: secret.clientId, masked: false },
-      { key: 'clientSecret', label: 'Client secret', value: secret.clientSecret.length < 8 ? '••••••••' : `••••••••${secret.clientSecret.slice(-4)}`, masked: true },
+      { key: 'clientId', label: 'Client ID', value: pair.clientId, masked: false },
+      { key: 'clientSecret', label: 'Client secret', value: pair.clientSecret.length < 8 ? '••••••••' : `••••••••${pair.clientSecret.slice(-4)}`, masked: true },
     ],
   };
 }
@@ -132,12 +131,4 @@ export async function bolagsverketCredentialSummary(
  */
 export async function sweepBolagsverket(): Promise<{ found: number; failed: never[] }> {
   return { found: 0, failed: [] };
-}
-
-async function openBolagsverket(host: ScopeHost, connection: { tenantId: string; vertical: string }) {
-  const open = await host.admin.openConnection(tenantIdSchema.parse(connection.tenantId), connection.vertical, BOLAGSVERKET_PROVIDER);
-  if (!open) {
-    throw new Error(`no live 'bolagsverket' connection for tenant ${connection.tenantId} / vertical '${connection.vertical}'`);
-  }
-  return open;
 }

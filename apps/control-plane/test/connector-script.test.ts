@@ -149,7 +149,17 @@ describe('a connector run as its own script (docs/rfc/connector-scripts.md)', ()
 
   it('runs in-process, exactly as before, with the flag off', async () => {
     expect(await bolagsverket({}).probeCandidate!(candidate('candidate-client'))).toMatchObject({ ok: true });
-    expect(await bolagsverket({ REMOTE_CONNECTORS: 'fortnox' }).probe!(host(), await connection())).toMatchObject({ ok: true });
+    const real = host();
+    const recorded: unknown[] = [];
+    const recording = {
+      admin: {
+        openConnection: (...a: Parameters<typeof real.admin.openConnection>) => real.admin.openConnection(...a),
+        recordConnectionUse: async (id: unknown, use: unknown) => void recorded.push([id, use]),
+      },
+    } as unknown as ScopeHost;
+    expect(await bolagsverket({ REMOTE_CONNECTORS: 'fortnox' }).probe!(recording, await connection())).toMatchObject({ ok: true });
+    // The token mint and the ping, each recorded against the connection the call was for.
+    expect(recorded).toEqual([[conn, expect.objectContaining({ ok: true })], [conn, expect.objectContaining({ ok: true })]]);
     expect(inProcess).toHaveBeenCalledTimes(4);
     expect(await harness()).toMatchObject({ dispatches: [], provider: [] });
   });

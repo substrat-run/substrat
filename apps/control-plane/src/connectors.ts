@@ -6,7 +6,7 @@ import {
   type MailSender,
   type ScopeHost,
 } from '@substrat-run/kernel';
-import { isVerticalConnectorProvider } from '@substrat-run/contracts';
+import { connectionId, isVerticalConnectorProvider, scopeId, tenantId } from '@substrat-run/contracts';
 import type { ConnectFlowSpec, ConnectionInspector, PaymentCheckout, ScopeSync } from '@substrat-run/control-plane-api';
 import { bindingChangeRefusal, bindingOptionsRefusal, ConnectionRelayError, connectionBindingOptions } from '@substrat-run/control-plane-api';
 import {
@@ -90,17 +90,14 @@ import {
 } from '@substrat-run/connector-microsoft365';
 import {
   BOLAGSVERKET_CONNECTION_GRANTS,
-  bindBolagsverketScope,
-  bolagsverketConnector,
-  bolagsverketCredentialSummary,
-  listBolagsverketBindings,
-  unbindBolagsverketScope,
-  probeBolagsverketConnection,
-  probeBolagsverketSecret,
-  sweepBolagsverket,
+  BOLAGSVERKET_LOOKUP_REQUESTED,
+  BOLAGSVERKET_PROVIDER,
   bolagsverketCallConfig,
+  bolagsverketCredentialSummary,
   bolagsverketEgressHosts,
-  type BolagsverketConnectorOptions,
+  runBolagsverketCall,
+  sweepBolagsverket,
+  type BolagsverketConfig,
 } from '@substrat-run/connector-bolagsverket';
 import {
   STRIPE_CALLBACK_ROUTE,
@@ -127,7 +124,8 @@ import {
   sweepMailIn,
 } from '@substrat-run/connector-mail-in';
 import { mailInInboundDeps, type MailInEnv } from './mail-in.js';
-import { placedProbes, type ConnectorScriptEnv } from './connector-scripts.js';
+import { placedDispatch, placedProbes, type ConnectorScriptEnv, type ConnectorScriptSpec } from './connector-scripts.js';
+import { platformBindings } from './platform-bindings.js';
 
 /**
  * The env slice the connectors read — declared HERE rather than in `worker.ts`, so a
@@ -780,9 +778,8 @@ const STRIPE: ConnectorRegistration = {
  * at the next 15-minute pass. The landing pass grants the declared key and binds each install with
  * the binding verbs below, as it does Planima's.
  */
-function bolagsverketOptions(env: ConnectorEnv): BolagsverketConnectorOptions {
+function bolagsverketConfig(env: ConnectorEnv): BolagsverketConfig {
   return {
-    fetch: globalFetch,
     environment: env.BOLAGSVERKET_ENV === 'test' ? 'test' : 'prod',
     ...(env.BOLAGSVERKET_TOKEN_URL ? { tokenUrl: env.BOLAGSVERKET_TOKEN_URL } : {}),
     ...(env.BOLAGSVERKET_API_BASE ? { apiBase: env.BOLAGSVERKET_API_BASE } : {}),
@@ -790,35 +787,55 @@ function bolagsverketOptions(env: ConnectorEnv): BolagsverketConnectorOptions {
 }
 
 /**
- * The pilot of a connector run as its own script (docs/rfc/connector-scripts.md, phase 1): with
- * `bolagsverket` in `REMOTE_CONNECTORS` the probes go to `substrat-connector-bolagsverket` through
- * the router, and without it they run here, as they always have. The credential summary is a read
- * of the platform's own store and no provider call, so it stays here either way, and so does the
- * sweep, which calls nothing.
+ * Bolagsverket over the one call contract (D-73, #3377): its code is handed one connection per call
+ * and never the platform. Its probes and its dispatch are calls the control plane makes into
+ * `runBolagsverketCall`, in this process, or for the probes through `substrat-connector-bolagsverket`
+ * with `bolagsverket` in `REMOTE_CONNECTORS` (docs/rfc/connector-scripts.md, a TEST-only pilot). A
+ * dispatch is scoped, which no hop carries yet, so it runs here either way.
+ */
+function bolagsverketSpec(env: ConnectorEnv): ConnectorScriptSpec {
+  const config = bolagsverketConfig(env);
+  return {
+    provider: BOLAGSVERKET_PROVIDER,
+    events: [BOLAGSVERKET_LOOKUP_REQUESTED],
+    serve: async (request, io) => {
+      const answer = await runBolagsverketCall(request, { ...io, config });
+      if (answer.status !== 200) throw new Error(answer.body.error);
+      return answer.body;
+    },
+    config: () => bolagsverketCallConfig(config),
+    hosts: () => bolagsverketEgressHosts(config),
+  };
+}
+
+/**
+ * Where a Bolagsverket connection's lookups land, held by the platform: the same key and the same
+ * row the connector wrote itself before #3377.
+ */
+const BOLAGSVERKET_BINDINGS = platformBindings(BOLAGSVERKET_PROVIDER);
+
+/**
+ * The credential summary and the bindings are the platform's own state, with no provider call, so
+ * they stay here whatever the placement; so does the sweep, which calls nothing.
  */
 const BOLAGSVERKET: ConnectorRegistration = {
-  provider: 'bolagsverket',
+  provider: BOLAGSVERKET_PROVIDER,
   grants: BOLAGSVERKET_CONNECTION_GRANTS,
   inspector: (env) => ({
-    ...placedProbes(env, {
-      provider: 'bolagsverket',
-      local: (fetch) => ({
-        probe: async (h, row) => probeBolagsverketConnection(h, row, { ...bolagsverketOptions(env), fetch }),
-        probeCandidate: async (secret) => probeBolagsverketSecret(secret, { ...bolagsverketOptions(env), fetch }),
-      }),
-      config: () => bolagsverketCallConfig(bolagsverketOptions(env)),
-      hosts: () => bolagsverketEgressHosts(bolagsverketOptions(env)),
-    }),
-    credential: (h, row) => bolagsverketCredentialSummary(h, row),
-    bindScope: (h, row, target) => bindBolagsverketScope(h, { ...target, connectionId: row.id }),
-    bindings: (h, row) => listBolagsverketBindings(h, row.id),
-    unbindScope: (h, row, scopeId) => unbindBolagsverketScope(h, row.id, scopeId),
+    ...placedProbes(env, bolagsverketSpec(env)),
+    credential: async (h, row) => {
+      const open = await h.admin.openConnection(tenantId.parse(row.tenantId), row.vertical, BOLAGSVERKET_PROVIDER);
+      if (!open) throw new Error(`no live 'bolagsverket' connection for tenant ${row.tenantId} / vertical '${row.vertical}'`);
+      return bolagsverketCredentialSummary(open.secret);
+    },
+    bindScope: (h, row, target) => BOLAGSVERKET_BINDINGS.bind(h, row.id, target),
+    bindings: (h, row) => BOLAGSVERKET_BINDINGS.list(h, row.id),
+    unbindScope: (h, row, scopeId) => BOLAGSVERKET_BINDINGS.unbind(h, row.id, scopeId),
   }),
-  // Always in-process, whatever REMOTE_CONNECTORS says: the script pilot serves the probes only.
   dispatch: (env, host) =>
-    bolagsverketConnector({
-      ...bolagsverketOptions(env),
-      scope: (connectionId, scopeId) => host.getConnectorScope(connectionId, scopeId),
+    placedDispatch(bolagsverketSpec(env), {
+      bindings: BOLAGSVERKET_BINDINGS,
+      scope: (id, scope) => host.getConnectorScope(connectionId.parse(id), scopeId.parse(scope)),
     }),
   sweep: () => sweepBolagsverket,
 };

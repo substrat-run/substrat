@@ -17,22 +17,28 @@ and whether it is active, deregistered, in liquidation, bankrupt or in reorganis
 
 The credential is the **tenant's own**. A tenant applies to Bolagsverket, then pastes the
 client id and secret into the dashboard's Bolagsverket door. The pair is sealed in a
-per-tenant connection, so the provider's 60-a-minute limit is metered per tenant. The
-control plane registers:
+per-tenant connection, so the provider's 60-a-minute limit is metered per tenant.
 
-- `probeBolagsverketSecret`: checks a pasted pair before it is stored, by minting a token
-  and pinging.
-- `probeBolagsverketConnection`: does the same for a stored pair, and records the use. A
-  client credential names no account, so both report the environment and the granted
+The connector is handed **one connection per call, and never the platform**. The control plane
+calls it over the one connector call contract (D-73: `connectorScriptCallRequest` →
+`connectorCallResponse`) through `runBolagsverketCall`: it opens the connection a call is for,
+sends the credential, the deployment's configuration and, for a dispatch, the binding in the call,
+and records the uses the answer reports against that connection. The roles it serves:
+
+- `probe-candidate` (`probeBolagsverketSecret`): checks a pasted pair before it is stored, by
+  minting a token and pinging.
+- `probe` (`probeBolagsverketConnection`): does the same for a stored pair the platform opened.
+  A client credential names no account, so both report the environment and the granted
   scopes. A client granted the ping scope but not `vardefulla-datamangder:read` fails the
   probe, since it would fail every lookup.
-- `bolagsverketConnector`: the dispatch. It looks a number up and lands the answer in the
-  scope that asked (below).
-- `bindBolagsverketScope`, `listBolagsverketBindings`, `unbindBolagsverketScope`: where a
-  scope's answers land. The platform's connector pass calls them from the vertical's
-  declaration.
-- `sweepBolagsverket`: a no-op. A binding only says where answers land, and the dispatch
-  lands them, so there is nothing to re-read.
+- `dispatch` (`dispatchBolagsverketLookup`): looks a number up and lands the answer in the
+  scope that asked (below), through the binding the call carries, as the connection.
+
+What is the platform's stays the platform's. The bindings (where a scope's answers land) are
+held by the control plane under the key the connector used to write itself, and the landing
+pass writes them from the vertical's declaration. The credential summary is a pure function of
+the opened pair (`bolagsverketCredentialSummary`). `sweepBolagsverket` is a no-op: a binding only
+says where answers land, and the dispatch lands them, so there is nothing to re-read.
 
 The control plane uses production unless `BOLAGSVERKET_ENV=test`; `BOLAGSVERKET_TOKEN_URL`
 and `BOLAGSVERKET_API_BASE` override the hosts.
@@ -62,7 +68,7 @@ its own operations, made as the connection. Three pieces, all in the vertical:
 2. **Say where the answer lands.** The module manifest declares a connection landing:
 
    ```ts
-   connections: [{ provider: 'bolagsverket', operation: 'crm/record-organisation-lookup', permission: 'crm:organisation-lookup:record' }],
+   connections: [{ provider: 'bolagsverket', operation: 'crm/record-organisation-lookup', permission: 'organisation:record' }],
    ```
 
    The platform's connector pass grants that key to each live Bolagsverket connection and
@@ -84,12 +90,14 @@ runs every 15 minutes). There is no caching yet: every request is a call to Bola
 
 ### As its own script (pilot)
 
-The package also ships a Worker entry, `src/script.ts`, that serves the connector's probes over the
-platform's connector call contract, deployed by `wrangler.jsonc` into the dispatch namespace as
-`substrat-connector-bolagsverket`. The control plane calls it through the router only when
-`REMOTE_CONNECTORS` names `bolagsverket`, which no environment does; otherwise everything above runs
-in-process as before. The lookup dispatch always runs in-process. It declares no binding: the credential and the configuration arrive in each call.
-See [docs/rfc/connector-scripts.md](../../docs/rfc/connector-scripts.md), phase 1.
+The package also ships a Worker entry, `src/script.ts`, that serves the same `runBolagsverketCall`
+behind the router, deployed by `wrangler.jsonc` into the dispatch namespace as
+`substrat-connector-bolagsverket`. The control plane sends the probes there only when
+`REMOTE_CONNECTORS` names `bolagsverket`, which no environment does; otherwise they run in the
+control plane's process. The script is handed no door into a scope, so it serves the probes only,
+and the lookup dispatch runs in process wherever the probes do. It declares no binding: the
+credential and the configuration arrive in each call. See
+[docs/rfc/connector-scripts.md](../../docs/rfc/connector-scripts.md), phase 1.
 
 ## What it is
 

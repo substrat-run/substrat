@@ -4,7 +4,8 @@
  *
  * Host code, never module code: module code reaches a connector as a capability and never
  * calls `fetch`. The credential is the tenant's own, pasted and sealed in a per-tenant
- * connection; `connector.ts` and `dispatch.ts` are what the control plane's registration calls.
+ * connection. The control plane calls it over the one call contract (`remote.ts`'s
+ * `runBolagsverketCall`), handed one connection per call and never the platform.
  */
 export {
   BOLAGSVERKET_CONNECTION_GRANTS,
@@ -14,24 +15,31 @@ export {
   probeBolagsverketSecret,
   sweepBolagsverket,
   type BolagsverketConnectorOptions,
+  type BolagsverketProbeOptions,
 } from './connector.js';
 export {
   BOLAGSVERKET_LOOKUP_OUTCOMES,
   BOLAGSVERKET_LOOKUP_REQUESTED,
-  bindBolagsverketScope,
-  bolagsverketConnector,
   bolagsverketLookupLanding,
   bolagsverketLookupRequested,
   declareBolagsverketConnector,
-  listBolagsverketBindings,
-  unbindBolagsverketScope,
-  type BolagsverketBinding,
+  dispatchBolagsverketLookup,
   type BolagsverketDispatchOptions,
+  type BolagsverketRoutingHost,
   type BolagsverketLookupLanding,
   type BolagsverketLookupRequested,
 } from './dispatch.js';
 export { BolagsverketApi, type BolagsverketApiOptions } from './api.js';
-export { bolagsverketCallConfig, bolagsverketConfigOf, bolagsverketEgressHosts, serveBolagsverketCall, type ScriptAnswer } from './remote.js';
+export {
+  bolagsverketCallConfig,
+  bolagsverketConfigOf,
+  bolagsverketEgressHosts,
+  runBolagsverketCall,
+  serveBolagsverketCall,
+  type BolagsverketCallDeps,
+  type BolagsverketScopeDoor,
+  type ScriptAnswer,
+} from './remote.js';
 export {
   BOLAGSVERKET_ENVIRONMENTS,
   BOLAGSVERKET_READ_SCOPE,

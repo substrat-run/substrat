@@ -7,20 +7,27 @@ import {
   type Connection,
   type ConnectionProbe,
   type ConnectionUseOutcomeWire,
+  type ConnectorCallResponse,
   type ConnectorCallTransportResult,
   type ConnectorScriptCallRequest,
 } from '@substrat-run/contracts';
-import { globalFetch, settleConnectionUse, type FetchLike, type ScopeHost } from '@substrat-run/kernel';
+import { globalFetch, type ConnectorHandler, type FetchLike, type ScopeHost } from '@substrat-run/kernel';
+import { contractBindingOf, type PlatformBindings } from './platform-bindings.js';
 
 /**
- * A first-party connector run as its own deployed script (docs/rfc/connector-scripts.md, phase 1).
+ * Where a first-party connector's calls run (D-73, #3377): in this process, or as its own deployed
+ * script (docs/rfc/connector-scripts.md, phase 1). Either way the control plane speaks one contract
+ * to it, `connectorScriptCallRequest` → `connectorCallResponse`: it opens the one connection a call
+ * is for, sends its credential and the deployment's configuration in the call, and records the uses
+ * the answer reports against that connection. The connector's code is handed nothing else: no
+ * `ScopeHost`, no `HostAdmin`, no tenant to choose.
  *
- * A PILOT, behind `REMOTE_CONNECTORS`, test environment only. With the flag unset — every
- * environment today — nothing here runs and a connector is called in-process exactly as before.
- * With a provider named in it, that provider's probes are made through the router's
- * `ConnectorCalls.callScript` into `substrat-connector-<provider>`, over D-64's call contract: the
- * credential and the configuration travel in the call, the script answers a probe and the uses it
- * made, and the control plane records the uses against the connection it opened.
+ * In process, the connector's own server is called directly (`ConnectorScriptSpec.serve`), the
+ * same function its script serves behind the router. The script is a PILOT, behind
+ * `REMOTE_CONNECTORS`, test environment only: with a provider named in it, that provider's probes
+ * go through the router's `ConnectorCalls.callScript` into `substrat-connector-<provider>`. A
+ * dispatch is a scoped role, which phase 1 carries over no hop, so it runs in process wherever the
+ * flag places the probes.
  */
 
 /** The router's `ConnectorCalls` entrypoint, the half of it this module calls. */
@@ -58,14 +65,34 @@ export interface ConnectorProbes {
   probeCandidate(secret: Record<string, string>): Promise<ConnectionProbe>;
 }
 
-/**
- * What a connector that can run as a script registers, beside its in-process code. `local` takes
- * the `fetch` the provider is called through, so the hop probe can time the provider's share.
- */
+/** The scope a scoped call lands in, opened as the connection (`host.getConnectorScope`). */
+export type ConnectorScopeDoor = (connectionId: string, scopeId: string) => Promise<{ invoke(operation: string, input?: unknown): Promise<unknown> }>;
+
+/** What a call served in this process is handed beside the request. */
+export interface InProcessCall {
+  /** The fetch the provider is called through. */
+  fetch: FetchLike;
+  /** The door a scoped role lands through. Absent, a scoped role is refused. */
+  scope?: ConnectorScopeDoor;
+  /**
+   * Throw what the connector threw instead of answering `ok: false`. The answer carries only
+   * `refused` and a message, and the drain decides a dispatch's terminality and who refused (#841)
+   * from the thrown error's status and code, so an in-process caller that must behave as before
+   * asks for the throw.
+   */
+  rethrow?: boolean;
+}
+
+/** A connector the control plane calls over the contract, in process or as its script. */
 export interface ConnectorScriptSpec {
   readonly provider: string;
-  /** The in-process probes, exactly as the registration makes them without a script. */
-  local(fetch: FetchLike): ConnectorProbes;
+  /** The event types routed to its dispatch; another type is not handed to it. */
+  readonly events?: readonly string[];
+  /**
+   * Serve one call in this process: the function the connector's script serves. A call it refuses
+   * (malformed, a role it does not serve) throws; a call that ran answers the contract's response.
+   */
+  serve(request: ConnectorScriptCallRequest, io: InProcessCall): Promise<ConnectorCallResponse>;
   /** The configuration a call carries, from this environment's vars. */
   config(): Record<string, string>;
   /** The hosts the script's egress admits for a call under {@link config}. */
@@ -167,57 +194,63 @@ function clippedForDisplay(result: unknown): unknown {
   };
 }
 
-/** A stored connection's probe through the script, for an opened row. Records nothing. */
-function scriptProbe(env: ConnectorScriptEnv, spec: ConnectorScriptSpec, connection: Connection, { open, secret }: Opened): Promise<Timed> {
-  return callScript(env, spec, connection.tenantId, {
-    role: 'probe',
+/** A stored connection's probe, as the contract carries it, for an opened row. */
+const probeRequest = (spec: ConnectorScriptSpec, connection: Connection, { open, secret }: Opened): ConnectorScriptCallRequest => ({
+  role: 'probe',
+  provider: spec.provider,
+  connection: {
+    id: open.id,
+    tenantId: connection.tenantId,
+    vertical: connection.vertical,
     provider: spec.provider,
-    connection: {
-      id: open.id,
-      tenantId: connection.tenantId,
-      vertical: connection.vertical,
-      provider: spec.provider,
-      externalAccountRef: connection.externalAccountRef,
-      expiresAt: open.expiresAt === null ? null : instant.parse(open.expiresAt),
-      secret,
-    },
-    state: [],
-    config: spec.config(),
+    externalAccountRef: connection.externalAccountRef,
+    expiresAt: open.expiresAt === null ? null : instant.parse(open.expiresAt),
+    secret,
+  },
+  state: [],
+  config: spec.config(),
+});
+
+// No connection exists yet for a candidate, so no tenant is metered and there is nothing to record against.
+const candidateRequest = (spec: ConnectorScriptSpec, secret: Record<string, string>): ConnectorScriptCallRequest => ({
+  role: 'probe-candidate',
+  provider: spec.provider,
+  secret,
+  config: spec.config(),
+});
+
+/** One probe served in this process, timed, as the script side is. Records nothing. */
+async function localCall(spec: ConnectorScriptSpec, request: ConnectorScriptCallRequest): Promise<Timed> {
+  const started = Date.now();
+  const done = (probe: ConnectionProbe, uses: ConnectionUseOutcomeWire[] = []): Timed => ({
+    probe,
+    totalMs: Date.now() - started,
+    providerMs: uses.reduce((sum, u) => sum + (u.durationMs ?? 0), 0),
+    uses,
   });
+  let response: ConnectorCallResponse;
+  try {
+    response = await spec.serve(request, { fetch: globalFetch });
+  } catch (e) {
+    return done(failure(`the ${spec.provider} connector refused the call: ${message(e)}`));
+  }
+  if (!response.ok) return done(failure(response.error, response.refused), response.uses);
+  if (response.state.length > 0) return done(failure(`the ${spec.provider} connector wrote connector state, which a probe never does`), response.uses);
+  // Handed on unparsed, as an in-process probe always was: the routes parse it.
+  return done(response.result as ConnectionProbe, response.uses);
 }
 
-const scriptCandidate = (env: ConnectorScriptEnv, spec: ConnectorScriptSpec, secret: Record<string, string>): Promise<Timed> =>
-  // No connection exists yet, so no tenant is metered and there is nothing to record against.
-  callScript(env, spec, null, { role: 'probe-candidate', provider: spec.provider, secret, config: spec.config() });
-
 /**
- * One in-process probe of a credential, timed: the connector's candidate probe over a `fetch` that
- * times each provider call and collects it as a use, exactly as the script reports its own. Records
- * nothing, like the script side.
+ * A probe served in this process, as the registration always ran it: a probe that cannot run
+ * throws (the verify route's platform fault, not a verdict), and the uses are recorded against the
+ * connection the call was for.
  */
-async function localCandidate(spec: ConnectorScriptSpec, secret: Record<string, string>): Promise<Timed> {
-  const uses: ConnectionUseOutcomeWire[] = [];
-  let providerMs = 0;
-  const timed: FetchLike = async (input, init) => {
-    const started = Date.now();
-    const settle = (settled: Parameters<typeof settleConnectionUse>[2]) => {
-      const ms = Math.max(0, Date.now() - started);
-      providerMs += ms;
-      const use = settleConnectionUse(spec.provider, ms, settled);
-      uses.push(use.ok ? use : { ...use, error: use.error.slice(0, ERROR_MAX) });
-    };
-    try {
-      const response = await globalFetch(input, init);
-      settle({ response });
-      return response;
-    } catch (error) {
-      settle({ error });
-      throw error;
-    }
-  };
-  const started = Date.now();
-  const probe = await spec.local(timed).probeCandidate(secret);
-  return { probe, totalMs: Date.now() - started, providerMs, uses };
+async function inProcess(spec: ConnectorScriptSpec, request: ConnectorScriptCallRequest, record: (uses: ConnectionUseOutcomeWire[]) => Promise<void>): Promise<ConnectionProbe> {
+  const response = await spec.serve(request, { fetch: globalFetch, rethrow: true });
+  await record(response.uses);
+  if (!response.ok) throw new Error(response.error);
+  if (response.state.length > 0) throw new Error(`the ${spec.provider} connector wrote connector state, which a probe never does`);
+  return response.result as ConnectionProbe;
 }
 
 /**
@@ -227,20 +260,31 @@ async function localCandidate(spec: ConnectorScriptSpec, secret: Record<string, 
 export function placedProbes(env: ConnectorScriptEnv, spec: ConnectorScriptSpec): ConnectorProbes {
   const remote = runsAsScript(env, spec.provider);
   if (!listed(env.PROBE_CONNECTOR_HOP, spec.provider)) {
-    if (!remote) return spec.local(globalFetch);
+    if (!remote) {
+      return {
+        probe: async (host, connection) => {
+          const opened = await openFor(host, connection, spec.provider);
+          if (!opened.ok) throw new Error(opened.refused);
+          return inProcess(spec, probeRequest(spec, connection, opened), async (uses) => {
+            for (const use of uses) await host.admin.recordConnectionUse(opened.open.id, use);
+          });
+        },
+        probeCandidate: (secret) => inProcess(spec, candidateRequest(spec, secret), async () => {}),
+      };
+    }
     return {
       probe: async (host, connection) => {
         try {
           const opened = await openFor(host, connection, spec.provider);
           if (!opened.ok) return failure(opened.refused);
-          const { probe, uses } = await scriptProbe(env, spec, connection, opened);
+          const { probe, uses } = await callScript(env, spec, connection.tenantId, probeRequest(spec, connection, opened));
           for (const use of uses) await host.admin.recordConnectionUse(opened.open.id, use);
           return probe;
         } catch (e) {
           return failure(`the probe could not run: ${message(e)}`);
         }
       },
-      probeCandidate: async (secret) => (await scriptCandidate(env, spec, secret)).probe,
+      probeCandidate: async (secret) => (await callScript(env, spec, null, candidateRequest(spec, secret))).probe,
     };
   }
 
@@ -284,10 +328,11 @@ export function placedProbes(env: ConnectorScriptEnv, spec: ConnectorScriptSpec)
         // Opened once, before either clock starts: both samples probe the same credential.
         const opened = await openFor(host, connection, spec.provider);
         if (!opened.ok) return failure(opened.refused);
+        const request = probeRequest(spec, connection, opened);
         return await compare(
           'probe',
-          () => localCandidate(spec, opened.secret),
-          () => scriptProbe(env, spec, connection, opened),
+          () => localCall(spec, request),
+          () => callScript(env, spec, connection.tenantId, request),
           async (uses) => {
             for (const use of uses) await host.admin.recordConnectionUse(opened.open.id, use);
           },
@@ -297,6 +342,62 @@ export function placedProbes(env: ConnectorScriptEnv, spec: ConnectorScriptSpec)
       }
     },
     probeCandidate: (secret) =>
-      compare('probe-candidate', () => localCandidate(spec, secret), () => scriptCandidate(env, spec, secret), async () => {}),
+      compare('probe-candidate', () => localCall(spec, candidateRequest(spec, secret)), () => callScript(env, spec, null, candidateRequest(spec, secret)), async () => {}),
+  };
+}
+
+/**
+ * The `connector:<provider>` dispatch, in this process, over the contract. The drain's context opens
+ * the connection (`ctx.connection`), which is the platform's: its `fetch` is bound to the drain's
+ * timeout and records each call against the connection as it happens, so the uses the answer reports
+ * again are not recorded twice. The binding is read from the platform's store and handed in the call,
+ * and the connector lands through `door`, as the connection, into the one scope the event came from.
+ *
+ * Two things are the platform's to decide before the connector runs, as they were when the connector
+ * decided them itself with the platform in reach: an event it does not route is ignored, and a binding
+ * whose key the connection does not hold yet is retried rather than landed (the landing pass writes a
+ * binding before its grant, and a landing without the key would be a terminal 403). What the connector
+ * throws reaches the drain as it was thrown, so its status still decides terminality and attribution.
+ */
+export function placedDispatch(spec: ConnectorScriptSpec, deps: { bindings: PlatformBindings; scope: ConnectorScopeDoor }): ConnectorHandler {
+  return async (ctx, event) => {
+    if (spec.events && !spec.events.includes(event.type)) return;
+    const conn = await ctx.connection(spec.provider);
+    const stored = await deps.bindings.read(ctx.admin, conn.id, ctx.scopeId);
+    if (stored && !(await conn.grants()).includes(stored.permission as never)) {
+      throw new Error(
+        `connection ${conn.id} does not hold '${stored.permission}' on scope ${ctx.scopeId} yet, so the answer ` +
+          `could not land; retried once the connector pass delivers the grant`,
+      );
+    }
+    const secret: Record<string, string> = {};
+    for (const [key, value] of Object.entries(conn.secret as Record<string, unknown>)) {
+      if (typeof value !== 'string') throw new Error(`the stored credential of connection ${conn.id} holds a non-string value under '${key}'`);
+      secret[key] = value;
+    }
+    const response = await spec.serve(
+      {
+        role: 'dispatch',
+        provider: spec.provider,
+        connection: {
+          id: conn.id,
+          tenantId: ctx.tenantId,
+          vertical: ctx.vertical,
+          provider: spec.provider,
+          // The drain's opened connection carries no account, and a provider with one connection per
+          // (tenant, vertical) names none: Bolagsverket's probe answers `accountRef: null`.
+          externalAccountRef: null,
+          expiresAt: conn.expiresAt === null ? null : instant.parse(conn.expiresAt),
+          secret,
+        },
+        scopeId: ctx.scopeId,
+        binding: stored ? contractBindingOf(stored) : null,
+        event,
+        state: [],
+      },
+      { fetch: conn.fetch, scope: deps.scope, rethrow: true },
+    );
+    if (!response.ok) throw new Error(response.error);
+    if (response.state.length > 0) throw new Error(`the ${spec.provider} connector wrote connector state, which no first-party call carries yet`);
   };
 }

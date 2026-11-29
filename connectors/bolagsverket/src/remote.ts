@@ -2,26 +2,33 @@ import {
   CONNECTOR_CALL_MAX_USES,
   CONNECTOR_PROBE_PATH,
   connectorScriptCallRequest,
-  type ConnectionProbe,
   type ConnectionUseOutcomeWire,
   type ConnectorCallResponse,
+  type ConnectorScriptCallRequest,
 } from '@substrat-run/contracts';
-import { settleConnectionUse, type FetchLike } from '@substrat-run/kernel';
+import { ConnectorRefusal, isConnectorRefusal, settleConnectionUse, type ConnectionContext, type FetchLike, type ScopedConnectionContext } from '@substrat-run/kernel';
 import { BOLAGSVERKET_ENVIRONMENTS, resolveEndpoints, type BolagsverketConfig } from './config.js';
-import { BOLAGSVERKET_PROVIDER, probeBolagsverketSecret } from './connector.js';
+import { BOLAGSVERKET_PROVIDER, probeBolagsverketConnection, probeBolagsverketSecret } from './connector.js';
+import { dispatchBolagsverketLookup } from './dispatch.js';
 
 /**
- * Bolagsverket as its own deployed script (docs/rfc/connector-scripts.md, phase 1).
+ * Bolagsverket over the one call contract (D-73: `connectorScriptCallRequest` → `connectorCallResponse`).
  *
- * The control plane calls the script through the router, which dispatches it with an outbound
- * policy naming {@link bolagsverketEgressHosts}, so the egress worker holds every provider call to
- * them. Everything the script needs arrives in the call: the credential (`secret`, or the opened
- * `connection.secret`) and the deployment's configuration (`config`). It holds no binding, no
- * secret and nothing between calls: a fresh client per call, so no token outlives the request it
- * was minted for.
+ * {@link runBolagsverketCall} is the connector's whole surface to the platform, and both placements
+ * run it: the control plane calls it in its own process, and the connector's script
+ * (`script.ts`, docs/rfc/connector-scripts.md) serves it behind the router, with an outbound policy
+ * naming {@link bolagsverketEgressHosts}. Everything a call needs arrives in it: the credential
+ * (`secret`, or the opened `connection.secret`), the deployment's configuration (`config`), and on a
+ * scoped call the binding. It holds nothing between calls: a fresh client per call, so no token
+ * outlives the request it was minted for.
  *
- * Phase 1 serves the connection-level roles, `probe-candidate` and `probe`, which are all the
- * platform asks of Bolagsverket today: its sweep is a no-op and it has no dispatch.
+ * The roles served are the ones Bolagsverket has: `probe-candidate`, `probe`, and `dispatch` when the
+ * caller hands a door into the scope (the control plane does; the script, which phase 1 gives no
+ * scoped roles, does not). It has no `bind` hook (a binding takes no options) and its sweep calls
+ * nothing, so the platform answers both itself.
+ *
+ * The server is this package's own rather than the kernel's, because a connector compiles against
+ * the oldest kernel its peer range admits (`lint:peer-floor`), and that kernel has none.
  */
 
 /** The configuration a call carries, from the control plane's own options. */
@@ -60,13 +67,36 @@ const ERROR_MAX = 600;
 export type ScriptAnswer = { status: 200; body: ConnectorCallResponse } | { status: 400 | 404 | 405; body: { error: string } };
 
 /**
- * Serve one call. A call the contract does not admit (malformed, another provider, a role this
- * script does not serve) is a 400 the control plane reports as the platform's failure, never as
- * the tenant's credential being refused. A probe that ran answers 200, whatever it found.
+ * The scope a dispatch lands in, opened as the connection: the control plane's
+ * `host.getConnectorScope`, narrowed to the one scope the call names. Absent where nothing can be
+ * landed, which refuses the scoped roles.
  */
-export async function serveBolagsverketCall(path: string, method: string, body: unknown, fetch: FetchLike): Promise<ScriptAnswer> {
-  if (path !== CONNECTOR_PROBE_PATH) return { status: 404, body: { error: `this connector script serves ${CONNECTOR_PROBE_PATH} only` } };
-  if (method !== 'POST') return { status: 405, body: { error: 'a connector call is a POST' } };
+export type BolagsverketScopeDoor = (connectionId: string, scopeId: string) => Promise<{ invoke(operation: string, input?: unknown): Promise<unknown> }>;
+
+export interface BolagsverketCallDeps {
+  /** The fetch the provider is called through. Each call is collected as a use in the answer. */
+  fetch: FetchLike;
+  /** The configuration for a call that carries none (a scoped role carries no `config`). */
+  config?: BolagsverketConfig;
+  scope?: BolagsverketScopeDoor;
+  /**
+   * In process only: throw what the connector threw instead of answering `ok: false`. The answer
+   * says only `refused` and a message, so the provider's status and who refused (#841) do not
+   * survive it, and the drain decides terminality and attribution from exactly those.
+   */
+  rethrow?: boolean;
+  now?: () => number;
+}
+
+const message = (e: unknown): string => (e instanceof Error ? e.message : String(e)).slice(0, ERROR_MAX) || 'the connector call failed';
+
+/**
+ * Serve one call. A call the contract does not admit (malformed, another provider, a role this
+ * connector does not serve here, an unknown configuration) is a 400 the platform reports as its own
+ * failure, never as the tenant's credential being refused. A call that ran answers 200, whatever it
+ * found: a probe's verdict is its result, and a dispatch that failed is `ok: false`.
+ */
+export async function runBolagsverketCall(body: unknown, deps: BolagsverketCallDeps): Promise<ScriptAnswer> {
   const parsed = connectorScriptCallRequest.safeParse(body);
   if (!parsed.success) {
     const issue = parsed.error.issues[0];
@@ -74,26 +104,27 @@ export async function serveBolagsverketCall(path: string, method: string, body: 
     return { status: 400, body: { error: `not a connector call: ${issue?.path.join('.') || '(root)'} ${issue?.message ?? ''}`.trim() } };
   }
   const req = parsed.data;
-  if (req.provider !== BOLAGSVERKET_PROVIDER) return { status: 400, body: { error: `this script serves ${BOLAGSVERKET_PROVIDER}, not ${req.provider}` } };
-  if (req.role !== 'probe' && req.role !== 'probe-candidate') {
-    return { status: 400, body: { error: `${req.role} is not served by this connector script; it serves probe and probe-candidate` } };
+  if (req.provider !== BOLAGSVERKET_PROVIDER) return { status: 400, body: { error: `this connector serves ${BOLAGSVERKET_PROVIDER}, not ${req.provider}` } };
+  const served = deps.scope ? ['probe', 'probe-candidate', 'dispatch'] : ['probe', 'probe-candidate'];
+  if (!served.includes(req.role)) {
+    return { status: 400, body: { error: `${req.role} is not served by this connector here; it serves ${served.join(', ')}` } };
   }
   let config: BolagsverketConfig;
   try {
-    config = bolagsverketConfigOf(req.config);
+    config = 'config' in req && req.config !== undefined ? bolagsverketConfigOf(req.config) : (deps.config ?? {});
   } catch (e) {
-    return { status: 400, body: { error: (e instanceof Error ? e.message : String(e)).slice(0, ERROR_MAX) } };
+    return { status: 400, body: { error: message(e) } };
   }
 
   const uses: ConnectionUseOutcomeWire[] = [];
-  const recorded: FetchLike = async (input, init) => {
+  const fetch: FetchLike = async (input, init) => {
     const started = Date.now();
     const record = (settled: Parameters<typeof settleConnectionUse>[2]) => {
       const use = settleConnectionUse(BOLAGSVERKET_PROVIDER, Math.max(0, Date.now() - started), settled);
       if (uses.length < CONNECTOR_CALL_MAX_USES) uses.push(use.ok ? use : { ...use, error: use.error.slice(0, ERROR_MAX) });
     };
     try {
-      const response = await fetch(input, init);
+      const response = await deps.fetch(input, init);
       record({ response });
       return response;
     } catch (error) {
@@ -101,8 +132,64 @@ export async function serveBolagsverketCall(path: string, method: string, body: 
       throw error;
     }
   };
-  const secret = req.role === 'probe' ? req.connection.secret : req.secret;
-  const probe: ConnectionProbe = await probeBolagsverketSecret(secret, { ...config, fetch: recorded });
-  // A probe changes no state, so it writes none.
-  return { status: 200, body: { ok: true, result: probe, state: [], uses } };
+  try {
+    const result = await runRole(req, config, fetch, deps);
+    // Bolagsverket keeps no connector state, so no call writes any.
+    return { status: 200, body: { ok: true, result, state: [], uses } };
+  } catch (e) {
+    if (deps.rethrow) throw e;
+    return { status: 200, body: { ok: false, refused: isConnectorRefusal(e), error: message(e), uses } };
+  }
+}
+
+async function runRole(req: ConnectorScriptCallRequest, config: BolagsverketConfig, fetch: FetchLike, deps: BolagsverketCallDeps): Promise<unknown> {
+  if (req.role === 'probe-candidate') return probeBolagsverketSecret(req.secret, { ...config, fetch });
+  if (req.role === 'probe') return probeBolagsverketConnection({ secret: req.connection.secret, fetch }, config);
+  if (req.role !== 'dispatch' || !deps.scope) throw new ConnectorRefusal(`${req.role} is not served by the Bolagsverket connector`);
+  const door = deps.scope;
+  const { secret, ...connection } = req.connection;
+  const scopeId = req.scopeId;
+  const operation = req.binding?.operation ?? null;
+  const invoke = async <O>(op: string, input?: unknown): Promise<O> => (await (await door(connection.id, scopeId)).invoke(op, input)) as O;
+  const ctx: ScopedConnectionContext = {
+    connection,
+    secret,
+    fetch,
+    state: noState,
+    scope: { tenantId: connection.tenantId, scopeId, operation, options: req.binding?.options ?? {} },
+    land: async <O>(input: unknown) => {
+      if (operation === null) throw new ConnectorRefusal(`bolagsverket: scope ${scopeId} has no binding, so there is no landing operation`);
+      return invoke<O>(operation, input);
+    },
+    invoke,
+    attachments: {
+      upload: async () => {
+        throw new ConnectorRefusal('bolagsverket uploads no attachment');
+      },
+      open: async () => {
+        throw new ConnectorRefusal('bolagsverket reads no attachment');
+      },
+    },
+  };
+  await dispatchBolagsverketLookup(ctx, req.event, { ...config, ...(deps.now ? { now: deps.now } : {}) });
+  return null;
+}
+
+/** Bolagsverket keeps no connector state: reads find nothing, and a write is a bug. */
+const noState: ConnectionContext['state'] = {
+  get: async () => undefined,
+  put: async () => {
+    throw new Error('bolagsverket keeps no connector state');
+  },
+  list: async () => [],
+};
+
+/**
+ * The script's door: one HTTP call, served with no scope (phase 1 carries no scoped role over the
+ * hop). Another path is a 404 and another method a 405.
+ */
+export async function serveBolagsverketCall(path: string, method: string, body: unknown, fetch: FetchLike): Promise<ScriptAnswer> {
+  if (path !== CONNECTOR_PROBE_PATH) return { status: 404, body: { error: `this connector script serves ${CONNECTOR_PROBE_PATH} only` } };
+  if (method !== 'POST') return { status: 405, body: { error: 'a connector call is a POST' } };
+  return runBolagsverketCall(body, { fetch });
 }
