@@ -5,7 +5,7 @@ layer: plan
 title: "An app has environments: production always, and others beside it, and the dashboard shows an app and its installs as one object"
 status: proposed
 aliases: []
-amends: [D-43, D-75]
+amends: [D-43, D-75, K-74]
 tracking: ["#3530"]
 ---
 
@@ -14,7 +14,7 @@ tracking: ["#3530"]
 > **Proposed 2026-11-29, not ratified.** It comes from the maintainer's lean on reading the target
 > against a glossary of their own: the dashboard should stop showing a vertical and an app as two
 > things, every app should have a production environment, and more should be addable. This entry
-> writes that down, with three positions the maintainer has not confirmed. Nothing in it is built,
+> writes that down, with four positions the maintainer has not confirmed. Nothing in it is built,
 > and nothing in it changes what an app that runs today does.
 
 **The dashboard shows one object, the app.** [D-75](./D-075-five-concepts-and-one-glossary-scope-module-app-store-dependency.md)
@@ -40,7 +40,7 @@ The registry's channel stays `prod` alone.
 and data that is empty, seeded or forked. Environments are built on it. There is not a second
 mechanism beside previews.
 
-**Three positions, proposed with it.**
+**Four positions, proposed with it.**
 
 - **An environment other than production causes no outside effects, unless it is given connections
   of its own.** That is today's rule for every scope that is not the install
@@ -56,6 +56,11 @@ mechanism beside previews.
 - **The two checkpoints are judged per environment.** A promotion's migration diff and permission
   diff are taken against what that environment serves, and an acknowledgement given in one
   environment does not carry to another.
+- **A broker belongs to one environment.** [K-74](./K-074-a-broker-per-tenant-and-app-owns-every-message-a-scope-sends-once-the-scope-has-handed-it-off.md)'s
+  broker per (tenant, app) becomes one per (tenant, app, environment). What an environment other
+  than production sends never shares an object, a queue, a pause or a dead-letter list with
+  production. Production's broker is the one K-74 names, and its name, `<tenant>/<app>`, does not
+  change. Today a preview or a fork never hands off, so no second broker exists.
 
 **Existing apps keep working, with no step by anyone.** No scope moves, no data is copied and
 nothing is pushed again. Scope ids, the serving script and its Durable Objects, platform and custom
@@ -113,6 +118,10 @@ mistake from being one click.
   data that lives as long as the environment does. Who may fork production data is already gated
   (#3108), a sample can be taken in place of the whole (#3232), and a subject erasure has to reach
   every environment of the app.
+- **A broker per environment.** One more object per tenant, app and environment that sends
+  anything. It is addressed only when one of its environment's scopes hands off, so an idle one
+  costs its storage. What it buys is that a flood or a paused receiver in a test environment cannot
+  delay a production delivery, and that a dead-letter list never mixes the two.
 - **A tenant at rest should cost storage only** ([D-79](./D-079-a-tenant-at-rest-costs-storage-only-and-every-platform-change-is-held-to-that.md)).
   An environment is more scopes, and scopes hibernate, so an idle one costs its storage. A schedule
   that ran in every environment would break that, and an inert environment runs none.
@@ -128,6 +137,10 @@ mistake from being one click.
   an environment may run a subset of an app's modules is left out.
 - **What a tenant other than the owner may be given** in an environment of a listed app other than
   production, and whether a listed app may have one at all before K-65's majors are built.
+- **Whether a loaded isolate is named per environment.** The target's facets are loaded per
+  (release, tenant, app) ([target §7](../target-architecture.md#7-isolation-scopes-as-facets)). Two
+  environments of one tenant on one release would then share an isolate, though never storage.
+  Adding the environment to the id costs a loaded worker more per environment.
 - **A ring or a cohort**: a named set of production installs moved to a version before the rest.
   That is a rollout inside production, not an environment.
 
