@@ -39,6 +39,8 @@ export interface EntryDeclaration {
   world?: string;
   document?: string;
   attachments?: boolean;
+  /** A module of the vertical's own routes, exporting `mountRoutes` (#3523). */
+  routes?: string;
 }
 
 interface Pkg {
@@ -233,6 +235,17 @@ export async function emitEntry(dirArg: string, opts: { readonly check?: boolean
     if (!(name in mod)) throw new CannotRun(`substrat.entry.${field} names ${file}, which exports no ${name}`);
   }
 
+  // The vertical's own routes (#3523): a module the entry imports, so it must hold the export the
+  // entry calls. Its signature is the compiler's to judge; this refuses a name that would fail at import.
+  const routes = decl.routes !== undefined ? specifierFor(out, decl.routes) : undefined;
+  if (decl.routes !== undefined) {
+    if (decl.routes === out) throw new CannotRun("substrat.entry.routes names the emitted entry itself; name the module of the vertical's own routes");
+    const mod = await load('substrat.entry.routes', decl.routes);
+    if (typeof mod.mountRoutes !== 'function') {
+      throw new CannotRun(`substrat.entry.routes names ${decl.routes}, which exports no mountRoutes function`);
+    }
+  }
+
   let content: string;
   try {
     content = renderEntry({
@@ -246,6 +259,7 @@ export async function emitEntry(dirArg: string, opts: { readonly check?: boolean
       ...(decl.world !== undefined ? { world: specifierFor(out, decl.world) } : {}),
       ...(decl.document !== undefined ? { document: specifierFor(out, decl.document) } : {}),
       ...(decl.attachments ? { attachments: true } : {}),
+      ...(routes !== undefined ? { routes } : {}),
     });
   } catch (err) {
     const isEmitError =
@@ -253,6 +267,14 @@ export async function emitEntry(dirArg: string, opts: { readonly check?: boolean
       (err instanceof Error && err.name === 'EntryEmitError');
     if (isEmitError) throw new CannotRun((err as Error).message);
     throw err;
+  }
+
+  // An emitter that predates a field ignores it rather than refusing it, so a declared routes
+  // module the entry never imports would mean the vertical's routes are silently not served.
+  if (routes !== undefined && !content.includes(q(routes)) && !content.includes(`'${routes}'`)) {
+    throw new CannotRun(
+      `${MODEL_EMIT}${version ? ` ${version}` : ''} does not render substrat.entry.routes.\n  Remedy: upgrade it to a release that mounts a vertical's own routes.`,
+    );
   }
 
   const artifact = join(dir, out);

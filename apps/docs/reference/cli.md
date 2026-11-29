@@ -154,7 +154,8 @@ written from the declarations the rest of the project is emitted from.
 
 `out`, `model`, `operations` and `ownerRole` are required. `join` (the operation a person's first
 arrival runs with `{ displayName }`), `world` (a module exporting `WORLD`, the sample a seeded
-preview holds), `document` (a module exporting `API_DOCUMENT`) and `attachments` are optional.
+preview holds), `document` (a module exporting `API_DOCUMENT`), `attachments` and `routes` (a module
+exporting `mountRoutes`, the project's own routes beside its operations) are optional.
 
 The entry is rendered by the `@substrat-run/model-emit` the project itself depends on, so add it
 as a devDependency. The CLI loads it from your `node_modules`, never its own copy. The output is

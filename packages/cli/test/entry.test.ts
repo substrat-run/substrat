@@ -88,6 +88,28 @@ describe('substrat entry (#3525)', () => {
     await expect(run).rejects.toThrow(message);
   });
 
+  // Two tests, two roots: Node caches an ES module by URL, so re-pinning one root's emitter
+  // in the same test would still import the first copy.
+  const declareRoutes = () => {
+    const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+    pkg.substrat.entry.routes = 'src/routes.ts';
+    write(root, 'package.json', JSON.stringify(pkg));
+    write(root, 'src/routes.ts', 'export function mountRoutes() {}\n');
+  };
+
+  it('passes the routes module to the emitter (#3523)', async () => {
+    declareRoutes();
+    pinEmitter(root, '9.9.9', RENDER_CONFIG);
+    await emitEntry(root);
+    expect(JSON.parse(readFileSync(join(root, 'src/worker.generated.ts'), 'utf8').split('\n')[1]!).routes).toBe('./routes.js');
+  });
+
+  it('refuses a pinned emitter that would drop the declared routes', async () => {
+    declareRoutes();
+    pinEmitter(root, '0.1.0', 'export function renderEntry() { return "// no routes\\n"; }\n');
+    await expect(emitEntry(root)).rejects.toThrow(/model-emit 0\.1\.0 does not render substrat\.entry\.routes/);
+  });
+
   it('refuses a hand-written src/worker.ts beside the emitted entry', async () => {
     pinEmitter(root, '9.9.9', RENDER_CONFIG);
     write(root, 'src/worker.ts', 'export default {};\n');
