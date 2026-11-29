@@ -74,7 +74,8 @@ jobs:
     # vertical's lands pending for a staff admit and promote, and meridian is listed.
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # 10 for the deploy, plus the 25 the builder wait below may take for a release racing it (#3503).
+    timeout-minutes: 35
     # One build submit at a time across the platform: this group is shared with the ticket0
     # deploy and previews (substrat-deploy.yml) and the auth-server deploy, because the builder
     # agent serves ONE build per tenant and answers `409 project operation already in progress`
@@ -155,6 +156,16 @@ jobs:
           else
             echo "gates passed:$RAN"
           fi
+      - name: Wait for the builder this commit ships
+        # The hosted builder builds this push with the CLI and contracts IT was deployed with, never
+        # the checkout's (#3503): the compatibility date, the platform entry and the push gates are
+        # its decisions. release.yml deploys the builder on the same push as this, so on a release
+        # commit wait until the builder carries at least this checkout's versions, at most 25
+        # minutes, and stop with what is behind rather than ship the release one push late.
+        env:
+          SUBSTRAT_SERVICE_TOKEN: ${{ secrets.SUBSTRAT_SERVICE_TOKEN }}
+          SUBSTRAT_CP_URL: https://console.substrat.net/api
+        run: node tools/builder-toolchain-wait.mjs --attempts 50 --interval-ms 30000
       - name: Release to prod
         env:
           SUBSTRAT_SERVICE_TOKEN: ${{ secrets.SUBSTRAT_SERVICE_TOKEN }}

@@ -177,6 +177,12 @@ export const PLATFORM_FEATURES_HEADER = 'x-substrat-platform-features';
 export const PLATFORM_FEATURE_SCOPE_SWEEPER = 'scope-sweeper';
 /** Releases are built from persisted source; client-built uploads are retired (D-66). */
 export const PLATFORM_FEATURE_SOURCE_BUILDS = 'source-builds';
+/**
+ * The plane answers `GET /source-builds/toolchain`, the CLI and contracts versions its source builder
+ * builds with (#3503). A deploy waiting for the builder its release ships reads this first: a plane
+ * that does not say so cannot answer, which is not the same as a builder that is behind.
+ */
+export const PLATFORM_FEATURE_SOURCE_BUILDER_TOOLCHAIN = 'source-builder-toolchain';
 
 /**
  * The names the platform's scope sweeper takes in an upload (#1902): its Durable Object class

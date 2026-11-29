@@ -178,6 +178,25 @@ describe('platform source releases', () => {
     await expect(answer(new Response(null, { status: 404 }))).resolves.toBeNull();
   });
 
+  it('relays the versions the builder builds with, and a builder that cannot say as a 404 (#3503)', async () => {
+    const read = (service: SourceBuildService) => createControlPlaneApi({
+      host, authenticate: UNSAFE_devPlatformActorAuth(), authenticateBuilder: pushTokenBuilderAuth(secret), sourceBuilds: service,
+    }).request('/source-builds/toolchain', { headers: builderHeaders });
+    const versions = { cli: '0.63.0', contracts: '0.215.0' };
+    const known = await read({ build, projects, record, changes, toolchain: async () => versions });
+    expect(known.status).toBe(200);
+    expect(known.headers.get('x-substrat-platform-features')?.split(',')).toContain('source-builder-toolchain');
+    expect(await known.json()).toEqual(versions);
+    // An older builder answers 404 for the route it does not have; an older service has no method.
+    const old = sourceBuildService({ fetch: async () => new Response(null, { status: 404 }) }, 'token');
+    expect((await read(old)).status).toBe(404);
+    const none = await read({ build, projects, record, changes });
+    expect(none.status).toBe(404);
+    expect(none.headers.get('x-substrat-platform-features')?.split(',')).not.toContain('source-builder-toolchain');
+    const garbled = sourceBuildService({ fetch: async () => Response.json({ cli: 1 }) }, 'token');
+    await expect(garbled.toolchain!()).rejects.toThrow(/shape this control plane does not know/);
+  });
+
   it('gives builders only their own project catalogue', async () => {
     projects.mockResolvedValue(Response.json({ projects: [] }));
     const response = await app.request('/projects?tenant=foreign', { headers: builderHeaders });

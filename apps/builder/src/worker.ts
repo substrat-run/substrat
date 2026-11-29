@@ -40,6 +40,7 @@ import { listTurnsQuery, turnIdOfSegment, turnQueryRefusal } from './turns.js';
 import { STUDIO_MODULES } from './studio.js';
 import { BUILD_ID_HEADER, interruptionOf, isBuildId, ulid } from './build-log.js';
 import { pruneLegacySnapshots } from './build-snapshots.js';
+import { BUILDER_TOOLCHAIN } from './toolchain-version.js';
 import { interruptedResponse, refuse, unhandledResponse } from './problem.js';
 import {
 	FramedSignInCache,
@@ -197,6 +198,8 @@ app.all('/internal/*', async (c) => {
 		const body = await c.req.json().catch(() => ({})) as { apply?: unknown };
 		return c.json(await pruneLegacySnapshots(c.env.ARTIFACTS, { apply: body.apply === true }));
 	}
+	// What this deploy builds with (#3503), so a deploy can wait for the builder its release ships.
+	if (c.req.method === 'GET' && path === '/internal/toolchain') return c.json(BUILDER_TOOLCHAIN);
 	const tenant = c.req.header('x-substrat-tenant');
 	if (!tenant) return refuse(400, 'tenant context is required');
 	const buildRead = c.req.method === 'GET' ? /^\/internal\/builds\/([^/]+)$/.exec(path) : null;

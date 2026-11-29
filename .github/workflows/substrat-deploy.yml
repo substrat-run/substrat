@@ -65,9 +65,10 @@ jobs:
     # and prod is self-serve, so the same run points prod at the new version.
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
-    # Past the 25 minutes the source-protocol wait below may take on its own, for a release
-    # racing this deploy. A deploy that does not wait takes about 5.
-    timeout-minutes: 35
+    # Past the 25 minutes each of the two waits below (the source protocol, then the builder's
+    # versions, #3503) may take on its own, for a release racing this deploy. A deploy that does
+    # not wait takes about 5.
+    timeout-minutes: 60
     # One build submit at a time across the platform: this group is shared with the auth-server
     # deploy and with every ticket0 preview, because the builder agent serves ONE build per
     # tenant and answers `409 project operation already in progress` to a second concurrent
@@ -174,6 +175,16 @@ jobs:
           done
           echo "::error::the deployed control plane still does not advertise source-builds after 25 minutes. Deploy the builder and the control plane (release.yml), then re-run this job."
           exit 1
+      - name: Wait for the builder this commit ships
+        # The hosted builder builds this push with the CLI and contracts IT was deployed with, never
+        # the checkout's (#3503): the compatibility date, the platform entry and the push gates are
+        # its decisions. release.yml deploys the builder on the same push as this, so on a release
+        # commit wait until the builder carries at least this checkout's versions, at most 25
+        # minutes, and stop with what is behind rather than ship the release one push late.
+        env:
+          SUBSTRAT_SERVICE_TOKEN: ${{ secrets.SUBSTRAT_SERVICE_TOKEN }}
+          SUBSTRAT_CP_URL: https://console.substrat.net/api
+        run: node tools/builder-toolchain-wait.mjs --attempts 50 --interval-ms 30000
       - name: Release to prod
         env:
           SUBSTRAT_SERVICE_TOKEN: ${{ secrets.SUBSTRAT_SERVICE_TOKEN }}

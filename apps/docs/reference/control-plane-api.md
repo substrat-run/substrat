@@ -223,6 +223,13 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   (`/builder-turns`). Staff-only, because a record carries what the tenant's build printed, so
   any other caller gets `403`; `501` when the host has no source-build service; `404` for a build
   with no retained record. Keep its contents out of tenant-facing instructions.
+- **Source builder versions** — `GET /source-builds/toolchain` returns `{ cli, contracts }`, the
+  `@substrat-run/cli` and `@substrat-run/contracts` versions the hosted builder builds with. A
+  source build applies those versions' decisions (the compatibility date, the platform entry, the
+  push gates), not the pushed commit's, so a deploy that must be built by the release it ships
+  waits until these reach its own. A push token or staff may read it; `501` when the host has no
+  source-build service, and `404` while the builder does not report them (a builder deployed before
+  this route).
 - **Sweep runs** — `/sweep-runs`: the durable record of what a sweep pass touched, one row
   per unit (a connection swept, skipped or failed, a schedule run, a freshness verdict).
   Staff read fleet-wide; a builder's tenant is forced from the principal, the
