@@ -282,6 +282,7 @@ import {
   type HistoryEntry,
   type Page,
   storeDriverDumpPageBytes,
+  type AccessLogMethod,
 } from '@substrat-run/contracts';
 import {
   actorOf,
@@ -8952,7 +8953,7 @@ export class SqliteScopeHost implements ScopeHost {
 
   private recordAccess(
     actor: PlatformActorId,
-    method: string,
+    method: AccessLogMethod,
     target: { tenantId?: TenantId | null; scopeId?: ScopeId | null },
     params: unknown,
     resultCount: number,

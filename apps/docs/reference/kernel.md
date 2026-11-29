@@ -126,6 +126,42 @@ can never disagree about what a number means.
 | `stale-scopes.ts` | `recordStaleScopeRows`, `listStaleScopeRows` | The daily stale-scopes report (#3313): active scopes nobody uses, forks with no expiry, scopes stuck half-made or orphaned. It reports and never moves a scope |
 | `scope-record.ts` | `resolveScopeRecord`, `readableScopes` | The directory row `provisionScope` writes, with every optional resolved and the slug and vertical parsed (a vertical is a `verticalSlug` or null) — in the kernel so the two adapters cannot default differently. `readableScopes` maps directory rows the way `HostAdmin.listScopesReadable` answers: a row that does not read as a `Scope` is named by its ids and failed field names instead of failing the list |
 
+### The directory's logs, rollups and lake
+
+The directory keeps nine data sets that grow with tenants times time. These modules are the
+statements both adapters run against them, so self-host and production record the same rows.
+
+| Module | Export | What it is |
+|---|---|---|
+| `access-summary.ts` | `ACCESS_SUMMARY_METHOD`, `AccessSummary`, `openAccessSummary` | K-73: the platform's own bookkeeping reads, recorded as **one** access-log row per pass (`summarizedReads`: the window, reads per method, distinct tenants and scopes) instead of one row per read. A person's reads are still one row each |
+| `directory-lake-projection.ts`, `directory-lake-keep.ts` | `projectDirectoryLakeRow`, `ADMIN_LOG_LAKE_KEEP`, `ACCESS_LOG_LAKE_KEEP`, `DIRECTORY_LAKE_PROJECTED` | #3481: what of the admin and access logs the lake may hold. Per admin action and per access-log method (`ACCESS_LOG_METHODS`, a closed list), the paths of `before`/`after` and `params` the lake keeps: ids, statuses, counts, digests and times, never typed text, names or outside identifiers. Anything unnamed is dropped and the row says which columns lost something. Both lake reads project, so the lake's copy of these two data sets is not the record, and neither is pruned from the directory on its strength. The projection covers rows shipped from this change on: rows the lake took before it keep their whole `before`, `after` and `params`, and whether to recreate the lake table and re-backfill them is the owner's decision |
+| `cost-rollup.ts` | `COST_ROLLUP_DDL`, … | #3316: the daily Cloudflare cost rollup, one row per (UTC day, script, scope, object class, billed dimension), so the history outlives the 90 days the analytics answer for |
+| `build-usage.ts` | `BUILD_USAGE_RETENTION_DAYS` | #2946: how long each successful hosted build worked, per tenant and vertical. Not priced yet |
+| `markup-schedule.ts` | `markupScheduleOf`, `MARKUP_INSERT_SQL`, … | #3316: the dated markup schedule's directory half: the row as stored, and the read that puts the owner's seed beneath it. The pricing itself is `@substrat-run/contracts`' |
+| `directory-crossing.ts` | `DIRECTORY_CLAIMS_DDL`, `DIRECTORY_CROSSINGS_DDL`, `tenantOwnerOf`, … | K-68: a change that crosses two directory objects (the registry and a tenant's) commits its intent first, so a crash between the halves is finished rather than half-applied |
+
+### Reads, links and gates
+
+| Module | Export | What it is |
+|---|---|---|
+| `attachment-gate.ts` | `attachmentGateOf`, `decideAttachmentRemove` | The permission an attachment target is held to: `read` for listing, opening and searching, `write` for upload and remove, judged the same way by both adapters |
+| `download-link.ts` | `mintDownloadUrl`, `revokeDownloadLink`, … | #3139: a link that reads one attachment as the person who minted it, for a caller with no cookie. The kernel holds the row, the secret and every decision read off them |
+| `delegation-ceiling.ts` | `delegationCeilingOf`, `outsideCeiling`, … | #3161: a person's call made through another app, with the delegated scope as a per-call ceiling. The call may do what the person holds and what was delegated, nothing more |
+| `entitlement-denial.ts` | `entitlementDenial`, `refuseEntitlement`, … | #3105: an entitlement refusal in two halves, the detail the caller reads (which names no other key the tenant holds) and the line staff read |
+| `landing-refusal.ts` | `landingRefusalSaid` | #3235: what a connection's tenant may read about why a landing failed, apart from staff's full error |
+
+### Passes, previews and seeding
+
+| Module | Export | What it is |
+|---|---|---|
+| `provision-reconcile.ts` | `provisionReconcileTarget`, `reconcileProgressOf` | The one rule for "is this install behind, and on what", shared by the batched pass, the on-wake reconcile (K-69) and the progress count staff read |
+| `sweep-budget.ts` | `budgetedFetch`, `CONNECTOR_SWEEP_MAX_BYTES`, `CONNECTOR_SWEEP_MAX_MS` | #3324: one connection's share of a pass, in bytes read and in time. A read that would cross the byte budget errors at that chunk, so one connection cannot reset the isolate running every other phase |
+| `snapshot-retention.ts` | `prePromoteSnapshotExpiresAt` | #3314: a fork-before-promote snapshot expires after 30 days |
+| `dump-sample.ts` | `planDumpSample`, `sampleGraph`, … | #3232: a sampled copy of a scope for a preview fork: the newest rows, and nothing that points at a row left behind |
+| `seed-world.ts` | `seatWorld`, `seatWorldWith`, `personaPrincipal` | #3108: a vertical's sample world (its personas and their records), seated the same way locally, in tests and in a hosted preview |
+| `registered-migrations.ts` | `REGISTERED_MIGRATIONS`, `registeredMigrationsOf` | #2351: what a scope host's class says it registers, read by evaluating the bundle rather than trusting the push's copy |
+| `scope-work-bindings.ts` | `SCOPE_WORK_BINDING`, … | #3316: the bindings a scope object counts its own rows through, by origin (an operation or a platform verb) |
+
 ## What module SQL may not touch
 
 | Module | Export | What it is |
@@ -153,6 +189,9 @@ What both adapters share is here, so they cannot drift.
 | `broker-shadow.ts` | `ShadowRecorder`, `receiversFor`, `compareDeliveries` | The per-tenant modes `off`, `shadow` and `live`. In shadow the broker delivers to a recorder that keeps no content, beside the drain; which receivers a message is owed is fixed when it is accepted |
 | `broker-counts.ts` | `brokerLakeRows`, `BROKER_COUNT_OUTCOMES` | Exact counts per UTC day, written in the transaction they count and shipped to the lake |
 | `broker-erasure.ts` | `BrokerErasure` (type) | A subject's erasure reaches the broker's stored messages by redaction, and a tombstone refuses content handed off after it |
+| `broker-schema.ts` | `BROKER_SCHEMA`, `migrateBrokerStore` | The broker's own tables, as ordered append-only steps both adapters run. Not spine: no scope holds them |
+| `broker-telemetry.ts` | `brokerDataPoint`, `reportHandoff`, … | What a broker reports about its messages and its state, never their content |
+| `broker-relay-erasure.ts` | `eraseSubjectFromRelay`, `screenRelayBody`, … | #3484: the broker relay's half of a subject erasure: a request's or reply's body and the text of a failure about one, redacted, and the same screen for a late arrival |
 
 ## Guarantees adapters must uphold
 

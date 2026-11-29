@@ -2,6 +2,7 @@ import type { PlatformActorId } from '@substrat-run/contracts';
 import type { RedactionSql } from './subject-redaction.js';
 import type { HostAdmin } from './scope-host.js';
 import { assertRowLimit } from './retention.js';
+import { projectDirectoryLakeRow } from './directory-lake-projection.js';
 
 /**
  * The directory's outbox to the lake (K-70, tenants × time data leaves the objects; step 2 of
@@ -33,6 +34,13 @@ import { assertRowLimit } from './retention.js';
  * is what lets the directory prune a row the lake keeps. So a key's value in the lake is its
  * latest captured version, and an erasure that redacted a row in place (ops failures, sweep runs)
  * reaches the lake as a later version, not as the removal of the earlier one.
+ *
+ * **Not every column, for two data sets.** The outbox holds the whole row, inside the directory
+ * like its source. What leaves it for the lake does not: the admin log's `before`/`after` and the
+ * access log's `params` are projected per action and per read method on the way out
+ * (`directory-lake-projection.ts`, #3481), because they can carry names, external ids and typed text
+ * that no erasure reaches in the lake. Both reads below (`readDirectoryOutbox`, the backfill's page)
+ * project, so a shipper cannot send a whole row.
  */
 
 /** One captured data set: its table, its key, and the envelope columns the lake filters on. */
@@ -141,7 +149,10 @@ export interface DirectoryLakeRow {
   kind: string | null;
   actor: string | null;
   capturedAt: string;
-  /** The source row, a JSON object text. */
+  /**
+   * The source row, a JSON object text: whole, except for the data sets the lake gets a projection of
+   * (`DIRECTORY_LAKE_PROJECTED`), whose free-form columns keep only what their projection names.
+   */
   row: string;
 }
 
@@ -329,6 +340,7 @@ interface OutboxRow {
   at: string; kind: string | null; actor: string | null; captured_at: string; row: string;
 }
 
+/** One outbox (or backfilled) row as the lake gets it: projected, where its data set is (#3481). */
 const fromOutbox = (r: OutboxRow): DirectoryLakeRow => ({
   seq: r.seq,
   dataset: r.dataset as DirectoryLakeDataset,
@@ -339,7 +351,7 @@ const fromOutbox = (r: OutboxRow): DirectoryLakeRow => ({
   kind: r.kind,
   actor: r.actor,
   capturedAt: r.captured_at,
-  row: r.row,
+  row: projectDirectoryLakeRow(r.dataset, r.row),
 });
 
 /** The oldest `limit` queued rows, in the order they were written. */

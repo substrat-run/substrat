@@ -982,6 +982,45 @@ export const accessLogEntry = z.object({
 export type AccessLogEntry = z.infer<typeof accessLogEntry>;
 
 /**
+ * Every method a host writes into the access log (#3481). A closed list, so the hosts' writers take
+ * an `AccessLogMethod` rather than any string: a new read cannot be recorded until it is named
+ * here, and the directory lake's projection (`ACCESS_LOG_LAKE_PROJECTION` in the kernel) is keyed
+ * on this list, so naming it here is what makes the compiler ask what of its params the lake may
+ * keep. `accessLogEntry.method` stays a string: rows written before a method was renamed or
+ * removed still parse.
+ */
+export const ACCESS_LOG_METHODS = [
+  'accessLog', 'auditLog', 'auditedOperations', 'bindingImpact', 'brokerDeadLetters',
+  'deadLetters', 'directoryLakeBackfill', 'directoryLakeCapture', 'directoryOutbox',
+  'entityHistory', 'eventCause', 'eventEffects', 'exportDirectory', 'exportScope', 'facetEvents',
+  'getConnectLink', 'getIdentityPool', 'getOrg', 'getScopeRecord', 'getStoreDriverRelease',
+  'getTenant', 'getVersion', 'importState', 'invocationEvents', 'lakeDirectory', 'lakeEvents',
+  'lifecycleFlow', 'listBlobStores', 'listCapabilities', 'listChannelHistory', 'listChannels',
+  'listConnectLinks', 'listConnectionGrants', 'listConnections', 'listCostDays',
+  'listCostRollupDays', 'listDenials', 'listEntitlements', 'listFindingRules', 'listFindings',
+  'listHostnames', 'listIdentityLinks', 'listIdentityMemberships', 'listIdentityTenants',
+  'listImpersonations', 'listIssues', 'listMarkup', 'listMembers', 'listMeterDayTakes',
+  'listMeterDays', 'listModelUsage', 'listOpsFailures', 'listOrgs', 'listRefusals',
+  'listRequestDays', 'listRequestMeterDays', 'listRequestRollupDays', 'listRoles',
+  'listScopeObjectsDue', 'listScopeStorage', 'listScopeStorageAttempts', 'listScopeTables',
+  'listScopes', 'listScopesReadable', 'listShreddedSubjects', 'listStaleScopeTakes',
+  'listStaleScopes', 'listSweepRuns', 'listSystemSwitches', 'listTenantBuildUsage',
+  'listTenantModelUsageMeter', 'listTenantRequestMeter', 'listTenantStores', 'listTenants',
+  'listVersions', 'listVerticalOwners', 'listVerticals', 'listWireAuth', 'liveStoreDriverApproval',
+  'openSubjectPayloads', 'operationSeries', 'peerBinding', 'peerBindings', 'peerGrantsStatus',
+  'peerSwitchCarry', 'promotionImpact', 'queryScope', 'readExportedEvents', 'readMeters',
+  'readScopeTable', 'readSubject', 'readTenantStorageGauge', 'readUndrainedEvents',
+  'redrainEvents', 'scopeAppliedMigrations', 'scopeAttachmentBytes', 'scopeDatabaseSize',
+  'scopeMigrationBookmarks', 'scopeStoreSizes', 'sealSubjectPayloads', 'shredSubject',
+  'storeDriverApprovals', 'storeDriverDeclarations', 'storeDriverRebuild', 'storeDriverRevokeWalk',
+  'storeDriverRolloutPending', 'storeDriverRolloutWalked', 'storeDriverState', 'sumCostDays',
+  'summarizeDenials', 'summarizeModelUsage', 'summarizedReads', 'systemGrantsStatus',
+  'tenantHeldSystemModules', 'versionManifest', 'versionMigrations', 'versionMigrationsExtracted',
+  'verticalScopeStores', 'verticalServing',
+] as const;
+export type AccessLogMethod = (typeof ACCESS_LOG_METHODS)[number];
+
+/**
  * The scope reads a control plane may record on a vertical's behalf (#1357).
  *
  * A **closed set**, and that is the point rather than tidiness. Recording an access

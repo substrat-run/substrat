@@ -1513,6 +1513,19 @@ export {
   type DirectoryLakeSweepOptions,
   type DirectoryLakeSweepReport,
 } from './directory-lake.js';
+// #3481: what of the admin and access logs the directory lake may hold, per action and read method.
+export {
+  ACCESS_LOG_LAKE_KEEP,
+  ADMIN_LOG_LAKE_KEEP,
+} from './directory-lake-keep.js';
+export {
+  DIRECTORY_LAKE_PROJECTED,
+  DIRECTORY_LAKE_PROJECTION_VERSION,
+  projectDirectoryLakeRow,
+  projectLakeColumn,
+  type AdminLakeKeep,
+  type LakeKeep,
+} from './directory-lake-projection.js';
 
 // K-68 (directory split), step 3a: a change across two directory objects commits its intent first.
 export {
