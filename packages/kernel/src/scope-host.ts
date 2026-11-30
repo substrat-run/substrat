@@ -113,6 +113,7 @@ import type {
   VerticalResolution,
   PeerBinding,
   AppEnvironment,
+  EnvironmentServing,
   PeerInstanceResolution,
   CreateOrgInput,
   Node,
@@ -3239,11 +3240,47 @@ export interface HostAdmin {
     actor: PlatformActorId,
     input: { tenantId: TenantId; vertical: string; name: string },
   ): Promise<{ environment: AppEnvironment; created: boolean }>;
-  /** Take the name off; the preview stays. `prod` is refused. Audited when a row went. */
+  /**
+   * Take the name off; the preview stays. `prod` is refused. Audited when a row went. #3530 step 4:
+   * refused (`conflict`) while the environment serves from a script of its own and its preview still
+   * lives, since the preview's data is on that script: the preview is reaped first.
+   */
   removeEnvironment(
     actor: PlatformActorId,
     input: { tenantId: TenantId; vertical: string; name: string },
   ): Promise<{ removed: boolean }>;
+  /**
+   * Record what an environment's own serving script runs (#3530 step 4), after an upload onto it
+   * landed: compare-and-set on `expected` (the record the upload diffed from, null for the first
+   * serve), refused with `precondition_failed` when the row moved since. `not_found` for a name that
+   * is no environment; `conflict` for another script than the one it serves from. Audited.
+   */
+  setEnvironmentServing(
+    actor: PlatformActorId,
+    input: { tenantId: TenantId; vertical: string; name: string },
+    next: EnvironmentServing,
+    expected: EnvironmentServing | null,
+    /** The serve lease's claim: when given, the record lands only while that claim still holds it. */
+    claim?: string,
+  ): Promise<void>;
+  /**
+   * Take an environment's serve lease for `leaseMs` (#3530 step 4), so its serves run one at a time:
+   * upload, record and bind. False while another live claim holds it; a lapsed one is taken over and
+   * `claim`'s own is renewed. `not_found` for a name that is no environment. Not audited: it moves
+   * nothing a reader sees, and the serve it guards is.
+   */
+  claimEnvironmentServe(
+    actor: PlatformActorId,
+    input: { tenantId: TenantId; vertical: string; name: string },
+    claim: string,
+    leaseMs: number,
+  ): Promise<boolean>;
+  /** Give an environment's serve lease back, if `claim` still holds it. */
+  releaseEnvironmentServe(
+    actor: PlatformActorId,
+    input: { tenantId: TenantId; vertical: string; name: string },
+    claim: string,
+  ): Promise<void>;
 
   // -- tenant registry (control-plane.md §4.1) -------------------------------
 

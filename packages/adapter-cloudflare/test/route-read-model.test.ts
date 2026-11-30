@@ -141,6 +141,32 @@ describe('#3395: the routing read model', () => {
           expect: (t) => expect(t).toMatchObject({ primary: false }),
         },
         {
+          // #3530 step 4: a named environment serving from a script of its own runs the preview's
+          // bound version there, so the route takes that version's policy and stores, inline.
+          name: 'the preview moves onto its environment\'s own script, under its bound version',
+          change: () => {
+            sql.exec(
+              `INSERT INTO app_environments (tenant_id, vertical, name, created_at, created_by, serving_ref, serving_version_id,
+                 serving_do_classes, serving_migration_tag) VALUES (?, ?, 'staging', ?, 'staff', 'env-script', ?, '[]', 'v1')`,
+              w.tenant, w.vertical, AT, `${w.vertical}-v2`,
+            );
+            sql.exec(`UPDATE scopes SET serving_ref = 'env-script', vertical_version_id = ? WHERE scope_id = ?`, `${w.vertical}-v2`, w.scope);
+          },
+          expect: (t) => expect(t).toMatchObject({
+            deploymentRef: 'env-script', outboundHosts: ['two.example'], scopeStores: [{ binding: 'TWO', driver: 'graph' }], primary: false,
+          }),
+        },
+        {
+          name: 'the environment\'s record deleted: its trigger re-publishes the scope, now on a script nothing names',
+          change: () => sql.exec(`DELETE FROM app_environments WHERE tenant_id = ? AND vertical = ?`, w.tenant, w.vertical),
+          expect: (t) => expect(t).toMatchObject({ deploymentRef: 'env-script', scopeStores: [] }),
+        },
+        {
+          name: 'the preview back on its bound version\'s own script',
+          change: () => sql.exec(`UPDATE scopes SET serving_ref = NULL, vertical_version_id = ? WHERE scope_id = ?`, `${w.vertical}-v1`, w.scope),
+          expect: (t) => expect(t).toMatchObject({ deploymentRef: `${w.vertical}-v1`, outboundHosts: ['one.example'] }),
+        },
+        {
           name: 'the scope suspended',
           change: () => sql.exec(`UPDATE scopes SET status = 'suspended' WHERE scope_id = ?`, w.scope),
           expect: (t) => expect(t).toBeUndefined(),

@@ -309,6 +309,9 @@ export const adminAction = z.enum([
   // taken off it. Names the app and the preview's scope; never the environment's name, which a person typed.
   'defineEnvironment',
   'removeEnvironment',
+  // #3530 step 4 — an environment's own serving script recorded after an upload onto it. Names the
+  // app, the preview's scope, the script and the version, before and after; never the environment's name.
+  'setEnvironmentServing',
   // Historic, never written: the same three actions as #2300 wrote them, before K-53 renamed a
   // store's code its driver. Kept so a log that already holds one still reads.
   ...HISTORIC_ADMIN_ACTIONS,

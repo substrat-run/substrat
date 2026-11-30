@@ -70,7 +70,7 @@ import { cliVersion, warnIfDistStale } from './version.js';
 import { pullScope, restoreScope, resolveTenantId, adoptScopeServing, adoptVerticalServing, provisionScope, rebindScopeVertical, bindScopeVersion, scopeStatus } from './scope.js';
 import { printInstalls } from './installs.js';
 import { createPreview, deletePreview, listPreviews, formatPreviewLogin, formatPreviews, parsePreviewCopy, parseTtlHours, type PreviewCopy } from './preview.js';
-import { defineEnvironment, formatEnvironments, listEnvironments, removeEnvironment } from './preview.js';
+import { defineEnvironment, formatEnvironments, listEnvironments, removeEnvironment, serveEnvironment } from './preview.js';
 import { writeCiWorkflow, detectDefaultBranch, nextStepsMessage } from './init.js';
 import { writeModelView } from './model.js';
 import { CannotRun, changesetCommand } from './changeset.js';
@@ -376,6 +376,13 @@ Usage:
                                               an environment (create it first with
                                               'substrat preview create --tag <name> --ttl none')
   substrat environment rm <name> [--slug <s>]  take the name off; the preview stays
+                    [--delete-data]           with --delete-data, reap the preview first: the
+                                              way to remove one serving from its own script
+  substrat environment serve <name> --version <id> [--slug <s>]
+                                              serve a version on the environment's own script,
+                                              in place: the first serve moves its data there
+                                              once, later ones (and 'preview create --tag <name>')
+                                              move only the version
   substrat model view [dir|model.json]        render the entity model as a self-contained
                     [--out <file>]            HTML page — entities, keys, parent edges,
                                               erasable fields flagged — and print its path;
@@ -1481,12 +1488,14 @@ async function cmdEnvironment(): Promise<void> {
   const usage =
     'usage: substrat environment ls [dir] [--slug <slug>]\n' +
     '       substrat environment add <name> [--slug <slug>]\n' +
-    '       substrat environment rm <name> [--slug <slug>]';
+    '       substrat environment rm <name> [--slug <slug>] [--delete-data]\n' +
+    '       substrat environment serve <name> --version <id> [--slug <slug>]';
   const isList = sub === 'ls' || sub === 'list';
   const isAdd = sub === 'add' || sub === 'create';
   const isRemove = sub === 'rm' || sub === 'remove' || sub === 'delete';
+  const isServe = sub === 'serve';
   const name = argv[2] && !argv[2].startsWith('--') ? argv[2] : undefined;
-  if (!isList && !isAdd && !isRemove) {
+  if (!isList && !isAdd && !isRemove && !isServe) {
     console.error(usage);
     process.exit(1);
   }
@@ -1509,7 +1518,26 @@ async function cmdEnvironment(): Promise<void> {
     console.log(r.created ? `✓ '${name}' is an environment of ${slug}` : `'${name}' was already an environment of ${slug}`);
     return;
   }
-  const r = await removeEnvironment({ controlPlaneUrl, header, slug, name });
+  if (isServe) {
+    const versionId = flag('version');
+    if (!versionId) {
+      console.error(usage);
+      process.exit(1);
+    }
+    const r = await serveEnvironment({ controlPlaneUrl, header, slug, name, versionId });
+    console.log(`✓ '${name}' serves ${r.versionId} at ${r.url}`);
+    for (const note of r.notes) console.log(`  ${note}`);
+    return;
+  }
+  const deleteData = argv.includes('--delete-data');
+  const r = await removeEnvironment({ controlPlaneUrl, header, slug, name, deleteData });
+  if (deleteData) {
+    console.log(r.removed
+      ? `✓ '${name}' is no longer an environment, and its preview${r.deleted ? ` (${r.deleted})` : ''} was deleted with its data` +
+        (r.storageStranded ? '; some of its storage could not be reached and was recorded for staff' : '')
+      : `'${name}' was not an environment of ${slug}`);
+    return;
+  }
   console.log(r.removed ? `✓ '${name}' is no longer an environment; its preview stays (substrat preview delete --tag ${name} reaps it)` : `'${name}' was not an environment of ${slug}`);
 }
 

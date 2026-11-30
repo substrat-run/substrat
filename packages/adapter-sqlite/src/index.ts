@@ -639,9 +639,13 @@ import {
   PEER_SWITCHES_DDL,
   PEER_BINDINGS_DDL,
   APP_ENVIRONMENTS_DDL,
+  claimEnvironmentServeIn,
   defineEnvironmentIn,
+  ENVIRONMENT_SCRIPT_JOIN_SQL,
   environmentsOf,
+  releaseEnvironmentServeIn,
   removeEnvironmentIn,
+  setEnvironmentServingIn,
   SWITCH_OWED_DDL,
   SWITCH_FENCES_DDL,
   TABLE_OWNERS_DDL,
@@ -11312,6 +11316,26 @@ export class SqliteScopeHost implements ScopeHost {
           }
           return { removed: out.removed };
         })(),
+      claimEnvironmentServe: async (_actor, input, claim, leaseMs) =>
+        this.directory.transaction(() => {
+          const now = Date.now();
+          return claimEnvironmentServeIn(switchSqlOf(this.directory), input, claim,
+            { now: new Date(now).toISOString(), until: new Date(now + leaseMs).toISOString() });
+        })(),
+      releaseEnvironmentServe: async (_actor, input, claim) => {
+        releaseEnvironmentServeIn(switchSqlOf(this.directory), input, claim);
+      },
+      setEnvironmentServing: async (actor, input, next, expected, claim) =>
+        this.directory.transaction(() => {
+          const out = setEnvironmentServingIn(switchSqlOf(this.directory), input, next, expected, claim);
+          if (!out.moved) {
+            throw substratError('precondition_failed',
+              `the environment '${input.name}' of '${input.vertical}' serves another record than the one this serve was diffed from: read it again`);
+          }
+          this.recordAdmin(actor, 'setEnvironmentServing', { tenantId: input.tenantId, scopeId: out.scopeId, vertical: input.vertical },
+            out.before ? { ref: out.before.ref, versionId: out.before.versionId } : null,
+            { vertical: input.vertical, scopeId: out.scopeId, ref: next.ref, versionId: next.versionId });
+        })(),
       setPeerBinding: async (_actor: PlatformActorId, tenantId: TenantId, callerScopeId: ScopeId, vertical: string, targetScopeId: ScopeId | null) =>
         this.directory.transaction(() => {
           const caller = this.directory.prepare(
@@ -11366,7 +11390,9 @@ export class SqliteScopeHost implements ScopeHost {
           .prepare(
             `SELECT h.tenant_id, h.scope_id, h.vertical_slug, h.surface, h.region,
                     COALESCE(s.serving_ref, vv.deployment_ref) AS deployment_ref,
-                    CASE WHEN s.serving_ref IS NOT NULL
+                    -- #3530 step 4: a scope on its environment's own script runs the version it is
+                    -- bound to, which is what that script was last served (\`ae\`, null otherwise).
+                    CASE WHEN s.serving_ref IS NOT NULL AND ae.serving_ref IS NULL
                          THEN json_extract(sv.manifest_json, '$.outbound')
                          ELSE json_extract(vv.manifest_json, '$.outbound') END AS outbound_json,
                     s.kind, s.forked_from,
@@ -11385,6 +11411,7 @@ export class SqliteScopeHost implements ScopeHost {
                LEFT JOIN verticals vr ON vr.slug = s.vertical
                -- K-65 (#3539 part 2): the version the scope's script runs, an earlier major's included.
                LEFT JOIN vertical_versions sv ON sv.id = ${SCRIPT_SERVING_VERSION_SQL}
+               ${ENVIRONMENT_SCRIPT_JOIN_SQL}
               WHERE h.hostname = ? AND h.status = 'active'
                 AND s.status = 'active' AND t.status = 'active'`,
           )
@@ -15771,6 +15798,14 @@ export class SqliteScopeHost implements ScopeHost {
     this.ensureColumn(this.directory, 'scopes', 'stores_fenced_at', 'stores_fenced_at TEXT');
     // #2993: null on every existing row, which reads as 'home', the one type a scope had before.
     this.ensureColumn(this.directory, 'scopes', 'scope_type', 'scope_type TEXT');
+    // #3530 step 4: an environment's own serving script, NULL on every row (no script of its own).
+    // Written out, not looped over the kernel's list: lint:spine-ddl reads each call.
+    this.ensureColumn(this.directory, 'app_environments', 'serving_ref', 'serving_ref TEXT');
+    this.ensureColumn(this.directory, 'app_environments', 'serving_version_id', 'serving_version_id TEXT');
+    this.ensureColumn(this.directory, 'app_environments', 'serving_do_classes', 'serving_do_classes TEXT');
+    this.ensureColumn(this.directory, 'app_environments', 'serving_migration_tag', 'serving_migration_tag TEXT');
+    this.ensureColumn(this.directory, 'app_environments', 'serve_claim', 'serve_claim TEXT');
+    this.ensureColumn(this.directory, 'app_environments', 'serve_claimed_until', 'serve_claimed_until TEXT');
     // §4.8's grace-window timestamp on tenants (mirrors scopes' archived_at).
     this.ensureColumn(this.directory, 'tenants', 'deleting_at', 'deleting_at TEXT');
     this.ensureColumn(

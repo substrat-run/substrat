@@ -1,0 +1,195 @@
+import { createControlPlaneApi } from './setup/build-fixtures.js';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
+import { previewScopeSlug, ulid } from '@substrat-run/kernel';
+import { platformActorId, scopeId, tenantId, type AppEnvironmentView, type ScopeDumpTable, type ScopeId } from '@substrat-run/contracts';
+import { heldManifest } from './held-manifest.js';
+import {
+  createWfpUploader,
+  DEV_ACTOR_HEADER,
+  stableDeploymentRefFor,
+  UNSAFE_devPlatformActorAuth,
+  type VerticalClient,
+} from '../src/index.js';
+
+/**
+ * D-83, #3530 step 4: a named environment serves from a script of its own, in place. Driven through
+ * the REAL uploader (Cloudflare stubbed at `fetch`), so what is asserted is what the runtime would be
+ * sent, and over fake deployments that each hold their own store per scope, so what is asserted is
+ * where the environment's data is after each serve: moved onto its script once, then never copied
+ * again, and production's script never uploaded to.
+ */
+describe('an environment serving from a script of its own (D-83, #3530 step 4)', () => {
+  const staff = platformActorId.parse(ulid());
+  const headers = { [DEV_ACTOR_HEADER]: staff, 'content-type': 'application/json' };
+  const t = tenantId.parse(ulid());
+  const elsewhere = tenantId.parse(ulid());
+  // A CLI session is a builder's: the owner's own tenant, and another one's.
+  const BUILDER_HEADER = 'x-test-builder';
+  const builders: Record<string, { actor: ReturnType<typeof platformActorId.parse>; slug: string }> = {
+    [t]: { actor: platformActorId.parse(ulid()), slug: 'acme' },
+    [elsewhere]: { actor: platformActorId.parse(ulid()), slug: 'elsewhere' },
+  };
+  const asBuilder = (tenant: string) => ({ [BUILDER_HEADER]: tenant, 'content-type': 'application/json' });
+  let dir: string;
+  let host: SqliteScopeHost;
+  let app: ReturnType<typeof createControlPlaneApi>;
+  const puts: { script: string; meta: Record<string, any> }[] = [];
+
+  /** Each script's store, per scope: the rows a scope holds where it lives. */
+  const stores = new Map<string, Map<string, ScopeDumpTable[]>>();
+  const storeOf = (ref: string) => {
+    if (!stores.has(ref)) stores.set(ref, new Map());
+    return stores.get(ref)!;
+  };
+  const deployment = (ref: string): VerticalClient =>
+    ({
+      exportScope: async (sid: string) => storeOf(ref).get(sid) ?? [],
+      exportScopeStamped: async (sid: string) => ({ tables: storeOf(ref).get(sid) ?? [], loadStamp: null, revision: null }),
+      databaseSize: async () => 1024,
+      restoreScope: async (_t: string, sid: string, tables: ScopeDumpTable[]) => {
+        storeOf(ref).set(sid, tables);
+        return { tables: tables.length };
+      },
+      configureInstance: async () => undefined,
+      loadMarker: async () => 'unfenced',
+      wipeCarriedCopy: async () => 'unfenced',
+      keptCopy: async () => null,
+      deleteScope: async ({ scopeId: sid }: { scopeId: string }) => {
+        storeOf(ref).delete(sid);
+      },
+    }) as unknown as VerticalClient;
+  const rows = (...ids: string[]): ScopeDumpTable[] => [
+    { name: 'books', ddl: 'CREATE TABLE books (id TEXT PRIMARY KEY)', columns: ['id'], rows: ids.map((id) => [id]) },
+  ];
+
+  const call = (path: string, init: RequestInit = {}) => app.request(path, { headers, ...init });
+  const push = async (version: string): Promise<{ id: string; verticalSlug: string }> => {
+    const fd = new FormData();
+    fd.set('manifest', JSON.stringify(await heldManifest({
+      version, entry: 'worker.js', compatibilityDate: '2025-01-01', doClasses: ['ScopeDO'],
+      bindings: [{ type: 'durable_object_namespace', name: 'SCOPE', class_name: 'ScopeDO' }],
+      digests: { manifest: `m-${version}`, permission: 'p1', migration: 'g1' },
+      registry: { permissions: [], roles: [], entityGrants: [] },
+    })));
+    fd.set('tenant', 'acme');
+    fd.set('worker.js', new Blob(['export default {}'], { type: 'application/javascript+module' }), 'worker.js');
+    const res = await app.request('/verticals/desk/deploy', { method: 'POST', headers: { [DEV_ACTOR_HEADER]: staff }, body: fd });
+    expect(res.status, await res.clone().text()).toBe(201);
+    return (await res.json()) as { id: string; verticalSlug: string };
+  };
+  const archiveOf = async (slug: string, id: string) => (await host.admin.getVersion(staff, id, slug))!.deploymentRef!;
+
+  beforeAll(async () => {
+    dir = mkdtempSync(join(tmpdir(), 'cp-environment-serving-'));
+    host = new SqliteScopeHost({ dir });
+    app = createControlPlaneApi({
+      host,
+      authenticate: UNSAFE_devPlatformActorAuth(),
+      authenticateBuilder: (req: Request) => {
+        const b = builders[req.headers.get(BUILDER_HEADER) ?? ''];
+        return b ? { actor: b.actor, tenantId: tenantId.parse(req.headers.get(BUILDER_HEADER)!), tenantSlug: b.slug } : null;
+      },
+      deployVertical: createWfpUploader({ accountId: 'acct', namespace: 'ns', apiToken: 'tok' }),
+      fetchVerticalModules: async () => [
+        { name: 'worker.js', content: new TextEncoder().encode('export default {}'), contentType: 'application/javascript+module' },
+      ],
+      resolveVerticalRef: async (ref: string) => deployment(ref),
+      resolveVerticalVersion: async (slug: string, versionId: string) => deployment(await archiveOf(slug, versionId)),
+      platformBaseDomains: ['global.substrat.run'],
+    });
+    await host.admin.createTenant(staff, { id: t, slug: 'acme', name: 'acme' });
+    await host.admin.createTenant(staff, { id: elsewhere, slug: 'elsewhere', name: 'elsewhere' });
+  });
+  afterAll(async () => {
+    await host.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('moves the data onto its script once, serves every later version in place, and never touches production', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: { method?: string; body?: FormData }) => {
+      if (init?.method === 'PUT' && init.body instanceof FormData) {
+        const script = decodeURIComponent(url.slice(url.lastIndexOf('/scripts/') + '/scripts/'.length).split('/')[0]!);
+        puts.push({ script, meta: JSON.parse(await (init.body.get('metadata') as File).text()) });
+      }
+      return new Response('{}', { status: 200 });
+    }));
+    const v1 = await push('1.0.0');
+    const slug = v1.verticalSlug;
+    const v2 = await push('1.1.0');
+    const v3 = await push('1.2.0');
+    const base = `/verticals/${encodeURIComponent(slug)}`;
+
+    // The environment's preview, provisioned as a pinned preview is today, holding its data on v1's script.
+    const stage: ScopeId = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: t, scopeId: stage, vertical: slug, kind: 'preview', slug: previewScopeSlug(slug, 'staging') });
+    await host.admin.activateScope(staff, t, stage);
+    await host.admin.bindScopeVersion(staff, t, stage, v1.id);
+    storeOf(await archiveOf(slug, v1.id)).set(stage, rows('a', 'b'));
+    expect((await call(`${base}/environments`, { method: 'POST', body: JSON.stringify({ name: 'staging' }) })).status).toBe(201);
+    const serve = (versionId: string, as: Record<string, string> = asBuilder(t)) =>
+      app.request(`${base}/environments/staging/serve`, { method: 'POST', headers: as, body: JSON.stringify({ versionId }) });
+    const scope = async () => (await host.admin.getScopeRecord(staff, t, stage))!;
+    const named = async () => ((await (await call(`${base}/environments`)).json()) as AppEnvironmentView[]).find((e) => e.name === 'staging')!;
+
+    // Another tenant's session finds no such app (404), and nothing is uploaded; the owner's own serves.
+    const pushed = puts.length;
+    expect((await serve(v2.id, asBuilder(elsewhere))).status).toBe(404);
+    expect(puts.length).toBe(pushed);
+    // One serve at a time: while another holds the environment's lease, a serve uploads nothing.
+    const held = ulid();
+    const input = { tenantId: t, vertical: slug, name: 'staging' };
+    expect(await host.admin.claimEnvironmentServe(staff, input, held, 60_000)).toBe(true);
+    expect((await serve(v2.id)).status).toBe(409);
+    expect(puts.length).toBe(pushed);
+    await host.admin.releaseEnvironmentServe(staff, input, held);
+
+    // The first serve: a fresh script with its full class set, and the data moved onto it once.
+    const first = await serve(v2.id);
+    expect(first.status, await first.clone().text()).toBe(200);
+    const ref = (await named()).serving!.ref;
+    expect(ref).toMatch(new RegExp(`^${stableDeploymentRefFor(slug)}_e[0-9a-z]{26}$`));
+    expect(puts.slice(pushed).map((p) => p.script)).toEqual([ref]);
+    expect(puts.at(-1)!.meta['migrations']).toEqual({ new_tag: 'v1', new_sqlite_classes: ['ScopeDO'] });
+    expect(puts.at(-1)!.meta).not.toHaveProperty('keep_bindings');
+    expect(await scope()).toMatchObject({ servingRef: ref, verticalVersionId: v2.id, expiresAt: null });
+    expect(storeOf(ref).get(stage)).toEqual(rows('a', 'b'));
+    expect(await named()).toMatchObject({ versionId: v2.id, serving: { ref, versionId: v2.id, doClasses: ['ScopeDO'], migrationTag: 'v1' } });
+    expect(((await first.json()) as { notes: string[] }).notes[0]).toContain('now serves from a script of its own');
+
+    // A later serve, through the preview route CI already calls: in place, and nothing copied.
+    storeOf(ref).set(stage, rows('a', 'b', 'c'));
+    const again = await call(`${base}/previews`, { method: 'POST', body: JSON.stringify({ tag: 'staging', versionId: v3.id, empty: true }) });
+    expect(again.status, await again.clone().text()).toBe(200);
+    expect(puts.at(-1)).toMatchObject({ script: ref, meta: { keep_bindings: ['secret_text', 'secret_key'] } });
+    expect(puts.at(-1)!.meta).not.toHaveProperty('migrations');
+    expect(await scope()).toMatchObject({ servingRef: ref, verticalVersionId: v3.id, expiresAt: null });
+    expect(storeOf(ref).get(stage)).toEqual(rows('a', 'b', 'c'));
+    expect(storeOf(await archiveOf(slug, v3.id)).has(stage)).toBe(false);
+    expect((await named()).serving).toMatchObject({ ref, versionId: v3.id });
+
+    // Production's script was never uploaded to, and its channel never moved.
+    expect(puts.map((p) => p.script)).not.toContain(stableDeploymentRefFor(slug));
+    expect(await host.admin.verticalServing(staff, slug)).toBeNull();
+
+    // An environment on its own script is not forked afresh, and its name goes only with its data.
+    const refresh = await call(`${base}/previews`, { method: 'POST', body: JSON.stringify({ tag: 'staging', versionId: v3.id, empty: true, refresh: true }) });
+    expect(refresh.status).toBe(409);
+    expect((await call(`${base}/environments/staging`, { method: 'DELETE' })).status).toBe(409);
+    const deleted = await call(`${base}/environments/staging?deleteData=true`, { method: 'DELETE' });
+    expect(await deleted.json()).toMatchObject({ removed: true, deleted: stage });
+    expect(storeOf(ref).has(stage)).toBe(false);
+    expect(await host.admin.getScopeRecord(staff, t, stage)).toBeUndefined();
+  });
+
+  it('refuses a serve for a name that is no environment, before anything is uploaded', async () => {
+    const pushed = puts.length;
+    const res = await call('/verticals/desk/environments/nowhere/serve', { method: 'POST', body: JSON.stringify({ versionId: ulid() }) });
+    expect(res.status).toBe(404);
+    expect(puts.length).toBe(pushed);
+  });
+});

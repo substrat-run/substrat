@@ -23,6 +23,7 @@ const host = new SqliteScopeHost({
   checker: UNSAFE_allowAllChecker,  // omit for the default tuple checker (deny by default)
   secretBox: webCryptoSecretBox('k', key), // omit if you use no connectors — see below
   fetch: myFetch,                   // omit for the runtime's fetch
+  permissions,                      // the vertical's definePermissions(...) value
 });
 
 host.registerModule(myModule);
@@ -46,6 +47,14 @@ await host.close();
 | `logSink` · `invocationLineSink` | the console | where `ctx.log` lines and the per-delivery / per-schedule-run invocation lines go, one JSON line each. A test passes a collector |
 | `connectorCalls` | a no-op | where each connector call's data point goes. Self-host keeps the same shape and writes nothing; the hosted platform records them instead |
 | `versionId` | none | the registry id of the vertical version this host runs, stamped into every outbox row's `version`. Handed in by the harness, never read from the directory; omitted, rows read `NULL` |
+| `migrationsDigest` | none | the digest of the migration set stored for that version. A migration pass with anything pending applies nothing unless the registered set matches it; omitted, nothing is compared |
+| `permissions` | none | the vertical's declared permission surface, the `definePermissions(...)` value `substrat push` reads. Given, `registerModule` refuses a module it leaves out, since nothing that module declares would be judged by the push or the permission diff. `pnpm lint:host-permissions` refuses a vertical's host that registers modules without it |
+| `scopeStores` | none | the runners that answer [scope stores](#scope-stores). Omitted, every store call is refused |
+| `purgeDue` | `'cadence'` | `'event'` makes a derived purge schedule run when its earliest binned row falls due, rather than on its cadence, as the hosted adapter does with `SUBSTRAT_PURGE_DUE=event` |
+| `deliveryBroker` · `brokerTelemetry` · `deliveryHandoff` | off | the delivery broker each scope hands its committed messages to (K-74), where each handoff round is reported, and whether every commit is handed off or only a scope whose mode says so. Omitted, nothing is handed off |
+
+Three more exist for tests and unusual deployments: `wrapBlobStore` (wrap each per-tenant attachment
+store), `attachmentTextBounds` (only ever tighter than the kernel's) and `streamIdleTimeoutMs`.
 
 ## How the semantics map
 
@@ -79,9 +88,11 @@ indistinguishable from a real one.
 | `_substrat_job_runs` | one row per long, resumable run: its status, the resume cursor the last committed pass handed forward, a counter bag, start/end and last error. Retained after the run ends — it is what says afterwards what the walk did |
 | `_substrat_job_steps` | the named steps of the pass a run currently has in flight, with each one's committed result — what makes a resumed pass skip the steps that already succeeded. Dropped when a pass commits; a *failed* run keeps its last pass's rows as the record of how far it got. Either way it holds one pass's worth of steps rather than growing with the length of the walk |
 
-The directory database holds the other half — tenants, scopes, hostnames, verticals and
-their versions and channels, orgs, roles, entitlements, identity pools and links,
-connections and their sealed secrets, subject keys, impersonation sessions
+The directory database holds the other half — tenants, scopes (with the type each was
+provisioned as), hostnames, verticals and their versions and channels, an app's named
+[environments](/concepts/deploying) (`app_environments`, with the record of the script each
+serves from once it has one of its own), peer bindings, orgs, roles, entitlements, identity pools
+and links, connections and their sealed secrets, subject keys, impersonation sessions
 (`_substrat_impersonations`), and the admin, access and ops-failure logs.
 
 ## The host surface
