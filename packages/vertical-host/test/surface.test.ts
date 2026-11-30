@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
-import { NO_APPLICATION_DETAIL, PROBLEM_CONTENT_TYPE, permissionKey, projectedConnectionGrant, PLATFORM_SECRET_HEADER, SCOPE_GATE_REASONS, substratError } from '@substrat-run/contracts';
+import { NO_APPLICATION_DETAIL, PROBLEM_CONTENT_TYPE, permissionKey, projectedConnectionGrant, PLATFORM_SECRET_HEADER, SCOPE_DUE_HOST_KEY, SCOPE_GATE_REASONS, substratError } from '@substrat-run/contracts';
 import { ORPHAN_SWEEP_UNLICENSED, scopeNotHeldRefusal, verifiedStream, type ByteBody } from '@substrat-run/kernel';
 import { mountPlatformSurface, type VerticalScopeHost } from '../src/index.js';
 import { registeredScopeSweepHost } from '../src/scope-sweep-host.js';
@@ -3717,6 +3717,8 @@ describe('mountPlatformSurface — the platform-supplied sweeper (#1902)', () =>
     expect(registered).toBe(hostFor);
     expect(registeredScopeSweepHost()).toBe(hostFor);
     expect(registered!(ENV)).toBe(host);
+    // #3540: and where the vertical's own scope object reads it, to run its due work with.
+    expect((globalThis as unknown as Record<symbol, unknown>)[Symbol.for(SCOPE_DUE_HOST_KEY)]).toBe(hostFor);
   });
 });
 

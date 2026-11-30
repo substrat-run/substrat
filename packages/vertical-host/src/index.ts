@@ -242,6 +242,7 @@ import {
   deadLetterView,
   relayAnswer,
   relayEnvelope,
+  SCOPE_DUE_HOST_KEY,
   type RelayAnswer,
   type RelayEnvelope,
 } from '@substrat-run/contracts';
@@ -1623,6 +1624,9 @@ export function mountPlatformSurface<Env extends object>(
   // (`scope-sweep-host.ts`). Registered on every mount, since nothing at mount time can tell
   // a hosted script from a local one, and a registration nobody reads costs nothing.
   registerScopeSweepHost(deps.hostFor as (env: never) => unknown);
+  // #3540: and for the vertical's own scope object, whose due alarm runs its work due by event
+  // through this host rather than asking the sweeper to (`SCOPE_DUE_HOST_KEY` says why a key of its own).
+  (globalThis as unknown as Record<symbol, unknown>)[Symbol.for(SCOPE_DUE_HOST_KEY)] = deps.hostFor;
   if (deps.connectors !== undefined && !isVerticalConnectors(deps.connectors)) {
     throw new Error('mountPlatformSurface: connectors must be the value defineConnectors returns');
   }
