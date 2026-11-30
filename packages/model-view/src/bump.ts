@@ -33,11 +33,16 @@
  * patch. A false major costs a reviewed override line in the changeset; a false patch costs a
  * broken consumer. Teach this file the new shape instead.
  *
- * Two known limits, both stated rather than fixed:
+ * **Alternatives are a set** (#3569). `anyOf`, `oneOf` and `allOf` branches are matched whatever
+ * order they are written in, so a reorder ranks no change, and only the branches left over are
+ * ranked: an alternative removed from what a caller sends, or added to what a caller reads, is
+ * major; the other way round is minor; an `allOf` branch, being a constraint, the opposite. A
+ * `oneOf` change ranks below major only where its branches provably cannot overlap
+ * (`compareBranches`). A promote of a listed app has no override (K-65), so a false major here is
+ * a refused release: fix it in this file, never by ranking a real narrowing lower.
  *
- *   - **Alternatives reordered rank major.** `anyOf`/`oneOf`/`allOf` branches are compared by
- *     position (the emitter writes them in declaration order), so a reorder with no other change
- *     reads as every branch changing. The safe direction: a reviewed override covers it.
+ * One known limit, stated rather than fixed:
+ *
  *   - **A component renamed with identical content ranks none.** `$ref`s are resolved before
  *     comparing, so `#/components/schemas/A` → `B` is invisible, although a client generated from
  *     `openapi.json` names its types after components. Nothing a caller sends or reads changed,
@@ -112,6 +117,20 @@ const LITERALS = new Set(['enum', 'const', 'default']);
  * as a set too (`emit-sql`'s `CHECK (col IN (…))`, `emit-client`'s `'a' | 'b'` union).
  */
 const SET_VALUED = new Set(['required', 'enum', 'type']);
+/**
+ * Keywords whose branches are a SET of schemas (#3569): `anyOf` accepts a value one branch
+ * accepts, `allOf` one every branch accepts, `oneOf` one exactly one branch accepts — none of them
+ * reads the order. Sorted before comparing, like {@link SET_VALUED}; a branch written twice counts
+ * once in `anyOf` and `allOf`, where a second copy accepts nothing the first does not. Not in
+ * `oneOf`: there a value matching a duplicated branch matches two branches and is refused, so the
+ * copy is a real narrowing and stays counted.
+ */
+const SCHEMA_SETS = new Set(['anyOf', 'oneOf', 'allOf']);
+const DUPLICATES_COUNT_ONCE = new Set(['anyOf', 'allOf']);
+const byJson = (a: unknown, b: unknown): number => {
+  const [sa, sb] = [JSON.stringify(a), JSON.stringify(b)];
+  return sa < sb ? -1 : sa > sb ? 1 : 0;
+};
 /** `false` is these keywords' default: written out, it says nothing more than absent. */
 const FALSE_IS_ABSENT = new Set(['readOnly', 'writeOnly']);
 
@@ -128,13 +147,14 @@ function canon(v: unknown, stripAnnotations: boolean): string {
       const next: Mode =
         mode === 'literal' ? 'literal' : mode === 'names' ? 'schema' : LITERALS.has(k) ? 'literal' : NAME_MAPS.has(k) ? 'names' : 'schema';
       const value = walk(x[k], next);
-      out[k] =
-        mode === 'schema' && SET_VALUED.has(k) && Array.isArray(value)
-          ? [...value].sort((a, b) => {
-              const [sa, sb] = [JSON.stringify(a), JSON.stringify(b)];
-              return sa < sb ? -1 : sa > sb ? 1 : 0;
-            })
-          : value;
+      if (mode === 'schema' && SCHEMA_SETS.has(k) && Array.isArray(value)) {
+        const sorted = [...value].sort(byJson);
+        out[k] = DUPLICATES_COUNT_ONCE.has(k)
+          ? sorted.filter((b, i) => i === 0 || JSON.stringify(b) !== JSON.stringify(sorted[i - 1]))
+          : sorted;
+        continue;
+      }
+      out[k] = mode === 'schema' && SET_VALUED.has(k) && Array.isArray(value) ? [...value].sort(byJson) : value;
     }
     return out;
   };
@@ -321,17 +341,16 @@ function compareSchema(
     push(breaks ? 'major' : 'minor', path, `'${k}' ${tighter ? 'tightened' : 'loosened'} from ${bv ?? 'none'} to ${hv ?? 'none'}`);
   }
 
-  // Alternatives are compared position by position: the emitter writes them in declaration
-  // order, so `[X, null]` stays `[X, null]` while X changes. A different count is judged whole.
+  // Alternatives are a set, whatever order they are written in (#3569): see compareBranches.
   for (const k of COMPOSITIONS) {
     const ba = base[k];
     const ha = head[k];
     if (ba === undefined && ha === undefined) continue;
-    if (!Array.isArray(ba) || !Array.isArray(ha) || ba.length !== ha.length) {
+    if (!Array.isArray(ba) || !Array.isArray(ha)) {
       if (canon(ba, true) !== canon(ha, true)) push('major', path, `'${k}' alternatives changed`);
       continue;
     }
-    ba.forEach((branch, i) => compareSchema(push, dir, `${path}|${k}[${i}]`, branch, ha[i]));
+    compareBranches(push, dir, path, k, ba, ha);
   }
 
   for (const k of [...new Set([...Object.keys(base), ...Object.keys(head)])].sort()) {
@@ -341,6 +360,123 @@ function compareSchema(
     }
   }
   if (!ranked) outer('major', path, 'changed in a way no rule here reads, so judged as breaking');
+}
+
+type Composition = (typeof COMPOSITIONS)[number];
+
+/** The single JSON type a schema names, or `null` when it names none or several. */
+const soleType = (s: Record<string, unknown>): string | null =>
+  typeof s.type === 'string' ? s.type : Array.isArray(s.type) && s.type.length === 1 && typeof s.type[0] === 'string' ? s.type[0] : null;
+
+/**
+ * Whether no value can match both schemas, by one of two shapes this classifier can prove: each
+ * names a single JSON type and the two differ (`integer` and `number` overlap), or each requires a
+ * property whose `const` differs — the discriminator of a tagged union. Anything else may overlap.
+ */
+function disjoint(a: unknown, b: unknown): boolean {
+  if (!isRecord(a) || !isRecord(b)) return false;
+  const [ta, tb] = [soleType(a), soleType(b)];
+  const numeric = new Set(['integer', 'number']);
+  if (ta && tb && ta !== tb && !(numeric.has(ta) && numeric.has(tb))) return true;
+  const [pa, pb, ra, rb] = [propertiesOf(a), propertiesOf(b), requiredOf(a), requiredOf(b)];
+  return Object.keys(pa).some((p) => {
+    const [x, y] = [pa[p], pb[p]];
+    return ra.has(p) && rb.has(p) && isRecord(x) && isRecord(y) && 'const' in x && 'const' in y &&
+      canon({ const: x.const }, false) !== canon({ const: y.const }, false);
+  });
+}
+
+/**
+ * The alternatives of one `anyOf`, `oneOf` or `allOf`, compared as the set they are (#3569). The
+ * order carries no meaning, so a reorder is no change at all, and a branch written twice counts
+ * once in `anyOf` and `allOf` (see {@link DUPLICATES_COUNT_ONCE}).
+ *
+ *   1. Each base branch equal to a head branch after normalisation (annotations aside) is matched
+ *      to it, and ranks at most a documentation change.
+ *   2. If as many branches are left on each side, each base branch is paired with the head branch
+ *      it changed into — the one whose comparison ranks lowest — and the pair is compared as any
+ *      schema is. Every pair being sound, the set is: in an input each head branch then accepts all
+ *      its base branch did. A wrong pairing can only rank too high, never too low.
+ *   3. Otherwise each branch left over is removed or added. Which way that bends depends on the
+ *      keyword and on the direction: a removed `anyOf` alternative accepts less (major for an
+ *      input, minor for an output), an added one accepts more (minor for an input, major for an
+ *      output); an `allOf` branch is a constraint, so the other way round.
+ *
+ * `oneOf` refuses a value two branches match, so the branches are not independent: one that
+ * accepts more can get another branch's values refused, and one that accepts less (or is gone)
+ * can get values two branches shared accepted. A `oneOf` change that would otherwise rank below
+ * major ranks major unless the branches it touches are provably {@link disjoint} from every other
+ * branch on their side — the tagged union the emitter writes is.
+ */
+function compareBranches(
+  push: (level: Level, path: string, detail: string) => void,
+  dir: Direction,
+  path: string,
+  k: Composition,
+  base: readonly unknown[],
+  head: readonly unknown[],
+): void {
+  type Branch = { readonly schema: unknown; readonly i: number; readonly key: string };
+  const once = DUPLICATES_COUNT_ONCE.has(k);
+  const branches = (xs: readonly unknown[]): Branch[] => {
+    const out: Branch[] = [];
+    xs.forEach((schema, i) => {
+      const key = canon(schema, true);
+      if (once && out.some((b) => b.key === key)) return;
+      out.push({ schema, i, key });
+    });
+    return out;
+  };
+  const at = (b: Branch) => `${path}|${k}[${b.i}]`;
+  const oneOf = k === 'oneOf';
+  const alone = (b: Branch, side: readonly unknown[]) => side.every((s, i) => i === b.i || disjoint(b.schema, s));
+
+  // 1. Equal after normalisation: the same alternative, wherever it is written.
+  const headLeft = branches(head);
+  const baseLeft: Branch[] = [];
+  for (const b of branches(base)) {
+    const j = headLeft.findIndex((h) => h.key === b.key);
+    if (j < 0) {
+      baseLeft.push(b);
+      continue;
+    }
+    const [h] = headLeft.splice(j, 1);
+    compareSchema(push, dir, at(h!), b.schema, h!.schema);
+  }
+
+  // 2. As many left on each side: each base branch against the head branch it changed into.
+  if (baseLeft.length === headLeft.length) {
+    for (const b of baseLeft) {
+      let best: { j: number; top: number; changes: [Level, string, string][] } | null = null;
+      headLeft.forEach((h, j) => {
+        const changes: [Level, string, string][] = [];
+        compareSchema((level, p, detail) => changes.push([level, p, detail]), dir, at(h), b.schema, h.schema);
+        const top = changes.reduce((acc, [level]) => Math.max(acc, rank(level)), 0);
+        if (!best || top < best.top) best = { j, top, changes };
+      });
+      const { j, top, changes } = best!;
+      const [h] = headLeft.splice(j, 1);
+      for (const [level, p, detail] of changes) push(level, p, detail);
+      // Accepting more can newly overlap; accepting less frees values another branch shared.
+      if (oneOf && top === rank('minor') && !(alone(b, base) && alone(h!, head))) {
+        push('major', at(h!), "changed in a 'oneOf' it may now overlap, and a value two branches match is refused");
+      }
+    }
+    return;
+  }
+
+  // 3. Different counts: what is left over was removed or added.
+  const anyway = k === 'allOf' ? { removed: 'output', added: 'input' } : { removed: 'input', added: 'output' };
+  for (const b of baseLeft) {
+    const level: Level =
+      dir === anyway.removed || (oneOf && !alone(b, base)) ? 'major' : 'minor';
+    push(level, at(b), `'${k}' alternative removed: ${b.key}`);
+  }
+  for (const h of headLeft) {
+    const level: Level =
+      dir === anyway.added || (oneOf && !alone(h, head)) ? 'major' : 'minor';
+    push(level, at(h), `'${k}' alternative added: ${h.key}`);
+  }
 }
 
 // ─── shared helpers ───────────────────────────────────────────────────────────────────────────
