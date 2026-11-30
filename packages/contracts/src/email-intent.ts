@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { EMAIL_RELAY_MAX_ATTACHMENTS } from './control-plane.js';
 import { entityRef } from './events.js';
 import { dataSubjectId, platformRequestId } from './ids.js';
+import { relayWriteOutcomeEvent } from './relay-intents.js';
 
 /**
  * Email as a transactional platform intent (#2102).
@@ -142,11 +143,15 @@ export type EmailOutcomePayload = z.infer<typeof emailOutcomePayload>;
  * only when that settle moved the row out of `pending`. A type outside this enum is refused,
  * so the settle route cannot be used to write an arbitrary event into a scope.
  */
-export const platformOutcomeEvent = z
-  .object({
-    type: emailOutcomeType,
-    entity: entityRef,
-    payload: emailOutcomePayload,
-  })
-  .strict();
+export const platformOutcomeEvent = z.union([
+  z
+    .object({
+      type: emailOutcomeType,
+      entity: entityRef,
+      payload: emailOutcomePayload,
+    })
+    .strict(),
+  // K-58 step 6 (#3374 (d)(1)): what became of a relay write a vertical asked for by writing.
+  relayWriteOutcomeEvent,
+]);
 export type PlatformOutcomeEvent = z.infer<typeof platformOutcomeEvent>;

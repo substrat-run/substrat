@@ -124,6 +124,7 @@ export * from './email-intent.js';
 export * from './outbox-mail.js';
 export * from './dev-node.js';
 export * from './connect-intent.js';
+export * from './relay-intents.js';
 export * from './entity-state.js';
 export * from './entity-stamps.js';
 export * from './subject-erasure.js';

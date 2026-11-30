@@ -17,6 +17,14 @@ import { CAPABILITY_BECOME_MINTED, CAPABILITY_BIND_MINTED, CAPABILITY_EXERCISED,
 import { EMAIL_DEAD_LETTERED, EMAIL_REFUSED, EMAIL_SENT } from '../src/email-intent.js';
 import { errorCodeOf } from '../src/errors.js';
 import {
+  CONNECTION_BINDING_APPLIED,
+  CONNECTION_BINDING_REFUSED,
+  CONNECT_LINK_REVOKED,
+  CONNECT_LINK_REVOKE_REFUSED,
+  MAIL_IN_ADDRESS_APPLIED,
+  MAIL_IN_ADDRESS_REFUSED,
+} from '../src/relay-intents.js';
+import {
   KERNEL_AUTHORED_EVENT_TYPES,
   assertKernelAuthoredType,
   assertModuleEmittableType,
@@ -42,7 +50,7 @@ const codeOf = (fn: () => void): string | undefined => {
 };
 
 describe('kernel-authored event types (#1864)', () => {
-  it('is exactly the twenty-five types the kernel writes', () => {
+  it('is exactly the thirty-one types the kernel writes', () => {
     expect([...KERNEL_AUTHORED_EVENT_TYPES].sort()).toEqual(
       [
         ATTACHMENT_ADDED,
@@ -72,6 +80,13 @@ describe('kernel-authored event types (#1864)', () => {
         EMAIL_SENT,
         EMAIL_REFUSED,
         EMAIL_DEAD_LETTERED,
+        // #3374 (d)(1): what became of a relay write a vertical asked for by writing.
+        CONNECTION_BINDING_APPLIED,
+        CONNECTION_BINDING_REFUSED,
+        CONNECT_LINK_REVOKED,
+        CONNECT_LINK_REVOKE_REFUSED,
+        MAIL_IN_ADDRESS_APPLIED,
+        MAIL_IN_ADDRESS_REFUSED,
         // #1686: a principal's `become` mint — a member invite — is on the spine as the kernel wrote it.
         CAPABILITY_BECOME_MINTED,
         // #2817: and a `bind` link's mint.
@@ -116,7 +131,7 @@ describe('kernel-authored event types (#1864)', () => {
         // a frozen array throws in strict mode; either way, nothing may have changed
       }
     }
-    expect(KERNEL_AUTHORED_EVENT_TYPES).toHaveLength(25);
+    expect(KERNEL_AUTHORED_EVENT_TYPES).toHaveLength(31);
     for (const type of [ENTITY_RELINKED, ENTITY_LINKED, CAPABILITY_MINTED, ATTACHMENT_ADDED]) {
       expect(codeOf(() => assertModuleEmittableType(type))).toBe('validation_failed');
       expect(isKernelAuthoredEventType(type)).toBe(true);

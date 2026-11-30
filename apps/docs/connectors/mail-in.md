@@ -121,6 +121,22 @@ a settings screen to show; it never names who the mail came from.
 The call must come from the app's worker, not from inside a Durable Object: an address delivers
 into the scope it names, so the platform only mints one for a caller it can prove is that scope.
 
+**By writing, with no credential.** The relay above is deprecated, with every up-call that presents
+the platform credential. Request, rotate or give up the address from your operation instead, after
+its own check:
+
+```ts
+import { assertAllowed, requestMailInAddressChange } from '@substrat-run/kernel';
+
+assertAllowed(await ctx.check(PERM.manageMailIn));
+const requestId = requestMailInAddressChange(ctx, { action: 'request', allowlist: ['@supplier.example'] });
+```
+
+The platform runs it once the operation commits, and tells the app with a `mail-in.address-applied`
+event (or `mail-in.address-refused`, with the code) naming `requestId`. The event says whether the
+app holds an address afterwards, never the address: show it by reading it (`action: 'get'`) from the
+worker, which needs no credential on the request path.
+
 ## Who may send
 
 Cloudflare already refuses mail that fails the sending domain's DMARC policy, and mail that
