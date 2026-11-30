@@ -15,6 +15,8 @@ export const INDEX_VALUE_EXPORTS = [
   'ADMIN_LOG_INDEXES_SQL',
   'ADMIN_LOG_INDEX_DDL',
   'ADMIN_LOG_LAKE_KEEP',
+  // D-83 (#3530 step 3): an app's environments, one rule both adapters' directories run.
+  'APP_ENVIRONMENTS_DDL',
   'ASYNC_LINES_PER_PASS',
   // #2501: a scope's attachment bytes, the one statement both adapters read them with.
   'ATTACHMENT_BYTES_SQL',
@@ -521,6 +523,8 @@ export const INDEX_VALUE_EXPORTS = [
   // #3434: see assertSameAttachmentGate.
   'decideAttachmentRemove',
   'declaredLandingFor',
+  // D-83 (#3530 step 3): naming a pinned preview an environment, in the directory's transaction.
+  'defineEnvironmentIn',
   'delegatedRevokeSql',
   'delegationCeilingOf',
   // #3176: the record a delegated call leaves on the outbox and the denial log.
@@ -558,6 +562,8 @@ export const INDEX_VALUE_EXPORTS = [
   'entityStateMigrations',
   'entityVersionOf',
   'entityVersionQuery',
+  // D-83 (#3530 step 3): an app's environments, production first, never stored.
+  'environmentsOf',
   'eraseSubjectFromModules',
   // K-61 phase 3: a member invite's link exchanged by id, for the door admitting a verified address — both adapters run it.
   'exchangeBecomeLinkById',
@@ -807,6 +813,8 @@ export const INDEX_VALUE_EXPORTS = [
   'plausibleSessionToken',
   // #3314: the expiry both adapters stamp on a pre-promote snapshot, so the two cannot differ.
   'prePromoteSnapshotExpiresAt',
+  // D-83 (#3530 step 3): a preview's scope slug, which the preview routes and an environment both find it by.
+  'previewScopeSlug',
   'projectDirectoryLakeRow',
   'projectLakeColumn',
   'promoteRaceRefusal',
@@ -932,6 +940,8 @@ export const INDEX_VALUE_EXPORTS = [
   'releaseRolesAskScopes',
   'releaseStoreDriverHoldIn',
   'releaseWithinMajorRefusal',
+  // D-83 (#3530 step 3): taking an environment's name off its preview.
+  'removeEnvironmentIn',
   'repairDerivedObjects',
   'replayFor',
   // #2321: see MIGRATION_REPLAY_API.
