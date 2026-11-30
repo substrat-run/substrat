@@ -906,3 +906,11 @@ stateDiagram-v2
   on every change to the model or to a permission.
 - 2026-10-18: PERMISSIONS.md re-emitted with its new Operations section, which names the key each
   operation declares it checks and what that check narrows to. No operation, key or role changed.
+- 2026-11-30: PERMISSIONS.md re-emitted because every one of the desk's own seven schedules is
+  declared due by an event (#3540). Each operation that writes makes each schedule due for what
+  the desk then holds, read from that schedule's own scan, and each run makes itself due for what
+  it left, so a desk with nothing to wake, assign, tag, escalate, announce or close sets no alarm.
+  Work a run could not act on waits one cadence, as before. The cadence column now reads "when its
+  work is due, else every N min", with every N unchanged. The system principal, its keys
+  (`conversation:assign`, `conversation:resolve`, `conversation:escalate`), every role and the
+  derived saved-reply purge are unchanged.

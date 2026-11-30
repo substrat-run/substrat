@@ -13,7 +13,8 @@
     "harness",
     "test",
     "tools",
-    "vitest.workers.config.ts"
+    "vitest.workers.config.ts",
+    "vitest.workers-due.config.ts"
   ],
   "exclude": [
     // Compiled with the entry, against its exported types: tsconfig.worker.json.

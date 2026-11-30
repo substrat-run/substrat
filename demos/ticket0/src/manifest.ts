@@ -244,6 +244,15 @@ export const ticket0Manifest = moduleManifest.parse({
    * Revoking a tuple on one scope turns that timer off for that desk with no "off"
    * code path — which is also why adding a schedule that names a key no existing
    * schedule named means an existing scope must be re-provisioned before it fires.
+   *
+   * Every one of them is DUE BY AN EVENT (`due: 'event'`, #3540): the desk's own writes say
+   * when each is next due (`armSchedules` in `src/module.ts`), and a desk with nothing to wake,
+   * snooze or close sets no alarm. Every operation that writes ends by making each schedule due
+   * for what the desk then holds, read from that schedule's own scan, and each run makes itself
+   * due for what it left. The cadence below stays, and still means two things: it is how often
+   * the schedule runs on a host that does not run due work from the scope's alarm, which is
+   * every host until the platform's switch is on (so what each comment below says of a cadence
+   * is exactly what happens there), and it is how long work a run could not act on waits.
    */
   schedules: [
     /**
@@ -259,6 +268,7 @@ export const ticket0Manifest = moduleManifest.parse({
       operation: 'ticket0/wake-snoozed',
       cadence: { everyMinutes: 5 },
       permissions: ['conversation:assign'],
+      due: 'event',
     },
     /**
      * The reaper (#1088): conversations nobody ever picked up leave the inbox after
@@ -284,6 +294,7 @@ export const ticket0Manifest = moduleManifest.parse({
       operation: 'ticket0/reap-abandoned',
       cadence: { everyMinutes: 60 },
       permissions: ['conversation:resolve'],
+      due: 'event',
     },
     /**
      * Round-robin (#1083) — off unless the desk has switched it on, and then every
@@ -305,6 +316,7 @@ export const ticket0Manifest = moduleManifest.parse({
       operation: 'ticket0/assign-round-robin',
       cadence: { everyMinutes: 5 },
       permissions: ['conversation:assign'],
+      due: 'event',
     },
     /**
      * Service levels (#1082): a conversation whose first-response or resolution target
@@ -337,6 +349,7 @@ export const ticket0Manifest = moduleManifest.parse({
       operation: 'ticket0/escalate-sla-breaches',
       cadence: { everyMinutes: 5 },
       permissions: ['conversation:escalate'],
+      due: 'event',
     },
     /**
      * Auto-tag (#1083) — off unless the desk has written rules, and then each
@@ -351,6 +364,7 @@ export const ticket0Manifest = moduleManifest.parse({
       operation: 'ticket0/auto-tag',
       cadence: { everyMinutes: 5 },
       permissions: ['conversation:assign'],
+      due: 'event',
     },
     /**
      * Auto-close (#1083) — off unless the desk set a window, and then a resolved
@@ -366,6 +380,7 @@ export const ticket0Manifest = moduleManifest.parse({
       operation: 'ticket0/auto-close',
       cadence: { everyMinutes: 60 },
       permissions: ['conversation:resolve'],
+      due: 'event',
     },
     /**
      * No-reply notify (#1083) — off unless the desk set a window, and then a customer
@@ -381,6 +396,7 @@ export const ticket0Manifest = moduleManifest.parse({
       operation: 'ticket0/notify-no-reply',
       cadence: { everyMinutes: 15 },
       permissions: ['conversation:escalate'],
+      due: 'event',
     },
     /**
      * The saved-reply bin's 30-day horizon (#2161), derived from `savedReply.trash`: it runs

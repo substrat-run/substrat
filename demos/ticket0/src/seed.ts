@@ -95,10 +95,22 @@ export interface World {
  * visible to the caller: its `liveReads` is `never`, which is how the dev server's
  * live route knows to answer 501 (#938) without a cast.
  */
-export function buildHost(dir: string, clock?: Clock, logSink?: ModuleLogSink): SqliteScopeHost {
+export function buildHost(
+  dir: string,
+  clock?: Clock,
+  logSink?: ModuleLogSink,
+  options: { purgeDue?: 'cadence' | 'event' } = {},
+): SqliteScopeHost {
   // `logSink` is where the module's `ctx.log` lines go (#1747): the console by default, as
-  // in production, and a collector in a suite that asserts what they say.
-  const host = new SqliteScopeHost({ dir, permissions, ...(clock ? { clock } : {}), ...(logSink ? { logSink } : {}) });
+  // in production, and a collector in a suite that asserts what they say. `purgeDue: 'event'`
+  // runs the desk's schedules when their work is due rather than on their cadence (#3540).
+  const host = new SqliteScopeHost({
+    dir,
+    permissions,
+    ...(clock ? { clock } : {}),
+    ...(logSink ? { logSink } : {}),
+    ...(options.purgeDue ? { purgeDue: options.purgeDue } : {}),
+  });
   for (const m of MODULES) host.registerModule(m);
   return host;
 }
