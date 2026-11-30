@@ -25,6 +25,13 @@ Full documentation: **[substrat.net/connectors/shopify](https://substrat.net/con
 - **Deletes by reconcile**: once an hour it asks the shop about the ids it delivered (`nodes`) and
   reports each missing one through the same landing operation (`change: 'removed'`). Orders only with
   `read_all_orders`, since without it an old order vanishes from view and would read as deleted.
+- **Handed one connection per call, and never the platform** (D-73, #3377), as WooCommerce is. The
+  control plane calls `runShopifyCall` over the one connector call contract, in its own process:
+  `probe-candidate`, `probe` and `sweep` (one bound scope). A sweep is handed the opened credential,
+  a `fetch` the platform records, a door that lands through the binding as the connection, and the
+  connection's state for its scope. Which connection a binding opens, and the bindings themselves,
+  are the platform's (`keyed-connector-calls` in `@substrat-run/control-plane-api`); the cursor is
+  written back only over the binding the pass read, so a scope unbound meanwhile stays unbound.
 - **Host code**, never module code. The shop must be a `<handle>.myshopify.com` name
   (`src/shop-domain.ts`), so the platform never sends the client secret anywhere else.
 

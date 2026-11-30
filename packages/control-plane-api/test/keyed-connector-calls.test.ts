@@ -227,6 +227,11 @@ describe('keyed connector calls — the state a sweep is handed', () => {
       getConnectorState: async (_: unknown, key: string) => rows.get(key),
       putConnectorState: async (_: unknown, key: string, value: unknown) => void rows.set(key, value),
       listConnectorState: async (_: unknown, prefix: string) => [...rows].filter(([k]) => k.startsWith(prefix)).map(([key, value]) => ({ key, value })),
+      swapConnectorState: async (_: unknown, key: string, expected: unknown, value: unknown) => {
+        if (JSON.stringify(rows.get(key)) !== JSON.stringify(expected)) return false;
+        rows.set(key, value);
+        return true;
+      },
     } as unknown as HostAdmin;
     return { rows, admin };
   };
@@ -248,5 +253,18 @@ describe('keyed connector calls — the state a sweep is handed', () => {
     expect(await state.list('seen:products:')).toEqual([{ key: 'seen:products:0', value: { live: [1], trashed: [] } }]);
     await expect(state.put('binding:x', {})).rejects.toThrow(/the platform's/);
     await expect(state.get('cursor')).rejects.toThrow(/<namespace>:<key>/);
+  });
+
+  it('writes a record back only over the binding the sweep read, when the provider asks for a compare-and-set', async () => {
+    const { rows, admin } = memory();
+    rows.set(`shopify:binding:${S}`, binding);
+    const state = keyedScopeState(admin, 'shopify', C, binding, 'swap');
+    await state.put('sync', { n: 1 });
+    await state.put('sync', { n: 2 });
+    expect(rows.get(`shopify:binding:${S}`)).toEqual({ ...binding, lastSync: { n: 2 } });
+    // Unbound while the pass ran: the tombstone stays, and the pass does not fail for it.
+    rows.set(`shopify:binding:${S}`, null);
+    await state.put('sync', { n: 3 });
+    expect(rows.get(`shopify:binding:${S}`)).toBeNull();
   });
 });
