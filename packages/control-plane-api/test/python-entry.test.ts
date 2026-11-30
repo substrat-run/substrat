@@ -71,6 +71,12 @@ describe('the Python entry, as shipped', () => {
     expect(object).toContain('await fence.admitAlarm()');
   });
 
+  it("builds every driver request from the verifier's headers for the envelope, never the caller's (K-67)", () => {
+    expect(STORE_ENTRY_PYTHON_SOURCE).toContain('.storeDriverHeaders(envelope)');
+    const object = STORE_ENTRY_PYTHON_SOURCE.slice(STORE_ENTRY_PYTHON_SOURCE.indexOf('    async def fetch(self, request):'), STORE_ENTRY_PYTHON_SOURCE.indexOf('class Default('));
+    expect(object.match(/_driver_request\(request\.url, [a-z.]+, call\.envelope\)/g)).toHaveLength(2);
+  });
+
   it('carries no switch that addresses an object other than the signed one', () => {
     expect(STORE_ENTRY_PYTHON_SOURCE).not.toMatch(/ALLOW_ADDRESS|parse_qs|urlparse/);
   });

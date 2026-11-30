@@ -11,6 +11,7 @@ import {
   parseScopeStorePublicKeys,
   RESERVED_STORE_OPERATIONS,
   STORE_FENCE_OPERATION,
+  scopeStoreActorAdmits,
   scopeStoreBodyBytes,
   scopeStoreBodyDigest,
   STORE_CALL_MAX_BYTES,
@@ -23,6 +24,7 @@ import {
   scopeStorePublicKeysFrom,
   verifyScopeStoreCall,
   verifyScopeStoreEnvelope,
+  type ScopeStoreActor,
   type ScopeStoreEnvelope,
 } from '../src/scope-store-envelope.js';
 
@@ -38,6 +40,12 @@ const vector = JSON.parse(readFileSync(new URL('./vectors/scope-store-envelope.j
   staleCanonical: string;
   staleSignature: string;
   windowSeconds: number;
+  version2: {
+    now: number;
+    platform: { privateKeyPkcs8: string; publicKey: string; kid: string };
+    vectors: { name: string; aud: 'caller' | 'platform'; op: string; actor: string; body: string; canonical: string; header: string; signature: string }[];
+    invalid: { name: string; body: string; header: string; signature: string; reason: string }[];
+  };
 };
 
 const NAME = 'tenant/vertical/scope/graph';
@@ -209,7 +217,9 @@ describe('scope store envelope (#2287)', () => {
     expect(bad({ name: 'a\nb' })).toThrow(/newline/);
     expect(bad({ iat: -1 })).toThrow(/iat/);
     expect(bad({ nonce: 'n' })).toThrow(/malformed/);
-    expect(bad({ v: 2 as 1 })).toThrow(/version/);
+    expect(bad({ v: 3 as 1 })).toThrow(/version/);
+    expect(bad({ v: 2 } as never)).toThrow(/names no actor/);
+    expect(bad({ actor: 'app' } as never)).toThrow(/carries no actor/);
   });
 
   it('admits only the (v, aud, op) pairs in its closed table', async () => {
@@ -225,7 +235,9 @@ describe('scope store envelope (#2287)', () => {
     expect(scopeStoreEnvelopeAdmits(1, 'platform', 'read')).toBe(false);
     expect(scopeStoreEnvelopeAdmits(1, 'platform', 'substrat.unknown')).toBe(false);
     expect(scopeStoreEnvelopeAdmits(1, 'caller', 'substrat.unknown')).toBe(false);
-    expect(scopeStoreEnvelopeAdmits(2, 'caller', 'read')).toBe(false);
+    expect(scopeStoreEnvelopeAdmits(3, 'caller', 'read')).toBe(false);
+    // Version 2 carries version 1's table unchanged (K-67).
+    expect([scopeStoreEnvelopeAdmits(2, 'caller', 'read'), scopeStoreEnvelopeAdmits(2, 'caller', 'substrat.wipe'), scopeStoreEnvelopeAdmits(2, 'platform', 'read'), scopeStoreEnvelopeAdmits(2, 'platform', 'substrat.fence')]).toEqual([true, false, false, true]);
     expect(scopeStoreEnvelopeAdmits(1, 'toString', 'read')).toBe(false);
     expect(scopeStoreEnvelopeAdmits(1, '__proto__', 'read')).toBe(false);
 
@@ -400,5 +412,56 @@ describe('the limit on a store call body (#2811)', () => {
   it('counts UTF-8 bytes, the unit the digest is over', () => {
     expect(scopeStoreBodyBytes('')).toBe(0);
     expect(scopeStoreBodyBytes('aé€\u{1f600}')).toBe(1 + 2 + 3 + 4);
+  });
+});
+
+describe('scope store envelope, version 2: the actor (K-67)', () => {
+  const v2 = vector.version2;
+  const keys = { caller: [vector.publicKey], platform: [v2.platform.publicKey] };
+  const verify2 = (call: { header: string; signature: string; body: string }) =>
+    verifyScopeStoreCall({ envelope: call.header, signature: call.signature, body: call.body, keys, script: vector.script, nowSeconds: v2.now });
+
+  it.each(v2.vectors.map((v) => [v.name, v] as const))('reproduces and admits the shared vector: %s', async (_, v) => {
+    const issued = await issueScopeStoreEnvelope({
+      privateKey: v.aud === 'caller' ? vector.privateKeyPkcs8 : v2.platform.privateKeyPkcs8,
+      aud: v.aud, script: vector.script, name: NAME, op: v.op, body: v.body, iat: v2.now, nonce: 'AAAAAAAAAAAAAAAAAAAAAA',
+      v: 2, actor: v.actor as ScopeStoreActor,
+    });
+    expect([issued.canonical, issued.header, issued.signature]).toEqual([v.canonical, v.header, v.signature]);
+    expect(canonicalScopeStoreEnvelope(parseScopeStoreEnvelope(v.canonical)!)).toBe(v.canonical);
+    expect(await verify2(v)).toEqual({ ok: true, envelope: { ...parseScopeStoreEnvelope(v.canonical), v: 2, actor: v.actor } });
+  });
+
+  it.each(v2.invalid.map((v) => [v.name, v] as const))('refuses: %s', async (_, v) => {
+    expect(await verify2(v)).toEqual({ ok: false, refusal: v.reason });
+  });
+
+  it('a signer sends version 1 unless told otherwise, and refuses an actor its version or audience does not carry', async () => {
+    const base = { privateKey: vector.privateKeyPkcs8, aud: 'caller' as const, script: vector.script, name: NAME, op: 'read', body: bodyFor('read') };
+    const plain = await issueScopeStoreEnvelope(base);
+    expect(plain.envelope.v).toBe(1);
+    expect('actor' in plain.envelope).toBe(false);
+    await expect(issueScopeStoreEnvelope({ ...base, actor: 'app' })).rejects.toThrow(/carries no actor/);
+    await expect(issueScopeStoreEnvelope({ ...base, v: 2 })).rejects.toThrow(/names no actor/);
+    await expect(issueScopeStoreEnvelope({ ...base, v: 2, actor: 'platform' })).rejects.toThrow(/does not carry the actor/);
+  });
+
+  it('closes the actor row per audience', () => {
+    const person = v2.vectors.find((v) => v.actor.startsWith('person:'))!.actor;
+    expect([
+      scopeStoreActorAdmits('caller', 'app'),
+      scopeStoreActorAdmits('caller', person),
+      scopeStoreActorAdmits('platform', 'platform'),
+    ]).toEqual([true, true, true]);
+    for (const [aud, actor] of [
+      ['caller', 'platform'],
+      ['platform', 'app'],
+      ['platform', person],
+      ['other', 'app'],
+      ['caller', `${person}\n`],
+      ['caller', person.replace('person:', 'Person:')],
+    ] as const) {
+      expect(scopeStoreActorAdmits(aud, actor), `${aud} ${actor}`).toBe(false);
+    }
   });
 });

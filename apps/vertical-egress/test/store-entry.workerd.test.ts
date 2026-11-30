@@ -11,6 +11,7 @@ import {
   base64UrlToBytes,
   generateScopeStoreKeyPair,
   issueScopeStoreEnvelope,
+  type ScopeStoreActor,
 } from '@substrat-run/contracts/scope-store-envelope';
 import { storeScriptAsUploaded } from '../../../tools/workerd-as-uploaded.mjs';
 
@@ -132,6 +133,9 @@ interface Call {
   sent?: string;
   body?: string;
   headers?: (issued: { header: string; signature: string }) => Record<string, string>;
+  /** The envelope version and the actor it signs (K-67). Unset, the signer's default: version 1. */
+  v?: 1 | 2;
+  actor?: ScopeStoreActor;
   worker?: 'store' | 'misconfigured' | 'unnamed' | 'current' | 'exported';
 }
 
@@ -147,6 +151,8 @@ async function call(c: Call = {}): Promise<{ status: number; text: string }> {
     op,
     body,
     iat: c.iat,
+    v: c.v,
+    actor: c.actor,
   });
   const headers = c.headers?.(issued) ?? { 'x-substrat-store-envelope': issued.header, 'x-substrat-store-signature': issued.signature };
   const res = await (await mf.getWorker(c.worker ?? 'store')).fetch('https://store/invoke', {
@@ -212,6 +218,29 @@ describe('the counter behind the store entry (#2289)', () => {
     expect(await signedByHand(callerKey, 'caller', 'substrat.wipe', callerKid)).toEqual({ status: 401, text: 'unauthorized: audience' });
     expect(await signedByHand(platformKey, 'platform', 'increment', platformKid)).toEqual({ status: 401, text: 'unauthorized: audience' });
     expect((await counter()).result).toBe(before);
+  });
+
+  it('hands the driver the signed actor of a version 2 call, and none for version 1 or from the caller (K-67)', async () => {
+    const person = `person:3q2-7wAAAAA:${'5f'.repeat(32)}` as const;
+    const actorOf = async (c: Call) => {
+      const answer = await call({ op: 'actor', ...c });
+      expect(answer.status).toBe(200);
+      return (JSON.parse(answer.text) as { result: unknown }).result;
+    };
+    // A header the caller sends is not the driver's: the entry builds the driver's request itself.
+    const smuggled = (issued: { header: string; signature: string }) => ({
+      'x-substrat-store-envelope': issued.header,
+      'x-substrat-store-signature': issued.signature,
+      'x-substrat-store-actor': person,
+    });
+    expect([
+      await actorOf({ v: 2, actor: 'app' }),
+      await actorOf({ v: 2, actor: person }),
+      await actorOf({}),
+      await actorOf({ headers: smuggled }),
+      await actorOf({ v: 2, actor: 'app', headers: smuggled }),
+    ]).toEqual(['app', person, null, null, 'app']);
+    expect((await call({ op: 'substrat.size', aud: 'platform', key: platformKey, v: 2, actor: 'platform' })).status).toBe(200);
   });
 
   it('refuses each forged, stale, edited or misaddressed call before the driver runs', async () => {

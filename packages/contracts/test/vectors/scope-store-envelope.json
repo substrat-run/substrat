@@ -9,5 +9,144 @@
   "header": "MQpjYWxsZXIKZlg1WWkzek5CcDAKc3Vic3RyYXQtc3RvcmUtZ3JhcGgtdmVydGljYWwKdGVuYW50L3ZlcnRpY2FsL3Njb3BlL2dyYXBoCnJlYWQKN2ZkZjg2NTJiNDI3ZjdkNThiOGIwYzE5N2RjOGQ4MDgzZGQ2MDY0NGI2NzYxZWZjNGQxYzNjODAwYjlmNjQyNgoxNzAwMDAwMDAwCkFBQUFBQUFBQUFBQUFBQUFBQUFBQUE",
   "staleCanonical": "1\ncaller\nfX5Yi3zNBp0\nsubstrat-store-graph-vertical\ntenant/vertical/scope/graph\nread\n7fdf8652b427f7d58b8b0c197dc8d8083dd60644b6761efc4d1c3c800b9f6426\n1699999880\nAAAAAAAAAAAAAAAAAAAAAA",
   "staleSignature": "-GLxfCxqPzd9q3hiTEkJv7hib8tnp1bMwLJNVTnDhSozu038TL5zKKjOVMr-DOJkJJPCqd4AFlACM2SwrwxuCA",
-  "windowSeconds": 60
+  "windowSeconds": 60,
+  "version2": {
+    "about": "Version 2 of the store envelope (K-67): ten lines, the actor after the operation line, the tag 2. A caller carries app or person:<kid>:<64 lowercase hex>, the platform carries platform. The caller key is the top-level key; the platform key is this section's own. Each vector must verify at now, with the caller key listed for caller and the platform key for platform, and name its actor. Each entry of invalid must be refused, for the reason given, under the same keys at the same now.",
+    "now": 1700000000,
+    "platform": {
+      "privateKeyPkcs8": "MC4CAQAwBQYDK2VwBCIEIKTEiuVTfV7svIrF7zK6xUKqY4scC3-m8X1xqBIgtdFD",
+      "publicKey": "YD1SM8km6oHRPFw6owGYLt5eZHbyPfjeJJTCtI2kB6M",
+      "kid": "AVcsbJI29ys"
+    },
+    "vectors": [
+      {
+        "name": "the calling app acting as itself",
+        "aud": "caller",
+        "op": "read",
+        "actor": "app",
+        "body": "{\"objectName\":\"tenant/vertical/scope/graph\",\"operation\":\"read\",\"input\":{}}",
+        "canonical": "2\ncaller\nfX5Yi3zNBp0\nsubstrat-store-graph-vertical\ntenant/vertical/scope/graph\nread\napp\n7fdf8652b427f7d58b8b0c197dc8d8083dd60644b6761efc4d1c3c800b9f6426\n1700000000\nAAAAAAAAAAAAAAAAAAAAAA",
+        "header": "MgpjYWxsZXIKZlg1WWkzek5CcDAKc3Vic3RyYXQtc3RvcmUtZ3JhcGgtdmVydGljYWwKdGVuYW50L3ZlcnRpY2FsL3Njb3BlL2dyYXBoCnJlYWQKYXBwCjdmZGY4NjUyYjQyN2Y3ZDU4YjhiMGMxOTdkYzhkODA4M2RkNjA2NDRiNjc2MWVmYzRkMWMzYzgwMGI5ZjY0MjYKMTcwMDAwMDAwMApBQUFBQUFBQUFBQUFBQUFBQUFBQUFB",
+        "signature": "pTK-Yv0DqJqnoVSdyqBIGQJFWe5vZq1HPU92G0zZRu_NfltLgNPs8RtOl9AN5IDUVqubR6NVJh8SrhWnjgiODQ"
+      },
+      {
+        "name": "a person the router verified",
+        "aud": "caller",
+        "op": "read",
+        "actor": "person:3q2-7wAAAAA:5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f",
+        "body": "{\"objectName\":\"tenant/vertical/scope/graph\",\"operation\":\"read\",\"input\":{}}",
+        "canonical": "2\ncaller\nfX5Yi3zNBp0\nsubstrat-store-graph-vertical\ntenant/vertical/scope/graph\nread\nperson:3q2-7wAAAAA:5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f\n7fdf8652b427f7d58b8b0c197dc8d8083dd60644b6761efc4d1c3c800b9f6426\n1700000000\nAAAAAAAAAAAAAAAAAAAAAA",
+        "header": "MgpjYWxsZXIKZlg1WWkzek5CcDAKc3Vic3RyYXQtc3RvcmUtZ3JhcGgtdmVydGljYWwKdGVuYW50L3ZlcnRpY2FsL3Njb3BlL2dyYXBoCnJlYWQKcGVyc29uOjNxMi03d0FBQUFBOjVmNWY1ZjVmNWY1ZjVmNWY1ZjVmNWY1ZjVmNWY1ZjVmNWY1ZjVmNWY1ZjVmNWY1ZjVmNWY1ZjVmNWY1ZjVmNWYKN2ZkZjg2NTJiNDI3ZjdkNThiOGIwYzE5N2RjOGQ4MDgzZGQ2MDY0NGI2NzYxZWZjNGQxYzNjODAwYjlmNjQyNgoxNzAwMDAwMDAwCkFBQUFBQUFBQUFBQUFBQUFBQUFBQUE",
+        "signature": "g4GJtiLApbDNHInA2olwjUeFpWAZ2o1h7qjt6sn1zCPPrb3dZwfKhTM0SvmjbKpIxzGkd1FMwVUIrAdrlmP_Bg"
+      },
+      {
+        "name": "a platform call",
+        "aud": "platform",
+        "op": "substrat.wipe",
+        "actor": "platform",
+        "body": "{\"objectName\":\"tenant/vertical/scope/graph\",\"operation\":\"substrat.wipe\",\"input\":{}}",
+        "canonical": "2\nplatform\nAVcsbJI29ys\nsubstrat-store-graph-vertical\ntenant/vertical/scope/graph\nsubstrat.wipe\nplatform\n7351fba0b254daf98257fb693c1033296900ba8b5f7dff0e24a7d4f68756a941\n1700000000\nAAAAAAAAAAAAAAAAAAAAAA",
+        "header": "MgpwbGF0Zm9ybQpBVmNzYkpJMjl5cwpzdWJzdHJhdC1zdG9yZS1ncmFwaC12ZXJ0aWNhbAp0ZW5hbnQvdmVydGljYWwvc2NvcGUvZ3JhcGgKc3Vic3RyYXQud2lwZQpwbGF0Zm9ybQo3MzUxZmJhMGIyNTRkYWY5ODI1N2ZiNjkzYzEwMzMyOTY5MDBiYThiNWY3ZGZmMGUyNGE3ZDRmNjg3NTZhOTQxCjE3MDAwMDAwMDAKQUFBQUFBQUFBQUFBQUFBQUFBQUFBQQ",
+        "signature": "1PBSx1Coz4-PP_VC7jXduF3Kd1el3t_-dY0iIFqQTeAwxUfmtCtoxxR-aX2ON3q7vzTC__WaRWWtIAjuCqJbCA"
+      }
+    ],
+    "invalid": [
+      {
+        "name": "the actor changed from app to a person under the original signature",
+        "aud": "caller",
+        "body": "{\"objectName\":\"tenant/vertical/scope/graph\",\"operation\":\"read\",\"input\":{}}",
+        "header": "MgpjYWxsZXIKZlg1WWkzek5CcDAKc3Vic3RyYXQtc3RvcmUtZ3JhcGgtdmVydGljYWwKdGVuYW50L3ZlcnRpY2FsL3Njb3BlL2dyYXBoCnJlYWQKcGVyc29uOjNxMi03d0FBQUFBOjVmNWY1ZjVmNWY1ZjVmNWY1ZjVmNWY1ZjVmNWY1ZjVmNWY1ZjVmNWY1ZjVmNWY1ZjVmNWY1ZjVmNWY1ZjVmNWYKN2ZkZjg2NTJiNDI3ZjdkNThiOGIwYzE5N2RjOGQ4MDgzZGQ2MDY0NGI2NzYxZWZjNGQxYzNjODAwYjlmNjQyNgoxNzAwMDAwMDAwCkFBQUFBQUFBQUFBQUFBQUFBQUFBQUE",
+        "signature": "pTK-Yv0DqJqnoVSdyqBIGQJFWe5vZq1HPU92G0zZRu_NfltLgNPs8RtOl9AN5IDUVqubR6NVJh8SrhWnjgiODQ",
+        "reason": "signature"
+      },
+      {
+        "name": "ten lines under the version 1 tag, validly signed",
+        "aud": "caller",
+        "body": "{\"objectName\":\"tenant/vertical/scope/graph\",\"operation\":\"read\",\"input\":{}}",
+        "header": "MQpjYWxsZXIKZlg1WWkzek5CcDAKc3Vic3RyYXQtc3RvcmUtZ3JhcGgtdmVydGljYWwKdGVuYW50L3ZlcnRpY2FsL3Njb3BlL2dyYXBoCnJlYWQKYXBwCjdmZGY4NjUyYjQyN2Y3ZDU4YjhiMGMxOTdkYzhkODA4M2RkNjA2NDRiNjc2MWVmYzRkMWMzYzgwMGI5ZjY0MjYKMTcwMDAwMDAwMApBQUFBQUFBQUFBQUFBQUFBQUFBQUFB",
+        "signature": "SprMphD_RM9Tf_1Hi6m_HyZ8IkTunMBzkppXty7BjFAXhkPwoMmrvB-1GvILGMuingh3q1thNl7EtGLSRFbsBQ",
+        "reason": "malformed"
+      },
+      {
+        "name": "nine lines under the version 2 tag: no actor, validly signed",
+        "aud": "caller",
+        "body": "{\"objectName\":\"tenant/vertical/scope/graph\",\"operation\":\"read\",\"input\":{}}",
+        "header": "MgpjYWxsZXIKZlg1WWkzek5CcDAKc3Vic3RyYXQtc3RvcmUtZ3JhcGgtdmVydGljYWwKdGVuYW50L3ZlcnRpY2FsL3Njb3BlL2dyYXBoCnJlYWQKN2ZkZjg2NTJiNDI3ZjdkNThiOGIwYzE5N2RjOGQ4MDgzZGQ2MDY0NGI2NzYxZWZjNGQxYzNjODAwYjlmNjQyNgoxNzAwMDAwMDAwCkFBQUFBQUFBQUFBQUFBQUFBQUFBQUE",
+        "signature": "Ap3AiQ57__0fkqHuBPhJVKC8hizlXod6_7bR_BwIB3PsyclTpkrezojTudiDo-3xi17TXVrWFzOgeITGnsL0CQ",
+        "reason": "malformed"
+      },
+      {
+        "name": "an empty actor line, validly signed",
+        "aud": "caller",
+        "body": "{\"objectName\":\"tenant/vertical/scope/graph\",\"operation\":\"read\",\"input\":{}}",
+        "header": "MgpjYWxsZXIKZlg1WWkzek5CcDAKc3Vic3RyYXQtc3RvcmUtZ3JhcGgtdmVydGljYWwKdGVuYW50L3ZlcnRpY2FsL3Njb3BlL2dyYXBoCnJlYWQKCjdmZGY4NjUyYjQyN2Y3ZDU4YjhiMGMxOTdkYzhkODA4M2RkNjA2NDRiNjc2MWVmYzRkMWMzYzgwMGI5ZjY0MjYKMTcwMDAwMDAwMApBQUFBQUFBQUFBQUFBQUFBQUFBQUFB",
+        "signature": "9QcmAejigSWQQSXmbvn825zvx_yWDM5eoHQA1aaKnk6BowsREU9nfDHP0FV6oUXRFrk5CGI9OYK7E8LS401NBg",
+        "reason": "malformed"
+      },
+      {
+        "name": "a caller naming the platform actor, validly signed",
+        "aud": "caller",
+        "body": "{\"objectName\":\"tenant/vertical/scope/graph\",\"operation\":\"read\",\"input\":{}}",
+        "header": "MgpjYWxsZXIKZlg1WWkzek5CcDAKc3Vic3RyYXQtc3RvcmUtZ3JhcGgtdmVydGljYWwKdGVuYW50L3ZlcnRpY2FsL3Njb3BlL2dyYXBoCnJlYWQKcGxhdGZvcm0KN2ZkZjg2NTJiNDI3ZjdkNThiOGIwYzE5N2RjOGQ4MDgzZGQ2MDY0NGI2NzYxZWZjNGQxYzNjODAwYjlmNjQyNgoxNzAwMDAwMDAwCkFBQUFBQUFBQUFBQUFBQUFBQUFBQUE",
+        "signature": "NITxwL7vtIppsf_7zZ-WR3I0d8CyFriowQNa6rP8vekTGmt90OAOlFjGLHPHVTsm5NrYL79-IVM0E0_3PNGdAg",
+        "reason": "malformed"
+      },
+      {
+        "name": "the platform naming the app actor, validly signed",
+        "aud": "platform",
+        "body": "{\"objectName\":\"tenant/vertical/scope/graph\",\"operation\":\"substrat.wipe\",\"input\":{}}",
+        "header": "MgpwbGF0Zm9ybQpBVmNzYkpJMjl5cwpzdWJzdHJhdC1zdG9yZS1ncmFwaC12ZXJ0aWNhbAp0ZW5hbnQvdmVydGljYWwvc2NvcGUvZ3JhcGgKc3Vic3RyYXQud2lwZQphcHAKNzM1MWZiYTBiMjU0ZGFmOTgyNTdmYjY5M2MxMDMzMjk2OTAwYmE4YjVmN2RmZjBlMjRhN2Q0ZjY4NzU2YTk0MQoxNzAwMDAwMDAwCkFBQUFBQUFBQUFBQUFBQUFBQUFBQUE",
+        "signature": "zo2C3-ljzQVi6beLXFHKTP1Mne9B0qiR-ssVlNwP0PoSi7-jvvGIgGEu-tKu7Y464uIoDlLNHCXiWZooMFQ_AA",
+        "reason": "malformed"
+      },
+      {
+        "name": "the platform naming a person, validly signed",
+        "aud": "platform",
+        "body": "{\"objectName\":\"tenant/vertical/scope/graph\",\"operation\":\"substrat.wipe\",\"input\":{}}",
+        "header": "MgpwbGF0Zm9ybQpBVmNzYkpJMjl5cwpzdWJzdHJhdC1zdG9yZS1ncmFwaC12ZXJ0aWNhbAp0ZW5hbnQvdmVydGljYWwvc2NvcGUvZ3JhcGgKc3Vic3RyYXQud2lwZQpwZXJzb246M3EyLTd3QUFBQUE6NWY1ZjVmNWY1ZjVmNWY1ZjVmNWY1ZjVmNWY1ZjVmNWY1ZjVmNWY1ZjVmNWY1ZjVmNWY1ZjVmNWY1ZjVmNWY1Zgo3MzUxZmJhMGIyNTRkYWY5ODI1N2ZiNjkzYzEwMzMyOTY5MDBiYThiNWY3ZGZmMGUyNGE3ZDRmNjg3NTZhOTQxCjE3MDAwMDAwMDAKQUFBQUFBQUFBQUFBQUFBQUFBQUFBQQ",
+        "signature": "TG22ymhmDh2gj7Ov1Pn_wNYOLF1pFcLYRr-RQLlOquXrlecYj5hG-7ISN6fvxffRohP8fKvTHBU19WJxv7fhBQ",
+        "reason": "malformed"
+      },
+      {
+        "name": "a person in upper-case hex, validly signed",
+        "aud": "caller",
+        "body": "{\"objectName\":\"tenant/vertical/scope/graph\",\"operation\":\"read\",\"input\":{}}",
+        "header": "MgpjYWxsZXIKZlg1WWkzek5CcDAKc3Vic3RyYXQtc3RvcmUtZ3JhcGgtdmVydGljYWwKdGVuYW50L3ZlcnRpY2FsL3Njb3BlL2dyYXBoCnJlYWQKcGVyc29uOjNRMi03V0FBQUFBOjVGNUY1RjVGNUY1RjVGNUY1RjVGNUY1RjVGNUY1RjVGNUY1RjVGNUY1RjVGNUY1RjVGNUY1RjVGNUY1RjVGNUYKN2ZkZjg2NTJiNDI3ZjdkNThiOGIwYzE5N2RjOGQ4MDgzZGQ2MDY0NGI2NzYxZWZjNGQxYzNjODAwYjlmNjQyNgoxNzAwMDAwMDAwCkFBQUFBQUFBQUFBQUFBQUFBQUFBQUE",
+        "signature": "PlIpKcNuPTWjPr0qy_kf_psFqeD6SqM51kv4SMl0KxstAYUThxDwgf_sOS2n1wJah-vjXHzt1DLSodfkw-9zCw",
+        "reason": "malformed"
+      },
+      {
+        "name": "a person whose key id is an alias spelling (unused trailing bits set), validly signed",
+        "aud": "caller",
+        "body": "{\"objectName\":\"tenant/vertical/scope/graph\",\"operation\":\"read\",\"input\":{}}",
+        "header": "MgpjYWxsZXIKZlg1WWkzek5CcDAKc3Vic3RyYXQtc3RvcmUtZ3JhcGgtdmVydGljYWwKdGVuYW50L3ZlcnRpY2FsL3Njb3BlL2dyYXBoCnJlYWQKcGVyc29uOjNxMi03d0FBQUFCOjVmNWY1ZjVmNWY1ZjVmNWY1ZjVmNWY1ZjVmNWY1ZjVmNWY1ZjVmNWY1ZjVmNWY1ZjVmNWY1ZjVmNWY1ZjVmNWYKN2ZkZjg2NTJiNDI3ZjdkNThiOGIwYzE5N2RjOGQ4MDgzZGQ2MDY0NGI2NzYxZWZjNGQxYzNjODAwYjlmNjQyNgoxNzAwMDAwMDAwCkFBQUFBQUFBQUFBQUFBQUFBQUFBQUE",
+        "signature": "pLRrzlK9BL-DvNjkBdsAEklOj9bcifVku4jVg7EstyP9ujn9ckaXY_InptUwwIy1ae_vz_RmUaN73EPVFCa6Cg",
+        "reason": "malformed"
+      },
+      {
+        "name": "a person with a short HMAC, validly signed",
+        "aud": "caller",
+        "body": "{\"objectName\":\"tenant/vertical/scope/graph\",\"operation\":\"read\",\"input\":{}}",
+        "header": "MgpjYWxsZXIKZlg1WWkzek5CcDAKc3Vic3RyYXQtc3RvcmUtZ3JhcGgtdmVydGljYWwKdGVuYW50L3ZlcnRpY2FsL3Njb3BlL2dyYXBoCnJlYWQKcGVyc29uOjNxMi03d0FBQUFBOjVmNWY1ZjVmNWY1ZjVmNWY1ZjVmNWY1ZjVmNWY1ZjVmNWY1ZjVmNWY1ZjVmNWY1ZjVmNWY1ZjVmNWY1ZjVmCjdmZGY4NjUyYjQyN2Y3ZDU4YjhiMGMxOTdkYzhkODA4M2RkNjA2NDRiNjc2MWVmYzRkMWMzYzgwMGI5ZjY0MjYKMTcwMDAwMDAwMApBQUFBQUFBQUFBQUFBQUFBQUFBQUFB",
+        "signature": "UPmLCeJT6wjfDTUN8KCTJ828W8xPIYPj7FQqja62PhnPW09di0PcpMzJusGxVgy-zQ1PUDdoJ9XIO51DalbZDQ",
+        "reason": "malformed"
+      },
+      {
+        "name": "a person with no key id (the K-66 peer form), validly signed",
+        "aud": "caller",
+        "body": "{\"objectName\":\"tenant/vertical/scope/graph\",\"operation\":\"read\",\"input\":{}}",
+        "header": "MgpjYWxsZXIKZlg1WWkzek5CcDAKc3Vic3RyYXQtc3RvcmUtZ3JhcGgtdmVydGljYWwKdGVuYW50L3ZlcnRpY2FsL3Njb3BlL2dyYXBoCnJlYWQKcGVyc29uOjVmNWY1ZjVmNWY1ZjVmNWY1ZjVmNWY1ZjVmNWY1ZjVmNWY1ZjVmNWY1ZjVmNWY1ZjVmNWY1ZjVmNWY1ZjVmNWYKN2ZkZjg2NTJiNDI3ZjdkNThiOGIwYzE5N2RjOGQ4MDgzZGQ2MDY0NGI2NzYxZWZjNGQxYzNjODAwYjlmNjQyNgoxNzAwMDAwMDAwCkFBQUFBQUFBQUFBQUFBQUFBQUFBQUE",
+        "signature": "y8I46DCO5UdxKLsRCJ0AGhSm-8isCEDoUcpu1ifA2QUcig9C1M6ht3smljokpG1-MR8wnxSZAvtug3XsKZcCDg",
+        "reason": "malformed"
+      },
+      {
+        "name": "a caller sending a reserved operation, validly signed",
+        "aud": "caller",
+        "body": "{\"objectName\":\"tenant/vertical/scope/graph\",\"operation\":\"substrat.wipe\",\"input\":{}}",
+        "header": "MgpjYWxsZXIKZlg1WWkzek5CcDAKc3Vic3RyYXQtc3RvcmUtZ3JhcGgtdmVydGljYWwKdGVuYW50L3ZlcnRpY2FsL3Njb3BlL2dyYXBoCnN1YnN0cmF0LndpcGUKYXBwCjczNTFmYmEwYjI1NGRhZjk4MjU3ZmI2OTNjMTAzMzI5NjkwMGJhOGI1ZjdkZmYwZTI0YTdkNGY2ODc1NmE5NDEKMTcwMDAwMDAwMApBQUFBQUFBQUFBQUFBQUFBQUFBQUFB",
+        "signature": "tzgGolWp_m8KUBqRp3PZWPtwZ-aXEmKtXJj9J_H6Ll40iKZ6LAkteIdOTFofZk93CtUl8qmF4lPwifLhBpjiDA",
+        "reason": "audience"
+      }
+    ]
+  }
 }

@@ -8,6 +8,7 @@
  * fixed order. The object binding (check 5) needs the object's id, so each entry makes it itself.
  */
 import {
+  SCOPE_STORE_ACTOR_HEADER,
   SCOPE_STORE_ENVELOPE_WINDOW_SECONDS,
   SCOPE_STORE_ENVELOPE_HEADER,
   SCOPE_STORE_SIGNATURE_HEADER,
@@ -106,6 +107,19 @@ export async function verifiedStoreCall(
   }
   const verdict = await storeCallVerdict(request.headers, text, env);
   return verdict.ok ? { ok: true, envelope: verdict.envelope, body: bytes.buffer as ArrayBuffer } : verdict;
+}
+
+/**
+ * The headers of the request an entry builds for its driver: the body's content type and, for a
+ * version 2 call, the signed actor on `SCOPE_STORE_ACTOR_HEADER` (K-67). Both entries build the
+ * driver's request from these alone and copy no header of the caller's, so a driver reads an actor
+ * only as a verified envelope put it. A version 1 call has none: a driver that ties a session to an
+ * actor treats that as matching no bound session.
+ */
+export function storeDriverHeaders(envelope: Pick<ScopeStoreEnvelope, 'actor'>): Record<string, string> {
+  const headers: Record<string, string> = { 'content-type': 'application/json' };
+  if (envelope.actor !== undefined) headers[SCOPE_STORE_ACTOR_HEADER] = envelope.actor;
+  return headers;
 }
 
 /** The prefix of every key the entry keeps in an object's KV storage: one per nonce it has spent. */

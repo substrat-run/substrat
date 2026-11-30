@@ -14,7 +14,8 @@
  * The body is read once (`verifiedStoreCall`, bounded by `STORE_CALL_MAX_BYTES`: a larger one is
  * refused with 413 before it is read when its `Content-Length` says so, and at the limit when it
  * does not), verified as the text those bytes decode to, and those same bytes are what the driver
- * receives. The entry makes no string of its own.
+ * receives. The entry makes no string of its own. The driver's request carries no header of the
+ * caller's: its headers are `storeDriverHeaders`, which add the signed actor of a version 2 call (K-67).
  *
  * What this is not: a boundary against a hostile driver. The driver's module is evaluated in this
  * isolate, before this module's body, and its class runs with the object's `ctx`. A driver that
@@ -29,7 +30,14 @@ import { DurableObject } from 'cloudflare:workers';
 import * as driverModule from '__SUBSTRAT_STORE_DRIVER__';
 import { callThroughFence, storeObjectFence, type StoreObjectFence } from './fence.js';
 import { STORE_OBJECT_BINDING, STORE_RESERVED_BINDING_PREFIX } from './names.js';
-import { spendStoreNonce, spentNonce, verifiedStoreCall, type StoreCallRefusal, type VerifiedStoreCall } from './verify.js';
+import {
+  spendStoreNonce,
+  spentNonce,
+  storeDriverHeaders,
+  verifiedStoreCall,
+  type StoreCallRefusal,
+  type VerifiedStoreCall,
+} from './verify.js';
 
 type StoreEntryEnv = Record<string, unknown> & {
   [STORE_OBJECT_BINDING]: DurableObjectNamespace;
@@ -78,7 +86,7 @@ export class SubstratStoreObject extends DurableObject<StoreEntryEnv> {
     if (!this.ctx.id.equals(ns.idFromName(call.envelope.name))) return new Response('unauthorized: object', { status: 401 });
     if (!spendStoreNonce(this.ctx.storage, call.envelope, Math.floor(Date.now() / 1000))) return refusal(spentNonce);
     const answer = await callThroughFence(this.#fenceOf(), call, (body) =>
-      this.#driverObject().fetch(new Request(request.url, { method: 'POST', headers: { 'content-type': 'application/json' }, body })),
+      this.#driverObject().fetch(new Request(request.url, { method: 'POST', headers: storeDriverHeaders(call.envelope), body })),
     );
     return answer instanceof Response ? answer : refusal(answer);
   }

@@ -264,6 +264,7 @@ async function signed(name, op, options = {}) {
     name,
     op,
     body,
+    ...(options.actor === undefined ? {} : { v: 2, actor: options.actor }),
   });
   return { headers: { 'x-substrat-store-envelope': issued.header, 'x-substrat-store-signature': issued.signature }, body: options.sendBody ?? body };
 }
@@ -386,6 +387,12 @@ try {
     }
   }
   check(admitted === 2, 'the oracle admits the two well-formed calls, so the corpus is not refused wholesale', admitted);
+
+  // ---- the actor a version 2 call hands the driver (K-67) ----
+  const person = `person:3q2-7wAAAAA:${'5f'.repeat(32)}`;
+  check(result(await send(await signed(name, 'actor', { actor: person }))) === person, 'a version 2 call hands the driver its signed actor');
+  const plain = await signed(name, 'actor');
+  check(result(await send({ ...plain, headers: { ...plain.headers, 'x-substrat-store-actor': person } })) === null, 'a version 1 call hands it none, whatever header the caller sent');
 
   // ---- the object, the body and the driver ----
   const count = result(await send(await signed(name, 'read')));
