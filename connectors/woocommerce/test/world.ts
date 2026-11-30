@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   connectionId,
+  instant,
   moduleManifest,
   permissionKey,
   platformActorId,
@@ -10,21 +11,74 @@ import {
   tenantId,
   type CommerceChange,
   type ConnectionId,
+  type DomainEvent,
 } from '@substrat-run/contracts';
 import {
   assertAllowed,
   ulid,
   undeclaredOperations,
   webCryptoSecretBox,
+  type ConnectionContext,
+  type FetchLike,
   type ModuleRegistration,
   type OperationHandler,
 } from '@substrat-run/kernel';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { bindWooCommerceScope, sweepWooCommerce, type WooCommerceConnectorOptions } from '../src/index.js';
+import {
+  runWooCommerceCall,
+  woocommerceConnectionActivity,
+  type WooCommerceBinding,
+  type WooCommerceConnectorOptions,
+  type WooCommerceSweepOutcome,
+} from '../src/index.js';
 import type { WooCommerceMock } from '../src/mock.js';
 
 export const RECORD = permissionKey.parse('commerce:record');
 export const OPERATION = 'shop/record-commerce';
+
+/**
+ * The platform's half, stood in (#3377): what the control plane does around a call to the connector,
+ * for the one connection and the one store of a world. It keeps each binding where the platform does
+ * (`woocommerce:binding:<scope>`), hands a sweep the scope's state at the platform's keys, and lands
+ * through the scope as the connection. Which connection a binding opens, and the refusals that keep a
+ * scope's own shop in that scope, are the platform's (`packages/control-plane-api`'s
+ * `keyed-connector-calls`), and are tested there.
+ */
+const BINDINGS = 'woocommerce:binding:';
+type Host = SqliteScopeHost;
+
+function stateDoor(host: Host, id: ConnectionId, binding: WooCommerceBinding): ConnectionContext['state'] {
+  let row = binding;
+  const raw = (key: string) => {
+    const at = key.indexOf(':');
+    const base = `woocommerce:${key.slice(0, at)}:${binding.scopeId}:`;
+    return { base, raw: `${base}${key.slice(at + 1)}`, ns: key.slice(0, at) };
+  };
+  return {
+    get: async (key) => (key === 'sync' ? row.lastSync : ((await host.admin.getConnectorState(id, raw(key).raw)) ?? undefined)),
+    put: async (key, value) => {
+      if (key !== 'sync') return host.admin.putConnectorState(id, raw(key).raw, value);
+      row = { ...row, lastSync: value as WooCommerceBinding['lastSync'] };
+      await host.admin.putConnectorState(id, `${BINDINGS}${binding.scopeId}`, row);
+    },
+    list: async (prefix = '') => {
+      const { base, raw: p, ns } = raw(prefix);
+      return (await host.admin.listConnectorState(id, p)).filter((r) => r.value !== null).map((r) => ({ key: `${ns}:${r.key.slice(base.length)}`, value: r.value }));
+    },
+  };
+}
+
+const bindingsOf = async (host: Host, id: ConnectionId): Promise<WooCommerceBinding[]> =>
+  (await host.admin.listConnectorState(id, BINDINGS)).map((r) => r.value).filter((v): v is WooCommerceBinding => v !== null && typeof v === 'object');
+
+/** The call's connection, opened as the platform opens it: by the store its binding records. */
+async function opened(host: Host, id: ConnectionId, tenant: string, account: string | null | undefined) {
+  const open = await host.admin.openConnection(tenantId.parse(tenant), 'shop', 'woocommerce', account ?? undefined);
+  if (open?.id !== id) throw new Error(`the stand-in opened ${open?.id ?? 'nothing'} for ${id}`);
+  return { id, tenantId: tenantId.parse(tenant), vertical: 'shop', provider: 'woocommerce', externalAccountRef: account ?? null, expiresAt: null, secret: open.secret as Record<string, string> };
+}
+
+const contractBinding = (b: WooCommerceBinding) => ({ scopeId: b.scopeId, operation: b.operation, permission: b.permission, options: {}, declared: {}, boundAt: instant.parse(b.boundAt) });
 
 /**
  * A host with one tenant, one `shop` scope, a WooCommerce connection to `mock`, and a stand-in for
@@ -88,6 +142,37 @@ export async function world(
     },
     ...over,
   });
+  const door = (id: string, scope: string) => host.getConnectorScope(connectionId.parse(id), scopeId.parse(scope));
+  /** A sweep of every scope `id` is bound to, one `sweep` call each, reported as the platform reports it. */
+  const sweep = async (over: Partial<WooCommerceConnectorOptions> = {}, id: ConnectionId = connId) => {
+    const { fetch, ...rest } = options(over);
+    const result = { found: 0, synced: [] as Omit<Extract<WooCommerceSweepOutcome, { ok: true }>, 'ok'>[], unchanged: 0, failed: [] as { scopeId: string; error: string; said?: string }[] };
+    for (const binding of await bindingsOf(host, id)) {
+      result.found += 1;
+      const answer = await runWooCommerceCall(
+        { role: 'sweep', provider: 'woocommerce', connection: await opened(host, id, t, binding.externalAccountRef), binding: contractBinding(binding), state: [] },
+        { fetch: fetch as FetchLike, options: rest, scope: door, state: stateDoor(host, id, binding), rethrow: true },
+      );
+      if (!answer.ok) throw new Error(answer.error);
+      const { landed, outcome } = answer.result as { landed: number; outcome: WooCommerceSweepOutcome };
+      if (!outcome.ok) result.failed.push({ scopeId: outcome.scopeId, error: outcome.error, ...(outcome.said ? { said: outcome.said } : {}) });
+      else if (landed > 0) {
+        const { ok: _, ...synced } = outcome;
+        result.synced.push(synced);
+      } else result.unchanged += 1;
+    }
+    return result;
+  };
+  /** One write request dispatched from this world's scope, through its binding. */
+  const dispatch = async (event: DomainEvent, over: Partial<WooCommerceConnectorOptions> = {}) => {
+    const { fetch, ...rest } = options(over);
+    const [binding] = await bindingsOf(host, connId);
+    const answer = await runWooCommerceCall(
+      { role: 'dispatch', provider: 'woocommerce', connection: await opened(host, connId, t, binding?.externalAccountRef ?? opts.account), scopeId: s, binding: binding ? contractBinding(binding) : null, event, state: [] },
+      { fetch: fetch as FetchLike, options: rest, scope: door, rethrow: true },
+    );
+    if (!answer.ok) throw new Error(answer.error);
+  };
   return {
     host,
     staff,
@@ -98,17 +183,23 @@ export async function world(
     landedIn,
     waited,
     options,
-    bind: () =>
-      bindWooCommerceScope(host, {
-        connectionId: connId,
-        tenantId: t,
+    bind: async () => {
+      const binding: WooCommerceBinding = {
         scopeId: s,
+        tenantId: t,
         vertical: 'shop',
         operation: OPERATION,
         permission: RECORD,
-        externalAccountRef: opts.account ?? null,
-      }),
-    sweep: (over: Partial<WooCommerceConnectorOptions> = {}) => sweepWooCommerce(host, connId, options(over)),
+        ...(opts.account ? { externalAccountRef: opts.account } : {}),
+        boundAt: new Date().toISOString(),
+      };
+      await host.admin.putConnectorState(connId, `${BINDINGS}${s}`, binding);
+      return binding;
+    },
+    sweep,
+    dispatch,
+    bindings: () => bindingsOf(host, connId),
+    activity: async () => woocommerceConnectionActivity(await bindingsOf(host, connId)),
     close: () => {
       host.close();
       rmSync(dir, { recursive: true, force: true });

@@ -1,0 +1,475 @@
+import {
+  connectionId as connectionIdSchema,
+  connectorSweepResult,
+  instant,
+  scopeId as scopeIdSchema,
+  tenantId as tenantIdSchema,
+  verticalConnectorBinding,
+  z,
+  type Connection,
+  type ConnectionId,
+  type ConnectionProbe,
+  type ConnectorCallResponse,
+  type ConnectorScriptCallRequest,
+  type DomainEvent,
+  type OpenConnection,
+  type VerticalConnectorBinding,
+} from '@substrat-run/contracts';
+import {
+  ConnectorRefusal,
+  settleConnectionUse,
+  type ConnectionContext,
+  type ConnectorHandler,
+  type ConnectorSweeper,
+  type FetchLike,
+  type HostAdmin,
+  type ScopeHost,
+} from '@substrat-run/kernel';
+
+/**
+ * The platform's half of a first-party connector whose connections are KEYED: one live connection
+ * per (tenant, app, external account), and possibly a scope's own (#3219, #2732). WooCommerce is the
+ * first (#3377); Shopify has the same shape.
+ *
+ * The connector is called over the one call contract (D-73: `connectorScriptCallRequest` →
+ * `connectorCallResponse`), in the control plane's process, and handed one opened connection per call.
+ * What it used to decide itself with a `HostAdmin` in reach is decided here instead, before it runs:
+ *
+ * - **Which connection.** A binding records the account its connection is keyed on and the scope that
+ *   owns it, and every open names both ({@link openKeyedConnection}). The connection opened must be the
+ *   one the binding or the request names, so the credential that reads and the identity that lands
+ *   are one connection.
+ * - **A scope's own connection lands in that scope alone** (#3201): refused at bind, at the sweep and
+ *   at a dispatch, before the provider is called.
+ * - **The landing key.** A binding is refused while its connection does not hold the key in the scope,
+ *   and a dispatch waits for it (its write would otherwise happen and its landing fail for good).
+ * - **The bindings**, kept where the connector kept them (`<provider>:binding:<scopeId>`), in the same
+ *   shape: moving the code moved no row.
+ *
+ * The connector is handed, per call: the credential; a `fetch` that records each call as a use of the
+ * connection as it is made; for a scoped call, a door into the one scope that lands as the connection;
+ * and for a sweep, the connection's state for that one scope ({@link keyedScopeState}). Those two doors
+ * are in-process only: the contract does not carry a scope or connector state over a hop for a
+ * first-party provider yet.
+ */
+
+/** A binding as a keyed provider's connector stored it, and as the platform keeps it now. */
+export interface KeyedBinding {
+  scopeId: string;
+  tenantId: string;
+  vertical: string;
+  /** The operation the connector's records land through, as the connection. */
+  operation: string;
+  /** The key `operation` checks, which the connection must hold in the scope. */
+  permission: string;
+  /** The account the connection is keyed on; absent for one made before its provider was keyed. */
+  externalAccountRef?: string | null;
+  /** The scope that owns the connection; absent for the tenant's. */
+  ownerScopeId?: string | null;
+  boundAt: string;
+  /** The connector's own record of its sweep (its cursor and health), which it reads and writes as `ctx.state`'s `sync`. */
+  lastSync?: unknown;
+}
+
+/** The `ctx.state` key a scoped sweep's own record is kept under, on its binding. */
+export const KEYED_SYNC_STATE = 'sync';
+
+/** A door into one scope, opened as the connection. */
+export type KeyedScopeDoor = (connectionId: string, scopeId: string) => Promise<{ invoke(operation: string, input?: unknown): Promise<unknown> }>;
+
+/** What a call served in this process is handed beside the request. */
+export interface KeyedCallIo {
+  /** The fetch the provider is called through; each call is recorded against the connection. */
+  fetch: FetchLike;
+  /** The scope a scoped role lands in. */
+  scope?: KeyedScopeDoor;
+  /** The connection's state for the scope a `sweep` is for. */
+  state?: ConnectionContext['state'];
+  /** Throw what the connector threw: the drain reads a dispatch's status and code off the error. */
+  rethrow?: boolean;
+}
+
+export interface KeyedConnectorSpec {
+  readonly provider: string;
+  /** Serve one call in this process. A call it refuses throws; a call that ran answers the contract. */
+  serve(request: ConnectorScriptCallRequest, io: KeyedCallIo): Promise<ConnectorCallResponse>;
+  /** The write requests this connector dispatches, and the connection each names. */
+  readonly dispatch?: {
+    readonly events: readonly string[];
+    connectionOf(event: DomainEvent): ConnectionId;
+  };
+}
+
+const bindingPrefix = (provider: string): string => `${provider}:binding:`;
+const bindingKey = (provider: string, scope: string): string => `${bindingPrefix(provider)}${scope}`;
+const isBinding = (v: unknown): v is KeyedBinding => v !== null && typeof v === 'object';
+const message = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+
+/** A connection row as the inspection routes hand it: its id, and the account and owner it is keyed on. */
+export type KeyedConnectionRow = Pick<Connection, 'id' | 'tenantId' | 'vertical' | 'externalAccountRef' | 'ownerScopeId'>;
+
+export interface KeyedBindTarget {
+  tenantId: string;
+  scopeId: string;
+  vertical: string;
+  operation: string;
+  permission: string;
+  /** Internal automatic-pass path: the declaration was checked and its grant follows this write. */
+  grantPreflighted?: boolean;
+  now?: () => number;
+}
+
+export interface KeyedBindings {
+  /** Land this connection's records in one scope. Refuses another scope for a scope's own, and a missing key. */
+  bind(host: ScopeHost, row: Pick<Connection, 'id' | 'externalAccountRef' | 'ownerScopeId'>, target: KeyedBindTarget): Promise<KeyedBinding>;
+  /** Every scope this connection lands in. Tombstones are left out. */
+  list(host: ScopeHost, connectionId: ConnectionId): Promise<KeyedBinding[]>;
+  /** Stop landing in one scope: a tombstone, as for every connector-state row. */
+  unbind(host: ScopeHost, connectionId: ConnectionId, scopeId: string): Promise<void>;
+  /** The binding to one scope, or null. */
+  read(admin: HostAdmin, connectionId: ConnectionId, scopeId: string): Promise<KeyedBinding | null>;
+}
+
+export function keyedBindings(provider: string): KeyedBindings {
+  return {
+    async bind(host, row, input) {
+      const tenant = tenantIdSchema.parse(input.tenantId);
+      const scope = scopeIdSchema.parse(input.scopeId);
+      if (row.ownerScopeId && row.ownerScopeId !== input.scopeId) {
+        throw new Error(`connection ${row.id} is scope ${row.ownerScopeId}'s own, and lands in that scope alone, not ${input.scopeId}`);
+      }
+      if (!input.grantPreflighted) {
+        const granted = await host.connectionGrantsInScope(tenant, scope);
+        if (!granted.some((g) => g.connectionId === row.id && g.permission === input.permission)) {
+          throw new Error(
+            `connection ${row.id} does not hold '${input.permission}' on scope ${input.scopeId} — ` +
+              `a sweep would read the provider and then fail to land it. Grant it first (grantToConnection), then bind.`,
+          );
+        }
+      }
+      const binding: KeyedBinding = {
+        scopeId: input.scopeId,
+        tenantId: input.tenantId,
+        vertical: input.vertical,
+        operation: input.operation,
+        permission: input.permission,
+        ...(row.externalAccountRef ? { externalAccountRef: row.externalAccountRef } : {}),
+        ...(row.ownerScopeId ? { ownerScopeId: row.ownerScopeId } : {}),
+        boundAt: new Date(input.now?.() ?? Date.now()).toISOString(),
+      };
+      await host.admin.putConnectorState(row.id, bindingKey(provider, input.scopeId), binding);
+      return binding;
+    },
+    async list(host, connectionId) {
+      const rows = await host.admin.listConnectorState(connectionId, bindingPrefix(provider));
+      return rows.map((r) => r.value).filter(isBinding);
+    },
+    async unbind(host, connectionId, scopeId) {
+      await host.admin.putConnectorState(connectionId, bindingKey(provider, scopeId), null);
+    },
+    async read(admin, connectionId, scopeId) {
+      const stored = await admin.getConnectorState(connectionId, bindingKey(provider, scopeId));
+      return isBinding(stored) ? stored : null;
+    },
+  };
+}
+
+/** Which connection an open is for: the account and owner it is keyed on, and the id the caller acts for. */
+export interface KeyedSelect {
+  account?: string | null;
+  owner?: string | null;
+  expected?: ConnectionId;
+}
+
+/**
+ * Open one keyed connection's credential.
+ *
+ * A tenant may connect several accounts to one app, one connection each, so a read that names no
+ * account throws once there are two. `account` names it: the row's own where the caller holds the
+ * row, else the account the binding records. With no connection on that account (one made before its
+ * provider was keyed holds none, and is then the app's only one) the read names no account.
+ *
+ * `owner` opens a scope's OWN connection (#3201); without it only the tenant's is ever opened, so a
+ * scope's own credential is never read for another scope or for the tenant.
+ *
+ * `expected` is the connection the caller acts for: whatever the store found, another is refused.
+ */
+export async function openKeyedConnection(admin: HostAdmin, provider: string, tenant: string, vertical: string, select: KeyedSelect): Promise<OpenConnection> {
+  const t = tenantIdSchema.parse(tenant);
+  const owner = select.owner ? scopeIdSchema.parse(select.owner) : undefined;
+  const open =
+    (select.account ? await admin.openConnection(t, vertical, provider, select.account, owner) : undefined) ??
+    (await admin.openConnection(t, vertical, provider, undefined, owner));
+  if (!open) throw new Error(`no live '${provider}' connection for tenant ${tenant} / vertical '${vertical}'`);
+  if (select.expected !== undefined && open.id !== select.expected) {
+    throw new Error(
+      `binding names connection ${select.expected}, but the live '${provider}' connection for tenant ${tenant} / ` +
+        `vertical '${vertical}' is ${open.id}. Re-bind the scope against ${open.id}.`,
+    );
+  }
+  return open;
+}
+
+/** A `fetch` that records every call against the connection as it is made: its health (§3.7). */
+export function recordingFetch(admin: HostAdmin, provider: string, connectionId: ConnectionId, fetch: FetchLike): FetchLike {
+  return async (input, init) => {
+    const started = Date.now();
+    try {
+      const res = await fetch(input, init);
+      await admin.recordConnectionUse(connectionId, settleConnectionUse(provider, Date.now() - started, { response: res }));
+      return res;
+    } catch (err) {
+      await admin.recordConnectionUse(connectionId, settleConnectionUse(provider, Date.now() - started, { error: err }));
+      throw err;
+    }
+  };
+}
+
+/**
+ * The connection's state for the one scope a sweep is for, kept at the keys the connector wrote before
+ * #3377, so no row moves:
+ *
+ * - {@link KEYED_SYNC_STATE} is the binding row's `lastSync`. A write puts the row as the sweep read it
+ *   with the new record.
+ * - Any other key is `<namespace>:<key>`, kept at `<provider>:<namespace>:<scopeId>:<key>` — WooCommerce's
+ *   delivered ids, `woocommerce:seen:<scopeId>:products:3`. A list names a namespace too. The `binding`
+ *   namespace is the platform's, and refused.
+ *
+ * A deleted key reads as absent and is not listed.
+ */
+export function keyedScopeState(
+  admin: HostAdmin,
+  provider: string,
+  connectionId: ConnectionId,
+  binding: KeyedBinding,
+): ConnectionContext['state'] {
+  const scoped = (key: string): { base: string; raw: string } => {
+    const at = key.indexOf(':');
+    if (at <= 0) throw new Error(`${provider}: a state key is '<namespace>:<key>', not '${key}'`);
+    const ns = key.slice(0, at);
+    if (ns === 'binding') throw new Error(`${provider}: the 'binding' state namespace is the platform's`);
+    const base = `${provider}:${ns}:${binding.scopeId}:`;
+    return { base, raw: `${base}${key.slice(at + 1)}` };
+  };
+  let row = binding;
+  return {
+    get: async (key) => {
+      if (key === KEYED_SYNC_STATE) return row.lastSync ?? undefined;
+      return (await admin.getConnectorState(connectionId, scoped(key).raw)) ?? undefined;
+    },
+    put: async (key, value) => {
+      if (key !== KEYED_SYNC_STATE) {
+        await admin.putConnectorState(connectionId, scoped(key).raw, value);
+        return;
+      }
+      const { lastSync: _, ...rest } = row;
+      const next: KeyedBinding = value === null ? rest : { ...rest, lastSync: value };
+      await admin.putConnectorState(connectionId, bindingKey(provider, binding.scopeId), next);
+      row = next;
+    },
+    list: async (prefix = '') => {
+      const { base, raw } = scoped(prefix);
+      const ns = prefix.slice(0, prefix.indexOf(':'));
+      const rows = await admin.listConnectorState(connectionId, raw);
+      return rows.filter((r) => r.value !== null && r.value !== undefined).map((r) => ({ key: `${ns}:${r.key.slice(base.length)}`, value: r.value }));
+    },
+  };
+}
+
+/** The opened credential, as a call carries it: string fields only. */
+function callSecret(open: OpenConnection): Record<string, string> {
+  const secret: Record<string, string> = {};
+  for (const [key, value] of Object.entries(open.secret as Record<string, unknown>)) {
+    if (typeof value !== 'string') throw new Error(`the stored credential of connection ${open.id} holds a non-string value under '${key}'`);
+    secret[key] = value;
+  }
+  return secret;
+}
+
+const callConnection = (provider: string, open: OpenConnection, externalAccountRef: string | null | undefined) => ({
+  id: open.id,
+  tenantId: tenantIdSchema.parse(open.tenantId),
+  vertical: open.vertical,
+  provider,
+  externalAccountRef: externalAccountRef ?? null,
+  expiresAt: open.expiresAt === null ? null : instant.parse(open.expiresAt),
+  secret: callSecret(open),
+});
+
+/** A stored binding as the contract carries it. A keyed binding takes no options. */
+export function keyedContractBinding(binding: KeyedBinding): VerticalConnectorBinding {
+  return verticalConnectorBinding.parse({
+    scopeId: binding.scopeId,
+    operation: binding.operation,
+    permission: binding.permission,
+    options: {},
+    declared: {},
+    boundAt: binding.boundAt,
+  });
+}
+
+/**
+ * A keyed connector's `sweep` result: a `connectorSweepResult` (`landed`, `more`) with the scope's
+ * outcome beside it, which the platform reads to report the scope as synced, unchanged or failed. A
+ * sweep that stopped part-way answers here rather than failing the call: what did land is kept.
+ */
+const keyedSweepResult = connectorSweepResult.extend({
+  outcome: z.union([
+    z.object({ ok: z.literal(true), scopeId: z.string() }).passthrough(),
+    z.object({ ok: z.literal(false), scopeId: z.string(), error: z.string(), said: z.string().optional() }),
+  ]),
+});
+
+export interface KeyedSweepResult {
+  found: number;
+  /** Each scope that landed something, with the connector's own account of it. */
+  synced: Record<string, unknown>[];
+  unchanged: number;
+  /** `error` is staff's; `said`, when present, is what the binding's tenant may read about it (#3235). */
+  failed: { scopeId: string; error: string; said?: string }[];
+}
+
+/**
+ * Poll every scope a connection is bound to: one contract `sweep` call per binding, each handed the
+ * connection the binding records, its scope and its state. A binding that cannot be swept fails alone.
+ */
+export function keyedSweeper(spec: KeyedConnectorSpec): ConnectorSweeper {
+  const bindings = keyedBindings(spec.provider);
+  return async (host, connectionId, opts): Promise<KeyedSweepResult> => {
+    const result: KeyedSweepResult = { found: 0, synced: [], unchanged: 0, failed: [] };
+    for (const binding of await bindings.list(host, connectionId)) {
+      result.found += 1;
+      try {
+        // A scope's own connection lands in that scope alone, whatever wrote the binding (#3201).
+        if (binding.ownerScopeId && binding.ownerScopeId !== binding.scopeId) {
+          throw new Error(`connection ${connectionId} is scope ${binding.ownerScopeId}'s own, and is bound to ${binding.scopeId}; nothing was read`);
+        }
+        const open = await openKeyedConnection(host.admin, spec.provider, binding.tenantId, binding.vertical, {
+          account: binding.externalAccountRef,
+          owner: binding.ownerScopeId,
+          expected: connectionId,
+        });
+        const response = await spec.serve(
+          {
+            role: 'sweep',
+            provider: spec.provider,
+            connection: callConnection(spec.provider, open, binding.externalAccountRef),
+            binding: keyedContractBinding(binding),
+            state: [],
+          },
+          {
+            fetch: recordingFetch(host.admin, spec.provider, connectionId, opts.fetch),
+            scope: (id, scope) => host.getConnectorScope(connectionIdSchema.parse(id), scopeIdSchema.parse(scope)),
+            state: keyedScopeState(host.admin, spec.provider, connectionId, binding),
+            rethrow: true,
+          },
+        );
+        if (!response.ok) throw new Error(response.error);
+        const { landed, outcome } = keyedSweepResult.parse(response.result);
+        if (!outcome.ok) {
+          result.failed.push({ scopeId: outcome.scopeId, error: outcome.error, ...(outcome.said === undefined ? {} : { said: outcome.said }) });
+        } else if (landed > 0) {
+          const { ok: _, ...synced } = outcome;
+          result.synced.push(synced);
+        } else {
+          result.unchanged += 1;
+        }
+      } catch (err) {
+        result.failed.push({ scopeId: binding.scopeId, error: message(err) });
+      }
+    }
+    return result;
+  };
+}
+
+/**
+ * A keyed connector's write-back dispatch, over the contract. The request names its connection
+ * (`spec.dispatch.connectionOf`), and the platform writes only through a connection BOUND to the
+ * scope that asked, of that scope's tenant and app: a scope cannot write to an account it is not
+ * delivered from. Before the connector runs:
+ *
+ * - an event it does not route is ignored;
+ * - no binding, another tenant's or app's, or a scope's own connection bound elsewhere, is a terminal
+ *   refusal (a request names a record the scope was delivered, so binding later does not retry it);
+ * - a connection that does not hold the landing key yet is retried, since the write would happen and
+ *   its landing then fail for good.
+ *
+ * What the connector throws reaches the drain unchanged, so its status still decides terminality.
+ */
+export function keyedDispatch(spec: KeyedConnectorSpec, deps: { host: ScopeHost; fetch: FetchLike }): ConnectorHandler {
+  const routes = spec.dispatch;
+  if (!routes) throw new Error(`${spec.provider} dispatches nothing`);
+  const bindings = keyedBindings(spec.provider);
+  const { host } = deps;
+  return async (ctx, event) => {
+    if (!routes.events.includes(event.type)) return;
+    const connectionId = routes.connectionOf(event);
+    const binding = await bindings.read(ctx.admin, connectionId, ctx.scopeId);
+    if (!binding || binding.scopeId !== ctx.scopeId || binding.tenantId !== ctx.tenantId || binding.vertical !== ctx.vertical) {
+      throw new ConnectorRefusal(
+        `connection ${connectionId} is not bound to scope ${ctx.scopeId}, so it writes nothing for it. ` +
+          `A request names the connectionId of a record this scope was delivered.`,
+      );
+    }
+    if (binding.ownerScopeId && binding.ownerScopeId !== binding.scopeId) {
+      throw new ConnectorRefusal(`connection ${connectionId} is scope ${binding.ownerScopeId}'s own, and writes for that scope alone`);
+    }
+    const granted = await host.connectionGrantsInScope(tenantIdSchema.parse(ctx.tenantId), scopeIdSchema.parse(ctx.scopeId));
+    if (!granted.some((g) => g.connectionId === connectionId && g.permission === binding.permission)) {
+      throw new Error(
+        `connection ${connectionId} does not hold '${binding.permission}' on scope ${ctx.scopeId} yet, so the record ` +
+          `could not land after the write; retried once the connector pass delivers the grant`,
+      );
+    }
+    const open = await openKeyedConnection(host.admin, spec.provider, binding.tenantId, binding.vertical, {
+      account: binding.externalAccountRef,
+      owner: binding.ownerScopeId,
+      expected: connectionId,
+    });
+    const response = await spec.serve(
+      {
+        role: 'dispatch',
+        provider: spec.provider,
+        connection: callConnection(spec.provider, open, binding.externalAccountRef),
+        scopeId: scopeIdSchema.parse(ctx.scopeId),
+        binding: keyedContractBinding(binding),
+        event,
+        state: [],
+      },
+      {
+        fetch: recordingFetch(host.admin, spec.provider, connectionId, deps.fetch),
+        scope: (id, scope) => host.getConnectorScope(connectionIdSchema.parse(id), scopeIdSchema.parse(scope)),
+        rethrow: true,
+      },
+    );
+    if (!response.ok) throw new Error(response.error);
+  };
+}
+
+/** A keyed connector's two probes and its credential read, over the contract. */
+export function keyedInspection(spec: KeyedConnectorSpec, deps: { fetch: FetchLike }) {
+  const probeOf = (response: ConnectorCallResponse): ConnectionProbe => {
+    if (!response.ok) throw new Error(response.error);
+    // Handed on unparsed, as an in-process probe always was: the routes parse it.
+    return response.result as ConnectionProbe;
+  };
+  const openRow = (host: ScopeHost, row: KeyedConnectionRow) =>
+    openKeyedConnection(host.admin, spec.provider, row.tenantId, row.vertical, { account: row.externalAccountRef, owner: row.ownerScopeId, expected: row.id });
+  return {
+    /** The stored connection's probe, of the credential the row is keyed on. Verifying is itself a use. */
+    probe: async (host: ScopeHost, row: KeyedConnectionRow): Promise<ConnectionProbe> => {
+      const open = await openRow(host, row);
+      return probeOf(
+        await spec.serve(
+          { role: 'probe', provider: spec.provider, connection: callConnection(spec.provider, open, row.externalAccountRef), state: [] },
+          { fetch: recordingFetch(host.admin, spec.provider, open.id, deps.fetch), rethrow: true },
+        ),
+      );
+    },
+    /** A credential not stored yet: no connection exists, so nothing is recorded. */
+    probeCandidate: async (secret: Record<string, string>): Promise<ConnectionProbe> =>
+      probeOf(await spec.serve({ role: 'probe-candidate', provider: spec.provider, secret }, { fetch: deps.fetch, rethrow: true })),
+    /** The row's opened credential, for the connector's own summary of it. */
+    secret: async (host: ScopeHost, row: KeyedConnectionRow): Promise<Readonly<Record<string, unknown>>> => (await openRow(host, row)).secret as Record<string, unknown>,
+  };
+}

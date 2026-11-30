@@ -8,7 +8,17 @@ import {
 } from '@substrat-run/kernel';
 import { connectionId, isVerticalConnectorProvider, scopeId, tenantId } from '@substrat-run/contracts';
 import type { ConnectFlowSpec, ConnectionInspector, PaymentCheckout, ScopeSync } from '@substrat-run/control-plane-api';
-import { bindingChangeRefusal, bindingOptionsRefusal, ConnectionRelayError, connectionBindingOptions } from '@substrat-run/control-plane-api';
+import {
+  bindingChangeRefusal,
+  bindingOptionsRefusal,
+  ConnectionRelayError,
+  connectionBindingOptions,
+  keyedBindings,
+  keyedDispatch,
+  keyedInspection,
+  keyedSweeper,
+  type KeyedConnectorSpec,
+} from '@substrat-run/control-plane-api';
 import {
   SCRIVE_CALLBACK_ROUTE,
   SCRIVE_CONNECTION_GRANTS,
@@ -46,18 +56,16 @@ import {
 } from '@substrat-run/connector-planima';
 import {
   WOOCOMMERCE_CONNECTION_GRANTS,
+  WOOCOMMERCE_DISPATCHED_EVENTS,
+  WOOCOMMERCE_PROVIDER,
   WooCommerceKeyRefusal,
-  bindWooCommerceScope,
-  listWooCommerceBindings,
   prepareWooCommerceCandidate,
-  probeWooCommerceConnection,
-  probeWooCommerceSecret,
-  sweepWooCommerce,
-  unbindWooCommerceScope,
+  runWooCommerceCall,
   woocommerceBindingHealth,
   woocommerceConnectionActivity,
-  woocommerceConnector,
   woocommerceCredentialSummary,
+  woocommerceRequestedConnection,
+  type WooCommerceBinding,
 } from '@substrat-run/connector-woocommerce';
 import {
   SHOPIFY_CONNECTION_GRANTS,
@@ -592,8 +600,23 @@ const PLANIMA: ConnectorRegistration = {
  * records which (`accountOnBinding`). `prepareCandidate` pins each key to its store, which is what
  * refuses another store's key for a connection made before keying.
  */
+/**
+ * WooCommerce over the one call contract (D-73, #3377): its code is handed one opened connection per
+ * call, in this process, and never the platform. Which connection a binding, a request or an
+ * inspection opens (the store it records, a scope's own), the landing-key wait and the bindings are
+ * the platform's (`keyedSweeper`, `keyedDispatch`, `keyedInspection`, `keyedBindings`), at the keys and
+ * in the shape the connector wrote them before, so no row moved.
+ */
+const WOOCOMMERCE_SPEC: KeyedConnectorSpec = {
+  provider: WOOCOMMERCE_PROVIDER,
+  serve: (request, io) => runWooCommerceCall(request, io),
+  dispatch: { events: WOOCOMMERCE_DISPATCHED_EVENTS, connectionOf: woocommerceRequestedConnection },
+};
+const WOOCOMMERCE_BINDINGS = keyedBindings(WOOCOMMERCE_PROVIDER);
+const asWooCommerce = (bindings: readonly unknown[]): WooCommerceBinding[] => bindings as WooCommerceBinding[];
+
 const WOOCOMMERCE: ConnectorRegistration = {
-  provider: 'woocommerce',
+  provider: WOOCOMMERCE_PROVIDER,
   grants: WOOCOMMERCE_CONNECTION_GRANTS,
   // An idle pass is three requests to the merchant's own server; a quarter of an hour keeps
   // orders fresh without polling a small shop's PHP every pass.
@@ -604,39 +627,36 @@ const WOOCOMMERCE: ConnectorRegistration = {
   // #3201: a scope may connect its own shop, so a tenant's stores each receive only their own shop's
   // records. Every open names the owner: the binding records it, the inspector reads it off the row.
   scopeOwned: true,
-  inspector: () => ({
-    // The key does not say which store it reads beyond the address it was pasted with, and the store
-    // names itself: the connection is keyed on that, on every door a key comes in by.
-    accountFromProbe: true,
-    bindScope: (h, row, target) =>
-      bindWooCommerceScope(h, {
-        ...target,
-        connectionId: row.id,
-        externalAccountRef: row.externalAccountRef,
-        ownerScopeId: row.ownerScopeId,
-      }),
-    // Each with its health (#3241), which a scope's `listBindings` reads.
-    bindings: async (h, row) => (await listWooCommerceBindings(h, row.id)).map((b) => ({ ...b, health: woocommerceBindingHealth(b) })),
-    unbindScope: (h, row, scopeId) => unbindWooCommerceScope(h, row.id, scopeId),
-    probe: async (h, row) => probeWooCommerceConnection(h, row, { fetch: globalFetch }),
-    activity: async (h, row) => woocommerceConnectionActivity(h, row.id),
-    credential: (h, row) => woocommerceCredentialSummary(h, row),
-    probeCandidate: async (secret) => probeWooCommerceSecret(secret, { fetch: globalFetch }),
-    // Pins the key to its store. A key for another store than a connection made before #3219 holds
-    // (no account ref) is refused here, before the store, with nothing stored.
-    prepareCandidate: async (candidate, previous) => {
-      try {
-        return await prepareWooCommerceCandidate({ fetch: globalFetch })(candidate, previous);
-      } catch (err) {
-        if (err instanceof WooCommerceKeyRefusal) throw new ConnectionRelayError(err.message, err.status);
-        throw err;
-      }
-    },
-  }),
+  inspector: () => {
+    const inspection = keyedInspection(WOOCOMMERCE_SPEC, { fetch: globalFetch });
+    return {
+      // The key does not say which store it reads beyond the address it was pasted with, and the store
+      // names itself: the connection is keyed on that, on every door a key comes in by.
+      accountFromProbe: true,
+      bindScope: (h, row, target) => WOOCOMMERCE_BINDINGS.bind(h, row, target),
+      // Each with its health (#3241), which a scope's `listBindings` reads.
+      bindings: async (h, row) => asWooCommerce(await WOOCOMMERCE_BINDINGS.list(h, row.id)).map((b) => ({ ...b, health: woocommerceBindingHealth(b) })),
+      unbindScope: (h, row, scopeId) => WOOCOMMERCE_BINDINGS.unbind(h, row.id, scopeId),
+      probe: inspection.probe,
+      activity: async (h, row) => woocommerceConnectionActivity(asWooCommerce(await WOOCOMMERCE_BINDINGS.list(h, row.id))),
+      credential: async (h, row) => woocommerceCredentialSummary(await inspection.secret(h, row)),
+      probeCandidate: inspection.probeCandidate,
+      // Pins the key to its store. A key for another store than a connection made before #3219 holds
+      // (no account ref) is refused here, before the store, with nothing stored.
+      prepareCandidate: async (candidate, previous) => {
+        try {
+          return await prepareWooCommerceCandidate({ fetch: globalFetch })(candidate, previous);
+        } catch (err) {
+          if (err instanceof WooCommerceKeyRefusal) throw new ConnectionRelayError(err.message, err.status);
+          throw err;
+        }
+      },
+    };
+  },
   // #3136 write-back: a vertical emits a stock or an order-completion request, and the dispatch writes
   // it through the store connection bound to the asking scope, then lands the record as it now stands.
-  dispatch: (_env, host) => woocommerceConnector({ fetch: globalFetch, host }),
-  sweep: () => async (h, id, o) => sweepWooCommerce(h, id, o),
+  dispatch: (_env, host) => keyedDispatch(WOOCOMMERCE_SPEC, { host, fetch: globalFetch }),
+  sweep: () => keyedSweeper(WOOCOMMERCE_SPEC),
 };
 
 /**

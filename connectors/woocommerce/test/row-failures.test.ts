@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { substratError, type CommerceChange } from '@substrat-run/contracts';
-import { listWooCommerceBindings, WOOCOMMERCE_ROW_ATTEMPTS, woocommerceConnectionActivity } from '../src/index.js';
+import { WOOCOMMERCE_ROW_ATTEMPTS } from '../src/index.js';
 import { WooCommerceMock } from '../src/mock.js';
 import { ORDERS, PRODUCTS, VARIATIONS } from './fixture.js';
 import { RECORD, world, type World } from './world.js';
@@ -18,8 +18,8 @@ afterEach(() => {
 
 const store = () => new WooCommerceMock({ products: PRODUCTS(), variations: VARIATIONS(), orders: ORDERS() });
 const ids = (changes: CommerceChange[]) => changes.map((c) => (c.record === 'product' ? `p${c.productId}` : `o${c.orderId}`));
-const lastSync = async (x: World) => (await listWooCommerceBindings(x.host, x.connId))[0]?.lastSync;
-const status = async (x: World) => (await woocommerceConnectionActivity(x.host, x.connId)).entries[0];
+const lastSync = async (x: World) => (await x.bindings())[0]?.lastSync;
+const status = async (x: World) => (await x.activity()).entries[0];
 
 describe('woocommerce connector — a record that cannot land (#3241)', () => {
   it('moves past rows it cannot read, lists them with their error, and lands one once it reads', async () => {

@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { substratError, type CommerceChange } from '@substrat-run/contracts';
-import { listWooCommerceBindings, woocommerceConnectionActivity } from '../src/index.js';
 import { WooCommerceMock, type WooCommerceMockOptions } from '../src/mock.js';
 import { ORDERS, PRODUCTS, VARIATIONS, product } from './fixture.js';
 import { touch, world, type World } from './world.js';
@@ -145,13 +144,13 @@ describe('woocommerce connector — inbound sync', () => {
 
     const first = await w.sweep({ pagesPerSync: 1 });
     expect(first.synced[0]).toMatchObject({ products: 100, caughtUp: false });
-    expect((await woocommerceConnectionActivity(w.host, w.connId)).entries[0]).toMatchObject({ status: 'catching up' });
+    expect((await w.activity()).entries[0]).toMatchObject({ status: 'catching up' });
 
     for (let pass = 0; pass < 5; pass += 1) await w.sweep({ pagesPerSync: 1 });
     const landed = ids(w.landed);
     expect(new Set(landed).size).toBe(250);
     expect(landed.length).toBe(250);
-    expect((await listWooCommerceBindings(w.host, w.connId))[0]?.lastSync?.caughtUp).toBe(true);
+    expect((await w.bindings())[0]?.lastSync?.caughtUp).toBe(true);
   });
 
   it('misses nothing when a product is saved while the sweep is walking past it', async () => {
@@ -167,11 +166,6 @@ describe('woocommerce connector — inbound sync', () => {
     await w.bind();
     await w.sweep();
     expect(new Set(ids(w.landed))).toEqual(new Set(rows.map((r) => `p${r.id}`)));
-  });
-
-  it('refuses to bind a connection that does not hold the landing permission', async () => {
-    w = await world(store(), { grant: false });
-    await expect(w.bind()).rejects.toThrow(/does not hold 'commerce:record'/);
   });
 
   it('sits out a rate limit and completes, waiting what the store asked', async () => {

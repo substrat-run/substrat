@@ -509,6 +509,29 @@ export {
   verticalConnectorSweeper,
 } from './vertical-connectors.js';
 export type { VerticalConnectorDeps, VerticalConnectorReads, VerticalConnectorTarget } from './vertical-connectors.js';
+// #3377: the platform's half of a first-party connector keyed on an external account (WooCommerce, Shopify).
+export {
+  KEYED_SYNC_STATE,
+  keyedBindings,
+  keyedContractBinding,
+  keyedDispatch,
+  keyedInspection,
+  keyedScopeState,
+  keyedSweeper,
+  openKeyedConnection,
+  recordingFetch,
+} from './keyed-connector-calls.js';
+export type {
+  KeyedBindTarget,
+  KeyedBinding,
+  KeyedBindings,
+  KeyedCallIo,
+  KeyedConnectionRow,
+  KeyedConnectorSpec,
+  KeyedScopeDoor,
+  KeyedSelect,
+  KeyedSweepResult,
+} from './keyed-connector-calls.js';
 
 export { gh, appJwt, installationToken, githubConfig, installUrl, type GithubConfig } from './github-app.js';
 export { SourceBuildInterrupted, sourceBuildService } from './source-builds.js';

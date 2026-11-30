@@ -7,30 +7,19 @@ import {
   connectionId as connectionIdSchema,
   currencyCode,
   instant,
-  scopeId as scopeIdSchema,
-  tenantId as tenantIdSchema,
   type ConnectionActivity,
   type ConnectionBindingHealth,
   type ConnectionCredential,
   type ConnectionProbe,
   type ConnectionId,
   type CurrencyCode,
+  type DomainEvent,
   type Instant,
-  type OpenConnection,
   type z,
 } from '@substrat-run/contracts';
 import { z as zod } from 'zod';
-import type {
-  ConnectorConnection,
-  ConnectorHandler,
-  ConnectorOptions,
-  FetchLike,
-  HostAdmin,
-  InvokeOptions,
-  ScopeHost,
-  ScopeStub,
-} from '@substrat-run/kernel';
-import { ConnectorRefusal, deadlineFetch, landingRefusalSaid, settleConnectionUse } from '@substrat-run/kernel';
+import type { ConnectionContext, ConnectorConnection, ConnectorOptions, FetchLike, ScopedConnectionContext } from '@substrat-run/kernel';
+import { ConnectorRefusal, deadlineFetch, landingRefusalSaid } from '@substrat-run/kernel';
 import {
   WooCommerceApi,
   WooCommerceApiError,
@@ -71,6 +60,7 @@ export {
   type WooCommerceRowFailure,
 } from './failures.js';
 export { WooCommerceMock, type WooCommerceMockOptions } from './mock.js';
+export { runWooCommerceCall, woocommerceCallOptionsOf, type WooCommerceCallDeps } from './call.js';
 
 /**
  * The WooCommerce connector — a store's products and orders, landed in a scope in the
@@ -83,13 +73,13 @@ export { WooCommerceMock, type WooCommerceMockOptions } from './mock.js';
  * ## Reads are polled; two writes are dispatched
  *
  * Nothing inside a scope asks for an order; orders happen at the store and the platform finds out
- * by looking, so {@link sweepWooCommerce} is the whole read surface, and every call it makes is a
+ * by looking, so {@link sweepWooCommerceScope} is the whole read surface, and every call it makes is a
  * `GET`. A vertical that only reads gives the connection a Read key, which is then all a leaked key
  * is worth.
  *
  * The writes (#3136) are the one thing a scope does ask for: set a variant's stock count, mark an
  * order completed. The vertical emits {@link WOOCOMMERCE_STOCK_SET_REQUESTED} or
- * {@link WOOCOMMERCE_ORDER_COMPLETE_REQUESTED}, and {@link woocommerceConnector} writes it through the
+ * {@link WOOCOMMERCE_ORDER_COMPLETE_REQUESTED}, and {@link dispatchWooCommerceRequest} writes it through the
  * connection bound to that scope and lands the record as it now stands. Those need a Read/Write key;
  * a Read key's write is refused by the store, and the request fails for good.
  *
@@ -167,11 +157,21 @@ export { WooCommerceMock, type WooCommerceMockOptions } from './mock.js';
  * Webhooks (`product.deleted`, `order.deleted`) would only shorten the wait, never replace this
  * pass, and need an inbound route per store; they are a later slice.
  *
+ * ## Handed one connection per call (D-73, #3377)
+ *
+ * The connector never holds the platform. The control plane calls it over the one connector call
+ * contract ({@link runWooCommerceCall}: `connectorScriptCallRequest` → `connectorCallResponse`), in
+ * its own process, handed one opened connection per call: the credential, a `fetch` the platform
+ * records each use of, the connection's state for the one scope a sweep is for (`ctx.state`), and a
+ * door that lands through that scope's binding as the connection (`ctx.land`). Which connection a
+ * call is for (the store a binding records, a scope's own), whether the connection holds the landing
+ * key, and the bindings themselves are the platform's to decide and keep.
+ *
  * ## Where the data lands, and why the connector does not decide
  *
- * As for Planima: {@link bindWooCommerceScope} names the scope, the operation the records land
- * through and the permission that operation checks, and refuses a binding whose connection does not
- * hold it. What an order MEANS to a business is the vertical's vocabulary.
+ * As for Planima: the platform's binding names the scope, the operation the records land through and
+ * the permission that operation checks, and refuses a binding whose connection does not hold it.
+ * What an order MEANS to a business is the vertical's vocabulary.
  *
  * ## A connection is one store (#3219)
  *
@@ -179,8 +179,8 @@ export { WooCommerceMock, type WooCommerceMockOptions } from './mock.js';
  * ({@link woocommerceStoreRef} of the store's own `home_url`), not on the app: a key for the same
  * store rotates that store's connection and keeps its cursors, and a key for another store becomes a
  * connection of its own. Everything a connection keeps — each binding's cursor — is only true of its
- * store, so every open names the store ({@link WooCommerceBinding.externalAccountRef}), and the key
- * is pinned to it before it is stored ({@link prepareWooCommerceCandidate}). A store that moves
+ * store, so the platform opens each by the store its binding records
+ * ({@link WooCommerceBinding.externalAccountRef}), and the key is pinned to it before it is stored ({@link prepareWooCommerceCandidate}). A store that moves
  * domain is a new connection; connect the new address, then disconnect the old one.
  *
  * ## A scope may own its shop's connection (#3201)
@@ -188,7 +188,7 @@ export { WooCommerceMock, type WooCommerceMockOptions } from './mock.js';
  * A vertical whose scopes are each one store, each with its own shop, connects each shop as that
  * scope's OWN connection (`owner: 'scope'`, bound through an `on-request` landing, #2732), so a
  * scope is delivered its own shop's products and orders and never a sibling's — orders carry
- * customers' names, emails and addresses. The connector opens a scope's own connection wherever it
+ * customers' names, emails and addresses. The platform opens a scope's own connection wherever it
  * opens one: the binding records the owner ({@link WooCommerceBinding.ownerScopeId}), every open
  * names it, and a scope's own connection lands in that scope alone.
  */
@@ -205,8 +205,8 @@ export const WOOCOMMERCE_RECONCILE_EVERY_MS = 60 * 60 * 1000;
 /** How many pages (of {@link WOOCOMMERCE_MAX_PAGE}) of each resource one sync lands at most. */
 export const WOOCOMMERCE_PAGES_PER_SYNC = 10;
 
-const BINDING_PREFIX = 'woocommerce:binding:';
-const bindingKey = (scope: string): string => `${BINDING_PREFIX}${scope}`;
+/** The provider slug: what its connections, bindings and dispatch kind are keyed by. */
+export const WOOCOMMERCE_PROVIDER = 'woocommerce';
 
 /** Where a resource's walk stands: the last change landed, and the ids landed at that second. */
 export interface WooCommerceCursor {
@@ -214,6 +214,11 @@ export interface WooCommerceCursor {
   landedAt: string[];
 }
 
+/**
+ * A binding as the platform keeps it, at `woocommerce:binding:<scopeId>` in the connection's state:
+ * where the records land, which store and owner the connection is opened by, and {@link WooCommerceSync},
+ * the sweep's own cursor and health, which the sweep reads and writes as `ctx.state`'s `sync` key.
+ */
 export interface WooCommerceBinding {
   scopeId: string;
   tenantId: string;
@@ -226,39 +231,48 @@ export interface WooCommerceBinding {
    * WHICH store's connection this is (#3219): the connection's `externalAccountRef`, the store its
    * probe named ({@link woocommerceStoreRef}). A tenant may connect several stores to one app, each
    * its own connection, so the credential cannot be found from the tenant and vertical alone: the
-   * sweep opens it by this. Absent on a binding of a connection made before connections were keyed
+   * platform opens it by this. Absent on a binding of a connection made before connections were keyed
    * on their store, which is the app's only WooCommerce connection.
    */
   externalAccountRef?: string | null;
   /**
    * The scope that OWNS this connection (#3201), for a scope's own connection: always the bound
-   * scope, and the sweep opens the credential by it. Absent for the tenant's connection.
+   * scope, and the platform opens the credential by it. Absent for the tenant's connection.
    */
   ownerScopeId?: string | null;
   boundAt: string;
-  lastSync?: {
-    syncedAt: string;
-    products: WooCommerceCursor;
-    orders: WooCommerceCursor;
-    /** False when a pass stopped at its page budget with changes still to read. */
-    caughtUp: boolean;
-    /** Removals reported by this pass's reconcile — absent on a binding synced before #3224. */
-    landed: { products: number; orders: number; removed?: number };
-    /** When the delivered ids were last reconciled in full; absent until the first time. */
-    reconciledAt?: string;
-    /**
-     * Set once the cursors only cover rows whose ids were recorded as delivered (#3224). Absent on a
-     * binding synced before that: its walk starts over once, so every delivered id is recorded.
-     */
-    tracksDelivered?: true;
-    /** Where the capped one-by-one confirmation stopped, per resource; the next pass reads on from there. */
-    confirmAfter?: { products?: number; orders?: number };
-    /** The record each resource's walk waits at, and tries first on the next pass (#3241). Absent when none. */
-    stalled?: WooCommerceRowFailure[];
-    /** Records the walk moved past without landing, each with its error; retried on the reconcile cadence (#3241). */
-    skipped?: WooCommerceRowFailure[];
-  };
+  lastSync?: WooCommerceSync;
 }
+
+/** Where one binding's sweep stands: its cursors, what its last pass landed, and the records it waits at or moved past. */
+export interface WooCommerceSync {
+  syncedAt: string;
+  products: WooCommerceCursor;
+  orders: WooCommerceCursor;
+  /** False when a pass stopped at its page budget with changes still to read. */
+  caughtUp: boolean;
+  /** Removals reported by this pass's reconcile — absent on a binding synced before #3224. */
+  landed: { products: number; orders: number; removed?: number };
+  /** When the delivered ids were last reconciled in full; absent until the first time. */
+  reconciledAt?: string;
+  /**
+   * Set once the cursors only cover rows whose ids were recorded as delivered (#3224). Absent on a
+   * binding synced before that: its walk starts over once, so every delivered id is recorded.
+   */
+  tracksDelivered?: true;
+  /** Where the capped one-by-one confirmation stopped, per resource; the next pass reads on from there. */
+  confirmAfter?: { products?: number; orders?: number };
+  /** The record each resource's walk waits at, and tries first on the next pass (#3241). Absent when none. */
+  stalled?: WooCommerceRowFailure[];
+  /** Records the walk moved past without landing, each with its error; retried on the reconcile cadence (#3241). */
+  skipped?: WooCommerceRowFailure[];
+}
+
+/** The `ctx.state` key a scoped sweep keeps {@link WooCommerceSync} under; the platform keeps it on the binding. */
+export const WOOCOMMERCE_SYNC_STATE = 'sync';
+
+/** What a call is configured with, beside the `fetch` the platform hands it. */
+export type WooCommerceCallOptions = Omit<WooCommerceConnectorOptions, 'fetch'>;
 
 export interface WooCommerceConnectorOptions {
   fetch: FetchLike;
@@ -271,63 +285,6 @@ export interface WooCommerceConnectorOptions {
   reconcileEveryMs?: number;
   /** For the live test's local store only. Never set by the platform. */
   allowLocalHttp?: boolean;
-}
-
-/** Declare that a connection syncs one scope. Refuses a binding whose grant is missing. */
-export async function bindWooCommerceScope(
-  host: ScopeHost,
-  input: {
-    connectionId: ConnectionId;
-    tenantId: string;
-    scopeId: string;
-    vertical: string;
-    operation: string;
-    permission: string;
-    /** The connection's `externalAccountRef`. See {@link WooCommerceBinding.externalAccountRef}. */
-    externalAccountRef?: string | null;
-    /** The connection's owner, for a scope's own. See {@link WooCommerceBinding.ownerScopeId}. */
-    ownerScopeId?: string | null;
-    /** Internal automatic-pass path: the declaration was checked and its grant follows this write. */
-    grantPreflighted?: boolean;
-    now?: () => number;
-  },
-): Promise<WooCommerceBinding> {
-  const tenant = tenantIdSchema.parse(input.tenantId);
-  const scope = scopeIdSchema.parse(input.scopeId);
-  if (input.ownerScopeId && input.ownerScopeId !== input.scopeId) {
-    throw new Error(`connection ${input.connectionId} is scope ${input.ownerScopeId}'s own, and lands in that scope alone, not ${input.scopeId}`);
-  }
-  const granted = input.grantPreflighted ? [] : await host.connectionGrantsInScope(tenant, scope);
-  const held =
-    input.grantPreflighted ||
-    granted.some(
-      (g: { connectionId: string; permission: string }) =>
-        g.connectionId === input.connectionId && g.permission === input.permission,
-    );
-  if (!held) {
-    throw new Error(
-      `connection ${input.connectionId} does not hold '${input.permission}' on scope ${input.scopeId} — ` +
-        `a sweep would read the store and then fail to land it. Grant it first (grantToConnection), then bind.`,
-    );
-  }
-  const binding: WooCommerceBinding = {
-    scopeId: input.scopeId,
-    tenantId: input.tenantId,
-    vertical: input.vertical,
-    operation: input.operation,
-    permission: input.permission,
-    ...(input.externalAccountRef ? { externalAccountRef: input.externalAccountRef } : {}),
-    ...(input.ownerScopeId ? { ownerScopeId: input.ownerScopeId } : {}),
-    boundAt: new Date(input.now?.() ?? Date.now()).toISOString(),
-  };
-  await host.admin.putConnectorState(input.connectionId, bindingKey(input.scopeId), binding);
-  return binding;
-}
-
-/** Every scope this connection syncs into. Tombstones are left out. */
-export async function listWooCommerceBindings(host: ScopeHost, connectionId: ConnectionId): Promise<WooCommerceBinding[]> {
-  const rows = await host.admin.listConnectorState(connectionId, BINDING_PREFIX);
-  return rows.filter((r) => r.value !== null && typeof r.value === 'object').map((r) => r.value as WooCommerceBinding);
 }
 
 // Input shapes, parsed by `connectionBindingHealth` below: the stored times are plain strings.
@@ -353,11 +310,6 @@ export function woocommerceBindingHealth(binding: WooCommerceBinding): Connectio
     skipped: skipped.slice(0, CONNECTION_BINDING_SKIPPED_LISTED).map(issueOf),
     skippedTotal: skipped.length,
   });
-}
-
-/** Stop syncing one scope (a tombstone, as for every connector-state row). */
-export async function unbindWooCommerceScope(host: ScopeHost, connectionId: ConnectionId, scopeId: string): Promise<void> {
-  await host.admin.putConnectorState(connectionId, bindingKey(scopeId), null);
 }
 
 export interface WooCommerceSyncResult {
@@ -543,50 +495,44 @@ async function reconcile(
 
 /**
  * Sync ONE bound scope: read what changed at the store since the cursor, land each product and
- * order through the binding's operation as the connection itself, and move the cursor.
+ * order through the binding's operation as the connection itself (`ctx.land`), and move the cursor,
+ * kept in `ctx.state` under {@link WOOCOMMERCE_SYNC_STATE}.
+ *
+ * The platform has already chosen the connection (the store the binding records, a scope's own) and
+ * refused a binding of a scope's own connection to another scope, so a context is only ever handed
+ * for a connection the scope may be delivered from.
  */
-export async function syncWooCommerceScope(
-  host: ScopeHost,
-  connectionId: ConnectionId,
-  binding: WooCommerceBinding,
-  options: WooCommerceConnectorOptions,
-): Promise<WooCommerceSyncResult> {
-  // A scope's own shop lands in that scope alone, whatever wrote the binding (#3201).
-  if (binding.ownerScopeId && binding.ownerScopeId !== binding.scopeId) {
-    throw new Error(`connection ${connectionId} is scope ${binding.ownerScopeId}'s own, and is bound to ${binding.scopeId}; nothing was read`);
-  }
-  const conn = await openWooCommerceConnection(
-    host.admin,
-    options.fetch,
-    binding.tenantId,
-    binding.vertical,
-    options.timeoutMs ?? 30_000,
-    { account: binding.externalAccountRef, owner: binding.ownerScopeId, expected: connectionId },
-  );
+export async function syncWooCommerceScope(ctx: ScopedConnectionContext, options: WooCommerceCallOptions): Promise<WooCommerceSyncResult> {
+  const connectionId = ctx.connection.id;
+  const { scopeId } = ctx.scope;
+  if (ctx.scope.operation === null) throw new ConnectorRefusal(`woocommerce: scope ${scopeId} has no binding, so there is nothing to sync into`);
+  const operation: string = ctx.scope.operation;
+  const conn = connectionOf(ctx, options.timeoutMs ?? 30_000);
   const api = new WooCommerceApi(conn, { sleep: options.sleep, allowLocalHttp: options.allowLocalHttp });
   const pages = options.pagesPerSync ?? WOOCOMMERCE_PAGES_PER_SYNC;
+  const lastSync = ((await ctx.state.get(WOOCOMMERCE_SYNC_STATE)) ?? undefined) as WooCommerceSync | undefined;
 
   // Read once per sync: a product states no currency, so its prices are in the store's.
   const currency = storeCurrency((await api.storeInfo()).settings.currency);
   // #3235: a refusal from the app's landing operation carries what the tenant may read about it.
-  const scope = landingScope(await host.getConnectorScope(connectionId, scopeIdSchema.parse(binding.scopeId)));
+  const land = landingOf(ctx, operation);
 
   // A binding synced before delivered ids were recorded walks the store once more from the start.
-  const tracked = binding.lastSync?.tracksDelivered === true;
+  const tracked = lastSync?.tracksDelivered === true;
   const start: WooCommerceCursor = { at: null, landedAt: [] };
-  const products: Walk = { cursor: (tracked ? binding.lastSync?.products : undefined) ?? start, landed: 0, caughtUp: false };
-  const orders: Walk = { cursor: (tracked ? binding.lastSync?.orders : undefined) ?? start, landed: 0, caughtUp: false };
-  const lastConfirmAfter = binding.lastSync?.confirmAfter ?? {};
+  const products: Walk = { cursor: (tracked ? lastSync?.products : undefined) ?? start, landed: 0, caughtUp: false };
+  const orders: Walk = { cursor: (tracked ? lastSync?.orders : undefined) ?? start, landed: 0, caughtUp: false };
+  const lastConfirmAfter = lastSync?.confirmAfter ?? {};
   let confirmAfter = lastConfirmAfter;
-  const seenProducts = new SeenIds(host.admin, connectionId, binding.scopeId, 'products');
-  const seenOrders = new SeenIds(host.admin, connectionId, binding.scopeId, 'orders');
+  const seenProducts = new SeenIds(ctx.state, 'products');
+  const seenOrders = new SeenIds(ctx.state, 'orders');
   const now = (): number => options.now?.() ?? Date.now();
-  const lastReconciled = binding.lastSync?.reconciledAt;
+  const lastReconciled = lastSync?.reconciledAt;
   const reconcileDue =
     lastReconciled === undefined || now() - Date.parse(lastReconciled) >= (options.reconcileEveryMs ?? WOOCOMMERCE_RECONCILE_EVERY_MS);
   let reconciledAt = lastReconciled;
   let removed = 0;
-  const failures = new RowFailures(binding.lastSync, () => new Date(now()).toISOString());
+  const failures = new RowFailures(lastSync, () => new Date(now()).toISOString());
   const save = async (): Promise<void> => {
     // The ids first: a pass that dies between the two writes lands its rows again, which is safe;
     // the other order could leave a delivered id unrecorded, and its delete unreported.
@@ -594,42 +540,39 @@ export async function syncWooCommerceScope(
     await seenOrders.flush();
     const caughtUp = products.caughtUp && orders.caughtUp;
     const moved =
-      products.cursor !== binding.lastSync?.products ||
-      orders.cursor !== binding.lastSync?.orders ||
+      products.cursor !== lastSync?.products ||
+      orders.cursor !== lastSync?.orders ||
       reconciledAt !== lastReconciled ||
       confirmAfter !== lastConfirmAfter ||
       !tracked ||
       removed > 0 ||
       failures.changed;
     // An idle pass writes nothing: most passes find a store nobody has touched.
-    if (!moved && binding.lastSync?.caughtUp === caughtUp) return;
-    const synced: WooCommerceBinding = {
-      ...binding,
-      lastSync: {
-        syncedAt: new Date(now()).toISOString(),
-        products: products.cursor,
-        orders: orders.cursor,
-        caughtUp,
-        landed: { products: products.landed, orders: orders.landed, removed },
-        ...(reconciledAt === undefined ? {} : { reconciledAt }),
-        tracksDelivered: true,
-        ...(Object.keys(confirmAfter).length === 0 ? {} : { confirmAfter }),
-        ...(failures.stalledRows.length === 0 ? {} : { stalled: failures.stalledRows }),
-        ...(failures.skipped.length === 0 ? {} : { skipped: failures.skipped }),
-      },
+    if (!moved && lastSync?.caughtUp === caughtUp) return;
+    const synced: WooCommerceSync = {
+      syncedAt: new Date(now()).toISOString(),
+      products: products.cursor,
+      orders: orders.cursor,
+      caughtUp,
+      landed: { products: products.landed, orders: orders.landed, removed },
+      ...(reconciledAt === undefined ? {} : { reconciledAt }),
+      tracksDelivered: true,
+      ...(Object.keys(confirmAfter).length === 0 ? {} : { confirmAfter }),
+      ...(failures.stalledRows.length === 0 ? {} : { stalled: failures.stalledRows }),
+      ...(failures.skipped.length === 0 ? {} : { skipped: failures.skipped }),
     };
-    await host.admin.putConnectorState(connectionId, bindingKey(binding.scopeId), synced);
+    await ctx.state.put(WOOCOMMERCE_SYNC_STATE, synced);
   };
 
   const landProduct = async (row: WcProduct): Promise<boolean> => {
     const variations = row.type === 'variable' ? await api.variations(row.id) : [];
-    await scope.invoke(binding.operation, productChange(connectionId, currency, row, variations));
+    await land(productChange(connectionId, currency, row, variations));
     await seenProducts.live(row.id);
     return true;
   };
   const landOrder = async (row: WcOrder): Promise<boolean> => {
     if (row.status === 'checkout-draft') return false;
-    await scope.invoke(binding.operation, orderChange(connectionId, row));
+    await land(orderChange(connectionId, row));
     await seenOrders.live(row.id);
     return true;
   };
@@ -665,7 +608,7 @@ export async function syncWooCommerceScope(
         failures.landed(resource, skipped.id);
       } catch (err) {
         if (verdictOf(err) === 'pass') throw err;
-        failures.retryFailed(skipped, modifiedAt, err, binding.operation);
+        failures.retryFailed(skipped, modifiedAt, err, operation);
       }
     }
   }
@@ -688,8 +631,8 @@ export async function syncWooCommerceScope(
       }
     }
   };
-  await step(() => walkChanged(api, 'products', parseProduct, productAt, landProduct, failures, binding.operation, products, pages));
-  await step(() => walkChanged(api, 'orders', parseOrder, orderAt, landOrder, failures, binding.operation, orders, pages));
+  await step(() => walkChanged(api, 'products', parseProduct, productAt, landProduct, failures, operation, products, pages));
+  await step(() => walkChanged(api, 'orders', parseOrder, orderAt, landOrder, failures, operation, orders, pages));
   if (reconcileDue) {
     await step(async () => {
       const startedAt = new Date(now()).toISOString();
@@ -698,10 +641,7 @@ export async function syncWooCommerceScope(
       for (const seen of [seenProducts, seenOrders]) {
         const r = await reconcile(api, seen, lastConfirmAfter[seen.resource], async (id, removal) => {
           const key = seen.resource === 'products' ? { record: 'product', productId: String(id) } : { record: 'order', orderId: String(id) };
-          await scope.invoke(
-            binding.operation,
-            commerceChange.parse({ ...key, change: 'removed', connectionId, removal, observedAt: new Date(now()).toISOString() }),
-          );
+          await land(commerceChange.parse({ ...key, change: 'removed', connectionId, removal, observedAt: new Date(now()).toISOString() }));
         });
         removed += r.removed;
         complete &&= r.complete;
@@ -721,7 +661,7 @@ export async function syncWooCommerceScope(
   await save();
   if (failure !== undefined) throw failure;
   return {
-    scopeId: binding.scopeId,
+    scopeId,
     changed: products.landed + orders.landed + removed > 0,
     products: products.landed,
     orders: orders.landed,
@@ -751,57 +691,60 @@ export class WooCommerceLandingRefusal extends Error {
   }
 }
 
-/** The scope stub, its `invoke` rethrowing an app's own refusal as a {@link WooCommerceLandingRefusal}. */
-function landingScope(scope: ScopeStub): ScopeStub {
-  return {
-    tenantId: scope.tenantId,
-    scopeId: scope.scopeId,
-    ...(scope.subjectKind ? { subjectKind: scope.subjectKind } : {}),
-    invoke: async <O, I>(operation: string, input?: I, options?: InvokeOptions): Promise<O> => {
-      try {
-        return await scope.invoke<O, I>(operation, input, options);
-      } catch (err) {
-        const said = landingRefusalSaid(operation, err);
-        throw said === undefined ? err : new WooCommerceLandingRefusal(said, err);
-      }
-    },
+/** `ctx.land`, rethrowing an app's own refusal as a {@link WooCommerceLandingRefusal}. */
+function landingOf(ctx: ScopedConnectionContext, operation: string): (input: unknown) => Promise<void> {
+  return async (input) => {
+    try {
+      await ctx.land(input);
+    } catch (err) {
+      const said = landingRefusalSaid(operation, err);
+      throw said === undefined ? err : new WooCommerceLandingRefusal(said, err);
+    }
   };
 }
 
-export interface WooCommerceSweepResult {
-  found: number;
-  synced: WooCommerceSyncResult[];
-  unchanged: number;
-  /** `error` is staff's; `said`, when present, is what the binding's tenant may read about it (#3235). */
-  failed: { scopeId: string; error: string; said?: string }[];
+/** The opened connection as the API client takes one: the call's credential, behind a deadline. */
+function connectionOf(ctx: ConnectionContext, timeoutMs: number): ConnectorConnection {
+  return {
+    id: ctx.connection.id,
+    tenantId: ctx.connection.tenantId,
+    vertical: ctx.connection.vertical,
+    provider: WOOCOMMERCE_PROVIDER,
+    secret: { ...ctx.secret },
+    expiresAt: ctx.connection.expiresAt,
+    fetch: deadlineFetch(ctx.fetch, timeoutMs),
+  };
 }
 
-/** Poll the store for every scope this connection is bound to — the sweeper a deployment schedules. */
-export async function sweepWooCommerce(
-  host: ScopeHost,
-  connectionId: ConnectionId,
-  options: WooCommerceConnectorOptions,
-): Promise<WooCommerceSweepResult> {
-  const rows = await host.admin.listConnectorState(connectionId, BINDING_PREFIX);
-  const result: WooCommerceSweepResult = { found: 0, synced: [], unchanged: 0, failed: [] };
-  for (const { value } of rows) {
-    if (value === null || typeof value !== 'object') continue;
-    const binding = value as WooCommerceBinding;
-    result.found += 1;
-    try {
-      const r = await syncWooCommerceScope(host, connectionId, binding, options);
-      if (r.changed) result.synced.push(r);
-      else result.unchanged += 1;
-    } catch (err) {
-      result.failed.push({
-        scopeId: binding.scopeId,
-        error: err instanceof Error ? err.message : String(err),
-        // A record the walk waits at is said in the connector's own words, for the connection's tenant.
-        ...(err instanceof WooCommerceRowStall ? { said: err.said() } : err instanceof WooCommerceLandingRefusal ? { said: err.said } : {}),
-      });
-    }
+/** What a sweep call answers for one scope: {@link WooCommerceSyncResult}, or why it did not finish. */
+export type WooCommerceSweepOutcome =
+  | ({ ok: true } & WooCommerceSyncResult)
+  | {
+      ok: false;
+      scopeId: string;
+      /** Staff's: it may carry the store's answer. */
+      error: string;
+      /** What the binding's tenant may read about it, in the connector's own words (#3235), when it has any. */
+      said?: string;
+    };
+
+/**
+ * One scope's sweep, as the `sweep` role answers it. A sync that stopped (a record the walk waits at, a
+ * refusal, the store not answering) is an answer, not a failed call: what did land is kept in
+ * `ctx.state`, and the next pass resumes after it.
+ */
+export async function sweepWooCommerceScope(ctx: ScopedConnectionContext, options: WooCommerceCallOptions): Promise<WooCommerceSweepOutcome> {
+  try {
+    return { ok: true, ...(await syncWooCommerceScope(ctx, options)) };
+  } catch (err) {
+    return {
+      ok: false,
+      scopeId: ctx.scope.scopeId,
+      error: err instanceof Error ? err.message : String(err),
+      // A record the walk waits at is said in the connector's own words, for the connection's tenant.
+      ...(err instanceof WooCommerceRowStall ? { said: err.said() } : err instanceof WooCommerceLandingRefusal ? { said: err.said } : {}),
+    };
   }
-  return result;
 }
 
 /**
@@ -848,28 +791,22 @@ function candidateConnection(secret: WooCommerceSecret, options: WooCommerceConn
  * `home_url`, else its `site_url`, else the address the key was pasted with, which it demonstrably
  * reads. What a connection is keyed on (#3219).
  */
-function storeRefOf(info: WcStoreInfo, secret: WooCommerceSecret, options: WooCommerceConnectorOptions): string | null {
+function storeRefOf(info: WcStoreInfo, secret: WooCommerceSecret, options: WooCommerceCallOptions): string | null {
   return (
     woocommerceStoreRef(info.environment.home_url || info.environment.site_url) ??
     woocommerceStoreRef(storeBaseUrl(secret.storeUrl, { allowLocalHttp: options.allowLocalHttp }))
   );
 }
 
-/** Probe the credential a live connection already holds. Verifying is itself a use. */
+/**
+ * Probe the credential a live connection already holds, as the platform opened it. Verifying is
+ * itself a use: the platform records each call made through `ctx.fetch`.
+ */
 export async function probeWooCommerceConnection(
-  host: ScopeHost,
-  connection: WooCommerceConnectionRef,
-  options: WooCommerceConnectorOptions,
+  ctx: Pick<ConnectionContext, 'connection' | 'secret' | 'fetch'>,
+  options: WooCommerceCallOptions = {},
 ): Promise<ConnectionProbe> {
-  const conn = await openWooCommerceConnection(
-    host.admin,
-    options.fetch,
-    connection.tenantId,
-    connection.vertical,
-    options.timeoutMs ?? 15_000,
-    { account: connection.externalAccountRef, owner: connection.ownerScopeId, expected: connection.id },
-  );
-  return probeWith(conn, options);
+  return probeWith(connectionOf(ctx as ConnectionContext, options.timeoutMs ?? 15_000), options);
 }
 
 const failed = (refused: boolean, error: string): ConnectionProbe => ({
@@ -883,7 +820,7 @@ const failed = (refused: boolean, error: string): ConnectionProbe => ({
 
 const clip = (s: string, n = 200): string => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
 
-async function probeWith(conn: ConnectorConnection, options: WooCommerceConnectorOptions): Promise<ConnectionProbe> {
+async function probeWith(conn: ConnectorConnection, options: WooCommerceCallOptions): Promise<ConnectionProbe> {
   // A probe answers a person waiting on a form: a 429 is "busy, try again", not a wait.
   const api = new WooCommerceApi(conn, { sleep: options.sleep, maxRateLimitRetries: 0, allowLocalHttp: options.allowLocalHttp });
   try {
@@ -930,7 +867,7 @@ const ACTIVITY_SKIPPED_NAMED = 10;
  * A binding's state in a word or three (#3241): one whose walk waits at a record reads `stalled`,
  * never `synced` or `catching up`, and one that moved past records says how many.
  */
-function bindingStatus(s: WooCommerceBinding['lastSync']): string {
+function bindingStatus(s: WooCommerceSync | undefined): string {
   if (!s) return 'bound — not yet synced';
   const stalled = s.stalled ?? [];
   if (stalled.length > 0) return `stalled at ${stalled.map(recordName).join(' and ')}`;
@@ -939,44 +876,44 @@ function bindingStatus(s: WooCommerceBinding['lastSync']): string {
   return skipped === 0 ? base : `${base} — ${skipped} skipped`;
 }
 
-/** What this connection has been doing, for a console — one entry per bound scope, from the ledger. */
-export async function woocommerceConnectionActivity(host: ScopeHost, connectionId: ConnectionId): Promise<ConnectionActivity> {
-  const rows = await host.admin.listConnectorState(connectionId, BINDING_PREFIX);
-  const entries = rows
-    .filter(({ value }) => value !== null && typeof value === 'object')
-    .map(({ key, value }) => {
-      const b = value as WooCommerceBinding;
-      const s = b.lastSync;
-      const skipped = s?.skipped ?? [];
-      return {
-        key,
-        title: `${b.vertical} — ${b.scopeId}`,
-        reference: null,
-        status: bindingStatus(s),
-        at: instant.parse(s?.syncedAt ?? b.boundAt),
-        facts: [
-          { label: 'Lands through', value: b.operation },
-          { label: 'Permission', value: b.permission },
-          ...(s
-            ? [
-                { label: 'Products changed up to', value: s.products.at ?? '—' },
-                { label: 'Orders changed up to', value: s.orders.at ?? '—' },
-                { label: 'Last pass landed', value: `${s.landed.products} products, ${s.landed.orders} orders, ${s.landed.removed ?? 0} removals` },
-                { label: 'Deletes reconciled', value: s.reconciledAt ?? '—' },
-                ...(s.stalled ?? []).map((f) => ({
-                  label: `Waiting at ${recordName(f)}`,
-                  value: `${f.error} — failed ${f.attempts} of ${WOOCOMMERCE_ROW_ATTEMPTS} passes since ${f.firstFailedAt}`,
-                })),
-                ...skipped.slice(0, ACTIVITY_SKIPPED_NAMED).map((f) => ({
-                  label: `Skipped ${recordName(f)}`,
-                  value: `${f.error} — last tried ${f.failedAt}`,
-                })),
-                ...(skipped.length > ACTIVITY_SKIPPED_NAMED ? [{ label: 'Skipped, not named', value: `${skipped.length - ACTIVITY_SKIPPED_NAMED} more` }] : []),
-              ]
-            : []),
-        ].map((f) => ({ label: f.label.slice(0, 80), value: f.value.slice(0, 400) })),
-      };
-    });
+/**
+ * What this connection has been doing, for a console — one entry per bound scope, from the ledger:
+ * the bindings the platform holds for it, each with its sweep's {@link WooCommerceSync}.
+ */
+export function woocommerceConnectionActivity(bindings: readonly WooCommerceBinding[]): ConnectionActivity {
+  const entries = bindings.map((b) => {
+    const key = `${WOOCOMMERCE_PROVIDER}:binding:${b.scopeId}`;
+    const s = b.lastSync;
+    const skipped = s?.skipped ?? [];
+    return {
+      key,
+      title: `${b.vertical} — ${b.scopeId}`,
+      reference: null,
+      status: bindingStatus(s),
+      at: instant.parse(s?.syncedAt ?? b.boundAt),
+      facts: [
+        { label: 'Lands through', value: b.operation },
+        { label: 'Permission', value: b.permission },
+        ...(s
+          ? [
+              { label: 'Products changed up to', value: s.products.at ?? '—' },
+              { label: 'Orders changed up to', value: s.orders.at ?? '—' },
+              { label: 'Last pass landed', value: `${s.landed.products} products, ${s.landed.orders} orders, ${s.landed.removed ?? 0} removals` },
+              { label: 'Deletes reconciled', value: s.reconciledAt ?? '—' },
+              ...(s.stalled ?? []).map((f) => ({
+                label: `Waiting at ${recordName(f)}`,
+                value: `${f.error} — failed ${f.attempts} of ${WOOCOMMERCE_ROW_ATTEMPTS} passes since ${f.firstFailedAt}`,
+              })),
+              ...skipped.slice(0, ACTIVITY_SKIPPED_NAMED).map((f) => ({
+                label: `Skipped ${recordName(f)}`,
+                value: `${f.error} — last tried ${f.failedAt}`,
+              })),
+              ...(skipped.length > ACTIVITY_SKIPPED_NAMED ? [{ label: 'Skipped, not named', value: `${skipped.length - ACTIVITY_SKIPPED_NAMED} more` }] : []),
+            ]
+          : []),
+      ].map((f) => ({ label: f.label.slice(0, 80), value: f.value.slice(0, 400) })),
+    };
+  });
   return connectionActivity.parse({ source: 'ledger', entries, live: false });
 }
 
@@ -1044,13 +981,8 @@ export class WooCommerceKeyRefusal extends Error {
 }
 
 /** The stored credential, reduced: the store URL in full, the key and secret masked. */
-export async function woocommerceCredentialSummary(host: ScopeHost, connection: WooCommerceConnectionRef): Promise<ConnectionCredential> {
-  const open = await openWooCommerceCredential(host.admin, connection.tenantId, connection.vertical, {
-    account: connection.externalAccountRef,
-    owner: connection.ownerScopeId,
-    expected: connection.id,
-  });
-  const secret = woocommerceSecret.parse(open.secret);
+export function woocommerceCredentialSummary(stored: Readonly<Record<string, unknown>>): ConnectionCredential {
+  const secret = woocommerceSecret.parse(stored);
   return {
     fields: [
       { key: 'storeUrl', label: 'Store URL', value: clip(secret.storeUrl), masked: false },
@@ -1062,85 +994,11 @@ export async function woocommerceCredentialSummary(host: ScopeHost, connection: 
 
 const maskSecret = (value: string): string => (value.length < 8 ? '••••••••' : `••••••••${value.slice(-4)}`);
 
-/**
- * A WooCommerce connection as a caller knows it: its tenant and vertical, and — where the caller
- * holds the row — its id, its `externalAccountRef` (the store it is keyed on, #3219) and its
- * `ownerScopeId` (the scope it is the own connection of, #3201).
- */
-export interface WooCommerceConnectionRef {
-  id?: ConnectionId;
-  tenantId: string;
-  vertical: string;
-  externalAccountRef?: string | null;
-  ownerScopeId?: string | null;
-}
-
-type Select = { account?: string | null; owner?: string | null; expected?: ConnectionId };
-
-/**
- * Open one WooCommerce connection's credential (#3219).
- *
- * A tenant may connect several stores to one app, one connection each, keyed on the store
- * (`externalAccountRef`), so a read that names no store throws once there are two. `account` names
- * it: the connection's own ref where the caller holds the row, else the store its binding records.
- * With no connection on that store — a connection made before connections were keyed holds none, and
- * is then the app's only one — the read names no store.
- *
- * `owner` opens a scope's OWN connection (#3201); without it only the tenant's is ever opened, so
- * a scope's own credential is never read for another scope or for the tenant.
- *
- * `expected` is the connection the caller acts for. The credential that reads and the identity that
- * lands must be the same connection (Planima's backstop, for the same reason), so whatever the store
- * found, another connection is refused.
- */
-async function openWooCommerceCredential(admin: HostAdmin, tenant: string, vertical: string, select: Select): Promise<OpenConnection> {
-  const t = tenantIdSchema.parse(tenant);
-  const owner = select.owner ? scopeIdSchema.parse(select.owner) : undefined;
-  const open =
-    (select.account ? await admin.openConnection(t, vertical, 'woocommerce', select.account, owner) : undefined) ??
-    (await admin.openConnection(t, vertical, 'woocommerce', undefined, owner));
-  if (!open) throw new Error(`no live 'woocommerce' connection for tenant ${tenant} / vertical '${vertical}'`);
-  if (select.expected !== undefined && open.id !== select.expected) {
-    throw new Error(
-      `binding names connection ${select.expected}, but the live 'woocommerce' connection for tenant ${tenant} / ` +
-        `vertical '${vertical}' is ${open.id}. Re-bind the scope against ${open.id}.`,
-    );
-  }
-  return open;
-}
-
-/** {@link openWooCommerceCredential}, with health recorded on every call it makes. */
-async function openWooCommerceConnection(
-  admin: HostAdmin,
-  fetchImpl: FetchLike,
-  tenant: string,
-  vertical: string,
-  timeoutMs: number,
-  select: Select = {},
-): Promise<ConnectorConnection> {
-  const open = await openWooCommerceCredential(admin, tenant, vertical, select);
-  const bounded = deadlineFetch(fetchImpl, timeoutMs);
-  return {
-    ...open,
-    fetch: async (input, init) => {
-      const started = Date.now();
-      try {
-        const res = await bounded(input, init);
-        await admin.recordConnectionUse(open.id, settleConnectionUse('woocommerce', Date.now() - started, { response: res }));
-        return res;
-      } catch (err) {
-        await admin.recordConnectionUse(open.id, settleConnectionUse('woocommerce', Date.now() - started, { error: err }));
-        throw err;
-      }
-    },
-  };
-}
-
 // -- write-back (#3136, "later slices" 1) ------------------------------------------------------------
 
 /**
  * Set one variant's stock count at the store. The vertical emits it from one of its own operations;
- * {@link declareWooCommerceConnector} routes it to the platform, and {@link woocommerceConnector}
+ * {@link declareWooCommerceConnector} routes it to the platform, and {@link dispatchWooCommerceRequest}
  * writes it.
  */
 export const WOOCOMMERCE_STOCK_SET_REQUESTED = 'woocommerce.stock-set-requested';
@@ -1185,123 +1043,115 @@ export type WooCommerceOrderCompleteRequested = zod.infer<typeof woocommerceOrde
 /** The statuses a completion refuses to move an order out of. */
 const NOT_COMPLETABLE = new Set(['cancelled', 'refunded', 'failed', 'trash', 'checkout-draft']);
 
+/** The write requests the platform routes to {@link dispatchWooCommerceRequest}; another event type is not handed to it. */
+export const WOOCOMMERCE_DISPATCHED_EVENTS = [WOOCOMMERCE_STOCK_SET_REQUESTED, WOOCOMMERCE_ORDER_COMPLETE_REQUESTED] as const;
+
+/**
+ * The one verb of a vertical's host this declaration uses. Structural, so the connector names no
+ * host type: a scope host's `registerConnector` is one.
+ */
+export interface WooCommerceRoutingHost {
+  registerConnector(id: string, eventType: string, handler: () => Promise<never>, options?: ConnectorOptions): void;
+}
+
 /**
  * Register both write requests for ROUTING ONLY, on a host that never runs them: a hosted
  * vertical's scope, which holds no credential. The same pattern as `declareBolagsverketConnector`.
  */
-export function declareWooCommerceConnector(
-  host: Pick<ScopeHost, 'registerConnector'>,
-  options: { retry?: ConnectorOptions } = {},
-): void {
-  for (const type of [WOOCOMMERCE_STOCK_SET_REQUESTED, WOOCOMMERCE_ORDER_COMPLETE_REQUESTED]) {
+export function declareWooCommerceConnector(host: WooCommerceRoutingHost, options: { retry?: ConnectorOptions } = {}): void {
+  for (const type of WOOCOMMERCE_DISPATCHED_EVENTS) {
     host.registerConnector(
       type,
       type,
       async () => {
         throw new Error('woocommerce: this host registered the connector for routing only — the platform dispatches it');
       },
-      { ...options.retry, provider: 'woocommerce' },
+      { ...options.retry, provider: WOOCOMMERCE_PROVIDER },
     );
   }
 }
 
-export interface WooCommerceDispatchOptions extends WooCommerceConnectorOptions {
-  /** The host the store's connection and the landing scope are opened from: the control plane's. */
-  host: ScopeHost;
+const requestOf = (event: DomainEvent): WooCommerceStockSetRequested | WooCommerceOrderCompleteRequested =>
+  event.type === WOOCOMMERCE_STOCK_SET_REQUESTED ? woocommerceStockSetRequested.parse(event.payload) : woocommerceOrderCompleteRequested.parse(event.payload);
+
+/**
+ * The connection a write request names, which the platform opens for it (#3219, #3201): the
+ * `connectionId` of a record the asking scope was delivered. Read before anything else, so a request
+ * that does not parse fails before a binding is read or a store is called.
+ */
+export function woocommerceRequestedConnection(event: DomainEvent): ConnectionId {
+  return connectionIdSchema.parse(requestOf(event).connectionId);
 }
 
 /**
  * The dispatch half (#3136): write the request to the store, then land the record as it now stands
- * through the scope's binding, as an ordinary `commerceChange` upsert. So the vertical reads the
- * store's answer within seconds of asking, rather than at the next pass, and in the shape it already
- * parses. The next pass lands the same record again, which delivery already allows.
+ * through the scope's binding (`ctx.land`), as an ordinary `commerceChange` upsert. So the vertical
+ * reads the store's answer within seconds of asking, rather than at the next pass, and in the shape it
+ * already parses. The next pass lands the same record again, which delivery already allows.
  *
- * **Which store.** The request names its connection, and the dispatch writes only through a
- * connection BOUND to the scope that asked, of that scope's tenant and app: a scope cannot write to a
- * store it is not delivered from. That is also what makes a tenant's several stores (#3219) and a
- * scope's own shop (#3201) work, since a dispatch's own `ctx.connection` opens neither.
+ * **Which store** is the platform's to decide before this runs: the request names its connection
+ * ({@link woocommerceRequestedConnection}), and the platform writes only through a connection BOUND
+ * to the scope that asked, of that scope's tenant and app, and not a scope's own connection bound
+ * elsewhere — a scope cannot write to a store it is not delivered from (a terminal refusal) — and
+ * waits until the connection holds the landing key, since the write would otherwise happen and its
+ * landing fail for good. That is also what makes a tenant's several stores (#3219) and a scope's own
+ * shop (#3201) work.
  *
- * **Failures.** No live credential or no landing grant yet, a rate limit, an outage: thrown plainly,
- * and the drain retries; every write is absolute, so a retry is safe. Terminal: a connection not
- * bound to the asking scope (a request names a record the scope was delivered, so no binding means
- * it was unbound since, or the id was never this scope's, and binding later does not retry it), a
- * key without Write permission (WooCommerce's 401/403), a record the store does not hold, a value the
- * store refuses (400) and an order that cannot be completed.
+ * **Failures.** A rate limit or an outage is thrown plainly, and the drain retries; every write is
+ * absolute, so a retry is safe. Terminal: a key without Write permission (WooCommerce's 401/403), a
+ * record the store does not hold, a value the store refuses (400) and an order that cannot be completed.
  */
-export function woocommerceConnector(options: WooCommerceDispatchOptions): ConnectorHandler {
-  const { host } = options;
-  return async (ctx, event) => {
-    const stock = event.type === WOOCOMMERCE_STOCK_SET_REQUESTED;
-    if (!stock && event.type !== WOOCOMMERCE_ORDER_COMPLETE_REQUESTED) return;
-    const request = stock ? woocommerceStockSetRequested.parse(event.payload) : woocommerceOrderCompleteRequested.parse(event.payload);
-    const connectionId = connectionIdSchema.parse(request.connectionId);
+export async function dispatchWooCommerceRequest(ctx: ScopedConnectionContext, event: DomainEvent, options: WooCommerceCallOptions = {}): Promise<void> {
+  if (!(WOOCOMMERCE_DISPATCHED_EVENTS as readonly string[]).includes(event.type)) return;
+  const request = requestOf(event);
+  const connectionId = ctx.connection.id;
+  if (request.connectionId !== connectionId) {
+    throw new ConnectorRefusal(`request ${request.requestId} names connection ${request.connectionId}, and this call is for ${connectionId}`);
+  }
+  const operation = ctx.scope.operation;
+  if (operation === null) {
+    throw new ConnectorRefusal(`request ${request.requestId}: connection ${connectionId} is not bound to scope ${ctx.scope.scopeId}, so it writes nothing for it`);
+  }
+  // No 429 waits inside a dispatch: the drain's own retry is the back-off.
+  const api = new WooCommerceApi(connectionOf(ctx, options.timeoutMs ?? 30_000), { sleep: options.sleep, allowLocalHttp: options.allowLocalHttp, maxRateLimitRetries: 0 });
+  const land = landingOf(ctx, operation);
 
-    const stored = await ctx.admin.getConnectorState(connectionId, bindingKey(ctx.scopeId));
-    const binding = stored !== null && typeof stored === 'object' ? (stored as WooCommerceBinding) : null;
-    if (!binding || binding.scopeId !== ctx.scopeId || binding.tenantId !== ctx.tenantId || binding.vertical !== ctx.vertical) {
-      throw new ConnectorRefusal(
-        `request ${request.requestId}: connection ${connectionId} is not bound to scope ${ctx.scopeId}, so it writes nothing ` +
-          `for it. A request names the connectionId of a record this scope was delivered.`,
-      );
-    }
-    if (binding.ownerScopeId && binding.ownerScopeId !== binding.scopeId) {
-      throw new ConnectorRefusal(`connection ${connectionId} is scope ${binding.ownerScopeId}'s own, and writes for that scope alone`);
-    }
-    // Asked before the write: a landing without the key is a terminal 403, and the write would
-    // already have happened. A plain error waits for the connector pass that delivers the grant.
-    const granted = await host.connectionGrantsInScope(tenantIdSchema.parse(ctx.tenantId), scopeIdSchema.parse(ctx.scopeId));
-    if (!granted.some((g) => g.connectionId === connectionId && g.permission === binding.permission)) {
-      throw new Error(
-        `connection ${connectionId} does not hold '${binding.permission}' on scope ${ctx.scopeId} yet, so the record ` +
-          `could not land after the write; retried once the connector pass delivers the grant`,
-      );
-    }
-    const conn = await openWooCommerceConnection(host.admin, options.fetch, binding.tenantId, binding.vertical, options.timeoutMs ?? 30_000, {
-      account: binding.externalAccountRef,
-      owner: binding.ownerScopeId,
-      expected: connectionId,
-    });
-    // No 429 waits inside a dispatch: the drain's own retry is the back-off.
-    const api = new WooCommerceApi(conn, { sleep: options.sleep, allowLocalHttp: options.allowLocalHttp, maxRateLimitRetries: 0 });
-    const scope = landingScope(await host.getConnectorScope(connectionId, scopeIdSchema.parse(ctx.scopeId)));
-
-    try {
-      if ('quantity' in request) {
-        const productId = Number(request.productId);
-        const variantId = Number(request.variantId);
-        if (variantId === productId) {
-          await api.setProductStock(productId, request.quantity);
-        } else {
-          const variation = await api.variation(productId, variantId);
-          if (variation === null) throw new ConnectorRefusal(`request ${request.requestId}: the store holds no variant ${variantId} of product ${productId}`);
-          // A shared count is the product's: writing it on the variation would give that one a count of its own.
-          if (variation.manage_stock === 'parent') await api.setProductStock(productId, request.quantity);
-          else await api.setVariationStock(productId, variantId, request.quantity);
-        }
-        const raw = await api.record('products', productId);
-        if (raw === null) throw new ConnectorRefusal(`request ${request.requestId}: the store holds no product ${productId}`);
-        const row = wcProduct.parse(raw);
-        const currency = storeCurrency((await api.storeInfo()).settings.currency);
-        const variations = row.type === 'variable' ? await api.variations(row.id) : [];
-        await scope.invoke(binding.operation, productChange(connectionId, currency, row, variations));
+  try {
+    if ('quantity' in request) {
+      const productId = Number(request.productId);
+      const variantId = Number(request.variantId);
+      if (variantId === productId) {
+        await api.setProductStock(productId, request.quantity);
       } else {
-        const orderId = Number(request.orderId);
-        const raw = await api.record('orders', orderId);
-        if (raw === null) throw new ConnectorRefusal(`request ${request.requestId}: the store holds no order ${orderId}`);
-        let row = wcOrder.parse(raw);
-        if (NOT_COMPLETABLE.has(row.status)) {
-          throw new ConnectorRefusal(`request ${request.requestId}: order ${orderId} is '${row.status}' at the store, and is not completed from there`);
-        }
-        if (row.status !== 'completed') row = wcOrder.parse(await api.setOrderStatus(orderId, 'completed'));
-        await scope.invoke(binding.operation, orderChange(connectionId, row));
+        const variation = await api.variation(productId, variantId);
+        if (variation === null) throw new ConnectorRefusal(`request ${request.requestId}: the store holds no variant ${variantId} of product ${productId}`);
+        // A shared count is the product's: writing it on the variation would give that one a count of its own.
+        if (variation.manage_stock === 'parent') await api.setProductStock(productId, request.quantity);
+        else await api.setVariationStock(productId, variantId, request.quantity);
       }
-    } catch (err) {
-      // A value or a record the store refuses is the request's fault, and fails it for good. A key
-      // without Write permission is already a refusal (`WooCommerceApiError.refused`).
-      if (err instanceof WooCommerceApiError && (err.status === 400 || (err.status === 404 && err.code?.endsWith('_invalid_id')))) {
-        throw new ConnectorRefusal(`request ${request.requestId}: ${err.message}`);
+      const raw = await api.record('products', productId);
+      if (raw === null) throw new ConnectorRefusal(`request ${request.requestId}: the store holds no product ${productId}`);
+      const row = wcProduct.parse(raw);
+      const currency = storeCurrency((await api.storeInfo()).settings.currency);
+      const variations = row.type === 'variable' ? await api.variations(row.id) : [];
+      await land(productChange(connectionId, currency, row, variations));
+    } else {
+      const orderId = Number(request.orderId);
+      const raw = await api.record('orders', orderId);
+      if (raw === null) throw new ConnectorRefusal(`request ${request.requestId}: the store holds no order ${orderId}`);
+      let row = wcOrder.parse(raw);
+      if (NOT_COMPLETABLE.has(row.status)) {
+        throw new ConnectorRefusal(`request ${request.requestId}: order ${orderId} is '${row.status}' at the store, and is not completed from there`);
       }
-      throw err;
+      if (row.status !== 'completed') row = wcOrder.parse(await api.setOrderStatus(orderId, 'completed'));
+      await land(orderChange(connectionId, row));
     }
-  };
+  } catch (err) {
+    // A value or a record the store refuses is the request's fault, and fails it for good. A key
+    // without Write permission is already a refusal (`WooCommerceApiError.refused`).
+    if (err instanceof WooCommerceApiError && (err.status === 400 || (err.status === 404 && err.code?.endsWith('_invalid_id')))) {
+      throw new ConnectorRefusal(`request ${request.requestId}: ${err.message}`);
+    }
+    throw err;
+  }
 }
