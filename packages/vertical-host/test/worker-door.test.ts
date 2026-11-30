@@ -617,3 +617,57 @@ describe("the door's files (#3139)", () => {
     expect([...new Uint8Array(await res.arrayBuffer())]).toEqual([...BYTES]);
   });
 });
+
+/** What a vertical adds to the door (#3524): `/api/me`'s own fields, invite links, the member verbs. */
+describe("a vertical's own door options", () => {
+  const stub = { tenantId: node.tenantId, scopeId: node.scopeId, invoke: vi.fn() };
+  const directory = {
+    resolvePrincipal: async () => ann,
+    claimOwnerByAddress: async () => null,
+    listInvites: vi.fn(async () => []),
+  };
+  const build = (over: Partial<Parameters<typeof workerDoor>[0]>) =>
+    workerDoor<object>({
+      directory: () => directory as never,
+      nodeFor: () => node,
+      hostFor: () => ({ getScope: async () => stub, grantSelfShapesLocal: async () => [], becomeLinkStates: async () => [] }) as never,
+      envSpec: [],
+      ...over,
+    });
+
+  it("adds the vertical's reading of the caller to /api/me, asked of their own scope", async () => {
+    subject = signedIn();
+    const me = vi.fn(async () => ({ can: { admin: true } }));
+    build({ me }).mount(new Hono());
+    const deps = vi.mocked(mountSession).mock.calls.at(-1)![1];
+    expect(await deps.extra!({ env: {} } as never, { node, principal: ann, subject })).toEqual({ can: { admin: true } });
+    expect(me).toHaveBeenCalledWith(stub, { node, principal: ann });
+  });
+
+  it.each([
+    ['refuses a caller the vertical does not admit', false, 403],
+    ['lists for one it does', true, 200],
+  ])('invite links: %s, asking of their own scope', async (_label, admitted, status) => {
+    subject = signedIn();
+    const admits = vi.fn(async () => admitted);
+    const app = new Hono<{ Bindings: object }>();
+    build({ inviteLinks: { roles: ['author', 'admin'], admits } }).mount(app);
+    const res = await app.request('/api/invites');
+    expect(res.status).toBe(status);
+    expect(admits).toHaveBeenCalledWith(stub);
+    if (admitted) expect(await res.json()).toEqual({ roles: ['author', 'admin'], invites: [] });
+  });
+
+  it('hands the platform the member verbs only when named', () => {
+    expect(build({}).platform.members).toBeUndefined();
+    expect(build({ members: { roles: ['author', 'admin'] } }).platform.members?.roles).toEqual(['author', 'admin']);
+  });
+
+  it.each([
+    ['invite links', { inviteLinks: { roles: [], admits: async () => true } }],
+    ['the member verbs', { members: { roles: [] } }],
+  ])('refuses %s for a vertical that takes its people from another app', (_label, over) => {
+    const people = { master: 'todo', resolveOperation: 'todo/resolve-person', roles: () => [], delegations: [] };
+    expect(() => build({ people, ...over })).toThrow(/owns none/);
+  });
+});

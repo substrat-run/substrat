@@ -259,8 +259,8 @@ describe('a dependent signs a person in through its master (#3161)', () => {
 
   it('owns no people: no invites, no join, no owner-claim route, and no claim link minted', async () => {
     const base = { directory: () => ({}) as never, nodeFor: () => node, hostFor: () => ({}) as never, envSpec: [], people: PEOPLE };
-    expect(() => workerDoor<object>({ ...base, join: async () => ({}) })).toThrow(/names neither `invites` nor `join`/);
-    expect(() => workerDoor<object>({ ...base, invites: {} as never })).toThrow(/names neither `invites` nor `join`/);
+    expect(() => workerDoor<object>({ ...base, join: async () => ({}) })).toThrow(/names neither `invites`, `inviteLinks`, `members` nor `join`/);
+    expect(() => workerDoor<object>({ ...base, invites: {} as never })).toThrow(/names neither `invites`, `inviteLinks`, `members` nor `join`/);
     const { door } = dependent();
     vi.mocked(mountOwnerClaim).mockClear();
     door.mount(new Hono());

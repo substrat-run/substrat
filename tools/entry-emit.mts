@@ -23,7 +23,9 @@
  *     "join": "todo/join",
  *     "world": "src/world.ts",
  *     "document": "src/api.ts",
- *     "routes": "src/export-routes.ts"
+ *     "routes": "src/export-routes.ts",
+ *     "door": "src/door.ts",
+ *     "host": "src/host.ts"
  *   },
  *   "runtimeNeeds": { "entry": "src/worker.generated.ts", … }
  * }
@@ -60,6 +62,8 @@ interface EntryDeclaration {
   document?: string;
   attachments?: boolean;
   routes?: string;
+  door?: string;
+  host?: string;
 }
 
 interface Pkg {
@@ -199,6 +203,25 @@ for (const { rel, dir, pkg, decl } of opted) {
     }
   }
 
+  // The vertical's own door options (#3524): spread into `workerDoor`, so the module must export
+  // them. What they are is the compiler's to judge, against the `EntryDoor` the entry exports.
+  if (decl.door !== undefined) {
+    if (decl.door === out) cannot(`${rel}: substrat.entry.door names the emitted entry itself; name the module of the vertical's door options`);
+    const mod = await load(rel, dir, 'substrat.entry.door', decl.door);
+    if (!mod.DOOR || typeof mod.DOOR !== 'object') {
+      cannot(`${rel}: substrat.entry.door names ${decl.door}, which exports no DOOR object`);
+    }
+  }
+
+  // A declaration the host itself carries (#3524), on every host the entry builds.
+  if (decl.host !== undefined) {
+    if (decl.host === out) cannot(`${rel}: substrat.entry.host names the emitted entry itself; name the module that configures the host`);
+    const mod = await load(rel, dir, 'substrat.entry.host', decl.host);
+    if (typeof mod.configureHost !== 'function') {
+      cannot(`${rel}: substrat.entry.host names ${decl.host}, which exports no configureHost function`);
+    }
+  }
+
   let content: string;
   try {
     content = renderEntry({
@@ -213,6 +236,8 @@ for (const { rel, dir, pkg, decl } of opted) {
       ...(decl.document !== undefined ? { document: specifierFor(out, decl.document) } : {}),
       ...(decl.attachments ? { attachments: true } : {}),
       ...(decl.routes !== undefined ? { routes: specifierFor(out, decl.routes) } : {}),
+      ...(decl.door !== undefined ? { door: specifierFor(out, decl.door) } : {}),
+      ...(decl.host !== undefined ? { host: specifierFor(out, decl.host) } : {}),
     });
   } catch (err) {
     if (err instanceof EntryEmitError) cannot(`${rel}: ${err.message}`);
