@@ -3,6 +3,7 @@ import { instant, platformRequestId, principalId, scopeId, scopeText, verticalSl
 import { actor, domainEvent } from './events.js';
 import { impersonationStamp } from './impersonation.js';
 import { errorCode } from './errors.js';
+import { HOME_SCOPE_TYPE, SCOPE_TYPE_NAME } from './scope-types.js';
 
 /**
  * Platform intents (docs/architecture/platform-intents.md) — how a sandbox-clean vertical asks the
@@ -199,6 +200,28 @@ export type ProvisionSiblingPayload = z.infer<typeof provisionSiblingPayload>;
 
 /** The well-known intent kind string for `provisionSiblingPayload`. */
 export const PROVISION_SIBLING_KIND = 'provision-sibling';
+
+/**
+ * The `provision-child` intent kind (#2995, K-64): a vertical asking the platform to provision a CHILD
+ * of the scope that enqueued it, of a type the enqueuing scope's type declares as a child. It is the
+ * only way a parent link is ever written: no request body names a parent, and the platform takes the
+ * parent and the tenant from the scope the intent was drained from, never from the payload. The
+ * child's type must not be the home type, which has no parent. `owner` is seated as the child's
+ * owner, as `provision-sibling` seats it.
+ */
+export const provisionChildPayload = z.object({
+  scopeType: z
+    .string()
+    .regex(SCOPE_TYPE_NAME)
+    .refine((t) => t !== HOME_SCOPE_TYPE, { message: `the '${HOME_SCOPE_TYPE}' type has no parent, so it is never a child` }),
+  slug: z.string().min(1),
+  name: scopeText,
+  owner: principalId,
+});
+export type ProvisionChildPayload = z.infer<typeof provisionChildPayload>;
+
+/** The well-known intent kind string for `provisionChildPayload`. */
+export const PROVISION_CHILD_KIND = 'provision-child';
 
 /**
  * The `archive-scope` intent kind (multi-scope-manyfold.md) — a vertical asking the platform to

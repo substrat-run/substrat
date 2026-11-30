@@ -1,0 +1,179 @@
+/**
+ * Contract suite for child scopes (#2995, K-64): the parent link a provision writes, the door a
+ * parent's host code calls a child through, and a lifecycle that follows the link.
+ *
+ * `childScopesContractSuite` takes the host `scopeTypesContractSuite` takes: given
+ * `SCOPE_TYPE_PERMISSIONS` with `SCOPE_TYPE_MODULES` registered, where `home` holds `record` children
+ * (reached through their parent only) and `ledger` children (reached directly only). The host must
+ * have `getChildScope`.
+ *
+ * What it holds:
+ * - the link is recorded on the child, written once, and refused for another tenant's scope, a type
+ *   the parent does not declare, a child of a child (one level), a parent not active, and a copy;
+ * - a call into a child goes through the door as a person, and every check in the child is that
+ *   person's own: a role at the parent reaches nothing in the child;
+ * - reach follows the link: a sibling, another tenant's scope and the child itself are answered as if
+ *   the child did not exist, and a child reached through its parent only refuses a direct request;
+ * - archiving a parent archives its children, none comes back while it is archived, and reaping it
+ *   reaps them;
+ * - a copy carries no link, and holds no children.
+ */
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { platformActorId, principalId, scopeId, tenantId, type PrincipalId, type ScopeId, type TenantId } from '@substrat-run/contracts';
+import { ulid, type ChildScopeCaller, type ScopeHost, type ScopeStub } from '@substrat-run/kernel';
+import type { ScopeHostFixture } from './scope-host-suite.js';
+import { SCOPE_TYPE_CLINIC_ROLE, SCOPE_TYPE_READ_NOTE, SCOPE_TYPE_RECORD_ROLE } from './scope-types-module.js';
+
+const staff = platformActorId.parse(ulid());
+const VERTICAL = 'scope-types';
+/** A role no scope type names, so it can be seated on a `ledger` child, which holds no typed role. */
+const READER_ROLE = 'child-scope-reader';
+
+async function tenantOn(host: ScopeHost): Promise<TenantId> {
+  const t = tenantId.parse(ulid());
+  await host.admin.createTenant(staff, { id: t, slug: `cs-${t.toLowerCase()}`, name: 'Child scopes' });
+  for (const key of ['scope-types', 'scope-type-clinic', 'scope-type-record']) await host.admin.grantEntitlement(staff, t, key);
+  for (const key of [SCOPE_TYPE_CLINIC_ROLE, SCOPE_TYPE_RECORD_ROLE, READER_ROLE]) {
+    await host.admin.defineRole(staff, t, { key, permissions: [SCOPE_TYPE_READ_NOTE], source: 'vertical' });
+  }
+  return t;
+}
+
+async function provisioned(host: ScopeHost, t: TenantId, opts: { type?: string; parent?: ScopeId } = {}): Promise<ScopeId> {
+  const s = scopeId.parse(ulid());
+  await host.provisionScope(staff, {
+    tenantId: t,
+    scopeId: s,
+    vertical: VERTICAL,
+    ...(opts.type ? { scopeType: opts.type } : {}),
+    ...(opts.parent ? { parentScopeId: opts.parent } : {}),
+  });
+  await host.admin.activateScope(staff, t, s);
+  return s;
+}
+
+const seat = (host: ScopeHost, t: TenantId, s: ScopeId, person: PrincipalId, roleKey: string) =>
+  host.admin.assignRole(staff, { principalId: person, roleKey, node: { tenantId: t, scopeId: s } });
+
+const statusOf = async (host: ScopeHost, t: TenantId, s: ScopeId) => (await host.admin.getScopeRecord(staff, t, s))?.status;
+
+export function childScopesContractSuite(adapterName: string, makeFixture: () => Promise<ScopeHostFixture>): void {
+  describe(`child scopes (#2995): ${adapterName}`, () => {
+    const state = {} as {
+      fixture: ScopeHostFixture;
+      host: ScopeHost;
+      t: TenantId;
+      other: TenantId;
+      home: ScopeId;
+      record: ScopeId;
+      ledger: ScopeId;
+      otherHome: ScopeId;
+      reader: PrincipalId;
+      parentOnly: PrincipalId;
+      door: (caller: ScopeId, t: TenantId, child: ScopeId, person?: PrincipalId) => Promise<ScopeStub>;
+    };
+    beforeAll(async () => {
+      state.fixture = await makeFixture();
+      const host = (state.host = state.fixture.host);
+      if (!host.getChildScope) throw new Error(`${adapterName} has no getChildScope: this suite holds the door it opens`);
+      state.door = (caller, t, child, person = state.reader) =>
+        host.getChildScope!({ parentScopeId: caller, actor: { kind: 'person', principal: person } } satisfies ChildScopeCaller, t, child);
+      state.t = await tenantOn(host);
+      state.other = await tenantOn(host);
+      state.home = await provisioned(host, state.t);
+      state.otherHome = await provisioned(host, state.other);
+      state.record = await provisioned(host, state.t, { type: 'record', parent: state.home });
+      state.ledger = await provisioned(host, state.t, { type: 'ledger', parent: state.home });
+      state.reader = principalId.parse(ulid());
+      state.parentOnly = principalId.parse(ulid());
+      await seat(host, state.t, state.record, state.reader, SCOPE_TYPE_RECORD_ROLE);
+      await seat(host, state.t, state.ledger, state.reader, READER_ROLE);
+      await seat(host, state.t, state.home, state.parentOnly, SCOPE_TYPE_CLINIC_ROLE);
+    });
+    afterAll(async () => {
+      await state.fixture.cleanup();
+    });
+
+    it("records the link on the child's record, and fixes it at provisioning", async () => {
+      const { host, t } = state;
+      expect(await host.admin.getScopeRecord(staff, t, state.record)).toMatchObject({ parentScopeId: state.home, scopeType: 'record' });
+      expect((await host.admin.getScopeRecord(staff, t, state.home))?.parentScopeId).toBeNull();
+      const again = (s: ScopeId, parent?: ScopeId) =>
+        host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: VERTICAL, ...(parent ? { parentScopeId: parent } : {}) });
+      await expect(again(state.record, state.home)).resolves.toBeUndefined();
+      await expect(again(state.record)).resolves.toBeUndefined();
+      await expect(again(state.record, state.ledger)).rejects.toMatchObject({ code: 'conflict' });
+      await expect(again(state.home, state.record)).rejects.toMatchObject({ code: 'conflict' });
+      expect((await host.admin.getScopeRecord(staff, t, state.record))?.parentScopeId).toBe(state.home);
+    });
+
+    it.each<[string, () => { type: string; parent: ScopeId }, string]>([
+      ["another tenant's scope, answered as an unknown one", () => ({ type: 'record', parent: state.otherHome }), 'not_found'],
+      ['a child of a child: one level', () => ({ type: 'record', parent: state.record }), 'validation_failed'],
+      ['a type the parent does not hold', () => ({ type: 'home', parent: state.home }), 'validation_failed'],
+    ])('refuses a parent link to %s, and records nothing', async (_, link, code) => {
+      const { host, t } = state;
+      const s = scopeId.parse(ulid());
+      const { type, parent } = link();
+      await expect(host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: VERTICAL, scopeType: type, parentScopeId: parent })).rejects.toMatchObject({ code });
+      expect((await host.admin.listScopes(staff, { tenantId: t })).map((x) => x.id)).not.toContain(s);
+    });
+
+    it("reaches a child through its parent's door as the person, and every check there is the person's own", async () => {
+      const { host, t } = state;
+      await expect((await state.door(state.home, t, state.record)).invoke('scope-type/read-note', { id: 'n1' })).resolves.toEqual({ id: 'n1' });
+      // The parent holds no standing access: a role at the parent is no grant in the child.
+      const asParentOnly = await state.door(state.home, t, state.record, state.parentOnly);
+      await expect(asParentOnly.invoke('scope-type/read-note', { id: 'n2' })).rejects.toMatchObject({ code: 'permission_denied' });
+      // A record child accepts its parent only, a ledger child direct requests only.
+      await expect(host.getScope(state.reader, t, state.record)).rejects.toMatchObject({ code: 'forbidden' });
+      await expect((await host.getScope(state.reader, t, state.ledger)).invoke('scope-type/read-note', { id: 'n3' })).resolves.toEqual({ id: 'n3' });
+      await expect(state.door(state.home, t, state.ledger)).rejects.toMatchObject({ code: 'forbidden' });
+    });
+
+    it('answers every caller but the child\'s own parent as if the child did not exist: a sibling, itself, another tenant', async () => {
+      const { t } = state;
+      await expect(state.door(state.ledger, t, state.record)).rejects.toMatchObject({ code: 'not_found' });
+      await expect(state.door(state.record, t, state.record)).rejects.toMatchObject({ code: 'not_found' });
+      await expect(state.door(state.otherHome, t, state.record)).rejects.toMatchObject({ code: 'not_found' });
+      await expect(state.door(state.home, state.other, state.record)).rejects.toMatchObject({ code: 'not_found' });
+    });
+
+    it('archives the children with their parent, brings none back while it is archived, and reaps them with it', async () => {
+      const { host, t } = state;
+      const parent = await provisioned(host, t);
+      const record = await provisioned(host, t, { type: 'record', parent });
+      const ledger = await provisioned(host, t, { type: 'ledger', parent });
+      await host.admin.archiveScope(staff, t, parent);
+      expect([await statusOf(host, t, record), await statusOf(host, t, ledger)]).toEqual(['archived', 'archived']);
+      // Nothing is called through, or provisioned under, an archived parent, and no child comes back alone.
+      await expect(state.door(parent, t, record)).rejects.toMatchObject({ code: 'conflict' });
+      const late = scopeId.parse(ulid());
+      await expect(
+        host.provisionScope(staff, { tenantId: t, scopeId: late, vertical: VERTICAL, scopeType: 'record', parentScopeId: parent }),
+      ).rejects.toMatchObject({ code: 'conflict' });
+      await expect(host.admin.unarchiveScope(staff, t, record)).rejects.toMatchObject({ code: 'conflict' });
+      // Restoring the parent restores the parent; each child is restored on its own.
+      await host.admin.unarchiveScope(staff, t, parent);
+      expect(await statusOf(host, t, record)).toBe('archived');
+      await host.admin.unarchiveScope(staff, t, record);
+      await host.admin.archiveScope(staff, t, parent);
+      await host.admin.reapScope(staff, t, parent, { force: true });
+      expect([await statusOf(host, t, parent), await statusOf(host, t, record), await statusOf(host, t, ledger)]).toEqual(['reaped', 'reaped', 'reaped']);
+    });
+
+    it('carries no link into a copy, and provisions no child under one', async () => {
+      const { host, t } = state;
+      const copyOfChild = await host.snapshotScope(staff, t, state.record);
+      expect(await host.admin.getScopeRecord(staff, t, copyOfChild)).toMatchObject({ parentScopeId: null, scopeType: 'record' });
+      const copyOfParent = await host.snapshotScope(staff, t, state.home);
+      await expect(
+        host.provisionScope(staff, { tenantId: t, scopeId: scopeId.parse(ulid()), vertical: VERTICAL, scopeType: 'record', parentScopeId: copyOfParent }),
+      ).rejects.toMatchObject({ code: 'conflict' });
+      const dump = await host.admin.exportScope(staff, t, state.record);
+      await expect(
+        host.importScope(staff, { tenantId: t, scopeId: scopeId.parse(ulid()), vertical: VERTICAL, parentScopeId: state.home }, dump),
+      ).rejects.toMatchObject({ code: 'validation_failed' });
+    });
+  });
+}

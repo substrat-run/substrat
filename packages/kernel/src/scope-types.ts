@@ -9,7 +9,7 @@
  * surface lists. A host given no `permissions`, or a surface declaring no types, has one `home`
  * type running every registered module, as every host does today.
  */
-import { HOME_SCOPE_TYPE, SCOPE_TYPE_NAME, substratError } from '@substrat-run/contracts';
+import { HOME_SCOPE_TYPE, SCOPE_TYPE_NAME, substratError, type SubstratError } from '@substrat-run/contracts';
 
 export { HOME_SCOPE_TYPE };
 
@@ -19,6 +19,13 @@ export interface HostScopeTypeDeclaration {
   readonly modules: readonly string[];
   /** The vertical's roles that exist on a scope of this type (#2993 part 3). Absent: none. */
   readonly roles?: readonly string[];
+  /** The types a scope of this type may hold as children (#2995). Absent: none. */
+  readonly children?: readonly string[];
+  /**
+   * How a request may reach a scope of this type (#2995): `direct`, `parent` or both. Absent: the
+   * contract's default, `direct` for the home type and `parent` for any other.
+   */
+  readonly accepts?: readonly ('direct' | 'parent')[];
 }
 
 /**
@@ -43,7 +50,14 @@ export type ScopeTypePlan =
       readonly roles: ReadonlyMap<string, ReadonlySet<string>>;
       /** Every role some type names: the roles a scope-role door judges by type. */
       readonly typedRoles: ReadonlySet<string>;
+      /** Each type's child types (#2995). */
+      readonly children: ReadonlyMap<string, ReadonlySet<string>>;
+      /** How each type may be reached (#2995). */
+      readonly accepts: ReadonlyMap<string, ReadonlySet<ScopeAccess>>;
     };
+
+/** How a request reaches a scope (#2995): routed to it, or from its parent's host code through the door. */
+export type ScopeAccess = 'direct' | 'parent';
 
 /** What a host's `permissions` carries for this: its listed modules, and its types if declared. */
 export interface ScopeTypeSource {
@@ -59,6 +73,8 @@ export function scopeTypePlanOf(permissions: ScopeTypeSource | undefined): Scope
   const types = new Map<string, ReadonlySet<string>>();
   const roles = new Map<string, ReadonlySet<string>>();
   const typedRoles = new Set<string>();
+  const children = new Map<string, ReadonlySet<string>>();
+  const accepts = new Map<string, ReadonlySet<ScopeAccess>>();
   for (const t of declared) {
     if (!SCOPE_TYPE_NAME.test(t.name)) throw new Error(`scope type '${t.name}': a name is a lowercase slug (${SCOPE_TYPE_NAME.source})`);
     if (types.has(t.name)) throw new Error(`scope type '${t.name}' is declared twice`);
@@ -72,11 +88,24 @@ export function scopeTypePlanOf(permissions: ScopeTypeSource | undefined): Scope
     types.set(t.name, new Set(t.modules));
     roles.set(t.name, new Set(t.roles ?? []));
     for (const r of t.roles ?? []) typedRoles.add(r);
+    children.set(t.name, new Set(t.children ?? []));
+    accepts.set(t.name, new Set(t.accepts ?? (t.name === HOME_SCOPE_TYPE ? ['direct'] : ['parent'])));
   }
   if (!types.has(HOME_SCOPE_TYPE)) {
     throw new Error(`no scope type is named '${HOME_SCOPE_TYPE}': it is the type an install provisions, and every vertical has one`);
   }
-  return { declared: true, types, roles, typedRoles };
+  // #2995: what a host acts on when it writes a parent link. Every child type is declared, none is
+  // the home type, and a child type holds no children of its own: one level.
+  for (const [name, kids] of children) {
+    for (const kid of kids) {
+      if (kid === HOME_SCOPE_TYPE) throw new Error(`scope type '${name}' names '${HOME_SCOPE_TYPE}' as a child. The home type has no parent`);
+      if (!types.has(kid)) throw new Error(`scope type '${name}' names child type '${kid}', which is not declared`);
+      if ((children.get(kid)?.size ?? 0) > 0) {
+        throw new Error(`scope type '${kid}' is a child type and declares children of its own. Children are one level deep (#2995)`);
+      }
+    }
+  }
+  return { declared: true, types, roles, typedRoles, children, accepts };
 }
 
 /** Whether a scope of `type` runs `moduleId`. On a host with no declared types, every module runs. */
@@ -140,4 +169,130 @@ export function scopeTypeRoleRefusal(plan: ScopeTypePlan, type: string, roleKey:
   if (!plan.declared || !plan.typedRoles.has(roleKey)) return null;
   if (plan.roles.get(type)?.has(roleKey)) return null;
   return `role '${roleKey}' does not exist on a '${type}' scope: the vertical declares it on other scope types only`;
+}
+
+// -- child scopes (#2995, K-64) ----------------------------------------------------------------
+
+/** What a host reads off its directory about the scope a child is to be provisioned under. */
+export interface ParentScopeFacts {
+  readonly tenantId: string;
+  readonly status: string;
+  readonly vertical: string | null;
+  /** The parent's recorded type, `home` for a row from before types. */
+  readonly type: string;
+  /** The parent's own parent, `null` when it has none. */
+  readonly parentScopeId: string | null;
+  /** The scope it was copied from, `null` when it is no copy. */
+  readonly forkedFrom: string | null;
+}
+
+/**
+ * Why a scope of `childType` may not be provisioned as a child of `parent` (#2995), or null. Read
+ * before the provision writes anything, by both hosts.
+ *
+ * - An unknown parent, and a parent of another tenant, are both `not_found`: a tenant learns nothing
+ *   about another's scopes from the refusal (K-3).
+ * - A child runs its parent's app (`validation_failed` otherwise).
+ * - The parent is `active` and no copy (`conflict`): a copy holds no children, so deleting one never
+ *   has to find any, and nothing is provisioned under a scope on its way out.
+ * - One level (`validation_failed`): a parent that is itself a child holds none.
+ * - The child's type is one the parent's type declares as a child (`validation_failed`). On a host
+ *   that declares no types there is only `home`, which holds none.
+ */
+export function childScopeRefusal(
+  plan: ScopeTypePlan,
+  parentScopeId: string,
+  parent: ParentScopeFacts | undefined,
+  child: { readonly tenantId: string; readonly vertical: string | null; readonly type: string },
+): SubstratError | null {
+  if (!parent || parent.tenantId !== child.tenantId) {
+    return substratError('not_found', `unknown parent scope for tenant: (${child.tenantId}, ${parentScopeId})`);
+  }
+  if (parent.vertical !== child.vertical) {
+    return substratError(
+      'validation_failed',
+      `a child runs its parent's app: scope ${parentScopeId} runs '${parent.vertical ?? 'none'}', not '${child.vertical ?? 'none'}'`,
+    );
+  }
+  if (parent.status !== 'active') {
+    return substratError('conflict', `scope ${parentScopeId} is ${parent.status}: a child is provisioned under an active scope only`);
+  }
+  if (parent.forkedFrom !== null) {
+    return substratError('conflict', `scope ${parentScopeId} is a copy, and a copy holds no children`);
+  }
+  if (parent.parentScopeId !== null) {
+    return substratError('validation_failed', `scope ${parentScopeId} is a child itself, and children are one level deep`);
+  }
+  const allowed = plan.declared ? plan.children.get(parent.type) : undefined;
+  if (!allowed?.has(child.type)) {
+    const names = allowed && allowed.size ? [...allowed].sort().join(', ') : 'none';
+    return substratError(
+      'validation_failed',
+      `a '${parent.type}' scope holds no '${child.type}' children (its type declares: ${names})`,
+    );
+  }
+  return null;
+}
+
+/**
+ * The parent a provision gives a scope, and the rule that keeps it (#2995): the link is written when
+ * the scope is first provisioned and never moves. `recorded` is the directory's value for an existing
+ * scope (`null`: no parent), or `undefined` for a new one. A re-provision restating the link, or
+ * naming none, keeps it; one naming another parent, or a parent for a scope that has none, is refused.
+ */
+export function provisionedParent(requested: string | undefined, recorded: string | null | undefined, scopeId: string): string | null {
+  if (recorded === undefined) return requested ?? null;
+  if (requested !== undefined && requested !== recorded) {
+    throw substratError(
+      'conflict',
+      recorded === null
+        ? `scope ${scopeId} has no parent, and a parent link is written only when a child is provisioned`
+        : `scope ${scopeId} is a child of ${recorded}, and a scope's parent is fixed when it is provisioned`,
+    );
+  }
+  return recorded;
+}
+
+/** Whether a scope of `type` admits `access`. On a host with no declared types every scope is `home`, reached directly. */
+export function scopeTypeAccepts(plan: ScopeTypePlan, type: string, access: ScopeAccess): boolean {
+  if (!plan.declared) return access === 'direct';
+  return plan.accepts.get(type)?.has(access) ?? false;
+}
+
+/**
+ * Why a direct request (the person's own door, routed to the scope) may not reach this scope, or
+ * null (#2995). Only a scope WITH a parent is judged: a child whose type accepts `parent` only is
+ * reached through its parent. A typed scope with no parent (provisioned by staff, or a copy, which
+ * carries no link) is left as #2993 left it.
+ */
+export function directAccessRefusal(plan: ScopeTypePlan, type: string, parentScopeId: string | null, scopeId: string): SubstratError | null {
+  if (parentScopeId === null || scopeTypeAccepts(plan, type, 'direct')) return null;
+  return substratError('forbidden', `scope ${scopeId} is a '${type}' scope, reached through its parent only`);
+}
+
+/**
+ * Why a call from `callerScopeId` through the child door may not reach `child`, or null (#2995).
+ * Reach follows the link: the calling scope is the child's own parent, in the same tenant. Any other
+ * scope, a sibling included, is answered `not_found`, as an unknown scope is. Then the child's type
+ * admits `parent` (`forbidden` otherwise), and the parent is `active` (`conflict`): host code of a
+ * suspended or archived parent calls nothing.
+ */
+export function childDoorRefusal(
+  plan: ScopeTypePlan,
+  tenantId: string,
+  callerScopeId: string,
+  childScopeId: string,
+  child: { readonly tenantId: string; readonly type: string; readonly parentScopeId: string | null } | undefined,
+  parent: { readonly tenantId: string; readonly status: string } | undefined,
+): SubstratError | null {
+  if (!child || child.tenantId !== tenantId || child.parentScopeId !== callerScopeId || !parent || parent.tenantId !== tenantId) {
+    return substratError('not_found', `scope ${childScopeId} is no child of scope ${callerScopeId} in tenant ${tenantId}`);
+  }
+  if (!scopeTypeAccepts(plan, child.type, 'parent')) {
+    return substratError('forbidden', `scope ${childScopeId} is a '${child.type}' scope, which does not accept calls through its parent`);
+  }
+  if (parent.status !== 'active') {
+    return substratError('conflict', `scope ${callerScopeId} is ${parent.status}, so it calls none of its children`);
+  }
+  return null;
 }

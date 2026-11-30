@@ -138,6 +138,8 @@ export {
   WITHHELD_REFILE_MS,
   provisionSiblingScope,
   provisionSiblingHandler,
+  provisionChildScope,
+  provisionChildHandler,
   archiveScopeHandler,
   peerInvokeHandler,
   provisionTenantHandler,
@@ -157,6 +159,7 @@ export {
   type PeerInvokeDeps,
   type ProvisionSiblingDeps,
   type ProvisionSiblingInput,
+  type ProvisionChildInput,
   type ProvisionSiblingResult,
 } from './platform-drain.js';
 export {

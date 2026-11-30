@@ -490,6 +490,9 @@ export const INDEX_VALUE_EXPORTS = [
   'checkBecomeInput',
   'checkHeldOperationsOf',
   'checkedWithin',
+  // #2995: the child scope rules both adapters read: the door into a child, a link a provision writes, a direct request to a child, and the fixed parent.
+  'childDoorRefusal',
+  'childScopeRefusal',
   'chooseAttachmentExtractor',
   // K-68 (directory split), step 3a: the registry claim, run by the Cloudflare registry object.
   'claimIn',
@@ -570,6 +573,7 @@ export const INDEX_VALUE_EXPORTS = [
   'deriveVersionMigrationDigest',
   'derivedMigrationDigest',
   'derivesAnything',
+  'directAccessRefusal',
   'domainEventOf',
   // K-69: one scope's lake shipment, for a scope's own wake as well as the pass.
   'drainScopeEvents',
@@ -868,6 +872,7 @@ export const INDEX_VALUE_EXPORTS = [
   'proofCheckedStoreInvoke',
   // K-69: the provision reconcile's one rule, read by the batched pass, the on-wake handler and the count.
   'provisionReconcileTarget',
+  'provisionedParent',
   'provisionedScopeType',
   'provisionedVersionsParams',
   'pruneCostDayRows',

@@ -1042,7 +1042,20 @@ import {
 } from '@substrat-run/kernel';
 import { handoffOutcome, reportHandoff, traceIdOf, type BrokerMessage, type BrokerTelemetrySink } from '@substrat-run/kernel';
 // #2993: the modules a scope of each declared type runs, and the type a provision fixes.
-import { HOME_SCOPE_TYPE, operationNotInScopeType, provisionedScopeType, scopeTypePlanOf, scopeTypeRoleRefusal, scopeTypeRuns, type ScopeTypePlan } from '@substrat-run/kernel';
+import {
+  childDoorRefusal,
+  childScopeRefusal,
+  directAccessRefusal,
+  HOME_SCOPE_TYPE,
+  operationNotInScopeType,
+  provisionedParent,
+  provisionedScopeType,
+  scopeTypePlanOf,
+  scopeTypeRoleRefusal,
+  scopeTypeRuns,
+  type ChildScopeCaller,
+  type ScopeTypePlan,
+} from '@substrat-run/kernel';
 import { currentTraceparent } from '@substrat-run/kernel/invocation-line';
 import {
   attributedView,
@@ -4095,12 +4108,37 @@ export class SqliteScopeHost implements ScopeHost {
     // Idempotency is on the scope_id (§3.3: provisioning is idempotent and
     // journaled — safe to re-run), so an existing scope short-circuits before the
     // slug check: re-provisioning does not collide with itself.
-    const existingRow = this.directory.prepare('SELECT scope_type FROM scopes WHERE scope_id = ?').get(input.scopeId) as
-      | { scope_type: string | null }
+    const existingRow = this.directory.prepare('SELECT scope_type, parent_scope_id FROM scopes WHERE scope_id = ?').get(input.scopeId) as
+      | { scope_type: string | null; parent_scope_id: string | null }
       | undefined;
     const existing = existingRow !== undefined;
     // #2993: a declared type, and the one recorded if the scope exists. Refused before anything is written.
     const scopeType = provisionedScopeType(this.scopeTypePlan, input.scopeType, existingRow?.scope_type, input.scopeId);
+    // #2995: the parent link, fixed at the first provision. A new child is held to its parent's declared
+    // children, tenant, app, state and depth before its row is written. No await separates the check from
+    // the INSERT below, so no archive of the parent can land between them.
+    const parentScopeId = provisionedParent(input.parentScopeId, existing ? existingRow.parent_scope_id : undefined, input.scopeId);
+    if (!existing && parentScopeId !== null) {
+      const parent = this.directory
+        .prepare('SELECT tenant_id, status, vertical, scope_type, parent_scope_id, forked_from FROM scopes WHERE scope_id = ?')
+        .get(parentScopeId) as
+        | { tenant_id: string; status: string; vertical: string | null; scope_type: string | null; parent_scope_id: string | null; forked_from: string | null }
+        | undefined;
+      const refusal = childScopeRefusal(
+        this.scopeTypePlan,
+        parentScopeId,
+        parent && {
+          tenantId: parent.tenant_id,
+          status: parent.status,
+          vertical: parent.vertical,
+          type: parent.scope_type ?? HOME_SCOPE_TYPE,
+          parentScopeId: parent.parent_scope_id,
+          forkedFrom: parent.forked_from,
+        },
+        { tenantId: input.tenantId, vertical: record.vertical, type: scopeType },
+      );
+      if (refusal) throw refusal;
+    }
     if (!existing) {
       // The `scopes_tenant_slug` UNIQUE index makes this fail closed either way;
       // checking first is what turns a SQLITE_CONSTRAINT into a sentence naming
@@ -4134,12 +4172,13 @@ export class SqliteScopeHost implements ScopeHost {
            -- inheriting serving_ref would route it to the prod serving script instead
            -- (COALESCE(s.serving_ref, vv.deployment_ref)). A null slug matches no row,
            -- so the sub-select is NULL and routing falls through to the bound version.
-           VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, 'provisioning', ?, ?, ?,
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'provisioning', ?, ?, ?,
                    (SELECT serving_ref FROM verticals WHERE slug = ?), ?)`,
         )
         .run(
           input.scopeId,
           input.tenantId,
+          parentScopeId,
           // NULL for 'home', the reading every row from before scope types has, so a host that
           // declares no types writes exactly the row it always did.
           scopeType === HOME_SCOPE_TYPE ? null : scopeType,
@@ -4201,7 +4240,12 @@ export class SqliteScopeHost implements ScopeHost {
         { tenantId: input.tenantId, scopeId: input.scopeId, vertical: record.vertical },
         null,
         // #2993: a typed scope's audit row names its type; a home scope's reads as it always did.
-        scopeType === HOME_SCOPE_TYPE ? record : { ...record, scopeType },
+        // #2995: a child's names its parent.
+        {
+          ...record,
+          ...(scopeType === HOME_SCOPE_TYPE ? {} : { scopeType }),
+          ...(parentScopeId === null ? {} : { parentScopeId }),
+        },
       );
     }
   }
@@ -5050,6 +5094,11 @@ export class SqliteScopeHost implements ScopeHost {
     dump: ScopeDumpInput,
     judge: boolean,
   ): Promise<void> {
+    // #2995: a copy carries no parent link. A link is written by provision-child alone, so a copy of a
+    // child is a scope of its type with no parent, and nothing reaches it through the source's parent.
+    if (input.parentScopeId !== undefined) {
+      throw substratError('validation_failed', 'a copy carries no parent link: a child is provisioned through provision-child only');
+    }
     this.refuseUnusableScopeStores(dump.stores, input.vertical ?? null);
     if (judge) this.refuseDumpRoles(input.tenantId, dump);
     let refusedInLoad = false;
@@ -5419,12 +5468,60 @@ export class SqliteScopeHost implements ScopeHost {
       ? Object.freeze({ ...parsedDelegation, via: peerCallerAt(this.peerDeclarations(), parsedDelegation.via) })
       : parsedDelegation;
     const row = this.directory
-      .prepare('SELECT tenant_id, status FROM scopes WHERE scope_id = ?')
-      .get(scopeId) as { tenant_id: string; status: string } | undefined;
+      .prepare('SELECT tenant_id, status, parent_scope_id FROM scopes WHERE scope_id = ?')
+      .get(scopeId) as { tenant_id: string; status: string; parent_scope_id: string | null } | undefined;
     if (!row || row.tenant_id !== tenantId) {
       throw substratError('not_found', `unknown scope for tenant: (${tenantId}, ${scopeId})`);
     }
+    // #2995: a child whose type accepts its parent only is not reached by a direct request.
+    const direct = directAccessRefusal(this.scopeTypePlan, this.scopeTypeOf(scopeId), row.parent_scope_id, scopeId);
+    if (direct) throw direct;
+    return this.personDoor(principal, tenantId, scopeId, row.status, options, delegation);
+  }
 
+  /**
+   * `ScopeHost.getChildScope` (#2995): the person's stub on a child, for host code of its parent. The
+   * link, the child's type and the parent's state are checked first (`childDoorRefusal`); then the
+   * person's door runs as `getScope` runs it, with every check in the child the person's own.
+   */
+  async getChildScope(
+    caller: ChildScopeCaller,
+    tenantId: TenantId,
+    scopeId: ScopeId,
+    options?: PersonScopeOptions,
+  ): Promise<ScopeStub> {
+    if (caller?.actor?.kind !== 'person') {
+      throw substratError('validation_failed', 'a call into a child acts for a person: the app acting as itself is not built (#2995)');
+    }
+    const parsedDelegation = parseScopeDelegation(options?.delegation);
+    const delegation = parsedDelegation?.via
+      ? Object.freeze({ ...parsedDelegation, via: peerCallerAt(this.peerDeclarations(), parsedDelegation.via) })
+      : parsedDelegation;
+    const read = this.directory.prepare('SELECT tenant_id, status, parent_scope_id FROM scopes WHERE scope_id = ?');
+    const child = read.get(scopeId) as { tenant_id: string; status: string; parent_scope_id: string | null } | undefined;
+    const parent = read.get(caller.parentScopeId) as { tenant_id: string; status: string } | undefined;
+    const refusal = childDoorRefusal(
+      this.scopeTypePlan,
+      tenantId,
+      caller.parentScopeId,
+      scopeId,
+      child && { tenantId: child.tenant_id, type: this.scopeTypeOf(scopeId), parentScopeId: child.parent_scope_id },
+      parent && { tenantId: parent.tenant_id, status: parent.status },
+    );
+    if (refusal) throw refusal;
+    return this.personDoor(caller.actor.principal, tenantId, scopeId, child!.status, options, delegation);
+  }
+
+  /** The person's door past the directory pair and the reach check: lifecycle gates, migrations, the stub. */
+  private async personDoor(
+    principal: PrincipalId,
+    tenantId: TenantId,
+    scopeId: ScopeId,
+    status: string,
+    options: PersonScopeOptions | undefined,
+    delegation: ScopeDelegation | undefined,
+  ): Promise<ScopeStub> {
+    const row = { status };
     // Lifecycle gates (control-plane.md §4.1/§4.2), all the K-3 fail-closed path.
     // The tenant record is mandatory: every scope has a tenant with a status
     // (provisioning enforces it), so a missing one is corruption, not a legacy
@@ -9910,13 +10007,27 @@ export class SqliteScopeHost implements ScopeHost {
       afterExtra?: Record<string, unknown>,
     ) => {
       const row = this.directory
-        .prepare('SELECT tenant_id, status, vertical, stores_fenced_at FROM scopes WHERE scope_id = ?')
-        .get(scopeId) as { tenant_id: string; status: string; vertical: string | null; stores_fenced_at: string | null } | undefined;
+        .prepare('SELECT tenant_id, status, vertical, stores_fenced_at, parent_scope_id FROM scopes WHERE scope_id = ?')
+        .get(scopeId) as
+        | { tenant_id: string; status: string; vertical: string | null; stores_fenced_at: string | null; parent_scope_id: string | null }
+        | undefined;
       if (!row || row.tenant_id !== tenantId) {
         throw substratError('not_found', `unknown scope for tenant: (${tenantId}, ${scopeId})`);
       }
       if (to === 'active' && row.stores_fenced_at !== null) {
         throw substratError('conflict', storesFencedRefusal(scopeId));
+      }
+      // #2995: a child does not outlive its parent. Archiving a parent archives its children, and
+      // none of them comes back (an unarchive, or a late activation) while the parent is archived.
+      if (to === 'active' && row.parent_scope_id !== null) {
+        const parent = this.directory.prepare('SELECT status FROM scopes WHERE scope_id = ?').get(row.parent_scope_id) as
+          | { status: string }
+          | undefined;
+        if (!parent || parent.status === 'archived' || parent.status === 'reaped') {
+          throw substratError('conflict',
+            `scope ${scopeId} is a child of ${row.parent_scope_id}, which is ${parent?.status ?? 'gone'}: a child does not outlive its parent`,
+          );
+        }
       }
       if (!from.includes(row.status as ScopeStatus)) {
         throw substratError('conflict',
@@ -9963,6 +10074,65 @@ export class SqliteScopeHost implements ScopeHost {
           { status: to, ...afterExtra },
         );
       })();
+    };
+    // Reap an ARCHIVED scope's storage while keeping its directory row as a tombstone
+    // (§4.4). Only `archived` may be reaped — an illegal source fails closed. The
+    // STORAGE goes before the status flip (the ordering deleteSnapshot keeps): a crash
+    // between leaves an `archived` row over an emptied file and re-running converges,
+    // whereas flipping first would strand a live file under a `reaped` row reap never
+    // revisits. Hostnames were released at archive and the row survives, so — unlike
+    // deleteSnapshot — neither is touched here.
+    const assertReapable = (tenantId: TenantId, scopeId: ScopeId, opts?: { force?: boolean }): void => {
+      const rec = this.directory
+        .prepare('SELECT tenant_id, status FROM scopes WHERE scope_id = ?')
+        .get(scopeId) as { tenant_id: string; status: string } | undefined;
+      if (!rec || rec.tenant_id !== tenantId) {
+        throw substratError('not_found', `unknown scope for tenant: (${tenantId}, ${scopeId})`);
+      }
+      if (rec.status !== 'archived') {
+        throw substratError('conflict',
+          `scope ${scopeId} is ${rec.status}, not archived — only an archived scope may be reaped`,
+        );
+      }
+      // A serving scope always holds ≥1 bound hostname; a truly-dead one has been
+      // unbound. The dashboard delete path unbinds AT archive, but a bare console
+      // `archiveScope` does not — so reap cannot ASSUME the release, it must verify it.
+      // Refuse (fail closed) while any name still resolves here: unbinding first is a
+      // visible, reversible step, and it is the wall that stops the irreversible wipe
+      // from ever landing on an app that is still online (§4.4). `force` is the
+      // deliberate-teardown bypass (tenant reap / retention sweep), where every name is
+      // being released anyway; the interactive per-scope reap never sets it.
+      const bound = opts?.force
+        ? undefined
+        : (this.directory
+            .prepare('SELECT hostname FROM hostnames WHERE scope_id = ? LIMIT 1')
+            .get(scopeId) as { hostname: string } | undefined);
+      if (bound) {
+        throw substratError('conflict',
+          `scope ${scopeId} still resolves hostname '${bound.hostname}' — ` +
+            `unbind it before reaping (reap wipes storage and cannot be undone)`,
+        );
+      }
+    };
+    const reapOne = async (
+      actor: PlatformActorId,
+      tenantId: TenantId,
+      scopeId: ScopeId,
+      opts?: { force?: boolean; backupRef?: string; withParent?: ScopeId },
+    ): Promise<void> => {
+      assertReapable(tenantId, scopeId, opts);
+      // The reader goes with the writer (#1624): an open handle on a removed file keeps
+      // reading the unlinked bytes, which is the reaped data answering as if it were live.
+      const rt = this.scopes.get(`${tenantId}/${scopeId}`);
+      if (rt) this.closeRuntime(rt);
+      await this.wipeScopeStores(tenantId, scopeId);
+      rmSync(join(this.dir, `${tenantId}__${scopeId}.sqlite`), { force: true });
+      // The recoverable copy the caller stored first (#493), named in the audit entry so
+      // the trail answers "was there a backup" without correlating two timestamps.
+      await transitionScope(actor, 'reapScope', tenantId, scopeId, ['archived'], 'reaped', {
+        backupRef: opts?.backupRef ?? null,
+        ...(opts?.withParent ? { withParent: opts.withParent } : {}),
+      });
     };
 
     const writeTenantTuple = (
@@ -13253,58 +13423,34 @@ export class SqliteScopeHost implements ScopeHost {
         // Also from `provisioning`: a scope whose provisioning never completed (a failed
         // create) must be abandonable, or its slug is stranded forever (it can't reach a
         // terminal state that frees the name).
-        transitionScope(actor, 'archiveScope', tenantId, scopeId, ['provisioning', 'active', 'suspended'], 'archived'),
+        //
+        // #2995: lifecycle follows the link. The scope's children are archived with it, in the same
+        // directory transaction, each with its own audit row naming the parent; a refused parent
+        // archives none of them. A child already archived stays as it is.
+        this.directory.transaction(() => {
+          for (const child of this.childScopesOf(tenantId, scopeId, ['provisioning', 'active', 'suspended'])) {
+            transitionScope(actor, 'archiveScope', tenantId, child, ['provisioning', 'active', 'suspended'], 'archived', { withParent: scopeId });
+          }
+          transitionScope(actor, 'archiveScope', tenantId, scopeId, ['provisioning', 'active', 'suspended'], 'archived');
+        })(),
       unarchiveScope: async (actor, tenantId, scopeId) =>
         transitionScope(actor, 'unarchiveScope', tenantId, scopeId, ['archived'], 'active'),
       reapScope: async (actor, tenantId, scopeId, opts) => {
-        // Reap an ARCHIVED scope's storage while keeping its directory row as a tombstone
-        // (§4.4). Only `archived` may be reaped — an illegal source fails closed. The
-        // STORAGE goes before the status flip (the ordering deleteSnapshot keeps): a crash
-        // between leaves an `archived` row over an emptied file and re-running converges,
-        // whereas flipping first would strand a live file under a `reaped` row reap never
-        // revisits. Hostnames were released at archive and the row survives, so — unlike
-        // deleteSnapshot — neither is touched here.
-        const rec = this.directory
-          .prepare('SELECT tenant_id, status FROM scopes WHERE scope_id = ?')
-          .get(scopeId) as { tenant_id: string; status: string } | undefined;
-        if (!rec || rec.tenant_id !== tenantId) {
-          throw substratError('not_found', `unknown scope for tenant: (${tenantId}, ${scopeId})`);
-        }
-        if (rec.status !== 'archived') {
-          throw substratError('conflict',
-            `scope ${scopeId} is ${rec.status}, not archived — only an archived scope may be reaped`,
-          );
-        }
-        // A serving scope always holds ≥1 bound hostname; a truly-dead one has been
-        // unbound. The dashboard delete path unbinds AT archive, but a bare console
-        // `archiveScope` does not — so reap cannot ASSUME the release, it must verify it.
-        // Refuse (fail closed) while any name still resolves here: unbinding first is a
-        // visible, reversible step, and it is the wall that stops the irreversible wipe
-        // from ever landing on an app that is still online (§4.4). `force` is the
-        // deliberate-teardown bypass (tenant reap / retention sweep), where every name is
-        // being released anyway; the interactive per-scope reap never sets it.
-        const bound = opts?.force
-          ? undefined
-          : (this.directory
-              .prepare('SELECT hostname FROM hostnames WHERE scope_id = ? LIMIT 1')
-              .get(scopeId) as { hostname: string } | undefined);
-        if (bound) {
-          throw substratError('conflict',
-            `scope ${scopeId} still resolves hostname '${bound.hostname}' — ` +
-              `unbind it before reaping (reap wipes storage and cannot be undone)`,
-          );
-        }
-        // The reader goes with the writer (#1624): an open handle on a removed file keeps
-        // reading the unlinked bytes, which is the reaped data answering as if it were live.
-        const rt = this.scopes.get(`${tenantId}/${scopeId}`);
-        if (rt) this.closeRuntime(rt);
-        await this.wipeScopeStores(tenantId, scopeId);
-        rmSync(join(this.dir, `${tenantId}__${scopeId}.sqlite`), { force: true });
-        // The recoverable copy the caller stored first (#493), named in the audit entry so
-        // the trail answers "was there a backup" without correlating two timestamps.
-        await transitionScope(actor, 'reapScope', tenantId, scopeId, ['archived'], 'reaped', {
-          backupRef: opts?.backupRef ?? null,
-        });
+        // #2995: a child does not outlive its parent, so a parent's reap reaps its children first,
+        // each as its own reap with its own audit row. Everything that could refuse is checked over
+        // the parent AND its children before anything is wiped: each is archived (an archive of the
+        // parent archived them), and none still resolves a hostname. A crash part-way leaves the
+        // parent archived over fewer children, and running the reap again finishes it.
+        const rec = this.directory.prepare('SELECT tenant_id FROM scopes WHERE scope_id = ?').get(scopeId) as
+          | { tenant_id: string }
+          | undefined;
+        const children = rec?.tenant_id === tenantId ? this.childScopesOf(tenantId, scopeId, ['provisioning', 'active', 'suspended', 'archived']) : [];
+        for (const child of children) assertReapable(tenantId, child, opts);
+        assertReapable(tenantId, scopeId, opts);
+        // A child's audit row names its parent and no backup: the caller's `backupRef` is a copy of the
+        // parent, and naming it on a child would say a copy of the child was taken.
+        for (const child of children) await reapOne(actor, tenantId, child, { force: opts?.force, withParent: scopeId });
+        await reapOne(actor, tenantId, scopeId, opts);
       },
       // -- subject erasure (#37) ----------------------------------------------
       sealSubjectPayloads: async (actor, tenantId, scopeId, items) => {
@@ -16482,6 +16628,17 @@ export class SqliteScopeHost implements ScopeHost {
    * declares no types, a row from before types, and a scope not provisioned yet (not cached, so its
    * provision decides). Cached once read, since a type never changes.
    */
+  /** #2995: the ids of `parentScopeId`'s children in `tenantId` whose status is one of `statuses`, oldest first. */
+  private childScopesOf(tenantId: TenantId, parentScopeId: ScopeId, statuses: readonly ScopeStatus[]): ScopeId[] {
+    const rows = this.directory
+      .prepare(
+        `SELECT scope_id FROM scopes WHERE tenant_id = ? AND parent_scope_id = ? AND status IN (${statuses.map(() => '?').join(', ')})
+          ORDER BY scope_id`,
+      )
+      .all(tenantId, parentScopeId, ...statuses) as { scope_id: string }[];
+    return rows.map((r) => r.scope_id as ScopeId);
+  }
+
   private scopeTypeOf(scopeId: ScopeId): string {
     if (!this.scopeTypePlan.declared) return HOME_SCOPE_TYPE;
     const cached = this.scopeTypeCache.get(scopeId);
