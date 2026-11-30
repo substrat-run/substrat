@@ -37,7 +37,8 @@
  *
  * The same deployable-vertical definition `tools/invocation-log.mjs` uses: a package
  * under `demos/`, `engines/` or `apps/` that declares `substrat.slug` in package.json AND
- * ships the entry its `runtimeNeeds.entry` names, else `src/worker.ts` (the entry the router dispatches to), plus the scaffold template
+ * ships the entry `substrat push` deploys (`deployedEntryOf`: `runtimeNeeds.entry`, else its
+ * `wrangler.jsonc`'s `main`, else `src/worker.ts`; the entry the router dispatches to), plus the scaffold template
  * named directly (it is not a workspace member, so no package.json sweep finds it). A
  * local-only demo with a `server.ts` harness and no worker entry runs with no router in
  * front of it and is out of scope for the same reason invocation-log excludes it: no
@@ -96,6 +97,7 @@ import {
   type SweeperWiring,
 } from '../packages/cli/dist/schedule-sweeper.js';
 import { syncTemplate } from './template-sync.mjs';
+import { deployedEntryOf } from '../packages/boundary-lint/dist/index.js';
 
 // Structural shapes only — deliberately not imported from the kernel or contracts, the
 // same call `tools/permission-diff.mts` makes: depending on the packages this tool
@@ -240,7 +242,7 @@ export function deployables(): Deployable[] {
         continue;
       }
       if (!pkg.substrat?.slug) continue;
-      const entry = pkg.substrat.runtimeNeeds?.entry ?? 'src/worker.ts';
+      const entry = deployedEntryOf(dir, pkg.substrat);
       if (!existsSync(join(dir, entry))) continue;
       const permissionsEntry = pkg.substrat.permissions;
       if (typeof permissionsEntry !== 'string' || permissionsEntry.trim() === '') {

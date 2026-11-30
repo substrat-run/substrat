@@ -36,8 +36,9 @@
  *
  * ## Scope
  *
- * A package is in scope when it declares `substrat.slug` (it is a vertical) AND has the entry its
- * `runtimeNeeds.entry` names, else `src/worker.ts` (it is deployable). Local-only demos — the ones with a `server.ts`
+ * A package is in scope when it declares `substrat.slug` (it is a vertical) AND has the entry
+ * `substrat push` deploys (`deployedEntryOf`: `runtimeNeeds.entry`, else its `wrangler.jsonc`'s
+ * `main`, else `src/worker.ts`). Local-only demos — the ones with a `server.ts`
  * harness and no worker entry — are deliberately out: they run with no router in front,
  * so no request carries an asserted tenant and the middleware would emit nothing anyway.
  * The scaffold template is in scope explicitly, since every future vertical starts there.
@@ -46,7 +47,7 @@
  */
 import { readFileSync, existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { invocationLogOffence } from '../packages/boundary-lint/dist/index.js';
+import { deployedEntryOf, invocationLogOffence } from '../packages/boundary-lint/dist/index.js';
 
 /** Where verticals live. The template is not a workspace member, so it is named directly. */
 const ROOTS = ['demos', 'engines', 'apps'];
@@ -84,11 +85,6 @@ if (drift.length > 0) {
   process.exit(2);
 }
 
-/**
- * The entry a vertical deploys: the `runtimeNeeds.entry` it declares, which is the generated
- * `src/worker.generated.ts` for one on a generated entry (#3378), else `src/worker.ts`.
- */
-const entryOf = (pkg) => pkg.substrat?.runtimeNeeds?.entry ?? 'src/worker.ts';
 
 /** Every directory that declares a vertical slug and ships a worker entry, with that entry. */
 function verticals() {
@@ -105,7 +101,7 @@ function verticals() {
       } catch {
         continue;
       }
-      const entry = join(dir, entryOf(pkg));
+      const entry = join(dir, deployedEntryOf(dir, pkg.substrat ?? {}));
       if (pkg.substrat?.slug && existsSync(entry)) found.push({ dir, entry });
     }
   }

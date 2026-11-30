@@ -79,8 +79,9 @@ export interface EntryConfig {
   /**
    * The module exporting `mountRoutes`, the vertical's HTTP routes of its own outside its declared
    * operations (#3523). Mounted after the door and before the declared operations, and handed the
-   * door, the caller's stub and the routed node. With it the entry exports the types `Env` and
-   * `EntryRoutes`, which that module's signature is written against.
+   * door, the caller's stub, the routed node and `grantDeclaredShape` (a declared bootstrap shape,
+   * given now). With it the entry exports the types `Env` and `EntryRoutes`, which that module's
+   * signature is written against.
    */
   readonly routes?: string;
   /**
@@ -107,7 +108,8 @@ const RESERVED = new Set([
   'RouterAssertionError', 'IdentityDO', 'workerDoor', 'MODULES', 'ROLES', 'permissions', 'envSpec',
   'WORLD', 'API_DOCUMENT', 'ScopeDO', 'SweeperDO', 'Env', 'Node', 'DEV_NODE', 'OWNER_ROLE_KEY',
   'ENV_SPEC', 'OPERATIONS', 'nodeFor', 'hostFor', 'sweeper', 'door', 'stub', 'app',
-  'mountRoutes', 'EntryRoutes', 'DOOR', 'EntryDoor', 'WorkerDoorDeps', 'configureHost',
+  'mountRoutes', 'EntryRoutes', 'DOOR', 'EntryDoor', 'WorkerDoorDeps', 'grantDeclaredShape', 'DECLARED',
+  'EntityRef', 'PrincipalId', 'PermissionsInput', 'substratError', 'configureHost',
 ]);
 
 const IDENTIFIER = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
@@ -162,7 +164,20 @@ export function renderEntry(config: EntryConfig): string {
   line("import { Hono } from 'hono';");
   line("import type { Context } from 'hono';");
   line("import { HTTPException } from 'hono/http-exception';");
-  line("import { scopeId, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';");
+  if (config.routes !== undefined) {
+    line('import {');
+    line('  scopeId,');
+    line('  substratError,');
+    line('  tenantId,');
+    line('  type EntityRef,');
+    line('  type PermissionsInput,');
+    line('  type PrincipalId,');
+    line('  type ScopeId,');
+    line('  type TenantId,');
+    line("} from '@substrat-run/contracts';");
+  } else {
+    line("import { scopeId, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';");
+  };
   line('import {');
   line('  CloudflareScopeHost,');
   line('  defineScopeDO,');
@@ -237,6 +252,8 @@ export function renderEntry(config: EntryConfig): string {
     line('  readonly stub: typeof stub;');
     line('  /** The routed (tenant, scope), from the router\'s verified assertion. */');
     line('  readonly nodeFor: typeof nodeFor;');
+    line('  /** Give a person the bootstrap shape the provision module declares on a record, now rather than never. */');
+    line('  readonly grantDeclaredShape: typeof grantDeclaredShape;');
     line('}');
     line();
   }
@@ -267,7 +284,8 @@ export function renderEntry(config: EntryConfig): string {
   line("  throw new HTTPException(503, { message: 'no scope was asserted for this request (missing router assertion)' });");
   line('}');
   line();
-  line('function hostFor(env: Env): CloudflareScopeHost {');
+  line('/** The host every route, the sweeper and the platform surface build. Exported for a workerd suite. */');
+  line('export function hostFor(env: Env): CloudflareScopeHost {');
   line('  const host = new CloudflareScopeHost({ scope: env.SCOPE, attachmentExtractors: defaultAttachmentExtractors(), permissions });');
   line('  for (const m of MODULES) host.registerModule(m);');
   if (config.host !== undefined) line('  configureHost(host);');
@@ -295,6 +313,25 @@ export function renderEntry(config: EntryConfig): string {
   line('  return door.scope(c, { ...kickFlags((name, value) => c.header(name, value)) });');
   line('}');
   line();
+  if (config.routes !== undefined) {
+    line('/** The provision module\'s declaration, read as the type every vertical\'s satisfies. */');
+    line('const DECLARED: PermissionsInput = permissions;');
+    line();
+    line('/**');
+    line(' * Give `principal` the shape the provision module declares `bootstrap` with a table holder on');
+    line(' * `entity`\'s type (#2071), for a record a route has just linked to them. The platform\'s reconcile');
+    line(' * tops a holder up but gives the shape to nobody who does not hold it yet, so without this a');
+    line(' * person linked after the shape was first reconciled would never hold it. Only that declared');
+    line(' * shape, only on that type, and only for a signed-in caller: a route gives nothing else this way.');
+    line(' */');
+    line('async function grantDeclaredShape(c: Context<{ Bindings: Env }>, entity: EntityRef, principal: PrincipalId): Promise<void> {');
+    line('  await door.scope(c);');
+    line("  const shape = (DECLARED.entityGrants ?? []).find((s) => s.bootstrap && typeof s.holder === 'object' && s.entityType === entity.entityType);");
+    line("  if (!shape) throw substratError('forbidden', `no bootstrap shape with a table holder is declared for '${entity.entityType}'`);");
+    line('  await hostFor(c.env).grantEntityShapeLocal(nodeFor(c.req.raw, c.env).scopeId, principal, entity, shape.permissions);');
+    line('}');
+    line();
+  }
   line('const app = new Hono<{ Bindings: Env }>();');
   line();
   line('// FIRST: Hono composes in registration order, so a route above this line would go unlogged.');
@@ -311,7 +348,7 @@ export function renderEntry(config: EntryConfig): string {
   line('app.onError((err, c) => problemResponse(c, err));');
   if (config.routes !== undefined) {
     line('// The vertical\'s own routes: behind the door, ahead of the declared operations and the catch-alls.');
-    line('mountRoutes(app, { door, stub, nodeFor });');
+    line('mountRoutes(app, { door, stub, nodeFor, grantDeclaredShape });');
   }
   const bag = names.length === 1 ? names[0] : `{ ${names.map((n) => `...${n}`).join(', ')} }`;
   const docs = config.document !== undefined ? ', { docs: { document: API_DOCUMENT } }' : '';

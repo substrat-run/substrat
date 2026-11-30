@@ -5,6 +5,7 @@
     "rootDir": "."
   },
   "include": ["src", "test", "vitest.config.ts", "vitest.workers.config.ts"],
-  // test/workerd runs inside workerd, not node — its own project (tsconfig.workerd-test.json).
-  "exclude": ["src/worker.ts", "src/assets.ts", "src/assets.generated.ts", "test/workerd"]
+  // test/workerd runs inside workerd, not node — its own project (tsconfig.workerd-test.json). The
+  // generated entry and the modules it imports that are typed against it compile with the worker.
+  "exclude": ["src/worker.generated.ts", "src/routes.ts", "src/door.ts", "src/host.ts", "test/workerd"]
 }

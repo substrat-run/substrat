@@ -193,7 +193,7 @@ app.get('/api/me', async (c) => {
 });
 
 /**
- * Mirror of the worker's `grantEmployeeSelf` (see worker.ts) on the SQLite dev host: when an
+ * Mirror of the deployed routes' `grantDeclaredShape` call (see routes.ts) on the SQLite dev host: when an
  * employee is created with a login attached, issue that principal the self-service grants
  * narrowed to their own record via the audited `host.admin.grantEntityShape` (#2071). Keeps `pnpm … dev` behaving
  * like the deployed worker — an employee you register can actually report time.

@@ -1533,13 +1533,18 @@ describe('R10 — the deployed worker mounts invocationLog first (#1746)', () =>
     expect(vs).toEqual([]);
   });
 
-  it('reads the entry runtimeNeeds declares, such as a generated one, in place of src/worker.ts', () => {
+  it.each([
+    ['runtimeNeeds declares', { runtimeNeeds: { entry: 'src/worker.generated.ts' } }, {}],
+    // #3524: what `substrat push` deploys when there is no runtimeNeeds; a commented line is no `main`.
+    ['an authored wrangler.jsonc names', {}, { 'wrangler.jsonc': '{\n  // "main": "src/worker.ts",\n  "main": "src/worker.generated.ts"\n}\n' }],
+  ])('reads the entry %s, such as a generated one, in place of src/worker.ts', (_case, substrat, extra) => {
     const vs = r10(
       lint(
         project({
-          'package.json': JSON.stringify({ name: 'acme-widgets', substrat: { slug: 'acme/widgets', runtimeNeeds: { entry: 'src/worker.generated.ts' } } }),
+          'package.json': JSON.stringify({ name: 'acme-widgets', substrat: { slug: 'acme/widgets', ...substrat } }),
           'src/module.ts': 'export const mod = {};\n',
           'src/worker.generated.ts': "const app = new Hono();\napp.get('/x', h);\n",
+          ...extra,
         }),
       ),
     );

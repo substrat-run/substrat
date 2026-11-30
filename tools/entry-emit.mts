@@ -42,6 +42,7 @@ import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from '
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { EntryEmitError, renderEntry, type EntryOperationsImport } from '../packages/model-emit/src/emit-entry.js';
+import { deployedEntryOf } from '../packages/boundary-lint/dist/index.js';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const check = process.argv.includes('--check');
@@ -133,8 +134,13 @@ for (const { rel, dir, pkg, decl } of opted) {
   }
   // The emitted file is only the entry if the push deploys it: a second, hand-written entry
   // beside it would be what runs, and the generated one a reviewed file nobody executes.
-  if (s.runtimeNeeds?.entry !== out) {
-    cannot(`${rel}: substrat.runtimeNeeds.entry is ${s.runtimeNeeds?.entry ?? 'unset'}, not ${out}.\n  Remedy: point runtimeNeeds.entry at the emitted file.`);
+  // What `substrat push` deploys: `runtimeNeeds.entry`, else an authored wrangler.jsonc's `main`.
+  const deployed = deployedEntryOf(dir, s);
+  if (deployed !== out) {
+    cannot(
+      `${rel}: the entry substrat push deploys is ${deployed}, not ${out}.\n` +
+        '  Remedy: point substrat.runtimeNeeds.entry (or, with no runtimeNeeds, wrangler.jsonc\'s main) at the emitted file.',
+    );
   }
   if (existsSync(join(dir, 'src', 'worker.ts'))) {
     cannot(`${rel}: has both src/worker.ts and an emitted entry.\n  Remedy: delete src/worker.ts; one entry is the vertical's, and it is the generated one.`);

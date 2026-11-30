@@ -2076,10 +2076,33 @@ function deployedAppFiles(entry: string): string[] {
 }
 
 /**
- * A package is a deployable vertical when its entry sits beside a `substrat.slug`: the
- * `runtimeNeeds.entry` it declares (a generated `src/worker.generated.ts`, #3378), else
- * `src/worker.ts`. An entry outside the package is not read.
+ * The `main` a vertical's authored `wrangler.jsonc` names, which is what `substrat push` deploys
+ * when it declares no `runtimeNeeds` (#3524: meridian keeps its authored config and points it at a
+ * generated entry). Read off a line of its own, so a commented-out `main` is not taken for one.
  */
+function wranglerMain(dir: string): unknown {
+  let text: string;
+  try {
+    text = readFileSync(join(dir, 'wrangler.jsonc'), 'utf8');
+  } catch {
+    return undefined;
+  }
+  return /^\s*"main"\s*:\s*"([^"]+)"/m.exec(text)?.[1];
+}
+
+/**
+ * The entry `substrat push` deploys for the vertical at `dir`, relative to it: the
+ * `runtimeNeeds.entry` it declares (a generated `src/worker.generated.ts`, #3378), else its
+ * authored `wrangler.jsonc`'s `main`, else `src/worker.ts`. A path that leaves the package is
+ * not one, and answers `src/worker.ts`. The gates that judge a deployed entry read it here
+ * (R10, `lint:invocation-log`, `lint:schedule-sweeper`), so they judge the file that ships.
+ */
+export function deployedEntryOf(dir: string, substrat: { runtimeNeeds?: { entry?: unknown } }): string {
+  const declared = substrat.runtimeNeeds ? substrat.runtimeNeeds.entry : wranglerMain(dir);
+  return typeof declared === 'string' && !declared.startsWith('/') && !declared.split('/').includes('..') ? declared : 'src/worker.ts';
+}
+
+/** A package is a deployable vertical when the entry it deploys sits beside a `substrat.slug`. */
 function deployableEntry(srcDir: string): string | null {
   let pkg: { substrat?: { slug?: unknown; runtimeNeeds?: { entry?: unknown } } };
   try {
@@ -2088,9 +2111,7 @@ function deployableEntry(srcDir: string): string | null {
     return null;
   }
   if (typeof pkg.substrat?.slug !== 'string') return null;
-  const declared = pkg.substrat.runtimeNeeds?.entry;
-  const rel = typeof declared === 'string' && !declared.startsWith('/') && !declared.split('/').includes('..') ? declared : 'src/worker.ts';
-  const entry = join(srcDir, '..', rel);
+  const entry = join(srcDir, '..', deployedEntryOf(join(srcDir, '..'), pkg.substrat));
   return existsSync(entry) ? entry : null;
 }
 
