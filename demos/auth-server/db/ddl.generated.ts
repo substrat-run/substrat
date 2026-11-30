@@ -354,6 +354,24 @@ export const SCHEMA_STATEMENTS: string[] = [
     app_tenant_id TEXT NOT NULL,
     client_id TEXT NOT NULL UNIQUE REFERENCES oauth_client(client_id) ON DELETE CASCADE,
     created_at INTEGER NOT NULL DEFAULT (cast(unixepoch('subsecond') * 1000 as integer)))`,
+  // What this issuer asks of the platform, by writing (#3374 decision (e), `src/platform-requests.ts`):
+  // the issuer's own intent journal, which the platform's drain reads over `/internal/platform-requests`
+  // and settles, as it does a kernel scope's `_substrat_platform_requests`. Same columns and
+  // the same ISO 8601 times, because the wire is that table's. Written only by the issuer's
+  // own code; settled only by the drain.
+  `CREATE TABLE IF NOT EXISTS platform_request (
+    id TEXT PRIMARY KEY NOT NULL,
+    kind TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    attempts INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT,
+    last_failure TEXT,
+    result TEXT,
+    requested_at TEXT NOT NULL,
+    settled_at TEXT)`,
+  // The drain's read (pending, oldest first) and the settled-row prune (oldest settled first).
+  `CREATE INDEX IF NOT EXISTS platform_request_status_idx ON platform_request (status, requested_at)`,
   // What has expired, found by its expiry (K-71, `src/expiry-prune.ts`): the prune walks
   // each of these in bounded batches oldest first, and reads one `min` from each to arm its
   // alarm. The verification one also turns Better Auth's own delete-every-expired-row, which

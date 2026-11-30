@@ -24,7 +24,7 @@ import { createReviewApi, REVIEW_ENTITLEMENT } from './reviews.js';
 import { ReviewJobDO, REVIEW_SENTINEL_SCOPE, reviewConfig, spendDeps, spendReadsFor } from './review-job.js';
 import { reviewSpend } from './review-spend.js';
 import { ObservabilityCacheDO, durableCubeStore } from './obs-cache-do.js';
-import { checkRelayCaller, scopeNamedBy, type RelayCallerEnv, type RelayScopeLookup } from './relay-caller.js';
+import { checkRelayCaller, relayCallerOf, scopeNamedBy, type RelayCallerEnv, type RelayScopeLookup } from './relay-caller.js';
 import { connectRequestResponse } from './connect-request-page.js';
 import { sendAsTenant, TenantMailRefusal } from './tenant-mail.js';
 import {
@@ -4318,18 +4318,25 @@ export default {
 
     // The social relay's self-heal (#1544): an Auth Server install asks for ITS OWN client at
     // the platform's social relay to be reconciled, when its Connections page finds none held
-    // or a provider missing, or its operator presses "Set up". Gated like every relay here — the
-    // platform credential, then the caller (`checkRelayCaller`), which a proven call must be for
-    // its own scope — and refused for any scope that is not an Auth Server install. The same
-    // reconcile the hostname trigger runs, except that it never rotates the secret of an install
-    // that says it holds a client (`selfReconcileSocialRelay`). Answers the outcome; a relay or
-    // delivery failure is a 502 naming the half that failed.
+    // or a provider missing, or its operator presses "Set up". Gated by the caller
+    // (`checkRelayCaller`), which a proven call must be for its own scope, and refused for any
+    // scope that is not an Auth Server install. The same reconcile the hostname trigger runs,
+    // except that it never rotates the secret of an install that says it holds a client
+    // (`selfReconcileSocialRelay`). Answers the outcome; a relay or delivery failure is a 502
+    // naming the half that failed.
+    //
+    // #3374 (d)(2): a call the egress worker proved needs no credential — the proof is the
+    // dispatch, which the deployment does not hold — and an install built since sends none. A
+    // call with no proven caller still needs the shared credential, which an install built before
+    // presents; that half goes with step 7 of K-58's rollout.
     app.post(SOCIAL_RELAY_SELF_PATH, async (c) => {
-      try {
-        assertPlatformCall(c.req.raw.headers, { expectedSecret: c.env.PLATFORM_SECRET });
-      } catch (e) {
-        if (e instanceof PlatformCallError) return refuse('forbidden', e.message);
-        throw e;
+      if (!relayCallerOf(c.req.raw)) {
+        try {
+          assertPlatformCall(c.req.raw.headers, { expectedSecret: c.env.PLATFORM_SECRET });
+        } catch (e) {
+          if (e instanceof PlatformCallError) return refuse('forbidden', e.message);
+          throw e;
+        }
       }
       const body: unknown = await c.req.json().catch(() => ({}));
       const caller = await checkRelayCaller(c.req.raw, c.env, scopeNamedBy(body), relayScopeLookup(c.env));

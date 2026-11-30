@@ -19,7 +19,8 @@
  * (#590 — backed-up reap, wipe, and data-carrying rebind), `/internal/preview-client`
  * mints and deletes a preview's own client (#1704), and `/internal/machine-client` ensures
  * and removes an app's machine client (#3134), and `/internal/managed-client` ensures and
- * removes a managed tenant's sign-in client (#3261);
+ * removes a managed tenant's sign-in client (#3261), and `/internal/platform-requests` (list,
+ * history, settle) is the platform's drain over the issuer's intent journal (#3374);
  * every OTHER `/internal/*` path answers a JSON 501 — NEVER the SPA fallback. (A platform
  * call once fell through to the SPA catch-all, returned 200 text/html, and surfaced as
  * "Provisioning failed — internal error" in the dashboard. The fallback route and its
@@ -40,6 +41,10 @@ import {
   managedClientEnsure,
   managedClientRemove,
   PLACES_DISCOVERY_PATH,
+  platformRequestFailure,
+  platformRequestFilter,
+  platformRequestId,
+  platformRequestStatus,
   PREVIEW_CLIENT_PATH,
   previewClientCheck,
   previewClientMint,
@@ -80,7 +85,7 @@ export interface Env {
   PLATFORM_SECRET?: string;
   /** The id of the version being served, injected by the platform (`src/log.ts`). */
   SUBSTRAT_VERSION_ID?: string;
-  /** The control plane, which platform sign-in's self-heal asks (#1544). Unset standalone. */
+  /** The control plane, which platform sign-in's self-heal asks (#1544), with no credential. Unset standalone. */
   CONTROL_PLANE_URL?: string;
 }
 
@@ -197,13 +202,13 @@ app.post('/api/setup', async (c) => {
  * Platform sign-in's self-heal (#1544, `src/social-relay-self.ts`): this install asking the
  * platform to register it at the social relay. Made HERE, on the worker's request path, and never
  * from inside the issuer DO: the platform proves which install is calling only for a worker's own
- * subrequests. Absent without the platform credential and the control plane's URL — standalone.
+ * subrequests, and that proof is all it is asked with — no credential (#3374 (d)(2)). Absent
+ * without the control plane's URL — standalone.
  */
 function healTransport(env: Env): HealTransport | undefined {
-  if (!env.PLATFORM_SECRET || !env.CONTROL_PLANE_URL) return undefined;
+  if (!env.CONTROL_PLANE_URL) return undefined;
   return {
     controlPlaneUrl: env.CONTROL_PLANE_URL,
-    platformSecret: env.PLATFORM_SECRET,
     fetch: (input, init) => globalThis.fetch(input, init),
   };
 }
@@ -640,6 +645,64 @@ app.delete(MANAGED_CLIENT_PATH, async (c) => {
  * text/html, which the platform's JSON parse turns into an unrecognized throw and the
  * dashboard renders as "internal error" (the 2026-07-25 provisioning incident).
  */
+/**
+ * The platform's drain over this issuer's intent journal (#3374, decision (e),
+ * `src/platform-requests.ts`): the same three routes vertical-host answers for a kernel scope,
+ * on the same wire, so the control plane drains an issuer exactly as it drains any app. The
+ * pending read, the journal and the settle. Gated by the platform check every route here runs; the DO
+ * is addressed by the scope the platform names, and refuses one that is not the instance it
+ * recorded (404), so the gate never reaches another issuer's journal.
+ *
+ * The settle's outcome `event` is accepted and dropped: a kernel scope writes it to its outbox,
+ * and this issuer has neither an outbox nor a consumer for it. `route-due` and `retry` stay at the
+ * catch-all's 501 — the drain reads a 501 from the first as "nothing to route", and the second
+ * re-drives connector intents, which an issuer never writes.
+ */
+const platformRequestsQuery = z.object({ tenantId, scopeId });
+const platformRequestSettleBody = z.object({
+  tenantId,
+  scopeId,
+  id: platformRequestId,
+  status: platformRequestStatus,
+  result: z.unknown().optional(),
+  lastError: z.string().nullable().optional(),
+  failure: platformRequestFailure.nullable().optional(),
+  event: z.unknown().optional(),
+});
+const notThisIssuer = (c: Context<{ Bindings: Env }>, scope: string) =>
+  refuseStatus(c, 404, `scope ${scope} is not the instance this issuer recorded`);
+
+app.get('/internal/platform-requests', async (c) => {
+  assertPlatform(c.env, c.req.raw);
+  const q = platformRequestsQuery.parse({ tenantId: c.req.query('tenantId'), scopeId: c.req.query('scopeId') });
+  const rows = await stubFor(c.env, q.scopeId).listPlatformRequests(q.tenantId, q.scopeId);
+  return rows === null ? notThisIssuer(c, q.scopeId) : c.json(rows);
+});
+
+app.get('/internal/platform-requests/history', async (c) => {
+  assertPlatform(c.env, c.req.raw);
+  const q = platformRequestsQuery.parse({ tenantId: c.req.query('tenantId'), scopeId: c.req.query('scopeId') });
+  const filter = platformRequestFilter.parse({
+    kind: c.req.query('kind'),
+    status: c.req.query('status'),
+    limit: c.req.query('limit') ? Number(c.req.query('limit')) : undefined,
+  });
+  const rows = await stubFor(c.env, q.scopeId).listPlatformRequestHistory(q.tenantId, q.scopeId, filter);
+  return rows === null ? notThisIssuer(c, q.scopeId) : c.json(rows);
+});
+
+app.post('/internal/platform-requests/settle', async (c) => {
+  assertPlatform(c.env, c.req.raw);
+  const body = platformRequestSettleBody.parse(await c.req.json());
+  const moved = await stubFor(c.env, body.scopeId).settlePlatformRequest(body.tenantId, body.scopeId, body.id, {
+    status: body.status,
+    result: body.result,
+    lastError: body.lastError ?? null,
+    failure: body.failure ?? null,
+  });
+  return moved === null ? notThisIssuer(c, body.scopeId) : c.json({ ok: true });
+});
+
 app.all('/internal/*', (c) =>
   refuseStatus(c, 501, `auth-server does not implement ${c.req.method} ${new URL(c.req.url).pathname}`),
 );

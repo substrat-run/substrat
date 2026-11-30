@@ -308,6 +308,30 @@ request: it answers `deferred` while the request is fresh, and settles it `faile
 with `expected` set on the outcome so the give-up files no ops-failure row. An abandoned request holds
 its pending slot until the first drain after it expires.
 
+### 3e. An app with no kernel scope host keeps its own journal (#3374, decision (e))
+
+The drain reads a scope through its deployment's `/internal/platform-requests` routes (the pending
+read, the journal, the settle), never through the kernel directly. So an app that runs no kernel
+scope host can ask by writing too, by answering those three routes over a table of its own with the
+kernel table's columns and rules. The Auth Server is the one that does (`demos/auth-server/src/platform-requests.ts`):
+
+- **What it writes.** Each mail a hosted issuer sends (a reset, a verification, an invitation, a
+  sign-in code) is a `send-email` row with `clearOnSettle`, sent by the ordinary `send-email` handler
+  above. A standalone issuer, which the platform never provisioned, still sends through its own
+  `EMAIL` binding.
+- **The same rules.** Pending oldest first, a settle that is a compare-and-set on `pending` counting
+  one attempt, and the kernel's `clearedEmailPayload` run by the settle that ends a send. The outcome
+  event the drain hands a settle is dropped: the issuer has no outbox and no consumer for it, and the
+  outcome stays on the row, as with a vertical-host too old to know the field.
+- **Its own bounds.** It refuses at 256 pending rather than the kernel's 32, because an issuer's mail
+  comes from many people at once, and a refused send fails the request as a refused relay call did.
+  Settled rows are pruned after 30 days on the next write, and a person's erasure deletes every row
+  addressed to them.
+- **The kick.** The issuer object flags its response with `x-substrat-platform-request` when the
+  request wrote a row, so the router asks for a drain as it does for a kernel scope. A row written
+  outside a router-served request (the bootstrap administrator's verification mail, at provision)
+  waits for the pass.
+
 ### 4. The router kick
 
 The router recognises a generic response header ("this scope has a pending platform request") and

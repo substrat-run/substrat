@@ -54,6 +54,8 @@ export const REDACTED_COLUMNS: Readonly<Record<string, readonly string[]>> = {
   // the Data tab is a convenience read.
   identity_provider: ['client_secret'],
   config: ['value'],
+  // A pending send carries the reset link or code it mails until it settles (#3374, #3568).
+  platform_request: ['payload'],
   // `sign_in_attempt` (`src/sign-in-log.ts`) is deliberately ABSENT, and the absence is the
   // design rather than an omission: nothing in that table is a credential, because the writer
   // keeps the authorization URL's path and never its query — where the PKCE challenge, the

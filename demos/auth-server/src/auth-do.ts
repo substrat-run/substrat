@@ -4,6 +4,7 @@ import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { Hono } from 'hono';
 import { compactVerify, createLocalJWKSet, type JSONWebKeySet } from 'jose';
 import {
+  PLATFORM_REQUEST_HEADER,
   TOKEN_EXCHANGE_GRANT_TYPE,
   resolveScopedEnvSpec,
   type ScopeDumpTable,
@@ -38,7 +39,9 @@ import {
   type BankIdTransportKind,
 } from './bankid.js';
 import { hopBankIdTransport } from './bankid-transport-hop.js';
-import { PlatformRelayEmailTransport } from '@substrat-run/adapter-email';
+import type { EmailTransport } from '@substrat-run/adapter-email';
+import { IntentEmailTransport } from './email-intent.js';
+import { pendingPlatformRequests, platformRequestHistory, settlePlatformRequest, type IssuerSettle } from './platform-requests.js';
 import { transportFor, senderFor, emailBrandOf } from './email.js';
 import { ISSUER_LOCALE, issuerLocale } from './locale-wire.js';
 import { AUTH_SERVER_ENV } from './manifest.js';
@@ -114,7 +117,7 @@ export interface AuthServerDoEnv {
   SUBSTRAT_VERSION_ID?: string;
   /** The Cloudflare Email Service `send_email` binding (password-reset / verification mail).
    *  Present only in a STANDALONE deploy; a hosted dispatch instance has no such binding and
-   *  sends through the platform relay below instead. */
+   *  writes its mail as an intent the platform drains instead (`email-intent.ts`). */
   EMAIL?: import('@substrat-run/adapter-email').SendEmailBinding;
   /** The sender address; its domain must be onboarded for sending. */
   EMAIL_FROM?: string;
@@ -130,9 +133,9 @@ export interface AuthServerDoEnv {
   TWILIO_ACCOUNT_SID?: string;
   TWILIO_AUTH_TOKEN?: string;
   TWILIO_VERIFY_SERVICE_SID?: string;
-  /** Injected into every dispatch script by the WfP uploader (#303, hosted mode): the shared
-   *  platform secret this instance presents to the email relay, and the control plane's origin
-   *  it POSTs to. Absent in a standalone deploy — there the `EMAIL` binding sends directly. */
+  /** Injected into every dispatch script by the WfP uploader (#303, hosted mode). The issuer
+   *  object presents neither to anybody (#3374): its mail is an intent, and platform sign-in's
+   *  self-heal is asked from the worker. `CONTROL_PLANE_URL` only says the feature exists here. */
   PLATFORM_SECRET?: string;
   CONTROL_PLANE_URL?: string;
   /** A Cloudflare mTLS-certificate binding (`mtls_certificates` in wrangler.jsonc) holding the
@@ -218,7 +221,7 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
    *  request's own origin unless PUBLIC_ORIGIN pins it — per-hostname derivation keeps
    *  discovery self-consistent on every hostname bound to this scope (OIDC requires the
    *  advertised `issuer` to match the URL discovery was fetched from). */
-  private auth(origin: string, overrides?: { allowSignup?: boolean }) {
+  private auth(origin: string, overrides?: { allowSignup?: boolean }, transport: EmailTransport = this.transport()) {
     const cfg = this.effectiveCfg();
     const providers = readProviders(this.ctx.storage.sql);
     const baseURL = cfg.PUBLIC_ORIGIN ?? origin;
@@ -234,7 +237,7 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
       trustedOrigins: [...new Set([baseURL, origin])],
       // EMAIL is a Cloudflare binding (infra, not a declared string key), so it's read from
       // env directly; the sender address is the manifest-declared EMAIL_FROM.
-      transport: this.transport(),
+      transport,
       sender: senderFor(cfg.EMAIL_FROM, cfg.EMAIL_FROM_NAME),
       defaultLocale: issuerLocale(cfg[ISSUER_LOCALE]),
       emailBrand: emailBrandOf(issuerTheme(cfg[ISSUER_THEME])),
@@ -347,33 +350,63 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
   }
 
   /**
-   * Choose how this issuer sends mail (#303). HOSTED — a dispatch instance with the platform
-   * secret, the control-plane URL, and a recorded `(tenant, scope)` — sends through the
-   * `PlatformRelayEmailTransport`: it holds no `send_email` binding (the §4 sandbox refuses one),
-   * so the platform sends on its behalf, gated by the `emailSender` grant. STANDALONE — its own
-   * worker with an `EMAIL` binding — sends directly. Missing either way ⇒ the drop-mock, so a
-   * reset never crashes; the link is still observable in `wrangler tail` / the dev terminal.
+   * Choose how this issuer sends mail (#303, #3374). HOSTED — an instance the platform
+   * provisioned, so it has a recorded `(tenant, scope)` — writes each mail as a `send-email`
+   * intent in its own journal (`email-intent.ts`), and the platform's drain sends it, gated by
+   * the `emailSender` grant as the relay was. It holds no `send_email` binding (the §4 sandbox
+   * refuses one) and presents no credential to anybody. STANDALONE — its own worker with an
+   * `EMAIL` binding — sends directly. Neither ⇒ the drop-mock, so a reset never crashes; the link
+   * is still observable in `wrangler tail` / the dev terminal.
+   *
+   * A new transport per call: `fetch` asks the one its request used whether it wrote.
    */
-  private transport() {
-    const meta = this.instanceMeta();
-    if (this.env.PLATFORM_SECRET && this.env.CONTROL_PLANE_URL && meta) {
-      return new PlatformRelayEmailTransport({
-        controlPlaneUrl: this.env.CONTROL_PLANE_URL,
-        platformSecret: this.env.PLATFORM_SECRET,
-        tenantId: meta.tenantId,
-        scopeId: meta.scopeId,
-      });
-    }
+  private transport(): EmailTransport {
+    if (this.instanceMeta()) return new IntentEmailTransport({ sql: this.ctx.storage.sql });
     return transportFor(this.env);
   }
 
   /**
    * Platform sign-in's self-heal (#1544): the instance this issuer can ask the platform for,
-   * which needs the platform credential, the control plane's URL and a provisioned instance —
-   * the same three the mail relay above needs. Undefined standalone, where the feature is absent.
+   * which needs the control plane's URL and a provisioned instance. The worker makes the call
+   * and the platform knows the caller from the dispatch (#3374 (d)(2)), so no credential is
+   * needed. Undefined standalone, where the feature is absent.
    */
   private socialRelayInstance(): InstanceMeta | undefined {
-    return this.env.PLATFORM_SECRET && this.env.CONTROL_PLANE_URL ? this.instanceMeta() : undefined;
+    return this.env.CONTROL_PLANE_URL ? this.instanceMeta() : undefined;
+  }
+
+  /**
+   * The platform's drain over this issuer's intent journal (#3374, `platform-requests.ts`), for
+   * the worker's `/internal/platform-requests` routes. Each holds the call to the instance the
+   * platform provisioned here: a `(tenant, scope)` that is not this issuer's is `null`, which the
+   * route answers as not found. An instance never provisioned has written nothing: an empty list.
+   */
+  private ownsScope(tenantId: string, scopeId: string): boolean | null {
+    const meta = this.instanceMeta();
+    if (!meta) return null;
+    return meta.tenantId === tenantId && meta.scopeId === scopeId;
+  }
+
+  async listPlatformRequests(tenantId: string, scopeId: string): Promise<unknown[] | null> {
+    const owns = this.ownsScope(tenantId, scopeId);
+    if (owns === false) return null;
+    return owns === null ? [] : pendingPlatformRequests(this.ctx.storage.sql);
+  }
+
+  async listPlatformRequestHistory(
+    tenantId: string,
+    scopeId: string,
+    filter: { kind?: string; status?: 'pending' | 'done' | 'failed'; limit?: number },
+  ): Promise<unknown[] | null> {
+    const owns = this.ownsScope(tenantId, scopeId);
+    if (owns === false) return null;
+    return owns === null ? [] : platformRequestHistory(this.ctx.storage.sql, filter);
+  }
+
+  /** `null` when the scope is not this issuer's; else whether a row moved (a repeat moves none). */
+  async settlePlatformRequest(tenantId: string, scopeId: string, id: string, outcome: IssuerSettle): Promise<boolean | null> {
+    if (this.ownsScope(tenantId, scopeId) !== true) return null;
+    return this.ctx.storage.transactionSync(() => settlePlatformRequest(this.ctx.storage.sql, id, outcome, new Date()));
   }
 
   async claimSocialRelayHeal(): Promise<HealClaim | null> {
@@ -828,10 +861,25 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
    * token, jwks, userinfo), and Better Auth's own admin API.
    */
   override async fetch(request: Request): Promise<Response> {
+    // One mail transport for the whole request, so it can say afterwards whether it wrote.
+    const transport = this.transport();
+    const response = await this.serve(request, transport);
+    if (!(transport instanceof IntentEmailTransport) || !transport.written) return response;
+    // #3374: this request wrote mail for the platform to send. The response asks the router for a
+    // drain of this scope now (`PLATFORM_REQUEST_HEADER`, as a kernel scope's response does); the
+    // router strips the flag before the browser sees it. Lost, the pass sends it within 15 minutes.
+    const scope = this.instanceMeta()?.scopeId ?? '1';
+    // Re-made, because a response another handler built may have headers that cannot be changed.
+    const flagged = new Response(response.body, response);
+    flagged.headers.set(PLATFORM_REQUEST_HEADER, scope);
+    return flagged;
+  }
+
+  private async serve(request: Request, transport: EmailTransport): Promise<Response> {
     // Never in the way of the request it rides on: a failed arm is retried by the next one.
     await this.armPrune(Date.now()).catch((error: unknown) => log.error('expired-row prune: arming failed', { error }));
     const url = new URL(request.url);
-    const auth = this.auth(url.origin);
+    const auth = this.auth(url.origin, undefined, transport);
     const session = (headers: Headers): Promise<SessionSubject | null> =>
       auth.api.getSession({ headers }).then((s) => {
         const u = s?.user as { id: string; email?: string; name?: string; role?: string } | undefined;
