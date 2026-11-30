@@ -8,7 +8,10 @@ build keeps the template's previous, generic entry: `src/worker.ts`, which impor
 
 - `src/worker.ts` and `tsconfig.worker.json` are served in place of the template's by the template
   reference (`src/reference.ts`), with the `package.json` and `tsconfig.json` adjusted to name them.
-  The template's generated entry and its `src/entry-routes.ts` are hidden from a build.
+  The template's generated entry and its `src/entry-routes.ts` are hidden from a build, and so is
+  the scaffold's instruction layer (`AGENTS.md`, `CLAUDE.md`, `.substrat/`, `.claude/`, `.cursor/`,
+  `.opencode/`): it teaches the generated entry's workflow (re-emit with `substrat entry`, never
+  edit a worker), which a build does not have. A build's instructions are the builder's skills.
 - `tools/template-sync.mjs` compiles them against the template in `packages/template-check/builder`,
   so a surface change that breaks this entry is red in its own PR, as it is for the template. The
   gates that judged the template's hand-written entry judge this one too: `lint:invocation-log`,

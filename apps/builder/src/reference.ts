@@ -31,8 +31,13 @@ export const REFERENCE_DIRS = {
 export const BUILDER_PROJECT_DIR = 'apps/builder/project';
 /** Served from `BUILDER_PROJECT_DIR` in place of the template's own. */
 const FROM_BUILDER_PROJECT = new Set(['src/worker.ts', 'tsconfig.worker.json']);
-/** The template's generated entry and the routes typed against it: a build never sees them. */
-const HIDDEN = new Set(['src/worker.generated.ts', 'src/entry-routes.ts']);
+/**
+ * What a build never sees: the template's generated entry and the routes typed against it, and the
+ * scaffold's instruction layer, whose workflow (re-emit the entry with `substrat entry`, never edit
+ * a worker) is not a build's. A build's instructions are the builder's own skills.
+ */
+const HIDDEN = new Set(['src/worker.generated.ts', 'src/entry-routes.ts', 'AGENTS.md', 'CLAUDE.md']);
+const HIDDEN_DIRS = ['.substrat', '.claude', '.cursor', '.opencode'];
 
 function builderPackageJson(): string {
 	const pkg = JSON.parse(packageJson('my-app')) as {
@@ -65,7 +70,10 @@ const PROJECT_FILES: Readonly<Record<string, string>> = {
 function withProjectFiles(ws: Workspace, project: Workspace): Workspace {
 	const norm = (path: string): string => path.replace(/^\.\//, '');
 	const generated = (path: string): string | undefined => PROJECT_FILES[norm(path)];
-	const hidden = (path: string): boolean => HIDDEN.has(norm(path));
+	const hidden = (path: string): boolean => {
+		const p = norm(path).replace(/\/$/, '');
+		return HIDDEN.has(p) || HIDDEN_DIRS.some((d) => p === d || p.startsWith(`${d}/`));
+	};
 	const own = (path: string): boolean => FROM_BUILDER_PROJECT.has(norm(path));
 	return {
 		id: ws.id,
@@ -79,6 +87,7 @@ function withProjectFiles(ws: Workspace, project: Workspace): Workspace {
 		listFiles: async (path) => {
 			// `copy_reference` tells a file from a directory by whether listing it throws.
 			if (generated(path) !== undefined || own(path)) throw new Error(`${path} is a file`);
+			if (hidden(path)) throw new Error(`${path} does not exist`);
 			const dir = norm(path).replace(/\/$/, '');
 			const prefix = dir === '.' || dir === '' ? '' : `${dir}/`;
 			const entries = (await ws.listFiles(path)).filter((e) => !hidden(`${prefix}${e}`));
