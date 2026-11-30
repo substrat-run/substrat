@@ -118,8 +118,8 @@ operation goes through.
 
 ### Scope types and child scopes
 
-A vertical that declares [scope types](/concepts/tenancy) hands them to this host in
-`permissions`. A scope's type is named when it is provisioned
+A vertical that declares scope types (`scopeTypes` on `definePermissions`) hands them to this
+host in `permissions`. A scope's type is named when it is provisioned
 (`provisionScope({ …, scopeType })`), recorded in the directory and fixed for the scope's life.
 The scope then runs only its type's modules, holds only its type's roles, and answers another
 type's operation `not_found`. A host given no types has one, `home`, running everything.
