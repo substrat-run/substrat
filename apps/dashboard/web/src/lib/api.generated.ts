@@ -982,7 +982,7 @@ export interface DashboardClient {
    *
    * `GET /apps/{scopeId}/release-notice` — `dashboard/get-app-release-notice`
    */
-  getAppReleaseNotice(input: { scopeId: string }): Promise<{ running: { versionId: string; version: string; major: number | null } | null; update: { from: { versionId: string; version: string }; to: { versionId: string; version: string }; badge: "code-only" | "schema-change" } | null; newerMajor: { versionId: string; version: string; major: number | null; endsAt: string } | null }>;
+  getAppReleaseNotice(input: { scopeId: string }): Promise<{ running: { versionId: string; version: string; major: number | null } | null; update: { from: { versionId: string; version: string }; to: { versionId: string; version: string }; badge: string } | null; newerMajor: { versionId: string; version: string; major: number | null; endsAt: string } | null }>;
 
   /**
    * Schedule and freshness health for the version this app runs

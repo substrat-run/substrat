@@ -13932,11 +13932,7 @@
                               "additionalProperties": false
                             },
                             "badge": {
-                              "type": "string",
-                              "enum": [
-                                "code-only",
-                                "schema-change"
-                              ]
+                              "type": "string"
                             }
                           },
                           "required": [

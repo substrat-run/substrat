@@ -867,7 +867,8 @@ const noticeVersion = z.object({ versionId: z.string(), version: z.string() });
  */
 export const appReleaseNoticeView = z.object({
   running: noticeVersion.extend({ major: z.number().nullable() }).nullable(),
-  update: z.object({ from: noticeVersion, to: noticeVersion, badge: z.enum(['code-only', 'schema-change']) }).nullable(),
+  // The plane's badge (`code-only` / `schema-change` today), open as #2401's skew rule has it.
+  update: z.object({ from: noticeVersion, to: noticeVersion, badge: z.string() }).nullable(),
   newerMajor: noticeVersion.extend({ major: z.number().nullable(), endsAt: z.string() }).nullable(),
 });
 

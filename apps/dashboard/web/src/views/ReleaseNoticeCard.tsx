@@ -40,7 +40,7 @@ export function ReleaseNoticeCard({
           <span style={text}>→</span>
           <MonoTag>{update.to.version}</MonoTag>
           <Pill kind={update.badge === 'schema-change' ? 'warning' : 'neutral'}>
-            {update.badge === 'schema-change' ? 'schema change' : 'code only'}
+            {update.badge === 'schema-change' ? 'schema change' : update.badge === 'code-only' ? 'code only' : update.badge}
           </Pill>
           <span style={text}>
             Released by the app’s publisher{ownMajor != null ? <> within major {ownMajor}</> : null}, and already running: an app
