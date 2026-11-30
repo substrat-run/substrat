@@ -10,6 +10,7 @@ import {
   prepareMicrosoft365,
   prepareMicrosoft365Candidate,
   probeMicrosoft365Secret,
+  normalizeSiteUrl,
   sitePath,
   thumbprintS256,
   type Microsoft365Secret,
@@ -424,6 +425,26 @@ describe('what the probe says', () => {
     expect(classifyTokenError(503, {})).toMatchObject({ ok: false, refused: false });
   });
 
+  // A folder's sharing link pasted where the site's address belongs.
+  it('a stored sharing link is refused in words the owner can act on, before any request', async () => {
+    const ms = microsoft({ ...tokenOk, ...siteOk });
+    const secret = { ...(await withCert()), siteUrl: 'https://acme.sharepoint.com/:f:/s/Team/EabcDEF?e=x1' };
+    const p = await probeMicrosoft365Secret(secret, { fetch: ms.fetchImpl, now: () => NOW });
+    expect(p).toMatchObject({ ok: false, refused: true });
+    expect(p.error).toContain('sharing link');
+    expect(p.error).toContain('https://acme.sharepoint.com/sites/Team');
+    expect(ms.calls.some((c) => c.url.includes('/v1.0/sites/'))).toBe(false);
+  });
+
+  it('with no site, signing in is the whole check: mail only', async () => {
+    const { siteUrl: _none, ...mailOnly } = await withCert();
+    const ms = microsoft({ ...tokenOk });
+    const p = await probeMicrosoft365Secret(mailOnly, { fetch: ms.fetchImpl, now: () => NOW });
+    expect(p).toMatchObject({ ok: true, accountRef: null });
+    expect(p.facts).toContainEqual({ label: 'SharePoint site', value: 'none — mail only' });
+    expect(ms.calls.some((c) => c.url.includes('/v1.0/sites/'))).toBe(false);
+  });
+
   it('an incomplete credential is refused before any request', async () => {
     const ms = microsoft({});
     const p = await probeMicrosoft365Secret({ tenantId: 'x' }, { fetch: ms.fetchImpl });
@@ -827,7 +848,7 @@ describe('rotating the certificate before it lapses', () => {
 
     it('an incomplete candidate mid-rotation is not asked about, and does not throw', async () => {
       const { secret, at } = await rotating();
-      const { siteUrl: _missing, ...incomplete } = base;
+      const { tenantId: _missing, ...incomplete } = base;
       const after = await prepare(incomplete, secret, at, async () => {
         throw new Error('must not be asked');
       });
@@ -1040,6 +1061,48 @@ describe('rotating the certificate before it lapses', () => {
       expect(ms.signedWith).toEqual([await thumbprintS256(secret.nextCertificate!)]);
       expect(ms.calls.some((c) => c.url.endsWith('/sendMail'))).toBe(true);
     });
+  });
+});
+
+describe('the SharePoint site URL', () => {
+  it.each([
+    ['https://acme.sharepoint.com/sites/Team', 'https://acme.sharepoint.com/sites/Team'],
+    ['  https://acme.sharepoint.com/sites/Team/?web=1#top ', 'https://acme.sharepoint.com/sites/Team'],
+    ['https://acme.sharepoint.com/s/Team', 'https://acme.sharepoint.com/sites/Team'],
+    ['https://acme.sharepoint.com/t/Sales', 'https://acme.sharepoint.com/teams/Sales'],
+    ['https://acme.sharepoint.com', 'https://acme.sharepoint.com'],
+  ])('%s is the site %s', (given, site) => {
+    expect(normalizeSiteUrl(given)).toEqual({ ok: true, siteUrl: site });
+  });
+
+  it.each([
+    ['https://acme.sharepoint.com/:f:/s/Team/EabcDEF?e=x1', 'https://acme.sharepoint.com/sites/Team'],
+    ['https://acme.sharepoint.com/:w:/t/Sales/EabcDEF', 'https://acme.sharepoint.com/teams/Sales'],
+    ['https://acme.sharepoint.com/:x:/r/Shared%20Documents/a.xlsx', 'https://acme.sharepoint.com/sites/<site name>'],
+  ])('a sharing link %s is refused, naming %s', (given, site) => {
+    const r = normalizeSiteUrl(given);
+    expect(r.ok).toBe(false);
+    expect(!r.ok && r.error).toContain(`not the SharePoint site's address`);
+    expect(!r.ok && r.error).toContain(site);
+  });
+
+  it('refuses what is not an https URL', () => {
+    expect(normalizeSiteUrl('acme.sharepoint.com/sites/Team').ok).toBe(false);
+    expect(normalizeSiteUrl('http://acme.sharepoint.com/sites/Team').ok).toBe(false);
+  });
+
+  it('a save stores the normalized site, refuses a sharing link with a 422, and stores none when none is given', async () => {
+    const save = (siteUrl?: string) => {
+      const { siteUrl: _drop, ...rest } = base;
+      return prepareMicrosoft365Candidate(siteUrl === undefined ? rest : { ...rest, siteUrl }, undefined, { now: NOW, commonName: 'Substrat test' });
+    };
+    expect((await save('https://acme.sharepoint.com/s/Team/')).secret.siteUrl).toBe('https://acme.sharepoint.com/sites/Team');
+    await expect(save('https://acme.sharepoint.com/:f:/s/Team/EabcDEF?e=x1')).rejects.toMatchObject({
+      status: 422,
+      message: expect.stringContaining('https://acme.sharepoint.com/sites/Team'),
+    });
+    expect((await save()).secret).not.toHaveProperty('siteUrl');
+    expect((await save('  ')).secret).not.toHaveProperty('siteUrl');
   });
 });
 

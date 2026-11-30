@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { deriveExpiryWarning } from '@substrat-run/contracts';
 import type { FetchLike } from '@substrat-run/kernel';
+import { normalizeSiteUrl } from './site.js';
 import { Microsoft365CertificateRefusal, readSuppliedPair } from './supplied.js';
 import {
   certificateMatchesKey,
@@ -35,7 +36,12 @@ export const microsoft365Secret = z.object({
   clientId: z.string().trim().min(1),
   /** Comma- or whitespace-separated addresses. */
   senders: z.string().trim().min(1),
-  siteUrl: z.string().trim().url(),
+  /**
+   * The SharePoint site the channel-folder sync reads (optional — a connection that only
+   * sends mail names none). Normalized on save (`normalizeSiteUrl`); a sharing link stored before
+   * that still parses, and the probe refuses it in words the owner can act on.
+   */
+  siteUrl: z.string().trim().url().optional(),
   clientSecret: z.string().optional(),
   /**
    * When the client secret ends, as the owner read it off Entra (the secret itself carries no
@@ -183,6 +189,16 @@ export async function prepareMicrosoft365Candidate(
   },
 ): Promise<{ secret: Record<string, string>; expiresAt: string | null }> {
   const secret = { ...candidate };
+  // The site is checked before anything else: a sharing link is a 422 in words the owner can act on,
+  // never Graph's `Resource not found for the segment ':f:'` after the save.
+  if (secret.siteUrl !== undefined) {
+    if (secret.siteUrl.trim() === '') delete secret.siteUrl;
+    else {
+      const site = normalizeSiteUrl(secret.siteUrl);
+      if (!site.ok) throw new Microsoft365CertificateRefusal(site.error);
+      secret.siteUrl = site.siteUrl;
+    }
+  }
   const rotate = secret[ROTATE_FIELD] === 'yes';
   const asked = secret[SIGN_IN_FIELD];
   const ownKey = secret[OWN_KEY_FIELD] ?? '';

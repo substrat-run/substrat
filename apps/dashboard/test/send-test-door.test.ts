@@ -109,7 +109,13 @@ describe('the Send test door on a mail connection (#2343)', () => {
             }]);
           }
           if (path === `/tenants/${tenant}/connections/${connection}/senders`) return Response.json({ senders: SENDERS });
-          if (path === `/tenants/${tenant}/connections/${connection}/activity`) return Response.json({ source: 'ledger', live: false, entries: [] });
+          // As the plane answers it: Microsoft 365 registers no activity view.
+          if (path === `/tenants/${tenant}/connections/${connection}/activity`) {
+            return Response.json(
+              { type: 'about:blank', title: 'Not Implemented', status: 501, detail: "no activity view registered for provider 'microsoft365'" },
+              { status: 501, headers: { 'content-type': 'application/problem+json' } },
+            );
+          }
           if (path === '/sweep-runs') return Response.json({ entries: [], nextCursor: null });
           if (path === `/tenants/${tenant}/connections/${connection}/send-test`) {
             sends.push(JSON.parse(String(init?.body)));
@@ -140,12 +146,14 @@ describe('the Send test door on a mail connection (#2343)', () => {
     expect(sends).toEqual([{ from: 'office@acme.example', to: 'owner@example.com' }]);
   });
 
-  it('the connection’s detail hands the picker every sender address as a list, however long', async () => {
+  it('the connection’s detail hands the picker every sender address as a list, however long — with no activity view, an empty ledger', async () => {
     const res = await app.request(`/api/teams/${tenant}/apps/${appScope}/integrations/microsoft365/connections/${connection}/activity`, {
       headers: { cookie: 'sb_session=owner' },
     }, env);
     expect(res.status).toBe(200);
-    expect(((await res.json()) as { mailSenders: string[] }).mailSenders).toEqual(SENDERS);
+    const body = (await res.json()) as { mailSenders: string[]; entries: unknown[]; live: boolean };
+    expect(body.mailSenders).toEqual(SENDERS);
+    expect(body).toMatchObject({ entries: [], live: false });
   });
 
   it('a session whose address the issuer did not verify is refused, and nothing is sent', async () => {

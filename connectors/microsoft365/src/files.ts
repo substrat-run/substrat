@@ -70,6 +70,7 @@ import {
   type DriveItem,
   type GraphClient,
 } from './graph.js';
+import { normalizeSiteUrl } from './site.js';
 
 // ── the public contract ──────────────────────────────────────────────────────
 
@@ -225,10 +226,16 @@ export async function bindMicrosoft365Scope(
     );
   }
   const conn = recordedMicrosoft365(await door.open());
+  const siteUrl = conn.secret.siteUrl;
+  if (!siteUrl) {
+    throw substratError('conflict', 'this Microsoft 365 connection names no SharePoint site — add the site to the connection, then bind');
+  }
+  const site = normalizeSiteUrl(siteUrl);
+  if (!site.ok) throw substratError('conflict', site.error);
   const client = await signedInGraph(conn, options);
   let folder: DriveItem;
   try {
-    folder = await folderAtPath(client, conn.secret.siteUrl, segments);
+    folder = await folderAtPath(client, site.siteUrl, segments);
   } catch (e) {
     if (e instanceof GraphError && e.status === 404) {
       throw substratError('conflict', `no folder at '${segments.join('/')}' in the site's document library`);

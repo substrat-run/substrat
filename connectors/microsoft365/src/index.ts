@@ -64,6 +64,7 @@ import {
   type Microsoft365Secret,
 } from './credential.js';
 import { GraphError, readSite, sendMail } from './graph.js';
+import { normalizeSiteUrl } from './site.js';
 import { mailLines, mailVerifiedOf, recordMailVerified } from './mail-verified.js';
 import { certificatePem, thumbprintSha1Hex } from './x509.js';
 
@@ -85,6 +86,7 @@ export {
 export type { Microsoft365Secret, AuthMethod, SignInMethod, TokenOutcome } from './credential.js';
 export { Microsoft365CertificateRefusal, MAX_SUPPLIED_BYTES, MIN_RSA_BITS, readSuppliedPair } from './supplied.js';
 export { GraphError, MAX_ATTACHMENT_BYTES, SIMPLE_UPLOAD_MAX_BYTES, UPLOAD_CHUNK_BYTES, sitePath } from './graph.js';
+export { normalizeSiteUrl } from './site.js';
 export type { ConflictBehavior, DriveItem } from './graph.js';
 export {
   MICROSOFT365_PROVIDER,
@@ -217,9 +219,17 @@ async function probeWith(
         ]
       : []),
   ];
+  // A sharing link stored before the site was checked on save is named for what it is, before any
+  // sign-in: Graph's own answer to it (`Resource not found for the segment ':f:'`) names nothing to fix.
+  const site = secret.siteUrl === undefined ? undefined : normalizeSiteUrl(secret.siteUrl);
+  if (site && !site.ok) return probeOf({ ok: false, refused: true, error: site.error, facts });
   if (!token.ok) return probeOf({ ok: false, refused: token.refused, error: token.error, facts });
+  // No site is a connection that only sends mail. Signing in is all there is to check.
+  if (!site) {
+    return probeOf({ ok: true, facts: [...facts, { label: 'SharePoint site', value: 'none — mail only' }] });
+  }
   try {
-    const site = await readSite(graph(fetchImpl, token.accessToken, options), secret.siteUrl);
+    const site = await readSite(graph(fetchImpl, token.accessToken, options), secret.siteUrl!);
     return probeOf({
       ok: true,
       accountRef: site.id || null,
@@ -280,7 +290,8 @@ export async function microsoft365CredentialSummary(
       value: (verified ?? 'none yet — until the first send or a send test').slice(0, 200),
       masked: false,
     },
-    { key: 'siteUrl', label: 'SharePoint site', value: secret.siteUrl.slice(0, 200), masked: false },
+    // Absent on a connection that only sends mail, so a rotation's form starts empty there.
+    ...(secret.siteUrl ? [{ key: 'siteUrl', label: 'SharePoint site', value: secret.siteUrl.slice(0, 200), masked: false }] : []),
   ];
   if (authMethodOf(secret) === 'client-secret') {
     fields.push({ key: 'clientSecret', label: 'Client secret', value: mask(secret.clientSecret!), masked: true });

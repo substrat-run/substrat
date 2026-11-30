@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { isSizedByteStream, type MailSendResult, type OutboundMail, type SizedByteStream } from '@substrat-run/kernel';
 import { GRAPH_BASE } from './credential.js';
+import { normalizeSiteUrl } from './site.js';
 import { encodedPath } from './fence.js';
 import { toBase64 } from './x509.js';
 
@@ -70,7 +71,9 @@ export interface SiteInfo {
 
 /** `https://acme.sharepoint.com/sites/Team` → Graph's `sites/{host}:/sites/Team`. */
 export function sitePath(siteUrl: string): string {
-  const url = new URL(siteUrl);
+  const normalized = normalizeSiteUrl(siteUrl);
+  if (!normalized.ok) throw new Error(normalized.error);
+  const url = new URL(normalized.siteUrl);
   const path = url.pathname.replace(/\/+$/, '');
   return path ? `sites/${url.hostname}:${path}` : `sites/${url.hostname}`;
 }

@@ -3,7 +3,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { AppIntegrations, Integrations } from '../src/views/Integrations';
 import type { AppRow } from '../src/lib/api';
-import { button, buttons, choose, disabled } from './wa';
+import { button, buttons, choose, disabled, type } from './wa';
 
 /**
  * #3281: a private key read from a file is never drawn — not when it is read, and not after the
@@ -116,7 +116,10 @@ fieldsWithCertificate[0] = {
 } as (typeof fields)[number];
 
 /** The team page over one client-secret Microsoft 365 connection serving one app; records what is saved. */
-function stubTeamPlane() {
+function stubTeamPlane(
+  providerFields: unknown[] = fieldsWithCertificate,
+  stored: { key: string; label: string; value: string; masked: boolean }[] = [],
+) {
   const sent: unknown[] = [];
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const path = String(input).split('?')[0]!;
@@ -126,7 +129,7 @@ function stubTeamPlane() {
     };
     if (path === '/api/teams/team-a/integrations') {
       return Response.json({ providers: [{
-        provider: 'microsoft365', name: 'Microsoft 365', description: 'Mail', monogram: 'M3', fields: fieldsWithCertificate,
+        provider: 'microsoft365', name: 'Microsoft 365', description: 'Mail', monogram: 'M3', fields: providerFields,
         connectFlow: null, multiAccount: false, sendsMail: false,
         connections: [{ ...connection, vertical: 'acme/books', apps: [{ scopeId: 'app-a', name: 'Books' }], sweepRuns: [] }],
         connectTargets: [{ scopeId: 'app-a', name: 'Books', vertical: 'acme/books', connected: true }],
@@ -136,7 +139,7 @@ function stubTeamPlane() {
       return Response.json({
         source: 'ledger', live: false, entries: [], grants: [], intents: [], unreadableIntents: [], sweepRuns: [],
         mailSenders: [], certificate: null, connection,
-        credential: [{ key: 'clientSecret', label: 'Client secret', value: '••••••••abcd', masked: true }],
+        credential: [...stored, { key: 'clientSecret', label: 'Client secret', value: '••••••••abcd', masked: true }],
       });
     }
     if (path === '/api/teams/team-a/apps/app-a/integrations/microsoft365' && init?.method === 'POST') {
@@ -167,4 +170,36 @@ it('rotating from the team page starts on the method held and keeps a secret lef
   expect(disabled(confirm())).toBe(false);
   await act(async () => confirm().click());
   expect(sent).toEqual([expect.objectContaining({ secret: { signInWith: 'client-secret' } })]);
+});
+
+it('rotating starts from the identifiers the connection holds, so one field changes and the connection stays', async () => {
+  const sent = stubTeamPlane(
+    [
+      { key: 'tenantId', label: 'Directory (tenant) ID', secret: false },
+      { key: 'siteUrl', label: 'SharePoint site URL', secret: false, optional: true },
+      ...fieldsWithCertificate,
+    ],
+    [
+      { key: 'tenantId', label: 'Directory (tenant) ID', value: 'tenant-1', masked: false },
+      { key: 'siteUrl', label: 'SharePoint site', value: 'https://acme.sharepoint.com/:f:/s/Team/Eabc', masked: false },
+    ],
+  );
+  await act(async () => root.render(<Integrations teamId="team-a" />));
+  await act(async () => button('Manage', container)!.click());
+  await act(async () => {});
+  await act(async () => button('Rotate', container)!.click());
+  const dialog = [...container.querySelectorAll('wa-dialog')].find((d) => d.getAttribute('label') === 'Rotate Microsoft 365')!;
+  const input = (label: string) =>
+    [...dialog.querySelectorAll('wa-input')].find((i) => i.getAttribute('label')?.startsWith(label)) as HTMLElement & { value: string };
+  expect(input('Directory (tenant) ID').value).toBe('tenant-1');
+  // A masked summary value is never a starting value.
+  expect(input('Client secret').value ?? '').toBe('');
+
+  await act(async () => type(input('SharePoint site URL'), 'https://acme.sharepoint.com/sites/Team'));
+  await act(async () => buttons(dialog).find((b) => b.textContent?.trim() === 'Rotate credentials')!.click());
+  expect(sent).toEqual([
+    expect.objectContaining({
+      secret: { tenantId: 'tenant-1', siteUrl: 'https://acme.sharepoint.com/sites/Team', signInWith: 'client-secret' },
+    }),
+  ]);
 });

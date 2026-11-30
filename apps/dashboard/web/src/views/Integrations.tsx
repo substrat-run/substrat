@@ -342,8 +342,11 @@ function IntegrationDetail({
   /** The app whose vertical owns the connection — the routes are per-app by design. */
   scopeId: string;
   connection: ConnectionView;
-  /** `held`: the keys of the stored credential's summary, so the dialog starts on the method the connection holds (#3281). */
-  onRotate: (held: string[]) => void;
+  /**
+   * `held`: the keys of the stored credential's summary, so the dialog starts on the method the connection holds (#3281).
+   * `stored`: the summary's identifiers, whole, so a save that changes one field need not retype the rest.
+   */
+  onRotate: (held: string[], stored: Record<string, string>) => void;
   onClose: () => void;
 }) {
   /**
@@ -440,7 +443,7 @@ function IntegrationDetail({
             <SweepStrip runs={activity?.sweepRuns ?? []} skippedNote="nothing polls this connection" />
           </div>
           {!own && (
-            <Button variant="secondary" size="sm" onClick={() => onRotate(activity?.credential.map((f) => f.key) ?? [])}>
+            <Button variant="secondary" size="sm" onClick={() => onRotate(activity?.credential.map((f) => f.key) ?? [], storedIdentifiers(activity?.credential))}>
               Rotate
             </Button>
           )}
@@ -466,7 +469,7 @@ function IntegrationDetail({
               </div>
             </div>
             {!own && (
-              <Button variant="primary" size="sm" onClick={() => onRotate(activity?.credential.map((f) => f.key) ?? [])}>
+              <Button variant="primary" size="sm" onClick={() => onRotate(activity?.credential.map((f) => f.key) ?? [], storedIdentifiers(activity?.credential))}>
                 Re-consent
               </Button>
             )}
@@ -696,6 +699,7 @@ function ConnectDialog({
   provider,
   rotate,
   held,
+  stored,
   scopeId,
   pickTarget,
   onDone,
@@ -713,6 +717,8 @@ function ConnectDialog({
   rotate: boolean;
   /** #3281: the stored credential's summary keys, from the connection the dialog was opened on. */
   held?: string[];
+  /** The stored credential's identifiers, whole, keyed as the form's fields: what a rotation's form starts with. */
+  stored?: Record<string, string>;
   /** The fixed target app (the per-app tab). Omit to render the account-level picker. */
   scopeId?: string;
   pickTarget?: Array<{ scopeId: string; name: string; connected: boolean }>;
@@ -723,7 +729,7 @@ function ConnectDialog({
   const fleet = provider.multiAccount === true;
   const unit = fleetUnit(provider);
   const [manual, setManual] = useState(!redirect);
-  const [values, setValues] = useState<Record<string, string>>(() => initialValues(provider.fields, held));
+  const [values, setValues] = useState<Record<string, string>>(() => initialValues(provider.fields, held, rotate ? stored : undefined));
   /**
    * #3281: which file a field's value was read from, kept with the value rather than in the field:
    * switching method unmounts the field, and a remounted one that forgot would draw the key.
@@ -1044,12 +1050,30 @@ function ConnectDialog({
  * whose `heldWhen` names a key of its stored credential's summary — and otherwise on its first
  * option, so a save that corrects one field never changes how the connection signs in.
  */
-function initialValues(fields: ProviderField[], held: string[] | undefined): Record<string, string> {
+function initialValues(
+  fields: ProviderField[],
+  held: string[] | undefined,
+  stored?: Record<string, string>,
+): Record<string, string> {
   return Object.fromEntries(
     fields.flatMap((f) => {
       const choice = f.choices?.find((c) => c.heldWhen?.some((k) => held?.includes(k))) ?? f.choices?.[0];
-      return choice ? [[f.key, choice.value]] : [];
+      if (choice) return [[f.key, choice.value]];
+      // A rotation starts from what the connection holds: its identifiers, never a secret (a masked
+      // summary value is not one), so correcting one field keeps the rest as they are.
+      const kept = !f.secret && !f.toggle && !f.file ? stored?.[f.key] : undefined;
+      return kept ? [[f.key, kept]] : [];
     }),
+  );
+}
+
+/**
+ * The summary values a rotation's form may start with: unmasked, and shorter than the 200
+ * characters the connector cuts a summary value at — a cut one would save a truncated identifier.
+ */
+function storedIdentifiers(credential: ConnectionActivityView['credential'] | undefined): Record<string, string> {
+  return Object.fromEntries(
+    (credential ?? []).filter((f) => !f.masked && f.value.length < 200).map((f) => [f.key, f.value]),
   );
 }
 
@@ -1327,7 +1351,7 @@ function FleetRows({
 export function AppIntegrations({ teamId, app }: { teamId: string; app: AppRow }) {
   const [view, setView] = useState<AppIntegration[] | null>(null);
   const [err, setErr] = useState<string | null>(null);
-  const [dialog, setDialog] = useState<{ provider: AppIntegration; rotate: boolean; held?: string[] } | null>(null);
+  const [dialog, setDialog] = useState<{ provider: AppIntegration; rotate: boolean; held?: string[]; stored?: Record<string, string> } | null>(null);
   const [detail, setDetail] = useState<{ provider: AppIntegration; connection: ConnectionView } | null>(null);
   /**
    * `addressed` disconnects that one row by id (a fleet's company); otherwise the
@@ -1501,6 +1525,7 @@ export function AppIntegrations({ teamId, app }: { teamId: string; app: AppRow }
           provider={dialog.provider}
           rotate={dialog.rotate}
           held={dialog.held}
+          stored={dialog.stored}
           onDone={() => {
             setDialog(null);
             setNonce((n) => n + 1);
@@ -1515,9 +1540,9 @@ export function AppIntegrations({ teamId, app }: { teamId: string; app: AppRow }
           provider={detail.provider}
           scopeId={app.app_scope_id}
           connection={detail.connection}
-          onRotate={(held) => {
+          onRotate={(held, stored) => {
             // From a fleet row this is a re-consent for that same company.
-            setDialog({ provider: detail.provider, rotate: true, held });
+            setDialog({ provider: detail.provider, rotate: true, held, stored });
             setDetail(null);
           }}
           onClose={() => {
@@ -1564,7 +1589,7 @@ export function Integrations({ teamId }: { teamId: string }) {
    * credential's summary keys, so the dialog starts on its method and keeps what is left empty.
    * Unset for Connect, which is a new connection.
    */
-  const [rotation, setRotation] = useState<{ scopeId: string; held: string[] } | null>(null);
+  const [rotation, setRotation] = useState<{ scopeId: string; held: string[]; stored: Record<string, string> } | null>(null);
   const openConnect = (p: AccountIntegration) => {
     setRotation(null);
     setDialog(p);
@@ -1719,8 +1744,8 @@ export function Integrations({ teamId }: { teamId: string }) {
           provider={detail.provider}
           scopeId={detail.scopeId}
           connection={detail.connection}
-          onRotate={(keys) => {
-            setRotation({ scopeId: detail.scopeId, held: keys });
+          onRotate={(keys, stored) => {
+            setRotation({ scopeId: detail.scopeId, held: keys, stored });
             setDialog(detail.provider);
             setDetail(null);
           }}
@@ -1768,6 +1793,7 @@ export function Integrations({ teamId }: { teamId: string }) {
           provider={dialog}
           rotate={rotation !== null}
           held={rotation?.held}
+          stored={rotation?.stored}
           // A rotation is of the connection it was opened on; a new connection picks its app.
           {...(rotation ? { scopeId: rotation.scopeId } : { pickTarget: dialog.connectTargets })}
           onDone={() => {
