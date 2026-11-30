@@ -49,7 +49,8 @@ src/seed.ts            host, tenants, demo cast, seed world        ← harness
 src/personas.ts        the dev cast, read by the issuer and the seed ← harness
 src/routes.ts          the routes, DERIVED from the operations     ← harness
 src/server.ts          the dev entrypoint (node + persona picker)   ← harness
-src/worker.ts          the deployable Cloudflare worker             ← harness
+src/worker.generated.ts  the deployable worker, GENERATED from `substrat.entry` ← harness
+src/entry-routes.ts    the worker's routes of its own (`/api/invoke`) ← harness
 test/scenario.test.ts  the scenario — including the denials
 test/entities.test.ts  the registry, held to the tables it migrates
 test/setup.ts          the 50-byte LIKE/GLOB pattern limit, on by default (vitest setupFiles)
@@ -60,7 +61,7 @@ test/sql-limits.test.ts  proves the setupFiles wiring itself — goes red if set
 entrypoint.** `src/routes.ts` holds no table: `mountOperations` (from
 `@substrat-run/vertical-host`) derives one from the `http` each operation in
 `src/operations.ts` declares — method, path, and which input fields the path
-carries, compile-checked there — and both `server.ts` and `worker.ts` mount that
+carries, compile-checked there — and both `server.ts` and the worker mount that
 one derivation, so a route is live on both the moment it is declared. A route
 added to only one entrypoint is a surface that works in dev and 404s in production
 (or the reverse), which nothing catches until you deploy: the scenario tests call
@@ -75,18 +76,27 @@ in dev, `/api/me` in the worker).
 server's SQLite host and the worker's `ScopeDO`), and `substrat push` reads the
 permission registry from it (package.json `substrat.permissions`). Roles or
 modules defined anywhere else will run locally and silently not deploy.
-`worker.ts` **mounts** the platform's `/internal/*` management contract via
-`mountPlatformSurface` from `@substrat-run/vertical-host` (one call — the routes
-and the `{ error }` envelope are authored there, not here, so they can't drift or
-ship half-done). Sign-in is `workerDoor`, from `@substrat-run/vertical-host/worker-door`:
-the issuer the dashboard delivers, the tenant's identity directory, and the owner seat
-the first person takes. Every route gets its stub through `door.scope`, which hands an
-operation the caller's verified address as `ctx.verifiedEmail`. The first time a person
-reaches the scope, the door runs your join if you name one (`workerDoor({ join })`), then
-gives them every shape your `permissions` declare `bootstrap` with `holder: 'self'`, once.
-That is what the seed does locally, so a vertical with a join operation names it there, or a
-hosted person is never joined. There is no dev header to forget to turn off. `src/server.ts`
-is the same shape, against the local OIDC issuer `pnpm dev` starts.
+**The worker is generated, never written.** `src/worker.generated.ts` is emitted from
+`substrat.entry` in package.json (the operation bags it mounts, the owner's role, the sample
+world, files, and the module of routes of your own) by `substrat entry`, with the
+`@substrat-run/model-emit` you pin; `substrat entry --check` says whether it is current. Change
+the declaration and re-emit; never edit the file. An operation added to a bag it names is on the
+worker with no re-emit. It **mounts** the platform's `/internal/*` management contract via
+`mountPlatformSurface` from `@substrat-run/vertical-host` (the routes and the `{ error }`
+envelope are authored there, so they can't drift or ship half-done). Sign-in is `workerDoor`,
+from `@substrat-run/vertical-host/worker-door`: the issuer the dashboard delivers, the tenant's
+identity directory, and the owner seat the first person takes. Every route gets its stub through
+`door.scope`, which hands an operation the caller's verified address as `ctx.verifiedEmail`. The
+first time a person reaches the scope, the door runs your join if you declare one
+(`substrat.entry.join`, an operation taking `{ displayName }`), then gives them every shape your
+`permissions` declare `bootstrap` with `holder: 'self'`, once. That is what the seed does
+locally, so a vertical with a join operation declares it there, or a hosted person is never
+joined. Anything else you decide about your people, such as member invites by address
+(`invites`: the roles, and your own operations to send and cancel one), goes in a module
+exporting `DOOR`, named by `substrat.entry.door`. A route an operation cannot express goes in
+`src/entry-routes.ts` (`substrat.entry.routes`); it runs as the person signed in. There is no dev
+header to forget to turn off. `src/server.ts` is the same shape, against the local OIDC issuer
+`pnpm dev` starts.
 
 **A UI ships as declared assets.** If `app/` exists, `substrat.runtimeNeeds.assets` must
 point at its build output and `runtimeNeeds.build` must produce it — otherwise the deployed
@@ -228,7 +238,7 @@ consumers). Rules 1–5 and 12 are enforced mechanically by `boundary-lint`.
    secret your worker declares — including its own `SCOPE` Durable Object namespace,
    which reaches *another scope's* data. `ctx.sql` is closed over one scope and cannot.
    Capabilities arrive on `ctx`; `DurableObject` is imported in harness code
-   (`worker.ts`, `*-do.ts`), never here.
+   (the worker entry, `*-do.ts`), never here.
 2. **No `fetch` / network in module code.** It would hold the scope's transaction open on
    a third party. The sanctioned path is a **connector**: emit a fat event, register a
    handler that runs outside the transaction. An integration is never impossible because
@@ -343,7 +353,7 @@ reference is the [todo demo](https://github.com/substrat-run/substrat/tree/main/
 ## Calling a language model
 
 Use the platform model host: `createModelHost` from `@substrat-run/vertical-host/model`,
-called from `worker.ts` outside any operation. Set `"usesModels": true` under `substrat` in
+called from a route of your own (`src/entry-routes.ts`) outside any operation. Set `"usesModels": true` under `substrat` in
 `package.json` so a push binds `env.AI`, and pass it as `aiBinding`. It runs on platform-held
 credentials, so **never add a provider key** to a vertical. Locally, `substrat dev` gives the
 same declaration real Workers AI through your `substrat login`, so a local server passes

@@ -15,7 +15,7 @@ A project that installs and runs, plus an **instruction layer** so your AI edito
 knows the rules and the build flow:
 
 - `src/` — `manifest.ts`, `migrations.ts`, `module.ts`, `provision.ts`, `seed.ts`, a Node
-  `server.ts` for local work, and a `worker.ts` that mounts the platform surface via
+  `server.ts` for local work, and a generated `worker.generated.ts` that mounts the platform surface via
   [`@substrat-run/vertical-host`](https://npmjs.com/package/@substrat-run/vertical-host).
 - `test/scenario.test.ts` — the scenario test the build flow grows.
 - `AGENTS.md` + `.substrat/playbook.md` — the rules and the build flow, read by Claude Code,

@@ -22,8 +22,6 @@ function workerDirs() {
   return [...new Set(tracked.map((p) => dirname(p)))].sort();
 }
 
-/** The scaffold's runtime needs, as `packages/create-substrat/index.js` writes them: no node flag. */
-const TEMPLATE = { main: 'src/worker.ts', compatibility_flags: [] };
 
 /**
  * @returns {Promise<{ workers: { name: string, dir: string, cfg: Record<string, any> }[], unreadable: string[] }>}
@@ -33,7 +31,7 @@ export async function workerEntries() {
   // Loaded here, not at the top, so a unit test of a rule that imports this needs no build.
   const { experimental_readRawConfig } = await import('wrangler');
   const { readRuntimeNeeds, wranglerConfigFor } = await import('../packages/cli/dist/push.js');
-  const { CHECK_DIR, syncTemplate } = await import('./template-sync.mjs');
+  const { BUILDER_DIR, BUILDER_ENTRY, CHECK_DIR, syncTemplate } = await import('./template-sync.mjs');
 
   /**
    * The config a deploy of `dir` builds with: `substrat.runtimeNeeds` wins, derived the way
@@ -64,7 +62,20 @@ export async function workerEntries() {
     if (!existsSync(join(abs, 'node_modules'))) continue;
     workers.push({ name: dir, dir: abs, cfg });
   }
+  // The scaffold's runtime needs, as `create-substrat` writes them into its package.json
+  // (`packageJson` in project-files.js): the entry it declares, and no node flag.
+  const { packageJson } = await import('../packages/create-substrat/project-files.js');
   syncTemplate();
-  workers.push({ name: 'the scaffold template (packages/template-check)', dir: CHECK_DIR, cfg: TEMPLATE });
+  workers.push({
+    name: 'the scaffold template (packages/template-check)',
+    dir: CHECK_DIR,
+    cfg: { main: JSON.parse(packageJson('template')).substrat.runtimeNeeds.entry, compatibility_flags: [] },
+  });
+  // The builder studio's project entry (#3524), materialized beside the template by the same sync.
+  workers.push({
+    name: "the builder studio's project entry (packages/template-check/builder)",
+    dir: BUILDER_DIR,
+    cfg: { main: BUILDER_ENTRY, compatibility_flags: [] },
+  });
   return { workers, unreadable };
 }

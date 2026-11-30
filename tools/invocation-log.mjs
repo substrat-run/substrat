@@ -46,12 +46,15 @@
  * Text, not an AST — a loud false positive beats a silent pass.
  */
 import { readFileSync, existsSync, readdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { deployedEntryOf, invocationLogOffence } from '../packages/boundary-lint/dist/index.js';
+import { packageJson } from '../packages/create-substrat/project-files.js';
 
 /** Where verticals live. The template is not a workspace member, so it is named directly. */
 const ROOTS = ['demos', 'engines', 'apps'];
 const TEMPLATE = 'packages/create-substrat/template';
+/** The builder studio's project entry: not a package, so named directly (`apps/builder/project/README.md`). */
+const BUILDER_ENTRY = 'apps/builder/project/src/worker.ts';
 
 /** A top-level Hono app, however it is typed. */
 const CONSTRUCTS_APP = /^const app = new Hono\b/m;
@@ -105,7 +108,11 @@ function verticals() {
       if (pkg.substrat?.slug && existsSync(entry)) found.push({ dir, entry });
     }
   }
-  if (existsSync(join(TEMPLATE, 'src', 'worker.ts'))) found.push({ dir: TEMPLATE, entry: join(TEMPLATE, 'src', 'worker.ts') });
+  // The template's package.json is written by create-substrat, so its deployed entry is read there.
+  const template = join(TEMPLATE, deployedEntryOf(TEMPLATE, JSON.parse(packageJson('template')).substrat));
+  if (existsSync(template)) found.push({ dir: TEMPLATE, entry: template });
+  // The builder studio's project entry (#3524), the generic worker every build is laid down with.
+  if (existsSync(BUILDER_ENTRY)) found.push({ dir: dirname(BUILDER_ENTRY), entry: BUILDER_ENTRY });
   return found;
 }
 
