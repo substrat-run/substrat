@@ -12,8 +12,12 @@ import { scopeId, tenantId } from './ids.js';
  * it in place, and the preview's data stays there from one version to the next instead of being
  * copied onto each version's script.
  *
- * Not here yet (D-83's later steps): edges between two apps' environments, and connections of its
- * own. An environment other than production is inert, as every preview is, whatever it serves from.
+ * A named environment causes no outside effects unless a person gives it connections of its own
+ * (#3530 step 6, `effects: 'own-connections'`): then it may make, bind and use connections owned by
+ * its own scope, and never the tenant's, which are production's. Without that choice it is inert, as
+ * every preview is, whatever it serves from.
+ *
+ * Not here yet (D-83 step 5): edges between two apps' environments.
  */
 
 /** The production environment's identifier. It is never stored: production is what runs. */
@@ -42,6 +46,29 @@ export const environmentServing = z.object({
 export type EnvironmentServing = z.infer<typeof environmentServing>;
 
 /**
+ * What a named environment may cause outside the platform (D-83, #3530 step 6), a choice a person
+ * makes per environment:
+ *
+ * - `none`: nothing, as every preview. What a row from before this choice existed reads as.
+ * - `own-connections`: its outside effects go through connections owned by its own scope, and only
+ *   those. It never reaches the tenant's connections, which are production's, and it is still never
+ *   an end of an edge, never sends mail through the platform and runs no schedule.
+ */
+export const environmentEffects = z.enum(['none', 'own-connections']);
+export type EnvironmentEffects = z.infer<typeof environmentEffects>;
+
+/**
+ * Which connections a scope's outside effects may go through (#3530 step 6), decided by the
+ * directory from the scope's record and its environment's choice:
+ *
+ * - `all`: an install (a primary scope): the tenant's connections and the scope's own, as today.
+ * - `own`: the scope of a named environment given connections of its own: the scope's own alone.
+ * - `none`: every other scope that is not an install (a fork, a snapshot, any other preview).
+ */
+export const connectionReach = z.enum(['all', 'own', 'none']);
+export type ConnectionReach = z.infer<typeof connectionReach>;
+
+/**
  * One environment of one app in one tenant, as `HostAdmin.listEnvironments` answers it.
  *
  * - Production: `production: true`, `name: 'prod'`, its scopes the tenant's installs of the app
@@ -63,6 +90,8 @@ export const appEnvironment = z.object({
    * preview's version script. Absent on production, whose serving script is the app's.
    */
   serving: environmentServing.nullable().optional(),
+  /** #3530 step 6: a named environment's choice of outside effects. Absent on production, which has every effect. */
+  effects: environmentEffects.optional(),
 });
 export type AppEnvironment = z.infer<typeof appEnvironment>;
 
@@ -90,3 +119,11 @@ export type DefineEnvironmentBody = z.infer<typeof defineEnvironmentBody>;
  */
 export const serveEnvironmentBody = z.object({ versionId: z.string().min(1) });
 export type ServeEnvironmentBody = z.infer<typeof serveEnvironmentBody>;
+
+/**
+ * `PUT /verticals/:slug/environments/:name/effects` (#3530 step 6): give the environment connections
+ * of its own, or take that back. Taking it back leaves its connections where they are, unusable,
+ * until it is given them again or they are disconnected.
+ */
+export const setEnvironmentEffectsBody = z.object({ effects: environmentEffects });
+export type SetEnvironmentEffectsBody = z.infer<typeof setEnvironmentEffectsBody>;

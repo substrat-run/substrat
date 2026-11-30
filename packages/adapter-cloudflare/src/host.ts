@@ -316,6 +316,10 @@ import {
   appEnvironment as appEnvironmentSchema,
   type AppEnvironment,
   type EnvironmentServing,
+  type EnvironmentEffects,
+  type ConnectionReach,
+  environmentEffects as environmentEffectsSchema,
+  connectionReach as connectionReachSchema,
   verticalSlug,
   entityObjectRef,
   type Coverage,
@@ -1097,6 +1101,12 @@ interface ControlPlaneStub {
   /** #3530 step 4: an environment's serve lease; called through `reply`. */
   claimEnvironmentServe(input: { tenantId: string; vertical: string; name: string }, claim: string, leaseMs: number): Promise<boolean>;
   releaseEnvironmentServe(input: { tenantId: string; vertical: string; name: string }, claim: string): Promise<void>;
+  /** #3530 step 6: an environment given connections of its own; called through `reply`. */
+  setEnvironmentEffectsAndAudit(
+    input: { tenantId: string; vertical: string; name: string }, effects: EnvironmentEffects, audit: AdminEntry,
+  ): Promise<{ changed: boolean; before: EnvironmentEffects }>;
+  /** #3530 step 6: which connections the scope's effects may go through. */
+  connectionReach(tenantId: string, scopeId: string): Promise<ConnectionReach>;
   /** #2526: the guard, the demotion, the bind and its row, one unit; called through `reply`. */
   bindHostnameInDirectory(h: {
     hostname: string; tenantId: string; scopeId: string;
@@ -9545,6 +9555,15 @@ export class CloudflareScopeHost implements ScopeHost {
             `the environment '${input.name}' of '${vertical}' serves another record than the one this serve was diffed from: read it again`);
         }
       },
+      // #3530 step 6: an environment given connections of its own, and the rule every connection door asks.
+      setEnvironmentEffects: async (actor: PlatformActorId, input: { tenantId: TenantId; vertical: string; name: string },
+        effects: EnvironmentEffects) => {
+        const vertical = verticalSlug.parse(input.vertical);
+        return this.directory('setEnvironmentEffectsAndAudit', { ...input, vertical }, environmentEffectsSchema.parse(effects),
+          this.adminEntry(actor, 'setEnvironmentEffects', { tenantId: input.tenantId, vertical }, null, null));
+      },
+      connectionReach: async (_actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId) =>
+        connectionReachSchema.parse(await this.cp.connectionReach(tenantId, scopeId)),
       resolveHostname: async (raw: string) =>
         // The router's per-request read. No actor, not logged — the same machine-path
         // carve-out resolveIdentity has (K-24). Shares its mapping with the router's

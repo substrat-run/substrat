@@ -66,7 +66,7 @@ import { UNDRAINED_SKIPPED_IDS, type UndrainedSkipped } from './outbox-event.js'
 import { OUTBOX_PRUNE_BATCH, OUTBOX_RETENTION_DAYS, outboxPruneDue } from './outbox-prune.js';
 import { resolveVerticalInstanceFrom, type PeerTenant } from './peer.js';
 import type { ScheduleSweepReport } from './schedule-state.js';
-import { isPrimaryScope, servingPointersFor } from './scope-identity.js';
+import { INERT_SCOPE_REASON, isPrimaryScope, servingPointersFor } from './scope-identity.js';
 import { provisionReconcileTarget } from './provision-reconcile.js';
 import { mapBounded, message } from './map-bounded.js';
 import { runningImportsOf } from './export-break.js';
@@ -4189,6 +4189,27 @@ async function sweepConnections(
       report.connectionsSkipped += 1;
       record('skipped', { error: CONNECTOR_SWEEP_PAUSED });
       return;
+    }
+    // #3530 step 6: a scope's own connection is swept only while that scope may make effects through
+    // it: an install, or the scope of a named environment given connections of its own. A choice
+    // taken back, a name taken off or a preview archived leaves the connection bound and unswept, so
+    // an environment without connections of its own is inert again. Recorded, as a pause is: the
+    // connection is live and nothing polls it.
+    // A connection that names no owner (null, or a record from before owners) is the tenant's.
+    if (c.ownerScopeId) {
+      let reach: string;
+      try {
+        reach = await host.admin.connectionReach(options.actor, c.tenantId, c.ownerScopeId);
+      } catch (err) {
+        report.errors.push({ kind: 'sweep', id: c.id, error: `cannot read whether the scope owning the connection may make effects: ${message(err)}` });
+        report.connectionsSkipped += 1;
+        return;
+      }
+      if (reach === 'none') {
+        report.connectionsSkipped += 1;
+        record('skipped', { error: INERT_SCOPE_REASON });
+        return;
+      }
     }
     const sweeper = options.sweepers[c.provider] ?? options.sweeperFor?.(c);
     if (!sweeper) {

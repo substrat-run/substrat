@@ -200,7 +200,7 @@ import type {
   TenantExport,
   TenantId,
 } from '@substrat-run/contracts';
-import { defineEnvironmentBody, serveEnvironmentBody, type AppEnvironmentView } from '@substrat-run/contracts';
+import { defineEnvironmentBody, serveEnvironmentBody, setEnvironmentEffectsBody, type AppEnvironmentView } from '@substrat-run/contracts';
 import { upstreamHandleIn, upstreamReferenceOf, withUpstreamReference } from '@substrat-run/contracts';
 import { mailInAddressAct, mailInStanding, type MailInAddress, type MailInAddressAct, type MailInStanding } from '@substrat-run/contracts';
 import { ENGINE_ENTITLEMENT_KEYS, bareSlug, declarableEntitlementKey, entitlementNamespaceRefusal, grantableEntitlements } from '@substrat-run/contracts';
@@ -2722,6 +2722,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     { method: 'POST', re: /\/verticals\/[^/]+\/environments$/ },
     { method: 'DELETE', re: /\/verticals\/[^/]+\/environments\/[^/]+$/ },
     { method: 'POST', re: /\/verticals\/[^/]+\/environments\/[^/]+\/serve$/ },
+    // #3530 step 6: an environment given connections of its own, or that taken back; owner-checked too.
+    { method: 'PUT', re: /\/verticals\/[^/]+\/environments\/[^/]+\/effects$/ },
     // The open changes of the builder's OWN vertical (`substrat changes`): its pull requests or
     // hosted chat branches, checks and previews. Owner-checked in the handler like the previews.
     { method: 'GET', re: /\/verticals\/[^/]+\/changes$/ },
@@ -15208,6 +15210,20 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     }
     const out = await c.var.admin.removeEnvironment(actor, input);
     return c.json({ ...out, deleted: preview?.id ?? null, ...(storageStranded ? { storageStranded: true } : {}) });
+  });
+
+  // #3530 step 6: give a named environment connections of its own, or take that back. A choice the
+  // app's owner makes per environment, audited (`setEnvironmentEffects`). With it, the environment's
+  // scope may make, bind and use connections owned by that scope, and never the tenant's, which are
+  // production's; every other outside effect stays inert. Production's effects are not a choice.
+  app.put('/verticals/:slug/environments/:name/effects', async (c) => {
+    const gate = await previewVertical(c);
+    if ('error' in gate) return refuse(c, gate.refused, gate.error);
+    const parsed = setEnvironmentEffectsBody.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return refuse(c, 'validation_failed', parsed.error.issues[0]?.message ?? 'invalid body');
+    const name = c.req.param('name');
+    const out = await c.var.admin.setEnvironmentEffects(c.get('actor'), { tenantId: gate.tenantId, vertical: gate.slug, name }, parsed.data.effects);
+    return c.json({ name, effects: parsed.data.effects, changed: out.changed, before: out.before });
   });
 
   // #3530 step 4: serve a version on the environment's own script, in place. The first serve starts

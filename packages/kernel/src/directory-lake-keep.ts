@@ -76,6 +76,7 @@ export const ADMIN_LOG_LAKE_KEEP: { readonly [A in AdminAction]: AdminLakeKeep }
   defineEnvironment: after('vertical', 'scopeId'),
   removeEnvironment: both(['vertical', 'scopeId'], []),
   setEnvironmentServing: both(['ref', 'versionId'], ['vertical', 'scopeId', 'ref', 'versionId']),
+  setEnvironmentEffects: both(['effects'], ['vertical', 'scopeId', 'effects']),
   // Capabilities (#1672): never the label a sharer typed. The secret and its hash are never written.
   mintCapability: after(...PHASE, 'mode', 'principal', 'expiresAt', 'maxUses', 'capabilityId'),
   revokeCapability: both(

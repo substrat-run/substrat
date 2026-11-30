@@ -17,7 +17,7 @@ export {
   firstBuilderAuth,
   confinedTenant,
 } from './auth.js';
-export { relayConnectionUpsert, ConnectionRelayError, PREVIEW_CONNECTIONS_REFUSAL, PROVEN_CALLER_REFUSAL } from './connection-relay.js';
+export { relayConnectionUpsert, connectionReachOfScope, ConnectionRelayError, ENVIRONMENT_OWN_CONNECTIONS_REFUSAL, PREVIEW_CONNECTIONS_REFUSAL, PROVEN_CALLER_REFUSAL } from './connection-relay.js';
 export {
   consentedConnectionRequest,
   relayConsentedConnection,

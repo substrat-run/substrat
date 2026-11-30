@@ -17,6 +17,8 @@ export const INDEX_VALUE_EXPORTS = [
   'ADMIN_LOG_LAKE_KEEP',
   // D-83 (#3530 step 3): an app's environments, one rule both adapters' directories run.
   'APP_ENVIRONMENTS_DDL',
+  // #3530 step 6: an environment's choice of outside effects, a column both adapters' directories carry.
+  'APP_ENVIRONMENT_EFFECTS_COLUMNS',
   // #3530 step 4: an environment's own serving script, its columns and the route join both adapters read.
   'APP_ENVIRONMENT_SERVING_COLUMNS',
   'ASYNC_LINES_PER_PASS',
@@ -521,6 +523,9 @@ export const INDEX_VALUE_EXPORTS = [
   'condemnOrphanAttachments',
   // K-68 (directory split), step 3a: the registry confirm, run by the Cloudflare registry object.
   'confirmClaimIn',
+  // #3530 step 6: which connections a scope's effects may go through, the rule every connection door asks.
+  'connectionReachIn',
+  'connectionUsableBy',
   'connectionsLiveIndexHasOwner',
   'connectorCallRecord',
   'connectorUploadBody',
@@ -1119,6 +1124,8 @@ export const INDEX_VALUE_EXPORTS = [
   'servesNowParams',
   'servingRaceRefusal',
   'setDirectoryLakeCapture',
+  // #3530 step 6: an environment given connections of its own, recorded by both adapters' directories.
+  'setEnvironmentEffectsIn',
   // #3530 step 4: what an environment's own script runs, recorded by both adapters' directories.
   'setEnvironmentServingIn',
   'setFindingStatus',

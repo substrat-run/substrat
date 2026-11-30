@@ -82,6 +82,20 @@ describe('an app\'s environments over the API (D-83)', () => {
     });
   });
 
+  it('gives a named environment connections of its own, as a choice, and refuses production and a bad body (#3530 step 6)', async () => {
+    const effects = (name: string, body: unknown) => call(`/verticals/desk/environments/${name}/effects`, { method: 'PUT', body: JSON.stringify(body) });
+    expect((await environments()).find((e) => e.name === 'staging')?.effects).toBe('none');
+    expect(await (await effects('staging', { effects: 'own-connections' })).json()).toEqual({ name: 'staging', effects: 'own-connections', changed: true, before: 'none' });
+    expect(await host.admin.connectionReach(staff, t, staging)).toBe('own');
+    expect((await environments()).find((e) => e.name === 'staging')?.effects).toBe('own-connections');
+    expect((await effects('prod', { effects: 'none' })).status).toBe(404);
+    expect((await effects('nothing', { effects: 'own-connections' })).status).toBe(404);
+    expect((await effects('staging', { effects: 'everything' })).status).toBe(400);
+    expect(await (await effects('staging', { effects: 'none' })).json()).toMatchObject({ changed: true, before: 'own-connections' });
+    expect(await host.admin.connectionReach(staff, t, staging)).toBe('none');
+    expect(await host.admin.connectionReach(staff, t, prod)).toBe('all');
+  });
+
   it('keeps an environment\'s preview pinned and unreaped until the name is taken off', async () => {
     const withTtl = await call('/verticals/desk/previews', {
       method: 'POST', body: JSON.stringify({ tag: 'staging', versionId, empty: true, ttlHours: 24 }),

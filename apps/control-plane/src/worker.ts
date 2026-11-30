@@ -51,6 +51,7 @@ import {
   connectorDispatchKind,
   CONNECTOR_DISPATCH_KIND_PREFIX,
   isVerticalConnectorProvider,
+  type ConnectionReach,
   STORE_DRIVERS,
   scopeStorePublicKeysFrom,
   type ReservedStoreOperation,
@@ -3179,6 +3180,8 @@ export function drainContextOf(
   rec: Pick<Scope, 'tenantId' | 'id' | 'verticalVersionId' | 'kind' | 'forkedFrom' | 'status'>,
   vertical: string,
   tenant: Pick<Tenant, 'status'> | undefined,
+  /** #3530 step 6: the directory's reach for a scope that is not an install; absent reads as `none`. */
+  reach?: ConnectionReach,
 ): PlatformDrainContext {
   return {
     tenantId: rec.tenantId,
@@ -3188,8 +3191,18 @@ export function drainContextOf(
     scope: { kind: rec.kind, forkedFrom: rec.forkedFrom },
     // #1713: a scope whose tenant has no record is held, never drained as if it were live.
     lifecycle: { scope: rec.status, tenant: tenant?.status ?? 'reaped' },
+    ...(reach ? { reach } : {}),
   };
 }
+
+/**
+ * #3530 step 6: the intent kinds a named environment given connections of its own may raise: a
+ * vertical-defined connector's routed event, whose handler uses the scope's own connection and never
+ * the tenant's, and whose `resolve` refuses any other. A first-party connector's dispatch takes the
+ * tenant's connection, so it stays inert in every environment but production.
+ */
+export const ownConnectionKind = (kind: string): boolean =>
+  kind.startsWith(CONNECTOR_DISPATCH_KIND_PREFIX) && isVerticalConnectorProvider(kind.slice(CONNECTOR_DISPATCH_KIND_PREFIX.length));
 
 function withoutAttempted({ attempted: _, ...report }: ScopeDrainReport & { attempted: string[] }): ScopeDrainReport {
   return report;
@@ -3240,7 +3253,13 @@ async function drainOneScope(
   const attempted: string[] = [];
   const report = await drainScopePlatformRequests(
     client,
-    drainContextOf(rec, vertical, await host.admin.getTenant(SWEEP_ACTOR, t)),
+    drainContextOf(
+      rec,
+      vertical,
+      await host.admin.getTenant(SWEEP_ACTOR, t),
+      // #3530 step 6: read only for a scope that is not an install, so an install's drain reads what it did.
+      isPrimaryScope(rec) ? undefined : await host.admin.connectionReach(SWEEP_ACTOR, t, s),
+    ),
     {
       [PROVISION_SIBLING_KIND]: provisionSiblingHandler({
         host,
@@ -3325,9 +3344,8 @@ async function drainOneScope(
       // A vertical-defined provider's routed event (vertical-connectors.md §6.4), which no
       // registration above names: dispatched into the drained scope's own deployment.
       handlerFor: (kind) =>
-        kind.startsWith(CONNECTOR_DISPATCH_KIND_PREFIX) && isVerticalConnectorProvider(kind.slice(CONNECTOR_DISPATCH_KIND_PREFIX.length))
-          ? verticalConnectorDispatchHandler(verticalConnectorDepsFor(env, host, SWEEP_ACTOR))
-          : undefined,
+        ownConnectionKind(kind) ? verticalConnectorDispatchHandler(verticalConnectorDepsFor(env, host, SWEEP_ACTOR)) : undefined,
+      ownConnectionKind,
       ...(opts?.skip?.length ? { skip: new Set(opts.skip) } : {}),
       // #3365: a kicked drain's rounds and budget (`PlatformDrainKickDO`); the sweep lists once.
       ...(opts?.rounds !== undefined ? { rounds: opts.rounds } : {}),

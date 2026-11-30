@@ -43,6 +43,7 @@ import {
   type PlatformRequestEntry,
   type PlatformRequestFailure,
   type PlatformOutcomeEvent,
+  type ConnectionReach,
   type Scope,
   type ScopeId,
   type ScopeLifecycle,
@@ -87,6 +88,14 @@ export interface PlatformRequestContext {
    * nothing, not guess.
    */
   versionId?: string | null;
+  /**
+   * #3530 step 6: which connections the scope's effects may go through, as the drain decided it and
+   * hands it to a handler: `own` for the scope of a named environment given connections of its own,
+   * whose handler must use the scope's own connection and never the tenant's. Absent reads as an
+   * install's, which is what every caller before it was; a handler's own fence (`resolve`) still
+   * refuses a non-install a connection it does not own.
+   */
+  connections?: ConnectionReach;
 }
 
 /**
@@ -105,6 +114,13 @@ export interface PlatformDrainContext extends PlatformRequestContext {
    * scope's intents with platform authority.
    */
   lifecycle: Pick<ScopeLifecycle, 'scope' | 'tenant'>;
+  /**
+   * #3530 step 6: the directory's `HostAdmin.connectionReach` for a scope that is not an install. Only
+   * `own` changes anything: such a scope's intents of a kind `PlatformDrainOptions.ownConnectionKind`
+   * names are dispatched, every other kind stays inert. Ignored for an install, which is `all` by its
+   * record; absent for any other scope reads as `none`.
+   */
+  reach?: ConnectionReach;
 }
 
 /**
@@ -243,6 +259,13 @@ const undecodedRefusal = (decodeError: string): string =>
 export const MAX_PLATFORM_REQUEST_ATTEMPTS = 100;
 
 export interface PlatformDrainOptions {
+  /**
+   * #3530 step 6: the intent kinds whose handler makes its effect through a scope's OWN connection and
+   * no other, so a named environment given connections of its own may raise them. Every other kind a
+   * scope that is not an install raises is settled inert, as before. Absent, none: a caller that does
+   * not say keeps every such scope inert.
+   */
+  ownConnectionKind?: (kind: string) => boolean;
   /**
    * Land a durable ops-failure row (#559) when the drain gives up on an intent at the
    * attempt ceiling. Fire-and-forget at the call site: a recorder that throws must never
@@ -456,6 +479,10 @@ export async function drainScopePlatformRequests(
   // per drain, so a failing one cannot be retried in a loop by the re-list.
   const tried = new Set<string>(opts?.skip ?? []);
   const primary = isPrimaryScope(ctx.scope);
+  // #3530 step 6: an install reaches every connection; any other scope its own alone when the
+  // directory says it is an environment given connections of its own, else none.
+  const reach: ConnectionReach = primary ? 'all' : ctx.reach === 'own' ? 'own' : 'none';
+  const handlerCtx: PlatformDrainContext = { ...ctx, connections: reach };
   let report: PlatformDrainReport | undefined;
   // #3461: the scope's own wake's last ask, read once per drain and only when an intent needs it.
   let woke: Promise<string | null> | undefined;
@@ -481,7 +508,7 @@ export async function drainScopePlatformRequests(
       // here may act on that with platform authority. Refused before any handler is looked at,
       // and terminal: nothing rewrites the stored columns, so the next pass would read the same.
       outcome = { status: 'failed', error: undecodedRefusal(request.decodeError), failure: UNDECODED_REFUSAL };
-    } else if (!primary && !RECORD_KINDS.has(kind)) {
+    } else if (!primary && !RECORD_KINDS.has(kind) && !(reach === 'own' && opts?.ownConnectionKind?.(kind) === true)) {
       // #2005: an intent a non-primary scope raised for itself is settled, never executed —
       // `failed`, not left pending: nothing will ever run it. Before any handler is looked up,
       // so no kind's handler is the place that has to remember.
@@ -495,7 +522,7 @@ export async function drainScopePlatformRequests(
       outcome = { status: 'failed', error: `no handler for platform-request kind '${kind}'` };
     } else {
       try {
-        outcome = await handler(ctx, request);
+        outcome = await handler(handlerCtx, request);
       } catch (e) {
         // A thrown handler is a transient failure — keep the intent drainable for the next pass.
         // Attributed anyway: a pending row is what an operator watching a stuck delivery reads,

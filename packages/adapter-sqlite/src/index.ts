@@ -647,6 +647,8 @@ import {
   releaseEnvironmentServeIn,
   removeEnvironmentIn,
   setEnvironmentServingIn,
+  setEnvironmentEffectsIn,
+  connectionReachIn,
   SWITCH_OWED_DDL,
   SWITCH_FENCES_DDL,
   TABLE_OWNERS_DDL,
@@ -11383,6 +11385,17 @@ export class SqliteScopeHost implements ScopeHost {
             out.before ? { ref: out.before.ref, versionId: out.before.versionId } : null,
             { vertical: input.vertical, scopeId: out.scopeId, ref: next.ref, versionId: next.versionId });
         })(),
+      // #3530 step 6: an environment given connections of its own, and the rule every connection door asks.
+      setEnvironmentEffects: async (actor, input, effects) =>
+        this.directory.transaction(() => {
+          const out = setEnvironmentEffectsIn(switchSqlOf(this.directory), input, effects);
+          if (out.changed) {
+            this.recordAdmin(actor, 'setEnvironmentEffects', { tenantId: input.tenantId, scopeId: out.scopeId, vertical: input.vertical },
+              { effects: out.before }, { vertical: input.vertical, scopeId: out.scopeId, effects });
+          }
+          return { changed: out.changed, before: out.before };
+        })(),
+      connectionReach: async (_actor, tenantId, scopeId) => connectionReachIn(switchSqlOf(this.directory), tenantId, scopeId),
       setPeerBinding: async (_actor: PlatformActorId, tenantId: TenantId, callerScopeId: ScopeId, vertical: string, targetScopeId: ScopeId | null) =>
         this.directory.transaction(() => {
           const caller = this.directory.prepare(
@@ -15862,6 +15875,8 @@ export class SqliteScopeHost implements ScopeHost {
     this.ensureColumn(this.directory, 'app_environments', 'serving_migration_tag', 'serving_migration_tag TEXT');
     this.ensureColumn(this.directory, 'app_environments', 'serve_claim', 'serve_claim TEXT');
     this.ensureColumn(this.directory, 'app_environments', 'serve_claimed_until', 'serve_claimed_until TEXT');
+    // #3530 step 6: the environment's choice of outside effects; NULL reads as `none`.
+    this.ensureColumn(this.directory, 'app_environments', 'effects', 'effects TEXT');
     // §4.8's grace-window timestamp on tenants (mirrors scopes' archived_at).
     this.ensureColumn(this.directory, 'tenants', 'deleting_at', 'deleting_at TEXT');
     this.ensureColumn(

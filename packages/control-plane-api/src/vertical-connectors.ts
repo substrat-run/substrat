@@ -18,6 +18,7 @@ import {
   verticalConnectorStateKey,
   verticalConnectorStatePrefix,
   type Connection,
+  type ConnectionReach,
   type ConnectionId,
   z,
   type ConnectionProbe,
@@ -69,6 +70,13 @@ export interface VerticalConnectorDeps {
     vertical: string;
     scopeId: ScopeId | null;
     provider: string;
+    /**
+     * #3530 step 6: the scope that owns the connection the call is made through, null for the
+     * tenant's. A scoped call into a scope that is not an install is resolved only when this names
+     * that scope and the scope is a named environment given connections of its own; absent reads as
+     * no such proof, so the call is refused.
+     */
+    connectionOwner?: string | null;
   }): Promise<{ declaration: VerticalConnectorDeclaration; target: VerticalConnectorTarget } | { refused: string }>;
   call(target: VerticalConnectorTarget, request: ConnectorCallRequest): Promise<{ status: number; body: unknown }>;
   now(): string;
@@ -93,6 +101,8 @@ export interface VerticalConnectorReads {
   version(vertical: string, versionId: string): Promise<{ deploymentRef: string | null; outbound?: string[] | null } | null | undefined>;
   /** The connectors the version's STORED manifest declares (`connectorsOfManifestJson`). */
   connectors(vertical: string, versionId: string): Promise<ManifestConnectors>;
+  /** #3530 step 6: which connections the scope's effects may go through (`HostAdmin.connectionReach`). */
+  reach(tenantId: TenantId, scopeId: ScopeId): Promise<ConnectionReach>;
 }
 
 /** {@link VerticalConnectorReads} over a host's directory and registry, read as `actor`. */
@@ -110,6 +120,7 @@ export function verticalConnectorReadsOf(
     prodVersionId: async (vertical) => (await host.admin.listChannels(actor, vertical)).find((c) => c.channel === 'prod')?.versionId ?? null,
     version: (vertical, versionId) => host.admin.getVersion(actor, versionId, vertical),
     connectors: (vertical, versionId) => host.versionConnectors(vertical, versionId),
+    reach: (tenantId, scopeId) => host.admin.connectionReach(actor, tenantId, scopeId),
   };
 }
 
@@ -123,14 +134,21 @@ export function verticalConnectorReadsOf(
  */
 export async function resolveVerticalConnectorTarget(
   reads: VerticalConnectorReads,
-  { tenantId, vertical, scopeId, provider }: Parameters<VerticalConnectorDeps['resolve']>[0],
+  { tenantId, vertical, scopeId, provider, connectionOwner }: Parameters<VerticalConnectorDeps['resolve']>[0],
 ): ReturnType<VerticalConnectorDeps['resolve']> {
   let versionId: string | null;
   let deploymentRef: string | null = null;
   if (scopeId) {
     const scope = await reads.scope(tenantId, scopeId);
     if (!scope || scope.vertical !== vertical) return { refused: `scope ${scopeId} is not an install of '${vertical}' in tenant ${tenantId}` };
-    if (!isPrimaryScope(scope)) return { refused: `scope ${scopeId} is a preview or a fork, and those cause no outbound effects` };
+    // #3530 step 6: a scope that is not an install calls out only through a connection of its own,
+    // and only while it is a named environment given connections of its own. The tenant's
+    // connections are production's, and an environment never inherits them.
+    if (!isPrimaryScope(scope)) {
+      if (connectionOwner !== scopeId || (await reads.reach(tenantId, scopeId)) !== 'own') {
+        return { refused: `scope ${scopeId} is a preview or a fork, and those cause no outbound effects but through connections of their own` };
+      }
+    }
     // The serving pointer matters only to a scope on the serving script (`runningVersionOf`).
     const serving = scope.servingRef ? await reads.serving(vertical) : null;
     versionId = runningVersionOf(scope, serving);
@@ -425,7 +443,7 @@ async function sweepBinding(
   const binding = verticalConnectorBinding.safeParse(value);
   if (!binding.success || binding.data.scopeId !== scopeId) return { failed: 'its stored binding does not read as one' };
   try {
-    const resolved = await deps.resolve({ tenantId: connection.tenantId, vertical: connection.vertical, scopeId: binding.data.scopeId, provider: connection.provider });
+    const resolved = await deps.resolve({ tenantId: connection.tenantId, vertical: connection.vertical, scopeId: binding.data.scopeId, provider: connection.provider, connectionOwner: connection.ownerScopeId });
     if ('refused' in resolved) return { failed: resolved.refused };
     // A connector with no sweep polls nothing; its binding is the dispatch's, not a poll's.
     if (!resolved.declaration.sweeps) return { skipped: true };
@@ -536,7 +554,7 @@ async function sweepWholeConnection(
       continue;
     }
     try {
-      const resolved = await deps.resolve({ tenantId: connection.tenantId, vertical: connection.vertical, scopeId: binding.data.scopeId, provider: connection.provider });
+      const resolved = await deps.resolve({ tenantId: connection.tenantId, vertical: connection.vertical, scopeId: binding.data.scopeId, provider: connection.provider, connectionOwner: connection.ownerScopeId });
       if ('refused' in resolved) {
         found += 1;
         failed.push({ scopeId, error: resolved.refused });
@@ -662,7 +680,7 @@ async function bindScope(deps: VerticalConnectorDeps, host: ScopeHost, connectio
         'Grant it first (grantToConnection), then bind.',
     );
   }
-  const resolved = await deps.resolve({ tenantId: connection.tenantId, vertical: connection.vertical, scopeId, provider: connection.provider });
+  const resolved = await deps.resolve({ tenantId: connection.tenantId, vertical: connection.vertical, scopeId, provider: connection.provider, connectionOwner: connection.ownerScopeId });
   if ('refused' in resolved) throw new Error(resolved.refused);
   let options: Record<string, unknown> = raw;
   if (resolved.declaration.binds) {
@@ -817,9 +835,19 @@ export function verticalConnectorDispatchHandler(deps: VerticalConnectorDeps): P
     // #2732: the connection is chosen by the EVENT'S scope: its own when that connection is bound
     // on the scope, else the tenant's, so an own connection not (or no longer) bound never shadows
     // the tenant's. Another scope's own is never in the list.
-    const own = await deps.host.admin.listConnections(deps.actor, { tenantId: ctx.tenantId, vertical: ctx.vertical, provider, ownerScopeId: ctx.scopeId });
+    const own = (await deps.host.admin.listConnections(deps.actor, { tenantId: ctx.tenantId, vertical: ctx.vertical, provider, ownerScopeId: ctx.scopeId }))
+      .filter((c) => c.ownerScopeId === ctx.scopeId);
     const boundOwn = own.length === 1
       && (await deps.host.admin.getConnectorState(own[0]!.id, verticalConnectorBindingKey(ctx.scopeId))) != null;
+    // #3530 step 6: a scope that is not an install (the drain admits only an environment given
+    // connections of its own) never falls back to the tenant's connection, which is production's.
+    // With no own connection bound, the event is settled refused, never sent through another.
+    if (!boundOwn && ctx.connections !== undefined && ctx.connections !== 'all') {
+      return {
+        status: 'failed',
+        error: `no connection of this environment's own is bound to scope ${ctx.scopeId} for '${provider}', and an environment never uses the tenant's`,
+      };
+    }
     const rows = boundOwn
       ? own
       : await deps.host.admin.listConnections(deps.actor, { tenantId: ctx.tenantId, vertical: ctx.vertical, provider, ownerScopeId: null });
@@ -831,7 +859,7 @@ export function verticalConnectorDispatchHandler(deps: VerticalConnectorDeps): P
       );
     }
     const row = rows[0]!;
-    const resolved = await deps.resolve({ tenantId: ctx.tenantId, vertical: ctx.vertical, scopeId: ctx.scopeId, provider });
+    const resolved = await deps.resolve({ tenantId: ctx.tenantId, vertical: ctx.vertical, scopeId: ctx.scopeId, provider, connectionOwner: row.ownerScopeId });
     if ('refused' in resolved) throw new Error(resolved.refused);
     const opened = await openFor(deps, row);
     const stored = await deps.host.admin.getConnectorState(row.id, verticalConnectorBindingKey(ctx.scopeId));

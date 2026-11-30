@@ -114,6 +114,8 @@ import type {
   PeerBinding,
   AppEnvironment,
   EnvironmentServing,
+  EnvironmentEffects,
+  ConnectionReach,
   PeerInstanceResolution,
   CreateOrgInput,
   Node,
@@ -3281,6 +3283,24 @@ export interface HostAdmin {
     input: { tenantId: TenantId; vertical: string; name: string },
     claim: string,
   ): Promise<void>;
+  /**
+   * Give a named environment connections of its own, or take that back (#3530 step 6): a choice a
+   * person makes per environment. `prod` and a name that is no environment are `not_found`. Audited
+   * when it changed; `changed: false` writes nothing. Taking it back moves no connection.
+   */
+  setEnvironmentEffects(
+    actor: PlatformActorId,
+    input: { tenantId: TenantId; vertical: string; name: string },
+    effects: EnvironmentEffects,
+  ): Promise<{ changed: boolean; before: EnvironmentEffects }>;
+  /**
+   * Which connections the scope's outside effects may go through (#3530 step 6, kernel
+   * `connectionReachIn`): `all` for an install, `own` for the scope of a named environment given
+   * connections of its own, `none` for everything else, a scope not on record or of another tenant
+   * included. The rule every connection door asks. Not recorded as an access: it is the door's own
+   * read, as `getScopeRecord` is.
+   */
+  connectionReach(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId): Promise<ConnectionReach>;
 
   // -- tenant registry (control-plane.md §4.1) -------------------------------
 

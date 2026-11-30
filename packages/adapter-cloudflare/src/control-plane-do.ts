@@ -142,6 +142,8 @@ import {
   releaseEnvironmentServeIn,
   removeEnvironmentIn,
   setEnvironmentServingIn,
+  setEnvironmentEffectsIn,
+  connectionReachIn,
   SWITCH_OWED_DDL,
   clearSwitchOwed,
   markSwitchOwed,
@@ -336,6 +338,8 @@ import type {
   TenantId,
   AppEnvironment,
   EnvironmentServing,
+  EnvironmentEffects,
+  ConnectionReach,
   TenantStatus,
   PeerInstanceResolution,
   VerticalResolution,
@@ -1830,6 +1834,8 @@ export const REPLIED_METHODS = [
   // #3530 step 4: an environment's own serving script recorded, with its admin row.
   'setEnvironmentServingAndAudit',
   'claimEnvironmentServe',
+  // #3530 step 6: an environment given connections of its own, with its admin row.
+  'setEnvironmentEffectsAndAudit',
 ] as const;
 export type RepliedMethod = (typeof REPLIED_METHODS)[number];
 
@@ -2650,6 +2656,8 @@ export class ControlPlaneDO extends DurableObject {
     this.addColumn('app_environments', 'serving_migration_tag TEXT');
     this.addColumn('app_environments', 'serve_claim TEXT');
     this.addColumn('app_environments', 'serve_claimed_until TEXT');
+    // #3530 step 6: the environment's choice of outside effects (`APP_ENVIRONMENT_EFFECTS_COLUMNS`); NULL reads as `none`.
+    this.addColumn('app_environments', 'effects TEXT');
     for (const stmt of LEGACY_SCOPE_ROWS_BACKFILL) this.sql.exec(stmt);
     // #2501: an ownership period for every vertical registered before the history existed.
     this.sql.exec(VERTICAL_OWNERS_BACKFILL);
@@ -4730,6 +4738,33 @@ export class ControlPlaneDO extends DurableObject {
       releaseEnvironmentServeIn(this.kernelSql, input, claim);
       return true;
     });
+  }
+
+  /**
+   * #3530 step 6: give a named environment connections of its own, or take that back (kernel
+   * `setEnvironmentEffectsIn`), with its admin row in the same transaction. No row when nothing changed.
+   */
+  setEnvironmentEffectsAndAudit(
+    input: { tenantId: TenantId; vertical: string; name: string },
+    effects: EnvironmentEffects,
+    audit: AdminEntryInput,
+  ): { changed: boolean; before: EnvironmentEffects } {
+    let out: { changed: boolean; before: EnvironmentEffects; scopeId: string | null } | undefined;
+    this.writeAndAudit(() => {
+      out = setEnvironmentEffectsIn(this.kernelSql, input, effects);
+      return out.changed;
+    }, () => ({
+      ...audit,
+      scopeId: out!.scopeId,
+      before: { effects: out!.before },
+      after: { vertical: input.vertical, scopeId: out!.scopeId, effects },
+    }));
+    return { changed: out!.changed, before: out!.before };
+  }
+
+  /** #3530 step 6: which connections the scope's effects may go through (kernel `connectionReachIn`). */
+  connectionReach(tenantId: TenantId, scopeId: string): ConnectionReach {
+    return connectionReachIn(this.kernelSql, tenantId, scopeId);
   }
 
   /** Directory write and endpoint checks share this DO's serialized unit. */
