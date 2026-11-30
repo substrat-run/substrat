@@ -15,7 +15,10 @@ import { testOperations } from './test-operations.js';
 export const SCOPE_TYPE_CLINIC_MODULE_ID = '@test/scope-type-clinic';
 export const SCOPE_TYPE_RECORD_MODULE_ID = '@test/scope-type-record';
 
-const moduleOf = (id: string, entitlementKey: string, table: string, operation: string): ModuleRegistration => ({
+type Write = (ctx: OperationContext, input: { id: string }) => { id: string };
+
+/** `write` names its table literally: the attachment-writer lint refuses an INSERT whose table is computed. */
+const moduleOf = (id: string, entitlementKey: string, table: string, operation: string, write: Write): ModuleRegistration => ({
   manifest: moduleManifest.parse({
     id,
     version: '1.0.0',
@@ -27,16 +30,17 @@ const moduleOf = (id: string, entitlementKey: string, table: string, operation: 
     entitlementKey,
   }),
   migrations: [{ version: '0001-create', sql: `CREATE TABLE ${table} (id TEXT PRIMARY KEY);` }],
-  ...testOperations({
-    [operation]: ((ctx: OperationContext, input: { id: string }) => {
-      ctx.sql.exec(`INSERT INTO ${table} (id) VALUES (?)`, [input.id]);
-      return { id: input.id };
-    }) as unknown as OperationHandler<never, unknown>,
-  }),
+  ...testOperations({ [operation]: write as unknown as OperationHandler<never, unknown> }),
 });
 
-export const scopeTypeClinicMod = moduleOf(SCOPE_TYPE_CLINIC_MODULE_ID, 'scope-type-clinic', 'st_booking', 'scope-type/book');
-export const scopeTypeRecordMod = moduleOf(SCOPE_TYPE_RECORD_MODULE_ID, 'scope-type-record', 'st_note', 'scope-type/note');
+export const scopeTypeClinicMod = moduleOf(SCOPE_TYPE_CLINIC_MODULE_ID, 'scope-type-clinic', 'st_booking', 'scope-type/book', (ctx, input) => {
+  ctx.sql.exec('INSERT INTO st_booking (id) VALUES (?)', [input.id]);
+  return { id: input.id };
+});
+export const scopeTypeRecordMod = moduleOf(SCOPE_TYPE_RECORD_MODULE_ID, 'scope-type-record', 'st_note', 'scope-type/note', (ctx, input) => {
+  ctx.sql.exec('INSERT INTO st_note (id) VALUES (?)', [input.id]);
+  return { id: input.id };
+});
 
 /** The two modules, in the order a host registers them. */
 export const SCOPE_TYPE_MODULES: readonly ModuleRegistration[] = [scopeTypeClinicMod, scopeTypeRecordMod];

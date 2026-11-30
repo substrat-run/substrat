@@ -1635,6 +1635,9 @@ const SCOPE_COLUMNS_ADDED = [
   'serving_ref TEXT',
   'archived_at TEXT',
   'archived_from_status TEXT',
+  // #2993: the declared type a scope was provisioned as. Null on every row, which reads as 'home':
+  // this host provisions no other type yet, and the pure directory writes 'home' as null too.
+  'scope_type TEXT',
 ] as const;
 
 /**
