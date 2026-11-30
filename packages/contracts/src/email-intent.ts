@@ -18,6 +18,16 @@ import { dataSubjectId, platformRequestId } from './ids.js';
  */
 export const SEND_EMAIL_KIND = 'send-email';
 
+/**
+ * What a settle always clears from a send-email intent that asked for it (#3568): the message.
+ * `to`, `from`, `subjectId` and the flags stay, so the row still says who was written to, by whom.
+ */
+export const EMAIL_CLEARED_FIELDS = ['subject', 'html', 'text'] as const;
+
+/** The fields a sender may name in `clearAlso`, beyond the message itself. */
+export const EMAIL_CLEARABLE_FIELDS = ['fromName', 'attachments', 'about'] as const;
+export type EmailClearableField = (typeof EMAIL_CLEARABLE_FIELDS)[number];
+
 export const sendEmailRequest = z
   .object({
     to: z.string().email(),
@@ -52,11 +62,32 @@ export const sendEmailRequest = z
      * than `none`), which the intent redaction already applies to every payload it walks.
      */
     piiClass: z.literal('direct').optional(),
+    /**
+     * Clear what this mail says once its intent settles — sent, refused or dead-lettered (#3568).
+     *
+     * For a mail that carries a capability: a confirmation link, a password reset, a sign-in link.
+     * Without it the message stays in the scope's intent journal for as long as the row is kept,
+     * and travels with every dump, fork and restore of the scope. With it, the kernel replaces the
+     * `subject`, `html` and `text` (and each field `clearAlso` names) in the transaction that
+     * records the outcome, on every adapter. What stays is the outcome and its envelope: who
+     * asked, to whom, when, and how it ended.
+     *
+     * While the intent is pending the message is there, because the platform reads it to send. A
+     * dump, a fork or a backup taken in that window holds it; a copy settles the intent as not
+     * carried, and that settle clears its copy too.
+     */
+    clearOnSettle: z.literal(true).optional(),
+    /** Fields beyond the message that a settle clears as well. Only with `clearOnSettle`. */
+    clearAlso: z.array(z.enum(EMAIL_CLEARABLE_FIELDS)).min(1).optional(),
   })
   .strict()
   .refine((m) => m.piiClass === undefined || m.subjectId !== undefined, {
     message: '`piiClass` classifies a `subjectId`; there is none',
     path: ['piiClass'],
+  })
+  .refine((m) => m.clearAlso === undefined || m.clearOnSettle === true, {
+    message: '`clearAlso` names more for a settle to clear; set `clearOnSettle` too',
+    path: ['clearAlso'],
   })
   .refine((m) => !m.attachments?.length || m.from !== undefined, {
     message: "attachments ride only with `from` — the platform's own sender carries none",

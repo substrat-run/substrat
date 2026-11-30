@@ -29,7 +29,7 @@ const LEGACY_DDL = `
  *  job-run table's DDL; the other three are the columns the settle reads and writes. */
 const WORK_DDL = `
   CREATE TABLE _substrat_outbox (id TEXT PRIMARY KEY);
-  CREATE TABLE _substrat_platform_requests (status TEXT, last_error TEXT, last_failure TEXT, settled_at TEXT);
+  CREATE TABLE _substrat_platform_requests (id TEXT, kind TEXT, payload TEXT, status TEXT, last_error TEXT, last_failure TEXT, settled_at TEXT);
   CREATE TABLE _substrat_deliveries (next_attempt_at TEXT, error TEXT, delivered_at TEXT);
   ${JOB_RUN_DDL}
 `;

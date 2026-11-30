@@ -526,7 +526,7 @@ import type {
   SubjectReadRequest,
 } from '@substrat-run/contracts';
 import { createDoTupleChecker, createLocalControlPlaneReader, scopeTupleReader, type ControlPlaneReader } from './checker.js';
-import { settlePlatformRequestIn, type PlatformRequestSettle } from '@substrat-run/kernel';
+import { clearSettledEmailIn, settlePlatformRequestIn, type PlatformRequestSettle } from '@substrat-run/kernel';
 import { loadDropsRowsOf, SCOPE_COPY_LEASE_MS, ulidTime } from '@substrat-run/kernel';
 import { handoffOutcome, reportHandoff, traceIdOf, type BrokerMessage, type BrokerTelemetrySink } from '@substrat-run/kernel';
 import { currentTraceparent } from '@substrat-run/kernel/invocation-line';
@@ -8097,18 +8097,24 @@ export function defineScopeDO(
       lastError: string | null,
       lastFailure: string | null = null,
     ): void {
-      this.sql.exec(
-        `UPDATE _substrat_platform_requests
-           SET status = ?, result = COALESCE(?, result), last_error = ?, last_failure = ?,
-               attempts = attempts + 1, settled_at = ?
-         WHERE id = ? AND status = 'pending'`,
-        status,
-        result,
-        lastError,
-        lastFailure,
-        status === 'pending' ? null : new Date().toISOString(),
-        id,
-      );
+      const now = new Date().toISOString();
+      this.revision.transactionSync(() => {
+        this.sql.exec(
+          `UPDATE _substrat_platform_requests
+             SET status = ?, result = COALESCE(?, result), last_error = ?, last_failure = ?,
+                 attempts = attempts + 1, settled_at = ?
+           WHERE id = ? AND status = 'pending'`,
+          status,
+          result,
+          lastError,
+          lastFailure,
+          status === 'pending' ? null : now,
+          id,
+        );
+        // #3568: a settled row's message is cleared when its sender asked, in this transaction, as
+        // the kernel's settle does on the other verb. Idempotent, and never a pending row.
+        if (status !== 'pending') clearSettledEmailIn(this.switchSql(), id, now);
+      });
     }
 
     /**

@@ -175,7 +175,14 @@ export type {
   ScopedConnectionContext,
 } from './connection-context.js';
 export { ConnectorRefusal, isConnectorRefusal } from './connection-context.js';
-export { requestEmail, settlePlatformRequestIn } from './email-intent.js';
+export {
+  CLEARED_EMAIL_MARKER,
+  clearSettledEmailIn,
+  clearedEmailPayload,
+  requestEmail,
+  settlePlatformRequestIn,
+  type EmailClearReason,
+} from './email-intent.js';
 export type { OutcomeEventStamp, PlatformRequestSettle } from './email-intent.js';
 export type {
   MailAddress,
