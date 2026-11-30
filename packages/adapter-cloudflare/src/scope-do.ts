@@ -217,6 +217,9 @@ import {
   // #2993 part 3: the scope's type, recorded here and read at wake, decides which modules it runs.
   HOME_SCOPE_TYPE,
   SCOPE_TYPE_META_KEY,
+  // #2995: and its parent, recorded here beside it, which the doors of a CP-less host read.
+  PARENT_SCOPE_META_KEY,
+  provisionedParent,
   operationNotInScopeType,
   provisionedScopeType,
   scopeTypePlanOf,
@@ -1929,6 +1932,8 @@ export function defineScopeDO(
      * fix and a load are the only writers, and both set it here). Undefined until first read.
      */
     private scopeTypeHeld: string | undefined;
+    /** #2995: this scope's parent as its store holds it (`null`: none), read once; a load clears it. */
+    private scopeParentHeld: string | null | undefined;
     /**
      * #2430: what a registered module, or a module the class's declared `permissions` lists, declares
      * `holder: 'system'` — the role and grant doors' refusals read it.
@@ -2734,8 +2739,19 @@ export function defineScopeDO(
      * handler or store lookup runs, and logs the `unknown` refusal (#2035). Read without migrating, like
      * `servesTenant`.
      */
-    admission(tenantId: TenantId): { verdict: TenantVerdict; lifecycle: StoredScopeLifecycle | null } {
-      return { verdict: this.tenantVerdict(tenantId).verdict, lifecycle: readLifecycle(this.switchSql()) };
+    admission(tenantId: TenantId): {
+      verdict: TenantVerdict;
+      lifecycle: StoredScopeLifecycle | null;
+      /** #2995: this scope's type and its parent (`null`: none), which a CP-less host's doors judge by. */
+      type: string;
+      parent: string | null;
+    } {
+      return {
+        verdict: this.tenantVerdict(tenantId).verdict,
+        lifecycle: readLifecycle(this.switchSql()),
+        type: this.scopeType(),
+        parent: this.scopeParent(),
+      };
     }
 
     /**
@@ -8038,6 +8054,37 @@ export function defineScopeDO(
       );
     }
 
+    /** #2995: this scope's parent, `null` when it has none. Read once; never written but by `fixScopeParentReply`. */
+    private scopeParent(): string | null {
+      if (this.scopeParentHeld === undefined) this.scopeParentHeld = this.metaValue(PARENT_SCOPE_META_KEY);
+      return this.scopeParentHeld;
+    }
+
+    /**
+     * #2995 (K-64): fix this scope's parent, at its provision as a child — the hosted half of the pure
+     * host's `scopes.parent_scope_id`, kept in the scope's own `_substrat_meta` beside its type, so a
+     * CP-less host's doors can judge a child with no directory to ask. Fixed once, by the kernel's
+     * `provisionedParent`: a provision restating the link, or naming none, keeps it; one naming another
+     * parent, or a parent for a store already provisioned without one, is `conflict` and writes nothing.
+     * Called after `fixScopeTypeReply` and before anything migrates. Answers the parent held.
+     */
+    async fixScopeParentReply(requested: string | undefined, scopeId: ScopeId): Promise<DoReply<string | null>> {
+      return replyOf(() =>
+        this.queue.enqueue(() => {
+          const held = this.metaValue(PARENT_SCOPE_META_KEY);
+          const recorded = held !== null ? held : this.provisionedFor() !== null || this.holdsData() ? null : undefined;
+          const parent = provisionedParent(requested, recorded, scopeId);
+          if (held === null && parent !== null) {
+            this.revision.transactionSync(() => {
+              this.sql.exec(`INSERT INTO _substrat_meta (key, value) VALUES (?, ?)`, PARENT_SCOPE_META_KEY, parent);
+            });
+          }
+          this.scopeParentHeld = parent;
+          return parent;
+        }),
+      );
+    }
+
     /** #2993 part 3: this scope's type, for a host that seats or probes by it. Reads; writes nothing. */
     async scopeTypeHere(): Promise<string> {
       return this.scopeType();
@@ -9747,6 +9794,8 @@ export function defineScopeDO(
         const receiptBefore = this.provisionedFor();
         // #2993 part 3: the type this store's own provision fixed, which a load never changes.
         const typeBefore = this.metaValue(SCOPE_TYPE_META_KEY);
+        // #2995: and the parent it fixed, which a load never changes either: a copy carries none.
+        const parentBefore = this.metaValue(PARENT_SCOPE_META_KEY);
         // #2555: this store's own permission flags, read before the drops take them.
         const flagsBefore = keepPermissionFlags ? PERMISSION_FLAG_KEYS.map((key) => [key, this.metaValue(key)] as const) : [];
         if (provisionedFor !== undefined && receiptBefore !== null && receiptBefore !== provisionedFor) {
@@ -9853,8 +9902,13 @@ export function defineScopeDO(
           if (typeBefore !== null) {
             this.sql.exec(`INSERT INTO _substrat_meta (key, value) VALUES (?, ?)`, SCOPE_TYPE_META_KEY, typeBefore);
           }
+          this.sql.exec(`DELETE FROM _substrat_meta WHERE key = ?`, PARENT_SCOPE_META_KEY);
+          if (parentBefore !== null) {
+            this.sql.exec(`INSERT INTO _substrat_meta (key, value) VALUES (?, ?)`, PARENT_SCOPE_META_KEY, parentBefore);
+          }
           // Read again from what the load left, as a wake would: the store is the type's only record.
           this.scopeTypeHeld = undefined;
+          this.scopeParentHeld = undefined;
           // #1722: whatever stamp an export read here no longer describes this store, so every load
           // replaces it: with the carry's own, or with none. And the write revision moves on from
           // where it stood before the drops, so it never goes back.

@@ -1053,6 +1053,7 @@ import {
   directAccessRefusal,
   HOME_SCOPE_TYPE,
   operationNotInScopeType,
+  parentlessScopeRefusal,
   provisionedParent,
   provisionedScopeType,
   scopeTypePlanOf,
@@ -4131,6 +4132,9 @@ export class SqliteScopeHost implements ScopeHost {
     // children, tenant, app, state and depth before its row is written. No await separates the check from
     // the INSERT below, so no archive of the parent can land between them.
     const parentScopeId = provisionedParent(input.parentScopeId, existing ? existingRow.parent_scope_id : undefined, input.scopeId);
+    // #2995 (the owner's word on #3604's fourth question): a new scope of a type other than home has a parent.
+    const parentless = existing ? null : parentlessScopeRefusal(scopeType, parentScopeId, record.forkedFrom, input.scopeId);
+    if (parentless) throw parentless;
     if (!existing && parentScopeId !== null) {
       const parent = this.directory
         .prepare('SELECT tenant_id, status, vertical, scope_type, parent_scope_id, forked_from FROM scopes WHERE scope_id = ?')
@@ -10002,6 +10006,10 @@ export class SqliteScopeHost implements ScopeHost {
       if (filter?.vertical) {
         where.push('vertical = ?');
         params.push(filter.vertical);
+      }
+      if (filter?.parentScopeId) {
+        where.push('parent_scope_id = ?');
+        params.push(filter.parentScopeId);
       }
       const tail = keysetTail(where, params, 'scope_id', filter);
       const sql =

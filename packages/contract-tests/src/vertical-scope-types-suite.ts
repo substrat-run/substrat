@@ -57,9 +57,14 @@ export function verticalScopeTypesContractSuite(adapterName: string, makeFixture
         await expect(provision('record')).rejects.toSatisfy((e) => errorCodeOf(e) === 'validation_failed');
 
         await host.admin.promoteVersion(staff, slug, 'prod', typed);
+        // #2995: a type other than home is provisioned as a child, judged by the same declared types.
+        const home = scopeId.parse(ulid());
+        await host.provisionScope(staff, { tenantId: t, scopeId: home, vertical: slug });
+        await host.admin.activateScope(staff, t, home);
+        await expect(provision('record')).rejects.toSatisfy((e) => errorCodeOf(e) === 'validation_failed' && /no parent/.test((e as Error).message));
         const record = scopeId.parse(ulid());
-        await host.provisionScope(staff, { tenantId: t, scopeId: record, vertical: slug, scopeType: 'record' });
-        expect(await host.admin.getScopeRecord(staff, t, record)).toMatchObject({ scopeType: 'record' });
+        await host.provisionScope(staff, { tenantId: t, scopeId: record, vertical: slug, scopeType: 'record', parentScopeId: home });
+        expect(await host.admin.getScopeRecord(staff, t, record)).toMatchObject({ scopeType: 'record', parentScopeId: home });
         await expect(provision('clinic')).rejects.toSatisfy((e) => errorCodeOf(e) === 'validation_failed');
 
         // A scope now holds 'record': a version that does not declare it is refused, acknowledged or not.

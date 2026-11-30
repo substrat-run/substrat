@@ -860,6 +860,7 @@ async function provisionScopeBeside(
       scopeId: input.scopeId,
       owner: principalIdSchema.parse(input.owner),
       parentScopeId: input.parentScopeId,
+      ...(child ? { childOf: input.parentScopeId } : {}),
       slug: input.slug,
       name: input.name,
       ...siblingType,

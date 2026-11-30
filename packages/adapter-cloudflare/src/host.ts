@@ -376,6 +376,13 @@ import {
   readableScopes,
   resolveScopeRecord,
   provisionedScopeType,
+  // #2995: the parent link a provision-child writes, and the doors it decides.
+  childDoorRefusal,
+  childScopeRefusal,
+  directAccessRefusal,
+  parentlessScopeRefusal,
+  provisionedParent,
+  type ChildScopeCaller,
   // #2993 part 3: the modules (and seats) a scope of each declared type has.
   HOME_SCOPE_TYPE,
   scopeTypePlanOf,
@@ -967,6 +974,8 @@ interface ControlPlaneStub {
       jurisdiction: string | null;
       /** #2993: the declared type, NULL for 'home'; absent from a host with no declared types. */
       scopeType?: string | null;
+      /** #2995: the parent a provision-child names, fixed and judged again in the write's unit. */
+      parentScopeId?: string;
     },
     createdAt: string,
   ): Promise<boolean>;
@@ -976,7 +985,7 @@ interface ControlPlaneStub {
     failure: { version: string; error: string } | null,
   ): Promise<void>;
   listScopes(
-    filter: { tenantId?: string; status?: string[]; vertical?: string } & ListPage,
+    filter: { tenantId?: string; status?: string[]; vertical?: string; parentScopeId?: string } & ListPage,
   ): Promise<ScopeRow[]>;
   getScopeRecord(tenantId: string, scopeId: string): Promise<ScopeRow | undefined>;
   /** #2178: `PROVISIONED_VERSIONS_SQL` — the versions the scopes a promote or a serve moves last reconciled. */
@@ -999,6 +1008,18 @@ interface ControlPlaneStub {
     | { ok: true; status: string; vertical: string | null }
     | { ok: false; code: ErrorCode | null; message: string }
   >;
+  /** #2995: archive a scope and its children in one unit; a refused parent archives none. */
+  archiveScopeFamilyOrRefusal(
+    tenantId: string,
+    scopeId: string,
+    from: string[],
+    action: string,
+  ): Promise<
+    | { ok: true; status: string; vertical: string | null; children: { scopeId: string; status: string; vertical: string | null }[] }
+    | { ok: false; code: ErrorCode | null; message: string }
+  >;
+  /** #2995: a scope's children in the given statuses, oldest first. */
+  childScopeIds(tenantId: string, parentScopeId: string, statuses: string[]): Promise<string[]>;
   /** Kept for a coordinator from before #2447: the previous role, or null; a refusal is thrown. */
   defineRole(tenantId: string, role: RoleDefinition): Promise<RoleDefinition | null>;
   /** #2447: judged in the unit against `reservation` and the tenant's other roles; a refusal writes nothing. */
@@ -1597,6 +1618,8 @@ interface ScopeStubRpc {
    * type held. Migrates nothing, so it is called before anything else touches a new scope.
    */
   fixScopeTypeReply(requested: string | undefined, scopeId: ScopeId): Promise<DoReply<string>>;
+  /** #2995: fix the scope's parent at its provision as a child; answers the parent held (`null`: none). */
+  fixScopeParentReply(requested: string | undefined, scopeId: ScopeId): Promise<DoReply<string | null>>;
   /** #2993 part 3: the scope's type, `home` on a class with none declared. */
   scopeTypeHere(): Promise<string>;
   /** RFC wire-signing §4: spend a signed call's nonce here (`claimWireNonceLocal`). */
@@ -1618,7 +1641,13 @@ interface ScopeStubRpc {
   /** The lifecycle the platform last delivered to this scope (#1713), or null for none. */
   lifecycle(): Promise<StoredScopeLifecycle | null>;
   /** #2016: how `tenantId` reads against the scope's record, and its lifecycle — one door's read. */
-  admission(tenantId: TenantId): Promise<{ verdict: TenantVerdict; lifecycle: StoredScopeLifecycle | null }>;
+  admission(tenantId: TenantId): Promise<{
+    verdict: TenantVerdict;
+    lifecycle: StoredScopeLifecycle | null;
+    /** #2995: the scope's type and parent as its storage holds them. */
+    type: string;
+    parent: string | null;
+  }>;
   /** Store a delivered lifecycle unless a newer one is held (#1713, `writeLifecycle`); #2016: a
    *  scope `tenantId` is foreign to refuses it, a legacy one records its receipt. */
   setLifecycle(
@@ -3142,6 +3171,12 @@ function assertCopyLineage(lineage: ScopeLineage): void {
  *   - `recordAdmin` / `recordAccess` → no-op: the shared control plane owns the audit spine.
  * Every other method throws — the admin directory surface genuinely is unavailable.
  */
+/** #2995: a scope's type and parent as one door read them (`ScopeDO.admission` on a CP-less host). */
+interface ScopeLinkHeld {
+  type?: string;
+  parent?: string | null;
+}
+
 function nullControlPlane(): ControlPlaneStub {
   const noop = async (): Promise<undefined> => undefined;
   const passthrough: Record<string, (...a: unknown[]) => Promise<unknown>> = {
@@ -5346,11 +5381,6 @@ export class CloudflareScopeHost implements ScopeHost {
 
   /** `provisionScope`, answering whether this call created the directory row (#2555: an import's teardown). */
   private async provisionScopeCreating(actor: PlatformActorId, input: ProvisionScopeInput): Promise<boolean> {
-    // #2995: this host does not keep parent links yet (the pure host does). A child provisioned here
-    // would be a scope with no link, reachable as a sibling and outliving its parent, so it is refused.
-    if (input.parentScopeId !== undefined) {
-      throw substratError('unavailable', 'a child scope cannot be provisioned on this host yet: the parent link is kept by the pure host only (#2995)');
-    }
     // Shared with the pure adapter so the defaults cannot drift between them.
     const record = resolveScopeRecord(input);
     // #2993: the type this provision gives the scope, by the kernel's rule, before anything is
@@ -5364,13 +5394,43 @@ export class CloudflareScopeHost implements ScopeHost {
       ? await this.verticalScopeTypePlan(record.vertical)
       : own;
     const typed = plan.declared;
-    const recorded = typed ? await this.cp.getScopeRecord(input.tenantId, input.scopeId) : undefined;
+    // #2995: a provision naming a parent reads the row too, for the link it may already hold.
+    const recorded = typed || input.parentScopeId !== undefined ? await this.cp.getScopeRecord(input.tenantId, input.scopeId) : undefined;
     const scopeType = provisionedScopeType(
       plan,
       input.scopeType,
       recorded === undefined ? undefined : (recorded.scope_type ?? null),
       input.scopeId,
     );
+    // #2995 (K-64): the parent link, judged before anything is written. A new child is held to its
+    // parent's declared children, tenant, app, state and depth (`childScopeRefusal`); the directory
+    // judges the parent's state and the link's fixedness again in the write's own unit, so an archive
+    // of the parent landing between the two is refused there. Then (the owner's word on #3604's
+    // fourth question) a new scope of a type other than home has a parent, unless it is a copy.
+    const parentScopeId = recorded === undefined && input.parentScopeId === undefined
+      ? null
+      : provisionedParent(input.parentScopeId, recorded === undefined ? undefined : (recorded.parent_scope_id ?? null), input.scopeId);
+    if (recorded === undefined) {
+      if (parentScopeId !== null) {
+        const parent = await this.cp.getScopeRecord(input.tenantId, parentScopeId);
+        const refusal = childScopeRefusal(
+          plan,
+          parentScopeId,
+          parent && {
+            tenantId: parent.tenant_id,
+            status: parent.status,
+            vertical: parent.vertical,
+            type: parent.scope_type ?? HOME_SCOPE_TYPE,
+            parentScopeId: parent.parent_scope_id ?? null,
+            forkedFrom: parent.forked_from ?? null,
+          },
+          { tenantId: input.tenantId, vertical: record.vertical, type: scopeType },
+        );
+        if (refusal) throw refusal;
+      }
+      const parentless = parentlessScopeRefusal(scopeType, parentScopeId, record.forkedFrom, input.scopeId);
+      if (parentless) throw parentless;
+    }
     // Fail-closed tenant gate throws out of the awaited cp call BEFORE migrate
     // or audit, so a rejected provision creates nothing and writes no audit row.
     const created = await this.directory('provisionScope',
@@ -5378,7 +5438,11 @@ export class CloudflareScopeHost implements ScopeHost {
       input.scopeId,
       // #2993: the directory row records the type ('home' as NULL), and refuses a different one in
       // its own unit. An untyped host sends none and writes the row it always did.
-      typed ? { ...record, scopeType: scopeType === HOME_SCOPE_TYPE ? null : scopeType } : record,
+      {
+        ...(typed ? { ...record, scopeType: scopeType === HOME_SCOPE_TYPE ? null : scopeType } : record),
+        // #2995: the link as the caller named it; the directory fixes it against its row.
+        ...(input.parentScopeId === undefined ? {} : { parentScopeId: input.parentScopeId }),
+      },
       new Date().toISOString(),
     );
     // #2993 part 3: the scope's own object records its type before anything migrates it, so its
@@ -5386,6 +5450,10 @@ export class CloudflareScopeHost implements ScopeHost {
     // coordinator judging by a vertical's types (part 4) does not either: the vertical's own
     // object is fixed by its `/internal/provision`, which the platform sends the type.
     if (own.declared) unwrapReply(await this.scopeStub(input.scopeId).fixScopeTypeReply(scopeType, input.scopeId));
+    // #2995: and its parent, so a door of this host's own namespace judges a child as the directory does.
+    if (own.declared && parentScopeId !== null) {
+      unwrapReply(await this.scopeStub(input.scopeId).fixScopeParentReply(parentScopeId, input.scopeId));
+    }
     // Instantiate the scope DO and trigger its lazy migration.
     await this.migrateAndRecord(input.scopeId);
     // Scope-local permissions: a freshly-provisioned scope evaluates from its own
@@ -5447,7 +5515,12 @@ export class CloudflareScopeHost implements ScopeHost {
         { tenantId: input.tenantId, scopeId: input.scopeId, vertical: record.vertical },
         null,
         // #2993: a typed scope's audit row names its type, as on the pure host; a home scope's reads as it always did.
-        scopeType === HOME_SCOPE_TYPE ? record : { ...record, scopeType },
+        // #2995: a child's names its parent.
+        {
+          ...record,
+          ...(scopeType === HOME_SCOPE_TYPE ? {} : { scopeType }),
+          ...(parentScopeId === null ? {} : { parentScopeId }),
+        },
       );
     }
     return created;
@@ -6027,6 +6100,11 @@ export class CloudflareScopeHost implements ScopeHost {
     dump: ScopeDumpInput,
     judge: boolean,
   ): Promise<void> {
+    // #2995: a copy carries no parent link. A link is written by provision-child alone, so a copy of a
+    // child is a scope of its type with no parent, and nothing reaches it through the source's parent.
+    if (input.parentScopeId !== undefined) {
+      throw substratError('validation_failed', 'a copy carries no parent link: a child is provisioned through provision-child only');
+    }
     this.refuseUnusableScopeStores(dump.stores, input.vertical ?? null);
     if (judge) await this.refuseDumpRoles(input.tenantId, null, dump);
     // Create the destination scope (directory row + DO + lazy migrate); the DO then
@@ -6301,8 +6379,71 @@ export class CloudflareScopeHost implements ScopeHost {
     const parsedDelegation = parseScopeDelegation(options?.delegation);
     // Lifecycle gates (control-plane.md §4.1/§4.2), the K-3 fail-closed path,
     // evaluated durably in the ControlPlaneDO. A throw propagates here.
-    await this.assertLive(tenantId, scopeId, 'getScope');
+    const held: ScopeLinkHeld = {};
+    await this.assertLive(tenantId, scopeId, 'getScope', held);
+    // #2995: a child whose type accepts its parent only is not reached by a direct request.
+    if (this.scopeTypePlan.declared) {
+      const link = this.cpLess ? held : await this.directoryLinkOf(tenantId, scopeId);
+      const direct = directAccessRefusal(this.scopeTypePlan, link.type ?? HOME_SCOPE_TYPE, link.parent ?? null, scopeId);
+      if (direct) throw direct;
+    }
+    return this.personDoor(principal, tenantId, scopeId, options, parsedDelegation);
+  }
 
+  /**
+   * `ScopeHost.getChildScope` (#2995, K-64): the person's stub on a child, for host code of its parent,
+   * between two of its own transactions. The link, the child's type and the parent's state are judged
+   * first (`childDoorRefusal`), from the directory, or on a CP-less host from the two scopes' own
+   * storage: the child holds its type and its parent (`fixScopeParentReply`), and the parent the
+   * lifecycle the platform delivered it. A parent this deployment does not hold (a child on another
+   * script) reads as unknown, so the call is refused rather than sent to an empty object. Then the
+   * person's door runs as `getScope` runs it, and every check in the child is the person's own grants.
+   */
+  async getChildScope(
+    caller: ChildScopeCaller,
+    tenantId: TenantId,
+    scopeId: ScopeId,
+    options?: PersonScopeOptions,
+  ): Promise<ScopeStub> {
+    if (caller?.actor?.kind !== 'person') {
+      throw substratError('validation_failed', 'a call into a child acts for a person: the app acting as itself is not built (#2995)');
+    }
+    const parsedDelegation = parseScopeDelegation(options?.delegation);
+    let child: { tenantId: string; type: string; parentScopeId: string | null } | undefined;
+    let parent: { tenantId: string; status: string } | undefined;
+    if (this.cpLess) {
+      const held = (v: { verdict: string }) => v.verdict === 'recorded' || v.verdict === 'inferred';
+      const c = await this.scopeStub(scopeId).admission(tenantId);
+      const p = await this.scopeStub(caller.parentScopeId).admission(tenantId);
+      child = held(c) ? { tenantId, type: c.type, parentScopeId: c.parent } : undefined;
+      // Nothing delivered yet reads as live, as at every CP-less door; the child's own door below judges the tenant.
+      parent = held(p) ? { tenantId, status: p.lifecycle?.scope ?? 'active' } : undefined;
+    } else {
+      const c = await this.cp.getScopeRecord(tenantId, scopeId);
+      const p = await this.cp.getScopeRecord(tenantId, caller.parentScopeId);
+      child = c && { tenantId: c.tenant_id, type: c.scope_type ?? HOME_SCOPE_TYPE, parentScopeId: c.parent_scope_id ?? null };
+      parent = p && { tenantId: p.tenant_id, status: p.status };
+    }
+    const refusal = childDoorRefusal(this.scopeTypePlan, tenantId, caller.parentScopeId, scopeId, child, parent);
+    if (refusal) throw refusal;
+    await this.assertLive(tenantId, scopeId, 'getChildScope');
+    return this.personDoor(caller.actor.principal, tenantId, scopeId, options, parsedDelegation);
+  }
+
+  /** #2995: a scope's type and parent as the directory records them. */
+  private async directoryLinkOf(tenantId: TenantId, scopeId: ScopeId): Promise<ScopeLinkHeld> {
+    const rec = await this.cp.getScopeRecord(tenantId, scopeId);
+    return { type: rec?.scope_type ?? HOME_SCOPE_TYPE, parent: rec?.parent_scope_id ?? null };
+  }
+
+  /** The person's door past the pair, lifecycle and reach checks: migrations, then the stub. */
+  private async personDoor(
+    principal: PrincipalId,
+    tenantId: TenantId,
+    scopeId: ScopeId,
+    options: PersonScopeOptions | undefined,
+    parsedDelegation: ScopeDelegation | undefined,
+  ): Promise<ScopeStub> {
     await this.migrateAndRecord(scopeId);
     // #3161: a person's call arriving through a peer goes through that peer's door, as
     // `getVerticalScope` opens it (the name `peers` uses, the rewind hold, the pin), and the
@@ -8143,6 +8284,7 @@ export class CloudflareScopeHost implements ScopeHost {
             : [filter.status]
           : undefined,
         vertical: filter?.vertical,
+        ...(filter?.parentScopeId ? { parentScopeId: filter.parentScopeId } : {}),
         limit: filter?.limit,
         cursor: filter?.cursor,
         order: filter?.order,
@@ -10857,10 +10999,30 @@ export class CloudflareScopeHost implements ScopeHost {
         transitionScope(actor, 'suspendScope', tenantId, scopeId, ['active'], 'suspended'),
       unsuspendScope: async (actor, tenantId, scopeId) =>
         transitionScope(actor, 'unsuspendScope', tenantId, scopeId, ['suspended'], 'active'),
-      archiveScope: async (actor, tenantId, scopeId) =>
+      archiveScope: async (actor, tenantId, scopeId) => {
         // Also from `provisioning`: a scope whose provisioning never completed (a failed
         // create) must be abandonable, or its slug is stranded forever.
-        transitionScope(actor, 'archiveScope', tenantId, scopeId, ['provisioning', 'active', 'suspended'], 'archived'),
+        //
+        // #2995: lifecycle follows the link. The scope's children are archived with it, in the same
+        // directory unit, each with its own audit row naming the parent; a refused parent archives
+        // none. A child already archived stays as it is. Each is then delivered its lifecycle, as a
+        // single archive is, so a child's own deployment stops serving it too.
+        const from: ScopeStatus[] = ['provisioning', 'active', 'suspended'];
+        const before = await this.cp.archiveScopeFamilyOrRefusal(tenantId, scopeId, from, 'archiveScope');
+        if (!before.ok) throw before.code ? substratError(before.code, before.message) : new Error(before.message);
+        for (const child of before.children) {
+          await this.recordAdmin(
+            actor,
+            'archiveScope',
+            { tenantId, scopeId: child.scopeId as ScopeId, vertical: child.vertical },
+            { status: child.status },
+            { status: 'archived', withParent: scopeId },
+          );
+        }
+        await this.recordAdmin(actor, 'archiveScope', { tenantId, scopeId, vertical: before.vertical }, { status: before.status }, { status: 'archived' });
+        for (const child of before.children) await this.deliverLifecycles(actor, { scopeId: child.scopeId as ScopeId });
+        await this.deliverLifecycles(actor, { scopeId });
+      },
       unarchiveScope: async (actor, tenantId, scopeId) => {
         // An archived scope is outside `fanOut`'s status filter (#1386), so every
         // tenant-level revoke that landed while it sat archived never reached its local
@@ -10919,6 +11081,16 @@ export class CloudflareScopeHost implements ScopeHost {
           throw substratError('conflict',
             `scope ${scopeId} still resolves hostname '${bound[0]!.hostname}' — ` +
               `unbind it before reaping (reap wipes storage and cannot be undone)`,
+          );
+        }
+        // #2995: a child does not outlive its parent, and a hosted child's bytes live in its vertical's
+        // deployment, which this host does not reach: whoever reaps the parent reaps each child first,
+        // through the same sequence (`reapChildrenFirst` in control-plane-api). Refused before anything
+        // is wiped; the directory refuses the flip too, in its own unit.
+        const unreaped = await this.cp.childScopeIds(tenantId, scopeId, ['provisioning', 'active', 'suspended', 'archived']);
+        if (unreaped.length > 0) {
+          throw substratError('conflict',
+            `scope ${scopeId} holds ${unreaped.length} child scope(s) not reaped (${unreaped.join(', ')}): a child is reaped before its parent`,
           );
         }
         await this.wipeScopeStores(tenantId, scopeId);
@@ -12192,6 +12364,8 @@ export class CloudflareScopeHost implements ScopeHost {
     scopeId: ScopeId,
     /** The host method the call came through, named in `tenantUnrecordedRefusedLine` only. */
     door: string,
+    /** #2995: filled, on a CP-less host, with the scope's type and parent as its storage holds them. */
+    held?: ScopeLinkHeld,
   ): Promise<StoredScopeLifecycle | null> {
     const refusal = await this.cp.scopeAccessRefusal(tenantId, scopeId);
     if (refusal) {
@@ -12200,7 +12374,11 @@ export class CloudflareScopeHost implements ScopeHost {
         : new Error(refusal.message);
     }
     if (!this.cpLess) return null;
-    const { verdict, lifecycle } = await this.scopeStub(scopeId).admission(tenantId);
+    const { verdict, lifecycle, type, parent } = await this.scopeStub(scopeId).admission(tenantId);
+    if (held) {
+      held.type = type;
+      held.parent = parent;
+    }
     // #2035: a scope with no tenant record and no role rows has nothing to hold the pair against, so
     // it is refused like a foreign one. The platform's paths record the tenant without passing this
     // door — a provision or reconcile (every push runs one, #1172), a restore or snapshot, a
@@ -12226,8 +12404,8 @@ export class CloudflareScopeHost implements ScopeHost {
    * The admin and diagnostic reads (dead letters, job runs, platform requests, delivered
    * grants) keep `validateScopeAccess` alone: an operator still reads a suspended scope.
    */
-  private async assertLive(tenantId: TenantId, scopeId: ScopeId, door: string): Promise<void> {
-    const refusal = lifecycleRefusal(await this.validateScopeAccess(tenantId, scopeId, door), { tenantId, scopeId });
+  private async assertLive(tenantId: TenantId, scopeId: ScopeId, door: string, held?: ScopeLinkHeld): Promise<void> {
+    const refusal = lifecycleRefusal(await this.validateScopeAccess(tenantId, scopeId, door, held), { tenantId, scopeId });
     if (refusal) throw substratError('conflict', refusal, { reason: SCOPE_GATE_REASONS.notActive });
   }
 
@@ -13347,6 +13525,10 @@ export class CloudflareScopeHost implements ScopeHost {
      *  first provision and judged by the scope class's declared types; absent keeps the recorded one
      *  (`home` for a scope that has none), so a reconcile never names it. */
     scopeType?: string;
+    /** #2995 (K-64): the scope's parent, when the platform provisions it as a child. Fixed once in the
+     *  scope's own storage, after its type and before anything migrates; absent keeps the one held,
+     *  so a reconcile never names it. A store provisioned without a parent is refused one later. */
+    parentScopeId?: ScopeId;
     /** #2071: the declared entity-grant shapes, as the platform's reconcile sends them from the
      *  reached version's reviewed registry. Only a shape declared `bootstrap: true` is reconciled;
      *  a sharing one is skipped. Each holder is topped up to the shape as it is now, after the
@@ -13356,6 +13538,8 @@ export class CloudflareScopeHost implements ScopeHost {
   }): Promise<{
     /** #2993 part 3: the type the scope holds, when the call named one. */
     scopeType?: string;
+    /** #2995: the parent the scope holds, when the call named one. */
+    parentScopeId?: string;
     switchedOff?: SwitchedOff[];
     /** #2185: when `entityGrants` were reconciled, how many shapes' retirements this reconcile
      *  left open (`SHAPE_RETIRE_CONFIRMS_MAX`); 0 when every one finished. Absent when none ran. */
@@ -13370,6 +13554,11 @@ export class CloudflareScopeHost implements ScopeHost {
     // #2993 part 3: first, before anything can migrate the scope: its first pass must lay down only
     // its type's tables. A refused type writes nothing. A host and a call that name no type ask nothing.
     const scopeType = await this.scopeTypeAt(input.scopeId, input.scopeType);
+    // #2995: then its parent, also before anything migrates. Judged against the store, which holds the
+    // link the first provision fixed; whether the parent may hold this child is the directory's call.
+    const parentScopeId = input.parentScopeId === undefined
+      ? undefined
+      : unwrapReply(await this.scopeStub(input.scopeId).fixScopeParentReply(input.parentScopeId, input.scopeId));
     // #2430: refused before anything is written, rather than at the top-up after the projection.
     if (input.entityGrants) await this.refuseReservedShapes(input.entityGrants, input.scopeId);
     // #2447: the role set this provision defines, and the owner's seat in it — a person's seat, so
@@ -13457,6 +13646,7 @@ export class CloudflareScopeHost implements ScopeHost {
       : null;
     return {
       ...(input.scopeType !== undefined ? { scopeType } : {}),
+      ...(typeof parentScopeId === 'string' ? { parentScopeId } : {}),
       ...(carry ? { switchedOff } : {}),
       ...(shapes ? { retirementsLeftOpen: shapes.retirementsLeftOpen ?? 0 } : {}),
       ...(shapes?.boundEver ? { boundShapeTypes: shapes.boundEver } : {}),

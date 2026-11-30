@@ -37,6 +37,7 @@ import {
   SOCIAL_RELAY_SELF_PATH,
   socialRelaySelfRequest,
   PROVISION_SIBLING_KIND,
+  PROVISION_CHILD_KIND,
   ARCHIVE_SCOPE_KIND,
   PEER_INVOKE_KIND,
   PROVISION_TENANT_KIND,
@@ -203,6 +204,8 @@ import {
   relayConnectLinkRevoke,
   ConnectUrlRelayError,
   provisionSiblingHandler,
+  provisionChildHandler,
+  unreapedChildrenOf,
   archiveScopeHandler,
   peerInvokeHandler,
   provisionTenantHandler,
@@ -2764,6 +2767,13 @@ export async function reapRetainedScope(
 ): Promise<void> {
   const { host, resolveRef, resolveVersion } = deps;
   const actor = SWEEP_ACTOR;
+  // #2995 (K-64): a child does not outlive its parent, and the directory refuses a parent's reap while
+  // a child of it is not reaped. Archiving the parent archived its children, so each is past the same
+  // retention: reaped first, through this same sequence. A refused child stops the parent's reap, and
+  // the pass records it.
+  for (const child of await unreapedChildrenOf(host.admin, actor, tenantId, scopeId)) {
+    await reapRetainedScope(deps, tenantId, child.id, opts);
+  }
   const rec = await host.admin.getScopeRecord(actor, tenantId, scopeId);
   if (resolveRef) await claimScopeScriptReap({ admin: host.admin, actor }, tenantId, scopeId);
   else await assertNoUnreachableScopeCopies(host.admin, actor, tenantId, scopeId);
@@ -3202,6 +3212,14 @@ async function drainOneScope(
     drainContextOf(rec, vertical, await host.admin.getTenant(SWEEP_ACTOR, t)),
     {
       [PROVISION_SIBLING_KIND]: provisionSiblingHandler({
+        host,
+        actor: SWEEP_ACTOR,
+        resolveVerticalForScope,
+        patchScriptBindings: patchScriptBindingsFor(env),
+      }),
+      // #2995 (K-64): a child of the drained scope, of a type its type declares. The parent and the
+      // tenant are the scope the intent was drained from, never the payload; the host judges the link.
+      [PROVISION_CHILD_KIND]: provisionChildHandler({
         host,
         actor: SWEEP_ACTOR,
         resolveVerticalForScope,

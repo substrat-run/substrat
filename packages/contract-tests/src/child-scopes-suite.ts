@@ -14,8 +14,11 @@
  *   person's own: a role at the parent reaches nothing in the child;
  * - reach follows the link: a sibling, another tenant's scope and the child itself are answered as if
  *   the child did not exist, and a child reached through its parent only refuses a direct request;
- * - archiving a parent archives its children, none comes back while it is archived, and reaping it
- *   reaps them;
+ * - archiving a parent archives its children, none comes back while it is archived, and no child
+ *   outlives a reaped parent: a host that reaps them itself does (the pure host), and a host whose
+ *   children's bytes live elsewhere refuses the parent's reap until each child is reaped (the Durable
+ *   Object host, whose caller reaps them first: `reapsChildren: false`);
+ * - a scope of a type other than home is provisioned with a parent, unless it is a copy;
  * - a copy carries no link, and holds no children.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
@@ -57,7 +60,13 @@ const seat = (host: ScopeHost, t: TenantId, s: ScopeId, person: PrincipalId, rol
 
 const statusOf = async (host: ScopeHost, t: TenantId, s: ScopeId) => (await host.admin.getScopeRecord(staff, t, s))?.status;
 
-export function childScopesContractSuite(adapterName: string, makeFixture: () => Promise<ScopeHostFixture>): void {
+export function childScopesContractSuite(
+  adapterName: string,
+  makeFixture: () => Promise<ScopeHostFixture>,
+  /** Whether `reapScope` on a parent reaps its children itself. Default: it does. */
+  opts: { reapsChildren?: boolean } = {},
+): void {
+  const reapsChildren = opts.reapsChildren ?? true;
   describe(`child scopes (#2995): ${adapterName}`, () => {
     const state = {} as {
       fixture: ScopeHostFixture;
@@ -105,6 +114,19 @@ export function childScopesContractSuite(adapterName: string, makeFixture: () =>
       await expect(again(state.record, state.ledger)).rejects.toMatchObject({ code: 'conflict' });
       await expect(again(state.home, state.record)).rejects.toMatchObject({ code: 'conflict' });
       expect((await host.admin.getScopeRecord(staff, t, state.record))?.parentScopeId).toBe(state.home);
+    });
+
+    it('refuses a scope of a type other than home with no parent, and records nothing', async () => {
+      const { host, t } = state;
+      const s = scopeId.parse(ulid());
+      await expect(host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: VERTICAL, scopeType: 'record' })).rejects.toMatchObject({
+        code: 'validation_failed',
+      });
+      expect((await host.admin.listScopes(staff, { tenantId: t })).map((x) => x.id)).not.toContain(s);
+      // A parent's children are listed by the link.
+      expect((await host.admin.listScopes(staff, { tenantId: t, parentScopeId: state.home })).map((x) => x.id).sort()).toEqual(
+        [state.record, state.ledger].sort(),
+      );
     });
 
     it.each<[string, () => { type: string; parent: ScopeId }, string]>([
@@ -158,6 +180,14 @@ export function childScopesContractSuite(adapterName: string, makeFixture: () =>
       expect(await statusOf(host, t, record)).toBe('archived');
       await host.admin.unarchiveScope(staff, t, record);
       await host.admin.archiveScope(staff, t, parent);
+      if (!reapsChildren) {
+        // Refused before anything is wiped, while one child is not reaped; the parent stays archived.
+        await expect(host.admin.reapScope(staff, t, parent, { force: true })).rejects.toMatchObject({ code: 'conflict' });
+        await host.admin.reapScope(staff, t, record, { force: true });
+        await expect(host.admin.reapScope(staff, t, parent, { force: true })).rejects.toMatchObject({ code: 'conflict' });
+        expect(await statusOf(host, t, parent)).toBe('archived');
+        await host.admin.reapScope(staff, t, ledger, { force: true });
+      }
       await host.admin.reapScope(staff, t, parent, { force: true });
       expect([await statusOf(host, t, parent), await statusOf(host, t, record), await statusOf(host, t, ledger)]).toEqual(['reaped', 'reaped', 'reaped']);
     });

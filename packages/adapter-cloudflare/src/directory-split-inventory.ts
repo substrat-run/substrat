@@ -50,8 +50,9 @@ const ROUTING = 'Routing read model';
 const MIRROR = 'Dual-write (step 3b)';
 
 /**
- * `transactionSync` and `storage.transaction` sites: 53 in code (the rfc's 48, plus the routing read
- * model's two, #3395, the dual-write's one, step 3b, and the paged restore's stage, #3494).
+ * `transactionSync` and `storage.transaction` sites: 54 in code (the rfc's 48, plus the routing read
+ * model's two, #3395, the dual-write's one, step 3b, the paged restore's stage, #3494, and the archive
+ * of a scope with its children, #2995).
  */
 export const DIRECTORY_TRANSACTION_SITES: readonly SiteRow[] = [
   row('alarm', SCHEMA, 'registry', 'none',
@@ -76,6 +77,7 @@ export const DIRECTORY_TRANSACTION_SITES: readonly SiteRow[] = [
   row('advanceStoreDriverRebuild', DRIVERS, 'registry'),
 
   row('transitionScopeOrRefusal', TENANT, 'tenant', 'none', 'Read-decide-write on the scope and its tenant’s status: both in D.'),
+  row('archiveScopeFamilyOrRefusal', TENANT, 'tenant', 'none', 'A scope and its children (#2995): one tenant’s rows, so one object.'),
   row('defineRoleOrRefusal', TENANT, 'tenant'),
   row('assignTenantRole', TENANT, 'tenant'),
   row('deleteScopeDirectory', TENANT, 'tenant'),

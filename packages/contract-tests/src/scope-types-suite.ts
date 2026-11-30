@@ -8,7 +8,7 @@
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { permissionKey, platformActorId, principalId, scopeId, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
-import { ulid, type ScopeHost } from '@substrat-run/kernel';
+import { ulid, type ScopeHost, type ScopeStub } from '@substrat-run/kernel';
 import type { ScopeHostFixture } from './scope-host-suite.js';
 import {
   SCOPE_TYPE_CLINIC_MODULE_ID,
@@ -27,9 +27,15 @@ async function tenantOn(host: ScopeHost): Promise<TenantId> {
   return t;
 }
 
-async function provisioned(host: ScopeHost, t: TenantId, type?: string): Promise<ScopeId> {
+async function provisioned(host: ScopeHost, t: TenantId, type?: string, parent?: ScopeId): Promise<ScopeId> {
   const s = scopeId.parse(ulid());
-  await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: 'scope-types', ...(type ? { scopeType: type } : {}) });
+  await host.provisionScope(staff, {
+    tenantId: t,
+    scopeId: s,
+    vertical: 'scope-types',
+    ...(type ? { scopeType: type } : {}),
+    ...(parent ? { parentScopeId: parent } : {}),
+  });
   await host.admin.activateScope(staff, t, s);
   return s;
 }
@@ -39,32 +45,45 @@ const modulesApplied = async (host: ScopeHost, t: TenantId, s: ScopeId) =>
 
 /**
  * A host given `SCOPE_TYPE_PERMISSIONS`: each scope runs its type's modules, and its type stays.
- * `makeFixture` returns that host with `SCOPE_TYPE_MODULES` registered.
+ * `makeFixture` returns that host with `SCOPE_TYPE_MODULES` registered. Since #2995 a `record` scope
+ * is a child of a home scope, so the host must have `getChildScope`.
  */
 export function scopeTypesContractSuite(adapterName: string, makeFixture: () => Promise<ScopeHostFixture>): void {
   describe(`scope types (#2993): ${adapterName}`, () => {
-    const state = {} as { fixture: ScopeHostFixture; host: ScopeHost; t: TenantId; home: ScopeId; record: ScopeId };
+    const state = {} as {
+      fixture: ScopeHostFixture;
+      host: ScopeHost;
+      t: TenantId;
+      home: ScopeId;
+      record: ScopeId;
+      open: (s: ScopeId) => Promise<ScopeStub>;
+    };
     beforeAll(async () => {
       state.fixture = await makeFixture();
       state.host = state.fixture.host;
       state.t = await tenantOn(state.host);
       state.home = await provisioned(state.host, state.t);
-      state.record = await provisioned(state.host, state.t, 'record');
+      // #2995: a `record` scope is a child of a home scope, reached through its parent's door.
+      state.record = await provisioned(state.host, state.t, 'record', state.home);
+      state.open = (s) =>
+        s === state.record
+          ? state.host.getChildScope!({ parentScopeId: state.home, actor: { kind: 'person', principal: someone } }, state.t, s)
+          : state.host.getScope(someone, state.t, s);
     });
     afterAll(async () => {
       await state.fixture.cleanup();
     });
 
     it("migrates each scope with its own type's modules only, so it carries no other type's tables", async () => {
-      await state.host.getScope(someone, state.t, state.home);
-      await state.host.getScope(someone, state.t, state.record);
+      await state.open(state.home);
+      await state.open(state.record);
       expect(await modulesApplied(state.host, state.t, state.home)).toEqual([SCOPE_TYPE_CLINIC_MODULE_ID]);
       expect(await modulesApplied(state.host, state.t, state.record)).toEqual([SCOPE_TYPE_RECORD_MODULE_ID]);
     });
 
     it("runs a type's own operation, and answers another type's as unknown", async () => {
-      const home = await state.host.getScope(someone, state.t, state.home);
-      const record = await state.host.getScope(someone, state.t, state.record);
+      const home = await state.open(state.home);
+      const record = await state.open(state.record);
       await expect(home.invoke('scope-type/book', { id: 'b1' })).resolves.toEqual({ id: 'b1' });
       await expect(record.invoke('scope-type/note', { id: 'n1' })).resolves.toEqual({ id: 'n1' });
       await expect(home.invoke('scope-type/note', { id: 'n2' })).rejects.toMatchObject({ code: 'not_found' });

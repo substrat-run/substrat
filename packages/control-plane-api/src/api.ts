@@ -302,6 +302,7 @@ import type { ConnectStateKeys } from './connect-state.js';
 import { ConnectionRelayError, relayConnectionUpsert, type ConnectionCandidatePrepare, type ConnectionCandidateProbe, type VerticalConnectorDeclarationOf } from './connection-relay.js';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { provisionSiblingScope } from './platform-drain.js';
+import { childrenFirst, unreapedChildrenOf } from './child-scopes.js';
 import { NON_PROBLEM_REFUSAL, coded, mapError, relayed, type ApiError } from './errors.js';
 import { maskDump, maskRecords } from './mask.js';
 import { createPseudonymizer } from './pseudonymize.js';
@@ -3152,7 +3153,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // #3261, D-72: a managed tenant's client and place at its manager's auth-servers go BEFORE
     // anything is wiped, so a failure leaves the tenant whole and the reap is simply retried.
     try {
-      for (const scope of await c.var.admin.listScopes(actor, { tenantId })) {
+      // #2995: every child before any parent, whose reap is refused while a child of it is not reaped.
+      for (const scope of childrenFirst(await c.var.admin.listScopes(actor, { tenantId }))) {
         if (scope.status === 'reaped') continue;
         if (scope.status !== 'archived') await c.var.admin.archiveScope(actor, tenantId, scope.id);
         // A backup here is OPT-IN, the inverse of the per-scope reap's default (#493).
@@ -9024,50 +9026,63 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const { backup: wantsBackup } = await readJsonBody(c, reapScopeBody);
     const scope = await c.var.admin.getScopeRecord(actor, tenantId, scopeId);
     if (!scope) return refuse(c, 'not_found', `unknown scope for tenant: (${tenantId}, ${scopeId})`);
-    if (scope.status !== 'archived') {
-      return refuse(c, 'conflict', `scope ${scopeId} is ${scope.status}, not archived — only an archived scope may be reaped`);
-    }
-    // Refuse a scope that still resolves a hostname BEFORE any delegation — the vertical's
-    // `deleteScope` below wipes the hosted DO's bytes, so this must gate ahead of it, not
-    // only in `reapScope` after. A serving app always holds a bound name; unbind it first.
-    // (This route is the interactive per-scope reap; the tenant-teardown route forces past
-    // the same guard because releasing every name is the point there.)
-    const boundNames = await c.var.admin.listHostnames(actor, { scopeId, limit: 1 });
-    if (boundNames.length > 0) {
-      return refuse(
-        c,
-        'conflict',
-        `scope ${scopeId} still resolves hostname '${boundNames[0]!.hostname}' — ` +
-          `unbind it before reaping (reap wipes storage and cannot be undone)`,
-      );
+    // #2995 (K-64): a child does not outlive its parent. Its children are reaped first, each through
+    // the same sequence as the parent, and every refusal below is judged over all of them before
+    // anything is backed up or wiped. A crash part-way leaves the parent archived over fewer
+    // children; this route run again finishes it.
+    const family = [...(await unreapedChildrenOf(c.var.admin, actor, tenantId, scopeId)), scope];
+    for (const member of family) {
+      if (member.status !== 'archived') {
+        const what = member.id === scopeId ? `scope ${scopeId}` : `child ${member.id} of scope ${scopeId}`;
+        return refuse(c, 'conflict', `${what} is ${member.status}, not archived — only an archived scope may be reaped`);
+      }
+      // Refuse a scope that still resolves a hostname BEFORE any delegation — the vertical's
+      // `deleteScope` below wipes the hosted DO's bytes, so this must gate ahead of it, not
+      // only in `reapScope` after. A serving app always holds a bound name; unbind it first.
+      // (This route is the interactive per-scope reap; the tenant-teardown route forces past
+      // the same guard because releasing every name is the point there.)
+      const boundNames = await c.var.admin.listHostnames(actor, { scopeId: member.id, limit: 1 });
+      if (boundNames.length > 0) {
+        return refuse(
+          c,
+          'conflict',
+          `scope ${member.id} still resolves hostname '${boundNames[0]!.hostname}' — ` +
+            `unbind it before reaping (reap wipes storage and cannot be undone)`,
+        );
+      }
     }
     // The recoverable copy, BEFORE any byte is wiped (#493). Ordering is the whole
     // guarantee: `backupScope` has to have resolved — durably stored — before
     // `deleteScope` runs, so a store that throws (or is missing when one was asked for)
     // aborts the reap with the scope intact. `backup: false` is the explicit "I accept an
     // unrecoverable wipe"; omitting it backs up when a store is configured and proceeds
-    // without one when the platform has none.
+    // without one when the platform has none. #2995: one copy per scope, children included,
+    // all of them before the first wipe.
     //
     // Its own try/catch, OUTSIDE the reap's: a backup failure and a reap failure are
     // different facts to an operator, and collapsing a dead bucket into the generic 500
     // would read as "the reap broke" when the scope is in fact untouched (#321's lesson).
-    let backup: ScopeBackup | null = null;
+    const backups = new Map<string, ScopeBackup>();
     if (!(wantsBackup === false || (wantsBackup === undefined && !options.scopeBackups))) {
-      const fenced = await refuseBackupOfFenced(c, scope);
-      if (fenced) return relayRefusal(c, fenced);
-      try {
-        backup = await backupScope(c, tenantId, scope);
-      } catch (e) {
-        if (e instanceof ControlPlaneError) {
-          return relayRefusal(c, e);
+      for (const member of family) {
+        const fenced = await refuseBackupOfFenced(c, member);
+        if (fenced) return relayRefusal(c, fenced);
+      }
+      for (const member of family) {
+        try {
+          backups.set(member.id, await backupScope(c, tenantId, member));
+        } catch (e) {
+          if (e instanceof ControlPlaneError) {
+            return relayRefusal(c, e);
+          }
+          return refuseStatus(
+            c,
+            502,
+            'backup failed — the scope was NOT reaped and its data is intact; ' +
+              'retry, or reap with backup=false to accept an unrecoverable wipe',
+            { detail: e instanceof Error ? e.message : String(e) },
+          );
         }
-        return refuseStatus(
-          c,
-          502,
-          'backup failed — the scope was NOT reaped and its data is intact; ' +
-            'retry, or reap with backup=false to accept an unrecoverable wipe',
-          { detail: e instanceof Error ? e.message : String(e) },
-        );
       }
     }
     // #3261, D-72: a managed tenant's scope takes its client and place at its manager's
@@ -9075,12 +9090,22 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     try {
       // By this point the backup contract has resolved (a copy landed, or the caller
       // explicitly declined one), so stranding is a bookkeeping fact, not data loss.
-      const storageStranded = await reapScopeStorage(c, scope, { outlives: true }, { managed: true });
-      await c.var.admin.reapScope(actor, tenantId, scopeId, {
-        ...(backup ? { backupRef: backupRefOf(backup) } : {}),
-      });
+      let storageStranded = false;
+      for (const member of family) {
+        if (await reapScopeStorage(c, member, { outlives: true }, { managed: true })) storageStranded = true;
+        const copy = backups.get(member.id);
+        await c.var.admin.reapScope(actor, tenantId, member.id, {
+          ...(copy ? { backupRef: backupRefOf(copy) } : {}),
+        });
+      }
       const reaped = await c.var.admin.getScopeRecord(actor, tenantId, scopeId);
-      return c.json({ ...reaped, backup, ...(storageStranded ? { storageStranded: true } : {}) });
+      const children = family.filter((m) => m.id !== scopeId).map((m) => ({ scopeId: m.id, backup: backups.get(m.id) ?? null }));
+      return c.json({
+        ...reaped,
+        backup: backups.get(scopeId) ?? null,
+        ...(children.length ? { children } : {}),
+        ...(storageStranded ? { storageStranded: true } : {}),
+      });
     } catch (e) {
       if (e instanceof ManagedSignInIncomplete) return refuseStatus(c, 502, ...notReapedForSignIn(e));
       if (e instanceof ControlPlaneError) {

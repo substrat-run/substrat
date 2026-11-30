@@ -1991,3 +1991,22 @@ describe('VerticalClient.seedWorld against a deployment that predates it (#3108)
     expect((await seed(json(200, { ok: true })))?.status).toBe(502);
   });
 });
+
+/**
+ * #2995: a child's provision is done only when the vertical fixed its link in the child's own storage,
+ * where its doors read it. One that predates the field strips it and answers no echo, which would leave
+ * a child its deployment reaches directly and from any scope; that answer is refused rather than taken.
+ */
+describe('VerticalClient — a child provision needs its link answered back (#2995)', () => {
+  const parent = scopeId.parse(ulid());
+  const provisionChild = (answer: Record<string, unknown>) =>
+    new VerticalClient({
+      fetch: (async () => new Response(JSON.stringify({ tenantId: t, scopeId: s, owner: 'o', ...answer }), { status: 201 })) as unknown as typeof fetch,
+      platformSecret: 'secret',
+    }).provisionInstance({ tenantId: t, scopeId: s, owner: 'o' as never, slug: 'x', name: 'X', parentScopeId: parent, childOf: parent });
+
+  it('refuses an answer that does not name the parent, and takes one that does', async () => {
+    await expect(provisionChild({})).rejects.toMatchObject({ status: 502, message: expect.stringMatching(/predates child scopes/) });
+    await expect(provisionChild({ childOf: parent })).resolves.toMatchObject({ scopeId: s });
+  });
+});

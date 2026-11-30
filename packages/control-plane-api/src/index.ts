@@ -132,6 +132,8 @@ export { retireAllPreviewClients, retireClientsOfReapedScope, tenantIssuers, wir
 export type { PersonaIssuerSeam } from './persona-issuer.js';
 export type { PreviewAuthDeps, WirePreviewAuthInput } from './preview-auth.js';
 export type { ScopeDeployment, ScopeDeploymentLadder, ScopeDeploymentVia } from './scope-deployment.js';
+// #2995: a parent's children, reaped before it by every path that reaps it.
+export { childrenFirst, unreapedChildrenOf } from './child-scopes.js';
 export {
   drainScopePlatformRequests,
   MAX_PLATFORM_REQUEST_ATTEMPTS,

@@ -5537,6 +5537,8 @@ export interface ScopeFilter extends ListPage {
   /** One status or any of several — the console's All / Suspended / Archived tabs. */
   status?: ScopeStatus | ScopeStatus[];
   vertical?: string;
+  /** #2995: the children of this scope only. A reap path lists those to reap before their parent. */
+  parentScopeId?: ScopeId;
 }
 
 /**
