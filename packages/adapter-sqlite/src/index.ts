@@ -287,6 +287,7 @@ import {
   type Page,
   storeDriverDumpPageBytes,
   type AccessLogMethod,
+  storeOperationKeyOf,
 } from '@substrat-run/contracts';
 import {
   actorOf,
@@ -297,6 +298,9 @@ import {
   CAPABILITY_DDL,
   UPLOAD_LINK_DDL,
   DOWNLOAD_LINK_DDL,
+  STORE_PROOF_DDL,
+  mintStoreProof,
+  redeemStoreProof,
   createAttachmentVerbs,
   inspectUploadLink,
   resolveDownloadLink,
@@ -1026,6 +1030,7 @@ import {
   type ReservedStoreResult,
   callScopeStore,
   observeStoreCall,
+  proofCheckedStoreInvoke,
   replayStoreErasures,
   scopeStoreLifecycleOf,
   scopeStoreRunnersOf,
@@ -1698,6 +1703,9 @@ const KERNEL_DDL = `
   -- #3139: download links, a short-lived URL that lets a caller with no session read ONE file as
   -- the principal who minted it. Spine (kernel-written), shared with the DO adapter from the kernel.
   ${DOWNLOAD_LINK_DDL}
+  -- #2996 (K-64): store proofs, a short-lived, single-use proof that an operation checked the key
+  -- of one store operation. Spine (kernel-written), shared with the other adapter from the kernel.
+  ${STORE_PROOF_DDL}
   -- #1686: where a copied scope's data came from, and the event id its own events start above.
   -- Shared with the other adapter from @substrat-run/kernel; the column comments are there.
   ${COPY_ORIGIN_DDL}
@@ -5475,23 +5483,21 @@ export class SqliteScopeHost implements ScopeHost {
       throw substratError('not_found', `no scope store is bound for '${binding}'`);
     }
     await this.scopeStoreLifecycle.start();
+    const rt = this.runtime(tenantId, scopeId);
     return {
       tenantId,
       scopeId,
       subjectKind: 'principal',
-      invoke: (operation: string, input?: unknown, ...extra: unknown[]) =>
-        observeStoreCall(
-          binding,
-          operation,
-          () =>
-            callScopeStore(
-              (request) => runner.invoke({ tenantId, vertical, scopeId, binding }, request),
-              operation,
-              input,
-              ...extra,
-            ),
-          options?.onStoreCall,
-        ),
+      // #2996 (K-64): the proof is spent on the scope's own queue, then the runner is called.
+      invoke: proofCheckedStoreInvoke({
+        binding,
+        redeem: (secret, operation) =>
+          rt.actor.enqueue(() =>
+            redeemStoreProof({ sql: spineSql(rt.db), now: this.clock() }, secret, { binding, operation, principal }),
+          ),
+        send: (request) => runner.invoke({ tenantId, vertical, scopeId, binding }, request),
+        onStoreCall: options?.onStoreCall,
+      }),
     };
   }
 
@@ -16313,6 +16319,23 @@ export class SqliteScopeHost implements ScopeHost {
       noteTransition: noteTransitionInto(signals),
       // #3540: the schedule named is due no later than `at`, written in this operation's transaction.
       scheduleDue: (operation: string, due: Instant) => noteScheduleDue(spineSql(rt.db), this.dueSchedules, operation, due),
+      // #2996 (K-64): the proof a store call needs, written once in the kernel. The declared key is
+      // checked as the caller (a consumer's system actor is refused: its checks allow everything).
+      storeProof: (binding: string, operation: string) =>
+        mintStoreProof(
+          {
+            sql: spineSql(rt.db),
+            subject,
+            consumer: Boolean(overrideActor),
+            now: at,
+            check: runCheck,
+            assertWrites: (verb) => assertImpersonationWrites(impersonation, verb),
+            minted,
+            keyOf: (b, o) => storeOperationKeyOf(this.permissions?.stores, b, o),
+          },
+          binding,
+          operation,
+        ),
       // #1672: mint / revoke / list, written once in the kernel. The raw spine seam (this
       // is the kernel's own write to `_substrat_capabilities`), the operation's OWN check —
       // the predicate `grant` shares — and `ctx.emit` for the minted/revoked events. A

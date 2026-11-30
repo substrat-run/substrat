@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { errorCodeOf, platformActorId, principalId, scopeId, tenantId } from '@substrat-run/contracts';
 import { ulid, UNSAFE_allowAllChecker, webCryptoSecretBox, type ScopeStoreRunner } from '@substrat-run/kernel';
 import { SqliteScopeHost } from '../src/index.js';
+import { STORE_PROOF_HOST, withStoreProofs } from '@substrat-run/contract-tests';
 
 describe('scope store door (pure adapter, #2209)', () => {
   let dir: string | undefined;
@@ -15,7 +16,7 @@ describe('scope store door (pure adapter, #2209)', () => {
 
   it('a host with no runner sizes a scope it has never opened', async () => {
     dir = mkdtempSync(join(tmpdir(), 'substrat-scope-store-'));
-    const host = new SqliteScopeHost({ dir, checker: UNSAFE_allowAllChecker });
+    const host = new SqliteScopeHost({ ...STORE_PROOF_HOST, dir, checker: UNSAFE_allowAllChecker });
     const staff = platformActorId.parse(ulid());
     try {
       expect(await host.admin.scopeStoreSizes(staff, tenantId.parse(ulid()), scopeId.parse(ulid()))).toEqual([]);
@@ -34,7 +35,7 @@ describe('scope store door (pure adapter, #2209)', () => {
         return { result: { bytes: 5 } };
       },
     };
-    const host = new SqliteScopeHost({
+    const host = new SqliteScopeHost({ ...STORE_PROOF_HOST,
       dir,
       checker: UNSAFE_allowAllChecker,
       scopeStores: { runners: [{ binding: 'GRAPH', runner }] },
@@ -60,7 +61,7 @@ describe('scope store door (pure adapter, #2209)', () => {
 
   it('checks the directory, then refuses because no runner is configured', async () => {
     dir = mkdtempSync(join(tmpdir(), 'substrat-scope-store-'));
-    const host = new SqliteScopeHost({ dir, checker: UNSAFE_allowAllChecker });
+    const host = new SqliteScopeHost({ ...STORE_PROOF_HOST, dir, checker: UNSAFE_allowAllChecker });
     const staff = platformActorId.parse(ulid());
     const principal = principalId.parse(ulid());
     const t = tenantId.parse(ulid());
@@ -69,7 +70,7 @@ describe('scope store door (pure adapter, #2209)', () => {
       await host.admin.createTenant(staff, { id: t, slug: `t-${t.toLowerCase()}`, name: 'T' });
       await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: 'docs' });
       await host.admin.activateScope(staff, t, s);
-      const refusal = await host.getScopeStore(principal, t, s, 'GRAPH').then(
+      const refusal = await withStoreProofs(host).getScopeStore(principal, t, s, 'GRAPH').then(
         () => undefined,
         (err: unknown) => err,
       );
@@ -98,7 +99,7 @@ describe('scope store door (pure adapter, #2209)', () => {
       },
     };
     const open = (vertical?: string) =>
-      new SqliteScopeHost({
+      new SqliteScopeHost({ ...STORE_PROOF_HOST,
         dir: dir!,
         checker: UNSAFE_allowAllChecker,
         scopeStores: { ...(vertical ? { vertical } : {}), runners: [{ binding: 'GRAPH', runner }] },
@@ -156,7 +157,7 @@ describe('scope store door (pure adapter, #2209)', () => {
         return { result: 0 };
       },
     };
-    const host = new SqliteScopeHost({
+    const host = new SqliteScopeHost({ ...STORE_PROOF_HOST,
       dir,
       checker: UNSAFE_allowAllChecker,
       scopeStores: { vertical: 'docs', runners: [{ binding: 'GRAPH', runner }] },
@@ -169,7 +170,7 @@ describe('scope store door (pure adapter, #2209)', () => {
       await host.admin.createTenant(staff, { id: t, slug: `t-${t.toLowerCase()}`, name: 'T' });
       await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: 'other' });
       await host.admin.activateScope(staff, t, s);
-      const refusal = await host.getScopeStore(principal, t, s, 'GRAPH').then(
+      const refusal = await withStoreProofs(host).getScopeStore(principal, t, s, 'GRAPH').then(
         () => undefined,
         (err: unknown) => err,
       );
@@ -206,7 +207,7 @@ describe('scope store door (pure adapter, #2209)', () => {
       },
     });
     dir = mkdtempSync(join(tmpdir(), 'substrat-scope-store-'));
-    const host = new SqliteScopeHost({
+    const host = new SqliteScopeHost({ ...STORE_PROOF_HOST,
       dir,
       checker: UNSAFE_allowAllChecker,
       scopeStores: { runners: [{ binding: 'GRAPH', runner: runner('A', gate) }, { binding: 'OTHER', runner: runner('B') }] },
@@ -217,7 +218,7 @@ describe('scope store door (pure adapter, #2209)', () => {
     await host.admin.createTenant(staff, { id: t, slug: `t-${t.toLowerCase()}`, name: 'T' });
     await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: 'docs' });
     await host.admin.activateScope(staff, t, s);
-    const opening = host.getScopeStore(principalId.parse(ulid()), t, s, 'GRAPH');
+    const opening = withStoreProofs(host).getScopeStore(principalId.parse(ulid()), t, s, 'GRAPH');
     // The first start is in flight once A has been asked.
     while (log.length === 0) await new Promise((resolve) => setTimeout(resolve, 1));
     const closing = host.close();
@@ -245,7 +246,7 @@ describe('scope store door (pure adapter, #2209)', () => {
         return { result: 7 };
       },
     });
-    const host = new SqliteScopeHost({
+    const host = new SqliteScopeHost({ ...STORE_PROOF_HOST,
       dir,
       checker: UNSAFE_allowAllChecker,
       scopeStores: {
@@ -261,7 +262,7 @@ describe('scope store door (pure adapter, #2209)', () => {
     await host.admin.createTenant(staff, { id: t, slug: `t-${t.toLowerCase()}`, name: 'T' });
     await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: 'docs' });
     await host.admin.activateScope(staff, t, s);
-    const open = () => host.getScopeStore(principalId.parse(ulid()), t, s, 'GRAPH');
+    const open = () => withStoreProofs(host).getScopeStore(principalId.parse(ulid()), t, s, 'GRAPH');
     await expect(open()).rejects.toThrow(/B start broke/);
     expect(await (await open()).invoke('read')).toBe(7);
     await open();
@@ -272,9 +273,9 @@ describe('scope store door (pure adapter, #2209)', () => {
 
   it('refuses an unknown scope before it mentions a runner', async () => {
     dir = mkdtempSync(join(tmpdir(), 'substrat-scope-store-'));
-    const host = new SqliteScopeHost({ dir, checker: UNSAFE_allowAllChecker });
+    const host = new SqliteScopeHost({ ...STORE_PROOF_HOST, dir, checker: UNSAFE_allowAllChecker });
     const principal = principalId.parse(ulid());
-    const refusal = await host.getScopeStore(principal, tenantId.parse(ulid()), scopeId.parse(ulid()), 'GRAPH').then(
+    const refusal = await withStoreProofs(host).getScopeStore(principal, tenantId.parse(ulid()), scopeId.parse(ulid()), 'GRAPH').then(
       () => undefined,
       (err: unknown) => err,
     );
@@ -299,7 +300,7 @@ describe('scope store door (pure adapter, #2209)', () => {
         return { result: 0 };
       },
     };
-    const host = new SqliteScopeHost({
+    const host = new SqliteScopeHost({ ...STORE_PROOF_HOST,
       dir,
       checker: UNSAFE_allowAllChecker,
       secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)),
@@ -349,7 +350,7 @@ describe('scope store door (pure adapter, #2209)', () => {
         return { result: { bytes: 0 } };
       },
     };
-    const host = new SqliteScopeHost({
+    const host = new SqliteScopeHost({ ...STORE_PROOF_HOST,
       dir,
       checker: UNSAFE_allowAllChecker,
       secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)),
@@ -392,7 +393,7 @@ describe('scope store door (pure adapter, #2209)', () => {
         return { result: { erased: subjects.delete(subjectId) ? 1 : 0 } };
       },
     });
-    const host = new SqliteScopeHost({
+    const host = new SqliteScopeHost({ ...STORE_PROOF_HOST,
       dir,
       checker: UNSAFE_allowAllChecker,
       secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)),
@@ -445,7 +446,7 @@ describe('scope store door (pure adapter, #2209)', () => {
         return { result: {} };
       },
     };
-    const host = new SqliteScopeHost({
+    const host = new SqliteScopeHost({ ...STORE_PROOF_HOST,
       dir,
       checker: UNSAFE_allowAllChecker,
       scopeStores: { runners: [{ binding: 'GRAPH', runner }] },
@@ -480,7 +481,7 @@ describe('scope store door (pure adapter, #2209)', () => {
         return { result: { tables: [] } };
       },
     };
-    const host = new SqliteScopeHost({
+    const host = new SqliteScopeHost({ ...STORE_PROOF_HOST,
       dir,
       checker: UNSAFE_allowAllChecker,
       scopeStores: { runners: [{ binding: 'GRAPH', runner }] },
@@ -558,7 +559,7 @@ describe('scope store door (pure adapter, #2209)', () => {
         return { result: {} };
       },
     };
-    const host = new SqliteScopeHost({
+    const host = new SqliteScopeHost({ ...STORE_PROOF_HOST,
       dir,
       checker: UNSAFE_allowAllChecker,
       secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)),
@@ -574,11 +575,11 @@ describe('scope store door (pure adapter, #2209)', () => {
       await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: 'docs' });
       await host.admin.activateScope(staff, t, s);
       await host.admin.sealSubjectPayloads(staff, t, s, [{ subjectId: subject, plaintext: 'pii' }]);
-      const store = await host.getScopeStore(principal, t, s, 'GRAPH');
+      const store = await withStoreProofs(host).getScopeStore(principal, t, s, 'GRAPH');
       await store.invoke('plant', { subjectId: subject });
       const dump = await host.admin.exportScope(staff, t, s);
       await host.admin.shredSubject(staff, t, s, subject);
-      const storeAfter = await host.getScopeStore(principal, t, s, 'GRAPH');
+      const storeAfter = await withStoreProofs(host).getScopeStore(principal, t, s, 'GRAPH');
       expect(await storeAfter.invoke('held', {})).toEqual([]);
 
       fail = true;

@@ -14,6 +14,7 @@ import {
   assetsNeed,
   ATTACHMENT_BLOB_BINDING,
   buildPermissionRegistry,
+  unkeyedScopeStoreOffences,
   declaredOwnerGrants,
   delegationOffences,
   reservedDelegationMessage,
@@ -556,6 +557,11 @@ export async function deriveDeclaredSurface(dir: string): Promise<DeclaredSurfac
       );
     }
   }
+  // #2996 (K-64): a store operation is called only with a proof an operation minted after checking
+  // its key, so a declared scope store with no keyed operation could never be called. Refused here,
+  // before anything uploads; the keys themselves were held to the modules when the surface loaded.
+  const unkeyed = unkeyedScopeStoreOffences(readRuntimeNeeds(dir)?.scopeStores ?? [], mod.permissions.stores);
+  if (unkeyed.length > 0) throw new Error(`${basename(resolve(dir))}: ${unkeyed.join('; ')}.`);
   // #2430: a key a module declares `holder: 'system'` in a role a person can hold, an entity grant
   // shape or an owner grant (a module's, or this package's `substrat.ownerGrants`, which an install
   // grants its owner), refused before anything uploads, in `lint:permissions`' own words. The

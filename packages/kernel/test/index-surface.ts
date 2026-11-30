@@ -315,6 +315,8 @@ export const INDEX_VALUE_EXPORTS = [
   'STORAGE_HISTORY_LIMIT_MAX',
   'STORE_DRIVER_RELEASES_DDL',
   'STORE_LOCAL_META_KEYS',
+  // #2996 (K-64): store proofs — both adapters mint, redeem and build their store stub's invoke here.
+  'STORE_PROOF_DDL',
   // #2518: the idle window of a streamed connector response body.
   'STREAM_IDLE_TIMEOUT_MS',
   'STREAM_MAX_DURATION_MS',
@@ -780,6 +782,8 @@ export const INDEX_VALUE_EXPORTS = [
   'mintBecomeCapabilityAsPrincipal',
   'mintBindLinkAsPrincipal',
   'mintCapabilitySecret',
+  // #2996 (K-64): store proofs — both adapters mint, redeem and build their store stub's invoke here.
+  'mintStoreProof',
   'missingAttachmentStore',
   'moduleErasurePlan',
   'moduleLog',
@@ -860,6 +864,8 @@ export const INDEX_VALUE_EXPORTS = [
   'promoteRaceRefusal',
   'promoteReviewDigest',
   'promoteReviewRefusalOf',
+  // #2996 (K-64): store proofs — both adapters mint, redeem and build their store stub's invoke here.
+  'proofCheckedStoreInvoke',
   // K-69: the provision reconcile's one rule, read by the batched pass, the on-wake handler and the count.
   'provisionReconcileTarget',
   'provisionedScopeType',
@@ -959,6 +965,8 @@ export const INDEX_VALUE_EXPORTS = [
   'redactSubjectJobRuns',
   'redactSubjectScopeText',
   'redeemOrReplayUploadLink',
+  // #2996 (K-64): store proofs — both adapters mint, redeem and build their store stub's invoke here.
+  'redeemStoreProof',
   'redeemUploadLinkInTransaction',
   'refusalInsert',
   'refusalJournalText',

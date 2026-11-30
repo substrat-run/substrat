@@ -6,6 +6,7 @@ import { platformActorId, principalId, scopeId, scopeStoreNeed, tenantId } from 
 import { counterScopeStoreRunner } from '@substrat-run/contract-tests';
 import { ulid, UNSAFE_allowAllChecker, type ScopeStoreRunner } from '@substrat-run/kernel';
 import { SqliteScopeHost, scopeStoreRunnersFor } from '../src/index.js';
+import { STORE_PROOF_HOST, withStoreProofs } from '@substrat-run/contract-tests';
 
 /** The counter under another driver id, the way a driver's runner would be named. */
 const runnerOfDriver = (driver: string): ScopeStoreRunner => ({ ...counterScopeStoreRunner(), driver });
@@ -51,7 +52,7 @@ describe('scopeStoreRunnersFor (#2213)', () => {
 
   it('a host built from it answers each declared binding from its own object', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'substrat-scope-store-runners-'));
-    const host = new SqliteScopeHost({
+    const host = new SqliteScopeHost({ ...STORE_PROOF_HOST,
       dir,
       checker: UNSAFE_allowAllChecker,
       scopeStores: {
@@ -72,8 +73,8 @@ describe('scopeStoreRunnersFor (#2213)', () => {
       await host.admin.createTenant(staff, { id: tenant, slug: `t-${tenant.toLowerCase()}`, name: 'T' });
       await host.provisionScope(staff, { tenantId: tenant, scopeId: scope, vertical: 'docs' });
       await host.admin.activateScope(staff, tenant, scope);
-      const a = await host.getScopeStore(principal, tenant, scope, 'A');
-      const b = await host.getScopeStore(principal, tenant, scope, 'B');
+      const a = await withStoreProofs(host).getScopeStore(principal, tenant, scope, 'A');
+      const b = await withStoreProofs(host).getScopeStore(principal, tenant, scope, 'B');
       expect(await a.invoke('increment', { by: 3 })).toBe(3);
       expect(await b.invoke('read')).toBe(0);
       expect(await host.admin.scopeStoreSizes(staff, tenant, scope)).toEqual([

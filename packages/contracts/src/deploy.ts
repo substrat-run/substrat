@@ -18,6 +18,7 @@ import { issuerScopes } from './machine-client.js';
 import { MAX_DELEGATED_PERMISSIONS, delegationChannels } from './delegations.js';
 import { delegationOffenceLine, delegationOffences } from './delegation-surface.js';
 import { scopeTypeMessage, scopeTypeOffences, type ScopeTypeDeclaration } from './scope-types.js';
+import { storeOperationKeyMessage, storeOperationKeyOffences, type StoreOperationKeys } from './scope-store-proof.js';
 import {
   ownerGrantSets,
   reservedKeyLine,
@@ -884,6 +885,8 @@ export const PLATFORM_STORE_CODE = {
   undeclaredBinding: 'substrat.undeclared_binding',
   reservedOperation: 'substrat.reserved_operation',
   tooLarge: 'substrat.too_large',
+  // #2996 (K-64): a call that carries no proof an operation minted. Refused before anything is signed.
+  proofRequired: 'substrat.proof_required',
 } as const;
 
 /** Whether `code` is reserved to the platform. See {@link PLATFORM_STORE_CODE}. */
@@ -1939,6 +1942,13 @@ export const permissionRegistryDelegation = z.object({
 });
 export type PermissionRegistryDelegation = z.infer<typeof permissionRegistryDelegation>;
 
+/** One scope store's keys in the registry (#2996): its binding, and each operation with its key, sorted. */
+export const permissionRegistryStore = z.object({
+  binding: z.string().regex(/^[A-Z][A-Z0-9_]*$/),
+  operations: z.array(z.object({ operation: storeOperationName, permission: permissionKey })),
+});
+export type PermissionRegistryStore = z.infer<typeof permissionRegistryStore>;
+
 export const permissionRegistry = z.object({
   permissions: z.array(permissionRegistryEntry),
   roles: z.array(roleDefinition),
@@ -1959,6 +1969,10 @@ export const permissionRegistry = z.object({
   // vertical that delegates nothing keeps its digest. Absent therefore does NOT say "delegates to
   // nobody": whether a version's CLI knew the field is read off its `modules` (`delegationsOf`).
   delegations: z.array(permissionRegistryDelegation).optional(),
+  // #2996 (K-64): the key each scope-store operation is called under. Optional and omitted when
+  // none, likewise, so a vertical with no scope store keeps its digest; present, widening what a
+  // store operation needs, or moving it to another key, cannot be promoted unacknowledged.
+  stores: z.array(permissionRegistryStore).optional(),
 });
 export type PermissionRegistry = z.infer<typeof permissionRegistry>;
 
@@ -2248,6 +2262,14 @@ export interface PermissionsInput {
    */
   scopeTypes?: readonly ScopeTypeDeclaration[];
   /**
+   * The permission key each scope-store operation is called under (#2996, K-64), per binding that
+   * `runtimeNeeds.scopeStores` declares. An operation checks the key in `ctx.storeProof` and mints
+   * the proof the store's door requires; an operation with no key here cannot be called. Each key is
+   * one a module declares, so it is in `PERMISSIONS.md` and the permission checkpoint like any other.
+   * Checked at load by {@link definePermissions}; `substrat push` refuses a declared store without it.
+   */
+  stores?: readonly StoreOperationKeys[];
+  /**
    * The declared keys, as literals — the array `defineOperations` needs (#1208).
    *
    * `modules` already carries every key, but not as a type anything can read back:
@@ -2309,6 +2331,9 @@ export function definePermissions<const T extends PermissionsInput>(input: T): T
   // #2993: a declared set of scope types holds together, or the vertical does not load.
   const typeOffences = scopeTypeOffences(input);
   if (typeOffences.length) throw new Error(scopeTypeMessage(typeOffences));
+  // #2996: every store operation's key is one a module declares.
+  const storeOffences = storeOperationKeyOffences(input);
+  if (storeOffences.length) throw new Error(`definePermissions: ${storeOperationKeyMessage(storeOffences)}`);
   return input;
 }
 
@@ -2434,6 +2459,17 @@ export function buildPermissionRegistry(input: PermissionsInput): PermissionRegi
   );
   if (delegationProblems.length > 0) throw new Error(`buildPermissionRegistry: ${delegationProblems.join('; ')}`);
   const delegations = delegationRowsOf(input.modules);
+  // #2996: every store key is one a module declares, as `definePermissions` holds at load.
+  const storeProblems = storeOperationKeyOffences(input);
+  if (storeProblems.length > 0) throw new Error(`buildPermissionRegistry: ${storeOperationKeyMessage(storeProblems)}`);
+  const stores = [...(input.stores ?? [])]
+    .sort((a, b) => cmp(a.binding, b.binding))
+    .map((s) => ({
+      binding: s.binding,
+      operations: Object.entries(s.operations)
+        .sort(([a], [b]) => cmp(a, b))
+        .map(([operation, permission]) => ({ operation, permission: permissionKey.parse(permission) })),
+    }));
 
   return {
     permissions,
@@ -2444,6 +2480,8 @@ export function buildPermissionRegistry(input: PermissionsInput): PermissionRegi
     ...(connections.length ? { connections } : {}),
     // Omitted when none, so a vertical that delegates nothing keeps the digest it had.
     ...(delegations.length ? { delegations } : {}),
+    // #2996: omitted when none, so a vertical with no scope store keeps the digest it had.
+    ...(stores.length ? { stores } : {}),
   };
 }
 

@@ -50,6 +50,7 @@ import {
   relayReceiverMod,
   relaySenderMod,
   type RelayTestNetwork,
+  STORE_PROOF_TEST_KEYS,
 } from '@substrat-run/contract-tests';
 import { defineScopeDO, type ScopeDoEnv } from '../src/scope-do.js';
 import { CloudflareScopeHost } from './test-host.js';
@@ -68,7 +69,10 @@ import { createPeerCallResolver, createReadModelRouteResolver, RouteMemoryCache 
 import { DurableObject } from 'cloudflare:workers';
 import { wipedCopyMod } from './wiped-copy-module.js';
 
-export const ScopeDO = defineScopeDO(contractTestModules, contractTestBareOps);
+// #2996: the surface carries the store keys, so `ctx.storeProof` in this object knows them.
+export const ScopeDO = defineScopeDO(contractTestModules, contractTestBareOps, {
+  permissions: { modules: contractTestModules, stores: STORE_PROOF_TEST_KEYS },
+});
 
 /**
  * #2993 part 3: a scope class whose surface declares two scope types over two modules — a class's

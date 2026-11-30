@@ -32,6 +32,8 @@ const TENANT = '01JTESTATTACHTENANT000000A';
 const SCOPE = '01J00000000000000000000S01';
 const OTHER = '01J00000000000000000000S02';
 const SCRIPT = scopeStoreScriptName('docs', 'graph');
+/** #2996: a proof of the minted shape, which the host's door has already spent. */
+const PROOF = 'sbsp_' + 'A'.repeat(43);
 const compatibilityDate = '2025-01-01';
 
 const VERTICAL = `export default {
@@ -152,10 +154,10 @@ async function direct(name: string, operation: string, options: { script?: strin
 
 describe('a vertical reaches only its own scope store (#2207)', () => {
   it('the router signs a call the store entry admits, and another scope is refused before the store', async () => {
-    const own = await call({ scopeId: SCOPE, binding: 'GRAPH', operation: 'increment', input: { by: 2 } });
+    const own = await call({ scopeId: SCOPE, binding: 'GRAPH', operation: 'increment', input: { by: 2 }, proof: PROOF });
     expect(own, own.text).toEqual({ status: 200, text: JSON.stringify({ result: 2 }) });
 
-    const other = await call({ scopeId: OTHER, binding: 'GRAPH', operation: 'increment', input: { by: 5 } });
+    const other = await call({ scopeId: OTHER, binding: 'GRAPH', operation: 'increment', input: { by: 5 }, proof: PROOF });
     // #2815, #2406: the platform's refusal carries its rule's code, one no store answers with.
     expect(other).toEqual({
       status: 403,
@@ -169,7 +171,7 @@ describe('a vertical reaches only its own scope store (#2207)', () => {
   }, 20_000);
 
   it("the store's refusal reaches the vertical in its envelope, and an answer outside it is bad_envelope", async () => {
-    const ask = (operation: string) => call({ scopeId: SCOPE, binding: 'GRAPH', operation });
+    const ask = (operation: string) => call({ scopeId: SCOPE, binding: 'GRAPH', operation, proof: PROOF });
     expect(await ask('refuse')).toEqual({
       status: 404,
       text: JSON.stringify({ error: { code: 'session.unknown', status: 404, body: { message: 'no session s1' } } }),

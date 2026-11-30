@@ -86,6 +86,19 @@ export async function handleStoreCall(
       `store call refused: '${request.binding}' is not a store this version declares`,
     );
   }
+  // #2996 (K-64): a call carries the proof an operation minted after checking the store operation's
+  // key. What this checks is that it is there and well formed. Whether it is live, and names this
+  // scope, binding, operation and principal, is decided where the scope's record is: the host's door
+  // in the app's own worker, which spent it before this call was sent (`proofCheckedStoreInvoke`).
+  // The router cannot read that record, so a call that skipped the door with a made-up proof is not
+  // caught here; one that skipped it with none is. See the PR for the signer this check is waiting on.
+  if (request.proof === undefined) {
+    return refused(
+      403,
+      PLATFORM_STORE_CODE.proofRequired,
+      `store call refused: '${request.operation}' carries no proof. An operation mints one with ctx.storeProof (K-64).`,
+    );
+  }
   if (!env.STORE_CALLER_KEY) {
     console.warn('scope store call refused: STORE_CALLER_KEY is not set');
     return unavailable('this router is not configured for scope stores');
@@ -95,7 +108,9 @@ export async function handleStoreCall(
   }
   const objectName = scopeStoreObjectName(caller.tenantId, caller.vertical, request.scopeId, request.binding);
   const scriptName = scopeStoreScriptName(caller.vertical, declared.driver);
-  const body = JSON.stringify({ ...request, objectName });
+  // The proof stops here: a store is never handed a bearer secret, spent or not.
+  const { proof: _proof, ...call } = request;
+  const body = JSON.stringify({ ...call, objectName });
   // The store entry refuses a body over the limit (#2811), so it is refused here, before it is signed.
   const bytes = scopeStoreBodyBytes(body);
   if (bytes > STORE_CALL_MAX_BYTES) {

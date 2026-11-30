@@ -1,6 +1,7 @@
 import type { PlatformRequestFailure } from '@substrat-run/contracts';
 import { CAPABILITY_TABLE_NAMES } from './capability.js';
 import { DOWNLOAD_LINK_TABLE_NAMES } from './download-link.js';
+import { STORE_PROOF_TABLE_NAMES } from './store-proof.js';
 import { UPLOAD_LINK_TABLE_NAMES } from './upload-link.js';
 import type { SwitchSql } from './system-switch.js';
 import { clearSettledEmailIn, pendingEmailIds } from './email-intent.js';
@@ -41,11 +42,16 @@ import { clearSettledEmailIn, pendingEmailIds } from './email-intent.js';
 export const isCopyLoad = (destScopeId: string | undefined, sourceScopeId: string | undefined): boolean =>
   destScopeId === undefined || sourceScopeId !== destScopeId;
 
-/** The capability tables — and the upload- and download-link tables, bearer links of the same kind — as `capabilitiesForLoad` matches a dump's (lowercased) names. */
+/**
+ * The capability tables — and the upload- and download-link tables, bearer links of the same kind,
+ * and the store proofs (#2996), bearer proofs of one store call — as `capabilitiesForLoad` matches a
+ * dump's (lowercased) names.
+ */
 const CAPABILITY_TABLES: ReadonlySet<string> = new Set<string>([
   ...CAPABILITY_TABLE_NAMES,
   ...UPLOAD_LINK_TABLE_NAMES,
   ...DOWNLOAD_LINK_TABLE_NAMES,
+  ...STORE_PROOF_TABLE_NAMES,
 ]);
 
 /**

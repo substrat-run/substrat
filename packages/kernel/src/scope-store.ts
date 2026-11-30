@@ -5,6 +5,7 @@ import {
   PLATFORM_STORE_CODE,
   RESERVED_STORE_OPERATIONS,
   STORE_OPERATION_NAME_MAX,
+  STORE_PROOF_REFUSED,
   StoreError,
   storeCommitStageInput,
   storeCommitStageResult,
@@ -31,12 +32,14 @@ import {
   type ScopeId,
   type StoreExportPageResult,
   type StoreOperationCatalog,
+  type StoreProof,
   type StoreRequest,
   type StoreResponse,
   type TenantId,
 } from '@substrat-run/contracts';
 import { currentStoreCallSink, type StoreCallLine } from './invocation-line.js';
 import type { HostAdmin } from './scope-host.js';
+import { storeProofSecretOf } from './store-proof.js';
 import { ulid } from './ulid.js';
 
 /** Who a scope-store object belongs to. The host builds it. The runner keys on it. */
@@ -153,16 +156,21 @@ export function scopeStoreLifecycleOf(runners: ReadonlyMap<string, ScopeStoreRun
 /**
  * The capability a `getScopeStore` door returns (#2207).
  *
- * `invoke` takes an operation and its input. It does not take `InvokeOptions`:
- * those belong to a scope operation (idempotency, observers), and a store call
- * is not one. A third argument is refused at runtime as well as by this type.
- * The catalog parameter narrows `operation` for a caller who knows the driver.
+ * `invoke` takes an operation, its input and the proof an operation minted for that call
+ * (`ctx.storeProof`, #2996, K-64). It does not take `InvokeOptions`: those belong to a scope
+ * operation (idempotency, observers), and a store call is not one. A fourth argument is refused at
+ * runtime as well as by this type. The catalog parameter narrows `operation` for a caller who knows
+ * the driver.
+ *
+ * A call without a live proof for this binding, this operation and the principal the stub was
+ * opened for is refused `forbidden` (reason `store_proof_refused`) before the store is reached. The
+ * proof is spent by the call, whatever the store answers.
  */
 export interface StoreStub<C extends StoreOperationCatalog = StoreOperationCatalog> {
   readonly tenantId: TenantId;
   readonly scopeId: ScopeId;
   readonly subjectKind?: CheckSubject['kind'];
-  invoke(operation: C['operations'][number], input?: unknown): Promise<unknown>;
+  invoke(operation: C['operations'][number], input: unknown, proof: StoreProof | string): Promise<unknown>;
 }
 
 /** What one store call leaves on an invocation line (#2245). Never the input. */
@@ -270,6 +278,52 @@ export async function callScopeStore(
   }
   const [send, from] = typeof via === 'function' ? [via, 'store' as const] : [via.send, 'platform' as const];
   return storeResult(await send(storeRequest.parse({ operation, input })), from);
+}
+
+/**
+ * The `invoke` of a host's store stub (#2996, K-64): the proof is redeemed at the host's door, then
+ * the call is sent. Every host builds its stub's `invoke` here, so the order holds on every transport:
+ *
+ * 1. a fourth argument, a name that is not a fixed label, or a reserved name is refused, before any
+ *    proof is spent on it;
+ * 2. a call with no proof is refused, and `redeem` spends the one it carries against the scope's
+ *    record (the binding, the operation and the stub's principal must match, unexpired, unspent);
+ * 3. only then does `send` go. `send` is handed the spent secret too, which the platform hop carries
+ *    to the router, so the router can refuse a call that bypassed this door without one.
+ */
+export function proofCheckedStoreInvoke(door: {
+  readonly binding: string;
+  readonly redeem: (secret: string, operation: string) => Promise<void>;
+  readonly send: (request: StoreRequest, proof: string) => Promise<unknown>;
+  /** The send reaches the store through the platform's hop, whose answer the platform has judged (#2815). */
+  readonly throughPlatform?: boolean;
+  readonly onStoreCall?: (report: StoreCallReport) => void;
+}): (operation: string, input: unknown, proof: unknown, ...extra: unknown[]) => Promise<unknown> {
+  return (operation, input, proof, ...extra) =>
+    observeStoreCall(
+      door.binding,
+      operation,
+      async () => {
+        if (extra.length > 0) {
+          throw substratError('forbidden', 'a scope store invoke takes an operation, an input and a proof, and nothing else');
+        }
+        if (operation.startsWith('substrat.')) {
+          throw substratError('forbidden', `store operation '${operation}' is reserved for the platform`);
+        }
+        const secret = storeProofSecretOf(proof);
+        if (secret === undefined) {
+          throw substratError(
+            'forbidden',
+            `store call refused: '${operation}' carries no proof. An operation mints one with ctx.storeProof('${door.binding}', '${operation}') (K-64).`,
+            { reason: STORE_PROOF_REFUSED },
+          );
+        }
+        await door.redeem(secret, operation);
+        const send = (request: StoreRequest) => door.send(request, secret);
+        return callScopeStore(door.throughPlatform ? { send, through: 'platform' } : send, operation, input);
+      },
+      door.onStoreCall,
+    );
 }
 
 /**

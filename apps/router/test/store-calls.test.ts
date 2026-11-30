@@ -17,13 +17,17 @@ const vector = JSON.parse(
   readFileSync(fileURLToPath(new URL('../../../packages/contracts/test/vectors/scope-store-envelope.json', import.meta.url).href), 'utf8'),
 ) as { privateKeyPkcs8: string; publicKey: string };
 const KEY = vector.privateKeyPkcs8;
+/** #2996: a proof of the minted shape. The host's door spent it; the router checks only that it is there. */
+const PROOF = 'sbsp_' + 'A'.repeat(43);
 
 describe('handleStoreCall', () => {
   it.each([
-    ['another scope', { scopeId: OTHER, binding: 'GRAPH', operation: 'read' }, 403, 'substrat.scope_mismatch'],
-    ['an undeclared binding', { scopeId: SCOPE, binding: 'BLOBS', operation: 'read' }, 404, 'substrat.undeclared_binding'],
-    ['a reserved operation', { scopeId: SCOPE, binding: 'GRAPH', operation: 'substrat.wipe' }, 403, 'substrat.reserved_operation'],
+    ['another scope', { scopeId: OTHER, binding: 'GRAPH', operation: 'read', proof: PROOF }, 403, 'substrat.scope_mismatch'],
+    ['an undeclared binding', { scopeId: SCOPE, binding: 'BLOBS', operation: 'read', proof: PROOF }, 404, 'substrat.undeclared_binding'],
+    ['a reserved operation', { scopeId: SCOPE, binding: 'GRAPH', operation: 'substrat.wipe', proof: PROOF }, 403, 'substrat.reserved_operation'],
     ['a body that is not a store call', { scopeId: SCOPE, binding: 'GRAPH' }, 400, 'substrat.refused'],
+    // #2996 (K-64): after the scope and the binding, before anything is signed or dispatched.
+    ['a call with no proof', { scopeId: SCOPE, binding: 'GRAPH', operation: 'read' }, 403, 'substrat.proof_required'],
   ])('refuses %s with its rule code (#2406)', async (_, request, status, code) => {
     const caller = { vertical: 'docs', tenantId: TENANT, scopeId: SCOPE, stores: [{ binding: 'GRAPH', driver: 'graph' }] };
     const dispatch = { get: () => { throw new Error('not dispatched'); } };
@@ -49,11 +53,13 @@ describe('handleStoreCall', () => {
         },
       },
       { vertical: 'docs', tenantId: TENANT, scopeId: SCOPE, stores: [{ binding: 'GRAPH', driver: 'graph' }] },
-      { scopeId: SCOPE, binding: 'GRAPH', operation: 'read' },
+      { scopeId: SCOPE, binding: 'GRAPH', operation: 'read', proof: PROOF },
     );
     expect(outcome).toMatchObject({ ok: true });
     expect(seen.script).toBe('substrat-store-graph-docs');
     expect(seen.name).toBe(scopeStoreObjectName(TENANT, 'docs', SCOPE, 'GRAPH'));
+    // #2996: the proof stops at the router; a store is never handed a bearer secret.
+    expect(seen.raw).not.toContain('proof');
     // The store this was addressed to admits it, as the verifier every store entry runs.
     const verdict = await verifyScopeStoreCall({
       envelope: seen.header,
@@ -74,7 +80,7 @@ describe('handleStoreCall carries the calling request’s trace (#3368)', () => 
     await handleStoreCall(
       { STORE_CALLER_KEY: KEY, DISPATCH: { get: () => ({ fetch: async (request) => ((trace = request.headers.get('traceparent')), Response.json({ result: 1 })) }) } },
       { vertical: 'docs', tenantId: TENANT, scopeId: SCOPE, stores: [{ binding: 'GRAPH', driver: 'graph' }] },
-      { scopeId: SCOPE, binding: 'GRAPH', operation: 'read' },
+      { scopeId: SCOPE, binding: 'GRAPH', operation: 'read', proof: PROOF },
       context,
     );
     return trace;
@@ -93,7 +99,7 @@ describe('handleStoreCall carries the calling request’s trace (#3368)', () => 
 describe('handleStoreCall without a usable key (#2287)', () => {
   const caller = { vertical: 'docs', tenantId: TENANT, scopeId: SCOPE, stores: [{ binding: 'GRAPH', driver: 'graph' }] };
   const dispatch = { get: () => { throw new Error('not dispatched'); } };
-  const request = { scopeId: SCOPE, binding: 'GRAPH', operation: 'read' };
+  const request = { scopeId: SCOPE, binding: 'GRAPH', operation: 'read', proof: PROOF };
 
   it('refuses with 503 and logs whether the key is absent or set but unusable, never the key', async () => {
     const warnings: string[] = [];
@@ -116,7 +122,7 @@ describe('handleStoreCall without a usable key (#2287)', () => {
 
 describe("handleStoreCall hands on the store's own answer", () => {
   const caller = { vertical: 'docs', tenantId: TENANT, scopeId: SCOPE, stores: [{ binding: 'GRAPH', driver: 'graph' }] };
-  const request = { scopeId: SCOPE, binding: 'GRAPH', operation: 'read' };
+  const request = { scopeId: SCOPE, binding: 'GRAPH', operation: 'read', proof: PROOF };
   const answering = (answer: () => Response) => ({ STORE_CALLER_KEY: KEY, DISPATCH: { get: () => ({ fetch: async () => answer() }) } });
   const BAD_ENVELOPE = { ok: true, status: 502, body: { error: { code: 'substrat.bad_envelope', status: 502 } } };
   const warnings: string[] = [];
@@ -188,11 +194,12 @@ describe('handleStoreCall and the limit on a store call body (#2811)', () => {
   /** A request whose signed body is exactly `bytes` UTF-8 bytes (two-byte characters, one ASCII filler for an odd remainder). */
   const requestOf = (bytes: number) => {
     const frame = (pad: string) => ({ scopeId: SCOPE, binding: 'GRAPH', operation: 'put', input: { pad } });
+    // The signed body is the call without its proof, which stops at the router (#2996).
     const sizeOf = (pad: string) => scopeStoreBodyBytes(JSON.stringify({ ...frame(pad), objectName }));
     const base = sizeOf('');
     const request = frame('é'.repeat(Math.floor((bytes - base) / 2)) + 'x'.repeat((bytes - base) % 2));
     expect(sizeOf(request.input.pad)).toBe(bytes);
-    return request;
+    return { ...request, proof: PROOF };
   };
   const recording = (sent: Request[], answer: () => Response = () => Response.json({ result: 1 })) => ({
     STORE_CALLER_KEY: KEY,

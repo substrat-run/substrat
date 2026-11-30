@@ -196,11 +196,15 @@ export const UNSAFE_allowAllChecker: PermissionChecker = {
   // Holds everything, so it covers everything — including the escalation bound, which
   // is exactly why this must never be wired anywhere a tenant can reach.
   covers: async () => ({ covered: true, missing: [] }),
-  check: async (principal, permission, node) => ({
+  check: async (subject, permission, node) => ({
     allowed: true,
     proof: [
       {
-        subject: objectRef.parse(`principal:${principal}`),
+        // The checker is handed a `CheckSubject`, not a bare id (#2996 met it: a template of the
+        // object read `principal:[object Object]`, which the grammar refuses).
+        subject: objectRef.parse(
+          typeof subject === 'string' ? `principal:${subject as string}` : `${subject.kind}:${subject.id}`,
+        ),
         relation: `granted:${permission}`,
         object: objectRef.parse(
           node.scopeId ? `scope:${node.scopeId}` : `tenant:${node.tenantId}`,

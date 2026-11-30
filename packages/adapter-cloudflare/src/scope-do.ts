@@ -80,6 +80,7 @@ import {
   type ModuleObjectsRecord,
   type ScopeDumpObject,
   REDRAIN_BATCH,
+  storeOperationKeyOf,
 } from '@substrat-run/contracts';
 import {
   ulid,
@@ -403,6 +404,9 @@ import {
   CAPABILITY_DDL,
   UPLOAD_LINK_DDL,
   DOWNLOAD_LINK_DDL,
+  STORE_PROOF_DDL,
+  mintStoreProof,
+  redeemStoreProof,
   createAttachmentVerbs,
   inspectUploadLink,
   resolveDownloadLink,
@@ -1202,6 +1206,9 @@ const KERNEL_DDL = `
   -- #3139: download links, a short-lived URL that lets a caller with no session read ONE file as
   -- the principal who minted it. Shared with the pure adapter from @substrat-run/kernel.
   ${DOWNLOAD_LINK_DDL}
+  -- #2996 (K-64): store proofs, a short-lived, single-use proof that an operation checked the key
+  -- of one store operation. Spine (kernel-written), shared with the other adapter from the kernel.
+  ${STORE_PROOF_DDL}
   -- #1686: where a copied scope's data came from, and the event id its own events start above.
   -- Shared with the other adapter from @substrat-run/kernel; the column comments are there.
   ${COPY_ORIGIN_DDL}
@@ -5573,6 +5580,29 @@ export function defineScopeDO(
             attachmentId,
           ),
         );
+      });
+    }
+
+    /**
+     * #2996 (K-64): spend a store proof on one call, on this scope's queue. The host's store stub
+     * asks this before it sends the call, on every transport; see `redeemStoreProof`.
+     */
+    storeProofRedeemReply(
+      secret: string,
+      binding: string,
+      operation: string,
+      principal: string,
+    ): Promise<DoReply<null>> {
+      return replyOf(async () => {
+        await this.ensureMigrations();
+        await this.queue.enqueue(() =>
+          redeemStoreProof(
+            { sql: doSpineSql(this.sql), now: instant.parse(new Date().toISOString()) },
+            secret,
+            { binding, operation, principal },
+          ),
+        );
+        return null;
       });
     }
 
@@ -11383,6 +11413,23 @@ export function defineScopeDO(
         noteTransition: noteTransitionInto(signals),
         // #3540: the schedule named is due no later than `due`, written in this operation's transaction.
         scheduleDue: (operation: string, due: Instant) => noteScheduleDue(doSpineSql(sql), this.dueSchedules, operation, due),
+        // #2996 (K-64): the proof a store call needs, written once in the kernel. The declared key is
+        // checked as the caller (a consumer's system actor is refused: its checks allow everything).
+        storeProof: (binding: string, operation: string) =>
+          mintStoreProof(
+            {
+              sql: doSpineSql(sql),
+              subject,
+              consumer: Boolean(systemActor),
+              now: at,
+              check: runCheck,
+              assertWrites: (verb) => assertImpersonationWrites(impersonation, verb),
+              minted,
+              keyOf: (b, o) => storeOperationKeyOf(options.permissions?.stores, b, o),
+            },
+            binding,
+            operation,
+          ),
         // #1672: mint / revoke / list, written once in the kernel — the pure adapter hands
         // the same function the same four things. The raw spine seam (the kernel's own write
         // to `_substrat_capabilities`), the operation's OWN check, and `ctx.emit`. A
