@@ -109,6 +109,31 @@ describe('connector registry', () => {
     expect(connectorGrantsFor()['stripe']).toBe(STRIPE_CONNECTION_GRANTS);
   });
 
+  it('declares where each credential may be sent (D-81), for production hosts and a connection of the tenant’s own store', () => {
+    const env = { SCRIVE_BASE_URL: 'https://scrive.com' };
+    const secret = { storeUrl: 'https://shop.example.com', shop: 'acme.myshopify.com' };
+    const declared = Object.fromEntries(CONNECTORS.map((c) => [c.provider, c.credentialHosts(env, secret)]));
+    expect(declared).toEqual({
+      scrive: { clientSecret: { hosts: ['scrive.com'] }, tokenSecret: { hosts: ['scrive.com'] } },
+      fortnox: { clientSecret: { hosts: ['apps.fortnox.se'], methods: ['POST'], paths: ['/oauth-v1/token'] } },
+      planima: { token: { hosts: ['api.planima.se'] } },
+      woocommerce: { consumerKey: { hosts: ['shop.example.com'] }, consumerSecret: { hosts: ['shop.example.com'] } },
+      shopify: { clientSecret: { hosts: ['acme.myshopify.com'], methods: ['POST'], paths: ['/admin/oauth/access_token'] } },
+      stripe: { secretKey: { hosts: ['api.stripe.com'] } },
+      bolagsverket: { clientSecret: { hosts: ['portal.api.bolagsverket.se'], methods: ['POST'], paths: ['/oauth2/token'] } },
+      microsoft365: {
+        clientSecret: { hosts: ['login.microsoftonline.com'], methods: ['POST'] },
+        privateKey: { hosts: [] },
+        nextPrivateKey: { hosts: [] },
+        ownPrivateKey: { hosts: [] },
+      },
+      'mail-in': {},
+    });
+    // A deployment that configures no Scrive base sends its secrets nowhere, and an override moves the host.
+    expect(CONNECTORS.find((c) => c.provider === 'scrive')!.credentialHosts({}, {})).toEqual({ clientSecret: { hosts: [] }, tokenSecret: { hosts: [] } });
+    expect(CONNECTORS.find((c) => c.provider === 'fortnox')!.credentialHosts({ FORTNOX_OAUTH_BASE: 'https://apps.stub.example/oauth-v1' }, {}).clientSecret!.hosts).toEqual(['apps.stub.example']);
+  });
+
   it('every registered connector answers both probes', () => {
     // #1326. `ConnectionInspector` leaves them optional because a caller may find a
     // provider that has nothing to probe with; a connector on THIS fleet may not, and

@@ -111,3 +111,4 @@ export async function probeMailInSecret(): Promise<ConnectionProbe> {
     error: 'a mail-in address is minted by the platform — request one for the scope instead of pasting a credential',
   };
 }
+export { MAIL_IN_CREDENTIAL_HOSTS } from './credential-hosts.js';

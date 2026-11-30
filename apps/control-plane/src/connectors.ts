@@ -8,7 +8,7 @@ import {
   type MailSender,
   type ScopeHost,
 } from '@substrat-run/kernel';
-import { connectionId, isVerticalConnectorProvider, scopeId, tenantId } from '@substrat-run/contracts';
+import { connectionId, credentialBinding, isVerticalConnectorProvider, scopeId, tenantId, type CredentialBindings } from '@substrat-run/contracts';
 import type { ConnectFlowSpec, ConnectionInspector, PaymentCheckout, ScopeSync } from '@substrat-run/control-plane-api';
 import {
   bindingChangeRefusal,
@@ -32,6 +32,7 @@ import {
   scriveCallConfig,
   scriveConnectionActivity,
   scriveCredentialSummary,
+  scriveCredentialHosts,
   sweepScriveReconciliations,
   type ScriveConnectorOptions,
 } from '@substrat-run/connector-scrive';
@@ -52,6 +53,7 @@ import {
   FORTNOX_SWEEP_TIMEOUT_MS,
   fortnoxConnectionActivity,
   fortnoxCredentialSummary,
+  fortnoxCredentialHosts,
   pollFortnoxScope,
   runFortnoxCall,
   sweepFortnoxLedger,
@@ -64,6 +66,7 @@ import {
   planimaCallConfig,
   planimaConnectionActivity,
   planimaCredentialSummary,
+  planimaCredentialHosts,
   runPlanimaCall,
   sweepPlanimaConnection,
   type PlanimaSweepResult,
@@ -78,6 +81,7 @@ import {
   woocommerceBindingHealth,
   woocommerceConnectionActivity,
   woocommerceCredentialSummary,
+  woocommerceCredentialHosts,
   woocommerceRequestedConnection,
   type WooCommerceBinding,
 } from '@substrat-run/connector-woocommerce';
@@ -90,6 +94,7 @@ import {
   shopifyBindingHealth,
   shopifyConnectionActivity,
   shopifyCredentialSummary,
+  shopifyCredentialHosts,
   type ShopifyBinding,
 } from '@substrat-run/connector-shopify';
 import {
@@ -106,6 +111,7 @@ import {
   microsoft365CallConfig,
   microsoft365Certificate,
   microsoft365CredentialSummary,
+  microsoft365CredentialHosts,
   microsoft365FilesRequestOf,
   microsoft365Mail,
   prepareMicrosoft365,
@@ -117,6 +123,7 @@ import {
   BOLAGSVERKET_PROVIDER,
   bolagsverketCallConfig,
   bolagsverketCredentialSummary,
+  bolagsverketCredentialHosts,
   bolagsverketEgressHosts,
   runBolagsverketCall,
   sweepBolagsverket,
@@ -139,12 +146,14 @@ import {
   runStripeCall,
   stripeConnectionActivity,
   stripeCredentialSummary,
+  stripeCredentialHosts,
   sweepStripe,
   unbindStripeScope,
   type StripeConnectorOptions,
 } from '@substrat-run/connector-stripe';
 import {
   MAIL_IN_CONNECTION_GRANTS,
+  MAIL_IN_CREDENTIAL_HOSTS,
   probeMailInConnection,
   probeMailInSecret,
   sweepMailIn,
@@ -282,6 +291,15 @@ export interface ConnectorRegistration {
    */
   inspector(env: ConnectorEnv): RegisteredConnectionInspector;
   /**
+   * D-81: where a value of each secret field of this provider's credential may be sent, for this
+   * deployment's hosts and this connection's own fields (a WooCommerce store, a Shopify shop). Read
+   * from the connector's own export and parsed by `credentialBinding`, never re-listed here. Every
+   * secret field the dashboard door renders has an entry (`pnpm lint:connector-grants`); a key the
+   * connector stores beside the form (Microsoft 365's generated private keys) has one too. A base
+   * this deployment does not configure binds its fields nowhere, since nothing can be sent to it.
+   */
+  credentialHosts(env: ConnectorEnv, secret: Readonly<Record<string, string>>): CredentialBindings;
+  /**
    * #574 phase 3 — the outbound half. The SAME closure a self-host registers
    * in-process; only the host running it changes.
    *
@@ -402,6 +420,16 @@ function required(value: string | undefined, name: string): string {
   return value;
 }
 
+/** A connector's structural credential declaration (D-81), parsed: a host outside the outbound grammar throws here. */
+function credentialBindingsOf(raw: Readonly<Record<string, { hosts: string[]; methods?: string[]; paths?: string[] }>>): CredentialBindings {
+  return Object.fromEntries(Object.entries(raw).map(([key, binding]) => [key, credentialBinding.parse(binding)]));
+}
+
+/** The same fields, each bound nowhere: for a deployment that configures no base to send them to. */
+function sentNowhere(raw: Readonly<Record<string, unknown>>): Record<string, { hosts: string[] }> {
+  return Object.fromEntries(Object.keys(raw).map((key) => [key, { hosts: [] }]));
+}
+
 /**
  * Scrive's options for one dispatch, built per delivery rather than at wiring time: the drain's whole
  * handler map is constructed up front, so a `required` that fired there would stop EVERY intent
@@ -449,6 +477,8 @@ function scriveSpec(env: ConnectorEnv): ConnectorScriptSpec {
 const SCRIVE: ConnectorRegistration = {
   provider: 'scrive',
   grants: SCRIVE_CONNECTION_GRANTS,
+  // No base configured: nothing can be sent, so the connector's own fields are bound nowhere.
+  credentialHosts: (env) => credentialBindingsOf(env.SCRIVE_BASE_URL ? scriveCredentialHosts(env.SCRIVE_BASE_URL) : sentNowhere(scriveCredentialHosts())),
   inspector: (env) => ({
     ...placedProbes(env, scriveSpec(env)),
     activity: async (h, row, opts) =>
@@ -560,6 +590,7 @@ const fortnoxDoor = (h: ScopeHost, id: string, fetch: FetchLike) => firstPartyCo
 const FORTNOX: ConnectorRegistration = {
   provider: 'fortnox',
   grants: FORTNOX_CONNECTION_GRANTS,
+  credentialHosts: (env) => credentialBindingsOf(fortnoxCredentialHosts(fortnoxOptions(env))),
   accountOnBinding: true,
   // #3410: a scope may hold its own company's connection, started from the vertical by a consent
   // round asked for as the scope's own, so each of a tenant's stores lands only its own books.
@@ -644,6 +675,7 @@ async function sweepPlanima(env: ConnectorEnv, host: ScopeHost, id: Parameters<C
 const PLANIMA: ConnectorRegistration = {
   provider: 'planima',
   grants: PLANIMA_CONNECTION_GRANTS,
+  credentialHosts: (env) => credentialBindingsOf(planimaCredentialHosts(env.PLANIMA_API_BASE ? { apiBase: env.PLANIMA_API_BASE } : {})),
   // 250 facilities need at least 751 reads. Twelve polls/day spend 9,012 of Planima's
   // 10,000 daily calls; a 105-minute interval would spend more than the allowance.
   // Two hours also leaves room for pagination and connect-time probes.
@@ -691,6 +723,7 @@ const asWooCommerce = (bindings: readonly unknown[]): WooCommerceBinding[] => bi
 const WOOCOMMERCE: ConnectorRegistration = {
   provider: WOOCOMMERCE_PROVIDER,
   grants: WOOCOMMERCE_CONNECTION_GRANTS,
+  credentialHosts: (_env, secret) => credentialBindingsOf(woocommerceCredentialHosts(secret)),
   // An idle pass is three requests to the merchant's own server; a quarter of an hour keeps
   // orders fresh without polling a small shop's PHP every pass.
   sweepEveryMinutes: 15,
@@ -761,6 +794,7 @@ const asShopify = (bindings: readonly unknown[]): ShopifyBinding[] => bindings a
 const SHOPIFY: ConnectorRegistration = {
   provider: SHOPIFY_PROVIDER,
   grants: SHOPIFY_CONNECTION_GRANTS,
+  credentialHosts: (_env, secret) => credentialBindingsOf(shopifyCredentialHosts(secret)),
   // An idle pass is a token mint and three small queries; a quarter of an hour matches WooCommerce.
   sweepEveryMinutes: 15,
   accountOnBinding: true,
@@ -826,6 +860,7 @@ const stripeSpec = (env: ConnectorEnv): KeyedConnectorSpec => ({
 const STRIPE: ConnectorRegistration = {
   provider: 'stripe',
   grants: STRIPE_CONNECTION_GRANTS,
+  credentialHosts: (env) => credentialBindingsOf(stripeCredentialHosts(env.STRIPE_API_BASE ? { apiBase: env.STRIPE_API_BASE } : {})),
   // #3211: an app may hold a connection per Stripe account, so the sweep opens one by the account
   // its binding records.
   accountOnBinding: true,
@@ -950,6 +985,7 @@ const BOLAGSVERKET_BINDINGS = platformBindings(BOLAGSVERKET_PROVIDER);
 const BOLAGSVERKET: ConnectorRegistration = {
   provider: BOLAGSVERKET_PROVIDER,
   grants: BOLAGSVERKET_CONNECTION_GRANTS,
+  credentialHosts: (env) => credentialBindingsOf(bolagsverketCredentialHosts(bolagsverketConfig(env))),
   inspector: (env) => ({
     ...placedProbes(env, bolagsverketSpec(env)),
     credential: async (h, row) => {
@@ -1026,6 +1062,7 @@ const openMicrosoft365 = (h: ScopeHost, row: { id: string; tenantId: string; ver
 const MICROSOFT365: ConnectorRegistration = {
   provider: 'microsoft365',
   grants: MICROSOFT365_CONNECTION_GRANTS,
+  credentialHosts: (env) => credentialBindingsOf(microsoft365CredentialHosts(env.MICROSOFT365_LOGIN_BASE ? { loginBase: env.MICROSOFT365_LOGIN_BASE } : {})),
   inspector: (env) => ({
     ...placedProbes(env, microsoft365Spec(env)),
     bindScope: (h, row, target) => {
@@ -1085,6 +1122,7 @@ const MICROSOFT365: ConnectorRegistration = {
 const MAIL_IN: ConnectorRegistration = {
   provider: 'mail-in',
   grants: MAIL_IN_CONNECTION_GRANTS,
+  credentialHosts: () => credentialBindingsOf(MAIL_IN_CREDENTIAL_HOSTS),
   minted: true,
   // #3377: each address is handed its own connection's door, never the host.
   inspector: () => ({

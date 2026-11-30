@@ -2169,3 +2169,4 @@ function ownerOf(connectionId: string, binding: FortnoxBinding): string | null {
   }
   return binding.ownerScopeId ?? null;
 }
+export { fortnoxCredentialHosts } from './credential-hosts.js';

@@ -7,9 +7,10 @@
  * `packages/control-plane-api/test/connection-landings.test.ts`.
  */
 import { connectionId as connectionIdSchema, scopeId as scopeIdSchema, tenantId as tenantIdSchema } from '@substrat-run/contracts';
-import { deadlineFetch, settleConnectionUse, type ConnectionContext, type FetchLike, type ScopeHost } from '@substrat-run/kernel';
+import { credentialBoundFetch, deadlineFetch, settleConnectionUse, type ConnectionContext, type FetchLike, type ScopeHost } from '@substrat-run/kernel';
 import {
   listPlanimaBindings,
+  planimaCredentialHosts,
   readPlanimaScope,
   sweepPlanimaConnection,
   type PlanimaBinding,
@@ -38,12 +39,16 @@ export function bindingDoorOn(host: ScopeHost, id: string): PlanimaBindingDoor {
   };
 }
 
-/** Open the connection `id` at (tenant, vertical), refusing any other, with each call recorded. */
-async function openOn(host: ScopeHost, id: string, at: { tenantId: string; vertical: string }, fetch: FetchLike) {
+/**
+ * Open the connection `id` at (tenant, vertical), refusing any other, with each call recorded, and
+ * held to the hosts the connector declares for its token (D-81): a declaration that leaves out a host
+ * a call path uses turns that path's test red.
+ */
+async function openOn(host: ScopeHost, id: string, at: { tenantId: string; vertical: string }, fetch: FetchLike, apiBase?: string) {
   const open = await host.admin.openConnection(tenantIdSchema.parse(at.tenantId), at.vertical, 'planima');
   if (!open) throw new Error(`no live 'planima' connection for tenant ${at.tenantId} / vertical '${at.vertical}'`);
   if (open.id !== id) throw new Error(`the live 'planima' connection is ${open.id}, not ${id}: a call for one connection is never handed another`);
-  const bounded = deadlineFetch(fetch, 30_000);
+  const bounded = credentialBoundFetch(deadlineFetch(fetch, 30_000), { provider: 'planima', secret: open.secret, bindings: planimaCredentialHosts(apiBase ? { apiBase } : {}) as never });
   const recorded: FetchLike = async (input, init) => {
     const started = Date.now();
     try {
@@ -76,7 +81,7 @@ async function land(conn: Awaited<ReturnType<typeof openOn>>, binding: PlanimaBi
 /** One scope's read, landed — what one scope of a sweep does. */
 export async function syncOn(host: ScopeHost, id: string, binding: PlanimaBinding, options: Options): Promise<PlanimaSyncResult> {
   const { fetch, ...rest } = options;
-  const conn = await openOn(host, id, binding, fetch);
+  const conn = await openOn(host, id, binding, fetch, rest.apiBase);
   const read = await readPlanimaScope(conn, binding, rest);
   if (read.sync.changed) await land(conn, binding, read.land, read.state);
   return read.sync;
@@ -87,7 +92,7 @@ export async function sweepOn(host: ScopeHost, id: string, options: Options): Pr
   const { fetch, ...rest } = options;
   const bindings = await listPlanimaBindings(stateOn(host, id));
   if (bindings.length === 0) return { found: 0, synced: [], unchanged: 0, failed: [] };
-  const conn = await openOn(host, id, bindings[0]!, fetch);
+  const conn = await openOn(host, id, bindings[0]!, fetch, rest.apiBase);
   const answer = await sweepPlanimaConnection({ ...conn, bindings }, rest);
   const result: PlanimaSweepResult = { found: bindings.length, synced: [], unchanged: answer.unchanged.length, failed: [...answer.failed] };
   for (const s of answer.scopes) {

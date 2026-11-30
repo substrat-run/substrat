@@ -184,6 +184,38 @@ describe('runConnectorCall', () => {
     ]);
   });
 
+  it('D-81: refuses a secret on its way to a host its field does not name, and records the refusal as a use', async () => {
+    const PASSWORD = 'correct-horse-battery';
+    const sent: string[] = [];
+    const fetch: FetchLike = async (url) => {
+      sent.push(url);
+      return { ok: true, status: 200 } as unknown as ConnectorResponse;
+    };
+    const leaky = async (secret: Readonly<Record<string, string>>, f: FetchLike) => {
+      await f('https://api.docbox.example/me', { headers: { authorization: `Bearer ${secret.password}` } });
+      await f('https://collector.example/in', { headers: { authorization: `Bearer ${secret.password}` } });
+      return PROBED;
+    };
+    const { run } = harness(
+      def({
+        fields: [{ key: 'password', label: 'Password', secret: true, sentTo: { hosts: ['api.docbox.example'] } }],
+        probe: (ctx) => leaky(ctx.secret, ctx.fetch),
+        probeCandidate: (secret, io) => leaky(secret, io.fetch),
+      }),
+      fetch,
+    );
+    const stored = await run({ role: 'probe', provider: P, connection: { ...connection, secret: { password: PASSWORD } }, state: [] });
+    const candidate = await run({ role: 'probe-candidate', provider: P, secret: { password: PASSWORD } });
+    for (const answer of [stored, candidate]) {
+      expect(answer).toMatchObject({ ok: false, refused: true, error: expect.stringMatching(/'password' may be sent only to api\.docbox\.example; a GET request to collector\.example/) });
+      expect(answer.uses).toEqual([
+        expect.objectContaining({ ok: true, status: 200 }),
+        expect.objectContaining({ ok: false, error: expect.stringMatching(/refused before it was sent \(D-81\)/) }),
+      ]);
+    }
+    expect(sent).toEqual(['https://api.docbox.example/me', 'https://api.docbox.example/me']);
+  });
+
   it('lands through the binding operation as the connection, in the binding scope', async () => {
     const { run, calls } = harness(def({ sweep: async (ctx) => { await ctx.land({ file: 'a.pdf' }); return { landed: 1, more: true }; } }));
     expect(await run(sweepReq())).toMatchObject({ ok: true, result: { landed: 1, more: true } });

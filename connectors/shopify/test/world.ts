@@ -2,9 +2,9 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { connectionId, instant, moduleManifest, permissionKey, platformActorId, scopeId, tenantId, type CommerceChange, type ConnectionId } from '@substrat-run/contracts';
-import { assertAllowed, ulid, undeclaredOperations, webCryptoSecretBox, type ConnectionContext, type FetchLike, type ModuleRegistration, type OperationHandler } from '@substrat-run/kernel';
+import { assertAllowed, credentialBoundFetch, ulid, undeclaredOperations, webCryptoSecretBox, type ConnectionContext, type FetchLike, type ModuleRegistration, type OperationHandler } from '@substrat-run/kernel';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { runShopifyCall, type ShopifyBinding, type ShopifyConnectorOptions, type ShopifySweepOutcome } from '../src/index.js';
+import { runShopifyCall, shopifyCredentialHosts, type ShopifyBinding, type ShopifyConnectorOptions, type ShopifySweepOutcome } from '../src/index.js';
 import type { ShopifyMock } from '../src/mock.js';
 import { NOW } from './fixture.js';
 
@@ -78,7 +78,10 @@ export async function world(mock: ShopifyMock, opts: { grant?: boolean; onLand?:
   const t = tenantId.parse(ulid());
   const s = scopeId.parse(ulid());
   const connId: ConnectionId = connectionId.parse(ulid());
-  const host = new SqliteScopeHost({ dir, secretBox: webCryptoSecretBox('k', new Uint8Array(32).fill(7)), fetch: mock.fetch });
+  // D-81: every call the suite makes is held to the shop the credential names, so a declaration
+  // that leaves out a host or path a call uses turns that path's test red.
+  const fetch = credentialBoundFetch(mock.fetch, { provider: 'shopify', secret: mock.secret, bindings: shopifyCredentialHosts(mock.secret) as never });
+  const host = new SqliteScopeHost({ dir, secretBox: webCryptoSecretBox('k', new Uint8Array(32).fill(7)), fetch });
   host.registerModule(module);
   await host.admin.createTenant(staff, { id: t, slug: 'acme', name: 'Acme' });
   await host.admin.grantEntitlement(staff, t, 'shop');
@@ -90,7 +93,7 @@ export async function world(mock: ShopifyMock, opts: { grant?: boolean; onLand?:
   }
   const waited: number[] = [];
   const options = (over: Partial<ShopifyConnectorOptions> = {}): ShopifyConnectorOptions => ({
-    fetch: mock.fetch,
+    fetch,
     now: () => clock.now,
     sleep: async (ms) => {
       waited.push(ms);

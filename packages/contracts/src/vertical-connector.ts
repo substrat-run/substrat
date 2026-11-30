@@ -3,6 +3,7 @@ import { instant, permissionKey, scopeId, tenantId } from './ids.js';
 import { connectionId, connectionProvider } from './connections.js';
 import { connectionLandingOptions } from './connection-landing.js';
 import { domainEvent, eventType } from './events.js';
+import { credentialBinding } from './credential-binding.js';
 
 /**
  * Vertical-defined connectors (docs/architecture/vertical-connectors.md): the vocabulary a
@@ -28,7 +29,12 @@ export const verticalConnectorProvider = connectionProvider.refine(
 /**
  * One field of the credential form the dashboard renders for a vertical-defined provider — the
  * dashboard's own `ProviderField`, minus `toggle`. Every field is stored sealed regardless of
- * `secret`, which only decides whether the UI echoes it back.
+ * `secret`, which decides whether the UI echoes it back and whether it is a credential.
+ *
+ * `sentTo` (D-81) names where a secret field's value may be sent: the hosts, and optionally the
+ * methods and path prefixes. Optional in the schema, so a version pushed before it still parses;
+ * a push refuses a secret field without one (`pushedConnectorProblems`), and the `fetch` the
+ * connector is handed refuses a request elsewhere that carries the value.
  */
 export const verticalConnectorField = z
   .object({
@@ -37,6 +43,7 @@ export const verticalConnectorField = z
     secret: z.boolean(),
     placeholder: z.string().max(120).optional(),
     optional: z.literal(true).optional(),
+    sentTo: credentialBinding.optional(),
   })
   .strict();
 export type VerticalConnectorField = z.infer<typeof verticalConnectorField>;

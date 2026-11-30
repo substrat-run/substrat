@@ -2012,3 +2012,4 @@ export async function handleScriveCallback(
   const result = await reconcileScriveDispatch(door, ref.instanceId, options);
   return { accepted: true, result };
 }
+export { scriveCredentialHosts } from './credential-hosts.js';

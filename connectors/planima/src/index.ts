@@ -845,3 +845,4 @@ export function planimaCredentialSummary(stored: Readonly<Record<string, unknown
 /** A bullet run plus the last four — or nothing at all when there is too little to hide behind. */
 const maskSecret = (value: string): string =>
   value.length < 8 ? '••••••••' : `••••••••${value.slice(-4)}`;
+export { planimaCredentialHosts } from './credential-hosts.js';

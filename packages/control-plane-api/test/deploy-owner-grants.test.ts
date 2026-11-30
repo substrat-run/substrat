@@ -76,7 +76,7 @@ describe('POST /verticals/:slug/deploy holds ownerGrants to the registry’s res
         } } : {}),
         ...(manifest.ownerGrants ? { ownerGrants: manifest.ownerGrants } : {}),
         ...(manifest.modules ? { modules: manifest.modules } : {}),
-        ...(manifest.connectors ? { connectors: manifest.connectors } : {}),
+        ...(manifest.connectors ? { connectors: manifest.connectors, outbound: ['box.example'] } : {}),
       }),
     );
     fd.set('tenant', slug);
@@ -174,11 +174,17 @@ describe('POST /verticals/:slug/deploy holds ownerGrants to the registry’s res
   });
 
   it('refuses a connector whose standing grant the registry does not declare, and registers a declared one (vertical-connectors.md §7.1)', async () => {
-    const connector = (grants: string[]) => ({
-      provider: 'acme.box', label: 'Box', description: 'A document box.', fields: [{ key: 'token', label: 'Token', secret: true }],
+    const connector = (grants: string[], token: object = { sentTo: { hosts: ['box.example'] } }) => ({
+      provider: 'acme.box', label: 'Box', description: 'A document box.', fields: [{ key: 'token', label: 'Token', secret: true, ...token }],
       grants, events: [], sweeps: true, binds: false, dispatches: false,
     });
     const before = uploads.length;
+    // D-81: the control plane repeats the CLI's refusal of a secret field that names no host.
+    const unbound = await push({ marked: true, connectors: [connector(['crm:contact-read'], {})] });
+    expect(unbound.status).toBe(400);
+    expect(((await unbound.json()) as { error: string }).error).toBe(
+      'manifest connectors: connector acme.box field token: a secret field names no host it may be sent to (sentTo)',
+    );
     // The registry's own parse holds its rows to its keys; what only this route can see is a
     // connector the registry rows disagree with.
     const bad = await push({ marked: true, connectors: [connector(['crm:nope'])], registryConnectors: [{ provider: 'acme.box', grants: ['crm:contact-read'] }] });
