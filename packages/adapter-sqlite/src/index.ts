@@ -1085,7 +1085,7 @@ import {
   type MarkupScheduleRecord,
 } from '@substrat-run/kernel';
 import { prePromoteSnapshotExpiresAt } from '@substrat-run/kernel';
-import { breakingWithinMajorRefusal, releaseWithinMajorRefusal } from '@substrat-run/kernel';
+import { breakingWithinMajorRefusal, earlierMajorsOf, releaseWithinMajorRefusal, SCRIPT_SERVING_VERSION_SQL, supersededMajorsJson } from '@substrat-run/kernel';
 import { classify as classifyRelease } from '@substrat-run/model-view/bump';
 import {
   ADMIN_LOG_INDEXES_SQL,
@@ -2031,6 +2031,8 @@ interface VerticalRow {
   serving_version_id: string | null;
   serving_do_classes: string | null;
   serving_migration_tag: string | null;
+  /** K-65 (#3539 part 2): the earlier majors still served, JSON (`earlierMajors`); null for one major. */
+  earlier_majors?: string | null;
   created_at: string;
 }
 
@@ -3042,6 +3044,9 @@ export class SqliteScopeHost implements ScopeHost {
         serving_version_id TEXT,
         serving_do_classes TEXT,
         serving_migration_tag TEXT,
+        -- K-65 (#3539 part 2): each earlier major still served beside the current one, on a
+        -- script of its own (JSON, oldest first: earlierMajor). NULL: one major, one script.
+        earlier_majors TEXT,
         created_at   TEXT NOT NULL
       );
       -- admission: 'pending' until the gates pass. A push is not a deploy, and
@@ -6149,23 +6154,31 @@ export class SqliteScopeHost implements ScopeHost {
   /** What `slug` serves in place, or null when nothing is. */
   private servingPointerOfVertical(slug: string): ServingPointer | null {
     const v = this.directory
-      .prepare('SELECT serving_ref, serving_version_id FROM verticals WHERE slug = ?')
-      .get(slug) as { serving_ref: string | null; serving_version_id: string | null } | undefined;
-    return v?.serving_ref && v.serving_version_id ? { ref: v.serving_ref, versionId: v.serving_version_id } : null;
+      .prepare('SELECT serving_ref, serving_version_id, earlier_majors FROM verticals WHERE slug = ?')
+      .get(slug) as { serving_ref: string | null; serving_version_id: string | null; earlier_majors: string | null } | undefined;
+    if (!v?.serving_ref || !v.serving_version_id) return null;
+    // K-65 (#3539 part 2): an install on an earlier major runs that major's version.
+    const earlier = earlierMajorsOf(v.earlier_majors).map((m) => ({ ref: m.ref, versionId: m.versionId }));
+    return { ref: v.serving_ref, versionId: v.serving_version_id, ...(earlier.length ? { earlier } : {}) };
   }
 
   /**
    * #3539 (K-65): the refusal promoting `incoming` over any of `bases` earns if the vertical is
    * listed, each distinct version judged once, or null. The first that refuses is the one named.
    */
-  private releaseWithinMajor(vertical: string, bases: readonly (VerticalVersion | undefined)[], incoming: VerticalVersion): string | null {
+  private releaseWithinMajor(
+    vertical: string,
+    bases: readonly (VerticalVersion | undefined)[],
+    incoming: VerticalVersion,
+    servesMajors = false,
+  ): string | null {
     const side = (v: VerticalVersion) => ({ id: v.id, version: v.version, manifestJson: this.manifestJsonOf(v.id) ?? null });
     const seen = new Set<string>();
     const distinct = bases.filter((b): b is VerticalVersion => !!b && !seen.has(b.id) && !!seen.add(b.id));
     if (distinct.length === 0) return null;
     const head = side(incoming);
     for (const base of distinct) {
-      const refusal = releaseWithinMajorRefusal({ vertical, base: side(base), head, classify: classifyRelease });
+      const refusal = releaseWithinMajorRefusal({ vertical, base: side(base), head, classify: classifyRelease, servesMajors });
       if (refusal) return refusal;
     }
     return null;
@@ -9619,6 +9632,7 @@ export class SqliteScopeHost implements ScopeHost {
         previewTraceSampling: r.preview_trace_sampling ?? 0,
         ...(r.serving_ref ? { servingRef: r.serving_ref } : {}),
         ...(r.serving_version_id ? { servingVersionId: r.serving_version_id } : {}),
+        ...(r.earlier_majors ? { earlierMajors: earlierMajorsOf(r.earlier_majors) } : {}),
         createdAt: r.created_at,
       });
     const readVertical = (slugValue: string): Vertical | undefined => {
@@ -11114,7 +11128,8 @@ export class SqliteScopeHost implements ScopeHost {
                JOIN tenants t ON t.tenant_id = s.tenant_id
                LEFT JOIN vertical_versions vv ON vv.id = s.vertical_version_id
                LEFT JOIN verticals vr ON vr.slug = s.vertical
-               LEFT JOIN vertical_versions sv ON sv.id = vr.serving_version_id
+               -- K-65 (#3539 part 2): the version the scope's script runs, an earlier major's included.
+               LEFT JOIN vertical_versions sv ON sv.id = ${SCRIPT_SERVING_VERSION_SQL}
               WHERE h.hostname = ? AND h.status = 'active'
                 AND s.status = 'active' AND t.status = 'active'`,
           )
@@ -11477,7 +11492,7 @@ export class SqliteScopeHost implements ScopeHost {
         channel,
         versionId: string,
         acknowledge?: PromotionAcknowledgement,
-        options?: { unlistedOnly?: boolean },
+        options?: { unlistedOnly?: boolean; servesMajors?: boolean },
       ) => {
         const incoming = await readVersion(versionId);
         if (!incoming) throw substratError('not_found', `unknown version ${versionId}`);
@@ -11532,7 +11547,14 @@ export class SqliteScopeHost implements ScopeHost {
         // them passes it. Refused here when the vertical is listed as read above, and judged again in
         // the unit that moves the channel, so a listing that lands meanwhile is seen (#2565).
         const breakingWithinMajor = channel === 'prod'
-          ? this.releaseWithinMajor(verticalSlug, [outgoing, served ? await readVersion(served.versionId) : undefined], incoming)
+          ? this.releaseWithinMajor(
+              verticalSlug,
+              [outgoing, served ? await readVersion(served.versionId) : undefined],
+              incoming,
+              // #3539 part 2: a new major is served beside the old one only by a caller that serves
+              // in place, and only from a version with an archive script to serve from.
+              options?.servesMajors === true && incoming.deploymentRef !== null,
+            )
           : null;
         if (breakingWithinMajor && owning?.listed) throw breakingWithinMajorRefusal(breakingWithinMajor);
 
@@ -11950,18 +11972,28 @@ export class SqliteScopeHost implements ScopeHost {
           versionId: r.serving_version_id,
           doClasses: r.serving_do_classes ? JSON.parse(r.serving_do_classes) : [],
           migrationTag: r.serving_migration_tag,
+          // K-65 (#3539 part 2): what each earlier major's script runs.
+          ...(r.earlier_majors
+            ? { earlier: earlierMajorsOf(r.earlier_majors).map((m) => ({ ref: m.ref, versionId: m.versionId })) }
+            : {}),
         });
       },
-      setVerticalServing: async (actor, verticalSlug: string, state, expected) => {
+      setVerticalServing: async (actor, verticalSlug: string, state, expected, opts) => {
         const parsed = verticalServingState.parse(state);
+        const supersede = opts?.supersede;
         const r = this.directory
           .prepare('SELECT * FROM verticals WHERE slug = ?')
           .get(verticalSlug) as VerticalRow | undefined;
         if (!r) throw substratError('not_found', `unknown vertical '${verticalSlug}'`);
         // #2577: the caller's upload diffed its DO-class migration from `expected`'s class set and tag.
         if (expected !== undefined && !migratesFrom(r, expected)) throw servingRaceRefusal(verticalSlug);
-        // #2178: every install on the serving script runs the new version from this moment.
-        this.assertNoStrandFrom(
+        // K-65 (#3539 part 2): a new major supersedes exactly the serving state the caller read.
+        if (supersede && (!expected || expected.ref !== r.serving_ref || expected.versionId !== r.serving_version_id)) {
+          throw servingRaceRefusal(verticalSlug);
+        }
+        // #2178: every install on the serving script runs the new version from this moment. A new
+        // major's first serve moves nobody onto its script: the installs stay on the earlier one.
+        if (!supersede) this.assertNoStrandFrom(
           [r.serving_version_id],
           parsed.versionId,
           r.serving_ref ? this.provisionedVersionsOf(verticalSlug, r.serving_version_id ? { ref: r.serving_ref, versionId: r.serving_version_id } : null, null) : [],
@@ -11980,19 +12012,37 @@ export class SqliteScopeHost implements ScopeHost {
           before = now.serving_ref ? { ref: now.serving_ref, versionId: now.serving_version_id } : null;
           raced = !servesAsFrom(now, servedFromRow(r));
           if (raced) return false;
+          const earlier = supersede
+            ? supersededMajorsJson({
+                vertical: verticalSlug,
+                earlierJson: now.earlier_majors,
+                current: {
+                  ref: now.serving_ref,
+                  versionId: now.serving_version_id,
+                  doClasses: now.serving_do_classes ? (JSON.parse(now.serving_do_classes) as string[]) : [],
+                  migrationTag: now.serving_migration_tag,
+                },
+                nextRef: parsed.ref,
+                supersede,
+                supersededAt: new Date().toISOString(),
+              })
+            : (now.earlier_majors ?? null);
           this.directory
             .prepare(
               `UPDATE verticals SET serving_ref = ?, serving_version_id = ?,
-                      serving_do_classes = ?, serving_migration_tag = ? WHERE slug = ?`,
+                      serving_do_classes = ?, serving_migration_tag = ?, earlier_majors = ? WHERE slug = ?`,
             )
-            .run(parsed.ref, parsed.versionId, JSON.stringify(parsed.doClasses), parsed.migrationTag, verticalSlug);
+            .run(parsed.ref, parsed.versionId, JSON.stringify(parsed.doClasses), parsed.migrationTag, earlier, verticalSlug);
           return true;
         }, () => this.recordAdmin(
           actor,
           'setVerticalServing',
           { tenantId: null },
           before,
-          { vertical: verticalSlug, ref: parsed.ref, versionId: parsed.versionId },
+          {
+            vertical: verticalSlug, ref: parsed.ref, versionId: parsed.versionId,
+            ...(supersede ? { supersedes: { major: supersede.major, endsAt: supersede.endsAt } } : {}),
+          },
         ));
         if (raced) throw servingRaceRefusal(verticalSlug);
       },
@@ -15529,6 +15579,8 @@ export class SqliteScopeHost implements ScopeHost {
     this.ensureColumn(this.directory, 'verticals', 'serving_version_id', 'serving_version_id TEXT');
     this.ensureColumn(this.directory, 'verticals', 'serving_do_classes', 'serving_do_classes TEXT');
     this.ensureColumn(this.directory, 'verticals', 'serving_migration_tag', 'serving_migration_tag TEXT');
+    // K-65 (#3539 part 2): the earlier majors still served beside the current one.
+    this.ensureColumn(this.directory, 'verticals', 'earlier_majors', 'earlier_majors TEXT');
     this.ensureColumn(this.directory, 'vertical_versions', 'manifest_json', 'manifest_json TEXT');
     // Push provenance (git CI vs a terminal) — null for a pre-tracking push.
     this.ensureColumn(this.directory, 'vertical_versions', 'origin_json', 'origin_json TEXT');

@@ -191,9 +191,8 @@ only prerequisite; there is no additional publish entitlement.
 
 ## 5.1 Versioning — installs follow within a major, and a breaking change is a new major
 
-> **Target architecture — this section states the target, and its mechanism is not what runs.**
-> What runs is one serving script per app, where an install follows every promote
-> ([target §9](../target-architecture.md#9-versions-and-releases)).
+> **Target architecture — this section states the target, and only part of its mechanism is what runs.**
+> Which part is in [target §9](../target-architecture.md#9-versions-and-releases).
 
 [K-65](../decisions/K-065-one-version-rule-an-install-follows-its-app-within-a-major-and-a-breaking-change-is-a-new-major-served-beside-the-old.md)
 decides this. It replaces what this section used to promise: that an install pins its version, and
@@ -215,9 +214,10 @@ install since (#1653).
   or later if the publisher says so.
 - **The platform refuses a breaking change within a major.** A listed promote is classified by the
   rules `substrat changeset` and `lint:changeset-bump` use. One ranked major, or one the classifier
-  cannot rank, is refused unless it goes to a new major. Until a serving script per major exists, a
-  promote to a new major is refused as well (decided on #3539): without its own script it would
-  replace what every install runs. The change that builds the script per major lifts that refusal.
+  cannot rank, is refused unless it goes to a new major. The new major's first promote uploads it as
+  a script of its own (`<stem>_m<major>`) and keeps the old script serving its installs, until the
+  end date stated on that promote (`earlierMajorEndsAt`), 90 days after it by default. A promote into
+  an earlier major than prod's is refused until an earlier major's own release is served.
 - **Builders can roll back.** Re-pointing `prod` at an earlier, already-admitted version is the
   revert path for a bad release. It is a promote like any other, so it reaches every install on the
   major.
@@ -225,9 +225,10 @@ install since (#1653).
   as a canary for its own tenants (`substrat scope bind`). A tenant that installed someone else's
   listed app holds no such binding.
 
-**Built:** the channel, the listed reconcile, the badge, the bookmark, `rewindScope` and the
-classifier. **Not built:** a serving script per major, a major's end date, the notice to an
-install, the refusal of a breaking listed promote, and `adopt-serving` between majors of one app.
+**Built:** the channel, the listed reconcile, the badge, the bookmark, `rewindScope`, the
+classifier, the refusal of a breaking listed promote, a serving script per major and a major's end
+date. **Not built:** the notice to an install, an additive release into an earlier major, and
+`adopt-serving` between majors of one app.
 **Not decided:** what happens to an install still on an old major at its end date, and whether a
 release within a major that asks for more permissions waits for the installing tenant's approval.
 

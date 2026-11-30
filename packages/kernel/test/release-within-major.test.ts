@@ -2,6 +2,9 @@ import { describe, expect, it } from 'vitest';
 import {
   BREAKING_WITHIN_MAJOR_REASON,
   breakingWithinMajorRefusal,
+  EARLIER_MAJOR_RELEASE_REASON,
+  majorEndRefusal,
+  majorEndsAt,
   majorOf,
   NEW_MAJOR_UNSERVED_REASON,
   releaseArtifactsOf,
@@ -21,8 +24,8 @@ const ranking = (bump: 'none' | 'patch' | 'minor' | 'major', changes: RankedRele
   const classify: ReleaseClassifier = (base, head) => (calls.push([base, head]), { bump, changes });
   return { classify, calls };
 };
-const judge = (base: ReturnType<typeof side> | null, head: ReturnType<typeof side>, classify: ReleaseClassifier) =>
-  releaseWithinMajorRefusal({ vertical: 'acme', base, head, classify });
+const judge = (base: ReturnType<typeof side> | null, head: ReturnType<typeof side>, classify: ReleaseClassifier, servesMajors?: boolean) =>
+  releaseWithinMajorRefusal({ vertical: 'acme', base, head, classify, ...(servesMajors !== undefined ? { servesMajors } : {}) });
 
 describe('releaseWithinMajorRefusal (K-65, #3539)', () => {
   it.each([
@@ -68,9 +71,32 @@ describe('releaseWithinMajorRefusal (K-65, #3539)', () => {
     expect(breakingWithinMajorRefusal(refusal)).toMatchObject({ code: 'conflict', extensions: { reason: NEW_MAJOR_UNSERVED_REASON } });
   });
 
+  // #3539 part 2: where the promote serves the new major from a script of its own, beside the old
+  // one, it is admitted unranked: it may break anything, since no install of the old major moves.
+  it('admits a new major unranked where the promote serves each major from its own script', () => {
+    const { classify, calls } = ranking('major', [major('GET /x')]);
+    expect(judge(side('a', '1.4.2'), side('b', '2.0.0'), classify, true)).toBeNull();
+    expect(judge(side('a', '1.4.2', null), side('b', '3.0.0', null), classify, true)).toBeNull();
+    expect(calls).toEqual([]);
+  });
+
+  it('names the new major as the way out of a breaking change where majors are served', () => {
+    const refusal = judge(side('a', '1.3.0'), side('b', '1.4.0'), ranking('major', [major('GET /x')]).classify, true)!;
+    expect(refusal).toContain('or release it as a new major (2.0.0), served beside major 1');
+    expect(refusal).not.toContain('refused too for now');
+    expect(breakingWithinMajorRefusal(refusal)).toMatchObject({ extensions: { reason: BREAKING_WITHIN_MAJOR_REASON } });
+  });
+
+  it.each([true, false])('refuses a release into an earlier major unranked (servesMajors %s)', (servesMajors) => {
+    const { classify, calls } = ranking('none');
+    const refusal = judge(side('a', '2.1.0', null), side('b', '1.9.0'), classify, servesMajors)!;
+    expect(refusal).toContain('1.9.0 is in major 1, earlier than major 2 the channel serves');
+    expect(calls).toEqual([]);
+    expect(breakingWithinMajorRefusal(refusal)).toMatchObject({ code: 'conflict', extensions: { reason: EARLIER_MAJOR_RELEASE_REASON } });
+  });
+
   it.each([
     ['a rollback within the major', side('a', '1.4.0'), side('b', '1.3.0'), 'GET /x: operation removed'],
-    ['a move to an older major', side('a', '2.1.0'), side('b', '1.9.0'), 'GET /x: operation removed'],
     ['a head label that is not semver', side('a', '1.0.0'), side('b', 'abc123'), "'abc123' is not semver"],
     ['a base label that is not semver', side('a', 'abc123'), side('b', '2.0.0'), "'abc123' is not semver"],
   ])('ranks %s like any promote', (_, base, head, phrase) => {
@@ -101,6 +127,21 @@ describe('releaseWithinMajorRefusal (K-65, #3539)', () => {
     const { classify, calls } = ranking('none');
     judge(side('a', '1.0.0'), side('b', '1.1.0', JSON.stringify({ artifacts: head, other: 1 })), classify);
     expect(calls).toEqual([[ARTIFACTS, head]]);
+  });
+});
+
+describe('a major\'s end date (K-65)', () => {
+  const at = '2026-12-01T10:00:00.000Z';
+  it('is 90 days after the next major, or the later date the publisher stated', () => {
+    expect(majorEndsAt(at)).toBe('2027-03-01T10:00:00.000Z');
+    expect(majorEndsAt(at, '2027-06-30T00:00:00.000Z')).toBe('2027-06-30T00:00:00.000Z');
+    expect(majorEndsAt(at, '2027-01-01T00:00:00.000Z')).toBe('2027-03-01T10:00:00.000Z');
+  });
+
+  it('refuses a stated date earlier than the floor, or one that is not a date', () => {
+    expect(majorEndRefusal('2027-03-01T10:00:00.000Z', at)).toBeNull();
+    expect(majorEndRefusal('2027-02-28', at)).toContain('no earlier than 2027-03-01T10:00:00.000Z');
+    expect(majorEndRefusal('soon', at)).toContain('is not a date');
   });
 });
 

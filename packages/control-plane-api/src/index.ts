@@ -209,6 +209,7 @@ export {
   assertSandboxContract,
   deployManifest,
   deploymentRefFor,
+  majorServingRefFor,
   stableDeploymentRefFor,
   nextMigrationTag,
   DeployUploadError,

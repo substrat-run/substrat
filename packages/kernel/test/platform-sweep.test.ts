@@ -621,6 +621,10 @@ describe('runPlatformSweep · provision reconcile (#1172)', () => {
       expect(report.provisionReconcile).toEqual(tally({ behind: 0, reconciled: 0, failed: 0 }));
       expect(runningVersionOf({ verticalVersionId: 'v1', servingRef: REF }, null)).toBe('v1');
       expect(runningVersionOf({ verticalVersionId: 'v1', servingRef: REF }, { ref: REF, versionId: 'v2' })).toBe('v2');
+      // K-65 (#3539 part 2): a scope on an earlier major's script runs that major's version.
+      const majors = { ref: 'm2-script', versionId: 'v9', earlier: [{ ref: REF, versionId: 'v3' }] };
+      expect(runningVersionOf({ verticalVersionId: 'v1', servingRef: REF }, majors)).toBe('v3');
+      expect(runningVersionOf({ verticalVersionId: 'v1', servingRef: 'some-older-script' }, majors)).toBe('v1');
     });
 
     it('reads the serving pointers once per pass, and not at all when nothing is served in place', async () => {

@@ -46,6 +46,11 @@ export const INERT_SCOPE_REASON =
 export interface ServingPointer {
   ref: string;
   versionId: string;
+  /**
+   * K-65 (#3539 part 2): the scripts of the vertical's earlier majors still served, each with the
+   * version it runs. Absent where the reader did not read them, which gives the pre-K-65 answer.
+   */
+  earlier?: readonly { ref: string; versionId: string }[];
 }
 
 /**
@@ -63,7 +68,8 @@ export interface ServingPointer {
  * Falls back to the bound version whenever the serving script cannot be named: a scope
  * with no `servingRef` (legacy per-version dispatch, where the bound version's own
  * script IS what runs), a vertical with nothing served in place yet, or a `servingRef`
- * that is not the vertical's current one. The fallback is exactly the pre-#1653 answer,
+ * that is neither the vertical's current one nor one of its earlier majors' (K-65, #3539),
+ * which the pointer names when its reader read them. The fallback is exactly the pre-#1653 answer,
  * so an unknown never manufactures a reconcile.
  */
 export function runningVersionOf(
@@ -71,6 +77,8 @@ export function runningVersionOf(
   serving: ServingPointer | null | undefined,
 ): string | null {
   if (scope.servingRef && serving && scope.servingRef === serving.ref) return serving.versionId;
+  const earlier = scope.servingRef && serving?.earlier?.find((m) => m.ref === scope.servingRef);
+  if (earlier) return earlier.versionId;
   return scope.verticalVersionId;
 }
 
@@ -87,7 +95,13 @@ export async function servingPointersFor(
   const serving = new Map<string, ServingPointer>();
   if (!scopes.some((s) => s.servingRef)) return serving;
   for (const v of await admin.listVerticals(actor)) {
-    if (v.servingRef && v.servingVersionId) serving.set(v.slug, { ref: v.servingRef, versionId: v.servingVersionId });
+    if (v.servingRef && v.servingVersionId) {
+      serving.set(v.slug, {
+        ref: v.servingRef,
+        versionId: v.servingVersionId,
+        ...(v.earlierMajors?.length ? { earlier: v.earlierMajors.map((m) => ({ ref: m.ref, versionId: m.versionId })) } : {}),
+      });
+    }
   }
   return serving;
 }

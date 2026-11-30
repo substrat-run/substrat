@@ -111,6 +111,21 @@ describe('#3395: the routing read model', () => {
           expect: (t) => expect(t).toMatchObject({ outboundHosts: ['two.example'], scopeStores: [{ binding: 'TWO', driver: 'graph' }] }),
         },
         {
+          // K-65 (#3539 part 2): a new major is served from a script of its own; the scope stays on
+          // the earlier major's, which still runs v1, and dispatches under v1's policy and stores.
+          name: 'a new major supersedes the scope\'s script: it keeps its major\'s version, policy and stores',
+          change: () =>
+            sql.exec(
+              `UPDATE verticals SET serving_ref = ?, earlier_majors = json_array(json_object('major', 1, 'ref', ?,
+                 'versionId', ?, 'doClasses', json_array(), 'migrationTag', 'v1', 'supersededAt', ?, 'endsAt', ?))
+               WHERE slug = ?`,
+              `${w.vertical}_m2`, `${w.vertical}-serving`, `${w.vertical}-v1`, AT, AT, w.vertical,
+            ),
+          expect: (t) => expect(t).toMatchObject({
+            deploymentRef: `${w.vertical}-serving`, outboundHosts: ['one.example'], scopeStores: [{ binding: 'ONE', driver: 'graph' }],
+          }),
+        },
+        {
           name: 'the scope moves to another serving script (no stores off the current one)',
           change: () => sql.exec(`UPDATE scopes SET serving_ref = 'elsewhere' WHERE scope_id = ?`, w.scope),
           expect: (t) => expect(t).toMatchObject({ deploymentRef: 'elsewhere', outboundHosts: ['two.example'], scopeStores: [] }),

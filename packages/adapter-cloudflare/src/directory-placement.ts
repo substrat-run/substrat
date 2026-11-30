@@ -260,6 +260,7 @@ export const DIRECTORY_COLUMNS_ADDED: readonly (readonly [table: string, column:
   ['verticals', 'serving_version_id TEXT'],
   ['verticals', 'serving_do_classes TEXT'],
   ['verticals', 'serving_migration_tag TEXT'],
+  ['verticals', 'earlier_majors TEXT'],
   ['vertical_versions', 'manifest_json TEXT'],
   ['vertical_versions', 'origin_json TEXT'],
   ['vertical_versions', 'migration_count INTEGER'],

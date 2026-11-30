@@ -104,7 +104,8 @@ export function verticalConnectorReadsOf(
     scope: (tenantId, scopeId) => host.admin.getScopeRecord(actor, tenantId, scopeId),
     serving: async (vertical) => {
       const serving = await host.admin.verticalServing(actor, vertical);
-      return serving ? { ref: serving.ref, versionId: serving.versionId } : null;
+      // K-65 (#3539 part 2): with the earlier majors, so a scope on one runs its major's version.
+      return serving ? { ref: serving.ref, versionId: serving.versionId, ...(serving.earlier ? { earlier: serving.earlier } : {}) } : null;
     },
     prodVersionId: async (vertical) => (await host.admin.listChannels(actor, vertical)).find((c) => c.channel === 'prod')?.versionId ?? null,
     version: (vertical, versionId) => host.admin.getVersion(actor, versionId, vertical),

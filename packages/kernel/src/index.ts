@@ -1304,16 +1304,25 @@ export {
   type ExpectedServing,
   type ReviewedVersion,
 } from './promote-review.js';
-// K-65 (#3539): a listed app's promote ranked major is refused within its major, and one to a new major
-// until each major has a serving script of its own. Both adapters judge with it.
+// K-65 (#3539): a listed app's promote ranked major is refused within its major, one into an earlier
+// major is refused, and one to a new major is served beside the old where the promote can serve it so.
+// Both adapters judge with it.
 export {
   BREAKING_WITHIN_MAJOR_REASON,
   breakingWithinMajorRefusal,
+  EARLIER_MAJOR_RELEASE_REASON,
+  earlierMajorsOf,
+  majorEndRefusal,
+  majorEndsAt,
   majorOf,
   NEW_MAJOR_UNSERVED_REASON,
+  ON_EARLIER_MAJOR_SQL,
   releaseArtifactsOf,
   releaseWithinMajorRefusal,
+  SCRIPT_SERVING_VERSION_SQL,
+  supersededMajorsJson,
   type RankedReleaseChange,
+  type SupersedeMajor,
   type ReleaseClassifier,
   type ReleaseSide,
 } from './release-within-major.js';

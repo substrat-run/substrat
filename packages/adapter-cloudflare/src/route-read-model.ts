@@ -65,6 +65,27 @@ export interface ServingPolicyEntry extends PolicyFields {
   v: typeof ROUTE_READ_MODEL_VERSION;
   /** `verticals.serving_ref`: a scope on THIS script takes the serving version's stores. */
   serving_ref: string | null;
+  /**
+   * K-65 (#3539 part 2): each earlier major still served, on a script of its own, with the policy
+   * of the version that script runs. A scope on one of those scripts dispatches under its major's
+   * policy, never the newest major's. Absent for an app with one major, and in an entry published
+   * before it existed, which a reader takes as today's answer (`servingPolicyFor`).
+   */
+  earlier?: ({ serving_ref: string } & PolicyFields)[];
+}
+
+/**
+ * The policy a dispatch to `ref` runs under, from its vertical's serving policy (K-65): the current
+ * major's on its own script, an earlier major's on that major's script, and on any other script
+ * (a fork kept on its copy's) the current outbound hosts and calls with no stores (#2207).
+ */
+export function servingPolicyFor(serving: ServingPolicyEntry, ref: string): PolicyFields {
+  if (ref === serving.serving_ref) {
+    return { outbound_json: serving.outbound_json, calls_json: serving.calls_json, scope_stores_json: serving.scope_stores_json };
+  }
+  const earlier = serving.earlier?.find((m) => m.serving_ref === ref);
+  if (earlier) return { outbound_json: earlier.outbound_json, calls_json: earlier.calls_json, scope_stores_json: earlier.scope_stores_json };
+  return { outbound_json: serving.outbound_json, calls_json: serving.calls_json, scope_stores_json: null };
 }
 
 /**
@@ -152,13 +173,10 @@ export function assembleRouteRow(
       policy = NULL_POLICY;
     } else {
       if (!serving) return undefined;
-      // `READ_ROUTE_SQL`: outbound and calls from the serving version; the stores only when the
-      // scope runs the vertical's CURRENT serving script (#2207), none on any other.
-      policy = {
-        outbound_json: serving.outbound_json,
-        calls_json: serving.calls_json,
-        scope_stores_json: d.ref === serving.serving_ref ? serving.scope_stores_json : null,
-      };
+      // `READ_ROUTE_SQL`: outbound and calls from the version the scope's script runs (an earlier
+      // major's on its script, K-65); the stores only on a script whose version the vertical names
+      // (#2207), none on any other.
+      policy = servingPolicyFor(serving, d.ref);
     }
   } else if (d.kind === 'version') {
     deployment_ref = d.ref;
@@ -192,8 +210,9 @@ export function assemblePeerCallRow(
   let policy: { outbound_json: string | null; calls_json: string | null };
   if (d.kind === 'serving') {
     if (!serving) return undefined;
-    // `peerCallTarget`: a serving target dispatches under its vertical's serving version.
-    policy = { outbound_json: serving.outbound_json, calls_json: serving.calls_json };
+    // `peerCallTarget`: a serving target dispatches under the version its script runs (K-65).
+    const p = servingPolicyFor(serving, d.ref);
+    policy = { outbound_json: p.outbound_json, calls_json: p.calls_json };
   } else {
     policy = { outbound_json: d.outbound_json, calls_json: d.calls_json };
   }

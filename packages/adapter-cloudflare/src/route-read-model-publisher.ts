@@ -26,7 +26,7 @@
  * re-publishes the restored directory AND deletes every route it no longer holds.
  */
 import { ROUTE_SCOPE_HOSTNAMES_MAX } from '@substrat-run/contracts';
-import { isPrimaryScopeRow } from '@substrat-run/kernel';
+import { earlierMajorsOf, isPrimaryScopeRow } from '@substrat-run/kernel';
 import {
   peerCallKeyPart,
   ROUTE_READ_MODEL_VERSION,
@@ -162,6 +162,19 @@ const peersOfTenant = (tenant: string) => peersOfTenantsIn(`SELECT ${tenant} AS 
 const peersOfVersion = (row: 'NEW' | 'OLD') =>
   peersOfTenantsIn(`SELECT DISTINCT tenant_id FROM scopes WHERE vertical_version_id = ${row}.id AND serving_ref IS NULL`);
 
+/**
+ * K-65 (#3539 part 2): a vertical's earlier majors are part of its serving policy (`v:`). A new
+ * major's first serve moves them in the write that moves `serving_ref`, which `rrm_verticals_au`
+ * already sees; this catches a write of `earlier_majors` alone. A new name, as below.
+ */
+const MAJOR_TRIGGERS: Array<[name: string, ddl: string]> = [
+  [
+    'rrm_verticals_majors_au',
+    `AFTER UPDATE OF earlier_majors ON verticals BEGIN
+       ${append(`SELECT 'v:' || OLD.slug`)} ${append(`SELECT 'v:' || NEW.slug`)} END`,
+  ],
+];
+
 /** New names, never an edit of a route trigger: `install` creates a trigger only when its name is missing. */
 const PEER_TRIGGERS: Array<[name: string, ddl: string]> = [
   ['rrm_peer_scopes_ai', `AFTER INSERT ON scopes BEGIN ${peersOfTenant('NEW.tenant_id')} END`],
@@ -192,7 +205,7 @@ const PEER_TRIGGERS: Array<[name: string, ddl: string]> = [
 /** Every published or queued peer-call key: `c:` up to the next character, `;`. */
 const ALL_PEER_KEYS = `key >= 'c:' AND key < 'c;'`;
 
-export const ROUTE_READ_MODEL_TRIGGERS = [...TRIGGERS, ...PEER_TRIGGERS].map(([name]) => name);
+export const ROUTE_READ_MODEL_TRIGGERS = [...TRIGGERS, ...PEER_TRIGGERS, ...MAJOR_TRIGGERS].map(([name]) => name);
 
 /** The route read, as the read model stores it: the same joins and gates as `READ_ROUTE_SQL`. */
 const ROUTE_ENTRY_SQL = `SELECT h.tenant_id, h.scope_id, h.vertical_slug, h.surface, h.region, s.jurisdiction,
@@ -241,12 +254,18 @@ export const VERSION_POLICY_SQL = `SELECT vv.id AS version_id, vv.deployment_ref
        json_extract(vv.manifest_json, '$.scopeStores') AS scope_stores_json
   FROM vertical_versions vv WHERE vv.id = ?`;
 
-const SERVING_POLICY_SQL = `SELECT vr.serving_ref,
+const SERVING_POLICY_SQL = `SELECT vr.serving_ref, vr.earlier_majors,
        json_extract(sv.manifest_json, '$.outbound') AS outbound_json,
        json_extract(sv.manifest_json, '$.calls') AS calls_json,
        json_extract(sv.manifest_json, '$.scopeStores') AS scope_stores_json
   FROM verticals vr LEFT JOIN vertical_versions sv ON sv.id = vr.serving_version_id
  WHERE vr.slug = ?`;
+
+/** K-65 (#3539 part 2): the policy of the version an earlier major's script runs. */
+const EARLIER_POLICY_SQL = `SELECT json_extract(manifest_json, '$.outbound') AS outbound_json,
+       json_extract(manifest_json, '$.calls') AS calls_json,
+       json_extract(manifest_json, '$.scopeStores') AS scope_stores_json
+  FROM vertical_versions WHERE id = ?`;
 
 /** A jurisdiction that pins storage, which KV cannot honour (K-36). `global` pins nothing. */
 const isPinned = (jurisdiction: string | null): boolean => jurisdiction !== null && jurisdiction !== 'global';
@@ -356,14 +375,21 @@ export function routeEntryOf(f: RouteSourceFields): RouteEntry | RefusedRouteEnt
   };
 }
 
-/** A vertical's serving policy, from its row and its serving version's manifest fields. */
-export function servingPolicyEntryOf(f: { serving_ref: string | null } & PolicyFields): ServingPolicyEntry {
+/**
+ * A vertical's serving policy, from its row and its serving version's manifest fields, and each
+ * earlier major's still served (K-65, #3539 part 2). `earlier` is left out when there is none, so an
+ * app with one major publishes the entry it always did.
+ */
+export function servingPolicyEntryOf(
+  f: { serving_ref: string | null; earlier?: ({ serving_ref: string } & PolicyFields)[] } & PolicyFields,
+): ServingPolicyEntry {
   return {
     v: ROUTE_READ_MODEL_VERSION,
     serving_ref: f.serving_ref,
     outbound_json: f.outbound_json,
     calls_json: f.calls_json,
     scope_stores_json: f.scope_stores_json,
+    ...(f.earlier?.length ? { earlier: f.earlier } : {}),
   };
 }
 
@@ -543,11 +569,21 @@ export function computeRouteReadModelEntry(sql: Sql, key: string): Entry | null 
   if (key.startsWith('v:')) {
     const r = sql.exec(SERVING_POLICY_SQL, key.slice(2)).toArray()[0] as Record<string, unknown> | undefined;
     if (!r) return null;
+    const earlier = earlierMajorsOf(r['earlier_majors'] as Text).map((m) => {
+      const p = sql.exec(EARLIER_POLICY_SQL, m.versionId).toArray()[0] as Record<string, unknown> | undefined;
+      return {
+        serving_ref: m.ref,
+        outbound_json: (p?.['outbound_json'] ?? null) as Text,
+        calls_json: (p?.['calls_json'] ?? null) as Text,
+        scope_stores_json: (p?.['scope_stores_json'] ?? null) as Text,
+      };
+    });
     return servingPolicyEntryOf({
       serving_ref: r['serving_ref'] as Text,
       outbound_json: r['outbound_json'] as Text,
       calls_json: r['calls_json'] as Text,
       scope_stores_json: r['scope_stores_json'] as Text,
+      earlier,
     });
   }
   return null;
@@ -632,6 +668,11 @@ export class RouteReadModelPublisher {
       peerFresh = true;
     }
     if (peerFresh && !fresh) this.sql.exec(append(`SELECT key FROM route_read_model_published WHERE ${ALL_PEER_KEYS}`));
+    // K-65 (#3539 part 2): no vertical held an earlier major before this trigger existed, so its
+    // arrival re-marks nothing.
+    for (const [name, ddl] of MAJOR_TRIGGERS) {
+      if (!present.has(name)) this.sql.exec(`CREATE TRIGGER IF NOT EXISTS ${name} ${ddl}`);
+    }
     return fresh;
   }
 

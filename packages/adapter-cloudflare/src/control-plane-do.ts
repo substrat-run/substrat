@@ -285,7 +285,7 @@ import {
   SCOPE_SCRIPT_COPY_COLUMNS, copyMoveConfirmParams, copyMoveLiveParams,
   type ScopeCopyMoveConfirmation, type ScopeCopyRole, type ScopeScriptCopyRow,
 } from '@substrat-run/kernel';
-import { autoAdmittedProdRefusal, breakingWithinMajorRefusal, listedPromoteRefusal, opsFailureReferenceWhere } from '@substrat-run/kernel';
+import { autoAdmittedProdRefusal, breakingWithinMajorRefusal, listedPromoteRefusal, ON_EARLIER_MAJOR_SQL, opsFailureReferenceWhere, SCRIPT_SERVING_VERSION_SQL, supersededMajorsJson, type SupersedeMajor } from '@substrat-run/kernel';
 import { canonicalInstant } from '@substrat-run/kernel';
 import { doBuiltColumnsOf, doRedactionSql } from './sql.js';
 import {
@@ -528,10 +528,11 @@ export const READ_ROUTE_SQL = `SELECT h.tenant_id, h.scope_id, h.vertical_slug, 
                 -- script other than its vertical's current serving one (stamped at provision, a
                 -- fork kept on its copy's script) runs a version this row cannot name: NULL, so
                 -- its store calls are refused. The control plane reads the same rule
-                -- (scopeStoresOf in control-plane-api).
+                -- (scopeStoresOf in control-plane-api). A scope on an earlier major's script runs
+                -- that major's version (K-65, #3539), which the row names: its stores.
                 CASE WHEN s.serving_ref IS NULL
                      THEN json_extract(vv.manifest_json, '$.scopeStores')
-                     WHEN s.serving_ref = vr.serving_ref
+                     WHEN s.serving_ref = vr.serving_ref OR ${ON_EARLIER_MAJOR_SQL}
                      THEN json_extract(sv.manifest_json, '$.scopeStores')
                      ELSE NULL END AS scope_stores_json,
                 s.kind, s.forked_from,
@@ -547,7 +548,8 @@ export const READ_ROUTE_SQL = `SELECT h.tenant_id, h.scope_id, h.vertical_slug, 
            JOIN tenants t ON t.tenant_id = s.tenant_id
            LEFT JOIN vertical_versions vv ON vv.id = s.vertical_version_id
            LEFT JOIN verticals vr ON vr.slug = s.vertical
-           LEFT JOIN vertical_versions sv ON sv.id = vr.serving_version_id
+           -- K-65 (#3539 part 2): the version the scope's script runs, an earlier major's included.
+           LEFT JOIN vertical_versions sv ON sv.id = ${SCRIPT_SERVING_VERSION_SQL}
           WHERE h.hostname = ? AND h.status = 'active'
             AND s.status = 'active' AND t.status = 'active'`;
 
@@ -585,6 +587,8 @@ export interface VerticalRow {
   serving_do_classes: string | null;
   /** The serving script's current DO-migration tag (`v1`, `v2`, …). */
   serving_migration_tag: string | null;
+  /** K-65 (#3539 part 2): the earlier majors still served, JSON (`earlierMajors`); null for one major. */
+  earlier_majors?: string | null;
   created_at: string;
 }
 
@@ -1149,6 +1153,9 @@ const DIRECTORY_DDL = `
     serving_version_id TEXT,
     serving_do_classes TEXT,
     serving_migration_tag TEXT,
+    -- K-65 (#3539 part 2): each earlier major still served beside the current one, on a script
+    -- of its own (JSON, oldest first: earlierMajor). NULL: one major, one script.
+    earlier_majors TEXT,
     created_at   TEXT NOT NULL
   );
   CREATE TABLE IF NOT EXISTS vertical_versions (
@@ -2601,6 +2608,8 @@ export class ControlPlaneDO extends DurableObject {
     this.addColumn('verticals', 'serving_version_id TEXT');
     this.addColumn('verticals', 'serving_do_classes TEXT');
     this.addColumn('verticals', 'serving_migration_tag TEXT');
+    // K-65 (#3539 part 2): the earlier majors still served beside the current one.
+    this.addColumn('verticals', 'earlier_majors TEXT');
     this.addColumn('vertical_versions', 'manifest_json TEXT');
     // Push provenance (git CI vs a terminal), as pushed-alongside JSON. NULL = pushed
     // before origin tracking, or by an old CLI.
@@ -5024,6 +5033,7 @@ export class ControlPlaneDO extends DurableObject {
     s: { ref: string; versionId: string; doClassesJson: string; migrationTag: string },
     audit?: AdminEntryInput,
     expected?: ServedFrom,
+    supersede?: SupersedeMajor,
   ): boolean {
     let before: unknown = null;
     let raced = false;
@@ -5033,10 +5043,27 @@ export class ControlPlaneDO extends DurableObject {
       before = r.serving_ref ? { ref: r.serving_ref, versionId: r.serving_version_id } : null;
       raced = expected !== undefined && !servesAsFrom(r, expected);
       if (raced) return false;
+      // K-65 (#3539 part 2): a new major's first serve moves what the row serves to its earlier
+      // majors, judged against this row, in the write that moves it.
+      const earlier = supersede
+        ? supersededMajorsJson({
+            vertical: slug,
+            earlierJson: r.earlier_majors,
+            current: {
+              ref: r.serving_ref,
+              versionId: r.serving_version_id,
+              doClasses: r.serving_do_classes ? (JSON.parse(r.serving_do_classes) as string[]) : [],
+              migrationTag: r.serving_migration_tag,
+            },
+            nextRef: s.ref,
+            supersede,
+            supersededAt: new Date().toISOString(),
+          })
+        : (r.earlier_majors ?? null);
       this.sql.exec(
         `UPDATE verticals SET serving_ref = ?, serving_version_id = ?,
-                serving_do_classes = ?, serving_migration_tag = ? WHERE slug = ?`,
-        s.ref, s.versionId, s.doClassesJson, s.migrationTag, slug,
+                serving_do_classes = ?, serving_migration_tag = ?, earlier_majors = ? WHERE slug = ?`,
+        s.ref, s.versionId, s.doClassesJson, s.migrationTag, earlier, slug,
       );
       return true;
     }, audit && (() => ({ ...audit, before })));

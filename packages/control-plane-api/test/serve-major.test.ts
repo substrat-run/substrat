@@ -1,0 +1,154 @@
+import { createControlPlaneApi } from './setup/build-fixtures.js';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
+import { ulid } from '@substrat-run/kernel';
+import { platformActorId, tenantId } from '@substrat-run/contracts';
+import { heldManifest } from './held-manifest.js';
+import {
+  createWfpUploader,
+  DEV_ACTOR_HEADER,
+  majorServingRefFor,
+  stableDeploymentRefFor,
+  UNSAFE_devPlatformActorAuth,
+} from '../src/index.js';
+
+/**
+ * K-65 (#3539 part 2): a listed app's new major is served from a script of its own, beside the
+ * major it supersedes, whose script, installs and data stay where they are. Driven through the
+ * REAL uploader (`createWfpUploader`, Cloudflare stubbed at `fetch`), so what is asserted is what
+ * the runtime would be sent: a fresh script with its full class set, then in-place uploads within
+ * the new major, and nothing more to the earlier one.
+ */
+describe('a serving script per major (K-65, #3539 part 2)', () => {
+  let dir: string;
+  let host: SqliteScopeHost;
+  let app: ReturnType<typeof createControlPlaneApi>;
+  const staff = platformActorId.parse(ulid());
+  const auth = { [DEV_ACTOR_HEADER]: staff };
+  const puts: { script: string; meta: Record<string, any> }[] = [];
+
+  beforeAll(async () => {
+    dir = mkdtempSync(join(tmpdir(), 'cp-serve-major-'));
+    host = new SqliteScopeHost({ dir });
+    app = createControlPlaneApi({
+      host,
+      authenticate: UNSAFE_devPlatformActorAuth(),
+      deployVertical: createWfpUploader({ accountId: 'acct', namespace: 'ns', apiToken: 'tok' }),
+      fetchVerticalModules: async () => [
+        { name: 'worker.js', content: new TextEncoder().encode('export default {}'), contentType: 'application/javascript+module' },
+      ],
+    });
+    await host.admin.createTenant(staff, { id: tenantId.parse(ulid()), slug: 'majors', name: 'majors' });
+  });
+  afterAll(async () => {
+    await host.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  function stubCloudflare() {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: { method?: string; body?: FormData }) => {
+        if (init?.method === 'PUT' && init.body instanceof FormData) {
+          const script = decodeURIComponent(url.slice(url.lastIndexOf('/scripts/') + '/scripts/'.length).split('/')[0]!);
+          puts.push({ script, meta: JSON.parse(await (init.body.get('metadata') as File).text()) });
+        }
+        return new Response('{}', { status: 200 });
+      }),
+    );
+  }
+
+  const manifest = (version: string) => ({
+    version,
+    entry: 'worker.js',
+    compatibilityDate: '2025-01-01',
+    doClasses: ['ScopeDO'],
+    bindings: [{ type: 'durable_object_namespace', name: 'SCOPE', class_name: 'ScopeDO' }],
+    digests: { manifest: 'm1', permission: 'p1', migration: 'g1' },
+    registry: { permissions: [], roles: [], entityGrants: [] },
+  });
+  /** Pushed, and admitted by staff: a listed app's prod takes no self-admitted version (#2565). */
+  const release = async (version: string): Promise<{ id: string; verticalSlug: string }> => {
+    const fd = new FormData();
+    fd.set('manifest', JSON.stringify(await heldManifest(manifest(version))));
+    fd.set('tenant', 'majors');
+    fd.set('worker.js', new Blob(['export default {}'], { type: 'application/javascript+module' }), 'worker.js');
+    const res = await app.request('/verticals/shelf/deploy', { method: 'POST', headers: auth, body: fd });
+    expect(res.status, await res.clone().text()).toBe(201);
+    const v = (await res.json()) as { id: string; verticalSlug: string };
+    if ((await host.admin.getVersion(staff, v.id, v.verticalSlug))?.admission !== 'admitted') await host.admin.admitVersion(staff, v.id);
+    return v;
+  };
+  const promote = (slug: string, versionId: string, extra: Record<string, unknown> = {}) =>
+    app.request(`/verticals/${encodeURIComponent(slug)}/channels/prod/promote`, {
+      method: 'POST',
+      headers: { ...auth, 'content-type': 'application/json' },
+      body: JSON.stringify({ versionId, ...extra }),
+    });
+
+  it('serves a new major from a script of its own, keeps the earlier one, and replaces only its own within the major', async () => {
+    stubCloudflare();
+    // Created private, then listed before its first release.
+    const { verticalSlug: slug } = await release('0.0.1');
+    await host.admin.setVerticalListed(staff, slug, true);
+    const stem = stableDeploymentRefFor(slug);
+    const m2 = majorServingRefFor(slug, 2);
+
+    const one = await release('1.0.0');
+    expect((await promote(slug, one.id)).status).toBe(200);
+    expect(puts.at(-1)).toMatchObject({ script: stem, meta: { migrations: { new_tag: 'v1', new_sqlite_classes: ['ScopeDO'] } } });
+
+    // The end date is judged before anything moves: too soon, or stated on a promote within the major.
+    const two = await release('2.0.0');
+    const tooSoon = await promote(slug, two.id, { earlierMajorEndsAt: new Date(Date.now() + 86_400_000).toISOString() });
+    expect(tooSoon.status, await tooSoon.clone().text()).toBe(400);
+    expect(await tooSoon.text()).toContain('earlier than K-65 allows');
+    const within = await release('1.1.0');
+    const stated = await promote(slug, within.id, { earlierMajorEndsAt: '2099-01-01T00:00:00.000Z' });
+    expect(stated.status).toBe(400);
+    expect(await stated.text()).toContain('only on the promote that releases');
+    expect((await host.admin.listChannels(staff, slug)).find((c) => c.channel === 'prod')?.versionId).toBe(one.id);
+
+    // The new major: a fresh script, every class declared, no binding carried from the earlier one.
+    const putsBefore = puts.length;
+    const endsAt = '2099-01-01T00:00:00.000Z';
+    const res = await promote(slug, two.id, { earlierMajorEndsAt: endsAt });
+    expect(res.status, await res.clone().text()).toBe(200);
+    expect(puts.slice(putsBefore).map((p) => p.script)).toEqual([m2]);
+    expect(puts.at(-1)!.meta['migrations']).toEqual({ new_tag: 'v1', new_sqlite_classes: ['ScopeDO'] });
+    expect(puts.at(-1)!.meta).not.toHaveProperty('keep_bindings');
+    expect(await host.admin.verticalServing(staff, slug)).toMatchObject({
+      ref: m2, versionId: two.id, migrationTag: 'v1', earlier: [{ ref: stem, versionId: one.id }],
+    });
+    const earlier = (await host.admin.listVerticals(staff)).find((v) => v.slug === slug)?.earlierMajors;
+    expect(earlier).toEqual([expect.objectContaining({ major: 1, ref: stem, versionId: one.id, endsAt })]);
+
+    // Within the new major, its own script is replaced in place, and the earlier one is left alone.
+    const next = await release('2.1.0');
+    expect((await promote(slug, next.id)).status).toBe(200);
+    expect(puts.at(-1)).toMatchObject({ script: m2, meta: { keep_bindings: ['secret_text', 'secret_key'] } });
+    expect(puts.at(-1)!.meta).not.toHaveProperty('migrations');
+    expect(await host.admin.verticalServing(staff, slug)).toMatchObject({ ref: m2, versionId: next.id, earlier: [{ ref: stem, versionId: one.id }] });
+
+    // A release into the earlier major is refused: no door serves it yet.
+    const back = await release('1.2.0');
+    const refused = await promote(slug, back.id);
+    expect(refused.status).toBe(409);
+    expect(await refused.text()).toContain('earlier than major 2');
+
+    // A third major with no stated end: major 2 is served 90 days from the new one's first serve.
+    const three = await release('3.0.0');
+    const before = Date.now();
+    expect((await promote(slug, three.id)).status).toBe(200);
+    expect(puts.at(-1)!.script).toBe(majorServingRefFor(slug, 3));
+    const majors = (await host.admin.listVerticals(staff)).find((v) => v.slug === slug)?.earlierMajors ?? [];
+    expect(majors.map((m) => [m.major, m.ref])).toEqual([[1, stem], [2, m2]]);
+    const two90 = majors[1]!;
+    expect((Date.parse(two90.endsAt) - Date.parse(two90.supersededAt)) / 86_400_000).toBe(90);
+    expect(Date.parse(two90.supersededAt)).toBeGreaterThanOrEqual(before);
+  });
+});

@@ -196,14 +196,24 @@ export class ControlPlaneBuilderClient extends ControlPlaneTransport {
     return this.read(`/verticals/${seg(slug)}/changes`);
   }
 
+  /**
+   * `earlierMajorEndsAt` (K-65): on the promote that releases a listed app's new major, the date
+   * the major it supersedes stops being served, at least 90 days on. The control plane refuses it
+   * on any other promote.
+   */
   promoteChannel(
     slug: string,
     channel: string,
     versionId: string,
     acknowledge?: PromoteAcknowledge,
+    opts?: { earlierMajorEndsAt?: string },
   ): Promise<PromoteResult> {
     const path = `/verticals/${seg(slug)}/channels/${seg(channel)}/promote`;
-    return this.read(path, this.write('POST', { versionId, ...(acknowledge ? { acknowledge } : {}) }));
+    return this.read(path, this.write('POST', {
+      versionId,
+      ...(acknowledge ? { acknowledge } : {}),
+      ...(opts?.earlierMajorEndsAt ? { earlierMajorEndsAt: opts.earlierMajorEndsAt } : {}),
+    }));
   }
 
   setListing(slug: string, listed: boolean): Promise<ListingRecord> {

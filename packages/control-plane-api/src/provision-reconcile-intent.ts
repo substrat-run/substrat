@@ -53,7 +53,9 @@ export function provisionReconcileHandler(deps: ProvisionReconcileIntentDeps): P
     if (!isPrimaryScope(rec)) return done({ outcome: 'not-an-install', reason: 'the scope is a preview or a fork' });
     // Only a scope on the stable serving script can run anything but its bound version.
     const state = rec.servingRef ? await deps.admin.verticalServing(deps.actor, rec.vertical) : null;
-    const serving: ServingPointer | null = state ? { ref: state.ref, versionId: state.versionId } : null;
+    const serving: ServingPointer | null = state
+      ? { ref: state.ref, versionId: state.versionId, ...(state.earlier ? { earlier: state.earlier } : {}) }
+      : null;
     const due = provisionReconcileTarget(rec, serving);
     if (!due) return done({ outcome: 'up-to-date', versionId: runningVersionOf(rec, serving) });
     const outcome = await deps.reconcile(ctx.tenantId, ctx.scopeId, due.target);

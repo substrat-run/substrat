@@ -336,7 +336,7 @@ import {
 } from '@substrat-run/contracts';
 import { normalizeHostname, toRouteTarget } from './route-resolver.js';
 import { prePromoteSnapshotExpiresAt } from '@substrat-run/kernel';
-import { breakingWithinMajorRefusal, releaseWithinMajorRefusal } from '@substrat-run/kernel';
+import { breakingWithinMajorRefusal, earlierMajorsOf, releaseWithinMajorRefusal, type SupersedeMajor } from '@substrat-run/kernel';
 import { classify as classifyRelease } from '@substrat-run/model-view/bump';
 import { ACCESS_SUMMARY_METHOD, AccessSummary, openAccessSummary } from '@substrat-run/kernel';
 import type {
@@ -1125,6 +1125,7 @@ interface ControlPlaneStub {
     s: { ref: string; versionId: string; doClassesJson: string; migrationTag: string },
     audit: AdminEntry,
     expected?: ServedFrom,
+    supersede?: SupersedeMajor,
   ): Promise<boolean>;
   readMigrationsExtracted(id: string): Promise<{ verticalSlug: string; digest: string | null } | undefined>;
   recordMigrationsExtracted(id: string, digest: string, audit: AdminEntry): Promise<void>;
@@ -7918,6 +7919,7 @@ export class CloudflareScopeHost implements ScopeHost {
         previewTraceSampling: r.preview_trace_sampling ?? 0,
         ...(r.serving_ref ? { servingRef: r.serving_ref } : {}),
         ...(r.serving_version_id ? { servingVersionId: r.serving_version_id } : {}),
+        ...(r.earlier_majors ? { earlierMajors: earlierMajorsOf(r.earlier_majors) } : {}),
         createdAt: r.created_at,
       });
     // A listed version carries its surfaces as lifted JSON text, not its manifest (#1677):
@@ -9460,7 +9462,7 @@ export class CloudflareScopeHost implements ScopeHost {
         channel,
         versionId: string,
         acknowledge?: PromotionAcknowledgement,
-        options?: { unlistedOnly?: boolean },
+        options?: { unlistedOnly?: boolean; servesMajors?: boolean },
       ) => {
         const incoming = await this.cp.readVersion(versionId);
         if (!incoming) throw substratError('not_found', `unknown version ${versionId}`);
@@ -9513,7 +9515,14 @@ export class CloudflareScopeHost implements ScopeHost {
         // them passes it. Refused here when the vertical is listed as read above, and judged again in
         // the unit that moves the channel, so a listing that lands meanwhile is seen (#2565).
         const breakingWithinMajor = channel === 'prod'
-          ? await this.releaseWithinMajor(verticalSlug, [outgoing, served ? await this.cp.readVersion(served.versionId) : undefined], incoming)
+          ? await this.releaseWithinMajor(
+              verticalSlug,
+              [outgoing, served ? await this.cp.readVersion(served.versionId) : undefined],
+              incoming,
+              // #3539 part 2: a new major is served beside the old one only by a caller that serves
+              // in place, and only from a version with an archive script to serve from.
+              options?.servesMajors === true && incoming.deployment_ref !== null,
+            )
           : null;
         if (breakingWithinMajor && owning?.listed) throw breakingWithinMajorRefusal(breakingWithinMajor);
 
@@ -9769,16 +9778,26 @@ export class CloudflareScopeHost implements ScopeHost {
           versionId: r.serving_version_id,
           doClasses: r.serving_do_classes ? JSON.parse(r.serving_do_classes) : [],
           migrationTag: r.serving_migration_tag,
+          // K-65 (#3539 part 2): what each earlier major's script runs.
+          ...(r.earlier_majors
+            ? { earlier: earlierMajorsOf(r.earlier_majors).map((m) => ({ ref: m.ref, versionId: m.versionId })) }
+            : {}),
         });
       },
-      setVerticalServing: async (actor, verticalSlug: string, state, expected) => {
+      setVerticalServing: async (actor, verticalSlug: string, state, expected, opts) => {
         const parsed = verticalServingState.parse(state);
+        const supersede = opts?.supersede;
         const r = await this.cp.readVertical(verticalSlug);
         if (!r) throw substratError('not_found', `unknown vertical '${verticalSlug}'`);
         // #2577: the caller's upload diffed its DO-class migration from `expected`'s class set and tag.
         if (expected !== undefined && !migratesFrom(r, expected)) throw servingRaceRefusal(verticalSlug);
-        // #2178: every install on the serving script runs the new version from this moment.
-        if (r.serving_version_id) {
+        // K-65 (#3539 part 2): a new major supersedes exactly the serving state the caller read.
+        if (supersede && (!expected || expected.ref !== r.serving_ref || expected.versionId !== r.serving_version_id)) {
+          throw servingRaceRefusal(verticalSlug);
+        }
+        // #2178: every install on the serving script runs the new version from this moment. A new
+        // major's first serve moves nobody onto its script: the installs stay on the earlier one.
+        if (r.serving_version_id && !supersede) {
           const incoming = await this.cp.readVersion(parsed.versionId);
           if (incoming) {
             await this.assertNoStrandFrom(
@@ -9802,8 +9821,11 @@ export class CloudflareScopeHost implements ScopeHost {
           'setVerticalServing',
           { tenantId: null },
           null,
-          { vertical: verticalSlug, ref: parsed.ref, versionId: parsed.versionId },
-        ), servedFromRow(r));
+          {
+            vertical: verticalSlug, ref: parsed.ref, versionId: parsed.versionId,
+            ...(supersede ? { supersedes: { major: supersede.major, endsAt: supersede.endsAt } } : {}),
+          },
+        ), servedFromRow(r), supersede);
         if (!moved) throw servingRaceRefusal(verticalSlug);
       },
       versionManifest: async (actor, verticalSlug: string, versionId: string) => {
@@ -14315,7 +14337,10 @@ export class CloudflareScopeHost implements ScopeHost {
    */
   private async servingPointerOf(scope: Scope, servingRef?: string | null): Promise<ServingPointer | null> {
     const vertical = scope.vertical && (scope.servingRef || servingRef) ? await this.cp.readVertical(scope.vertical) : undefined;
-    return vertical?.serving_ref && vertical.serving_version_id ? { ref: vertical.serving_ref, versionId: vertical.serving_version_id } : null;
+    if (!vertical?.serving_ref || !vertical.serving_version_id) return null;
+    // K-65 (#3539 part 2): an install on an earlier major runs that major's version.
+    const earlier = earlierMajorsOf(vertical.earlier_majors).map((m) => ({ ref: m.ref, versionId: m.versionId }));
+    return { ref: vertical.serving_ref, versionId: vertical.serving_version_id, ...(earlier.length ? { earlier } : {}) };
   }
 
   /**
@@ -14326,6 +14351,7 @@ export class CloudflareScopeHost implements ScopeHost {
     vertical: string,
     bases: readonly (VersionRow | undefined)[],
     incoming: VersionRow,
+    servesMajors = false,
   ): Promise<string | null> {
     const side = (v: VersionRow) => ({ id: v.id, version: v.version, manifestJson: v.manifest_json });
     const seen = new Set<string>();
@@ -14333,7 +14359,7 @@ export class CloudflareScopeHost implements ScopeHost {
     // A first promote (nothing named, nothing served) is judged against nothing.
     if (distinct.length === 0) return null;
     for (const base of distinct) {
-      const refusal = releaseWithinMajorRefusal({ vertical, base: side(base), head: side(incoming), classify: classifyRelease });
+      const refusal = releaseWithinMajorRefusal({ vertical, base: side(base), head: side(incoming), classify: classifyRelease, servesMajors });
       if (refusal) return refusal;
     }
     return null;

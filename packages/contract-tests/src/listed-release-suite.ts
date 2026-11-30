@@ -1,6 +1,12 @@
 import { describe, it, expect } from 'vitest';
-import { errorCodeOf, platformActorId, type PlatformActorId, type ReleaseArtifacts } from '@substrat-run/contracts';
-import { BREAKING_WITHIN_MAJOR_REASON, NEW_MAJOR_UNSERVED_REASON, ulid, type ScopeHost } from '@substrat-run/kernel';
+import { errorCodeOf, platformActorId, scopeId, tenantId, type PlatformActorId, type ReleaseArtifacts } from '@substrat-run/contracts';
+import {
+  BREAKING_WITHIN_MAJOR_REASON,
+  EARLIER_MAJOR_RELEASE_REASON,
+  NEW_MAJOR_UNSERVED_REASON,
+  ulid,
+  type ScopeHost,
+} from '@substrat-run/kernel';
 import type { DirectoryAuditFixture } from './directory-audit-suite.js';
 import { heldMigrations } from './held-migrations.js';
 
@@ -30,7 +36,7 @@ export function listedReleaseContractSuite(adapterName: string, makeFixture: () 
         host: ScopeHost;
         staff: PlatformActorId;
         slug: string;
-        release: (version: string, recorded: ReleaseArtifacts | null) => Promise<string>;
+        release: (version: string, recorded: ReleaseArtifacts | null, script?: { deploymentRef: string; outbound?: string[] }) => Promise<string>;
         prod: () => Promise<string | undefined>;
       }) => Promise<void>,
     ) => {
@@ -41,11 +47,14 @@ export function listedReleaseContractSuite(adapterName: string, makeFixture: () 
       try {
         await host.admin.registerVertical(staff, { slug, name: 'Listed release', source: 'builtin' });
         if (listed) await fixture.directorySql(`UPDATE verticals SET listed = 1 WHERE slug = '${slug}'`);
-        const release = async (version: string, recorded: ReleaseArtifacts | null) => {
+        const release = async (version: string, recorded: ReleaseArtifacts | null, script?: { deploymentRef: string; outbound?: string[] }) => {
           const id = ulid();
           await host.admin.publishVersion(staff, {
-            id, verticalSlug: slug, version, manifestDigest: `m-${id}`, permissionDigest: 'p', deploymentRef: null,
-            ...(await heldMigrations('g', recorded ? { artifacts: recorded } : {})),
+            id, verticalSlug: slug, version, manifestDigest: `m-${id}`, permissionDigest: 'p', deploymentRef: script?.deploymentRef ?? null,
+            ...(await heldMigrations('g', {
+              ...(recorded ? { artifacts: recorded } : {}),
+              ...(script?.outbound ? { outbound: script.outbound } : {}),
+            })),
           });
           await host.admin.admitVersion(staff, id);
           return id;
@@ -71,6 +80,71 @@ export function listedReleaseContractSuite(adapterName: string, makeFixture: () 
     };
     const expectBreaking = expectRefused(BREAKING_WITHIN_MAJOR_REASON);
     const expectNewMajor = expectRefused(NEW_MAJOR_UNSERVED_REASON);
+    const expectEarlierMajor = expectRefused(EARLIER_MAJOR_RELEASE_REASON);
+
+    // #3539 part 2: where the caller serves each major from a script of its own (`servesMajors`, the
+    // control-plane API's in-place serve), a new major is promoted unranked. A version with no
+    // archive script cannot be served that way, so it is refused as before; a release into an
+    // earlier major is refused, since the channel serves the newest.
+    it('promotes a new major unranked where majors are served, and refuses one with no script and one into an earlier major', async () => {
+      await withVertical(true, async ({ host, staff, slug, release, prod }) => {
+        await host.admin.promoteVersion(staff, slug, 'prod', await release('1.0.0', artifacts('items', 'orders'), { deploymentRef: 'a-1' }));
+        const serves = { servesMajors: true };
+        const scriptless = await release('2.0.0', artifacts('orders'));
+        expectNewMajor(await refusalOf(host.admin.promoteVersion(staff, slug, 'prod', scriptless, undefined, serves)), 'is a new major');
+        const next = await release('2.0.1', artifacts('orders'), { deploymentRef: 'a-2' });
+        await host.admin.promoteVersion(staff, slug, 'prod', next, undefined, serves);
+        expect(await prod()).toBe(next);
+        const earlier = await release('1.1.0', artifacts('items', 'orders'), { deploymentRef: 'a-3' });
+        expectEarlierMajor(await refusalOf(host.admin.promoteVersion(staff, slug, 'prod', earlier, undefined, serves)), 'earlier than major 2');
+        expect(await prod()).toBe(next);
+      });
+    });
+
+    // #3539 part 2: the first serve of a new major supersedes the script the app was served from.
+    // Its installs stay there, with their data, and route under the version that script runs.
+    it('keeps an earlier major served beside the new one: its installs, its version and its policy', async () => {
+      await withVertical(true, async ({ host, staff, slug, release }) => {
+        const one = await release('1.2.0', artifacts('items'), { deploymentRef: 'a-1', outbound: ['api.one.example'] });
+        const two = await release('2.0.0', artifacts('orders'), { deploymentRef: 'a-2', outbound: ['api.two.example'] });
+        const first = { ref: `${slug}-serving`, versionId: one, doClasses: ['ScopeDO'], migrationTag: 'v1' };
+        await host.admin.setVerticalServing(staff, slug, first, null);
+        const tenant = tenantId.parse(ulid());
+        await host.admin.createTenant(staff, { id: tenant, slug: `major-${ulid().toLowerCase()}`, name: 'Major' });
+        const install = scopeId.parse(ulid());
+        await host.provisionScope(staff, { tenantId: tenant, scopeId: install, vertical: slug });
+        await host.admin.activateScope(staff, tenant, install);
+        await host.admin.bindScopeVersion(staff, tenant, install, one);
+        const hostname = `${install.toLowerCase()}.major.example`;
+        await host.admin.bindHostname(staff, { hostname, tenantId: tenant, scopeId: install, surface: 'app', region: null, canonical: true });
+        await host.admin.setHostnameStatus(staff, hostname, 'active');
+
+        const second = { ref: `${slug}_m2`, versionId: two, doClasses: ['ScopeDO'], migrationTag: 'v1' };
+        const endsAt = '2027-06-30T00:00:00.000Z';
+        // A supersede is judged against the state the caller read, and only that.
+        await expect(host.admin.setVerticalServing(staff, slug, second, null, { supersede: { major: 1, endsAt } }))
+          .rejects.toMatchObject({ code: 'precondition_failed' });
+        await expect(host.admin.setVerticalServing(staff, slug, { ...second, ref: first.ref }, await host.admin.verticalServing(staff, slug), { supersede: { major: 1, endsAt } }))
+          .rejects.toMatchObject({ code: 'precondition_failed' });
+        await host.admin.setVerticalServing(staff, slug, second, await host.admin.verticalServing(staff, slug), { supersede: { major: 1, endsAt } });
+
+        expect(await host.admin.verticalServing(staff, slug)).toMatchObject({
+          ref: second.ref, versionId: two, earlier: [{ ref: first.ref, versionId: one }],
+        });
+        const listed = (await host.admin.listVerticals(staff)).find((v) => v.slug === slug);
+        expect(listed?.earlierMajors).toEqual([{ ...first, major: 1, supersededAt: expect.any(String), endsAt }]);
+        // The install stays on the earlier major's script, and dispatches under its version's policy.
+        expect((await host.admin.getScopeRecord(staff, tenant, install))?.servingRef).toBe(first.ref);
+        expect(await host.admin.resolveHostname(hostname)).toMatchObject({ deploymentRef: first.ref, outboundHosts: ['api.one.example'] });
+        // A new install is born on the new major's script.
+        const fresh = scopeId.parse(ulid());
+        await host.provisionScope(staff, { tenantId: tenant, scopeId: fresh, vertical: slug });
+        expect((await host.admin.getScopeRecord(staff, tenant, fresh))?.servingRef).toBe(second.ref);
+        // A major is superseded once.
+        await expect(host.admin.setVerticalServing(staff, slug, { ...second, ref: `${slug}_m3` }, await host.admin.verticalServing(staff, slug), { supersede: { major: 1, endsAt } }))
+          .rejects.toMatchObject({ code: 'precondition_failed' });
+      });
+    });
 
     it('refuses a promote ranked major within the major, whatever it acknowledges, and moves nothing', async () => {
       await withVertical(true, async ({ host, staff, slug, release, prod }) => {
