@@ -5,7 +5,7 @@ import { SCRIVE_CALLBACK_ROUTE, SCRIVE_CONNECTION_GRANTS } from '@substrat-run/c
 import { FORTNOX_CONNECTION_GRANTS } from '@substrat-run/connector-fortnox';
 import { PLANIMA_CONNECTION_GRANTS } from '@substrat-run/connector-planima';
 import { WOOCOMMERCE_CONNECTION_GRANTS } from '@substrat-run/connector-woocommerce';
-import { SHOPIFY_CONNECTION_GRANTS } from '@substrat-run/connector-shopify';
+import { SHOPIFY_CONNECTION_GRANTS, ShopifyMock } from '@substrat-run/connector-shopify';
 import { STRIPE_CALLBACK_ROUTE, STRIPE_CONNECTION_GRANTS } from '@substrat-run/connector-stripe';
 import {
   CONNECTORS,
@@ -443,4 +443,58 @@ describe('a Bolagsverket dispatch, in process over the call contract (#3377)', (
     expect(await inspector.bindings!(host, row)).toEqual([]);
     expect([...records.keys()]).toEqual([`bolagsverket:binding:${S}`]);
   });
+});
+
+/**
+ * Shopify's registered sweep (#3377): its cursor is written back only over the binding the pass read
+ * (`syncWrite: 'swap'`), so a scope unbound while the pass ran keeps its tombstone, and the pass still
+ * succeeds. Run through the registration itself, so dropping the registered write mode reddens it.
+ */
+it("Shopify's registered sweep leaves a scope unbound mid-pass unbound, and succeeds", async () => {
+  const mock = new ShopifyMock({
+    products: [
+      {
+        id: 'gid://shopify/Product/11', title: 'Mug', handle: 'mug', status: 'ACTIVE', onlineStoreUrl: null, hasOnlyDefaultVariant: true,
+        createdAt: '2026-10-01T08:00:00Z', updatedAt: '2026-11-01T10:00:00Z',
+        variants: [{
+          id: 'gid://shopify/ProductVariant/111', sku: 'MUG-1', title: 'Default Title', price: '129.00', compareAtPrice: null,
+          selectedOptions: [{ name: 'Title', value: 'Default Title' }], inventoryQuantity: 7, inventoryPolicy: 'DENY', inventoryItem: { tracked: true },
+        }],
+      },
+    ],
+  });
+  const id = connectionId.parse(ulid());
+  const t = tenantId.parse(ulid());
+  const s = scopeId.parse(ulid());
+  const key = `shopify:binding:${s}`;
+  const rows = new Map<string, unknown>([
+    [key, { scopeId: s, tenantId: t, vertical: 'stores', operation: 'stores/record-commerce', permission: 'commerce:record', externalAccountRef: mock.shop, boundAt: '2026-11-16T00:00:00.000Z' }],
+  ]);
+  const landed: unknown[] = [];
+  const host = {
+    admin: {
+      listConnectorState: async (_: unknown, prefix: string) => [...rows].filter(([k]) => k.startsWith(prefix)).map(([k, value]) => ({ key: k, value })),
+      getConnectorState: async (_: unknown, k: string) => rows.get(k),
+      putConnectorState: async (_: unknown, k: string, value: unknown) => void rows.set(k, value),
+      swapConnectorState: async (_: unknown, k: string, expected: unknown, value: unknown) => {
+        if (JSON.stringify(rows.get(k)) !== JSON.stringify(expected)) return false;
+        rows.set(k, value);
+        return true;
+      },
+      openConnection: async () => ({ id, tenantId: t, vertical: 'stores', provider: 'shopify', secret: mock.secret, expiresAt: null }),
+      recordConnectionUse: async () => {},
+    },
+    // The landing unbinds the scope, as a person unbinding it while the pass runs would.
+    getConnectorScope: async () => ({
+      invoke: async (_operation: string, input: unknown) => {
+        landed.push(input);
+        rows.set(key, null);
+        return { ok: true };
+      },
+    }),
+  } as unknown as ScopeHost;
+  const result = await connectorSweepersFor({})['shopify']!(host, id, { fetch: mock.fetch });
+  expect(result).toMatchObject({ found: 1, failed: [] });
+  expect(landed).toEqual([expect.objectContaining({ record: 'product', productId: '11' })]);
+  expect(rows.get(key)).toBeNull();
 });

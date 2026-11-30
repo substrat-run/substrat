@@ -171,7 +171,7 @@ describe('shopify sweep', () => {
     });
     w = ref;
     await w.bind();
-    await w.sweep();
+    expect(await w.sweep()).toMatchObject({ found: 1, failed: [] });
     expect(unbound).toBe(true);
     expect(await w.bindings()).toEqual([]);
   });
