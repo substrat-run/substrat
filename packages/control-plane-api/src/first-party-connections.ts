@@ -1,7 +1,6 @@
 import { connectionId as connectionIdSchema, scopeId as scopeIdSchema, tenantId as tenantIdSchema, type ConnectionId, type DomainEvent } from '@substrat-run/contracts';
 import {
   deadlineFetch,
-  settleConnectionUse,
   type ConnectionContext,
   type ConnectorContext,
   type ConnectorOptions,
@@ -13,6 +12,7 @@ import {
   type ScopeHost,
   type ScopeStub,
 } from '@substrat-run/kernel';
+import { openKeyedConnection, recordingFetch } from './keyed-connector-calls.js';
 
 /**
  * One connection's worth of a host, for a first-party connector (#3377).
@@ -35,26 +35,6 @@ export function connectionStateOf(admin: HostAdmin, id: ConnectionId): Connectio
     get: (key) => admin.getConnectorState(id, key),
     put: (key, value) => admin.putConnectorState(id, key, value),
     list: (prefix) => admin.listConnectorState(id, prefix),
-  };
-}
-
-/**
- * Sanctioned egress for one connection: bounded by `timeoutMs`, and each call recorded as a use of
- * this connection (health, connections.md §3.7) with its timing (#1691), as a drain's opened
- * connection records them.
- */
-export function recordedConnectionFetch(admin: HostAdmin, id: ConnectionId, provider: string, fetch: FetchLike, timeoutMs: number): FetchLike {
-  const bounded = deadlineFetch(fetch, timeoutMs);
-  return async (input, init) => {
-    const started = Date.now();
-    try {
-      const res = await bounded(input, init);
-      await admin.recordConnectionUse(id, settleConnectionUse(provider, Date.now() - started, { response: res }));
-      return res;
-    } catch (err) {
-      await admin.recordConnectionUse(id, settleConnectionUse(provider, Date.now() - started, { error: err }));
-      throw err;
-    }
   };
 }
 
@@ -90,20 +70,13 @@ export interface FirstPartyConnectionIo {
  */
 export async function openFirstPartyConnection(host: ScopeHost, at: FirstPartyConnectionAt, io: FirstPartyConnectionIo): Promise<FirstPartyConnection> {
   const tenant = tenantIdSchema.parse(at.tenantId);
-  const open = await host.admin.openConnection(
-    tenant,
-    at.vertical,
-    at.provider,
-    at.externalAccountRef ?? undefined,
-    at.ownerScopeId ? scopeIdSchema.parse(at.ownerScopeId) : undefined,
-  );
-  if (!open) throw new Error(`no live '${at.provider}' connection for tenant ${at.tenantId} / vertical '${at.vertical}'`);
-  if (at.connectionId !== undefined && open.id !== at.connectionId) {
-    throw new Error(
-      `the live '${at.provider}' connection for tenant ${at.tenantId} / vertical '${at.vertical}' is ${open.id}, not ${at.connectionId}: ` +
-        `a call for one connection is never handed another`,
-    );
-  }
+  // The keyed open (#3551) is this one with an account and an owner; with neither, it opens by
+  // (tenant, vertical) and refuses any connection but the expected one.
+  const open = await openKeyedConnection(host.admin, at.provider, at.tenantId, at.vertical, {
+    account: at.externalAccountRef ?? null,
+    owner: at.ownerScopeId ?? null,
+    ...(at.connectionId !== undefined ? { expected: connectionIdSchema.parse(at.connectionId) } : {}),
+  });
   const id = open.id;
   return {
     connection: {
@@ -115,7 +88,8 @@ export async function openFirstPartyConnection(host: ScopeHost, at: FirstPartyCo
       expiresAt: open.expiresAt,
     },
     secret: open.secret,
-    fetch: recordedConnectionFetch(host.admin, id, at.provider, io.fetch, io.timeoutMs ?? 30_000),
+    // Bounded by the call's timeout, and each call recorded as a use of this connection (health, #1691).
+    fetch: recordingFetch(host.admin, at.provider, id, deadlineFetch(io.fetch, io.timeoutMs ?? 30_000)),
     state: connectionStateOf(host.admin, id),
     scope: (scopeId) => host.getConnectorScope(id, scopeIdSchema.parse(scopeId)),
     attachments: (scopeId) => host.getConnectorAttachments(id, scopeIdSchema.parse(scopeId)),

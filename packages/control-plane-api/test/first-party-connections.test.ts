@@ -43,7 +43,7 @@ describe('a first-party connection door', () => {
   it('refuses to open any connection but its own, and an id that is none', async () => {
     const { h } = host(ulid());
     await expect(firstPartyConnectionDoor(h, ulid(), 'scrive', { fetch: async () => { throw new Error('unused'); } }).open(at)).rejects.toThrow(
-      /a call for one connection is never handed another/,
+      /binding names connection .*, but the live 'scrive' connection/,
     );
     expect(() => firstPartyConnectionDoor(h, 'not-an-id', 'scrive', { fetch: async () => { throw new Error('unused'); } })).toThrow();
   });

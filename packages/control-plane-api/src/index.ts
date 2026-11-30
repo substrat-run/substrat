@@ -547,7 +547,6 @@ export {
   deliveryConnectionOf,
   firstPartyConnectionDoor,
   openFirstPartyConnection,
-  recordedConnectionFetch,
   registerFirstPartyConnector,
   type DeliveryConnection,
   type FirstPartyConnection,
