@@ -55,7 +55,7 @@ function world(served: string[], cpAnswer: () => { ok: boolean; status: number; 
     }
     throw new Error(`unexpected fetch ${input}`);
   };
-  return { asked, relayReads, transport: { controlPlaneUrl: CP, platformSecret: 'platform', fetch } };
+  return { asked, relayReads, transport: { controlPlaneUrl: CP, fetch } };
 }
 
 let sql: SqlExec;
@@ -94,7 +94,8 @@ describe('when opening the Connections page asks the platform', () => {
     const { asked, transport } = world([...served]);
     const claim = claimHeal(sql, INSTANCE, 'auto', T0)!;
     const result = await runHeal(claim, 'auto', transport);
-    expect(asked).toEqual(asks ? [{ secret: 'platform', body: { ...INSTANCE, hasClient } }] : []);
+    // #3374 (d)(2): asked with no credential — the platform knows the caller from the dispatch.
+    expect(asked).toEqual(asks ? [{ secret: undefined, body: { ...INSTANCE, hasClient } }] : []);
     expect(result.status).toBe(asks ? 'delivered' : 'current');
   });
 

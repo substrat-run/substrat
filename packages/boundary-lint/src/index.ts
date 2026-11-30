@@ -326,6 +326,12 @@ export const DEFAULT_HARNESS = [
   // `bankid-transport-hop.ts`'s class: no `ctx`, no connector, called from the worker only, and
   // kept apart from the claim it makes so what leaves the issuer is reviewable in one place.
   'social-relay-self.ts',
+  // The hosted issuer's mail transport (#3374, decision (e)): the `EmailTransport` adapter Better
+  // Auth's callbacks are handed, which writes each mail into the issuer's own intent journal. In
+  // `cimd-fetch.ts`'s class: the issuer has no `ctx`, and the transport is the adapter seam an
+  // issuer is built on, not a domain module's data access; its clock is the issuer's real one,
+  // as the BankID plugin's is. It calls nobody.
+  'email-intent.ts',
   // Better Auth's account invitation, social email and SMS factor adapters. Their verification
   // lifetimes use the issuer's real clock, and their delivery is a server transport,
   // just like the BankID plugin above; neither is reachable from a domain module.

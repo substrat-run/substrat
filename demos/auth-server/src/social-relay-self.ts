@@ -1,5 +1,4 @@
 import {
-  PLATFORM_SECRET_HEADER,
   SOCIAL_RELAY_SELF_PATH,
   socialRelayProviders,
   socialRelaySelfOutcome,
@@ -10,6 +9,14 @@ import { missingRelayProviders, type HealClaim, type HealResult } from './social
  * The network half of platform sign-in's self-heal (#1544, `social-relay-heal.ts`): reading the
  * relay's public provider list, and asking the control plane to reconcile this install
  * (`SOCIAL_RELAY_SELF_PATH`). Called from the worker (`routes.ts`) and nowhere else.
+ *
+ * **It presents no credential** (#3374, decision (d)(2)). Made on the worker's own request path,
+ * the call leaves through the platform's egress, which hands it to the control plane with the
+ * caller the router dispatched — this install's tenant, scope and vertical — and the control
+ * plane holds the body to that caller. The shared credential every pushed script holds proved
+ * only "a platform script", and it is no longer sent. That is also why the call must never move
+ * into the issuer object: a Durable Object's subrequests do not pass the egress, so there it would
+ * carry no caller at all and be refused.
  *
  * A declared network boundary in the same class as `bankid-transport-hop.ts`: the issuer has no
  * `ctx` and no connector to delegate to, and the file exists separately so what it calls and why
@@ -24,7 +31,6 @@ type FetchLike = (
 
 export interface HealTransport {
   controlPlaneUrl: string;
-  platformSecret: string;
   /** Called in an arrow, never handed on bare (`lint:bound-fetch`). */
   fetch: FetchLike;
   /** Per call. */
@@ -62,7 +68,7 @@ export async function requestSelfHeal(
   try {
     res = await transport.fetch(`${transport.controlPlaneUrl.replace(/\/+$/, '')}${SOCIAL_RELAY_SELF_PATH}`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', [PLATFORM_SECRET_HEADER]: transport.platformSecret },
+      headers: { 'content-type': 'application/json' },
       body: JSON.stringify(request),
       signal: timeout(transport),
     });

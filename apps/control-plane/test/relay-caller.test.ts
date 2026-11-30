@@ -244,6 +244,18 @@ describe('the relay holds a proven caller to its own scope', () => {
       expect(unwired.status).toBe(501);
     });
 
+    it('a proven install needs no platform credential (#3374 (d)(2)); a call with neither is refused', async () => {
+      const bare = (headers: Record<string, string>) =>
+        new Request('https://cp.test/internal/social-relay/self', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', ...headers },
+          body: JSON.stringify({ tenantId: tA, scopeId: authA, hasClient: true }),
+        });
+      const proven = await new RelayGateway(createExecutionContext(), testEnv()).fetch(bare(asAuthServer(authA)));
+      const neither = await worker.fetch(bare({}), testEnv());
+      expect([proven.status, neither.status]).toEqual([200, 403]);
+    });
+
     it("refuses another tenant's install, and a scope that is not an Auth Server install", async () => {
       const other = await viaGateway('/internal/social-relay/self', { tenantId: tB, scopeId: authB, hasClient: false }, asAuthServer(authA));
       const notAuth = await viaGateway('/internal/social-relay/self', { tenantId: tA, scopeId: sA, hasClient: false }, callerHeader(tA, sA));

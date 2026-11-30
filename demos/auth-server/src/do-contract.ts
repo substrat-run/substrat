@@ -103,6 +103,22 @@ export type AuthServerStub = {
    */
   claimSocialRelayHeal(): Promise<import('./social-relay-heal.js').HealClaim | null>;
   recordSocialRelayHeal(attempt: string, result: import('./social-relay-heal.js').HealResult): Promise<void>;
+  /**
+   * The platform's drain over the issuer's intent journal (#3374, `platform-requests.ts`). Each
+   * answers `null` for a `(tenant, scope)` that is not the instance provisioned here.
+   */
+  listPlatformRequests(tenantId: string, scopeId: string): Promise<unknown[] | null>;
+  listPlatformRequestHistory(
+    tenantId: string,
+    scopeId: string,
+    filter: { kind?: string; status?: 'pending' | 'done' | 'failed'; limit?: number },
+  ): Promise<unknown[] | null>;
+  settlePlatformRequest(
+    tenantId: string,
+    scopeId: string,
+    id: string,
+    outcome: import('./platform-requests.js').IssuerSettle,
+  ): Promise<boolean | null>;
 };
 
 /** The verified subject behind a session, as the `/__session` probe returns it. */

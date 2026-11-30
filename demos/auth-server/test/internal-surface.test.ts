@@ -124,6 +124,10 @@ function fakeAuth() {
           expect(attempt).toBe(healClaim.attempt);
           heal.recorded.push(result);
         },
+        // The drain's verbs are driven against the real issuer object (`test/workerd/platform-requests.test.ts`).
+        listPlatformRequests: async () => [],
+        listPlatformRequestHistory: async () => [],
+        settlePlatformRequest: async () => true,
       };
     },
   };
@@ -601,7 +605,8 @@ describe('platform sign-in’s self-heal (#1544)', () => {
       globalThis.fetch = realFetch;
     }
   }
-  const self = { url: `${CP}/internal/social-relay/self`, secret: PLATFORM_SECRET, body: { tenantId: 'tenant-a', scopeId: 'scope-a', hasClient: false } };
+  // #3374 (d)(2): no credential — the platform knows the caller from the dispatch.
+  const self = { url: `${CP}/internal/social-relay/self`, secret: null, body: { tenantId: 'tenant-a', scopeId: 'scope-a', hasClient: false } };
 
   it('the Connections read asks behind an administrator’s answer, and only where there is a platform to ask', async () => {
     const hosted = await run('/api/admin/providers', {});

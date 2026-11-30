@@ -181,8 +181,7 @@ deliberately won't let you bind for yourself:
 - `sendsEmail` — set it (`"sendsEmail": true`) if your vertical sends transactional mail
   (password resets, verification, invites). You get **no** `send_email` binding: a dispatch
   script can't hold one, and the sandbox refuses it. Instead the platform sends on your behalf
-  through a relay, and your code just uses the ordinary `EmailTransport` seam — the auth-server's
-  Better-Auth `sendResetPassword` callback is the reference. The declaration is a **request**;
+  through a relay, and your code just uses the ordinary `EmailTransport` seam. The declaration is a **request**;
   it does nothing until a staff member grants the `emailSender` capability in the console.
   Mail goes out from the platform's address unless you ask otherwise: construct the
   `PlatformRelayEmailTransport` with `sender: 'from'` and the message is sent as its own

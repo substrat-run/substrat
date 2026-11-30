@@ -1,4 +1,5 @@
 import type { SqlExec } from './introspect.js';
+import { erasePlatformRequestsTo } from './platform-requests.js';
 
 /**
  * Deleting a person (#3346): everything that identifies them, in an order the store accepts.
@@ -29,6 +30,9 @@ import type { SqlExec } from './introspect.js';
  *    only the issuer's index of it, and an index of a person who is gone is a row about them.
  *  - `user_activity`, `user_client_activity`, `scim_user` — cascade from `user` already, and
  *    deleted by name anyway, so the erasure does not depend on a runtime enforcing them.
+ *  - `platform_request` rows addressed to them (#3374) — the mail the issuer asked the platform to
+ *    send them, pending or settled: a settled row keeps the address it went to. A pending one is
+ *    thereby cancelled; a drain that already read it settles nothing.
  *
  * What stays, and why:
  *  - `oauth_client` a person registered keeps existing with `user_id` cleared. The client
@@ -44,6 +48,8 @@ import type { SqlExec } from './introspect.js';
  * Run inside one transaction: a throw anywhere must leave the person as they were.
  */
 export function eraseUser(sql: SqlExec, userId: string): void {
+  const email = sql.exec('SELECT email FROM user WHERE id = ?', userId).toArray()[0]?.email;
+  if (typeof email === 'string') erasePlatformRequestsTo(sql, email);
   sql.exec(
     `DELETE FROM oauth_access_token
       WHERE user_id = ? OR refresh_id IN (SELECT id FROM oauth_refresh_token WHERE user_id = ?)`,
