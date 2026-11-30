@@ -200,5 +200,61 @@ export function appEnvironmentsContractSuite(adapterName: string, makeFixture: (
       expect(await host.admin.removeEnvironment(staff, input)).toEqual({ removed: true });
       expect(await host.admin.resolveHostname(liveHost)).toEqual(liveBefore);
     });
+
+    it('reaches no connection from an environment until a person gives it its own, and then its own alone; production moves nothing (#3530 step 6)', async () => {
+      const since = new Date(Date.now() - 1_000).toISOString();
+      const reach = (tenant: TenantId, s: ScopeId) => host.admin.connectionReach(staff, tenant, s);
+      const input = { tenantId: t, vertical: app, name: 'sandbox' };
+      const installBefore = await host.admin.getScopeRecord(staff, t, install);
+      const sandbox = await preview('sandbox');
+      await host.admin.defineEnvironment(staff, input);
+
+      // Today's answers, with no step by anyone: an install reaches every connection, the
+      // environment none, and a row from before the choice existed reads `none`.
+      expect(await reach(t, install)).toBe('all');
+      expect(await reach(t, sandbox)).toBe('none');
+      expect((await host.admin.listEnvironments(staff, t, app)).find((e) => e.name === 'sandbox')?.effects).toBe('none');
+
+      // A person's choice, audited with the scope and never the name; a repeat writes nothing.
+      expect(await host.admin.setEnvironmentEffects(staff, input, 'own-connections')).toEqual({ changed: true, before: 'none' });
+      expect(await host.admin.setEnvironmentEffects(staff, input, 'own-connections')).toEqual({ changed: false, before: 'own-connections' });
+      expect(await reach(t, sandbox)).toBe('own');
+      expect((await host.admin.listEnvironments(staff, t, app)).find((e) => e.name === 'sandbox')?.effects).toBe('own-connections');
+      const rows = (await host.admin.auditLog(staff, { action: ['setEnvironmentEffects'], since })).filter((r) => r.scopeId === sandbox);
+      expect(rows.map((r) => [r.tenantId, r.vertical, r.after])).toEqual([[t, app, { vertical: app, scopeId: sandbox, effects: 'own-connections' }]]);
+      expect(JSON.stringify(rows[0])).not.toContain('sandbox');
+
+      // Only the scope the name resolves to: a preview under a tag the name is a prefix of, a snapshot
+      // of the environment, another tenant asking and a scope not on record all reach nothing. (Two
+      // live scopes cannot share the tag: a slug is unique within a tenant.)
+      const twin = await preview('sandbox-2');
+      const snapshot = await scope(t, { kind: 'archive', slug: `${previewScopeSlug(app, 'sandbox')}-snap`, forkedFrom: sandbox, forkedAt: new Date().toISOString() });
+      expect((await host.admin.listEnvironments(staff, t, app)).find((e) => e.name === 'sandbox')?.scopeIds).toEqual([sandbox]);
+      expect(await reach(t, twin)).toBe('none');
+      expect(await reach(t, snapshot)).toBe('none');
+      expect(await reach(other, sandbox)).toBe('none');
+      expect(await reach(t, scopeId.parse(ulid()))).toBe('none');
+
+      // Production's effects are not a choice, and an unknown name is no environment.
+      await expect(host.admin.setEnvironmentEffects(staff, { ...input, name: 'prod' }, 'none')).rejects.toMatchObject({ code: 'not_found' });
+      await expect(host.admin.setEnvironmentEffects(staff, { ...input, name: 'nowhere' }, 'own-connections')).rejects.toMatchObject({ code: 'not_found' });
+
+      // An archived environment reaches nothing; a choice taken back reaches nothing.
+      await host.admin.archiveScope(staff, t, sandbox);
+      expect(await reach(t, sandbox)).toBe('none');
+      await host.admin.unarchiveScope(staff, t, sandbox);
+      expect(await reach(t, sandbox)).toBe('own');
+      expect(await host.admin.setEnvironmentEffects(staff, input, 'none')).toEqual({ changed: true, before: 'own-connections' });
+      expect(await reach(t, sandbox)).toBe('none');
+
+      // Nothing production holds moved.
+      expect(await reach(t, install)).toBe('all');
+      expect(await host.admin.getScopeRecord(staff, t, install)).toEqual(installBefore);
+      expect((await host.admin.listEnvironments(staff, t, app))[0]).toMatchObject({ name: 'prod', production: true, scopeIds: [install] });
+      expect((await host.admin.listEnvironments(staff, t, app))[0]?.effects).toBeUndefined();
+
+      await host.admin.removeEnvironment(staff, input);
+      for (const s of [twin, snapshot, sandbox]) await host.deleteSnapshot(staff, t, s);
+    });
   });
 }

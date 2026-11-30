@@ -1,4 +1,4 @@
-import { isPrimaryScope, onRequestLandingFor, type ConnectionLandingOptionsInput, type ScopeHost } from '@substrat-run/kernel';
+import { onRequestLandingFor, type ConnectionLandingOptionsInput, type ScopeHost } from '@substrat-run/kernel';
 import { connectStateKeyProblem, signConnectState, type ConnectStateKeys } from './connect-state.js';
 import {
   codeForRefusalStatus,
@@ -10,7 +10,7 @@ import {
   type ScopeId,
   type TenantId,
 } from '@substrat-run/contracts';
-import { PREVIEW_CONNECTIONS_REFUSAL, PROVEN_CALLER_REFUSAL } from './connection-relay.js';
+import { connectionReachOfScope, ENVIRONMENT_OWN_CONNECTIONS_REFUSAL, PREVIEW_CONNECTIONS_REFUSAL, PROVEN_CALLER_REFUSAL } from './connection-relay.js';
 
 /**
  * The connect-url relay (connections.md §3.5.3) — the OAuth half of §3.5.2's credential
@@ -219,8 +219,14 @@ export async function mintConnectRound(
   }
   // #2005: no URL is minted for a preview or a fork — the round would end in a write to the
   // tenant's connection, which the store refuses for such a scope anyway (connection-relay.ts).
-  if (!isPrimaryScope(rec)) {
+  // #3530 step 6: the scope of a named environment given connections of its own may start a round
+  // that ends in its OWN connection, and never one for the tenant's.
+  const reach = await connectionReachOfScope(host, actor, rec);
+  if (reach === 'none') {
     throw new ConnectUrlRelayError(PREVIEW_CONNECTIONS_REFUSAL, 403);
+  }
+  if (reach === 'own' && input.owner !== 'scope') {
+    throw new ConnectUrlRelayError(ENVIRONMENT_OWN_CONNECTIONS_REFUSAL, 403);
   }
 
   // #3410: a round that ends in the scope's OWN connection is refused here on the upsert relay's

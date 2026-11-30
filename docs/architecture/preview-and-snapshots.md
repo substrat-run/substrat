@@ -270,6 +270,27 @@ only with the data (an archived preview keeps its data, so it counts) (`environm
 script that holds it). The script stays in the namespace, empty, as every per-version script does:
 nothing deletes a script today.
 
+A named environment causes no outside effects unless a person gives it connections of its own
+(#3530 step 6, D-83): `substrat environment effects test own-connections` (`PUT
+/verticals/:slug/environments/test/effects`, the app's owner only, audited as
+`setEnvironmentEffects` with the scope and never the name) records the choice in one column on the
+row (`effects`, NULL read as `none`). The rule every connection door asks is the kernel's
+`connectionReachIn`, answered by the directory: an install reaches the tenant's connections and its
+own (`all`), the active, pinned preview a named environment resolves to reaches the connections its
+own scope owns once that environment was given them (`own`), and every other scope reaches none.
+So with the choice made, the environment's scope may store a credential as its own (the upsert
+relay with `owner: 'scope'`, or a consent round asked for as its own), bind it to itself, list,
+poll and charge through it, and have a vertical-defined connector's routed event sent through it;
+the sweep polls it. It never reaches the tenant's connections, which are production's: a tenant
+upsert, a tenant consent round and the choice among the tenant's connections are refused, a routed
+event with no own connection bound is settled refused instead of falling back to the tenant's, and
+a vertical-defined connector's call into the environment resolves only through a connection its
+scope owns. Everything else stays inert: mail, peer calls, a first-party connector's routed
+dispatch (it takes the tenant's connection), schedules, the egress of the app's own code, and the
+other intents. Taking the choice back (`… effects test none`), taking the name off or archiving the
+preview makes it inert again at once: its connections stay, bound, and no door and no sweep reaches
+them. A fork or a snapshot of the environment is another scope, and reaches none.
+
 > **Target architecture — the target names these rows.** A sticky tag in a CI file becomes an
 > environment of the app, with production as the one every app has
 > ([target §9](../target-architecture.md#9-versions-and-releases)).
@@ -308,6 +329,7 @@ slots straight in, alongside `forked_from`, `forked_at`, and a read-only flag fo
   | The email relay, the connection relay, connect-url | Refused 403 at entry: nothing is sent, no credential is written or rotated, no consent URL is minted. A consent round's callback stores through the same connection relay, so it is refused at write time, however old the round. |
   | Recurring schedules and freshness checks | Never run: the sweep filters on `isPrimaryScope` (lineage alone used to let a clean-room preview through). A CP-less vertical's own sweeper never learns a non-primary scope, because its roster is filled only by `/internal/provision` and `/internal/reconcile`, which the platform calls for installs (a preview is materialized by a restore). |
   | Peer calls, cross-vertical producer kicks, the provision reconcile, serving and upgrades | Primary-only already, by the same predicate. |
+  | A named environment given connections of its own (#3530 step 6) | The one exception, made by a person per environment: the connection doors, the connector sweep and a vertical-defined connector's routed event admit that environment's scope through connections its own scope owns, and never the tenant's (`connectionReachIn`). Every other door above still treats it as inert. |
 
   Two intent kinds still land, because they **record** something that already happened rather
   than ask for something to happen. One is `model-usage`: inference on the platform's own model

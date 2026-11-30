@@ -8,7 +8,9 @@ import {
   type ConnectionProbe,
   type ErrorCode,
   type ConnectionRelayResult,
+  type ConnectionReach,
   type PlatformActorId,
+  type Scope,
   type ScopeId,
   type TenantId,
   type VerticalConnectorDeclaration,
@@ -145,6 +147,31 @@ export const PREVIEW_CONNECTIONS_REFUSAL =
   "previews and forks cannot change a tenant's connections: this scope is a preview or a fork";
 
 /**
+ * #3530 step 6: what a door answers the scope of a named environment given connections of its own
+ * when the call reaches a connection that is not the scope's own: the tenant's (production's), or
+ * another scope's. An environment never inherits production's connections (D-83).
+ */
+export const ENVIRONMENT_OWN_CONNECTIONS_REFUSAL =
+  "an environment other than production makes its outside effects through connections of its own only, never the tenant's: " +
+  "connect this one as the scope's own";
+
+/**
+ * Which connections `scope`'s outside effects may go through (D-83, #3530 step 6). An install is
+ * `all` from its own record, with no further read, so an install's door costs what it did. For any
+ * other scope the directory decides (`HostAdmin.connectionReach`): `own` for the scope of a named
+ * environment given connections of its own, else `none`. Anything the directory answers but `own`
+ * for a scope that is not an install reads `none`: the inert side.
+ */
+export async function connectionReachOfScope(
+  host: Pick<ScopeHost, 'admin'>,
+  actor: PlatformActorId,
+  scope: Pick<Scope, 'tenantId' | 'id' | 'kind' | 'forkedFrom'>,
+): Promise<ConnectionReach> {
+  if (isPrimaryScope(scope)) return 'all';
+  return (await host.admin.connectionReach(actor, scope.tenantId, scope.id)) === 'own' ? 'own' : 'none';
+}
+
+/**
  * #2732: what a scope's own connection, its bind and its unbind answer a call whose caller was not
  * established as the scope it names: they must be made from the vertical's worker, on the request
  * it is serving.
@@ -221,8 +248,14 @@ export async function relayConnectionUpsert(
   // or a fork shares it with the install. Refused before the probe and the store, on every
   // path in — this relay, the dashboard's door, and a consent round's callback, which lands
   // here and so is judged against the scope's record at write time, however old the round.
-  if (!isPrimaryScope(rec)) {
+  // #3530 step 6: the scope of a named environment given connections of its own may make or
+  // rotate its OWN connection, and never the tenant's, which is production's.
+  const reach = await connectionReachOfScope(host, actor, rec);
+  if (reach === 'none') {
     throw new ConnectionRelayError(PREVIEW_CONNECTIONS_REFUSAL, 403);
+  }
+  if (reach === 'own' && input.owner !== 'scope') {
+    throw new ConnectionRelayError(ENVIRONMENT_OWN_CONNECTIONS_REFUSAL, 403);
   }
   const vertical = rec.vertical;
 

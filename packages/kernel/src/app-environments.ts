@@ -20,10 +20,26 @@
  * so a row from before reads as an environment with no script, which is what it is. The script is
  * fixed for the environment's life: a serve that names another one is refused.
  *
- * What is deliberately not here: edges, connections and a broker per environment (D-83 steps 5 and
- * 6). A named environment's scope is a preview, so it is inert wherever it is served from.
+ * **A named environment causes no outside effects unless a person gives it connections of its own**
+ * (#3530 step 6). The choice is one column on the row (`effects`, NULL read as `none`), and the one
+ * rule every connection door asks is `connectionReachIn`: an install reaches the tenant's connections
+ * and its own, the scope of an environment given connections of its own reaches its own alone, and
+ * every other scope that is not an install reaches none. It never inherits production's.
+ *
+ * What is deliberately not here: edges and a broker per environment (D-83 step 5). A named
+ * environment's scope is a preview, so everything but its own connections stays inert.
  */
-import { PRODUCTION_ENVIRONMENT, environmentName, substratError, type AppEnvironment, type EnvironmentServing, type ScopeId, type TenantId } from '@substrat-run/contracts';
+import {
+  PRODUCTION_ENVIRONMENT,
+  environmentName,
+  substratError,
+  type AppEnvironment,
+  type ConnectionReach,
+  type EnvironmentEffects,
+  type EnvironmentServing,
+  type ScopeId,
+  type TenantId,
+} from '@substrat-run/contracts';
 import { isPrimaryScopeRow } from './scope-identity.js';
 import type { SwitchSql } from './system-switch.js';
 
@@ -57,6 +73,15 @@ export const APP_ENVIRONMENT_SERVING_COLUMNS = [
   'serve_claim TEXT',
   'serve_claimed_until TEXT',
 ] as const;
+
+/**
+ * #3530 step 6: a named environment's choice of outside effects, ALTERed onto `app_environments` by
+ * both adapters (and copied into the K-68 objects' column list). NULL on every row from before it,
+ * which reads as `none`: the inert default every preview has.
+ */
+export const APP_ENVIRONMENT_EFFECTS_COLUMNS = ['effects TEXT'] as const;
+
+const effectsOfColumn = (v: string | null | undefined): EnvironmentEffects => (v === 'own-connections' ? 'own-connections' : 'none');
 
 /**
  * SQL: joins `ae`, the environment whose own script the scope `s` is served from, to a read over
@@ -130,10 +155,10 @@ export function environmentsOf(sql: SwitchSql, tenantId: TenantId, vertical: str
     createdAt: null, createdBy: null,
   };
   const rows = sql.all(
-    `SELECT name, created_at, created_by, serving_ref, serving_version_id, serving_do_classes, serving_migration_tag
+    `SELECT name, created_at, created_by, serving_ref, serving_version_id, serving_do_classes, serving_migration_tag, effects
        FROM app_environments WHERE tenant_id = ? AND vertical = ? ORDER BY name`,
     tenantId, vertical,
-  ) as unknown as ({ name: string; created_at: string; created_by: string } & ServingRow)[];
+  ) as unknown as ({ name: string; created_at: string; created_by: string; effects: string | null } & ServingRow)[];
   return [
     production,
     ...rows.map((r): AppEnvironment => {
@@ -143,6 +168,7 @@ export function environmentsOf(sql: SwitchSql, tenantId: TenantId, vertical: str
         scopeIds: preview ? [preview.scope_id as ScopeId] : [],
         createdAt: r.created_at, createdBy: r.created_by,
         serving: servingOfRow(r),
+        effects: effectsOfColumn(r.effects),
       };
     }),
   ];
@@ -323,4 +349,76 @@ export function releaseEnvironmentServeIn(sql: SwitchSql, input: DefineEnvironme
       WHERE tenant_id = ? AND vertical = ? AND name = ? AND serve_claim = ?`,
     input.tenantId, input.vertical, input.name, claim,
   );
+}
+
+/**
+ * Give a named environment connections of its own, or take that back (#3530 step 6), in the caller's
+ * one directory transaction with its admin row. Production's effects are not a choice, so naming it
+ * is `not_found` as every other door's is. `changed: false`, with nothing written, when the row
+ * already holds `effects`. Taking it back moves no connection: the environment's own stay where they
+ * are, and no door lets it use them until it is given them again.
+ */
+export function setEnvironmentEffectsIn(
+  sql: SwitchSql,
+  input: DefineEnvironmentInput,
+  effects: EnvironmentEffects,
+): { changed: boolean; before: EnvironmentEffects; scopeId: ScopeId | null } {
+  assertEnvironment(sql, input);
+  const { tenantId, vertical, name } = input;
+  const row = sql.all('SELECT effects FROM app_environments WHERE tenant_id = ? AND vertical = ? AND name = ?', tenantId, vertical, name)[0] as
+    | { effects: string | null }
+    | undefined;
+  const before = effectsOfColumn(row?.effects);
+  const scopeId = (previewOf(liveScopesOf(sql, tenantId, vertical), vertical, name)?.scope_id as ScopeId | undefined) ?? null;
+  if (before === effects) return { changed: false, before, scopeId };
+  sql.run(
+    'UPDATE app_environments SET effects = ? WHERE tenant_id = ? AND vertical = ? AND name = ?',
+    effects === 'none' ? null : effects, tenantId, vertical, name,
+  );
+  return { changed: true, before, scopeId };
+}
+
+/**
+ * Which connections the scope's outside effects may go through (#3530 step 6): the one rule every
+ * connection door asks, decided here from the directory so a door cannot restate it wrongly.
+ *
+ * - `all`: an install (`isPrimaryScopeRow`), as today: the tenant's connections and its own.
+ * - `own`: the active, pinned preview that IS a named environment of its app (the scope that name
+ *   resolves to, never another preview under the same slug), whose environment was given connections
+ *   of its own. It reaches connections its own scope owns, and nothing else.
+ * - `none`: everything else, a scope that is not on record or is another tenant's included. A fork, a
+ *   snapshot of an environment, an environment's preview while it is archived or expiring, and an
+ *   environment nobody gave connections all read `none`, which is what they read before this rule.
+ */
+export function connectionReachIn(sql: SwitchSql, tenantId: TenantId | string, scopeId: ScopeId | string): ConnectionReach {
+  const row = sql.all(
+    'SELECT tenant_id, vertical, kind, slug, forked_from, status, expires_at FROM scopes WHERE scope_id = ?',
+    scopeId,
+  )[0] as unknown as (ScopeRow & { tenant_id: string; vertical: string | null }) | undefined;
+  if (!row || row.tenant_id !== tenantId) return 'none';
+  if (isPrimaryScopeRow(row)) return 'all';
+  if (row.kind !== 'preview' || row.status !== 'active' || row.expires_at !== null || !row.vertical || !row.slug) return 'none';
+  const prefix = previewScopeSlug(row.vertical, '');
+  if (!row.slug.startsWith(prefix)) return 'none';
+  const name = row.slug.slice(prefix.length);
+  const env = sql.all('SELECT effects FROM app_environments WHERE tenant_id = ? AND vertical = ? AND name = ?', tenantId, row.vertical, name)[0] as
+    | { effects: string | null }
+    | undefined;
+  if (!env || effectsOfColumn(env.effects) !== 'own-connections') return 'none';
+  return previewOf(liveScopesOf(sql, tenantId, row.vertical), row.vertical, name)?.scope_id === scopeId ? 'own' : 'none';
+}
+
+/**
+ * Whether a scope whose reach is `reach` may make its effects through `connection` (#3530 step 6). An
+ * install uses the tenant's connections and its own; an environment given connections of its own uses
+ * its own alone; nothing else uses any. Another scope's own connection is never usable.
+ */
+export function connectionUsableBy(
+  reach: ConnectionReach,
+  scopeId: ScopeId | string,
+  connection: { ownerScopeId: string | null },
+): boolean {
+  if (reach === 'none') return false;
+  if (connection.ownerScopeId === scopeId) return true;
+  return reach === 'all' && connection.ownerScopeId === null;
 }

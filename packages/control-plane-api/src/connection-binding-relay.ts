@@ -1,7 +1,7 @@
 import {
   binderOf,
   ConnectorRevokeUnsupported,
-  isPrimaryScope,
+  connectionUsableBy,
   onRequestLandingFor,
   ulid,
   withheldOpsFailure,
@@ -24,6 +24,7 @@ import {
   connectionCheckoutResult,
   isVerticalConnectorProvider,
   type Connection,
+  type ConnectionReach,
   type ConnectionBindingsResult,
   type ConnectionSyncResult,
   type ConnectionBindResult,
@@ -35,7 +36,7 @@ import {
 } from '@substrat-run/contracts';
 import type { z } from '@substrat-run/contracts';
 import type { ConnectionScopeBinding } from '@substrat-run/control-plane-client';
-import { ConnectionRelayError, PREVIEW_CONNECTIONS_REFUSAL, PROVEN_CALLER_REFUSAL } from './connection-relay.js';
+import { ConnectionRelayError, connectionReachOfScope, PREVIEW_CONNECTIONS_REFUSAL, PROVEN_CALLER_REFUSAL } from './connection-relay.js';
 import { connectionBindingOptions } from './connection-binding-options.js';
 
 /**
@@ -107,18 +108,23 @@ export async function heldScopeBinding(
   };
 }
 
-/** The named scope, for a caller proven to be it, of a vertical, and primary; or the refusal. */
-async function primaryScope(
+/**
+ * The named scope, for a caller proven to be it, of a vertical, with the connections its effects may
+ * go through (#3530 step 6): an install's are the tenant's and its own; the scope of a named
+ * environment given connections of its own has its own alone. Every other scope is refused.
+ */
+async function effectScope(
   host: ScopeHost,
   actor: PlatformActorId,
   input: { tenantId: Scope['tenantId']; scopeId: Scope['id'] },
   options: Pick<ConnectionBindingRelayOptions, 'proven'>,
-): Promise<Scope & { vertical: string }> {
+): Promise<Scope & { vertical: string; reach: Exclude<ConnectionReach, 'none'> }> {
   if (!options.proven) throw new ConnectionRelayError(PROVEN_CALLER_REFUSAL, 403);
   const scope = await host.admin.getScopeRecord(actor, input.tenantId, input.scopeId);
   if (!scope?.vertical) throw new ConnectionRelayError('scope has no vertical bound', 404);
-  if (!isPrimaryScope(scope)) throw new ConnectionRelayError(PREVIEW_CONNECTIONS_REFUSAL, 403);
-  return { ...scope, vertical: scope.vertical };
+  const reach = await connectionReachOfScope(host, actor, scope);
+  if (reach === 'none') throw new ConnectionRelayError(PREVIEW_CONNECTIONS_REFUSAL, 403);
+  return { ...scope, vertical: scope.vertical, reach };
 }
 
 /** The scope, its own connection and the provider's binder, or the refusal. All both relays need. */
@@ -128,7 +134,7 @@ async function ownConnection(
   input: { tenantId: Scope['tenantId']; scopeId: Scope['id']; connectionId: Connection['id'] },
   options: ConnectionBindingRelayOptions,
 ): Promise<{ scope: Scope; connection: Connection; binder: ConnectionBinder }> {
-  const scope = await primaryScope(host, actor, input, options);
+  const scope = await effectScope(host, actor, input, options);
   const connection = (
     await host.admin.listConnections(actor, { tenantId: input.tenantId, vertical: scope.vertical, ownerScopeId: input.scopeId })
   ).find((c) => c.id === input.connectionId);
@@ -272,11 +278,11 @@ export async function relayConnectionBindings(
   },
 ): Promise<ConnectionBindingsResult> {
   const input = parsed(connectionBindingsRequest, body, 'connection bindings');
-  const scope = await primaryScope(host, actor, input, options);
+  const scope = await effectScope(host, actor, input, options);
   const withHealth = input.health === true;
   const connections = withHealth
     ? (await host.admin.listConnections(actor, { tenantId: scope.tenantId, vertical: scope.vertical })).filter(
-        (c) => c.ownerScopeId === null || c.ownerScopeId === scope.id,
+        (c) => connectionUsableBy(scope.reach, scope.id, c),
       )
     : await host.admin.listConnections(actor, { tenantId: scope.tenantId, vertical: scope.vertical, ownerScopeId: scope.id });
   const listed = await Promise.all(
@@ -356,13 +362,14 @@ export async function relayConnectionSync(
   options: ConnectionSyncRelayOptions,
 ): Promise<ConnectionSyncResult> {
   const input = parsed(connectionSyncRequest, body, 'connection sync');
-  const scope = await primaryScope(host, actor, input, options);
+  const scope = await effectScope(host, actor, input, options);
   const sync = options.syncScope(input.provider);
   if (!sync) throw new ConnectionRelayError(`'${input.provider}' bindings cannot be polled on request`, 501);
   const live = await host.admin.listConnections(actor, { tenantId: scope.tenantId, vertical: scope.vertical, provider: input.provider });
   const bound: Connection[] = [];
   for (const connection of live) {
-    if (connection.ownerScopeId !== null && connection.ownerScopeId !== scope.id) continue;
+    // #3530 step 6: the tenant's and the scope's own for an install; the scope's own alone for an environment.
+    if (!connectionUsableBy(scope.reach, scope.id, connection)) continue;
     const binder = binderOf(options.landings, connection);
     if (binder && (await binder.list(host, connection)).some((b) => b.scopeId === scope.id)) bound.push(connection);
   }
@@ -462,7 +469,7 @@ export async function relayConnectionCheckout(
   options: ConnectionCheckoutRelayOptions,
 ): Promise<ConnectionCheckoutResult> {
   const input = parsed(connectionCheckoutRequest, body, 'checkout');
-  const scope = await primaryScope(host, actor, input, options);
+  const scope = await effectScope(host, actor, input, options);
   if (scope.status !== 'active') throw new ConnectionRelayError(`scope ${scope.id} is ${scope.status}, not active`, 409);
   const checkout = options.checkout(input.provider);
   if (!checkout) throw new ConnectionRelayError(`'${input.provider}' takes no payments`, 501);
@@ -470,7 +477,8 @@ export async function relayConnectionCheckout(
   const bound: Connection[] = [];
   for (const connection of live) {
     if (connection.status !== 'active') continue;
-    if (connection.ownerScopeId !== null && connection.ownerScopeId !== scope.id) continue;
+    // #3530 step 6: the tenant's and the scope's own for an install; the scope's own alone for an environment.
+    if (!connectionUsableBy(scope.reach, scope.id, connection)) continue;
     const binder = binderOf(options.landings, connection);
     if (binder && (await binder.list(host, connection)).some((b) => b.scopeId === scope.id)) bound.push(connection);
   }

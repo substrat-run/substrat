@@ -70,7 +70,7 @@ import { cliVersion, warnIfDistStale } from './version.js';
 import { pullScope, restoreScope, resolveTenantId, adoptScopeServing, adoptVerticalServing, provisionScope, rebindScopeVertical, bindScopeVersion, scopeStatus } from './scope.js';
 import { printInstalls } from './installs.js';
 import { createPreview, deletePreview, listPreviews, formatPreviewLogin, formatPreviews, parsePreviewCopy, parseTtlHours, type PreviewCopy } from './preview.js';
-import { defineEnvironment, formatEnvironments, listEnvironments, removeEnvironment, serveEnvironment } from './preview.js';
+import { defineEnvironment, formatEnvironments, listEnvironments, removeEnvironment, serveEnvironment, setEnvironmentEffects } from './preview.js';
 import { writeCiWorkflow, detectDefaultBranch, nextStepsMessage } from './init.js';
 import { writeModelView } from './model.js';
 import { CannotRun, changesetCommand } from './changeset.js';
@@ -383,6 +383,10 @@ Usage:
                                               in place: the first serve moves its data there
                                               once, later ones (and 'preview create --tag <name>')
                                               move only the version
+  substrat environment effects <name> own-connections|none [--slug <s>]
+                                              give the environment connections of its own (a
+                                              provider's sandbox, say) or take that back. It never
+                                              uses production's; without its own it is inert
   substrat model view [dir|model.json]        render the entity model as a self-contained
                     [--out <file>]            HTML page — entities, keys, parent edges,
                                               erasable fields flagged — and print its path;
@@ -1489,13 +1493,15 @@ async function cmdEnvironment(): Promise<void> {
     'usage: substrat environment ls [dir] [--slug <slug>]\n' +
     '       substrat environment add <name> [--slug <slug>]\n' +
     '       substrat environment rm <name> [--slug <slug>] [--delete-data]\n' +
-    '       substrat environment serve <name> --version <id> [--slug <slug>]';
+    '       substrat environment serve <name> --version <id> [--slug <slug>]\n' +
+    '       substrat environment effects <name> own-connections|none [--slug <slug>]';
   const isList = sub === 'ls' || sub === 'list';
   const isAdd = sub === 'add' || sub === 'create';
   const isRemove = sub === 'rm' || sub === 'remove' || sub === 'delete';
   const isServe = sub === 'serve';
+  const isEffects = sub === 'effects';
   const name = argv[2] && !argv[2].startsWith('--') ? argv[2] : undefined;
-  if (!isList && !isAdd && !isRemove && !isServe) {
+  if (!isList && !isAdd && !isRemove && !isServe && !isEffects) {
     console.error(usage);
     process.exit(1);
   }
@@ -1516,6 +1522,23 @@ async function cmdEnvironment(): Promise<void> {
   if (isAdd) {
     const r = await defineEnvironment({ controlPlaneUrl, header, slug, name });
     console.log(r.created ? `✓ '${name}' is an environment of ${slug}` : `'${name}' was already an environment of ${slug}`);
+    return;
+  }
+  if (isEffects) {
+    // #3530 step 6: a choice a person makes per environment, never a default.
+    const effects = argv[3];
+    if (effects !== 'own-connections' && effects !== 'none') {
+      console.error(usage);
+      process.exit(1);
+    }
+    const r = await setEnvironmentEffects({ controlPlaneUrl, header, slug, name, effects });
+    console.log(
+      !r.changed
+        ? `'${name}' already had ${effects === 'none' ? 'no connections of its own' : 'connections of its own'}`
+        : effects === 'none'
+          ? `✓ '${name}' causes no outside effects again; its own connections stay, unused`
+          : `✓ '${name}' may make, bind and use connections of its own; it never uses production's`,
+    );
     return;
   }
   if (isServe) {

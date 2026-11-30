@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { assertAllowed, runPlatformSweep, ulid, undeclaredOperations, webCryptoSecretBox, type FetchLike, type ModuleRegistration, type OperationHandler } from '@substrat-run/kernel';
+import { assertAllowed, INERT_SCOPE_REASON, runPlatformSweep, ulid, undeclaredOperations, webCryptoSecretBox, type FetchLike, type ModuleRegistration, type OperationHandler } from '@substrat-run/kernel';
 import {
   connectionId,
   moduleManifest,
@@ -22,6 +22,7 @@ import {
   type PlatformRequestEntry,
   type ScopeId,
   type VerticalConnectorDeclaration,
+  type ConnectionReach,
 } from '@substrat-run/contracts';
 import {
   createControlPlaneApi,
@@ -644,6 +645,49 @@ describe('vertical-defined connectors — the platform side', () => {
 
       expect(calls.map((c) => (c.request as { connection: { id: string } }).connection.id)).toEqual([row.id, ofA, row.id]);
     });
+
+    it("sends an environment's event through its own bound connection alone: never the tenant's, and nothing without its own (#3530 step 6)", async () => {
+      // B stands in for a named environment's scope; the tenant's connection is bound on it too, as
+      // nothing but a planted row could make it, so a fallback to it would be seen.
+      await bind(b);
+      answer = async () => ok({});
+      const kind = `connector:${PROVIDER}`;
+      const handler = verticalConnectorDispatchHandler(deps());
+      const fromB = async (reach: ConnectionReach | undefined, kinds: string[] = [kind]) => {
+        const pending = kinds.map((k) => intent(k, { executorId: PROVIDER, event: event('ok', { scopeId: b }) }));
+        const settled = new Map<string, { status: string; lastError?: string | null }>();
+        await drainScopePlatformRequests(
+          {
+            listPlatformRequests: async () => pending,
+            settlePlatformRequest: async (_t: unknown, _s: unknown, id: string, o: { status: string; lastError?: string | null }) => void settled.set(id, o),
+          } as unknown as Pick<VerticalClient, 'listPlatformRequests' | 'settlePlatformRequest'>,
+          { tenantId: t, scopeId: b, vertical: SLUG, scope: { kind: 'preview', forkedFrom: a }, lifecycle: LIVE, ...(reach ? { reach } : {}) },
+          { 'connector:scrive': async () => ({ status: 'done' }) },
+          { handlerFor: (k) => (k === kind ? handler : undefined), ownConnectionKind: (k) => k === kind },
+        );
+        return pending.map((p) => settled.get(p.id));
+      };
+
+      // No choice made: inert, as every preview.
+      expect(await fromB(undefined)).toEqual([expect.objectContaining({ status: 'failed', lastError: INERT_SCOPE_REASON })]);
+      expect(await fromB('none')).toEqual([expect.objectContaining({ status: 'failed', lastError: INERT_SCOPE_REASON })]);
+      // Given its own but none bound: refused, and the tenant's bound connection is not used.
+      expect(await fromB('own')).toEqual([expect.objectContaining({ status: 'failed', lastError: expect.stringContaining("an environment never uses the tenant's") })]);
+      expect(calls).toEqual([]);
+
+      // Its own, bound on it: the event goes through that connection, and only that one.
+      const ofB = connectionId.parse(ulid());
+      await host.admin.createConnection(staff, { id: ofB, tenantId: t, vertical: SLUG, provider: PROVIDER, label: 'sandbox', secret: { token: 'sandbox' }, ownerScopeId: b });
+      await host.admin.putConnectorState(ofB, verticalConnectorBindingKey(b), { scopeId: b, operation: 'docs/land', permission: LAND, options: {}, declared: {}, boundAt: NOW });
+      expect(await fromB('own')).toEqual([expect.objectContaining({ status: 'done' })]);
+      expect(calls.map((c) => (c.request as { connection: { id: string; secret: unknown } }).connection)).toEqual([expect.objectContaining({ id: ofB, secret: { token: 'sandbox' } })]);
+
+      // Every other kind it raises stays inert, a first-party connector's dispatch included.
+      expect(await fromB('own', ['connector:scrive', 'send-email'])).toEqual([
+        expect.objectContaining({ status: 'failed', lastError: INERT_SCOPE_REASON }),
+        expect.objectContaining({ status: 'failed', lastError: INERT_SCOPE_REASON }),
+      ]);
+    });
   });
 
   it('routes a dotted provider’s inspection to the fallback, the record first, and 501s without either', async () => {
@@ -698,15 +742,16 @@ describe('resolveVerticalConnectorTarget', () => {
       grants: [], events: [], sweeps: true, binds: false, dispatches: false,
     });
   /** v1 (the scope's pin) declares the connector, v2 (served, prod) too, v3 does not. */
-  const reads = (over: { scope?: Record<string, unknown> | null; serving?: { ref: string; versionId: string } | null; prod?: string | null } = {}): VerticalConnectorReads => ({
+  const reads = (over: { scope?: Record<string, unknown> | null; serving?: { ref: string; versionId: string } | null; prod?: string | null; reach?: ConnectionReach } = {}): VerticalConnectorReads => ({
+    reach: async () => over.reach ?? 'none',
     scope: async () => (over.scope === null ? undefined : ({ vertical: SLUG, kind: 'app', forkedFrom: null, verticalVersionId: 'v1', servingRef: null, ...over.scope } as never)),
     serving: async () => (over.serving === undefined ? { ref: 'serving-script', versionId: 'v2' } : over.serving),
     prodVersionId: async () => (over.prod === undefined ? 'v2' : over.prod),
     version: async (_slug, id) => ({ v1: { deploymentRef: 'script-v1', outbound: ['v1.example'] }, v2: { deploymentRef: 'script-v2', outbound: ['v2.example'] }, v3: { deploymentRef: 'script-v3', outbound: null } })[id as 'v1'],
     connectors: async (_slug, id) => (id === 'v3' ? { kind: 'none' } : { kind: 'connectors', rows: [declared('acme.box')] }),
   });
-  const resolve = (r: VerticalConnectorReads, scope: ScopeId | null, provider = 'acme.box') =>
-    resolveVerticalConnectorTarget(r, { tenantId: T, vertical: SLUG, scopeId: scope, provider });
+  const resolve = (r: VerticalConnectorReads, scope: ScopeId | null, provider = 'acme.box', connectionOwner?: string | null) =>
+    resolveVerticalConnectorTarget(r, { tenantId: T, vertical: SLUG, scopeId: scope, provider, ...(connectionOwner !== undefined ? { connectionOwner } : {}) });
   const target = async (r: VerticalConnectorReads, scope: ScopeId | null) => {
     const out = await resolve(r, scope);
     if ('refused' in out) throw new Error(out.refused);
@@ -727,10 +772,26 @@ describe('resolveVerticalConnectorTarget', () => {
 
   it('refuses a preview, a fork, a foreign scope, and a version that does not declare the provider', async () => {
     for (const scope of [{ kind: 'preview' }, { forkedFrom: ulid() }]) {
-      expect(await resolve(reads({ scope }), S)).toEqual({ refused: `scope ${S} is a preview or a fork, and those cause no outbound effects` });
+      expect(await resolve(reads({ scope }), S)).toEqual({ refused: `scope ${S} is a preview or a fork, and those cause no outbound effects but through connections of their own` });
     }
     expect(await resolve(reads({ scope: { vertical: 'other' } }), S)).toMatchObject({ refused: expect.stringContaining('is not an install of') });
     expect(await resolve(reads({ scope: { verticalVersionId: 'v3' } }), S)).toEqual({ refused: `version v3 of '${SLUG}' does not declare the connector 'acme.box'` });
     expect(await resolve(reads(), S, 'acme.other')).toEqual({ refused: `version v1 of '${SLUG}' does not declare the connector 'acme.other'` });
+  });
+
+  it("calls into an environment given connections of its own only through that scope's own connection, never the tenant's (#3530 step 6)", async () => {
+    const env = { kind: 'preview', forkedFrom: ulid() };
+    const refused = { refused: `scope ${S} is a preview or a fork, and those cause no outbound effects but through connections of their own` };
+    // Its own connection, while the directory says it is an environment given its own: resolved.
+    expect(await resolve(reads({ scope: env, reach: 'own' }), S, 'acme.box', S)).toMatchObject({ target: { deploymentRef: 'script-v1', scopeId: S } });
+    // The tenant's connection (production's), another scope's, or no word on the connection: refused.
+    for (const owner of [null, scopeId.parse(ulid()), undefined]) {
+      expect(await resolve(reads({ scope: env, reach: 'own' }), S, 'acme.box', owner)).toEqual(refused);
+    }
+    // Its own connection, once the choice is taken back or for any other preview: refused.
+    expect(await resolve(reads({ scope: env, reach: 'none' }), S, 'acme.box', S)).toEqual(refused);
+    // An install is unchanged: the tenant's connection and its own both resolve, with no reach read.
+    const installReads = { ...reads(), reach: async (): Promise<ConnectionReach> => { throw new Error('an install reads no reach'); } };
+    expect(await resolve(installReads, S, 'acme.box', null)).toMatchObject({ target: { scopeId: S } });
   });
 });

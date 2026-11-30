@@ -489,6 +489,27 @@ export async function serveEnvironment(opts: {
   );
 }
 
+/**
+ * Give the environment connections of its own, or take that back (#3530 step 6). With
+ * `own-connections` its scope may make, bind and use connections it owns, never the tenant's; with
+ * `none` it is inert again, as every preview is.
+ */
+export async function setEnvironmentEffects(opts: {
+  controlPlaneUrl: string;
+  header: Record<string, string>;
+  slug: string;
+  name: string;
+  effects: 'none' | 'own-connections';
+}): Promise<{ name: string; effects: string; changed: boolean; before: string }> {
+  return request<{ name: string; effects: string; changed: boolean; before: string }>(
+    'environment effects failed',
+    previewPlane(opts),
+    `/verticals/${encodeURIComponent(opts.slug)}/environments/${encodeURIComponent(opts.name)}/effects`,
+    { method: 'PUT', body: JSON.stringify({ effects: opts.effects }) },
+    { retry: 'idempotent' },
+  );
+}
+
 /** Render environments as an aligned table (the `substrat environment ls` output). Production first. */
 export function formatEnvironments(rows: AppEnvironmentView[]): string {
   const width = Math.max(...rows.map((r) => r.name.length), 4);
@@ -500,7 +521,7 @@ export function formatEnvironments(rows: AppEnvironmentView[]): string {
           ? `production · ${r.scopeIds.length} install${r.scopeIds.length === 1 ? '' : 's'}`
           : r.scopeIds.length === 0
             ? '(its preview is being replaced)'
-            : `${r.hostname ?? '(no url)'}  ${r.versionId ?? '?'}${r.serving ? '  own script' : ''}`,
+            : `${r.hostname ?? '(no url)'}  ${r.versionId ?? '?'}${r.serving ? '  own script' : ''}${r.effects === 'own-connections' ? '  own connections' : ''}`,
       ].join('  '),
     )
     .join('\n');

@@ -1083,15 +1083,19 @@ export {
   switchPeer,
 } from './peer.js';
 export {
+  APP_ENVIRONMENT_EFFECTS_COLUMNS,
   APP_ENVIRONMENT_SERVING_COLUMNS,
   APP_ENVIRONMENTS_DDL,
   claimEnvironmentServeIn,
+  connectionReachIn,
+  connectionUsableBy,
   defineEnvironmentIn,
   ENVIRONMENT_SCRIPT_JOIN_SQL,
   environmentsOf,
   previewScopeSlug,
   releaseEnvironmentServeIn,
   removeEnvironmentIn,
+  setEnvironmentEffectsIn,
   setEnvironmentServingIn,
   type DefineEnvironmentInput,
 } from './app-environments.js';
