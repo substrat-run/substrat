@@ -5,16 +5,13 @@ import {
   MAIL_IN_MAX_MESSAGES_PER_HOUR,
   MAIL_IN_MAX_MESSAGE_BYTES,
   MAIL_IN_MAX_TEXT_CHARS,
-  MAIL_IN_PROVIDER,
   instant,
   mailInChange,
   mailInMessageAnswer,
-  scopeId as scopeIdSchema,
-  type Connection,
   type ConnectionId,
-  type PlatformActorId,
 } from '@substrat-run/contracts';
-import { bytesStream, connectorUploadBody, ulid, type ByteBody, type ScopeAttachments, type ScopeHost } from '@substrat-run/kernel';
+import { bytesStream, connectorUploadBody, ulid, type ByteBody } from '@substrat-run/kernel';
+import type { MailInConnection, MailInRecipients, MailInState } from './connection.js';
 import {
   MESSAGE_PREFIX,
   QUOTA_KEY,
@@ -148,7 +145,6 @@ const CHARGE_TAG_CHARS = 16;
 const QUOTA_TRIES = 8;
 
 export interface MailInInboundDeps {
-  actor: PlatformActorId;
   store: MailInStore;
   /** The receiving domain. Absent ⇒ every message is refused as an unknown address. */
   domain: string | undefined;
@@ -183,20 +179,22 @@ async function sha256Hex(bytes: Uint8Array): Promise<string> {
   return out;
 }
 
-/** The live address a recipient names, with its connection — or null for anything else. */
+/**
+ * The live address a recipient names, with its connection — or null for anything else. The tag is
+ * held to the shape the platform mints before the platform is asked for its connection.
+ */
 export async function resolveRecipient(
-  host: ScopeHost,
-  deps: Pick<MailInInboundDeps, 'actor' | 'domain'>,
+  recipients: MailInRecipients,
+  deps: Pick<MailInInboundDeps, 'domain'>,
   to: string,
-): Promise<{ connection: Connection; binding: MailInBinding } | null> {
+): Promise<{ address: MailInConnection; binding: MailInBinding } | null> {
   if (!deps.domain) return null;
   const local = localPartOf(to, deps.domain);
   if (!local) return null;
-  const rows = await host.admin.listConnections(deps.actor, { provider: MAIL_IN_PROVIDER, externalAccountRef: local });
-  const connection = rows.find((r) => !r.revokedAt);
-  if (!connection) return null;
-  const binding = await readBinding(host, connection.id);
-  return binding ? { connection, binding } : null;
+  const address = await recipients(local);
+  if (!address) return null;
+  const binding = await readBinding(address.state);
+  return binding ? { address, binding } : null;
 }
 
 /** Whether the allowlist admits this sender, proven. An empty allowlist admits everyone Cloudflare let through. */
@@ -224,7 +222,7 @@ export function senderAdmitted(binding: Pick<MailInBinding, 'allowlist'>, verdic
  * sender retries, rather than guessing.
  */
 async function takeQuota(
-  host: ScopeHost,
+  state: MailInState,
   connectionId: ConnectionId,
   messageId: string,
   bytes: number,
@@ -234,7 +232,7 @@ async function takeQuota(
   const iso = now.toISOString();
   const tag = messageId.slice(0, CHARGE_TAG_CHARS);
   for (let i = 0; i < QUOTA_TRIES; i += 1) {
-    const held = await host.admin.getConnectorState(connectionId, QUOTA_KEY);
+    const held = await state.get(QUOTA_KEY);
     const q = held && typeof held === 'object' ? (held as Partial<MailInQuota>) : {};
     // ISO prefixes order as the instants do.
     const hour = q.hour && q.hour > iso.slice(0, 13) ? q.hour : iso.slice(0, 13);
@@ -246,7 +244,7 @@ async function takeQuota(
     if (messages + 1 > limits.messagesPerHour) return 'rate-limited';
     if (used + bytes > limits.bytesPerDay) return 'over-daily-volume';
     const next: MailInQuota = { hour, messages: messages + 1, day, bytes: used + bytes, charged: [...charged, tag] };
-    if (await host.admin.swapConnectorState(connectionId, QUOTA_KEY, held, next)) return 'ok';
+    if (await state.swap(QUOTA_KEY, held, next)) return 'ok';
   }
   throw new Error(`mail-in: the quota of ${connectionId} was contended on every try`);
 }
@@ -254,14 +252,20 @@ async function takeQuota(
 const objectKeyOf = (binding: MailInBinding, connectionId: ConnectionId, messageId: string) =>
   `mail-in/${binding.tenantId}/${connectionId}/${messageId}.eml`;
 
-/** The SMTP-time half: refuse, or make the message durable and pending. Never delivers. */
-export async function acceptInboundMail(host: ScopeHost, deps: MailInInboundDeps, message: InboundMessage): Promise<AcceptOutcome> {
-  const found = await resolveRecipient(host, deps, message.to);
+/**
+ * The SMTP-time half: refuse, or make the message durable and pending. Never delivers. The platform
+ * answers which address connection a recipient names (`recipients`); everything after is that one
+ * connection's.
+ */
+export async function acceptInboundMail(recipients: MailInRecipients, deps: MailInInboundDeps, message: InboundMessage): Promise<AcceptOutcome> {
+  const found = await resolveRecipient(recipients, deps, message.to);
   if (!found) return { accepted: false, smtp: SMTP_REFUSALS.unknown, reason: 'unknown-address' };
-  const { connection, binding } = found;
+  const { address, binding } = found;
+  const { state } = address;
+  const connection = { id: address.connectionId };
   const refuse = async (smtp: string, reason: string): Promise<AcceptOutcome> => {
     const at = instant.parse(nowOf(deps).toISOString());
-    await bumpStats(host, connection.id, (s) => ({ ...s, rejected: s.rejected + 1, lastRejectedAt: at, lastRejectReason: reason }));
+    await bumpStats(state, (s) => ({ ...s, rejected: s.rejected + 1, lastRejectedAt: at, lastRejectReason: reason }));
     return { accepted: false, smtp, reason, connectionId: connection.id };
   };
   if (message.rawSize > MAIL_IN_MAX_MESSAGE_BYTES) return refuse(SMTP_REFUSALS.tooLarge, 'too-large');
@@ -279,9 +283,9 @@ export async function acceptInboundMail(host: ScopeHost, deps: MailInInboundDeps
   const messageId = await sha256Hex(headerMessageId ? new TextEncoder().encode(headerMessageId) : raw);
   const key = `${MESSAGE_PREFIX}${messageId}`;
   const duplicate = { accepted: true, connectionId: connection.id, messageId, duplicate: true } as const;
-  if (await host.admin.getConnectorState(connection.id, key)) return duplicate;
+  if (await state.get(key)) return duplicate;
   const limits = { ...DEFAULT_MAIL_IN_LIMITS, ...deps.limits };
-  const quota = await takeQuota(host, connection.id, messageId, raw.byteLength, limits, nowOf(deps));
+  const quota = await takeQuota(state, connection.id, messageId, raw.byteLength, limits, nowOf(deps));
   if (quota !== 'ok') return refuse(SMTP_REFUSALS.overLimit, quota);
   const objectKey = objectKeyOf(binding, connection.id, messageId);
   // The bytes first: a state row that names an object that never landed would be a pending
@@ -299,8 +303,8 @@ export async function acceptInboundMail(host: ScopeHost, deps: MailInInboundDeps
     landed: {},
   };
   // Only if still absent: two copies accepted together both store the same object, and count once.
-  if (!(await host.admin.swapConnectorState(connection.id, key, undefined, entry))) return duplicate;
-  await bumpStats(host, connection.id, (s) => ({ ...s, received: s.received + 1, lastReceivedAt: at }));
+  if (!(await state.swap(key, undefined, entry))) return duplicate;
+  await bumpStats(state, (s) => ({ ...s, received: s.received + 1, lastReceivedAt: at }));
   return { accepted: true, connectionId: connection.id, messageId, duplicate: false };
 }
 
@@ -336,16 +340,12 @@ const isoOrNull = (date: string | undefined): string | null => {
 };
 
 /** Deliver one accepted message. Writes its progress after every step; never throws for the delivery's own failure. */
-export async function deliverInboundMail(
-  host: ScopeHost,
-  deps: MailInInboundDeps,
-  connectionId: ConnectionId,
-  messageId: string,
-): Promise<DeliveryOutcome> {
+export async function deliverInboundMail(address: MailInConnection, deps: MailInInboundDeps, messageId: string): Promise<DeliveryOutcome> {
+  const { connectionId, state } = address;
   const key = `${MESSAGE_PREFIX}${messageId}`;
-  const stored = (await host.admin.getConnectorState(connectionId, key)) as MailInMessageEntry | undefined;
+  const stored = (await state.get(key)) as MailInMessageEntry | undefined;
   if (!stored || stored.status !== 'pending') return { status: 'skipped', why: stored ? stored.status : 'unknown message' };
-  const binding = await readBinding(host, connectionId);
+  const binding = await readBinding(state);
   if (!binding) return { status: 'skipped', why: 'the address has no binding' };
   const now = nowOf(deps).getTime();
   if (isClaimed(stored, now)) return { status: 'skipped', why: 'another delivery holds it' };
@@ -355,7 +355,7 @@ export async function deliverInboundMail(
   let held: unknown = stored;
   const save = async () => {
     const next: unknown = JSON.parse(JSON.stringify(entry));
-    if (!(await host.admin.swapConnectorState(connectionId, key, held, next))) throw new ClaimLost('another delivery took the message over');
+    if (!(await state.swap(key, held, next))) throw new ClaimLost('another delivery took the message over');
     held = next;
   };
   /** A save that must not throw: false when another delivery has the message. */
@@ -366,8 +366,8 @@ export async function deliverInboundMail(
     entry.lastError = error;
     delete entry.claim;
     if (!(await saved())) return taken;
-    await host.admin.recordConnectionUse(connectionId, { ok: false, error }).catch(() => undefined);
-    await bumpStats(host, connectionId, (s) => ({ ...s, deadLettered: s.deadLettered + 1 }));
+    await address.recordUse({ ok: false, error }).catch(() => undefined);
+    await bumpStats(state, (s) => ({ ...s, deadLettered: s.deadLettered + 1 }));
     return { status: 'dead-lettered', attempts: entry.attempts, error };
   };
   // Only a killed run leaves a pending message out of attempts: every other failure dead-letters it.
@@ -381,8 +381,7 @@ export async function deliverInboundMail(
     const email = await PostalMime.parse(raw, { attachmentEncoding: 'arraybuffer' });
     const fields = headerFields(raw) ?? [];
     const verdict = authVerdict(fields, deps.authservId);
-    const scopeRef = scopeIdSchema.parse(binding.scopeId);
-    const scope = await host.getConnectorScope(connectionId, scopeRef);
+    const scope = await address.scope(binding.scopeId);
     const files = email.attachments;
     if (!entry.invoked) {
       const text = email.text ?? null;
@@ -423,12 +422,12 @@ export async function deliverInboundMail(
     }
     const entity = entry.invoked.entity;
     if (entity) {
-      let attachments: ScopeAttachments | undefined;
+      let attachments: Awaited<ReturnType<MailInConnection['attachments']>> | undefined;
       // Two steps, each saved: the bytes are stored once, and a failed invoke retries the invoke.
       const uploadOnce = async (slot: string, filename: string, contentType: string, body: () => ByteBody): Promise<MailInUploaded> => {
         const done = uploads[slot];
         if (done) return done;
-        attachments ??= await host.getConnectorAttachments(connectionId, scopeRef);
+        attachments ??= await address.attachments(binding.scopeId);
         const record = await attachments.upload({ entity, filename, contentType, visibility: 'internal', body: body() });
         const uploaded = { id: record.id, filename: record.filename, contentType: record.contentType, size: record.size, sha256: record.sha256 };
         uploads[slot] = uploaded;
@@ -466,8 +465,8 @@ export async function deliverInboundMail(
     await save();
     // The bytes now live in the scope, as the vertical chose to keep them; the platform keeps none.
     await deps.store.delete(entry.objectKey);
-    await bumpStats(host, connectionId, (s) => ({ ...s, delivered: s.delivered + 1 }));
-    await host.admin.recordConnectionUse(connectionId, { ok: true }).catch(() => undefined);
+    await bumpStats(state, (s) => ({ ...s, delivered: s.delivered + 1 }));
+    await address.recordUse({ ok: true }).catch(() => undefined);
     return { status: 'delivered', attachments: Object.keys(entry.landed).filter((slot) => slot !== RAW_SLOT).length };
   } catch (err) {
     if (err instanceof ClaimLost) return taken;
@@ -478,7 +477,7 @@ export async function deliverInboundMail(
     const wait = Math.min(60_000 * 2 ** entry.attempts, MAX_BACKOFF_MS);
     entry.nextAttemptAt = instant.parse(new Date(nowOf(deps).getTime() + wait).toISOString());
     if (!(await saved())) return taken;
-    await host.admin.recordConnectionUse(connectionId, { ok: false, error }).catch(() => undefined);
+    await address.recordUse({ ok: false, error }).catch(() => undefined);
     return { status: 'retrying', attempts: entry.attempts, error, nextAttemptAt: entry.nextAttemptAt };
   }
 }
@@ -496,20 +495,16 @@ export interface MailInSweepResult {
  * One address's pass: deliver what is due, oldest first, at most {@link SWEEP_BATCH}; and forget the
  * dedupe records of messages delivered more than {@link DEDUPE_RETENTION_MS} ago.
  */
-export async function sweepMailIn(
-  host: ScopeHost,
-  deps: MailInInboundDeps,
-  connectionId: ConnectionId,
-  opts: { batch?: number } = {},
-): Promise<MailInSweepResult> {
-  const binding = await readBinding(host, connectionId);
+export async function sweepMailIn(address: MailInConnection, deps: MailInInboundDeps, opts: { batch?: number } = {}): Promise<MailInSweepResult> {
+  const { state } = address;
+  const binding = await readBinding(state);
   const result: MailInSweepResult = { found: binding ? 1 : 0, delivered: 0, retrying: 0, deadLettered: 0, failed: [] };
   if (!binding) return result;
   const now = nowOf(deps).getTime();
-  const entries = await messageEntries(host, connectionId);
+  const entries = await messageEntries(state);
   for (const { key, entry } of entries) {
     if (entry.status === 'delivered' && entry.deliveredAt && now - Date.parse(entry.deliveredAt) > DEDUPE_RETENTION_MS) {
-      await host.admin.putConnectorState(connectionId, key, null);
+      await state.put(key, null);
     }
   }
   const due = entries
@@ -517,7 +512,7 @@ export async function sweepMailIn(
     .sort((a, b) => a.entry.receivedAt.localeCompare(b.entry.receivedAt))
     .slice(0, opts.batch ?? SWEEP_BATCH);
   for (const { key } of due) {
-    const outcome = await deliverInboundMail(host, deps, connectionId, key.slice(MESSAGE_PREFIX.length));
+    const outcome = await deliverInboundMail(address, deps, key.slice(MESSAGE_PREFIX.length));
     if (outcome.status === 'delivered') result.delivered += 1;
     if (outcome.status === 'retrying') result.retrying += 1;
     if (outcome.status === 'dead-lettered') {

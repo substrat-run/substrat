@@ -20,6 +20,7 @@ import {
 import { assertAllowed, ulid, webCryptoSecretBox, type OperationHandler } from '@substrat-run/kernel';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { testOperations } from '@substrat-run/contract-tests';
+import { mintedConnectionBook, mintedConnectionDoor, mintedConnectionsByAccount } from '@substrat-run/control-plane-api';
 import {
   BINDING_KEY,
   DEFAULT_MAIL_IN_LIMITS,
@@ -190,9 +191,13 @@ async function world(opts: { landing?: MailInLanding | null; failTimes?: number;
     landingOf: async () => landing,
     now: () => clock.now,
   };
-  const request = (allowlist?: string[]) => requestMailInAddress(host, deps, { tenantId: t, scopeId: s, createdBy: reader, ...(allowlist ? { allowlist } : {}) });
+  // The connector is handed what the control plane hands it (#3377): the platform's own doors.
+  const book = (tenant = t) => mintedConnectionBook(host, actor, tenant, MAIL_IN_PROVIDER);
+  const door = (id: string) => mintedConnectionDoor(host, id);
+  const recipients = mintedConnectionsByAccount(host, actor, MAIL_IN_PROVIDER);
+  const request = (allowlist?: string[]) => requestMailInAddress(book(), deps, { scopeId: s, createdBy: reader, ...(allowlist ? { allowlist } : {}) });
   const send = (to: string, raw: Uint8Array, envelopeFrom = 'billing@supplier.example') =>
-    acceptInboundMail(host, deps, { to, envelopeFrom, rawSize: raw.byteLength, raw: async () => raw });
+    acceptInboundMail(recipients, deps, { to, envelopeFrom, rawSize: raw.byteLength, raw: async () => raw });
   const advance = (ms: number) => {
     clock.now = new Date(clock.now.getTime() + ms);
   };
@@ -200,7 +205,7 @@ async function world(opts: { landing?: MailInLanding | null; failTimes?: number;
   const live = async () => (await host.admin.listConnections(actor, { tenantId: t, provider: MAIL_IN_PROVIDER })).filter((c) => !c.revokedAt);
   /** A second live address on the scope, as two requests racing to mint leave one before they settle. */
   const duplicate = async (of: { connectionId: string }) => {
-    const binding = (await readBinding(host, of.connectionId as never))!;
+    const binding = (await readBinding(door(of.connectionId).state))!;
     const local = mintLocalPart('docs');
     const id = connectionId.parse(ulid());
     const address = addressOf(local, DOMAIN);
@@ -209,7 +214,7 @@ async function world(opts: { landing?: MailInLanding | null; failTimes?: number;
     await host.admin.putConnectorState(id, BINDING_KEY, { ...binding, address });
     return address;
   };
-  return { host, deps, actor, t, s, reader, store, landed, fail, during, request, send, advance, files, live, duplicate };
+  return { host, deps, actor, t, s, reader, store, landed, fail, during, book, door, recipients, request, send, advance, files, live, duplicate };
 }
 
 describe('the address', () => {
@@ -231,15 +236,15 @@ describe('the address', () => {
 
   it('stands as the settings screen reads it: the address, the declared landing, whether mail is received', async () => {
     const w = await world();
-    const standing = () => mailInStandingOf(w.host, w.deps, w.t, w.s);
+    const standing = () => mailInStandingOf(w.book(w.t), w.deps, w.s);
     expect(await standing()).toEqual({ address: null, landing: LANDING, receiving: true });
     const a = await w.request();
     expect(await standing()).toMatchObject({ address: { address: a.address }, landing: LANDING, receiving: true });
-    expect(await mailInStandingOf(w.host, { ...w.deps, domain: undefined }, w.t, w.s)).toMatchObject({ receiving: false });
+    expect(await mailInStandingOf(w.book(w.t), { ...w.deps, domain: undefined }, w.s)).toMatchObject({ receiving: false });
     // Not this tenant's scope, or none at all: the same 404.
-    await expect(mailInStandingOf(w.host, w.deps, tenantId.parse(ulid()), w.s)).rejects.toMatchObject({ status: 404 });
-    await expect(mailInStandingOf(w.host, w.deps, w.t, scopeId.parse(ulid()))).rejects.toMatchObject({ status: 404 });
-    expect(await mailInStandingOf(w.host, { ...w.deps, landingOf: async () => null }, w.t, w.s)).toMatchObject({ landing: null });
+    await expect(mailInStandingOf(w.book(tenantId.parse(ulid())), w.deps, w.s)).rejects.toMatchObject({ status: 404 });
+    await expect(mailInStandingOf(w.book(w.t), w.deps, scopeId.parse(ulid()))).rejects.toMatchObject({ status: 404 });
+    expect(await mailInStandingOf(w.book(w.t), { ...w.deps, landingOf: async () => null }, w.s)).toMatchObject({ landing: null });
   });
 
   it('is one address when two requests race to mint, and both answer it', async () => {
@@ -252,7 +257,7 @@ describe('the address', () => {
   it('is refused for a vertical that declares no mail-in landing, and on a deployment with no domain', async () => {
     const w = await world({ landing: null });
     await expect(w.request()).rejects.toMatchObject({ status: 409, message: expect.stringMatching(/declares no mail-in landing/) });
-    await expect(requestMailInAddress(w.host, { ...w.deps, domain: undefined }, { tenantId: w.t, scopeId: w.s, createdBy: w.reader })).rejects.toBeInstanceOf(MailInError);
+    await expect(requestMailInAddress(w.book(), { ...w.deps, domain: undefined }, { scopeId: w.s, createdBy: w.reader })).rejects.toBeInstanceOf(MailInError);
   });
 
   it('rotates: the old address is refused, the new one delivers, and mail in flight moves with it', async () => {
@@ -261,18 +266,18 @@ describe('the address', () => {
     expect((await w.send(old.address, mail({ to: old.address }))).accepted).toBe(true);
     const oldConn = (await w.send(old.address, mail({ to: old.address }))) as { connectionId: string };
     // Fails once, so it is still pending when the address rotates.
-    await sweepMailIn(w.host, w.deps, oldConn.connectionId as never);
+    await sweepMailIn(w.door(oldConn.connectionId as never), w.deps);
 
-    const next = await rotateMailInAddress(w.host, w.deps, { tenantId: w.t, scopeId: w.s, createdBy: w.reader });
+    const next = await rotateMailInAddress(w.book(), w.deps, { scopeId: w.s, createdBy: w.reader });
     expect(next.address).not.toBe(old.address);
     expect(next.allowlist).toEqual(['@supplier.example']);
     expect(next.stats.pending).toBe(1);
     expect(await w.send(old.address, mail({ to: old.address, messageId: '<other@supplier.example>' }))).toMatchObject({ accepted: false, smtp: SMTP_REFUSALS.unknown });
 
     w.advance(60 * 60 * 1000);
-    expect(await sweepMailIn(w.host, w.deps, next.connectionId)).toMatchObject({ delivered: 1 });
+    expect(await sweepMailIn(w.door(next.connectionId), w.deps)).toMatchObject({ delivered: 1 });
     expect(w.landed.filter((c) => c.change === 'message')).toHaveLength(1);
-    expect((await mailInAddressOf(w.host, w.actor, w.t, w.s))!.address).toBe(next.address);
+    expect((await mailInAddressOf(w.book(), w.s))!.address).toBe(next.address);
   });
 
   it('rotates and revokes every live address the scope holds, not only the first', async () => {
@@ -281,7 +286,7 @@ describe('the address', () => {
     const extra = await w.duplicate(a);
     expect(await w.send(extra, mail({ to: extra }))).toMatchObject({ accepted: true });
 
-    const next = await rotateMailInAddress(w.host, w.deps, { tenantId: w.t, scopeId: w.s, createdBy: w.reader });
+    const next = await rotateMailInAddress(w.book(), w.deps, { scopeId: w.s, createdBy: w.reader });
     expect((await w.live()).map((c) => c.id)).toEqual([next.connectionId]);
     expect(next.stats.pending).toBe(1);
     for (const old of [a.address, extra]) {
@@ -289,7 +294,7 @@ describe('the address', () => {
     }
 
     const again = await w.duplicate(next);
-    expect(await revokeMailInAddress(w.host, w.deps, { tenantId: w.t, scopeId: w.s })).toBe(true);
+    expect(await revokeMailInAddress(w.book(), w.deps, { scopeId: w.s })).toBe(true);
     expect(await w.live()).toHaveLength(0);
     expect(await w.send(again, mail({ to: again, messageId: '<after-revoke@supplier.example>' }))).toMatchObject({ accepted: false, smtp: SMTP_REFUSALS.unknown });
   });
@@ -299,11 +304,11 @@ describe('the address', () => {
     const a = await w.request();
     await w.send(a.address, mail({ to: a.address }));
     expect(w.store.keys()).toHaveLength(1);
-    expect(await revokeMailInAddress(w.host, w.deps, { tenantId: w.t, scopeId: w.s })).toBe(true);
+    expect(await revokeMailInAddress(w.book(), w.deps, { scopeId: w.s })).toBe(true);
     expect(w.store.keys()).toHaveLength(0);
-    expect(await mailInAddressOf(w.host, w.actor, w.t, w.s)).toBeNull();
+    expect(await mailInAddressOf(w.book(), w.s)).toBeNull();
     expect(await w.send(a.address, mail({ to: a.address, messageId: '<later@supplier.example>' }))).toMatchObject({ accepted: false, smtp: SMTP_REFUSALS.unknown });
-    expect(await revokeMailInAddress(w.host, w.deps, { tenantId: w.t, scopeId: w.s })).toBe(false);
+    expect(await revokeMailInAddress(w.book(), w.deps, { scopeId: w.s })).toBe(false);
   });
 });
 
@@ -312,7 +317,7 @@ describe('accepting at SMTP time', () => {
     const w = await world();
     await w.request();
     const raw = mail({});
-    const a = await mailInAddressOf(w.host, w.actor, w.t, w.s);
+    const a = await mailInAddressOf(w.book(), w.s);
     const tag = a!.address.slice('mail+'.length, a!.address.indexOf('@'));
     for (const to of [
       'mail+docs-aaaaaaaaaaaaaaaa@in.example.test',
@@ -341,7 +346,7 @@ describe('accepting at SMTP time', () => {
     const w = await world();
     const a = await w.request();
     let read = false;
-    const outcome = await acceptInboundMail(w.host, w.deps, {
+    const outcome = await acceptInboundMail(w.recipients, w.deps, {
       to: a.address,
       envelopeFrom: 'x@supplier.example',
       rawSize: MAIL_IN_MAX_MESSAGE_BYTES + 1,
@@ -352,7 +357,7 @@ describe('accepting at SMTP time', () => {
     });
     expect(outcome).toMatchObject({ accepted: false, smtp: SMTP_REFUSALS.tooLarge });
     expect(read).toBe(false);
-    expect((await mailInAddressOf(w.host, w.actor, w.t, w.s))!.stats).toMatchObject({ rejected: 1, lastRejectReason: 'too-large' });
+    expect((await mailInAddressOf(w.book(), w.s))!.stats).toMatchObject({ rejected: 1, lastRejectReason: 'too-large' });
   });
 
   it('holds an allowlist to proven senders: a miss, an unproven From and a forged stamp are all refused', async () => {
@@ -401,8 +406,8 @@ describe('accepting at SMTP time', () => {
     expect(first).toMatchObject({ accepted: true, duplicate: false });
     expect(again).toMatchObject({ accepted: true, duplicate: true });
     expect(w.store.keys()).toHaveLength(1);
-    await sweepMailIn(w.host, w.deps, a.connectionId);
-    await sweepMailIn(w.host, w.deps, a.connectionId);
+    await sweepMailIn(w.door(a.connectionId), w.deps);
+    await sweepMailIn(w.door(a.connectionId), w.deps);
     expect(w.landed.filter((c) => c.change === 'message')).toHaveLength(1);
     // A message with no Message-ID dedupes on its bytes.
     const bare = mail({ to: a.address, messageId: null });
@@ -413,7 +418,7 @@ describe('accepting at SMTP time', () => {
   describe('abuse limits', () => {
     type World = Awaited<ReturnType<typeof world>>;
     const offer = (host: World['host'], deps: World['deps'], limits: Partial<MailInLimits>, to: string, raw: Uint8Array) =>
-      acceptInboundMail(host, { ...deps, limits }, { to, envelopeFrom: 'billing@supplier.example', rawSize: raw.byteLength, raw: async () => raw });
+      acceptInboundMail(mintedConnectionsByAccount(host, deps.actor, MAIL_IN_PROVIDER), { ...deps, limits }, { to, envelopeFrom: 'billing@supplier.example', rawSize: raw.byteLength, raw: async () => raw });
     const sendWith = (w: World, limits: Partial<MailInLimits>, to: string, raw: Uint8Array) => offer(w.host, w.deps, limits, to, raw);
     /**
      * The scope host, except that the first read of `key` runs `during` before it answers: another
@@ -459,7 +464,7 @@ describe('accepting at SMTP time', () => {
       expect(await offer(host, w.deps, limits, a.address, nth(3))).toMatchObject({ accepted: false, smtp: SMTP_REFUSALS.overLimit, reason: 'rate-limited' });
       // The refused message was not stored, and is counted as a refusal.
       expect(w.store.keys()).toHaveLength(2);
-      expect((await mailInAddressOf(w.host, w.actor, w.t, w.s))!.stats).toMatchObject({ received: 2, rejected: 1, lastRejectReason: 'rate-limited' });
+      expect((await mailInAddressOf(w.book(), w.s))!.stats).toMatchObject({ received: 2, rejected: 1, lastRejectReason: 'rate-limited' });
 
       w.advance(60 * 60 * 1000);
       expect(await sendWith(w, limits, a.address, nth(4))).toMatchObject({ accepted: true });
@@ -520,7 +525,7 @@ describe('accepting at SMTP time', () => {
         smtp: SMTP_REFUSALS.overLimit,
         reason: 'over-daily-volume',
       });
-      expect((await mailInAddressOf(w.host, w.actor, w.t, w.s))!.stats).toMatchObject({ rejected: 2 });
+      expect((await mailInAddressOf(w.book(), w.s))!.stats).toMatchObject({ rejected: 2 });
       w.advance(24 * 60 * 60 * 1000);
       expect(await sendWith(w, limits, a.address, over(4))).toMatchObject({ accepted: true });
     });
@@ -533,7 +538,7 @@ describe('delivery', () => {
     const a = await w.request();
     const accepted = await w.send(a.address, mail({ to: a.address, attachment: { filename: 'invoice-1042.pdf', contentType: 'application/pdf', bytes: PDF } }));
     if (!accepted.accepted) throw new Error('refused');
-    expect(await deliverInboundMail(w.host, w.deps, accepted.connectionId, accepted.messageId)).toEqual({ status: 'delivered', attachments: 1 });
+    expect(await deliverInboundMail(w.door(accepted.connectionId), w.deps, accepted.messageId)).toEqual({ status: 'delivered', attachments: 1 });
 
     const [message, attachment] = w.landed;
     expect(message).toMatchObject({
@@ -558,10 +563,10 @@ describe('delivery', () => {
 
     // The platform keeps no bytes once the scope has them, and no sender on the dedupe record.
     expect(w.store.keys()).toHaveLength(0);
-    const [entry] = await messageEntries(w.host, accepted.connectionId);
+    const [entry] = await messageEntries(w.door(accepted.connectionId).state);
     expect(entry!.entry).toMatchObject({ status: 'delivered' });
     expect(entry!.entry.envelopeFrom).toBeUndefined();
-    expect((await probeMailInConnection(w.host, { id: accepted.connectionId })).ok).toBe(true);
+    expect((await probeMailInConnection(w.door(accepted.connectionId).state)).ok).toBe(true);
   });
 
   it('retries a failed delivery with backoff, and dead-letters it after the last attempt', async () => {
@@ -569,21 +574,21 @@ describe('delivery', () => {
     const a = await w.request();
     const accepted = await w.send(a.address, mail({ to: a.address }));
     if (!accepted.accepted) throw new Error('refused');
-    const first = await deliverInboundMail(w.host, w.deps, accepted.connectionId, accepted.messageId);
+    const first = await deliverInboundMail(w.door(accepted.connectionId), w.deps, accepted.messageId);
     expect(first).toMatchObject({ status: 'retrying', attempts: 1 });
     // Not due yet: the sweep leaves it.
-    expect(await sweepMailIn(w.host, w.deps, a.connectionId)).toMatchObject({ delivered: 0, retrying: 0 });
+    expect(await sweepMailIn(w.door(a.connectionId), w.deps)).toMatchObject({ delivered: 0, retrying: 0 });
     let last;
     for (let i = 1; i < MAX_DELIVERY_ATTEMPTS; i++) {
       w.advance(7 * 60 * 60 * 1000);
-      last = await sweepMailIn(w.host, w.deps, a.connectionId);
+      last = await sweepMailIn(w.door(a.connectionId), w.deps);
     }
     expect(last).toMatchObject({ deadLettered: 1, failed: [{ scopeId: w.s }] });
     // Kept for an operator, and no longer retried.
     expect(w.store.keys()).toHaveLength(1);
     w.advance(7 * 60 * 60 * 1000);
-    expect(await sweepMailIn(w.host, w.deps, a.connectionId)).toMatchObject({ retrying: 0, deadLettered: 0 });
-    expect((await mailInAddressOf(w.host, w.actor, w.t, w.s))!.stats).toMatchObject({ deadLettered: 1, pending: 0 });
+    expect(await sweepMailIn(w.door(a.connectionId), w.deps)).toMatchObject({ retrying: 0, deadLettered: 0 });
+    expect((await mailInAddressOf(w.book(), w.s))!.stats).toMatchObject({ deadLettered: 1, pending: 0 });
   });
 
   it('lands once when two deliveries reach the same message together', async () => {
@@ -604,8 +609,8 @@ describe('delivery', () => {
       if (n === 1) await first;
       return value;
     };
-    first = deliverInboundMail(w.host, w.deps, accepted.connectionId, accepted.messageId);
-    const outcomes = await Promise.all([first, deliverInboundMail(w.host, w.deps, accepted.connectionId, accepted.messageId)]);
+    first = deliverInboundMail(w.door(accepted.connectionId), w.deps, accepted.messageId);
+    const outcomes = await Promise.all([first, deliverInboundMail(w.door(accepted.connectionId), w.deps, accepted.messageId)]);
     expect(outcomes.map((o) => o.status).sort()).toEqual(['delivered', 'skipped']);
     expect(w.landed.map((c) => c.change)).toEqual(['message', 'attachment']);
     expect(await w.files(`doc-${accepted.messageId.slice(0, 12)}`)).toHaveLength(1);
@@ -623,7 +628,7 @@ describe('delivery', () => {
       const entry = (await w.host.admin.getConnectorState(accepted.connectionId, key)) as MailInMessageEntry;
       await w.host.admin.putConnectorState(accepted.connectionId, key, { ...entry, claim: newer });
     };
-    expect(await deliverInboundMail(w.host, w.deps, accepted.connectionId, accepted.messageId)).toMatchObject({ status: 'skipped' });
+    expect(await deliverInboundMail(w.door(accepted.connectionId), w.deps, accepted.messageId)).toMatchObject({ status: 'skipped' });
     expect(await w.host.admin.getConnectorState(accepted.connectionId, key)).toMatchObject({ status: 'pending', claim: newer });
     expect(w.landed.map((c) => c.change)).toEqual(['message']);
     expect(w.store.keys()).toHaveLength(1);
@@ -644,15 +649,15 @@ describe('delivery', () => {
 
     it('holds the message until its claim lapses, then is retried', async () => {
       const { w, a } = await killed(1);
-      expect(await sweepMailIn(w.host, w.deps, a.connectionId)).toMatchObject({ delivered: 0 });
+      expect(await sweepMailIn(w.door(a.connectionId), w.deps)).toMatchObject({ delivered: 0 });
       w.advance(11 * 60 * 1000);
-      expect(await sweepMailIn(w.host, w.deps, a.connectionId)).toMatchObject({ delivered: 1 });
+      expect(await sweepMailIn(w.door(a.connectionId), w.deps)).toMatchObject({ delivered: 1 });
     });
 
     it('dead-letters the message once it has used every attempt, keeping the bytes', async () => {
       const { w, a } = await killed(MAX_DELIVERY_ATTEMPTS);
       w.advance(11 * 60 * 1000);
-      expect(await sweepMailIn(w.host, w.deps, a.connectionId)).toMatchObject({ delivered: 0, deadLettered: 1 });
+      expect(await sweepMailIn(w.door(a.connectionId), w.deps)).toMatchObject({ delivered: 0, deadLettered: 1 });
       expect(w.landed).toEqual([]);
       expect(w.store.keys()).toHaveLength(1);
     });
@@ -663,9 +668,9 @@ describe('delivery', () => {
     const a = await w.request();
     const accepted = await w.send(a.address, mail({ to: a.address, attachment: { filename: 'a.pdf', contentType: 'application/pdf', bytes: PDF } }));
     if (!accepted.accepted) throw new Error('refused');
-    expect((await deliverInboundMail(w.host, w.deps, accepted.connectionId, accepted.messageId)).status).toBe('retrying');
+    expect((await deliverInboundMail(w.door(accepted.connectionId), w.deps, accepted.messageId)).status).toBe('retrying');
     w.advance(60 * 60 * 1000);
-    expect((await sweepMailIn(w.host, w.deps, a.connectionId)).delivered).toBe(1);
+    expect((await sweepMailIn(w.door(a.connectionId), w.deps)).delivered).toBe(1);
     expect(w.landed.map((c) => c.change)).toEqual(['message', 'attachment']);
     expect(await w.files(`doc-${accepted.messageId.slice(0, 12)}`)).toHaveLength(1);
   });
@@ -675,16 +680,16 @@ describe('delivery', () => {
     const a = await w.request();
     const accepted = await w.send(a.address, mail({ to: a.address, attachment: { filename: 'a.pdf', contentType: 'application/pdf', bytes: PDF } }));
     if (!accepted.accepted) throw new Error('refused');
-    expect((await deliverInboundMail(w.host, w.deps, accepted.connectionId, accepted.messageId)).status).toBe('retrying');
+    expect((await deliverInboundMail(w.door(accepted.connectionId), w.deps, accepted.messageId)).status).toBe('retrying');
     for (let i = 0; i < 2; i++) {
       w.advance(7 * 60 * 60 * 1000);
-      await sweepMailIn(w.host, w.deps, a.connectionId);
+      await sweepMailIn(w.door(a.connectionId), w.deps);
     }
     expect(w.landed.map((c) => c.change)).toEqual(['message', 'attachment']);
     const stored = await w.files(`doc-${accepted.messageId.slice(0, 12)}`);
     expect(stored).toHaveLength(1);
     expect(w.landed[1]).toMatchObject({ change: 'attachment', attachment: { id: stored[0]!.id } });
-    const [entry] = await messageEntries(w.host, accepted.connectionId);
+    const [entry] = await messageEntries(w.door(accepted.connectionId).state);
     expect(entry!.entry).toMatchObject({ status: 'delivered', landed: { '0': stored[0]!.id } });
     expect(entry!.entry.uploaded).toBeUndefined();
   });
@@ -695,7 +700,7 @@ describe('delivery', () => {
     const raw = mail({ to: a.address, attachment: { filename: 'a.pdf', contentType: 'application/pdf', bytes: PDF } });
     const accepted = await w.send(a.address, raw);
     if (!accepted.accepted) throw new Error('refused');
-    expect(await deliverInboundMail(w.host, w.deps, accepted.connectionId, accepted.messageId)).toEqual({ status: 'delivered', attachments: 1 });
+    expect(await deliverInboundMail(w.door(accepted.connectionId), w.deps, accepted.messageId)).toEqual({ status: 'delivered', attachments: 1 });
 
     expect(w.landed.map((c) => c.change)).toEqual(['message', 'raw', 'attachment']);
     const original = (await w.files(`doc-${accepted.messageId.slice(0, 12)}`)).find((f) => f.contentType === 'message/rfc822');
@@ -709,7 +714,7 @@ describe('delivery', () => {
     const a = await w.request();
     const accepted = await w.send(a.address, mail({ to: a.address, attachment: { filename: 'a.pdf', contentType: 'application/pdf', bytes: PDF } }));
     if (!accepted.accepted) throw new Error('refused');
-    expect(await deliverInboundMail(w.host, w.deps, accepted.connectionId, accepted.messageId)).toEqual({ status: 'delivered', attachments: 1 });
+    expect(await deliverInboundMail(w.door(accepted.connectionId), w.deps, accepted.messageId)).toEqual({ status: 'delivered', attachments: 1 });
     expect(w.landed.map((c) => c.change)).toEqual(['message', 'attachment']);
   });
 
@@ -718,9 +723,9 @@ describe('delivery', () => {
     const a = await w.request();
     const accepted = await w.send(a.address, mail({ to: a.address }));
     if (!accepted.accepted) throw new Error('refused');
-    expect((await deliverInboundMail(w.host, w.deps, accepted.connectionId, accepted.messageId)).status).toBe('retrying');
+    expect((await deliverInboundMail(w.door(accepted.connectionId), w.deps, accepted.messageId)).status).toBe('retrying');
     w.advance(7 * 60 * 60 * 1000);
-    expect((await sweepMailIn(w.host, w.deps, a.connectionId)).delivered).toBe(1);
+    expect((await sweepMailIn(w.door(a.connectionId), w.deps)).delivered).toBe(1);
     expect(w.landed.map((c) => c.change)).toEqual(['message', 'raw']);
     const stored = await w.files(`doc-${accepted.messageId.slice(0, 12)}`);
     expect(stored).toHaveLength(1);
@@ -732,12 +737,12 @@ describe('delivery', () => {
     const a = await w.request();
     const accepted = await w.send(a.address, mail({ to: a.address }));
     if (!accepted.accepted) throw new Error('refused');
-    expect(await deliverInboundMail(w.host, w.deps, accepted.connectionId, accepted.messageId)).toMatchObject({
+    expect(await deliverInboundMail(w.door(accepted.connectionId), w.deps, accepted.messageId)).toMatchObject({
       status: 'retrying',
       error: expect.stringContaining('named no entity'),
     });
     w.advance(7 * 60 * 60 * 1000);
-    await sweepMailIn(w.host, w.deps, a.connectionId);
+    await sweepMailIn(w.door(a.connectionId), w.deps);
     expect(w.landed.map((c) => c.change)).toEqual(['message', 'message']);
     expect(w.store.keys()).toHaveLength(1);
   });
@@ -747,7 +752,7 @@ describe('delivery', () => {
     const a = await w.request();
     const accepted = await w.send(a.address, mail({ to: a.address, attachment: { filename: 'a.pdf', contentType: 'application/pdf', bytes: PDF } }));
     if (!accepted.accepted) throw new Error('refused');
-    await deliverInboundMail(w.host, w.deps, accepted.connectionId, accepted.messageId);
+    await deliverInboundMail(w.door(accepted.connectionId), w.deps, accepted.messageId);
     expect(w.landed.map((c) => c.change)).toEqual(['message', 'attachment']);
     expect((await w.files(`doc-${accepted.messageId.slice(0, 12)}`)).map((f) => f.contentType)).toEqual(['application/pdf']);
   });

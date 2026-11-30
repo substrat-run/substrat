@@ -35,7 +35,13 @@ import {
   sweepScriveReconciliations,
   type ScriveConnectorOptions,
 } from '@substrat-run/connector-scrive';
-import { connectionBindingDoor, firstPartyConnectionDoor, openFirstPartyConnection, sweepFirstPartyConnection } from '@substrat-run/control-plane-api';
+import {
+  connectionBindingDoor,
+  firstPartyConnectionDoor,
+  mintedConnectionDoor,
+  openFirstPartyConnection,
+  sweepFirstPartyConnection,
+} from '@substrat-run/control-plane-api';
 import {
   bindFortnoxScope,
   listFortnoxBindings,
@@ -1021,11 +1027,12 @@ const MAIL_IN: ConnectorRegistration = {
   provider: 'mail-in',
   grants: MAIL_IN_CONNECTION_GRANTS,
   minted: true,
+  // #3377: each address is handed its own connection's door, never the host.
   inspector: () => ({
-    probe: async (h, row) => probeMailInConnection(h, row),
+    probe: async (h, row) => probeMailInConnection(mintedConnectionDoor(h, row.id).state),
     probeCandidate: async () => probeMailInSecret(),
   }),
-  sweep: (env) => async (h, id) => sweepMailIn(h, mailInInboundDeps(env), id),
+  sweep: (env) => async (h, id) => sweepMailIn(mintedConnectionDoor(h, id), mailInInboundDeps(env)),
 };
 
 function microsoft365Options(env: ConnectorEnv) {

@@ -8,6 +8,8 @@
  * bind an email route, so this is the same shape as sending: the platform is the one worker
  * trusted with mail.
  *
+ * - `connection.ts` — what it is handed (#3377): one address's connection, or one tenant's
+ *   addresses, never the host. The platform mints and revokes; the connector says what to mint.
  * - `address.ts` — an address's life: request, rotate, revoke, read. One address is one
  *   connection.
  * - `headers.ts` — the header block and what the receiving MX said about the sender.
@@ -17,9 +19,11 @@
  * What lands in the scope, and how a vertical declares it, is `mailInChange` in
  * `@substrat-run/contracts`.
  */
-import type { Connection, ConnectionProbe } from '@substrat-run/contracts';
-import type { ScopeHost } from '@substrat-run/kernel';
+import type { ConnectionProbe } from '@substrat-run/contracts';
+import type { ConnectionContext } from '@substrat-run/kernel';
 import { messageEntries, readBinding, readStats } from './address.js';
+
+export type { MailInAddressBook, MailInConnection, MailInMint, MailInRecipients, MailInState } from './connection.js';
 
 export {
   BINDING_KEY,
@@ -42,7 +46,7 @@ export {
   revokeMailInAddress,
   rotateMailInAddress,
 } from './address.js';
-export type { MailInAddressDeps, MailInBinding, MailInLanding, MailInLandingOf, MailInMessageEntry, MailInStats } from './address.js';
+export type { MailInAddressDeps, MailInAddressRequest, MailInBinding, MailInLanding, MailInLandingOf, MailInMessageEntry, MailInStats } from './address.js';
 export {
   DEDUPE_RETENTION_MS,
   DEFAULT_MAIL_IN_LIMITS,
@@ -72,12 +76,12 @@ export const MAIL_IN_CONNECTION_GRANTS: readonly string[] = [];
  * **Test connection** for an address: there is no provider to ask, so the answer is what the
  * platform knows — the address is live and bound, and what it has received.
  */
-export async function probeMailInConnection(host: ScopeHost, connection: Pick<Connection, 'id'>): Promise<ConnectionProbe> {
-  const binding = await readBinding(host, connection.id);
+export async function probeMailInConnection(state: ConnectionContext['state']): Promise<ConnectionProbe> {
+  const binding = await readBinding(state);
   if (!binding) {
     return { ok: false, refused: true, accountRef: null, accountLabel: null, facts: [], error: 'this connection holds no mail-in address' };
   }
-  const [stats, entries] = await Promise.all([readStats(host, connection.id), messageEntries(host, connection.id)]);
+  const [stats, entries] = await Promise.all([readStats(state), messageEntries(state)]);
   return {
     ok: true,
     refused: false,

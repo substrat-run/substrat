@@ -19,7 +19,7 @@ import {
 } from '@substrat-run/connector-mail-in';
 import { runningVersionOf, type ScopeHost } from '@substrat-run/kernel';
 import type { CloudflareScopeHost } from '@substrat-run/adapter-cloudflare';
-import type { MailInTenantDoor } from '@substrat-run/control-plane-api';
+import { mintedConnectionBook, mintedConnectionDoor, mintedConnectionsByAccount, type MailInTenantDoor } from '@substrat-run/control-plane-api';
 
 /**
  * Inbound mail's control-plane half (#2611): the `email()` handler Email Routing calls, and the
@@ -56,7 +56,6 @@ export const mailInDomainOf = (env: MailInEnv): string | undefined =>
 
 export function mailInInboundDeps(env: MailInEnv): MailInInboundDeps {
   return {
-    actor: MAIL_IN_ACTOR,
     store: env.MAIL_IN_BUCKET ? r2MailInStore(env.MAIL_IN_BUCKET) : NO_STORE,
     domain: mailInDomainOf(env),
   };
@@ -86,8 +85,15 @@ export function landingOfFor(host: CloudflareScopeHost): MailInLandingOf {
 
 export function mailInAddressDeps(env: MailInEnv, host: CloudflareScopeHost): MailInAddressDeps {
   const inbound = mailInInboundDeps(env);
-  return { actor: MAIL_IN_ACTOR, domain: inbound.domain, store: inbound.store, landingOf: landingOfFor(host) };
+  return { domain: inbound.domain, store: inbound.store, landingOf: landingOfFor(host) };
 }
+
+/**
+ * One tenant's addresses, as the connector's address lifecycle is handed them (#3377): bound to the
+ * tenant the caller was proven to act for, acting as {@link MAIL_IN_ACTOR}, on the caller's host, so
+ * a person's API call still names that person in the admin log.
+ */
+export const mailInAddressBook = (host: ScopeHost, tenantId: TenantId) => mintedConnectionBook(host, MAIL_IN_ACTOR, tenantId, MAIL_IN_PROVIDER);
 
 /**
  * The tenant door (#2611) the control-plane API mounts at `…/scopes/:s/mail-in`: the dashboard's
@@ -101,15 +107,16 @@ export function mailInAddressDeps(env: MailInEnv, host: CloudflareScopeHost): Ma
 export function mailInTenantDoor(env: MailInEnv, hostOf: () => CloudflareScopeHost): MailInTenantDoor {
   const depsOn = () => mailInAddressDeps(env, hostOf());
   return {
-    standing: async (host, { tenantId, scopeId }) => mailInStandingOf(host, depsOn(), tenantId, scopeId),
-    act: async (host, key, { action, createdBy, allowlist }) => {
+    standing: async (host, { tenantId, scopeId }) => mailInStandingOf(mailInAddressBook(host, tenantId), depsOn(), scopeId),
+    act: async (host, { tenantId, scopeId }, { action, createdBy, allowlist }) => {
       const deps = depsOn();
+      const book = mailInAddressBook(host, tenantId);
       if (action === 'revoke') {
-        await revokeMailInAddress(host, deps, key);
+        await revokeMailInAddress(book, deps, { scopeId });
         return null;
       }
       const act = action === 'request' ? requestMailInAddress : rotateMailInAddress;
-      return act(host, deps, { ...key, createdBy, ...(allowlist ? { allowlist } : {}) });
+      return act(book, deps, { scopeId, createdBy, ...(allowlist ? { allowlist } : {}) });
     },
   };
 }
@@ -148,7 +155,8 @@ export async function handleInboundEmail(
   const deps = mailInInboundDeps(env);
   let outcome;
   try {
-    outcome = await acceptInboundMail(host, deps, {
+    // The platform answers which address a recipient names; the connector is handed that one.
+    outcome = await acceptInboundMail(mintedConnectionsByAccount(host, MAIL_IN_ACTOR, MAIL_IN_PROVIDER), deps, {
       to: message.to,
       envelopeFrom: message.from,
       rawSize: message.rawSize,
@@ -169,7 +177,7 @@ export async function handleInboundEmail(
   if (outcome.duplicate) return;
   const { connectionId, messageId } = outcome;
   ctx.waitUntil(
-    deliverInboundMail(host, deps, connectionId, messageId).then(
+    deliverInboundMail(mintedConnectionDoor(host, connectionId), deps, messageId).then(
       (d) => {
         if (d.status === 'dead-lettered') console.error('mail-in: dead-lettered', { connectionId, messageId, error: d.error });
         else console.log(`mail-in: ${d.status}`, { connectionId, messageId });

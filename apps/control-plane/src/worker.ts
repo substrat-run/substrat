@@ -257,7 +257,7 @@ import type { SendEmailBinding } from '@substrat-run/adapter-email';
 import { mountOidcRoutes, sessionFromHeaders, signVisitorIdentity } from '@substrat-run/oidc-rp';
 import { transportFor, senderFor } from './email.js';
 import { sendEmailDepsOf } from './email-intent.js';
-import { MAIL_IN_ACTOR, handleInboundEmail, mailInAddressDeps, mailInTenantDoor } from './mail-in.js';
+import { handleInboundEmail, mailInAddressBook, mailInAddressDeps, mailInTenantDoor } from './mail-in.js';
 import {
   MailInError,
   mailInAddressOf,
@@ -4711,15 +4711,17 @@ export default {
       if (input.action !== 'get' && !input.createdBy) return refuse('validation_failed', `'${input.action}' names the principal whose check authorized it (createdBy)`);
       const host = hostFor(c.env);
       const deps = mailInAddressDeps(c.env, host);
-      const key = { tenantId: input.tenantId, scopeId: input.scopeId };
+      // The caller was proven as this scope of this tenant: the address book is bound to that tenant.
+      const book = mailInAddressBook(host, input.tenantId);
+      const key = { scopeId: input.scopeId };
       try {
-        if (input.action === 'get') return c.json({ address: await mailInAddressOf(host, MAIL_IN_ACTOR, key.tenantId, key.scopeId) });
+        if (input.action === 'get') return c.json({ address: await mailInAddressOf(book, key.scopeId) });
         if (input.action === 'revoke') {
-          await revokeMailInAddress(host, deps, key);
+          await revokeMailInAddress(book, deps, key);
           return c.json({ address: null });
         }
         const act = input.action === 'request' ? requestMailInAddress : rotateMailInAddress;
-        const address = await act(host, deps, { ...key, createdBy: input.createdBy!, ...(input.allowlist ? { allowlist: input.allowlist } : {}) });
+        const address = await act(book, deps, { ...key, createdBy: input.createdBy!, ...(input.allowlist ? { allowlist: input.allowlist } : {}) });
         return c.json({ address });
       } catch (e) {
         if (e instanceof MailInError) return refuseRelayed(e);
