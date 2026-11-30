@@ -1,4 +1,5 @@
 import { RELAY_CALLER_HEADER, relayCaller, scopeId, type RelayCaller, type ScopeId, type TenantId } from '@substrat-run/contracts';
+import { assertPlatformCall, PlatformCallError } from '@substrat-run/contracts/wire-auth';
 import { refuse } from './problem.js';
 
 /**
@@ -44,6 +45,38 @@ export function relayGatewayRequest(request: Request): Request | Response {
 /** The caller the gateway proved for this request, or `undefined` for one off the public origin. */
 export function relayCallerOf(request: Request): RelayCaller | undefined {
   return callers.get(request);
+}
+
+/**
+ * The relay's platform check, and the one place a route says whether the proof may stand in for
+ * it (K-58 step 6, #3374 decision (d)(2)). Answers the refusal, or `undefined` to go on.
+ *
+ * With `proofSuffices`, a call the gateway proved needs no shared credential: the proof is the
+ * dispatch the router made, which the deployment does not hold. That is for a synchronous read
+ * made on a worker's own request path. A call with no proven caller still presents the credential:
+ * one made from inside a Durable Object (no outbound worker sees it, so it can never be proven),
+ * or by a version whose egress predates the gateway. That half goes with step 7. The proof never
+ * widens what a call may reach: every route still holds the scope it names to `checkRelayCaller`.
+ *
+ * Without `proofSuffices`, the credential is required whoever calls. That is every write: under
+ * (d)(1) a write becomes an intent, and one whose export nothing calls goes with it (d)(3).
+ *
+ * `RELAY_REQUIRE_CALLER` plays no part here. Unset, a call with neither the proof nor the
+ * credential is still refused, because only the proof lets the credential be left out.
+ */
+export function platformCallRefusal(
+  request: Request,
+  env: { PLATFORM_SECRET?: string },
+  { proofSuffices }: { proofSuffices: boolean },
+): Response | undefined {
+  if (proofSuffices && relayCallerOf(request)) return undefined;
+  try {
+    assertPlatformCall(request.headers, { expectedSecret: env.PLATFORM_SECRET });
+    return undefined;
+  } catch (e) {
+    if (e instanceof PlatformCallError) return refuse('forbidden', e.message);
+    throw e;
+  }
 }
 
 export interface RelayCallerEnv {

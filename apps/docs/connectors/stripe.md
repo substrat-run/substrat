@@ -67,6 +67,9 @@ bound scope, so a payment always has somewhere to land.
 `requestCheckout()` goes up to the control plane with the platform credential, which the platform is
 retiring. Nothing replaces it, and it is removed in the next major of
 `@substrat-run/vertical-host`.
+
+Until then, it needs no `platformSecret`: you call it from your worker, on the request it is
+serving, and the platform accepts the caller the dispatch proves instead.
 :::
 
 Your operation decides what to charge: it is the permission-checked act. Your worker then asks the

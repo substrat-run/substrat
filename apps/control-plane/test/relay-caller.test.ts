@@ -264,6 +264,77 @@ describe('the relay holds a proven caller to its own scope', () => {
     });
   });
 
+  describe('a synchronous read is made on the proof alone (#3374 (d)(2))', () => {
+    // Every read a worker makes on its own request path, named by route and body. Each answers on
+    // the proof with no credential; a write is still refused without it.
+    const reads = (t: string, s: string): [string, object][] => [
+      ['/internal/connections/bindings', { tenantId: t, scopeId: s }],
+      ['/internal/connections/sync', { tenantId: t, scopeId: s, provider: PROVIDER }],
+      [
+        '/internal/connections/checkout',
+        {
+          tenantId: t,
+          scopeId: s,
+          provider: PROVIDER,
+          reference: 'order-1',
+          currency: 'SEK',
+          lines: [{ name: 'Mug', quantity: 1, unitAmount: '99.50' }],
+          successUrl: 'https://shop.example/paid',
+          cancelUrl: 'https://shop.example/cart',
+        },
+      ],
+      ['/internal/connections/connect-links/list', { tenantId: t, scopeId: s, linkIds: [ulid()] }],
+      ['/internal/mail-in/address', { tenantId: t, scopeId: s, action: 'get' }],
+    ];
+    const writes = (t: string, s: string): [string, object][] => [
+      ['/internal/connections/upsert', { tenantId: t, scopeId: s, provider: PROVIDER, secret: { apiToken: 'NO-CREDENTIAL' }, grants: [], createdBy: admin }],
+      ['/internal/connections/bind', { tenantId: t, scopeId: s, connectionId: ulid(), options: {}, boundBy: admin }],
+      ['/internal/connections/unbind', { tenantId: t, scopeId: s, connectionId: ulid(), unboundBy: admin }],
+      ['/internal/connections/connect-links', { tenantId: t, scopeId: s, provider: 'fortnox', createdBy: admin }],
+      ['/internal/connections/connect-links/revoke', { tenantId: t, scopeId: s, linkId: ulid() }],
+      ['/internal/mail-in/address', { tenantId: t, scopeId: s, action: 'request', createdBy: admin }],
+    ];
+    /** No credential: only what the request itself carries. */
+    const bare = (path: string, body: object, headers: Record<string, string> = {}) =>
+      new Request(`https://cp.test${path}`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) });
+    const provenBare = (path: string, body: object, caller: Record<string, string>, over = {}) =>
+      new RelayGateway(createExecutionContext(), testEnv(over)).fetch(bare(path, body, caller));
+    const statuses = (calls: (Response | Promise<Response>)[]) => Promise.all(calls).then((all) => all.map((r) => r.status));
+
+    it('a proven caller reads its own scope, and a sibling its install serves, with no credential', async () => {
+      const own = await Promise.all(reads(tA, sA).map(([path, body]) => provenBare(path, body, callerHeader(tA, sA))));
+      // The relay itself answered, past the gate: the test provider has no poll and takes no
+      // payments, so the sync and the checkout say so in their own words.
+      expect(own.map((r) => r.status)).toEqual([200, 501, 501, 200, 200]);
+      expect(await own[0]!.json()).toEqual({ bindings: [] });
+      expect(await own[3]!.json()).toEqual({ links: [] });
+      expect(await own[4]!.json()).toEqual({ address: null });
+      expect(await statuses(reads(tA, sibling).map(([path, body]) => provenBare(path, body, callerHeader(tA, sA))))).not.toContain(403);
+    });
+
+    it("a proven caller cannot read another tenant's scope, its tenant's scope of another vertical, or an archived one", async () => {
+      for (const [t, s] of [[tB, sB], [tA, sB], [tA, foreign], [tA, archived]] as const) {
+        expect(await statuses(reads(t, s).map(([path, body]) => provenBare(path, body, callerHeader(tA, sA))))).toEqual([403, 403, 403, 403, 403]);
+      }
+    });
+
+    it('a call with neither the proof nor the credential is refused while the switch is unset, a caller header off the public origin included', async () => {
+      const unset = { RELAY_REQUIRE_CALLER: undefined };
+      const neither = reads(tA, sA).map(([path, body]) => worker.fetch(bare(path, body), testEnv(unset)));
+      const forged = reads(tA, sA).map(([path, body]) => worker.fetch(bare(path, body, callerHeader(tA, sA)), testEnv(unset)));
+      expect(await statuses([...neither, ...forged])).toEqual(Array(10).fill(403));
+    });
+
+    it('a write still needs the credential, proven or not; with it, the same proven write goes through to the relay', async () => {
+      const before = await hostFor().admin.openConnection(tA, vertical, PROVIDER);
+      expect(await statuses(writes(tA, sA).map(([path, body]) => provenBare(path, body, callerHeader(tA, sA))))).toEqual(Array(6).fill(403));
+      // Nothing was stored on the proof alone: the connection is as it was.
+      expect((await hostFor().admin.openConnection(tA, vertical, PROVIDER))?.secret).toEqual(before?.secret);
+      const credentialed = await statuses(writes(tA, sA).slice(1, 3).map(([path, body]) => viaGateway(path, body, callerHeader(tA, sA))));
+      expect(credentialed).not.toContain(403);
+    });
+  });
+
   describe('the connection relays', () => {
     const upsert = (t: string, s: string) => ({
       tenantId: t,

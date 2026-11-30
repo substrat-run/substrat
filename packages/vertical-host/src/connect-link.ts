@@ -102,7 +102,13 @@ export interface ConnectLinkRequest extends ConnectLinkRelayAccess {
  * @deprecated Goes with `listConnectLinks` in the next major of `@substrat-run/vertical-host`
  * (#3374).
  */
-export interface ConnectLinkListRequest extends ConnectLinkRelayAccess {
+export interface ConnectLinkListRequest extends Omit<ConnectLinkRelayAccess, 'platformSecret'> {
+  /**
+   * Leave it out on the worker's own request path: a list is a read, and the platform accepts the
+   * caller the dispatch proves instead (#3374, decision (d)(2)). Required from inside a Durable
+   * Object, where no caller is proven.
+   */
+  platformSecret?: string;
   /** The links to read — ids your mints returned, 1 to 100. One not in this scope is omitted. */
   linkIds: readonly string[];
   provider?: string;
@@ -143,7 +149,7 @@ export class ConnectLinkRequestError extends Error {
 }
 
 async function relay<T>(
-  access: ConnectLinkRelayAccess,
+  access: Omit<ConnectLinkRelayAccess, 'platformSecret'> & { platformSecret?: string },
   path: string,
   body: Record<string, unknown>,
   ok: (body: Partial<T>) => boolean,
@@ -153,9 +159,10 @@ async function relay<T>(
   const base = access.controlPlaneUrl.replace(/\/+$/, '');
   const res = await fetchImpl(`${base}${path}`, {
     method: 'POST',
+    // Only when given one: a list on the worker's own request path is made on the proof alone (#3374).
     headers: {
       'content-type': 'application/json',
-      [PLATFORM_SECRET_HEADER]: access.platformSecret,
+      ...(access.platformSecret ? { [PLATFORM_SECRET_HEADER]: access.platformSecret } : {}),
     },
     body: JSON.stringify({ tenantId: access.tenantId, scopeId: access.scopeId, ...body }),
   });

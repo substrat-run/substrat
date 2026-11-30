@@ -24,7 +24,7 @@ import { createReviewApi, REVIEW_ENTITLEMENT } from './reviews.js';
 import { ReviewJobDO, REVIEW_SENTINEL_SCOPE, reviewConfig, spendDeps, spendReadsFor } from './review-job.js';
 import { reviewSpend } from './review-spend.js';
 import { ObservabilityCacheDO, durableCubeStore } from './obs-cache-do.js';
-import { checkRelayCaller, relayCallerOf, scopeNamedBy, type RelayCallerEnv, type RelayScopeLookup } from './relay-caller.js';
+import { checkRelayCaller, platformCallRefusal, scopeNamedBy, type RelayCallerEnv, type RelayScopeLookup } from './relay-caller.js';
 import { connectRequestResponse } from './connect-request-page.js';
 import { sendAsTenant, TenantMailRefusal } from './tenant-mail.js';
 import {
@@ -4330,14 +4330,8 @@ export default {
     // call with no proven caller still needs the shared credential, which an install built before
     // presents; that half goes with step 7 of K-58's rollout.
     app.post(SOCIAL_RELAY_SELF_PATH, async (c) => {
-      if (!relayCallerOf(c.req.raw)) {
-        try {
-          assertPlatformCall(c.req.raw.headers, { expectedSecret: c.env.PLATFORM_SECRET });
-        } catch (e) {
-          if (e instanceof PlatformCallError) return refuse('forbidden', e.message);
-          throw e;
-        }
-      }
+      const unauthorized = platformCallRefusal(c.req.raw, c.env, { proofSuffices: true });
+      if (unauthorized) return unauthorized;
       const body: unknown = await c.req.json().catch(() => ({}));
       const caller = await checkRelayCaller(c.req.raw, c.env, scopeNamedBy(body), relayScopeLookup(c.env));
       if (!caller.ok) return refuse('forbidden', caller.error);
@@ -4520,15 +4514,16 @@ export default {
     // bindings back with their sweep status. Same gate as the upsert; the caller must also be
     // established as the scope it names, and each change is judged by the connector pass's own
     // reader and binders.
+    //
+    // #3374 (d)(2): `read` marks a synchronous read made on the worker's own request path (the
+    // bindings, a poll now, a checkout page). A caller the egress proved makes it with no credential;
+    // every one of these relays already refuses a caller it did not prove. Bind and unbind are
+    // writes, and keep the credential.
     const bindingRelay =
-      (run: (env: Env, host: CloudflareScopeHost, body: unknown, proven: boolean) => Promise<unknown>) =>
+      (run: (env: Env, host: CloudflareScopeHost, body: unknown, proven: boolean) => Promise<unknown>, { read }: { read: boolean }) =>
       async (c: Context<{ Bindings: Env }>) => {
-        try {
-          assertPlatformCall(c.req.raw.headers, { expectedSecret: c.env.PLATFORM_SECRET });
-        } catch (e) {
-          if (e instanceof PlatformCallError) return refuse('forbidden', e.message);
-          throw e;
-        }
+        const unauthorized = platformCallRefusal(c.req.raw, c.env, { proofSuffices: read });
+        if (unauthorized) return unauthorized;
         const body: unknown = await c.req.json().catch(() => ({}));
         const caller = await checkRelayCaller(c.req.raw, c.env, scopeNamedBy(body), relayScopeLookup(c.env));
         if (!caller.ok) return refuse('forbidden', caller.error);
@@ -4571,6 +4566,7 @@ export default {
               ? verticalConnectorScopeSync(verticalConnectorDepsFor(env, host, CONNECTION_RELAY_ACTOR))
               : undefined),
         }),
+        { read: true },
       ),
     );
     // #3189: open a hosted checkout through the payment connection bound to the scope, inside the
@@ -4589,10 +4585,11 @@ export default {
           },
           checkout: (provider) => paymentCheckoutsFor(env)[provider],
         }),
+        { read: true },
       ),
     );
-    app.post('/internal/connections/bind', bindingRelay(bindingChange(relayConnectionBind)));
-    app.post('/internal/connections/unbind', bindingRelay(bindingChange(relayConnectionUnbind)));
+    app.post('/internal/connections/bind', bindingRelay(bindingChange(relayConnectionBind), { read: false }));
+    app.post('/internal/connections/unbind', bindingRelay(bindingChange(relayConnectionUnbind), { read: false }));
     app.post(
       '/internal/connections/bindings',
       bindingRelay((env, host, body, proven) =>
@@ -4610,6 +4607,7 @@ export default {
                 : undefined)
             )?.bindings?.(h, conn),
         }),
+        { read: true },
       ),
     );
 
@@ -4699,15 +4697,13 @@ export default {
     // directory row the signed state names: the dashboard's callback consumes it before
     // storing (single-use), and revoking it kills the URL. Same gate and same derivation as
     // connect-url; list and revoke are confined to the named scope by the store's own key.
+    // #3374 (d)(2): the list is a read, so a proven caller makes it with no credential; the mint
+    // and the revoke are writes, and keep it.
     const connectLinkRelay =
-      (run: (host: ReturnType<typeof hostFor>, body: unknown, env: Env) => Promise<unknown>) =>
+      (run: (host: ReturnType<typeof hostFor>, body: unknown, env: Env) => Promise<unknown>, { read }: { read: boolean }) =>
       async (c: Context<{ Bindings: Env }>) => {
-        try {
-          assertPlatformCall(c.req.raw.headers, { expectedSecret: c.env.PLATFORM_SECRET });
-        } catch (e) {
-          if (e instanceof PlatformCallError) return refuse('forbidden', e.message);
-          throw e;
-        }
+        const unauthorized = platformCallRefusal(c.req.raw, c.env, { proofSuffices: read });
+        if (unauthorized) return unauthorized;
         const body: unknown = await c.req.json().catch(() => ({}));
         const caller = await checkRelayCaller(c.req.raw, c.env, scopeNamedBy(body), relayScopeLookup(c.env));
         if (!caller.ok) return refuse('forbidden', caller.error);
@@ -4726,15 +4722,16 @@ export default {
           connectState: connectStateKeysOf(env),
           flows: connectFlowsFor(),
         }),
+        { read: false },
       ),
     );
     app.post(
       '/internal/connections/connect-links/list',
-      connectLinkRelay((host, body) => relayConnectLinkList(host, CONNECTION_RELAY_ACTOR, body)),
+      connectLinkRelay((host, body) => relayConnectLinkList(host, CONNECTION_RELAY_ACTOR, body), { read: true }),
     );
     app.post(
       '/internal/connections/connect-links/revoke',
-      connectLinkRelay((host, body) => relayConnectLinkRevoke(host, CONNECTION_RELAY_ACTOR, body)),
+      connectLinkRelay((host, body) => relayConnectLinkRevoke(host, CONNECTION_RELAY_ACTOR, body), { read: false }),
     );
 
     // The mail-in relay (#2611) — a vertical's worker asks for, rotates or gives up its own
@@ -4744,14 +4741,15 @@ export default {
     // names, so minting one for a scope on the shared platform secret alone would let any
     // dispatched script open a door into another tenant's scope. Which vertical, operation and key
     // the address lands through is re-read from this directory, never taken from the body.
+    //
+    // #3374 (d)(2): reading the address (`get`) is a read on the worker's own request path, so the
+    // proof stands in for the credential. Requesting, rotating and giving one up are writes, and
+    // keep the credential. The action is read loosely here, and strictly below.
     app.post('/internal/mail-in/address', async (c) => {
-      try {
-        assertPlatformCall(c.req.raw.headers, { expectedSecret: c.env.PLATFORM_SECRET });
-      } catch (e) {
-        if (e instanceof PlatformCallError) return refuse('forbidden', e.message);
-        throw e;
-      }
       const body: unknown = await c.req.json().catch(() => ({}));
+      const read = body !== null && typeof body === 'object' && (body as { action?: unknown }).action === 'get';
+      const unauthorized = platformCallRefusal(c.req.raw, c.env, { proofSuffices: read });
+      if (unauthorized) return unauthorized;
       const caller = await checkRelayCaller(c.req.raw, c.env, scopeNamedBy(body), relayScopeLookup(c.env));
       if (!caller.ok) return refuse('forbidden', caller.error);
       if (!caller.proven) {

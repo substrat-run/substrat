@@ -116,4 +116,23 @@ describe('connection helpers — the harness effects, the operation decides', ()
     expect(refused).toMatchObject({ status: 409, message: expect.stringContaining('no on-request landing') });
     expect(await bind(200, {})).toMatchObject({ name: 'ConnectionRequestError', status: 200 });
   });
+
+  it('makes the reads on the proof alone, sending no credential it was not given (#3374 (d)(2))', async () => {
+    const proven = { controlPlaneUrl: access.controlPlaneUrl };
+    const bindings = seam(200, { bindings: [] });
+    await listBindings({ ...proven, ...ids, fetchImpl: bindings.fetchImpl });
+    const checkout = seam(200, { connectionId: conn, checkoutId: 'cs_test_2', url: 'https://checkout.stripe.com/c/pay/cs_test_2', expiresAt: '2026-11-15T11:00:00.000Z', live: false });
+    await requestCheckout({
+      ...proven,
+      ...ids,
+      provider: 'stripe',
+      reference: 'order-18',
+      currency: 'SEK',
+      lines: [{ name: 'Mug', quantity: 1, unitAmount: '99.50' }],
+      successUrl: 'https://shop.example/paid',
+      cancelUrl: 'https://shop.example/cart',
+      fetchImpl: checkout.fetchImpl,
+    });
+    expect([bindings.sent().secret, checkout.sent().secret]).toEqual([null, null]);
+  });
 });

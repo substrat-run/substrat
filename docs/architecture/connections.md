@@ -352,6 +352,14 @@ relay (#303) — same secret, same trust derivation, same one uniform posture:
   email relay alike. A call that cannot carry a caller (one made from inside a Durable Object,
   or while serving a dispatch the router did not make) is unproven, and passes until
   `RELAY_REQUIRE_CALLER` is turned on.
+- **A read on the worker's own request path needs no credential** (K-58 step 6, #3374
+  decision (d)(2)). The binding list, the poll-now, the checkout, the connect-link list and
+  reading the mail-in address accept the caller `RelayGateway` proved *instead of* the shared
+  credential: the proof is the dispatch, which the deployment does not hold. A call with no
+  proven caller still presents the credential, whatever `RELAY_REQUIRE_CALLER` says, so a call
+  from inside a Durable Object is never accepted on the proof. Every write (this upsert, bind,
+  unbind, the connect-link mint and revoke, the mail-in request, rotate and revoke) still
+  presents it until its export goes (decision (d)(3)). The credential path goes with step 7.
 - **Upsert keyed (tenant, vertical, provider, externalAccountRef).** No live connection →
   `createConnection` under a fresh id; one live → `updateConnectionSecret` in place —
   rotation preserves the connection id, and with it every `grantToConnection` tuple. The
