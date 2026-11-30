@@ -420,6 +420,13 @@ read it prompts is checked as usual.
 
 ## `requestConnectUrl(request)`
 
+::: warning Deprecated
+This call goes up to the control plane with the platform credential, which the platform is
+retiring. It is replaced by a consent round the platform mints and owns: your app writes a request,
+and the person is sent to a page the platform owns, which returns them to your app. That round is
+not built yet. This export is removed in the next major of `@substrat-run/vertical-host`.
+:::
+
 How a vertical starts a provider consent round **itself** (#1310), for the case the
 [connections hub](/connectors/) does not fit: the people connecting a new client company
 to its bookkeeping provider work inside the vertical and have no dashboard account, and
@@ -469,6 +476,13 @@ that wants to answer `502` for both catches the two separately. The call goes th
 injected into every dispatch script.
 
 ## `mintConnectLink(request)`, `listConnectLinks(request)`, `revokeConnectLink(request)`
+
+::: warning Deprecated
+These calls go up to the control plane with the platform credential, which the platform is
+retiring. They are replaced by a consent round the platform mints and owns: your app writes a request,
+and the person is sent to a page the platform owns, which returns them to your app. That round is
+not built yet. These exports are removed in the next major of `@substrat-run/vertical-host`.
+:::
 
 The **mailed** sibling of `requestConnectUrl`. A bookkeeping bureau's staff work in the
 vertical, but the person who must approve at Fortnox is the client company's own
@@ -530,6 +544,12 @@ secret. The tenant's admin also sees your outstanding links on the dashboard's i
 card and can revoke them there.
 
 ## `upsertConnection(request)`, `bindConnection(request)`, `unbindConnection(request)`, `listBindings(request)`, `syncConnections(request)`
+
+::: warning Deprecated
+These calls go up to the control plane with the platform credential, which the platform is
+retiring. Nothing replaces them, and they are removed in the next major of
+`@substrat-run/vertical-host`.
+:::
 
 How a vertical stores a provider credential from its **own** admin screen, and binds a
 scope's own connection to that scope with that scope's options (#2732) — one folder of a
@@ -654,6 +674,12 @@ today that is every provider but Fortnox. The caller must be proven as the scope
 The call goes through `POST /internal/connections/sync`.
 
 ## `mailInAddress(request)`
+
+::: warning Deprecated
+This call goes up to the control plane with the platform credential, which the platform is
+retiring. Nothing replaces it, and it is removed in the next major of
+`@substrat-run/vertical-host`.
+:::
 
 This scope's [inbound mail](/connectors/mail-in) address (#2611): ask for one, read it, rotate
 it, or give it up. Mail sent to it lands through the operation your manifest declares under

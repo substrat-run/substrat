@@ -44,6 +44,9 @@ import type {
  * and the connector validates the options. Bind and unbind, and an `owner: 'scope'` upsert, need a
  * PROVEN caller: call them from the worker, on the request it is serving, never from inside a
  * Durable Object.
+ *
+ * @deprecated Goes with `upsertConnection`, `bindConnection`, `unbindConnection`, `listBindings`, `syncConnections` and `requestCheckout` in the next major of
+ * `@substrat-run/vertical-host` (#3374).
  */
 export interface ConnectionRelayAccess {
   /** The control plane's origin, injected into the vertical as `CONTROL_PLANE_URL`. */
@@ -54,14 +57,42 @@ export interface ConnectionRelayAccess {
   fetchImpl?: typeof fetch;
 }
 
+/**
+ * @deprecated Goes with `upsertConnection` in the next major of `@substrat-run/vertical-host`
+ * (#3374).
+ */
 export type UpsertConnectionRequest = ConnectionRelayAccess & z.input<typeof connectionRelayRequest>;
+/**
+ * @deprecated Goes with `bindConnection` in the next major of `@substrat-run/vertical-host`
+ * (#3374).
+ */
 export type BindConnectionRequest = ConnectionRelayAccess & ConnectionBindRequest;
+/**
+ * @deprecated Goes with `unbindConnection` in the next major of `@substrat-run/vertical-host`
+ * (#3374).
+ */
 export type UnbindConnectionRequest = ConnectionRelayAccess & ConnectionUnbindRequest;
+/**
+ * @deprecated Goes with `listBindings` in the next major of `@substrat-run/vertical-host` (#3374).
+ */
 export type ListBindingsRequest = ConnectionRelayAccess & ConnectionBindingsRequest;
+/**
+ * @deprecated Goes with `syncConnections` in the next major of `@substrat-run/vertical-host`
+ * (#3374).
+ */
 export type SyncConnectionsRequest = ConnectionRelayAccess & ConnectionSyncRequest;
+/**
+ * @deprecated Goes with `requestCheckout` in the next major of `@substrat-run/vertical-host`
+ * (#3374).
+ */
 export type CheckoutRequest = ConnectionRelayAccess & z.input<typeof connectionCheckoutRequest>;
 
-/** The relay refused, or answered something other than its result. Carries the status so a caller can map it. */
+/**
+ * The relay refused, or answered something other than its result. Carries the status so a caller can map it.
+ *
+ * @deprecated Goes with `upsertConnection`, `bindConnection`, `unbindConnection`, `listBindings`, `syncConnections` and `requestCheckout` in the next major of
+ * `@substrat-run/vertical-host` (#3374).
+ */
 export class ConnectionRequestError extends Error {
   constructor(
     message: string,
@@ -103,17 +134,35 @@ async function relay<S extends z.ZodTypeAny>(
   return parsed.data;
 }
 
-/** Create the connection, or rotate the live one's secret in place. The answer never echoes the secret. */
+/**
+ * Create the connection, or rotate the live one's secret in place. The answer never echoes the secret.
+ *
+ * @deprecated An up-call with the platform credential, which K-58 retires (rollout step 6, #3374).
+ * Nothing in this repository calls it, so no transport replaces it (#3374, decision (d)(3)), and it
+ * is removed in the next major of `@substrat-run/vertical-host`.
+ */
 export function upsertConnection(request: UpsertConnectionRequest): Promise<ConnectionRelayResult> {
   return relay(request, '/internal/connections/upsert', connectionRelayResult, `store a ${request.provider} connection`);
 }
 
-/** Bind the scope's own connection to that scope with these options; a rebind keeps options it does not name. */
+/**
+ * Bind the scope's own connection to that scope with these options; a rebind keeps options it does not name.
+ *
+ * @deprecated An up-call with the platform credential, which K-58 retires (rollout step 6, #3374).
+ * Nothing in this repository calls it, so no transport replaces it (#3374, decision (d)(3)), and it
+ * is removed in the next major of `@substrat-run/vertical-host`.
+ */
 export function bindConnection(request: BindConnectionRequest): Promise<ConnectionBindResult> {
   return relay(request, '/internal/connections/bind', connectionBindResult, `bind connection ${request.connectionId}`);
 }
 
-/** Drop the binding and take its landing key back on this scope; what the scope landed stays. Idempotent. */
+/**
+ * Drop the binding and take its landing key back on this scope; what the scope landed stays. Idempotent.
+ *
+ * @deprecated An up-call with the platform credential, which K-58 retires (rollout step 6, #3374).
+ * Nothing in this repository calls it, so no transport replaces it (#3374, decision (d)(3)), and it
+ * is removed in the next major of `@substrat-run/vertical-host`.
+ */
 export function unbindConnection(request: UnbindConnectionRequest): Promise<ConnectionUnbindResult> {
   return relay(request, '/internal/connections/unbind', connectionUnbindResult, `unbind connection ${request.connectionId}`);
 }
@@ -129,6 +178,10 @@ export function unbindConnection(request: UnbindConnectionRequest): Promise<Conn
  * up — and for the tenant's connections bound to the scope as well, each marked `owner: 'tenant'`.
  * A sweep that moved past a record it could not land still completes `ok`, so `health` is what
  * tells a stalled binding from a caught-up one.
+ *
+ * @deprecated An up-call with the platform credential, which K-58 retires (rollout step 6, #3374).
+ * Nothing in this repository calls it, so no transport replaces it (#3374, decision (d)(3)), and it
+ * is removed in the next major of `@substrat-run/vertical-host`.
  */
 export function listBindings(request: ListBindingsRequest): Promise<ConnectionBindingsResult> {
   return relay(request, '/internal/connections/bindings', connectionBindingsResult, 'list connection bindings');
@@ -138,6 +191,10 @@ export function listBindings(request: ListBindingsRequest): Promise<ConnectionBi
  * Poll the scope's bindings of `provider` now (#2672), the tenant's connections bound to it as well
  * as its own, and answer what each poll did. A binding polled in the last minute refuses the call
  * with 429; nothing is queued. A provider whose bindings cannot be polled on request answers 501.
+ *
+ * @deprecated An up-call with the platform credential, which K-58 retires (rollout step 6, #3374).
+ * Nothing in this repository calls it, so no transport replaces it (#3374, decision (d)(3)), and it
+ * is removed in the next major of `@substrat-run/vertical-host`.
  */
 export function syncConnections(request: SyncConnectionsRequest): Promise<ConnectionSyncResult> {
   return relay(request, '/internal/connections/sync', connectionSyncResult, `poll ${request.provider} bindings`);
@@ -159,6 +216,10 @@ export function syncConnections(request: SyncConnectionsRequest): Promise<Connec
  * `paymentChange`, keyed by `reference`. Asking again for a reference while its checkout is open
  * answers the same page; a reference already paid is refused with 409, and so is a scope with no
  * payment connection bound. A preview or fork is refused with 403: it never charges anyone.
+ *
+ * @deprecated An up-call with the platform credential, which K-58 retires (rollout step 6, #3374).
+ * Nothing in this repository calls it, so no transport replaces it (#3374, decision (d)(3)), and it
+ * is removed in the next major of `@substrat-run/vertical-host`.
  */
 export function requestCheckout(request: CheckoutRequest): Promise<ConnectionCheckoutResult> {
   return relay(request, '/internal/connections/checkout', connectionCheckoutResult, `open a ${request.provider} checkout`);

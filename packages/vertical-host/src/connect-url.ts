@@ -55,6 +55,9 @@ import type { ConnectUrlRelayResult, ErrorCode } from '@substrat-run/contracts';
  * callback — naming someone else's scope does not borrow their vertical, it fails.
  * `returnUrl` is likewise checked against the hostname map: it must be a surface this
  * scope actually answers on, or the call is refused.
+ *
+ * @deprecated Goes with `requestConnectUrl` in the next major of `@substrat-run/vertical-host`
+ * (#3374).
  */
 export interface ConnectUrlRequest {
   /** The control plane's origin, injected into the vertical as `CONTROL_PLANE_URL`. */
@@ -87,7 +90,12 @@ export interface ConnectUrlRequest {
   fetchImpl?: typeof fetch;
 }
 
-/** The relay refused, or could not be reached. Carries the status so a caller can map it. */
+/**
+ * The relay refused, or could not be reached. Carries the status so a caller can map it.
+ *
+ * @deprecated Goes with `requestConnectUrl` in the next major of `@substrat-run/vertical-host`
+ * (#3374).
+ */
 export class ConnectUrlRequestError extends Error {
   constructor(
     message: string,
@@ -106,6 +114,13 @@ export class ConnectUrlRequestError extends Error {
   }
 }
 
+/**
+ * @deprecated An up-call with the platform credential, which K-58 retires (rollout step 6, #3374).
+ * Replaced by a consent round the platform mints and owns (#3374, decision (b)): the vertical
+ * writes a request, the platform mints the link and owns the callback, and the person is sent to a
+ * page the platform owns. Not built yet. Removed in the next major of `@substrat-run/vertical-
+ * host`.
+ */
 export async function requestConnectUrl(request: ConnectUrlRequest): Promise<ConnectUrlRelayResult> {
   const fetchImpl = request.fetchImpl ?? globalThis.fetch.bind(globalThis);
   const base = request.controlPlaneUrl.replace(/\/+$/, '');

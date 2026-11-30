@@ -32,6 +32,8 @@ import type { ErrorCode, MailInAddress, MailInRelayRequest } from '@substrat-run
  * Call it from the worker, never from inside a Durable Object: the platform requires a PROVEN
  * caller for every action, since an address delivers into the scope it names. Which operation and
  * key the address lands through is read from the manifest the scope runs, never from this call.
+ *
+ * @deprecated Goes with `mailInAddress` in the next major of `@substrat-run/vertical-host` (#3374).
  */
 export type MailInAddressRequest = MailInRelayRequest & {
   /** The control plane's origin, injected into the vertical as `CONTROL_PLANE_URL`. */
@@ -42,7 +44,11 @@ export type MailInAddressRequest = MailInRelayRequest & {
   fetchImpl?: typeof fetch;
 };
 
-/** The relay refused, or could not be reached. Carries the status so a caller can map it. */
+/**
+ * The relay refused, or could not be reached. Carries the status so a caller can map it.
+ *
+ * @deprecated Goes with `mailInAddress` in the next major of `@substrat-run/vertical-host` (#3374).
+ */
 export class MailInAddressError extends Error {
   constructor(
     message: string,
@@ -61,7 +67,13 @@ export class MailInAddressError extends Error {
   }
 }
 
-/** The scope's address after the action — `null` when it has none (or just gave it up). */
+/**
+ * The scope's address after the action — `null` when it has none (or just gave it up).
+ *
+ * @deprecated An up-call with the platform credential, which K-58 retires (rollout step 6, #3374).
+ * Nothing in this repository calls it, so no transport replaces it (#3374, decision (d)(3)), and it
+ * is removed in the next major of `@substrat-run/vertical-host`.
+ */
 export async function mailInAddress(request: MailInAddressRequest): Promise<MailInAddress | null> {
   const fetchImpl = request.fetchImpl ?? globalThis.fetch.bind(globalThis);
   const base = request.controlPlaneUrl.replace(/\/+$/, '');
