@@ -1,6 +1,6 @@
 import type { AccessLogMethod, EntityGrantShape } from '@substrat-run/contracts';
 import { restoreChunksOf } from './directory-restore-chunks.js';
-import type { LoadProjection, LoadRoleRepair, RoleJudge, TenantVerdict } from './scope-do.js';
+import type { LoadProjection, LoadRoleRepair, PurgeSweepMode, RoleJudge, TenantVerdict } from './scope-do.js';
 import { env as ambientEnv } from 'cloudflare:workers';
 import { isRewindRefusal, REWIND_REFUSED } from './rewind-refusal.js';
 import { isSystemDoorMoved, SYSTEM_DOOR_MOVED, SYSTEM_DOOR_REGATES, type SystemDoorMoved } from './system-door.js';
@@ -1922,6 +1922,11 @@ interface ScopeStubRpc {
      * optional for the positional-RPC reason above; a scope without it fails a refused head.
      */
     earlierPurgeRequests?: number,
+    /**
+     * #3540: who is asking — the scope's own alarm (`alarm`), or a pass whose sweeper can take that
+     * alarm's call (`deferrable`). LAST and optional for the same reason; absent is a pass that cannot.
+     */
+    mode?: PurgeSweepMode,
   ): Promise<PurgePass | SystemDoorMoved>;
   /** #1232: the freshness evaluator's one-round-trip read — evidence + evaluator state per type. */
   freshnessProbe(
@@ -7445,11 +7450,16 @@ export class CloudflareScopeHost implements ScopeHost {
     // cap refuses (`runPurgePass`): this call's, on top of what the tick's earlier calls report.
     const earlierPurgeRequests = tick?.earlierPurgeRequests ?? 0;
     let purgeRequests = 0;
+    // #3540: what this call is — the scope's own alarm, which runs only the purges it found due, or a
+    // pass, which tells the scope whether its sweeper can take that alarm's call (`purgeMode`).
+    const purgeMode: PurgeSweepMode | undefined = tick?.purgeAlarm ? 'alarm' : tick?.alarmRunsPurges ? 'deferrable' : undefined;
     for (const schedule of schedules) {
+      if (tick?.purgeAlarm && !schedule.purge) continue;
       const last = await stub.scheduleLastRun(schedule.operation);
       const lastRun = last ? Date.parse(last) : null;
       const dueAt = lastRun === null ? -Infinity : lastRun + schedule.cadence.everyMinutes * 60_000;
-      if (now < dueAt) {
+      // #3540: the scope's alarm found the purge due by its rows, so the cadence does not gate it.
+      if (now < dueAt && !tick?.purgeAlarm) {
         report.skipped += 1;
         report.runs!.push({ operation: schedule.operation, outcome: 'skipped' });
         continue;
@@ -7483,8 +7493,14 @@ export class CloudflareScopeHost implements ScopeHost {
           // #2517: with what the purge runs before this one in the tick enqueued, so a head the cap
           // refuses because they filled the queue is deferred to the next tick rather than failed.
           const pass = await door.through((instance) =>
-            stub.runPurgeSweep(schedule.operation, tenantId, scopeId, instance, invocationId, earlierPurgeRequests + purgeRequests),
+            stub.runPurgeSweep(schedule.operation, tenantId, scopeId, instance, invocationId, earlierPurgeRequests + purgeRequests, purgeMode),
           );
+          if (pass.byAlarm) {
+            // #3540: the scope's own alarm runs it. Nothing ran here: no line, no cadence row.
+            report.skipped += 1;
+            report.runs!.push({ operation: schedule.operation, outcome: 'skipped' });
+            continue;
+          }
           if (pass.deferred) {
             // Ran nothing: no line, no cadence row, `skipped` like any run that did not happen.
             report.skipped += 1;

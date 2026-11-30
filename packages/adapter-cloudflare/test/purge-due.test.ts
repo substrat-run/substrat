@@ -1,0 +1,142 @@
+/**
+ * #3540 (K-69's first step): purges due by event, on a real scope object. `PurgeDueScopeDO` runs with
+ * `SUBSTRAT_PURGE_DUE=event` and its sweeper bound as `SWEEPER` (test/worker.ts): a commit that bins a
+ * row arms the scope's one alarm for the earliest due row, the alarm asks the sweeper to run this
+ * scope's purges through the host's door, and the sweeper's pass only re-arms it.
+ *
+ * The shared suite holds what both adapters must do; the cases after it are this adapter's own —
+ * who the alarm asks, and what it does when the answer is no.
+ */
+import { env, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
+import { beforeAll, describe, expect, it } from 'vitest';
+import { moduleId, permissionKey, principalId, scopeId, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
+import { ulid } from '@substrat-run/kernel';
+import { purgeDueByEventContractSuite, TBOX_PURGE_DAYS, TRASH_MODULE_ID } from '@substrat-run/contract-tests';
+import { PURGE_ALARM_KEY, type PurgeAlarmState } from '../src/scope-do.js';
+import { SCOPE_SWEEPER_NAME, type ScopeSweeperDo } from '../src/scope-sweeper-do.js';
+import { purgeDueHost } from './worker.js';
+import { warmDurableObject } from './do-warmup.js';
+
+const MODULE = moduleId.parse(TRASH_MODULE_ID);
+const KEYS = ['box:read', 'box:write', 'box:archive', 'box:trash', 'box:delete'].map((k) => permissionKey.parse(k));
+const DAY = 86_400_000;
+const host = purgeDueHost(env.PURGE_DUE_SCOPE);
+const sweeper = () => env.PURGE_DUE_SWEEPER.get(env.PURGE_DUE_SWEEPER.idFromName(SCOPE_SWEEPER_NAME)) as unknown as ScopeSweeperDo;
+const scopeDo = (s: ScopeId) => env.PURGE_DUE_SCOPE.get(env.PURGE_DUE_SCOPE.idFromName(s));
+const alarmAt = (s: ScopeId) => runInDurableObject(scopeDo(s), (_i, state) => state.storage.getAlarm());
+const raw = async (_t: TenantId, s: ScopeId, sql: string, params: readonly unknown[] = []) => {
+  await runInDurableObject(scopeDo(s), (_i, state) => {
+    state.storage.sql.exec(sql, ...params);
+  });
+};
+/**
+ * workerd fires a real alarm armed in the past at once, so a pass that arms one for an overdue row
+ * would race the test's own assertions. Holding the alarm off with a far `notBefore` keeps it to the
+ * test: the scope still arms it, for that instant, and `fire` lifts the hold and runs it now.
+ */
+const holdAlarm = (t: TenantId, s: ScopeId) =>
+  runInDurableObject(scopeDo(s), async (_i, state) => {
+    await state.storage.deleteAlarm();
+    await state.storage.put(PURGE_ALARM_KEY, { tenantId: t, scopeId: s, notBefore: Date.now() + 365 * DAY } satisfies PurgeAlarmState);
+  });
+const fire = async (s: ScopeId): Promise<boolean> => {
+  await runInDurableObject(scopeDo(s), async (_i, state) => {
+    const held = await state.storage.get<PurgeAlarmState>(PURGE_ALARM_KEY);
+    if (held?.notBefore !== undefined) await state.storage.put(PURGE_ALARM_KEY, { tenantId: held.tenantId, scopeId: held.scopeId });
+  });
+  return runDurableObjectAlarm(scopeDo(s));
+};
+const tenant = tenantId.parse(ulid());
+const owner = principalId.parse(ulid());
+
+/** A provisioned primary scope; `rostered` puts it on the sweeper's roster, as a provision does. */
+const freshScope = async (rostered = true) => {
+  const scope = scopeId.parse(ulid());
+  await host.provisionScopeLocal({
+    tenantId: tenant,
+    scopeId: scope,
+    owner,
+    roles: [{ key: 'boxer', permissions: KEYS, source: 'vertical' }],
+    ownerRoleKey: 'boxer',
+  });
+  if (rostered) await sweeper().noteScope(tenant, scope);
+  return { tenant, scope, owner };
+};
+
+beforeAll(async () => {
+  // The inter-file reload lands on the first call of this file (do-warmup.ts).
+  await warmDurableObject(() => runInDurableObject(sweeper() as unknown as DurableObjectStub, (_i, state) => state.storage.getAlarm()));
+});
+
+purgeDueByEventContractSuite('adapter-cloudflare', async () => ({
+  host,
+  freshScope: () => freshScope(),
+  raw,
+  alarmAt: (_t, s) => alarmAt(s),
+  fireAlarm: async (_t, s) => {
+    await fire(s);
+  },
+  // As the sweeper's own pass calls it: it can take the alarm's call.
+  pass: (t, s) => host.runDueSchedules(MODULE, t, s, { alarmRunsPurges: true }),
+  // Nothing armed, and the real alarm held off for the pass's re-arm (`holdAlarm`).
+  forgetAlarm: (t, s) => holdAlarm(t, s),
+  passRunsPurges: false,
+  cleanup: async () => {},
+}));
+
+describe('who a scope’s purge alarm asks, and what a no means (#3540)', () => {
+  const world = async (rostered = true) => {
+    const { scope } = await freshScope(rostered);
+    const stub = await host.getScope(owner, tenant, scope);
+    const exists = async (boxId: string) => ((await stub.invoke('trash/box-exists', { boxId })) as { exists: boolean }).exists;
+    const overdueBox = async () => {
+      const id = ulid();
+      await stub.invoke('trash/add-box', { id, name: `box ${id}` });
+      await stub.invoke('trash/trash-box', { boxId: id });
+      const at = new Date(Date.now() - (TBOX_PURGE_DAYS + 1) * DAY).toISOString();
+      await raw(tenant, scope, `INSERT INTO _substrat_state_moves (entity_type, entity_id) VALUES ('tbox', ?)`, [id]);
+      await raw(tenant, scope, `UPDATE trash_boxes SET _substrat_trashed_at = ? WHERE id = ?`, [at, id]);
+      await raw(tenant, scope, `DELETE FROM _substrat_state_moves WHERE entity_type = 'tbox' AND entity_id = ?`, [id]);
+      return id;
+    };
+    return { scope, stub, exists, overdueBox };
+  };
+
+  it('a copy arms nothing: a fork, a snapshot or a preview runs no schedule', async () => {
+    const w = await world();
+    await (scopeDo(w.scope) as unknown as { markCopy(): Promise<boolean> }).markCopy();
+    await w.overdueBox();
+    expect(await alarmAt(w.scope)).toBeNull();
+  });
+
+  it('a scope off the sweeper’s roster purges nothing from its alarm, which is not re-armed, and a call re-arms it no sooner than the cadence', async () => {
+    const w = await world(false);
+    const id = await w.overdueBox();
+    expect(await runDurableObjectAlarm(scopeDo(w.scope))).toBe(true);
+    expect(await alarmAt(w.scope)).toBeNull();
+    // Any call's tail arms the alarm for what is due — held off for the purge cadence (an hour).
+    const before = Date.now();
+    expect(await w.exists(id)).toBe(true);
+    expect(await alarmAt(w.scope)).toBeGreaterThanOrEqual(before + 59 * 60_000);
+  });
+
+  it('the sweeper’s own pass leaves a due purge to the alarm, which then runs it', async () => {
+    const w = await world();
+    const id = await w.overdueBox();
+    await holdAlarm(tenant, w.scope);
+    const outcome = await sweeper().sweepNow();
+    expect('error' in outcome).toBe(false);
+    expect(await w.exists(id)).toBe(true);
+    expect(await alarmAt(w.scope)).not.toBeNull();
+    expect(await fire(w.scope)).toBe(true);
+    expect(await w.exists(id)).toBe(false);
+  });
+
+  it('a pass from a sweeper that cannot take the alarm’s call still purges, so a mixed deploy loses nothing', async () => {
+    const w = await world();
+    const id = await w.overdueBox();
+    const report = await host.runDueSchedules(MODULE, tenant, w.scope);
+    expect(report.fired).toBe(1);
+    expect(await w.exists(id)).toBe(false);
+  });
+});

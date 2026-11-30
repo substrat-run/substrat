@@ -88,6 +88,9 @@ declare namespace Cloudflare {
     UNMETERED_SCOPE: DurableObjectNamespace;
     /** K-69: scopes that wake themselves for their pending work — scope-wake.test.ts. */
     WAKE_SCOPE: DurableObjectNamespace;
+    /** #3540: scopes whose purges are due by event, and the sweeper their alarm asks — purge-due.test.ts. */
+    PURGE_DUE_SCOPE: DurableObjectNamespace;
+    PURGE_DUE_SWEEPER: DurableObjectNamespace;
     /** K-74: scopes over the recording broker, over the holding broker, and with none bound; the two brokers. */
     BROKER_SCOPE: DurableObjectNamespace;
     HOLDING_BROKER_SCOPE: DurableObjectNamespace;

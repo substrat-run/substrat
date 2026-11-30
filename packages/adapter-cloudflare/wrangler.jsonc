@@ -100,6 +100,9 @@
       { "name": "UNMETERED_SCOPE", "class_name": "UnmeteredScopeDO" },
       // K-69: scopes that wake themselves for their pending work — scope-wake.test.ts.
       { "name": "WAKE_SCOPE", "class_name": "WakeScopeDO" },
+      // #3540: scopes whose purges are due by event, and the sweeper their alarm asks — purge-due.test.ts.
+      { "name": "PURGE_DUE_SCOPE", "class_name": "PurgeDueScopeDO" },
+      { "name": "PURGE_DUE_SWEEPER", "class_name": "PurgeDueSweeperDO" },
       // K-74: scopes that hand off to a delivery broker, the brokers, and scopes with none bound —
       // delivery-broker.test.ts.
       { "name": "BROKER_SCOPE", "class_name": "BrokerScopeDO" },
@@ -292,6 +295,10 @@
     {
       "tag": "v36",
       "new_sqlite_classes": ["BackfillControlPlaneDO"]
+    },
+    {
+      "tag": "v37",
+      "new_sqlite_classes": ["PurgeDueScopeDO", "PurgeDueSweeperDO"]
     }
   ],
   // #3395: the routing read model's namespace, seen by RoutesControlPlaneDO alone (as `ROUTES`).

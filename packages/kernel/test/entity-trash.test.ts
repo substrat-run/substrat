@@ -19,6 +19,7 @@ import {
   purgeReportOf,
   purgeStillDue,
   purgeDueOf,
+  purgeDueAt,
   registerTrashTargets,
   runPurgePass,
   assertPlatformRequestRoom,
@@ -763,5 +764,53 @@ describe('the purge lap (#2096)', () => {
       expect(pass).toMatchObject({ purged: 1, more: false });
       expect(pass.errors.map((e) => e.entityId)).toEqual(['b']);
     });
+  });
+});
+
+describe('purgeDueAt — when a scope arms its alarm for its bins (#3540)', () => {
+  it('is the earliest trashed row plus the horizon, moved by the lap: now while open, the cadence after a failed lap', () => {
+    const db = new DatabaseSync(':memory:');
+    db.exec('CREATE TABLE boxes (id TEXT PRIMARY KEY, name TEXT)');
+    db.exec('CREATE TABLE _substrat_state_moves (entity_type TEXT, entity_id TEXT)');
+    db.exec(SCHEDULE_STATE_DDL);
+    for (const m of entityStateMigrations('m', [horizon])) db.exec(m.sql);
+    const move = (id: string, when: string | null) => {
+      db.prepare("INSERT INTO _substrat_state_moves VALUES ('box', ?)").run(id);
+      db.prepare('UPDATE boxes SET _substrat_trashed_at = ? WHERE id = ?').run(when, id);
+      db.prepare('DELETE FROM _substrat_state_moves').run();
+    };
+    const sql = sqlOf(db);
+    const plans = new Map(entityStatePlans('m', [horizon]).map((p) => [p.entityType, p]));
+    const schedules = [{ operation: 'b/delete', entityType: 'box', everyMinutes: 60 }];
+    const NOW = Date.parse('2026-03-01T00:00:00.000Z');
+    const at = () => purgeDueAt(sql, plans, schedules, NOW);
+    const state = (cursor: string | null, status: string | null, lastRun: string | null) =>
+      db
+        .prepare(
+          `INSERT INTO _substrat_schedule_state (kind, schedule_op, last_run_at, last_status, purge_cursor) VALUES ('schedule', 'b/delete', ?, ?, ?)
+           ON CONFLICT(kind, schedule_op) DO UPDATE SET last_run_at = excluded.last_run_at, last_status = excluded.last_status, purge_cursor = excluded.purge_cursor`,
+        )
+        .run(lastRun, status, cursor);
+
+    for (const id of ['a', 'b', 'active']) db.prepare('INSERT INTO boxes (id, name) VALUES (?, ?)').run(id, id);
+    // Nothing binned: nothing is ever due, so nothing is armed.
+    expect(at()).toBeNull();
+    move('b', '2026-02-10T00:00:00.000Z');
+    move('a', '2026-02-05T00:00:00.000Z');
+    // The OLDEST binned row, plus seven days — whatever order they were binned in.
+    expect(at()).toBe(Date.parse('2026-02-12T00:00:00.000Z'));
+    // A restore takes the row out of the reckoning: the next one is what is due.
+    move('a', null);
+    expect(at()).toBe(Date.parse('2026-02-17T00:00:00.000Z'));
+    // A lap in progress made progress and has more: due now.
+    state(JSON.stringify({ at: '2026-02-10T00:00:00.000Z', id: 'b', failed: 0 }), 'ok', '2026-02-28T00:00:00.000Z');
+    expect(at()).toBe(NOW);
+    // A lap that closed failed waits its cadence from that run, never earlier than the row's own date.
+    state(null, 'failed', '2026-02-28T23:30:00.000Z');
+    expect(at()).toBe(Date.parse('2026-03-01T00:30:00.000Z'));
+    state(null, 'failed', '2026-02-01T00:00:00.000Z');
+    expect(at()).toBe(Date.parse('2026-02-17T00:00:00.000Z'));
+    // A schedule over an entity with no horizon contributes nothing.
+    expect(purgeDueAt(sql, plans, [{ operation: 'x/y', entityType: 'other', everyMinutes: 60 }], NOW)).toBeNull();
   });
 });

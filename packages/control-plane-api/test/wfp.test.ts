@@ -23,7 +23,7 @@ afterEach(() => vi.unstubAllGlobals());
 
 async function metadataOf(
   injectSecrets: Record<string, string | undefined>,
-  extra: { bundle?: VerticalBundle; scopeWorkDataset?: string } = {},
+  extra: { bundle?: VerticalBundle; scopeWorkDataset?: string; purgeDue?: 'event' } = {},
 ): Promise<Record<string, unknown>> {
   let body: FormData | undefined;
   vi.stubGlobal(
@@ -39,6 +39,7 @@ async function metadataOf(
     apiToken: 'tok',
     injectSecrets,
     ...(extra.scopeWorkDataset !== undefined ? { scopeWorkDataset: extra.scopeWorkDataset } : {}),
+    ...(extra.purgeDue !== undefined ? { purgeDue: extra.purgeDue } : {}),
   });
   await upload('callout-01k', extra.bundle ?? bundle);
   const meta = await (body!.get('metadata') as File).text();
@@ -123,6 +124,14 @@ describe('createWfpUploader — version identity (#1242)', () => {
       { type: 'analytics_engine', name: 'SUBSTRAT_SCOPE_WORK', dataset: 'substrat_scope_work_test' },
     ]);
     expect(await datasets()).toEqual([]);
+  });
+
+  it('binds the purge-due switch only when the platform turns it on (#3540)', async () => {
+    const plain = async (purgeDue?: 'event') =>
+      ((await metadataOf({}, purgeDue ? { purgeDue } : {}))['bindings'] as { type: string; name: string }[]).filter(
+        (b) => b.type === 'plain_text',
+      );
+    expect(await plain('event')).toEqual([{ type: 'plain_text', name: 'SUBSTRAT_PURGE_DUE', text: 'event' }]);
   });
 
   it('a bundle that names no version declares no plain_text binding at all', async () => {

@@ -337,11 +337,13 @@ import {
   assertPlatformRequestRoom,
   isUnreachableParent,
   heldPurgePass,
+  purgeDueAt,
   purgeDueOf,
   purgeHeldBy,
   lifecycleRefusal,
   scopeNotHeldRefusal,
   type PurgeGateFacts,
+  type PurgeDueSchedule,
   type PurgePass,
   purgeOnlyKeysOf,
   purgeReportOf,
@@ -1122,6 +1124,11 @@ export function isStorageFault(err: unknown): boolean {
  * by the context object and never exported, so module code — which can reach `ctx` but not
  * this map — cannot write one. Registered as each context is built.
  */
+/** #3540: what `purgeDueAt` needs of a purge schedule. Called only on a schedule that has `purge`. */
+function purgeDueScheduleOf(schedule: ScheduleSpec): PurgeDueSchedule {
+  return { operation: schedule.operation, entityType: schedule.purge!.entityType, everyMinutes: schedule.cadence.everyMinutes };
+}
+
 const kernelEmitters = new WeakMap<OperationContext, (event: DomainEventInput) => void>();
 
 /**
@@ -1468,6 +1475,15 @@ export interface SqliteScopeHostOptions {
    * admin-log entry) are untouched and stay on the real clock.
    */
   clock?: Clock;
+  /**
+   * #3540 (K-69's first step): `event` makes the derived purge schedules (`trash: { purgeAfterDays }`)
+   * due by the trashed rows themselves, the Durable Object's `SUBSTRAT_PURGE_DUE=event` on this host.
+   * A purge schedule then runs when its earliest due row is due by `clock` (`purgeDueAt`), not on its
+   * cadence, so a pass finds nothing to do on a scope whose bins are empty or not yet due; and
+   * `purgeAlarmAt` answers the instant a scope's alarm would stand at. This host has no alarm: the
+   * pass is the one runner, so nothing can run a purge twice. `cadence` (the default) is as before.
+   */
+  purgeDue?: 'cadence' | 'event';
   /**
    * #1746: where `ctx.log` lines go. Defaults to the console, one JSON line per call, which
    * is what a deployment's log platform indexes. A test passes a collector.
@@ -2689,6 +2705,8 @@ export class SqliteScopeHost implements ScopeHost {
   private readonly streamIdleMs: number | undefined;
   private readonly connectorCalls: ConnectorCallRecorder;
   private readonly clock: Clock;
+  /** #3540: whether purge schedules are due by their rows (`SqliteScopeHostOptions.purgeDue`). */
+  private readonly purgeDueByEvent: boolean;
   private readonly versionId: string | null;
   /** K-74: the broker each scope hands off to, or null (off). */
   private readonly deliveryBroker: ((ids: { tenantId: TenantId; scopeId: ScopeId }) => DeliveryBroker) | null;
@@ -2720,6 +2738,7 @@ export class SqliteScopeHost implements ScopeHost {
     this.streamIdleMs = options.streamIdleTimeoutMs;
     this.connectorCalls = options.connectorCalls ?? noopConnectorCallRecorder;
     this.clock = options.clock ?? (() => instant.parse(new Date().toISOString()));
+    this.purgeDueByEvent = options.purgeDue === 'event';
     this.versionId = options.versionId ?? null;
     this.deliveryBroker = options.deliveryBroker ?? null;
     this.deliveryHandoff = options.deliveryHandoff ?? 'always';
@@ -7114,7 +7133,7 @@ export class SqliteScopeHost implements ScopeHost {
     const gate = await rt.actor.turn(() => {
       const switched = systemScheduleState(switchSqlOf(rt.db), moduleId, nowIso);
       const lastRuns = new Map<string, string | null>();
-      if (switched !== 'on') return { state: switched, lastRuns };
+      if (switched !== 'on') return { state: switched, lastRuns, purgeDue: new Map<string, number | null>() };
       const read = rt.db.prepare(
         `SELECT last_run_at FROM _substrat_schedule_state
           WHERE kind = 'schedule' AND schedule_op = ?`,
@@ -7123,7 +7142,16 @@ export class SqliteScopeHost implements ScopeHost {
         const row = read.get(schedule.operation) as { last_run_at: string | null } | undefined;
         lastRuns.set(schedule.operation, row?.last_run_at ?? null);
       }
-      return { state: switched, lastRuns };
+      // #3540: under `purgeDue: 'event'`, when each purge schedule is due by its own rows — read in
+      // the same turn as the cadence rows, for the reason that turn gives.
+      const purgeDue = new Map<string, number | null>();
+      if (this.purgeDueByEvent) {
+        for (const schedule of mod.schedules) {
+          if (!schedule.purge) continue;
+          purgeDue.set(schedule.operation, purgeDueAt(spineSql(rt.db), this.statePlans, [purgeDueScheduleOf(schedule)], Date.parse(nowIso)));
+        }
+      }
+      return { state: switched, lastRuns, purgeDue };
     });
     const state = gate.state;
     if (state === 'ungranted') return report;
@@ -7160,9 +7188,15 @@ export class SqliteScopeHost implements ScopeHost {
       },
     };
     for (const schedule of mod.schedules) {
+      // #3540: the scope's alarm asks for its purges only (the Durable Object's `purgeAlarm`).
+      if (tick?.purgeAlarm && !schedule.purge) continue;
       const lastRunAt = gate.lastRuns.get(schedule.operation) ?? null;
       const lastRun = lastRunAt ? Date.parse(lastRunAt) : null;
-      const dueAt = lastRun === null ? -Infinity : lastRun + schedule.cadence.everyMinutes * 60_000;
+      // #3540: a purge due by event is due when its earliest row is (null: nothing binned is ever due),
+      // and its lateness is measured from that row's date rather than from the cadence.
+      const byRows = schedule.purge && this.purgeDueByEvent ? (gate.purgeDue.get(schedule.operation) ?? null) : undefined;
+      const dueAt =
+        byRows !== undefined ? (byRows ?? Infinity) : lastRun === null ? -Infinity : lastRun + schedule.cadence.everyMinutes * 60_000;
       if (now < dueAt) {
         report.skipped += 1;
         report.runs!.push({ operation: schedule.operation, outcome: 'skipped' });
@@ -7242,8 +7276,8 @@ export class SqliteScopeHost implements ScopeHost {
         outcome: status,
         ...failure,
         // Against the host's clock, which is what decided the run was due.
-        dueAt: lastRun === null ? null : new Date(dueAt).toISOString(),
-        latenessMs: lastRun === null ? null : now - dueAt,
+        dueAt: byRows != null ? new Date(byRows).toISOString() : lastRun === null || byRows !== undefined ? null : new Date(dueAt).toISOString(),
+        latenessMs: byRows != null ? now - byRows : lastRun === null || byRows !== undefined ? null : now - dueAt,
         ...(emitted ? { emitted } : {}),
         versionId: this.versionId,
       });
@@ -7267,6 +7301,23 @@ export class SqliteScopeHost implements ScopeHost {
     if (platformRequests > 0) report.platformRequests = platformRequests;
     if (purgeRequests > 0) report.purgeRequests = purgeRequests;
     return report;
+  }
+
+  /**
+   * #3540: the instant this scope's purge alarm would stand at — the Durable Object arms its one
+   * alarm for exactly this (`purgeDueAt`) — or null when nothing in its bins will ever be due, or
+   * purges are not due by event on this host (`purgeDue`). This host has no alarm of its own: a
+   * harness that wants the hosted shape sleeps until this instant and runs the pass.
+   */
+  async purgeAlarmAt(tenantId: TenantId, scopeId: ScopeId): Promise<string | null> {
+    if (!this.purgeDueByEvent) return null;
+    if (this.scopeWorkRefusal(tenantId, scopeId)) return null;
+    const schedules = [...this.modules.values()].flatMap((m) => m.schedules.filter((s) => s.purge).map(purgeDueScheduleOf));
+    if (schedules.length === 0) return null;
+    const rt = this.runtime(tenantId, scopeId);
+    await this.applyPendingMigrations(rt);
+    const at = await rt.actor.turn(() => purgeDueAt(spineSql(rt.db), this.statePlans, schedules, Date.parse(this.clock())));
+    return at === null ? null : new Date(at).toISOString();
   }
 
   /**

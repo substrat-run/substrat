@@ -90,6 +90,7 @@ import {
   parseDirectoryLakeCapture,
   type DirectoryLakeDataset,
   type DirectoryLakeSweepReport,
+  PURGE_DUE_BY_EVENT,
 } from '@substrat-run/kernel';
 import {
   CloudflareScopeHost,
@@ -1049,6 +1050,12 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   SCOPE_WORK_DATASET?: string;
   /**
+   * #3540: `event` makes every pushed vertical's purge schedules due by their trashed rows, run from
+   * each scope's own alarm (`SUBSTRAT_PURGE_DUE`, bound at upload). Unset ⇒ the sweeper's pass runs
+   * them on their cadence, as before. Takes effect for a script at its next upload or serve.
+   */
+  VERTICAL_PURGE_DUE?: string;
+  /**
    * Cloudflare-for-SaaS custom-hostname issuance (#305, §4.7). The zone whose fallback
    * origin fronts tenant apps (the `substrat.run` zone), the CNAME value tenants point a
    * custom domain at, and the comma-separated base domains a PLATFORM hostname is minted
@@ -1230,6 +1237,7 @@ function deployVerticalFor(env: Env): DeployVerticalFn | undefined {
     // pays for it, and no credential exists on the script to be read or rotated.
     bindAi: true,
     scopeWorkDataset: env.SCOPE_WORK_DATASET?.trim() || undefined,
+    ...(env.VERTICAL_PURGE_DUE?.trim() === PURGE_DUE_BY_EVENT ? { purgeDue: PURGE_DUE_BY_EVENT } : {}),
   });
 }
 
