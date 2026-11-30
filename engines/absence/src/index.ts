@@ -140,7 +140,7 @@ export const absenceManifest = moduleManifest.parse({
   id: '@substrat-run/engine-absence',
   // Versions the manifest SHAPE, not the package (#976): bumped only when this
   // declaration changes, and read by `src/model.ts`, which carries it into `model.json`.
-  version: '0.0.1',
+  version: '0.0.2',
   kernelContract: '^0.0.1',
   permissions: [
     { key: 'absence:read', description: 'Read balances, requests, entries and availability' },
@@ -159,11 +159,18 @@ export const absenceManifest = moduleManifest.parse({
   // A request still 'requested' past its start date can no longer be approved —
   // a date-triggered rule (#383): the sweep cancels it under the system actor,
   // never under a manager who never touched it.
+  //
+  // Due by an event (#3540): a request makes the expiry due on the day after its
+  // start (`requestAbsence`), and each run makes it due again for the earliest
+  // request it left, so a scope with no pending request has nothing to wake for.
+  // The daily cadence stays: it is what runs the expiry on a host that does not
+  // run due work from the scope's alarm, and how long a failed run waits.
   schedules: [
     {
       operation: 'absence/expire-stale',
       cadence: { everyMinutes: 1440 },
       permissions: ['absence:approve'],
+      due: 'event',
     },
   ],
 });
@@ -521,6 +528,28 @@ export function balanceAsOf(
   return returns(signedDecimal, `balance of '${input.leaveTypeKey}'`, balance);
 }
 
+/** The schedule that expires stale requests (#383), due by an event since #3540. */
+const EXPIRE_STALE = 'absence/expire-stale';
+/** How many stale requests one run of the expiry cancels. */
+const EXPIRE_BATCH = 100;
+
+/**
+ * #3540: the instant a request still 'requested' on `startDate` becomes stale — the start of the day
+ * after it, which is when `expireStaleRequests` (`start_date < today`, in UTC) first finds it.
+ */
+function staleAt(startDate: string): string {
+  return new Date(Date.parse(`${startDate}T00:00:00.000Z`) + 86_400_000).toISOString();
+}
+
+/**
+ * #3540: the expiry is due no later than `at` (`ctx.scheduleDue`), in the caller's transaction. A
+ * kernel older than the call has no `scheduleDue`, and runs the expiry on its daily cadence, as
+ * before — which is why the call is optional, and why the floor this engine states still holds.
+ */
+function expiryDue(ctx: OperationContext, at: string): void {
+  (ctx as { scheduleDue?: (operation: string, at: string) => void }).scheduleDue?.(EXPIRE_STALE, at);
+}
+
 export function requestAbsence(ctx: OperationContext, rawInput: RequestAbsenceInput): AbsenceRequest {
   const input = requestAbsenceInput.parse(rawInput);
   if (input.endDate < input.startDate) {
@@ -550,6 +579,8 @@ export function requestAbsence(ctx: OperationContext, rawInput: RequestAbsenceIn
       ctx.now(),
     ],
   );
+  // #3540: the request makes the expiry due on the day it would go stale, in this transaction.
+  expiryDue(ctx, staleAt(input.startDate));
   emitAbsenceEvent(ctx, {
     type: 'absence.requested',
     entity: input.subject.ref,
@@ -717,7 +748,7 @@ export function expireStaleRequests(ctx: OperationContext): { expired: number } 
     .query<RequestRow>(
       `SELECT ${REQUEST_COLUMNS} FROM absence_requests
        WHERE status = 'requested' AND start_date < ?
-       ORDER BY start_date LIMIT 100`,
+       ORDER BY start_date LIMIT ${EXPIRE_BATCH}`,
       [today],
     )
     .map(storedRequest);
@@ -737,6 +768,15 @@ export function expireStaleRequests(ctx: OperationContext): { expired: number } 
       subjectId: dataSubjectId.parse(req.data_subject_id),
       payload: { requestId: req.id, subject: subjectRefOf(req), startDate: req.start_date },
     });
+  }
+  // #3540: each run clears the expiry's due date, so it writes the next for what it left: now, when
+  // a full batch may have left more stale requests, else the day the earliest pending one goes stale.
+  if (stale.length === EXPIRE_BATCH) expiryDue(ctx, now);
+  else {
+    const [next] = ctx.sql.query<{ start: string | null }>(
+      `SELECT MIN(start_date) AS start FROM absence_requests WHERE status = 'requested'`,
+    );
+    if (next?.start) expiryDue(ctx, staleAt(next.start));
   }
   return { expired: stale.length };
 }
