@@ -45,11 +45,15 @@ export const scopeTypeRecordMod = moduleOf(SCOPE_TYPE_RECORD_MODULE_ID, 'scope-t
 /** The two modules, in the order a host registers them. */
 export const SCOPE_TYPE_MODULES: readonly ModuleRegistration[] = [scopeTypeClinicMod, scopeTypeRecordMod];
 
-/** The surface a host is given: the two modules, and the two types over them. */
+/** #2993 part 3: a role each type holds, which a scope of the other type refuses to seat. */
+export const SCOPE_TYPE_CLINIC_ROLE = 'scope-type-staff';
+export const SCOPE_TYPE_RECORD_ROLE = 'scope-type-clinician';
+
+/** The surface a host is given: the two modules, and the two types over them, each with its role. */
 export const SCOPE_TYPE_PERMISSIONS: DeclaredPermissions = {
   modules: SCOPE_TYPE_MODULES,
   scopeTypes: [
-    { name: 'home', modules: [SCOPE_TYPE_CLINIC_MODULE_ID] },
-    { name: 'record', modules: [SCOPE_TYPE_RECORD_MODULE_ID] },
+    { name: 'home', modules: [SCOPE_TYPE_CLINIC_MODULE_ID], roles: [SCOPE_TYPE_CLINIC_ROLE] },
+    { name: 'record', modules: [SCOPE_TYPE_RECORD_MODULE_ID], roles: [SCOPE_TYPE_RECORD_ROLE] },
   ],
 };

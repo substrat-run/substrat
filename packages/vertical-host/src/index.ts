@@ -290,7 +290,11 @@ export interface VerticalScopeHost {
      *  and (#2082) a key a shape declares `retired` taken back from each holder. A host built
      *  before it ignores the field, and the next host that reads it catches up. */
     entityGrants?: readonly EntityGrantShape[];
+    /** #2993 part 3: the scope's declared type, fixed at its first provision; absent keeps the one held. */
+    scopeType?: string;
   }): Promise<void | {
+    /** #2993 part 3: the type the scope holds, when the call named one. A host built before it answers none. */
+    scopeType?: string;
     switchedOff?: SwitchedOff[];
     /** #2185: with `entityGrants`, how many shapes' retirements the reconcile left open (0: all
      *  finished). The hosted host (`adapter-cloudflare`) counts them; one built before it answers none,
@@ -869,6 +873,8 @@ const provisionBody = z.object({
   tenantHeldPeers: z.array(verticalSlugOf).optional(),
   /** #2045: each recorded-off subject's fence, by tuple subject. */
   switchFences: z.record(z.string().min(1), z.string().min(1)).optional(),
+  /** #2993 part 3: the scope's declared type, sent only when it is not `home`; answered back once fixed. */
+  scopeType: z.string().min(1).optional(),
 });
 /** The parsed provision body handed to `onProvision`. */
 export type ProvisionBody = z.infer<typeof provisionBody>;
@@ -3023,6 +3029,7 @@ export function mountPlatformSurface<Env extends object>(
       switchedOffPeers: body.switchedOffPeers,
       tenantHeldPeers: body.tenantHeldPeers,
       switchFences: body.switchFences,
+      ...(body.scopeType === undefined ? {} : { scopeType: body.scopeType }),
     });
     const hooked = await deps.onProvision?.(c.env, body);
     // #3202: a manager provisioned this tenant for one person's address, and only the hook can say
@@ -3044,6 +3051,9 @@ export function mountPlatformSurface<Env extends object>(
         scopeId: body.scopeId,
         owner,
         ...(ownerAddressReserved ? { ownerAddressReserved: true } : {}),
+        // #2993 part 3: the type the scope holds, answered when the platform named one, so a platform
+        // can tell this provision fixed it from one by a host that ignored the field.
+        ...(body.scopeType !== undefined && provisioned?.scopeType ? { scopeType: provisioned.scopeType } : {}),
         ...switchedOffAnswer(provisioned?.switchedOff),
         ...skippedConnectionGrantsAnswer(provisioned?.skippedConnectionGrants),
       },

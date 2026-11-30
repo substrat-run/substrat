@@ -758,6 +758,9 @@ export async function provisionSiblingScope(
   if (!parent || !parent.vertical) {
     return { ok: false, status: 404, error: `unknown scope for tenant: (${input.tenantId}, ${input.parentScopeId})` };
   }
+  // #2993 part 3: a sibling is a scope of its parent's type. Named only when that is not 'home', so
+  // a sibling of an untyped scope is provisioned exactly as before.
+  const siblingType = parent.scopeType === undefined ? {} : { scopeType: parent.scopeType };
   await host.provisionScope(actor, {
     tenantId: input.tenantId,
     scopeId: input.scopeId,
@@ -766,6 +769,7 @@ export async function provisionSiblingScope(
     vertical: parent.vertical,
     verticalSource: 'copy',
     jurisdiction: parent.jurisdiction ?? undefined,
+    ...siblingType,
   } as Parameters<ScopeHost['provisionScope']>[1]);
   const created = await adoptServingForProvisioning(
     host,
@@ -805,6 +809,7 @@ export async function provisionSiblingScope(
       parentScopeId: input.parentScopeId,
       slug: input.slug,
       name: input.name,
+      ...siblingType,
       entitlements,
       ...(tenantStores.length ? { tenantStores } : {}),
       ...carry,

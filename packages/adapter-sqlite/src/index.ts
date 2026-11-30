@@ -1031,7 +1031,7 @@ import {
 } from '@substrat-run/kernel';
 import { handoffOutcome, reportHandoff, traceIdOf, type BrokerMessage, type BrokerTelemetrySink } from '@substrat-run/kernel';
 // #2993: the modules a scope of each declared type runs, and the type a provision fixes.
-import { HOME_SCOPE_TYPE, operationNotInScopeType, provisionedScopeType, scopeTypePlanOf, scopeTypeRuns, type ScopeTypePlan } from '@substrat-run/kernel';
+import { HOME_SCOPE_TYPE, operationNotInScopeType, provisionedScopeType, scopeTypePlanOf, scopeTypeRoleRefusal, scopeTypeRuns, type ScopeTypePlan } from '@substrat-run/kernel';
 import { currentTraceparent } from '@substrat-run/kernel/invocation-line';
 import {
   attributedView,
@@ -1917,6 +1917,8 @@ interface ScopeRow {
   archived_at: string | null;
   /** The status it was archived from (#1524); null when not archived or archived before it was recorded. */
   archived_from_status?: string | null;
+  /** #2993: the declared type, NULL for 'home'. */
+  scope_type?: string | null;
   created_at: string;
 }
 
@@ -5046,8 +5048,12 @@ export class SqliteScopeHost implements ScopeHost {
     // is the dump, not whatever the local module set would have built. Provenance is
     // stamped from the dump unless the caller already set it (§3: a fork always
     // records where it came from).
+    // #2993 part 3: a copy is a scope of its source's type — the type names the tables the dump
+    // carries. The caller's type when it names one, else the source's, when this directory holds it.
+    const copiedType = input.scopeType ?? this.recordedScopeType(dump.scopeId as ScopeId);
     await this.provisionScope(actor, {
       ...input,
+      ...(copiedType === undefined ? {} : { scopeType: copiedType }),
       forkedFrom: input.forkedFrom ?? (dump.scopeId as ScopeId),
       forkedAt: input.forkedAt ?? dump.capturedAt,
     });
@@ -6519,6 +6525,8 @@ export class SqliteScopeHost implements ScopeHost {
     const rt = await this.openActiveScope(tenantId, scopeId);
     const subject = asPrincipal(principalId.parse(principal));
     return rt.actor.enqueue(() => {
+      // #2993 part 3: a role of another scope type does not exist here.
+      this.refuseRoleOutsideType(scopeId, roleKey);
       // #2430: the answer a person's door would give — a role carrying a reserved key is refused.
       this.refuseReservedRole(tenantId, roleKey, 'person');
       return this.assignmentBound(subject, tenantId, scopeId, roleKey);
@@ -6536,6 +6544,7 @@ export class SqliteScopeHost implements ScopeHost {
     const subject = asPrincipal(principalId.parse(caller));
     const target = principalId.parse(assignee);
     return rt.actor.turn(async () => {
+      this.refuseRoleOutsideType(scopeId, roleKey); // #2993 part 3
       // #2430: read in the same serialized task as the bound and the grant.
       this.refuseReservedRole(tenantId, roleKey, 'person');
       const bound = await this.assignmentBound(subject, tenantId, scopeId, roleKey);
@@ -6563,6 +6572,7 @@ export class SqliteScopeHost implements ScopeHost {
     const answer = await rt.actor.turn(() => {
       // #2430: the role moved TO is conferred by a person; the one moved from is only taken back.
       // Read in the same serialized task as the bound and the write.
+      this.refuseRoleOutsideType(scopeId, to); // #2993 part 3
       this.refuseReservedRole(tenantId, to, 'person');
       return changeScopeRole(switchSqlOf(rt.db), scopeId, target, from, to, this.clock(), this.roleBound(caller, tenantId, scopeId), (run) => rt.db.transaction(run)());
     });
@@ -6768,6 +6778,16 @@ export class SqliteScopeHost implements ScopeHost {
   private refuseReservedRole(tenantId: TenantId, roleKey: string, door: 'person' | 'platform'): void {
     const role = this.roles.get(`${tenantId}/${roleKey}`);
     const refusal = role ? reservedRoleRefusal(role, this.reservedKeys, door) : null;
+    if (refusal) throw substratError('forbidden', refusal);
+  }
+
+  /**
+   * #2993 part 3: refuse seating `roleKey` at a scope whose type does not hold it
+   * (`scopeTypeRoleRefusal`). Nothing is refused on a host with no declared types, or for a role no
+   * type names.
+   */
+  private refuseRoleOutsideType(scopeId: ScopeId, roleKey: string): void {
+    const refusal = scopeTypeRoleRefusal(this.scopeTypePlan, this.scopeTypeOf(scopeId), roleKey);
     if (refusal) throw substratError('forbidden', refusal);
   }
 
@@ -9758,6 +9778,8 @@ export class SqliteScopeHost implements ScopeHost {
         ...(r.serving_ref ? { servingRef: r.serving_ref } : {}),
         archivedAt: r.archived_at ?? null,
         archivedFromStatus: (r.archived_from_status ?? null) as ScopeStatus | null,
+        // #2993: a typed scope names its type; a home scope's record (NULL) is unchanged.
+        ...(r.scope_type ? { scopeType: r.scope_type } : {}),
         createdAt: r.created_at,
       });
     // The directory rows `listScopes` and `listScopesReadable` map, filtered and paged alike.
@@ -10395,6 +10417,9 @@ export class SqliteScopeHost implements ScopeHost {
         // Before the write opens a scope's file; synchronous with a tenant node's unit, so no
         // definition lands between the two.
         this.refuseReservedRole(tenantId, assignment.roleKey, 'platform');
+        // #2993 part 3: a scope-level seat in a role of another scope type is refused. A tenant-level
+        // one names no scope, so no type: the role reaches the scopes whose type holds it.
+        if (scopeId) this.refuseRoleOutsideType(scopeId, assignment.roleKey);
         await auditedOnNode(assignment.node, () => {
           if (scopeId) writeScopeTuple(assignment.node, subject, `role:${assignment.roleKey}`, `scope:${scopeId}`);
           else writeTenantTuple(tenantId, subject, `role:${assignment.roleKey}`, `tenant:${tenantId}`);
@@ -13278,7 +13303,7 @@ export class SqliteScopeHost implements ScopeHost {
         // One read transaction on the scope actor, so the page is consistent and no invoke's open
         // transaction is read half-written.
         const read = await rt.actor.turn(() =>
-          db.transaction(() => readSubjectPage({ sql: spineSql(db), plans: this.erasurePlans, subjectId, ...(page ? { page } : {}) }))(),
+          db.transaction(() => readSubjectPage({ sql: spineSql(db), plans: this.erasurePlansOf(scopeId), subjectId, ...(page ? { page } : {}) }))(),
         );
         this.recordAccess(
           actor,
@@ -13346,11 +13371,12 @@ export class SqliteScopeHost implements ScopeHost {
           // The module half first (#2068): the declared entities, then each hook, with the
           // search indexes over them under FTS5 secure-delete. The spine half follows in the same
           // transaction, so the order between them decides nothing but the reading order.
+          // #2993 part 3: the modules this scope's type runs — another type's tables are not here.
           vertical: eraseSubjectFromModules({
             sql: spineSql(db),
-            plans: this.erasurePlans,
-            searchPlans: this.searchPlans.values(),
-            statefulTables: statefulTablesOf(this.statePlans),
+            plans: this.erasurePlansOf(scopeId),
+            searchPlans: this.derivedPlans(scopeId).search.values(),
+            statefulTables: statefulTablesOf(this.derivedPlans(scopeId).state),
             subjectId,
             at,
             migrationSqlOf: (moduleId, version) =>
@@ -16389,9 +16415,27 @@ export class SqliteScopeHost implements ScopeHost {
     return type;
   }
 
+  /**
+   * #2993 part 3: the type this directory records for `scopeId`, for a copy of it to take. Undefined
+   * on a host with no declared types (a copy provisions as it always did) and for a scope this
+   * directory does not hold (a dump from elsewhere carries no type, so the caller names one).
+   */
+  private recordedScopeType(scopeId: ScopeId): string | undefined {
+    if (!this.scopeTypePlan.declared) return undefined;
+    const row = this.directory.prepare('SELECT scope_type FROM scopes WHERE scope_id = ?').get(scopeId) as
+      | { scope_type: string | null }
+      | undefined;
+    return row ? (row.scope_type ?? HOME_SCOPE_TYPE) : undefined;
+  }
+
   /** #2993: whether this scope's type runs the module. Every module runs on a host with no declared types. */
   private runsOn(scopeId: ScopeId, moduleId: string): boolean {
     return !this.scopeTypePlan.declared || scopeTypeRuns(this.scopeTypePlan, this.scopeTypeOf(scopeId), moduleId);
+  }
+
+  /** #2993 part 3: the erasure plans of the modules this scope's type runs, whose tables it holds. */
+  private erasurePlansOf(scopeId: ScopeId): ModuleErasurePlan[] {
+    return this.scopeTypePlan.declared ? this.erasurePlans.filter((p) => this.runsOn(scopeId, p.moduleId)) : this.erasurePlans;
   }
 
   /** #2993: the registered modules this scope's type runs, in registration order. */

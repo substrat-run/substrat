@@ -462,6 +462,8 @@ export interface ScopeRow {
   archived_at: string | null;
   /** The status it was archived from (#1524); null when not archived or archived before it was recorded. */
   archived_from_status?: string | null;
+  /** #2993: added by `SCOPE_COLUMNS_ADDED`; the declared type, NULL for 'home'. */
+  scope_type?: string | null;
   created_at: string;
 }
 
@@ -3823,6 +3825,11 @@ export class ControlPlaneDO extends DurableObject {
       forkedFrom: string | null;
       forkedAt: string | null;
       expiresAt: string | null;
+      /**
+       * #2993: the declared type the host fixed, NULL for 'home'. Absent from a host with no declared
+       * types, which writes the row it always did (NULL) and judges no existing one.
+       */
+      scopeType?: string | null;
     },
     createdAt: string,
   ): boolean {
@@ -3840,8 +3847,20 @@ export class ControlPlaneDO extends DurableObject {
     // Idempotency is on the scope_id (§3.3: idempotent and journaled — safe to
     // re-run), so an existing scope short-circuits before the slug check:
     // re-provisioning must not collide with itself.
-    const existed =
-      this.sql.exec('SELECT 1 FROM scopes WHERE scope_id = ?', scopeId).toArray()[0] !== undefined;
+    const existing = this.sql.exec('SELECT scope_type FROM scopes WHERE scope_id = ?', scopeId).toArray()[0] as
+      | { scope_type: string | null }
+      | undefined;
+    const existed = existing !== undefined;
+    // #2993: a scope's type is fixed when it is provisioned. The host judged it against the row it
+    // read; judged again here, in the write's own unit, so a provision racing another with a
+    // different type cannot both succeed. Absent: a host with no declared types, as before.
+    if (existing && record.scopeType !== undefined && (existing.scope_type ?? null) !== record.scopeType) {
+      throw substratError(
+        'conflict',
+        `scope ${scopeId} is a '${existing.scope_type ?? 'home'}' scope, and a scope's type is fixed when it is ` +
+          `provisioned: it cannot become '${record.scopeType ?? 'home'}'`,
+      );
+    }
     if (!existed) {
       // An `archived` scope (a deleted app) has released its name — and `reaped` is past
       // archived, so it too has released it — both excluded so the slug can be reclaimed.
@@ -3873,13 +3892,15 @@ export class ControlPlaneDO extends DurableObject {
       const inheritServingSlug = record.kind === 'preview' ? null : record.vertical;
       this.sql.exec(
         `INSERT INTO scopes
-           (scope_id, tenant_id, parent_scope_id, slug, kind, name, vertical,
+           (scope_id, tenant_id, parent_scope_id, scope_type, slug, kind, name, vertical,
             storage_shape, jurisdiction, status, forked_from, forked_at, expires_at,
             serving_ref, created_at)
-         VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, 'provisioning', ?, ?, ?,
+         VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, 'provisioning', ?, ?, ?,
                  (SELECT serving_ref FROM verticals WHERE slug = ?), ?)`,
         scopeId,
         tenantId,
+        // #2993: NULL for 'home', so a host with no declared types writes exactly the row it always did.
+        record.scopeType ?? null,
         record.slug,
         record.kind,
         record.name,

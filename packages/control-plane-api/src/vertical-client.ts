@@ -476,6 +476,13 @@ export interface ProvisionInstanceInput {
    */
   parentScopeId?: ScopeId;
   /**
+   * #2993 part 3: the scope's declared type, as the directory records it. Sent only for a scope
+   * that is not `home`, so a first install and every untyped scope send exactly what they did. A
+   * vertical must answer it back (`scopeType` in its ack): one that predates the field strips it and
+   * would provision `home`, so its ack without the echo is refused rather than taken as done.
+   */
+  scopeType?: string;
+  /**
    * The address a manager provisioned this tenant for (#3202, `provision-tenant`'s
    * `instance.ownerEmail`): the vertical reserves the owner seat for a sign-in whose issuer
    * verified it, with no first-sign-in window. A vertical that honours it answers
@@ -795,6 +802,14 @@ export class VerticalClient {
     // body's only reader was `await res.json()` and everything beyond the ack died
     // with the response.
     const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+    // #2993 part 3: a typed scope's provision is done only when the vertical fixed that type.
+    if (input.scopeType !== undefined && body['scopeType'] !== input.scopeType) {
+      throw new ControlPlaneError(
+        502,
+        `the vertical did not fix scope ${input.scopeId} as a '${input.scopeType}' scope (its answer named ` +
+          `${typeof body['scopeType'] === 'string' ? `'${body['scopeType']}'` : 'no type'}); it predates scope types — redeploy it`,
+      );
+    }
     const ack = { tenantId: input.tenantId, scopeId: input.scopeId, owner: input.owner };
     const result = provisionResultFrom(body);
     return {

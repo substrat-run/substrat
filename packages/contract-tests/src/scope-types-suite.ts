@@ -7,10 +7,15 @@
  * host today, and holds that it still takes `home` and refuses any other type.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import { platformActorId, principalId, scopeId, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
+import { permissionKey, platformActorId, principalId, scopeId, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import { ulid, type ScopeHost } from '@substrat-run/kernel';
 import type { ScopeHostFixture } from './scope-host-suite.js';
-import { SCOPE_TYPE_CLINIC_MODULE_ID, SCOPE_TYPE_RECORD_MODULE_ID } from './scope-types-module.js';
+import {
+  SCOPE_TYPE_CLINIC_MODULE_ID,
+  SCOPE_TYPE_CLINIC_ROLE,
+  SCOPE_TYPE_RECORD_MODULE_ID,
+  SCOPE_TYPE_RECORD_ROLE,
+} from './scope-types-module.js';
 
 const staff = platformActorId.parse(ulid());
 const someone = principalId.parse(ulid());
@@ -76,6 +81,35 @@ export function scopeTypesContractSuite(adapterName: string, makeFixture: () => 
       expect(await modulesApplied(state.host, state.t, state.record)).toEqual([SCOPE_TYPE_RECORD_MODULE_ID]);
     });
 
+    it("records the type on the scope's record, and names none for a home scope", async () => {
+      expect((await state.host.admin.getScopeRecord(staff, state.t, state.record))?.scopeType).toBe('record');
+      expect(await state.host.admin.getScopeRecord(staff, state.t, state.home)).not.toHaveProperty('scopeType');
+    });
+
+    it("seats a role at a scope only when its type holds it; a role no type names is the door's own", async () => {
+      // #2993 part 3: the clinic's role does not exist on a record, nor the record's on the clinic.
+      for (const key of [SCOPE_TYPE_CLINIC_ROLE, SCOPE_TYPE_RECORD_ROLE, 'scope-type-custom']) {
+        await state.host.admin.defineRole(staff, state.t, { key, permissions: [permissionKey.parse('perm:scope-type')], source: 'vertical' });
+      }
+      const seat = (scope: ScopeId, roleKey: string) =>
+        state.host.admin.assignRole(staff, { principalId: principalId.parse(ulid()), roleKey, node: { tenantId: state.t, scopeId: scope } });
+      await expect(seat(state.home, SCOPE_TYPE_RECORD_ROLE)).rejects.toMatchObject({ code: 'forbidden' });
+      await expect(seat(state.record, SCOPE_TYPE_CLINIC_ROLE)).rejects.toMatchObject({ code: 'forbidden' });
+      await expect(seat(state.home, SCOPE_TYPE_CLINIC_ROLE)).resolves.toBeUndefined();
+      await expect(seat(state.record, SCOPE_TYPE_RECORD_ROLE)).resolves.toBeUndefined();
+      await expect(seat(state.record, 'scope-type-custom')).resolves.toBeUndefined();
+      // The person's door asks the same question.
+      await expect(state.host.canAssign(state.t, state.record, someone, SCOPE_TYPE_CLINIC_ROLE)).rejects.toMatchObject({ code: 'forbidden' });
+    });
+
+    it("gives a copy its source's type, so the copy runs the modules its tables belong to", async () => {
+      const copy = await state.host.snapshotScope(staff, state.t, state.record);
+      expect((await state.host.admin.getScopeRecord(staff, state.t, copy))?.scopeType).toBe('record');
+      const scope = await state.host.getScope(someone, state.t, copy);
+      await expect(scope.invoke('scope-type/note', { id: 'n-copy' })).resolves.toEqual({ id: 'n-copy' });
+      await expect(scope.invoke('scope-type/book', { id: 'b-copy' })).rejects.toMatchObject({ code: 'not_found' });
+    });
+
     it('refuses a type the host does not declare, and records nothing', async () => {
       const s = scopeId.parse(ulid());
       await expect(
@@ -101,7 +135,12 @@ export function untypedScopeTypeContractSuite(adapterName: string, makeFixture: 
     });
 
     it("takes 'home', the one type it has, and refuses any other before recording anything", async () => {
-      await expect(provisioned(state.host, state.t, 'home')).resolves.toEqual(expect.any(String));
+      const home = await provisioned(state.host, state.t, 'home');
+      // An existing scope's record reads as it always did, and it re-provisions as it always did.
+      expect(await state.host.admin.getScopeRecord(staff, state.t, home)).not.toHaveProperty('scopeType');
+      await expect(
+        state.host.provisionScope(staff, { tenantId: state.t, scopeId: home, vertical: 'scope-types' }),
+      ).resolves.toBeUndefined();
       const s = scopeId.parse(ulid());
       await expect(
         state.host.provisionScope(staff, { tenantId: state.t, scopeId: s, vertical: 'scope-types', scopeType: 'record' }),

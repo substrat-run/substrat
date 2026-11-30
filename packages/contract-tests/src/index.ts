@@ -241,9 +241,11 @@ export { manyMigrationsContractSuite, overCapMigrationsContractSuite } from './m
 export { scopeTypesContractSuite, untypedScopeTypeContractSuite } from './scope-types-suite.js';
 export {
   SCOPE_TYPE_CLINIC_MODULE_ID,
+  SCOPE_TYPE_CLINIC_ROLE,
   SCOPE_TYPE_MODULES,
   SCOPE_TYPE_PERMISSIONS,
   SCOPE_TYPE_RECORD_MODULE_ID,
+  SCOPE_TYPE_RECORD_ROLE,
   scopeTypeClinicMod,
   scopeTypeRecordMod,
 } from './scope-types-module.js';
