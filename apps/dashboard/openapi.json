@@ -16443,6 +16443,47 @@
                                 ],
                                 "additionalProperties": false
                               }
+                            },
+                            "stores": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "binding": {
+                                    "type": "string",
+                                    "pattern": "^[A-Z][A-Z0-9_]*$"
+                                  },
+                                  "operations": {
+                                    "type": "array",
+                                    "items": {
+                                      "type": "object",
+                                      "properties": {
+                                        "operation": {
+                                          "type": "string",
+                                          "minLength": 1,
+                                          "maxLength": 64,
+                                          "pattern": "^[^@:\\s]+$"
+                                        },
+                                        "permission": {
+                                          "type": "string",
+                                          "maxLength": 41,
+                                          "pattern": "^[a-z0-9-]+:[a-z0-9-]+$"
+                                        }
+                                      },
+                                      "required": [
+                                        "operation",
+                                        "permission"
+                                      ],
+                                      "additionalProperties": false
+                                    }
+                                  }
+                                },
+                                "required": [
+                                  "binding",
+                                  "operations"
+                                ],
+                                "additionalProperties": false
+                              }
                             }
                           },
                           "required": [
@@ -16825,6 +16866,47 @@
                                   "actor",
                                   "permissions",
                                   "declaredBy"
+                                ],
+                                "additionalProperties": false
+                              }
+                            },
+                            "stores": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "binding": {
+                                    "type": "string",
+                                    "pattern": "^[A-Z][A-Z0-9_]*$"
+                                  },
+                                  "operations": {
+                                    "type": "array",
+                                    "items": {
+                                      "type": "object",
+                                      "properties": {
+                                        "operation": {
+                                          "type": "string",
+                                          "minLength": 1,
+                                          "maxLength": 64,
+                                          "pattern": "^[^@:\\s]+$"
+                                        },
+                                        "permission": {
+                                          "type": "string",
+                                          "maxLength": 41,
+                                          "pattern": "^[a-z0-9-]+:[a-z0-9-]+$"
+                                        }
+                                      },
+                                      "required": [
+                                        "operation",
+                                        "permission"
+                                      ],
+                                      "additionalProperties": false
+                                    }
+                                  }
+                                },
+                                "required": [
+                                  "binding",
+                                  "operations"
                                 ],
                                 "additionalProperties": false
                               }
