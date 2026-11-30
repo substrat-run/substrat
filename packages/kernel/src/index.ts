@@ -1329,6 +1329,22 @@ export {
   type ReleaseClassifier,
   type ReleaseSide,
 } from './release-within-major.js';
+// K-65 between majors (#3539 part 3): what an install's move to a newer major judges first, the
+// refusal of a bind naming another major than its script serves, and the notice an install is shown.
+export {
+  CROSS_MAJOR_BIND_REASON,
+  crossMajorBindRefusal,
+  installReleaseNoticeOf,
+  MAJOR_MIGRATIONS_DIVERGE_REASON,
+  majorMigrationsRefusal,
+  scriptMajorOf,
+  type InstallReleaseNotice,
+  type MajorSide,
+  type MajorsServed,
+  type NoticeVersion,
+  type NoticeVersionFacts,
+  type ScriptMajor,
+} from './adopt-major.js';
 export {
   PROVISIONED_VERSIONS_SQL,
   installsReconciledOf,

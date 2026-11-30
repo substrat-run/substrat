@@ -223,6 +223,15 @@ import {
   majorEndRefusal,
   majorOf,
   supersedeMajor,
+  prePromoteSnapshotExpiresAt,
+  CROSS_MAJOR_BIND_REASON,
+  crossMajorBindRefusal,
+  installReleaseNoticeOf,
+  MAJOR_MIGRATIONS_DIVERGE_REASON,
+  majorMigrationsRefusal,
+  scriptMajorOf,
+  type MajorsServed,
+  type NoticeVersionFacts,
   isExportBreakUnjudged,
   isPrimaryScope,
   promoteReviewDigest,
@@ -257,7 +266,7 @@ import { TENANT_HEADER, confinedTenant } from './auth.js';
 import type { PlatformActorAuth, BuilderAuth, Principal, TenantServiceAuth } from './auth.js';
 import { mintTenantToken } from './tenant-token.js';
 import { issuerOnlyConfigKeyOf } from './issuer-config.js';
-import { COPY_MAX_BYTES, abandonCopy, beginTransfer, connectionGrantsForScope, transferScope, isScopeNotHeld, notHeldIsBenign, type StagedDump, type TransferProgress, type TransferredScope, type VerticalClient } from './vertical-client.js';
+import { COPY_MAX_BYTES, abandonCopy, assertCopyFits, beginTransfer, connectionGrantsForScope, transferScope, isScopeNotHeld, notHeldIsBenign, type StagedDump, type TransferProgress, type TransferredScope, type VerticalClient } from './vertical-client.js';
 import { ManagedSignInIncomplete, removeManagedSignIn, unlistManagedTenant, type ManagedSignInDeps } from './managed-sign-in.js';
 import {
   COPY_JOB_MAX_MS, copyJobAt, copyJobHeld, copyJobId, copyJobLive, copyTagId, versionIdOfOrder, versionOrderOf,
@@ -1142,6 +1151,17 @@ class ExportBreakRefused extends ControlPlaneError {
 }
 
 /**
+ * K-65 (#3539 part 3): a move between majors, or a bind across them, refused before anything moved.
+ * Carries the `reason` its problem document names, so a client tells a stale choice of major from
+ * migrations that do not continue, and either from the other 409s.
+ */
+class MajorMoveRefused extends ControlPlaneError {
+  constructor(message: string, readonly reason: string) {
+    super(409, message);
+  }
+}
+
+/**
  * #2577: a serve whose upload carried a DO-class migration, refused its record because another serve
  * changed the serving row's class set or tag during the upload. The runtime's migration tag is now
  * past the record's, so a re-serve diffed from the record names an `old_tag` the runtime refuses:
@@ -1451,6 +1471,14 @@ const adoptServingBody = z.object({ acknowledge: bindAcknowledgement.optional() 
 // The BULK form starts a run over every still-legacy scope of a vertical, so it reads its body
 // strictly (`readJsonBody`); the single-scope form above keeps the lenient parse it always had.
 const adoptVerticalServingBody = adoptServingBody.strict();
+/**
+ * K-65 (#3539 part 3): the major an install moves to. Named by the caller, so the move goes where its
+ * tenant chose and no further: a newer release since the choice is refused rather than taken.
+ */
+const adoptMajorBody = z.object({
+  major: z.number().int().nonnegative(),
+  acknowledge: bindAcknowledgement.optional(),
+}).strict();
 
 // A snapshot request (preview-and-snapshots.md §3/§9). `expiresAt` opts into the GC
 // sweep; absent = pinned until deliberately deleted. `kind` defaults to 'archive'.
@@ -2037,6 +2065,10 @@ const TENANT_ROUTES: readonly { method: string; re: RegExp; pin: TenantPin }[] =
   { method: 'POST', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/members\/[^/]+\/remove$/, pin: 'path' },
   { method: 'POST', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/query$/, pin: 'path' },
   { method: 'POST', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/reap$/, pin: 'path' },
+  // K-65 (#3539 part 3): the installing tenant moves its install to a newer major, and reads the
+  // notice that tells it one is there, and about each update within its major.
+  { method: 'POST', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/adopt-major$/, pin: 'path' },
+  { method: 'GET', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/release-notice$/, pin: 'path' },
   { method: 'POST', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/rebind-vertical$/, pin: 'path' },
   // #2347: the review a rebind's migration acknowledgement answers; visible exactly as the rebind is.
   { method: 'GET', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/rebind-review$/, pin: 'path' },
@@ -5035,6 +5067,181 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     return { servingRef: serving.ref, tables: restored.tables };
   };
 
+  /** Reap one fork the platform itself took (K-65, #3539 part 3): its storage first, then its row, as DELETE does. */
+  const discardSnapshot = async (c: ReqCtx, tenantId: TenantId, snapId: ScopeId): Promise<void> => {
+    const actor = c.get('actor');
+    const fork = await c.var.admin.getScopeRecord(actor, tenantId, snapId);
+    if (!fork?.forkedFrom) return;
+    await reapScopeStorage(c, fork);
+    await c.var.host.deleteSnapshot(actor, tenantId, snapId);
+  };
+
+  /**
+   * The majors a vertical serves (K-65, #3539): the newest major's serving script, with the label of
+   * the version it runs, and every earlier major's. `current` is null while nothing is served in
+   * place, or when the served version cannot be read.
+   */
+  const majorsServedOf = async (c: ReqCtx, slug: string): Promise<MajorsServed> => {
+    const actor = c.get('actor');
+    const v = await verticalOf(c.var.admin, actor, slug);
+    const earlier = v?.earlierMajors ?? [];
+    if (!v?.servingRef || !v.servingVersionId) return { current: null, earlier };
+    const label = (await c.var.admin.getVersion(actor, v.servingVersionId, slug))?.version;
+    return { current: label ? { ref: v.servingRef, versionId: v.servingVersionId, version: label } : null, earlier };
+  };
+
+  /**
+   * Move ONE install of a listed app from an earlier major onto the newest major's serving script,
+   * by its tenant's choice (K-65, #3539 part 3): K-33's adopt-serving hop between two majors of one
+   * app. Never run by a promote or a sweep; only the route below calls it.
+   *
+   * Everything that can refuse is asked before anything is written: the scope is a primary, active
+   * install on an earlier major's script; `major` is the newest major (a choice made against a
+   * notice a newer release has since overtaken is refused, not carried further); both majors'
+   * stored migrations say the newer major continues from what the scope applied
+   * (`majorMigrationsRefusal`), since a journal the destination cannot trust fails the scope closed
+   * only after its route has moved; the apps in this tenant the newer major would break (#1756); both
+   * scripts resolve; and the scope fits a copy (#2450).
+   *
+   * Then, in order, each step leaving the earlier script serving the scope intact if it fails: the
+   * tenant's relational and blob stores are bound on the newer script (their data is per tenant,
+   * not per script, and does not move); a snapshot of the scope is taken on the earlier script, the
+   * rollback point, which expires like a pre-promote snapshot; the data moves a page at a time, so a
+   * scope of any size the copy admits moves (`moveOntoServing`); and the route flips and the version
+   * pointer moves in ONE write, only while the scope is still bound where it was read, the newer
+   * major still serves the version judged, and no erasure has landed since the export (#1722,
+   * #2347). The earlier script's copy is then left to the fenced sweep, as adopt-serving leaves it.
+   *
+   * The scope's scope stores (#2207) are per scope in their own scripts, so they stay where they
+   * are. The scope's provision state is the earlier version's until the listed reconcile reaches it,
+   * as after any promote (#1653): what runs is what the reconcile follows.
+   */
+  const adoptScopeOntoMajor = async (
+    c: ReqCtx,
+    tenantId: TenantId,
+    scopeId: ScopeId,
+    opts: { major: number; acknowledge?: BindAcknowledgement },
+  ): Promise<{
+    vertical: string;
+    major: number;
+    servingRef: string;
+    versionId: string;
+    from?: { major: number; ref: string; versionId: string };
+    alreadyOnMajor?: true;
+    snapshot?: ScopeId;
+    tables?: number;
+  }> => {
+    const actor = c.get('actor');
+    const scope = await c.var.admin.getScopeRecord(actor, tenantId, scopeId);
+    if (!scope) throw new ControlPlaneError(404, `unknown scope for tenant: (${tenantId}, ${scopeId})`);
+    if (!isPrimaryScope(scope)) {
+      throw new ControlPlaneError(409, `scope ${scopeId} is a preview or a fork: only the install it copies moves between majors`);
+    }
+    if (scope.status !== 'active') throw new ControlPlaneError(409, `scope ${scopeId} is ${scope.status}: only an active install moves between majors`);
+    if (!scope.vertical) throw new ControlPlaneError(409, 'scope has no vertical — nothing to move');
+    const slug = scope.vertical;
+    const served = await majorsServedOf(c, slug);
+    const current = served.current;
+    const newest = current ? majorOf(current.version) : null;
+    if (!current || newest === null) {
+      throw new ControlPlaneError(409, `vertical '${slug}' serves no major in place that can be named — nothing to move to`);
+    }
+    if (opts.major !== newest) {
+      throw new MajorMoveRefused(
+        `scope ${scopeId} was asked to move to major ${opts.major} of '${slug}', and the newest major served is ${newest}: ` +
+          `read what it brings, then ask again for major ${newest}. Nothing was moved.`,
+        'major_not_newest',
+      );
+    }
+    const on = scriptMajorOf(scope.servingRef, served);
+    if (on?.kind === 'current') {
+      // A move retried after its flip landed: re-assert the recorded OFF positions, as adopt-serving does.
+      await c.var.admin.reassertSystemSwitches(actor, { tenantId, scopeId });
+      return { vertical: slug, major: newest, servingRef: current.ref, versionId: current.versionId, alreadyOnMajor: true };
+    }
+    if (!on) {
+      throw new ControlPlaneError(
+        409,
+        `scope ${scopeId} is not served by one of '${slug}'s major scripts, so it is not on an earlier major: a scope on ` +
+          'per-version dispatch moves with adopt-serving. Nothing was moved.',
+      );
+    }
+    const [fromVersion, fromMigrations, toMigrations] = await Promise.all([
+      c.var.admin.getVersion(actor, on.versionId, slug),
+      c.var.admin.versionMigrations(actor, slug, on.versionId),
+      c.var.admin.versionMigrations(actor, slug, current.versionId),
+    ]);
+    const diverge = majorMigrationsRefusal({
+      vertical: slug,
+      from: { major: on.major, version: fromVersion?.version ?? on.versionId, migrations: fromMigrations },
+      to: { major: newest, version: current.version, migrations: toMigrations },
+    });
+    if (diverge) throw new MajorMoveRefused(diverge, MAJOR_MIGRATIONS_DIVERGE_REASON);
+    // #1756: from the flip on, the scope runs the newer major, whatever its own version exported.
+    await refuseOnBreaks(c.var.admin, actor, tenantId, scopeId, current.versionId, {
+      servingRef: current.ref,
+      acknowledge: opts.acknowledge,
+    });
+    // Each end at exactly the script named: no fallback, since a guessed source would be exported,
+    // found empty, and moved as if it were the data.
+    const source = await options.resolveVerticalRef?.(on.entry.ref);
+    const dest = await options.resolveVerticalRef?.(current.ref);
+    if (!source || !dest) throw new ControlPlaneError(501, 'a move between majors needs dispatch resolution for both scripts');
+    // #2450: refused here, with its size, before a store is bound or a snapshot taken.
+    await assertCopyFits(source, scopeId, copyMaxBytes, retryTransient);
+    // The tenant's stores are bound on the script that serves new installs; bind them there before
+    // the scope runs on it, so it never runs without them. Idempotent, and nothing moves.
+    if (options.patchScriptBindings) {
+      const stores = { host: c.var.host, actor, slug, tenantId, patchBindings: options.patchScriptBindings };
+      await collectTenantStoreHandles(stores);
+      await collectBlobStoreHandles(stores);
+    }
+    let snapId: ScopeId | undefined;
+    let restored: Awaited<ReturnType<typeof moveOntoServing>>;
+    try {
+      restored = await moveOntoServing(c, scope, source, dest, current.ref, {
+        acknowledge: opts.acknowledge,
+        bind: {
+          versionId: current.versionId,
+          expectedVersionId: scope.verticalVersionId ?? null,
+          expectedServing: { vertical: slug, ref: current.ref, versionId: current.versionId },
+        },
+        // The rollback point, once the copy has landed: the scope as it stands, a fork on the earlier
+        // script, readable there for as long as a pre-promote snapshot is kept. A failed export or
+        // restore never takes one.
+        beforeFlip: async () => {
+          snapId = (await orchestratedSnapshot(c, tenantId, scope, { expiresAt: prePromoteSnapshotExpiresAt(Date.now()) })).snapId;
+        },
+      });
+    } catch (e) {
+      // The flip was refused or never ran, so the scope is still served from the earlier script and
+      // the snapshot is a copy of what is still there. Reaped best-effort; it expires anyway.
+      if (snapId) await discardSnapshot(c, tenantId, snapId).catch(() => undefined);
+      // A promote, a bind, an erasure or the copy lease moved under the move (#1722, #2347): the
+      // host's own sentence, under a reason that says what to do about it.
+      if (errorCodeOf(e) === 'precondition_failed') {
+        throw new MajorMoveRefused(
+          `scope ${scopeId} of '${slug}' changed while it was being moved to major ${newest} ` +
+            `(${e instanceof Error ? e.message : String(e)}). It is still served by major ${on.major}, as it was, and ` +
+            'nothing was moved: read the notice again and ask again.',
+          'major_move_stale',
+        );
+      }
+      throw e;
+    }
+    // #1674: the recorded OFF positions, put back in the store the scope now routes to.
+    await c.var.admin.reassertSystemSwitches(actor, { tenantId, scopeId }, { appliedInUnit: restored.switchedOff });
+    return {
+      vertical: slug,
+      major: newest,
+      servingRef: current.ref,
+      versionId: current.versionId,
+      from: { major: on.major, ref: on.entry.ref, versionId: on.versionId },
+      ...(snapId ? { snapshot: snapId } : {}),
+      tables: restored.tables,
+    };
+  };
+
   /**
    * After a prod in-place serve, own the owned-scope adopt+rebind the host cascade
    * delegated to us for a dispatch-backed vertical (#321): adopt any still-legacy scope
@@ -5270,6 +5477,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       acknowledge?: BindAcknowledgement;
       /** #2347: bind the scope in the SAME write that flips its route, conditional on both sides. */
       bind?: { versionId: string; expectedVersionId: string | null; expectedServing: ExpectedServing };
+      /**
+       * K-65 (#3539 part 3): run once the data has landed on the destination and before the route
+       * flips. A throw there stops the move as any failure before the flip does, with the scope
+       * still served from its source intact.
+       */
+      beforeFlip?: () => Promise<void>;
     },
   ): ReturnType<VerticalClient['restoreScope']> => {
     const actor = c.get('actor');
@@ -5302,6 +5515,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           : { moveId, source: 'retained' as const } } : {}),
       };
       const { bind } = routeOpts;
+      await routeOpts.beforeFlip?.();
       await (bind
         ? c.var.admin.bindScopeVersion(actor, tenantId, scopeId, bind.versionId, {
           ...flip, servingRef, expectedVersionId: bind.expectedVersionId, expectedServing: bind.expectedServing,
@@ -9497,6 +9711,49 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     }
   });
 
+  // K-65 (#3539 part 3): an install moves from an earlier major of a listed app to the newest one,
+  // by its tenant's choice — K-33's adopt-serving hop between two majors. The whole body is
+  // `adoptScopeOntoMajor`. Staff, and a tenant credential pinned to the path's tenant
+  // (TENANT_ROUTES): the installing tenant. Not in BUILDER_ROUTES: the publisher does not move an
+  // install of its app; its tenant does.
+  app.post('/tenants/:tenantId/scopes/:scopeId/adopt-major', async (c) => {
+    const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
+    const scopeId = scopeIdSchema.parse(c.req.param('scopeId'));
+    const { major, acknowledge } = await readJsonBody(c, adoptMajorBody);
+    try {
+      return c.json({ moved: scopeId, ...(await adoptScopeOntoMajor(c, tenantId, scopeId, { major, acknowledge })) });
+    } catch (e) {
+      if (e instanceof MajorMoveRefused) return relayRefusal(c, e, { reason: e.reason });
+      if (e instanceof ControlPlaneError) return relayRefusal(c, e, exportBreaksOf(e));
+      throw e;
+    }
+  });
+
+  // K-65 (#3539 part 3): what an install is told about its app's releases — an update within its
+  // major that already runs for it, with K-33's badge, and a newer major it may move to. Derived from
+  // the directory on each read (`installReleaseNoticeOf`), never stored. Same reach as the move.
+  app.get('/tenants/:tenantId/scopes/:scopeId/release-notice', async (c) => {
+    const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
+    const scopeId = scopeIdSchema.parse(c.req.param('scopeId'));
+    const actor = c.get('actor');
+    const scope = await c.var.admin.getScopeRecord(actor, tenantId, scopeId);
+    if (!scope) return refuse(c, 'not_found', `unknown scope for tenant: (${tenantId}, ${scopeId})`);
+    const none = { vertical: scope.vertical, running: null, update: null, newerMajor: null };
+    if (!scope.vertical) return c.json(none);
+    const slug = scope.vertical;
+    const served = await majorsServedOf(c, slug);
+    const ids = new Set(
+      [scope.verticalVersionId, scriptMajorOf(scope.servingRef, served)?.versionId, served.current?.versionId]
+        .filter((id): id is string => Boolean(id)),
+    );
+    const versions = new Map<string, NoticeVersionFacts>();
+    await Promise.all([...ids].map(async (id) => {
+      const v = await c.var.admin.getVersion(actor, id, slug);
+      if (v) versions.set(id, { version: v.version, migrationDigest: v.migrationDigest });
+    }));
+    return c.json({ vertical: slug, ...installReleaseNoticeOf({ scope, served, versions }) });
+  });
+
   // Backfill EVERY still-legacy active scope of a vertical in one call — the vertical-wide
   // trigger for an install that predates the in-place serve. Owner or staff (owned-slug
   // checked by the confinement middleware). Idempotent: already-adopted scopes are skipped
@@ -9901,6 +10158,19 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const actor = c.get('actor');
     const scope = await c.var.admin.getScopeRecord(actor, tenantId, scopeId);
     const repairPreviewPin = scope?.kind === 'preview' && Boolean(scope.servingRef);
+    // K-65 (#3539 part 3): a scope pinned to one major's script runs that major whatever it is bound
+    // to, so a version of another major would name code it does not run. The move is adopt-major.
+    if (scope?.vertical && scope.servingRef && !repairPreviewPin) {
+      const target = await c.var.admin.getVersion(actor, versionId, scope.vertical);
+      const crossing = target && crossMajorBindRefusal({
+        vertical: scope.vertical,
+        scopeId,
+        servingRef: scope.servingRef,
+        served: await majorsServedOf(c, scope.vertical),
+        target: { versionId, version: target.version },
+      });
+      if (crossing) return refuse(c, 'conflict', crossing, { reason: CROSS_MAJOR_BIND_REASON });
+    }
     // #1756: the apps in this tenant the bind would break, asked BEFORE the carry and the
     // snapshot below, which move data. The host refuses too, whoever calls, but by then a
     // refusal would land after the bytes had moved. It refuses what the bind would refuse

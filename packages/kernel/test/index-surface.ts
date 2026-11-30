@@ -104,6 +104,8 @@ export const INDEX_VALUE_EXPORTS = [
   'COST_ROLLUP_DDL',
   'COST_ROLLUP_LIMIT_DEFAULT',
   'COST_ROLLUP_LIMIT_MAX',
+  // K-65 (#3539 part 3): a move between majors judged first, a cross-major bind refused, an install's notice.
+  'CROSS_MAJOR_BIND_REASON',
   'CROSS_VERTICAL_CONSUMERS_PER_PASS',
   'ConnectionSealingKeyUnavailableError',
   // Vertical-defined connectors: the terminal failure a connector in a vertical's worker throws.
@@ -190,6 +192,7 @@ export const INDEX_VALUE_EXPORTS = [
   // #3471 (A5): how long the live receiver looks after asking the drain.
   'LIVE_SETTLE_WAITS_MS',
   'LOAD_STAMP_KEY',
+  'MAJOR_MIGRATIONS_DIVERGE_REASON',
   // #3316: the markup schedule's one write, its two reads, and the row both adapters store and list.
   'MARKUP_INSERT_SQL',
   'MARKUP_SELECT_FOR_TENANT_SQL',
@@ -533,6 +536,7 @@ export const INDEX_VALUE_EXPORTS = [
   'createTrashedReads',
   'createTupleEvaluator',
   'createUlid',
+  'crossMajorBindRefusal',
   'crossVerticalHealth',
   // K-68 (directory split), step 3a: a crossing's read, run by both directory objects.
   'crossingIn',
@@ -647,6 +651,7 @@ export const INDEX_VALUE_EXPORTS = [
   'insertConnectLink',
   'inspectUploadLink',
   'installReconciled',
+  'installReleaseNoticeOf',
   'installsReconciledNote',
   'installsReconciledOf',
   'intentPayloadCarriesSubject',
@@ -733,6 +738,7 @@ export const INDEX_VALUE_EXPORTS = [
   // K-65 (#3539 part 2): an earlier major's end date, and the refusal of a stated one too soon.
   'majorEndRefusal',
   'majorEndsAt',
+  'majorMigrationsRefusal',
   'majorOf',
   'manualClock',
   'mapDenialRow',
@@ -1050,6 +1056,7 @@ export const INDEX_VALUE_EXPORTS = [
   'scopeTypePlanOf',
   'scopeTypeRuns',
   'scopesSwitchedOffFor',
+  'scriptMajorOf',
   'sealTo',
   'searchAttachments',
   'searchIndexMigrations',
