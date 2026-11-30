@@ -41,6 +41,8 @@ export interface EntryDeclaration {
   attachments?: boolean;
   /** A module of the vertical's own routes, exporting `mountRoutes` (#3523). */
   routes?: string;
+  /** A module of the vertical's own door options, exporting `DOOR` (#3524). */
+  door?: string;
 }
 
 interface Pkg {
@@ -235,16 +237,21 @@ export async function emitEntry(dirArg: string, opts: { readonly check?: boolean
     if (!(name in mod)) throw new CannotRun(`substrat.entry.${field} names ${file}, which exports no ${name}`);
   }
 
-  // The vertical's own routes (#3523): a module the entry imports, so it must hold the export the
-  // entry calls. Its signature is the compiler's to judge; this refuses a name that would fail at import.
-  const routes = decl.routes !== undefined ? specifierFor(out, decl.routes) : undefined;
-  if (decl.routes !== undefined) {
-    if (decl.routes === out) throw new CannotRun("substrat.entry.routes names the emitted entry itself; name the module of the vertical's own routes");
-    const mod = await load('substrat.entry.routes', decl.routes);
-    if (typeof mod.mountRoutes !== 'function') {
-      throw new CannotRun(`substrat.entry.routes names ${decl.routes}, which exports no mountRoutes function`);
+  // The vertical's own routes (#3523) and door options (#3524): modules the entry imports, so each
+  // must hold the export the entry uses. What they are is the compiler's to judge; this refuses a
+  // name that would fail at import.
+  const ownModule = async (field: 'routes' | 'door', what: string, name: string, kind: 'function' | 'object') => {
+    const file = decl[field];
+    if (file === undefined) return undefined;
+    if (file === out) throw new CannotRun(`substrat.entry.${field} names the emitted entry itself; name the module of the vertical's own ${what}`);
+    const mod = await load(`substrat.entry.${field}`, file);
+    if (!mod[name] || typeof mod[name] !== kind) {
+      throw new CannotRun(`substrat.entry.${field} names ${file}, which exports no ${name} ${kind}`);
     }
-  }
+    return specifierFor(out, file);
+  };
+  const routes = await ownModule('routes', 'routes', 'mountRoutes', 'function');
+  const door = await ownModule('door', 'door options', 'DOOR', 'object');
 
   let content: string;
   try {
@@ -260,6 +267,7 @@ export async function emitEntry(dirArg: string, opts: { readonly check?: boolean
       ...(decl.document !== undefined ? { document: specifierFor(out, decl.document) } : {}),
       ...(decl.attachments ? { attachments: true } : {}),
       ...(routes !== undefined ? { routes } : {}),
+      ...(door !== undefined ? { door } : {}),
     });
   } catch (err) {
     const isEmitError =
@@ -269,12 +277,18 @@ export async function emitEntry(dirArg: string, opts: { readonly check?: boolean
     throw err;
   }
 
-  // An emitter that predates a field ignores it rather than refusing it, so a declared routes
-  // module the entry never imports would mean the vertical's routes are silently not served.
-  if (routes !== undefined && !content.includes(q(routes)) && !content.includes(`'${routes}'`)) {
-    throw new CannotRun(
-      `${MODEL_EMIT}${version ? ` ${version}` : ''} does not render substrat.entry.routes.\n  Remedy: upgrade it to a release that mounts a vertical's own routes.`,
-    );
+  // An emitter that predates a field ignores it rather than refusing it, so a declared module the
+  // entry never imports would mean the vertical's routes are not served, or its door options not
+  // applied, silently.
+  for (const [field, spec, does] of [
+    ['routes', routes, "mounts a vertical's own routes"],
+    ['door', door, "applies a vertical's own door options"],
+  ] as const) {
+    if (spec !== undefined && !content.includes(q(spec)) && !content.includes(`'${spec}'`)) {
+      throw new CannotRun(
+        `${MODEL_EMIT}${version ? ` ${version}` : ''} does not render substrat.entry.${field}.\n  Remedy: upgrade it to a release that ${does}.`,
+      );
+    }
   }
 
   const artifact = join(dir, out);
