@@ -238,7 +238,12 @@ export const INDEX_VALUE_EXPORTS = [
   'PRE_PROMOTE_SNAPSHOT_TTL_MS',
   'PROVISIONED_VERSIONS_SQL',
   'PROVISION_RECONCILE_BATCH',
+  // #3540: a scope's purge alarm never re-arms sooner than this after a run without progress; the Durable Object reads it.
+  'PURGE_ALARM_MIN_GAP_MS',
   'PURGE_BATCH',
+  // #3540: the switch that makes purges due by event — the uploader binds it, the scope host reads it, neither imports the other.
+  'PURGE_DUE_BINDING',
+  'PURGE_DUE_BY_EVENT',
   'PermissionDenied',
   'RAISE_MEMBERSHIP_FENCE_SQL',
   'REDACTED_DELIVERY_NOTE',
@@ -840,6 +845,8 @@ export const INDEX_VALUE_EXPORTS = [
   'pruneRequestDayRows',
   'pruneScopeStorageRows',
   'publishedMigrationDigest',
+  // #3540: when a scope's purges are next due, read from its trashed rows; both adapters arm and run by it.
+  'purgeDueAt',
   'purgeDueOf',
   'purgeHeldBy',
   'purgeOnlyKeysOf',
@@ -869,6 +876,8 @@ export const INDEX_VALUE_EXPORTS = [
   'readLifecycle',
   'readLifecycleFlow',
   'readOperationSeries',
+  // #3540: the purge lap a scope's alarm reads to tell a run that made progress from one that did not.
+  'readPurgeLap',
   'readRequestMeterDayRows',
   'readScopeHistory',
   'readScopeTimeline',

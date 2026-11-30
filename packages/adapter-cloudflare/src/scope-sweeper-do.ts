@@ -71,6 +71,14 @@ export interface ScopeSweepReport {
   errors: { kind: 'drain' | 'schedule' | 'freshness' | 'job' | 'lifecycle'; id: string; error: string }[];
 }
 
+/**
+ * #3540: what a scope's purge alarm is told by `runScopePurges`. `held` means nothing could run for a
+ * reason that is not the scope's to retry on a clock — it is off this sweeper's roster (a copy, or a
+ * scope this deployment does not serve), its lifecycle holds it, or its module's schedules are switched
+ * off — so the scope does not re-arm, and the pass re-arms it once its schedules run again.
+ */
+export type ScopePurgeAnswer = { ran: number; failed: number; skipped: number } | { held: string };
+
 /** One settled pass: the report, or the error that sank the whole pass. */
 export type ScopeSweepOutcome = ScopeSweepReport | { error: string };
 
@@ -181,6 +189,11 @@ export interface ScopeSweeperDo {
   ensureArmed(): Promise<{ armed: boolean; alarmAt: number }>;
   /** Run a pass now (joining any in-flight pass), then re-arm. */
   sweepNow(): Promise<ScopeSweepOutcome>;
+  /**
+   * #3540: run ONE scope's purge schedules now, for the scope's own alarm, which found one due by
+   * event. Only a scope on the roster, under the same lifecycle gate a pass asks first.
+   */
+  runScopePurges(tenantId: TenantId, scopeId: ScopeId): Promise<ScopePurgeAnswer>;
 }
 
 /**
@@ -272,6 +285,67 @@ export function defineScopeSweeperDO<Env>(
      */
     async sweepNow(): Promise<ScopeSweepOutcome> {
       return this.#run();
+    }
+
+    /**
+     * #3540: one scope's purge schedules, for its own alarm (`runPurgeAlarm` in the ScopeDO). The
+     * alarm decides WHEN, from its trashed rows; this decides WHETHER, with what a pass asks before
+     * any schedule: the roster (a fork or a preview is never on it, so a copy runs none), the
+     * lifecycle, then the host's own door — the kill switch, the rewind hold, the tenant — on each
+     * module's `runDueSchedules`, told it is the alarm (`purgeAlarm`), so only its purges run.
+     *
+     * The runs are reported to the intent journal and kick the platform drain the way a pass's do.
+     * Not joined to the pass's overlap guard: the pass leaves a purge due by event to this call
+     * (`alarmRunsPurges`), so the two never run one purge, and the scope re-checks every cutoff.
+     */
+    async runScopePurges(tenantId: TenantId, scopeId: ScopeId): Promise<ScopePurgeAnswer> {
+      const t = parseId<TenantId>(tenantId, 'tenantId');
+      const s = parseId<ScopeId>(scopeId, 'scopeId');
+      if ((await this.ctx.storage.get<string>(`${ROSTER_PREFIX}${s}`)) !== t) {
+        return { held: 'the scope is not on this sweeper\'s roster, and a scope off it (a copy among them) runs no schedule' };
+      }
+      const host = config.host(this.env);
+      if (host.lifecycleHeld && (await host.lifecycleHeld(s))) return { held: 'the scope\'s lifecycle holds its work' };
+      const answer = { ran: 0, failed: 0, skipped: 0 };
+      let heldBy: string | null = null;
+      let purgeRequests = 0;
+      let needsPlatformDrain = false;
+      const passAt = new Date().toISOString();
+      const passRuns: SweepRunsPayload['entries'] = [];
+      for (const reg of host.registeredSchedules().filter((r) => r.schedules.some((x) => x.purge))) {
+        try {
+          const r = await host.runDueSchedules(reg.moduleId, t, s, { purgeAlarm: true, earlierPurgeRequests: purgeRequests });
+          answer.ran += r.fired;
+          answer.failed += r.failed;
+          answer.skipped += r.skipped;
+          if (r.switchedOff) heldBy = `the schedules of ${reg.moduleId} are switched off or held on this scope`;
+          if (r.lifecycleHeld) heldBy = 'the scope\'s lifecycle holds its work';
+          purgeRequests += r.purgeRequests ?? 0;
+          if (r.platformRequests) needsPlatformDrain = true;
+          for (const run of r.runs ?? []) {
+            passRuns.push({
+              kind: 'schedule',
+              operation: run.operation,
+              outcome: run.outcome,
+              at: passAt as SweepRunsPayload['entries'][number]['at'],
+              ...(run.outcome === 'failed' ? { error: r.errors.find((e) => e.operation === run.operation)?.error ?? null } : {}),
+            });
+          }
+        } catch {
+          answer.failed += 1;
+        }
+      }
+      if (passRuns.length > 0 && host.enqueueSweepRuns) {
+        try {
+          await host.enqueueSweepRuns(s, { version: config.versionId?.(this.env) ?? null, entries: passRuns.slice(0, 64) });
+        } catch {
+          // Telemetry never sinks a run.
+        }
+      }
+      if (needsPlatformDrain) {
+        this.ctx.waitUntil(Promise.resolve().then(() => kickPlatformDrain(this.env, t, s)).catch(() => {}));
+      }
+      return heldBy !== null && answer.ran === 0 && answer.failed === 0 ? { held: heldBy } : answer;
     }
 
     /** The loop: one pass, then re-arm. Never throws (see the class doc). */
@@ -397,7 +471,12 @@ export function defineScopeSweeperDO<Env>(
           let purgeRequests = 0;
           for (const reg of registrations) {
             try {
-              const r = await host.runDueSchedules(reg.moduleId, tenantId, scopeId, { earlierPurgeRequests: purgeRequests });
+              // #3540: this sweeper takes a scope alarm's call (`runScopePurges`), so a scope whose
+              // purges are due by event leaves them to its alarm and only re-arms it here.
+              const r = await host.runDueSchedules(reg.moduleId, tenantId, scopeId, {
+                earlierPurgeRequests: purgeRequests,
+                alarmRunsPurges: true,
+              });
               if (r.fired > 0 || r.failed > 0) touched = true;
               report.schedules.fired += r.fired;
               report.schedules.skipped += r.skipped;

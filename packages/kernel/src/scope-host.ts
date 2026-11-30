@@ -1572,6 +1572,20 @@ export interface ScheduleRunReport {
 export interface ScheduleTick {
   /** Platform requests the purge runs of the tick's earlier calls on this scope enqueued (their `purgeRequests`). */
   earlierPurgeRequests?: number;
+  /**
+   * #3540: the call comes from the scope's OWN alarm, which found a purge due by event
+   * (`purgeDueAt`). Only the module's purge schedules run, each whatever its cadence row says (the
+   * scope decided it is due, and the scope re-checks every cutoff inside each purge); its other
+   * schedules are left to the pass. A host older than the field reads it as an ordinary pass.
+   */
+  purgeAlarm?: true;
+  /**
+   * #3540: the caller is a coordinator that can take a scope alarm's call (the scope sweeper's
+   * `runScopePurges`), so a scope whose purges are due by event may answer a pass `byAlarm`: arm its
+   * own alarm, and run nothing here. Absent, the scope runs the pass's purges as it always did, which
+   * is what keeps an older coordinator from leaving them to an alarm nothing would answer.
+   */
+  alarmRunsPurges?: true;
 }
 
 /**

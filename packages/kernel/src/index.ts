@@ -403,21 +403,26 @@ export {
   statefulTablesOf,
 } from './entity-state.js';
 export {
+  PURGE_ALARM_MIN_GAP_MS,
   PURGE_BATCH,
+  PURGE_DUE_BINDING,
+  PURGE_DUE_BY_EVENT,
   assertNoCallerPurge,
   heldPurgePass,
   isUnreachableParent,
+  purgeDueAt,
   purgeDueOf,
   purgeHeldBy,
   purgeOnlyKeysOf,
   purgeReportOf,
   purgeStillDue,
+  readPurgeLap,
   refuseTrashedTarget,
   registerTrashTargets,
   runPurgePass,
   withheldKeysFor,
 } from './entity-trash.js';
-export type { PurgeDue, PurgeGateFacts, PurgePass, TrashRefusalDeps } from './entity-trash.js';
+export type { PurgeDue, PurgeDueSchedule, PurgeGateFacts, PurgePass, TrashRefusalDeps } from './entity-trash.js';
 export { capCoverage, delegationCeilingOf, heldKeysOf, delegationStampOf, outsideCeiling, parseScopeDelegation } from './delegation-ceiling.js';
 export type { ScopeDelegation } from './delegation-ceiling.js';
 export type { EntityStateDeps, EntityStatePlan, EntityStateVerbs, StateColumns } from './entity-state.js';

@@ -1,5 +1,5 @@
 import { assetHash, PLATFORM_WORKER_FIRST_PREFIXES } from '@substrat-run/contracts';
-import { SCOPE_WORK_BINDING } from '@substrat-run/kernel';
+import { PURGE_DUE_BINDING, PURGE_DUE_BY_EVENT, SCOPE_WORK_BINDING } from '@substrat-run/kernel';
 import { DeployUploadError, nextMigrationTag } from './deploy.js';
 import { withPlatformEntry } from './platform-entry.js';
 import { CONNECT_STATE_KEY_NAME } from './connect-state.js';
@@ -82,6 +82,13 @@ export interface WfpUploaderOptions {
    * test counts stay out of prod's.
    */
   scopeWorkDataset?: string;
+  /**
+   * #3540: `event` binds `SUBSTRAT_PURGE_DUE` on every pushed script, so its scopes' purge schedules
+   * are due by their trashed rows and run from each scope's alarm, its sweeper's pass only re-arming
+   * them. Undefined binds nothing: the pass runs them on their cadence. Plain text, so it follows the
+   * environment's setting at each upload and in-place serve.
+   */
+  purgeDue?: typeof PURGE_DUE_BY_EVENT;
 }
 
 /** Bytes → base64, web-standard only (chunked so a large file does not blow the
@@ -276,6 +283,7 @@ export function createWfpUploader(opts: WfpUploaderOptions): DeployVerticalFn {
       ...(opts.scopeWorkDataset
         ? [{ type: 'analytics_engine', name: SCOPE_WORK_BINDING, dataset: opts.scopeWorkDataset }]
         : []),
+      ...(opts.purgeDue === PURGE_DUE_BY_EVENT ? [{ type: 'plain_text', name: PURGE_DUE_BINDING, text: PURGE_DUE_BY_EVENT }] : []),
     ];
     // A fresh script declares every DO class under the first tag. An in-place update
     // of the serving script (#286) may only declare classes the script does not

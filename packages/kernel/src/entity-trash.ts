@@ -393,6 +393,13 @@ export interface PurgePass {
   /** Why the scope ran no purge at all this pass (`purgeHeldBy`), when its gate held it. */
   held?: string;
   /**
+   * #3540: the scope's purges are due by event, and its own alarm runs them, so this PASS ran nothing
+   * and armed the alarm for the earliest due row instead (`purgeDueAt`). A host reports the run
+   * `skipped`, writes no line and no cadence row, as for `deferred`. Only a caller that said it can
+   * take the alarm's call (`ScheduleTick.alarmRunsPurges`) is answered this way.
+   */
+  byAlarm?: true;
+  /**
    * #2440: platform requests the purges that committed enqueued, when a scope that runs the purges
    * out of the caller's sight reports them (the Durable Object does; the SQLite host counts through
    * the stub it invokes with). Absent means none, or a scope running code older than this field.
@@ -515,6 +522,75 @@ export async function runPurgePass(
  */
 export function purgeStillDue(pass: PurgePass): boolean {
   return pass.more === true;
+}
+
+/**
+ * #3540: the plain-text binding that makes a pushed vertical's purges due by event, and its one
+ * value. Named here because the uploader (control-plane-api) binds it and the scope host
+ * (adapter-cloudflare) reads it, and neither may import the other.
+ */
+export const PURGE_DUE_BINDING = 'SUBSTRAT_PURGE_DUE';
+export const PURGE_DUE_BY_EVENT = 'event';
+
+/** What `purgeDueAt` needs of one purge schedule: its operation, its entity, and its cadence. */
+export interface PurgeDueSchedule {
+  readonly operation: string;
+  readonly entityType: string;
+  /** The cadence a lap that closed `failed` waits before it is tried again, as under the pass. */
+  readonly everyMinutes: number;
+}
+
+/**
+ * The shortest time a scope's alarm waits after a purge run before it runs another (#3540), unless
+ * the run left a lap open. A run that made no progress (its gate held it, the coordinator could
+ * not be reached, a purge was refused) cannot wake the scope faster than this.
+ */
+export const PURGE_ALARM_MIN_GAP_MS = 60_000;
+
+/**
+ * When a scope's purges are next due (#3540, K-69's first step), in epoch milliseconds, or null
+ * when nothing in its bins will ever be due. This is what a scope arms its one alarm for.
+ *
+ * **The trashed row carries its own due date**: `_substrat_trashed_at`, which the trashing
+ * transaction writes, plus the entity's declared horizon. Nothing else is stored, so there is
+ * nothing to keep in step: a restore clears the column and the row is no longer due, a changed
+ * horizon moves every due date with it, and a row binned before the switch was turned on is due
+ * exactly as a row binned after it. The earliest is one seek on the purge index (oldest trash
+ * first, binned rows only).
+ *
+ * Per schedule, the lap state (`_substrat_schedule_state`) adjusts that date the way the cadence
+ * did under the pass:
+ * - a lap in progress (`purge_cursor` set) is due NOW: its last pass made progress and more is due;
+ * - a lap that closed `failed` waits its cadence from that run, so an entity that keeps failing is
+ *   tried once per cadence, as before, and never spins the alarm.
+ */
+export function purgeDueAt(
+  sql: ScopedSql,
+  plans: ReadonlyMap<string, EntityStatePlan>,
+  schedules: readonly PurgeDueSchedule[],
+  now: number,
+): number | null {
+  let earliest: number | null = null;
+  for (const schedule of schedules) {
+    const plan = plans.get(schedule.entityType);
+    if (plan?.purgeAfterDays === undefined) continue;
+    const [oldest] = sql.query<{ at: string }>(
+      `SELECT ${TRASHED_AT_COLUMN} AS at FROM ${plan.table} WHERE ${TRASHED_AT_COLUMN} IS NOT NULL ` +
+        `ORDER BY ${TRASHED_AT_COLUMN} LIMIT 1`,
+    );
+    if (!oldest) continue;
+    const [state] = sql.query<{ last_run_at: string | null; last_status: string | null; purge_cursor: string | null }>(
+      `SELECT last_run_at, last_status, purge_cursor FROM _substrat_schedule_state WHERE kind = 'schedule' AND schedule_op = ?`,
+      [schedule.operation],
+    );
+    let due = Date.parse(String(oldest.at)) + plan.purgeAfterDays * 86_400_000;
+    if (purgeLapOf(state?.purge_cursor).after !== null) due = now;
+    else if (state?.last_status === 'failed' && state.last_run_at) {
+      due = Math.max(due, Date.parse(state.last_run_at) + schedule.everyMinutes * 60_000);
+    }
+    if (earliest === null || due < earliest) earliest = due;
+  }
+  return earliest;
 }
 
 /**

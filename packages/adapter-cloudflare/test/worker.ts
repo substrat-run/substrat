@@ -22,6 +22,7 @@ import {
   causedByMod,
   contractTestModules,
   contractTestBareOps,
+  trashMod,
   orderedSenderMod,
   crmExportMod,
   freshnessMod,
@@ -420,6 +421,33 @@ export class WakeScopeDO extends WakeBase {
     super(ctx, { ...env, CONTROL_PLANE_URL: WAKE_CONTROL_PLANE_URL, PLATFORM_SECRET: 'wake-test-secret' });
   }
 }
+
+/**
+ * #3540: scopes whose purges are due by event (`SUBSTRAT_PURGE_DUE=event`), and the scope sweeper
+ * their alarm asks — bound to them as `SWEEPER`, as the platform binds its supplied one. A CP-less
+ * host, the hosted-vertical shape; purge-due.test.ts.
+ */
+interface PurgeDueEnv {
+  PURGE_DUE_SCOPE: DurableObjectNamespace;
+  PURGE_DUE_SWEEPER: DurableObjectNamespace;
+}
+const PurgeDueBase = defineScopeDO(contractTestModules, contractTestBareOps);
+export class PurgeDueScopeDO extends PurgeDueBase {
+  constructor(ctx: DurableObjectState, env: ScopeDoEnv & PurgeDueEnv) {
+    super(ctx, { ...env, SUBSTRAT_PURGE_DUE: 'event', SWEEPER: env.PURGE_DUE_SWEEPER });
+  }
+}
+/** The host purge-due.test.ts and the sweeper below share: CP-less, `trashMod` alone. */
+export function purgeDueHost(scope: DurableObjectNamespace): CloudflareScopeHost {
+  const host = new CloudflareScopeHost({ scope, secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)) });
+  host.registerModule(trashMod);
+  return host;
+}
+export const PurgeDueSweeperDO = defineScopeSweeperDO<PurgeDueEnv>({
+  // The pass is driven by the suite; its own alarm never fires within a run.
+  intervalMs: 3_600_000,
+  host: (env) => purgeDueHost(env.PURGE_DUE_SCOPE),
+});
 
 /**
  * K-74: a delivery broker whose receiver records what it is given, and which refuses or fails on
