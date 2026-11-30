@@ -507,6 +507,8 @@ export const INDEX_VALUE_EXPORTS = [
   'claimIn',
   'claimStoreDriverRebuildIn',
   'claimWireNonceIn',
+  // #3625 (K-64): whether a provision is an install, which the Durable Object host sends its directory.
+  'claimsHome',
   'clearCopyMarker',
   'clearOrphanSweepLicence',
   // #3568: a settled email intent's message, cleared when its sender asked.
@@ -661,6 +663,10 @@ export const INDEX_VALUE_EXPORTS = [
   'heldKeysOf',
   'heldPurgePass',
   'holdStoreDriverIn',
+  // #3625 (K-64): the parent a typed scope naming none defaults to, on the pure host.
+  'homeParentOf',
+  // #3625 (K-64): the home scope of (tenant, app, environment), one rule both adapters' directories run.
+  'homeScopeIn',
   'idempotencyLookupQuery',
   'idempotencyOptedOutMessage',
   'idempotencyPruneStatement',
@@ -1117,6 +1123,8 @@ export const INDEX_VALUE_EXPORTS = [
   // #3108: a vertical's sample world, seated alike by the dev server and a seeded preview.
   'seatWorld',
   'seatWorldWith',
+  // #3625 (K-64): a second install refused, in both adapters' directory write.
+  'secondHomeRefusal',
   // #3488: the sender's delivery declarations by type, as a scope's handoff reads them.
   'senderDeliveryOf',
   'servedFromRow',
