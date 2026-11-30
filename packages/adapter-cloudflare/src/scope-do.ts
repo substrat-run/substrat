@@ -11421,7 +11421,8 @@ export function defineScopeDO(
               sql: doSpineSql(sql),
               subject,
               consumer: Boolean(systemActor),
-              now: at,
+              // The mint's own instant, so the proof's minute starts when it is minted.
+              now: instant.parse(new Date().toISOString()),
               check: runCheck,
               assertWrites: (verb) => assertImpersonationWrites(impersonation, verb),
               minted,

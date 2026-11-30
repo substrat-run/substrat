@@ -625,7 +625,9 @@ function render(rel: string, pkg: string, src: Surface, regenerate: string, entr
       ``,
       `| Binding | Store operation | Key |`,
       `| --- | --- | --- |`,
-      ...storeRows.map((r) => `| ${code(r.binding)} | ${code(r.operation)} | ${code(r.key)} |`),
+      // An operation name may hold a pipe (the grammar refuses only @, : and whitespace), which would
+      // split the row. Escaped for the table only; the declared name is unchanged.
+      ...storeRows.map((r) => `| ${code(r.binding)} | ${code(r.operation).replaceAll('|', '\\|')} | ${code(r.key)} |`),
       ``,
     );
     section += 1;

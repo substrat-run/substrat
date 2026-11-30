@@ -80,6 +80,10 @@ export interface StoreProofVerbDeps {
   subject: CheckSubject;
   /** True when this context is a consumer's, whose checks allow unconditionally. */
   consumer: boolean;
+  /**
+   * The clock read when the proof is minted, not the operation's stable instant: a proof's minute
+   * starts at its mint, so a handler that ran long before minting still hands out a whole one.
+   */
   now: Instant;
   /** The operation's OWN check, so the key's pass is one of its authorizations. */
   check: (permission: PermissionKey, entity?: EntityRef) => Promise<Decision>;
@@ -192,9 +196,11 @@ export async function redeemStoreProof(
   ) {
     throw refused();
   }
-  const spent = deps.sql.exec(
-    'UPDATE _substrat_store_proofs SET redeemed_at = ? WHERE id = ? AND redeemed_at IS NULL',
+  // The row the UPDATE returns, not `changes`: a Durable Object counts a trigger's writes in it too
+  // (a live capture's log), which would refuse a good proof after spending it.
+  const spent = deps.sql.query<{ id: string }>(
+    'UPDATE _substrat_store_proofs SET redeemed_at = ? WHERE id = ? AND redeemed_at IS NULL RETURNING id',
     [deps.now, row.id],
   );
-  if (spent.changes !== 1) throw refused();
+  if (spent.length !== 1) throw refused();
 }

@@ -16327,7 +16327,8 @@ export class SqliteScopeHost implements ScopeHost {
             sql: spineSql(rt.db),
             subject,
             consumer: Boolean(overrideActor),
-            now: at,
+            // The mint's own instant, so the proof's minute starts when it is minted.
+            now: this.clock(),
             check: runCheck,
             assertWrites: (verb) => assertImpersonationWrites(impersonation, verb),
             minted,
