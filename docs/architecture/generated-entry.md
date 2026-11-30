@@ -227,6 +227,25 @@ A routes module reaches what the door holds through the door itself, never the h
 module that names one of those. Like a routes module, it imports a type from the entry, so it
 compiles with the entry and not in the node program.
 
+## Running it locally
+
+The same entry runs locally (#3525, RFC §5.3). `substrat serve` runs the declared entry in
+workerd under the project's own wrangler, with the config a push derives from `runtimeNeeds`
+and two values of its own: `ALLOW_DEV_NODE`, so every request is answered from the entry's dev
+node (`DEV_NODE_TENANT_ID` and `DEV_NODE_SCOPE_ID` in `@substrat-run/contracts`, the one copy
+the emitter writes into every entry), and a `PLATFORM_SECRET` drawn fresh for the run. Then it
+does what the platform does for a seeded preview (#3108), over the same `/internal/*` verbs:
+provision the dev node, mark it a clean-room copy, seat the `world` the entry names, and deliver
+`substrat:auth` pointing at the vertical's dev issuer. A small proxy in front keeps `Host` (the
+door builds its callback from it), refuses `/internal/*` as the router does, and drains the
+scope's mail into `.data/outbox` when a response carries the kick header, writing the same
+`.eml` files and settles as adapter-sqlite's `devMailOutbox` (both from `outboxMailOf` in
+contracts). The scope persists in `.data/serve/`.
+
+`demos/todo` runs this way: its `server` script is `substrat serve`, and it has no
+`src/server.ts`. Its node app (`src/app.ts`, `src/seed.ts`) stays, for the tests that drive it
+without a port and for the Notes pair, which serves a copy of Todo beside Notes in one process.
+
 ## What a hand-written entry does today
 
 The list the generated entry must cover before every vertical can move to it. "Generated" means
@@ -266,8 +285,9 @@ the first version of the renderer emits it. The rest are follow-ups.
 
 ## What the generated entry does not do yet
 
-- It runs hosted only. The node server (`src/server.ts`) is still each vertical's own, so "the same
-  entry runs locally and hosted" (RFC §5.3) is not true yet.
+- Only todo runs its entry locally. The other demos and the scaffold template still start a node
+  server of their own (`src/server.ts`), and a local run is one scope, behind no router assertion
+  and no platform entry, sending nothing but mail (above).
 - An outside vertical emits it with `substrat entry` (`--check` in its own CI), rendered by the
   model-emit it pins. The platform's build does not re-emit it (D-76, "Not built").
 - `substrat push` does not refuse a hand-written entry. Every vertical in this repository has

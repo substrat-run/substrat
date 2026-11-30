@@ -1,6 +1,8 @@
 /**
- * The HTTP app the dev server serves — built here, not in `server.ts`, so a test drives
- * the same wiring a browser does (the scenario suite never reaches it).
+ * Todo's HTTP app over a node host: what the Notes pair serves as its copy of Todo
+ * (`demos/notes/src/server.ts`), and what a test drives without a port (the scenario suite never
+ * reaches it). `pnpm dev` no longer serves it: Todo runs locally on its generated entry,
+ * `src/worker.generated.ts`, under `substrat serve` (#3525).
  */
 import { Hono } from 'hono';
 import { substratError } from '@substrat-run/contracts';
@@ -17,7 +19,7 @@ export interface AppOptions {
   /** After a person's first join here: what the host owes them, such as their owner grant. */
   onJoined?: (caller: DevCaller) => Promise<void>;
   /**
-   * Where the mail an invite queues is written, as soon as the call commits: `server.ts` hands in
+   * Where the mail an invite queues is written, as soon as the call commits: the Notes harness hands in
    * adapter-sqlite's `devMailOutbox`, named here only by the stub options it adds.
    */
   outbox?: { kick(caller: DevCaller): Pick<ScopeStubOptions, 'onPlatformRequests'> };

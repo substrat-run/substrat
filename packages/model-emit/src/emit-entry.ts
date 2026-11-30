@@ -34,6 +34,8 @@
  * path or machine in it (D-76: an emitter's output is part of its contract).
  */
 
+import { DEV_NODE_SCOPE_ID, DEV_NODE_TENANT_ID } from '@substrat-run/contracts';
+
 /** Raised for anything the caller must fix. The CLI turns it into exit 2 and a remedy. */
 export class EntryEmitError extends Error {
   constructor(message: string) {
@@ -271,8 +273,9 @@ export function renderEntry(config: EntryConfig): string {
   }
   line('/** An address for an un-routed local request, never an identity. Only under ALLOW_DEV_NODE. */');
   line('const DEV_NODE: Node = {');
-  line("  tenantId: tenantId.parse('01JZ00000000000000000DEV01'),");
-  line("  scopeId: scopeId.parse('01JZ00000000000000000DEV02'),");
+  // The one copy `substrat serve` provisions too (#3525).
+  line(`  tenantId: tenantId.parse(${lit(DEV_NODE_TENANT_ID)}),`);
+  line(`  scopeId: scopeId.parse(${lit(DEV_NODE_SCOPE_ID)}),`);
   line('};');
   line();
   line(`const OWNER_ROLE_KEY = ${lit(config.ownerRole)};`);

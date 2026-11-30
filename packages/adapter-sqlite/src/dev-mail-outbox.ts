@@ -23,10 +23,11 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  EMAIL_SENT,
-  PLATFORM_REQUEST_ENTITY_TYPE,
   SEND_EMAIL_KIND,
   isPlatformRequest,
+  outboxMailFileName,
+  outboxMailOf,
+  outboxMailSettlement,
   sendEmailRequest,
   type PlatformActorId,
   type PlatformRequest,
@@ -79,19 +80,9 @@ export function devMailOutbox(host: OutboxHost, options: DevMailOutboxOptions): 
   /** Write one mail and settle it; the file name. A rewrite of the same request is the same file. */
   const deliver = async (node: OutboxNode, entry: PlatformRequest, mail: SendEmailRequest): Promise<string> => {
     mkdirSync(dir, { recursive: true });
-    const file = join(dir, `${entry.id}.eml`);
-    writeFileSync(file, emlOf(entry, mail, node));
-    const sender = mail.from === undefined ? 'platform' : 'tenant';
-    const about = mail.about ?? null;
-    await host.settlePlatformRequest(node.tenantId, node.scopeId, entry.id, {
-      status: 'done',
-      result: { sent: true, sender, messageId: null, outbox: file },
-      event: {
-        type: EMAIL_SENT,
-        entity: about ?? { entityType: PLATFORM_REQUEST_ENTITY_TYPE, entityId: entry.id },
-        payload: { request: entry.id, about, sender, messageId: null, attempts: entry.attempts + 1, code: null, status: null },
-      },
-    });
+    const file = join(dir, outboxMailFileName(entry));
+    writeFileSync(file, outboxMailOf(entry, mail, node));
+    await host.settlePlatformRequest(node.tenantId, node.scopeId, entry.id, outboxMailSettlement(entry, mail, file));
     log(`mail to ${mail.to}, "${mail.subject}": ${file}`);
     return file;
   };
@@ -147,60 +138,4 @@ export function devMailOutbox(host: OutboxHost, options: DevMailOutboxOptions): 
       return written;
     },
   };
-}
-
-/**
- * A header value, RFC 2047-encoded when it is not plain ASCII: as encoded words of at most 75
- * characters (45 bytes of UTF-8 each, split between characters), folded one to a line.
- */
-function header(value: string): string {
-  const flat = value.replace(/[\r\n]+/g, ' ');
-  if (/^[\x20-\x7e]*$/.test(flat)) return flat;
-  const encoder = new TextEncoder();
-  const words: string[] = [];
-  let chunk: number[] = [];
-  const flush = () => {
-    if (chunk.length > 0) words.push(`=?UTF-8?B?${btoa(String.fromCharCode(...chunk))}?=`);
-    chunk = [];
-  };
-  for (const char of flat) {
-    const bytes = encoder.encode(char);
-    if (chunk.length + bytes.length > 45) flush();
-    chunk.push(...bytes);
-  }
-  flush();
-  return words.join('\r\n ');
-}
-
-/** The mail as a message a mail client opens: both bodies, and the headers a reader needs. */
-function emlOf(request: PlatformRequest, mail: SendEmailRequest, node: OutboxNode): string {
-  const boundary = `substrat-${request.id}`;
-  const fromAddress = mail.from ?? 'platform@localhost';
-  const from = mail.fromName ? `${header(mail.fromName)} <${fromAddress}>` : fromAddress;
-  return [
-    `From: ${from}`,
-    `To: ${header(mail.to)}`,
-    `Subject: ${header(mail.subject)}`,
-    `Date: ${new Date(request.requestedAt).toUTCString()}`,
-    `Message-ID: <${request.id}@outbox.localhost>`,
-    `X-Substrat-Request: ${request.id}`,
-    `X-Substrat-Scope: ${node.tenantId}/${node.scopeId}`,
-    ...(mail.about ? [`X-Substrat-About: ${mail.about.entityType}/${mail.about.entityId}`] : []),
-    ...(mail.attachments?.length ? [`X-Substrat-Attachments: ${mail.attachments.map((a) => a.attachmentId).join(', ')}`] : []),
-    'MIME-Version: 1.0',
-    `Content-Type: multipart/alternative; boundary="${boundary}"`,
-    '',
-    `--${boundary}`,
-    'Content-Type: text/plain; charset=utf-8',
-    'Content-Transfer-Encoding: 8bit',
-    '',
-    mail.text,
-    `--${boundary}`,
-    'Content-Type: text/html; charset=utf-8',
-    'Content-Transfer-Encoding: 8bit',
-    '',
-    mail.html,
-    `--${boundary}--`,
-    '',
-  ].join('\r\n');
 }

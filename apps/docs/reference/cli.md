@@ -45,6 +45,7 @@ whatever the setting says.
 | `substrat doctor [dir]` | Check that this machine and project can push: Node, the project's wrangler and, on Windows, long paths. `--fix` turns long paths on. |
 | `substrat whoami` | Print who you are and the workspaces you can build for. |
 | `substrat dev [dir]` | Run the project's dev script with local request traces, your declared outbound hosts and recorded calls for a local connector run, and — for a project that uses models — real Workers AI through your login's workspace, with no Cloudflare token. |
+| `substrat serve [dir]` | Run the project's generated worker entry locally in workerd, as the platform runs it: one scope provisioned with its sample world, sign-in at your dev issuer, mail written to `.data/outbox`. |
 | `substrat recording scrub <in> <out>` | Write a copy of a recorded local connector run that is fit to commit: credentials, e-mail addresses and files removed. |
 | `substrat push [dir]` | Build the vertical and push a version — **admitted** for a private vertical, **pending** for a listed one. No flags needed from inside the project. |
 | `substrat promote <slug> --version <id>` | Point **`prod`** (the only channel) at a version. `--channel` defaults to `prod`. |
@@ -361,6 +362,40 @@ refuse, `dev` hands over none and prints one warning, and every host is refused.
 `--connectors record` and `--connectors replay` are handed to the dev script as
 `SUBSTRAT_DEV_CONNECTORS`. Your dev server's connector network reads them; see
 [Recorded calls](/connectors/your-own#recorded-calls).
+
+### `serve`
+
+```bash
+substrat serve                    # the declared entry on :8891, signing in at localhost:8879
+substrat serve --port 8878        # or PORT=8878
+substrat serve --issuer http://localhost:9000   # or OIDC_ISSUER, or ISSUER_PORT
+```
+
+It runs the worker entry your project declares (`substrat.runtimeNeeds.entry`, the generated
+`src/worker.generated.ts` when you declare `substrat.entry`) in workerd, with your project's own
+wrangler and the deploy config `substrat push` derives. So the code that answers locally is the
+code that answers hosted, and you write no node server. Put it in your `dev` script beside the
+issuer and the web app, as `"server": "substrat serve --port ${PORT:-8891}"`.
+
+The platform's part it does itself, over the entry's `/internal/*` contract, the way a seeded
+preview gets it:
+
+1. It provisions one scope, the entry's local dev node, with an owner it keeps in `.data/serve/`.
+2. It marks that scope a clean room, as a preview is, and seats the sample world `src/world.ts`
+   names: its people and, on the first run, their records. A restart keeps them.
+3. It points the scope's sign-in at your dev issuer. Signing in is the full OpenID round-trip a
+   deployment makes.
+4. It writes each mail the scope sends to `.data/outbox/` (or `MAIL_OUTBOX_DIR`) as an `.eml`
+   file, as soon as the request that queued it answers, and once a minute for the rest.
+
+Requests reach the entry through a small proxy on the port, which keeps the `Host` header (the
+entry builds its sign-in callback from it) and refuses `/internal/*`, as the router does. The
+scope's data lives in `.data/serve/storage`; delete `.data/serve` to start from an empty world.
+
+What it does not do: it runs one scope only, with no router assertion (the entry's
+`ALLOW_DEV_NODE`) and without the platform entry a push puts in front of the bundle. It sends
+nothing but mail, and as a clean room the scope runs no connector deliveries. `substrat dev`'s
+request traces and model access reach a node process; the worker does not read them.
 
 ### `recording scrub`
 

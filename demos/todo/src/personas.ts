@@ -9,9 +9,10 @@ import type { DevPersona } from '@substrat-run/dev-issuer';
  * (`elsewhere`), which is the whole point of her: signing in as Cleo lands somewhere else
  * entirely, and no amount of guessing a list id reaches back.
  *
- * Todo is the smallest vertical that is still a real one, and it has no worker — this Node
- * server is all there is. That makes the login here worth getting right rather than faking:
- * it is the only one anybody reading this vertical will see.
+ * Locally, `substrat serve` runs Todo's generated entry and seats this same world in its one
+ * scope, so only the home cast is seated: Cleo signs in, joins as anyone new does, and sees none
+ * of their lists. The node harness (`seed.ts`, the Notes pair) builds her second tenant.
+ * The login is the hosted round-trip either way, worth getting right rather than faking.
  */
 export const PERSONAS: DevPersona[] = [
   { sub: 'dev|ada', name: 'Ada', email: 'ada@example.com', note: 'admin · decides who may use plugins', role: 'admin' },

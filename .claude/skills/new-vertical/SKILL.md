@@ -45,8 +45,12 @@ Read these before writing anything, in this order:
    the world (two tenants, always: the second exists to be attacked), `MODULES` + `ROLES`,
    `definePermissions` with the same `keys` array the model took, and the dev cast the
    issuer and the seed both read.
-6. `demos/todo/src/server.ts` — the boot harness. Auth is an ordinary OIDC round-trip
-   against `@substrat-run/dev-issuer`; there is no dev header and no principal picker.
+6. `demos/todo/src/worker.generated.ts` + the `substrat.entry` and `runtimeNeeds` blocks of
+   `demos/todo/package.json` — the entry, generated (`pnpm lint:entry`), and the ONE thing that
+   runs: hosted, and locally under `substrat serve` (the `server` script), which runs it in
+   workerd and seats `src/world.ts`. Auth is an ordinary OIDC round-trip against
+   `@substrat-run/dev-issuer`; there is no dev header and no principal picker. There is no
+   `src/server.ts` to write.
 7. `demos/todo/test/` — `scenario.test.ts` (written from the concept, never from the
    model), `server.test.ts` (the derived routes, driven with `app.request`),
    `conformance.ts` + `entity-checks.test.ts` (every declared entity check, proved
@@ -194,11 +198,14 @@ permission diff) and the API tags. `src/module.ts` is where the work is:
 - `src/personas.ts`: the dev cast, one per role the scenario needs, each with the `role` key
   it holds (none for a portal customer, whose access is a grant `build` makes), including one
   who lives in the *other* tenant (`elsewhere: true`).
-- `src/server.ts`: copy todo's. Host built once on `.data`, cast persisted, `devLogin`
-  from `@substrat-run/dev-issuer` for `/api/auth/*` and `/api/me`, `/openapi.json` served
-  from `API_DOCUMENT`, and `mountApi` with a `resolveStub` that reads the caller from the
-  identity directory. **No business logic in routes, and no dev header** — impersonation
-  for scripts is `POST {issuer}/dev/token {sub}`, at the issuer.
+- No `src/server.ts`: declare `substrat.entry` and `substrat.runtimeNeeds` as todo's
+  `package.json` does, emit the entry with `pnpm lint:entry`, and run it with
+  `"server": "substrat serve --port ${PORT:-<port>}"` (wrangler and `@substrat-run/cli` as
+  devDependencies, `devServers`' `portFrom` pointing at `package.json`). It provisions one local
+  scope, seats `src/world.ts`, points its sign-in at the dev issuer and writes mail to
+  `.data/outbox`. `/openapi.json` is the entry's, from `API_DOCUMENT`. **No business logic in
+  routes, and no dev header** — impersonation for scripts is `POST {issuer}/dev/token {sub}`, at
+  the issuer.
 
 ### 6. The generated artifacts
 

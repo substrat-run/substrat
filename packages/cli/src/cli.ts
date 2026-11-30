@@ -78,6 +78,7 @@ import { syncConceptFile } from './concept.js';
 import { emitEntry, formatEntryResult } from './entry.js';
 import { planCommand } from './plan.js';
 import { dev } from './dev.js';
+import { serve } from './serve.js';
 import { scrubRecordingFile } from './recording.js';
 import { devConnectorMode } from '@substrat-run/contracts';
 import {
@@ -172,6 +173,12 @@ Usage:
                                                through your login's workspace (no Cloudflare token);
                                                --connectors records a local connector run's calls or
                                                answers them from the recording
+  substrat serve    [dir] [--port <n>] [--issuer <url>]
+                                               run the declared worker entry locally in workerd, as the
+                                               platform runs it: one scope provisioned, its sample world
+                                               seated, sign-in at the dev issuer, mail written to
+                                               .data/outbox. --port defaults to $PORT, else 8891;
+                                               --issuer to $OIDC_ISSUER, else localhost:$ISSUER_PORT (8879)
   substrat recording scrub <in> <out> [--secret-env <NAME>]…
                                                a recording fit to leave .data/: credentials, e-mail
                                                addresses and files removed; read it before you commit it
@@ -1797,6 +1804,15 @@ async function main(): Promise<void> {
         ...(flag('connectors') ? { connectors: devConnectorMode.parse(flag('connectors')) } : {}),
       });
       return;
+    case 'serve': {
+      const port = flag('port') ?? process.env.PORT;
+      process.exitCode = await serve({
+        dir: positional(0),
+        ...(port ? { port: Number(port) } : {}),
+        issuer: flag('issuer') ?? process.env.OIDC_ISSUER ?? `http://localhost:${process.env.ISSUER_PORT ?? 8879}`,
+      });
+      return;
+    }
     case 'recording': {
       if (argv[1] !== 'scrub' || !argv[2] || !argv[3] || argv[2].startsWith('--') || argv[3].startsWith('--')) {
         throw new Error('usage: substrat recording scrub <recording.json> <out.json> [--secret-env <NAME>]…');

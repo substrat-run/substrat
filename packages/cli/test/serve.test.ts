@@ -1,0 +1,145 @@
+/**
+ * `substrat serve` (#3525): the config a local run hands wrangler, and the platform's half of it
+ * over a stand-in entry. The entry itself is the generated one, run in workerd; what is held here
+ * is what this process says to it.
+ */
+import { afterEach, describe, expect, it } from 'vitest';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DEV_NODE_SCOPE_ID, DEV_NODE_TENANT_ID, EMAIL_SENT, PLATFORM_SECRET_HEADER, principalId } from '@substrat-run/contracts';
+import { LocalPlatformError, localConfigFor, localPlatform, localUlid } from '../src/serve.js';
+
+const dirs: string[] = [];
+const scratch = () => {
+  const dir = mkdtempSync(join(tmpdir(), 'substrat-serve-'));
+  dirs.push(dir);
+  return dir;
+};
+afterEach(() => {
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+const NODE = { tenantId: DEV_NODE_TENANT_ID, scopeId: DEV_NODE_SCOPE_ID };
+const SECRET = 'local-secret';
+
+interface Call {
+  method: string;
+  path: string;
+  secret: string | null;
+  body: unknown;
+}
+
+/** A stand-in entry: records each call, answers from `answers` by path (200 `{}` otherwise). */
+function fakeEntry(answers: Record<string, { status: number; body: unknown }> = {}) {
+  const calls: Call[] = [];
+  const fetch = (async (input: string, init?: RequestInit) => {
+    const url = new URL(input);
+    const path = url.pathname;
+    const headers = new Headers(init?.headers);
+    calls.push({
+      method: init?.method ?? 'GET',
+      path: path + url.search,
+      secret: headers.get(PLATFORM_SECRET_HEADER),
+      body: init?.body ? JSON.parse(String(init.body)) : undefined,
+    });
+    const answer = answers[path] ?? { status: 200, body: {} };
+    return new Response(JSON.stringify(answer.body), { status: answer.status, headers: { 'content-type': 'application/json' } });
+  }) as typeof globalThis.fetch;
+  return { calls, fetch };
+}
+
+const AUTH = { owner: principalId.parse(localUlid()), issuer: 'http://localhost:8879', clientId: 'substrat-local', clientSecret: 's' };
+
+describe('localConfigFor', () => {
+  it("is the push's derived config, run from the data directory, with a dev node and this run's secret", () => {
+    const project = scratch();
+    writeFileSync(
+      join(project, 'package.json'),
+      JSON.stringify({
+        name: 'demo',
+        substrat: { runtimeNeeds: { entry: 'src/worker.generated.ts', stores: [{ binding: 'SCOPE', class: 'ScopeDO' }] } },
+      }),
+    );
+    const cfg = localConfigFor(project, SECRET);
+    expect(cfg).toMatchObject({
+      main: join(project, 'src/worker.generated.ts'),
+      durable_objects: { bindings: [{ name: 'SCOPE', class_name: 'ScopeDO' }] },
+      migrations: [{ tag: 'v1', new_sqlite_classes: ['ScopeDO'] }],
+      vars: { ALLOW_DEV_NODE: 'true', PLATFORM_SECRET: SECRET },
+    });
+    expect(() => localConfigFor(scratch(), SECRET)).toThrow(/nothing to serve/);
+  });
+});
+
+describe('localPlatform.bootstrap', () => {
+  it('provisions, marks a clean room, seats the world and delivers the issuer, each as the platform', async () => {
+    const entry = fakeEntry({
+      '/internal/seed-world': { status: 200, body: { personas: [{ sub: 'dev|ada', name: 'Ada', email: 'ada@example.com' }] } },
+    });
+    const personas = await localPlatform({ origin: 'http://entry', secret: SECRET, outboxDir: scratch(), fetch: entry.fetch }).bootstrap({ ...AUTH, fresh: true });
+
+    expect(personas?.map((p) => p.sub)).toEqual(['dev|ada']);
+    expect(entry.calls.map((c) => c.path)).toEqual(['/internal/provision', '/internal/mark-copy', '/internal/seed-world', '/internal/configure']);
+    expect(entry.calls.every((c) => c.secret === SECRET)).toBe(true);
+    expect(entry.calls[0]!.body).toEqual({ ...NODE, owner: AUTH.owner });
+    expect(entry.calls[1]!.body).toEqual({ scopeId: DEV_NODE_SCOPE_ID, lineage: { kind: 'preview', forkedFrom: null } });
+    expect(entry.calls[2]!.body).toEqual({ ...NODE, build: true });
+    const configured = entry.calls[3]!.body as { entries: { key: string; value: string }[] };
+    expect(configured.entries).toHaveLength(1);
+    expect(configured.entries[0]!.key).toBe('substrat:auth');
+    expect(JSON.parse(configured.entries[0]!.value)).toEqual({ mode: 'oidc', issuer: AUTH.issuer, clientId: AUTH.clientId, clientSecret: AUTH.clientSecret });
+  });
+
+  it('signs in at the issuer with nobody seated when the entry names no world, and stops on any other refusal', async () => {
+    const worldless = fakeEntry({ '/internal/seed-world': { status: 501, body: { detail: 'no world' } } });
+    const platform = localPlatform({ origin: 'http://entry', secret: SECRET, outboxDir: scratch(), fetch: worldless.fetch });
+    await expect(platform.bootstrap({ ...AUTH, fresh: false })).resolves.toBeNull();
+    expect(worldless.calls.at(-1)!.path).toBe('/internal/configure');
+
+    const refused = fakeEntry({ '/internal/provision': { status: 403, body: { detail: 'not a platform call' } } });
+    const failing = localPlatform({ origin: 'http://entry', secret: SECRET, outboxDir: scratch(), fetch: refused.fetch }).bootstrap({ ...AUTH, fresh: true });
+    await expect(failing).rejects.toBeInstanceOf(LocalPlatformError);
+    await expect(failing).rejects.toThrow('/internal/provision answered 403: not a platform call');
+    expect(refused.calls).toHaveLength(1);
+  });
+});
+
+describe('localPlatform.drainMail', () => {
+  it('writes each pending mail as an .eml, settles it sent, and leaves any other intent, or an undecoded one, pending', async () => {
+    const mail = {
+      id: '01M8PRJV16JHVFDV278KR6AGAQ',
+      kind: 'send-email',
+      status: 'pending',
+      attempts: 0,
+      requestedAt: '2026-11-30T10:00:00.000Z',
+      requestedBy: '01M8PRJV16JHVFDV278KR6AGAS',
+      impersonation: null,
+      lastError: null,
+      failure: null,
+      result: null,
+      settledAt: null,
+      payload: { to: 'bjorn@example.com', subject: 'Join the list', html: '<p>Join</p>', text: 'Join' },
+    };
+    const other = { ...mail, id: '01M8PRJV16JHVFDV278KR6AGAR', kind: 'connector:scrive', payload: {} };
+    const undecoded = { ...mail, id: '01M8PRJV16JHVFDV278KR6AGAT', decodeError: 'payload' };
+    const entry = fakeEntry({ '/internal/platform-requests': { status: 200, body: [mail, other, undecoded] } });
+    const outbox = scratch();
+    const written = await localPlatform({ origin: 'http://entry', secret: SECRET, outboxDir: outbox, fetch: entry.fetch, log: () => {} }).drainMail();
+
+    expect(written).toEqual([join(outbox, `${mail.id}.eml`)]);
+    expect(readdirSync(outbox)).toEqual([`${mail.id}.eml`]);
+    expect(readFileSync(written[0]!, 'utf8')).toContain('To: bjorn@example.com\r\nSubject: Join the list');
+    expect(entry.calls.map((c) => c.path)).toEqual([
+      `/internal/platform-requests?tenantId=${DEV_NODE_TENANT_ID}&scopeId=${DEV_NODE_SCOPE_ID}`,
+      '/internal/platform-requests/settle',
+    ]);
+    expect(entry.calls[1]!.body).toMatchObject({
+      ...NODE,
+      id: mail.id,
+      status: 'done',
+      result: { sent: true, sender: 'platform', outbox: written[0] },
+      event: { type: EMAIL_SENT, entity: { entityType: 'platform-request', entityId: mail.id } },
+    });
+  });
+});
