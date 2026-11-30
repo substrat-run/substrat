@@ -311,7 +311,9 @@ export {
   HOME_SCOPE_TYPE,
   operationNotInScopeType,
   provisionedScopeType,
+  SCOPE_TYPE_META_KEY,
   scopeTypePlanOf,
+  scopeTypeRoleRefusal,
   scopeTypeRuns,
 } from './scope-types.js';
 export type { HostScopeTypeDeclaration, ScopeTypePlan, ScopeTypeSource } from './scope-types.js';

@@ -213,6 +213,14 @@ import {
   migrationSteps,
   planMigrations,
   type MigrationStep,
+  // #2993 part 3: the scope's type, recorded here and read at wake, decides which modules it runs.
+  HOME_SCOPE_TYPE,
+  SCOPE_TYPE_META_KEY,
+  operationNotInScopeType,
+  provisionedScopeType,
+  scopeTypePlanOf,
+  scopeTypeRoleRefusal,
+  scopeTypeRuns,
   listQuery,
   cursorOf,
   type ListIndexPlan,
@@ -1800,6 +1808,9 @@ export function defineScopeDO(
   // What the declared surface reserves holds in every instance too, whatever registers under its ids.
   const declaredReserved = new Set<string>();
   const declaredListed = new Set<string>();
+  // #2993 part 3: which modules (and roles) a scope of each declared type has. A class given no
+  // declared types has one 'home' type running every module, and reads no type at all.
+  const scopeTypePlan = scopeTypePlanOf(options.permissions);
   for (const m of options.permissions?.modules ?? []) {
     noteReservedKeys(declaredReserved, m.manifest);
     noteDeclaredKeys(declaredListed, m.manifest);
@@ -1875,6 +1886,13 @@ export function defineScopeDO(
     /** #2387: the operations held to a `ctx.check` — the pure adapter's set, from the same kernel read. */
     private readonly operationCheckHeld = new Set<string>();
     private readonly modules = new Map<string, RegisteredModule>();
+    /** #2993 part 3: a bound operation → the module that declared it, which the scope's type runs or not. */
+    private readonly operationModule = new Map<string, string>();
+    /**
+     * #2993 part 3: this scope's type, read once from `_substrat_meta` (a type never changes; the
+     * fix and a load are the only writers, and both set it here). Undefined until first read.
+     */
+    private scopeTypeHeld: string | undefined;
     /**
      * #2430: what a registered module, or a module the class's declared `permissions` lists, declares
      * `holder: 'system'` — the role and grant doors' refusals read it.
@@ -2238,6 +2256,7 @@ export function defineScopeDO(
       const checkHeld = checkHeldOperationsOf(registration.operations);
       for (const [name, handler] of Object.entries(registration.operations?.handlers ?? {})) {
         this.defineOperation(name, handler);
+        if (this.operations.has(name)) this.operationModule.set(name, manifest.id);
         if (checkHeld.has(name) && this.operations.has(name)) this.operationCheckHeld.add(name);
         // The schema follows the HANDLER, not the name: a withdrawn operation
         // never binds, and has nothing to parse for.
@@ -3014,7 +3033,7 @@ export function defineScopeDO(
             due,
             ...(handedOffThrough === undefined ? {} : { handedOffThrough }),
             // Executors run on the coordinator, which names them; the consumers are this DO's own.
-            subscribers: [...outboxSubscribersOf(this.modules.values(), []), ...executors],
+            subscribers: [...outboxSubscribersOf(this.modulesRun(), []), ...executors],
             exportTypes: this.crossVertical.exportTypes(),
           }),
         ),
@@ -3752,6 +3771,9 @@ export function defineScopeDO(
       // to reach a 404, because the platform's own refusals were as untyped as anything
       // else. Naming the code once here is what lets those patterns go.
       if (!handler) throw substratError('not_found', `unknown operation: ${operation}`);
+      // #2993 part 3: an operation of a module this scope's type does not run is unknown here.
+      const declaredBy = this.operationModule.get(operation);
+      if (declaredBy !== undefined && !this.runs(declaredBy)) throw operationNotInScopeType(operation, this.scopeType());
       // #2821: before the parse, the guards and the handler — and under read-only too.
       assertImpersonationAdmitted(impersonation, operation, this.operationImpersonationRefused);
       // #304 entitlement gate, scope-local path: fail closed on the projected view exactly as
@@ -6436,6 +6458,9 @@ export function defineScopeDO(
      * doors are a person acting, not a hot path, so one read is not threaded through both.
      */
     async reservedRoleRefusalFor(tenantId: TenantId, roleKey: string, door: 'person' | 'platform'): Promise<string | null> {
+      // #2993 part 3: a role the vertical declares on other scope types only does not exist here.
+      const typed = scopeTypeRoleRefusal(scopeTypePlan, this.scopeType(), roleKey);
+      if (typed) return typed;
       if (door === 'platform' && this.reservedKeys.size === 0) return null;
       const role = await this.controlPlaneReader().getRole(tenantId, roleKey);
       return role ? reservedRoleRefusal(role, this.reservedKeys, door) : null;
@@ -6455,6 +6480,9 @@ export function defineScopeDO(
      * door cannot know, so it refuses.
      */
     async reservedRoleRefusalHere(roleKey: string, door: 'person' | 'platform'): Promise<string | null> {
+      // #2993 part 3: as `reservedRoleRefusalFor`, which the early return below would skip.
+      const typed = scopeTypeRoleRefusal(scopeTypePlan, this.scopeType(), roleKey);
+      if (typed) return typed;
       if (door === 'platform' && this.reservedKeys.size === 0) return null;
       const tenantId = this.provisionedFor();
       if (tenantId) return this.reservedRoleRefusalFor(tenantId as TenantId, roleKey, door);
@@ -7807,9 +7835,75 @@ export function defineScopeDO(
       return 1;
     }
 
-    /** Every registered module's derivation plans — what `repairDerivedObjects` and its checks read. */
+    /**
+     * The derivation plans of the modules this scope runs — what `repairDerivedObjects` and its
+     * checks read. #2993 part 3: a typed scope carries only its type's tables, so only what its type
+     * runs was derived onto them.
+     */
     private derivedPlans(): DerivedPlans {
-      return { state: this.statePlans, lists: this.listPlans, search: this.searchPlans };
+      const all = { state: this.statePlans, lists: this.listPlans, search: this.searchPlans };
+      if (!scopeTypePlan.declared) return all;
+      const own = <P extends { moduleId: string }>(plans: ReadonlyMap<string, P>) =>
+        new Map([...plans].filter(([, plan]) => this.runs(plan.moduleId)));
+      return { state: own(all.state), lists: own(all.lists), search: own(all.search) };
+    }
+
+    /**
+     * #2993 part 3: this scope's type. `home` on a class with no declared types (read from nothing),
+     * for a scope from before types, and for a store not provisioned yet, whose provision fixes it.
+     */
+    private scopeType(): string {
+      if (!scopeTypePlan.declared) return HOME_SCOPE_TYPE;
+      return (this.scopeTypeHeld ??= this.metaValue(SCOPE_TYPE_META_KEY) ?? HOME_SCOPE_TYPE);
+    }
+
+    /** #2993 part 3: whether this scope's type runs the module. Every module runs on an untyped class. */
+    private runs(moduleId: string): boolean {
+      return !scopeTypePlan.declared || scopeTypeRuns(scopeTypePlan, this.scopeType(), moduleId);
+    }
+
+    /** #2993 part 3: the erasure plans of the modules this scope's type runs, whose tables it holds. */
+    private erasurePlansRun(): ModuleErasurePlan[] {
+      return scopeTypePlan.declared ? this.erasurePlans.filter((p) => this.runs(p.moduleId)) : this.erasurePlans;
+    }
+
+    /** #2993 part 3: the registered modules this scope's type runs, in registration order. */
+    private modulesRun(): RegisteredModule[] {
+      const all = [...this.modules.values()];
+      return scopeTypePlan.declared ? all.filter((m) => this.runs(m.id)) : all;
+    }
+
+    /**
+     * #2993 part 3: fix this scope's type, at its provision — the hosted half of the pure host's
+     * `scopes.scope_type`, kept in the scope's own `_substrat_meta` as its tenant is, because this
+     * object decides which modules it runs. Judged by the kernel's rule against this class's
+     * declared types: an undeclared type is `validation_failed`, and a type other than the one held
+     * is `conflict`, both before anything is written. A store that holds no type but was provisioned,
+     * or holds data, is a `home` scope (it ran every module); only an empty one takes a new type.
+     *
+     * Migrates nothing, so the host calls it before anything else touches a new scope: a pass run
+     * first would lay down `home`'s tables. Answers the type held, written only when not `home`.
+     */
+    async fixScopeTypeReply(requested: string | undefined, scopeId: ScopeId): Promise<DoReply<string>> {
+      return replyOf(() =>
+        this.queue.enqueue(() => {
+          const held = this.metaValue(SCOPE_TYPE_META_KEY);
+          const recorded = held !== null ? held : this.provisionedFor() !== null || this.holdsData() ? null : undefined;
+          const type = provisionedScopeType(scopeTypePlan, requested, recorded, scopeId);
+          if (held === null && type !== HOME_SCOPE_TYPE) {
+            this.revision.transactionSync(() => {
+              this.sql.exec(`INSERT INTO _substrat_meta (key, value) VALUES (?, ?)`, SCOPE_TYPE_META_KEY, type);
+            });
+          }
+          this.scopeTypeHeld = type;
+          return type;
+        }),
+      );
+    }
+
+    /** #2993 part 3: this scope's type, for a host that seats or probes by it. Reads; writes nothing. */
+    async scopeTypeHere(): Promise<string> {
+      return this.scopeType();
     }
 
     /** A multi-statement script on this DO's own handle, one statement per exec. */
@@ -7843,7 +7937,8 @@ export function defineScopeDO(
 
     /** Resolves true if this call applied at least one migration. */
     private async applyPendingMigrations(): Promise<boolean> {
-      const { pending, diverged } = await planMigrations(this.modules.values(), this.applied);
+      // #2993 part 3: a scope applies only its type's migrations, so it carries no other type's tables.
+      const { pending, diverged } = await planMigrations(this.modulesRun(), this.applied);
       if (diverged) {
         // Recorded as a failed migration is, so the coordinator projects it the same way.
         this.lastFailure = diverged;
@@ -9510,6 +9605,8 @@ export function defineScopeDO(
             }),
         );
         const receiptBefore = this.provisionedFor();
+        // #2993 part 3: the type this store's own provision fixed, which a load never changes.
+        const typeBefore = this.metaValue(SCOPE_TYPE_META_KEY);
         // #2555: this store's own permission flags, read before the drops take them.
         const flagsBefore = keepPermissionFlags ? PERMISSION_FLAG_KEYS.map((key) => [key, this.metaValue(key)] as const) : [];
         if (provisionedFor !== undefined && receiptBefore !== null && receiptBefore !== provisionedFor) {
@@ -9610,6 +9707,14 @@ export function defineScopeDO(
             this.sql.exec(`DELETE FROM _substrat_meta WHERE key = ?`, key);
             if (value !== null) this.sql.exec(`INSERT INTO _substrat_meta (key, value) VALUES (?, ?)`, key, value);
           }
+          // #2993 part 3: the scope's type is this store's, as its receipt is. No dump carries it
+          // (`STORE_LOCAL_META_KEYS`); one from elsewhere that did is overruled here all the same.
+          this.sql.exec(`DELETE FROM _substrat_meta WHERE key = ?`, SCOPE_TYPE_META_KEY);
+          if (typeBefore !== null) {
+            this.sql.exec(`INSERT INTO _substrat_meta (key, value) VALUES (?, ?)`, SCOPE_TYPE_META_KEY, typeBefore);
+          }
+          // Read again from what the load left, as a wake would: the store is the type's only record.
+          this.scopeTypeHeld = undefined;
           // #1722: whatever stamp an export read here no longer describes this store, so every load
           // replaces it: with the carry's own, or with none. And the write revision moves on from
           // where it stood before the drops, so it never goes back.
@@ -10401,7 +10506,7 @@ export function defineScopeDO(
       try {
         // Inside the envelope: a migration refusal is an answer too, and keeps its code across the RPC.
         await this.ensureMigrations();
-        return readSubjectPage({ sql: doSpineSql(this.sql), plans: this.erasurePlans, subjectId, ...(page ? { page } : {}) });
+        return readSubjectPage({ sql: doSpineSql(this.sql), plans: this.erasurePlansRun(), subjectId, ...(page ? { page } : {}) });
       } catch (err) {
         return { failure: toWireFailure(err) };
       }
@@ -10411,11 +10516,13 @@ export function defineScopeDO(
     private redactSubjectInTransaction(subjectId: string, at: string): SubjectRedactionCounts {
       // The module half first (#2068): the declared entities, then each hook, with the search
       // indexes over them under FTS5 secure-delete. The spine half follows in the same transaction.
+      // #2993 part 3: the modules this scope's type runs — another type's tables are not here.
+      const derived = this.derivedPlans();
       const vertical = eraseSubjectFromModules({
         sql: doSpineSql(this.sql),
-        plans: this.erasurePlans,
-        searchPlans: this.searchPlans.values(),
-        statefulTables: statefulTablesOf(this.statePlans),
+        plans: this.erasurePlansRun(),
+        searchPlans: derived.search.values(),
+        statefulTables: statefulTablesOf(derived.state),
         subjectId,
         at,
         migrationSqlOf: (moduleId, version) =>
@@ -10523,7 +10630,8 @@ export function defineScopeDO(
     ): Promise<void> {
       for (let round = 0; round < 50; round++) {
         let deliveredAny = false;
-        for (const mod of this.modules.values()) {
+        // #2993 part 3: a module this scope's type does not run consumes nothing here.
+        for (const mod of this.modulesRun()) {
           for (const consumer of mod.consumers) {
             const rows = this.sql
               .exec(

@@ -374,6 +374,11 @@ import {
   readableScopes,
   resolveScopeRecord,
   provisionedScopeType,
+  // #2993 part 3: the modules (and seats) a scope of each declared type has.
+  HOME_SCOPE_TYPE,
+  scopeTypePlanOf,
+  scopeTypeRuns,
+  type ScopeTypePlan,
   ulid,
   withheldOpsFailure,
   type CarriedAway,
@@ -957,6 +962,8 @@ interface ControlPlaneStub {
       vertical: string | null;
       storageShape: string;
       jurisdiction: string | null;
+      /** #2993: the declared type, NULL for 'home'; absent from a host with no declared types. */
+      scopeType?: string | null;
     },
     createdAt: string,
   ): Promise<boolean>;
@@ -1569,6 +1576,13 @@ interface AdminEntry {
 
 
 interface ScopeStubRpc {
+  /**
+   * #2993 part 3: fix the scope's type at its provision, judged by the class's declared types; the
+   * type held. Migrates nothing, so it is called before anything else touches a new scope.
+   */
+  fixScopeTypeReply(requested: string | undefined, scopeId: ScopeId): Promise<DoReply<string>>;
+  /** #2993 part 3: the scope's type, `home` on a class with none declared. */
+  scopeTypeHere(): Promise<string>;
   /** RFC wire-signing §4: spend a signed call's nonce here (`claimWireNonceLocal`). */
   claimWireNonce(nonce: string, until: number): Promise<boolean>;
   /** The applied-migration count if this call applied any, else null (nothing changed). */
@@ -3476,6 +3490,11 @@ export class CloudflareScopeHost implements ScopeHost {
   /** #2430: the declared permission surface `registerModule` holds each module to, when given. */
   private readonly permissions: DeclaredPermissions | undefined;
   /**
+   * #2993 part 3: the modules each declared scope type runs, from `permissions`. Undeclared: one
+   * `home` type running every module, and this host neither reads nor asks any scope's type.
+   */
+  private readonly scopeTypePlan: ScopeTypePlan;
+  /**
    * #1705: this deployment's cross-vertical declarations. The DO holds the handlers and makes
    * every decision. The coordinator keeps its own copy for two reasons: registration refuses
    * bad wiring at the same point as the pure host, and `importState` can answer "imports
@@ -3485,7 +3504,7 @@ export class CloudflareScopeHost implements ScopeHost {
   /** Module id → its declared recurring schedules (#383), for `registeredSchedules`/`runDueSchedules`. */
   private readonly moduleSchedules = new Map<string, ScheduleSpec[]>();
   /** #1706: every registered module's `peers`, as declared — read as one union per peer. */
-  private readonly peerSources: { peers?: readonly PeerSpec[] }[] = [];
+  private readonly peerSources: { moduleId: string; peers?: readonly PeerSpec[] }[] = [];
   /** #1232: declared freshness per module. Registered UNCONDITIONALLY — the schedule
    *  map is only populated for modules WITH schedules, and hanging freshness off it
    *  would drop a freshness-only module at registration. */
@@ -3578,6 +3597,7 @@ export class CloudflareScopeHost implements ScopeHost {
   constructor(options: CloudflareScopeHostOptions) {
     this.servicePrincipals = options.servicePrincipals;
     this.permissions = options.permissions;
+    this.scopeTypePlan = scopeTypePlanOf(options.permissions);
     // #2430: what the declared surface reserves holds here too, whatever is registered under its ids.
     for (const m of options.permissions?.modules ?? []) {
       noteReservedKeys(this.reservedKeys, m.manifest);
@@ -5248,7 +5268,7 @@ export class CloudflareScopeHost implements ScopeHost {
       this.moduleSchedules.set(manifest.id, manifest.schedules);
     }
     if (manifest.peers && manifest.peers.length > 0) {
-      this.peerSources.push({ peers: manifest.peers });
+      this.peerSources.push({ moduleId: manifest.id, peers: manifest.peers });
     }
     if (manifest.freshness && manifest.freshness.length > 0) {
       this.moduleFreshness.set(manifest.id, manifest.freshness);
@@ -5308,18 +5328,31 @@ export class CloudflareScopeHost implements ScopeHost {
   private async provisionScopeCreating(actor: PlatformActorId, input: ProvisionScopeInput): Promise<boolean> {
     // Shared with the pure adapter so the defaults cannot drift between them.
     const record = resolveScopeRecord(input);
-    // #2993: this host runs no declared scope types yet, so it takes 'home' and refuses any
-    // other type, by the kernel's rule, before anything is written. A typed scope provisioned
-    // here as 'home' would carry the wrong modules for its life.
-    provisionedScopeType({ declared: false }, input.scopeType, undefined, input.scopeId);
+    // #2993: the type this provision gives the scope, by the kernel's rule, before anything is
+    // written: an undeclared type, or one other than the type the directory records, is refused.
+    // A host with no declared types reads nothing for it, takes 'home' and refuses any other type
+    // (a module-less coordinator learns a vertical's types with its deploy manifest, #2993 part 4).
+    const typed = this.scopeTypePlan.declared;
+    const recorded = typed ? await this.cp.getScopeRecord(input.tenantId, input.scopeId) : undefined;
+    const scopeType = provisionedScopeType(
+      this.scopeTypePlan,
+      input.scopeType,
+      recorded === undefined ? undefined : (recorded.scope_type ?? null),
+      input.scopeId,
+    );
     // Fail-closed tenant gate throws out of the awaited cp call BEFORE migrate
     // or audit, so a rejected provision creates nothing and writes no audit row.
     const created = await this.directory('provisionScope',
       input.tenantId,
       input.scopeId,
-      record,
+      // #2993: the directory row records the type ('home' as NULL), and refuses a different one in
+      // its own unit. An untyped host sends none and writes the row it always did.
+      typed ? { ...record, scopeType: scopeType === HOME_SCOPE_TYPE ? null : scopeType } : record,
       new Date().toISOString(),
     );
+    // #2993 part 3: the scope's own object records its type before anything migrates it, so its
+    // first pass lays down only its type's tables. A host with no declared types asks nothing.
+    if (typed) unwrapReply(await this.scopeStub(input.scopeId).fixScopeTypeReply(scopeType, input.scopeId));
     // Instantiate the scope DO and trigger its lazy migration.
     await this.migrateAndRecord(input.scopeId);
     // Scope-local permissions: a freshly-provisioned scope evaluates from its own
@@ -5337,6 +5370,8 @@ export class CloudflareScopeHost implements ScopeHost {
     // (`grantToSystem` still clears a tuple's tombstone, but it does not move the switch.)
     const seats: { subject: string; relation: string; object: string; expires_at: string | null }[] = [];
     for (const [moduleId, schedules] of this.moduleSchedules) {
+      // #2993 part 3: only the modules this scope's type runs seat their schedules' grants.
+      if (!scopeTypeRuns(this.scopeTypePlan, scopeType, moduleId)) continue;
       const perms = new Set<string>();
       for (const s of schedules) for (const p of s.permissions) perms.add(p);
       for (const perm of perms) {
@@ -5347,7 +5382,7 @@ export class CloudflareScopeHost implements ScopeHost {
     // call (`peerSeats`) that makes "declared and installed" mean "live". Same seat as the
     // schedule grants above, so a grant a switch tombstoned stays tombstoned and a
     // switched-off peer gets nothing seated.
-    for (const seat of peerSeats(collectPeers(this.peerSources), input.scopeId)) {
+    for (const seat of peerSeats(collectPeers(this.peerSourcesOf(scopeType)), input.scopeId)) {
       seats.push({ subject: seat.subject, relation: seat.relation, object: seat.object, expires_at: null });
     }
     // #1674: re-assert the recorded OFF positions after the seat (`system-switch-record.ts`).
@@ -5378,10 +5413,31 @@ export class CloudflareScopeHost implements ScopeHost {
         'provisionScope',
         { tenantId: input.tenantId, scopeId: input.scopeId, vertical: record.vertical },
         null,
-        record,
+        // #2993: a typed scope's audit row names its type, as on the pure host; a home scope's reads as it always did.
+        scopeType === HOME_SCOPE_TYPE ? record : { ...record, scopeType },
       );
     }
     return created;
+  }
+
+  /** #2993 part 3: the peer declarations of the modules a scope of `scopeType` runs. */
+  private peerSourcesOf(scopeType: string): { moduleId: string; peers?: readonly PeerSpec[] }[] {
+    return this.scopeTypePlan.declared
+      ? this.peerSources.filter((p) => scopeTypeRuns(this.scopeTypePlan, scopeType, p.moduleId))
+      : this.peerSources;
+  }
+
+  /**
+   * #2993 part 3: the scope's type as its own object holds it, fixing it when `requested` names one.
+   * Asked only when it can matter: this host declares types, or the caller named one (the object
+   * judges that by its class's own declaration). Otherwise 'home', with no call, as before types.
+   */
+  private async scopeTypeAt(scopeId: ScopeId, requested?: string): Promise<string> {
+    if (!this.scopeTypePlan.declared && requested === undefined) return HOME_SCOPE_TYPE;
+    const stub = this.scopeStub(scopeId);
+    return requested === undefined && this.scopeTypePlan.declared
+      ? stub.scopeTypeHere()
+      : unwrapReply(await stub.fixScopeTypeReply(requested, scopeId));
   }
 
   // Per-tenant relational stores (#301, PR-2 — the live D1 path). The coordinator holds
@@ -5931,8 +5987,15 @@ export class CloudflareScopeHost implements ScopeHost {
     // replaces its provisioned schema with the dump wholesale (drop-then-replay), so
     // the end state is the dump, at the source's frontier. Provenance is stamped from
     // the dump unless the caller set it (§3: a fork always records its origin).
+    // #2993 part 3: a copy is a scope of its source's type — the type names the tables the dump
+    // carries. The caller's type when it names one, else the source's, when the directory holds it.
+    const source = input.scopeType === undefined && this.scopeTypePlan.declared
+      ? await this.cp.getScopeRecord(input.tenantId, dump.scopeId as ScopeId)
+      : undefined;
+    const copiedType = input.scopeType ?? (source ? (source.scope_type ?? HOME_SCOPE_TYPE) : undefined);
     const created = await this.provisionScopeCreating(actor, {
       ...input,
+      ...(copiedType === undefined ? {} : { scopeType: copiedType }),
       forkedFrom: input.forkedFrom ?? (dump.scopeId as ScopeId),
       forkedAt: input.forkedAt ?? dump.capturedAt,
     });
@@ -7375,7 +7438,10 @@ export class CloudflareScopeHost implements ScopeHost {
     }
     const stub = this.scopeStub(scopeId);
     const windows = new Map<string, number>();
-    for (const specs of this.moduleFreshness.values()) {
+    // #2993 part 3: only the modules this scope's type runs are judged on it.
+    const scopeType = await this.scopeTypeAt(scopeId);
+    for (const [freshnessModule, specs] of this.moduleFreshness) {
+      if (!scopeTypeRuns(this.scopeTypePlan, scopeType, freshnessModule)) continue;
       for (const f of specs) {
         const prev = windows.get(f.eventType);
         if (prev === undefined || f.within.hours < prev) windows.set(f.eventType, f.within.hours);
@@ -8012,6 +8078,8 @@ export class CloudflareScopeHost implements ScopeHost {
         ...(r.serving_ref ? { servingRef: r.serving_ref } : {}),
         archivedAt: r.archived_at ?? null,
         archivedFromStatus: (r.archived_from_status ?? null) as ScopeStatus | null,
+        // #2993: a typed scope names its type; a home scope's record (NULL) is unchanged.
+        ...(r.scope_type ? { scopeType: r.scope_type } : {}),
         createdAt: r.created_at,
       });
     // The directory rows `listScopes` and `listScopesReadable` map, filtered and paged alike.
@@ -13202,6 +13270,10 @@ export class CloudflareScopeHost implements ScopeHost {
     tenantHeldPeers?: readonly string[];
     /** #2045: each recorded-off subject's fence, by tuple subject. */
     switchFences?: Readonly<Record<string, string>>;
+    /** #2993 part 3: the scope's type, as the platform's directory records it. Fixed at the scope's
+     *  first provision and judged by the scope class's declared types; absent keeps the recorded one
+     *  (`home` for a scope that has none), so a reconcile never names it. */
+    scopeType?: string;
     /** #2071: the declared entity-grant shapes, as the platform's reconcile sends them from the
      *  reached version's reviewed registry. Only a shape declared `bootstrap: true` is reconciled;
      *  a sharing one is skipped. Each holder is topped up to the shape as it is now, after the
@@ -13209,6 +13281,8 @@ export class CloudflareScopeHost implements ScopeHost {
      *  declares it `retired` (#2082). Absent ⇒ no reconcile. */
     entityGrants?: readonly EntityGrantShape[];
   }): Promise<{
+    /** #2993 part 3: the type the scope holds, when the call named one. */
+    scopeType?: string;
     switchedOff?: SwitchedOff[];
     /** #2185: when `entityGrants` were reconciled, how many shapes' retirements this reconcile
      *  left open (`SHAPE_RETIRE_CONFIRMS_MAX`); 0 when every one finished. Absent when none ran. */
@@ -13220,6 +13294,9 @@ export class CloudflareScopeHost implements ScopeHost {
     skippedConnectionGrants?: SkippedConnectionGrant[];
   }> {
     const carry = recordedOffFromWire(input);
+    // #2993 part 3: first, before anything can migrate the scope: its first pass must lay down only
+    // its type's tables. A refused type writes nothing. A host and a call that name no type ask nothing.
+    const scopeType = await this.scopeTypeAt(input.scopeId, input.scopeType);
     // #2430: refused before anything is written, rather than at the top-up after the projection.
     if (input.entityGrants) await this.refuseReservedShapes(input.entityGrants, input.scopeId);
     // #2447: the role set this provision defines, and the owner's seat in it — a person's seat, so
@@ -13272,7 +13349,7 @@ export class CloudflareScopeHost implements ScopeHost {
           expires_at: null,
           lockout_reseat: true,
         },
-        ...this.declaredSeatsLocal(input.scopeId, connections.seat),
+        ...this.declaredSeatsLocal(input.scopeId, connections.seat, scopeType),
       ],
       // #406: identity links, delivered by the platform with provisioning exactly as
       // entitlements are (#310). Preserve-on-undefined, so an absent field never wipes
@@ -13306,6 +13383,7 @@ export class CloudflareScopeHost implements ScopeHost {
       ? await this.topUpEntityGrantShapesLocal(input.tenantId, input.scopeId, input.entityGrants)
       : null;
     return {
+      ...(input.scopeType !== undefined ? { scopeType } : {}),
       ...(carry ? { switchedOff } : {}),
       ...(shapes ? { retirementsLeftOpen: shapes.retirementsLeftOpen ?? 0 } : {}),
       ...(shapes?.boundEver ? { boundShapeTypes: shapes.boundEver } : {}),
@@ -13603,14 +13681,16 @@ export class CloudflareScopeHost implements ScopeHost {
   private declaredSeatsLocal(
     scopeId: ScopeId,
     connectionGrants: readonly ProjectedConnectionGrant[] | undefined,
+    /** #2993 part 3: only the modules this type runs seat their schedule and peer grants. */
+    scopeType: string,
   ): { subject: string; relation: string; object: string; expires_at: string | null }[] {
     return [
-      ...[...this.moduleSchedules].flatMap(([modId, schedules]) => {
+      ...[...this.moduleSchedules].filter(([modId]) => scopeTypeRuns(this.scopeTypePlan, scopeType, modId)).flatMap(([modId, schedules]) => {
         const perms = new Set<string>();
         for (const s of schedules) for (const p of s.permissions) perms.add(p);
         return [...perms].map((perm) => ({ subject: `system:${modId}`, relation: `granted:${perm}`, object: `scope:${scopeId}`, expires_at: null }));
       }),
-      ...peerSeats(collectPeers(this.peerSources), scopeId).map((seat) => ({ ...seat, expires_at: null })),
+      ...peerSeats(collectPeers(this.peerSourcesOf(scopeType)), scopeId).map((seat) => ({ ...seat, expires_at: null })),
       ...(connectionGrants ?? []).map((g) => ({
         subject: `connection:${g.connectionId}`,
         relation: `granted:${g.permission}`,
@@ -13654,7 +13734,8 @@ export class CloudflareScopeHost implements ScopeHost {
     await this.migrateAndRecord(input.scopeId);
     const seated = await stub.seatTuplesFor(
       input.tenantId,
-      this.declaredSeatsLocal(input.scopeId, connections.seat),
+      // #2993 part 3: the type the scope holds; this seat never names one.
+      this.declaredSeatsLocal(input.scopeId, connections.seat, await this.scopeTypeAt(input.scopeId)),
       carry ? { scopeId: input.scopeId, at: new Date().toISOString(), ...carry } : undefined,
     );
     // Reaped or recorded for another tenant since the check: K-3's refusal, naming no other tenant.

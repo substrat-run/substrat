@@ -13,11 +13,21 @@ import { HOME_SCOPE_TYPE, SCOPE_TYPE_NAME, substratError } from '@substrat-run/c
 
 export { HOME_SCOPE_TYPE };
 
-/** A scope type as a host reads it off its `permissions`: a name and the modules it runs. */
+/** A scope type as a host reads it off its `permissions`: a name, the modules it runs and its roles. */
 export interface HostScopeTypeDeclaration {
   readonly name: string;
   readonly modules: readonly string[];
+  /** The vertical's roles that exist on a scope of this type (#2993 part 3). Absent: none. */
+  readonly roles?: readonly string[];
 }
+
+/**
+ * The `_substrat_meta` key a Durable Object records its scope's type under (#2993 part 3), as it
+ * records its tenant: written once at provision, read at wake. Absent is `home`, which every scope
+ * from before scope types is. It describes this store, never the data, so no dump carries it
+ * (`STORE_LOCAL_META_KEYS`): a copy's type is the one its own provision fixed.
+ */
+export const SCOPE_TYPE_META_KEY = 'scope_type';
 
 /**
  * The modules each type runs. `declared: false` is the one implicit `home` type, whose module set
@@ -25,7 +35,15 @@ export interface HostScopeTypeDeclaration {
  */
 export type ScopeTypePlan =
   | { readonly declared: false }
-  | { readonly declared: true; readonly types: ReadonlyMap<string, ReadonlySet<string>> };
+  | {
+      readonly declared: true;
+      /** Each type's modules. */
+      readonly types: ReadonlyMap<string, ReadonlySet<string>>;
+      /** Each type's roles (#2993 part 3). */
+      readonly roles: ReadonlyMap<string, ReadonlySet<string>>;
+      /** Every role some type names: the roles a scope-role door judges by type. */
+      readonly typedRoles: ReadonlySet<string>;
+    };
 
 /** What a host's `permissions` carries for this: its listed modules, and its types if declared. */
 export interface ScopeTypeSource {
@@ -39,6 +57,8 @@ export function scopeTypePlanOf(permissions: ScopeTypeSource | undefined): Scope
   if (!declared) return { declared: false };
   const listed = new Set(permissions.modules.map((m) => m.manifest.id));
   const types = new Map<string, ReadonlySet<string>>();
+  const roles = new Map<string, ReadonlySet<string>>();
+  const typedRoles = new Set<string>();
   for (const t of declared) {
     if (!SCOPE_TYPE_NAME.test(t.name)) throw new Error(`scope type '${t.name}': a name is a lowercase slug (${SCOPE_TYPE_NAME.source})`);
     if (types.has(t.name)) throw new Error(`scope type '${t.name}' is declared twice`);
@@ -50,11 +70,13 @@ export function scopeTypePlanOf(permissions: ScopeTypeSource | undefined): Scope
       );
     }
     types.set(t.name, new Set(t.modules));
+    roles.set(t.name, new Set(t.roles ?? []));
+    for (const r of t.roles ?? []) typedRoles.add(r);
   }
   if (!types.has(HOME_SCOPE_TYPE)) {
     throw new Error(`no scope type is named '${HOME_SCOPE_TYPE}': it is the type an install provisions, and every vertical has one`);
   }
-  return { declared: true, types };
+  return { declared: true, types, roles, typedRoles };
 }
 
 /** Whether a scope of `type` runs `moduleId`. On a host with no declared types, every module runs. */
@@ -105,4 +127,17 @@ export function provisionedScopeType(
  */
 export function operationNotInScopeType(operation: string, type: string) {
   return substratError('not_found', `unknown operation: ${operation} (a '${type}' scope does not run the module that declares it)`);
+}
+
+/**
+ * Why `roleKey` may not be seated at a scope of `type` (#2993 part 3), or null. A role the vertical's
+ * types name exists only on the types that name it: seating a clinic's role on a record scope would
+ * grant keys of modules that scope does not run. Admitted: every role on a host with no declared
+ * types, and a role no type names (one the tenant defined for itself), which is left to the door's
+ * own rules, as a key a host knows nothing about is.
+ */
+export function scopeTypeRoleRefusal(plan: ScopeTypePlan, type: string, roleKey: string): string | null {
+  if (!plan.declared || !plan.typedRoles.has(roleKey)) return null;
+  if (plan.roles.get(type)?.has(roleKey)) return null;
+  return `role '${roleKey}' does not exist on a '${type}' scope: the vertical declares it on other scope types only`;
 }

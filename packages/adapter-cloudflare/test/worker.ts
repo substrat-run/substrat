@@ -21,6 +21,8 @@ import {
   brokenMod,
   causedByMod,
   contractTestModules,
+  SCOPE_TYPE_MODULES,
+  SCOPE_TYPE_PERMISSIONS,
   contractTestBareOps,
   trashMod,
   orderedSenderMod,
@@ -66,6 +68,12 @@ import { DurableObject } from 'cloudflare:workers';
 import { wipedCopyMod } from './wiped-copy-module.js';
 
 export const ScopeDO = defineScopeDO(contractTestModules, contractTestBareOps);
+
+/**
+ * #2993 part 3: a scope class whose surface declares two scope types over two modules — a class's
+ * declared types are fixed at code time, as its module set is, so the typed scopes get their own.
+ */
+export const ScopeTypesScopeDO = defineScopeDO([...SCOPE_TYPE_MODULES], {}, { permissions: SCOPE_TYPE_PERMISSIONS });
 
 /**
  * #1899: a scope class that reads its harness's directory, not the worker's. A ScopeDO reads

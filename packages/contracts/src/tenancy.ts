@@ -369,6 +369,12 @@ export const scope = z.object({
    * host that predates it still produces a valid scope.
    */
   archivedFromStatus: scopeStatus.nullish(),
+  /**
+   * #2993: the declared scope type this scope was provisioned as (`scopeTypes` on the vertical's
+   * permission surface), fixed for its life. Absent for a `home` scope, which every scope of a
+   * vertical that declares no types is, so such a scope's record reads exactly as it did.
+   */
+  scopeType: z.string().min(1).optional(),
   createdAt: instant,
 });
 export type Scope = z.infer<typeof scope>;

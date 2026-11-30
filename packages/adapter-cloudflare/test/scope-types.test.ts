@@ -1,0 +1,96 @@
+/**
+ * #2993 part 3: the Durable Object runs its scope's type. The type is fixed in the scope's own
+ * `_substrat_meta` at provision and read at wake, so one `ScopeDO` class serves every type of a
+ * vertical and each scope runs only its type's modules.
+ *
+ * Two hosts over `ScopeTypesScopeDO` (worker.ts), whose class declares `SCOPE_TYPE_PERMISSIONS`:
+ * a control-plane host, held to the shared `scopeTypesContractSuite` the pure host passes, and a
+ * CP-less host, the one a deployed vertical provisions through (`/internal/provision`).
+ */
+import { env } from 'cloudflare:test';
+import { describe, expect, it } from 'vitest';
+import { permissionKey, principalId, scopeId, tenantId, type ScopeId } from '@substrat-run/contracts';
+import {
+  SCOPE_TYPE_CLINIC_ROLE,
+  SCOPE_TYPE_MODULES,
+  SCOPE_TYPE_PERMISSIONS,
+  scopeTypesContractSuite,
+} from '@substrat-run/contract-tests';
+import { UNSAFE_allowAllChecker, ulid, webCryptoSecretBox } from '@substrat-run/kernel';
+import { CloudflareScopeHost } from './test-host.js';
+
+scopeTypesContractSuite('adapter-cloudflare', async () => {
+  const host = new CloudflareScopeHost({
+    scope: env.SCOPE_TYPES_SCOPE,
+    controlPlane: env.CONTROL_PLANE,
+    secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)),
+    checker: UNSAFE_allowAllChecker,
+    permissions: SCOPE_TYPE_PERMISSIONS,
+  });
+  for (const mod of SCOPE_TYPE_MODULES) host.registerModule(mod);
+  return { host, cleanup: async () => host.close() };
+});
+
+describe('scope types through a CP-less provision (#2993 part 3)', () => {
+  const t = tenantId.parse(ulid());
+  const owner = principalId.parse(ulid());
+  const hostFor = (scope = env.SCOPE_TYPES_SCOPE) => {
+    const host = new CloudflareScopeHost({ scope, ...(scope === env.SCOPE_TYPES_SCOPE ? { permissions: SCOPE_TYPE_PERMISSIONS } : {}) });
+    if (scope === env.SCOPE_TYPES_SCOPE) for (const mod of SCOPE_TYPE_MODULES) host.registerModule(mod);
+    return host;
+  };
+  const provision = (s: ScopeId, scopeType?: string, scope = env.SCOPE_TYPES_SCOPE) =>
+    hostFor(scope).provisionScopeLocal({
+      tenantId: t,
+      scopeId: s,
+      owner,
+      roles: [{ key: SCOPE_TYPE_CLINIC_ROLE, permissions: [permissionKey.parse('perm:scope-type')], source: 'vertical' }],
+      ownerRoleKey: SCOPE_TYPE_CLINIC_ROLE,
+      ...(scopeType === undefined ? {} : { scopeType }),
+    });
+  const tablesOf = async (s: ScopeId) =>
+    (await hostFor().exportScopeLocal(s)).map((d) => d.name).filter((name) => name.startsWith('st_')).sort();
+  const scope = (s: ScopeId) => hostFor().getScope(owner, t, s);
+
+  it('fixes the type the platform names before anything migrates, runs only its modules, and answers it back', async () => {
+    const s = scopeId.parse(ulid());
+    await expect(provision(s, 'record')).resolves.toMatchObject({ scopeType: 'record' });
+    expect(await tablesOf(s)).toEqual(['st_note']);
+    await expect((await scope(s)).invoke('scope-type/note', { id: 'n1' })).resolves.toEqual({ id: 'n1' });
+    await expect((await scope(s)).invoke('scope-type/book', { id: 'b1' })).rejects.toMatchObject({ code: 'not_found' });
+    // A reconcile names no type and keeps the one held; naming another is refused.
+    await expect(provision(s)).resolves.not.toHaveProperty('scopeType');
+    await expect(provision(s, 'home')).rejects.toMatchObject({ code: 'conflict' });
+    await expect((await scope(s)).invoke('scope-type/note', { id: 'n2' })).resolves.toEqual({ id: 'n2' });
+  });
+
+  it("is 'home' when provisioned naming none, as every scope from before types is, and stays it", async () => {
+    const s = scopeId.parse(ulid());
+    await provision(s);
+    expect(await tablesOf(s)).toEqual(['st_booking']);
+    await expect((await scope(s)).invoke('scope-type/book', { id: 'b1' })).resolves.toEqual({ id: 'b1' });
+    await expect(provision(s, 'record')).rejects.toMatchObject({ code: 'conflict' });
+    await expect(provision(s, 'home')).resolves.toMatchObject({ scopeType: 'home' });
+  });
+
+  it('refuses a type the class does not declare, and fixes nothing', async () => {
+    const s = scopeId.parse(ulid());
+    await expect(provision(s, 'visit')).rejects.toMatchObject({ code: 'validation_failed' });
+    await expect(provision(s, 'record')).resolves.toMatchObject({ scopeType: 'record' });
+  });
+
+  it('refuses a role of another type at the scope-role doors', async () => {
+    const s = scopeId.parse(ulid());
+    await provision(s, 'record');
+    await expect(hostFor().canAssign(t, s, owner, SCOPE_TYPE_CLINIC_ROLE)).rejects.toMatchObject({ code: 'forbidden' });
+    await expect(hostFor().assignScopeRole(s, principalId.parse(ulid()), SCOPE_TYPE_CLINIC_ROLE)).rejects.toMatchObject({
+      code: 'forbidden',
+    });
+  });
+
+  it('on a class that declares no types, provisions as before and refuses any type but home', async () => {
+    const s = scopeId.parse(ulid());
+    await expect(provision(s, 'record', env.SCOPE)).rejects.toMatchObject({ code: 'validation_failed' });
+    await expect(provision(s, undefined, env.SCOPE)).resolves.not.toHaveProperty('scopeType');
+  });
+});
