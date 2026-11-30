@@ -107,6 +107,15 @@ describe('admitPerson', () => {
     expect(w.state.asked).toBe(2);
   });
 
+  it('a copy kept under a longer setting, before the cap, is asked about again', async () => {
+    await w.deps.store.saveLogin(SCOPE, 'bjorn', {
+      principal: BJORN, status: 'active', expiresAt: new Date(w.state.now + 600_000).toISOString(),
+    });
+    w.state.answer = { person: { id: BJORN, status: 'blocked', roles: [] } };
+    expect(await admitPerson(w.deps, SCOPE, login('bjorn'))).toEqual({ admitted: false, reason: 'blocked' });
+    expect(w.state.asked).toBe(1);
+  });
+
   it.each<[string, PersonResolveOutput, 'blocked' | null, { add: string[]; remove: string[] }]>([
     ['blocked', { person: { id: BJORN, status: 'blocked', roles: ['member'] } }, 'blocked', { add: [], remove: ['writer'] }],
     ['a changed role', { person: { id: BJORN, status: 'active', roles: ['guest'] } }, null, { add: ['reader'], remove: ['writer'] }],

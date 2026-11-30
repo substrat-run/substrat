@@ -424,9 +424,12 @@ A plugin declares where its people come from in its `package.json`, and may shor
 ```
 
 `ttlSeconds` may be shorter than 300 and never longer: `substrat push` refuses a declaration above
-it, and refuses a `master` that `calls` does not name. The door's own wiring
-(`people.ttlSeconds` on `workerDoor`, `ttlSeconds` on `devPeople`) is clamped to 300 whatever it
-says, so no setting lengthens the bound.
+it, and refuses a `master` that `calls` does not name. The declaration is what the platform reads;
+the door does not read it at run time. The time an answer is actually kept is the door's own
+wiring (`people.ttlSeconds` on `workerDoor`, `ttlSeconds` on `devPeople`), so **give the wiring the
+value you declare**. Left out, the door keeps an answer 300 seconds. Whatever the wiring says is
+clamped to 300, and a copy kept under a longer setting before the cap is asked about again, so no
+setting lengthens the bound.
 
 | The other app answers | The plugin |
 |---|---|

@@ -63,6 +63,7 @@ import {
   type VerticalConnectorDeclaration,
   issuerScopes as issuerScopesSchema,
   peopleDeclaration,
+  type PeopleDeclaration,
 } from '@substrat-run/contracts';
 import {
   lint,
@@ -1972,6 +1973,27 @@ export async function prepareWorkerBundle(
 }
 
 /** Submit source; the authoritative build runs on the platform (D-66). */
+/**
+ * The app's `substrat.people` (K-63), refused before anything is uploaded when it asks to keep the
+ * master's answer above 300 seconds, or names a master `substrat.calls` does not: asking the master
+ * is a peer call. Both push paths run it, the source upload and the built release.
+ */
+export function checkedPeopleDeclaration(people: unknown, calls: readonly unknown[] | undefined): PeopleDeclaration | undefined {
+  if (people === undefined) return undefined;
+  const declared = peopleDeclaration.safeParse(people);
+  if (!declared.success) {
+    const issues = declared.error.issues.map((i) => `  - ${i.path.length ? `${i.path.join('.')}: ` : ''}${i.message}`);
+    throw new Error(`package.json \`substrat.people\` is not a declaration a push can carry:\n${issues.join('\n')}`);
+  }
+  if (!(calls ?? []).includes(declared.data.master)) {
+    throw new Error(
+      `package.json \`substrat.people\` takes its people from '${declared.data.master}', which \`substrat.calls\` ` +
+        `does not name: add it there, since asking the master who a sign-in is is a peer call`,
+    );
+  }
+  return declared.data;
+}
+
 export async function push(opts: PushOptions): Promise<{ id: string; admission: string; deploymentRef: string; verticalSlug: string; warnings?: string[]; dataLoss: DataLossCheck }> {
   // The build runs on the platform, which judges the manifest by its own registry (#2813). Judge
   // the declared scope stores by that registry first, here, so a refusal costs no upload; a tree
@@ -1981,6 +2003,8 @@ export async function push(opts: PushOptions): Promise<{ id: string; admission: 
     const drivers = opts.storeDrivers ?? (await storeDriversOfPlane(opts.controlPlaneUrl, opts.authHeader, opts.slug, opts.tenant));
     assertDeclaredScopeStores({ scopeStores, vertical: opts.slug, ...(drivers ? { drivers } : {}) });
   }
+  // K-63: the platform builds the release, so the people declaration is judged here, before upload.
+  checkedPeopleDeclaration(opts.people, opts.calls);
   const snapshot = collectSourceSnapshot(opts.dir);
   // The snapshot, not the disk: it replaces the tree the platform builds, and its paths start at
   // the workspace root, which is where a member's lockfile lives.
@@ -2138,18 +2162,7 @@ export async function buildRelease(
         `team auth-server's machine APIs, such as "read:users":\n${issues.join('\n')}`,
     );
   }
-  const declaredPeople = opts.people === undefined ? undefined : peopleDeclaration.safeParse(opts.people);
-  if (declaredPeople && !declaredPeople.success) {
-    const issues = declaredPeople.error.issues.map((i) => `  - ${i.path.length ? `${i.path.join('.')}: ` : ''}${i.message}`);
-    throw new Error(`package.json \`substrat.people\` is not a declaration a push can carry:\n${issues.join('\n')}`);
-  }
-  // Asking the master is a peer call, which the platform refuses to a vertical `calls` does not name.
-  if (declaredPeople?.data && !(opts.calls ?? []).includes(declaredPeople.data.master)) {
-    throw new Error(
-      `package.json \`substrat.people\` takes its people from '${declaredPeople.data.master}', which \`substrat.calls\` ` +
-        `does not name: add it there, since asking the master who a sign-in is is a peer call`,
-    );
-  }
+  const declaredPeople = checkedPeopleDeclaration(opts.people, opts.calls);
   const parseManifest = (input: unknown) => {
     try {
       return deployManifest.parse(input);
@@ -2259,7 +2272,7 @@ export async function buildRelease(
     ...(declaredIssuerScopes.data.length > 0 ? { issuerScopes: declaredIssuerScopes.data } : {}),
     // Where the app's people come from (K-63), absent when undeclared, so a vertical that owns its
     // people pushes the manifest it did before.
-    ...(declaredPeople?.data ? { people: declaredPeople.data } : {}),
+    ...(declaredPeople ? { people: declaredPeople } : {}),
     // The declared permission surface travels with the bundle (D-39/D-41): keys+descriptions,
     // role templates, entity-grant shapes. Required — its content hash is digests.permission.
     registry,

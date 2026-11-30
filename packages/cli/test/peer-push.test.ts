@@ -1,4 +1,5 @@
-import { expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
+import { push } from '../src/push.js';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
@@ -122,4 +123,25 @@ it('push carries a dependent\'s shorter kept time', () => {
   const dependent = pushed({ calls: ['todo'], people: { master: 'todo', ttlSeconds: 60 } });
   expect(dependent.status, dependent.stderr).toBe(0);
   expect(dependent.manifests[0]!.people).toEqual({ master: 'todo', ttlSeconds: 60 });
+});
+
+// `substrat push` uploads source and lets the platform build, so it never reaches the release
+// above: the declaration is judged on that path too, before anything is uploaded.
+afterEach(() => vi.unstubAllGlobals());
+it.each([
+  [{ master: 'todo', ttlSeconds: 600 }, ['todo'], 'at most 300 seconds'],
+  [{ master: 'todo' }, [], "takes its people from 'todo'"],
+])('substrat push refuses people %j with calls %j before uploading anything', async (people, calls, why) => {
+  const dir = mkdtempSync(join(tmpdir(), 'people-push-'));
+  const fetch = vi.fn();
+  vi.stubGlobal('fetch', fetch);
+  try {
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'board', type: 'module' }));
+    await expect(
+      push({ dir, slug: 'board', version: '1.0.0', controlPlaneUrl: 'https://cp.example/api', authHeader: {}, people, calls }),
+    ).rejects.toThrow(why);
+    expect(fetch).not.toHaveBeenCalled();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

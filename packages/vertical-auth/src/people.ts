@@ -125,7 +125,11 @@ const answerOf = (copy: LoginCopy): PersonAnswer => {
 export async function admitPerson(deps: PeopleDeps, scopeId: string, login: PersonResolveInput): Promise<PersonAnswer> {
   const now = deps.now().getTime();
   const held = await deps.store.login(scopeId, login.sub);
-  if (held && Date.parse(held.expiresAt) > now) return answerOf(held);
+  // Fresh, and expiring within the bound from now (K-63). A copy this door writes always does; one
+  // that expires later was kept under a longer setting, before the cap, and is asked about again,
+  // so a change at the master lands within the bound whenever its copy was written.
+  const expires = held ? Date.parse(held.expiresAt) : Number.NaN;
+  if (held && expires > now && expires - now <= PEOPLE_TTL_SECONDS * 1000) return answerOf(held);
 
   let answer: PersonResolveOutput;
   let principal: PrincipalId | null;
