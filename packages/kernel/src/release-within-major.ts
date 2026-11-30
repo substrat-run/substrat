@@ -20,18 +20,25 @@
  *   - **A base that recorded no artifacts** (pushed before the field, or by a vertical that was
  *     private when it was pushed, whose artifacts the control plane did not keep) is not judged:
  *     the rule starts at the first version that recorded them. Judging it as unrankable would
- *     refuse every listed app's next promote until it shipped a new major.
+ *     refuse every listed app's next promote until it shipped a new major. A new major over it is
+ *     refused all the same: that refusal reads only the version labels.
  *   - **A head that recorded none** cannot be ranked, so it is major.
  *   - **A new major** is a head whose semver major is greater than the base's. A label that is
- *     not semver has no major to read, so it never goes to a new major.
+ *     not semver has no major to read, so it never goes to a new major. A new major is REFUSED,
+ *     whatever it changes and whatever the base recorded (decided on #3539, 2026-11-30): K-65
+ *     serves each major from a script of its own, and until that exists a new major would replace
+ *     what every install runs, which is what K-65 forbids. The refusal carries
+ *     {@link NEW_MAJOR_UNSERVED_REASON}, and is lifted in the change that builds the serving
+ *     script per major. A private app is not judged, so it is unaffected.
  *   - **A rollback** is a promote like any other: an older version over the current one, ranked by
  *     the same rules. Rolling back what a release added removes it from the installs that already
  *     use it, which ranks major, and is refused within the major.
  *   - **An artifact the classifier cannot open** (not JSON) cannot be ranked, so it is major.
  *   - **No acknowledgement passes it.** K-65 states no override, and none is invented here.
  *
- * Until a serving script per major exists (#3539, part 2), a promote that goes to a new major
- * still replaces what every install runs, as every promote does today. The refusal says so.
+ * Both refusals travel as the sentence this module writes, so a host carries a string to the unit
+ * that moves the channel (across the control plane's Durable Object call, on the hosted side), and
+ * {@link breakingWithinMajorRefusal} turns it into the error with the reason it was written for.
  */
 import { releaseArtifacts, substratError, type ReleaseArtifacts } from '@substrat-run/contracts';
 
@@ -58,6 +65,19 @@ export interface ReleaseSide {
 
 /** The `reason` a refusal carries, so a client can tell it from the promote's other conflicts. */
 export const BREAKING_WITHIN_MAJOR_REASON = 'breaking_within_major';
+
+/**
+ * The `reason` a promote of a listed app to a new major carries while no script serves each major
+ * (#3539). Its own reason, so a client can tell "this change is breaking" from "no major after the
+ * first can be released yet", and so the change that lifts it removes one branch, not a rule.
+ */
+export const NEW_MAJOR_UNSERVED_REASON = 'new_major_unserved';
+
+/**
+ * The words every new-major refusal carries and no other sentence here does, which is how
+ * {@link breakingWithinMajorRefusal} tells the two apart from the string a host carried.
+ */
+const NEW_MAJOR_UNSERVED = 'a new major of a listed app is not released until each major is served by a script of its own';
 
 /** How many ranked-major changes a refusal names before it counts the rest. */
 const NAMED = 5;
@@ -98,28 +118,35 @@ export function releaseWithinMajorRefusal(input: {
 }): string | null {
   const { vertical, base, head, classify } = input;
   if (!base || base.id === head.id) return null;
-  const baseArtifacts = releaseArtifactsOf(base.manifestJson);
-  if (!baseArtifacts) return null;
   const baseMajor = majorOf(base.version);
   const headMajor = majorOf(head.version);
-  if (baseMajor !== null && headMajor !== null && headMajor > baseMajor) return null;
-
   const subject = `promoting ${head.version} over ${base.version} of listed vertical '${vertical}'`;
+  // Judged before anything is read or ranked: what the release changes does not matter, only that
+  // it would replace the base's major for every install.
+  if (baseMajor !== null && headMajor !== null && headMajor > baseMajor) {
+    return (
+      `${subject} is refused: ${head.version} is a new major, and ${NEW_MAJOR_UNSERVED} (K-65, #3539). ` +
+      `Released now, it would replace major ${baseMajor} for every install, where K-65 serves the new major beside ` +
+      `the old one and lets each tenant choose when to move. Release the change within major ${baseMajor}, keeping it ` +
+      `additive. No acknowledgement passes this refusal.`
+    );
+  }
+  const baseArtifacts = releaseArtifactsOf(base.manifestJson);
+  if (!baseArtifacts) return null;
+
   const wayOut = (() => {
     if (baseMajor === null) {
       return `Its current version label '${base.version}' is not semver, so no major can be read from it: label releases ` +
-        `with semver (MAJOR.MINOR.PATCH), or keep the change additive.`;
+        `with semver (MAJOR.MINOR.PATCH), and keep the change additive.`;
     }
-    const next = `${baseMajor + 1}.0.0`;
-    if (headMajor === null) {
-      return `The label '${head.version}' is not semver, so it does not go to a new major: release the change as ${next}, ` +
-        `or keep it additive.`;
-    }
-    return `Release it as a new major (${next}), or keep the change additive.`;
+    return headMajor === null
+      ? `The label '${head.version}' is not semver, so no major can be read from it. Keep the change additive.`
+      : 'Keep the change additive.';
   })();
+  // Never the words of NEW_MAJOR_UNSERVED: they are what tells the two refusals apart.
   const tail =
-    ' No acknowledgement passes this refusal. Until each major is served by a script of its own, a new major still ' +
-    'replaces what every install runs.';
+    ' No acknowledgement passes this refusal. A breaking change is a new major (K-65), and until each major is ' +
+    'served by a script of its own, a new major is refused too for now.';
 
   const headArtifacts = releaseArtifactsOf(head.manifestJson);
   if (!headArtifacts) {
@@ -151,7 +178,11 @@ export function releaseWithinMajorRefusal(input: {
   );
 }
 
-/** The refusal itself: `conflict`, carrying {@link BREAKING_WITHIN_MAJOR_REASON}. */
+/**
+ * The refusal itself, for a sentence {@link releaseWithinMajorRefusal} wrote: `conflict`, carrying
+ * {@link NEW_MAJOR_UNSERVED_REASON} for a new major and {@link BREAKING_WITHIN_MAJOR_REASON} otherwise.
+ */
 export function breakingWithinMajorRefusal(message: string): Error {
-  return substratError('conflict', message, { reason: BREAKING_WITHIN_MAJOR_REASON });
+  const reason = message.includes(NEW_MAJOR_UNSERVED) ? NEW_MAJOR_UNSERVED_REASON : BREAKING_WITHIN_MAJOR_REASON;
+  return substratError('conflict', message, { reason });
 }

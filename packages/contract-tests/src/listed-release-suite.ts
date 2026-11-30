@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { errorCodeOf, platformActorId, type PlatformActorId, type ReleaseArtifacts } from '@substrat-run/contracts';
-import { BREAKING_WITHIN_MAJOR_REASON, ulid, type ScopeHost } from '@substrat-run/kernel';
+import { BREAKING_WITHIN_MAJOR_REASON, NEW_MAJOR_UNSERVED_REASON, ulid, type ScopeHost } from '@substrat-run/kernel';
 import type { DirectoryAuditFixture } from './directory-audit-suite.js';
 import { heldMigrations } from './held-migrations.js';
 
@@ -64,11 +64,13 @@ export function listedReleaseContractSuite(adapterName: string, makeFixture: () 
       }
       throw new Error('expected the promote to be refused');
     };
-    const expectBreaking = (err: Error, ...phrases: string[]) => {
+    const expectRefused = (reason: string) => (err: Error, ...phrases: string[]) => {
       expect(errorCodeOf(err)).toBe('conflict');
-      expect((err as { extensions?: { reason?: string } }).extensions?.reason).toBe(BREAKING_WITHIN_MAJOR_REASON);
+      expect((err as { extensions?: { reason?: string } }).extensions?.reason).toBe(reason);
       for (const phrase of phrases) expect(err.message).toContain(phrase);
     };
+    const expectBreaking = expectRefused(BREAKING_WITHIN_MAJOR_REASON);
+    const expectNewMajor = expectRefused(NEW_MAJOR_UNSERVED_REASON);
 
     it('refuses a promote ranked major within the major, whatever it acknowledges, and moves nothing', async () => {
       await withVertical(true, async ({ host, staff, slug, release, prod }) => {
@@ -79,19 +81,26 @@ export function listedReleaseContractSuite(adapterName: string, makeFixture: () 
         const refused = await refusalOf(host.admin.promoteVersion(staff, slug, 'prod', breaking, {
           permissionChange: true, migrationChange: true, exportBreak: true,
         }));
-        expectBreaking(refused, 'GET /api/orders: operation removed', 'Release it as a new major (2.0.0)', 'No acknowledgement passes');
+        expectBreaking(refused, 'GET /api/orders: operation removed', 'Keep the change additive', 'No acknowledgement passes');
         expect(await prod()).toBe(first);
         expect((await host.admin.listChannelHistory(staff, slug)).map((h) => h.versionId)).toEqual([first]);
       });
     });
 
-    it('admits an additive promote within the major, and a breaking one that goes to a new major', async () => {
+    // Decided on #3539 (2026-11-30): until each major has a serving script of its own, a new major
+    // would replace what every install runs, so it is refused whatever it changes.
+    it('admits an additive promote within the major, and refuses a new major, additive or not, moving nothing', async () => {
       await withVertical(true, async ({ host, staff, slug, release, prod }) => {
         await host.admin.promoteVersion(staff, slug, 'prod', await release('1.0.0', artifacts('items')));
-        await host.admin.promoteVersion(staff, slug, 'prod', await release('1.1.0', artifacts('items', 'orders')));
-        const next = await release('2.0.0', artifacts('orders'));
-        await host.admin.promoteVersion(staff, slug, 'prod', next);
-        expect(await prod()).toBe(next);
+        const additive = await release('1.1.0', artifacts('items', 'orders'));
+        await host.admin.promoteVersion(staff, slug, 'prod', additive);
+        for (const next of [await release('2.0.0', artifacts('orders')), await release('2.0.1', artifacts('items', 'orders'))]) {
+          const refused = await refusalOf(host.admin.promoteVersion(staff, slug, 'prod', next, {
+            permissionChange: true, migrationChange: true, exportBreak: true,
+          }));
+          expectNewMajor(refused, 'is a new major', 'Release the change within major 1', 'No acknowledgement passes');
+        }
+        expect(await prod()).toBe(additive);
       });
     });
 
@@ -118,12 +127,15 @@ export function listedReleaseContractSuite(adapterName: string, makeFixture: () 
       });
     });
 
-    it("does not judge a private app's promote", async () => {
+    it("does not judge a private app's promote, a new major included", async () => {
       await withVertical(false, async ({ host, staff, slug, release, prod }) => {
         await host.admin.promoteVersion(staff, slug, 'prod', await release('1.0.0', artifacts('items', 'orders')));
         const breaking = await release('1.1.0', artifacts('items'));
         await host.admin.promoteVersion(staff, slug, 'prod', breaking);
         expect(await prod()).toBe(breaking);
+        const next = await release('2.0.0', artifacts('orders'));
+        await host.admin.promoteVersion(staff, slug, 'prod', next);
+        expect(await prod()).toBe(next);
       });
     });
 

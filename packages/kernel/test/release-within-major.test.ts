@@ -3,6 +3,7 @@ import {
   BREAKING_WITHIN_MAJOR_REASON,
   breakingWithinMajorRefusal,
   majorOf,
+  NEW_MAJOR_UNSERVED_REASON,
   releaseArtifactsOf,
   releaseWithinMajorRefusal,
   type RankedReleaseChange,
@@ -28,7 +29,7 @@ describe('releaseWithinMajorRefusal (K-65, #3539)', () => {
     ['a first promote', null, side('b', '1.1.0')],
     ['a re-promote of the same version', side('a', '1.0.0'), side('a', '1.0.0')],
     ['a base that recorded no artifacts, whatever the head recorded', side('a', '1.0.0', null), side('b', '1.1.0', null)],
-    ['a new major', side('a', '1.4.2'), side('b', 'v2.0.0')],
+    ['a first promote that is already a later major', null, side('b', '3.0.0')],
   ])('does not judge %s', (_, base, head) => {
     const { classify, calls } = ranking('major', [major('GET /x')]);
     expect(judge(base, head, classify)).toBeNull();
@@ -45,13 +46,31 @@ describe('releaseWithinMajorRefusal (K-65, #3539)', () => {
     expect(refusal).toContain("promoting 1.4.0 over 1.3.0 of listed vertical 'acme' is refused");
     expect(refusal).toContain('openapi GET /e: operation removed; and 2 more');
     expect(refusal).not.toContain('GET /f');
-    expect(refusal).toContain('Release it as a new major (2.0.0)');
+    expect(refusal).toContain('Keep the change additive.');
+    expect(refusal).toContain('a new major is refused too for now');
     expect(refusal).toContain('No acknowledgement passes this refusal');
+    expect(breakingWithinMajorRefusal(refusal)).toMatchObject({ extensions: { reason: BREAKING_WITHIN_MAJOR_REASON } });
+  });
+
+  // Decided on #3539 (2026-11-30): until each major has a serving script, a new major replaces what
+  // every install runs. Refused before anything is ranked, so an additive one and one over a base
+  // that recorded nothing are refused alike.
+  it.each([
+    ['ranked none', side('a', '1.4.2'), side('b', 'v2.0.0')],
+    ['over a base that recorded no artifacts', side('a', '1.4.2', null), side('b', '2.0.0', null)],
+    ['two majors on', side('a', '1.0.0'), side('b', '3.1.0')],
+  ])('refuses a new major %s, with a reason of its own', (_, base, head) => {
+    const { classify, calls } = ranking('none');
+    const refusal = judge(base, head, classify)!;
+    expect(refusal).toContain(`promoting ${head.version} over ${base.version} of listed vertical 'acme' is refused`);
+    expect(refusal).toContain('Release the change within major 1, keeping it additive.');
+    expect(calls).toEqual([]);
+    expect(breakingWithinMajorRefusal(refusal)).toMatchObject({ code: 'conflict', extensions: { reason: NEW_MAJOR_UNSERVED_REASON } });
   });
 
   it.each([
-    ['a rollback within the major', side('a', '1.4.0'), side('b', '1.3.0'), 'new major (2.0.0)'],
-    ['a move to an older major', side('a', '2.1.0'), side('b', '1.9.0'), 'new major (3.0.0)'],
+    ['a rollback within the major', side('a', '1.4.0'), side('b', '1.3.0'), 'GET /x: operation removed'],
+    ['a move to an older major', side('a', '2.1.0'), side('b', '1.9.0'), 'GET /x: operation removed'],
     ['a head label that is not semver', side('a', '1.0.0'), side('b', 'abc123'), "'abc123' is not semver"],
     ['a base label that is not semver', side('a', 'abc123'), side('b', '2.0.0'), "'abc123' is not semver"],
   ])('ranks %s like any promote', (_, base, head, phrase) => {
