@@ -1,0 +1,98 @@
+import { env, runInDurableObject } from 'cloudflare:test';
+import { describe, expect, it } from 'vitest';
+import { ulid } from '@substrat-run/kernel';
+import { registryStub, tenantDirectoryStub } from '../src/directory-objects.js';
+import { insertOf, seed, type World } from './directory-split-fixture.js';
+
+/**
+ * K-68 (directory split), step 3d: the comparison of the directory with the split's objects
+ * (`directory-mirror-verify.ts`). Off by default; `BACKFILL_CONTROL_PLANE` has it on beside the
+ * dual-write and the backfill, so a world is filled first and then compared.
+ */
+const directoryOf = () => env.BACKFILL_CONTROL_PLANE.get(env.BACKFILL_CONTROL_PLANE.idFromName(`verify-${ulid()}`));
+type Directory = ReturnType<typeof directoryOf>;
+const tenantObject = (tenantId: string) => tenantDirectoryStub(env.TENANT_DIRECTORY, tenantId, 'global');
+const sqlIn = (stub: DurableObjectStub, sql: string, ...params: unknown[]) =>
+  runInDurableObject(stub, (_i, state) => void state.storage.sql.exec(sql, ...params));
+
+/** A filled world: seeded as rows from before the mirror, then backfilled. */
+async function filled(extra?: (sql: SqlStorage, world: World) => void): Promise<{ directory: Directory; world: World }> {
+  const directory = directoryOf();
+  const world = await runInDurableObject(directory, (_i, state) => {
+    const w = seed(state.storage.sql);
+    extra?.(state.storage.sql, w);
+    return w;
+  });
+  await directory.settleDirectoryBackfill();
+  // A comparison the directory's own alarm started while the fill ran saw it half done: start afresh.
+  await runInDurableObject(directory, (_i, state) => {
+    state.storage.sql.exec(`DELETE FROM directory_mirror_verify_run`);
+    state.storage.sql.exec(`DELETE FROM directory_mirror_verify`);
+  });
+  return { directory, world };
+}
+
+async function reportOf(directory: Directory, owner: string) {
+  const status = await directory.directoryVerifyStatus({ owner });
+  if (!status.enabled) throw new Error('the comparison is off in BACKFILL_CONTROL_PLANE');
+  return { status, owner: status.owners[0]! };
+}
+
+describe('directory verify (K-68 step 3d)', () => {
+  it('is off unless switched on, even beside the dual-write', async () => {
+    const mirror = env.MIRROR_CONTROL_PLANE.get(env.MIRROR_CONTROL_PLANE.idFromName(`verify-off-${ulid()}`));
+    expect(await mirror.directoryVerifyStatus()).toEqual({ enabled: false });
+    expect(await mirror.settleDirectoryVerify()).toBeNull();
+  });
+
+  it('a filled tenant verifies: no difference on any table, and its routes built from its object equal the directory’s', async () => {
+    const { directory, world } = await filled();
+    await directory.settleDirectoryVerify();
+    const { status, owner } = await reportOf(directory, `tenant:${world.t}`);
+    expect(status).toMatchObject({ phase: 'done', run: 1, finishedAt: expect.any(String), lastFinishedAt: expect.any(String) });
+    expect(owner).toMatchObject({
+      checkedAt: expect.any(String),
+      inProgress: null,
+      result: { verified: true, filled: true, missing: 0, extra: 0, differs: 0, error: null, entries: { checked: 1, differ: 0, inFlight: false } },
+    });
+    expect(owner.result!.rows).toBeGreaterThan(10);
+  });
+
+  it('reports each difference by shape, and a key still in the outbox as in flight', async () => {
+    const { directory, world } = await filled();
+    const [lost, changed, queued] = world.orgs as [string, string, string];
+    const object = tenantObject(world.t);
+    await sqlIn(object, `DELETE FROM orgs WHERE org_id = ?`, lost);
+    await sqlIn(object, `UPDATE orgs SET name = 'Drifted' WHERE org_id = ?`, changed);
+    const stray = ulid();
+    await sqlIn(object, `INSERT INTO orgs (org_id, tenant_id, slug, name, created_at) VALUES (?, ?, ?, 'Stray', '2026-11-29T00:00:00.000Z')`, stray, world.t, `o-${stray.toLowerCase()}`);
+    // Written in the directory, not flushed yet: in flight, not a difference.
+    await sqlIn(directory, `UPDATE orgs SET name = 'Pending' WHERE org_id = ?`, queued);
+    await directory.settleDirectoryVerify();
+    const { owner } = await reportOf(directory, `tenant:${world.t}`);
+    expect(owner.result).toMatchObject({ verified: false, missing: 1, differs: 1, extra: 1, inFlight: 1, entries: null });
+    expect(owner.result!.sample.map((d) => [d.kind, JSON.parse(d.key)[0]]).sort()).toEqual(
+      [['differs', changed], ['extra', stray], ['missing', lost]].sort(),
+    );
+    // The other tenant is untouched and verifies.
+    expect((await reportOf(directory, `tenant:${world.other}`)).owner.result).toMatchObject({ verified: true });
+  });
+
+  it('a tenant whose rows agree but whose route, fed from the objects, would not, does not verify', async () => {
+    const version = ulid();
+    const slug = `v-${version.toLowerCase()}`;
+    const { directory, world } = await filled((sql, w) => {
+      insertOf(sql, 'verticals', { slug });
+      insertOf(sql, 'vertical_versions', { id: version, vertical_slug: slug, manifest_json: JSON.stringify({ outbound: ['a.test'] }) });
+      sql.exec(`UPDATE scopes SET vertical_version_id = ?, status = 'active' WHERE scope_id = ?`, version, w.scope);
+      sql.exec(`DELETE FROM directory_mirror_outbox`);
+    });
+    // The version's policy as the registry holds it has drifted; the tenant's own rows have not.
+    await sqlIn(registryStub(env.DIRECTORY_REGISTRY), `UPDATE vertical_versions SET manifest_json = ? WHERE id = ?`, JSON.stringify({ outbound: ['b.test'] }), version);
+    await directory.settleDirectoryVerify();
+    const { owner } = await reportOf(directory, `tenant:${world.t}`);
+    expect(owner.result).toMatchObject({
+      verified: false, missing: 0, extra: 0, differs: 0, entries: { checked: 1, differ: 1, sample: [`h:${world.hostname}`] },
+    });
+  });
+});

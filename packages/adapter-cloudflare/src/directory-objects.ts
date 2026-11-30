@@ -53,6 +53,8 @@ import { applyMirrorBatch, MIRROR_TARGET_DDL, mirrorTargetStatus, type MirrorTar
 import type { MirrorApplyResult, MirrorBatch, MirrorClaimReport, MirrorSender } from './directory-mirror.js';
 import { MIRROR_CLAIMS_DDL, mirrorClaimWork, settleMirrorReleaseIn, type MirrorClaimWork, type MirrorRelease } from './directory-mirror-claims.js';
 import { switchSqlOver } from './scope-do.js';
+import { compareMirrorRange, type MirrorCompareRequest, type MirrorCompareResult } from './directory-mirror-verify.js';
+import { computeRouteReadModelEntry, readRouteSourceOfTenant, VERSION_POLICY_SQL, type RouteSourceRead } from './route-read-model-publisher.js';
 
 /** The registry's object name. */
 export const REGISTRY_OBJECT_NAME = 'registry';
@@ -122,6 +124,17 @@ abstract class DirectoryObjectBase extends DurableObject {
       },
       batch,
     );
+  }
+
+  /**
+   * Step 3d (K-68): this object's rows of one key range, digested and compared with the directory's
+   * (`directory-mirror-verify.ts`). Reads only; an object nothing was written to answers that it lacks
+   * every key.
+   */
+  async compareMirror(owner: string, jurisdiction: Jurisdiction, req: MirrorCompareRequest): Promise<MirrorCompareResult> {
+    this.assertOwner(owner, jurisdiction, false);
+    if (!this.placed.has(req.table)) throw new Error(`${req.table} is not placed in this object`);
+    return compareMirrorRange(this.sql, req);
   }
 
   /** What the dual-write has left here: rows, tombstones, and changes parked for want of a parent. */
@@ -199,12 +212,28 @@ export class DirectoryRegistryDO extends DirectoryObjectBase {
   readClaim(namespace: ClaimNamespace, key: string): ClaimRow | null {
     return readClaimIn(this.kernelSql, namespace, key);
   }
+
+  /** Step 3d: the dispatch fields of bound versions, by id, from this object's own `vertical_versions`. */
+  versionPolicies(ids: readonly string[]): Record<string, unknown>[] {
+    return ids.slice(0, 100).flatMap((id) => this.sql.exec(VERSION_POLICY_SQL, id).toArray() as Record<string, unknown>[]);
+  }
+
+  /** Step 3d: the serving-policy entries of verticals, by slug, computed from this object's own rows. */
+  servingPolicies(slugs: readonly string[]): (Record<string, unknown> | null)[] {
+    return slugs.slice(0, 500).map((slug) => computeRouteReadModelEntry(this.sql, `v:${slug}`) as Record<string, unknown> | null);
+  }
 }
 
 /** One per tenant (rfc §7.1): everything that is the tenant's. */
 export class TenantDirectoryDO extends DirectoryObjectBase {
   constructor(ctx: DurableObjectState, env: unknown) {
     super(ctx, env, 'tenant');
+  }
+
+  /** Step 3d: a hostname's route read, per hostname, over this object's own hostnames, scopes and tenants. */
+  routeSources(owner: string, jurisdiction: Jurisdiction, hostnames: readonly string[]): RouteSourceRead[] {
+    this.assertOwner(owner, jurisdiction, false);
+    return hostnames.slice(0, 500).map((h) => readRouteSourceOfTenant(this.sql, h));
   }
 
   /** Step 3b: one page of the registry claim work this object owes, asked until it is empty. */
@@ -347,6 +376,14 @@ export function durableMirrorSender(env: unknown): MirrorSender | null {
     },
     claimWork: async (owner) =>
       tenantDirectoryStub(tenants as DurableObjectNamespace<TenantDirectoryDO>, tenantIdOf(owner), 'global').mirrorClaimWork(owner, 'global'),
+    compare: async (owner, req) => {
+      if (owner === REGISTRY_OWNER) return registryStub(registry as DurableObjectNamespace<DirectoryRegistryDO>).compareMirror(owner, 'global', req);
+      return tenantDirectoryStub(tenants as DurableObjectNamespace<TenantDirectoryDO>, tenantIdOf(owner), 'global').compareMirror(owner, 'global', req);
+    },
+    routeSources: async (owner, hostnames) =>
+      tenantDirectoryStub(tenants as DurableObjectNamespace<TenantDirectoryDO>, tenantIdOf(owner), 'global').routeSources(owner, 'global', hostnames),
+    versionPolicies: async (ids) => registryStub(registry as DurableObjectNamespace<DirectoryRegistryDO>).versionPolicies(ids),
+    servingPolicies: async (slugs) => registryStub(registry as DurableObjectNamespace<DirectoryRegistryDO>).servingPolicies(slugs),
     send: async (owner, batch) => {
       if (owner === REGISTRY_OWNER) return registryStub(registry as DurableObjectNamespace<DirectoryRegistryDO>).applyMirror(owner, 'global', batch);
       if (!owner.startsWith(tenantPrefix)) throw new Error(`directory mirror: not an owner: ${owner}`);
