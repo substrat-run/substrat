@@ -9,6 +9,42 @@
     "name": "Manyfold",
     "permissions": "src/provision.ts",
     "conformance": "test/conformance.ts",
+    "entry": {
+      "out": "src/worker.generated.ts",
+      "model": "src/operations.ts",
+      "operations": "manyfoldOperations",
+      "ownerRole": "admin",
+      "document": "src/api.ts",
+      "routes": "src/entry-routes.ts",
+      "door": "src/door.ts"
+    },
+    "runtimeNeeds": {
+      "entry": "src/worker.generated.ts",
+      "needsNodeCompat": true,
+      "build": "pnpm --dir app build",
+      "stores": [
+        {
+          "binding": "SCOPE",
+          "class": "ScopeDO"
+        },
+        {
+          "binding": "AUTH",
+          "class": "IdentityDO"
+        },
+        {
+          "binding": "SWEEPER",
+          "class": "SweeperDO"
+        }
+      ],
+      "assets": {
+        "directory": "app/dist",
+        "notFoundHandling": "single-page-application",
+        "runWorkerFirst": [
+          "/api/*",
+          "/internal/*"
+        ]
+      }
+    },
     "entitlements": [
       "manyfold"
     ],
@@ -61,8 +97,6 @@
     "./module": "./src/module.ts"
   },
   "scripts": {
-    "gen:assets": "node scripts/gen-assets.mjs",
-    "pretypecheck": "node scripts/gen-assets.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.worker.json --noEmit && tsc -p tsconfig.workerd-test.json --noEmit",
     "test": "vitest run && vitest run -c vitest.workers.config.ts",
     "test:ui": "vitest --watch --ui --open=false -c ../../tools/vitest/ui.config.mjs --api.host=127.0.0.1 --api.port=${VITEST_UI_PORT:-5294}",
@@ -70,14 +104,13 @@
     "dev": "concurrently -n issuer,api,web -c magenta,blue,green \"pnpm run issuer\" \"tsx src/server.ts\" \"pnpm --dir app dev\"",
     "demo": "pnpm run dev",
     "drive": "tsx scripts/drive.mjs",
-    "cf:dev": "wrangler dev --var ALLOW_DEV_NODE:true",
-    "cf:dry-run": "wrangler deploy --dry-run --outdir dist-worker",
     "issuer": "tsx ../../packages/dev-issuer/src/cli.ts --personas src/personas.ts"
   },
   "dependencies": {
     "@hono/node-server": "^2.0.12",
     "@substrat-run/adapter-cloudflare": "workspace:^",
     "@substrat-run/adapter-sqlite": "workspace:^",
+    "@substrat-run/attachment-extractors": "workspace:^",
     "@substrat-run/contracts": "workspace:^",
     "@substrat-run/dev-issuer": "workspace:^",
     "@substrat-run/kernel": "workspace:^",

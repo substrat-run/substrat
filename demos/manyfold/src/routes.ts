@@ -6,8 +6,8 @@ import { API } from './api.js';
 
 /**
  * The Manyfold data API — one route table, adapter- and auth-agnostic. Both entrypoints
- * mount it: `server.ts` (node, pure-SQLite adapter, dev-header auth) and `worker.ts`
- * (Cloudflare, Durable-Object adapter, the vertical's own IdentityDO). Each supplies a
+ * mount it: `server.ts` (node, pure-SQLite adapter, dev-header auth) and, through
+ * `entry-routes.ts`, the generated worker entry (Cloudflare, Durable-Object adapter, the door). Each supplies a
  * `resolveStub` that authenticates the caller AND resolves which SITE (scope) the request
  * targets, then returns a capability `ScopeStub`. Every route is a thin wrapper over one
  * operation — no business logic — so the two entries cannot drift (D-14).

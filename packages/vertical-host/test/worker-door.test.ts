@@ -671,3 +671,60 @@ describe("a vertical's own door options", () => {
     expect(() => build({ people, ...over })).toThrow(/owns none/);
   });
 });
+
+/** A tenant's scopes picked in-app (#3524): selected by header, signed in at the routed one. */
+describe('sites', () => {
+  const other = scopeId.parse(ulid());
+  function siteDoor(sites: boolean) {
+    const getScope = vi.fn(async () => ({ invoke: vi.fn() }));
+    const directory = {
+      resolvePrincipal: vi.fn(async () => ann),
+      claimOwnerByAddress: async () => null,
+      resolveSiteScope: vi.fn(async (slug: string) => (slug === 'blog' ? other : null)),
+      setPendingOwner: vi.fn(async () => ({ ownerAddressReserved: false })),
+      recordSite: vi.fn(async () => {}),
+    };
+    const built = workerDoor<object>({
+      directory: () => directory as never,
+      nodeFor: () => node,
+      hostFor: () => ({ getScope, grantSelfShapesLocal: async () => [] }) as never,
+      envSpec: [],
+      ...(sites ? { sites: true as const } : {}),
+    });
+    return { built, getScope, directory };
+  }
+
+  it.each([
+    ['a site slug the tenant registered', true, { 'x-site': 'blog' }, other],
+    ['a scope id', true, { 'x-scope': other }, other],
+    ['a slug the tenant has not', true, { 'x-site': 'nope' }, node.scopeId],
+    ['a header, without sites', false, { 'x-site': 'blog' }, node.scopeId],
+  ])('selects by %s', async (_label, sites, headers, selected) => {
+    subject = signedIn();
+    const { built, getScope, directory } = siteDoor(sites);
+    const app = new Hono<{ Bindings: object }>();
+    app.get('/', async (c) => (await built.scope(c), c.text('in')));
+    expect((await app.request('/', { headers })).status).toBe(200);
+    expect(directory.resolvePrincipal).toHaveBeenCalledWith(selected, 'ann');
+    expect(getScope).toHaveBeenCalledWith(ann, node.tenantId, selected, { verifiedEmail: 'Ann@Example.com' });
+  });
+
+  it('reports only the routed scope as a place', async () => {
+    subject = signedIn();
+    siteDoor(true).built.mount(new Hono());
+    const { caller } = vi.mocked(mountSession).mock.calls.at(-1)![1];
+    const asked = (headers: Record<string, string>) => caller({ env: {}, req: { raw: new Request('http://x/', { headers }) } } as never);
+    expect(await asked({})).toMatchObject({ node, place: true });
+    expect(await asked({ 'x-site': 'blog' })).toMatchObject({ node: { scopeId: other }, place: false });
+  });
+
+  it.each([
+    [true, 1],
+    [false, 0],
+  ])('records a provisioned scope in the tenant site registry: sites %s', async (sites, writes) => {
+    const { built, directory } = siteDoor(sites);
+    await built.platform.onProvision({}, { ...node, owner: ulid(), slug: 'blog', name: 'Blog' } as never);
+    expect(directory.recordSite).toHaveBeenCalledTimes(writes);
+    if (writes) expect(directory.recordSite).toHaveBeenCalledWith(node.scopeId, 'blog', 'Blog');
+  });
+});

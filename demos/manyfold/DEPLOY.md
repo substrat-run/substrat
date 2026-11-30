@@ -1,9 +1,12 @@
 # Deploying Manyfold to the hosted platform
 
 Manyfold is a **sandbox-clean, control-plane-less vertical** (the policy: every vertical is
-sandbox-clean, only the dashboard is privileged). Its only bindings are its own `SCOPE` Durable
-Object and the `AUTH` `IdentityDO`; the SPA is inlined into the worker (no `ASSETS` binding). That
-is what makes it pass `assertSandboxContract` (`packages/control-plane-api/src/deploy.ts`) — a
+sandbox-clean, only the dashboard is privileged). Its only bindings are its own Durable Objects:
+`SCOPE`, the `AUTH` `IdentityDO` and the `SWEEPER`, all declared in `substrat.runtimeNeeds`. The SPA
+ships as native static assets (#340): the push builds `app/` and uploads `app/dist`, and the worker
+sees only `/api/*` and `/internal/*`. The worker entry is generated (`src/worker.generated.ts`, re-emitted
+with `pnpm lint:entry`, #3524) from the declarations, plus Manyfold's own door options
+(`src/door.ts`) and routes (`src/entry-routes.ts`). That is what makes it pass `assertSandboxContract` (`packages/control-plane-api/src/deploy.ts`) — a
 `CONTROL_PLANE` binding or a service binding to a platform worker would be refused. So it can be
 pushed into the platform's Workers-for-Platforms **dispatch namespace** and provisioned by the
 shared control plane.

@@ -1,10 +1,12 @@
 /**
- * The /api/docs page (design/api-surface.md §2.3): Scalar's API Reference over
- * this vertical's own /openapi.json, served from this vertical's own origin.
+ * The dev server's /api/docs page (design/api-surface.md §2.3): Scalar's API Reference
+ * over this vertical's own /openapi.json, served from this vertical's own origin. The
+ * deployed worker serves the platform's reference instead (`mountOperations`' docs, at
+ * /api/docs over /api/openapi.json), from the generated entry.
  *
  * Three deliberate absences:
- *   - no CDN — the renderer is the pinned @scalar/api-reference bundle, inlined
- *     by scripts/gen-assets.mjs and served as /assets/scalar-api-reference.js;
+ *   - no CDN — the renderer is the pinned @scalar/api-reference bundle, which
+ *     server.ts reads from the installed package and serves as /assets/scalar-api-reference.js;
  *   - no proxy — same-origin requests need none, and tenant traffic (with its
  *     session cookie) must never transit Scalar's infrastructure;
  *   - no auth UI for the session path — try-it requests are same-origin, so the

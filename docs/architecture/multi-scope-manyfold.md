@@ -38,7 +38,7 @@ single-scope today, and even that one scope never received Manyfold's schema.
   needed to *list* — only to read a scope's *data* (already `/internal/tables?scopeId=`).
 - **Sandbox-clean verticals have no upward channel.** `assertSandboxContract` refuses a
   `CONTROL_PLANE` binding and service bindings by name; the vertical only *receives*
-  `PLATFORM_SECRET`-authenticated calls ([`worker.ts:1-16,157`](../../demos/manyfold/src/worker.ts)).
+  `PLATFORM_SECRET`-authenticated calls (the `/internal/*` contract its generated entry mounts, [`worker.generated.ts`](../../demos/manyfold/src/worker.generated.ts)).
   So a vertical **cannot itself provision a scope** — provisioning authority stays on the platform.
 
 ## Decisions locked
@@ -57,7 +57,7 @@ single-scope today, and even that one scope never received Manyfold's schema.
    [`platform-intents.md`](./platform-intents.md); M3 is its first consumer.
 3. **Site registry lives in the per-tenant AUTH/Identity DO.** The vertical's own site switcher
    is CP-less and cannot call `listScopes`; it reads its site list from the per-tenant DO that
-   already exists and survives scope wipes ([`worker.ts:91`](../../demos/manyfold/src/worker.ts)),
+   already exists and survives scope wipes (the door's `sites` option, [`door.ts`](../../demos/manyfold/src/door.ts)),
    populated on each `/internal/provision`.
 
 ## Milestones
@@ -90,11 +90,11 @@ and it comes up with Manyfold's schema.
 
 - **Registry:** on each `/internal/provision`, record the site in the per-tenant AUTH/Identity
   DO (`scope_id`, `slug`, `name`, `created_at`). One writer, survives scope-DO wipes.
-- **`GET /api/sites`** in [`worker.ts`](../../demos/manyfold/src/worker.ts): read the registry,
+- **`GET /api/sites`** in [`entry-routes.ts`](../../demos/manyfold/src/entry-routes.ts): read the registry,
   replacing the static `world.sites` the dev server returns
   ([`server.ts:67`](../../demos/manyfold/src/server.ts)).
 - **Site switcher** in Manyfold's UI (already the intended shape in `demos/manyfold/spec/ui-brief.md`), picking
-  the active scope via the existing `x-scope` header ([`worker.ts:79-81`](../../demos/manyfold/src/worker.ts)).
+  the active scope via the existing `x-scope` header (the door's `sites` option, [`door.ts`](../../demos/manyfold/src/door.ts)).
 - **Relay calls from a selected scope (#2803).** The router dispatches the hostname's scope, so
   that is the relay's proven caller even when `x-scope`/`x-site` selected a sibling. A relay body
   naming a scope other than the caller's own is admitted when that scope is in the caller's

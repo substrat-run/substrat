@@ -17,8 +17,9 @@ vertical's migrations, client and surface, and under the rules for generated fil
 runs it with `--check`. A vertical opts in with `substrat.entry` in its `package.json`, and points
 `runtimeNeeds.entry` at the file it writes. `demos/todo` is the first, with
 `src/worker.generated.ts`, and serves one route of its own through it (a list as a Markdown file,
-below). Every other vertical, and the scaffold template, still has a hand-written
-`src/worker.ts`.
+below). `demos/manyfold` follows (#3524): its sites selected in-app, its sign-in options and its
+routes declared beside it (`src/door.ts`, `src/entry-routes.ts`). Every other vertical, and the
+scaffold template, still has a hand-written `src/worker.ts`.
 
 The gates that read an entry read the declared one: boundary-lint's R10 (which `substrat push` runs),
 `lint:invocation-log` and `lint:schedule-sweeper` follow `runtimeNeeds.entry`, and
@@ -144,6 +145,12 @@ export const DOOR: EntryDoor = {
   vertical's own `send` and `cancel`, which run as the inviter around the platform's half. Any door
   option that is not one the entry writes can be named here; `invites` needs operations of the
   vertical's own to send and cancel with, which is why the template's move waits on it.
+- **`sites`** lets a tenant's people pick among its scopes in-app, as Manyfold's sites: a request
+  selects another scope of the routed tenant by id (`x-scope`) or by slug (`x-site`), looked up in
+  the tenant's site registry, which the door fills as each scope is provisioned. Who a person is,
+  their stub, their invites and the owner claim are the selected scope's; sign-in and the places
+  report stay the routed scope's, since a tenant has one login across its scopes. A header naming
+  nothing of the tenant's selects the routed scope, and `getScope` re-checks the pair.
 - **`members`** hands the platform the member verbs over the same directory, so a person invited
   from the dashboard accepts at the vertical's own route. Without it, `/internal/members*` is 501.
 
@@ -166,19 +173,20 @@ the first version of the renderer emits it. The rest are follow-ups.
 | Build the host: `CloudflareScopeHost` with the attachment extractors and `permissions`, every module registered (`lint:host-permissions`) | every entry | yes |
 | Mount `invocationLog` first, verifying the router's assertion (`lint:invocation-log`) | every entry | yes |
 | Sign-in through `workerDoor`: `/api/auth/*`, `/api/me`, the owner claim, join, self-held bootstrap shapes, invite by address | template | yes, with `join`; `invites` is a follow-up |
-| Sign-in hand-rolled: `authProviderFor`, `mountSession`, `mountOwnerClaim`, `mountInviteRoutes` with invite links | meridian, manyfold, ticket0 | no: each moves to `workerDoor` first, which takes invite links and `/api/me`'s own fields with `door` (#3524) |
+| Sign-in hand-rolled: `authProviderFor`, `mountSession`, `mountOwnerClaim`, `mountInviteRoutes` with invite links | meridian, ticket0 | no: each moves to `workerDoor` first, which takes invite links and `/api/me`'s own fields with `door` (#3524), as manyfold has |
+| A tenant's scopes selected in-app (`x-site`, `x-scope`), sign-in kept on the routed scope, each scope recorded in the tenant's site registry at provision | manyfold | yes, with `door`'s `sites` (#3524) |
 | A scope stub carrying `kickFlags`, so a committed intent or export is drained in seconds | every entry | yes |
 | The declared operations' routes, `mountOperations`, with engine route bags beside the vertical's own | every entry | yes (`operations` takes a list) |
-| A generic `/api/invoke` (and meridian's `/api/op/*`) written by hand | template (`routes.ts`), meridian | no: the declared routes cover what todo serves; a generic door is a follow-up if a vertical's screens need one |
+| A generic `/api/invoke` (and meridian's `/api/op/*`) written by hand | template (`routes.ts`), meridian, manyfold | no: the declared routes cover what todo serves; manyfold's `/api/op/*` is a route of its own (`routes`), and a generic door is a follow-up if more screens need one |
 | `/openapi.json` from `API_DOCUMENT`, `/api/docs` and `/api/mcp` | todo's server, meridian, manyfold, ticket0 | yes, with `document` |
-| A docs page of the vertical's own (`DOCS_HTML`) | meridian, manyfold | no |
+| A docs page of the vertical's own (`DOCS_HTML`) | meridian | no: manyfold serves the platform's reference at `/api/docs` since it moved |
 | `mountPlatformSurface`: the whole `/internal/*` contract, the owner seat, the door's hooks | every entry | yes |
 | Keep the sweep roster in step: `noteScope` on provision, `forgetScope` on delete | template, meridian, ticket0 | yes |
 | Provision hooks of its own: a pending owner, places reported to the identity pool (#1670), owner of record, members, config | meridian, manyfold | yes: the door's hooks cover the seat, places, owner of record and config; members with `door` (#3524) |
 | Answer any other `/internal/*` with 501, never a 200 fallback | meridian, ticket0 | yes |
 | Unknown `/api/*` as a problem document | template, manyfold, meridian | yes |
-| The SPA: inlined into the worker (`serveAsset`) or native assets with `runWorkerFirst` | manyfold, meridian (inlined), ticket0 (native) | no: native assets need nothing from the entry; the inlined form is a follow-up |
-| Routes of the vertical's own outside its operations (manyfold's `/api/sites`, ticket0's widget, inbound mail, sign-up pages, replies) | manyfold, ticket0 | yes, with `routes` (todo's list export); manyfold and ticket0 declare theirs when they move (#3524) |
+| The SPA as native assets with `runWorkerFirst` (#340) | meridian, ticket0, manyfold | not needed: native assets need nothing from the entry. Manyfold inlined its app into the worker until it moved (#3524); nothing inlines one now |
+| Routes of the vertical's own outside its operations (manyfold's `/api/sites`, ticket0's widget, inbound mail, sign-up pages, replies) | manyfold, ticket0 | yes, with `routes` (todo's list export, manyfold's sites and `/api/op/*`); ticket0 declares its own when it moves (#3524) |
 | Service principals minted at provision and kept in the identity directory | ticket0 | no |
 | A connector the vertical declares (`declareScriveConnector`), model host and attribution, mail transport | meridian, ticket0 | partly: a declaration on the host, with `host` (#3524); the model host and mail transport are follow-ups |
 | Background work kept alive with `executionCtx.waitUntil` | ticket0 | no |

@@ -1,18 +1,16 @@
 /**
  * The DEPLOYED worker, run in workerd (#1653) — `test/workerd/`, and nothing else.
  *
- * Every other suite here drives the module on the node host, and none of them runs
- * `src/worker.ts` — which is where Manyfold's provision hook lives, and what the platform
- * re-runs on every install of this LISTED vertical at every promote since #1653.
+ * Every other suite here drives the module on the node host, and none of them runs the
+ * worker entry (`src/worker.generated.ts`), which is where Manyfold's provision hook lives,
+ * and what the platform re-runs on every install of this LISTED vertical at every promote since #1653.
  *
- * The config is the one `substrat push` builds from: `resolveWranglerConfig` reads
- * `wrangler.jsonc` exactly as the push does, so a store dropped there is a binding missing
- * here too. Two things are left out, both on purpose: `build` (the SPA — nothing here
- * requests a static file) and `assets` (the push reads those itself and never hands them
- * to wrangler). The worker still imports the inlined-SPA module, so it is generated here
- * — the same idempotent script `pretypecheck` runs, an empty map when no app is built.
+ * The config is the one `substrat push` builds from: `resolveWranglerConfig` derives it
+ * from `substrat.runtimeNeeds` exactly as the push does, so a store dropped there is a
+ * binding missing here too. Two things are left out, both on purpose: `build` (the SPA —
+ * nothing here requests a static file) and `assets` (the push uploads those itself, and the
+ * runtime serves them without invoking the worker).
  */
-import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -22,7 +20,6 @@ import { defineConfig } from 'vitest/config';
 import { workerdTestTimeout } from '../../tools/vitest/timeout-policy.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
-execFileSync(process.execPath, [join(here, 'scripts/gen-assets.mjs')], { stdio: 'ignore' });
 /**
  * The entitlements a dashboard install projects into a new scope: what package.json
  * declares, else the bare slug (apps/dashboard `installEntitlements`).
