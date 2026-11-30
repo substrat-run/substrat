@@ -39,6 +39,7 @@ const ENGINE_INVOICING = '^0.12.0';
 const BOUNDARY_LINT = '^0.10.0';
 const DEV_ISSUER = '^0.9.19';
 const ATTACHMENT_EXTRACTORS = '^0.2.81';
+const MODEL_EMIT = '^0.13.0';
 
 export const TSCONFIG = `${JSON.stringify(
   {
@@ -55,11 +56,11 @@ export const TSCONFIG = `${JSON.stringify(
       types: ['node'],
     },
     include: ['src', 'test'],
-    // The worker and its Cloudflare-only stores compile against workers-types
-    // under their own config (tsconfig.worker.json) — the node config must not
-    // see them. `src/routes.ts` is deliberately NOT excluded: the shared route
-    // table must typecheck under both, which is what keeps it host-agnostic.
-    exclude: ['src/worker.ts'],
+    // The generated worker entry and the routes module typed against it compile
+    // against workers-types under their own config (tsconfig.worker.json) — the node
+    // config must not see them. `src/routes.ts` is deliberately NOT excluded: the
+    // shared routes must typecheck under both, which is what keeps them host-agnostic.
+    exclude: ['src/worker.generated.ts', 'src/entry-routes.ts'],
   },
   null,
   2,
@@ -104,14 +105,27 @@ export function packageJson(name) {
       packageManager: PACKAGE_MANAGER,
       // What `substrat push` reads: the permission surface (the registry the
       // promotion checkpoint diffs) and the runtime needs the deploy config is
-      // derived from — you never author wrangler config (src/worker.ts is the
-      // entry; ScopeDO is the store it exports). Also the client-neutral home of
+      // derived from — you never author wrangler config (src/worker.generated.ts is
+      // the entry; ScopeDO is the store it exports). Also the client-neutral home of
       // the dev topology `.claude/launch.json` is emitted from — see
       // dev-servers.js for why the port is read from the code and never declared.
       substrat: {
         permissions: 'src/provision.ts',
+        // The worker entry, generated from these declarations (D-76): `substrat entry`
+        // writes src/worker.generated.ts with the @substrat-run/model-emit pinned below,
+        // and `substrat entry --check` says whether it is current. Re-emit after changing
+        // anything here; an operation added to one of these bags needs no re-emit.
+        entry: {
+          out: 'src/worker.generated.ts',
+          model: 'src/operations.ts',
+          operations: ['bikeShopOperations', 'bikeShopEngineRoutes', 'bikeShopInvoicingRoutes'],
+          ownerRole: 'workshop-admin',
+          world: 'src/world.ts',
+          attachments: true,
+          routes: 'src/entry-routes.ts',
+        },
         runtimeNeeds: {
-          entry: 'src/worker.ts',
+          entry: 'src/worker.generated.ts',
           stores: [
             { binding: 'SCOPE', class: 'ScopeDO' },
             // The scope-local sweep singleton — the deployment's own timer (#461).
@@ -155,6 +169,9 @@ export function packageJson(name) {
       },
       devDependencies: {
         '@substrat-run/boundary-lint': BOUNDARY_LINT,
+        // What `substrat entry` renders src/worker.generated.ts with: the vertical's own
+        // version, so the entry changes when this pin does and never with the CLI.
+        '@substrat-run/model-emit': MODEL_EMIT,
         // The local OIDC issuer `pnpm dev` signs you in at. A devDependency on
         // purpose: it is never imported by anything the worker bundles.
         '@substrat-run/dev-issuer': DEV_ISSUER,

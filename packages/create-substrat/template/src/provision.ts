@@ -19,7 +19,7 @@ export { SHOP_ENV as envSpec } from './manifest.js';
 // The vertical's PROVISIONING surface — everything a deployment needs to know
 // about modules, roles and grant shapes, with NO node imports. Split from
 // seed.ts (which pulls in node:fs + the SQLite adapter) so the Cloudflare
-// worker (src/worker.ts) can bundle it, and so `substrat push` can read the
+// worker (src/worker.generated.ts) can bundle it, and so `substrat push` can read the
 // permission registry from it (package.json `substrat.permissions`).
 // ============================================================================
 

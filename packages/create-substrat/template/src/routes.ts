@@ -6,19 +6,20 @@ import { bikeShopEngineRoutes, bikeShopInvoicingRoutes, bikeShopOperations } fro
  * The bike shop's HTTP API — derived from the declared operations, adapter- and
  * auth-agnostic.
  *
- * Both entrypoints mount this: `server.ts` (node, pure-SQLite adapter, OIDC against the
- * local dev issuer) and `worker.ts` (Cloudflare, Durable-Object adapter, the auth seam). Each
- * supplies a `resolveStub` that authenticates the caller its own way and returns a
- * capability `ScopeStub`; every route is a thin wrapper over ONE operation, with no
- * business logic — the rules live in an operation or an engine.
+ * `server.ts` (node, pure-SQLite adapter, OIDC against the local dev issuer) mounts all of
+ * it with `mountApi`. The deployed worker is generated (`src/worker.generated.ts`, from
+ * `substrat.entry` in package.json): it mounts the same declared operations itself, and
+ * mounts the one hand-written route below through `src/entry-routes.ts`. Each host supplies
+ * a `resolveStub` that authenticates the caller its own way and returns a capability
+ * `ScopeStub`; every route is a thin wrapper over ONE operation, with no business logic —
+ * the rules live in an operation or an engine.
  *
- * Sharing the table is the point. A route added to only one entrypoint is a surface
+ * Sharing the routes is the point. A route added to only one entrypoint is a surface
  * that exists in dev and 404s in production (or the reverse), and nothing catches it
  * until deploy: the scenario tests call operations directly and never boot either host.
  * What each entrypoint still owns is only what is genuinely its own: how it builds a
  * host, how it resolves a caller, and its own auth-shaped routes (`/api/auth/*` and
- * `/api/me` in dev, `/api/me` in the worker) — those answer "who am I on THIS host"
- * and cannot be shared.
+ * `/api/me`) — those answer "who am I on THIS host" and cannot be shared.
  *
  * ## Why there is no table here
  *
@@ -33,6 +34,7 @@ import { bikeShopEngineRoutes, bikeShopInvoicingRoutes, bikeShopOperations } fro
  * `z.literal` input the caller must not choose, projects a `Page<T>` onto the wire,
  * and turns the kernel's own refusals into their status. A new operation is on
  * both hosts the moment it declares `http`, and there is no second list to drift.
+ * The three bags below are the ones `substrat.entry.operations` names for the worker.
  */
 export type { ResolveStub };
 
@@ -60,29 +62,40 @@ export function mountApi(
    * did not. `{ error }` rides along for one deprecation window, so a client reading it
    * keeps working while you move to `code`.
    *
-   * In `worker.ts` this handler is REPLACED: Hono keeps only the last-registered
-   * `onError`, and `mountPlatformSurface` installs its own. That is harmless precisely
-   * because both are built on the same vocabulary — same input, same answer. Registering
-   * it here is what gives `server.ts`, which mounts no platform surface, the same
-   * behaviour.
+   * The worker does not mount this function, and its `onError` is the one
+   * `mountPlatformSurface` installs. That is harmless precisely because both are built on
+   * the same vocabulary — same input, same answer. Registering it here is what gives
+   * `server.ts`, which mounts no platform surface, the same behaviour.
    */
   app.onError((err, c: Context) => problemResponse(c, err));
 
-  // The one hand-written route, registered BEFORE the derived table so the
-  // exception always wins. The kernel checks a permission inside EVERY operation,
-  // so a generic route is exactly as safe as one route per operation — and it is
-  // what keeps an operation reachable that has no URL of its own: an engine
-  // operation this vertical deliberately did not bind (`workorder/complete`, which
-  // `shop/complete-repair` wraps) is still callable here, on BOTH hosts.
+  // The one hand-written route, registered BEFORE the derived table so the exception
+  // always wins. The worker registers it through `src/entry-routes.ts`, ahead of the same
+  // derived table.
+  mountInvoke(app, resolveStub);
+
+  // Returns what it mounted, in registration order — a test pins the complete
+  // method/path set, so a derived table that mounted nothing, moved a path or
+  // changed a verb fails loudly rather than passing over an empty app.
+  return mountOperations(app, ROUTED, resolveStub);
+}
+
+/**
+ * `POST /api/invoke { op, input }` — the one hand-written route, on both hosts. The kernel
+ * checks a permission inside EVERY operation, so a generic route is exactly as safe as one
+ * route per operation — and it is what keeps an operation reachable that has no URL of its
+ * own: an engine operation this vertical deliberately did not bind (`workorder/complete`,
+ * which `shop/complete-repair` wraps) is still callable here.
+ */
+export function mountInvoke(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  app: Hono<any, any, any>,
+  resolveStub: ResolveStub,
+): void {
   app.post('/api/invoke', async (c) => {
     const { op, input } = await c.req.json<{ op: string; input?: unknown }>();
     // Through the platform's one door (#2073), as the derived routes are: a caller cannot ask
     // for a page's row cursors, and none ever leave in a response.
     return externalJson(c, (await (await resolveStub(c)).invoke(op, externalInput(input))) ?? null);
   });
-
-  // Returns what it mounted, in registration order — a test pins the complete
-  // method/path set, so a derived table that mounted nothing, moved a path or
-  // changed a verb fails loudly rather than passing over an empty app.
-  return mountOperations(app, ROUTED, resolveStub);
 }

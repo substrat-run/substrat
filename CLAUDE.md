@@ -639,8 +639,9 @@ generated while nothing re-emits it. So a generated file has all three of:
 
 The re-emit gates today: `lint:permissions`, `lint:model`, `lint:api`, `lint:asyncapi` (`tools/asyncapi-emit.mts`, #3488: each vertical's `asyncapi.json`, the events its registered modules send and receive and the delivery policy each travels under — the sender's ordering key, time to live and repeat-safe, the platform's receiver defaults), `lint:client`,
 `lint:entry` (`tools/entry-emit.mts`, #3378: a vertical's `runtimeNeeds.entry`, emitted by model-emit's
-`renderEntry` from its declared operations and provision module; `demos/todo` is the first, the rest still
-write `src/worker.ts`, `docs/architecture/generated-entry.md`),
+`renderEntry` from its declared operations and provision module; every deployed demo and the scaffold
+template, whose declaration `packageJson()` in `create-substrat/project-files.js` carries, so the tool loads
+it from `packages/template-check`, `docs/architecture/generated-entry.md`),
 `lint:conformance`, `lint:migrations`, `lint:migration-ledger` (`tools/migration-ledger.mts`, #2365:
 each package's `MIGRATIONS.md`, the digest of every migration its own modules author as the
 kernel's `migrationSteps` computes it; its `--base <ref>` half refuses a row the base branch

@@ -132,6 +132,10 @@ async function main() {
     const path = join(dest, file);
     writeFileSync(path, readFileSync(path, 'utf8').replace(/(entitlementKey: |ENTITLEMENT_KEYS = \[[^\]]*)'bikeshop'/, `$1'${name}'`));
   }
+  // The generated entry's header names the vertical as `substrat entry` does, by the package name, so
+  // `substrat entry --check` is clean on a fresh scaffold.
+  const entry = join(dest, 'src', 'worker.generated.ts');
+  writeFileSync(entry, readFileSync(entry, 'utf8').replace(" * bikeshop's worker entry:", ` * ${name}'s worker entry:`));
   writeFileSync(join(dest, 'tsconfig.json'), TSCONFIG);
   writeFileSync(join(dest, 'vitest.config.ts'), VITEST_CONFIG);
   writeFileSync(join(dest, '.gitignore'), GITIGNORE);

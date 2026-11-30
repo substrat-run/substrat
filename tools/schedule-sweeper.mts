@@ -97,6 +97,7 @@ import {
   type SweeperWiring,
 } from '../packages/cli/dist/schedule-sweeper.js';
 import { syncTemplate } from './template-sync.mjs';
+import { packageJson } from '../packages/create-substrat/project-files.js';
 import { deployedEntryOf } from '../packages/boundary-lint/dist/index.js';
 
 // Structural shapes only — deliberately not imported from the kernel or contracts, the
@@ -122,12 +123,10 @@ interface VerticalModule {
 const ROOTS = ['demos', 'engines', 'apps'];
 const TEMPLATE = 'packages/create-substrat/template';
 /**
- * The template has no committed package.json (`npm create substrat` writes one from a
- * string literal in `packages/create-substrat/index.js`), so its declared permissions
- * entry — and its declared store bindings — cannot be read off disk the way every other
- * vertical's can. Both literals live in that one file, so both are named directly here,
- * the same way invocation-log hardcodes the template's inclusion instead of deriving it
- * from a `substrat.slug` that does not exist yet either.
+ * The template has no committed package.json: `npm create substrat` writes one from
+ * `packageJson(name)` in `packages/create-substrat/project-files.js`, so its declared
+ * permissions entry, its deployed entry and its store bindings are read from that function
+ * rather than off disk the way every other vertical's are.
  *
  * The template is also not a workspace member (#797, deliberately: its job is to prove an
  * npm install with no workspace links), so `@substrat-run/*` does not resolve from its raw
@@ -135,12 +134,14 @@ const TEMPLATE = 'packages/create-substrat/template';
  * which owns those links (#878) — the same call every `pnpm -r typecheck`/`test` reach on
  * this file makes first. This tool makes the identical call before importing.
  */
-const TEMPLATE_PERMISSIONS_ENTRY = 'src/provision.ts';
-/** The `substrat.runtimeNeeds.stores` literal `packages/create-substrat/index.js` writes. */
-const TEMPLATE_STORES = [
-  { binding: 'SCOPE', class: 'ScopeDO' },
-  { binding: 'AUTH', class: 'IdentityDO' },
-];
+const TEMPLATE_SUBSTRAT = (
+  JSON.parse(packageJson('template')) as {
+    substrat: { permissions: string; runtimeNeeds: { entry?: string; stores: { binding?: string; class?: string }[] } };
+  }
+).substrat;
+const TEMPLATE_PERMISSIONS_ENTRY = TEMPLATE_SUBSTRAT.permissions;
+const TEMPLATE_ENTRY = deployedEntryOf(TEMPLATE, TEMPLATE_SUBSTRAT);
+const TEMPLATE_STORES = TEMPLATE_SUBSTRAT.runtimeNeeds.stores;
 
 /** Exit 2: the tool cannot do its job. Always names the remedy. */
 function cannot(message: string): never {
@@ -257,12 +258,12 @@ export function deployables(): Deployable[] {
       found.push({ dir, permissionsEntry, entry, stores: pkg.substrat.runtimeNeeds?.stores ?? [] });
     }
   }
-  if (existsSync(join(TEMPLATE, 'src', 'worker.ts'))) {
+  if (existsSync(join(TEMPLATE, TEMPLATE_ENTRY))) {
     // Materialized here, not deferred to the loop below, so a template with no `src`
     // (syncTemplate's own failure mode) is exit 2 before any offense is collected —
     // the same "cannot do its job" distinction every other early exit in this file draws.
     const checkDir = syncTemplate();
-    found.push({ dir: checkDir, permissionsEntry: TEMPLATE_PERMISSIONS_ENTRY, entry: 'src/worker.ts', stores: TEMPLATE_STORES });
+    found.push({ dir: checkDir, permissionsEntry: TEMPLATE_PERMISSIONS_ENTRY, entry: TEMPLATE_ENTRY, stores: TEMPLATE_STORES });
   }
   return found;
 }

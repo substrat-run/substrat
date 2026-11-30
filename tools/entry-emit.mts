@@ -44,6 +44,8 @@ import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { EntryEmitError, renderEntry, type EntryOperationsImport } from '../packages/model-emit/src/emit-entry.js';
 import { deployedEntryOf } from '../packages/boundary-lint/dist/index.js';
+import { packageJson } from '../packages/create-substrat/project-files.js';
+import { syncTemplate } from './template-sync.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const check = process.argv.includes('--check');
@@ -100,7 +102,11 @@ async function load(rel: string, dir: string, field: string, file: string): Prom
   }
 }
 
-const opted: { rel: string; dir: string; pkg: Pkg; decl: EntryDeclaration }[] = [];
+/**
+ * One opted-in vertical. `dir` is where its modules are loaded from and `outDir` where the entry
+ * is written and compared; they differ only for the scaffold template.
+ */
+const opted: { rel: string; dir: string; outDir: string; name: string; pkg: Pkg; decl: EntryDeclaration }[] = [];
 for (const group of ['demos', 'apps']) {
   const groupDir = join(ROOT, group);
   if (!existsSync(groupDir)) continue;
@@ -111,8 +117,22 @@ for (const group of ['demos', 'apps']) {
     if (!existsSync(pkgPath)) continue;
     const pkg = JSON.parse(readFileSync(pkgPath, 'utf8')) as Pkg;
     const decl = pkg.substrat?.entry;
-    if (decl) opted.push({ rel: `${group}/${n}`, dir, pkg, decl });
+    if (decl) opted.push({ rel: `${group}/${n}`, dir, outDir: dir, name: pkg.substrat?.name ?? `${group}/${n}`, pkg, decl });
   }
+}
+
+// The scaffold template (#3524). It has no package.json of its own: `create-substrat` writes one
+// from `packageJson(name)`, so the declaration is read there. It is not a workspace member either,
+// so its modules are loaded from the copy `template-sync` materializes into packages/template-check,
+// where `@substrat-run/*` resolves, and the entry is written back into the template. The header
+// names `bikeshop`, which `create-substrat` replaces with the project's name, as `substrat entry`
+// in the scaffold would write it.
+const TEMPLATE = 'packages/create-substrat/template';
+const TEMPLATE_NAME = 'bikeshop';
+{
+  const pkg = JSON.parse(packageJson(TEMPLATE_NAME)) as Pkg;
+  const decl = pkg.substrat?.entry;
+  if (decl) opted.push({ rel: TEMPLATE, dir: syncTemplate(), outDir: join(ROOT, TEMPLATE), name: TEMPLATE_NAME, pkg, decl });
 }
 
 if (opted.length === 0) {
@@ -123,7 +143,7 @@ if (opted.length === 0) {
 }
 
 const drifted: string[] = [];
-for (const { rel, dir, pkg, decl } of opted) {
+for (const { rel, dir, outDir, name, pkg, decl } of opted) {
   const s = pkg.substrat!;
   for (const field of ['out', 'model', 'operations', 'ownerRole'] as const) {
     if (!decl[field] || (Array.isArray(decl[field]) && decl[field].length === 0)) {
@@ -137,14 +157,14 @@ for (const { rel, dir, pkg, decl } of opted) {
   // The emitted file is only the entry if the push deploys it: a second, hand-written entry
   // beside it would be what runs, and the generated one a reviewed file nobody executes.
   // What `substrat push` deploys: `runtimeNeeds.entry`, else an authored wrangler.jsonc's `main`.
-  const deployed = deployedEntryOf(dir, s);
+  const deployed = deployedEntryOf(outDir, s);
   if (deployed !== out) {
     cannot(
       `${rel}: the entry substrat push deploys is ${deployed}, not ${out}.\n` +
         '  Remedy: point substrat.runtimeNeeds.entry (or, with no runtimeNeeds, wrangler.jsonc\'s main) at the emitted file.',
     );
   }
-  if (existsSync(join(dir, 'src', 'worker.ts'))) {
+  if (existsSync(join(outDir, 'src', 'worker.ts'))) {
     cannot(`${rel}: has both src/worker.ts and an emitted entry.\n  Remedy: delete src/worker.ts; one entry is the vertical's, and it is the generated one.`);
   }
   if (!s.permissions) cannot(`${rel}: substrat.entry needs substrat.permissions, the provision module the host is built from`);
@@ -248,7 +268,7 @@ for (const { rel, dir, pkg, decl } of opted) {
   let content: string;
   try {
     content = renderEntry({
-      name: s.name ?? rel,
+      name,
       sources: ['package.json', ...models, s.permissions],
       provision: specifierFor(out, s.permissions),
       envSpec: 'envSpec' in provision,
@@ -268,9 +288,11 @@ for (const { rel, dir, pkg, decl } of opted) {
     throw err;
   }
 
-  const artifact = join(dir, out);
+  const artifact = join(outDir, out);
   if (!check) {
     writeFileSync(artifact, content);
+    // The materialized copy too, so a typecheck right after this run compiles what was written.
+    if (dir !== outDir) writeFileSync(join(dir, out), content);
     console.log(`entry-emit: wrote ${rel}/${out}`);
     continue;
   }

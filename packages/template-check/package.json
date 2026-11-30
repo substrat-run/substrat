@@ -6,7 +6,7 @@
   "license": "Apache-2.0",
   "type": "module",
   "scripts": {
-    "typecheck": "node ../../tools/template-sync.mjs && tsc --noEmit && tsc -p tsconfig.worker.json --noEmit",
+    "typecheck": "node ../../tools/template-sync.mjs && tsc --noEmit && tsc -p tsconfig.worker.json --noEmit && tsc -p builder/tsconfig.worker.json --noEmit",
     "test": "node ../../tools/template-sync.mjs && vitest run"
   },
   "dependencies": {

@@ -24,8 +24,28 @@ the door, and its generic invoke, its documented per-operation routes and its do
 declared routes (`src/door.ts`, `src/routes.ts`). `demos/ticket0`, the production support desk,
 declares its service accounts (`services`), its sign-in options (`src/door.ts`) and its routes
 (`harness/entry-routes.ts`: the widget, the sign-up pages, mail in and out, the live feeds and its
-own invite flow), and serves the routes its hand-written entry served, in the same order. Every
-other vertical, and the scaffold template, still has a hand-written `src/worker.ts`.
+own invite flow), and serves the routes its hand-written entry served, in the same order. The
+scaffold template runs on one too (below). No vertical in this repository writes its own entry now.
+
+**The scaffold template.** `create-substrat` writes a project's package.json from `packageJson(name)`
+in `project-files.js`, so the template's `substrat.entry` is declared there: the three operation
+bags `src/operations.ts` exports, the owner's role, the sample world, files, and
+`src/entry-routes.ts`, which mounts the template's generic `POST /api/invoke` (`mountInvoke` in
+`src/routes.ts`, which the node server mounts too). `tools/entry-emit.mts` reads the declaration
+from that function, loads the modules from the copy `tools/template-sync.mjs` materializes in
+`packages/template-check` (where `@substrat-run/*` resolves) and writes the entry into the template.
+A scaffold pins `@substrat-run/model-emit`, so `substrat entry --check` in a new project renders
+the same file: the header names `bikeshop`, which `create-substrat` replaces with the project's
+name, as the CLI renders it from the package name. The gates that read the template's entry read
+it from the same declaration.
+
+**The builder studio is the exception, for now.** A build is laid down before its operations and
+roles are decided, and a generated entry names both, so a build keeps the template's previous,
+generic `src/worker.ts`, which mounts `mountApi` and fits any vertical. It lives in
+`apps/builder/project`, the builder's template reference serves it with a package.json and
+tsconfig that name it and hides the generated entry, and `template-sync` compiles it against the
+template in `packages/template-check/builder`. Moving a build onto a generated entry is a builder
+change of its own.
 
 The gates that read an entry read the declared one: boundary-lint's R10 (which `substrat push` runs),
 `lint:invocation-log` and `lint:schedule-sweeper` follow `runtimeNeeds.entry`, and
@@ -165,7 +185,8 @@ export const DOOR: EntryDoor = {
 - **`invites`**, the door's other invite, names a person by address (K-61 phase 3): `roles`, and the
   vertical's own `send` and `cancel`, which run as the inviter around the platform's half. Any door
   option that is not one the entry writes can be named here; `invites` needs operations of the
-  vertical's own to send and cancel with, which is why the template's move waits on it.
+  vertical's own to send and cancel with, so the template, whose people are added by staff,
+  declares no `door` module and its AGENTS.md says where `invites` goes.
 - **`sites`** lets a tenant's people pick among its scopes in-app, as Manyfold's sites: a request
   selects another scope of the routed tenant by id (`x-scope`) or by slug (`x-site`), looked up in
   the tenant's site registry, which the door fills as each scope is provisioned. Who a person is,
@@ -214,25 +235,25 @@ the first version of the renderer emits it. The rest are follow-ups.
 | Duty | Who does it today | Generated |
 |---|---|---|
 | Export the scope class, `defineScopeDO(MODULES, {}, { permissions })` | every entry | yes |
-| Re-export `IdentityDO`, the tenant's identity directory | template, meridian, manyfold, ticket0 | yes |
-| Export a `SweeperDO` with the version id and a 120 s interval, or leave it to the platform's (#1902) | template, meridian, ticket0 | yes |
+| Re-export `IdentityDO`, the tenant's identity directory | meridian, manyfold, ticket0, the template (until #3524) | yes |
+| Export a `SweeperDO` with the version id and a 120 s interval, or leave it to the platform's (#1902) | meridian, ticket0, the template (until #3524) | yes |
 | Declare `Env`: `SCOPE`, `AUTH`, `SWEEPER`, the two platform secrets, `ALLOW_DEV_NODE`, `SUBSTRAT_VERSION_ID` | every entry | yes |
 | Read the routed (tenant, scope) from a verified router assertion, a fixed dev node only under `ALLOW_DEV_NODE`, 400 on a bad assertion and 503 on none | every entry | yes |
 | Build the host: `CloudflareScopeHost` with the attachment extractors and `permissions`, every module registered (`lint:host-permissions`) | every entry | yes |
 | Mount `invocationLog` first, verifying the router's assertion (`lint:invocation-log`) | every entry | yes |
-| Sign-in through `workerDoor`: `/api/auth/*`, `/api/me`, the owner claim, join, self-held bootstrap shapes, invite by address | template | yes, with `join`; `invites` is a follow-up |
+| Sign-in through `workerDoor`: `/api/auth/*`, `/api/me`, the owner claim, join, self-held bootstrap shapes, invite by address | the template, until it moved (#3524) | yes, with `join`; `invites` with `door` |
 | Sign-in hand-rolled: `authProviderFor`, `mountSession`, `mountOwnerClaim`, `mountInviteRoutes` with invite links | nobody since #3524 | yes, through `workerDoor` with `door`: invite links and `/api/me`'s own fields (manyfold, meridian); the owner claim's noun and first colleague, unbind and address admission off (ticket0, whose own invite flow is a route over `door.inviteDesk`) |
 | A tenant's scopes selected in-app (`x-site`, `x-scope`), sign-in kept on the routed scope, each scope recorded in the tenant's site registry at provision | manyfold | yes, with `door`'s `sites` (#3524) |
 | A scope stub carrying `kickFlags`, so a committed intent or export is drained in seconds | every entry | yes |
 | The declared operations' routes, `mountOperations`, with engine route bags beside the vertical's own | every entry | yes (`operations` takes a list) |
-| A generic `/api/invoke` (and `/api/op/*`) written by hand | template (`routes.ts`), meridian, manyfold | no: the declared routes cover what todo serves; manyfold's `/api/op/*` and meridian's `/api/invoke` and `/api/op/*` are routes of their own (`routes`), and a generic door is a follow-up if more screens need one |
+| A generic `/api/invoke` (and `/api/op/*`) written by hand | nobody since #3524 | no: the declared routes cover what todo serves; the template's `/api/invoke`, manyfold's `/api/op/*` and meridian's `/api/invoke` and `/api/op/*` are routes of their own (`routes`), and a generic door is a follow-up if more screens need one |
 | `/openapi.json` from `API_DOCUMENT`, `/api/docs` and `/api/mcp` | todo's server, meridian, manyfold, ticket0 | yes, with `document` |
 | A docs page of the vertical's own (`DOCS_HTML`) | meridian | with `routes`: meridian serves its own at `/api/docs`, registered before `mountOperations`'; manyfold serves the platform's reference since it moved |
 | `mountPlatformSurface`: the whole `/internal/*` contract, the owner seat, the door's hooks | every entry | yes |
-| Keep the sweep roster in step: `noteScope` on provision, `forgetScope` on delete | template, meridian, ticket0 | yes |
+| Keep the sweep roster in step: `noteScope` on provision, `forgetScope` on delete | meridian, ticket0, the template (until #3524) | yes |
 | Provision hooks of its own: a pending owner, places reported to the identity pool (#1670), owner of record, members, config | meridian, manyfold | yes: the door's hooks cover the seat, places, owner of record and config; members with `door` (#3524) |
 | Answer any other `/internal/*` with 501, never a 200 fallback | meridian, ticket0 | yes |
-| Unknown `/api/*` as a problem document | template, manyfold, meridian | yes |
+| Unknown `/api/*` as a problem document | manyfold, meridian, the template (until #3524) | yes |
 | The SPA as native assets with `runWorkerFirst` (#340) | meridian, ticket0, manyfold | not needed: native assets need nothing from the entry. Manyfold inlined its app into the worker until it moved (#3524); nothing inlines one now |
 | Routes of the vertical's own outside its operations (manyfold's `/api/sites`, ticket0's widget, inbound mail, sign-up pages, replies) | manyfold, meridian, ticket0 | yes, with `routes` (todo's list export, manyfold's sites and `/api/op/*`, meridian's `/api/invoke`, `/api/op/*` and docs page); ticket0's widget, sign-up pages, inbound mail, reply sweep, knowledge-base refresh and root `/openapi.json` (#3524) |
 | Service principals minted at provision and kept in the identity directory | ticket0 | yes, with `services` (#3524): minted by the door's provision hook, told to the host, acted as with `door.service` |
@@ -249,5 +270,6 @@ the first version of the renderer emits it. The rest are follow-ups.
   entry runs locally and hosted" (RFC §5.3) is not true yet.
 - An outside vertical emits it with `substrat entry` (`--check` in its own CI), rendered by the
   model-emit it pins. The platform's build does not re-emit it (D-76, "Not built").
-- `substrat push` does not refuse a hand-written entry. That waits until every vertical in this
-  repository has moved.
+- `substrat push` does not refuse a hand-written entry. Every vertical in this repository has
+  moved, but the builder studio still lays down a hand-written one, so the refusal waits on builds
+  moving too (#3525).

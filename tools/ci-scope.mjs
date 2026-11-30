@@ -427,6 +427,14 @@ export const READS = [
     paths: /^engines\/[^/]+\/src\/index\.ts$/,
     suite: 'packages/contracts/test/entitlement-namespace.test.ts',
   },
+  // The builder studio's generic worker entry, compiled against the template by template-check's
+  // typecheck script (tools/template-sync.mjs materializes it into packages/template-check/builder,
+  // #3524). A file copy, like the template's own, and the builder is too heavy a build to declare.
+  {
+    reader: '@substrat-run/template-check',
+    paths: /^apps\/builder\/project\//,
+    suite: 'packages/template-check/package.json',
+  },
   // The local source answered over a real vertical's artifacts, not only the suite's world.
   {
     reader: '@substrat-run/console-data',

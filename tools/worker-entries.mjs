@@ -22,8 +22,6 @@ function workerDirs() {
   return [...new Set(tracked.map((p) => dirname(p)))].sort();
 }
 
-/** The scaffold's runtime needs, as `packages/create-substrat/index.js` writes them: no node flag. */
-const TEMPLATE = { main: 'src/worker.ts', compatibility_flags: [] };
 
 /**
  * @returns {Promise<{ workers: { name: string, dir: string, cfg: Record<string, any> }[], unreadable: string[] }>}
@@ -64,7 +62,14 @@ export async function workerEntries() {
     if (!existsSync(join(abs, 'node_modules'))) continue;
     workers.push({ name: dir, dir: abs, cfg });
   }
+  // The scaffold's runtime needs, as `create-substrat` writes them into its package.json
+  // (`packageJson` in project-files.js): the entry it declares, and no node flag.
+  const { packageJson } = await import('../packages/create-substrat/project-files.js');
   syncTemplate();
-  workers.push({ name: 'the scaffold template (packages/template-check)', dir: CHECK_DIR, cfg: TEMPLATE });
+  workers.push({
+    name: 'the scaffold template (packages/template-check)',
+    dir: CHECK_DIR,
+    cfg: { main: JSON.parse(packageJson('template')).substrat.runtimeNeeds.entry, compatibility_flags: [] },
+  });
   return { workers, unreadable };
 }

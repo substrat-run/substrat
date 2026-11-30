@@ -532,7 +532,7 @@ opinion about static files, and a vertical with no UI must legitimately declare 
 ```jsonc
 "substrat": {
   "runtimeNeeds": {
-    "entry": "src/worker.ts",
+    "entry": "src/worker.generated.ts",
     "build": "npm --prefix app install && npm --prefix app run build",
     "assets": {
       "directory": "app/dist",
@@ -587,8 +587,9 @@ and who can see other tenants' data?* A permission diff nobody understands is th
 Only if the user asks. Local-first is a legitimate stopping point.
 
 Substrat runs on Cloudflare via `@substrat-run/adapter-cloudflare` (Durable Objects).
-**This starter is pushable as scaffolded**: `src/worker.ts` is the deploy entry (the
-sandbox-clean shape, with the platform's `/internal/*` management contract already mounted
+**This starter is pushable as scaffolded**: `src/worker.generated.ts` is the deploy entry,
+generated from `substrat.entry` in package.json by `substrat entry` (re-emit it after changing
+that declaration; never edit it). It is the sandbox-clean shape, with the platform's `/internal/*` management contract already mounted
 via `mountPlatformSurface` from `@substrat-run/vertical-host` — you never re-author those
 routes), and package.json already carries the `substrat.runtimeNeeds` block the CLI
 derives the deploy config from (stores, node-compat, build) — you never author wrangler
@@ -654,8 +655,9 @@ the version you just replaced. Changesets needs a git repo with a commit on the 
 Updates deploy **in place** from one stable script — data carries forward, migrations run
 against prod data, backout is a time-boxed PITR rewind.
 
-Before deploying: `worker.ts`'s auth seam **must** be wired — it resolves nobody as it
-ships, so every `/api/*` call is 401 until you do. Never substitute a header that names the
+Before deploying: `substrat entry --check` must pass, so the entry you push is the one your
+declarations describe. Sign-in is the platform's door in that entry, so every `/api/*` call is
+401 until a person signs in. Never substitute a header that names the
 caller: that is a cross-tenant hole with a UI, which is why the starter no longer has one.
 
 ---

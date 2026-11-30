@@ -1,0 +1,16 @@
+# The project shape a build starts from, where it differs from the scaffold's
+
+The scaffold template's worker entry is generated (`src/worker.generated.ts`, from `substrat.entry`
+in the package.json `create-substrat` writes, #3524). A generated entry names the vertical's own
+operation bags and owner role, which a build has not decided when its project is laid down, so a
+build keeps the template's previous, generic entry: `src/worker.ts`, which imports `mountApi` from
+`src/routes.ts` and the provision module's exports, and so fits any vertical.
+
+- `src/worker.ts` and `tsconfig.worker.json` are served in place of the template's by the template
+  reference (`src/reference.ts`), with the `package.json` and `tsconfig.json` adjusted to name them.
+  The template's generated entry and its `src/entry-routes.ts` are hidden from a build.
+- `tools/template-sync.mjs` compiles them against the template in `packages/template-check/builder`,
+  so a surface change that breaks this entry is red in its own PR, as it is for the template.
+
+This is interim. Moving a build onto a generated entry (declaring `substrat.entry` once the model
+and the provision module exist, and running `substrat entry`) is a builder change of its own.
