@@ -1,5 +1,22 @@
 # @substrat-run/console
 
+## 0.14.138
+
+### Patch Changes
+
+- 8cfaf7c: The promote dialog's permission diff lists each scope type a release changes (#2993 part 4): a new or removed type, and the modules, roles, stores and children a type gains or loses.
+- Updated dependencies [dd87b4b]
+- Updated dependencies [c35d74d]
+- Updated dependencies [2ede5c9]
+- Updated dependencies [70ec2b4]
+- Updated dependencies [160b373]
+- Updated dependencies [8cfaf7c]
+- Updated dependencies [f1c0632]
+- Updated dependencies [05279ae]
+  - @substrat-run/kernel@0.221.0
+  - @substrat-run/control-plane-api@0.221.0
+  - @substrat-run/contracts@0.218.0
+
 ## 0.14.137
 
 ### Patch Changes

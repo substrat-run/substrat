@@ -198,6 +198,8 @@ import {
   relayConnectUrl,
   redeemConnectRequest,
   connectRequestDrainHandler,
+  relayWriteIntentHandlers,
+  type RelayWriteIntentDeps,
   relayConnectLinkMint,
   relayConnectLinkList,
   relayConnectLinkRevoke,
@@ -1745,6 +1747,35 @@ const SWEEP_ACTOR = platformActorId.parse('01JZ00000000000000000000SW');
 // sweep so the admin log reads honestly: a `createConnection` under this id was a tenant
 // admin's relayed act (the principal is in the row's `createdBy`/`rotatedBy`), not staff.
 const CONNECTION_RELAY_ACTOR = platformActorId.parse('01JZ00000000000000000000CR');
+
+/**
+ * The relay cores the drain runs for a relay write a vertical asked for by writing (#3374 (d)(1)).
+ * The caller is proven: the drain read the row out of the scope it names, a stronger proof than the
+ * egress hop gives the relay. The actors are the relays' own, so the admin log reads the same either way.
+ */
+function relayWriteIntentDepsFor(env: Env, host: CloudflareScopeHost): RelayWriteIntentDeps {
+  const landings = {
+    read: (slug: string, versionId: string) => host.versionConnectionLandings(slug, versionId),
+    binders: connectionBindersFor(env),
+    binderFor: verticalConnectorBinderFor(env, host, CONNECTION_RELAY_ACTOR),
+  };
+  return {
+    bind: (input) => relayConnectionBind(host, CONNECTION_RELAY_ACTOR, input, { proven: true, landings }),
+    unbind: (input) => relayConnectionUnbind(host, CONNECTION_RELAY_ACTOR, input, { proven: true, landings }),
+    revokeLink: (input) => relayConnectLinkRevoke(host, CONNECTION_RELAY_ACTOR, input),
+    mailIn: async ({ tenantId, scopeId, action, createdBy, allowlist }) => {
+      const book = mailInAddressBook(host, tenantId);
+      const deps = mailInAddressDeps(env, host);
+      if (action === 'revoke') {
+        await revokeMailInAddress(book, deps, { scopeId });
+        return null;
+      }
+      const act = action === 'request' ? requestMailInAddress : rotateMailInAddress;
+      return act(book, deps, { scopeId, createdBy, ...(allowlist ? { allowlist } : {}) });
+    },
+    currentMailIn: ({ tenantId, scopeId }) => mailInAddressOf(mailInAddressBook(host, tenantId), scopeId),
+  };
+}
 // The actor review intake reads a builder tenant's entitlements as: a subject for the access log,
 // not the builder's audited actor.
 const REVIEW_ENTITLEMENT_READER = platformActorId.parse('01JZ00000000000000000000RV');
@@ -3242,6 +3273,10 @@ async function drainOneScope(
       // platform's page below, never here: the drain leaves a fresh one alone and settles an
       // expired one, so an abandoned request does not hold its pending-intent slot.
       [CONNECT_PROVIDER_KIND]: connectRequestDrainHandler(),
+      // #3374 (d)(1): the relay writes a vertical asks for by writing (bind, unbind, a connect link's
+      // revoke, the mail-in address), run through each relay's own core for the scope this drain read
+      // the row from. The routes stay accepted until step 7.
+      ...relayWriteIntentHandlers(relayWriteIntentDepsFor(env, host)),
       // #574 phase 3: the outbound half of the platform-run connector pass. A CP-less
       // vertical routed a connector delivery here as an intent; this host holds the
       // directory, the sealed credential, and (via its connectorDelegation) the scope

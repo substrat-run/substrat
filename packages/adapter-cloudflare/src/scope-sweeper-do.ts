@@ -323,52 +323,10 @@ export function defineScopeSweeperDO<Env>(
       if ((await this.ctx.storage.get<string>(`${ROSTER_PREFIX}${s}`)) !== t) {
         return { held: 'the scope is not on this sweeper\'s roster, and a scope off it (a copy among them) runs no schedule' };
       }
-      const host = config.host(this.env);
-      if (host.lifecycleHeld && (await host.lifecycleHeld(s))) return { held: 'the scope\'s lifecycle holds its work' };
-      const answer = { ran: 0, failed: 0, skipped: 0 };
-      let heldBy: string | null = null;
-      let purgeRequests = 0;
-      let needsPlatformDrain = false;
-      const passAt = new Date().toISOString();
-      const passRuns: SweepRunsPayload['entries'] = [];
-      const alarmed = (x: { purge?: unknown; due?: string }) => Boolean(x.purge) || (schedules && x.due === 'event');
-      for (const reg of host.registeredSchedules().filter((r) => r.schedules.some(alarmed))) {
-        try {
-          const r = await host.runDueSchedules(reg.moduleId, t, s, {
-            ...(schedules ? { dueAlarm: true as const } : { purgeAlarm: true as const }),
-            earlierPurgeRequests: purgeRequests,
-          });
-          answer.ran += r.fired;
-          answer.failed += r.failed;
-          answer.skipped += r.skipped;
-          if (r.switchedOff) heldBy = `the schedules of ${reg.moduleId} are switched off or held on this scope`;
-          if (r.lifecycleHeld) heldBy = 'the scope\'s lifecycle holds its work';
-          purgeRequests += r.purgeRequests ?? 0;
-          if (r.platformRequests) needsPlatformDrain = true;
-          for (const run of r.runs ?? []) {
-            passRuns.push({
-              kind: 'schedule',
-              operation: run.operation,
-              outcome: run.outcome,
-              at: passAt as SweepRunsPayload['entries'][number]['at'],
-              ...(run.outcome === 'failed' ? { error: r.errors.find((e) => e.operation === run.operation)?.error ?? null } : {}),
-            });
-          }
-        } catch {
-          answer.failed += 1;
-        }
-      }
-      if (passRuns.length > 0 && host.enqueueSweepRuns) {
-        try {
-          await host.enqueueSweepRuns(s, { version: config.versionId?.(this.env) ?? null, entries: passRuns.slice(0, 64) });
-        } catch {
-          // Telemetry never sinks a run.
-        }
-      }
-      if (needsPlatformDrain) {
-        this.ctx.waitUntil(Promise.resolve().then(() => kickPlatformDrain(this.env, t, s)).catch(() => {}));
-      }
-      return heldBy !== null && answer.ran === 0 && answer.failed === 0 ? { held: heldBy } : answer;
+      return runScopeDueWork(config.host(this.env), t, s, schedules, {
+        versionId: config.versionId?.(this.env) ?? null,
+        kickPlatformDrain: () => this.ctx.waitUntil(Promise.resolve().then(() => kickPlatformDrain(this.env, t, s)).catch(() => {})),
+      });
     }
 
     /** The loop: one pass, then re-arm. Never throws (see the class doc). */
@@ -592,8 +550,76 @@ export function defineScopeSweeperDO<Env>(
 
 const message = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
-/** The router's existing per-scope drain call, also used after an unattended pass. */
-async function kickPlatformDrain<Env>(env: Env, tenantId: TenantId, scopeId: ScopeId): Promise<void> {
+/**
+ * #3540: one scope's work due by event, run now through `host`'s door, for that scope's own alarm:
+ * its purge schedules (tick `purgeAlarm`), or with `schedules` its `due: 'event'` schedules beside
+ * them (tick `dueAlarm`), so each runs only when its rows or the date its work wrote say it is due.
+ * The lifecycle is asked first, as a pass asks it; the host's `runDueSchedules` then holds the
+ * tenant pair, the kill switch and the rewind hold, and the scope re-checks every purge's cutoff.
+ *
+ * Two callers. The sweeper's `runScopePurges`/`runScopeDue`, after its roster check, for a scope
+ * whose adapter predates the next one. And the scope object itself (`runPurgeAlarm`), which runs its
+ * due work through the vertical's own host with no sweeper in between, once a pass has said it
+ * leaves that work to the alarm. A copy never gets here from either: it is off the roster, and its
+ * own alarm arms nothing.
+ *
+ * The runs are handed to the scope's intent journal, and a run that enqueued platform requests asks
+ * for the platform drain (`kickPlatformDrain`), as a pass does.
+ */
+export async function runScopeDueWork(
+  host: ScopeSweepHost,
+  t: TenantId,
+  s: ScopeId,
+  schedules: boolean,
+  options: { versionId: string | null; kickPlatformDrain: () => void },
+): Promise<ScopePurgeAnswer> {
+  if (host.lifecycleHeld && (await host.lifecycleHeld(s))) return { held: 'the scope\'s lifecycle holds its work' };
+  const answer = { ran: 0, failed: 0, skipped: 0 };
+  let heldBy: string | null = null;
+  let purgeRequests = 0;
+  let needsPlatformDrain = false;
+  const passAt = new Date().toISOString();
+  const passRuns: SweepRunsPayload['entries'] = [];
+  const alarmed = (x: { purge?: unknown; due?: string }) => Boolean(x.purge) || (schedules && x.due === 'event');
+  for (const reg of host.registeredSchedules().filter((r) => r.schedules.some(alarmed))) {
+    try {
+      const r = await host.runDueSchedules(reg.moduleId, t, s, {
+        ...(schedules ? { dueAlarm: true as const } : { purgeAlarm: true as const }),
+        earlierPurgeRequests: purgeRequests,
+      });
+      answer.ran += r.fired;
+      answer.failed += r.failed;
+      answer.skipped += r.skipped;
+      if (r.switchedOff) heldBy = `the schedules of ${reg.moduleId} are switched off or held on this scope`;
+      if (r.lifecycleHeld) heldBy = 'the scope\'s lifecycle holds its work';
+      purgeRequests += r.purgeRequests ?? 0;
+      if (r.platformRequests) needsPlatformDrain = true;
+      for (const run of r.runs ?? []) {
+        passRuns.push({
+          kind: 'schedule',
+          operation: run.operation,
+          outcome: run.outcome,
+          at: passAt as SweepRunsPayload['entries'][number]['at'],
+          ...(run.outcome === 'failed' ? { error: r.errors.find((e) => e.operation === run.operation)?.error ?? null } : {}),
+        });
+      }
+    } catch {
+      answer.failed += 1;
+    }
+  }
+  if (passRuns.length > 0 && host.enqueueSweepRuns) {
+    try {
+      await host.enqueueSweepRuns(s, { version: options.versionId, entries: passRuns.slice(0, 64) });
+    } catch {
+      // Telemetry never sinks a run.
+    }
+  }
+  if (needsPlatformDrain) options.kickPlatformDrain();
+  return heldBy !== null && answer.ran === 0 && answer.failed === 0 ? { held: heldBy } : answer;
+}
+
+/** The router's existing per-scope drain call, also used after an unattended pass and a scope's due alarm. */
+export async function kickPlatformDrain<Env>(env: Env, tenantId: TenantId, scopeId: ScopeId): Promise<void> {
   const platform = env as { CONTROL_PLANE_URL?: string; PLATFORM_SECRET?: string };
   if (!platform.CONTROL_PLANE_URL || !platform.PLATFORM_SECRET) return;
   await fetch(new URL('/internal/drain-scope', platform.CONTROL_PLANE_URL), {

@@ -8,8 +8,8 @@
  * who the alarm asks, and what it does when the answer is no.
  */
 import { env, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
-import { beforeAll, describe, expect, it } from 'vitest';
-import { moduleId, permissionKey, principalId, scopeId, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { moduleId, permissionKey, principalId, scopeId, SCOPE_DUE_HOST_KEY, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { DUE_MODULE_ID, purgeDueByEventContractSuite, scheduleDueByEventContractSuite, TBOX_PURGE_DAYS, TRASH_MODULE_ID } from '@substrat-run/contract-tests';
 import { PURGE_ALARM_KEY, type PurgeAlarmState } from '../src/scope-do.js';
@@ -237,5 +237,133 @@ describe('who a due-by-event schedule’s alarm asks, and an older sweeper (#354
     await (scopeDo(w.scope) as unknown as { markCopy(): Promise<boolean> }).markCopy();
     await (await host.getScope(owner, tenant, w.scope)).invoke('due/add', { id: ulid(), at: new Date(Date.now() + DAY).toISOString() });
     expect(await alarmAt(w.scope)).toBeNull();
+  });
+});
+
+/**
+ * #3540, the next step: the scope runs its due work itself, through the vertical's own host — the one
+ * `mountPlatformSurface` registers under `SCOPE_DUE_HOST_KEY` — once a pass has said it leaves that work
+ * to the alarm. No sweeper is asked, so a scope off the sweeper's roster shows it: the sweeper would
+ * have answered that one `held`. The sweeper stays the safety net, and the fallback when no host is given.
+ */
+describe('a scope runs its due work from its own alarm, without the sweeper (#3540)', () => {
+  const slot = globalThis as unknown as Record<symbol, unknown>;
+  const KEY = Symbol.for(SCOPE_DUE_HOST_KEY);
+  const register = (hostFor: (e: typeof env) => unknown) => {
+    slot[KEY] = hostFor;
+  };
+  beforeAll(() => register((e) => purgeDueHost(e.PURGE_DUE_SCOPE)));
+  afterAll(() => {
+    delete slot[KEY];
+  });
+
+  /** The alarm held off, every flag the scope recorded kept (`holdAlarm` writes the purge-only state). */
+  const hold = (s: ScopeId) =>
+    runInDurableObject(scopeDo(s), async (_i, state) => {
+      await state.storage.deleteAlarm();
+      const held = (await state.storage.get<PurgeAlarmState>(PURGE_ALARM_KEY))!;
+      await state.storage.put(PURGE_ALARM_KEY, { ...held, notBefore: Date.now() + 365 * DAY } satisfies PurgeAlarmState);
+    });
+  const fireNow = async (s: ScopeId): Promise<boolean> => {
+    await runInDurableObject(scopeDo(s), async (_i, state) => {
+      const { notBefore: _gone, ...held } = (await state.storage.get<PurgeAlarmState>(PURGE_ALARM_KEY))!;
+      await state.storage.put(PURGE_ALARM_KEY, held satisfies PurgeAlarmState);
+    });
+    return runDurableObjectAlarm(scopeDo(s));
+  };
+  const stateOf = (s: ScopeId) => runInDurableObject(scopeDo(s), (_i, state) => state.storage.get<PurgeAlarmState>(PURGE_ALARM_KEY));
+  const binned = async (rostered: boolean) => {
+    const { scope } = await freshScope(rostered);
+    const stub = await host.getScope(owner, tenant, scope);
+    const id = ulid();
+    await stub.invoke('trash/add-box', { id, name: `box ${id}` });
+    await stub.invoke('trash/trash-box', { boxId: id });
+    const at = new Date(Date.now() - (TBOX_PURGE_DAYS + 1) * DAY).toISOString();
+    await raw(tenant, scope, `INSERT INTO _substrat_state_moves (entity_type, entity_id) VALUES ('tbox', ?)`, [id]);
+    await raw(tenant, scope, `UPDATE trash_boxes SET _substrat_trashed_at = ? WHERE id = ?`, [at, id]);
+    await raw(tenant, scope, `DELETE FROM _substrat_state_moves WHERE entity_type = 'tbox' AND entity_id = ?`, [id]);
+    const exists = async () => ((await stub.invoke('trash/box-exists', { boxId: id })) as { exists: boolean }).exists;
+    return { scope, exists };
+  };
+
+  it('once a pass leaves a purge to the alarm, the alarm runs it with no sweeper, once', async () => {
+    const w = await binned(false);
+    await hold(w.scope);
+    // The pass leaves it here, re-arms the alarm and remembers that it does; it purges nothing itself.
+    const pass = await host.runDueSchedules(MODULE, tenant, w.scope, { alarmRunsPurges: true });
+    expect(pass.fired).toBe(0);
+    expect((await stateOf(w.scope))?.passDefers).toBe(true);
+    expect(await fireNow(w.scope)).toBe(true);
+    expect(await w.exists()).toBe(false);
+    // Nothing left due: nothing armed, and a later pass runs nothing either.
+    expect(await alarmAt(w.scope)).toBeNull();
+    expect((await host.runDueSchedules(MODULE, tenant, w.scope, { alarmRunsPurges: true })).fired).toBe(0);
+  });
+
+  it('a due-by-event schedule the pass left to the alarm runs once, from the alarm alone', async () => {
+    const { scope } = await freshScope(false);
+    const stub = await host.getScope(owner, tenant, scope);
+    const past = () => new Date(Date.now() - 1_000).toISOString();
+    await raw(tenant, scope, 'INSERT INTO due_reminders (id, at) VALUES (?, ?)', [ulid(), past()]);
+    expect((await duePass(tenant, scope)).fired).toBe(1); // the first run, on the cadence
+    const id = ulid();
+    await raw(tenant, scope, 'INSERT INTO due_reminders (id, at) VALUES (?, ?)', [id, past()]);
+    await raw(tenant, scope, `UPDATE _substrat_schedule_state SET due_at = ? WHERE kind = 'schedule' AND schedule_op = 'due/fire'`, [past()]);
+    // Its cadence has come too, and the pass still leaves it to the alarm.
+    await raw(tenant, scope, `UPDATE _substrat_schedule_state SET last_run_at = ? WHERE kind = 'schedule' AND schedule_op = 'due/fire'`, [
+      new Date(Date.now() - DAY).toISOString(),
+    ]);
+    await hold(scope);
+    expect((await duePass(tenant, scope)).fired).toBe(0);
+    expect(await fireNow(scope)).toBe(true);
+    expect(((await stub.invoke('due/fires', { id })) as { fires: number }).fires).toBe(1);
+    // Nothing left due: nothing armed, and the pass runs nothing either.
+    expect(await alarmAt(scope)).toBeNull();
+    expect((await duePass(tenant, scope)).fired).toBe(0);
+    expect(((await stub.invoke('due/fires', { id })) as { fires: number }).fires).toBe(1);
+  });
+
+  it('until a pass has left the work to it, the alarm asks the sweeper, since an older pass still runs it', async () => {
+    // Armed by its commit alone: no pass has said anything. Off the roster, so the sweeper refuses it.
+    const w = await binned(false);
+    await hold(w.scope);
+    expect((await stateOf(w.scope))?.passDefers).toBeUndefined();
+    await runInDurableObject(scopeDo(w.scope), (_i, state) => state.storage.setAlarm(Date.now() + 365 * DAY));
+    expect(await fireNow(w.scope)).toBe(true);
+    expect(await w.exists()).toBe(true);
+  });
+
+  it('a scope its lifecycle holds runs nothing from its alarm, which waits the cadence', async () => {
+    const w = await binned(false);
+    await hold(w.scope);
+    await host.runDueSchedules(MODULE, tenant, w.scope, { alarmRunsPurges: true });
+    await (scopeDo(w.scope) as unknown as { setLifecycle(next: unknown, t?: TenantId): Promise<unknown> }).setLifecycle(
+      { scope: 'suspended', tenant: 'active', at: new Date().toISOString(), revision: { epoch: 1, scope: 1, tenant: 0 } },
+      tenant,
+    );
+    const before = Date.now();
+    expect(await fireNow(w.scope)).toBe(true);
+    expect(await alarmAt(w.scope)).toBeNull();
+    expect((await stateOf(w.scope))?.notBefore).toBeGreaterThanOrEqual(before + 59 * 60_000);
+    await (scopeDo(w.scope) as unknown as { setLifecycle(next: unknown, t?: TenantId): Promise<unknown> }).setLifecycle(
+      { scope: 'active', tenant: 'active', at: new Date().toISOString(), revision: { epoch: 1, scope: 2, tenant: 0 } },
+      tenant,
+    );
+    expect(await w.exists()).toBe(true);
+  });
+
+  it('a bundle that gives the scope no host leaves the run to the sweeper, so nothing is stranded', async () => {
+    register(() => {
+      throw new Error('no host in this bundle');
+    });
+    try {
+      const w = await binned(true);
+      await hold(w.scope);
+      await host.runDueSchedules(MODULE, tenant, w.scope, { alarmRunsPurges: true });
+      expect(await fireNow(w.scope)).toBe(true);
+      expect(await w.exists()).toBe(false);
+    } finally {
+      register((e) => purgeDueHost(e.PURGE_DUE_SCOPE));
+    }
   });
 });

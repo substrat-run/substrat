@@ -84,8 +84,11 @@ export class MailInAddressError extends Error {
  * The scope's address after the action — `null` when it has none (or just gave it up).
  *
  * @deprecated An up-call with the platform credential, which K-58 retires (rollout step 6, #3374).
- * Nothing in this repository calls it, so no transport replaces it (#3374, decision (d)(3)), and it
- * is removed in the next major of `@substrat-run/vertical-host`.
+ * Request, rotate or revoke by writing instead: `requestMailInAddressChange(ctx, { action,
+ * allowlist })` from `@substrat-run/kernel`, in the operation after its own check, and consume
+ * `mail-in.address-applied` (#3374, decision (d)(1)). Reading the address (`get`) needs no
+ * credential on the worker's request path (decision (d)(2)). Removed in the next major of
+ * `@substrat-run/vertical-host`.
  */
 export async function mailInAddress(request: MailInAddressRequest): Promise<MailInAddress | null> {
   const fetchImpl = request.fetchImpl ?? globalThis.fetch.bind(globalThis);

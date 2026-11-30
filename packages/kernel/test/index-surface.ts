@@ -1018,7 +1018,12 @@ export const INDEX_VALUE_EXPORTS = [
   'reportHandoff',
   // #3374 (K-58 step 6): module code asks for a consent round by writing, as it asks for mail.
   'requestConnect',
+  // #3374 (d)(1): the relay writes, asked for by writing.
+  'requestConnectLinkRevoke',
+  'requestConnectionBind',
+  'requestConnectionUnbind',
   'requestEmail',
+  'requestMailInAddressChange',
   'requeueUnsupportedAttachmentText',
   'requiredEntitlementFor',
   // #2430: the refusal both adapters' raw grant doors and `ctx.grant` answer for a reserved key.

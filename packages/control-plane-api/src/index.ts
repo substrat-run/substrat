@@ -58,6 +58,14 @@ export type { ConnectFlowSpec, ConnectRoundInput, ConnectUrlRelayOptions } from 
 // K-58 step 6 (#3374): a consent round asked for by writing, redeemed on the platform's own page.
 export { redeemConnectRequest, connectRequestDrainHandler, connectRequestExpiry } from './connect-request.js';
 export type { ConnectRequestAnswer, ConnectRequestClient, ConnectRequestRedeemDeps } from './connect-request.js';
+// K-58 step 6 (#3374 (d)(1)): the relay writes, drained from the scope that asked for them.
+export {
+  relayWriteIntentHandlers,
+  MAX_RELAY_INTENT_ATTEMPTS,
+  RELAY_INTENT_RETRY_BASE_MS,
+  RELAY_INTENT_RETRY_MAX_MS,
+} from './relay-intents.js';
+export type { RelayWriteIntentDeps } from './relay-intents.js';
 export { relayConnectLinkMint, relayConnectLinkList, relayConnectLinkRevoke, connectLinkViewOf } from './connect-links.js';
 export {
   reconcileConnectionGrants,

@@ -1,5 +1,11 @@
 # @substrat-run/engine-absence
 
+## 0.8.0
+
+### Minor Changes
+
+- ec83610: `absence/expire-stale` is due by an event (#3540): a request makes the expiry due on the day after its start, and each run makes it due again for the earliest pending request, so a scope with no pending request has nothing to wake for. The daily cadence still runs it on a host that does not run due work from the scope's alarm, so the peer floor is unchanged.
+
 ## 0.7.0
 
 ### Minor Changes

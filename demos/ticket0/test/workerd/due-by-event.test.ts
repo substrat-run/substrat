@@ -5,7 +5,8 @@
  *
  * What only a Durable Object shows: an operation's commit arms the scope's one alarm for the work it
  * made due, the sweeper's pass leaves that schedule to the alarm rather than running it too, and the
- * alarm runs it through the sweeper's door, once. The node suites hold when each schedule is due
+ * alarm runs it once, through the host this worker registers with `mountPlatformSurface`, with no
+ * sweeper in between (#3540). The node suites hold when each schedule is due
  * (`test/schedules-due.test.ts`); this holds who runs it on the platform.
  */
 import { SELF, env, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
@@ -120,7 +121,7 @@ describe("ticket0 on workerd — the desk's schedules are due by an event (#3540
     expect(pass.schedules?.fired).toBe(0);
     expect(await conversation(arrived.conversation_id)).toMatchObject({ state: 'snoozed' });
 
-    // The alarm, lifted, asks the sweeper to run what is due for this scope, and the wake runs.
+    // The alarm, lifted, runs what is due for this scope through the worker's own host, and the wake runs.
     expect(await fire(desk)).toBe(true);
     expect(await conversation(arrived.conversation_id)).toMatchObject({ state: 'open', snoozed_until: null });
 

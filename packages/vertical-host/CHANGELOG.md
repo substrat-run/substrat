@@ -1,5 +1,25 @@
 # @substrat-run/vertical-host
 
+## 0.221.0
+
+### Minor Changes
+
+- 47c57ef: A synchronous read a vertical makes on its worker's own request path needs no platform credential (K-58 step 6, #3374 decision (d)(2)). The control plane accepts the caller the dispatch proves instead on the connection bindings, the poll-now, the checkout, the connect-link list and reading the mail-in address. A call it cannot prove, such as one from inside a Durable Object, still presents the credential, and every write still does. `listBindings`, `syncConnections`, `requestCheckout`, `listConnectLinks` and `mailInAddress({ action: 'get' })` take `platformSecret` as optional and send it only when given one.
+- 160b373: Scope types on the Durable Object (#2993): one `ScopeDO` class fixes a scope's type in its own storage at provision and runs on each scope only its type's modules. The hosted host records the type in the directory, `provisionScopeLocal` and `/internal/provision` take a `scopeType` (answered back once fixed), and a copy or a sibling takes its source's type. A scope's record carries `scopeType` when it is not `home`. On both hosts, a role that a vertical declares on other scope types only is refused at the scope-role doors.
+
+### Patch Changes
+
+- Updated dependencies [dd87b4b]
+- Updated dependencies [c35d74d]
+- Updated dependencies [2ede5c9]
+- Updated dependencies [70ec2b4]
+- Updated dependencies [160b373]
+- Updated dependencies [8cfaf7c]
+- Updated dependencies [f1c0632]
+- Updated dependencies [05279ae]
+  - @substrat-run/kernel@0.221.0
+  - @substrat-run/contracts@0.218.0
+
 ## 0.220.0
 
 ### Minor Changes

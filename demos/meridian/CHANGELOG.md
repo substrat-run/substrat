@@ -1,5 +1,31 @@
 # @substrat-run/demo-hr
 
+## 0.8.0
+
+### Minor Changes
+
+- ec83610: `absence/expire-stale` is due by an event (#3540): a request makes the expiry due on the day after its start, and each run makes it due again for the earliest pending request, so a scope with no pending request has nothing to wake for. The daily cadence still runs it on a host that does not run due work from the scope's alarm, so the peer floor is unchanged.
+
+### Patch Changes
+
+- Updated dependencies [ec83610]
+- Updated dependencies [dd87b4b]
+- Updated dependencies [c35d74d]
+- Updated dependencies [2ede5c9]
+- Updated dependencies [47c57ef]
+- Updated dependencies [70ec2b4]
+- Updated dependencies [160b373]
+- Updated dependencies [8cfaf7c]
+- Updated dependencies [f1c0632]
+- Updated dependencies [05279ae]
+  - @substrat-run/engine-absence@0.8.0
+  - @substrat-run/kernel@0.221.0
+  - @substrat-run/control-plane-api@0.221.0
+  - @substrat-run/contracts@0.218.0
+  - @substrat-run/adapter-sqlite@0.221.0
+  - @substrat-run/adapter-cloudflare@0.221.0
+  - @substrat-run/vertical-host@0.221.0
+
 ## 0.7.133
 
 ### Patch Changes

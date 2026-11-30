@@ -1,5 +1,13 @@
 # @substrat-run/docs
 
+## 0.1.39
+
+### Patch Changes
+
+- 96c9732: A hosted Auth Server asks for its mail by writing (#3374, decision (e)): password resets, verification mail, invitations and sign-in codes are intents in the issuer's own journal, which the platform's drain sends and clears once each settles. Platform sign-in's self-heal no longer presents the shared credential: the control plane accepts the caller the dispatch proves instead.
+- f1c0632: `substrat serve` runs a vertical's generated worker entry locally, in workerd under the project's own wrangler, as the platform runs it: one scope provisioned and seated with its sample world, sign-in at the dev issuer, and mail written to `.data/outbox`. The Todo demo runs this way and no longer has a node dev server. Contracts exports the dev node's ids the generated entry answers from (`DEV_NODE_TENANT_ID`, `DEV_NODE_SCOPE_ID`) and the outbox mail files (`outboxMailOf`, `outboxMailSettlement`), which adapter-sqlite's `devMailOutbox` now writes through.
+- 3b6700b: A new project runs on a generated worker entry: `src/worker.generated.ts`, emitted from `substrat.entry` in its package.json by `substrat entry`, with `@substrat-run/model-emit` pinned as a devDependency. `POST /api/invoke` is a route of the project's own, in `src/entry-routes.ts`. The builder studio keeps laying down its generic entry, and the agent rules page describes the generated one.
+
 ## 0.1.38
 
 ### Patch Changes
