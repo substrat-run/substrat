@@ -561,7 +561,7 @@ function render(rel: string, pkg: string, src: Surface, regenerate: string, entr
       `| --- | --- | --- | --- |`,
       ...schedules.map(
         (s) =>
-          `| ${code(s.operation)}${s.purge ? ` — purges a trashed ${code(s.purge.entityType)} after ${s.horizon} days` : ''} | ${s.cadence ? (s.due === 'event' && !s.purge ? `when its work is due (every ${s.cadence.everyMinutes} min until its first run)` : `every ${s.cadence.everyMinutes} min`) : '—'} | ${code(`system:${s.module}`)} | ${sorted(s.permissions ?? []).map(code).join(', ') || '— none —'} |`,
+          `| ${code(s.operation)}${s.purge ? ` — purges a trashed ${code(s.purge.entityType)} after ${s.horizon} days` : ''} | ${s.cadence ? (s.due === 'event' && !s.purge ? `when its work is due, else every ${s.cadence.everyMinutes} min` : `every ${s.cadence.everyMinutes} min`) : '—'} | ${code(`system:${s.module}`)} | ${sorted(s.permissions ?? []).map(code).join(', ') || '— none —'} |`,
       ),
       ``,
       ...(purges.length
