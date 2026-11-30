@@ -107,11 +107,11 @@ export function mountRoutes(app: Hono<{ Bindings: Env }>, { door, stub, nodeFor 
   as them), `stub` (the caller's scope stub, flagged as the declared operations' are) and `nodeFor`
   (the routed tenant and scope, from the router's verified assertion). Not the host: a route acts
   as the person signed in, through the same checks an operation runs, never as the platform. The
-  one platform act it may ask for is `grantDeclaredShape(c, entity, principal)`: the shape the
-  provision module declares `bootstrap` with a table holder on that entity's type, for a record the
-  route has just linked to a person, and only for a signed-in caller. The reconcile tops a holder
-  up but gives the shape to nobody who does not hold it yet, so meridian's routes give a new
-  employee theirs when `hr/create-employee` links a login.
+  one platform act it may ask for is `grantDeclaredShape(c, entity, principal)`: every shape the
+  provision module declares `bootstrap` with a table holder on that entity's type, each as the
+  reconcile treats it, for a record the route has just linked to a person, and only for a
+  signed-in caller. The reconcile tops a holder up but gives a shape to nobody who does not hold
+  it yet, so meridian's routes give a new employee theirs when `hr/create-employee` links a login.
 - **How it is typed.** With `routes` declared, the entry exports the types `Env` and `EntryRoutes`,
   and the module's signature is written against them, so a mismatch is a compile error at the
   entry's call. The module imports a type from the entry and the entry imports the module, which

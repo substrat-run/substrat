@@ -197,7 +197,7 @@
  * reaching into a stranger's tables.
  */
 import { readdirSync, readFileSync, statSync, existsSync } from 'node:fs';
-import { dirname, join, relative, sep } from 'node:path';
+import { dirname, join, posix, relative, sep } from 'node:path';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -2125,13 +2125,16 @@ function wranglerMain(dir: string): unknown {
 /**
  * The entry `substrat push` deploys for the vertical at `dir`, relative to it: the
  * `runtimeNeeds.entry` it declares (a generated `src/worker.generated.ts`, #3378), else its
- * authored `wrangler.jsonc`'s `main`, else `src/worker.ts`. A path that leaves the package is
- * not one, and answers `src/worker.ts`. The gates that judge a deployed entry read it here
+ * authored `wrangler.jsonc`'s `main`, else `src/worker.ts`, normalized (`./src/x.ts` is `src/x.ts`).
+ * A path that leaves the package is not one, and answers `src/worker.ts`. The gates that judge a deployed entry read it here
  * (R10, `lint:invocation-log`, `lint:schedule-sweeper`), so they judge the file that ships.
  */
 export function deployedEntryOf(dir: string, substrat: { runtimeNeeds?: { entry?: unknown } }): string {
   const declared = substrat.runtimeNeeds ? substrat.runtimeNeeds.entry : wranglerMain(dir);
-  return typeof declared === 'string' && !declared.startsWith('/') && !declared.split('/').includes('..') ? declared : 'src/worker.ts';
+  if (typeof declared !== 'string' || declared.startsWith('/')) return 'src/worker.ts';
+  // Canonical, so `./src/x.ts` and `src/x.ts` are one entry when a caller compares them.
+  const rel = posix.normalize(declared.split('\\').join('/'));
+  return rel === '..' || rel.startsWith('../') ? 'src/worker.ts' : rel;
 }
 
 /** A package is a deployable vertical when the entry it deploys sits beside a `substrat.slug`. */

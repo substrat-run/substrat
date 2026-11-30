@@ -85,7 +85,7 @@ export interface EntryRoutes {
   readonly stub: typeof stub;
   /** The routed (tenant, scope), from the router's verified assertion. */
   readonly nodeFor: typeof nodeFor;
-  /** Give a person the bootstrap shape the provision module declares on a record, now rather than never. */
+  /** Give a person the bootstrap shapes the provision module declares on a record, now rather than never. */
   readonly grantDeclaredShape: typeof grantDeclaredShape;
 }
 
@@ -140,17 +140,20 @@ function stub(c: Context<{ Bindings: Env }>): Promise<ScopeStub> {
 const DECLARED: PermissionsInput = permissions;
 
 /**
- * Give `principal` the shape the provision module declares `bootstrap` with a table holder on
- * `entity`'s type (#2071), for a record a route has just linked to them. The platform's reconcile
- * tops a holder up but gives the shape to nobody who does not hold it yet, so without this a
- * person linked after the shape was first reconciled would never hold it. Only that declared
- * shape, only on that type, and only for a signed-in caller: a route gives nothing else this way.
+ * Give `principal` every shape the provision module declares `bootstrap` with a table holder on
+ * `entity`'s type (#2071), for a record a route has just linked to them, each as the reconcile
+ * treats it. The platform's reconcile tops a holder up but gives a shape to nobody who does not
+ * hold it yet, so without this a person linked after the shapes were first reconciled would never
+ * hold them. Only those declared shapes, only on that type, and only for a signed-in caller: a
+ * route gives nothing else this way.
  */
 async function grantDeclaredShape(c: Context<{ Bindings: Env }>, entity: EntityRef, principal: PrincipalId): Promise<void> {
   await door.scope(c);
-  const shape = (DECLARED.entityGrants ?? []).find((s) => s.bootstrap && typeof s.holder === 'object' && s.entityType === entity.entityType);
-  if (!shape) throw substratError('forbidden', `no bootstrap shape with a table holder is declared for '${entity.entityType}'`);
-  await hostFor(c.env).grantEntityShapeLocal(nodeFor(c.req.raw, c.env).scopeId, principal, entity, shape.permissions);
+  const shapes = (DECLARED.entityGrants ?? []).filter((s) => s.bootstrap && typeof s.holder === 'object' && s.entityType === entity.entityType);
+  if (shapes.length === 0) throw substratError('forbidden', `no bootstrap shape with a table holder is declared for '${entity.entityType}'`);
+  const host = hostFor(c.env);
+  const { scopeId } = nodeFor(c.req.raw, c.env);
+  for (const shape of shapes) await host.grantEntityShapeLocal(scopeId, principal, entity, shape.permissions);
 }
 
 const app = new Hono<{ Bindings: Env }>();

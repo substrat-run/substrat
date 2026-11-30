@@ -2,7 +2,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { lint, maskSource, resolvePackages, declaredEngines, type Violation } from '../src/index.js';
+import { deployedEntryOf, lint, maskSource, resolvePackages, declaredEngines, type Violation } from '../src/index.js';
 
 // ---------------------------------------------------------------------------
 // Fixtures: a standalone vertical with engines installed in node_modules, which
@@ -1552,6 +1552,18 @@ describe('R10 — the deployed worker mounts invocationLog first (#1746)', () =>
       ),
     );
     expect(vs.map((v) => v.file)).toEqual(['src/worker.generated.ts']);
+  });
+
+  // One entry, however it is spelled, so a caller comparing it with `substrat.entry.out` agrees (#3524).
+  it.each([
+    ['./src/worker.generated.ts', 'src/worker.generated.ts'],
+    ['src/./worker.generated.ts', 'src/worker.generated.ts'],
+    ['src\\worker.generated.ts', 'src/worker.generated.ts'],
+    ['../elsewhere/worker.ts', 'src/worker.ts'],
+    ['src/../../worker.ts', 'src/worker.ts'],
+    ['/abs/worker.ts', 'src/worker.ts'],
+  ])('deployedEntryOf reads %s as %s', (entry, expected) => {
+    expect(deployedEntryOf('/nowhere', { runtimeNeeds: { entry } })).toBe(expected);
   });
 
   it('does not apply to a package that declares no slug — it is not deployed', () => {

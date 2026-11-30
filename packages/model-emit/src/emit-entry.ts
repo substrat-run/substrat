@@ -79,7 +79,7 @@ export interface EntryConfig {
   /**
    * The module exporting `mountRoutes`, the vertical's HTTP routes of its own outside its declared
    * operations (#3523). Mounted after the door and before the declared operations, and handed the
-   * door, the caller's stub, the routed node and `grantDeclaredShape` (a declared bootstrap shape,
+   * door, the caller's stub, the routed node and `grantDeclaredShape` (the declared bootstrap shapes,
    * given now). With it the entry exports the types `Env` and `EntryRoutes`, which that module's
    * signature is written against.
    */
@@ -252,7 +252,7 @@ export function renderEntry(config: EntryConfig): string {
     line('  readonly stub: typeof stub;');
     line('  /** The routed (tenant, scope), from the router\'s verified assertion. */');
     line('  readonly nodeFor: typeof nodeFor;');
-    line('  /** Give a person the bootstrap shape the provision module declares on a record, now rather than never. */');
+    line('  /** Give a person the bootstrap shapes the provision module declares on a record, now rather than never. */');
     line('  readonly grantDeclaredShape: typeof grantDeclaredShape;');
     line('}');
     line();
@@ -318,17 +318,20 @@ export function renderEntry(config: EntryConfig): string {
     line('const DECLARED: PermissionsInput = permissions;');
     line();
     line('/**');
-    line(' * Give `principal` the shape the provision module declares `bootstrap` with a table holder on');
-    line(' * `entity`\'s type (#2071), for a record a route has just linked to them. The platform\'s reconcile');
-    line(' * tops a holder up but gives the shape to nobody who does not hold it yet, so without this a');
-    line(' * person linked after the shape was first reconciled would never hold it. Only that declared');
-    line(' * shape, only on that type, and only for a signed-in caller: a route gives nothing else this way.');
+    line(' * Give `principal` every shape the provision module declares `bootstrap` with a table holder on');
+    line(' * `entity`\'s type (#2071), for a record a route has just linked to them, each as the reconcile');
+    line(' * treats it. The platform\'s reconcile tops a holder up but gives a shape to nobody who does not');
+    line(' * hold it yet, so without this a person linked after the shapes were first reconciled would never');
+    line(' * hold them. Only those declared shapes, only on that type, and only for a signed-in caller: a');
+    line(' * route gives nothing else this way.');
     line(' */');
     line('async function grantDeclaredShape(c: Context<{ Bindings: Env }>, entity: EntityRef, principal: PrincipalId): Promise<void> {');
     line('  await door.scope(c);');
-    line("  const shape = (DECLARED.entityGrants ?? []).find((s) => s.bootstrap && typeof s.holder === 'object' && s.entityType === entity.entityType);");
-    line("  if (!shape) throw substratError('forbidden', `no bootstrap shape with a table holder is declared for '${entity.entityType}'`);");
-    line('  await hostFor(c.env).grantEntityShapeLocal(nodeFor(c.req.raw, c.env).scopeId, principal, entity, shape.permissions);');
+    line("  const shapes = (DECLARED.entityGrants ?? []).filter((s) => s.bootstrap && typeof s.holder === 'object' && s.entityType === entity.entityType);");
+    line("  if (shapes.length === 0) throw substratError('forbidden', `no bootstrap shape with a table holder is declared for '${entity.entityType}'`);");
+    line('  const host = hostFor(c.env);');
+    line('  const { scopeId } = nodeFor(c.req.raw, c.env);');
+    line('  for (const shape of shapes) await host.grantEntityShapeLocal(scopeId, principal, entity, shape.permissions);');
     line('}');
     line();
   }

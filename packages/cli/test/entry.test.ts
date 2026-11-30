@@ -143,6 +143,7 @@ describe('substrat entry (#3525)', () => {
   // What push deploys with no runtimeNeeds is an authored wrangler.jsonc's `main` (#3524).
   it.each([
     ['src/worker.generated.ts', null],
+    ['./src/worker.generated.ts', null],
     ['src/worker.ts', /the entry substrat push deploys is src\/worker\.ts/],
   ])("reads wrangler.jsonc's main %s when there is no runtimeNeeds", async (main, refusal) => {
     const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));

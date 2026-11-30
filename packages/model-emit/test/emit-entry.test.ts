@@ -76,7 +76,9 @@ describe('renderEntry', () => {
     expect(out).toContain('export interface Env {');
     expect(out).toContain('export interface EntryRoutes {\n  /**');
     // The one platform act a route may ask for: a declared bootstrap shape, for a signed-in caller.
-    expect(out).toContain('  await door.scope(c);\n  const shape = (DECLARED.entityGrants ?? []).find(');
+    // Every matching shape, as the reconcile treats each one, not the first.
+    expect(out).toContain('  await door.scope(c);\n  const shapes = (DECLARED.entityGrants ?? []).filter(');
+    expect(out).toContain('  for (const shape of shapes) await host.grantEntityShapeLocal(scopeId, principal, entity, shape.permissions);');
     const order = [
       'door.mount(app);',
       'mountRoutes(app, { door, stub, nodeFor, grantDeclaredShape });',
