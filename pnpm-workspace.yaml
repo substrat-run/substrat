@@ -78,11 +78,11 @@ catalog:
   # The apps' bundler (#2121): every app and demo builds on the same vite and React plugin.
   # `apps/docs` declares vite only for its EPUB figure renderer; vitepress 1.x keeps its own
   # vite 5 inside, and has no stable release on a newer one.
-  vite: ^8.3.8
+  vite: ^8.4.0
   '@vitejs/plugin-react': ^6.3.0
-  '@cloudflare/workers-types': ^5.20261121.1
+  '@cloudflare/workers-types': ^5.20261127.1
   wrangler: ^4.166.0
-  '@types/node': ^22.20.5
+  '@types/node': ^22.20.7
 
   # The compiler. Here for the same reason as the rest, and it had already
   # drifted: 55 members on ^7.0.0, two on ^7.0.2, and `apps/dashboard` still on
