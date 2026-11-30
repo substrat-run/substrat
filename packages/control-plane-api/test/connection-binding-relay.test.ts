@@ -266,16 +266,16 @@ describe('a scope binds its own connection through the relay (#2732)', () => {
   it('rebinds a Fortnox invoice landing the declaration names, keeping its kind and the scope\'s own first pass', async () => {
     // The control plane's Fortnox binder: a missing kind means `ledger`, and a change of kind is refused.
     const fortnox: ConnectionBinder = {
-      list: (h, row) => listFortnoxBindings(h, row.id),
-      bind: (h, row, target) => bindFortnoxScope(h, { ...(target as Parameters<typeof bindFortnoxScope>[1]), connectionId: row.id }),
-      bindBeforeGrant: (h, row, target) => bindFortnoxScope(h, { ...(target as Parameters<typeof bindFortnoxScope>[1]), connectionId: row.id, grantPreflighted: true }),
+      list: (h, row) => listFortnoxBindings(connectionBindingDoor(h, row.id).state),
+      bind: (h, row, target) => bindFortnoxScope(connectionBindingDoor(h, row.id), { ...(target as Parameters<typeof bindFortnoxScope>[1]), connectionId: row.id }),
+      bindBeforeGrant: (h, row, target) => bindFortnoxScope(connectionBindingDoor(h, row.id), { ...(target as Parameters<typeof bindFortnoxScope>[1]), connectionId: row.id, grantPreflighted: true }),
       options: (raw, current) => {
         const parsed = connectionBindingOptions('fortnox').parse(raw ?? {}) as { kind?: string; firstPass?: 'all' | number };
         const refusal = bindingChangeRefusal('fortnox', current as { kind?: string } | undefined, parsed);
         if (refusal) throw new Error(refusal);
         return { kind: parsed.kind, firstPass: parsed.firstPass ?? (current as { firstPass?: 'all' | number } | undefined)?.firstPass };
       },
-      unbind: (h, row, s) => unbindFortnoxScope(h, row.id, s),
+      unbind: (h, row, s) => unbindFortnoxScope(connectionBindingDoor(h, row.id).state, s),
     };
     const relay: ConnectionBindingRelayOptions = {
       proven: true,
@@ -287,7 +287,7 @@ describe('a scope binds its own connection through the relay (#2732)', () => {
 
     await relayConnectionBind(host, relayActor, bindBody(a, conn, {}), relay);
 
-    expect(await listFortnoxBindings(host, conn)).toEqual([expect.objectContaining({ kind: 'supplier-invoice', firstPass: 'all' })]);
+    expect(await listFortnoxBindings(connectionBindingDoor(host, conn).state)).toEqual([expect.objectContaining({ kind: 'supplier-invoice', firstPass: 'all' })]);
   });
 
   it("takes the previous key back on a rebind under a landing whose key changed, so an unbind then leaves nothing", async () => {

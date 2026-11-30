@@ -157,6 +157,26 @@ describe('keyed connector calls — which connection (#3219)', () => {
   });
 });
 
+describe('keyed connector calls — what a probe writes (#3377)', () => {
+  it("writes a probe's answered state under the prefix its spec declares, and refuses one outside it, writing nothing", async () => {
+    const conn = await connect(shopA, 'a.example.com');
+    const answering = (key: string): KeyedConnectorSpec => ({
+      ...SPEC,
+      probeWrites: 'woocommerce:probe:',
+      serve: async (request, io) => {
+        const response = await SPEC.serve(request, io);
+        return response.ok ? { ...response, state: [{ key, value: { checked: true } }] } : response;
+      },
+    });
+
+    await keyedInspection(answering('woocommerce:probe:last'), { fetch }).probe(host, row(conn, 'a.example.com'));
+    expect(await host.admin.getConnectorState(conn, 'woocommerce:probe:last')).toEqual({ checked: true });
+
+    await expect(keyedInspection(answering('woocommerce:binding:x'), { fetch }).probe(host, row(conn, 'a.example.com'))).rejects.toThrow(/may not write/);
+    expect(await host.admin.getConnectorState(conn, 'woocommerce:binding:x')).toBeUndefined();
+  });
+});
+
 describe("keyed connector calls — a scope's own shop (#3201)", () => {
   it("lands each shop in the scope that owns its connection, and refuses one bound into another scope, reading nothing", async () => {
     const connA = await connect(shopA, 'a.example.com', { owner: a, grantOn: [a] });

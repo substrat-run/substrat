@@ -133,8 +133,12 @@ export function firstPartyConnectionDoor(
 ): {
   connectionId: ConnectionId;
   state: FirstPartyConnectionState;
-  /** `externalAccountRef`: the account a keyed provider's connection is opened by (Stripe, #3211). */
-  open(at: { tenantId: string; vertical: string; externalAccountRef?: string | null }): Promise<FirstPartyConnection>;
+  /**
+   * `externalAccountRef`: the account a keyed provider's connection is opened by (Stripe, #3211).
+   * `ownerScopeId`: the scope that owns it, for a scope's own connection (Fortnox, #3410); absent opens
+   * the tenant's.
+   */
+  open(at: { tenantId: string; vertical: string; externalAccountRef?: string | null; ownerScopeId?: string | null }): Promise<FirstPartyConnection>;
 } {
   const connectionId = connectionIdSchema.parse(id);
   return {

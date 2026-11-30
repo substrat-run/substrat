@@ -18,12 +18,11 @@ import {
   type ScopeId,
 } from '@substrat-run/contracts';
 import type {
+  ConnectionContext,
   ConnectorConnection,
   FetchLike,
-  HostAdmin,
-  ScopeHost,
 } from '@substrat-run/kernel';
-import { deadlineFetch, settleConnectionUse, ulid } from '@substrat-run/kernel';
+import { deadlineFetch, ulid } from '@substrat-run/kernel';
 import {
   FortnoxApi,
   FortnoxApiError,
@@ -50,6 +49,7 @@ import {
   recordFortnoxConsent,
   requireFortnoxScopes,
 } from './consent.js';
+import type { FortnoxBindingDoor, FortnoxConnectionDoor, FortnoxConnectionState, FortnoxOpened } from './connection.js';
 
 // Web-standard everywhere this runs (Node, Workers); declared locally so the
 // connector pulls in no platform typings, exactly as `connector-scrive` does.
@@ -99,8 +99,18 @@ export {
   FORTNOX_INVOICE_SCOPES,
   FORTNOX_LEDGER_SCOPES,
   FortnoxConsentShortfall,
+  FORTNOX_PROBE_WRITES,
+  fortnoxConsentWrite,
   readFortnoxConsent,
 } from './consent.js';
+export type { FortnoxBindingDoor, FortnoxConnectionDoor, FortnoxConnectionState, FortnoxOpened } from './connection.js';
+export {
+  FORTNOX_PROBE_TIMEOUT_MS,
+  FORTNOX_SWEEP_TIMEOUT_MS,
+  fortnoxCallOptionsOf,
+  runFortnoxCall,
+  type FortnoxCallDeps,
+} from './call.js';
 
 /**
  * The Fortnox connector — the INBOUND half of accounting integration.
@@ -113,9 +123,17 @@ export {
  * vertical does not *ask* for last month's bookkeeping the way it asks for a signature;
  * the bookkeeping simply changes at Fortnox, and the platform finds out by looking.
  *
- * So there is no `registerFortnoxConnector`. `sweepFortnoxLedger` is a
- * {@link ConnectorSweeper}, the deployment binds it into the platform sweeper exactly
- * as it binds Scrive's, and that is the whole trigger surface.
+ * So there is no `registerFortnoxConnector`. `sweepFortnoxLedger` is what the platform's
+ * sweeper calls for each connection, handed that one connection's door (#3377), and that is
+ * the whole trigger surface.
+ *
+ * ## One connection per call, and nothing past it (#3377)
+ *
+ * Every function here is handed one connection's worth of the platform ({@link FortnoxOpened},
+ * {@link FortnoxConnectionDoor}, {@link FortnoxBindingDoor}, or its state), never a `ScopeHost`
+ * or a `HostAdmin`. The probes are calls of the one connector call contract
+ * ({@link runFortnoxCall}); the bindings, the sweep and a poll on request are no role of it and
+ * are handed the connection's door, which the platform builds.
  *
  * ## Where the data lands, and why the connector does not decide
  *
@@ -599,6 +617,12 @@ const lastModifiedFilter = (ms: number): string => {
   return stockholmMinute(ms + 3_600_000) === wall ? `${wall.slice(0, 14)}00` : wall;
 };
 
+/**
+ * The options of a call handed an opened connection or its door: the connection brings its own
+ * `fetch`, bounded and recorded by the platform, so none is passed here.
+ */
+export type FortnoxPassOptions = Omit<FortnoxConnectorOptions, 'fetch' | 'timeoutMs'>;
+
 export interface FortnoxConnectorOptions {
   fetch: FetchLike;
   apiBase?: string;
@@ -622,18 +646,33 @@ export interface FortnoxConnectorOptions {
  * Costs no round trip: the mint it reads from is the one the pass needs anyway.
  */
 async function noteConsent(
-  admin: HostAdmin,
-  connectionId: ConnectionId,
+  state: FortnoxConnectionState,
   api: FortnoxApi,
-  options: FortnoxConnectorOptions,
+  options: FortnoxPassOptions,
 ): Promise<void> {
   const at = new Date(options.now?.() ?? Date.now()).toISOString();
   const consent = await fortnoxConsentOf(api, options.consentScopes ?? FORTNOX_CONSENT_SCOPES, at);
-  if (consent) await recordFortnoxConsent(admin, connectionId, consent);
+  if (consent) await recordFortnoxConsent(state, consent);
+}
+
+/**
+ * The connection as the client reads it: the credential and the egress. The client reads nothing
+ * else, so a probe's connection, which the call carries without the rest, is built the same way.
+ */
+function apiConnection(conn: { connection?: ConnectionContext['connection']; secret: Readonly<Record<string, string>>; fetch: FetchLike }): ConnectorConnection {
+  return {
+    id: conn.connection?.id ?? connectionIdSchema.parse('00000000000000000000000000'), // never read
+    tenantId: conn.connection?.tenantId ?? '',
+    vertical: conn.connection?.vertical ?? '',
+    provider: 'fortnox',
+    secret: conn.secret,
+    expiresAt: conn.connection?.expiresAt ?? null,
+    fetch: conn.fetch,
+  };
 }
 
 /** The client options a sync builds its `FortnoxApi` with. */
-const apiOptions = (options: FortnoxConnectorOptions): FortnoxApiOptions => ({
+const apiOptions = (options: FortnoxPassOptions): FortnoxApiOptions => ({
   apiBase: options.apiBase,
   oauthBase: options.oauthBase,
   now: options.now,
@@ -653,7 +692,7 @@ const apiOptions = (options: FortnoxConnectorOptions): FortnoxApiOptions => ({
  * operator's hands, naming the permission to grant.
  */
 export async function bindFortnoxScope(
-  host: ScopeHost,
+  door: FortnoxBindingDoor,
   input: {
     connectionId: ConnectionId;
     tenantId: string;
@@ -679,8 +718,8 @@ export async function bindFortnoxScope(
     now?: () => number;
   },
 ): Promise<FortnoxBinding> {
-  const tenant = tenantIdSchema.parse(input.tenantId);
-  const scope = scopeIdSchema.parse(input.scopeId);
+  tenantIdSchema.parse(input.tenantId);
+  scopeIdSchema.parse(input.scopeId);
   if (input.ownerScopeId && input.ownerScopeId !== input.scopeId) {
     throw new Error(`connection ${input.connectionId} is scope ${input.ownerScopeId}'s own, and lands in that scope alone, not ${input.scopeId}`);
   }
@@ -696,19 +735,17 @@ export async function bindFortnoxScope(
   if ((input.firstPass !== undefined || input.writeback !== undefined) && input.kind !== 'supplier-invoice') {
     throw new Error(`firstPass and writeback apply to a supplier-invoice binding, not to '${input.kind ?? 'ledger'}'`);
   }
-  const current = (await listFortnoxBindings(host, input.connectionId)).find((b) => b.scopeId === input.scopeId);
+  const current = (await listFortnoxBindings(door.state)).find((b) => b.scopeId === input.scopeId);
   if (current && (current.kind ?? 'ledger') !== (input.kind ?? 'ledger')) {
     throw new Error(`one Fortnox landing kind per scope; use a separate scope for the other kind (${current.kind ?? 'ledger'} to ${input.kind ?? 'ledger'} on scope ${input.scopeId})`);
   }
 
-  // On the host, not `admin`: this is the same projection the permission checker reads,
-  // so a binding is verified against the tuples that will actually gate the invoke —
-  // not against a directory row that may not have reached the scope yet.
-  const granted = input.grantPreflighted ? [] : await host.connectionGrantsInScope(tenant, scope);
-  const held = input.grantPreflighted || granted.some(
-    (g: { connectionId: string; permission: string }) =>
-      g.connectionId === input.connectionId && g.permission === input.permission,
-  );
+  // The door reads the same projection the permission checker reads, so a binding is verified
+  // against the tuples that will actually gate the invoke — not against a directory row that may
+  // not have reached the scope yet.
+  const held =
+    input.grantPreflighted ||
+    (await door.holds({ tenantId: input.tenantId, scopeId: input.scopeId, permission: input.permission }));
   if (!held) {
     throw new Error(
       `connection ${input.connectionId} does not hold '${input.permission}' on scope ${input.scopeId} — ` +
@@ -748,16 +785,13 @@ export async function bindFortnoxScope(
       : {}),
     boundAt: new Date(input.now?.() ?? Date.now()).toISOString(),
   };
-  await host.admin.putConnectorState(input.connectionId, bindingKey(input.scopeId), binding);
+  await door.state.put(bindingKey(input.scopeId), binding);
   return binding;
 }
 
 /** Every scope this connection syncs into. */
-export async function listFortnoxBindings(
-  host: ScopeHost,
-  connectionId: ConnectionId,
-): Promise<FortnoxBinding[]> {
-  const rows = await host.admin.listConnectorState(connectionId, BINDING_PREFIX);
+export async function listFortnoxBindings(state: Pick<FortnoxConnectionState, 'list'>): Promise<FortnoxBinding[]> {
+  const rows = await state.list(BINDING_PREFIX);
   // Tombstones filtered, exactly as the sweep and the activity projection do.
   // `unbindFortnoxScope` writes `null` under the same key, and casting that to
   // `FortnoxBinding` hands a caller a typed value that throws on the first property
@@ -773,12 +807,8 @@ export async function listFortnoxBindings(
  * unbound scope that a later sweep silently re-adopts would be worse than a visible
  * dead row.
  */
-export async function unbindFortnoxScope(
-  host: ScopeHost,
-  connectionId: ConnectionId,
-  scopeId: string,
-): Promise<void> {
-  await host.admin.putConnectorState(connectionId, bindingKey(scopeId), null);
+export async function unbindFortnoxScope(state: Pick<FortnoxConnectionState, 'put'>, scopeId: string): Promise<void> {
+  await state.put(bindingKey(scopeId), null);
 }
 
 /** What one scope's sync did. */
@@ -808,26 +838,18 @@ const sha256Hex = async (text: string): Promise<string> => {
  * matters because a sweep runs on a timer and most passes find books nobody has touched.
  */
 export async function syncFortnoxScope(
-  host: ScopeHost,
-  connectionId: ConnectionId,
+  conn: FortnoxOpened,
   binding: FortnoxBinding,
-  options: FortnoxConnectorOptions & { period?: { from: string; to: string } },
+  options: FortnoxPassOptions & { period?: { from: string; to: string } },
 ): Promise<FortnoxSyncResult> {
   if (binding.kind !== undefined && binding.kind !== 'ledger') {
     throw new Error(`ledger sync cannot use Fortnox binding kind '${String(binding.kind)}'`);
   }
-  const admin = host.admin;
-  const conn = await openFortnoxConnection(
-    admin,
-    options.fetch,
-    binding.tenantId,
-    binding.vertical,
-    options.timeoutMs ?? 30_000,
-    { externalAccountRef: binding.externalAccountRef ?? null, owner: ownerOf(connectionId, binding), expected: connectionId },
-  );
-  const api = new FortnoxApi(conn, apiOptions(options));
+  const connectionId = conn.connection.id;
+  ownerOf(connectionId, binding);
+  const api = new FortnoxApi(apiConnection(conn), apiOptions(options));
   // #2422: a consent without `bookkeeping` answers every read 403; say so before reading.
-  await noteConsent(admin, connectionId, api, options);
+  await noteConsent(conn.state, api, options);
   await requireFortnoxScopes(api, FORTNOX_LEDGER_SCOPES, 'a ledger binding');
 
   // The period defaults to the calendar year containing "now", which is the sane
@@ -888,7 +910,7 @@ export async function syncFortnoxScope(
   // The connection acting as itself (#97). Refuses a scope in another tenant or running
   // another vertical by construction, and the invoke below is gated on the connection's
   // own grant — the one `bindFortnoxScope` verified.
-  const scope = await host.getConnectorScope(connectionId, scopeIdSchema.parse(binding.scopeId));
+  const scope = await conn.scope(scopeIdSchema.parse(binding.scopeId));
 
   const pageCount = Math.max(1, Math.ceil(summary.balances.length / PAGE_SIZE));
   for (let page = 0; page < pageCount; page += 1) {
@@ -927,7 +949,7 @@ export async function syncFortnoxScope(
   // Written only AFTER every page landed, so a failure mid-way leaves the cursor at the
   // previous hash and the next sweep retries the whole year rather than resuming into a
   // half-written ledger.
-  await admin.putConnectorState(connectionId, bindingKey(binding.scopeId), synced);
+  await conn.state.put(bindingKey(binding.scopeId), synced);
 
   return {
     scopeId: binding.scopeId,
@@ -953,21 +975,14 @@ export async function syncFortnoxScope(
  * and the years that did land are answered beside the ones that failed.
  */
 export async function syncFortnoxSieFiles(
-  host: ScopeHost,
-  connectionId: ConnectionId,
+  conn: FortnoxOpened,
   binding: FortnoxBinding,
-  options: FortnoxConnectorOptions & { period?: { from: string; to: string } },
+  options: FortnoxPassOptions & { period?: { from: string; to: string } },
 ): Promise<{ synced: FortnoxSyncResult[]; failed: { financialYearId: number; error: unknown }[] }> {
-  const conn = await openFortnoxConnection(
-    host.admin,
-    options.fetch,
-    binding.tenantId,
-    binding.vertical,
-    options.timeoutMs ?? 30_000,
-    { externalAccountRef: binding.externalAccountRef ?? null, owner: ownerOf(connectionId, binding), expected: connectionId },
-  );
-  const api = new FortnoxApi(conn, apiOptions(options));
-  await noteConsent(host.admin, connectionId, api, options);
+  const connectionId = conn.connection.id;
+  ownerOf(connectionId, binding);
+  const api = new FortnoxApi(apiConnection(conn), apiOptions(options));
+  await noteConsent(conn.state, api, options);
   await requireFortnoxScopes(api, FORTNOX_LEDGER_SCOPES, 'a ledger binding');
 
   const nowMs = options.now?.() ?? Date.now();
@@ -1008,7 +1023,7 @@ export async function syncFortnoxSieFiles(
         // The file names its company (#FNAMN, #ORGNR), as the summary form reads it.
         const ledger = parseSie4(sie);
         // The connection acting as itself (#97), gated on the grant the binding was seated with.
-        const scope = await host.getConnectorScope(connectionId, scopeIdSchema.parse(binding.scopeId));
+        const scope = await conn.scope(scopeIdSchema.parse(binding.scopeId));
         await scope.invoke(
           binding.operation,
           fortnoxSieFile.parse({
@@ -1023,11 +1038,11 @@ export async function syncFortnoxSieFiles(
       // A year is a long download, so the binding read at the start of the pass may be stale by now:
       // the cursor goes onto the binding as it stands, and one unbound or re-bound meanwhile is left
       // as the person left it rather than brought back from this pass's copy.
-      const now = (await host.admin.getConnectorState(connectionId, key)) as FortnoxBinding | null | undefined;
+      const now = (await conn.state.get(key)) as FortnoxBinding | null | undefined;
       if (!now || typeof now !== 'object' || now.boundAt !== binding.boundAt) break;
       const syncedAt = new Date(nowMs).toISOString();
       const { [String(financialYear.Id)]: _landed, ...stillFailed } = now.yearFailedAt ?? {};
-      await host.admin.putConnectorState(connectionId, key, {
+      await conn.state.put(key, {
         ...now,
         yearSync: { ...now.yearSync, [String(financialYear.Id)]: { syncedAt, contentHash } },
         yearFailedAt: Object.keys(stillFailed).length > 0 ? stillFailed : undefined,
@@ -1045,7 +1060,7 @@ export async function syncFortnoxSieFiles(
     } catch (error) {
       failed.push({ financialYearId: financialYear.Id, error });
       // The current year is tried every pass anyway; an older one is put back in the queue.
-      if (financialYear !== current) await markYearFailed(host, connectionId, key, binding, financialYear.Id, nowMs);
+      if (financialYear !== current) await markYearFailed(conn.state, key, binding, financialYear.Id, nowMs);
     }
   }
   return { synced, failed };
@@ -1056,11 +1071,11 @@ export async function syncFortnoxSieFiles(
  * year's error is already answered, so a failure to record it only means the year is tried again
  * next pass, as it was before this was recorded.
  */
-async function markYearFailed(host: ScopeHost, connectionId: ConnectionId, key: string, binding: FortnoxBinding, financialYearId: number, nowMs: number) {
+async function markYearFailed(state: FortnoxConnectionState, key: string, binding: FortnoxBinding, financialYearId: number, nowMs: number) {
   try {
-    const now = (await host.admin.getConnectorState(connectionId, key)) as FortnoxBinding | null | undefined;
+    const now = (await state.get(key)) as FortnoxBinding | null | undefined;
     if (!now || typeof now !== 'object' || now.boundAt !== binding.boundAt) return;
-    await host.admin.putConnectorState(connectionId, key, {
+    await state.put(key, {
       ...now,
       yearFailedAt: { ...now.yearFailedAt, [String(financialYearId)]: new Date(nowMs).toISOString() },
     } satisfies FortnoxBinding);
@@ -1101,26 +1116,18 @@ export interface FortnoxInvoiceSyncResult {
  * the invoices keep landing, and the file stays queued and fails the scope's row by its number.
  */
 export async function syncFortnoxSupplierInvoices(
-  host: ScopeHost,
-  connectionId: ConnectionId,
+  conn: FortnoxOpened,
   binding: FortnoxBinding,
-  options: FortnoxConnectorOptions & { budget?: { details: number } },
+  options: FortnoxPassOptions & { budget?: { details: number } },
 ): Promise<FortnoxInvoiceSyncResult> {
   if (binding.kind !== 'supplier-invoice') {
     throw new Error(`supplier-invoice sync cannot use Fortnox binding kind '${String(binding.kind ?? 'ledger')}'`);
   }
-  const conn = await openFortnoxConnection(
-    host.admin,
-    options.fetch,
-    binding.tenantId,
-    binding.vertical,
-    options.timeoutMs ?? 30_000,
-    { externalAccountRef: binding.externalAccountRef ?? null, owner: ownerOf(connectionId, binding), expected: connectionId },
-  );
-  const api = new FortnoxApi(conn, apiOptions(options));
+  ownerOf(conn.connection.id, binding);
+  const api = new FortnoxApi(apiConnection(conn), apiOptions(options));
   // #2422: without these nothing lands, so the binding fails saying so rather than on a 403. The
   // files' scopes are checked by the file half, because the invoices land without them.
-  await noteConsent(host.admin, connectionId, api, options);
+  await noteConsent(conn.state, api, options);
   await requireFortnoxScopes(api, FORTNOX_INVOICE_SCOPES, 'a supplier-invoice binding');
 
   const nowMs = options.now?.() ?? Date.now();
@@ -1131,14 +1138,14 @@ export async function syncFortnoxSupplierInvoices(
 
   let companyRead: ReturnType<FortnoxApi['companyInformation']> | undefined;
   const company = () => (companyRead ??= api.companyInformation());
-  const files = new InvoiceFiles(host, connectionId, binding.scopeId, scopeRef, api, budget, expired, binding.files);
+  const files = new InvoiceFiles(conn, binding.scopeId, scopeRef, api, budget, expired, binding.files);
   const withFiles = (base: FortnoxBinding): FortnoxBinding => {
     const { files: _held, ...rest } = base;
     return { ...rest, ...files.held() };
   };
   const saveFiles = async (base: FortnoxBinding): Promise<void> => {
     if (!files.moved) return;
-    await host.admin.putConnectorState(connectionId, bindingKey(binding.scopeId), withFiles(base));
+    await conn.state.put(bindingKey(binding.scopeId), withFiles(base));
     files.moved = false;
   };
   // The queue goes first, so it never outgrows one pass's budget, and it is saved at once, so a
@@ -1148,10 +1155,10 @@ export async function syncFortnoxSupplierInvoices(
 
   // A pass's parts are independent: a landing that throws says nothing about a decision waiting to be
   // written, and an idle pass is when most decisions are. The first failure is thrown at the end.
-  const landing = await landChangedInvoices(host, connectionId, binding, { api, company, files, budget, expired, nowMs, withFiles, saveFiles })
+  const landing = await landChangedInvoices(conn, binding, { api, company, files, budget, expired, nowMs, withFiles, saveFiles })
     .catch((err: unknown): InvoiceLanding => ({ landed: 0, more: true, failure: asError(err) }));
   const writes = binding.writeback
-    ? await writeBackInvoices(host, connectionId, binding, binding.writeback, { api, company, budget, expired, nowMs })
+    ? await writeBackInvoices(conn, binding, binding.writeback, { api, company, budget, expired, nowMs })
         .catch((err: unknown): InvoiceWrites => ({ held: 0, written: 0, more: true, failure: asError(err) }))
     : { held: 0, written: 0, more: false, failure: null };
   const failure = landing.failure ?? files.failed ?? writes.failure;
@@ -1221,8 +1228,7 @@ interface InvoiceLanding {
 
 /** Land what changed since the cursor, then read the files the landing asked for. */
 async function landChangedInvoices(
-  host: ScopeHost,
-  connectionId: ConnectionId,
+  conn: FortnoxOpened,
   binding: FortnoxBinding,
   pass: {
     api: FortnoxApi;
@@ -1236,6 +1242,7 @@ async function landChangedInvoices(
   },
 ): Promise<InvoiceLanding> {
   const { api, company: companyOf, files, budget, expired, nowMs, withFiles, saveFiles } = pass;
+  const connectionId = conn.connection.id;
   if (budget.details <= 0 || expired()) return { landed: 0, more: true, failure: null };
 
   const cursor = binding.invoiceSync;
@@ -1285,7 +1292,7 @@ async function landChangedInvoices(
       invoices,
     });
     // The connection acting as itself (#97), gated on the grant the binding was seated with.
-    const scope = await host.getConnectorScope(connectionId, scopeIdSchema.parse(binding.scopeId));
+    const scope = await conn.scope(scopeIdSchema.parse(binding.scopeId));
     files.ask(await scope.invoke(binding.operation, payload));
   }
 
@@ -1300,7 +1307,7 @@ async function landChangedInvoices(
       ...(more ? { pending: { startedAt, through: batch[handled - 1]! } } : {}),
     },
   });
-  await host.admin.putConnectorState(connectionId, bindingKey(binding.scopeId), synced);
+  await conn.state.put(bindingKey(binding.scopeId), synced);
   files.moved = false;
   await files.drain();
   await saveFiles(synced);
@@ -1353,8 +1360,7 @@ const statedRefusal = (err: unknown): boolean =>
  * and a hold's is remembered on the invoice's note and fails one pass, not every pass (#3452).
  */
 async function writeBackInvoices(
-  host: ScopeHost,
-  connectionId: ConnectionId,
+  conn: FortnoxOpened,
   binding: FortnoxBinding,
   operations: FortnoxInvoiceWritebackOperations,
   pass: {
@@ -1366,9 +1372,11 @@ async function writeBackInvoices(
   },
 ): Promise<InvoiceWrites> {
   const { api, budget, expired, nowMs } = pass;
+  const connectionId = conn.connection.id;
+  const state = conn.state;
   // A pass with no budget left for one write asks nothing of Fortnox, not even who the company is.
   if (budget.details < INVOICE_HOLD_CALLS || expired()) return { held: 0, written: 0, more: true, failure: null };
-  const scope = await host.getConnectorScope(connectionId, scopeIdSchema.parse(binding.scopeId));
+  const scope = await conn.scope(scopeIdSchema.parse(binding.scopeId));
   const company = await pass.company();
   const waiting = fortnoxInvoiceWriteback.parse(
     await scope.invoke(operations.read, {
@@ -1382,7 +1390,7 @@ async function writeBackInvoices(
   for (const { givenNumber } of waiting.hold) {
     const key = invoiceHoldKey(givenNumber);
     // A released hold does not count: an invoice can come back to the queue, and then it is held again.
-    const known = (await host.admin.getConnectorState(connectionId, key)) as InvoiceHold | null | undefined;
+    const known = (await state.get(key)) as InvoiceHold | null | undefined;
     const live = known && !known.cleared ? known : null;
     // Only a block this connector saw set is left alone. Someone else's is looked at again, because
     // lifting it would leave the undecided invoice payable, and so is one Fortnox never confirmed.
@@ -1397,23 +1405,23 @@ async function writeBackInvoices(
       if ((await api.supplierInvoice(givenNumber)).DisablePaymentFile) {
         // Blocked already: ours when our unconfirmed write went through, someone else's otherwise.
         if (!live || live.unconfirmed) {
-          await host.admin.putConnectorState(connectionId, key, { ours: !!live?.ours, at: live?.at ?? at } satisfies InvoiceHold);
+          await state.put(key, { ours: !!live?.ours, at: live?.at ?? at } satisfies InvoiceHold);
         }
         continue;
       }
       // Remembered before the write: a pass that dies between them must not leave a block nobody
       // knows is ours, which no approval would ever clear and which keeps a good invoice unpaid.
-      await host.admin.putConnectorState(connectionId, key, { ours: true, at, unconfirmed: true } satisfies InvoiceHold);
+      await state.put(key, { ours: true, at, unconfirmed: true } satisfies InvoiceHold);
       asked = true;
       await api.setSupplierInvoicePaymentBlock(givenNumber, true);
-      await host.admin.putConnectorState(connectionId, key, { ours: true, at } satisfies InvoiceHold);
+      await state.put(key, { ours: true, at } satisfies InvoiceHold);
       out.held += 1;
     } catch (err) {
       // Only a stated refusal says the block was not set. Any other failure may have set it, so the
       // note stays unconfirmed and the next pass reads the invoice to find out.
       if (fortnoxErrorCode(err) === APPROVED_LOCKED) {
         // Approved before it could be held: asking again gets the same answer every pass.
-        await host.admin.putConnectorState(connectionId, key, { ours: false, at, approved: true } satisfies InvoiceHold);
+        await state.put(key, { ours: false, at, approved: true } satisfies InvoiceHold);
         out.failure ??= new FortnoxSaidFailure(
           `hold of supplier invoice ${givenNumber}: it was approved in Fortnox before it could be held, ` +
             `so it cannot be blocked over the API. Block it in Fortnox if it must wait for the decision. ${asError(err).message}`,
@@ -1425,7 +1433,7 @@ async function writeBackInvoices(
         // Refused in Fortnox's words, so the block was not set and asking again gets the same answer:
         // remembered, and failed for once (#3452), rather than asked and failed on every pass.
         const refused = { status: err.status, code: fortnoxErrorCode(err), at };
-        await host.admin.putConnectorState(connectionId, key, { ours: false, at, refused } satisfies InvoiceHold);
+        await state.put(key, { ours: false, at, refused } satisfies InvoiceHold);
         out.failure ??= writeFailure(`hold of supplier invoice ${givenNumber}`, 'was refused, and is not asked again until the invoice is decided', err);
         continue;
       }
@@ -1442,30 +1450,30 @@ async function writeBackInvoices(
     const tries = invoiceWriteKey(decision.key);
     const progress: DecisionProgress = { step: 'the read' };
     try {
-      await settleInvoiceDecision(host, connectionId, api, decision, at, progress);
+      await settleInvoiceDecision(state, api, decision, at, progress);
       progress.step = 'the receipt';
       await scope.invoke(operations.record, fortnoxInvoiceWritebackReceipt.parse({ key: decision.key, status: 'done', error: null }));
-      await host.admin.putConnectorState(connectionId, tries, null);
-      await forgetRefusedHold(host, connectionId, decision.givenNumber, at);
+      await state.put(tries, null);
+      await forgetRefusedHold(state, decision.givenNumber, at);
       out.written += 1;
     } catch (err) {
       const error = asError(err);
-      const attempts = (((await host.admin.getConnectorState(connectionId, tries)) as { attempts?: number } | null | undefined)?.attempts ?? 0) + 1;
+      const attempts = (((await state.get(tries)) as { attempts?: number } | null | undefined)?.attempts ?? 0) + 1;
       // The step says how far the decision got (#3452): a refused second booking reads apart from a
       // first booking that was refused for another reason.
       out.failure ??= writeFailure(`write-back of supplier invoice ${decision.givenNumber}`, `failed at ${progress.step}`, err);
       if (statedRefusal(err) || attempts >= INVOICE_WRITE_ATTEMPTS) {
         try {
           await scope.invoke(operations.record, fortnoxInvoiceWritebackReceipt.parse({ key: decision.key, status: 'failed', error: error.message }));
-          await host.admin.putConnectorState(connectionId, tries, null);
-          await forgetRefusedHold(host, connectionId, decision.givenNumber, at);
+          await state.put(tries, null);
+          await forgetRefusedHold(state, decision.givenNumber, at);
           continue;
         } catch {
           // The receipt did not land, so the vertical still lists the decision: the next pass tries
           // again, and this pass goes on to the rest. The first failure is already the one reported.
         }
       }
-      await host.admin.putConnectorState(connectionId, tries, { attempts, lastError: error.message });
+      await state.put(tries, { attempts, lastError: error.message });
     }
   }
   return out;
@@ -1480,16 +1488,15 @@ interface DecisionProgress {
  * A settled decision ends what a refused hold remembered, so an invoice that comes back to the queue
  * is asked about again. A note for any other hold stays: whether to lift that block is the release's.
  */
-async function forgetRefusedHold(host: ScopeHost, connectionId: ConnectionId, givenNumber: string, at: string): Promise<void> {
+async function forgetRefusedHold(state: FortnoxConnectionState, givenNumber: string, at: string): Promise<void> {
   const key = invoiceHoldKey(givenNumber);
-  const hold = (await host.admin.getConnectorState(connectionId, key)) as InvoiceHold | null | undefined;
-  if (hold?.refused && !hold.cleared) await host.admin.putConnectorState(connectionId, key, { ...hold, cleared: at } satisfies InvoiceHold);
+  const hold = (await state.get(key)) as InvoiceHold | null | undefined;
+  if (hold?.refused && !hold.cleared) await state.put(key, { ...hold, cleared: at } satisfies InvoiceHold);
 }
 
 /** Bring Fortnox to what one decision says. Safe to repeat: every step looks before it writes. */
 async function settleInvoiceDecision(
-  host: ScopeHost,
-  connectionId: ConnectionId,
+  state: FortnoxConnectionState,
   api: FortnoxApi,
   decision: FortnoxInvoiceWriteback['decisions'][number],
   at: string,
@@ -1501,7 +1508,7 @@ async function settleInvoiceDecision(
   const key = invoiceHoldKey(givenNumber);
   /** Lift the block this binding set, once. */
   const releaseHold = async (): Promise<void> => {
-    const hold = (await host.admin.getConnectorState(connectionId, key)) as InvoiceHold | null | undefined;
+    const hold = (await state.get(key)) as InvoiceHold | null | undefined;
     if (!hold?.ours || hold.cleared) return;
     progress.step = 'the release';
     if (invoice.DisablePaymentFile) {
@@ -1517,7 +1524,7 @@ async function settleInvoiceDecision(
         );
       }
     }
-    await host.admin.putConnectorState(connectionId, key, { ...hold, cleared: at } satisfies InvoiceHold);
+    await state.put(key, { ...hold, cleared: at } satisfies InvoiceHold);
   };
 
   let released = false;
@@ -1559,7 +1566,7 @@ const triedKey = (entry: FortnoxInvoiceFileEntry): string =>
  */
 class InvoiceFiles {
   private queue: FortnoxInvoiceFileEntry[];
-  private attachments: Awaited<ReturnType<ScopeHost['getConnectorAttachments']>> | undefined;
+  private attachments: Awaited<ReturnType<FortnoxOpened['attachments']>> | undefined;
   private failure: Error | null = null;
   /** The company's consent refused a read, so the rest of the pass asks nothing more. */
   private refused = false;
@@ -1575,8 +1582,7 @@ class InvoiceFiles {
   moved = false;
 
   constructor(
-    private readonly host: ScopeHost,
-    private readonly connectionId: ConnectionId,
+    private readonly conn: FortnoxOpened,
     private readonly scopeId: string,
     private readonly scopeRef: ScopeId,
     private readonly api: FortnoxApi,
@@ -1663,7 +1669,7 @@ class InvoiceFiles {
     this.budget.details -= 1;
     const connected = await this.api.supplierInvoiceFiles(entry.givenNumber);
     const key = filesLandedKey(this.scopeId, entry.givenNumber);
-    const held = (await this.host.admin.getConnectorState(this.connectionId, key)) as FortnoxInvoiceFilesLanded | null | undefined;
+    const held = (await this.conn.state.get(key)) as FortnoxInvoiceFilesLanded | null | undefined;
     const sameEntity = held?.entity.entityType === entry.entity.entityType && held.entity.entityId === entry.entity.entityId;
     let landed = sameEntity ? held.fileIds : [];
     for (const file of connected) {
@@ -1672,7 +1678,7 @@ class InvoiceFiles {
       this.budget.details -= 1;
       await this.land(entry, file);
       landed = [...landed, file.FileId];
-      await this.host.admin.putConnectorState(this.connectionId, key, { entity: entry.entity, fileIds: landed } satisfies FortnoxInvoiceFilesLanded);
+      await this.conn.state.put(key, { entity: entry.entity, fileIds: landed } satisfies FortnoxInvoiceFilesLanded);
     }
     return true;
   }
@@ -1691,7 +1697,7 @@ class InvoiceFiles {
       this.skipped.push({ givenNumber: entry.givenNumber, reason: `${name} is ${read.tooLarge} bytes, over ${INVOICE_FILE_MAX_BYTES}` });
       return;
     }
-    this.attachments ??= await this.host.getConnectorAttachments(this.connectionId, this.scopeRef);
+    this.attachments ??= await this.conn.attachments(this.scopeRef);
     await this.attachments.upload({
       entity: entry.entity,
       filename: name,
@@ -1771,13 +1777,13 @@ type FortnoxPollLease = { token: string; until: string };
  * compare-and-set, so the take is a write and a read back of its token, and two takers that
  * interleave within those few milliseconds can both hold it.
  */
-async function takePollLease(host: ScopeHost, connectionId: ConnectionId, scopeId: string, nowMs: number): Promise<string | null> {
+async function takePollLease(state: FortnoxConnectionState, scopeId: string, nowMs: number): Promise<string | null> {
   const key = leaseKey(scopeId);
-  const held = (await host.admin.getConnectorState(connectionId, key)) as FortnoxPollLease | null | undefined;
+  const held = (await state.get(key)) as FortnoxPollLease | null | undefined;
   if (held && Date.parse(held.until) > nowMs) return null;
   const token = ulid();
-  await host.admin.putConnectorState(connectionId, key, { token, until: new Date(nowMs + POLL_LEASE_MS).toISOString() } satisfies FortnoxPollLease);
-  const after = (await host.admin.getConnectorState(connectionId, key)) as FortnoxPollLease | null | undefined;
+  await state.put(key, { token, until: new Date(nowMs + POLL_LEASE_MS).toISOString() } satisfies FortnoxPollLease);
+  const after = (await state.get(key)) as FortnoxPollLease | null | undefined;
   return after?.token === token ? token : null;
 }
 
@@ -1787,11 +1793,11 @@ async function takePollLease(host: ScopeHost, connectionId: ConnectionId, scopeI
  * left alone. A body read is not a boundary: one that streams longer than the lease can outlive it.
  * Best effort, as the release: a renewal that fails leaves the lease to expire, never the request.
  */
-function leaseRenewing(host: ScopeHost, connectionId: ConnectionId, scopeId: string, token: string, fetch: FetchLike, now: () => number): FetchLike {
+function leaseRenewing(state: FortnoxConnectionState, scopeId: string, token: string, fetch: FetchLike, now: () => number): FetchLike {
   let renewedAt = now();
   const renew = async (at: number) => {
-    const held = (await host.admin.getConnectorState(connectionId, leaseKey(scopeId))) as FortnoxPollLease | null | undefined;
-    if (held?.token === token) await host.admin.putConnectorState(connectionId, leaseKey(scopeId), { token, until: new Date(at + POLL_LEASE_MS).toISOString() } satisfies FortnoxPollLease);
+    const held = (await state.get(leaseKey(scopeId))) as FortnoxPollLease | null | undefined;
+    if (held?.token === token) await state.put(leaseKey(scopeId), { token, until: new Date(at + POLL_LEASE_MS).toISOString() } satisfies FortnoxPollLease);
   };
   return async (input, init) => {
     if (now() - renewedAt >= POLL_LEASE_MS / 3) {
@@ -1803,15 +1809,15 @@ function leaseRenewing(host: ScopeHost, connectionId: ConnectionId, scopeId: str
 }
 
 /** Give the lease back, unless it expired and another poll took it over. */
-async function releasePollLease(host: ScopeHost, connectionId: ConnectionId, scopeId: string, token: string): Promise<void> {
+async function releasePollLease(state: FortnoxConnectionState, scopeId: string, token: string): Promise<void> {
   const key = leaseKey(scopeId);
-  const held = (await host.admin.getConnectorState(connectionId, key)) as FortnoxPollLease | null | undefined;
-  if (held?.token === token) await host.admin.putConnectorState(connectionId, key, null);
+  const held = (await state.get(key)) as FortnoxPollLease | null | undefined;
+  if (held?.token === token) await state.put(key, null);
 }
 
 /**
- * Poll Fortnox for every scope this connection is bound to — the {@link ConnectorSweeper}
- * a deployment schedules. A ledger binding syncs its year of books
+ * Poll Fortnox for every scope this connection is bound to — what the platform's sweeper runs
+ * for each connection, handed its door (#3377). A ledger binding syncs its year of books
  * ({@link syncFortnoxScope}); an invoice binding lands the supplier invoices changed since its
  * cursor ({@link syncFortnoxSupplierInvoices}). The name predates invoices and is kept.
  *
@@ -1824,15 +1830,16 @@ async function releasePollLease(host: ScopeHost, connectionId: ConnectionId, sco
  * the pass — one vertical's missing grant must not stop another tenant's books syncing.
  */
 export async function sweepFortnoxLedger(
-  host: ScopeHost,
-  connectionId: ConnectionId,
-  options: FortnoxConnectorOptions & {
+  door: FortnoxConnectionDoor,
+  options: FortnoxPassOptions & {
     period?: { from: string; to: string };
     /** Poll only this scope's bindings (#2672): the same pass, budget and deadline, for one scope. */
     scopeId?: string;
   },
 ): Promise<FortnoxSweepResult> {
-  const rows = await host.admin.listConnectorState(connectionId, options.scopeId === undefined ? BINDING_PREFIX : bindingKey(options.scopeId));
+  const connectionId = door.connectionId;
+  const state = door.state;
+  const rows = await state.list(options.scopeId === undefined ? BINDING_PREFIX : bindingKey(options.scopeId));
   const result: FortnoxSweepResult = { found: 0, synced: [], invoices: [], unchanged: 0, failed: [], busy: [] };
   // One budget and one rate window per pass: every binding on this connection reads the same company.
   const budget = { details: INVOICE_DETAILS_PER_PASS };
@@ -1855,20 +1862,28 @@ export async function sweepFortnoxLedger(
     }
     let lease: string | null = null;
     try {
-      lease = await takePollLease(host, connectionId, binding.scopeId, clock());
+      lease = await takePollLease(state, binding.scopeId, clock());
       if (lease === null) {
         result.busy.push(binding.scopeId);
         continue;
       }
-      const leased = { ...pass, fetch: leaseRenewing(host, connectionId, binding.scopeId, lease, pass.fetch, clock) };
+      // The company the binding records (#2316) and its owner (#3410); the door opens only this
+      // connection there, so the credential that reads and the identity that lands are one.
+      const opened = await door.open({
+        tenantId: binding.tenantId,
+        vertical: binding.vertical,
+        externalAccountRef: binding.externalAccountRef ?? null,
+        ownerScopeId: ownerOf(connectionId, binding),
+      });
+      const leased: FortnoxOpened = { ...opened, fetch: leaseRenewing(state, binding.scopeId, lease, opened.fetch, clock) };
       if (binding.kind === 'supplier-invoice') {
-        const r = await syncFortnoxSupplierInvoices(host, connectionId, binding, { ...leased, budget });
+        const r = await syncFortnoxSupplierInvoices(leased, binding, { ...pass, budget });
         if (r.landed > 0 || r.files > 0 || r.held > 0 || r.written > 0 || r.skipped || r.pending) result.invoices.push(r);
         else result.unchanged += 1;
         continue;
       }
       if (binding.form === 'sie') {
-        const { synced, failed } = await syncFortnoxSieFiles(host, connectionId, binding, leased);
+        const { synced, failed } = await syncFortnoxSieFiles(leased, binding, pass);
         const landed = synced.filter((r) => r.changed);
         result.synced.push(...landed);
         for (const f of failed) {
@@ -1880,7 +1895,7 @@ export async function sweepFortnoxLedger(
         if (landed.length === 0 && failed.length === 0) result.unchanged += 1;
         continue;
       }
-      const r = await syncFortnoxScope(host, connectionId, binding, leased);
+      const r = await syncFortnoxScope(leased, binding, pass);
       if (r.changed) result.synced.push(r);
       else result.unchanged += 1;
     } catch (err) {
@@ -1891,7 +1906,7 @@ export async function sweepFortnoxLedger(
       });
     } finally {
       // A release that fails leaves the lease to expire.
-      if (lease !== null) await releasePollLease(host, connectionId, binding.scopeId, lease).catch(() => undefined);
+      if (lease !== null) await releasePollLease(state, binding.scopeId, lease).catch(() => undefined);
     }
   }
 
@@ -1915,12 +1930,11 @@ export interface FortnoxScopePoll {
  * budget, deadline and rate window bound it as bound a pass.
  */
 export async function pollFortnoxScope(
-  host: ScopeHost,
-  connectionId: ConnectionId,
+  door: FortnoxConnectionDoor,
   scopeId: string,
-  options: FortnoxConnectorOptions,
+  options: FortnoxPassOptions,
 ): Promise<FortnoxScopePoll> {
-  const r = await sweepFortnoxLedger(host, connectionId, { ...options, scopeId });
+  const r = await sweepFortnoxLedger(door, { ...options, scopeId });
   const pending = r.invoices.some((i) => i.pending);
   if (r.failed.length > 0) {
     const said = r.failed.flatMap((f) => (f.said ? [f.said] : []));
@@ -1964,41 +1978,31 @@ export async function probeFortnoxSecret(
     };
   }
   const timeoutMs = options.timeoutMs ?? 15_000;
-  const conn: ConnectorConnection = {
-    id: connectionIdSchema.parse('00000000000000000000000000'), // no row yet; never read
-    tenantId: '',
-    vertical: '',
-    provider: 'fortnox',
-    secret: parsed.data,
-    // Probe stub, not where expiry is set. Fortnox mints 1h access tokens via client_credentials and has NO refresh token (api.ts); recording the access token expiry here would warn on every row. See connections.md §3.6.
-    expiresAt: null,
-    fetch: deadlineFetch(options.fetch, timeoutMs),
-  };
-  return probeWith(conn, options);
+  // No row yet, so no connection is named; a candidate's failure is not a fact about a live one.
+  // Not where expiry is set either: Fortnox mints 1h access tokens via client_credentials and has
+  // NO refresh token (api.ts); recording the access token expiry would warn on every row. See
+  // connections.md §3.6.
+  return probeWith(apiConnection({ secret: parsed.data, fetch: deadlineFetch(options.fetch, timeoutMs) }), options);
 }
 
-/** Probe the credential a live connection already holds. Verifying is itself a use. */
+/**
+ * Probe the credential a live connection already holds. Verifying is itself a use: `conn.fetch` is
+ * the platform's, bounded and recorded against the connection.
+ *
+ * The answer names what the consent covers (`consent`). A probe a person asked for is a fresh check,
+ * so the platform records it whenever there is one, rewriting what the console reads: over the call
+ * contract the probe answers it as a write of the connection's state ({@link runFortnoxCall}).
+ */
 export async function probeFortnoxConnection(
-  host: ScopeHost,
-  connection: { tenantId: string; vertical: string; externalAccountRef?: string | null; ownerScopeId?: string | null },
-  options: FortnoxConnectorOptions,
+  conn: { secret: Readonly<Record<string, string>>; fetch: FetchLike },
+  options: FortnoxPassOptions,
 ): Promise<ConnectionProbe> {
-  const conn = await openFortnoxConnection(
-    host.admin,
-    options.fetch,
-    connection.tenantId,
-    connection.vertical,
-    options.timeoutMs ?? 15_000,
-    { externalAccountRef: connection.externalAccountRef ?? null, owner: connection.ownerScopeId ?? null },
-  );
-  // A probe a person asked for is a fresh check, so it always rewrites what the console reads.
-  return probeWith(conn, options, (consent) => recordFortnoxConsent(host.admin, conn.id, consent, true));
+  return probeWith(apiConnection(conn), options);
 }
 
 async function probeWith(
   conn: ConnectorConnection,
-  options: FortnoxConnectorOptions,
-  record?: (consent: ConnectionConsent) => Promise<void>,
+  options: FortnoxPassOptions,
 ): Promise<ConnectionProbe> {
   const api = new FortnoxApi(conn, {
     apiBase: options.apiBase,
@@ -2014,7 +2018,6 @@ async function probeWith(
       options.consentScopes ?? FORTNOX_CONSENT_SCOPES,
       new Date(options.now?.() ?? Date.now()).toISOString(),
     );
-    if (consent && record) await record(consent);
     const consentFact = consent
       ? {
           label: 'Consent',
@@ -2087,11 +2090,8 @@ async function probeWith(
  * synced", which is the question an operator asks when a figure looks stale, and it
  * answers it without spending a provider round trip.
  */
-export async function fortnoxConnectionActivity(
-  host: ScopeHost,
-  connectionId: ConnectionId,
-): Promise<ConnectionActivity> {
-  const rows = await host.admin.listConnectorState(connectionId, BINDING_PREFIX);
+export async function fortnoxConnectionActivity(state: Pick<FortnoxConnectionState, 'get' | 'list'>): Promise<ConnectionActivity> {
+  const rows = await state.list(BINDING_PREFIX);
   const entries = rows
     .filter(({ value }) => value !== null && typeof value === 'object')
     .map(({ key, value }) => {
@@ -2121,7 +2121,7 @@ export async function fortnoxConnectionActivity(
         ],
       };
     });
-  const consent = await readFortnoxConsent(host.admin, connectionId);
+  const consent = await readFortnoxConsent(state);
   return connectionActivity.parse({
     source: 'ledger',
     entries,
@@ -2142,25 +2142,10 @@ export async function fortnoxConnectionActivity(
  * identifier, not a secret — and it is the field an operator most needs to read when a
  * connection syncs the wrong company's books.
  */
-export async function fortnoxCredentialSummary(
-  host: ScopeHost,
-  connection: { tenantId: string; vertical: string; externalAccountRef?: string | null; ownerScopeId?: string | null },
-): Promise<ConnectionCredential> {
-  // #2316: this company's connection, not whichever one (tenant, vertical) would pick; and a
-  // scope's own (#3410) only when the row says so.
-  const open = await host.admin.openConnection(
-    tenantIdSchema.parse(connection.tenantId),
-    connection.vertical,
-    'fortnox',
-    connection.externalAccountRef ?? undefined,
-    connection.ownerScopeId ? scopeIdSchema.parse(connection.ownerScopeId) : undefined,
-  );
-  if (!open) {
-    throw new Error(
-      `no live 'fortnox' connection for tenant ${connection.tenantId} / vertical '${connection.vertical}'`,
-    );
-  }
-  const secret = fortnoxSecret.parse(open.secret);
+export function fortnoxCredentialSummary(storedSecret: Readonly<Record<string, unknown>>): ConnectionCredential {
+  // #2316: the platform opens this company's connection, not whichever one (tenant, vertical) would
+  // pick; and a scope's own (#3410) only when the row says so. The connector reads the credential.
+  const secret = fortnoxSecret.parse(storedSecret);
   return {
     fields: [
       { key: 'clientId', label: 'Client ID', value: secret.clientId, masked: false },
@@ -2178,67 +2163,9 @@ const maskSecret = (value: string): string =>
  * The owner a binding opens its connection as (#3410). A scope's own company lands in that scope
  * alone, whatever wrote the binding: one naming another scope's own connection reads nothing.
  */
-function ownerOf(connectionId: ConnectionId, binding: FortnoxBinding): string | null {
+function ownerOf(connectionId: string, binding: FortnoxBinding): string | null {
   if (binding.ownerScopeId && binding.ownerScopeId !== binding.scopeId) {
     throw new Error(`connection ${connectionId} is scope ${binding.ownerScopeId}'s own, and is bound to ${binding.scopeId}; nothing was read`);
   }
   return binding.ownerScopeId ?? null;
-}
-
-/**
- * Open the live Fortnox connection for a (tenant, vertical) — and, with several companies
- * connected, the one `account.externalAccountRef` names (#2316) — with health recorded.
- *
- * `account.expected` is the connection a binding names. The credential that reads and the
- * identity that writes must be the same connection, so a mismatch is refused loudly rather than
- * landing one company's books as another's connection — Planima's backstop, which here guards a
- * reachable case: a binding written before it recorded the account, once a second company exists.
- */
-async function openFortnoxConnection(
-  admin: HostAdmin,
-  fetchImpl: FetchLike,
-  tenant: string,
-  vertical: string,
-  timeoutMs: number,
-  account: { externalAccountRef?: string | null; owner?: string | null; expected?: ConnectionId } = {},
-): Promise<ConnectorConnection> {
-  const parsedTenant = tenantIdSchema.parse(tenant);
-  // `owner` opens a scope's OWN connection (#3410); without it only the tenant's is ever opened.
-  const owner = account.owner ? scopeIdSchema.parse(account.owner) : undefined;
-  const open = await admin.openConnection(parsedTenant, vertical, 'fortnox', account.externalAccountRef ?? undefined, owner);
-  if (!open) {
-    throw new Error(
-      `no live 'fortnox' connection for tenant ${tenant} / vertical '${vertical}'` +
-        (account.externalAccountRef ? ` and company ${account.externalAccountRef}` : ''),
-    );
-  }
-  if (account.expected !== undefined && open.id !== account.expected) {
-    throw new Error(
-      `binding names connection ${account.expected}, but the live 'fortnox' connection opened for tenant ` +
-        `${tenant} / vertical '${vertical}' is ${open.id} — the credential that reads and the identity ` +
-        `that writes must be the same connection. Re-bind the scope against ${account.expected}.`,
-    );
-  }
-  const bounded = deadlineFetch(fetchImpl, timeoutMs);
-  return {
-    ...open,
-    fetch: async (input, init) => {
-      // #1691: timed, so the host's per-call data point carries a duration.
-      const started = Date.now();
-      try {
-        const res = await bounded(input, init);
-        await admin.recordConnectionUse(
-          open.id,
-          settleConnectionUse('fortnox', Date.now() - started, { response: res }),
-        );
-        return res;
-      } catch (err) {
-        await admin.recordConnectionUse(
-          open.id,
-          settleConnectionUse('fortnox', Date.now() - started, { error: err }),
-        );
-        throw err;
-      }
-    },
-  };
 }

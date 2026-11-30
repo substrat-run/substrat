@@ -99,6 +99,13 @@ export interface KeyedConnectorSpec {
    * so a scope unbound or re-bound while the pass ran keeps what was written meanwhile.
    */
   readonly syncWrite?: 'put' | 'swap';
+  /**
+   * #3377 (Fortnox): the key prefix a stored connection's probe may write, answered as the call's
+   * `state` and written to the connection's state once the probe answered. Fortnox's records what the
+   * company's consent covers, which a console reads back. Absent, a probe that answers a write is
+   * refused, as is a write outside the prefix.
+   */
+  readonly probeWrites?: string;
   /** The write requests this connector dispatches, and the connection each names. */
   readonly dispatch?: {
     readonly events: readonly string[];
@@ -463,18 +470,26 @@ export function keyedInspection(spec: KeyedConnectorSpec, deps: { fetch: FetchLi
     // Handed on unparsed, as an in-process probe always was: the routes parse it.
     return response.result as ConnectionProbe;
   };
+  /** A probe's answered writes, each under the spec's `probeWrites` prefix; nothing is written if one is not. */
+  const written = (response: ConnectorCallResponse): { key: string; value: unknown }[] => {
+    if (!response.ok) return [];
+    const prefix = spec.probeWrites;
+    const outside = response.state.find((w) => prefix === undefined || !w.key.startsWith(prefix));
+    if (outside) throw new Error(`the ${spec.provider} connector's probe wrote '${outside.key}', which a probe of it may not write`);
+    return response.state;
+  };
   const openRow = (host: ScopeHost, row: KeyedConnectionRow) =>
     openKeyedConnection(host.admin, spec.provider, row.tenantId, row.vertical, { account: row.externalAccountRef, owner: row.ownerScopeId, expected: row.id });
   return {
     /** The stored connection's probe, of the credential the row is keyed on. Verifying is itself a use. */
     probe: async (host: ScopeHost, row: KeyedConnectionRow): Promise<ConnectionProbe> => {
       const open = await openRow(host, row);
-      return probeOf(
-        await spec.serve(
-          { role: 'probe', provider: spec.provider, connection: callConnection(spec.provider, open, row.externalAccountRef), state: [] },
-          { fetch: recordingFetch(host.admin, spec.provider, open.id, deps.fetch), rethrow: true },
-        ),
+      const response = await spec.serve(
+        { role: 'probe', provider: spec.provider, connection: callConnection(spec.provider, open, row.externalAccountRef), state: [] },
+        { fetch: recordingFetch(host.admin, spec.provider, open.id, deps.fetch), rethrow: true },
       );
+      for (const { key, value } of written(response)) await host.admin.putConnectorState(open.id, key, value);
+      return probeOf(response);
     },
     /** A credential not stored yet: no connection exists, so nothing is recorded. */
     probeCandidate: async (secret: Record<string, string>): Promise<ConnectionProbe> =>

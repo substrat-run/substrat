@@ -66,12 +66,11 @@ import {
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { FortnoxApi, FORTNOX_API_BASE, type FortnoxSecret } from '../src/api.js';
 import {
-  bindFortnoxScope,
-  listFortnoxBindings,
-  syncFortnoxSupplierInvoices,
   type FortnoxInvoiceWriteback,
   type FortnoxInvoiceWritebackReceipt,
 } from '../src/index.js';
+// The platform's doors, built on this host as the control plane builds them (#3377).
+import { bindFortnoxScope, listFortnoxBindings, syncFortnoxSupplierInvoices } from '../test/on-host.js';
 import { loadDevSecrets, providerEnv } from './dev-secrets.mjs';
 import { requireSandbox } from './sandbox-guard.mjs';
 

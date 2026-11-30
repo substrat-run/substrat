@@ -1,6 +1,6 @@
-import { connectionConsent, instant, type ConnectionConsent, type ConnectionId } from '@substrat-run/contracts';
-import type { HostAdmin } from '@substrat-run/kernel';
+import { connectionConsent, instant, type ConnectionConsent } from '@substrat-run/contracts';
 import type { FortnoxApi } from './api.js';
+import type { FortnoxConnectionState } from './connection.js';
 
 /**
  * What the company's consent covers, apart from whether the credential works (#2422).
@@ -82,21 +82,33 @@ export async function fortnoxConsentOf(
  * `always` rewrites it anyway: a probe a person asked for is a fresh check.
  */
 export async function recordFortnoxConsent(
-  admin: HostAdmin,
-  connectionId: ConnectionId,
+  state: Pick<FortnoxConnectionState, 'get' | 'put'>,
   consent: ConnectionConsent,
   always = false,
 ): Promise<void> {
   if (!always) {
-    const held = await readFortnoxConsent(admin, connectionId);
+    const held = await readFortnoxConsent(state);
     if (held && same(held.granted, consent.granted) && same(held.missing, consent.missing)) return;
   }
-  await admin.putConnectorState(connectionId, CONSENT_KEY, consent);
+  const write = fortnoxConsentWrite(consent);
+  await state.put(write.key, write.value);
 }
 
+/**
+ * The consent as one write of the connection's state, for a probe over the call contract (#3377):
+ * the probe answers it as its `state`, and the platform writes it, as `recordFortnoxConsent(…, true)`
+ * did when the probe held the connection's state itself.
+ */
+export function fortnoxConsentWrite(consent: ConnectionConsent): { key: string; value: ConnectionConsent } {
+  return { key: CONSENT_KEY, value: consent };
+}
+
+/** The prefix every key a probe of this connector writes is under. */
+export const FORTNOX_PROBE_WRITES = CONSENT_KEY;
+
 /** The consent last recorded for a connection, or `null` when none was (or it does not parse). */
-export async function readFortnoxConsent(admin: HostAdmin, connectionId: ConnectionId): Promise<ConnectionConsent | null> {
-  const parsed = connectionConsent.safeParse(await admin.getConnectorState(connectionId, CONSENT_KEY));
+export async function readFortnoxConsent(state: Pick<FortnoxConnectionState, 'get'>): Promise<ConnectionConsent | null> {
+  const parsed = connectionConsent.safeParse(await state.get(CONSENT_KEY));
   return parsed.success ? parsed.data : null;
 }
 
