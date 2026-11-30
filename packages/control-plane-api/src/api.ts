@@ -200,11 +200,12 @@ import type {
   TenantExport,
   TenantId,
 } from '@substrat-run/contracts';
+import { defineEnvironmentBody, type AppEnvironmentView } from '@substrat-run/contracts';
 import { upstreamHandleIn, upstreamReferenceOf, withUpstreamReference } from '@substrat-run/contracts';
 import { mailInAddressAct, mailInStanding, type MailInAddress, type MailInAddressAct, type MailInStanding } from '@substrat-run/contracts';
 import { ENGINE_ENTITLEMENT_KEYS, bareSlug, declarableEntitlementKey, entitlementNamespaceRefusal, grantableEntitlements } from '@substrat-run/contracts';
 import type { CopyRestoreFence, CrossVerticalOptions, HostAdmin, LoadMarker, MailSender, OpsFailureInput, ProvisionScopeInput, RoleState, ScopeHost } from '@substrat-run/kernel';
-import { DIRECTORY_LAKE_DATASET_NAMES, type DirectoryLakeSink } from '@substrat-run/kernel';
+import { DIRECTORY_LAKE_DATASET_NAMES, previewScopeSlug, type DirectoryLakeSink } from '@substrat-run/kernel';
 import { SCOPE_COPY_LEASE_MS, copyRestoreFence, publishedMigrationDigest, replayStoreErasures, storesFencedRefusal, type StoreErasureReplay } from '@substrat-run/kernel';
 import { attributeFailure } from './failure-attribution.js';
 import { auditedChange, withAuditedOutcomes, type AuditedChange } from './audited-change.js';
@@ -13136,7 +13137,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
    *  `/` in it fails `provisionScope`'s parse (#498). Slugs are unique per tenant, and the
    *  label is unique within a tenant, so dropping the prefix stays collision-free. Both
    *  create (provision + reuse-match) and delete (reap-match) run through here, so they agree. */
-  const previewSlug = (slug: string, tag: string): string => `${slug.split('/').at(-1)}--${tag}`;
+  const previewSlug = previewScopeSlug; // the kernel's one rule, which an environment finds its preview by too (D-83)
 
   /** How long a `provisioning` preview row is presumed to belong to a create still running
    *  (#1920). A create lives only as long as the request that carries it, and the CLI's
@@ -14215,6 +14216,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   // admits a pending version onto a preview scope for exactly this reason (issue #509 ask (d)).
   // A builder is still confined to a vertical it OWNS, and a first-party vertical (no owner
   // tenant) has no scope of its own to fork.
+  /** D-83: whether `tag` names one of the app's environments, whose preview stays pinned and is not reaped. */
+  const isEnvironment = async (c: Context<{ Variables: Vars }>, tenantId: TenantId, slug: string, tag: string): Promise<boolean> =>
+    (await c.var.admin.listEnvironments(c.get('actor'), tenantId, slug)).some((e) => !e.production && e.name === tag);
+
   const previewVertical = async (
     c: Context<{ Variables: Vars }>,
   ): Promise<{ tenantId: TenantId; slug: string } | { refused: ErrorCode; error: string }> => {
@@ -14370,10 +14375,19 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       if ('refused' in picked) return refuse(c, picked.refused, picked.error, picked.carried);
       source = picked.source;
     }
+    // D-83 (#3530 step 3): a preview an environment is named over stays pinned. No `ttlHours` keeps
+    // it so, rather than the 72h default; an expiry is refused, since it would reap the environment.
+    let ttlHours = body.ttlHours;
+    if (await isEnvironment(c, tenantId, slug, body.tag)) {
+      if (typeof ttlHours === 'number') {
+        return refuse(c, 'conflict', `preview '${body.tag}' is the environment '${body.tag}', which stays pinned: create it with no --ttl, or take the name off first (substrat environment rm ${body.tag})`);
+      }
+      ttlHours = null;
+    }
     try {
       const denied = await createRefusal(c, tenantId, slug, body.tag, source);
       if (denied) return refuse(c, 'forbidden', denied);
-      const out = await orchestratedPreview(c, tenantId, slug, source, body);
+      const out = await orchestratedPreview(c, tenantId, slug, source, { ...body, ttlHours });
       // #2450 step 2: the copy runs on; the same call, repeated, finishes the preview.
       if ('copying' in out) {
         c.header('Retry-After', String(out.retryAfter));
@@ -14488,6 +14502,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // Idempotent: an already-reaped (or never-created) preview is a no-op success, so a
     // PR-close job never fails because the preview was already gone.
     if (!preview) return c.json({ deleted: null, note: `no preview '${tag}' for '${slug}'` });
+    // D-83: an environment is never a name over nothing, so its preview is not reaped from under it.
+    if (await isEnvironment(c, tenantId, slug, tag)) {
+      return refuse(c, 'conflict', `preview '${tag}' is the environment '${tag}': take the name off first (substrat environment rm ${tag}), then delete the preview`);
+    }
     try {
       // #2450: a copy still running holds a live lease, which the reap waits on; stop it first.
       await cancelPreviewJobs(c, preview);
@@ -14500,6 +14518,42 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       if (e instanceof ControlPlaneError) return relayRefusal(c, e);
       throw e;
     }
+  });
+
+  // -- an app's environments (D-83, #3530 step 3) ------------------------------
+  // Production is what runs, and every app has it; a named environment is a name over the app's
+  // tagged, pinned preview. The owner's, as the preview routes are: an installer of a listed app is
+  // never answered here. A call that names no environment means production, so nothing above moves.
+
+  app.get('/verticals/:slug/environments', async (c) => {
+    const gate = await previewVertical(c);
+    if ('error' in gate) return refuse(c, gate.refused, gate.error);
+    const { tenantId, slug } = gate;
+    const actor = c.get('actor');
+    const out: AppEnvironmentView[] = [];
+    for (const env of await c.var.admin.listEnvironments(actor, tenantId, slug)) {
+      const scope = env.production ? undefined : env.scopeIds[0];
+      const record = scope ? await c.var.admin.getScopeRecord(actor, tenantId, scope) : undefined;
+      const hostname = scope ? (await c.var.admin.listHostnames(actor, { scopeId: scope }))[0]?.hostname ?? null : null;
+      out.push({ ...env, versionId: record?.verticalVersionId ?? null, hostname, url: hostname ? `https://${hostname}` : null });
+    }
+    return c.json(out);
+  });
+
+  app.post('/verticals/:slug/environments', async (c) => {
+    const gate = await previewVertical(c);
+    if ('error' in gate) return refuse(c, gate.refused, gate.error);
+    const parsed = defineEnvironmentBody.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return refuse(c, 'validation_failed', parsed.error.issues[0]?.message ?? 'invalid body');
+    const out = await c.var.admin.defineEnvironment(c.get('actor'), { tenantId: gate.tenantId, vertical: gate.slug, name: parsed.data.name });
+    return c.json(out, out.created ? 201 : 200);
+  });
+
+  app.delete('/verticals/:slug/environments/:name', async (c) => {
+    const gate = await previewVertical(c);
+    if ('error' in gate) return refuse(c, gate.refused, gate.error);
+    const name = c.req.param('name');
+    return c.json(await c.var.admin.removeEnvironment(c.get('actor'), { tenantId: gate.tenantId, vertical: gate.slug, name }));
   });
 
   // -- roles, read only (§4.5 console item 4) --------------------------------

@@ -1,0 +1,97 @@
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
+import { ulid } from '@substrat-run/kernel';
+import { platformActorId, scopeId, tenantId, type AppEnvironmentView, type ScopeDumpTable } from '@substrat-run/contracts';
+import { createControlPlaneApi, DEV_ACTOR_HEADER, UNSAFE_devPlatformActorAuth, type VerticalClient } from '../src/index.js';
+
+/**
+ * An app's environments over the control plane's API (D-83, #3530 step 3): production is listed
+ * first with no step by anyone, a pinned preview is named one, and the preview routes keep an
+ * environment's preview pinned and refuse to reap it from under its name.
+ */
+describe('an app\'s environments over the API (D-83)', () => {
+  const staff = platformActorId.parse(ulid());
+  const headers = { [DEV_ACTOR_HEADER]: staff, 'content-type': 'application/json' };
+  const t = tenantId.parse(ulid());
+  const prod = scopeId.parse(ulid());
+  const staging = scopeId.parse(ulid());
+  let dir: string;
+  let host: SqliteScopeHost;
+  let app: ReturnType<typeof createControlPlaneApi>;
+  let versionId: string;
+
+  const fakeVertical = {
+    exportScope: async (): Promise<ScopeDumpTable[]> => [],
+    restoreScope: async (_t: string, _s: string, tables: ScopeDumpTable[]) => ({ tables: tables.length }),
+    deleteScope: async () => undefined,
+  } as unknown as VerticalClient;
+
+  const call = (path: string, init: RequestInit = {}) => app.request(path, { headers, ...init });
+  const environments = async () => (await (await call('/verticals/desk/environments')).json()) as AppEnvironmentView[];
+
+  beforeAll(async () => {
+    dir = mkdtempSync(join(tmpdir(), 'cp-environments-'));
+    host = new SqliteScopeHost({ dir });
+    app = createControlPlaneApi({
+      host,
+      authenticate: UNSAFE_devPlatformActorAuth(),
+      verticals: { desk: fakeVertical },
+      platformBaseDomains: ['global.substrat.run'],
+    });
+    await host.admin.createTenant(staff, { id: t, slug: 'acme', name: 'acme' });
+    await host.admin.registerVertical(staff, { slug: 'desk', name: 'desk', source: 'cli', ownerTenant: t });
+    versionId = ulid();
+    await host.admin.publishVersion(staff, {
+      id: versionId, verticalSlug: 'desk', version: '1.0.0',
+      manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g', deploymentRef: null,
+    });
+    await host.admin.admitVersion(staff, versionId);
+    // The install, provisioned as it is today, and a pinned preview tagged `staging` beside it.
+    await host.provisionScope(staff, { tenantId: t, scopeId: prod, vertical: 'desk' });
+    await host.admin.activateScope(staff, t, prod);
+    await host.provisionScope(staff, { tenantId: t, scopeId: staging, vertical: 'desk', kind: 'preview', slug: 'desk--staging' });
+    await host.admin.activateScope(staff, t, staging);
+    await host.admin.bindScopeVersion(staff, t, staging, versionId);
+    await host.admin.bindHostname(staff, {
+      hostname: 'desk-acme--staging.global.substrat.run', tenantId: t, scopeId: staging, surface: 'app', region: null, canonical: true,
+    });
+  });
+
+  afterAll(async () => {
+    await host.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('lists production alone for an app that runs today, names a pinned preview, and refuses production', async () => {
+    expect((await environments()).map((e) => [e.name, e.production, e.scopeIds])).toEqual([['prod', true, [prod]]]);
+
+    const define = (name: string) => call('/verticals/desk/environments', { method: 'POST', body: JSON.stringify({ name }) });
+    expect((await define('staging')).status).toBe(201);
+    expect((await define('staging')).status).toBe(200);
+    expect((await define('prod')).status).toBe(400);
+    expect((await define('nothing')).status).toBe(404);
+
+    const [first, second] = await environments();
+    expect(first).toMatchObject({ name: 'prod', versionId: null, hostname: null });
+    expect(second).toMatchObject({
+      name: 'staging', production: false, scopeIds: [staging], versionId,
+      hostname: 'desk-acme--staging.global.substrat.run', url: 'https://desk-acme--staging.global.substrat.run',
+    });
+  });
+
+  it('keeps an environment\'s preview pinned and unreaped until the name is taken off', async () => {
+    const withTtl = await call('/verticals/desk/previews', {
+      method: 'POST', body: JSON.stringify({ tag: 'staging', versionId, empty: true, ttlHours: 24 }),
+    });
+    expect(withTtl.status).toBe(409);
+    expect((await call('/verticals/desk/previews/staging', { method: 'DELETE' })).status).toBe(409);
+    expect((await host.admin.getScopeRecord(staff, t, staging))?.expiresAt).toBeNull();
+
+    expect(await (await call('/verticals/desk/environments/staging', { method: 'DELETE' })).json()).toEqual({ removed: true });
+    expect((await environments()).map((e) => e.name)).toEqual(['prod']);
+    expect(await (await call('/verticals/desk/previews/staging', { method: 'DELETE' })).json()).toMatchObject({ deleted: staging });
+  });
+});

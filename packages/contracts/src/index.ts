@@ -138,6 +138,7 @@ export * from './preview-client.js';
 export * from './machine-client.js';
 export * from './managed-client.js';
 export * from './seeded-preview.js';
+export * from './environments.js';
 export * from './client-redirects.js';
 export * from './source-build.js';
 export * from './changes.js';

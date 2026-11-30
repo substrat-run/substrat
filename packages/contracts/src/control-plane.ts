@@ -305,6 +305,10 @@ export const adminAction = z.enum([
   // on, each by name. Never a key or a binding's value; each script it changed also writes its own
   // `recordWireAuth` row.
   'walkWireAuth',
+  // D-83 (#3530 step 3) — an app's tagged, pinned preview named one of its environments, or the name
+  // taken off it. Names the app and the preview's scope; never the environment's name, which a person typed.
+  'defineEnvironment',
+  'removeEnvironment',
   // Historic, never written: the same three actions as #2300 wrote them, before K-53 renamed a
   // store's code its driver. Kept so a log that already holds one still reads.
   ...HISTORIC_ADMIN_ACTIONS,
@@ -997,7 +1001,7 @@ export const ACCESS_LOG_METHODS = [
   'getTenant', 'getVersion', 'importState', 'invocationEvents', 'lakeDirectory', 'lakeEvents',
   'lifecycleFlow', 'listBlobStores', 'listCapabilities', 'listChannelHistory', 'listChannels',
   'listConnectLinks', 'listConnectionGrants', 'listConnections', 'listCostDays',
-  'listCostRollupDays', 'listDenials', 'listEntitlements', 'listFindingRules', 'listFindings',
+  'listCostRollupDays', 'listDenials', 'listEntitlements', 'listEnvironments', 'listFindingRules', 'listFindings',
   'listHostnames', 'listIdentityLinks', 'listIdentityMemberships', 'listIdentityTenants',
   'listImpersonations', 'listIssues', 'listMarkup', 'listMembers', 'listMeterDayTakes',
   'listMeterDays', 'listModelUsage', 'listOpsFailures', 'listOrgs', 'listRefusals',

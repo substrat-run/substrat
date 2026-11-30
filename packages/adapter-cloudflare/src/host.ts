@@ -312,6 +312,8 @@ import {
   verticalResolution,
   peerInstanceResolution,
   peerBinding as peerBindingSchema,
+  appEnvironment as appEnvironmentSchema,
+  type AppEnvironment,
   verticalSlug,
   entityObjectRef,
   type Coverage,
@@ -1043,6 +1045,13 @@ interface ControlPlaneStub {
     { ok: true; changed: boolean; previous: string | null } |
     { ok: false; code: 'not_found'; message: string }
   >;
+  /** D-83 (#3530 step 3): an app's environments, production first. */
+  listEnvironments(tenantId: string, vertical: string): Promise<AppEnvironment[]>;
+  /** Called through `reply`, so a refusal keeps its code. */
+  defineEnvironmentAndAudit(
+    input: { tenantId: string; vertical: string; name: string }, by: string, audit: AdminEntry,
+  ): Promise<{ environment: AppEnvironment; created: boolean }>;
+  removeEnvironmentAndAudit(input: { tenantId: string; vertical: string; name: string }, audit: AdminEntry): Promise<{ removed: boolean }>;
   /** #2526: the guard, the demotion, the bind and its row, one unit; called through `reply`. */
   bindHostnameInDirectory(h: {
     hostname: string; tenantId: string; scopeId: string;
@@ -9218,6 +9227,23 @@ export class CloudflareScopeHost implements ScopeHost {
         const answer = await this.cp.setPeerBinding(tenantId, callerScopeId, verticalSlug.parse(vertical), targetScopeId);
         if (!answer.ok) throw substratError(answer.code, answer.message);
         return { changed: answer.changed, previous: answer.previous as ScopeId | null };
+      },
+      // D-83 (#3530 step 3): an app's environments. The rule is the kernel's (`app-environments.ts`).
+      listEnvironments: async (actor: PlatformActorId, tenantId: TenantId, vertical: string) => {
+        const rows = await this.cp.listEnvironments(tenantId, verticalSlug.parse(vertical));
+        await this.recordAccess(actor, 'listEnvironments', { tenantId }, { vertical }, rows.length);
+        return rows.map((r) => appEnvironmentSchema.parse(r));
+      },
+      defineEnvironment: async (actor: PlatformActorId, input: { tenantId: TenantId; vertical: string; name: string }) => {
+        const vertical = verticalSlug.parse(input.vertical);
+        const out = await this.directory('defineEnvironmentAndAudit', { ...input, vertical }, actor,
+          this.adminEntry(actor, 'defineEnvironment', { tenantId: input.tenantId, vertical }, null, null));
+        return { environment: appEnvironmentSchema.parse(out.environment), created: out.created };
+      },
+      removeEnvironment: async (actor: PlatformActorId, input: { tenantId: TenantId; vertical: string; name: string }) => {
+        const vertical = verticalSlug.parse(input.vertical);
+        return this.directory('removeEnvironmentAndAudit', { ...input, vertical },
+          this.adminEntry(actor, 'removeEnvironment', { tenantId: input.tenantId, vertical }, null, null));
       },
       resolveHostname: async (raw: string) =>
         // The router's per-request read. No actor, not logged — the same machine-path

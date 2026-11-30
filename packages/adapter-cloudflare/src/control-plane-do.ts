@@ -134,6 +134,10 @@ import {
   connectionsLiveIndexHasOwner,
   PEER_SWITCHES_DDL,
   PEER_BINDINGS_DDL,
+  APP_ENVIRONMENTS_DDL,
+  defineEnvironmentIn,
+  environmentsOf,
+  removeEnvironmentIn,
   SWITCH_OWED_DDL,
   clearSwitchOwed,
   markSwitchOwed,
@@ -326,6 +330,7 @@ import type {
   VerticalOwnerPeriod,
   Tenant,
   TenantId,
+  AppEnvironment,
   TenantStatus,
   PeerInstanceResolution,
   VerticalResolution,
@@ -1050,6 +1055,8 @@ const DIRECTORY_DDL = `
   );
   CREATE INDEX IF NOT EXISTS scope_script_copies_state ON scope_script_copies (state, scope_id);
   ${PEER_BINDINGS_DDL}
+  -- D-83 (#3530 step 3): an app's named environments, each over its tagged, pinned preview.
+  ${APP_ENVIRONMENTS_DDL}
   CREATE TABLE IF NOT EXISTS hostnames (
     hostname      TEXT PRIMARY KEY,
     tenant_id     TEXT NOT NULL,
@@ -1797,6 +1804,9 @@ export const REPLIED_METHODS = [
   'writeImpersonationAndAudit',
   'endImpersonationAndAudit',
   'setIssueStatusAndAudit',
+  // D-83 (#3530 step 3): an environment named or unnamed, with its admin row in the same transaction.
+  'defineEnvironmentAndAudit',
+  'removeEnvironmentAndAudit',
 ] as const;
 export type RepliedMethod = (typeof REPLIED_METHODS)[number];
 
@@ -3355,6 +3365,7 @@ export class ControlPlaneDO extends DurableObject {
         '_substrat_membership_fences', // #1184: the latest removal, per principal
         '_substrat_peer_switches', // #2029: the peer switch's record, per scope
         'peer_bindings', // #1720: a tenant's explicit caller-to-target choices
+        'app_environments', // D-83: the names over the tenant's pinned previews
         '_substrat_switch_owed', // #2045: subjects owed a re-assert, per scope
         '_substrat_findings', // #1748: the tenant's findings
         '_substrat_finding_rules', // #1748: the tenant's suppress rules
@@ -4432,6 +4443,39 @@ export class ControlPlaneDO extends DurableObject {
       'SELECT vertical, target_scope_id, invalidated FROM peer_bindings WHERE tenant_id = ? AND caller_scope_id = ? ORDER BY vertical',
       tenantId, callerScopeId,
     ).toArray() as { vertical: string; target_scope_id: string; invalidated: number }[];
+  }
+
+  /** D-83 (#3530 step 3): the app's environments in the tenant, production first (kernel `environmentsOf`). */
+  listEnvironments(tenantId: TenantId, vertical: string): AppEnvironment[] {
+    return environmentsOf(this.kernelSql, tenantId, vertical);
+  }
+
+  /**
+   * Name the app's preview tagged `name` an environment: read, decided and written in one
+   * transaction with its admin row, which names the preview's scope and never the name. A name that
+   * is already one writes nothing and no row.
+   */
+  defineEnvironmentAndAudit(
+    input: { tenantId: TenantId; vertical: string; name: string },
+    by: string,
+    audit: AdminEntryInput,
+  ): { environment: AppEnvironment; created: boolean } {
+    let out: { environment: AppEnvironment; created: boolean; scopeId: string } | undefined;
+    this.writeAndAudit(() => {
+      out = defineEnvironmentIn(this.kernelSql, input, { at: new Date().toISOString(), by });
+      return out.created;
+    }, () => ({ ...audit, scopeId: out!.scopeId, after: { vertical: input.vertical, scopeId: out!.scopeId } }));
+    return { environment: out!.environment, created: out!.created };
+  }
+
+  /** Take an environment's name off its preview, with its admin row; the preview stays. */
+  removeEnvironmentAndAudit(input: { tenantId: TenantId; vertical: string; name: string }, audit: AdminEntryInput): { removed: boolean } {
+    let out: { removed: boolean; scopeId: string | null } | undefined;
+    this.writeAndAudit(() => {
+      out = removeEnvironmentIn(this.kernelSql, input);
+      return out.removed;
+    }, () => ({ ...audit, scopeId: out!.scopeId, before: { vertical: input.vertical, scopeId: out!.scopeId } }));
+    return { removed: out!.removed };
   }
 
   /** Directory write and endpoint checks share this DO's serialized unit. */
