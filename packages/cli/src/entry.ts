@@ -46,6 +46,8 @@ export interface EntryDeclaration {
   door?: string;
   /** A module exporting `configureHost(host)`, called on every host the entry builds (#3524). */
   host?: string;
+  /** The key the vertical's service accounts are recorded under, roles from `SERVICE_ROLES` (#3524). */
+  services?: string;
 }
 
 interface Pkg {
@@ -260,6 +262,23 @@ export async function emitEntry(dirArg: string, opts: { readonly check?: boolean
   const door = await ownModule('door', 'door options', 'DOOR', 'object');
   const host = await ownModule('host', 'host configuration', 'configureHost', 'function');
 
+  // The vertical's service accounts (#3524): one per role the provision module exports as
+  // SERVICE_ROLES, each a role it defines, recorded under the declared key.
+  if (decl.services !== undefined) {
+    if (typeof decl.services !== 'string' || !decl.services.trim()) {
+      throw new CannotRun('substrat.entry.services is the key the service accounts are recorded under; name one');
+    }
+    const services = provision.SERVICE_ROLES;
+    if (!Array.isArray(services) || services.length === 0 || !services.every((r) => typeof r === 'string')) {
+      throw new CannotRun(`substrat.entry.services needs ${s.permissions} to export SERVICE_ROLES, a non-empty list of role keys`);
+    }
+    const unknown = (services as string[]).filter((r) => !roles.includes(r));
+    if (unknown.length) throw new CannotRun(`SERVICE_ROLES names ${unknown.join(', ')}, which no role in ${s.permissions} defines`);
+    if ((services as string[]).includes(decl.ownerRole!)) {
+      throw new CannotRun(`SERVICE_ROLES names the owner's role '${decl.ownerRole}'; a service account is never a person`);
+    }
+  }
+
   let content: string;
   try {
     content = renderEntry({
@@ -276,6 +295,7 @@ export async function emitEntry(dirArg: string, opts: { readonly check?: boolean
       ...(routes !== undefined ? { routes } : {}),
       ...(door !== undefined ? { door } : {}),
       ...(host !== undefined ? { host } : {}),
+      ...(decl.services !== undefined ? { services: decl.services } : {}),
     });
   } catch (err) {
     const isEmitError =
@@ -292,6 +312,7 @@ export async function emitEntry(dirArg: string, opts: { readonly check?: boolean
     ['routes', routes, "mounts a vertical's own routes"],
     ['door', door, "applies a vertical's own door options"],
     ['host', host, "configures the host a vertical declares"],
+    ['services', decl.services, "mints a vertical's service accounts"],
   ] as const) {
     if (spec !== undefined && !content.includes(q(spec)) && !content.includes(`'${spec}'`)) {
       throw new CannotRun(

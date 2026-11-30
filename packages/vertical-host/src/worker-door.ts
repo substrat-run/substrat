@@ -67,12 +67,17 @@ import {
   scopeId,
   substratError,
   type BecomeLinkState,
+  type BoundedBecomeMint,
+  type BoundedBecomeRevoke,
+  type BoundedUnbind,
   type CapabilityExchange,
   type CapabilityExchangeOptions,
   type CapabilityId,
+  type Coverage,
   type EntityRef,
   type EnvVarSpec,
   type PermissionKey,
+  type PrincipalBecomeCapabilityInput,
   type PrincipalId,
   type ScopeId,
   type TenantId,
@@ -82,6 +87,8 @@ import {
   personaPrincipal,
   samePeerVertical,
   seatWorldWith,
+  ulid,
+  type LiveReadSurface,
   type ScopeAttachments,
   type ScopeHost,
   type ScopeStub,
@@ -109,6 +116,7 @@ import {
   membersHook,
   mountInviteRoutes,
   mountMemberInvites,
+  mountUnbindRoute,
   type MemberInvitation,
   type MemberInviteHost,
   type MemberInvites,
@@ -138,7 +146,7 @@ export interface WorkerDoorDeps<E extends object> {
   directory: (env: E, node: DoorNode) => IdentityStub;
   /** The routed (tenant, scope), from the router's assertion. */
   nodeFor: (req: Request, env: E) => DoorNode;
-  hostFor: (env: E) => Pick<ScopeHost, 'getScope'> & OwnerClaimMintHost & ReturnType<OwnerClaimRouteDeps<E, DoorNode>['host']> & SelfShapeHost & DoorInviteHost & PersonaSeatHost & PeopleSeatHost & InviteLinkHost & Partial<Pick<ScopeHost, 'attachments'>> & Pick<ScopeHost, 'openDownloadLink'>;
+  hostFor: (env: E) => Pick<ScopeHost, 'getScope'> & OwnerClaimMintHost & ReturnType<OwnerClaimRouteDeps<E, DoorNode>['host']> & SelfShapeHost & DoorInviteHost & PersonaSeatHost & PeopleSeatHost & InviteLinkHost & UnbindHost & { readonly liveReads?: LiveReadSurface<Request, Response> } & Partial<Pick<ScopeHost, 'attachments'>> & Pick<ScopeHost, 'openDownloadLink'>;
   /** The vertical's declared settings, resolved per scope with the delivered values. */
   envSpec: EnvVarSpec[];
   /**
@@ -232,6 +240,99 @@ export interface WorkerDoorDeps<E extends object> {
    * can call another app as the signed-in person. Sign-in then also asks for `offline_access`.
    */
   refreshTokens?: true;
+  /**
+   * The vertical's service accounts (#3524): principals it acts as where nobody is signed in, such
+   * as a support desk's chat widget, its assistant and its mail relay. Each holds the one role its
+   * name says and no other, so a public door can do only what that role allows.
+   *
+   * The door mints them at provision, once each and idempotently: a role missing from the record
+   * is minted, written down in the tenant's identity directory under `record`, and only then given
+   * its role, so a failure in between leaves a recorded principal the next reconcile grants rather
+   * than an orphan holding a key. `service(c, role)` is a stub acting as one, and
+   * `servicePrincipals` is what the host is told, so a reconcile does not count them as people.
+   * A role added later reaches every scope on its next reconcile.
+   */
+  services?: DoorServices;
+  /** What the owner-claim route says and does beyond seating the owner (#3524). */
+  ownerClaim?: DoorOwnerClaim;
+  /**
+   * `false` turns off admission by verified address (K-61 phase 3): a person bound to nobody here
+   * is let in only through the owner seat or an accepted link, never by an open invite naming their
+   * address. For a vertical whose own invite flow acts on the accept, as ticket0's records a staff
+   * profile and binds a customer to their contact: admitted by address first, the invitee's accept
+   * would find the invite already spent. A seat a manager reserved for the address is still claimed.
+   */
+  admitByAddress?: false;
+  /**
+   * Mount vertical-auth's unbind route (#1686) over this door, for a vertical that binds a person
+   * to a record through an invite: `POST /api/bindings/:entityType/:entityId/unbind`, for any
+   * signed-in caller, bounded by the scope (`unbindEntityHolderBounded`).
+   */
+  unbind?: true;
+}
+
+/** A vertical's service accounts (#3524): the roles, and where their principals are recorded. */
+export interface DoorServices {
+  /** One principal per role, each holding that role alone. Roles of the provision module's `ROLES`. */
+  roles: readonly string[];
+  /**
+   * The key in the scope's configuration, in the tenant's identity directory, the principals are
+   * recorded under as a JSON object of role → principal. Fixed for the life of the vertical: a new
+   * key would mint a second set and leave the first holding its keys.
+   */
+  record: string;
+}
+
+/** The owner-claim route's options of a vertical's own (#3524). */
+export interface DoorOwnerClaim {
+  /** What the claimed thing is called in the signed-out refusal ("sign in before claiming this desk"). */
+  noun?: string;
+  /**
+   * Run once the owner is seated, as the owner, before the answer: a support desk puts its first
+   * colleague in its directory. A throw is answered; the seat is already bound by then.
+   */
+  onClaimed?: (scope: ScopeStub, who: { node: DoorNode; principal: PrincipalId; subject: AuthSubject }) => Promise<void>;
+}
+
+/** The host verb the unbind route needs (#1686). `CloudflareScopeHost` has it; optional for a worker naming no `unbind`. */
+export interface UnbindHost {
+  unbindEntityHolderBounded?(tenantId: TenantId, scopeId: ScopeId, caller: PrincipalId, entity: EntityRef): Promise<BoundedUnbind>;
+}
+
+/** The signed-in caller, as the door resolved them (#3524). */
+export interface DoorCaller {
+  node: DoorNode;
+  principal: PrincipalId;
+  subject: AuthSubject;
+  /** When the credential that proved them expires, where the provider says. */
+  expiresAt?: string;
+}
+
+/**
+ * A vertical's own invite flow, over this door's scope (#3524): the tenant's invite rows and the
+ * host's verbs an invite runs. Each verb that confers or withdraws authority is bounded by the
+ * `caller` it names, as the door's own invite links are; `revokeScopeRole` is the undo of a grant
+ * the same request made and could not record.
+ */
+export interface DoorInviteDesk {
+  node: DoorNode;
+  directory: Pick<
+    IdentityStub,
+    | 'listInvites'
+    | 'legacyInviteCount'
+    | 'createInvite'
+    | 'inviteLink'
+    | 'revokeInvite'
+    | 'inviteMatches'
+    | 'claimInviteByCapability'
+    | 'claimInvite'
+  >;
+  assignScopeRoleBounded(caller: PrincipalId, assignee: PrincipalId, roleKey: string): Promise<Coverage>;
+  revokeScopeRole(principal: PrincipalId, roleKey: string): Promise<unknown>;
+  mintBecomeCapabilityBounded(caller: PrincipalId, input: PrincipalBecomeCapabilityInput): Promise<BoundedBecomeMint>;
+  revokeBecomeCapability(caller: PrincipalId, capabilityId: CapabilityId): Promise<BoundedBecomeRevoke>;
+  /** A link's secret exchanged in this scope, `become` only. */
+  exchangeCapability(secret: string): Promise<CapabilityExchange | null>;
 }
 
 /** What a vertical names to hand out invite links through the door (#1150, #1686). */
@@ -380,6 +481,34 @@ export interface WorkerDoor<E extends object> {
     input?: unknown,
     options?: { scope?: readonly string[]; idempotencyKey?: string },
   ): Promise<O>;
+  /**
+   * The signed-in caller bound in this scope, or null for nobody (#3524): who `scope(c)` acts as,
+   * without opening a scope. For a route that needs the principal itself, a live feed's subscriber
+   * say, and asks no operation.
+   */
+  caller(c: Context<{ Bindings: E }>): Promise<DoorCaller | null>;
+  /**
+   * Who the issuer says is signed in, bound here or not, or null (#3524). Resolves nobody to a
+   * principal and seats nothing: for accepting an invite, which is how a person comes to be bound.
+   */
+  subject(c: Context<{ Bindings: E }>): Promise<AuthSubject | null>;
+  /**
+   * One of the vertical's service accounts on the routed scope (`services`): its principal and a
+   * stub acting as it, or null before the scope's provision minted it (#3524). For a public door
+   * nobody signed in to.
+   */
+  service(c: Context<{ Bindings: E }>, role: string, options?: ScopeStubOptions): Promise<{ principal: PrincipalId; scope: ScopeStub } | null>;
+  /** The service accounts recorded for a scope, role → principal, or null before its provision minted any. */
+  services(env: E, node: DoorNode): Promise<Readonly<Record<string, PrincipalId>> | null>;
+  /** Every service account recorded for a scope: what the host is told (`servicePrincipals`). */
+  servicePrincipals(env: E, node: DoorNode): Promise<PrincipalId[]>;
+  /**
+   * The host's live-read surface, or undefined on a host without one (#3524). Subscribe as
+   * `caller(c)` or as a `service` principal, never as anyone a request names.
+   */
+  liveReads(env: E): LiveReadSurface<Request, Response> | undefined;
+  /** The routed scope's invite rows and the host's invite verbs, for a vertical's own invite flow (#3524). */
+  inviteDesk(c: Context<{ Bindings: E }>): Promise<DoorInviteDesk>;
   /** Spread into `mountPlatformSurface`, so what the platform delivers lands in the directory. */
   platform: DoorHooks<E> &
     Required<Pick<PlatformSurfaceDeps<E>, 'peerClient'>> &
@@ -545,7 +674,11 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
       return { node, subject, principal, identity: instance.identity, instance, place };
     }
     let principal = subject ? await directory.resolvePrincipal(node.scopeId, subject.sub) : null;
-    if (subject && !principal) principal = await admit(env, node, directory, subject);
+    if (subject && !principal) {
+      principal = deps.admitByAddress === false
+        ? await directory.claimOwnerByAddress(node.scopeId, subject.sub, verifiedEmailOf(subject))
+        : await admit(env, node, directory, subject);
+    }
     return { node, subject, principal, identity: instance.identity, instance, place };
   };
 
@@ -689,6 +822,49 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
     },
   });
 
+  /**
+   * The service accounts recorded for a scope (`services`), role → principal, or null when none are.
+   * A record that is not an object of principals is read as none, as a scope not yet provisioned is:
+   * the next reconcile mints what is missing.
+   */
+  const servicesOf = async (env: E, node: DoorNode): Promise<Record<string, PrincipalId> | null> => {
+    if (!deps.services) return null;
+    const raw = (await deps.directory(env, node).getScopeConfig(node.scopeId))[deps.services.record];
+    if (!raw) return null;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      return null;
+    }
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return null;
+    const out: Record<string, PrincipalId> = {};
+    for (const [role, value] of Object.entries(parsed)) {
+      const id = principalId.safeParse(value);
+      if (!id.success) return null;
+      out[role] = id.data;
+    }
+    return out;
+  };
+
+  /**
+   * Mint the service accounts a scope is missing, record them, then give each its role (#3524).
+   * Recorded FIRST: the directory and the scope are two stores, and a principal granted with no
+   * record would hold its key forever while a retry, finding nothing, minted another. A role
+   * granted again is a no-op, so every recorded one is granted on every pass.
+   */
+  const mintServices = async (env: E, node: DoorNode, services: DoorServices): Promise<void> => {
+    const existing = (await servicesOf(env, node)) ?? {};
+    const missing = services.roles.filter((role) => !existing[role]);
+    const all = { ...existing, ...Object.fromEntries(missing.map((role) => [role, principalId.parse(ulid())])) };
+    if (missing.length > 0) {
+      await deps.directory(env, node).setScopeConfig(node.scopeId, [{ key: services.record, value: JSON.stringify(all) }]);
+    }
+    const host = deps.hostFor(env);
+    if (!host.assignScopeRole) throw substratError('unavailable', 'this scope host cannot seat a service account — redeploy it');
+    for (const role of services.roles) await host.assignScopeRole(node.scopeId, all[role]!, role);
+  };
+
   /** The host's invite-link verb, or a refusal naming it: a host without it was deployed before #1686. */
   const linkVerb = <K extends keyof InviteLinkHost>(env: E, verb: K): NonNullable<InviteLinkHost[K]> => {
     const host = deps.hostFor(env);
@@ -741,7 +917,41 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
           return deps.me ? deps.me(scope, { node, principal: who }) : {};
         },
       });
-      if (!people) mountOwnerClaim(app, { nodeFor: nodeOf, authProvider, directory: deps.directory, host: deps.hostFor });
+      if (!people) {
+        const claim = deps.ownerClaim;
+        mountOwnerClaim(app, {
+          nodeFor: nodeOf,
+          authProvider,
+          directory: deps.directory,
+          host: deps.hostFor,
+          ...(claim?.noun === undefined ? {} : { noun: claim.noun }),
+          ...(claim?.onClaimed
+            ? {
+                onClaimed: async (c, { node, principal, subject }) => {
+                  const owner = principalId.parse(principal);
+                  await claim.onClaimed!(await scopeFor(c.env, node, owner, subject), { node, principal: owner, subject });
+                },
+              }
+            : {}),
+        });
+      }
+      if (deps.unbind) {
+        mountUnbindRoute(app, {
+          nodeFor: nodeOf,
+          callerOf: async (c) => {
+            const { principal } = await callerOf(c.env, c.req.raw);
+            if (!principal) throw new HTTPException(401, { message: 'unauthorized' });
+            return { principal: principalId.parse(principal) };
+          },
+          unbindEntityHolderBounded: (env, node, caller, entity) => {
+            const host = deps.hostFor(env);
+            if (!host.unbindEntityHolderBounded) {
+              throw substratError('unavailable', 'this scope host has no unbindEntityHolderBounded, which unbinding needs — redeploy it');
+            }
+            return host.unbindEntityHolderBounded(node.tenantId, node.scopeId, caller, entity);
+          },
+        });
+      }
       if (deps.invites) {
         mountMemberInvites(app, { signedIn, directory: deps.directory, host: deps.hostFor, invites: deps.invites });
       }
@@ -777,6 +987,43 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
     },
 
     attachments: attachmentsOf,
+
+    async caller(c) {
+      const { node, subject, principal } = await callerOf(c.env, c.req.raw);
+      if (!principal || !subject) return null;
+      return { node, principal: principalId.parse(principal), subject, ...(subject.expiresAt ? { expiresAt: subject.expiresAt } : {}) };
+    },
+
+    subject: async (c) => (await authProvider(c.env, c.req.raw)).resolve(c.req.raw.headers),
+
+    async service(c, role, options) {
+      const node = deps.nodeFor(c.req.raw, c.env);
+      const principal = (await servicesOf(c.env, node))?.[role];
+      return principal ? { principal, scope: await deps.hostFor(c.env).getScope(principal, node.tenantId, node.scopeId, options) } : null;
+    },
+
+    services: servicesOf,
+
+    servicePrincipals: async (env, node) => Object.values((await servicesOf(env, node)) ?? {}),
+
+    liveReads: (env) => deps.hostFor(env).liveReads,
+
+    async inviteDesk(c) {
+      const node = await nodeOf(c.req.raw, c.env);
+      const host = deps.hostFor(c.env);
+      return {
+        node,
+        directory: deps.directory(c.env, node),
+        assignScopeRoleBounded: (caller, assignee, roleKey) => host.assignScopeRoleBounded(node.tenantId, node.scopeId, caller, assignee, roleKey),
+        revokeScopeRole: async (principal, roleKey) => {
+          if (!host.revokeScopeRole) throw substratError('unavailable', 'this scope host has no revokeScopeRole, which invites need — redeploy it');
+          return host.revokeScopeRole(node.scopeId, principal, roleKey);
+        },
+        mintBecomeCapabilityBounded: (caller, input) => host.mintBecomeCapabilityBounded(node.tenantId, node.scopeId, caller, input),
+        revokeBecomeCapability: (caller, capabilityId) => host.revokeBecomeCapability(node.tenantId, node.scopeId, capabilityId, caller),
+        exchangeCapability: (secret) => linkVerb(c.env, 'exchangeCapability')(node.tenantId, node.scopeId, secret, { mode: 'become' }),
+      };
+    },
 
     async peerAs<O>(
       c: Context<{ Bindings: E }>,
@@ -817,6 +1064,9 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
         const directory = deps.directory(env, b);
         // #3202: what the seat answers about a reserved address is the route's to check.
         const seat = await directory.setPendingOwner(b.scopeId, b.owner, b.parentScopeId, b.ownerEmail);
+        // The vertical's service accounts (`services`), here rather than on a request: a principal
+        // minted on a request path is one minted by whoever got there first. A reconcile reaches it too.
+        if (deps.services) await mintServices(env, b, deps.services);
         // Into the tenant's site registry (`sites`), so the app can list and select it. Idempotent.
         if (deps.sites && b.slug && b.name) await directory.recordSite(b.scopeId, b.slug, b.name);
         // The places repair (#1670): a no-op before an issuer is delivered, and it never throws.

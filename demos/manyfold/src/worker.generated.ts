@@ -90,7 +90,7 @@ export interface EntryRoutes {
 }
 
 /** What this vertical's door module adds (#3524): the door's options this entry does not write itself. */
-export type EntryDoor = Omit<WorkerDoorDeps<Env>, 'directory' | 'nodeFor' | 'hostFor' | 'envSpec' | 'join' | 'world' | 'attachments'>;
+export type EntryDoor = Omit<WorkerDoorDeps<Env>, 'directory' | 'nodeFor' | 'hostFor' | 'envSpec' | 'join' | 'world' | 'attachments' | 'services'>;
 
 /** An address for an un-routed local request, never an identity. Only under ALLOW_DEV_NODE. */
 const DEV_NODE: Node = {

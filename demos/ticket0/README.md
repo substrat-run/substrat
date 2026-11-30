@@ -249,7 +249,7 @@ outage must not roll back an agent's work, so it leaves a public message with no
 crash between the two can send twice; closing that window needs a reservation column and
 is left for its own change.
 
-The trigger differs by host for the reason everything else in `src/worker.ts` vs
+The trigger differs by host for the reason everything else in `harness/entry-routes.ts` vs
 `src/server.ts` does: node keeps a process up, so the dev server runs a timer; a Workers
 isolate does not, so the worker hangs the sweep off `executionCtx.waitUntil` on the reply
 request that created the work. Neither is load-bearing — a missed sweep loses nothing.
@@ -356,7 +356,7 @@ send the `escalated` notification), or by the late reply or resolution itself (w
 notifies nobody, because it has just been dealt with). The inbox row says which target
 was missed. The schedule runs every 5 minutes at the soonest, so a breach is noticed up
 to one run late. On a hosted desk the schedules run on the deployment's own timer
-(`SweeperDO` in `src/worker.ts`, #1646), a pass every two minutes over every desk it has been
+(`SweeperDO` in `src/worker.generated.ts`, #1646), a pass every two minutes over every desk it has been
 told about. A desk is told about when it is provisioned, and a desk provisioned before the
 timer existed when the platform next reconciles it. A desk on no roster records a breach only
 when somebody acts on the late conversation: a reply, a resolution or a priority change.
@@ -375,10 +375,15 @@ so they are wired rather than drawn. "Assigned to me" is the same mechanism.
 
 ## Deploying it
 
-ticket0 is a pushable vertical: `src/worker.ts` is the deploy entry (sandbox-clean,
+ticket0 is a pushable vertical: `src/worker.generated.ts` is the deploy entry (sandbox-clean,
 control-plane-less — one `ScopeDO` per desk, the shared per-tenant `IdentityDO`, and one
 `SweeperDO` per deployment that runs every desk's schedules), and `substrat.runtimeNeeds`
-in package.json is the whole deploy config. There is no wrangler.jsonc; the CLI derives one.
+in package.json is the whole deploy config. The entry is generated (#3524): `pnpm lint:entry`
+re-emits it from `substrat.entry` in package.json, the operations in `spec/model.ts` and the
+provision module, and CI refuses one that drifted. What is ticket0's own beside it is
+`harness/entry-routes.ts` (the widget, the signup pages, mail in and out, the live feeds, invites)
+and `src/door.ts` (its sign-in options); `docs/architecture/generated-entry.md` says what the
+entry covers. There is no wrangler.jsonc; the CLI derives one.
 `test/workerd/` runs that worker in workerd; everything else in `test/` drives the module
 on the node host.
 
@@ -389,7 +394,7 @@ substrat promote ticket0 --channel prod --version <id> --ack-permissions --ack-m
 substrat hostnames bind ticket0 --surface app
 ```
 
-Three things differ from `pnpm dev`, and all three live in `worker.ts`:
+Three things differ from `pnpm dev`, and all three live in `harness/entry-routes.ts`:
 
 | | dev server | hosted |
 |---|---|---|
@@ -405,9 +410,10 @@ CORS gate for every vertical that needs one (#936).
 
 What a hosted desk does **not** get from a seed, and how it gets it instead:
 
-- **Four service accounts.** `/internal/provision` mints the desk's `widget`,
-  `assistant`, `assistant-autonomous` and `relay` principals once and records them in
-  the tenant's identity DO. BOTH assistants exist from the start, each holding exactly
+- **Its service accounts.** `/internal/provision` mints the desk's `widget`,
+  `assistant`, `assistant-autonomous`, `relay`, `signup` and `ingest` principals once and
+  records them in the tenant's identity DO. It is the door's provision hook that does it,
+  from `substrat.entry.services` and the provision module's `SERVICE_ROLES` (#3524). BOTH assistants exist from the start, each holding exactly
   its own keys, and the desk's `assistant_autonomous` setting decides which one the host
   answers as — Settings → Assistant, "Let it answer" / "Put it back under review". A new
   desk is supervised, and so is one that has never decided.

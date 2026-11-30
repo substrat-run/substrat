@@ -334,8 +334,9 @@ kill`, then boot fresh.
   deploy config from `substrat.runtimeNeeds` in `package.json` — never hand-authored
   wrangler config. No `worker.ts` + no `runtimeNeeds` = the push preflight refuses with
   the recipe. If the demo is meant to deploy, budget the worker in from the start:
-  `create-substrat`'s template ships the minimal one, `demos/ticket0/src/worker.ts` is the
-  full one.
+  `create-substrat`'s template ships the minimal one, and `demos/ticket0/src/worker.generated.ts`
+  is the full one: generated from `substrat.entry` (`pnpm lint:entry`), with the desk's own routes
+  in `demos/ticket0/harness/entry-routes.ts` and its sign-in options in `demos/ticket0/src/door.ts`.
 - **Sandbox-clean is the only worker shape** (every vertical is sandbox-clean; only the
   dashboard is privileged). Own `ScopeDO` + `IdentityDO`, and **mount the platform-gated
   `/internal/*` contract with one `mountPlatformSurface(app, {…})` call** from

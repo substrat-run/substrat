@@ -20,6 +20,10 @@
     "./routing": {
       "types": "./dist/route-resolver.d.ts",
       "default": "./dist/route-resolver.js"
+    },
+    "./client-context": {
+      "types": "./dist/client-context.d.ts",
+      "default": "./dist/client-context.js"
     }
   },
   "files": [

@@ -769,7 +769,7 @@ run.line;        // the ModelUsageLine, already handed to `record`
 `substrat` in its `package.json`. A push then binds the platform's model runtime to the
 worker as `env.AI`, versioned with the code like `outbound`; without the declaration there is no
 binding. The Cloudflare row then runs with no credential on the script, and the platform's own
-account pays. `demos/ticket0/src/worker.ts` (`modelHostFor`) is a worked example.
+account pays. `demos/ticket0/harness/entry-routes.ts` (`modelHostFor`) is a worked example.
 
 **Locally, under `substrat dev`.** A local Node server has no `env.AI`, so it reaches the same
 `cloudflare` row over HTTP: `createModelHost({ env: process.env })`. For a project that declares
