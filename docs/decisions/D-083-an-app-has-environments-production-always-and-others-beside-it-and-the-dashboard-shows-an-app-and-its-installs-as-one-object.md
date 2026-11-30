@@ -18,7 +18,7 @@ tracking: ["#3530"]
 > ratified (#3545), as the record allowed. Nothing in it changes what an app that runs today does.
 
 **The dashboard shows one object, the app.** [D-75](./D-075-five-concepts-and-one-glossary-scope-module-app-store-dependency.md)
-made *app* the outward word for what the code calls a vertical. The dashboard still has two pages:
+made *app* the outward word for what the code calls a vertical. The dashboard had two pages:
 Verticals, for the pushed versions, their admission and their promotion, and Apps, for an install
 with its data and hostname. They become one. The owner of an app sees its versions and promotes
 them. A tenant that installed an app somebody else published sees its own install, and nothing of

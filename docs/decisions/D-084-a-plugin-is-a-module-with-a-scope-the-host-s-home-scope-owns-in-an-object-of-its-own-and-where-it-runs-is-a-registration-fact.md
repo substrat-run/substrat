@@ -15,7 +15,9 @@ tracking: ["#3535"]
 > lean: once a scope's code is a loaded facet, a plugin need not be an app of its own. A person
 > should be able to write a plugin, install somebody else's and publish one, and a plugin is always
 > attached to the home scope. The maintainer chose the starting point: an object of its own, owned
-> by the home scope. Nothing in this entry is built, and the plugin that runs today keeps running.
+> by the home scope. The placement as an app of its own is what runs today, and it keeps running.
+> The placement inside the host app is not built: it needs scope types, which are not built, and
+> scopes as facets, which are spiked.
 
 **A plugin is a module, not an app.** Its owner publishes and releases it on its own. The owner
 is the app's owner, a tenant, or a third party. A plugin is installed into one app of one tenant.

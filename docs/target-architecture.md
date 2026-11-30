@@ -71,7 +71,7 @@ is kept in this document and nowhere else, so that it can be wrong in only one p
 | 1 | Five concepts and one glossary | `ratified` D-75 | `partly` |
 | 1 | Scope types, a parent link, a home scope | `ratified` K-64 | `not built` |
 | 1 | Any tenant may own apps | `proposed` D-80 | `not built` |
-| 1 | A plugin is a module the host's home scope owns, placed as an app or inside the host app | `ratified` D-84 | `partly` |
+| 1 | A plugin is a module, placed as an app of its own or inside the host app, where the host's home scope is its parent | `ratified` D-84 | `partly` |
 | 2 | A generated entry replaces the hand-written worker entry | `ratified` D-76 | `partly` |
 | 2 | A release is refused when its re-emitted surface differs | `ratified` D-76 | `not built` |
 | 2 | Stores per scope, run by the platform in a loaded isolate | `ratified` K-49, D-63, D-65, D-70, D-71 | `partly` |
@@ -108,8 +108,9 @@ is kept in this document and nowhere else, so that it can be wrong in only one p
 **Target.** A tenant has a number of apps. An app is what is deployed: a set of modules at
 fixed versions. Five concepts carry everything: **scope, module, app, store and
 dependency**. An engine is a module published for reuse. A connector is a module with a
-network part. A plugin is a module someone other than the app's owner may publish, with a scope
-the host's home scope owns (D-84). A rule attaches to one of
+network part. A plugin is a module someone other than the app's owner may publish (D-84). Inside
+the host app its scope has the host's home scope as its parent; placed as an app of its own, it has
+no parent in another app. A rule attaches to one of
 the five or to a property of one, and never to a noun of its own.
 
 The words change outward only. The code keeps `vertical`, `engine` and `connector`, and the
@@ -121,7 +122,7 @@ directories keep their names.
 | A scope has a declared type and may have a parent | `ratified` [K-64](decisions/K-064-a-scope-has-a-declared-type-and-may-have-a-parent-and-nothing-crosses-a-scope-s-boundary-inside-its-transaction.md) | `not built` | No scope type exists in the manifest or the directory. Tracked in #2992 and #2993. |
 | A home scope holds what concerns the whole tenant within an app | `ratified` K-64, D-75 | `not built` | Follows scope types. The home scope is measured before storage per tenant is removed. |
 | Any tenant may own apps; a host never co-owns them; a managed tenant is billed through its manager | `proposed` [D-80](decisions/D-080-any-tenant-may-own-apps-a-host-it-depends-on-never-co-owns-them-and-a-managed-tenant-is-billed-through-its-manager.md) | `not built` | |
-| A plugin is a module with a scope the host's home scope owns, in an object of its own; where it runs is a registration fact | `ratified` [D-84](decisions/D-084-a-plugin-is-a-module-with-a-scope-the-host-s-home-scope-owns-in-an-object-of-its-own-and-where-it-runs-is-a-registration-fact.md) | `partly` | On `main`: a plugin as an app of its own (`demos/notes` beside `demos/todo`, K-63's person contract, the delegated call of #3161). Missing: the plugin as a listed module with an admission of its bytes and a checkpoint at install, what a host declares as extensible, and the placement inside the host app, which needs scope types (K-64) and facets (§7). Tracked in #3535. |
+| A plugin is a module; where it runs is a registration fact. Inside the host app, its scope has the host's home scope as its parent, in an object of its own | `ratified` [D-84](decisions/D-084-a-plugin-is-a-module-with-a-scope-the-host-s-home-scope-owns-in-an-object-of-its-own-and-where-it-runs-is-a-registration-fact.md) | `partly` | On `main`: a plugin as an app of its own (`demos/notes` beside `demos/todo`, K-63's person contract, the delegated call of #3161). Missing: the plugin as a listed module with an admission of its bytes and a checkpoint at install, what a host declares as extensible, and the placement inside the host app, which needs scope types (K-64) and facets (§7). Tracked in #3535. |
 
 **Replaces.** Eight names for shipped code (engine, module, vertical, plugin, first-party
 connector, vertical-defined connector, store kind, extension). Two-level tenancy as the
