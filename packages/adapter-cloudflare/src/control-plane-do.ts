@@ -299,6 +299,7 @@ import { DIRECTORY_MIRROR_TABLE_GLOB, directoryMirrorFor, isDirectoryMirrorTable
 import { durableMirrorSender } from './directory-objects.js';
 import { directoryBackfillFor, type BackfillLimits, type BackfillOwner, type BackfillStatus, type DirectoryBackfill } from './directory-mirror-backfill.js';
 import type { MirrorBackfillPass } from './directory-mirror.js';
+import { directoryVerifyFor, type DirectoryVerify, type VerifyLimits, type VerifyOwner, type VerifyStatus } from './directory-mirror-verify.js';
 import type {
   AdminLogEntry,
   OnBehalfOf,
@@ -1931,6 +1932,7 @@ export class ControlPlaneDO extends DurableObject {
       },
     });
     this.directoryBackfill = directoryBackfillFor(env, this.directoryMirror, this.directoryBackfillLimits());
+    this.directoryVerify = directoryVerifyFor(env, this.directoryMirror, this.directoryVerifyLimits());
     this.backfillArmed = ctx.blockConcurrencyWhile(async () => {
       await this.armVersionMigrationsBackfill();
       // K-68 step 3c: the backfill's passes ride the alarm (directory-mirror-backfill.ts).
@@ -1973,13 +1975,34 @@ export class ControlPlaneDO extends DurableObject {
 
   /** Run backfill passes now until none is wanted or one makes no progress (staff, and tests). */
   async settleDirectoryBackfill(maxPasses?: number): Promise<MirrorBackfillPass[] | null> {
-    return this.directoryMirror && this.directoryBackfill ? this.directoryMirror.settleBackfill(maxPasses) : null;
+    return this.directoryMirror && this.directoryBackfill ? this.directoryMirror.settleBackfill(maxPasses, this.directoryBackfill) : null;
   }
 
   /** Where the backfill stands, and a page of owners (per tenant: filled or not) after `after`. */
   directoryBackfillStatus(query: { after?: string; limit?: number } = {}): (BackfillStatus & { owners: BackfillOwner[] }) | { enabled: false } {
     if (!this.directoryBackfill) return { enabled: false };
     return { ...this.directoryBackfill.status(), owners: this.directoryBackfill.owners(query) };
+  }
+
+  // -- K-68 step 3d: the comparison of the directory with the split's objects (directory-mirror-verify.ts) --
+
+  /** Set where `DIRECTORY_VERIFY` is on beside the mirror; null otherwise. */
+  private readonly directoryVerify: DirectoryVerify | null;
+
+  /** The comparison's page and pass budget and its interval: the production defaults, smaller in a test directory. */
+  protected directoryVerifyLimits(): Partial<VerifyLimits> | undefined {
+    return undefined;
+  }
+
+  /** Run comparison passes now until the run is done or one makes no progress (staff, and tests). */
+  async settleDirectoryVerify(maxPasses?: number): Promise<MirrorBackfillPass[] | null> {
+    return this.directoryMirror && this.directoryVerify ? this.directoryMirror.settleBackfill(maxPasses, this.directoryVerify) : null;
+  }
+
+  /** The last comparison, per run and per owner: a page after `after`, or the one `owner` names. */
+  directoryVerifyStatus(query: { after?: string; owner?: string; limit?: number } = {}): (VerifyStatus & { owners: VerifyOwner[] }) | { enabled: false } {
+    if (!this.directoryVerify) return { enabled: false };
+    return { ...this.directoryVerify.status(), owners: this.directoryVerify.owners(query) };
   }
 
   // -- the routing read model (#3395) -------------------------------------------
@@ -8198,6 +8221,8 @@ const ROUTE_KICK_EXEMPT = new Set([
   'kickDirectoryMirror', 'settleDirectoryMirror',
   // K-68 step 3c: the backfill runs inside the mirror's flush, and must see the directory quiet.
   'settleDirectoryBackfill', 'directoryBackfillStatus', 'directoryBackfillLimits',
+  // K-68 step 3d: the comparison runs the same way.
+  'settleDirectoryVerify', 'directoryVerifyStatus', 'directoryVerifyLimits',
 ]);
 for (const name of Object.getOwnPropertyNames(ControlPlaneDO.prototype)) {
   if (ROUTE_KICK_EXEMPT.has(name)) continue;

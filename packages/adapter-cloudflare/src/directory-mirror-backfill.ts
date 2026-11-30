@@ -226,6 +226,76 @@ export interface DirectoryBackfillOptions {
 
 const tenantPrefix = tenantOwnerOf('');
 
+/** One owner's rows, read from a cursor: what the backfill sends and what 3d's comparison digests. */
+export interface OwnerRowsPage {
+  changes: MirrorChange[];
+  /** Where the cursor stands after these rows: the table (by index into `tables`) and its last key. */
+  ord: number;
+  after: string | null;
+  /** The cursor is past the last of `tables`. */
+  done: boolean;
+}
+
+/**
+ * An owner's rows of `tables`, in key order from `from`: at most `rows` of them and about `bytes`,
+ * across as many tables as fit (`spanTables`) or within the cursor's one table. A row is the owner's
+ * when `? IN (<the table's targets>)` (the placement the triggers and the flush use), with the indexed
+ * filter (`mirrorOwnerRowsSql`) in front so a read is an index range. Each row is the capture's own
+ * `SELECT t.*`, decoded by `decodeMirrorRow`, keyed as the triggers key it.
+ */
+export function readOwnerRows(
+  sql: SqlStorage,
+  keysOf: (table: string) => string[],
+  tables: readonly string[],
+  owner: string,
+  from: { ord: number; after: string | null },
+  limits: { rows: number; bytes: number; spanTables: boolean },
+): OwnerRowsPage {
+  const kind = objectKindOfOwner(owner);
+  const tenantId = kind === 'tenant' ? owner.slice(tenantPrefix.length) : null;
+  const changes: MirrorChange[] = [];
+  let bytes = 0;
+  let ord = from.ord;
+  let after = from.after;
+  while (ord < tables.length && changes.length < limits.rows && bytes < limits.bytes) {
+    const table = tables[ord]!;
+    const keys = keysOf(table);
+    const filter = mirrorOwnerRowsSql(table, 't', kind);
+    if (!filter) throw new Error(`directory backfill: ${table} holds no row of a ${kind} object`);
+    const targets = mirrorTargetsSql(table, 't');
+    const keyExprs = keys.map((k) => (k === 'rowid' ? 't.rowid' : `t.${quoteIdent(k)}`));
+    const cursor = after === null ? null : (JSON.parse(after) as MirrorValue[]);
+    if (cursor && cursor.some((v) => v === null)) throw new Error(`directory backfill: ${table} has a key holding NULL (${after}), which no cursor can resume after`);
+    const rowid = keys[0] === 'rowid' ? ', t.rowid AS "__mirror_rowid"' : '';
+    const limit = limits.rows - changes.length;
+    const statement =
+      `SELECT t.*${rowid}, ${mirrorKeySql(keys, 't')} AS "__mirror_key" FROM ${quoteIdent(table)} t` +
+      ` WHERE (${filter.sql}) AND ? IN (${targets.join(', ')})` +
+      (cursor ? ` AND (${keyExprs.join(', ')}) > (${keyExprs.map(() => '?').join(', ')})` : '') +
+      ` ORDER BY ${keyExprs.join(', ')} LIMIT ?`;
+    const params: unknown[] = [...Array.from({ length: filter.binds }, () => tenantId), owner, ...(cursor ?? []), limit];
+    let read = 0;
+    let full = false;
+    for (const found of sql.exec(statement, ...params) as Iterable<Record<string, unknown>>) {
+      read += 1;
+      const { row } = decodeMirrorRow(table, found);
+      const key = String(found['__mirror_key']);
+      changes.push({ table, key, row });
+      after = key;
+      for (const v of Object.values(row)) bytes += typeof v === 'string' ? v.length : 8;
+      if (bytes >= limits.bytes) {
+        full = true;
+        break;
+      }
+    }
+    if (full || read === limit) break;
+    ord += 1;
+    after = null;
+    if (!limits.spanTables) break;
+  }
+  return { changes, ord, after, done: ord >= tables.length };
+}
+
 /** The directory's half of 3c, one per `ControlPlaneDO` instance while both switches are on. */
 export class DirectoryBackfill implements MirrorBackfillRunner {
   private readonly sql: SqlStorage;
@@ -361,49 +431,12 @@ export class DirectoryBackfill implements MirrorBackfillRunner {
    * synchronous transaction as the reads, so no directory write falls between them.
    */
   private readPage(run: RunRow, owner: string, fill: FillRow): Page {
-    const kind = objectKindOfOwner(owner);
-    const tables = this.tablesOf(run, kind);
-    const tenantId = kind === 'tenant' ? owner.slice(tenantPrefix.length) : null;
-    const changes: MirrorChange[] = [];
-    let bytes = 0;
-    let ord = fill.ord;
-    let after = fill.after;
-    while (ord < tables.length && changes.length < this.limits.pageRows && bytes < this.limits.pageBytes) {
-      const table = tables[ord]!;
-      const keys = this.keyColumns(table);
-      const filter = mirrorOwnerRowsSql(table, 't', kind)!;
-      const targets = mirrorTargetsSql(table, 't');
-      const keyExprs = keys.map((k) => (k === 'rowid' ? 't.rowid' : `t.${quoteIdent(k)}`));
-      const cursor = after === null ? null : (JSON.parse(after) as MirrorValue[]);
-      if (cursor && cursor.some((v) => v === null)) throw new Error(`directory backfill: ${table} has a key holding NULL (${after}), which no cursor can resume after`);
-      const rowid = keys[0] === 'rowid' ? ', t.rowid AS "__mirror_rowid"' : '';
-      const limit = this.limits.pageRows - changes.length;
-      const statement =
-        `SELECT t.*${rowid}, ${mirrorKeySql(keys, 't')} AS "__mirror_key" FROM ${quoteIdent(table)} t` +
-        ` WHERE (${filter.sql}) AND ? IN (${targets.join(', ')})` +
-        (cursor ? ` AND (${keyExprs.join(', ')}) > (${keyExprs.map(() => '?').join(', ')})` : '') +
-        ` ORDER BY ${keyExprs.join(', ')} LIMIT ?`;
-      const params: unknown[] = [...Array.from({ length: filter.binds }, () => tenantId), owner, ...(cursor ?? []), limit];
-      let read = 0;
-      let full = false;
-      for (const found of this.sql.exec(statement, ...params) as Iterable<Record<string, unknown>>) {
-        read += 1;
-        const { row } = decodeMirrorRow(table, found);
-        const key = String(found['__mirror_key']);
-        changes.push({ table, key, row });
-        after = key;
-        for (const v of Object.values(row)) bytes += typeof v === 'string' ? v.length : 8;
-        if (bytes >= this.limits.pageBytes) {
-          full = true;
-          break;
-        }
-      }
-      if (full || read === limit) break;
-      ord += 1;
-      after = null;
-    }
-    const version = changes.length > 0 ? takeMirrorVersion(this.sql) : 0;
-    return { version, changes, ord, after, done: ord >= tables.length };
+    const tables = this.tablesOf(run, objectKindOfOwner(owner));
+    const page = readOwnerRows(this.sql, (t) => this.keyColumns(t), tables, owner, { ord: fill.ord, after: fill.after }, {
+      rows: this.limits.pageRows, bytes: this.limits.pageBytes, spanTables: true,
+    });
+    const version = page.changes.length > 0 ? takeMirrorVersion(this.sql) : 0;
+    return { version, ...page };
   }
 
   /** The owner's page landed: its cursor moves, its claims are due, and it is filled at its end. */

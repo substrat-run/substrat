@@ -44,15 +44,18 @@
  * therefore need no coordination and no cursor shared between them. It drives itself from this
  * mirror's kick (`attachBackfill`), one pass after the outbox, and from the directory's alarm.
  *
- * **3d's comparison** reads, per tenant, every directory row whose `mirrorTargetsSql` names that
- * tenant's object (the same SQL the triggers and the flush use, so the three cannot disagree about
- * placement), and the object's own rows, and compares them key by key. A key with a row still in
- * `directory_mirror_outbox` for that object, or parked in it, is in flight and reported apart, not as
- * a difference.
+ * **3d's comparison** (`directory-mirror-verify.ts`, behind `DIRECTORY_VERIFY`) reads, per owner, every
+ * directory row whose `mirrorTargetsSql` names that owner (the same SQL the triggers and the flush use,
+ * so the three cannot disagree about placement), and the object's own rows of the same key range, and
+ * compares them key by key on `mirrorRowDigest`. A key with a row still in `directory_mirror_outbox`
+ * for that object, or parked in it, or changed since the page was read, is in flight and reported
+ * apart, not as a difference.
  */
 import { REGISTRY_OWNER, tenantOwnerOf } from '@substrat-run/kernel';
 import { DIRECTORY_PLACEMENT, type DirectoryObjectKind } from './directory-placement.js';
 import type { MirrorClaimWork } from './directory-mirror-claims.js';
+import type { MirrorCompareRequest, MirrorCompareResult } from './directory-mirror-verify.js';
+import type { RouteSourceRead } from './route-read-model-publisher.js';
 
 /** The tables this owns in the directory. Excluded from a dump, kept across a restore. */
 export const DIRECTORY_MIRROR_TABLE_GLOB = 'directory_mirror_*';
@@ -267,6 +270,16 @@ export function decodeMirrorRow(table: string, found: Record<string, unknown>): 
   return { row, owners };
 }
 
+/**
+ * 3d: a row's digest, the same on both sides: SHA-256 over the row's columns in name order, so a
+ * column order that differs between a directory and an object built later does not read as a change.
+ */
+export async function mirrorRowDigest(row: Record<string, MirrorValue>): Promise<string> {
+  const text = JSON.stringify(Object.keys(row).sort().map((k) => [k, row[k]]));
+  const bytes = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)));
+  return Array.from(bytes.subarray(0, 16), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
 /** The triggers one table needs, spelled as `sqlite_master` keeps them (compared text for text). */
 export function directoryMirrorTriggerSql(sql: SqlStorage, table: string): { name: string; sql: string }[] {
   const keys = mirrorKeyColumns(sql, table);
@@ -350,6 +363,14 @@ export interface MirrorSender {
   settleClaims?(work: readonly { owner: string; claims: MirrorClaimWork }[]): Promise<MirrorClaimReport>;
   /** One page of a tenant object's open claim work, asked again until it is empty. */
   claimWork?(owner: string): Promise<MirrorClaimWork>;
+  /** 3d (`directory-mirror-verify.ts`): an object's rows of one key range, compared with the directory's digests. */
+  compare?(owner: string, req: MirrorCompareRequest): Promise<MirrorCompareResult>;
+  /** 3d: a tenant object's route reads, one per hostname. */
+  routeSources?(owner: string, hostnames: readonly string[]): Promise<RouteSourceRead[]>;
+  /** 3d: the registry's version fields, by version id. */
+  versionPolicies?(ids: readonly string[]): Promise<Record<string, unknown>[]>;
+  /** 3d: the registry's serving-policy entries, by vertical slug. */
+  servingPolicies?(slugs: readonly string[]): Promise<(Record<string, unknown> | null)[]>;
 }
 
 /** How many owners one flush drains claim work for, and how many pages each at most. */
@@ -430,7 +451,7 @@ export interface MirrorBackfillPass {
   rowsWrittenObjects: number;
 }
 
-/** What the mirror needs of 3c's backfill: whether a pass is wanted, and one pass. */
+/** What the mirror needs of 3c's backfill (and 3d's comparison): whether a pass is wanted, and one pass. */
 export interface MirrorBackfillRunner {
   wanted(): boolean;
   pass(): Promise<MirrorBackfillPass>;
@@ -459,24 +480,25 @@ export class DirectoryMirror {
   /** The last flush's account, for status and tests. */
   last: MirrorFlush | null = null;
 
-  /** 3c (`directory-mirror-backfill.ts`): attached where `DIRECTORY_BACKFILL` is on. */
-  private backfill: MirrorBackfillRunner | null = null;
-  /** A backfill pass is due: set on attach, by the alarm (`retry`), and after a deferred pass. */
-  private backfillDue = false;
+  /**
+   * The work that rides this mirror's kick, in attach order: 3c's backfill where `DIRECTORY_BACKFILL`
+   * is on, 3d's comparison where `DIRECTORY_VERIFY` is. `due` is set on attach, by the alarm
+   * (`retry`), and after a deferred pass.
+   */
+  private readonly runners: { runner: MirrorBackfillRunner; due: boolean }[] = [];
 
   constructor(readonly options: DirectoryMirrorOptions) {
     this.sql = options.sql;
   }
 
-  /** 3c: drive this backfill from the mirror's own kick, one pass at a time, after the outbox. */
-  attachBackfill(backfill: MirrorBackfillRunner): void {
-    this.backfill = backfill;
-    this.backfillDue = backfill.wanted();
+  /** 3c, 3d: drive this runner from the mirror's own kick, one pass at a time, after the outbox. */
+  attachBackfill(runner: MirrorBackfillRunner): void {
+    this.runners.push({ runner, due: runner.wanted() });
   }
 
-  /** The backfill wants a pass now (the caller arms the alarm so it gets one). */
+  /** A runner wants a pass now (the caller arms the alarm so it gets one). */
   backfillWanted(): boolean {
-    return this.backfill !== null && this.backfill.wanted();
+    return this.runners.some((r) => r.runner.wanted());
   }
 
   private now(): number {
@@ -723,17 +745,18 @@ export class DirectoryMirror {
       this.again = true;
       return;
     }
-    const backfill = this.backfill !== null && this.backfillDue;
-    if (!backfill && !this.pending()) return;
+    const due = this.runners.some((r) => r.due);
+    if (!due && !this.pending()) return;
     void this.own(async () => {
       let result: MirrorFlush;
       do {
         this.again = false;
         result = await this.flush();
-        // 3c: one backfill pass after the outbox, never instead of it, and only while quiet.
-        if (!result.deferred && this.backfill && this.backfillDue) {
-          this.backfillDue = false;
-          await this.backfillPass(this.backfill);
+        // 3c, 3d: one pass of each due runner after the outbox, never instead of it, and only while quiet.
+        for (const slot of this.runners) {
+          if (result.deferred || !slot.due) continue;
+          slot.due = false;
+          await this.backfillPass(slot);
         }
       } while (!result.deferred && (this.again || result.read >= MIRROR_FLUSH_MAX_ROWS));
       return result;
@@ -749,9 +772,9 @@ export class DirectoryMirror {
    * for the next pass while work is left. A pass that a running method deferred is due again on that
    * method's return.
    */
-  private async backfillPass(backfill: MirrorBackfillRunner): Promise<MirrorBackfillPass> {
-    const pass = await backfill.pass();
-    if (pass.deferred) this.backfillDue = true;
+  private async backfillPass(slot: { runner: MirrorBackfillRunner; due: boolean }): Promise<MirrorBackfillPass> {
+    const pass = await slot.runner.pass();
+    if (pass.deferred) slot.due = true;
     if (pass.claims) await this.flush();
     if (pass.more && !pass.deferred) await this.options.armRetry(pass.nextAt ?? this.now());
     return pass;
@@ -760,7 +783,7 @@ export class DirectoryMirror {
   /** The alarm's half: lift the backoff, mark a backfill pass due, and flush. */
   retry(): void {
     this.retryAfter = 0;
-    if (this.backfill?.wanted()) this.backfillDue = true;
+    for (const slot of this.runners) if (slot.runner.wanted()) slot.due = true;
     this.kick();
   }
 
@@ -768,13 +791,14 @@ export class DirectoryMirror {
    * Run backfill passes until none is wanted, or one makes no progress (an owner waiting out its
    * retry, a running method): for a caller, and a test, that must see the fill land.
    */
-  async settleBackfill(maxPasses = 10_000): Promise<MirrorBackfillPass[]> {
+  async settleBackfill(maxPasses = 10_000, runner?: MirrorBackfillRunner): Promise<MirrorBackfillPass[]> {
     const passes: MirrorBackfillPass[] = [];
-    const backfill = this.backfill;
-    if (!backfill) return passes;
+    const slot = this.runners.find((r) => (runner ? r.runner === runner : true));
+    if (!slot) return passes;
+    const backfill = slot.runner;
     this.retryAfter = 0;
     for (let i = 0; i < maxPasses && backfill.wanted(); i++) {
-      const pass = await this.own(() => this.backfillPass(backfill));
+      const pass = await this.own(() => this.backfillPass(slot));
       passes.push(pass);
       if (pass.deferred || (pass.pages === 0 && pass.filled === 0 && pass.failed === 0)) break;
     }

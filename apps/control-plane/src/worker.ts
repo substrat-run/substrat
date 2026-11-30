@@ -685,6 +685,12 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   DIRECTORY_BACKFILL?: string;
   /**
+   * K-68 step 3d: the comparison of the directory with the split's objects, per owner, run after run
+   * (`directory-mirror-verify.ts`). Read by `ControlPlaneDO` itself, and only beside the mirror. Unset
+   * or `off` (the default) compares nothing; `on` compares every mirrored table. It writes a report only.
+   */
+  DIRECTORY_VERIFY?: string;
+  /**
    * K-74, A5 (#3471): the tenants whose scopes hand off to their app's delivery broker, which
    * delivers to its recorder alone (`delivery-broker-switch.ts`). Unset or `off` (the default):
    * none. `all`, or a comma list of tenant ids. The drain stays the real path.
@@ -3336,6 +3342,7 @@ const directoryRouteReadModel = (env: Env): RouteReadModelDirectory =>
 interface DirectorySplitDirectory {
   directoryMirrorStatus(): Promise<unknown>;
   directoryBackfillStatus(query: { after?: string; limit?: number }): Promise<unknown>;
+  directoryVerifyStatus(query: { after?: string; owner?: string; limit?: number }): Promise<unknown>;
 }
 const directorySplit = (env: Env): DirectorySplitDirectory =>
   env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName('control-plane')) as unknown as DirectorySplitDirectory;
@@ -4790,6 +4797,21 @@ export default {
         mirror: await directory.directoryMirrorStatus(),
         backfill: await directory.directoryBackfillStatus({ ...(after ? { after } : {}), limit: Number.isFinite(limit) ? limit : 100 }),
       });
+    });
+
+    // K-68 step 3d: the comparison's report, per run and per owner (per tenant: when it was last
+    // compared, what differs and how, and whether its routes built from its object agree). Staff only,
+    // like the backfill's: it lists tenant ids and the keys that differ.
+    app.get('/api/directory-split/verify', async (c) => {
+      const actor = await authFor(c.env)(c.req.raw);
+      if (!actor) return refuse('unauthenticated', 'unauthenticated');
+      if (actor === SERVICE_ACTOR) return refuse('forbidden', 'staff only');
+      const after = c.req.query('after') ?? undefined;
+      const owner = c.req.query('owner') ?? undefined;
+      const limit = Number(c.req.query('limit') ?? '100');
+      return c.json(
+        await directorySplit(c.env).directoryVerifyStatus({ ...(after ? { after } : {}), ...(owner ? { owner } : {}), limit: Number.isFinite(limit) ? limit : 100 }),
+      );
     });
 
     // The audited control-plane API under /api (the console's baseUrl). One host for the API and

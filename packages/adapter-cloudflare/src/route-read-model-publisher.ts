@@ -214,6 +214,33 @@ const ROUTE_ENTRY_SQL = `SELECT h.tenant_id, h.scope_id, h.vertical_slug, h.surf
   LEFT JOIN vertical_versions vv ON vv.id = s.vertical_version_id
  WHERE h.hostname = ? AND h.status = 'active' AND s.status = 'active' AND t.status = 'active'`;
 
+/**
+ * K-68 step 3d: the same route read over the tables a TENANT's directory object holds (hostnames,
+ * scopes, tenants), with the bound version named by id: its policy is the registry's
+ * (`VERSION_POLICY_SQL`). Joins and gates are `ROUTE_ENTRY_SQL`'s, and 3d's comparison holds the
+ * two to the same entries, so a drift between them reads as a difference there.
+ */
+export const ROUTE_SOURCE_SQL = `SELECT h.tenant_id, h.scope_id, h.vertical_slug, h.surface, h.region, s.jurisdiction,
+       s.serving_ref, s.vertical, s.kind, s.forked_from, s.vertical_version_id,
+       EXISTS (SELECT 1 FROM hostnames INDEXED BY hostnames_scope
+                WHERE scope_id = s.scope_id AND status = 'active' AND region IS NOT NULL) AS scope_has_pinned,
+       (SELECT json_group_array(sh.hostname) FROM (
+          SELECT hostname FROM hostnames INDEXED BY hostnames_scope
+           WHERE scope_id = s.scope_id AND status = 'active'
+           ORDER BY hostname LIMIT ${ROUTE_SCOPE_HOSTNAMES_MAX}
+        ) sh) AS scope_hostnames_json
+  FROM hostnames h
+  JOIN scopes s ON s.scope_id = h.scope_id AND s.tenant_id = h.tenant_id
+  JOIN tenants t ON t.tenant_id = s.tenant_id
+ WHERE h.hostname = ? AND h.status = 'active' AND s.status = 'active' AND t.status = 'active'`;
+
+/** K-68 step 3d: a bound version's dispatch fields, from the registry's `vertical_versions`. */
+export const VERSION_POLICY_SQL = `SELECT vv.id AS version_id, vv.deployment_ref AS version_ref,
+       json_extract(vv.manifest_json, '$.outbound') AS outbound_json,
+       json_extract(vv.manifest_json, '$.calls') AS calls_json,
+       json_extract(vv.manifest_json, '$.scopeStores') AS scope_stores_json
+  FROM vertical_versions vv WHERE vv.id = ?`;
+
 const SERVING_POLICY_SQL = `SELECT vr.serving_ref,
        json_extract(sv.manifest_json, '$.outbound') AS outbound_json,
        json_extract(sv.manifest_json, '$.calls') AS calls_json,
@@ -435,46 +462,78 @@ export async function routeReadModelEntryDiffers(ledger: PublishedLedger, key: R
 // The source as it is today: the one directory's tables.
 // ---------------------------------------------------------------------------
 
-/** What a dirty key publishes now, read from the directory: an entry, or null for no entry. */
-export function computeRouteReadModelEntry(sql: Sql, key: string): Entry | null {
-  if (key.startsWith('h:')) {
-    const hostname = key.slice(2);
-    const r = sql.exec(ROUTE_ENTRY_SQL, hostname).toArray()[0] as Record<string, unknown> | undefined;
-    if (!r) {
-      // Not routed: an active name whose scope or tenant is not is a refusal; anything else is none.
-      const held = sql.exec(REFUSED_ROUTE_SQL, hostname).toArray()[0] as { region: Text; jurisdiction: Text } | undefined;
-      if (!held) return null;
-      return routeEntryOf({
+/** A bound version's dispatch fields, as `ROUTE_ENTRY_SQL` joins them or `VERSION_POLICY_SQL` reads them. */
+export type RouteVersionFields = NonNullable<RouteSourceFields['version']>;
+
+/** The version fields of a row that carries `version_id`, `version_ref` and the three manifest fields, or null. */
+export function routeVersionOfRow(r: Record<string, unknown> | undefined): RouteVersionFields | null {
+  if (!r || r['version_id'] === null || r['version_id'] === undefined) return null;
+  return {
+    id: r['version_id'] as string,
+    deployment_ref: r['version_ref'] as Text,
+    outbound_json: r['outbound_json'] as Text,
+    calls_json: r['calls_json'] as Text,
+    scope_stores_json: r['scope_stores_json'] as Text,
+  };
+}
+
+/** What one hostname's route read returned: the routed row, else the refusal row, else nothing. */
+export interface RouteSourceRead {
+  row: Record<string, unknown> | null;
+  refused: { region: Text; jurisdiction: Text } | null;
+}
+
+/**
+ * K-68 step 3d: a hostname's route read over a tenant directory object's own tables. The bound
+ * version comes back by id (`row.vertical_version_id`): its fields are the registry's.
+ */
+export function readRouteSourceOfTenant(sql: Sql, hostname: string): RouteSourceRead {
+  const row = (sql.exec(ROUTE_SOURCE_SQL, hostname).toArray()[0] as Record<string, unknown> | undefined) ?? null;
+  if (row) return { row, refused: null };
+  const refused = (sql.exec(REFUSED_ROUTE_SQL, hostname).toArray()[0] as { region: Text; jurisdiction: Text } | undefined) ?? null;
+  return { row: null, refused };
+}
+
+/** A route's entry from its read and its version's fields: the one assembly every source uses. */
+export function routeEntryOfRead(read: RouteSourceRead, version: RouteVersionFields | null): RouteEntry | RefusedRouteEntry | null {
+  const r = read.row;
+  if (!r) {
+    // Not routed: an active name whose scope or tenant is not is a refusal; anything else is none.
+    const held = read.refused;
+    if (!held) return null;
+    return routeEntryOf({
         routes: false, hostnameActive: true, region: held.region, jurisdiction: held.jurisdiction,
         tenant_id: '', scope_id: '', vertical_slug: null, surface: '', serving_ref: null, vertical: null,
         kind: null, forked_from: null, version: null, scope_hostnames: [], scopeHasPinnedHostname: false,
       });
     }
-    return routeEntryOf({
-      routes: true,
-      hostnameActive: true,
-      tenant_id: r['tenant_id'] as string,
-      scope_id: r['scope_id'] as string,
-      vertical_slug: r['vertical_slug'] as Text,
-      surface: r['surface'] as string,
-      region: r['region'] as Text,
-      jurisdiction: r['jurisdiction'] as Text,
-      serving_ref: r['serving_ref'] as Text,
-      vertical: r['vertical'] as Text,
-      kind: r['kind'] as Text,
-      forked_from: r['forked_from'] as Text,
-      version: r['version_id'] !== null
-        ? {
-            id: r['version_id'] as string,
-            deployment_ref: r['version_ref'] as Text,
-            outbound_json: r['outbound_json'] as Text,
-            calls_json: r['calls_json'] as Text,
-            scope_stores_json: r['scope_stores_json'] as Text,
-          }
-        : null,
-      scope_hostnames: JSON.parse(r['scope_hostnames_json'] as string) as string[],
-      scopeHasPinnedHostname: Number(r['scope_has_pinned']) === 1,
-    });
+  return routeEntryOf({
+    routes: true,
+    hostnameActive: true,
+    tenant_id: r['tenant_id'] as string,
+    scope_id: r['scope_id'] as string,
+    vertical_slug: r['vertical_slug'] as Text,
+    surface: r['surface'] as string,
+    region: r['region'] as Text,
+    jurisdiction: r['jurisdiction'] as Text,
+    serving_ref: r['serving_ref'] as Text,
+    vertical: r['vertical'] as Text,
+    kind: r['kind'] as Text,
+    forked_from: r['forked_from'] as Text,
+    version,
+    scope_hostnames: JSON.parse(r['scope_hostnames_json'] as string) as string[],
+    scopeHasPinnedHostname: Number(r['scope_has_pinned']) === 1,
+  });
+}
+
+/** What a dirty key publishes now, read from the directory: an entry, or null for no entry. */
+export function computeRouteReadModelEntry(sql: Sql, key: string): Entry | null {
+  if (key.startsWith('h:')) {
+    const hostname = key.slice(2);
+    const r = (sql.exec(ROUTE_ENTRY_SQL, hostname).toArray()[0] as Record<string, unknown> | undefined) ?? null;
+    if (r) return routeEntryOfRead({ row: r, refused: null }, routeVersionOfRow(r));
+    const refused = (sql.exec(REFUSED_ROUTE_SQL, hostname).toArray()[0] as { region: Text; jurisdiction: Text } | undefined) ?? null;
+    return routeEntryOfRead({ row: null, refused }, null);
   }
   if (key.startsWith('c:')) {
     const peer = peerCallKeyOf(key);
