@@ -242,11 +242,13 @@ most a setting or a vertical, never a key, a key id or a tenant.
   any call, and only its response streams.
 - **Standing blockers of the credential withdrawal.** No environment is `signed-only`, and no version
   carries per-deployment values (Q10). So the withdrawal is blocked today, by design and by name.
-  Everything else that blocks `signed-only` blocks the withdrawal too: a script that does not carry
+  Everything that blocks `signed-only` but its standing blockers (the unsigned routes, the counters,
+  the nonce store) blocks the withdrawal too: a script that does not carry
   and verify signed calls (one given no lists under a canary or with the rollout off, one without a
   standby, one unconfirmed) still needs the shared credential.
 - **The versions that hold the withdrawal back by their up-calls.** Each upload records the up-calls
-  its bundle can make with the shared credential, read from the route paths its modules name
+  its bundle can make with the shared credential, read from the route paths its modules write as text
+  (a path assembled at run time is not seen)
   (`WIRE_UP_CALLS` in contracts, by family: `drain-prompt`, `email-relay`, `consent`,
   `connection-relay`, `mail-in`, `social-relay-self`), and the walk carries that forward. Each page
   lists every script's `upCalls`, and the withdrawal names each script that can make one, with the

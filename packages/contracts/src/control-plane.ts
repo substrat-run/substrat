@@ -2760,8 +2760,10 @@ export const WALK_HOLD_BINDINGS_MAX = 64;
  * (step 7) back.
  *
  * A path is a string literal every build keeps, which is why it is the thing read: a minifier
- * renames functions and keeps a URL's text. What it proves is that the bundle CAN make the call, not
- * that it does, which is the side a gate should err on. Each step 6 removal that moves a family off
+ * renames functions and keeps a URL's text. A path found proves the bundle CAN make the call, not
+ * that it does, which is the side a gate should err on. A path not found proves only that no module
+ * writes it whole: one a vertical assembled from pieces at run time is not seen, and the caller is
+ * expected to write the path whole, as every caller the platform ships does. Each step 6 removal that moves a family off
  * the credential while keeping its path says here how a bundle built after it is told apart from one
  * built before; until then a bundle naming the path is counted as making the call.
  */
@@ -2825,8 +2827,10 @@ export const wireAuthRecord = z
      */
     withheld: z.enum(['unconfigured', 'not-in-rollout', 'rollout-refused', 'lists-refused', 'unverified']).nullable(),
     /**
-     * The up-call families the uploaded modules name (`WIRE_UP_CALLS`), in that table's order: the
-     * calls this script can make with the shared credential. Empty when it names none. Absent on a
+     * The up-call families whose route path the uploaded modules write as text (`WIRE_UP_CALLS`), in
+     * that table's order. Empty when no module writes one. It is a reading of path text, so a path a
+     * script assembled from pieces at run time is not seen; every caller the platform ships writes
+     * its path whole, and the readiness report states the list as what the text names. Absent on a
      * record written before uploads read them, and on a script the walk found with no record and no
      * modules to read: what it can call is then unknown, which the readiness report never reads as
      * none. A fact about the bundle, so a walk, which changes no code, carries it forward.

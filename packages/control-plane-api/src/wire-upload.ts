@@ -99,9 +99,9 @@ export function wireEntryOf(bundle: Pick<VerticalBundle, 'entry' | 'modules'>): 
 const isScriptModule = (m: VerticalBundle['modules'][number]) => m.contentType.includes('javascript') || /\.(m?js|cjs)$/.test(m.name);
 
 /**
- * The up-call families (`WIRE_UP_CALLS`) the script modules name, in that table's order: what the
- * bundle can call with the shared credential. Every script module is read, the platform's included,
- * since the supplied sweeper makes one; an asset or a data module is not.
+ * The up-call families (`WIRE_UP_CALLS`) whose route path the script modules write as text, in that
+ * table's order. Every script module is read, the platform's included, since the supplied sweeper
+ * makes one; an asset or a data module is not. Text only: a path assembled at run time is not seen.
  */
 export function wireUpCallsOf(modules: readonly VerticalBundle['modules'][number][]): WireUpCall[] {
   const decoder = new TextDecoder();
