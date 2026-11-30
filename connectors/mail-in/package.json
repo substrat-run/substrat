@@ -33,6 +33,7 @@
     "@substrat-run/adapter-sqlite": "workspace:^",
     "@substrat-run/contract-tests": "workspace:^",
     "@substrat-run/contracts": "workspace:*",
+    "@substrat-run/control-plane-api": "workspace:^",
     "@substrat-run/kernel": "workspace:*",
     "typescript": "catalog:",
     "vitest": "catalog:",

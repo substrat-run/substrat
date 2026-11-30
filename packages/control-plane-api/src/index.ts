@@ -560,3 +560,11 @@ export {
   type FirstPartyConnectorRegistration,
   type FirstPartySweepBinding,
 } from './first-party-connections.js';
+export {
+  mintedConnectionBook,
+  mintedConnectionDoor,
+  mintedConnectionsByAccount,
+  type MintedConnection,
+  type MintedConnectionBook,
+  type MintedConnectionInput,
+} from './minted-connections.js';

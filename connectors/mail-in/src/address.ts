@@ -7,14 +7,13 @@ import {
   mailInAddress,
   permissionKey,
   type Connection,
-  type ConnectionId,
   type MailInAddress,
   type MailInStanding,
-  type PlatformActorId,
   type ScopeId,
   type TenantId,
 } from '@substrat-run/contracts';
-import { isPrimaryScope, ulid, type ScopeHost } from '@substrat-run/kernel';
+import { isPrimaryScope, ulid, type ConnectionContext } from '@substrat-run/kernel';
+import type { MailInAddressBook, MailInState } from './connection.js';
 import type { MailInStore } from './store.js';
 
 /**
@@ -87,7 +86,6 @@ export interface MailInLanding {
 export type MailInLandingOf = (scope: { tenantId: TenantId; scopeId: ScopeId; vertical: string; verticalVersionId: string | null; servingRef: string | null }) => Promise<MailInLanding | null>;
 
 export interface MailInAddressDeps {
-  actor: PlatformActorId;
   /** The receiving domain, e.g. `in.substrat.run`. Absent ⇒ this deployment receives no mail. */
   domain: string | undefined;
   landingOf: MailInLandingOf;
@@ -210,13 +208,13 @@ export function localPartOf(recipient: string, domain: string): string | null {
   return base === MAIL_IN_BASE && tag !== undefined && LOCAL_PART.test(tag) ? tag : null;
 }
 
-export async function readBinding(host: Pick<ScopeHost, 'admin'>, id: ConnectionId): Promise<MailInBinding | undefined> {
-  const v = await host.admin.getConnectorState(id, BINDING_KEY);
+export async function readBinding(state: ConnectionContext['state']): Promise<MailInBinding | undefined> {
+  const v = await state.get(BINDING_KEY);
   return v && typeof v === 'object' ? (v as MailInBinding) : undefined;
 }
 
-export async function readStats(host: Pick<ScopeHost, 'admin'>, id: ConnectionId): Promise<MailInStats> {
-  const v = await host.admin.getConnectorState(id, STATS_KEY);
+export async function readStats(state: ConnectionContext['state']): Promise<MailInStats> {
+  const v = await state.get(STATS_KEY);
   return v && typeof v === 'object' ? { ...EMPTY_STATS, ...(v as Partial<MailInStats>) } : { ...EMPTY_STATS };
 }
 
@@ -228,20 +226,16 @@ const STATS_TRIES = 8;
  * counted together are both counted. Counts only: one that loses every try is dropped, rather than
  * failing the mail it counts.
  */
-export async function bumpStats(
-  host: Pick<ScopeHost, 'admin'>,
-  id: ConnectionId,
-  change: (s: MailInStats) => MailInStats,
-): Promise<void> {
+export async function bumpStats(state: MailInState, change: (s: MailInStats) => MailInStats): Promise<void> {
   for (let i = 0; i < STATS_TRIES; i += 1) {
-    const held = await host.admin.getConnectorState(id, STATS_KEY);
+    const held = await state.get(STATS_KEY);
     const stats = held && typeof held === 'object' ? { ...EMPTY_STATS, ...(held as Partial<MailInStats>) } : { ...EMPTY_STATS };
-    if (await host.admin.swapConnectorState(id, STATS_KEY, held, change(stats))) return;
+    if (await state.swap(STATS_KEY, held, change(stats))) return;
   }
 }
 
-export async function messageEntries(host: Pick<ScopeHost, 'admin'>, id: ConnectionId): Promise<{ key: string; entry: MailInMessageEntry }[]> {
-  return (await host.admin.listConnectorState(id, MESSAGE_PREFIX))
+export async function messageEntries(state: ConnectionContext['state']): Promise<{ key: string; entry: MailInMessageEntry }[]> {
+  return (await state.list(MESSAGE_PREFIX))
     .filter((r) => r.value !== null && typeof r.value === 'object')
     .map((r) => ({ key: r.key, entry: r.value as MailInMessageEntry }));
 }
@@ -253,45 +247,47 @@ type LiveAddress = { connection: Connection; binding: MailInBinding };
  * locks the check-and-mint, so two requests at once can each mint one; whatever acts on a scope's
  * address acts on all of them, and {@link settle} folds them back to one.
  */
-async function liveAddresses(host: ScopeHost, actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId): Promise<LiveAddress[]> {
+async function liveAddresses(book: MailInAddressBook, scopeId: ScopeId): Promise<LiveAddress[]> {
   const out: LiveAddress[] = [];
-  for (const connection of await host.admin.listConnections(actor, { tenantId, provider: MAIL_IN_PROVIDER })) {
+  for (const connection of await book.connections()) {
     if (connection.revokedAt) continue;
-    const binding = await readBinding(host, connection.id);
+    const binding = await readBinding(book.address(connection.id).state);
     if (binding?.scopeId === scopeId) out.push({ connection, binding });
   }
   return out.sort((a, b) => a.connection.createdAt.localeCompare(b.connection.createdAt) || a.connection.id.localeCompare(b.connection.id));
 }
 
 /** The scope's address: the oldest live one. */
-async function liveAddress(host: ScopeHost, actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId): Promise<LiveAddress | undefined> {
-  return (await liveAddresses(host, actor, tenantId, scopeId))[0];
+async function liveAddress(book: MailInAddressBook, scopeId: ScopeId): Promise<LiveAddress | undefined> {
+  return (await liveAddresses(book, scopeId))[0];
 }
 
 /**
  * Hand the pending mail of `from` to `to`, then revoke `from`: mail to it is refused from here on,
  * and nothing it accepted is lost.
  */
-async function retire(host: ScopeHost, actor: PlatformActorId, from: LiveAddress, to: Connection): Promise<void> {
-  for (const { key, entry } of await messageEntries(host, from.connection.id)) {
-    if (entry.status !== 'delivered') await host.admin.putConnectorState(to.id, key, entry);
+async function retire(book: MailInAddressBook, from: LiveAddress, to: Connection): Promise<void> {
+  const target = book.address(to.id).state;
+  for (const { key, entry } of await messageEntries(book.address(from.connection.id).state)) {
+    if (entry.status !== 'delivered') await target.put(key, entry);
   }
-  await host.admin.revokeConnection(actor, from.connection.id);
+  await book.revoke(from.connection.id);
 }
 
 /**
  * After a mint, keep the scope's oldest live address and retire the rest, so two requests that
  * raced to mint converge on one address — the one both of them answer.
  */
-async function settle(host: ScopeHost, actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId): Promise<LiveAddress> {
-  const [keep, ...extra] = await liveAddresses(host, actor, tenantId, scopeId);
+async function settle(book: MailInAddressBook, scopeId: ScopeId): Promise<LiveAddress> {
+  const [keep, ...extra] = await liveAddresses(book, scopeId);
   if (!keep) throw new Error(`scope ${scopeId} has no live mail-in address after a mint`);
-  for (const other of extra) await retire(host, actor, other, keep.connection);
+  for (const other of extra) await retire(book, other, keep.connection);
   return keep;
 }
 
-async function view(host: ScopeHost, connection: Connection, binding: MailInBinding): Promise<MailInAddress> {
-  const [stats, entries] = await Promise.all([readStats(host, connection.id), messageEntries(host, connection.id)]);
+async function view(book: MailInAddressBook, connection: Connection, binding: MailInBinding): Promise<MailInAddress> {
+  const { state } = book.address(connection.id);
+  const [stats, entries] = await Promise.all([readStats(state), messageEntries(state)]);
   return mailInAddress.parse({
     address: binding.address,
     connectionId: connection.id,
@@ -308,14 +304,9 @@ async function view(host: ScopeHost, connection: Connection, binding: MailInBind
 }
 
 /** This scope's live address, or null. */
-export async function mailInAddressOf(
-  host: ScopeHost,
-  actor: PlatformActorId,
-  tenantId: TenantId,
-  scopeId: ScopeId,
-): Promise<MailInAddress | null> {
-  const live = await liveAddress(host, actor, tenantId, scopeId);
-  return live ? view(host, live.connection, live.binding) : null;
+export async function mailInAddressOf(book: MailInAddressBook, scopeId: ScopeId): Promise<MailInAddress | null> {
+  const live = await liveAddress(book, scopeId);
+  return live ? view(book, live.connection, live.binding) : null;
 }
 
 /**
@@ -324,54 +315,45 @@ export async function mailInAddressOf(
  * whether this deployment receives mail at all. A scope that is not the tenant's is a 404, as one
  * that does not exist is.
  */
-export async function mailInStandingOf(
-  host: ScopeHost,
-  deps: MailInAddressDeps,
-  tenantId: TenantId,
-  scopeId: ScopeId,
-): Promise<MailInStanding> {
-  const rec = await host.admin.getScopeRecord(deps.actor, tenantId, scopeId);
+export async function mailInStandingOf(book: MailInAddressBook, deps: MailInAddressDeps, scopeId: ScopeId): Promise<MailInStanding> {
+  const tenantId = book.tenantId;
+  const rec = await book.scope(scopeId);
   if (!rec) throw new MailInError('scope not found', 404);
   const landing =
     rec.vertical && isPrimaryScope(rec)
       ? await deps.landingOf({ tenantId, scopeId, vertical: rec.vertical, verticalVersionId: rec.verticalVersionId ?? null, servingRef: rec.servingRef ?? null })
       : null;
   return {
-    address: await mailInAddressOf(host, deps.actor, tenantId, scopeId),
+    address: await mailInAddressOf(book, scopeId),
     landing: landing ? { operation: landing.operation, permission: landing.permission } : null,
     receiving: deps.domain !== undefined,
   };
 }
 
-/** Every live address of a tenant, for a console. */
-export async function listMailInAddresses(host: ScopeHost, actor: PlatformActorId, tenantId: TenantId): Promise<MailInAddress[]> {
+/** Every live address of the book's tenant, for a console. */
+export async function listMailInAddresses(book: MailInAddressBook): Promise<MailInAddress[]> {
   const out: MailInAddress[] = [];
-  for (const connection of await host.admin.listConnections(actor, { tenantId, provider: MAIL_IN_PROVIDER })) {
+  for (const connection of await book.connections()) {
     if (connection.revokedAt) continue;
-    const binding = await readBinding(host, connection.id);
-    if (binding) out.push(await view(host, connection, binding));
+    const binding = await readBinding(book.address(connection.id).state);
+    if (binding) out.push(await view(book, connection, binding));
   }
   return out;
 }
 
 /** The scope, held to what may receive mail: a live, primary scope running a vertical that declares a landing. */
-async function receivingScope(
-  host: ScopeHost,
-  deps: MailInAddressDeps,
-  tenantId: TenantId,
-  scopeId: ScopeId,
-): Promise<{ vertical: string; landing: MailInLanding }> {
+async function receivingScope(book: MailInAddressBook, deps: MailInAddressDeps, scopeId: ScopeId): Promise<{ vertical: string; landing: MailInLanding }> {
   if (!deps.domain) {
     throw new MailInError('inbound mail is not configured on this deployment (MAIL_IN_DOMAIN unset on the control plane)', 503);
   }
-  const rec = await host.admin.getScopeRecord(deps.actor, tenantId, scopeId);
+  const rec = await book.scope(scopeId);
   if (!rec?.vertical) throw new MailInError('scope has no vertical bound', 404);
   // #2005: a preview or a fork causes no outbound effects, and an address would make one receive
   // mail meant for the tenant's real scope.
   if (!isPrimaryScope(rec)) throw new MailInError('a preview or a fork cannot have a mail-in address', 403);
   if (rec.status !== 'active') throw new MailInError(`scope is ${rec.status}, not active`, 409);
   const landing = await deps.landingOf({
-    tenantId,
+    tenantId: book.tenantId,
     scopeId,
     vertical: rec.vertical,
     verticalVersionId: rec.verticalVersionId ?? null,
@@ -388,33 +370,27 @@ async function receivingScope(
 
 /** Mint a connection, grant it the landing's key on the scope, and write its binding. */
 async function mint(
-  host: ScopeHost,
+  book: MailInAddressBook,
   deps: MailInAddressDeps,
-  input: { tenantId: TenantId; scopeId: ScopeId; vertical: string; landing: MailInLanding; allowlist: string[]; createdBy: string },
+  input: { scopeId: ScopeId; vertical: string; landing: MailInLanding; allowlist: string[]; createdBy: string },
 ): Promise<{ connection: Connection; binding: MailInBinding }> {
   const local = mintLocalPart(input.vertical);
   const address = addressOf(local, deps.domain!);
   const id = connectionIdSchema.parse(ulid());
-  await host.admin.createConnection(deps.actor, {
+  const connection = await book.mint({
     id,
-    tenantId: input.tenantId,
     vertical: input.vertical,
-    provider: MAIL_IN_PROVIDER,
     label: address,
     externalAccountRef: local,
     // Nothing to seal: the address is the capability, and it is not a secret from its own tenant.
     secret: { address },
     createdBy: input.createdBy,
-  });
-  await host.admin.grantToConnection(deps.actor, {
-    connectionId: id,
     permission: permissionKey.parse(input.landing.permission),
-    node: { tenantId: input.tenantId, scopeId: input.scopeId },
-    grantedBy: deps.actor,
+    scopeId: input.scopeId,
   });
   const binding: MailInBinding = {
     address,
-    tenantId: input.tenantId,
+    tenantId: book.tenantId,
     scopeId: input.scopeId,
     vertical: input.vertical,
     operation: input.landing.operation,
@@ -423,34 +399,35 @@ async function mint(
     createdAt: instant.parse(nowOf(deps).toISOString()),
     createdBy: input.createdBy,
   };
-  await host.admin.putConnectorState(id, BINDING_KEY, binding);
-  const connection = (await host.admin.listConnections(deps.actor, { tenantId: input.tenantId, provider: MAIL_IN_PROVIDER, externalAccountRef: local }))[0];
-  if (!connection) throw new Error(`the connection for ${address} was created and cannot be read back`);
+  await book.address(id).state.put(BINDING_KEY, binding);
   return { connection, binding };
+}
+
+/** What an address's request or rotation names: its scope, the principal that authorized it, and an allowlist. */
+export interface MailInAddressRequest {
+  scopeId: ScopeId;
+  createdBy: string;
+  allowlist?: string[];
 }
 
 /**
  * Give the scope an address, or answer the one it has. An `allowlist` replaces the live address's
  * list; absent keeps it (or starts empty).
  */
-export async function requestMailInAddress(
-  host: ScopeHost,
-  deps: MailInAddressDeps,
-  input: { tenantId: TenantId; scopeId: ScopeId; createdBy: string; allowlist?: string[] },
-): Promise<MailInAddress> {
-  const { vertical, landing } = await receivingScope(host, deps, input.tenantId, input.scopeId);
-  const live = await liveAddress(host, deps.actor, input.tenantId, input.scopeId);
+export async function requestMailInAddress(book: MailInAddressBook, deps: MailInAddressDeps, input: MailInAddressRequest): Promise<MailInAddress> {
+  const { vertical, landing } = await receivingScope(book, deps, input.scopeId);
+  const live = await liveAddress(book, input.scopeId);
   if (live) {
     if (input.allowlist) {
       const binding = { ...live.binding, allowlist: input.allowlist };
-      await host.admin.putConnectorState(live.connection.id, BINDING_KEY, binding);
-      return view(host, live.connection, binding);
+      await book.address(live.connection.id).state.put(BINDING_KEY, binding);
+      return view(book, live.connection, binding);
     }
-    return view(host, live.connection, live.binding);
+    return view(book, live.connection, live.binding);
   }
-  await mint(host, deps, { ...input, vertical, landing, allowlist: input.allowlist ?? [] });
-  const kept = await settle(host, deps.actor, input.tenantId, input.scopeId);
-  return view(host, kept.connection, kept.binding);
+  await mint(book, deps, { ...input, vertical, landing, allowlist: input.allowlist ?? [] });
+  const kept = await settle(book, input.scopeId);
+  return view(book, kept.connection, kept.binding);
 }
 
 /**
@@ -458,42 +435,33 @@ export async function requestMailInAddress(
  * here on; whatever it accepted and has not delivered moves to the new connection, so nothing in
  * flight is lost. The landing is re-read, so a rotation also picks up a changed declaration.
  */
-export async function rotateMailInAddress(
-  host: ScopeHost,
-  deps: MailInAddressDeps,
-  input: { tenantId: TenantId; scopeId: ScopeId; createdBy: string; allowlist?: string[] },
-): Promise<MailInAddress> {
-  const all = await liveAddresses(host, deps.actor, input.tenantId, input.scopeId);
+export async function rotateMailInAddress(book: MailInAddressBook, deps: MailInAddressDeps, input: MailInAddressRequest): Promise<MailInAddress> {
+  const all = await liveAddresses(book, input.scopeId);
   const live = all[0];
   if (!live) throw new MailInError('this scope has no mail-in address to rotate', 404);
-  const { vertical, landing } = await receivingScope(host, deps, input.tenantId, input.scopeId);
-  const next = await mint(host, deps, {
-    tenantId: input.tenantId,
+  const { vertical, landing } = await receivingScope(book, deps, input.scopeId);
+  const next = await mint(book, deps, {
     scopeId: input.scopeId,
     vertical,
     landing,
     allowlist: input.allowlist ?? live.binding.allowlist,
     createdBy: input.createdBy,
   });
-  for (const old of all) await retire(host, deps.actor, old, next.connection);
-  return view(host, next.connection, next.binding);
+  for (const old of all) await retire(book, old, next.connection);
+  return view(book, next.connection, next.binding);
 }
 
 /**
  * Give the address up — every live one the scope holds: mail to it is refused at SMTP time from now
  * on, and what it accepted and had not delivered is deleted with it. `false` when the scope had none.
  */
-export async function revokeMailInAddress(
-  host: ScopeHost,
-  deps: Pick<MailInAddressDeps, 'actor' | 'store'>,
-  input: { tenantId: TenantId; scopeId: ScopeId },
-): Promise<boolean> {
-  const all = await liveAddresses(host, deps.actor, input.tenantId, input.scopeId);
+export async function revokeMailInAddress(book: MailInAddressBook, deps: Pick<MailInAddressDeps, 'store'>, input: { scopeId: ScopeId }): Promise<boolean> {
+  const all = await liveAddresses(book, input.scopeId);
   for (const live of all) {
-    for (const { entry } of await messageEntries(host, live.connection.id)) {
+    for (const { entry } of await messageEntries(book.address(live.connection.id).state)) {
       if (entry.status !== 'delivered') await deps.store.delete(entry.objectKey);
     }
-    await host.admin.revokeConnection(deps.actor, live.connection.id);
+    await book.revoke(live.connection.id);
   }
   return all.length > 0;
 }
