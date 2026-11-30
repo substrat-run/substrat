@@ -1,3 +1,4 @@
+import type { HostScopeTypeDeclaration } from './scope-types.js';
 import { reservedKeysOf, type EntityGrantShape, type ReservedKeySource } from '@substrat-run/contracts';
 
 /**
@@ -555,6 +556,11 @@ export interface DeclaredPermissions {
   modules: readonly { manifest: DeclaredManifest }[];
   /** The declared grant shapes. A host reads the `bootstrap` ones a person is given on arrival. */
   entityGrants?: readonly EntityGrantShape[];
+  /**
+   * #2993: the vertical's scope types. A host runs on each scope only the modules its type names
+   * (`scopeTypePlanOf`). Absent: one `home` type running every module, as before.
+   */
+  scopeTypes?: readonly HostScopeTypeDeclaration[];
 }
 
 /**

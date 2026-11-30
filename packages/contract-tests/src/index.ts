@@ -236,6 +236,16 @@ export { commentedDdlMod } from './migration-comments.js';
 export { moduleObjectsContractSuite } from './module-objects-suite.js';
 export { moduleObjectsMod } from './module-objects.js';
 export { manyMigrationsContractSuite, overCapMigrationsContractSuite } from './many-migrations-suite.js';
+// #2993: a scope runs only its type's modules, and its type is fixed at provisioning.
+export { scopeTypesContractSuite, untypedScopeTypeContractSuite } from './scope-types-suite.js';
+export {
+  SCOPE_TYPE_CLINIC_MODULE_ID,
+  SCOPE_TYPE_MODULES,
+  SCOPE_TYPE_PERMISSIONS,
+  SCOPE_TYPE_RECORD_MODULE_ID,
+  scopeTypeClinicMod,
+  scopeTypeRecordMod,
+} from './scope-types-module.js';
 export { manyMigrationsMod, overCapMigrationsMod, MANY_MIGRATIONS_COUNT, MANY_MIGRATIONS_MODULE_ID, MANY_MIGRATIONS_VERSIONS, OVER_CAP_MIGRATIONS_VERSIONS } from './many-migrations.js';
 export { migrationFenceContractSuite } from './migration-fence-suite.js';
 export { fenceDeclaredMod, fenceReusedRightMod, fenceReusedWrongMod, fenceUndeclaredMod, fenceWideMod } from './migration-fence.js';

@@ -304,6 +304,15 @@ export { createSubjectKeys } from './subject-keys.js';
 export type { SubjectKeyRecords, SubjectKeyRow, SubjectKeys } from './subject-keys.js';
 export { readableScopes, resolveScopeRecord } from './scope-record.js';
 export type { ResolvedScopeRecord } from './scope-record.js';
+// #2993: which modules a scope of each declared type runs, and the type a provision fixes.
+export {
+  HOME_SCOPE_TYPE,
+  operationNotInScopeType,
+  provisionedScopeType,
+  scopeTypePlanOf,
+  scopeTypeRuns,
+} from './scope-types.js';
+export type { HostScopeTypeDeclaration, ScopeTypePlan, ScopeTypeSource } from './scope-types.js';
 export {
   assertAllowed,
   denyAllChecker,

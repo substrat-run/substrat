@@ -84,6 +84,10 @@ import {
   migrationCommentsContractSuite,
   moduleObjectsContractSuite,
   manyMigrationsContractSuite,
+  scopeTypesContractSuite,
+  untypedScopeTypeContractSuite,
+  SCOPE_TYPE_MODULES,
+  SCOPE_TYPE_PERMISSIONS,
   overCapMigrationsContractSuite,
   migrationFenceContractSuite,
   spineGuardContractSuite,
@@ -1508,6 +1512,31 @@ checkTallyContractSuite('adapter-sqlite', async () => {
   return {
     host,
     logs: () => lines,
+    cleanup: async () => {
+      await host.close();
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+});
+
+// #2993: a scope runs only its type's modules, and its type is fixed when it is provisioned.
+scopeTypesContractSuite('adapter-sqlite', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'substrat-scope-types-'));
+  const host = new SqliteScopeHost({ dir, checker: UNSAFE_allowAllChecker, permissions: SCOPE_TYPE_PERMISSIONS });
+  for (const mod of SCOPE_TYPE_MODULES) host.registerModule(mod);
+  return {
+    host,
+    cleanup: async () => {
+      await host.close();
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+});
+untypedScopeTypeContractSuite('adapter-sqlite', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'substrat-scope-types-none-'));
+  const host = new SqliteScopeHost({ dir, checker: UNSAFE_allowAllChecker });
+  return {
+    host,
     cleanup: async () => {
       await host.close();
       rmSync(dir, { recursive: true, force: true });

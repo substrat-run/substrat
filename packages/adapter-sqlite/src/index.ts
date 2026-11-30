@@ -1028,6 +1028,8 @@ import {
   type StoreErasureReplay,
 } from '@substrat-run/kernel';
 import { handoffOutcome, reportHandoff, traceIdOf, type BrokerMessage, type BrokerTelemetrySink } from '@substrat-run/kernel';
+// #2993: the modules a scope of each declared type runs, and the type a provision fixes.
+import { HOME_SCOPE_TYPE, operationNotInScopeType, provisionedScopeType, scopeTypePlanOf, scopeTypeRuns, type ScopeTypePlan } from '@substrat-run/kernel';
 import { currentTraceparent } from '@substrat-run/kernel/invocation-line';
 import {
   attributedView,
@@ -2596,6 +2598,10 @@ export class SqliteScopeHost implements ScopeHost {
   private readonly declaredKeys = new Set<string>();
   /** #2430: the declared permission surface `registerModule` holds each module to, when given. */
   private readonly permissions: DeclaredPermissions | undefined;
+  /** #2993: which modules a scope of each declared type runs; `declared: false` runs every module. */
+  private readonly scopeTypePlan: ScopeTypePlan;
+  /** #2993: a provisioned scope's type, read once from its directory row. A type never changes. */
+  private readonly scopeTypeCache = new Map<string, string>();
   /** #1705: what this deployment exports to other verticals and imports from them. */
   private readonly crossVertical = new CrossVerticalRegistry();
   /** operation name → guards declared before it, in registration order (K-17). */
@@ -2730,6 +2736,7 @@ export class SqliteScopeHost implements ScopeHost {
     this.brokerTelemetry = options.brokerTelemetry ?? null;
     this.migrationsDigest = options.migrationsDigest;
     this.permissions = options.permissions;
+    this.scopeTypePlan = scopeTypePlanOf(options.permissions);
     // #2430: what the declared surface reserves holds here too, whatever is registered under its ids.
     for (const m of options.permissions?.modules ?? []) {
       noteReservedKeys(this.reservedKeys, m.manifest);
@@ -2834,6 +2841,9 @@ export class SqliteScopeHost implements ScopeHost {
         scope_id TEXT PRIMARY KEY,
         tenant_id TEXT NOT NULL,
         parent_scope_id TEXT,
+        -- #2993: the declared type this scope was provisioned as, fixed for its life. NULL is
+        -- 'home', which every row from before scope types is.
+        scope_type TEXT,
         slug TEXT,
         kind TEXT,
         name TEXT,
@@ -4039,9 +4049,12 @@ export class SqliteScopeHost implements ScopeHost {
     // Idempotency is on the scope_id (§3.3: provisioning is idempotent and
     // journaled — safe to re-run), so an existing scope short-circuits before the
     // slug check: re-provisioning does not collide with itself.
-    const existing =
-      this.directory.prepare('SELECT 1 FROM scopes WHERE scope_id = ?').get(input.scopeId) !==
-      undefined;
+    const existingRow = this.directory.prepare('SELECT scope_type FROM scopes WHERE scope_id = ?').get(input.scopeId) as
+      | { scope_type: string | null }
+      | undefined;
+    const existing = existingRow !== undefined;
+    // #2993: a declared type, and the one recorded if the scope exists. Refused before anything is written.
+    const scopeType = provisionedScopeType(this.scopeTypePlan, input.scopeType, existingRow?.scope_type, input.scopeId);
     if (!existing) {
       // The `scopes_tenant_slug` UNIQUE index makes this fail closed either way;
       // checking first is what turns a SQLITE_CONSTRAINT into a sentence naming
@@ -4063,7 +4076,7 @@ export class SqliteScopeHost implements ScopeHost {
       this.directory
         .prepare(
           `INSERT INTO scopes
-             (scope_id, tenant_id, parent_scope_id, slug, kind, name, vertical,
+             (scope_id, tenant_id, parent_scope_id, scope_type, slug, kind, name, vertical,
               storage_shape, jurisdiction, status, forked_from, forked_at, expires_at,
               serving_ref, created_at)
            -- 'provisioning', not 'active' (K-31): the directory row exists before the
@@ -4075,12 +4088,15 @@ export class SqliteScopeHost implements ScopeHost {
            -- inheriting serving_ref would route it to the prod serving script instead
            -- (COALESCE(s.serving_ref, vv.deployment_ref)). A null slug matches no row,
            -- so the sub-select is NULL and routing falls through to the bound version.
-           VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, 'provisioning', ?, ?, ?,
+           VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, 'provisioning', ?, ?, ?,
                    (SELECT serving_ref FROM verticals WHERE slug = ?), ?)`,
         )
         .run(
           input.scopeId,
           input.tenantId,
+          // NULL for 'home', the reading every row from before scope types has, so a host that
+          // declares no types writes exactly the row it always did.
+          scopeType === HOME_SCOPE_TYPE ? null : scopeType,
           record.slug,
           record.kind,
           record.name,
@@ -4109,7 +4125,8 @@ export class SqliteScopeHost implements ScopeHost {
     // invoke held its transaction open joined it, and a rollback un-seated the grant
     // after provisioning had returned. The switch check lives inside the seat statement.
     await rt.actor.turn(() => {
-      for (const mod of this.modules.values()) {
+      // #2993: only the modules this scope's type runs seat their schedules' grants here.
+      for (const mod of this.modulesOf(input.scopeId)) {
         const perms = new Set<string>();
         for (const s of mod.schedules) for (const p of s.permissions) perms.add(p);
         for (const perm of perms) {
@@ -4122,7 +4139,7 @@ export class SqliteScopeHost implements ScopeHost {
       // call that makes "declared and installed" mean "live" (`peerSeats`). Same seat, same
       // rules: a grant a switch tombstoned stays tombstoned, and a switched-off peer gets
       // nothing seated.
-      for (const peer of peerSeats(this.peerDeclarations(), input.scopeId)) {
+      for (const peer of peerSeats(this.scopeTypePlan.declared ? collectPeers(this.modulesOf(input.scopeId)) : this.peerDeclarations(), input.scopeId)) {
         const seat = seatScopeTuple(peer.subject, peer.relation, peer.object, null);
         rt.db.prepare(seat.sql).run(...seat.params);
       }
@@ -4137,7 +4154,8 @@ export class SqliteScopeHost implements ScopeHost {
         'provisionScope',
         { tenantId: input.tenantId, scopeId: input.scopeId, vertical: record.vertical },
         null,
-        record,
+        // #2993: a typed scope's audit row names its type; a home scope's reads as it always did.
+        scopeType === HOME_SCOPE_TYPE ? record : { ...record, scopeType },
       );
     }
   }
@@ -7016,7 +7034,7 @@ export class SqliteScopeHost implements ScopeHost {
 
     // Collapse duplicate event types to the tightest window, ACROSS modules.
     const windows = new Map<string, number>();
-    for (const m of this.modules.values()) {
+    for (const m of this.modulesOf(scopeId)) {
       for (const f of m.freshness) {
         const prev = windows.get(f.eventType);
         if (prev === undefined || f.within.hours < prev) windows.set(f.eventType, f.within.hours);
@@ -7090,6 +7108,8 @@ export class SqliteScopeHost implements ScopeHost {
     const report: ScheduleRunReport = { fired: 0, skipped: 0, failed: 0, errors: [], runs: [] };
     const mod = this.modules.get(moduleId);
     if (!mod || mod.schedules.length === 0) return report;
+    // #2993: a scope whose type does not run the module has nothing of it due.
+    if (!this.runsOn(scopeId, moduleId)) return report;
 
     // The scope must be a live scope of this host. A non-active or missing scope is
     // not this driver's problem to raise — it simply has nothing due (the sweep
@@ -7423,6 +7443,11 @@ export class SqliteScopeHost implements ScopeHost {
         // gives it, so a demo and a hosted vertical answer 404 for the same reason.
         if (!handler)
           return Promise.reject(substratError('not_found', `unknown operation: ${operation}`));
+        // #2993: an operation of a module this scope's type does not run is unknown here.
+        const declaredBy = this.operationEntitlement.get(operation)?.moduleId;
+        if (declaredBy !== undefined && !this.runsOn(scopeId, declaredBy)) {
+          return Promise.reject(operationNotInScopeType(operation, this.scopeTypeOf(scopeId)));
+        }
         // K-42: re-read the session on EVERY invoke, not once when the stub was
         // minted. A stub is a capability and nothing takes it away, so a session
         // checked only at the door would be a time box the one caller holding it
@@ -8554,7 +8579,7 @@ export class SqliteScopeHost implements ScopeHost {
     // host that does not run the scope's modules must never clear (or overwrite)
     // a failure recorded by the deployment that does.
     // A scope that applied different SQL (#2066) is not a noop: the pass below fails it.
-    const plan = await planMigrations(this.modules.values(), rt.appliedMigrations);
+    const plan = await planMigrations(this.modulesOf(rt.scopeId), rt.appliedMigrations);
     const pending = plan.pending.length > 0 || plan.diverged !== undefined;
     // #2090: with nothing pending, the pass still checks and repairs what the kernel derived —
     // the one way a scope stripped before that check existed is ever put right.
@@ -8829,7 +8854,7 @@ export class SqliteScopeHost implements ScopeHost {
   private async dispatchRounds(rt: ScopeRuntime, invocationId: string | null, lines: AsyncLinePass): Promise<void> {
     for (let round = 0; round < 50; round++) {
       let deliveredAny = false;
-      for (const mod of this.modules.values()) {
+      for (const mod of this.modulesOf(rt.scopeId)) {
         for (const consumer of mod.consumers) {
           const rows = rt.db
             .prepare(
@@ -12109,7 +12134,7 @@ export class SqliteScopeHost implements ScopeHost {
               limit: input.limit,
               due: input.due ?? true,
               ...(handedOffThrough === undefined ? {} : { handedOffThrough }),
-              subscribers: outboxSubscribersOf(this.modules.values(), this.executors),
+              subscribers: outboxSubscribersOf(this.modulesOf(scopeId), this.executors),
               exportTypes: this.crossVertical.exportTypes(),
             }),
           )(),
@@ -15412,6 +15437,8 @@ export class SqliteScopeHost implements ScopeHost {
     this.ensureColumn(this.directory, 'scopes', 'erasure_epoch', 'erasure_epoch INTEGER');
     this.ensureColumn(this.directory, 'scopes', 'reap_claimed_at', 'reap_claimed_at TEXT');
     this.ensureColumn(this.directory, 'scopes', 'stores_fenced_at', 'stores_fenced_at TEXT');
+    // #2993: null on every existing row, which reads as 'home', the one type a scope had before.
+    this.ensureColumn(this.directory, 'scopes', 'scope_type', 'scope_type TEXT');
     // §4.8's grace-window timestamp on tenants (mirrors scopes' archived_at).
     this.ensureColumn(this.directory, 'tenants', 'deleting_at', 'deleting_at TEXT');
     this.ensureColumn(
@@ -15886,8 +15913,8 @@ export class SqliteScopeHost implements ScopeHost {
               statefulTablesOf(statePlans),
               // #119 / #2090: after runtime DDL, inside this operation's transaction, what the kernel
               // derived onto any table is repaired — and a lost state column fails the operation.
-              derivesAnything(this.derivedPlans())
-                ? () => afterRuntimeDdl(spineSql(rt.db), (ddl) => execSqlStatements(rt.db, ddl), this.derivedPlans())
+              derivesAnything(this.derivedPlans(rt.scopeId))
+                ? () => afterRuntimeDdl(spineSql(rt.db), (ddl) => execSqlStatements(rt.db, ddl), this.derivedPlans(rt.scopeId))
                 : undefined,
             ),
           ),
@@ -16233,8 +16260,42 @@ export class SqliteScopeHost implements ScopeHost {
   }
 
   /** Every registered module's derivation plans — what `repairDerivedObjects` and its checks read. */
-  private derivedPlans(): DerivedPlans {
-    return { state: this.statePlans, lists: this.listPlans, search: this.searchPlans };
+  private derivedPlans(scopeId?: ScopeId): DerivedPlans {
+    const all = { state: this.statePlans, lists: this.listPlans, search: this.searchPlans };
+    if (!this.scopeTypePlan.declared || scopeId === undefined) return all;
+    // #2993: only what this scope's type runs was derived onto its tables.
+    const own = <P extends { moduleId: string }>(plans: ReadonlyMap<string, P>) =>
+      new Map([...plans].filter(([, plan]) => this.runsOn(scopeId, plan.moduleId)));
+    return { state: own(all.state), lists: own(all.lists), search: own(all.search) };
+  }
+
+  /**
+   * #2993: the declared type of a provisioned scope, from its directory row. `home` for a host that
+   * declares no types, a row from before types, and a scope not provisioned yet (not cached, so its
+   * provision decides). Cached once read, since a type never changes.
+   */
+  private scopeTypeOf(scopeId: ScopeId): string {
+    if (!this.scopeTypePlan.declared) return HOME_SCOPE_TYPE;
+    const cached = this.scopeTypeCache.get(scopeId);
+    if (cached !== undefined) return cached;
+    const row = this.directory.prepare('SELECT scope_type FROM scopes WHERE scope_id = ?').get(scopeId) as
+      | { scope_type: string | null }
+      | undefined;
+    if (!row) return HOME_SCOPE_TYPE;
+    const type = row.scope_type ?? HOME_SCOPE_TYPE;
+    this.scopeTypeCache.set(scopeId, type);
+    return type;
+  }
+
+  /** #2993: whether this scope's type runs the module. Every module runs on a host with no declared types. */
+  private runsOn(scopeId: ScopeId, moduleId: string): boolean {
+    return !this.scopeTypePlan.declared || scopeTypeRuns(this.scopeTypePlan, this.scopeTypeOf(scopeId), moduleId);
+  }
+
+  /** #2993: the registered modules this scope's type runs, in registration order. */
+  private modulesOf(scopeId: ScopeId): RegisteredModule[] {
+    const all = [...this.modules.values()];
+    return this.scopeTypePlan.declared ? all.filter((m) => this.runsOn(scopeId, m.id)) : all;
   }
 
   /**
@@ -16249,7 +16310,7 @@ export class SqliteScopeHost implements ScopeHost {
     await rt.actor.enqueue(() => {
       rt.db.exec('BEGIN IMMEDIATE');
       try {
-        repairDerivedObjects(spineSql(rt.db), (ddl) => execSqlStatements(rt.db, ddl), this.derivedPlans(), {
+        repairDerivedObjects(spineSql(rt.db), (ddl) => execSqlStatements(rt.db, ddl), this.derivedPlans(rt.scopeId), {
           after: 'an applied migration',
         });
         rt.db.exec('COMMIT');
@@ -16266,7 +16327,8 @@ export class SqliteScopeHost implements ScopeHost {
   }
 
   private async applyPendingMigrations(rt: ScopeRuntime, plan?: MigrationPlan): Promise<void> {
-    const { pending, diverged } = plan ?? (await planMigrations(this.modules.values(), rt.appliedMigrations));
+    // #2993: a scope applies only its type's modules' migrations, so it carries no other type's tables.
+    const { pending, diverged } = plan ?? (await planMigrations(this.modulesOf(rt.scopeId), rt.appliedMigrations));
     if (diverged) {
       this.recordMigrationState(rt, diverged);
       throw migrationFailedError(diverged.version, diverged.error);
@@ -16322,7 +16384,7 @@ export class SqliteScopeHost implements ScopeHost {
               // #2090: the state columns this migration must have left, and after the last of the
               // pass, the triggers and indexes a create-copy-rename rebuild dropped.
               const last = i === pending.length - 1;
-              afterMigration(spineSql(rt.db), (ddl) => execSqlStatements(rt.db, ddl), this.derivedPlans(), key, last);
+              afterMigration(spineSql(rt.db), (ddl) => execSqlStatements(rt.db, ddl), this.derivedPlans(rt.scopeId), key, last);
               const after = (rt.db.prepare('SELECT total_changes() AS n').get() as { n: number }).n;
               // After the count: `rows_changed` is the migration's own, never the kernel's bookkeeping.
               recordOwnershipSteps(spineSql(rt.db), moduleId, steps, this.clock());

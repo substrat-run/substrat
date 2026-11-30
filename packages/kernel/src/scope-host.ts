@@ -5095,6 +5095,12 @@ export interface ProvisionScopeInput {
   /** Which vertical's deployment executes this scope. Defaults to null. */
   vertical?: string | null;
   /**
+   * #2993: the scope's type, one the vertical declares (`scopeTypes` on its permission surface).
+   * Defaults to `home`. Fixed when the scope is first provisioned: a re-provision naming another
+   * type is refused (`conflict`), and one naming none keeps the recorded type.
+   */
+  scopeType?: string;
+  /**
    * Where `vertical` came from, which decides what it is held to. `'input'` (the default): a
    * caller named it, and it must be a `verticalSlug`. `'copy'`: it is the stored vertical of a
    * scope that already exists and this one copies (a snapshot, a sibling), taken as the directory
