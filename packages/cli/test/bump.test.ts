@@ -578,14 +578,13 @@ describe('openapi.json — what a caller reads (output)', () => {
     expect(reverseOas((d) => (list(d).properties.name.maxLength = 50)).bump).toBe('major');
   });
 
-  it('alternatives compare position by position; a different count is major', () => {
+  it('a changed alternative is compared with the one it changed into, in place or moved', () => {
     expect(oas((d) => (list(d).properties.due.anyOf[0].description = 'ISO date')).bump).toBe('patch');
     expect(oas((d) => (list(d).properties.due.anyOf[0].type = 'number')).bump).toBe('major');
-    expect(oas((d) => (list(d).properties.due.anyOf = [{ type: 'string' }])).bump).toBe('major');
+    expect(oas((d) => (list(d).properties.due.anyOf = [{ type: 'null' }, { type: 'string', maxLength: 10 }])).bump).toBe('minor');
   });
 
-  it('the two documented limits hold: alternatives reordered are major, a component renamed is none', () => {
-    expect(oas((d) => list(d).properties.due.anyOf.reverse()).bump).toBe('major');
+  it('the documented limit holds: a component renamed is none', () => {
     const renamed = oas((d) => {
       d.components.schemas.ListView = d.components.schemas.List;
       delete d.components.schemas.List;
@@ -598,6 +597,81 @@ describe('openapi.json — what a caller reads (output)', () => {
   it('a response schema reached through components.responses is compared too', () => {
     expect(oas((d) => delete d.components.responses.Forbidden.content['application/problem+json'].schema.properties.title).bump).toBe('major');
     expect(oas((d) => (d.components.responses.Forbidden.content['application/problem+json'].schema.properties.code = { type: 'string' })).bump).toBe('minor');
+  });
+});
+
+describe('alternatives are a set (#3569)', () => {
+  const due = (d: Json) => d.components.schemas.List.properties.due;
+  /** `name` in the create body, as a union: what a caller SENDS. */
+  const union = (k: 'anyOf' | 'oneOf' | 'allOf', branches: Json[]) => (d: Json) =>
+    (createBody(d).properties.name = { [k]: branches });
+  const between = (base: (d: Json) => void, head: (d: Json) => void): Classification => {
+    const [b, h] = [clone(OAS), clone(OAS)];
+    base(b);
+    head(h);
+    return classifyOpenApi(JSON.stringify(b), JSON.stringify(h));
+  };
+  const S = { type: 'string' };
+  const N = { type: 'number' };
+  const NULL = { type: 'null' };
+
+  it('a reordered union ranks no change, in openapi.json and model.json, at any depth', () => {
+    expect(oas((d) => due(d).anyOf.reverse()).bump).toBe('none');
+    for (const k of ['anyOf', 'oneOf', 'allOf'] as const) {
+      expect(between(union(k, [S, N, NULL]), union(k, [NULL, S, N])).bump, k).toBe('none');
+    }
+    const nested = (order: Json[]) => union('anyOf', [{ type: 'array', items: { anyOf: order } }, NULL]);
+    expect(between(nested([S, N]), nested([N, S])).bump).toBe('none');
+
+    const withDue = (order: Json[]) => (m: Json) => (m.entities.list.fields.properties.due = { anyOf: order });
+    const [base, head] = [clone(MODEL), clone(MODEL)];
+    withDue([S, NULL])(base);
+    withDue([NULL, S])(head);
+    expect(classifyModel(JSON.stringify(base), JSON.stringify(head)).bump).toBe('none');
+  });
+
+  it('a reorder beside a real change still ranks the change', () => {
+    expect(oas((d) => (due(d).anyOf = [{ type: 'null' }, { type: 'number' }])).bump).toBe('major');
+    expect(oas((d) => (due(d).anyOf = [{ type: 'null', description: 'none yet' }, { type: 'string' }])).bump).toBe('patch');
+  });
+
+  it('two alternatives equal after normalisation count once in anyOf and allOf', () => {
+    expect(between(union('anyOf', [S, N]), union('anyOf', [N, S, { ...S, description: 'again' }])).bump).toBe('patch');
+    expect(between(union('allOf', [S]), union('allOf', [S, S])).bump).toBe('none');
+  });
+
+  it('a duplicated oneOf branch is counted: a value both match is refused', () => {
+    expect(between(union('oneOf', [S, N]), union('oneOf', [S, N, S])).bump).toBe('major');
+  });
+
+  it('an alternative removed from an input is major; added is minor', () => {
+    expect(between(union('anyOf', [S, N, NULL]), union('anyOf', [NULL, S])).bump).toBe('major');
+    expect(between(union('anyOf', [S, NULL]), union('anyOf', [NULL, N, S])).bump).toBe('minor');
+  });
+
+  it('an output is the other way round: added is major, removed is minor', () => {
+    expect(oas((d) => due(d).anyOf.push({ type: 'number' })).bump).toBe('major');
+    expect(oas((d) => (due(d).anyOf = [{ type: 'string' }])).bump).toBe('minor');
+  });
+
+  it('an allOf branch is a constraint: added to an input is major, removed is minor', () => {
+    const min = { minLength: 1 };
+    expect(between(union('allOf', [S]), union('allOf', [min, S])).bump).toBe('major');
+    expect(between(union('allOf', [S, min]), union('allOf', [S])).bump).toBe('minor');
+  });
+
+  it('a oneOf branch added to an input is minor only where it cannot overlap another', () => {
+    const tagged = (tag: string) => ({
+      type: 'object',
+      properties: { type: { type: 'string', const: tag }, value: { type: 'string' } },
+      required: ['type'],
+    });
+    expect(between(union('oneOf', [tagged('a'), tagged('b')]), union('oneOf', [tagged('c'), tagged('b'), tagged('a')])).bump).toBe('minor');
+    expect(between(union('oneOf', [S, N]), union('oneOf', [N, { type: 'integer' }, S])).bump).toBe('major');
+
+    // A branch widened into another's values: those values now match two branches and are refused.
+    const loose = { type: 'object', properties: { value: { type: 'string' } } };
+    expect(between(union('oneOf', [tagged('a'), tagged('b')]), union('oneOf', [loose, tagged('b')])).bump).toBe('major');
   });
 });
 
