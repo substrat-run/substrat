@@ -290,7 +290,7 @@ import {
   type ScopeCopyMoveConfirmation, type ScopeCopyRole, type ScopeScriptCopyRow,
 } from '@substrat-run/kernel';
 import { autoAdmittedProdRefusal, breakingWithinMajorRefusal, listedPromoteRefusal, ON_EARLIER_MAJOR_SQL, opsFailureReferenceWhere, SCRIPT_SERVING_VERSION_SQL, supersededMajorsJson, type SupersedeMajor } from '@substrat-run/kernel';
-import { canonicalInstant } from '@substrat-run/kernel';
+import { canonicalInstant, provisionedParent } from '@substrat-run/kernel';
 import { doBuiltColumnsOf, doRedactionSql } from './sql.js';
 import {
   ROUTE_READ_MODEL_TABLE_GLOB,
@@ -3850,6 +3850,14 @@ export class ControlPlaneDO extends DurableObject {
        * types, which writes the row it always did (NULL) and judges no existing one.
        */
       scopeType?: string | null;
+      /**
+       * #2995 (K-64): the parent a `provision-child` names, as requested. Fixed when the row is first
+       * written and never moved (`provisionedParent`, judged here against the row in the write's own
+       * unit). For a new row the parent is judged again here too — of this tenant, `active`, no copy
+       * and no child — so an archive of the parent cannot land between the host's check and this
+       * write. The host has judged the types already. Absent: no parent named.
+       */
+      parentScopeId?: string;
     },
     createdAt: string,
   ): boolean {
@@ -3867,10 +3875,12 @@ export class ControlPlaneDO extends DurableObject {
     // Idempotency is on the scope_id (§3.3: idempotent and journaled — safe to
     // re-run), so an existing scope short-circuits before the slug check:
     // re-provisioning must not collide with itself.
-    const existing = this.sql.exec('SELECT scope_type FROM scopes WHERE scope_id = ?', scopeId).toArray()[0] as
-      | { scope_type: string | null }
+    const existing = this.sql.exec('SELECT scope_type, parent_scope_id FROM scopes WHERE scope_id = ?', scopeId).toArray()[0] as
+      | { scope_type: string | null; parent_scope_id: string | null }
       | undefined;
     const existed = existing !== undefined;
+    // #2995: the link is fixed at the first provision; a re-provision restates it or names none.
+    const parentScopeId = provisionedParent(record.parentScopeId, existing ? existing.parent_scope_id : undefined, scopeId);
     // #2993: a scope's type is fixed when it is provisioned. The host judged it against the row it
     // read; judged again here, in the write's own unit, so a provision racing another with a
     // different type cannot both succeed. Absent: a host with no declared types, as before.
@@ -3880,6 +3890,21 @@ export class ControlPlaneDO extends DurableObject {
         `scope ${scopeId} is a '${existing.scope_type ?? 'home'}' scope, and a scope's type is fixed when it is ` +
           `provisioned: it cannot become '${record.scopeType ?? 'home'}'`,
       );
+    }
+    if (!existed && parentScopeId !== null) {
+      const parent = this.sql
+        .exec('SELECT tenant_id, status, parent_scope_id, forked_from FROM scopes WHERE scope_id = ?', parentScopeId)
+        .toArray()[0] as { tenant_id: string; status: string; parent_scope_id: string | null; forked_from: string | null } | undefined;
+      if (!parent || parent.tenant_id !== tenantId) {
+        throw substratError('not_found', `unknown parent scope for tenant: (${tenantId}, ${parentScopeId})`);
+      }
+      if (parent.status !== 'active') {
+        throw substratError('conflict', `scope ${parentScopeId} is ${parent.status}: a child is provisioned under an active scope only`);
+      }
+      if (parent.forked_from !== null) throw substratError('conflict', `scope ${parentScopeId} is a copy, and a copy holds no children`);
+      if (parent.parent_scope_id !== null) {
+        throw substratError('validation_failed', `scope ${parentScopeId} is a child itself, and children are one level deep`);
+      }
     }
     if (!existed) {
       // An `archived` scope (a deleted app) has released its name — and `reaped` is past
@@ -3915,10 +3940,11 @@ export class ControlPlaneDO extends DurableObject {
            (scope_id, tenant_id, parent_scope_id, scope_type, slug, kind, name, vertical,
             storage_shape, jurisdiction, status, forked_from, forked_at, expires_at,
             serving_ref, created_at)
-         VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, 'provisioning', ?, ?, ?,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'provisioning', ?, ?, ?,
                  (SELECT serving_ref FROM verticals WHERE slug = ?), ?)`,
         scopeId,
         tenantId,
+        parentScopeId,
         // #2993: NULL for 'home', so a host with no declared types writes exactly the row it always did.
         record.scopeType ?? null,
         record.slug,
@@ -3981,6 +4007,8 @@ export class ControlPlaneDO extends DurableObject {
       tenantId?: string;
       status?: string[];
       vertical?: string;
+      /** #2995: the children of this scope only. */
+      parentScopeId?: string;
     } & ListPage,
   ): ScopeRow[] {
     const where: string[] = [];
@@ -4001,6 +4029,10 @@ export class ControlPlaneDO extends DurableObject {
     if (filter.vertical) {
       where.push('vertical = ?');
       params.push(filter.vertical);
+    }
+    if (filter.parentScopeId) {
+      where.push('parent_scope_id = ?');
+      params.push(filter.parentScopeId);
     }
     const tail = keysetTail(where, params, 'scope_id', filter);
     const sql =
@@ -4163,14 +4195,120 @@ export class ControlPlaneDO extends DurableObject {
   ):
     | { ok: true; status: string; vertical: string | null }
     | { ok: false; code: ErrorCode; message: string } {
+    const judged = this.judgeTransition(tenantId, scopeId, from, to, action);
+    if (!judged.ok) return judged;
+    // One transaction: the status and — on a reap — the scope's switch records (#1674).
+    // Reaped is terminal, so a cleanup that failed after the flip could never be retried.
+    this.ctx.storage.transactionSync(() => this.applyTransition(tenantId, scopeId, judged.status, to));
+    return judged;
+  }
+
+  /**
+   * #2995 (K-64): archive a scope AND its children, in one unit, so a child never outlives its parent
+   * by a crash between two writes. The parent is judged as `transitionScopeOrRefusal` judges it; each
+   * child in `from` is archived with it, and a child already archived or reaped is left as it is. A
+   * refused parent archives none. Answers the parent's previous state and each child's, for the
+   * coordinator's audit rows and its lifecycle deliveries.
+   */
+  archiveScopeFamilyOrRefusal(
+    tenantId: string,
+    scopeId: string,
+    from: string[],
+    action: string,
+  ):
+    | {
+        ok: true;
+        status: string;
+        vertical: string | null;
+        children: { scopeId: string; status: string; vertical: string | null }[];
+      }
+    | { ok: false; code: ErrorCode; message: string } {
+    const judged = this.judgeTransition(tenantId, scopeId, from, 'archived', action);
+    if (!judged.ok) return judged;
+    const children = (this.sql
+      .exec(
+        `SELECT scope_id, status, vertical FROM scopes WHERE tenant_id = ? AND parent_scope_id = ? AND status IN (${from.map(() => '?').join(', ')})
+          ORDER BY scope_id`,
+        tenantId,
+        scopeId,
+        ...from,
+      )
+      .toArray() as { scope_id: string; status: string; vertical: string | null }[]).map((c) => ({
+      scopeId: c.scope_id,
+      status: c.status,
+      vertical: c.vertical,
+    }));
+    this.ctx.storage.transactionSync(() => {
+      for (const child of children) this.applyTransition(tenantId, child.scopeId, child.status, 'archived');
+      this.applyTransition(tenantId, scopeId, judged.status, 'archived');
+    });
+    return { ...judged, children };
+  }
+
+  /**
+   * #2995: the ids of `parentScopeId`'s children in `tenantId` whose status is one of `statuses`, oldest
+   * first. What a coordinator reaps before their parent: a child does not outlive it.
+   */
+  childScopeIds(tenantId: string, parentScopeId: string, statuses: string[]): string[] {
+    return (this.sql
+      .exec(
+        `SELECT scope_id FROM scopes WHERE tenant_id = ? AND parent_scope_id = ? AND status IN (${statuses.map(() => '?').join(', ')})
+          ORDER BY scope_id`,
+        tenantId,
+        parentScopeId,
+        ...statuses,
+      )
+      .toArray() as { scope_id: string }[]).map((r) => r.scope_id);
+  }
+
+  /** A transition's refusal, read in the same synchronous turn as the write that follows it. */
+  private judgeTransition(
+    tenantId: string,
+    scopeId: string,
+    from: string[],
+    to: ScopeStatus,
+    action: string,
+  ):
+    | { ok: true; status: string; vertical: string | null }
+    | { ok: false; code: ErrorCode; message: string } {
     const row = this.sql
-      .exec('SELECT tenant_id, status, vertical, stores_fenced_at FROM scopes WHERE scope_id = ?', scopeId)
-      .toArray()[0] as { tenant_id: string; status: string; vertical: string | null; stores_fenced_at: string | null } | undefined;
+      .exec('SELECT tenant_id, status, vertical, stores_fenced_at, parent_scope_id FROM scopes WHERE scope_id = ?', scopeId)
+      .toArray()[0] as
+      | { tenant_id: string; status: string; vertical: string | null; stores_fenced_at: string | null; parent_scope_id: string | null }
+      | undefined;
     if (!row || row.tenant_id !== tenantId) {
       return { ok: false, code: 'not_found', message: `unknown scope for tenant: (${tenantId}, ${scopeId})` };
     }
     if (to === 'active' && row.stores_fenced_at !== null) {
       return { ok: false, code: 'conflict', message: storesFencedRefusal(scopeId) };
+    }
+    // #2995: a child does not outlive its parent. None comes back (an unarchive, an unsuspend or a late
+    // activation) while its parent is archived or reaped.
+    if (to === 'active' && row.parent_scope_id !== null) {
+      const parent = this.sql.exec('SELECT status FROM scopes WHERE scope_id = ?', row.parent_scope_id).toArray()[0] as
+        | { status: string }
+        | undefined;
+      if (!parent || parent.status === 'archived' || parent.status === 'reaped') {
+        return {
+          ok: false,
+          code: 'conflict',
+          message: `scope ${scopeId} is a child of ${row.parent_scope_id}, which is ${parent?.status ?? 'gone'}: a child does not outlive its parent`,
+        };
+      }
+    }
+    // #2995: nor is a parent reaped while a child of it is not. A hosted child's bytes live in its
+    // vertical's deployment, so the coordinator reaps each child first (`childScopeIds`); this is the fence.
+    if (to === 'reaped') {
+      const child = this.sql
+        .exec("SELECT scope_id FROM scopes WHERE tenant_id = ? AND parent_scope_id = ? AND status != 'reaped' LIMIT 1", tenantId, scopeId)
+        .toArray()[0] as { scope_id: string } | undefined;
+      if (child) {
+        return {
+          ok: false,
+          code: 'conflict',
+          message: `scope ${scopeId} holds child ${child.scope_id}, which is not reaped: a child is reaped before its parent`,
+        };
+      }
     }
     if (!from.includes(row.status)) {
       return {
@@ -4181,42 +4319,42 @@ export class ControlPlaneDO extends DurableObject {
           `(allowed from: ${from.join('|')})`,
       };
     }
-    // One transaction: the status and — on a reap — the scope's switch records (#1674).
-    // Reaped is terminal, so a cleanup that failed after the flip could never be retried.
-    this.ctx.storage.transactionSync(() => {
-      // Stamp/clear archived_at so the reap sweep can age scopes. Entering `archived`
-      // records when; `unarchive` (→ active, a restore per §4.2) clears it so a later
-      // re-archive dates from the new event. `reaped` keeps it — it is terminal history.
-      // #1524: the status it left is recorded beside the stamp and cleared with it.
-      if (to === 'archived') {
-        this.sql.exec(
-          'UPDATE scopes SET status = ?, archived_at = ?, archived_from_status = ? WHERE scope_id = ?',
-          to,
-          new Date().toISOString(),
-          row.status,
-          scopeId,
-        );
-      } else if (to === 'active') {
-        this.sql.exec(
-          'UPDATE scopes SET status = ?, archived_at = NULL, archived_from_status = NULL WHERE scope_id = ?',
-          to,
-          scopeId,
-        );
-      } else {
-        this.sql.exec('UPDATE scopes SET status = ? WHERE scope_id = ?', to, scopeId);
-      }
-      if (to === 'archived' || to === 'reaped') {
-        this.sql.exec('UPDATE peer_bindings SET invalidated = 1 WHERE tenant_id = ? AND target_scope_id = ?', tenantId, scopeId);
-      }
-      if (to === 'reaped') {
-        forgetSwitchesOf(this.kernelSql, scopeId);
-        this.forgetLifecycleDeliveries('scope_id = ?', scopeId);
-        // #2515: its storage is gone, and its measured days are kept for the invoice (retention ends them).
-        retireScopeStorage(doRedactionSql(this.sql), scopeId);
-      }
-      this.bumpLifecycleRevision(`scope:${scopeId}`); // #1713, with the status it counts
-    });
     return { ok: true, status: row.status, vertical: row.vertical };
+  }
+
+  /** The writes of one judged transition. Called inside the caller's transaction. */
+  private applyTransition(tenantId: string, scopeId: string, previous: string, to: ScopeStatus): void {
+    // Stamp/clear archived_at so the reap sweep can age scopes. Entering `archived`
+    // records when; `unarchive` (→ active, a restore per §4.2) clears it so a later
+    // re-archive dates from the new event. `reaped` keeps it — it is terminal history.
+    // #1524: the status it left is recorded beside the stamp and cleared with it.
+    if (to === 'archived') {
+      this.sql.exec(
+        'UPDATE scopes SET status = ?, archived_at = ?, archived_from_status = ? WHERE scope_id = ?',
+        to,
+        new Date().toISOString(),
+        previous,
+        scopeId,
+      );
+    } else if (to === 'active') {
+      this.sql.exec(
+        'UPDATE scopes SET status = ?, archived_at = NULL, archived_from_status = NULL WHERE scope_id = ?',
+        to,
+        scopeId,
+      );
+    } else {
+      this.sql.exec('UPDATE scopes SET status = ? WHERE scope_id = ?', to, scopeId);
+    }
+    if (to === 'archived' || to === 'reaped') {
+      this.sql.exec('UPDATE peer_bindings SET invalidated = 1 WHERE tenant_id = ? AND target_scope_id = ?', tenantId, scopeId);
+    }
+    if (to === 'reaped') {
+      forgetSwitchesOf(this.kernelSql, scopeId);
+      this.forgetLifecycleDeliveries('scope_id = ?', scopeId);
+      // #2515: its storage is gone, and its measured days are kept for the invoice (retention ends them).
+      retireScopeStorage(doRedactionSql(this.sql), scopeId);
+    }
+    this.bumpLifecycleRevision(`scope:${scopeId}`); // #1713, with the status it counts
   }
 
   // -- roles (checker rule 1) -------------------------------------------------

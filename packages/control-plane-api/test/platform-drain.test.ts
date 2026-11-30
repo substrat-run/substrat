@@ -1048,9 +1048,9 @@ describe('provisionChildHandler — provisions a child of the drained scope (#29
   const parent = scopeId.parse(ulid());
   const owner = principalId.parse(ulid());
   const drainCtx = () => ({ tenantId: t, scopeId: parent, vertical: 'demo-vert', scope: INSTALL, lifecycle: LIVE });
-  let captured: { parentScopeId?: string; scopeType?: string } | undefined;
+  let captured: { parentScopeId?: string; scopeType?: string; childOf?: string } | undefined;
   const fakeVertical = {
-    provisionInstance: async (input: { scopeId: string; parentScopeId?: string; scopeType?: string }) => {
+    provisionInstance: async (input: { scopeId: string; parentScopeId?: string; scopeType?: string; childOf?: string }) => {
       captured = input;
       return { tenantId: t, scopeId: input.scopeId, owner };
     },
@@ -1082,7 +1082,8 @@ describe('provisionChildHandler — provisions a child of the drained scope (#29
     expect(await drainScopePlatformRequests(client, drainCtx(), handlers())).toMatchObject({ done: 1 });
     const child = scopeId.parse((settled[0]!.result as { scopeId: string }).scopeId);
     expect(await host.admin.getScopeRecord(staff, t, child)).toMatchObject({ status: 'active', parentScopeId: parent, scopeType: 'record' });
-    expect(captured).toMatchObject({ parentScopeId: parent, scopeType: 'record' });
+    // The link the vertical fixes in the child's own storage, named apart from the scope that asked.
+    expect(captured).toMatchObject({ parentScopeId: parent, scopeType: 'record', childOf: parent });
 
     // A child provisions no sibling: its parent does, through provision-child.
     const sibling = intent('provision-sibling', { payload: { slug: 'p-2', name: 'Patient 2', owner } });

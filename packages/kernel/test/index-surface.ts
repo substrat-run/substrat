@@ -240,6 +240,8 @@ export const INDEX_VALUE_EXPORTS = [
   'OUTBOX_ENTITY_INDEX',
   'OUTBOX_MARK_SQL',
   'OUTBOX_PRUNED_DDL',
+  // #2995: a child's link, held in its own object beside its type.
+  'PARENT_SCOPE_META_KEY',
   'PEER_BINDINGS_DDL',
   'PEER_SWITCHES_DDL',
   // #2464: one conditional preview expiry write in both directory adapters.
@@ -837,6 +839,8 @@ export const INDEX_VALUE_EXPORTS = [
   'orphanSweepVersionRefusal',
   'outboxSubscribersOf',
   'outsideCeiling',
+  // #2995: a type other than home is provisioned under a parent (the owner's word on #3604).
+  'parentlessScopeRefusal',
   // K-70: the control plane's capture switch.
   'parseDirectoryLakeCapture',
   'parseScopeDelegation',

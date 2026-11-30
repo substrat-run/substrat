@@ -293,9 +293,13 @@ export interface VerticalScopeHost {
     entityGrants?: readonly EntityGrantShape[];
     /** #2993 part 3: the scope's declared type, fixed at its first provision; absent keeps the one held. */
     scopeType?: string;
+    /** #2995: the scope's parent, when the platform provisions it as a child; fixed once, absent keeps the one held. */
+    parentScopeId?: ScopeId;
   }): Promise<void | {
     /** #2993 part 3: the type the scope holds, when the call named one. A host built before it answers none. */
     scopeType?: string;
+    /** #2995: the parent the scope holds, when the call named one. A host built before it answers none. */
+    parentScopeId?: string;
     switchedOff?: SwitchedOff[];
     /** #2185: with `entityGrants`, how many shapes' retirements the reconcile left open (0: all
      *  finished). The hosted host (`adapter-cloudflare`) counts them; one built before it answers none,
@@ -876,6 +880,12 @@ const provisionBody = z.object({
   switchFences: z.record(z.string().min(1), z.string().min(1)).optional(),
   /** #2993 part 3: the scope's declared type, sent only when it is not `home`; answered back once fixed. */
   scopeType: z.string().min(1).optional(),
+  /**
+   * #2995 (K-64): the scope this one is a CHILD of, sent by `provision-child` only; answered back once
+   * fixed in the scope's own storage. Not `parentScopeId`, which a sibling's provision sends too and
+   * which names the scope that asked, not a link.
+   */
+  childOf: scopeIdOf.optional(),
 });
 /** The parsed provision body handed to `onProvision`. */
 export type ProvisionBody = z.infer<typeof provisionBody>;
@@ -3034,6 +3044,7 @@ export function mountPlatformSurface<Env extends object>(
       tenantHeldPeers: body.tenantHeldPeers,
       switchFences: body.switchFences,
       ...(body.scopeType === undefined ? {} : { scopeType: body.scopeType }),
+      ...(body.childOf === undefined ? {} : { parentScopeId: body.childOf }),
     });
     const hooked = await deps.onProvision?.(c.env, body);
     // #3202: a manager provisioned this tenant for one person's address, and only the hook can say
@@ -3058,6 +3069,8 @@ export function mountPlatformSurface<Env extends object>(
         // #2993 part 3: the type the scope holds, answered when the platform named one, so a platform
         // can tell this provision fixed it from one by a host that ignored the field.
         ...(body.scopeType !== undefined && provisioned?.scopeType ? { scopeType: provisioned.scopeType } : {}),
+        // #2995: and the parent it holds, for the same reason: a host that ignored the field fixed no link.
+        ...(body.childOf !== undefined && provisioned?.parentScopeId ? { childOf: provisioned.parentScopeId } : {}),
         ...switchedOffAnswer(provisioned?.switchedOff),
         ...skippedConnectionGrantsAnswer(provisioned?.skippedConnectionGrants),
       },

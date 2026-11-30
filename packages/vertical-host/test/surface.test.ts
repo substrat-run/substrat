@@ -1461,6 +1461,34 @@ describe('mountPlatformSurface — flavored routes and their hooks', () => {
     expect(seen).toEqual([grants, grants]);
   });
 
+  it("provision hands a child's link to the host and answers back the one it holds (#2995)", async () => {
+    const PARENT = '01JZ0000000000000000PARNT1';
+    const seen: unknown[] = [];
+    const host = fakeHost({
+      provisionScopeLocal: async (input) => {
+        seen.push(input.parentScopeId);
+        return input.parentScopeId === undefined ? {} : { parentScopeId: input.parentScopeId };
+      },
+    });
+    const provision = (body: Record<string, unknown>) =>
+      appWith(host).request(
+        '/internal/provision',
+        {
+          method: 'POST',
+          headers: authed({ 'content-type': 'application/json' }),
+          body: JSON.stringify({ tenantId: TENANT, scopeId: SCOPE, owner: OWNER, ...body }),
+        },
+        ENV,
+      );
+    // A sibling's `parentScopeId` names the scope that asked; only `childOf` is a link.
+    const sibling = await provision({ parentScopeId: PARENT });
+    expect(await sibling.json()).not.toHaveProperty('childOf');
+    const child = await provision({ parentScopeId: PARENT, childOf: PARENT });
+    expect(child.status).toBe(201);
+    expect(await child.json()).toMatchObject({ childOf: PARENT });
+    expect(seen).toEqual([undefined, PARENT]);
+  });
+
   /**
    * The repair has to include the vertical's OWN half, or it repairs nothing a vertical
    * created for itself. An install that predates a new service principal has no other

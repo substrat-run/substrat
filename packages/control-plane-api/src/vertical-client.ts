@@ -483,6 +483,13 @@ export interface ProvisionInstanceInput {
    */
   scopeType?: string;
   /**
+   * #2995 (K-64): the scope this one is a CHILD of, sent by `provision-child` alone (a sibling's
+   * `parentScopeId` names the scope that asked, never a link). The vertical fixes it in the scope's
+   * own storage, where its doors read it, and must answer it back (`childOf` in its ack): one that
+   * predates the field strips it and would hold no link, so its ack without the echo is refused.
+   */
+  childOf?: ScopeId;
+  /**
    * The address a manager provisioned this tenant for (#3202, `provision-tenant`'s
    * `instance.ownerEmail`): the vertical reserves the owner seat for a sign-in whose issuer
    * verified it, with no first-sign-in window. A vertical that honours it answers
@@ -808,6 +815,13 @@ export class VerticalClient {
         502,
         `the vertical did not fix scope ${input.scopeId} as a '${input.scopeType}' scope (its answer named ` +
           `${typeof body['scopeType'] === 'string' ? `'${body['scopeType']}'` : 'no type'}); it predates scope types — redeploy it`,
+      );
+    }
+    // #2995: and a child's, only when the vertical fixed its parent: its doors judge the child by it.
+    if (input.childOf !== undefined && body['childOf'] !== input.childOf) {
+      throw new ControlPlaneError(
+        502,
+        `the vertical did not fix scope ${input.scopeId} as a child of ${input.childOf}; it predates child scopes — redeploy it`,
       );
     }
     const ack = { tenantId: input.tenantId, scopeId: input.scopeId, owner: input.owner };

@@ -1,6 +1,6 @@
 import type { ScopeDumpTable } from '@substrat-run/contracts';
 import { MARK_COPY_ORIGIN_SQL } from './scope-copy.js';
-import { SCOPE_TYPE_META_KEY } from './scope-types.js';
+import { PARENT_SCOPE_META_KEY, SCOPE_TYPE_META_KEY } from './scope-types.js';
 
 /**
  * The copy a carry leaves behind (#1722), as two `_substrat_meta` keys.
@@ -59,6 +59,8 @@ export const STORE_LOCAL_META_KEYS: readonly string[] = [
   COPY_MARK_CLEARED_KEY,
   // #2993 part 3: a store's type is the one its own provision fixed, never a source's.
   SCOPE_TYPE_META_KEY,
+  // #2995: and so is its parent: a copy carries no link.
+  PARENT_SCOPE_META_KEY,
 ];
 
 /** What a kept copy records about itself: where the scope's data went, when, and its revision then. */

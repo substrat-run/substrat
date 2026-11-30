@@ -11,6 +11,7 @@ import { env } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 import { permissionKey, principalId, scopeId, tenantId, type ScopeId } from '@substrat-run/contracts';
 import {
+  childScopesContractSuite,
   SCOPE_TYPE_CLINIC_ROLE,
   SCOPE_TYPE_MODULES,
   SCOPE_TYPE_PERMISSIONS,
@@ -30,6 +31,24 @@ scopeTypesContractSuite('adapter-cloudflare', async () => {
   for (const mod of SCOPE_TYPE_MODULES) host.registerModule(mod);
   return { host, cleanup: async () => host.close() };
 });
+
+// #2995: the parent link in the directory, the door into a child, and a lifecycle that follows the link.
+// The real checker: the suite holds that a role at the parent grants nothing in a child. The caller
+// reaps a parent's children first (`reapChildrenFirst` above the seam), so the host refuses until then.
+childScopesContractSuite(
+  'adapter-cloudflare',
+  async () => {
+    const host = new CloudflareScopeHost({
+      scope: env.SCOPE_TYPES_SCOPE,
+      controlPlane: env.CONTROL_PLANE,
+      secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)),
+      permissions: SCOPE_TYPE_PERMISSIONS,
+    });
+    for (const mod of SCOPE_TYPE_MODULES) host.registerModule(mod);
+    return { host, cleanup: async () => host.close() };
+  },
+  { reapsChildren: false },
+);
 
 describe('scope types through a CP-less provision (#2993 part 3)', () => {
   const t = tenantId.parse(ulid());
@@ -92,5 +111,49 @@ describe('scope types through a CP-less provision (#2993 part 3)', () => {
     const s = scopeId.parse(ulid());
     await expect(provision(s, 'record', env.SCOPE)).rejects.toMatchObject({ code: 'validation_failed' });
     await expect(provision(s, undefined, env.SCOPE)).resolves.not.toHaveProperty('scopeType');
+  });
+});
+
+describe('a child through a CP-less provision (#2995)', () => {
+  // What a deployed vertical runs: no directory, so the child's own object holds its link, fixed by the
+  // platform's provision, and the host's doors judge the child by it.
+  const t = tenantId.parse(ulid());
+  const owner = principalId.parse(ulid());
+  const host = () => {
+    const h = new CloudflareScopeHost({ scope: env.SCOPE_TYPES_SCOPE, permissions: SCOPE_TYPE_PERMISSIONS });
+    for (const mod of SCOPE_TYPE_MODULES) h.registerModule(mod);
+    return h;
+  };
+  const provision = (s: ScopeId, scopeType?: string, parentScopeId?: ScopeId) =>
+    host().provisionScopeLocal({
+      tenantId: t,
+      scopeId: s,
+      owner,
+      roles: [{ key: SCOPE_TYPE_CLINIC_ROLE, permissions: [permissionKey.parse('perm:scope-type')], source: 'vertical' }],
+      ownerRoleKey: SCOPE_TYPE_CLINIC_ROLE,
+      ...(scopeType === undefined ? {} : { scopeType }),
+      ...(parentScopeId === undefined ? {} : { parentScopeId }),
+    });
+  const door = (caller: ScopeId, child: ScopeId) =>
+    host().getChildScope({ parentScopeId: caller, actor: { kind: 'person', principal: owner } }, t, child);
+
+  it("fixes the link in the child's object, refuses a direct request, and opens the door to its parent only", async () => {
+    const parent = scopeId.parse(ulid());
+    const child = scopeId.parse(ulid());
+    const sibling = scopeId.parse(ulid());
+    await provision(parent);
+    await expect(provision(child, 'record', parent)).resolves.toMatchObject({ scopeType: 'record', parentScopeId: parent });
+    await provision(sibling, 'record', parent);
+    await expect(host().getScope(owner, t, child)).rejects.toMatchObject({ code: 'forbidden' });
+    await expect((await door(parent, child)).invoke('scope-type/note', { id: 'n1' })).resolves.toEqual({ id: 'n1' });
+    await expect(door(sibling, child)).rejects.toMatchObject({ code: 'not_found' });
+    await expect(door(child, child)).rejects.toMatchObject({ code: 'not_found' });
+    // The link is fixed: restated or named by none it stays, another is refused, and a scope
+    // provisioned without one is never given one.
+    await expect(provision(child, 'record', parent)).resolves.toMatchObject({ parentScopeId: parent });
+    await expect(provision(child)).resolves.not.toHaveProperty('parentScopeId');
+    await expect(provision(child, undefined, sibling)).rejects.toMatchObject({ code: 'conflict' });
+    await expect(provision(parent, undefined, sibling)).rejects.toMatchObject({ code: 'conflict' });
+    await expect((await door(parent, child)).invoke('scope-type/note', { id: 'n2' })).resolves.toEqual({ id: 'n2' });
   });
 });

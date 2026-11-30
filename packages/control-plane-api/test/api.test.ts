@@ -3781,6 +3781,41 @@ describe('control-plane API', () => {
       expect((await fetched.json()) as ScopeDump).toMatchObject({ tenantId: t, scopeId: s });
     });
 
+    it("reaps a parent's children first, backing up every one before the first wipe (#2995)", async () => {
+      const order: string[] = [];
+      const { store } = fakeStore(order);
+      const dir = mkdtempSync(join(tmpdir(), 'cp-reap-children-'));
+      const typed = new SqliteScopeHost({
+        dir,
+        permissions: { modules: [], scopeTypes: [{ name: 'home', modules: [], children: ['record'] }, { name: 'record', modules: [] }] },
+      });
+      try {
+        const t = tenantId.parse(ulid());
+        await typed.admin.createTenant(staff, { id: t, slug: 'family-co', name: 'Family Co' });
+        const parent = scopeId.parse(ulid());
+        const child = scopeId.parse(ulid());
+        await typed.provisionScope(staff, { tenantId: t, scopeId: parent, vertical: 'demo-vert' });
+        await typed.admin.activateScope(staff, t, parent);
+        await typed.provisionScope(staff, { tenantId: t, scopeId: child, vertical: 'demo-vert', scopeType: 'record', parentScopeId: parent });
+        await typed.admin.activateScope(staff, t, child);
+        await typed.admin.archiveScope(staff, t, parent);
+        const api = createControlPlaneApi({
+          host: typed,
+          authenticate: UNSAFE_devPlatformActorAuth(),
+          verticals: { 'demo-vert': fakeVerticalFor(order) },
+          scopeBackups: store,
+        });
+        const res = await api.request(`/tenants/${t}/scopes/${parent}/reap`, { method: 'POST', headers: auth, body: JSON.stringify({ backup: true }) });
+        expect(res.status).toBe(200);
+        expect(await res.json()).toMatchObject({ status: 'reaped', children: [{ scopeId: child, backup: { scopeId: child } }] });
+        expect(order).toEqual([`backup:${child}`, `backup:${parent}`, `wipe:${child}`, `wipe:${parent}`]);
+        expect((await typed.admin.getScopeRecord(staff, t, child))?.status).toBe('reaped');
+      } finally {
+        await typed.close();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
     it('refuses the reap when a backup is asked for and no store is configured — the scope survives', async () => {
       const order: string[] = [];
       const { t, s } = await archivedScope('no-store-co');

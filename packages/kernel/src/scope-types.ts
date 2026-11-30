@@ -37,6 +37,14 @@ export interface HostScopeTypeDeclaration {
 export const SCOPE_TYPE_META_KEY = 'scope_type';
 
 /**
+ * The `_substrat_meta` key a Durable Object records its scope's PARENT under (#2995, K-64), beside its
+ * type: written once, when the platform provisions the scope as a child, and read at each door. Absent
+ * is no parent. Store-local like the type (`STORE_LOCAL_META_KEYS`), so no dump carries it: a copy
+ * carries no link, and a load into a child's own store keeps the one its provision fixed.
+ */
+export const PARENT_SCOPE_META_KEY = 'parent_scope';
+
+/**
  * The modules each type runs. `declared: false` is the one implicit `home` type, whose module set
  * is every module registered (`null`), so nothing about such a host changes.
  */
@@ -270,6 +278,21 @@ export function provisionedParent(requested: string | undefined, recorded: strin
     );
   }
   return recorded;
+}
+
+/**
+ * Why a NEW scope of `type` may not be provisioned with no parent, or null (#2995, the owner's word on
+ * #3604's fourth question). A type other than `home` is a child type: its scopes are provisioned under
+ * a parent, by `provision-child`, so a lifecycle and a door follow the link. A copy is the exception,
+ * since a copy carries no link (`forkedFrom` set): it is a parentless scope of its source's type, as
+ * #2993 left it. An existing scope is never judged by this, so a row from before it re-provisions.
+ */
+export function parentlessScopeRefusal(type: string, parentScopeId: string | null, forkedFrom: string | null, scopeId: string): SubstratError | null {
+  if (type === HOME_SCOPE_TYPE || parentScopeId !== null || forkedFrom !== null) return null;
+  return substratError(
+    'validation_failed',
+    `scope ${scopeId} would be a '${type}' scope with no parent: a scope of a type other than '${HOME_SCOPE_TYPE}' is provisioned as a child, through provision-child`,
+  );
 }
 
 /** Whether a scope of `type` admits `access`. On a host with no declared types every scope is `home`, reached directly. */

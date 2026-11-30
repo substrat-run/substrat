@@ -7,6 +7,7 @@ import {
   childDoorRefusal,
   childScopeRefusal,
   directAccessRefusal,
+  parentlessScopeRefusal,
   provisionedParent,
   scopeTypePlanOf,
   type ParentScopeFacts,
@@ -86,5 +87,14 @@ describe('the doors', () => {
     expect(childDoorRefusal(plan, 't2', 'P', 'S', child, parent)).toMatchObject({ code: 'not_found' });
     expect(childDoorRefusal(plan, 't1', 'P', 'S', { ...child, type: 'ledger' }, parent)).toMatchObject({ code: 'forbidden' });
     expect(childDoorRefusal(plan, 't1', 'P', 'S', child, { ...parent, status: 'suspended' })).toMatchObject({ code: 'conflict' });
+  });
+});
+
+describe('a type other than home', () => {
+  it('is provisioned under a parent, unless it is a copy, and home never needs one', () => {
+    expect(parentlessScopeRefusal('record', null, null, 'S')).toMatchObject({ code: 'validation_failed' });
+    expect(parentlessScopeRefusal('record', 'P', null, 'S')).toBeNull();
+    expect(parentlessScopeRefusal('record', null, 'C', 'S')).toBeNull();
+    expect(parentlessScopeRefusal('home', null, null, 'S')).toBeNull();
   });
 });
