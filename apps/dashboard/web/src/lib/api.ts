@@ -329,6 +329,9 @@ export type RetireScopesResult = Out<'retireScopes'>;
 /** The result of updating an app to its vertical's prod version. */
 export type UpdateResult = Out<'updateInstalledApp'>;
 
+/** K-65 (#3539 part 3): what an app is told about its vertical's releases — an update within its major, a newer major. */
+export type AppReleaseNotice = Out<'getAppReleaseNotice'>;
+
 /** One snapshot (test copy) of an app's data — a fork's directory row. */
 export type SnapshotRow = Out<'listAppSnapshots'>[number];
 

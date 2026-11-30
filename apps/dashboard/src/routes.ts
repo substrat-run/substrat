@@ -856,6 +856,21 @@ export const appDeploymentsView = deploymentRow.extend({
   nextCursor: z.string().nullable(),
 });
 
+/** One version, as an install's release notice names it (K-65, #3539 part 3). */
+const noticeVersion = z.object({ versionId: z.string(), version: z.string() });
+
+/**
+ * What an install is told (K-65, #3539 part 3), derived by the plane on each read: what it runs, an
+ * update applied within its major that its version has not caught up with (K-33's badge), and a
+ * newer major it moves to only by the team's choice, with the date its own major ends. Each is null
+ * when there is nothing to say; all three are null on a plane that predates the read.
+ */
+export const appReleaseNoticeView = z.object({
+  running: noticeVersion.extend({ major: z.number().nullable() }).nullable(),
+  update: z.object({ from: noticeVersion, to: noticeVersion, badge: z.enum(['code-only', 'schema-change']) }).nullable(),
+  newerMajor: noticeVersion.extend({ major: z.number().nullable(), endsAt: z.string() }).nullable(),
+});
+
 /** The running version and an available update's, each with one document the plane holds for it. */
 const versionPairOf = <K extends string>(key: K) => {
   const side = z.object({ versionId: z.string().nullable(), version: z.string().nullable(), [key]: planeDocument });
@@ -1352,6 +1367,19 @@ export const dashboardRoutes = defineRoutes({
       metricsAvailable: z.boolean(), owned: z.boolean(),
     }),
     http: { method: 'GET', path: '/apps/{scopeId}/release-comparison' },
+  },
+  // K-65 (#3539 part 3): what an install is told about its app's releases, and its move to a newer major.
+  'dashboard/get-app-release-notice': {
+    summary: 'What this app runs, an update applied within its major with its badge, and a newer major it may move to',
+    input: z.object({ scopeId: z.string().min(1) }),
+    output: appReleaseNoticeView,
+    http: { method: 'GET', path: '/apps/{scopeId}/release-notice' },
+  },
+  'dashboard/move-installed-app-major': {
+    summary: 'Move this app to the newest major of its vertical, copying its data there (a snapshot is kept on the old one)',
+    input: z.object({ scopeId: z.string().min(1), major: z.number().int().nonnegative(), acknowledge: bindAcknowledgement.optional() }),
+    output: z.object({ major: z.number(), version: z.string().nullable(), snapshot: z.string().nullable(), alreadyOnMajor: z.boolean() }),
+    http: { method: 'POST', path: '/apps/{scopeId}/move-major' },
   },
   // -- app version reads: what the app runs, and what it declares ----------
   'dashboard/get-app-deployments': {

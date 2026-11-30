@@ -42,6 +42,7 @@ let dir: string;
 let host: SqliteScopeHost;
 let planeCalls: string[];
 let restoreBodies: unknown[];
+let adoptBodies: unknown[];
 let env: Record<string, unknown>;
 const store = { binding: 'GRAPH', driver: 'counter', tables: [{
   name: 'held', ddl: 'CREATE TABLE held (id TEXT)', columns: ['id'], rows: [['saved']],
@@ -70,6 +71,7 @@ beforeAll(async () => {
   }
   planeCalls = [];
   restoreBodies = [];
+  adoptBodies = [];
   env = {
     SCOPE: {}, CONTROL_PLANE: {}, SESSION_SECRET: 'test-session-secret', CP_SERVICE_TOKEN: 'test-service-token',
     CONTROL_PLANE_SVC: { fetch: async (url: string | URL | Request, init?: RequestInit) => {
@@ -89,6 +91,17 @@ beforeAll(async () => {
         return Response.json({ restored: appScope[0], tables: 1 });
       }
       if (path.endsWith('/rewind')) return Response.json({ rewindingTo: 'before' });
+      // K-65 (#3539 part 3): an install on major 1 of a vertical that has released major 2.
+      if (path.endsWith('/release-notice')) {
+        return Response.json({
+          vertical: 'acme/widgets', running: { versionId: version, version: '1.0.0', major: 1 }, update: null,
+          newerMajor: { versionId: 'v2', version: '2.0.0', major: 2, endsAt: '2027-03-01T00:00:00.000Z' },
+        });
+      }
+      if (path.endsWith('/adopt-major')) {
+        adoptBodies.push(JSON.parse(String(init?.body)));
+        return Response.json({ moved: appScope[0], major: 2, versionId: 'v2', servingRef: 'widgets_m2', snapshot: 'snap' });
+      }
       if (path.endsWith('/version')) return Response.json({});
       if (path.includes('/binding-impact')) return Response.json({ affected: [] });
       if (path.endsWith(`/scopes/${appScope[0]}`)) return Response.json({ verticalVersionId: version });
@@ -103,7 +116,7 @@ afterAll(async () => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-beforeEach(() => { planeCalls.length = 0; restoreBodies.length = 0; });
+beforeEach(() => { planeCalls.length = 0; restoreBodies.length = 0; adoptBodies.length = 0; });
 
 const send = (as: 'owner' | 'admin' | 'member' | 'viewer', method: string, path: string, body?: unknown) => app.request(path, {
   method,
@@ -184,4 +197,22 @@ it('lets app managers update and bind through the path team', async () => {
     expect((await send(as, 'POST', path('update'), {})).status).toBe(200);
     expect((await send(as, 'POST', path('bind'), { versionId: version })).status).toBe(200);
   }
+});
+
+it('tells an app about a newer major, and moves it only for an app manager, to the major chosen (K-65, #3539 part 3)', async () => {
+  const notice = await send('viewer', 'GET', path('release-notice'));
+  expect(notice.status).toBe(200);
+  expect(await notice.json()).toMatchObject({ newerMajor: { major: 2, version: '2.0.0' }, update: null });
+
+  const before = planeCalls.length;
+  const refused = await send('viewer', 'POST', path('move-major'), { major: 2 });
+  expect(refused.status).toBe(403);
+  expect(problemDetail(await refused.json())).toBe('permission denied: dashboard:provision-app');
+  expect(planeCalls).toHaveLength(before);
+
+  const moved = await send('member', 'POST', path('move-major'), { major: 2 });
+  expect(moved.status, await moved.clone().text()).toBe(200);
+  expect(await moved.json()).toEqual({ major: 2, version: '2.0.0', snapshot: 'snap', alreadyOnMajor: false });
+  expect(adoptBodies).toEqual([{ major: 2 }]);
+  expect(planeCalls.filter((c) => c.includes('/adopt-major'))).toEqual([`POST /tenants/${team[0]}/scopes/${appScope[0]}/adopt-major`]);
 });

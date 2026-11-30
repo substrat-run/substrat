@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Button, Checkbox, Dialog, Dropdown, IconButton, Input, Select, Switch, Table, Tabs, Textarea, type TableColumn } from '@substrat-run/ui/wa';
 import { ApiError as TeamApiError } from '../lib/api.generated';
-import { api, teamApi, isApiError, type FieldCoverageView, type AppRow, type AppDeployments, type AppEvent, type AppAuthChoice, type AppAuthView, type AppHostnameRow, type AppHostnamesView, type DeclaredSurface, type AppModelView, type AppPermissionsView, type AppScope, type AssetEntry, type DeployAssets, type Deployment, type DeploymentVersion, type DumpTable, type DumpStore, type MigrationBookmark, type PermissionRegistry, type PermissionRegistryEntry, type ScopeTable, type ScopeTablePage, type ScopeQueryResult, type AppEnvView, type SnapshotRow, type VerticalPreview, type OwnerSeatView, type OwnerClaimLinkView, type EmittedLifecycle, type AppMembersView, type MemberInviteView, type AuditedAnswerView } from '../lib/api';
+import { api, teamApi, isApiError, type FieldCoverageView, type AppRow, type AppDeployments, type AppEvent, type AppAuthChoice, type AppAuthView, type AppHostnameRow, type AppHostnamesView, type DeclaredSurface, type AppModelView, type AppPermissionsView, type AppScope, type AssetEntry, type DeployAssets, type Deployment, type DeploymentVersion, type DumpTable, type DumpStore, type MigrationBookmark, type AppReleaseNotice, type PermissionRegistry, type PermissionRegistryEntry, type ScopeTable, type ScopeTablePage, type ScopeQueryResult, type AppEnvView, type SnapshotRow, type VerticalPreview, type OwnerSeatView, type OwnerClaimLinkView, type EmittedLifecycle, type AppMembersView, type MemberInviteView, type AuditedAnswerView } from '../lib/api';
 import { delegationNote, diffRegistries, grantShapeHolderNotes, hasRegistryChange, RESERVED_KEY_MARK, reservationNote, roleHolderNote } from '../lib/registry-diff';
 import { timelineTargets, type TimelineTarget } from '../lib/history';
 import { readOwnerSeat } from '../lib/owner-seat';
@@ -21,6 +21,7 @@ import { AppIntegrations } from './Integrations';
 import { teamPath, navigate, obsPath } from '../lib/router';
 import { DnsRecords } from './Domains';
 import { ReleaseComparisonCard, ReleasesCard, SchemaHistoryCard, useLedger, type ComparisonTarget } from './ReleaseCards';
+import { ReleaseNoticeCard } from './ReleaseNoticeCard';
 import { AppPeers } from './AppPeers';
 import { AppEdges } from './AppEdges';
 import { AppSchedulesCard } from './AppSchedulesCard';
@@ -801,12 +802,19 @@ export function Deployments({
   // #286: pre-migration rewind points, offered as a time-boxed backout. Fresh =
   // within the 24h window the platform will actually honor without force.
   const [bookmarks, setBookmarks] = useState<MigrationBookmark[]>([]);
+  // K-65 (#3539 part 3): what this app is told — an update applied within its major, a newer major.
+  const [notice, setNotice] = useState<AppReleaseNotice | null>(null);
+  const [moving, setMoving] = useState(false);
   useEffect(() => {
     if (DEV_MOCK) {
       setDep(app.app_scope_id === MOCK_INSTALLED_APP_SCOPE ? MOCK_INSTALLED_APP_DEPLOYMENTS : MOCK_APP_DEPLOYMENTS);
       return;
     }
     let live = true;
+    teamApi(teamId)
+      .getAppReleaseNotice({ scopeId: app.app_scope_id })
+      .then((n) => live && setNotice(n))
+      .catch(() => undefined); // no notice read (an older plane) → simply no notice
     setSearchGaveUp(false);
     api
       .appDeployments(teamId, app.app_scope_id)
@@ -873,7 +881,10 @@ export function Deployments({
   // An update is offered when prod points somewhere other than where this scope is pinned.
   // Against the EFFECTIVE running version, not the raw pin: an unpinned scope runs the
   // prod head, and comparing prod with `null` offered it an update to what it runs.
-  const updateAvailable = !!prod && prod.versionId !== (dep.boundVersionId ?? prod.versionId);
+  // K-65 (#3539 part 3): on an earlier major, prod names the newer major, which this app reaches only
+  // by moving (the notice below); an Update to it would be refused, since its script runs its own major.
+  const onEarlierMajor = !!notice?.newerMajor;
+  const updateAvailable = !onEarlierMajor && !!prod && prod.versionId !== (dep.boundVersionId ?? prod.versionId);
   // Owned + private ⇒ prod promotion is self-serve (Verticals page); listed hands prod
   // back to staff, and someone else's vertical was never this team's to promote.
   const selfServe = !!dep.owned && !dep.listed;
@@ -982,6 +993,36 @@ export function Deployments({
     }
   };
 
+  // K-65 (#3539 part 3): the team's move to the newer major. Its data is copied onto the new major's
+  // script, a snapshot of it is kept on the old one, and only then does the app run the new major.
+  const doMoveMajor = async (major: number) => {
+    const ok = window.confirm(
+      `Move this app to major ${major}?\n\n` +
+        `Major ${major} may change what this app does. Its data is copied onto major ${major} and a snapshot of it as it ` +
+        'is now is kept for 30 days; only once the copy has landed does the app start running the new major. ' +
+        'There is no button to move back.',
+    );
+    if (!ok) return;
+    setMoving(true);
+    setNote(null);
+    try {
+      const r = await sendWithExportBreakAck(
+        (ackExportBreak) => teamApi(teamId).moveInstalledAppMajor({ scopeId: app.app_scope_id, major, ...(ackExportBreak ? { acknowledge: { exportBreak: true } } : {}) }),
+        confirmExportBreak,
+      );
+      if (r === 'cancelled') {
+        setNote('Not moved.');
+        return;
+      }
+      setNote(r.alreadyOnMajor ? `Already on major ${r.major}.` : `Moved to major ${r.major}${r.version ? ` (${r.version})` : ''}. A snapshot of the data before the move is kept.`);
+      setNonce((n) => n + 1);
+    } catch (e) {
+      setNote(e instanceof Error ? e.message : String(e));
+    } finally {
+      setMoving(false);
+    }
+  };
+
   const doRewind = async (bookmark: MigrationBookmark) => {
     // The honest contract, spelled out at the moment of choice (#286): PITR rewinds
     // the WHOLE database, so everything written since the bookmark is discarded.
@@ -1031,6 +1072,7 @@ export function Deployments({
           </div>
         )}
       </div>
+      <ReleaseNoticeCard notice={notice} canMove={canManageApp} moving={moving} onMove={(major) => void doMoveMajor(major)} />
       {/* Directly under "Running": the last question before pressing Update, with the
           button that answers it in its own header. */}
       <ReleaseComparisonCard

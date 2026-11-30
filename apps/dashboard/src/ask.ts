@@ -180,6 +180,8 @@ export const ASK_UNEXPOSED: Readonly<Record<string, string>> = {
   'dashboard/list-app-bookmarks': 'app rewind points were not an assistant tool before this route moved',
   'dashboard/list-app-migrations': 'app schema history was not an assistant tool before this route moved',
   'dashboard/get-app-release-comparison': 'app release comparison was not an assistant tool before this route moved',
+  'dashboard/get-app-release-notice': 'an install’s release notice is shown on its Deployments tab; not an assistant tool',
+  'dashboard/move-installed-app-major': 'moving an app between majors copies its data and is the team’s choice; never an assistant tool',
   'dashboard/get-app-deployments': 'app version lists were not an assistant tool before this route moved',
   'dashboard/get-app-version-assets': 'a version’s static files were not an assistant tool before this route moved',
   'dashboard/get-app-permissions': 'an app’s permission surface was not an assistant tool before this route moved',

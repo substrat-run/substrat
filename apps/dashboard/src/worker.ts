@@ -2671,6 +2671,57 @@ async function updateInstalledAppIn(ctx: TeamContext, appScopeId: string, body: 
   });
 }
 
+/**
+ * K-65 (#3539 part 3): what this app is told about its vertical's releases. A read of the plane's,
+ * which derives it on each call; a plane that predates it answers no notice.
+ */
+async function appReleaseNoticeIn(ctx: TeamContext, appScopeId: string) {
+  const { c, node } = ctx;
+  const { appRow } = await teamAppTarget(ctx, appScopeId);
+  const notice = await controlPlaneFor(c.env, node.tenantId, node.principal).releaseNotice(scopeId.parse(appRow.app_scope_id));
+  return { running: notice?.running ?? null, update: notice?.update ?? null, newerMajor: notice?.newerMajor ?? null };
+}
+
+/**
+ * K-65 (#3539 part 3): move one app from an earlier major of its vertical onto the newest one, the
+ * team's own choice, after the same app-management check as Update. The plane copies the data,
+ * keeps a snapshot on the earlier major and flips the route last; any refusal leaves the app where
+ * it was. Recorded in the team's own activity once it has moved, as an Update is.
+ */
+async function moveInstalledAppMajorIn(ctx: TeamContext, appScopeId: string, body: { major: number; acknowledge?: BindAcknowledgement }) {
+  const { c, node } = ctx;
+  const { dash, appRow } = await teamAppTarget(ctx, appScopeId);
+  await dash.invoke('dashboard/authorize-scope-change', {});
+  const target = scopeId.parse(appRow.app_scope_id);
+  const cp = controlPlaneFor(c.env, node.tenantId, node.principal);
+  const notice = await cp.releaseNotice(target);
+  // #1756: asked before anything moves, so a refused move is answered with the apps it would break.
+  if (!body.acknowledge?.exportBreak && notice?.newerMajor) {
+    const breaks = await cp.bindingImpact(target, notice.newerMajor.versionId);
+    if (breaks.length > 0) throw new ExportBreakRefused(breaks);
+  }
+  let moved: Awaited<ReturnType<typeof cp.adoptMajor>>;
+  try {
+    moved = await cp.adoptMajor(target, body.major, { acknowledge: body.acknowledge });
+  } catch (e) {
+    if (e instanceof ControlPlaneError) throw new HTTPException(e.status as ContentfulStatusCode, { message: e.message });
+    throw e;
+  }
+  if (!moved.alreadyOnMajor) {
+    await dash.invoke('dashboard/update-app', {
+      appScopeId: target,
+      detail: `${notice?.running?.version ?? `major ${notice?.running?.major ?? '?'}`} → ${notice?.newerMajor?.version ?? `major ${moved.major}`} ` +
+        `(moved to major ${moved.major}; a snapshot of the data before the move is kept${body.acknowledge?.exportBreak ? '; export break acknowledged' : ''})`,
+    });
+  }
+  return {
+    major: moved.major,
+    version: notice?.newerMajor?.version ?? null,
+    snapshot: moved.snapshot ?? null,
+    alreadyOnMajor: moved.alreadyOnMajor === true,
+  };
+}
+
 /** Pin one app to an admitted version, after the path team's app-management check. */
 async function bindInstalledAppIn(ctx: TeamContext, appScopeId: string, body: { versionId: string; snapshot?: boolean; acknowledge?: BindAcknowledgement }) {
   const { c, node } = ctx;
@@ -6250,6 +6301,9 @@ const routeHandlers = {
   'dashboard/get-app-process-map': async (ctx, { scopeId: asked, period, entity }) => appProcessMapIn(ctx, asked, period, entity),
   'dashboard/get-app-schedules': async (ctx, { scopeId: app }) => appSchedulesIn(ctx, app),
   'dashboard/get-app-release-comparison': async (ctx, { scopeId: app }) => appReleaseComparisonIn(ctx, app),
+  'dashboard/get-app-release-notice': async (ctx, { scopeId: app }) => appReleaseNoticeIn(ctx, app),
+  'dashboard/move-installed-app-major': async (ctx, { scopeId: app, ...body }) =>
+    thenSyncDelegations(ctx, moveInstalledAppMajorIn(ctx, app, body)),
   'dashboard/rewind-app': async (ctx, { scopeId: app, bookmark }) => rewindAppIn(ctx, app, bookmark),
   'dashboard/export-installed-app': async (ctx, { scopeId: app }) => exportInstalledAppIn(ctx, app),
   'dashboard/subject-access': async (ctx, { scopeId: app, subjectId, reference, requesterVerified }) =>
