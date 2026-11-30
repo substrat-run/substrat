@@ -228,9 +228,9 @@ install since (#1653).
 **Built:** the channel, the listed reconcile, the badge, the bookmark, `rewindScope`, the
 classifier, the refusal of a breaking listed promote, a serving script per major, a major's end
 date, `adopt-serving` between majors of one app (`POST …/scopes/:scopeId/adopt-major`, by the
-installing tenant), and the notice to an install as a read (`GET …/scopes/:scopeId/release-notice`).
-**Not built:** the dashboard showing that notice and offering the move, and an additive release
-into an earlier major.
+installing tenant), and the notice to an install (`GET …/scopes/:scopeId/release-notice`, shown on
+the app's Deployments tab with the move beside it). **Not built:** an additive release into an
+earlier major.
 **Not decided:** what happens to an install still on an old major at its end date, and whether a
 release within a major that asks for more permissions waits for the installing tenant's approval.
 

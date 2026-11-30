@@ -93,6 +93,7 @@ import { readPromotionReview, type ExportBreaks, type PromotionReview } from './
 import type { VerticalTraceSampling, VerticalTraceSamplingReading, MailInAddress, MailInAddressAct, MailInStanding, SubjectAccessBody, SubjectAccessReceipt } from '@substrat-run/contracts';
 import { FINDINGS_LIMIT_DEFAULT, LIST_PAGE_MAX, denialQuery, manifestDelegation, substratError, type BindAcknowledgement, type ExportBreak, type ManifestDelegation, type VerticalConnectorDeclaration } from '@substrat-run/contracts';
 import { z } from 'zod';
+import type { InstallReleaseNotice } from '@substrat-run/kernel';
 import {
   ControlPlaneError,
   ControlPlaneTransport,
@@ -205,6 +206,19 @@ export interface SweepRunRead {
  * §4 ideal) is the second half of #977 and its own change: it makes `PlatformActorId`
  * stop being the type of an audit actor.
  */
+/** K-65 (#3539 part 3): the plane's notice for one install, as `GET …/release-notice` answers it. */
+export type AppReleaseNotice = InstallReleaseNotice & { vertical: string | null };
+
+/** K-65 (#3539 part 3): what a move between majors answers. */
+export interface AdoptMajorResult {
+  moved: string;
+  major: number;
+  versionId: string;
+  from?: { major: number; ref: string; versionId: string };
+  alreadyOnMajor?: true;
+  snapshot?: string;
+}
+
 export interface TenantNarrowedControlPlaneOptions {
   /** Base URL of the control-plane API, e.g. `https://cp/api`. Host is ignored over a service binding. */
   baseUrl: string;
@@ -1990,6 +2004,31 @@ export class TenantNarrowedControlPlane {
       if (e instanceof ControlPlaneError && e.status === 404 && e.problemCode === undefined) return [];
       throw e;
     }
+  }
+
+  /**
+   * K-65 (#3539 part 3): what this install is told about its app's releases — what it runs, an
+   * update applied within its major with K-33's badge, and a newer major it may move to. Null on a
+   * plane that predates the read (deploy skew), which the app page shows as no notice.
+   */
+  async releaseNotice(scopeId: ScopeId): Promise<AppReleaseNotice | null> {
+    try {
+      return await this.call<AppReleaseNotice>(`/tenants/${this.tenantId}/scopes/${scopeId}/release-notice`);
+    } catch (e) {
+      if (e instanceof ControlPlaneError && e.status === 404 && e.problemCode === undefined) return null;
+      throw e;
+    }
+  }
+
+  /**
+   * K-65 (#3539 part 3): move this install from an earlier major onto the newest one, by the team's
+   * choice. `major` is the one the team was shown; the plane refuses a newer one since.
+   */
+  adoptMajor(scopeId: ScopeId, major: number, opts?: { acknowledge?: BindAcknowledgement }): Promise<AdoptMajorResult> {
+    return this.post(`/tenants/${this.tenantId}/scopes/${scopeId}/adopt-major`, {
+      major,
+      ...(opts?.acknowledge?.exportBreak ? { acknowledge: { exportBreak: true } } : {}),
+    });
   }
 
   bindScopeVersion(

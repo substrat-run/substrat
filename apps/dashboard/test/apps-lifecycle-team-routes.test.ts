@@ -371,6 +371,7 @@ describe('the Apps lifecycle writes take their team from the path (#2170)', () =
       'POST /apps/{scopeId}/members dashboard/app-invite-member',
       'POST /apps/{scopeId}/members/{principal}/remove dashboard/app-remove-member',
       'POST /apps/{scopeId}/members/{principal}/role dashboard/app-change-member-role',
+      'POST /apps/{scopeId}/move-major dashboard/move-installed-app-major',
       'POST /apps/{scopeId}/owner-claim dashboard/app-owner-claim',
       'POST /apps/{scopeId}/peers/switch dashboard/switch-app-peer',
       // #1749: files an AI note in the team's scope; its team-from-path refusal is in explanations-route.test.ts.

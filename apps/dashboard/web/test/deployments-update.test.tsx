@@ -15,6 +15,7 @@ const client = vi.hoisted(() => ({
   listAppBookmarks: vi.fn(),
   getAppReleaseComparison: vi.fn(),
   listAppMigrations: vi.fn(),
+  getAppReleaseNotice: vi.fn(),
 }));
 vi.mock('../src/lib/api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../src/lib/api')>()),
@@ -59,6 +60,7 @@ describe('Deployments tab — the Update action', () => {
     vi.spyOn(api, 'appModel').mockImplementation(refuse);
     client.listAppMigrations.mockImplementation(refuse);
     client.getPromotionReview.mockImplementation(refuse);
+    client.getAppReleaseNotice.mockImplementation(refuse);
   });
   afterEach(() => {
     act(() => root.unmount());
@@ -73,6 +75,22 @@ describe('Deployments tab — the Update action', () => {
   const updateButtons = () => buttons(container).filter((b) => /^Update (this app|to latest)$/.test(b.textContent ?? ''));
   const comparisonHeader = () => [...container.querySelectorAll('span')].find((s) => s.textContent === 'Release comparison')!.parentElement!;
   const runningBar = () => [...container.querySelectorAll('div')].find((d) => d.firstElementChild?.textContent === 'Running')!;
+
+  it('(e) on an earlier major (K-65, #3539 part 3): no Update to the newer major; the notice offers the move', async () => {
+    client.getAppReleaseNotice.mockResolvedValue({
+      running: { versionId: V300, version: '1.0.0', major: 1 },
+      update: null,
+      newerMajor: { versionId: V400, version: '2.0.0', major: 2, endsAt: '2027-03-01T00:00:00.000Z' },
+    });
+    // The same tab as (a), where prod is ahead of the app and an Update is offered.
+    await render({ ...MOCK_APP_DEPLOYMENTS, versions: MOCK_APP_DEPLOYMENTS.versions.filter((v) => v.id !== V400) });
+    expect(updateButtons()).toHaveLength(0);
+    expect(buttons(container).filter((b) => b.textContent === 'Move to major 2')).toHaveLength(1);
+    // A viewer is told, and offered nothing.
+    await render({ ...MOCK_APP_DEPLOYMENTS, versions: MOCK_APP_DEPLOYMENTS.versions.filter((v) => v.id !== V400) }, false);
+    expect(buttons(container).filter((b) => b.textContent === 'Move to major 2')).toHaveLength(0);
+    expect(container.textContent).toContain('This app stays where it is until you move it');
+  });
 
   it('(a) update with prod loaded: one button, in the comparison header', async () => {
     await render({ ...MOCK_APP_DEPLOYMENTS, versions: MOCK_APP_DEPLOYMENTS.versions.filter((v) => v.id !== V400) });

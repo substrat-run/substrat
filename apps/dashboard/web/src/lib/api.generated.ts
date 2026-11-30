@@ -978,6 +978,13 @@ export interface DashboardClient {
   getAppReleaseComparison(input: { scopeId: string }): Promise<{ running: { versionId: string; version: string | null; requests: number | null; errors: number | null; cpuTimeP50: number | null; cpuTimeP99: number | null } | null; update: { versionId: string; version: string | null; requests: number | null; errors: number | null; cpuTimeP50: number | null; cpuTimeP99: number | null } | null; metricsAvailable: boolean; owned: boolean }>;
 
   /**
+   * What this app runs, an update applied within its major with its badge, and a newer major it may move to
+   *
+   * `GET /apps/{scopeId}/release-notice` — `dashboard/get-app-release-notice`
+   */
+  getAppReleaseNotice(input: { scopeId: string }): Promise<{ running: { versionId: string; version: string; major: number | null } | null; update: { from: { versionId: string; version: string }; to: { versionId: string; version: string }; badge: string } | null; newerMajor: { versionId: string; version: string; major: number | null; endsAt: string } | null }>;
+
+  /**
    * Schedule and freshness health for the version this app runs
    *
    * `GET /apps/{scopeId}/schedules` — `dashboard/get-app-schedules`
@@ -1312,6 +1319,13 @@ export interface DashboardClient {
    * `POST /apps/{scopeId}/edges/move` — `dashboard/move-app-edge`
    */
   moveAppEdge(input: { scopeId: string; mode: "replay" | "skip"; from: string; after?: string | null; through?: string; acknowledge?: string; reason: string }): Promise<{ replayId: string; mode: string; source: { vertical: string; scopeId: string }; previous: string | null; cursor: string | null; archived: { journal: number; deliveries: number }; auditWarning?: string }>;
+
+  /**
+   * Move this app to the newest major of its vertical, copying its data there (a snapshot is kept on the old one)
+   *
+   * `POST /apps/{scopeId}/move-major` — `dashboard/move-installed-app-major`
+   */
+  moveInstalledAppMajor(input: { scopeId: string; major: number; acknowledge?: { exportBreak?: boolean } }): Promise<{ major: number; version: string | null; snapshot: string | null; alreadyOnMajor: boolean }>;
 
   /**
    * Rebind the chosen installs onto another of this team's verticals, stopping at the first refusal
@@ -1852,6 +1866,8 @@ export function createClient(options: ClientOptions = {}): DashboardClient {
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/processes`, "GET", undefined, omit(input, ["scopeId"])),
     getAppReleaseComparison: (input: Args) =>
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/release-comparison`, "GET", undefined, omit(input, ["scopeId"])),
+    getAppReleaseNotice: (input: Args) =>
+      send(`/apps/${encodeURIComponent(String(input.scopeId))}/release-notice`, "GET", undefined, omit(input, ["scopeId"])),
     getAppSchedules: (input: Args) =>
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/schedules`, "GET", undefined, omit(input, ["scopeId"])),
     getAppTraffic: (input: Args) =>
@@ -1948,6 +1964,8 @@ export function createClient(options: ClientOptions = {}): DashboardClient {
       send("/model-catalog", "GET", undefined, undefined),
     moveAppEdge: (input: Args) =>
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/edges/move`, "POST", omit(input, ["scopeId"]), undefined),
+    moveInstalledAppMajor: (input: Args) =>
+      send(`/apps/${encodeURIComponent(String(input.scopeId))}/move-major`, "POST", omit(input, ["scopeId"]), undefined),
     moveScopes: (input: Args) =>
       send(`/deployments/${encodeURIComponent(String(input.slug))}/scopes/move`, "POST", omit(input, ["slug"]), undefined),
     observabilityLogs: (input: Args) =>
