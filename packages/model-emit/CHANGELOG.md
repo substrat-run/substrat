@@ -1,5 +1,35 @@
 # @substrat-run/model-emit
 
+## 0.13.0
+
+### Minor Changes
+
+- 0c6706f: `renderEntry` takes `routes`: a module of the vertical's own HTTP routes, mounted after the door and before the declared operations, with `Env` and `EntryRoutes` exported for it.
+- 2ba3690: vertical-host: `workerDoor` takes a vertical's own options: `me` (what `/api/me` adds), `inviteLinks` (the invite-link routes, behind the vertical's admin gate) and `members` (the platform's member verbs), which a vertical that takes its people from another app may not name.
+  model-emit: `renderEntry` takes a `door` module, whose `DOOR` is spread into the generated entry's `workerDoor`, typed by the `EntryDoor` it exports, and a `host` module, whose `configureHost(host)` runs on every host the entry builds.
+- 8cb1f88: model-emit: a generated entry with a routes module hands it `grantDeclaredShape`, which gives a person every bootstrap shape the provision module declares on a record a route has just linked to them, and the entry exports `hostFor`.
+  boundary-lint: R10 reads the entry `substrat push` deploys, an authored `wrangler.jsonc`'s top-level `main` when there is no `runtimeNeeds`, and exports that rule, normalized, as `deployedEntryOf`.
+  cli: `substrat entry` accepts an authored `wrangler.jsonc`'s `main` as the deployed entry, as `tools/entry-emit.mts` does; the `runtimeNeeds` hint names meridian's generated entry as the reference.
+- 07c5d54: `renderEntry` writes a vertical's worker entry from its declared operations and provision module. Boundary-lint's R10 now reads the entry `runtimeNeeds.entry` declares, such as a generated one, instead of only `src/worker.ts`.
+- f1ace58: ticket0 runs on a generated entry (#3524). `workerDoor` takes `services` (service accounts minted at provision, recorded in the identity directory, acted as with `door.service`), `ownerClaim`, `admitByAddress: false` and `unbind`, and hands a vertical's routes `door.caller`, `door.subject`, `door.liveReads` and `door.inviteDesk`. `renderEntry`, `pnpm lint:entry` and `substrat entry` read `substrat.entry.services` with the provision module's `SERVICE_ROLES`, and tell the host about them. `@substrat-run/adapter-cloudflare/client-context` exports `cloudflareClientContext` without loading `cloudflare:workers`. ticket0 serves the same routes as before, in the same order.
+
+### Patch Changes
+
+- Updated dependencies [fd1e996]
+- Updated dependencies [18dfdd1]
+- Updated dependencies [03cfce7]
+- Updated dependencies [eca063b]
+- Updated dependencies [5a7c352]
+- Updated dependencies [d99ca35]
+- Updated dependencies [7585f4b]
+- Updated dependencies [d3fd2fe]
+- Updated dependencies [d8fbc54]
+- Updated dependencies [ad571cd]
+- Updated dependencies [2997564]
+- Updated dependencies [47b178c]
+- Updated dependencies [a7adfc9]
+  - @substrat-run/contracts@0.217.0
+
 ## 0.12.37
 
 ### Patch Changes

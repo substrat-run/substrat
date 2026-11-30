@@ -1,5 +1,25 @@
 # @substrat-run/elements
 
+## 0.10.2
+
+### Patch Changes
+
+- c371644: Dependency updates: better-sqlite3 13.2.0, @babel/parser 7.29.15, Web Awesome 3.15.0, ai 7.0.179 and its OpenAI-compatible provider 3.0.94.
+- Updated dependencies [fd1e996]
+- Updated dependencies [18dfdd1]
+- Updated dependencies [03cfce7]
+- Updated dependencies [eca063b]
+- Updated dependencies [5a7c352]
+- Updated dependencies [d99ca35]
+- Updated dependencies [7585f4b]
+- Updated dependencies [d3fd2fe]
+- Updated dependencies [d8fbc54]
+- Updated dependencies [ad571cd]
+- Updated dependencies [2997564]
+- Updated dependencies [47b178c]
+- Updated dependencies [a7adfc9]
+  - @substrat-run/contracts@0.217.0
+
 ## 0.10.1
 
 ### Patch Changes

@@ -1,5 +1,49 @@
 # @substrat-run/dashboard
 
+## 0.49.38
+
+### Patch Changes
+
+- Updated dependencies [fd1e996]
+- Updated dependencies [18dfdd1]
+- Updated dependencies [03cfce7]
+- Updated dependencies [eca063b]
+- Updated dependencies [5a7c352]
+- Updated dependencies [d99ca35]
+- Updated dependencies [7585f4b]
+- Updated dependencies [e359c69]
+- Updated dependencies [b883c89]
+- Updated dependencies [519ecf6]
+- Updated dependencies [d3fd2fe]
+- Updated dependencies [2ba3690]
+- Updated dependencies [17f36dd]
+- Updated dependencies [96e37e5]
+- Updated dependencies [d8fbc54]
+- Updated dependencies [396fcb2]
+- Updated dependencies [e4efe22]
+- Updated dependencies [ad571cd]
+- Updated dependencies [bdb3bbc]
+- Updated dependencies [c371644]
+- Updated dependencies [752863f]
+- Updated dependencies [48153f0]
+- Updated dependencies [2997564]
+- Updated dependencies [6eb94fa]
+- Updated dependencies [5cbbec6]
+- Updated dependencies [47b178c]
+- Updated dependencies [7ed6a48]
+- Updated dependencies [a7adfc9]
+- Updated dependencies [42eae04]
+- Updated dependencies [f1ace58]
+- Updated dependencies [119da9c]
+- Updated dependencies [2590574]
+  - @substrat-run/contracts@0.217.0
+  - @substrat-run/kernel@0.220.0
+  - @substrat-run/adapter-cloudflare@0.220.0
+  - @substrat-run/control-plane-api@0.220.0
+  - @substrat-run/vertical-host@0.220.0
+  - @substrat-run/connector-fortnox@0.12.0
+  - @substrat-run/control-plane-client@0.11.0
+
 ## 0.49.37
 
 ### Patch Changes

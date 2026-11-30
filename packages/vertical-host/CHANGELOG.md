@@ -1,5 +1,45 @@
 # @substrat-run/vertical-host
 
+## 0.220.0
+
+### Minor Changes
+
+- eca063b: A connector call role for a whole connection (`sweep-connection`, #3376): a vertical-defined connector may define `sweepConnection`, which reads the provider once for every bound scope and answers what each scope lands; the platform lands it in each scope's own deployment. Used only when each connection is swept from its own alarm (`CONNECTOR_SWEEP_OWNER=connection`, off by default).
+- 5a7c352: A provider consent round started from an app is asked for by writing (K-58 step 6, #3374). The operation calls `requestConnect(ctx, { provider, returnUrl?, subjectRef?, ttlSeconds?, owner? })` after its permission check, and the worker redirects to `connectRequestUrl(env.CONTROL_PLANE_URL, { tenantId, scopeId, requestId })`, the platform's own page, which reads the request out of the scope, spends it once and starts the round. No platform credential is used. `requestConnectUrl` is deprecated; the route it calls stays accepted until K-58 step 7.
+- d99ca35: contracts: `DEV_OUTBOUND_ENV` and `devOutboundOf`, the declared outbound hosts `substrat dev` hands a dev process.
+  vertical-host: `localConnectorCalls`, `heldToOutbound`, `connectorDoorOf` and `mountConnectorCalls`, so a local run calls a connector through the routes a deployment serves, held to the declared hosts.
+  control-plane-api: `devConnectorPlatform`, the control plane's connector proxy run over a dev server's SQLite host.
+  cli: `substrat dev` hands the dev script `substrat.outbound` as `SUBSTRAT_DEV_OUTBOUND`.
+- 519ecf6: `workerDoor` takes `sites`: a request may select another scope of the routed tenant by `x-scope` or `x-site`, sign-in stays the routed scope's, and each provisioned scope is recorded in the tenant's site registry.
+- 2ba3690: vertical-host: `workerDoor` takes a vertical's own options: `me` (what `/api/me` adds), `inviteLinks` (the invite-link routes, behind the vertical's admin gate) and `members` (the platform's member verbs), which a vertical that takes its people from another app may not name.
+  model-emit: `renderEntry` takes a `door` module, whose `DOOR` is spread into the generated entry's `workerDoor`, typed by the `EntryDoor` it exports, and a `host` module, whose `configureHost(host)` runs on every host the entry builds.
+- ad571cd: MCP: a tool can answer with image content. Declare the output field with `mcpImage` and name it in `mcp: { images: [...] }`; `mountOperations` sends it as an MCP image block ahead of the text block. PNG, JPEG, GIF and WebP, at most 1 MiB per image and 4 MiB per request, refused rather than cut. Other tools answer as before.
+- f1ace58: ticket0 runs on a generated entry (#3524). `workerDoor` takes `services` (service accounts minted at provision, recorded in the identity directory, acted as with `door.service`), `ownerClaim`, `admitByAddress: false` and `unbind`, and hands a vertical's routes `door.caller`, `door.subject`, `door.liveReads` and `door.inviteDesk`. `renderEntry`, `pnpm lint:entry` and `substrat entry` read `substrat.entry.services` with the provision module's `SERVICE_ROLES`, and tell the host about them. `@substrat-run/adapter-cloudflare/client-context` exports `cloudflareClientContext` without loading `cloudflare:workers`. ticket0 serves the same routes as before, in the same order.
+
+### Patch Changes
+
+- c371644: Dependency updates: better-sqlite3 13.2.0, @babel/parser 7.29.15, Web Awesome 3.15.0, ai 7.0.179 and its OpenAI-compatible provider 3.0.94.
+- 119da9c: Deprecate the exports that call up to the control plane with the platform credential and that no in-repo vertical uses (`requestConnectUrl`, the connect-link calls, the connection relays, `requestCheckout`, `mailInAddress`). They are removed in the next major.
+- Updated dependencies [fd1e996]
+- Updated dependencies [18dfdd1]
+- Updated dependencies [03cfce7]
+- Updated dependencies [eca063b]
+- Updated dependencies [5a7c352]
+- Updated dependencies [d99ca35]
+- Updated dependencies [7585f4b]
+- Updated dependencies [d3fd2fe]
+- Updated dependencies [96e37e5]
+- Updated dependencies [d8fbc54]
+- Updated dependencies [e4efe22]
+- Updated dependencies [ad571cd]
+- Updated dependencies [48153f0]
+- Updated dependencies [2997564]
+- Updated dependencies [6eb94fa]
+- Updated dependencies [47b178c]
+- Updated dependencies [a7adfc9]
+  - @substrat-run/contracts@0.217.0
+  - @substrat-run/kernel@0.220.0
+
 ## 0.219.0
 
 ### Patch Changes

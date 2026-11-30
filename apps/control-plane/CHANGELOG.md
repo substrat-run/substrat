@@ -1,5 +1,80 @@
 # @substrat-run/control-plane
 
+## 0.19.22
+
+### Patch Changes
+
+- fd1e996: An app has environments (D-83, #3530 step 3): production, which every app has and which is what runs today, and each name its owner puts on a tagged, pinned preview. `substrat environment ls`, `add <name>` and `rm <name>` and `GET/POST/DELETE /verticals/:slug/environments` list, name and unname them; `HostAdmin.listEnvironments` answers production first with no step by anyone. A named environment's preview stays pinned and is not reaped until the name is taken off. A command that names no environment still means production.
+- b0e5a23: Bolagsverket runs over the one connector call contract: the control plane hands it one connection per call and no `HostAdmin`, in process, and holds its bindings itself.
+- 6ae1465: The bump classifier compares `anyOf`, `oneOf` and `allOf` alternatives as sets (#3569): reordering a union ranks no change, a removed or added alternative is ranked by which way it bends, and a `oneOf` change ranks below major only where its branches provably cannot overlap. `substrat changeset`, `lint:changeset-bump` and the promote check of a listed app all gain it.
+- eca063b: A connector call role for a whole connection (`sweep-connection`, #3376): a vertical-defined connector may define `sweepConnection`, which reads the provider once for every bound scope and answers what each scope lands; the platform lands it in each scope's own deployment. Used only when each connection is swept from its own alarm (`CONNECTOR_SWEEP_OWNER=connection`, off by default).
+- 5a7c352: A provider consent round started from an app is asked for by writing (K-58 step 6, #3374). The operation calls `requestConnect(ctx, { provider, returnUrl?, subjectRef?, ttlSeconds?, owner? })` after its permission check, and the worker redirects to `connectRequestUrl(env.CONTROL_PLANE_URL, { tenantId, scopeId, requestId })`, the platform's own page, which reads the request out of the scope, spends it once and starts the round. No platform credential is used. `requestConnectUrl` is deprecated; the route it calls stays accepted until K-58 step 7.
+- e359c69: K-68 (directory split), step 3c: the directory can backfill the rows it held before its dual-write was switched on into the objects they are placed in — the registry first, then each tenant — a page at a time through the dual-write's own apply path, so a backfilled row never overwrites a newer write or brings back a deleted one. It records per tenant whether it is filled, readable by staff at `GET /api/directory-split/backfill`. Off unless both `DIRECTORY_MIRROR` and `DIRECTORY_BACKFILL` are set; nothing reads the objects yet.
+- b883c89: K-68 (directory split), step 3d: the directory can compare itself with the split's objects, owner by owner — every row by the same statement and digest on both sides, with a key still in flight reported apart from a difference — and, for a tenant whose rows agree, build its routes from its object and compare them with the ones the directory publishes, without publishing them. The report is per tenant, says when it last ran, and is readable by staff at `GET /api/directory-split/verify`. Off unless both `DIRECTORY_MIRROR` and `DIRECTORY_VERIFY` are set.
+- d3fd2fe: An email intent can ask for its message to be cleared once it settles (#3568). `requestEmail` takes `clearOnSettle: true`, and `clearAlso` naming `fromName`, `attachments` or `about`. When the send is sent, refused, dead-lettered, settled inert on a preview or settled "not carried" by a copy, the kernel replaces its `subject`, `html` and `text` (and those fields) with a `_substratCleared` marker, in the transaction that records the outcome. The row keeps who asked, to whom, when and how it ended. A flagged intent is handed to the delivery broker already cleared. Kernel: `clearedEmailPayload`, `clearSettledEmailIn`, `CLEARED_EMAIL_MARKER`. The control plane's email handler accepts the new fields; deploy it before a vertical sends them.
+- 17f36dd: Fortnox runs over the one connector call contract: its probes are calls the control plane makes in its own process (`runFortnoxCall`), opened by the company the connection is keyed on and the scope that owns it, and a stored connection's probe answers what the consent covers as a write of the connection's state, which the platform makes. Every Fortnox function is handed one connection instead of a `ScopeHost`: `bindFortnoxScope` takes a binding door, `sweepFortnoxLedger` and `pollFortnoxScope` the connection's door, `syncFortnoxScope`, `syncFortnoxSieFiles` and `syncFortnoxSupplierInvoices` the opened connection, `listFortnoxBindings`, `unbindFortnoxScope`, `fortnoxConnectionActivity` and `readFortnoxConsent` the connection's state, `probeFortnoxConnection` the credential and a `fetch`, and `fortnoxCredentialSummary` the stored credential. Bindings, cursors, holds, write-back tries, file ledgers, leases and the consent record keep their keys and shape. `@substrat-run/control-plane-api`'s keyed connector spec adds `probeWrites`, the prefix a probe may write, and a connection door's opener takes the scope that owns the connection.
+- 96e37e5: A promote of a listed app to a new major is refused until each major is served by a script of its own (K-65, #3539): without one, a new major replaces what every install runs. It is refused whatever it changes, over a version that recorded its artifacts or not, with the reason `new_major_unserved` (kernel: `NEW_MAJOR_UNSERVED_REASON`), beside the `breaking_within_major` refusal. No acknowledgement passes it, and a private app's promote is not judged. The change that builds the serving script per major lifts it.
+- d8fbc54: A listed app takes no breaking promote within its major (K-65, #3539). A promote of a listed app is ranked by the rules `substrat changeset` writes with, and one ranked major, or one that cannot be ranked, is refused unless its semver major is greater than the version it replaces. No acknowledgement passes it, and a private app's promote is not judged.
+  `@substrat-run/model-view/bump` is the classifier, moved from the CLI so a host can import it; `@substrat-run/cli` re-exports it unchanged.
+  `substrat push` carries the vertical's `model.json`, `openapi.json` and `PERMISSIONS.md` verbatim in the manifest's new optional `artifacts`, and leaves them out with a warning when the stored manifest would pass the size bound. The control plane keeps them for a listed vertical only.
+  Kernel: `releaseWithinMajorRefusal`, `breakingWithinMajorRefusal`, `majorOf` and `releaseArtifactsOf`. Both hosts refuse in the unit that moves the channel, where the listing is read. Contract tests: `listedReleaseContractSuite`.
+- 396fcb2: Mail-in is handed one connection instead of a `ScopeHost`. `acceptInboundMail` takes the platform's lookup of an address by its minted tag, `deliverInboundMail` and `sweepMailIn` one address's connection (its state, doors into its scope and a recorder of its uses), and `probeMailInConnection` its state. An address's life (`requestMailInAddress`, `rotateMailInAddress`, `revokeMailInAddress`, `mailInAddressOf`, `mailInStandingOf`, `listMailInAddresses`) takes one tenant's address book, through which the platform creates, grants and revokes the connection; the deps no longer carry an actor, and a request names no tenant. Addresses, messages, quotas and counts keep their keys and shape. `@substrat-run/control-plane-api` adds `mintedConnectionDoor`, `mintedConnectionsByAccount` and `mintedConnectionBook`, the doors for a provider whose connections the platform mints.
+- bdb3bbc: Microsoft 365 runs over the one connector call contract: its probes and its channel-folder writes are calls the control plane makes in its own process (`runMicrosoft365Call`), and every function is handed one connection instead of a `ScopeHost`. A stored connection's probe carries its mail-verified rows as the call's state; a write is handed the connection's state live and the event's attachments as streams. `bindMicrosoft365Scope` takes a bind door, `syncMicrosoft365Scope` and `sweepMicrosoft365Files` the connection's door, `listMicrosoft365Bindings` and `unbindMicrosoft365Scope` its state, `probeMicrosoft365Connection` the opened connection, `microsoft365CredentialSummary` and `microsoft365Certificate` the credential, and the write dispatch the delivery's connection. `microsoft365MailSender` is replaced by `microsoft365Mail`, from which the platform builds the kernel's `MailSender`; `registerMicrosoft365FilesConnector` is gone, and `declareMicrosoft365FilesConnector` takes any host with `registerConnector`. Bindings, item rows, write ledgers and mail-verified rows keep their keys and shape. `@substrat-run/control-plane-api`'s opened first-party connection also hands its egress unrecorded beside the recorded one, with `recordUse`, for a connector that records one use for several requests.
+- 752863f: Planima runs over the one connector call contract: its probes are calls the control plane makes in its own process, and its sweep answers in the `sweep-connection` role's shape. `sweepPlanimaConnection` reads every binding of a connection in one call and answers what each scope lands, and the platform lands it, writing each scope's cursor only once all its pages landed. Every Planima function is handed one connection instead of a `ScopeHost`: `bindPlanimaScope` takes a binding door, `listPlanimaBindings`, `unbindPlanimaScope` and `planimaConnectionActivity` take the connection's state, and `syncPlanimaScope` and `sweepPlanimaPlan` are replaced by `readPlanimaScope` and `sweepPlanimaConnection`. `@substrat-run/control-plane-api` adds `connectionBindingDoor`, `landConnectionSweep` and `sweepFirstPartyConnection`.
+- 48153f0: A purge schedule of `trash: { purgeAfterDays }` can be due by its trashed rows rather than an hourly pass (#3540, K-69): a scope arms its one alarm for its earliest due row, and the alarm asks its sweeper to run that scope's purges. Behind `SUBSTRAT_PURGE_DUE=event` (bound at upload from `VERTICAL_PURGE_DUE`) and the pure host's `purgeDue: 'event'`, off by default.
+- 5cbbec6: Scrive runs over the one connector call contract: its probes and dispatch are calls the control plane makes in its own process, and every Scrive function is handed one connection (its credential, a recorded `fetch`, its own state and the doors the call needs) instead of a `ScopeHost`. `registerScriveConnector(host, options)` is gone: a host that runs the connector registers `scriveRegistration(options)` through `registerFirstPartyConnector` from `@substrat-run/control-plane-api`, which also exports the connection doors (`firstPartyConnectionDoor`, `openFirstPartyConnection`, `deliveryConnectionOf`) the sweep, the callback and a reconcile are now handed.
+- 47b178c: A listed app's new major is served from a script of its own, beside the major it supersedes (K-65, #3539 part 2). The control plane's promote uploads it as a fresh script, `<stem>_m<major>`, and records the script the app was served from as an earlier major, with its end date: 90 days after the new major's first serve, or the later date stated with `substrat promote --earlier-major-ends <date>` (`earlierMajorEndsAt`). Every install of the earlier major stays on its script, with its data, and dispatches under that version's outbound hosts, peer calls and stores; new installs are born on the new major. An app that never releases a second major keeps its one script and name. This lifts the `new_major_unserved` refusal for a version the control plane can serve that way; a release into an earlier major than prod's is refused with `earlier_major_release`.
+  Contracts: `Vertical.earlierMajors`, `earlierMajor`, `MAJOR_END_MIN_DAYS`, and `VerticalServingState.earlier`. Kernel: `HostAdmin.promoteVersion`'s `servesMajors`, `setVerticalServing`'s `supersede`, `ServingPointer.earlier`, `majorEndsAt`, `majorEndRefusal`, `earlierMajorsOf`, `supersededMajorsJson`, `SCRIPT_SERVING_VERSION_SQL`, `ON_EARLIER_MAJOR_SQL`, `EARLIER_MAJOR_RELEASE_REASON`. Control-plane client: `promoteChannel`'s `earlierMajorEndsAt`. Control-plane API: `majorServingRefFor`.
+- 7ed6a48: Shopify runs over the one connector call contract on WooCommerce's platform half, and a keyed connector may ask for its sweep's record to be written back only over the binding the pass read (`syncWrite: 'swap'`).
+- a7adfc9: contracts: the store envelope's version 2 (K-67) adds the actor line after the operation: `app` or `person:<kid>:<hmac hex>` for the caller audience, `platform` for the platform audience. `verifyScopeStoreCall` accepts both versions, and signers still send version 1 unless told otherwise. `SCOPE_STORE_ACTOR_HEADER` names the header on which a store entry hands its driver the actor.
+  control-plane-api: both store entries, TypeScript and Python, accept both versions and hand the driver a version 2 call's signed actor on `x-substrat-store-actor`. No header the caller sent reaches the driver, so a version 1 call arrives with no actor.
+  control-plane: ships the uploader that gives a store script the entry that verifies both versions.
+- 42eae04: Stripe runs over the one connector call contract: its probes are calls the control plane makes in its own process (`runStripeCall`), opened by the account the connection is keyed on, and every Stripe function is handed one connection instead of a `ScopeHost`. `createStripeCheckout` takes the chosen connection's door, `handleStripeCallback` and `sweepStripe` a door held to one connection id, `bindStripeScope` a binding door, `listStripeBindings`, `unbindStripeScope` and `stripeConnectionActivity` the connection's state, `probeStripeConnection` an opened credential and `stripeCredentialSummary` the credential itself. Checkouts, references and the webhook keep their keys and shape, and a payment is opened, heard, swept and landed as before. `@substrat-run/control-plane-api`'s connection state gains `swap` (`FirstPartyConnectionState`), and `firstPartyConnectionDoor`'s opener takes the account a keyed connection is opened by.
+- 2590574: WooCommerce runs over the one connector call contract: the control plane hands it one opened connection per call and no `HostAdmin`, in process, and holds its bindings, its choice of connection and its landing-key wait itself (`keyedSweeper`, `keyedDispatch`, `keyedInspection`, `keyedBindings`).
+- Updated dependencies [fd1e996]
+- Updated dependencies [18dfdd1]
+- Updated dependencies [03cfce7]
+- Updated dependencies [eca063b]
+- Updated dependencies [5a7c352]
+- Updated dependencies [d99ca35]
+- Updated dependencies [7585f4b]
+- Updated dependencies [e359c69]
+- Updated dependencies [b883c89]
+- Updated dependencies [519ecf6]
+- Updated dependencies [d3fd2fe]
+- Updated dependencies [2ba3690]
+- Updated dependencies [17f36dd]
+- Updated dependencies [96e37e5]
+- Updated dependencies [d8fbc54]
+- Updated dependencies [396fcb2]
+- Updated dependencies [e4efe22]
+- Updated dependencies [ad571cd]
+- Updated dependencies [bdb3bbc]
+- Updated dependencies [c371644]
+- Updated dependencies [752863f]
+- Updated dependencies [48153f0]
+- Updated dependencies [2997564]
+- Updated dependencies [6eb94fa]
+- Updated dependencies [5cbbec6]
+- Updated dependencies [47b178c]
+- Updated dependencies [7ed6a48]
+- Updated dependencies [a7adfc9]
+- Updated dependencies [42eae04]
+- Updated dependencies [f1ace58]
+- Updated dependencies [119da9c]
+- Updated dependencies [2590574]
+  - @substrat-run/contracts@0.217.0
+  - @substrat-run/kernel@0.220.0
+  - @substrat-run/adapter-cloudflare@0.220.0
+  - @substrat-run/control-plane-api@0.220.0
+  - @substrat-run/vertical-host@0.220.0
+  - @substrat-run/connector-fortnox@0.12.0
+  - @substrat-run/connector-mail-in@0.2.0
+  - @substrat-run/connector-microsoft365@0.1.0
+  - @substrat-run/connector-planima@0.4.0
+  - @substrat-run/connector-scrive@0.17.0
+  - @substrat-run/connector-stripe@0.1.0
+
 ## 0.19.21
 
 ### Patch Changes
