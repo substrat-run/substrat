@@ -64,6 +64,9 @@ import type {
  * return there, carrying `link=<id>` and your `subjectRef`. List and revoke reach only this
  * scope's links: a list omits another scope's id exactly as an unknown one, and a revoke
  * answers both with a `404`.
+ *
+ * @deprecated Goes with `mintConnectLink`, `listConnectLinks` and `revokeConnectLink` in the next major of
+ * `@substrat-run/vertical-host` (#3374).
  */
 export interface ConnectLinkRelayAccess {
   /** The control plane's origin, injected into the vertical as `CONTROL_PLANE_URL`. */
@@ -78,6 +81,10 @@ export interface ConnectLinkRelayAccess {
   fetchImpl?: typeof fetch;
 }
 
+/**
+ * @deprecated Goes with `mintConnectLink` in the next major of `@substrat-run/vertical-host`
+ * (#3374).
+ */
 export interface ConnectLinkRequest extends ConnectLinkRelayAccess {
   /** Provider slug (`fortnox`). One with no platform consent round is refused, naming the paste door. */
   provider: string;
@@ -91,6 +98,10 @@ export interface ConnectLinkRequest extends ConnectLinkRelayAccess {
   ttlSeconds?: number;
 }
 
+/**
+ * @deprecated Goes with `listConnectLinks` in the next major of `@substrat-run/vertical-host`
+ * (#3374).
+ */
 export interface ConnectLinkListRequest extends ConnectLinkRelayAccess {
   /** The links to read — ids your mints returned, 1 to 100. One not in this scope is omitted. */
   linkIds: readonly string[];
@@ -99,11 +110,20 @@ export interface ConnectLinkListRequest extends ConnectLinkRelayAccess {
   outstanding?: boolean;
 }
 
+/**
+ * @deprecated Goes with `revokeConnectLink` in the next major of `@substrat-run/vertical-host`
+ * (#3374).
+ */
 export interface ConnectLinkRevokeRequest extends ConnectLinkRelayAccess {
   linkId: string;
 }
 
-/** The relay refused, or could not be reached. Carries the status so a caller can map it. */
+/**
+ * The relay refused, or could not be reached. Carries the status so a caller can map it.
+ *
+ * @deprecated Goes with `mintConnectLink`, `listConnectLinks` and `revokeConnectLink` in the next major of
+ * `@substrat-run/vertical-host` (#3374).
+ */
 export class ConnectLinkRequestError extends Error {
   constructor(
     message: string,
@@ -150,6 +170,13 @@ async function relay<T>(
   return answer as T;
 }
 
+/**
+ * @deprecated An up-call with the platform credential, which K-58 retires (rollout step 6, #3374).
+ * Replaced by a consent round the platform mints and owns (#3374, decision (b)): the vertical
+ * writes a request, the platform mints the link and owns the callback, and the person is sent to a
+ * page the platform owns. Not built yet. Removed in the next major of `@substrat-run/vertical-
+ * host`.
+ */
 export function mintConnectLink(request: ConnectLinkRequest): Promise<ConnectLinkRelayResult> {
   return relay<ConnectLinkRelayResult>(
     request,
@@ -166,6 +193,13 @@ export function mintConnectLink(request: ConnectLinkRequest): Promise<ConnectLin
   );
 }
 
+/**
+ * @deprecated An up-call with the platform credential, which K-58 retires (rollout step 6, #3374).
+ * Replaced by a consent round the platform mints and owns (#3374, decision (b)): the vertical
+ * writes a request, the platform mints the link and owns the callback, and the person is sent to a
+ * page the platform owns. Not built yet. Removed in the next major of `@substrat-run/vertical-
+ * host`.
+ */
 export function listConnectLinks(request: ConnectLinkListRequest): Promise<ConnectLinkListRelayResult> {
   return relay<ConnectLinkListRelayResult>(
     request,
@@ -180,6 +214,13 @@ export function listConnectLinks(request: ConnectLinkListRequest): Promise<Conne
   );
 }
 
+/**
+ * @deprecated An up-call with the platform credential, which K-58 retires (rollout step 6, #3374).
+ * Replaced by a consent round the platform mints and owns (#3374, decision (b)): the vertical
+ * writes a request, the platform mints the link and owns the callback, and the person is sent to a
+ * page the platform owns. Not built yet. Removed in the next major of `@substrat-run/vertical-
+ * host`.
+ */
 export function revokeConnectLink(request: ConnectLinkRevokeRequest): Promise<ConnectLinkRevokeRelayResult> {
   return relay<ConnectLinkRevokeRelayResult>(
     request,

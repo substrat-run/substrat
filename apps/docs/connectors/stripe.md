@@ -63,6 +63,12 @@ bound scope, so a payment always has somewhere to land.
 
 ## Opening a checkout
 
+::: warning Deprecated
+`requestCheckout()` goes up to the control plane with the platform credential, which the platform is
+retiring. Nothing replaces it, and it is removed in the next major of
+`@substrat-run/vertical-host`.
+:::
+
 Your operation decides what to charge: it is the permission-checked act. Your worker then asks the
 platform for the checkout, inside the same request, and sends the buyer to the page it answers:
 
