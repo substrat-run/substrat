@@ -818,6 +818,19 @@ export class MirrorControlPlaneDO extends ControlPlaneDO {
     super(ctx, { ...env, DIRECTORY_MIRROR: 'all' });
   }
 }
+/**
+ * K-68 step 3c: the one directory with the dual-write AND its backfill on, with pages of two rows,
+ * three pages a pass and no pause, so a suite sees a fill span pages, tables and passes. The retry is
+ * a minute, so a refused owner waits it out inside a test.
+ */
+export class BackfillControlPlaneDO extends ControlPlaneDO {
+  constructor(ctx: DurableObjectState, env: Record<string, unknown>) {
+    super(ctx, { ...env, DIRECTORY_MIRROR: 'all', DIRECTORY_BACKFILL: 'all' });
+  }
+  protected override directoryBackfillLimits() {
+    return { pageRows: 2, pagesPerPass: 3, pauseMs: 0, retryMs: 60_000 };
+  }
+}
 
 // -- the platform-sweep trigger (platform-sweeper.test.ts) --------------------
 
