@@ -6,7 +6,7 @@ title: "A store call's second envelope version names the actor, and the router n
 status: accepted
 aliases: []
 amends: ["K-52"]
-tracking: ["#2994"]
+tracking: ["#3567"]
 ---
 
 # K-67 — A store call's second envelope version names the actor, and the router names a person only after verifying their token

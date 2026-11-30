@@ -3,7 +3,7 @@ id: D-84
 date: 2026-11-29
 layer: plan
 title: "A plugin is a module with a scope the host's home scope owns, in an object of its own, and where it runs is a registration fact"
-status: proposed
+status: accepted
 aliases: []
 amends: [D-75, D-80, K-64]
 tracking: ["#3535"]
@@ -11,11 +11,13 @@ tracking: ["#3535"]
 
 # D-84 — A plugin is a module with a scope the host's home scope owns, in an object of its own, and where it runs is a registration fact
 
-> **Proposed 2026-11-29, not ratified.** It comes from the maintainer's lean: once a scope's code
-> is a loaded facet, a plugin need not be an app of its own. A person should be able to write a
-> plugin, install somebody else's and publish one, and a plugin is always attached to the home
-> scope. The maintainer chose the starting point: an object of its own, owned by the home scope.
-> Nothing in this entry is built, and the plugin that runs today keeps running as it is.
+> **Accepted 2026-11-30** by the maintainer. It was proposed on 2026-11-29, from the maintainer's
+> lean: once a scope's code is a loaded facet, a plugin need not be an app of its own. A person
+> should be able to write a plugin, install somebody else's and publish one, and a plugin is always
+> attached to the home scope. The maintainer chose the starting point: an object of its own, owned
+> by the home scope. The placement as an app of its own is what runs today, and it keeps running.
+> The placement inside the host app is not built: it needs scope types, which are not built, and
+> scopes as facets, which are spiked.
 
 **A plugin is a module, not an app.** Its owner publishes and releases it on its own. The owner
 is the app's owner, a tenant, or a third party. A plugin is installed into one app of one tenant.
