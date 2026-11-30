@@ -11,6 +11,7 @@ import {
   tenantId,
   type ConnectionId,
   type PaymentChange,
+  type TenantId,
 } from '@substrat-run/contracts';
 import {
   assertAllowed,
@@ -22,13 +23,16 @@ import {
   type OperationHandler,
 } from '@substrat-run/kernel';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
+import { connectionBindingDoor, connectionStateOf, firstPartyConnectionDoor, keyedInspection } from '@substrat-run/control-plane-api';
 import {
   bindStripeScope,
   createStripeCheckout,
   handleStripeCallback,
   prepareStripeCandidate,
-  probeStripeConnection,
+  runStripeCall,
+  stripeConnectionActivity,
   sweepStripe,
+  type StripeConnectionDoor,
   type StripeConnectorOptions,
 } from '../src/index.js';
 import type { StripeMock } from '../src/mock.js';
@@ -36,6 +40,52 @@ import type { StripeMock } from '../src/mock.js';
 export const RECORD = permissionKey.parse('payment:record');
 export const OPERATION = 'shop/record-payment';
 export const CALLBACK_BASE = 'https://cp.example.com';
+
+/** A connection row as the control plane holds it. */
+interface Row {
+  id: ConnectionId;
+  tenantId: TenantId;
+  vertical: string;
+  externalAccountRef: string | null;
+}
+
+/**
+ * The connector driven on a real host through the platform's own doors (#3377), built as the control
+ * plane's registration builds them (`apps/control-plane/src/connectors.ts`), so a suite exercises the
+ * connector and the wiring together. The connector itself is never handed the host.
+ */
+function doors(host: SqliteScopeHost, fetch: FetchLike, options: StripeConnectorOptions) {
+  const inspection = keyedInspection({ provider: 'stripe', serve: (request, io) => runStripeCall(request, { ...io, options }) }, { fetch });
+  const checkoutDoor = (row: Row): StripeConnectionDoor => {
+    const door = firstPartyConnectionDoor(host, row.id, 'stripe', { fetch, timeoutMs: 20_000 });
+    return { connectionId: door.connectionId, state: door.state, open: () => door.open({ tenantId: row.tenantId, vertical: row.vertical, externalAccountRef: row.externalAccountRef }) };
+  };
+  return {
+    bind: (row: Row, scope: string) =>
+      bindStripeScope(connectionBindingDoor(host, row.id), {
+        connectionId: row.id,
+        tenantId: row.tenantId,
+        scopeId: scope,
+        vertical: 'shop',
+        operation: OPERATION,
+        permission: RECORD,
+        externalAccountRef: row.externalAccountRef,
+      }),
+    checkout: (row: Row, scope: string, request: Parameters<typeof createStripeCheckout>[2]) => createStripeCheckout(checkoutDoor(row), scope, request, options),
+    sweep: (id: ConnectionId) => sweepStripe(firstPartyConnectionDoor(host, id, 'stripe', { fetch, timeoutMs: 30_000 }), options),
+    probe: (row: Row) => inspection.probe(host, { ...row, ownerScopeId: null }),
+    /** As the control plane's route: a connection id that is not one is refused before anything is read. */
+    deliver: (connection: string, token: string, request: { body: string; signature: string | null }) => {
+      let door: ReturnType<typeof firstPartyConnectionDoor>;
+      try {
+        door = firstPartyConnectionDoor(host, connection, 'stripe', { fetch, timeoutMs: 20_000 });
+      } catch {
+        return Promise.resolve({ accepted: false as const, reason: 'malformed connection id' });
+      }
+      return handleStripeCallback(door, { token }, request, options);
+    },
+  };
+}
 
 /**
  * A host with one tenant, one `shop` scope, a Stripe connection to `mock`, and a stand-in for the
@@ -100,7 +150,9 @@ export async function world(
   mock.useClock(() => clock.ms);
   const callbackBase = opts.callbackBase === null ? undefined : (opts.callbackBase ?? CALLBACK_BASE);
   const options: StripeConnectorOptions = { fetch, now: () => clock.ms, sleep: async () => {}, ...(callbackBase ? { callbackBase } : {}) };
-  const connection = { id: connId, tenantId: t, vertical: 'shop', externalAccountRef: keyedOn(mock) };
+  const connection: Row = { id: connId, tenantId: t, vertical: 'shop', externalAccountRef: keyedOn(mock) };
+  // Read per call: a test swaps `options.fetch` to hold Stripe's answer mid-call.
+  const via = doors(host, (input, init) => options.fetch(input, init), options);
   const order = (over: Record<string, unknown> = {}) =>
     connectionCheckoutRequest.parse({
       tenantId: t,
@@ -126,19 +178,11 @@ export async function world(
     landed,
     options,
     order,
-    bind: () =>
-      bindStripeScope(host, {
-        connectionId: connId,
-        tenantId: t,
-        scopeId: s,
-        vertical: 'shop',
-        operation: OPERATION,
-        permission: RECORD,
-        externalAccountRef: connection.externalAccountRef,
-      }),
-    checkout: (over: Record<string, unknown> = {}) => createStripeCheckout(host, connection, s, order(over), options),
-    sweep: () => sweepStripe(host, connId, options),
-    probe: () => probeStripeConnection(host, connection, options),
+    bind: () => via.bind(connection, s),
+    checkout: (over: Record<string, unknown> = {}) => via.checkout(connection, s, order(over)),
+    sweep: () => via.sweep(connId),
+    probe: () => via.probe(connection),
+    activity: () => stripeConnectionActivity(connectionStateOf(host.admin, connId)),
     /**
      * #3211: the tenant connects a second Stripe account to the same app, a connection of its own
      * keyed on its account, granted and bound to a second scope.
@@ -151,13 +195,13 @@ export async function world(
       const ref = other.secret.account;
       await host.admin.createConnection(staff, { id, tenantId: t, vertical: 'shop', provider: 'stripe', label: 'Second', externalAccountRef: ref, secret: other.secret });
       await host.admin.grantToConnection(staff, { connectionId: id, permission: RECORD, node: { tenantId: t, scopeId: scope }, grantedBy: staff });
-      const row = { id, tenantId: t, vertical: 'shop', externalAccountRef: ref };
-      await bindStripeScope(host, { connectionId: id, tenantId: t, scopeId: scope, vertical: 'shop', operation: OPERATION, permission: RECORD, externalAccountRef: ref });
+      const row: Row = { id, tenantId: t, vertical: 'shop', externalAccountRef: ref };
+      await via.bind(row, scope);
       return {
         id,
-        checkout: () => createStripeCheckout(host, row, scope, order({ scopeId: scope }), options),
-        sweep: () => sweepStripe(host, id, options),
-        probe: () => probeStripeConnection(host, row, options),
+        checkout: () => via.checkout(row, scope, order({ scopeId: scope })),
+        sweep: () => via.sweep(id),
+        probe: () => via.probe(row),
       };
     },
     /** The tenant re-pastes a key, as the platform takes one: judged against the stored key, then stored in its place. */
@@ -172,7 +216,7 @@ export async function world(
     deliver: async (event: Record<string, unknown>, tamper: { token?: string; body?: string; at?: number } = {}) => {
       const d = await mock.delivery(event, tamper.at ?? Math.floor(clock.ms / 1000));
       const [, , , connection, token] = new URL(d.url).pathname.split('/');
-      return handleStripeCallback(host, { connectionId: connection!, token: tamper.token ?? token! }, { body: tamper.body ?? d.body, signature: d.signature }, options);
+      return via.deliver(connection!, tamper.token ?? token!, { body: tamper.body ?? d.body, signature: d.signature });
     },
     close: () => {
       host.close();

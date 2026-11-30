@@ -29,17 +29,28 @@ import { openKeyedConnection, recordingFetch } from './keyed-connector-calls.js'
  * state cannot reach anything the connection may not.
  */
 
+/**
+ * A connection's own state, with the host's compare-and-swap write beside the kernel's three verbs,
+ * for a connector whose ledger is claimed and published by swap (Stripe's reference claims, #3377).
+ */
+export type FirstPartyConnectionState = ConnectionContext['state'] & {
+  /** Write `value` only while the row holds `expected` (`undefined` for no row, `null` for a tombstone). */
+  swap(key: string, expected: unknown, value: unknown): Promise<boolean>;
+};
+
 /** A connection's own state rows, and nobody else's: the connector names keys, never the connection. */
-export function connectionStateOf(admin: HostAdmin, id: ConnectionId): ConnectionContext['state'] {
+export function connectionStateOf(admin: HostAdmin, id: ConnectionId): FirstPartyConnectionState {
   return {
     get: (key) => admin.getConnectorState(id, key),
     put: (key, value) => admin.putConnectorState(id, key, value),
     list: (prefix) => admin.listConnectorState(id, prefix),
+    swap: (key, expected, value) => admin.swapConnectorState(id, key, expected, value),
   };
 }
 
 /** A connection opened top-level (a probe, a sweep, a callback, a console read), with doors into its scopes. */
 export interface FirstPartyConnection extends ConnectionContext {
+  readonly state: FirstPartyConnectionState;
   /** A scope of this connection's tenant and vertical, as the connection (`getConnectorScope`). */
   scope(scopeId: string): Promise<ScopeStub>;
   /** That scope's attachment surface, as the connection (`getConnectorAttachments`). */
@@ -108,7 +119,12 @@ export function firstPartyConnectionDoor(
   id: string,
   provider: string,
   io: FirstPartyConnectionIo,
-): { connectionId: ConnectionId; state: ConnectionContext['state']; open(at: { tenantId: string; vertical: string }): Promise<FirstPartyConnection> } {
+): {
+  connectionId: ConnectionId;
+  state: FirstPartyConnectionState;
+  /** `externalAccountRef`: the account a keyed provider's connection is opened by (Stripe, #3211). */
+  open(at: { tenantId: string; vertical: string; externalAccountRef?: string | null }): Promise<FirstPartyConnection>;
+} {
   const connectionId = connectionIdSchema.parse(id);
   return {
     connectionId,

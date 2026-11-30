@@ -1,4 +1,5 @@
 import {
+  deadlineFetch,
   globalFetch,
   type ConnectorHandler,
   type ConnectionBinder,
@@ -111,7 +112,11 @@ import {
 } from '@substrat-run/connector-bolagsverket';
 import {
   STRIPE_CALLBACK_ROUTE,
+  STRIPE_CALLBACK_TIMEOUT_MS,
+  STRIPE_CHECKOUT_TIMEOUT_MS,
   STRIPE_CONNECTION_GRANTS,
+  STRIPE_PROBE_TIMEOUT_MS,
+  STRIPE_SWEEP_TIMEOUT_MS,
   StripeCheckoutRefusal,
   StripeKeyRefusal,
   bindStripeScope,
@@ -119,8 +124,7 @@ import {
   handleStripeCallback,
   listStripeBindings,
   prepareStripeCandidate,
-  probeStripeConnection,
-  probeStripeSecret,
+  runStripeCall,
   stripeConnectionActivity,
   stripeCredentialSummary,
   sweepStripe,
@@ -782,6 +786,13 @@ const SHOPIFY: ConnectorRegistration = {
  * over the raw body, and only a hint, since the outcome is read back from Stripe — and `sweep`
  * re-reads every open session, so an account where the key may not register an endpoint is
  * complete, just slower. Outcomes land through the binding's operation as `paymentChange`.
+ *
+ * Over the one call contract (D-73, #3377): its probes are calls into `runStripeCall` in this
+ * process, through `keyedInspection`, which opens the stored connection by the account it is keyed
+ * on. The checkout, the webhook and the sweep are no role of the contract (the call says why) and are
+ * handed one connection's door, built here from the host and bound to the connection id, with a
+ * `fetch` bounded and recorded against it, so the connector is never handed the host. Every row stays
+ * at its key, in its shape.
  */
 function stripeOptions(env: ConnectorEnv): StripeConnectorOptions {
   return {
@@ -792,39 +803,52 @@ function stripeOptions(env: ConnectorEnv): StripeConnectorOptions {
   };
 }
 
+const stripeSpec = (env: ConnectorEnv): KeyedConnectorSpec => ({
+  provider: 'stripe',
+  serve: (request, io) => runStripeCall(request, { ...io, options: env.STRIPE_API_BASE ? { apiBase: env.STRIPE_API_BASE } : {} }),
+});
+
 const STRIPE: ConnectorRegistration = {
   provider: 'stripe',
   grants: STRIPE_CONNECTION_GRANTS,
   // #3211: an app may hold a connection per Stripe account, so the sweep opens one by the account
   // its binding records.
   accountOnBinding: true,
-  inspector: (env) => ({
-    // The key does not say which account it reaches, and the probe does: the connection is keyed on
-    // the account and mode it names, on every door a key comes in by.
-    accountFromProbe: true,
-    bindScope: (h, row, target) =>
-      bindStripeScope(h, { ...target, connectionId: row.id, externalAccountRef: row.externalAccountRef }),
-    bindings: (h, row) => listStripeBindings(h, row.id),
-    unbindScope: (h, row, scopeId) => unbindStripeScope(h, row.id, scopeId),
-    probe: async (h, row) => probeStripeConnection(h, row, stripeOptions(env)),
-    activity: async (h, row) => stripeConnectionActivity(h, row.id),
-    credential: (h, row) => stripeCredentialSummary(h, row),
-    probeCandidate: async (secret) => probeStripeSecret(secret, stripeOptions(env)),
-    // Pins the key to its account and mode. A key for another one than a connection made before
-    // #3211 holds (no account ref) is refused here, before the store, with nothing stored.
-    prepareCandidate: async (candidate, previous) => {
-      try {
-        return await prepareStripeCandidate(stripeOptions(env))(candidate, previous);
-      } catch (err) {
-        if (err instanceof StripeKeyRefusal) throw new ConnectionRelayError(err.message, err.status);
-        throw err;
-      }
-    },
-  }),
-  sweep: (env) => async (h, id, o) => sweepStripe(h, id, { ...stripeOptions(env), fetch: o.fetch }),
+  inspector: (env) => {
+    // Each provider call of a probe is bounded, as a person is waiting on the form.
+    const inspection = keyedInspection(stripeSpec(env), { fetch: deadlineFetch(globalFetch, STRIPE_PROBE_TIMEOUT_MS) });
+    return {
+      // The key does not say which account it reaches, and the probe does: the connection is keyed on
+      // the account and mode it names, on every door a key comes in by.
+      accountFromProbe: true,
+      bindScope: (h, row, target) =>
+        bindStripeScope(connectionBindingDoor(h, row.id), { ...target, connectionId: row.id, externalAccountRef: row.externalAccountRef }),
+      bindings: (h, row) => listStripeBindings(connectionBindingDoor(h, row.id).state),
+      unbindScope: (h, row, scopeId) => unbindStripeScope(connectionBindingDoor(h, row.id).state, scopeId),
+      probe: inspection.probe,
+      activity: async (h, row) => stripeConnectionActivity(connectionBindingDoor(h, row.id).state),
+      credential: async (h, row) => stripeCredentialSummary(await inspection.secret(h, row)),
+      probeCandidate: inspection.probeCandidate,
+      // Pins the key to its account and mode. A key for another one than a connection made before
+      // #3211 holds (no account ref) is refused here, before the store, with nothing stored.
+      prepareCandidate: async (candidate, previous) => {
+        try {
+          return await prepareStripeCandidate(stripeOptions(env))(candidate, previous);
+        } catch (err) {
+          if (err instanceof StripeKeyRefusal) throw new ConnectionRelayError(err.message, err.status);
+          throw err;
+        }
+      },
+    };
+  },
+  sweep: (env) => async (h, id, o) =>
+    sweepStripe(firstPartyConnectionDoor(h, id, 'stripe', { fetch: o.fetch, timeoutMs: STRIPE_SWEEP_TIMEOUT_MS }), stripeOptions(env)),
   checkout: (env) => async (h, row, scopeId, request) => {
     try {
-      return await createStripeCheckout(h, row, scopeId, request, stripeOptions(env));
+      // The connection the relay chose, opened by the account it is keyed on and refused if it is not this one.
+      const door = firstPartyConnectionDoor(h, row.id, 'stripe', { fetch: globalFetch, timeoutMs: STRIPE_CHECKOUT_TIMEOUT_MS });
+      const at = { tenantId: row.tenantId, vertical: row.vertical, externalAccountRef: row.externalAccountRef };
+      return await createStripeCheckout({ connectionId: door.connectionId, state: door.state, open: () => door.open(at) }, scopeId, request, stripeOptions(env));
     } catch (err) {
       if (err instanceof StripeCheckoutRefusal) throw new ConnectionRelayError(err.message, err.status);
       // Stripe or the network, in words that may carry the account's detail: staff's log, not the answer.
@@ -835,9 +859,15 @@ const STRIPE: ConnectorRegistration = {
   callback: {
     route: STRIPE_CALLBACK_ROUTE,
     handle: async (env, host, ref, request) => {
+      let door: ReturnType<typeof firstPartyConnectionDoor>;
+      try {
+        door = firstPartyConnectionDoor(host, ref.connectionId ?? '', 'stripe', { fetch: globalFetch, timeoutMs: STRIPE_CALLBACK_TIMEOUT_MS });
+      } catch {
+        return { accepted: false, reason: 'malformed connection id' };
+      }
       const outcome = await handleStripeCallback(
-        host,
-        { connectionId: ref.connectionId ?? '', token: ref.token ?? '' },
+        door,
+        { token: ref.token ?? '' },
         { body: request.body, signature: request.headers.get('Stripe-Signature') },
         stripeOptions(env),
       );

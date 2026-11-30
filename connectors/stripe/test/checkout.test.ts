@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import type { FetchLike } from '@substrat-run/kernel';
-import { STRIPE_API_VERSION, STRIPE_WEBHOOK_EVENTS, StripeApi, StripeCheckoutRefusal, prepareStripeCandidate, stripeConnectionActivity } from '../src/index.js';
+import { STRIPE_API_VERSION, STRIPE_WEBHOOK_EVENTS, StripeApi, StripeCheckoutRefusal, prepareStripeCandidate } from '../src/index.js';
 import { StripeMock } from '../src/mock.js';
 import { CALLBACK_BASE, world, type World } from './world.js';
 
@@ -240,7 +240,7 @@ describe('stripe connector — hearing the outcome', () => {
     mock.lapse(checkoutId);
     expect(await w.sweep()).toMatchObject({ found: 1, checked: 1, landed: 1, webhook: 'failed', failed: [] });
     expect(w.landed.map((c) => c.status)).toEqual(['expired']);
-    const activity = await stripeConnectionActivity(w.host, w.connId);
+    const activity = await w.activity();
     expect(activity.entries[0]).toMatchObject({ title: 'Webhook endpoint', status: 'not registered — outcomes are polled', facts: [{ label: 'Account', value: 'acct_1MockAccount:test' }, { label: 'Why', value: expect.stringMatching(/permissions/) }] });
   });
 
@@ -270,7 +270,7 @@ describe('stripe connector — hearing the outcome', () => {
     await w.checkout({ reference: 'order-1' }); // registers the endpoint
     // Opened at Stripe directly: as this connection would have (the directory write after it
     // failed), or by the tenant's own dashboard.
-    const api = new StripeApi({ id: w.connId, tenantId: w.tenantId, vertical: 'shop', provider: 'stripe', secret: mock.secret, expiresAt: null, fetch: mock.fetch });
+    const api = new StripeApi({ secret: mock.secret, fetch: mock.fetch });
     const metadata = ours ? { substrat_connection: w.connId, substrat_scope: w.scopeId, substrat_reference: 'order-2' } : {};
     const session = await api.createCheckoutSession(
       { mode: 'payment', success_url: 'https://x/s', cancel_url: 'https://x/c', line_items: [{ quantity: 1, price_data: { currency: 'sek', unit_amount: 1000, product_data: { name: 'Mug' } } }], metadata },
