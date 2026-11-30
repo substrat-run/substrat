@@ -220,7 +220,7 @@ const SCOPE_COLUMNS = [
   'erasure_epoch INTEGER', 'reap_claimed_at TEXT', 'stores_fenced_at TEXT', 'provisioned_version_id TEXT',
   'retirements_finished_version_id TEXT', 'bound_shapes TEXT', 'migration_failed_version TEXT', 'migration_error TEXT',
   'migration_attempts INTEGER NOT NULL DEFAULT 0', 'migration_last_attempt_at TEXT', 'forked_from TEXT', 'forked_at TEXT',
-  'expires_at TEXT', 'serving_ref TEXT', 'archived_at TEXT', 'archived_from_status TEXT',
+  'expires_at TEXT', 'serving_ref TEXT', 'archived_at TEXT', 'archived_from_status TEXT', 'scope_type TEXT',
 ];
 export const DIRECTORY_COLUMNS_ADDED: readonly (readonly [table: string, column: string])[] = [
   ...SCOPE_COLUMNS.map((c) => ['scopes', c] as const),

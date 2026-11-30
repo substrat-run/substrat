@@ -1,0 +1,55 @@
+/**
+ * #2993: two modules and a surface declaring two scope types over them, for `scopeTypesContractSuite`.
+ *
+ * `home` runs `@test/scope-type-clinic`, and holds `record` scopes as children; `record` runs
+ * `@test/scope-type-record`. Each module has one table and one operation that writes to it, so a
+ * scope of the wrong type answers for the operation by having no table to write.
+ *
+ * Exported as a surface, not built inside the suite, because a Durable Object's module set and
+ * permissions are fixed at code time: its harness defines the class over these same values.
+ */
+import { moduleManifest } from '@substrat-run/contracts';
+import type { DeclaredPermissions, ModuleRegistration, OperationContext, OperationHandler } from '@substrat-run/kernel';
+import { testOperations } from './test-operations.js';
+
+export const SCOPE_TYPE_CLINIC_MODULE_ID = '@test/scope-type-clinic';
+export const SCOPE_TYPE_RECORD_MODULE_ID = '@test/scope-type-record';
+
+type Write = (ctx: OperationContext, input: { id: string }) => { id: string };
+
+/** `write` names its table literally: the attachment-writer lint refuses an INSERT whose table is computed. */
+const moduleOf = (id: string, entitlementKey: string, table: string, operation: string, write: Write): ModuleRegistration => ({
+  manifest: moduleManifest.parse({
+    id,
+    version: '1.0.0',
+    kernelContract: '^0.0.1',
+    permissions: [],
+    events: { emits: [], consumes: [] },
+    migrations: { journalDir: './migrations', compatibleFrom: '1.0.0' },
+    attachmentTargets: [],
+    entitlementKey,
+  }),
+  migrations: [{ version: '0001-create', sql: `CREATE TABLE ${table} (id TEXT PRIMARY KEY);` }],
+  ...testOperations({ [operation]: write as unknown as OperationHandler<never, unknown> }),
+});
+
+export const scopeTypeClinicMod = moduleOf(SCOPE_TYPE_CLINIC_MODULE_ID, 'scope-type-clinic', 'st_booking', 'scope-type/book', (ctx, input) => {
+  ctx.sql.exec('INSERT INTO st_booking (id) VALUES (?)', [input.id]);
+  return { id: input.id };
+});
+export const scopeTypeRecordMod = moduleOf(SCOPE_TYPE_RECORD_MODULE_ID, 'scope-type-record', 'st_note', 'scope-type/note', (ctx, input) => {
+  ctx.sql.exec('INSERT INTO st_note (id) VALUES (?)', [input.id]);
+  return { id: input.id };
+});
+
+/** The two modules, in the order a host registers them. */
+export const SCOPE_TYPE_MODULES: readonly ModuleRegistration[] = [scopeTypeClinicMod, scopeTypeRecordMod];
+
+/** The surface a host is given: the two modules, and the two types over them. */
+export const SCOPE_TYPE_PERMISSIONS: DeclaredPermissions = {
+  modules: SCOPE_TYPE_MODULES,
+  scopeTypes: [
+    { name: 'home', modules: [SCOPE_TYPE_CLINIC_MODULE_ID] },
+    { name: 'record', modules: [SCOPE_TYPE_RECORD_MODULE_ID] },
+  ],
+};

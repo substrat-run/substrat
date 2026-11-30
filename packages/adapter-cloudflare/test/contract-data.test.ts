@@ -102,6 +102,7 @@ import {
   migrationCommentsContractSuite,
   moduleObjectsContractSuite,
   manyMigrationsContractSuite,
+  untypedScopeTypeContractSuite,
   migrationFenceContractSuite,
   permMod,
   inputParseContractSuite,
@@ -1771,6 +1772,17 @@ moduleObjectsContractSuite(
 // #2553: the applied-migrations read answers with every row, past the 100 it once stopped at.
 // `manyMigrationsMod` is in `contractTestModules`.
 manyMigrationsContractSuite('adapter-cloudflare', async () => {
+  const host = new CloudflareScopeHost({
+    scope: env.SCOPE,
+    controlPlane: env.CONTROL_PLANE,
+    secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)),
+    checker: UNSAFE_allowAllChecker,
+  });
+  return { host, cleanup: async () => host.close() };
+});
+
+// #2993: this host declares no scope types yet, so a scope is 'home' and any other type is refused.
+untypedScopeTypeContractSuite('adapter-cloudflare', async () => {
   const host = new CloudflareScopeHost({
     scope: env.SCOPE,
     controlPlane: env.CONTROL_PLANE,

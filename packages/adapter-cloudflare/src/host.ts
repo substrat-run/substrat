@@ -373,6 +373,7 @@ import {
   parseValidationRecords,
   readableScopes,
   resolveScopeRecord,
+  provisionedScopeType,
   ulid,
   withheldOpsFailure,
   type CarriedAway,
@@ -5306,6 +5307,10 @@ export class CloudflareScopeHost implements ScopeHost {
   private async provisionScopeCreating(actor: PlatformActorId, input: ProvisionScopeInput): Promise<boolean> {
     // Shared with the pure adapter so the defaults cannot drift between them.
     const record = resolveScopeRecord(input);
+    // #2993: this host runs no declared scope types yet, so it takes 'home' and refuses any
+    // other type, by the kernel's rule, before anything is written. A typed scope provisioned
+    // here as 'home' would carry the wrong modules for its life.
+    provisionedScopeType({ declared: false }, input.scopeType, undefined, input.scopeId);
     // Fail-closed tenant gate throws out of the awaited cp call BEFORE migrate
     // or audit, so a rejected provision creates nothing and writes no audit row.
     const created = await this.directory('provisionScope',
