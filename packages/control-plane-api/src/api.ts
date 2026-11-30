@@ -221,8 +221,8 @@ import {
   isExportBreakRefusal,
   listedPromoteRefusal,
   majorEndRefusal,
-  majorEndsAt,
   majorOf,
+  supersedeMajor,
   isExportBreakUnjudged,
   isPrimaryScope,
   promoteReviewDigest,
@@ -11366,8 +11366,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           : prior.migrationTag
         : 'v1',
     }, serving, newMajor
-      // The end is measured from this serve, the moment the new major is first served.
-      ? { supersede: { major: newMajor.earlier, endsAt: majorEndsAt(new Date().toISOString(), opts.earlierMajorEndsAt) } }
+      ? { supersede: supersedeMajor(newMajor.earlier, new Date().toISOString(), opts.earlierMajorEndsAt) }
       : undefined,
     ).catch((e: unknown) => {
       throw migrated && errorCodeOf(e) === 'precondition_failed' ? new ServeRecordBehindScript(slug) : e;

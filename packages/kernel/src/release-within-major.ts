@@ -257,10 +257,24 @@ export function majorEndRefusal(stated: string, now: string): string | null {
   return null;
 }
 
-/** What `setVerticalServing`'s `supersede` names: the major the current serving state was, and its end. */
+/**
+ * What `setVerticalServing`'s `supersede` names: the major the current serving state was, the instant
+ * it is superseded, and its end. The caller stamps `supersededAt` once and derives `endsAt` from that
+ * same instant ({@link majorEndsAt}); the adapter records it rather than reading a clock of its own,
+ * since two clock reads can differ by a millisecond and leave the end short of K-65's 90 days.
+ */
 export interface SupersedeMajor {
   readonly major: number;
+  readonly supersededAt: string;
   readonly endsAt: string;
+}
+
+/**
+ * The `supersede` for a new major's first serve at `now`: superseded at that instant, and ending
+ * {@link majorEndsAt} from the SAME instant, so the recorded pair is never short of K-65's floor.
+ */
+export function supersedeMajor(major: number, now: string, stated?: string | null): SupersedeMajor {
+  return { major, supersededAt: now, endsAt: majorEndsAt(now, stated) };
 }
 
 /**
@@ -281,11 +295,12 @@ export function earlierMajorsOf(json: string | null | undefined): EarlierMajor[]
 
 /**
  * The `earlier_majors` column after a new major's first serve supersedes `current` (K-65, #3539
- * part 2): `current` appended as `supersede.major`, served until `supersede.endsAt`. Shared by both
- * adapters, inside the unit that moves the row. Refused (`precondition_failed`) when nothing is
- * served, when the new serve is on the same script (that is an in-place serve, not a new major), and
- * when the major or the script is already an earlier one: each means the caller judged a row that
- * is not this one.
+ * part 2): `current` appended as `supersede.major`, superseded at `supersede.supersededAt` and served
+ * until `supersede.endsAt`. Shared by both adapters, inside the unit that moves the row. Refused
+ * (`precondition_failed`) when nothing is served, when the new serve is on the same script (that is
+ * an in-place serve, not a new major), and when the major or the script is already an earlier one:
+ * each means the caller judged a row that is not this one. Refused too when `endsAt` is earlier than
+ * {@link MAJOR_END_MIN_DAYS} days after `supersededAt`, which K-65 never allows.
  */
 export function supersededMajorsJson(input: {
   readonly vertical: string;
@@ -293,9 +308,8 @@ export function supersededMajorsJson(input: {
   readonly current: { readonly ref: string | null; readonly versionId: string | null; readonly doClasses: readonly string[]; readonly migrationTag: string | null };
   readonly nextRef: string;
   readonly supersede: SupersedeMajor;
-  readonly supersededAt: string;
 }): string {
-  const { vertical, current, nextRef, supersede, supersededAt } = input;
+  const { vertical, current, nextRef, supersede } = input;
   const refuse = (why: string) =>
     substratError('precondition_failed', `the serve of a new major of '${vertical}' cannot be recorded: ${why}`);
   if (!current.ref || !current.versionId || !current.migrationTag) throw refuse('nothing is served to supersede');
@@ -304,13 +318,16 @@ export function supersededMajorsJson(input: {
   if (earlier.some((m) => m.major === supersede.major || m.ref === current.ref || m.ref === nextRef)) {
     throw refuse(`major ${supersede.major} or its script is already an earlier major`);
   }
+  if (Date.parse(supersede.endsAt) < Date.parse(supersede.supersededAt) + MAJOR_END_MIN_DAYS * DAY_MS) {
+    throw refuse(`major ${supersede.major} would end ${supersede.endsAt}, under ${MAJOR_END_MIN_DAYS} days after it is superseded at ${supersede.supersededAt}`);
+  }
   const entry = earlierMajor.parse({
     major: supersede.major,
     ref: current.ref,
     versionId: current.versionId,
     doClasses: [...current.doClasses],
     migrationTag: current.migrationTag,
-    supersededAt,
+    supersededAt: supersede.supersededAt,
     endsAt: supersede.endsAt,
   });
   return JSON.stringify([...earlier, entry]);

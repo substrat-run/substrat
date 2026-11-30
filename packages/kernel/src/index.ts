@@ -1321,6 +1321,7 @@ export {
   releaseWithinMajorRefusal,
   SCRIPT_SERVING_VERSION_SQL,
   supersededMajorsJson,
+  supersedeMajor,
   type RankedReleaseChange,
   type SupersedeMajor,
   type ReleaseClassifier,
