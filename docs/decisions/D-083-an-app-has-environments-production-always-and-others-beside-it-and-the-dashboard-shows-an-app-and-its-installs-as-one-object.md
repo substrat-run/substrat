@@ -3,7 +3,7 @@ id: D-83
 date: 2026-11-29
 layer: plan
 title: "An app has environments: production always, and others beside it, and the dashboard shows an app and its installs as one object"
-status: proposed
+status: accepted
 aliases: []
 amends: [D-43, D-75, K-74]
 tracking: ["#3530"]
@@ -11,11 +11,11 @@ tracking: ["#3530"]
 
 # D-83 — An app has environments: production always, and others beside it, and the dashboard shows an app and its installs as one object
 
-> **Proposed 2026-11-29, not ratified.** It comes from the maintainer's lean on reading the target
-> against a glossary of their own: the dashboard should stop showing a vertical and an app as two
-> things, every app should have a production environment, and more should be addable. This entry
-> writes that down, with four positions the maintainer has not confirmed. Nothing in it is built,
-> and nothing in it changes what an app that runs today does.
+> **Accepted 2026-11-30**, with all four positions, by the maintainer. It was proposed on 2026-11-29,
+> from the maintainer's lean on reading the target against a glossary of their own: the dashboard
+> should stop showing a vertical and an app as two things, every app should have a production
+> environment, and more should be addable. Step 1, the merged dashboard, was built before it was
+> ratified (#3545), as the record allowed. Nothing in it changes what an app that runs today does.
 
 **The dashboard shows one object, the app.** [D-75](./D-075-five-concepts-and-one-glossary-scope-module-app-store-dependency.md)
 made *app* the outward word for what the code calls a vertical. The dashboard still has two pages:
@@ -40,7 +40,7 @@ The registry's channel stays `prod` alone.
 and data that is empty, seeded or forked. Environments are built on it. There is not a second
 mechanism beside previews.
 
-**Four positions, proposed with it.**
+**Four positions, decided with it.**
 
 - **An environment other than production causes no outside effects, unless it is given connections
   of its own.** That is today's rule for every scope that is not the install

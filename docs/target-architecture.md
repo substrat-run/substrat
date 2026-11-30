@@ -71,7 +71,7 @@ is kept in this document and nowhere else, so that it can be wrong in only one p
 | 1 | Five concepts and one glossary | `ratified` D-75 | `partly` |
 | 1 | Scope types, a parent link, a home scope | `ratified` K-64 | `not built` |
 | 1 | Any tenant may own apps | `proposed` D-80 | `not built` |
-| 1 | A plugin is a module the host's home scope owns, placed as an app or inside the host app | `proposed` D-84 | `partly` |
+| 1 | A plugin is a module the host's home scope owns, placed as an app or inside the host app | `ratified` D-84 | `partly` |
 | 2 | A generated entry replaces the hand-written worker entry | `ratified` D-76 | `partly` |
 | 2 | A release is refused when its re-emitted surface differs | `ratified` D-76 | `not built` |
 | 2 | Stores per scope, run by the platform in a loaded isolate | `ratified` K-49, D-63, D-65, D-70, D-71 | `partly` |
@@ -91,7 +91,7 @@ is kept in this document and nowhere else, so that it can be wrong in only one p
 | 8 | A credential is bound to the host its connector declares | `proposed` D-81 | `not built` |
 | 8 | Credentials are injected by the platform; app code never sees one | `rfc` | `not built` |
 | 9 | One version rule: follow within a major, a breaking change is a new major | `ratified` K-65 | `partly` |
-| 9 | An app has environments: production always, and named ones beside it | `proposed` D-83 | `partly` |
+| 9 | An app has environments: production always, and named ones beside it | `ratified` D-83 | `partly` |
 | 10 | The router reads routes from an edge read model | `proposed` K-72, D-77 | `switched` |
 | 10 | The directory is a small registry and one object per tenant | `proposed` K-68 | `partly` |
 | 10 | Nothing walks every tenant on a schedule | `proposed` K-69 | `partly` |
@@ -108,7 +108,8 @@ is kept in this document and nowhere else, so that it can be wrong in only one p
 **Target.** A tenant has a number of apps. An app is what is deployed: a set of modules at
 fixed versions. Five concepts carry everything: **scope, module, app, store and
 dependency**. An engine is a module published for reuse. A connector is a module with a
-network part. A plugin is an app with a dependency on its host. A rule attaches to one of
+network part. A plugin is a module someone other than the app's owner may publish, with a scope
+the host's home scope owns (D-84). A rule attaches to one of
 the five or to a property of one, and never to a noun of its own.
 
 The words change outward only. The code keeps `vertical`, `engine` and `connector`, and the
@@ -120,18 +121,13 @@ directories keep their names.
 | A scope has a declared type and may have a parent | `ratified` [K-64](decisions/K-064-a-scope-has-a-declared-type-and-may-have-a-parent-and-nothing-crosses-a-scope-s-boundary-inside-its-transaction.md) | `not built` | No scope type exists in the manifest or the directory. Tracked in #2992 and #2993. |
 | A home scope holds what concerns the whole tenant within an app | `ratified` K-64, D-75 | `not built` | Follows scope types. The home scope is measured before storage per tenant is removed. |
 | Any tenant may own apps; a host never co-owns them; a managed tenant is billed through its manager | `proposed` [D-80](decisions/D-080-any-tenant-may-own-apps-a-host-it-depends-on-never-co-owns-them-and-a-managed-tenant-is-billed-through-its-manager.md) | `not built` | |
-| A plugin is a module with a scope the host's home scope owns, in an object of its own; where it runs is a registration fact | `proposed` [D-84](decisions/D-084-a-plugin-is-a-module-with-a-scope-the-host-s-home-scope-owns-in-an-object-of-its-own-and-where-it-runs-is-a-registration-fact.md) | `partly` | On `main`: a plugin as an app of its own (`demos/notes` beside `demos/todo`, K-63's person contract, the delegated call of #3161). Missing: the plugin as a listed module with an admission of its bytes and a checkpoint at install, what a host declares as extensible, and the placement inside the host app, which needs scope types (K-64) and facets (§7). Tracked in #3535. |
+| A plugin is a module with a scope the host's home scope owns, in an object of its own; where it runs is a registration fact | `ratified` [D-84](decisions/D-084-a-plugin-is-a-module-with-a-scope-the-host-s-home-scope-owns-in-an-object-of-its-own-and-where-it-runs-is-a-registration-fact.md) | `partly` | On `main`: a plugin as an app of its own (`demos/notes` beside `demos/todo`, K-63's person contract, the delegated call of #3161). Missing: the plugin as a listed module with an admission of its bytes and a checkpoint at install, what a host declares as extensible, and the placement inside the host app, which needs scope types (K-64) and facets (§7). Tracked in #3535. |
 
 **Replaces.** Eight names for shipped code (engine, module, vertical, plugin, first-party
 connector, vertical-defined connector, store kind, extension). Two-level tenancy as the
 whole story (D-3): scopes gain types and a parent.
 
-**Open between sources.** D-75 calls a plugin an app with a dependency on its host, and the
-paragraph above says so. D-84, which is proposed, makes it a module with a scope the host's home
-scope owns, and keeps the app of its own as one of two placements. D-75 holds until D-84 is
-ratified.
-
-K-64 gives a scope one parent.
+**Open between sources.** K-64 gives a scope one parent.
 [broker-and-tenant-isolation.md](rfc/broker-and-tenant-isolation.md) §7 proposes replacing
 the parent link with link types an app declares, with ownership as a property of a link
 type. K-64 is the ratified one and it holds until a record amends it. Nothing of either is
@@ -254,7 +250,7 @@ that an erasure reaches the lake's copy.
 |---|---|---|---|
 | Handoff after commit to a broker per (tenant, app), with dedup by message id | `ratified` [K-74](decisions/K-074-a-broker-per-tenant-and-app-owns-every-message-a-scope-sends-once-the-scope-has-handed-it-off.md) | `switched` | Two switches per tenant, both off by default: `DELIVERY_BROKER_SHADOW` (the broker delivers to a recorder beside the drain, and the two are compared) and `DELIVERY_BROKER_LIVE` (the broker is the real path for intents). A preview or a fork never hands off. |
 | The same contract on the pure SQLite host, held by one shared suite | `ratified` K-74 | `built` | `packages/adapter-sqlite/src/delivery-broker.ts`, `packages/contract-tests/src/delivery-broker-suite.ts`. |
-| A broker belongs to one environment: per (tenant, app, environment) | `proposed` D-83 | `not built` | A broker is named `<tenant>/<app>`, and a preview or a fork never hands off, so one broker per (tenant, app) is all there is. Production's broker keeps that name. See §9. |
+| A broker belongs to one environment: per (tenant, app, environment) | `ratified` D-83 | `not built` | A broker is named `<tenant>/<app>`, and a preview or a fork never hands off, so one broker per (tenant, app) is all there is. Production's broker keeps that name. See §9. |
 | Broker to broker through the router, and request-reply pairing | `ratified` K-74 | `built` | Its scope ends are wired on both adapters (`relayScopeEnds` over each host's `relayScopeDoors`): the producer's export read, a pushed import that leaves the #1705 watermark where it is, and a resume as the system. No deployment is given a relay yet; the hosted transport is #3491. |
 | Retries, a pause per receiver, dead letter kept 14 days, ordering per key | `ratified` K-74 | `built` | The dead-letter view shows content to the tenant's admin and none to staff. |
 | The sender's half: an ordering key, a time to live and repeat-safe, declared per emitted type | `ratified` K-74 | `partly` | Declared on `events.emits[].delivery` and carried by the handoff on both adapters (#3488): the key reaches `BrokerMessage.key`, a delivery past its time to live goes to dead letter and is not resent. `repeatSafe: false` travels with the message and shows in the dead-letter view, and changes nothing the broker does yet. No subscription declares its own receiver policy, so every receiver runs the platform's. |
@@ -395,9 +391,9 @@ and its installs as one object.
 | A serving script per major; a major's end date; the notice to an install; `adopt-serving` between majors | `ratified` K-65 | `not built` | The badge, the bookmark, `rewindScope` and the listed reconcile are built. |
 | A changed event payload is a replace, never emitted twice | `ratified` [K-39](decisions/K-039-payload-changes-are-loud-failure-replaces-until-dispatch-rou.md) | `built` | Unchanged. Entity contracts (§3) will need two majors of one contract carried side by side, which this does not give. |
 | A store driver's release runs once a person approves its uploaded bytes | `ratified` D-65 | `partly` | See §2. |
-| The dashboard shows an app and its installs as one object | `proposed` [D-83](decisions/D-083-an-app-has-environments-production-always-and-others-beside-it-and-the-dashboard-shows-an-app-and-its-installs-as-one-object.md) | `built` | One Apps page and one menu item (#3530 step 1). The owner of an app sees its versions and promotes them on an install's Deployments tab and on the app's page across its installs; a tenant that installed somebody else's listed app sees its own install and nothing of the publisher's. Every link that named a vertical lands on that app. Presentation only: the worker still sends an installer the publisher's version list, and the dashboard does not draw it. |
-| Production is an environment, and a named environment beside it has its own scopes, bound version, hostnames, settings and connections | `proposed` D-83 | `partly` | Production is what runs, unchanged, and the registry's one channel is `prod`. A tagged, pinned preview (`preview create --tag … --ttl none`) is a named set of scopes with its own bound version and hostname, with data that is empty, seeded or forked, and it causes no outside effects. Missing: the environment as a name in the directory, its place in the CLI, a serving script of its own, and connections of its own. The dashboard's environment switcher sits in the app's header and lists production alone. |
-| An edge between two apps is bound per environment, and the two checkpoints are judged per environment | `proposed` D-83 | `not built` | A preview is never an end of an edge. A promotion's migration and permission diffs are taken against the `prod` channel, the only one there is. |
+| The dashboard shows an app and its installs as one object | `ratified` [D-83](decisions/D-083-an-app-has-environments-production-always-and-others-beside-it-and-the-dashboard-shows-an-app-and-its-installs-as-one-object.md) | `built` | One Apps page and one menu item (#3530 step 1). The owner of an app sees its versions and promotes them on an install's Deployments tab and on the app's page across its installs; a tenant that installed somebody else's listed app sees its own install and nothing of the publisher's. Every link that named a vertical lands on that app. Presentation only: the worker still sends an installer the publisher's version list, and the dashboard does not draw it. |
+| Production is an environment, and a named environment beside it has its own scopes, bound version, hostnames, settings and connections | `ratified` D-83 | `partly` | Production is what runs, unchanged, and the registry's one channel is `prod`. A tagged, pinned preview (`preview create --tag … --ttl none`) is a named set of scopes with its own bound version and hostname, with data that is empty, seeded or forked, and it causes no outside effects. Missing: the environment as a name in the directory, its place in the CLI, a serving script of its own, and connections of its own. The dashboard's environment switcher sits in the app's header and lists production alone. |
+| An edge between two apps is bound per environment, and the two checkpoints are judged per environment | `ratified` D-83 | `not built` | A preview is never an end of an edge. A promotion's migration and permission diffs are taken against the `prod` channel, the only one there is. |
 
 **Replaces.** The promise that an installed instance pins its version and a publisher
 cannot force an upgrade ([marketplace-publish.md](architecture/marketplace-publish.md) §5.1
@@ -514,7 +510,7 @@ proof: a reader who finds one adds the marker and the row. The published manual
 
 ## 14. Records that wait for ratification
 
-Twenty-one records are `proposed`. Several are built in part or in full, which means code on
+Nineteen records are `proposed`. Several are built in part or in full, which means code on
 `main` rests on a record the owner has not ratified. They are listed so that can be seen in
 one place.
 
@@ -526,8 +522,6 @@ one place.
 | D-77, D-78, D-79 | Five-minute bound; recovery; idle tenant cost | §10 |
 | D-80 | Any tenant may own apps | `not built` |
 | D-81 | A credential is bound to its declared host | `not built` |
-| D-83 | An app has environments, and the dashboard shows an app and its installs as one object | §9 |
-| D-84 | A plugin is a module the host's home scope owns, placed as an app or inside the host app | §1 |
 | [K-44](decisions/K-044-a-paged-read-is-served-in-its-declared-order-and-its-cursor.md) | A paged read is served in its declared order | `built` |
 | [K-45](decisions/K-045-archive-and-trash-are-two-kernel-gated-states-on-the-entity.md) | Archive and trash are kernel-gated states | `built` |
 | [K-46](decisions/K-046-subject-erasure-reaches-a-module-s-own-tables-by-declaration-or.md) | Erasure reaches a module's own tables | `built` |
