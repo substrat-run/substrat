@@ -1,0 +1,138 @@
+import {
+  CONNECTOR_CALL_MAX_USES,
+  connectorScriptCallRequest,
+  type ConnectionUseOutcomeWire,
+  type ConnectorCallResponse,
+  type ConnectorScriptCallRequest,
+} from '@substrat-run/contracts';
+import { ConnectorRefusal, isConnectorRefusal, settleConnectionUse, type ConnectionContext, type FetchLike } from '@substrat-run/kernel';
+import type { ScriveDeliveryContext } from './connection.js';
+import { probeScriveConnection, probeScriveSecret, scriveConnector, type ScriveConnectorOptions } from './index.js';
+
+/**
+ * Scrive over the one call contract (D-73: `connectorScriptCallRequest` → `connectorCallResponse`,
+ * #3377).
+ *
+ * The control plane calls {@link runScriveCall} in its own process for the roles the contract has
+ * and Scrive serves: `probe-candidate`, `probe` and `dispatch`. Everything a probe needs arrives in
+ * the call: the credential and the deployment's configuration (`config.baseUrl`). A dispatch needs
+ * three things no hop carries yet, so the in-process caller hands them beside the request, and a
+ * call without them is refused rather than run half-equipped:
+ *
+ * - **the connection's state, live** (`state`): the dispatch ledger is read again after it is
+ *   written, so a withdrawal delivered mid-send is still seen; a snapshot would lose it;
+ * - **the sealed-cell opener** (`delivery.unseal`): a party's address is sealed to this connection,
+ *   and its private key does not leave the platform;
+ * - **the delivered entity's attachment stream** (`delivery.openAttachmentStream`): the bytes the
+ *   vertical bound go on to Scrive as they are read, never held.
+ *
+ * The return path (a reconcile, the sweep, a callback) is not a role the contract has: it lands
+ * where its own ledger says rather than through a binding, through two doors, and reads each
+ * landing's refusal. It is handed one connection's door instead (`ScriveConnectionDoor`).
+ *
+ * The server is this package's own rather than the kernel's, because a connector compiles against
+ * the oldest kernel its peer range admits (`lint:peer-floor`), and that kernel has none.
+ */
+
+const ERROR_MAX = 600;
+
+/** What a call answers: the contract's response, or a refusal of the call itself. */
+export type ScriveCallAnswer = { status: 200; body: ConnectorCallResponse } | { status: 400; body: { error: string } };
+
+/** The configuration a probe call carries, from the control plane's own options. */
+export function scriveCallConfig(options: { baseUrl: string }): Record<string, string> {
+  return { baseUrl: options.baseUrl };
+}
+
+/** The doors a dispatch is handed in process: see {@link runScriveCall}. */
+export interface ScriveCallDelivery {
+  unseal: ScriveDeliveryContext['unseal'];
+  openAttachmentStream: ScriveDeliveryContext['openAttachmentStream'];
+}
+
+export interface ScriveCallDeps {
+  /** The fetch the provider is called through. Each call is collected as a use in the answer. */
+  fetch: FetchLike;
+  /**
+   * The dispatch's options. Built by the caller per call, because `callbackUrl` is a function of the
+   * deployment's own origin and a missing provider base must fail this call, not every other.
+   */
+  options?: ScriveConnectorOptions;
+  /** In process only: this connection's state, read and written as the call runs. */
+  state?: ConnectionContext['state'];
+  /** In process only: the delivery's own doors. */
+  delivery?: ScriveCallDelivery;
+  /**
+   * In process only: throw what the connector threw instead of answering `ok: false`. The answer
+   * says only `refused` and a message, so the provider's status and who refused (#841) do not
+   * survive it, and the drain decides terminality and attribution from exactly those.
+   */
+  rethrow?: boolean;
+}
+
+const message = (e: unknown): string => (e instanceof Error ? e.message : String(e)).slice(0, ERROR_MAX) || 'the connector call failed';
+
+/**
+ * Serve one call. A call the contract does not admit (malformed, another provider, a role Scrive does
+ * not serve here, no provider base) is a 400 the platform reports as its own failure, never as the
+ * tenant's credential being refused. A call that ran answers 200: a probe's verdict is its result,
+ * and a dispatch that failed is `ok: false` (or, with `rethrow`, its error thrown).
+ */
+export async function runScriveCall(body: unknown, deps: ScriveCallDeps): Promise<ScriveCallAnswer> {
+  const parsed = connectorScriptCallRequest.safeParse(body);
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0];
+    return { status: 400, body: { error: `not a connector call: ${issue?.path.join('.') || '(root)'} ${issue?.message ?? ''}`.trim() } };
+  }
+  const req = parsed.data;
+  if (req.provider !== 'scrive') return { status: 400, body: { error: `this connector serves scrive, not ${req.provider}` } };
+  const served = deps.state && deps.delivery ? ['probe', 'probe-candidate', 'dispatch'] : ['probe', 'probe-candidate'];
+  if (!served.includes(req.role)) {
+    return { status: 400, body: { error: `${req.role} is not served by the scrive connector here; it serves ${served.join(', ')}` } };
+  }
+  const baseUrl = ('config' in req ? req.config?.baseUrl : undefined) ?? deps.options?.baseUrl;
+  if (!baseUrl) return { status: 400, body: { error: 'a scrive call names its provider base (config.baseUrl), and this one names none' } };
+
+  const uses: ConnectionUseOutcomeWire[] = [];
+  const fetch: FetchLike = async (input, init) => {
+    const started = Date.now();
+    const record = (settled: Parameters<typeof settleConnectionUse>[2]) => {
+      const use = settleConnectionUse('scrive', Math.max(0, Date.now() - started), settled);
+      if (uses.length < CONNECTOR_CALL_MAX_USES) uses.push(use.ok ? use : { ...use, error: use.error.slice(0, ERROR_MAX) });
+    };
+    try {
+      const response = await deps.fetch(input, init);
+      record({ response });
+      return response;
+    } catch (error) {
+      record({ error });
+      throw error;
+    }
+  };
+  try {
+    const result = await runRole(req, baseUrl, fetch, deps);
+    // A probe writes no state, and a dispatch writes the ledger through the live door it was handed.
+    return { status: 200, body: { ok: true, result, state: [], uses } };
+  } catch (e) {
+    if (deps.rethrow) throw e;
+    return { status: 200, body: { ok: false, refused: isConnectorRefusal(e), error: message(e), uses } };
+  }
+}
+
+async function runRole(req: ConnectorScriptCallRequest, baseUrl: string, fetch: FetchLike, deps: ScriveCallDeps): Promise<unknown> {
+  if (req.role === 'probe-candidate') return probeScriveSecret(req.secret, { fetch, baseUrl });
+  if (req.role === 'probe') return probeScriveConnection({ secret: req.connection.secret, fetch }, { baseUrl });
+  if (req.role !== 'dispatch' || !deps.state || !deps.delivery) throw new ConnectorRefusal(`${req.role} is not served by the scrive connector`);
+  const { secret, ...connection } = req.connection;
+  const ctx: ScriveDeliveryContext = {
+    connection,
+    secret,
+    fetch,
+    state: deps.state,
+    scopeId: req.scopeId,
+    unseal: deps.delivery.unseal,
+    openAttachmentStream: deps.delivery.openAttachmentStream,
+  };
+  await scriveConnector({ ...deps.options, baseUrl })(ctx, req.event);
+  return null;
+}

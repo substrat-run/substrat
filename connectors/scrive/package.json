@@ -33,6 +33,7 @@
   "devDependencies": {
     "@substrat-run/adapter-sqlite": "workspace:^",
     "@substrat-run/contracts": "workspace:*",
+    "@substrat-run/control-plane-api": "workspace:^",
     "@substrat-run/engine-protocol": "workspace:^",
     "@substrat-run/kernel": "workspace:*",
     "typescript": "catalog:",

@@ -1,7 +1,7 @@
 import { ulid, type ScopeHost } from '@substrat-run/kernel';
 import { connectionId, permissionKey, scopeId, tenantId } from '@substrat-run/contracts';
 import { describe, expect, it } from 'vitest';
-import { SCRIVE_CALLBACK_ROUTE, SCRIVE_CONNECTION_GRANTS } from '@substrat-run/connector-scrive';
+import { SCRIVE_CALLBACK_ROUTE, SCRIVE_CONNECTION_GRANTS, ScriveMock } from '@substrat-run/connector-scrive';
 import { FORTNOX_CONNECTION_GRANTS } from '@substrat-run/connector-fortnox';
 import { PLANIMA_CONNECTION_GRANTS } from '@substrat-run/connector-planima';
 import { WOOCOMMERCE_CONNECTION_GRANTS } from '@substrat-run/connector-woocommerce';
@@ -497,4 +497,88 @@ it("Shopify's registered sweep leaves a scope unbound mid-pass unbound, and succ
   expect(result).toMatchObject({ found: 1, failed: [] });
   expect(landed).toEqual([expect.objectContaining({ record: 'product', productId: '11' })]);
   expect(rows.get(key)).toBeNull();
+});
+
+describe('a Scrive dispatch, in process over the call contract (#3377)', () => {
+  const T = tenantId.parse(ulid());
+  const S = scopeId.parse(ulid());
+  const C = connectionId.parse(ulid());
+  const ENV = { SCRIVE_BASE_URL: 'https://api-testbed.scrive.test' };
+  const INSTANCE = '01JINSTANCE000000000000000A';
+  const event = (type: string, payload: unknown) => ({
+    id: ulid(),
+    type,
+    schemaVersion: 1,
+    occurredAt: '2026-11-18T09:00:00.000Z',
+    tenantId: T,
+    scopeId: S,
+    actor: ulid(),
+    entity: { entityType: 'protocol', entityId: INSTANCE },
+    piiClass: 'none',
+    payload,
+  });
+  const requested = () =>
+    event('protocol.signatures-requested', {
+      instanceId: INSTANCE,
+      templateKey: 'anstallningsavtal',
+      templateVersion: 1,
+      contentHash: 'ab'.repeat(32),
+      method: 'scrive',
+      parties: [{ requestId: 'req-1', label: 'Anställd', kind: 'external', ref: null, signatureKind: 'primary', contact: { keyId: 'k1', ciphertext: 'sealed' } }],
+    });
+
+  /** A drain context whose state lives in a map, holding a Scrive connection or not. */
+  function world(connected = true) {
+    const mock = new ScriveMock();
+    const state = new Map<string, unknown>();
+    const unsealed: string[] = [];
+    const ctx = {
+      tenantId: T,
+      scopeId: S,
+      vertical: 'meridian',
+      admin: {
+        openConnection: async () => (connected ? { id: C } : undefined),
+        getConnectorState: async (id: string, key: string) => (id === C ? state.get(key) : undefined),
+        putConnectorState: async (id: string, key: string, value: unknown) => void (id === C && state.set(key, value)),
+        listConnectorState: async () => [...state].map(([key, value]) => ({ key, value })),
+      },
+      connection: async (provider: string) => {
+        if (!connected) throw new Error(`no live '${provider}' connection`);
+        return {
+          id: C,
+          tenantId: T,
+          vertical: 'meridian',
+          provider,
+          expiresAt: null,
+          secret: { clientId: 'ci', clientSecret: 'cs', tokenId: 'ti', tokenSecret: 'ts' },
+          fetch: mock.fetch,
+          unseal: async (cell: { ciphertext: string }) => {
+            unsealed.push(cell.ciphertext);
+            return JSON.stringify({ email: 'anstalld@example.se' });
+          },
+          openAttachmentStream: async () => null,
+          grants: async () => [],
+        };
+      },
+    };
+    const run = (e: ReturnType<typeof event>) => CONNECTORS.find((c) => c.provider === 'scrive')!.dispatch!(ENV, null as never)(ctx as never, e as never);
+    return { mock, state, unsealed, run };
+  }
+
+  it('sends through the delivery\'s own doors and keeps its ledger live, so a redelivery sends nothing', async () => {
+    const w = world();
+    await w.run(requested());
+    expect(w.mock.documents.size).toBe(1);
+    expect(w.unsealed).toEqual(['sealed']);
+    expect(w.state.get(`scrive:dispatch:${INSTANCE}`)).toMatchObject({ scopeId: S, tenantId: T, vertical: 'meridian', instanceId: INSTANCE });
+    await w.run(requested());
+    expect(w.mock.documents.size).toBe(1);
+  });
+
+  it('passes over a withdrawal for a tenant with no Scrive connection, and fails a request without one', async () => {
+    const w = world(false);
+    await w.run(event('protocol.voided', { instanceId: INSTANCE }));
+    await expect(w.run(requested())).rejects.toThrow(/no live 'scrive' connection/);
+    expect(w.state.size).toBe(0);
+  });
 });

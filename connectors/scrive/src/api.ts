@@ -1,5 +1,14 @@
 import { z } from 'zod';
-import { isSizedByteStream, type ByteStream, type ConnectorConnection, type SizedByteStream } from '@substrat-run/kernel';
+import { isSizedByteStream, type ByteStream, type FetchLike, type SizedByteStream } from '@substrat-run/kernel';
+
+/**
+ * What the client is handed of a connection: its credential and the `fetch` the platform records
+ * as that connection's uses (#3377). Nothing else of the platform reaches it.
+ */
+export interface ScriveApiConnection {
+  readonly secret: Readonly<Record<string, unknown>>;
+  readonly fetch: FetchLike;
+}
 
 // Web-standard everywhere this runs (Node, Workers); declared locally so the
 // connector pulls in no platform typings, exactly as the kernel does.
@@ -385,7 +394,7 @@ export class ScriveApi {
   private readonly secret: ScriveSecret;
 
   constructor(
-    private readonly conn: ConnectorConnection,
+    private readonly conn: ScriveApiConnection,
     private readonly baseUrl: string = SCRIVE_TESTBED,
   ) {
     this.secret = scriveSecret.parse(conn.secret);

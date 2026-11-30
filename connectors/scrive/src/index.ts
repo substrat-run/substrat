@@ -1,29 +1,18 @@
 import { z } from 'zod';
 import {
-  connectionId,
   instant,
   sealedCell,
-  scopeId,
-  tenantId,
   type ConnectionActivity,
   type ConnectionActivitySource,
   type ConnectionCredential,
-  type ConnectionId,
   type ConnectionProbe,
   type DomainEvent,
   type Instant,
 } from '@substrat-run/contracts';
-import type {
-  ConnectorConnection,
-  ConnectorHandler,
-  ConnectorOptions,
-  FetchLike,
-  HostAdmin,
-  OpenedAttachmentStream,
-  ScopeHost,
-} from '@substrat-run/kernel';
-import { connectorUploadBody, deadlineFetch, settleConnectionUse } from '@substrat-run/kernel';
-import { ScriveApi, ScriveApiError, ScriveFileTooLargeError, SCRIVE_MAX_DOWNLOAD_BYTES, SCRIVE_TESTBED, scriveSecret, type ScriveDocument, type ScriveParty } from './api.js';
+import type { ConnectionContext, ConnectorOptions, FetchLike, OpenedAttachmentStream } from '@substrat-run/kernel';
+import { connectorUploadBody, deadlineFetch } from '@substrat-run/kernel';
+import { ScriveApi, ScriveApiError, ScriveFileTooLargeError, SCRIVE_TESTBED, scriveSecret, type ScriveApiConnection, type ScriveDocument, type ScriveParty } from './api.js';
+import type { ScriveConnectionDoor, ScriveDeliveryContext, ScriveInspection } from './connection.js';
 import { renderPdf, representableInWinAnsi } from './pdf.js';
 
 // Web-standard everywhere this runs (Node, Workers); declared locally so the
@@ -38,6 +27,16 @@ declare const TextEncoder: new () => { encode(input: string): Uint8Array };
 export { ScriveApi, ScriveApiError, ScriveFileTooLargeError, SCRIVE_MAX_DOWNLOAD_BYTES, SCRIVE_TESTBED, SCRIVE_PRODUCTION } from './api.js';
 export { ScriveMock, type ScriveMockOptions } from './mock.js';
 export { renderPdf } from './pdf.js';
+export type {
+  ScriveAttachmentDoor,
+  ScriveConnectionDoor,
+  ScriveDeliveryContext,
+  ScriveInspection,
+  ScriveReturnContext,
+  ScriveScopeDoor,
+} from './connection.js';
+export type { ScriveApiConnection } from './api.js';
+export { runScriveCall, scriveCallConfig, type ScriveCallAnswer, type ScriveCallDelivery, type ScriveCallDeps } from './call.js';
 
 /**
  * The Scrive connector — the OUTBOUND half of external signing.
@@ -60,7 +59,7 @@ export { renderPdf } from './pdf.js';
  * What each earlier gap became:
  *
  * 1. **Recording the provider's document id / dispatch idempotency.** Solved
- *    without #97 by a directory-side ledger (`ctx.admin.putConnectorState`): a
+ *    without #97 by a directory-side ledger (the connection's own state, `ctx.state`): a
  *    redelivery finds the row and skips instead of sending a SECOND document.
  *    Directory-side because a connector runs INSIDE the scope's dispatch and
  *    re-entering the scope actor deadlocks. A narrow residual remains (ledger
@@ -192,7 +191,7 @@ export const SCRIVE_CONNECTION_GRANTS = [
 
 /**
  * What the connector remembers about a dispatch, stored per-connection in the
- * directory (`ctx.admin.putConnectorState`).
+ * directory, as the connection's own state (`ctx.state`, #3377).
  *
  * Two jobs. **Outbound idempotency:** a redelivery finds this row and skips
  * instead of creating a second document. **The return path (#97):** the poll
@@ -563,7 +562,7 @@ const signingWithdrawn = z.object({ instanceId: z.string().min(1) });
  * Only sends for `method: 'scrive'` — a vertical asking for BankID through
  * another provider emits the same event, and this must not answer for it.
  */
-export function scriveConnector(options: ScriveConnectorOptions): ConnectorHandler {
+export function scriveConnector(options: ScriveConnectorOptions): ScriveHandler {
   const dispatch = scriveDispatch(options);
   return async (ctx, event: DomainEvent) => {
     if ((WITHDRAWAL_EVENTS as readonly string[]).includes(event.type)) {
@@ -573,8 +572,15 @@ export function scriveConnector(options: ScriveConnectorOptions): ConnectorHandl
   };
 }
 
+/**
+ * What {@link scriveConnector} builds: a handler over one delivery's connection (#3377). The platform
+ * opens the connection the event's tenant and vertical hold and hands it in; the handler reaches
+ * nothing else.
+ */
+export type ScriveHandler = (ctx: ScriveDeliveryContext, event: DomainEvent) => Promise<void>;
+
 /** The `protocol.signatures-requested` half of {@link scriveConnector}: send the document. */
-function scriveDispatch(options: ScriveConnectorOptions): ConnectorHandler {
+function scriveDispatch(options: ScriveConnectorOptions): ScriveHandler {
   const baseUrl = options.baseUrl;
   const defaultAuthMethod = options.defaultAuthMethod ?? 'standard';
 
@@ -582,16 +588,14 @@ function scriveDispatch(options: ScriveConnectorOptions): ConnectorHandler {
     const payload = signaturesRequested.parse(event.payload);
     if (payload.method !== 'scrive') return; // not ours; delivered, not effected
 
-    const conn = await ctx.connection('scrive');
-
     // Idempotency (#101 gap 3). Delivery is at-least-once, so a redelivery must
     // not create a SECOND Scrive document — duplicate legal paperwork sent to
     // real signatories. The connector cannot record "done" in the scope, because
     // it runs INSIDE the scope's dispatch and re-entering the scope actor
-    // deadlocks (verified). So the dispatch ledger lives in the directory, which
-    // `ctx.admin` reaches without touching the scope.
+    // deadlocks (verified). So the dispatch ledger lives in the directory, as this
+    // connection's state, which `ctx.state` reaches without touching the scope.
     const key = dispatchKey(payload.instanceId);
-    const prior = (await ctx.admin.getConnectorState(conn.id, key)) as
+    const prior = (await ctx.state.get(key)) as
       | ScriveDispatchState
       | undefined;
     if (prior && !prior.withdrawn) return; // already dispatched — do nothing, idempotently
@@ -602,7 +606,7 @@ function scriveDispatch(options: ScriveConnectorOptions): ConnectorHandler {
     // Withdrawn before any document went out (#3127): this delivery is the retry of a request
     // the vertical has since voided or cancelled, and sending it now would invite parties to
     // sign something the instance already let go of.
-    const withdrawnMark = (await ctx.admin.getConnectorState(conn.id, withdrawnKey(payload.instanceId))) as
+    const withdrawnMark = (await ctx.state.get(withdrawnKey(payload.instanceId))) as
       | ScriveWithdrawnMark
       | undefined;
     if (markWithdraws(withdrawnMark, event.occurredAt)) return;
@@ -621,12 +625,12 @@ function scriveDispatch(options: ScriveConnectorOptions): ConnectorHandler {
     // (design/signature-contact-carrier.md D-5), and dead-lettering before any
     // document exists is the outcome to want.
     //
-    // `conn.unseal`, not a key of our own: the private half never crosses into
-    // connector code, and the connection this handler opened is the only one it
-    // could correctly be authorized as.
+    // `ctx.unseal`, not a key of our own: the private half never crosses into
+    // connector code, and the connection this delivery was handed is the only one
+    // it could correctly be authorized as.
     const contacts: (PartyContact | undefined)[] = [];
     for (const p of payload.parties) {
-      contacts.push(p.contact ? partyContact.parse(JSON.parse(await conn.unseal(p.contact))) : undefined);
+      contacts.push(p.contact ? partyContact.parse(JSON.parse(await ctx.unseal(p.contact))) : undefined);
     }
 
     // NOBODY TO DELIVER TO — refused here, before a document exists (#852).
@@ -664,7 +668,7 @@ function scriveDispatch(options: ScriveConnectorOptions): ConnectorHandler {
       );
     }
 
-    const api = new ScriveApi(conn, baseUrl);
+    const api = new ScriveApi(ctx, baseUrl);
 
     // The artifact — the vertical's own document when it bound one (#711),
     // otherwise the attestation sheet this connector renders itself.
@@ -681,11 +685,11 @@ function scriveDispatch(options: ScriveConnectorOptions): ConnectorHandler {
     // to sign again — with an id there is nothing to pick between, and the sealed
     // copy does not exist when the binding is made.
     //
-    // Read through `conn.openAttachmentStream`, not `host.getConnectorAttachments`: this
+    // Read through `ctx.openAttachmentStream`, not the return path's attachment door: this
     // runs inside the scope's dispatch, and on the pure adapter that surface
     // re-enters the scope actor and wedges it (#711). On the connection, so the
     // read is authorized as the very credential this dispatch is using — the same
-    // `conn` the document is about to be sent with.
+    // connection the document is about to be sent with.
     //
     // It needs NO grant (#726 remedy B). The authority is the delivery: this event
     // names the instance, `bindDocument` refused to bind an attachment owned by
@@ -710,7 +714,7 @@ function scriveDispatch(options: ScriveConnectorOptions): ConnectorHandler {
     // discarded (below), and no `start` or ledger row follows.
     let bound: OpenedAttachmentStream | null = null;
     if (payload.documentAttachmentId) {
-      bound = await conn.openAttachmentStream(payload.documentAttachmentId);
+      bound = await ctx.openAttachmentStream(payload.documentAttachmentId);
       if (!bound) {
         throw new Error(
           `instance ${payload.instanceId} was frozen bound to attachment ` +
@@ -765,7 +769,7 @@ function scriveDispatch(options: ScriveConnectorOptions): ConnectorHandler {
       ...(options.callbackUrl && webhookToken
         ? {
             callbackUrl: options.callbackUrl({
-              connectionId: conn.id,
+              connectionId: ctx.connection.id,
               instanceId: payload.instanceId,
               token: webhookToken,
             }),
@@ -867,8 +871,8 @@ function scriveDispatch(options: ScriveConnectorOptions): ConnectorHandler {
       documentId: doc.id,
       instanceId: payload.instanceId,
       scopeId: ctx.scopeId,
-      tenantId: ctx.tenantId,
-      vertical: ctx.vertical,
+      tenantId: ctx.connection.tenantId,
+      vertical: ctx.connection.vertical,
       contentHash: payload.contentHash,
       parties: payload.parties.map((p, i) => ({
         requestId: p.requestId,
@@ -884,16 +888,16 @@ function scriveDispatch(options: ScriveConnectorOptions): ConnectorHandler {
     };
     // The withdrawn dispatch this one replaces keeps its row under a key of its own (#3127),
     // so the activity view still shows the document that went out first and how it ended.
-    if (prior) await ctx.admin.putConnectorState(conn.id, retiredDispatchKey(prior.instanceId, prior.documentId), prior);
-    await ctx.admin.putConnectorState(conn.id, key, state);
+    if (prior) await ctx.state.put(retiredDispatchKey(prior.instanceId, prior.documentId), prior);
+    await ctx.state.put(key, state);
 
     // A withdrawal delivered while this document was being sent found no row and left a mark
     // instead. Read it once more now the row exists, and settle the document it withdrew.
-    const lateMark = (await ctx.admin.getConnectorState(conn.id, withdrawnKey(payload.instanceId))) as
+    const lateMark = (await ctx.state.get(withdrawnKey(payload.instanceId))) as
       | ScriveWithdrawnMark
       | undefined;
     if (markWithdraws(lateMark, event.occurredAt)) {
-      await settleWithdrawal(ctx.admin, conn.id, new ScriveApi(conn, baseUrl), key, state, {
+      await settleWithdrawal(ctx.state, new ScriveApi(ctx, baseUrl), key, state, {
         by: lateMark!.voidedAt !== undefined ? 'protocol.voided' : 'protocol.signatures-cancelled',
         at: lateMark!.voidedAt ?? lateMark!.cancelledAt!,
       });
@@ -916,8 +920,9 @@ const sameRequestSet = (
  * cancelled at Scrive and no party can sign it any more.
  *
  * - **No Scrive connection** for the scope's vertical: nothing can have been sent from here,
- *   so there is nothing to cancel. Returns rather than throws, so voiding a protocol in a
- *   tenant that never connected Scrive does not fail a delivery.
+ *   so there is nothing to cancel. The platform answers that one itself, since it is the one
+ *   that knows: it ignores a withdrawal for a tenant with no live connection rather than
+ *   failing the delivery, and only a delivery with a connection reaches this function.
  * - **A live dispatch row** for a request emitted no later than this event: cancel it — see
  *   {@link settleWithdrawal}.
  * - **Every party already recorded**: the instance was signed before it was voided. The
@@ -932,31 +937,28 @@ const sameRequestSet = (
  * front of the provider.
  */
 async function withdrawScriveDispatch(
-  ctx: Parameters<ConnectorHandler>[0],
+  ctx: ScriveDeliveryContext,
   event: DomainEvent,
   baseUrl: string,
 ): Promise<void> {
   const { instanceId } = signingWithdrawn.parse(event.payload);
   const by = event.type as ScriveWithdrawalEvent;
-  if (!(await ctx.admin.openConnection(ctx.tenantId, ctx.vertical, 'scrive'))) return;
-  const conn = await ctx.connection('scrive');
 
   const key = dispatchKey(instanceId);
-  const state = (await ctx.admin.getConnectorState(conn.id, key)) as ScriveDispatchState | undefined;
+  const state = (await ctx.state.get(key)) as ScriveDispatchState | undefined;
   if (state && state.dispatchedAt <= event.occurredAt) {
     if (state.withdrawn) return;
     const recorded = new Set(state.recordedRequestIds ?? []);
     if (state.parties.length > 0 && state.parties.every((p) => recorded.has(p.requestId))) return;
-    await settleWithdrawal(ctx.admin, conn.id, new ScriveApi(conn, baseUrl), key, state, { by, at: event.occurredAt });
+    await settleWithdrawal(ctx.state, new ScriveApi(ctx, baseUrl), key, state, { by, at: event.occurredAt });
     return;
   }
 
   const markKey = withdrawnKey(instanceId);
-  const mark = ((await ctx.admin.getConnectorState(conn.id, markKey)) as ScriveWithdrawnMark | undefined) ?? {
+  const mark = ((await ctx.state.get(markKey)) as ScriveWithdrawnMark | undefined) ?? {
     instanceId,
   };
-  await ctx.admin.putConnectorState(
-    conn.id,
+  await ctx.state.put(
     markKey,
     by === 'protocol.voided'
       ? { ...mark, voidedAt: mark.voidedAt ?? event.occurredAt }
@@ -987,8 +989,7 @@ const SETTLED_STATUSES = new Set(['canceled', 'rejected', 'timedout', 'closed'])
  * the caller read it, and its write must not be lost.
  */
 async function settleWithdrawal(
-  admin: HostAdmin,
-  connection: ConnectionId,
+  ledger: ConnectionContext['state'],
   api: ScriveApi,
   key: string,
   state: ScriveDispatchState,
@@ -1010,7 +1011,7 @@ async function settleWithdrawal(
     );
   }
 
-  const fresh = ((await admin.getConnectorState(connection, key)) as ScriveDispatchState | undefined) ?? state;
+  const fresh = ((await ledger.get(key)) as ScriveDispatchState | undefined) ?? state;
   if (fresh.documentId !== state.documentId) return; // the row moved on to a newer request set
   const recorded = new Set(fresh.recordedRequestIds ?? []);
   const attention = [...(fresh.needsAttention ?? [])];
@@ -1031,47 +1032,80 @@ async function settleWithdrawal(
     }
   }
   const { needsAttention: _previous, ...rest } = fresh;
-  await admin.putConnectorState(connection, key, {
+  await ledger.put(key, {
     ...rest,
     ...(attention.length ? { needsAttention: attention } : {}),
     withdrawn: { at: withdrawal.at, by: withdrawal.by, providerStatus },
   } satisfies ScriveDispatchState);
 }
 
+/** Every event this connector answers: the request it sends, and the two withdrawals (#3127). */
+export const SCRIVE_EVENTS = ['protocol.signatures-requested', ...WITHDRAWAL_EVENTS] as const;
+
 /**
- * Register the connector on a host.
- *
- * `maxAttempts` is deliberately higher than the executor default: a provider
- * being briefly unreachable is ordinary, and giving up on a signature request
- * after five tries would be giving up on a contract.
+ * The withdrawals. A tenant with no live Scrive connection has sent nothing to withdraw, so whoever
+ * runs the handler ignores these when it finds no connection, rather than failing the delivery.
  */
-export function registerScriveConnector(
-  host: ScopeHost,
-  options: ScriveConnectorOptions & { id?: string; retry?: ConnectorOptions },
-): void {
-  registerEach(host, options.id ?? 'scrive', scriveConnector(options), { ...SCRIVE_RETRY, ...options.retry });
+export const SCRIVE_WITHDRAWAL_EVENTS: readonly ScriveWithdrawalEvent[] = WITHDRAWAL_EVENTS;
+
+/**
+ * One registration per event (#3127). A host registration takes one event type, so the
+ * withdrawals ride ids of their own (`<id>.protocol.voided`, …) and name the SAME provider as the
+ * sending registration, so a host that routes deliveries to the platform sends all three to the
+ * one `connector:<provider>` handler.
+ */
+export function scriveRegistrations(id = 'scrive'): { id: string; eventType: string; provider: string }[] {
+  return SCRIVE_EVENTS.map((eventType) => ({
+    id: eventType === 'protocol.signatures-requested' ? id : `${id}.${eventType}`,
+    eventType,
+    provider: id,
+  }));
 }
 
 /**
- * Register one handler under every event this connector answers (#3127). A registration takes
- * one event type, so the withdrawals ride ids of their own (`<id>.protocol.voided`, …) — and
- * name the SAME provider as the sending registration, so a host that routes deliveries to the
- * platform sends all three to the one `connector:<provider>` handler.
+ * The retry policy every registration shares. `maxAttempts` is deliberately higher than the
+ * executor default: a provider being briefly unreachable is ordinary, and giving up on a signature
+ * request after five tries would be giving up on a contract.
  */
-function registerEach(host: ScopeHost, id: string, handler: ConnectorHandler, options: ConnectorOptions): void {
-  host.registerConnector(id, 'protocol.signatures-requested', handler, options);
-  for (const type of WITHDRAWAL_EVENTS) {
-    host.registerConnector(`${id}.${type}`, type, handler, { ...options, provider: options.provider ?? id });
-  }
-}
-
-/** The retry policy both registrations share — see `registerScriveConnector`. */
-const SCRIVE_RETRY: ConnectorOptions = {
+export const SCRIVE_RETRY: ConnectorOptions = {
   maxAttempts: 8,
   baseDelayMs: 5_000,
   maxDelayMs: 900_000,
   timeoutMs: 30_000,
 };
+
+/**
+ * The connector as a host that RUNS it registers it (a node self-host): its registrations, retry
+ * policy, the events a tenant without a connection ignores, and the handler. Plain data, handed to
+ * the platform's adapter (`registerFirstPartyConnector` in `@substrat-run/control-plane-api`), which
+ * opens each delivery's connection and hands it in, so this package is never handed the host.
+ *
+ * `id` renames the registrations only: the credential is always opened as `scrive`, so a second id
+ * (`scrive-eu`) sends with the same connection its documents are read back with.
+ */
+export function scriveRegistration(options: ScriveConnectorOptions & { id?: string; retry?: ConnectorOptions }): {
+  provider: 'scrive';
+  registrations: { id: string; eventType: string; provider: string }[];
+  retry: ConnectorOptions;
+  quietWithout: readonly string[];
+  handler: ScriveHandler;
+} {
+  return {
+    provider: 'scrive',
+    registrations: scriveRegistrations(options.id),
+    retry: { ...SCRIVE_RETRY, ...options.retry },
+    quietWithout: SCRIVE_WITHDRAWAL_EVENTS,
+    handler: scriveConnector(options),
+  };
+}
+
+/**
+ * The one verb of a host this connector's routing declaration uses. Structural, so the connector
+ * names no host type: a scope host's `registerConnector` is one.
+ */
+export interface ScriveRoutingHost {
+  registerConnector(id: string, eventType: string, handler: () => Promise<never>, options?: ConnectorOptions): void;
+}
 
 /**
  * Register the connector for ROUTING ONLY — a CP-less host that will never run the
@@ -1082,24 +1116,27 @@ const SCRIVE_RETRY: ConnectorOptions = {
  * `connector:scrive` intent, and the control plane — which holds the directory, the
  * sealed credential and the egress — is what dispatches it.
  *
- * Its own function rather than `registerScriveConnector(host, {})` (#990). Now that
- * `baseUrl` is required, "no provider base" is a statement — this host does not call
- * the provider — instead of an omission that used to silently mean the testbed.
+ * A host that RUNS the handler itself (a node self-host) registers {@link scriveConnector}
+ * through its platform's adapter, which opens the delivery's connection and hands it in
+ * (`registerFirstPartyConnector` in `@substrat-run/control-plane-api`): the connector is never
+ * handed the host (#3377).
  */
 export function declareScriveConnector(
-  host: ScopeHost,
+  host: ScriveRoutingHost,
   options: { id?: string; retry?: ConnectorOptions } = {},
 ): void {
-  registerEach(
-    host,
-    options.id ?? 'scrive',
-    async () => {
-      throw new Error(
-        'scrive: this host registered the connector for routing only — the dispatching host runs it',
-      );
-    },
-    { ...SCRIVE_RETRY, ...options.retry },
-  );
+  for (const r of scriveRegistrations(options.id)) {
+    host.registerConnector(
+      r.id,
+      r.eventType,
+      async () => {
+        throw new Error(
+          'scrive: this host registered the connector for routing only — the dispatching host runs it',
+        );
+      },
+      { ...SCRIVE_RETRY, ...options.retry, ...(r.id === r.provider ? {} : { provider: options.retry?.provider ?? r.provider }) },
+    );
+  }
 }
 
 /** The outcome of reconciling one dispatched instance against the provider. */
@@ -1156,19 +1193,15 @@ export interface ScriveReconcileResult {
  * re-poll of a half-signed set records only what is newly done, and re-polling a
  * fully-signed set records nothing.
  *
- * `fetch` is passed in because sanctioned egress is the host's to own and it
- * exposes no top-level opener; the same `fetch` the host was built with is
- * bound here to the connection (with health recorded via `recordConnectionUse`),
- * mirroring what the dispatch context does internally.
+ * Handed one connection's door (#3377), never the host: its ledger, and an opener the platform
+ * holds to this connection id. The opened connection's `fetch` is the platform's, bounded and
+ * recorded against this connection; its scope and attachment doors act as this connection.
  */
 export async function reconcileScriveDispatch(
-  host: ScopeHost,
-  connectionId: ConnectionId,
+  door: ScriveConnectionDoor,
   instanceId: string,
   options: {
-    fetch: FetchLike;
     baseUrl: string;
-    timeoutMs?: number;
     /**
      * Keep a sealed file held as too large held while the document's `mtime` is unchanged, instead of
      * fetching again. Off by default: an explicit reconcile or a callback is somebody asking, and
@@ -1177,32 +1210,25 @@ export async function reconcileScriveDispatch(
     honourHeld?: boolean;
   },
 ): Promise<ScriveReconcileResult> {
-  const admin = host.admin;
   const key = dispatchKey(instanceId);
-  const state = (await admin.getConnectorState(connectionId, key)) as ScriveDispatchState | undefined;
+  const state = (await door.state.get(key)) as ScriveDispatchState | undefined;
   if (!state) {
     throw new Error(
-      `no scrive dispatch recorded for instance ${instanceId} on connection ${connectionId} — ` +
+      `no scrive dispatch recorded for instance ${instanceId} on connection ${door.connectionId} — ` +
         `nothing to reconcile`,
     );
   }
 
   // Read the provider's truth. A callback would only be a hint to do exactly
   // this; the fact is `documents/{id}/get`.
-  const conn = await openScriveConnection(
-    admin,
-    options.fetch,
-    tenantId.parse(state.tenantId),
-    state.vertical,
-    options.timeoutMs ?? 30_000,
-  );
+  const conn = await door.open({ tenantId: state.tenantId, vertical: state.vertical });
   const api = new ScriveApi(conn, options.baseUrl);
   const doc = await api.get(state.documentId);
 
   // The connection acting as itself (#97). Refuses a scope in another tenant or
   // running another vertical by construction, and every write below is gated on
   // the connection's own `protocol:record-signature` grant.
-  const scope = await host.getConnectorScope(connectionId, scopeId.parse(state.scopeId));
+  const scope = await conn.scope(state.scopeId);
 
   const recorded: { requestId: string; signedAt: string }[] = [];
   const skipped: { requestId: string; reason: string }[] = [];
@@ -1350,7 +1376,7 @@ export async function reconcileScriveDispatch(
   // party is recorded in the scope, the signing evidence exists only at Scrive — pull the
   // sealed PDF once and land it as an attachment on the protocol instance, keyed to the
   // `protocol` attachment target the engine declares. The connection lands it as ITSELF
-  // (`getConnectorAttachments` gates on its `protocol:attach` grant), so the row and the
+  // (its attachment door gates on its `protocol:attach` grant), so the row and the
   // object are born together inside the scope. Attempted after signatures are recorded and
   // never allowed to undo them: a failure here (store not provisioned yet, transient
   // egress) is reported and retried next poll, not thrown.
@@ -1372,10 +1398,7 @@ export async function reconcileScriveDispatch(
     sealedHeld = undefined;
     try {
       const bytes = await api.getMainFile(state.documentId);
-      const attachments = await host.getConnectorAttachments(
-        connectionId,
-        scopeId.parse(state.scopeId),
-      );
+      const attachments = await conn.attachments(state.scopeId);
       const record = await attachments.upload({
         entity: { entityType: 'protocol', entityId: state.instanceId },
         filename: `signed-${state.documentId}.pdf`,
@@ -1420,12 +1443,12 @@ export async function reconcileScriveDispatch(
   // provider was being read. Its mark is kept rather than written over, and a row that has since
   // moved on to a newer request set is not this reconcile's to write.
   const latest = changed
-    ? ((await admin.getConnectorState(connectionId, key)) as ScriveDispatchState | undefined)
+    ? ((await door.state.get(key)) as ScriveDispatchState | undefined)
     : undefined;
   if (changed && (!latest || latest.documentId === state.documentId)) {
     const withdrawn = state.withdrawn ?? latest?.withdrawn;
     const { needsAttention: _previous, sealedHeld: _held, withdrawn: _withdrawn, ...rest } = state;
-    await admin.putConnectorState(connectionId, key, {
+    await door.state.put(key, {
       ...rest,
       ...(withdrawn ? { withdrawn } : {}),
       parties,
@@ -1455,17 +1478,6 @@ const NO_REF =
   'provider reports a signature but the request named no signatory ref to attribute it to';
 
 /**
- * The identity half of a connection, as the directory holds it — everything the two
- * read paths below need to reopen the credential. Deliberately not the whole
- * `Connection`: these functions reopen a connection, they do not inspect one.
- */
-export interface ScriveConnectionRef {
-  id: ConnectionId;
-  tenantId: string;
-  vertical: string;
-}
-
-/**
  * **Probe** the credential (#605): one cheap authenticated read, answering whether
  * Scrive accepts these keys and whose account they act as.
  *
@@ -1479,24 +1491,18 @@ export interface ScriveConnectionRef {
  * the provider's own words, and "This feature is disabled" reading differently from
  * "No valid access credentials were provided" is the entire point. Failures that are
  * not the provider's answer — no live connection, a secret that cannot be unsealed —
- * still throw, because those are platform faults and must not read as a bad key.
+ * are the platform's, which opens the connection before this runs, and fail there,
+ * because they must not read as a bad key.
  *
- * Rides the same connection-bound `fetch` as every other call here, so a probe also
- * refreshes `lastOkAt` / `lastError` — verifying is itself a use.
+ * Handed the connection the platform opened (#3377): its credential and the `fetch`
+ * the platform records against it, so a probe also refreshes `lastOkAt` / `lastError` —
+ * verifying is itself a use.
  */
 export async function probeScriveConnection(
-  host: ScopeHost,
-  connection: ScriveConnectionRef,
-  options: { fetch: FetchLike; baseUrl: string; timeoutMs?: number },
+  ctx: ScriveApiConnection,
+  options: { baseUrl: string; timeoutMs?: number },
 ): Promise<ConnectionProbe> {
-  const conn = await openScriveConnection(
-    host.admin,
-    options.fetch,
-    tenantId.parse(connection.tenantId),
-    connection.vertical,
-    options.timeoutMs ?? 15_000,
-  );
-  return probeWith(conn, options.baseUrl);
+  return probeWith({ secret: ctx.secret, fetch: deadlineFetch(ctx.fetch, options.timeoutMs ?? 15_000) }, options.baseUrl);
 }
 
 /**
@@ -1532,22 +1538,12 @@ export async function probeScriveSecret(
       error: `incomplete Scrive credential: ${parsed.error.issues.map((i) => i.path.join('.')).join(', ')}`,
     };
   }
-  const timeoutMs = options.timeoutMs ?? 15_000;
-  const conn: ConnectorConnection = {
-    id: connectionId.parse('00000000000000000000000000'), // no row yet; never read
-    tenantId: '',
-    vertical: '',
-    provider: 'scrive',
-    secret: parsed.data,
-    // Probe stub, not where expiry is set. Scrive holds OAuth1 personal access credentials (api.ts, scriveSecret): no refresh token, no horizon to record. See connections.md §3.6.
-    expiresAt: null,
-    fetch: deadlineFetch(options.fetch, timeoutMs),
-  };
-  return probeWith(conn, options.baseUrl);
+  // No connection exists yet, so only the credential and a bounded fetch: nothing is recorded.
+  return probeWith({ secret: parsed.data, fetch: deadlineFetch(options.fetch, options.timeoutMs ?? 15_000) }, options.baseUrl);
 }
 
 /** The shared probe body: one `getprofile`, mapped to the platform's declared shape. */
-async function probeWith(conn: ConnectorConnection, baseUrl: string): Promise<ConnectionProbe> {
+async function probeWith(conn: ScriveApiConnection, baseUrl: string): Promise<ConnectionProbe> {
   const api = new ScriveApi(conn, baseUrl);
   // WHICH Scrive this is, on every answer — and especially on a failure. A production
   // credential sent to the testbed comes back 401, identical to a mistyped key, so a
@@ -1649,12 +1645,13 @@ const asInstant = (value: string | undefined): Instant | null => {
  * than failing the read: a console that can't reach Scrive should still show what was
  * sent. The flag travels in the result precisely so the UI never presents a stale
  * ledger status as the provider's truth.
+ *
+ * Handed one connection's inspection door (#3377): its ledger is `ctx.state`, and the
+ * live join opens the connection through `ctx.open()`, which nothing else here calls.
  */
 export async function scriveConnectionActivity(
-  host: ScopeHost,
-  connection: ScriveConnectionRef,
+  ctx: ScriveInspection,
   options: {
-    fetch: FetchLike;
     baseUrl: string;
     timeoutMs?: number;
     live?: boolean;
@@ -1662,21 +1659,15 @@ export async function scriveConnectionActivity(
     source?: ConnectionActivitySource;
   },
 ): Promise<ConnectionActivity> {
-  if (options.source === 'provider') return scriveProviderDocuments(host, connection, options);
-  const rows = await host.admin.listConnectorState(connection.id, DISPATCH_PREFIX);
+  if (options.source === 'provider') return scriveProviderDocuments(ctx, options);
+  const rows = await ctx.state.list(DISPATCH_PREFIX);
 
   // The live join: one bounded page, keyed by document id. Best-effort by design.
   let provider: Map<string, { title: string; status: string; mtime?: string }> | undefined;
   if (options.live) {
     try {
-      const conn = await openScriveConnection(
-        host.admin,
-        options.fetch,
-        tenantId.parse(connection.tenantId),
-        connection.vertical,
-        options.timeoutMs ?? 15_000,
-      );
-      const api = new ScriveApi(conn, options.baseUrl);
+      const conn = await ctx.open();
+      const api = new ScriveApi({ secret: conn.secret, fetch: deadlineFetch(conn.fetch, options.timeoutMs ?? 15_000) }, options.baseUrl);
       const list = await api.listDocuments({ max: 100 });
       provider = new Map(
         list.documents.map((d) => [d.id, { title: d.title, status: d.status, mtime: d.mtime }]),
@@ -1785,24 +1776,17 @@ export async function scriveConnectionActivity(
  * fall back to — an empty list would read as "the account is empty", which is a lie.
  */
 export async function scriveProviderDocuments(
-  host: ScopeHost,
-  connection: ScriveConnectionRef,
-  options: { fetch: FetchLike; baseUrl: string; timeoutMs?: number; max?: number },
+  ctx: ScriveInspection,
+  options: { baseUrl: string; timeoutMs?: number; max?: number },
 ): Promise<ConnectionActivity> {
-  const conn = await openScriveConnection(
-    host.admin,
-    options.fetch,
-    tenantId.parse(connection.tenantId),
-    connection.vertical,
-    options.timeoutMs ?? 15_000,
-  );
-  const api = new ScriveApi(conn, options.baseUrl);
+  const conn = await ctx.open();
+  const api = new ScriveApi({ secret: conn.secret, fetch: deadlineFetch(conn.fetch, options.timeoutMs ?? 15_000) }, options.baseUrl);
   const list = await api.listDocuments({ max: options.max ?? 50 });
 
   // Which of them this platform sent — read from the ledger, so the marking is ours to
   // know and needs no extra provider call.
   const ours = new Set(
-    (await host.admin.listConnectorState(connection.id, DISPATCH_PREFIX)).map(
+    (await ctx.state.list(DISPATCH_PREFIX)).map(
       ({ value }) => (value as ScriveDispatchState).documentId,
     ),
   );
@@ -1839,22 +1823,11 @@ export async function scriveProviderDocuments(
  * four characters: enough to tell two credentials apart at a glance, not enough to sign
  * a request with. Anything shorter than eight characters is masked entirely rather than
  * mostly revealed.
+ *
+ * Handed the credential the platform opened (#3377); it reads nothing else.
  */
-export async function scriveCredentialSummary(
-  host: ScopeHost,
-  connection: ScriveConnectionRef,
-): Promise<ConnectionCredential> {
-  const open = await host.admin.openConnection(
-    tenantId.parse(connection.tenantId),
-    connection.vertical,
-    'scrive',
-  );
-  if (!open) {
-    throw new Error(
-      `no live 'scrive' connection for tenant ${connection.tenantId} / vertical '${connection.vertical}'`,
-    );
-  }
-  const secret = scriveSecret.parse(open.secret);
+export function scriveCredentialSummary(stored: Readonly<Record<string, unknown>>): ConnectionCredential {
+  const secret = scriveSecret.parse(stored);
   return {
     fields: [
       { key: 'clientId', label: 'Client credentials identifier', value: secret.clientId, masked: false },
@@ -1911,14 +1884,17 @@ export interface ScriveSweepResult {
  *
  * Scoped to one connection deliberately: a connection is (tenant, vertical,
  * provider), so a sweep never crosses a tenant. A platform sweeper iterates the
- * connections it is responsible for and calls this for each.
+ * connections it is responsible for and hands this one connection's door (#3377).
+ *
+ * Not a `sweep` or `sweep-connection` call of the contract: those land a binding's answer
+ * through its one operation, and this lands where its own ledger says, through two doors
+ * (an operation and the attachment store), reading each landing's refusal as it goes.
  */
 export async function sweepScriveReconciliations(
-  host: ScopeHost,
-  connectionId: ConnectionId,
-  options: { fetch: FetchLike; baseUrl: string; timeoutMs?: number },
+  door: ScriveConnectionDoor,
+  options: { baseUrl: string },
 ): Promise<ScriveSweepResult> {
-  const entries = await host.admin.listConnectorState(connectionId, DISPATCH_PREFIX);
+  const entries = await door.state.list(DISPATCH_PREFIX);
   const result: ScriveSweepResult = {
     found: entries.length,
     skipped: 0,
@@ -1940,7 +1916,7 @@ export async function sweepScriveReconciliations(
       continue;
     }
     try {
-      const r = await reconcileScriveDispatch(host, connectionId, state.instanceId, options);
+      const r = await reconcileScriveDispatch(door, state.instanceId, options);
       result.polled += 1;
       (r.complete ? result.completed : result.outstanding).push(state.instanceId);
       for (const a of r.needsAttention) result.needsAttention.push({ instanceId: state.instanceId, ...a });
@@ -2010,21 +1986,19 @@ export type ScriveCallbackOutcome =
  * attacker without the token cannot make this function fetch. A reconcile
  * failure after verification throws (the caller should answer 5xx so the
  * provider retries); the poll floor covers whatever push drops.
+ *
+ * Handed the door of the connection the URL names (#3377). The platform resolves that id
+ * (a malformed one never reaches here); the ledger is read through the door, and nothing
+ * is opened until the token matched.
  */
 export async function handleScriveCallback(
-  host: ScopeHost,
-  ref: ScriveCallbackRef,
-  options: { fetch: FetchLike; baseUrl: string; timeoutMs?: number },
+  door: ScriveConnectionDoor,
+  ref: Pick<ScriveCallbackRef, 'instanceId' | 'token'>,
+  options: { baseUrl: string },
 ): Promise<ScriveCallbackOutcome> {
-  const parsedConnection = connectionId.safeParse(ref.connectionId);
-  if (!parsedConnection.success) return { accepted: false, reason: 'malformed connection id' };
-
   let state: ScriveDispatchState | undefined;
   try {
-    state = (await host.admin.getConnectorState(
-      parsedConnection.data,
-      dispatchKey(ref.instanceId),
-    )) as ScriveDispatchState | undefined;
+    state = (await door.state.get(dispatchKey(ref.instanceId))) as ScriveDispatchState | undefined;
   } catch {
     // An unknown connection reads the same as an unknown instance — no oracle.
     return { accepted: false, reason: 'no such dispatch' };
@@ -2035,51 +2009,6 @@ export async function handleScriveCallback(
     return { accepted: false, reason: 'token mismatch' };
   }
 
-  const result = await reconcileScriveDispatch(host, parsedConnection.data, ref.instanceId, options);
+  const result = await reconcileScriveDispatch(door, ref.instanceId, options);
   return { accepted: true, result };
-}
-
-/**
- * Open the connection with egress bound to it — the same binding the dispatch
- * context makes internally, rebuilt here from public `HostAdmin` methods because
- * the host exposes no top-level opener. Health lands on the right connection via
- * `recordConnectionUse`, exactly as a dispatched call's does.
- *
- * (The cleaner home is a host method that hands a `ConnectorConnection` to any
- * caller, dispatch or poll; that is a kernel addition for when the scheduler
- * lands, not a precondition for the record-back path.)
- */
-async function openScriveConnection(
-  admin: HostAdmin,
-  fetchImpl: FetchLike,
-  tenant: ReturnType<typeof tenantId.parse>,
-  vertical: string,
-  timeoutMs: number,
-): Promise<ConnectorConnection> {
-  const open = await admin.openConnection(tenant, vertical, 'scrive');
-  if (!open) {
-    throw new Error(`no live 'scrive' connection for tenant ${tenant} / vertical '${vertical}'`);
-  }
-  const bounded = deadlineFetch(fetchImpl, timeoutMs);
-  return {
-    ...open,
-    fetch: async (input, init) => {
-      // #1691: timed, so the host's per-call data point carries a duration.
-      const started = Date.now();
-      try {
-        const res = await bounded(input, init);
-        await admin.recordConnectionUse(
-          open.id,
-          settleConnectionUse('scrive', Date.now() - started, { response: res }),
-        );
-        return res;
-      } catch (err) {
-        await admin.recordConnectionUse(
-          open.id,
-          settleConnectionUse('scrive', Date.now() - started, { error: err }),
-        );
-        throw err;
-      }
-    },
-  };
 }

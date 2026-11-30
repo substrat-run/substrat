@@ -11,7 +11,8 @@ import {
   type ConnectorCallTransportResult,
   type ConnectorScriptCallRequest,
 } from '@substrat-run/contracts';
-import { globalFetch, type ConnectorHandler, type FetchLike, type ScopeHost } from '@substrat-run/kernel';
+import { globalFetch, type ConnectionContext, type ConnectorHandler, type FetchLike, type ScopeHost } from '@substrat-run/kernel';
+import { connectionStateOf, type DeliveryConnection } from '@substrat-run/control-plane-api';
 import { contractBindingOf, type PlatformBindings } from './platform-bindings.js';
 
 /**
@@ -81,6 +82,18 @@ export interface InProcessCall {
    * asks for the throw.
    */
   rethrow?: boolean;
+  /**
+   * #3377 (Scrive): the call's connection state, read and written as the call runs, for a connector
+   * whose ledger a call re-reads after it writes. In process only: a hop carries state as a
+   * snapshot in and writes out, so a connector handed this writes through it and answers none.
+   */
+  state?: ConnectionContext['state'];
+  /**
+   * #3377 (Scrive): a dispatch's own doors, from the drain's opened connection: a cell the scope
+   * sealed to this connection, opened by its key, and the delivered entity's attachments as a
+   * stream. In process only: neither the key nor the stream crosses a hop.
+   */
+  delivery?: Pick<DeliveryConnection, 'unseal' | 'openAttachmentStream'>;
 }
 
 /** A connector the control plane calls over the contract, in process or as its script. */
@@ -269,7 +282,8 @@ export function placedProbes(env: ConnectorScriptEnv, spec: ConnectorScriptSpec)
             for (const use of uses) await host.admin.recordConnectionUse(opened.open.id, use);
           });
         },
-        probeCandidate: (secret) => inProcess(spec, candidateRequest(spec, secret), async () => {}),
+        // Async, so a configuration that cannot be read (a missing provider base) rejects rather than throws.
+        probeCandidate: async (secret) => inProcess(spec, candidateRequest(spec, secret), async () => {}),
       };
     }
     return {
@@ -358,12 +372,22 @@ export function placedProbes(env: ConnectorScriptEnv, spec: ConnectorScriptSpec)
  * whose key the connection does not hold yet is retried rather than landed (the landing pass writes a
  * binding before its grant, and a landing without the key would be a terminal 403). What the connector
  * throws reaches the drain as it was thrown, so its status still decides terminality and attribution.
+ *
+ * #3377 added, for a connector with no bindings (Scrive, which lands where its own ledger says):
+ * `bindings` and `scope` are optional, and a call made without them carries `binding: null` and no
+ * door; `delivery` hands the call its live connection state and the delivery's doors
+ * ({@link InProcessCall}); `quietWithout` names the event types the platform ignores, rather than
+ * fails, for a tenant that holds no live connection (a withdrawal of something never sent).
  */
-export function placedDispatch(spec: ConnectorScriptSpec, deps: { bindings: PlatformBindings; scope: ConnectorScopeDoor }): ConnectorHandler {
+export function placedDispatch(
+  spec: ConnectorScriptSpec,
+  deps: { bindings?: PlatformBindings; scope?: ConnectorScopeDoor; delivery?: true; quietWithout?: readonly string[] },
+): ConnectorHandler {
   return async (ctx, event) => {
     if (spec.events && !spec.events.includes(event.type)) return;
+    if (deps.quietWithout?.includes(event.type) && !(await ctx.admin.openConnection(ctx.tenantId, ctx.vertical, spec.provider))) return;
     const conn = await ctx.connection(spec.provider);
-    const stored = await deps.bindings.read(ctx.admin, conn.id, ctx.scopeId);
+    const stored = deps.bindings ? await deps.bindings.read(ctx.admin, conn.id, ctx.scopeId) : null;
     if (stored && !(await conn.grants()).includes(stored.permission as never)) {
       throw new Error(
         `connection ${conn.id} does not hold '${stored.permission}' on scope ${ctx.scopeId} yet, so the answer ` +
@@ -395,7 +419,17 @@ export function placedDispatch(spec: ConnectorScriptSpec, deps: { bindings: Plat
         event,
         state: [],
       },
-      { fetch: conn.fetch, scope: deps.scope, rethrow: true },
+      {
+        fetch: conn.fetch,
+        ...(deps.scope ? { scope: deps.scope } : {}),
+        ...(deps.delivery
+          ? {
+              state: connectionStateOf(ctx.admin, conn.id),
+              delivery: { unseal: (sealed) => conn.unseal(sealed), openAttachmentStream: (id) => conn.openAttachmentStream(id) },
+            }
+          : {}),
+        rethrow: true,
+      },
     );
     if (!response.ok) throw new Error(response.error);
     if (response.state.length > 0) throw new Error(`the ${spec.provider} connector wrote connector state, which no first-party call carries yet`);

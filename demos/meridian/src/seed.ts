@@ -12,7 +12,8 @@ import {
 import { ulid, webCryptoSecretBox, type FetchLike } from '@substrat-run/kernel';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { defaultAttachmentExtractors } from '@substrat-run/attachment-extractors';
-import { registerScriveConnector, scriveCallbackPath } from '@substrat-run/connector-scrive';
+import { scriveCallbackPath, scriveRegistration } from '@substrat-run/connector-scrive';
+import { registerFirstPartyConnector } from '@substrat-run/control-plane-api';
 import {
   EMPLOYEE_SELF,
   ENTITY_GRANTS,
@@ -110,12 +111,16 @@ export function buildDemoHost(dir: string, scrive?: ScriveConfig): SqliteScopeHo
   // connector with no connection would fail every dispatch.
   if (scrive) {
     const { callbackBaseUrl } = scrive;
-    registerScriveConnector(host, {
-      baseUrl: scrive.baseUrl,
-      ...(callbackBaseUrl
-        ? { callbackUrl: (ref) => `${callbackBaseUrl}${scriveCallbackPath(ref)}` }
-        : {}),
-    });
+    // Each delivery is handed its connection, never the host (#3377).
+    registerFirstPartyConnector(
+      host,
+      scriveRegistration({
+        baseUrl: scrive.baseUrl,
+        ...(callbackBaseUrl
+          ? { callbackUrl: (ref) => `${callbackBaseUrl}${scriveCallbackPath(ref)}` }
+          : {}),
+      }),
+    );
   }
   return host;
 }

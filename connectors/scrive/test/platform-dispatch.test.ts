@@ -20,6 +20,7 @@ import {
   scriveCallbackPath,
   type ScriveDispatchState,
 } from '../src/index.js';
+import { onDelivery } from './on-host.js';
 
 /**
  * #574 phase 3, the platform half: a CP-less vertical routed a dispatch delivery here
@@ -151,10 +152,12 @@ describe('scrive connector — platform-side dispatch of a routed delivery', () 
   // The platform's registration: the CP worker's exact options shape — its own
   // public origin in front of the phase-2 ingress path.
   const platformConnector = () =>
-    scriveConnector({
-      baseUrl: 'https://api-testbed.scrive.test',
-      callbackUrl: (ref) => `https://cp.substrat.test${scriveCallbackPath(ref)}`,
-    });
+    onDelivery(
+      scriveConnector({
+        baseUrl: 'https://api-testbed.scrive.test',
+        callbackUrl: (ref) => `https://cp.substrat.test${scriveCallbackPath(ref)}`,
+      }),
+    );
 
   it('dispatches the routed event with platform authority — document started, ledger written', async () => {
     const sent = await issue();

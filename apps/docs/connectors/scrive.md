@@ -25,7 +25,7 @@ unverified. See [What's missing](#what-s-missing).
 | **Status** | Published — both halves built (outbound + return path + poll driver); two caveats: the vertical must schedule the poll, and BankID is off on the testbed |
 | **Package** | [`@substrat-run/connector-scrive`](https://www.npmjs.com/package/@substrat-run/connector-scrive) — public, `0.x`; npm carries the current version |
 | **Consumes** | `protocol.signatures-requested`, `protocol.voided`, `protocol.signatures-cancelled` |
-| **Registered with** | `registerScriveConnector(host, { baseUrl })` — one handler, registered once per event |
+| **Registered with** | `registerFirstPartyConnector(host, scriveRegistration({ baseUrl }))` from `@substrat-run/control-plane-api` — one handler, registered once per event, handed one connection per delivery |
 
 ## What it consumes
 

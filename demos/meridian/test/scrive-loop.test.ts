@@ -6,6 +6,7 @@ import type { Page } from '@substrat-run/contracts';
 import { platformActorId, type ScopeId } from '@substrat-run/contracts';
 import { runPlatformSweep, ulid } from '@substrat-run/kernel';
 import { SCRIVE_TESTBED, ScriveMock, sweepScriveReconciliations } from '@substrat-run/connector-scrive';
+import { firstPartyConnectionDoor } from '@substrat-run/control-plane-api';
 import type { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import type { ProtocolSummary } from '@substrat-run/engine-protocol';
 import { buildDemoHost, seedDemo, type DemoWorld, type ScriveCredential } from '../src/index.js';
@@ -65,7 +66,7 @@ describe('Meridian — Scrive signature loop (Gate 1)', () => {
       actor: platformActorId.parse(ulid()),
       fetch: mock.fetch,
       sweepers: {
-        scrive: (h, id, o) => sweepScriveReconciliations(h, id, { ...o, baseUrl: BASE }),
+        scrive: (h, id, o) => sweepScriveReconciliations(firstPartyConnectionDoor(h, id, 'scrive', { fetch: o.fetch }), { baseUrl: BASE }),
       },
     });
 

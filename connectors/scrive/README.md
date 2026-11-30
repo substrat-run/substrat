@@ -2,7 +2,9 @@
 
 Scrive eSign (Swedish **BankID**) for Substrat: turns a vertical's signature request into a real
 Scrive signing flow, and records the completed signatures back into the scope. A **connector** is
-host code — you register it on a scope host; it is never module code.
+host code — the platform runs it; it is never module code. It is never handed the host either
+(#3377): each call is handed one connection — its credential, a `fetch` the platform records
+against it, its own state, and the doors that call needs — and nothing that reaches past it.
 
 **Full documentation: https://substrat.net/connectors/scrive**
 
@@ -17,20 +19,20 @@ comes from the request's provider-agnostic `authLevel` (`basic` → `standard`, 
 `strong` → `se_bankid`), falling back to the connection's `defaultAuthMethod`. A `se_bankid` party
 is sent an **empty** `personal_number` field, which is all Scrive's auth-to-sign check wants — the
 signatory fills it in during the ceremony, and no personnummer ever enters this platform.
-It records each dispatch in a directory-side ledger (`putConnectorState`, keyed by the connection)
+It records each dispatch in a directory-side ledger (the connection's own state, `ctx.state`)
 so an at-least-once redelivery skips instead of creating a *second* document — duplicate legal
 paperwork to real signatories. Directory-side because a connector runs *inside* the scope's
 dispatch and re-entering the scope actor deadlocks.
 
-**Inbound.** Once parties sign at Scrive, `reconcileScriveDispatch(host, connectionId, instanceId,
-{ fetch })` reads `documents/{id}/get`, maps each signed party back to its request, and records
-the signature onto the protocol instance by invoking `protocol/record-signature` through
-`getConnectorScope` — the connection acting as itself ([#97](https://github.com/substrat-run/substrat/issues/97)),
+**Inbound.** Once parties sign at Scrive, `reconcileScriveDispatch(door, instanceId, { baseUrl })`
+reads `documents/{id}/get`, maps each signed party back to its request, and records
+the signature onto the protocol instance by invoking `protocol/record-signature` through the
+door's scope — the connection acting as itself ([#97](https://github.com/substrat-run/substrat/issues/97)),
 a top-level operation (not the dispatch handler, where re-entering the scope deadlocks). It
 re-checks the provider-reported content hash against the frozen one and **fails closed** on a
-mismatch, and it is idempotent across polls. `sweepScriveReconciliations(host, connectionId,
-{ fetch })` is the poll driver over it: it enumerates the dispatch ledger
-(`listConnectorState(id, 'scrive:dispatch:')`) and reconciles every outstanding instance, skipping
+mismatch, and it is idempotent across polls. `sweepScriveReconciliations(door, { baseUrl })` is
+the poll driver over it: it enumerates the dispatch ledger
+(`door.state.list('scrive:dispatch:')`) and reconciles every outstanding instance, skipping
 those already complete and stepping past a provider error on any one.
 
 **Withdrawal.** When the vertical voids the instance (`protocol.voided`) or withdraws its requests
@@ -40,31 +42,40 @@ polling it. A 409 is read back: `canceled`/`rejected`/`timedout` are settled, wh
 party signed before the cancel landed) puts each unrecorded request in `needsAttention`. A signature
 on a cancelled request is never counted as recorded, and a new request on the same instance goes out
 as a new document. The connector does not notify the parties and does not send the void reason to
-Scrive. `registerScriveConnector` registers the one handler for all three events.
+Scrive. One handler answers all three events (`SCRIVE_EVENTS`).
+
+**How the platform calls it.** The control plane speaks the one call contract to it (D-73):
+probes and the dispatch are `runScriveCall` calls in the control plane's own process. A dispatch is
+also handed the connection's ledger live and the delivery's doors (a party's sealed address, the
+bound document as a stream), which no hop carries, so it stays in process. The return path (the
+sweep, the callback, a reconcile) is not a role of the contract — it lands where its own ledger says
+rather than through a binding — so it is handed a `ScriveConnectionDoor` for one connection id.
 
 ## Using it
 
 ```ts
 import {
   declareScriveConnector,
-  registerScriveConnector,
+  scriveRegistration,
   sweepScriveReconciliations,
   SCRIVE_TESTBED,
   SCRIVE_PRODUCTION,
 } from '@substrat-run/connector-scrive';
+// The platform's adapter: it opens each call's connection and hands it in.
+import { firstPartyConnectionDoor, registerFirstPartyConnector } from '@substrat-run/control-plane-api';
 
 // 0. ONE provider base for this deployment. Everything below takes it — registration,
 //    the sweep, the callback ingress — so a deployment cannot dispatch to production
 //    and poll the testbed.
 const baseUrl = SCRIVE_TESTBED; // or SCRIVE_PRODUCTION
 
-// 1. Register the connector on the scope host (host code, like an engine module).
+// 1. Register the connector on a scope host that runs it (a node self-host).
 //    `baseUrl` is REQUIRED — there is no default, deliberately: the old fallback was the
 //    testbed, and a production credential sent there comes back 401, indistinguishable
 //    from a mistyped key. A CP-less vertical, which registers only so its host knows
 //    which events are connector deliveries, uses `declareScriveConnector(host)` instead —
 //    it never calls the provider, so it names no base.
-registerScriveConnector(host, { baseUrl });
+registerFirstPartyConnector(host, scriveRegistration({ baseUrl }));
 
 // 2. Open a connection with the OAuth1 credential, and grant it the one permission
 //    that lets it write a signature back — held by NO human role.
@@ -78,7 +89,7 @@ await host.admin.grantToConnection(actor, {
 
 // 3. Schedule the poll — YOUR deployment calls the sweep on a timer. Both triggers ship:
 //    The sweeper is bound to the SAME `baseUrl` step 1 registered with:
-const sweeper = (h, id, o) => sweepScriveReconciliations(h, id, { ...o, baseUrl });
+const sweeper = (h, id, o) => sweepScriveReconciliations(firstPartyConnectionDoor(h, id, 'scrive', { fetch: o.fetch }), { baseUrl });
 //    Node:        startPlatformSweeper(host, { sweepers: { scrive: sweeper }, intervalMs })
 //    Cloudflare:  definePlatformSweeperDO (@substrat-run/adapter-cloudflare) — a self-re-arming
 //                 Durable Object alarm whose pass calls runPlatformSweep(host, { sweepers: { scrive: … } }).

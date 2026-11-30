@@ -22,15 +22,18 @@ import {
 import {
   SCRIVE_CALLBACK_ROUTE,
   SCRIVE_CONNECTION_GRANTS,
+  SCRIVE_EVENTS,
+  SCRIVE_WITHDRAWAL_EVENTS,
   handleScriveCallback,
-  probeScriveConnection,
-  probeScriveSecret,
+  runScriveCall,
   scriveCallbackPath,
+  scriveCallConfig,
   scriveConnectionActivity,
-  scriveConnector,
   scriveCredentialSummary,
   sweepScriveReconciliations,
+  type ScriveConnectorOptions,
 } from '@substrat-run/connector-scrive';
+import { firstPartyConnectionDoor, openFirstPartyConnection } from '@substrat-run/control-plane-api';
 import {
   bindFortnoxScope,
   listFortnoxBindings,
@@ -381,50 +384,81 @@ function required(value: string | undefined, name: string): string {
   return value;
 }
 
+/**
+ * Scrive's options for one dispatch, built per delivery rather than at wiring time: the drain's whole
+ * handler map is constructed up front, so a `required` that fired there would stop EVERY intent
+ * draining over one connector's missing var. Inside the call it fails only this dispatch, which then
+ * settles pending and retries — recoverable by setting the var.
+ */
+function scriveOptions(env: ConnectorEnv): ScriveConnectorOptions {
+  return {
+    baseUrl: required(env.SCRIVE_BASE_URL, 'SCRIVE_BASE_URL'),
+    // The callback URL terminates on THIS worker's phase-2 ingress — minted only when
+    // the deployment knows its own public origin; without it the dispatch is poll-only.
+    ...(env.PLATFORM_CP_URL
+      ? { callbackUrl: (ref) => `${env.PLATFORM_CP_URL!.replace(/\/+$/, '')}${scriveCallbackPath(ref)}` }
+      : {}),
+  };
+}
+
+/**
+ * Scrive over the one call contract (D-73, #3377): its probes and its dispatch are calls the control
+ * plane makes into `runScriveCall`, in this process, and its code is handed one connection per call
+ * and never the platform. A dispatch is handed two things no hop carries, so it runs here whatever
+ * `REMOTE_CONNECTORS` says: the connection's ledger, live, and the delivery's doors (a party's sealed
+ * address, the bound document's bytes). Scrive has no script.
+ */
+function scriveSpec(env: ConnectorEnv): ConnectorScriptSpec {
+  return {
+    provider: 'scrive',
+    events: SCRIVE_EVENTS,
+    serve: async (request, io) => {
+      const answer = await runScriveCall(request, { ...io, ...(request.role === 'dispatch' ? { options: scriveOptions(env) } : {}) });
+      if (answer.status !== 200) throw new Error(answer.body.error);
+      return answer.body;
+    },
+    config: () => scriveCallConfig({ baseUrl: required(env.SCRIVE_BASE_URL, 'SCRIVE_BASE_URL') }),
+    hosts: () => [new URL(required(env.SCRIVE_BASE_URL, 'SCRIVE_BASE_URL')).hostname],
+  };
+}
+
+/**
+ * The return path (the sweep and the callback) and the console reads are not roles the contract has:
+ * Scrive lands where its own ledger says, through an operation and the attachment store, and reads
+ * each landing's refusal. They are handed one connection's door instead, built here from the host
+ * and bound to the connection id, so the connector is still never handed the host.
+ */
 const SCRIVE: ConnectorRegistration = {
   provider: 'scrive',
   grants: SCRIVE_CONNECTION_GRANTS,
   inspector: (env) => ({
-    probe: async (h, row) =>
-      probeScriveConnection(h, row, {
-        fetch: globalFetch,
-        baseUrl: required(env.SCRIVE_BASE_URL, 'SCRIVE_BASE_URL'),
-      }),
+    ...placedProbes(env, scriveSpec(env)),
     activity: async (h, row, opts) =>
-      scriveConnectionActivity(h, row, {
-        fetch: globalFetch,
-        baseUrl: required(env.SCRIVE_BASE_URL, 'SCRIVE_BASE_URL'),
-        live: opts.live,
-        source: opts.source,
-      }),
-    credential: (h, row) => scriveCredentialSummary(h, row),
-    probeCandidate: async (secret) =>
-      probeScriveSecret(secret, {
-        fetch: globalFetch,
-        baseUrl: required(env.SCRIVE_BASE_URL, 'SCRIVE_BASE_URL'),
-      }),
+      scriveConnectionActivity(
+        {
+          state: firstPartyConnectionDoor(h, row.id, 'scrive', { fetch: globalFetch }).state,
+          open: () => openFirstPartyConnection(h, { tenantId: row.tenantId, vertical: row.vertical, provider: 'scrive', connectionId: row.id }, { fetch: globalFetch, timeoutMs: 15_000 }),
+        },
+        {
+          baseUrl: required(env.SCRIVE_BASE_URL, 'SCRIVE_BASE_URL'),
+          live: opts.live,
+          source: opts.source,
+        },
+      ),
+    credential: async (h, row) =>
+      scriveCredentialSummary((await openFirstPartyConnection(h, { tenantId: row.tenantId, vertical: row.vertical, provider: 'scrive', connectionId: row.id }, { fetch: globalFetch })).secret),
   }),
-  // Built per delivery, not at wiring time: the drain's whole handler map is constructed
-  // up front, so a `required` that fired there would stop EVERY intent draining over one
-  // connector's missing var. Inside the closure it fails only this dispatch, which then
-  // settles pending and retries — recoverable by setting the var.
-  dispatch: (env) => async (ctx, event) =>
-    scriveConnector({
-      baseUrl: required(env.SCRIVE_BASE_URL, 'SCRIVE_BASE_URL'),
-      // The callback URL terminates on THIS worker's phase-2 ingress — minted only when
-      // the deployment knows its own public origin; without it the dispatch is poll-only.
-      ...(env.PLATFORM_CP_URL
-        ? {
-            callbackUrl: (ref) =>
-              `${env.PLATFORM_CP_URL!.replace(/\/+$/, '')}${scriveCallbackPath(ref)}`,
-          }
-        : {}),
-    })(ctx, event),
+  dispatch: (env) => {
+    const placed = placedDispatch(scriveSpec(env), { delivery: true, quietWithout: SCRIVE_WITHDRAWAL_EVENTS });
+    return async (ctx, event) => {
+      // A missing provider base refuses this delivery before anything is opened, as it always did.
+      required(env.SCRIVE_BASE_URL, 'SCRIVE_BASE_URL');
+      await placed(ctx, event);
+    };
+  },
   sweep: (env) => async (h, id, o) => {
-    const result = await sweepScriveReconciliations(h, id, {
-      ...o,
-      baseUrl: required(env.SCRIVE_BASE_URL, 'SCRIVE_BASE_URL'),
-    });
+    const baseUrl = required(env.SCRIVE_BASE_URL, 'SCRIVE_BASE_URL');
+    const result = await sweepScriveReconciliations(firstPartyConnectionDoor(h, id, 'scrive', { fetch: o.fetch }), { baseUrl });
     // #1927: a signature Scrive holds and the instance does not needs a person. The
     // ledger row carries it for the activity view; this puts it in the worker's logs
     // too. Ids only — the reasons name the parties.
@@ -443,18 +477,14 @@ const SCRIVE: ConnectorRegistration = {
   callback: {
     route: SCRIVE_CALLBACK_ROUTE,
     handle: async (env, host, ref) => {
-      const outcome = await handleScriveCallback(
-        host,
-        {
-          connectionId: ref.connectionId ?? '',
-          instanceId: ref.instanceId ?? '',
-          token: ref.token ?? '',
-        },
-        {
-          fetch: globalFetch,
-          baseUrl: required(env.SCRIVE_BASE_URL, 'SCRIVE_BASE_URL'),
-        },
-      );
+      const baseUrl = required(env.SCRIVE_BASE_URL, 'SCRIVE_BASE_URL');
+      let door: ReturnType<typeof firstPartyConnectionDoor>;
+      try {
+        door = firstPartyConnectionDoor(host, ref.connectionId ?? '', 'scrive', { fetch: globalFetch });
+      } catch {
+        return { accepted: false, reason: 'malformed connection id' };
+      }
+      const outcome = await handleScriveCallback(door, { instanceId: ref.instanceId ?? '', token: ref.token ?? '' }, { baseUrl });
       if (!outcome.accepted) return { accepted: false, reason: outcome.reason };
       const { recorded, complete, documentStatus } = outcome.result;
       return {

@@ -16,12 +16,9 @@ import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { PROTOCOL_PERM as PERM, protocolModule, getProtocol } from '@substrat-run/engine-protocol';
 import {
   ScriveMock,
-  registerScriveConnector,
-  reconcileScriveDispatch,
-  scriveConnectionActivity,
-  sweepScriveReconciliations,
   type ScriveDispatchState,
 } from '../src/index.js';
+import { activityOn, reconcileOn, registerScrive, sweepOn } from './on-host.js';
 
 /**
  * Taking a request set out of signing (#3127): `protocol.voided` and
@@ -70,7 +67,7 @@ describe('scrive connector — a withdrawn request set is cancelled at Scrive (#
         entitlementKey: 'hr',
       } as never,
     });
-    registerScriveConnector(host, { baseUrl: BASE, retry: { baseDelayMs: 0 } });
+    registerScrive(host, { baseUrl: BASE, retry: { baseDelayMs: 0 } });
 
     const principal = principalId.parse(ulid());
     await host.admin.createTenant(staff, { id: t, slug: 'acme', name: 'Acme' });
@@ -153,10 +150,10 @@ describe('scrive connector — a withdrawn request set is cancelled at Scrive (#
     (await host.admin.getConnectorState(connId, key)) as ScriveDispatchState | undefined;
   const dispatchState = (instanceId: string) => row(`scrive:dispatch:${instanceId}`);
   const reconcile = (instanceId: string) =>
-    reconcileScriveDispatch(host, connId, instanceId, { fetch: scrive.fetch, baseUrl: BASE });
-  const sweep = () => sweepScriveReconciliations(host, connId, { fetch: scrive.fetch, baseUrl: BASE });
+    reconcileOn(host, connId, instanceId, { fetch: scrive.fetch, baseUrl: BASE });
+  const sweep = () => sweepOn(host, connId, { fetch: scrive.fetch, baseUrl: BASE });
   const activity = () =>
-    scriveConnectionActivity(host, { id: connId, tenantId: t, vertical: 'meridian' }, { fetch: scrive.fetch, baseUrl: BASE });
+    activityOn(host, { id: connId, tenantId: t, vertical: 'meridian' }, { fetch: scrive.fetch, baseUrl: BASE });
 
   it('voiding cancels the document at Scrive, and the sweep stops polling it', async () => {
     const { instanceId, docId } = await issue();
