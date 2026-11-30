@@ -34,10 +34,15 @@ const FROM_BUILDER_PROJECT = new Set(['src/worker.ts', 'tsconfig.worker.json']);
 /**
  * What a build never sees: the template's generated entry and the routes typed against it, and the
  * scaffold's instruction layer, whose workflow (re-emit the entry with `substrat entry`, never edit
- * a worker) is not a build's. A build's instructions are the builder's own skills.
+ * a worker) is not a build's. A build's instructions are the builder's own skills. Restored when
+ * builds move onto a generated entry (#3591).
  */
-const HIDDEN = new Set(['src/worker.generated.ts', 'src/entry-routes.ts', 'AGENTS.md', 'CLAUDE.md']);
-const HIDDEN_DIRS = ['.substrat', '.claude', '.cursor', '.opencode'];
+export const HIDDEN_FROM_A_BUILD = {
+	files: ['src/worker.generated.ts', 'src/entry-routes.ts', 'AGENTS.md', 'CLAUDE.md'],
+	dirs: ['.substrat', '.claude', '.cursor', '.opencode'],
+} as const;
+const HIDDEN = new Set<string>(HIDDEN_FROM_A_BUILD.files);
+const HIDDEN_DIRS: readonly string[] = HIDDEN_FROM_A_BUILD.dirs;
 
 function builderPackageJson(): string {
 	const pkg = JSON.parse(packageJson('my-app')) as {

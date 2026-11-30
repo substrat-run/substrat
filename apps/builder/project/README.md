@@ -12,6 +12,9 @@ build keeps the template's previous, generic entry: `src/worker.ts`, which impor
   the scaffold's instruction layer (`AGENTS.md`, `CLAUDE.md`, `.substrat/`, `.claude/`, `.cursor/`,
   `.opencode/`): it teaches the generated entry's workflow (re-emit with `substrat entry`, never
   edit a worker), which a build does not have. A build's instructions are the builder's skills.
+  `test/reference.test.ts` holds the hidden set to exactly these paths and refuses a mention of
+  them anywhere in the builder, its skills or its evals beyond a reviewed list. They are restored
+  when builds move onto a generated entry (#3591).
 - `tools/template-sync.mjs` compiles them against the template in `packages/template-check/builder`,
   so a surface change that breaks this entry is red in its own PR, as it is for the template. The
   gates that judged the template's hand-written entry judge this one too: `lint:invocation-log`,

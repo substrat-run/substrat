@@ -1,9 +1,11 @@
+import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { LocalWorkspace } from '@substrat-run/builder-workspace';
 import { describe, expect, it } from 'vitest';
-import { BUILDER_PROJECT_DIR, openReferences } from '../src/reference.js';
+import { BUILDER_PROJECT_DIR, HIDDEN_FROM_A_BUILD, openReferences } from '../src/reference.js';
 
 describe('the template reference', () => {
 	it('carries the project files a scaffold computes, beside what the directory holds', async () => {
@@ -46,5 +48,51 @@ describe('the template reference', () => {
 		expect(manifest.substrat.runtimeNeeds.entry).toBe('src/worker.ts');
 		expect(manifest.substrat.entry).toBeUndefined();
 		expect(JSON.parse(await template!.readFile('tsconfig.json')).exclude).toEqual(['src/worker.ts']);
+	});
+
+	describe('what a build is not shown (#3524, restored by #3591)', () => {
+		const ROOT = fileURLToPath(new URL('../../../', import.meta.url));
+
+		it('is exactly the generated entry, its routes and the scaffold instruction layer, each still in the template', () => {
+			expect(HIDDEN_FROM_A_BUILD).toEqual({
+				files: ['src/worker.generated.ts', 'src/entry-routes.ts', 'AGENTS.md', 'CLAUDE.md'],
+				dirs: ['.substrat', '.claude', '.cursor', '.opencode'],
+			});
+			for (const path of [...HIDDEN_FROM_A_BUILD.files, ...HIDDEN_FROM_A_BUILD.dirs]) {
+				expect(statSync(join(ROOT, 'packages/create-substrat/template', path)), path).toBeTruthy();
+			}
+		});
+
+		it('is named nowhere in the builder, its skills or its evals but the reviewed mentions below', () => {
+			// A mention of one of these paths that is not the template's instruction layer, with why.
+			const REVIEWED: Record<string, number> = {
+				'apps/builder/src/agent.ts': 1, // the image's own `.claude/skills/`, where the builder's skills live
+				'apps/builder/src/claude-code.ts': 1, // the repo CLAUDE.md a Claude Code build is started without
+				'apps/builder/src/project-path.ts': 1, // a path-escape example reaching the repo's CLAUDE.md
+				'apps/builder/src/skills.ts': 1, // why skills are loaded, not found by listing the repo's .claude/
+				'apps/builder/evals/todo/golden/PERMISSIONS.md': 1, // the generated header citing this repo's CLAUDE.md
+				'apps/builder/quality/battery/guard-test.mjs': 2, // the operator's ~/.claude/CLAUDE.md, refused by the guard
+				'apps/builder/quality/battery/run-agent.mjs': 1, // no CLAUDE.md from the operator's machine
+				'packages/builder-generator/src/events.ts': 1, // the human checkpoints this repo's CLAUDE.md names
+			};
+			const roots = ['apps/builder/src', 'apps/builder/skills', 'apps/builder/evals', 'apps/builder/quality', 'apps/builder/web/src', 'packages/builder-generator/src', 'packages/builder-workspace/src'];
+			const mention = /AGENTS\.md|CLAUDE\.md|(?<![\w-])\.substrat(?=[/'"`\s)]|$)|\.claude\/|\.cursor\/|\.opencode\b/g;
+			const walk = (dir: string): string[] =>
+				readdirSync(dir).flatMap((name) => {
+					const path = join(dir, name);
+					if (name === 'node_modules' || name === 'dist') return [];
+					return statSync(path).isDirectory() ? walk(path) : [path];
+				});
+			const found: Record<string, number> = {};
+			for (const root of roots) {
+				for (const file of walk(join(ROOT, root))) {
+					const rel = relative(ROOT, file).split('\\').join('/');
+					if (rel === 'apps/builder/src/reference.ts') continue; // where the set is declared
+					const count = (readFileSync(file, 'utf8').match(mention) ?? []).length;
+					if (count) found[rel] = count;
+				}
+			}
+			expect(found).toEqual(REVIEWED);
+		});
 	});
 });
