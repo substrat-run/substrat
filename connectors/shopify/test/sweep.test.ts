@@ -4,7 +4,6 @@ import { ROW_COST, ShopifyMock, type ShopifyMockOptions } from '../src/mock.js';
 import { SHOPIFY_ORDERS_PAGE, SHOPIFY_PRODUCTS_PAGE } from '../src/api.js';
 import { NOW, ORDERS, PRODUCTS, gid, line, order, product, variant } from './fixture.js';
 import { touch, world, type World } from './world.js';
-import { listShopifyBindings, unbindShopifyScope } from '../src/index.js';
 
 const ids = (landed: CommerceChange[], record: 'product' | 'order'): string[] =>
   landed.filter((c) => c.record === record && c.change === 'upsert').map((c) => (c.record === 'product' ? (c as { productId: string }).productId : (c as { orderId: string }).orderId));
@@ -166,15 +165,15 @@ describe('shopify sweep', () => {
       onLand: async () => {
         if (ref && !unbound) {
           unbound = true;
-          await unbindShopifyScope(ref.host, ref.connId, ref.scopeId);
+          await ref.unbind();
         }
       },
     });
     w = ref;
     await w.bind();
-    await w.sweep();
+    expect(await w.sweep()).toMatchObject({ found: 1, failed: [] });
     expect(unbound).toBe(true);
-    expect(await listShopifyBindings(w.host, w.connId)).toEqual([]);
+    expect(await w.bindings()).toEqual([]);
   });
 
   it('reports every other deletion when one removal is refused, and the refused one again at the next reconcile', async () => {

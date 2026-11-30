@@ -69,17 +69,14 @@ import {
 } from '@substrat-run/connector-woocommerce';
 import {
   SHOPIFY_CONNECTION_GRANTS,
+  SHOPIFY_PROVIDER,
   ShopifyKeyRefusal,
-  bindShopifyScope,
-  listShopifyBindings,
   prepareShopifyCandidate,
-  probeShopifyConnection,
-  probeShopifySecret,
+  runShopifyCall,
   shopifyBindingHealth,
   shopifyConnectionActivity,
   shopifyCredentialSummary,
-  sweepShopify,
-  unbindShopifyScope,
+  type ShopifyBinding,
 } from '@substrat-run/connector-shopify';
 import {
   MICROSOFT365_CONNECTION_GRANTS,
@@ -671,39 +668,49 @@ const WOOCOMMERCE: ConnectorRegistration = {
  * names (`accountFromProbe`, `accountOnBinding`), `prepareCandidate` stores the shop by its own
  * canonical name and refuses another shop's app on rotation, and a scope may own its shop's
  * connection (`scopeOwned`).
+ *
+ * Over the one call contract (D-73, #3377), on WooCommerce's platform half: its code is
+ * handed one opened connection per call, in this process, and never the platform. Its cursor is
+ * written back only over the binding the pass read (`syncWrite: 'swap'`), so a scope unbound while a
+ * pass ran stays unbound.
  */
+const SHOPIFY_SPEC: KeyedConnectorSpec = {
+  provider: SHOPIFY_PROVIDER,
+  serve: (request, io) => runShopifyCall(request, io),
+  syncWrite: 'swap',
+};
+const SHOPIFY_BINDINGS = keyedBindings(SHOPIFY_PROVIDER);
+const asShopify = (bindings: readonly unknown[]): ShopifyBinding[] => bindings as ShopifyBinding[];
+
 const SHOPIFY: ConnectorRegistration = {
-  provider: 'shopify',
+  provider: SHOPIFY_PROVIDER,
   grants: SHOPIFY_CONNECTION_GRANTS,
   // An idle pass is a token mint and three small queries; a quarter of an hour matches WooCommerce.
   sweepEveryMinutes: 15,
   accountOnBinding: true,
   scopeOwned: true,
-  inspector: () => ({
-    accountFromProbe: true,
-    bindScope: (h, row, target) =>
-      bindShopifyScope(h, {
-        ...target,
-        connectionId: row.id,
-        externalAccountRef: row.externalAccountRef,
-        ownerScopeId: row.ownerScopeId,
-      }),
-    bindings: async (h, row) => (await listShopifyBindings(h, row.id)).map((b) => ({ ...b, health: shopifyBindingHealth(b) })),
-    unbindScope: (h, row, scopeId) => unbindShopifyScope(h, row.id, scopeId),
-    probe: async (h, row) => probeShopifyConnection(h, row, { fetch: globalFetch }),
-    activity: async (h, row) => shopifyConnectionActivity(h, row.id),
-    credential: (h, row) => shopifyCredentialSummary(h, row),
-    probeCandidate: async (secret) => probeShopifySecret(secret, { fetch: globalFetch }),
-    prepareCandidate: async (candidate, previous) => {
-      try {
-        return await prepareShopifyCandidate({ fetch: globalFetch })(candidate, previous);
-      } catch (err) {
-        if (err instanceof ShopifyKeyRefusal) throw new ConnectionRelayError(err.message, err.status);
-        throw err;
-      }
-    },
-  }),
-  sweep: () => async (h, id, o) => sweepShopify(h, id, o),
+  inspector: () => {
+    const inspection = keyedInspection(SHOPIFY_SPEC, { fetch: globalFetch });
+    return {
+      accountFromProbe: true,
+      bindScope: (h, row, target) => SHOPIFY_BINDINGS.bind(h, row, target),
+      bindings: async (h, row) => asShopify(await SHOPIFY_BINDINGS.list(h, row.id)).map((b) => ({ ...b, health: shopifyBindingHealth(b) })),
+      unbindScope: (h, row, scopeId) => SHOPIFY_BINDINGS.unbind(h, row.id, scopeId),
+      probe: inspection.probe,
+      activity: async (h, row) => shopifyConnectionActivity(asShopify(await SHOPIFY_BINDINGS.list(h, row.id))),
+      credential: async (h, row) => shopifyCredentialSummary(await inspection.secret(h, row)),
+      probeCandidate: inspection.probeCandidate,
+      prepareCandidate: async (candidate, previous) => {
+        try {
+          return await prepareShopifyCandidate({ fetch: globalFetch })(candidate, previous);
+        } catch (err) {
+          if (err instanceof ShopifyKeyRefusal) throw new ConnectionRelayError(err.message, err.status);
+          throw err;
+        }
+      },
+    };
+  },
+  sweep: () => keyedSweeper(SHOPIFY_SPEC),
 };
 
 /**

@@ -93,6 +93,12 @@ export interface KeyedConnectorSpec {
   readonly provider: string;
   /** Serve one call in this process. A call it refuses throws; a call that ran answers the contract. */
   serve(request: ConnectorScriptCallRequest, io: KeyedCallIo): Promise<ConnectorCallResponse>;
+  /**
+   * How a sweep's own record is written back onto its binding row: a plain put of the row as the sweep
+   * read it (`put`, WooCommerce), or only if the row still holds what the sweep read (`swap`, Shopify),
+   * so a scope unbound or re-bound while the pass ran keeps what was written meanwhile.
+   */
+  readonly syncWrite?: 'put' | 'swap';
   /** The write requests this connector dispatches, and the connection each names. */
   readonly dispatch?: {
     readonly events: readonly string[];
@@ -230,7 +236,8 @@ export function recordingFetch(admin: HostAdmin, provider: string, connectionId:
  * #3377, so no row moves:
  *
  * - {@link KEYED_SYNC_STATE} is the binding row's `lastSync`. A write puts the row as the sweep read it
- *   with the new record.
+ *   with the new record (`put`), or swaps it in only while the row still holds what was read (`swap`);
+ *   a swap that finds the row changed writes nothing, and the change made meanwhile wins.
  * - Any other key is `<namespace>:<key>`, kept at `<provider>:<namespace>:<scopeId>:<key>` — WooCommerce's
  *   delivered ids, `woocommerce:seen:<scopeId>:products:3`. A list names a namespace too. The `binding`
  *   namespace is the platform's, and refused.
@@ -242,6 +249,7 @@ export function keyedScopeState(
   provider: string,
   connectionId: ConnectionId,
   binding: KeyedBinding,
+  mode: 'put' | 'swap' = 'put',
 ): ConnectionContext['state'] {
   const scoped = (key: string): { base: string; raw: string } => {
     const at = key.indexOf(':');
@@ -264,7 +272,9 @@ export function keyedScopeState(
       }
       const { lastSync: _, ...rest } = row;
       const next: KeyedBinding = value === null ? rest : { ...rest, lastSync: value };
-      await admin.putConnectorState(connectionId, bindingKey(provider, binding.scopeId), next);
+      const at = bindingKey(provider, binding.scopeId);
+      if (mode === 'put') await admin.putConnectorState(connectionId, at, next);
+      else if (!(await admin.swapConnectorState(connectionId, at, row, next))) return;
       row = next;
     },
     list: async (prefix = '') => {
@@ -360,7 +370,7 @@ export function keyedSweeper(spec: KeyedConnectorSpec): ConnectorSweeper {
           {
             fetch: recordingFetch(host.admin, spec.provider, connectionId, opts.fetch),
             scope: (id, scope) => host.getConnectorScope(connectionIdSchema.parse(id), scopeIdSchema.parse(scope)),
-            state: keyedScopeState(host.admin, spec.provider, connectionId, binding),
+            state: keyedScopeState(host.admin, spec.provider, connectionId, binding, spec.syncWrite),
             rethrow: true,
           },
         );

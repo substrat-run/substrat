@@ -7,20 +7,16 @@ import {
   connectionId as connectionIdSchema,
   currencyCode,
   instant,
-  scopeId as scopeIdSchema,
-  tenantId as tenantIdSchema,
   type ConnectionActivity,
   type ConnectionBindingHealth,
   type ConnectionCredential,
   type ConnectionProbe,
-  type ConnectionId,
   type CurrencyCode,
   type Instant,
-  type OpenConnection,
   type z,
 } from '@substrat-run/contracts';
-import type { ConnectorConnection, FetchLike, HostAdmin, InvokeOptions, ScopeHost, ScopeStub } from '@substrat-run/kernel';
-import { deadlineFetch, landingRefusalSaid, settleConnectionUse } from '@substrat-run/kernel';
+import type { ConnectionContext, ConnectorConnection, FetchLike, ScopedConnectionContext } from '@substrat-run/kernel';
+import { ConnectorRefusal, deadlineFetch, landingRefusalSaid } from '@substrat-run/kernel';
 import {
   ShopifyApi,
   ShopifyApiError,
@@ -65,6 +61,7 @@ export { shopDomain, ShopDomainError } from './shop-domain.js';
 export { SEEN_BUCKETS } from './seen.js';
 export { SHOPIFY_MAX_SKIPPED, SHOPIFY_ROW_ATTEMPTS, SHOPIFY_SKIPPED_RETRIES, ShopifyRowStall, type ShopifyRowFailure } from './failures.js';
 export { ShopifyMock, type ShopifyMockOptions, type MockOrder, type MockProduct } from './mock.js';
+export { runShopifyCall, shopifyCallOptionsOf, type ShopifyCallDeps } from './call.js';
 
 /**
  * The Shopify connector — a shop's products and orders, landed in a scope in the provider-neutral
@@ -85,7 +82,7 @@ export { ShopifyMock, type ShopifyMockOptions, type MockOrder, type MockProduct 
  * ## Poll-only, read-only
  *
  * As WooCommerce: nothing inside a scope asks for an order, so no dispatch, and
- * {@link sweepShopify} is the whole trigger surface. Every query is a read; the app needs
+ * {@link sweepShopifyScope} is the whole trigger surface. Every query is a read; the app needs
  * `read_products` and `read_orders`, and is refused at connect time without them.
  *
  * ## The sync is a keyset walk over `updated_at`
@@ -123,9 +120,17 @@ export { ShopifyMock, type ShopifyMockOptions, type MockOrder, type MockProduct 
  * without it an order turns invisible at 60 days old, which `nodes` cannot tell from a delete, and
  * reporting it would tell a vertical that a real order was deleted.
  *
+ * ## Handed one connection per call (D-73, #3377)
+ *
+ * As WooCommerce's: the control plane calls the connector over the one call contract
+ * ({@link runShopifyCall}), in its own process, handed one opened connection per call, the
+ * connection's state for the one scope a sweep is for (`ctx.state`) and a door that lands through
+ * that scope's binding as the connection (`ctx.land`). Which connection a binding opens and the
+ * bindings themselves are the platform's.
+ *
  * ## Where the data lands, one record never holds the walk, a connection is one shop
  *
- * All as WooCommerce's: {@link bindShopifyScope} names the scope, the operation and its permission
+ * All as WooCommerce's: the platform's binding names the scope, the operation and its permission
  * and refuses a binding whose connection lacks it; a record that cannot land is waited at for
  * {@link SHOPIFY_ROW_ATTEMPTS} passes then skipped, and retried on the reconcile cadence; a
  * connection is keyed on the shop its probe names (`<handle>.myshopify.com`), and a scope may own
@@ -150,8 +155,8 @@ export const SHOPIFY_PAGES_PER_SYNC = 40;
 /** Changes younger than this are left for the next pass, for Shopify's search index to catch up. */
 export const SHOPIFY_SETTLE_MS = 2 * 60 * 1000;
 
-const BINDING_PREFIX = 'shopify:binding:';
-const bindingKey = (scope: string): string => `${BINDING_PREFIX}${scope}`;
+/** The provider slug: what its connections and bindings are keyed by. */
+export const SHOPIFY_PROVIDER = 'shopify';
 
 /**
  * Where a resource's walk stands: the last change landed, the ids landed at that second, and — when
@@ -163,6 +168,11 @@ export interface ShopifyCursor {
   resume?: { from: string | null; after: string };
 }
 
+/**
+ * A binding as the platform keeps it, at `shopify:binding:<scopeId>` in the connection's state, with
+ * {@link ShopifySync}, the sweep's own cursor and health, which the sweep reads and writes as
+ * `ctx.state`'s `sync` key.
+ */
 export interface ShopifyBinding {
   scopeId: string;
   tenantId: string;
@@ -176,21 +186,30 @@ export interface ShopifyBinding {
   /** The scope that OWNS this connection (#3201), for a scope's own connection. */
   ownerScopeId?: string | null;
   boundAt: string;
-  lastSync?: {
-    syncedAt: string;
-    products: ShopifyCursor;
-    orders: ShopifyCursor;
-    /** False when a pass stopped at its page budget with changes still to read. */
-    caughtUp: boolean;
-    landed: { products: number; orders: number; removed: number };
-    /** When the delivered ids were last reconciled in full; absent until the first time. */
-    reconciledAt?: string;
-    /** False when the app lacks `read_all_orders`, so deleted orders are not reported. */
-    ordersReconciled?: boolean;
-    stalled?: ShopifyRowFailure[];
-    skipped?: ShopifyRowFailure[];
-  };
+  lastSync?: ShopifySync;
 }
+
+/** Where one binding's sweep stands: its cursors, what its last pass landed, and the records it waits at or moved past. */
+export interface ShopifySync {
+  syncedAt: string;
+  products: ShopifyCursor;
+  orders: ShopifyCursor;
+  /** False when a pass stopped at its page budget with changes still to read. */
+  caughtUp: boolean;
+  landed: { products: number; orders: number; removed: number };
+  /** When the delivered ids were last reconciled in full; absent until the first time. */
+  reconciledAt?: string;
+  /** False when the app lacks `read_all_orders`, so deleted orders are not reported. */
+  ordersReconciled?: boolean;
+  stalled?: ShopifyRowFailure[];
+  skipped?: ShopifyRowFailure[];
+}
+
+/** The `ctx.state` key a scoped sweep keeps {@link ShopifySync} under; the platform keeps it on the binding. */
+export const SHOPIFY_SYNC_STATE = 'sync';
+
+/** What a call is configured with, beside the `fetch` the platform hands it. */
+export type ShopifyCallOptions = Omit<ShopifyConnectorOptions, 'fetch'>;
 
 export interface ShopifyConnectorOptions {
   fetch: FetchLike;
@@ -203,58 +222,6 @@ export interface ShopifyConnectorOptions {
   reconcileEveryMs?: number;
   /** How young a change is left for the next pass; {@link SHOPIFY_SETTLE_MS} by default. */
   settleMs?: number;
-}
-
-/** Declare that a connection syncs one scope. Refuses a binding whose grant is missing. */
-export async function bindShopifyScope(
-  host: ScopeHost,
-  input: {
-    connectionId: ConnectionId;
-    tenantId: string;
-    scopeId: string;
-    vertical: string;
-    operation: string;
-    permission: string;
-    externalAccountRef?: string | null;
-    ownerScopeId?: string | null;
-    /** Internal automatic-pass path: the declaration was checked and its grant follows this write. */
-    grantPreflighted?: boolean;
-    now?: () => number;
-  },
-): Promise<ShopifyBinding> {
-  const tenant = tenantIdSchema.parse(input.tenantId);
-  const scope = scopeIdSchema.parse(input.scopeId);
-  if (input.ownerScopeId && input.ownerScopeId !== input.scopeId) {
-    throw new Error(`connection ${input.connectionId} is scope ${input.ownerScopeId}'s own, and lands in that scope alone, not ${input.scopeId}`);
-  }
-  const granted = input.grantPreflighted ? [] : await host.connectionGrantsInScope(tenant, scope);
-  const held =
-    input.grantPreflighted ||
-    granted.some((g: { connectionId: string; permission: string }) => g.connectionId === input.connectionId && g.permission === input.permission);
-  if (!held) {
-    throw new Error(
-      `connection ${input.connectionId} does not hold '${input.permission}' on scope ${input.scopeId} — ` +
-        `a sweep would read the shop and then fail to land it. Grant it first (grantToConnection), then bind.`,
-    );
-  }
-  const binding: ShopifyBinding = {
-    scopeId: input.scopeId,
-    tenantId: input.tenantId,
-    vertical: input.vertical,
-    operation: input.operation,
-    permission: input.permission,
-    ...(input.externalAccountRef ? { externalAccountRef: input.externalAccountRef } : {}),
-    ...(input.ownerScopeId ? { ownerScopeId: input.ownerScopeId } : {}),
-    boundAt: new Date(input.now?.() ?? Date.now()).toISOString(),
-  };
-  await host.admin.putConnectorState(input.connectionId, bindingKey(input.scopeId), binding);
-  return binding;
-}
-
-/** Every scope this connection syncs into. Tombstones are left out. */
-export async function listShopifyBindings(host: ScopeHost, connectionId: ConnectionId): Promise<ShopifyBinding[]> {
-  const rows = await host.admin.listConnectorState(connectionId, BINDING_PREFIX);
-  return rows.filter((r) => r.value !== null && typeof r.value === 'object').map((r) => r.value as ShopifyBinding);
 }
 
 const issueOf = (f: ShopifyRowFailure): z.input<typeof connectionBindingIssue> => ({
@@ -279,10 +246,6 @@ export function shopifyBindingHealth(binding: ShopifyBinding): ConnectionBinding
 }
 
 /** Stop syncing one scope (a tombstone, as for every connector-state row). */
-export async function unbindShopifyScope(host: ScopeHost, connectionId: ConnectionId, scopeId: string): Promise<void> {
-  await host.admin.putConnectorState(connectionId, bindingKey(scopeId), null);
-}
-
 export interface ShopifySyncResult {
   scopeId: string;
   /** False when nothing had changed at the shop since the last sync — nothing was landed. */
@@ -464,25 +427,20 @@ function shopCurrency(value: string): CurrencyCode {
 
 /**
  * Sync ONE bound scope: read what changed at the shop since the cursor, land each product and
- * order through the binding's operation as the connection itself, and move the cursor.
+ * order through the binding's operation as the connection itself (`ctx.land`), and move the cursor,
+ * kept in `ctx.state` under {@link SHOPIFY_SYNC_STATE}.
  *
- * `binding` must be the value as stored (what {@link listShopifyBindings} answers): the pass writes
- * its progress back only over that exact value, so an unbind or a re-bind made meanwhile wins.
+ * The platform has already chosen the connection (the shop the binding records, a scope's own),
+ * refused a binding of a scope's own connection to another scope, and writes the cursor back only
+ * over the binding as the pass started from it, so an unbind or a re-bind made meanwhile wins.
  */
-export async function syncShopifyScope(
-  host: ScopeHost,
-  connectionId: ConnectionId,
-  binding: ShopifyBinding,
-  options: ShopifyConnectorOptions,
-): Promise<ShopifySyncResult> {
-  if (binding.ownerScopeId && binding.ownerScopeId !== binding.scopeId) {
-    throw new Error(`connection ${connectionId} is scope ${binding.ownerScopeId}'s own, and is bound to ${binding.scopeId}; nothing was read`);
-  }
-  const conn = await openShopifyConnection(host.admin, options.fetch, binding.tenantId, binding.vertical, options.timeoutMs ?? 30_000, {
-    account: binding.externalAccountRef,
-    owner: binding.ownerScopeId,
-    expected: connectionId,
-  });
+export async function syncShopifyScope(ctx: ScopedConnectionContext, options: ShopifyCallOptions): Promise<ShopifySyncResult> {
+  const connectionId = ctx.connection.id;
+  const { scopeId } = ctx.scope;
+  if (ctx.scope.operation === null) throw new ConnectorRefusal(`shopify: scope ${scopeId} has no binding, so there is nothing to sync into`);
+  const operation: string = ctx.scope.operation;
+  const conn = connectionOf(ctx, options.timeoutMs ?? 30_000);
+  const lastSync = ((await ctx.state.get(SHOPIFY_SYNC_STATE)) ?? undefined) as ShopifySync | undefined;
   const now = (): number => options.now?.() ?? Date.now();
   const api = new ShopifyApi(conn, { sleep: options.sleep, now });
   const pages = options.pagesPerSync ?? SHOPIFY_PAGES_PER_SYNC;
@@ -494,22 +452,22 @@ export async function syncShopifyScope(
   const scopes = scopesOf(info);
   const customers = scopes.has('read_customers');
   const allOrders = scopes.has('read_all_orders');
-  const scope = landingScope(await host.getConnectorScope(connectionId, scopeIdSchema.parse(binding.scopeId)));
+  const land = landingOf(ctx, operation);
 
   const start: ShopifyCursor = { at: null, landedAt: [] };
-  const products: Walk = { cursor: binding.lastSync?.products ?? start, landed: 0, caughtUp: false };
+  const products: Walk = { cursor: lastSync?.products ?? start, landed: 0, caughtUp: false };
   // An app newly given read_all_orders sees orders its walk has already passed: older than 60 days,
   // and unchanged since, so no "changed since" read would ever meet them. The order walk starts over
   // once, re-landing the recent ones as upserts, which delivery already allows.
-  const backfill = binding.lastSync?.ordersReconciled === false && allOrders;
-  const orders: Walk = { cursor: (backfill ? undefined : binding.lastSync?.orders) ?? start, landed: 0, caughtUp: false };
-  const seenProducts = new SeenIds(host.admin, connectionId, binding.scopeId, 'products');
-  const seenOrders = new SeenIds(host.admin, connectionId, binding.scopeId, 'orders');
-  const lastReconciled = binding.lastSync?.reconciledAt;
+  const backfill = lastSync?.ordersReconciled === false && allOrders;
+  const orders: Walk = { cursor: (backfill ? undefined : lastSync?.orders) ?? start, landed: 0, caughtUp: false };
+  const seenProducts = new SeenIds(ctx.state, 'products');
+  const seenOrders = new SeenIds(ctx.state, 'orders');
+  const lastReconciled = lastSync?.reconciledAt;
   const reconcileDue = lastReconciled === undefined || now() - Date.parse(lastReconciled) >= (options.reconcileEveryMs ?? SHOPIFY_RECONCILE_EVERY_MS);
   let reconciledAt = lastReconciled;
   let removed = 0;
-  const failures = new RowFailures(binding.lastSync, () => new Date(now()).toISOString());
+  const failures = new RowFailures(lastSync, () => new Date(now()).toISOString());
   const save = async (): Promise<void> => {
     // The ids first: a pass that dies between the two writes lands its rows again, which is safe.
     await seenProducts.flush();
@@ -517,44 +475,41 @@ export async function syncShopifyScope(
     const caughtUp = products.caughtUp && orders.caughtUp;
     const same = (a: ShopifyCursor | undefined, b: ShopifyCursor): boolean => JSON.stringify(a) === JSON.stringify(b);
     const moved =
-      !same(binding.lastSync?.products, products.cursor) ||
-      !same(binding.lastSync?.orders, orders.cursor) ||
+      !same(lastSync?.products, products.cursor) ||
+      !same(lastSync?.orders, orders.cursor) ||
       reconciledAt !== lastReconciled ||
-      binding.lastSync?.ordersReconciled !== allOrders ||
+      lastSync?.ordersReconciled !== allOrders ||
       removed > 0 ||
       failures.changed;
     // An idle pass writes nothing: most passes find a shop nobody has touched.
-    if (!moved && binding.lastSync?.caughtUp === caughtUp) return;
-    const synced: ShopifyBinding = {
-      ...binding,
-      lastSync: {
-        syncedAt: new Date(now()).toISOString(),
-        products: products.cursor,
-        orders: orders.cursor,
-        caughtUp,
-        landed: { products: products.landed, orders: orders.landed, removed },
-        ...(reconciledAt === undefined ? {} : { reconciledAt }),
-        ordersReconciled: allOrders,
-        ...(failures.stalledRows.length === 0 ? {} : { stalled: failures.stalledRows }),
-        ...(failures.skipped.length === 0 ? {} : { skipped: failures.skipped }),
-      },
+    if (!moved && lastSync?.caughtUp === caughtUp) return;
+    const synced: ShopifySync = {
+      syncedAt: new Date(now()).toISOString(),
+      products: products.cursor,
+      orders: orders.cursor,
+      caughtUp,
+      landed: { products: products.landed, orders: orders.landed, removed },
+      ...(reconciledAt === undefined ? {} : { reconciledAt }),
+      ordersReconciled: allOrders,
+      ...(failures.stalledRows.length === 0 ? {} : { stalled: failures.stalledRows }),
+      ...(failures.skipped.length === 0 ? {} : { skipped: failures.skipped }),
     };
-    // Only over the binding this pass started from: a scope unbound while the pass ran keeps its
-    // tombstone, rather than being bound again by the pass's write.
-    await host.admin.swapConnectorState(connectionId, bindingKey(binding.scopeId), binding, synced);
+    // The platform writes it only over the binding this pass started from: a scope unbound while
+    // the pass ran keeps its tombstone, rather than being bound again by the pass's write.
+    await ctx.state.put(SHOPIFY_SYNC_STATE, synced);
   };
 
   const landProduct = async (row: ShopifyProduct): Promise<boolean> => {
     const more = row.variants.pageInfo.hasNextPage && row.variants.pageInfo.endCursor !== null ? await api.moreVariants(row.id, row.variants.pageInfo.endCursor) : [];
     const change = productChange(connectionId, currency, row, [...row.variants.nodes, ...more]);
-    await scope.invoke(binding.operation, change);
+    await land(change);
     await seenProducts.live(Number(change.productId));
     return true;
   };
   const landOrder = async (row: ShopifyOrder): Promise<boolean> => {
     const more = row.lineItems.pageInfo.hasNextPage && row.lineItems.pageInfo.endCursor !== null ? await api.moreLineItems(row.id, row.lineItems.pageInfo.endCursor) : [];
     const change = orderChange(connectionId, row, [...row.lineItems.nodes, ...more]);
-    await scope.invoke(binding.operation, change);
+    await land(change);
     await seenOrders.live(Number(change.orderId));
     return true;
   };
@@ -578,7 +533,7 @@ export async function syncShopifyScope(
         failures.landed(resource, skipped.id);
       } catch (err) {
         if (verdictOf(err) === 'pass') throw err;
-        failures.retryFailed(skipped, modifiedAt, err, binding.operation);
+        failures.retryFailed(skipped, modifiedAt, err, operation);
       }
     }
   }
@@ -598,14 +553,14 @@ export async function syncShopifyScope(
       }
     }
   };
-  await step(() => walkChanged(api, 'products', parseProduct, landProduct, failures, binding.operation, products, pages, until, customers));
-  await step(() => walkChanged(api, 'orders', parseOrder, landOrder, failures, binding.operation, orders, pages, until, customers));
+  await step(() => walkChanged(api, 'products', parseProduct, landProduct, failures, operation, products, pages, until, customers));
+  await step(() => walkChanged(api, 'orders', parseOrder, landOrder, failures, operation, orders, pages, until, customers));
   if (reconcileDue) {
     await step(async () => {
       const startedAt = new Date(now()).toISOString();
       const report = (resource: ShopifyResource) => async (id: number) => {
         const key = resource === 'products' ? { record: 'product', productId: String(id) } : { record: 'order', orderId: String(id) };
-        await scope.invoke(binding.operation, commerceChange.parse({ ...key, change: 'removed', connectionId, removal: 'deleted', observedAt: new Date(now()).toISOString() }));
+        await land(commerceChange.parse({ ...key, change: 'removed', connectionId, removal: 'deleted', observedAt: new Date(now()).toISOString() }));
       };
       const results = [await reconcile(api, seenProducts, report('products'))];
       // Without read_all_orders an old order is invisible, which no answer tells from a delete.
@@ -630,7 +585,7 @@ export async function syncShopifyScope(
   failure ??= removalFailure;
   if (failure !== undefined) throw failure;
   return {
-    scopeId: binding.scopeId,
+    scopeId,
     changed: products.landed + orders.landed + removed > 0,
     products: products.landed,
     orders: orders.landed,
@@ -651,51 +606,58 @@ export class ShopifyLandingRefusal extends Error {
   }
 }
 
-function landingScope(scope: ScopeStub): ScopeStub {
-  return {
-    tenantId: scope.tenantId,
-    scopeId: scope.scopeId,
-    ...(scope.subjectKind ? { subjectKind: scope.subjectKind } : {}),
-    invoke: async <O, I>(operation: string, input?: I, options?: InvokeOptions): Promise<O> => {
-      try {
-        return await scope.invoke<O, I>(operation, input, options);
-      } catch (err) {
-        const said = landingRefusalSaid(operation, err);
-        throw said === undefined ? err : new ShopifyLandingRefusal(said, err);
-      }
-    },
+/** `ctx.land`, rethrowing an app's own refusal as a {@link ShopifyLandingRefusal}. */
+function landingOf(ctx: ScopedConnectionContext, operation: string): (input: unknown) => Promise<void> {
+  return async (input) => {
+    try {
+      await ctx.land(input);
+    } catch (err) {
+      const said = landingRefusalSaid(operation, err);
+      throw said === undefined ? err : new ShopifyLandingRefusal(said, err);
+    }
   };
 }
 
-export interface ShopifySweepResult {
-  found: number;
-  synced: ShopifySyncResult[];
-  unchanged: number;
-  /** `error` is staff's; `said`, when present, is what the binding's tenant may read about it. */
-  failed: { scopeId: string; error: string; said?: string }[];
+/** The opened connection as the API client takes one: the call's credential, behind a deadline. */
+function connectionOf(ctx: Pick<ConnectionContext, 'connection' | 'secret' | 'fetch'>, timeoutMs: number): ConnectorConnection {
+  return {
+    id: ctx.connection.id,
+    tenantId: ctx.connection.tenantId,
+    vertical: ctx.connection.vertical,
+    provider: SHOPIFY_PROVIDER,
+    secret: { ...ctx.secret },
+    expiresAt: ctx.connection.expiresAt,
+    fetch: deadlineFetch(ctx.fetch, timeoutMs),
+  };
 }
 
-/** Poll the shop for every scope this connection is bound to — the sweeper a deployment schedules. */
-export async function sweepShopify(host: ScopeHost, connectionId: ConnectionId, options: ShopifyConnectorOptions): Promise<ShopifySweepResult> {
-  const rows = await host.admin.listConnectorState(connectionId, BINDING_PREFIX);
-  const result: ShopifySweepResult = { found: 0, synced: [], unchanged: 0, failed: [] };
-  for (const { value } of rows) {
-    if (value === null || typeof value !== 'object') continue;
-    const binding = value as ShopifyBinding;
-    result.found += 1;
-    try {
-      const r = await syncShopifyScope(host, connectionId, binding, options);
-      if (r.changed) result.synced.push(r);
-      else result.unchanged += 1;
-    } catch (err) {
-      result.failed.push({
-        scopeId: binding.scopeId,
-        error: err instanceof Error ? err.message : String(err),
-        ...(err instanceof ShopifyRowStall ? { said: err.said() } : err instanceof ShopifyLandingRefusal ? { said: err.said } : {}),
-      });
-    }
+/** What a sweep call answers for one scope: {@link ShopifySyncResult}, or why it did not finish. */
+export type ShopifySweepOutcome =
+  | ({ ok: true } & ShopifySyncResult)
+  | {
+      ok: false;
+      scopeId: string;
+      /** Staff's: it may carry the shop's answer. */
+      error: string;
+      /** What the binding's tenant may read about it, in the connector's own words, when it has any. */
+      said?: string;
+    };
+
+/**
+ * One scope's sweep, as the `sweep` role answers it. A sync that stopped is an answer, not a failed
+ * call: what did land is kept in `ctx.state`, and the next pass resumes after it.
+ */
+export async function sweepShopifyScope(ctx: ScopedConnectionContext, options: ShopifyCallOptions): Promise<ShopifySweepOutcome> {
+  try {
+    return { ok: true, ...(await syncShopifyScope(ctx, options)) };
+  } catch (err) {
+    return {
+      ok: false,
+      scopeId: ctx.scope.scopeId,
+      error: err instanceof Error ? err.message : String(err),
+      ...(err instanceof ShopifyRowStall ? { said: err.said() } : err instanceof ShopifyLandingRefusal ? { said: err.said } : {}),
+    };
   }
-  return result;
 }
 
 /**
@@ -729,21 +691,19 @@ function candidateConnection(secret: ShopifySecret, options: ShopifyConnectorOpt
   };
 }
 
-/** Probe the credential a live connection already holds. Verifying is itself a use. */
-export async function probeShopifyConnection(host: ScopeHost, connection: ShopifyConnectionRef, options: ShopifyConnectorOptions): Promise<ConnectionProbe> {
-  const conn = await openShopifyConnection(host.admin, options.fetch, connection.tenantId, connection.vertical, options.timeoutMs ?? 15_000, {
-    account: connection.externalAccountRef,
-    owner: connection.ownerScopeId,
-    expected: connection.id,
-  });
-  return probeWith(conn, options);
+/**
+ * Probe the credential a live connection already holds, as the platform opened it. Verifying is
+ * itself a use: the platform records each call made through `ctx.fetch`.
+ */
+export async function probeShopifyConnection(ctx: Pick<ConnectionContext, 'connection' | 'secret' | 'fetch'>, options: ShopifyCallOptions = {}): Promise<ConnectionProbe> {
+  return probeWith(connectionOf(ctx, options.timeoutMs ?? 15_000), options);
 }
 
 const failed = (refused: boolean, error: string): ConnectionProbe => ({ ok: false, refused, accountRef: null, accountLabel: null, facts: [], error: error.slice(0, 600) });
 
 const clip = (s: string, n = 200): string => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
 
-async function probeWith(conn: ConnectorConnection, options: ShopifyConnectorOptions): Promise<ConnectionProbe> {
+async function probeWith(conn: ConnectorConnection, options: ShopifyCallOptions): Promise<ConnectionProbe> {
   // A probe answers a person waiting on a form: a throttle is "busy, try again", not a wait.
   const api = new ShopifyApi(conn, { sleep: options.sleep, maxRateLimitRetries: 0, ...(options.now ? { now: options.now } : {}) });
   try {
@@ -804,7 +764,7 @@ function safeShop(api: ShopifyApi): string {
 const recordName = (f: ShopifyRowFailure): string => `${f.resource === 'products' ? 'product' : 'order'} ${f.id}`;
 const ACTIVITY_SKIPPED_NAMED = 10;
 
-function bindingStatus(s: ShopifyBinding['lastSync']): string {
+function bindingStatus(s: ShopifySync | undefined): string {
   if (!s) return 'bound — not yet synced';
   const stalled = s.stalled ?? [];
   if (stalled.length > 0) return `stalled at ${stalled.map(recordName).join(' and ')}`;
@@ -813,38 +773,38 @@ function bindingStatus(s: ShopifyBinding['lastSync']): string {
   return skipped === 0 ? base : `${base} — ${skipped} skipped`;
 }
 
-/** What this connection has been doing, for a console — one entry per bound scope, from the ledger. */
-export async function shopifyConnectionActivity(host: ScopeHost, connectionId: ConnectionId): Promise<ConnectionActivity> {
-  const rows = await host.admin.listConnectorState(connectionId, BINDING_PREFIX);
-  const entries = rows
-    .filter(({ value }) => value !== null && typeof value === 'object')
-    .map(({ key, value }) => {
-      const b = value as ShopifyBinding;
-      const s = b.lastSync;
-      const skipped = s?.skipped ?? [];
-      return {
-        key,
-        title: `${b.vertical} — ${b.scopeId}`,
-        reference: null,
-        status: bindingStatus(s),
-        at: instant.parse(s?.syncedAt ?? b.boundAt),
-        facts: [
-          { label: 'Lands through', value: b.operation },
-          { label: 'Permission', value: b.permission },
-          ...(s
-            ? [
-                { label: 'Products changed up to', value: s.products.at ?? '—' },
-                { label: 'Orders changed up to', value: s.orders.at ?? '—' },
-                { label: 'Last pass landed', value: `${s.landed.products} products, ${s.landed.orders} orders, ${s.landed.removed} removals` },
-                { label: 'Deletes reconciled', value: `${s.reconciledAt ?? '—'}${s.ordersReconciled === false ? ' (products only: no read_all_orders)' : ''}` },
-                ...(s.stalled ?? []).map((f) => ({ label: `Waiting at ${recordName(f)}`, value: `${f.error} — failed ${f.attempts} of ${SHOPIFY_ROW_ATTEMPTS} passes since ${f.firstFailedAt}` })),
-                ...skipped.slice(0, ACTIVITY_SKIPPED_NAMED).map((f) => ({ label: `Skipped ${recordName(f)}`, value: `${f.error} — last tried ${f.failedAt}` })),
-                ...(skipped.length > ACTIVITY_SKIPPED_NAMED ? [{ label: 'Skipped, not named', value: `${skipped.length - ACTIVITY_SKIPPED_NAMED} more` }] : []),
-              ]
-            : []),
-        ].map((f) => ({ label: f.label.slice(0, 80), value: f.value.slice(0, 400) })),
-      };
-    });
+/**
+ * What this connection has been doing, for a console — one entry per bound scope, from the ledger:
+ * the bindings the platform holds for it, each with its sweep's {@link ShopifySync}.
+ */
+export function shopifyConnectionActivity(bindings: readonly ShopifyBinding[]): ConnectionActivity {
+  const entries = bindings.map((b) => {
+    const key = `${SHOPIFY_PROVIDER}:binding:${b.scopeId}`;
+    const s = b.lastSync;
+    const skipped = s?.skipped ?? [];
+    return {
+      key,
+      title: `${b.vertical} — ${b.scopeId}`,
+      reference: null,
+      status: bindingStatus(s),
+      at: instant.parse(s?.syncedAt ?? b.boundAt),
+      facts: [
+        { label: 'Lands through', value: b.operation },
+        { label: 'Permission', value: b.permission },
+        ...(s
+          ? [
+              { label: 'Products changed up to', value: s.products.at ?? '—' },
+              { label: 'Orders changed up to', value: s.orders.at ?? '—' },
+              { label: 'Last pass landed', value: `${s.landed.products} products, ${s.landed.orders} orders, ${s.landed.removed} removals` },
+              { label: 'Deletes reconciled', value: `${s.reconciledAt ?? '—'}${s.ordersReconciled === false ? ' (products only: no read_all_orders)' : ''}` },
+              ...(s.stalled ?? []).map((f) => ({ label: `Waiting at ${recordName(f)}`, value: `${f.error} — failed ${f.attempts} of ${SHOPIFY_ROW_ATTEMPTS} passes since ${f.firstFailedAt}` })),
+              ...skipped.slice(0, ACTIVITY_SKIPPED_NAMED).map((f) => ({ label: `Skipped ${recordName(f)}`, value: `${f.error} — last tried ${f.failedAt}` })),
+              ...(skipped.length > ACTIVITY_SKIPPED_NAMED ? [{ label: 'Skipped, not named', value: `${skipped.length - ACTIVITY_SKIPPED_NAMED} more` }] : []),
+            ]
+          : []),
+      ].map((f) => ({ label: f.label.slice(0, 80), value: f.value.slice(0, 400) })),
+    };
+  });
   return connectionActivity.parse({ source: 'ledger', entries, live: false });
 }
 
@@ -896,13 +856,8 @@ export class ShopifyKeyRefusal extends Error {
 }
 
 /** The stored credential, reduced: the shop and client ID in full, the secret masked. */
-export async function shopifyCredentialSummary(host: ScopeHost, connection: ShopifyConnectionRef): Promise<ConnectionCredential> {
-  const open = await openShopifyCredential(host.admin, connection.tenantId, connection.vertical, {
-    account: connection.externalAccountRef,
-    owner: connection.ownerScopeId,
-    expected: connection.id,
-  });
-  const secret = shopifySecret.parse(open.secret);
+export function shopifyCredentialSummary(stored: Readonly<Record<string, unknown>>): ConnectionCredential {
+  const secret = shopifySecret.parse(stored);
   return {
     fields: [
       { key: 'shop', label: 'Shop', value: clip(secret.shop), masked: false },
@@ -913,51 +868,3 @@ export async function shopifyCredentialSummary(host: ScopeHost, connection: Shop
 }
 
 const maskSecret = (value: string): string => (value.length < 8 ? '••••••••' : `••••••••${value.slice(-4)}`);
-
-/** A Shopify connection as a caller knows it. */
-export interface ShopifyConnectionRef {
-  id?: ConnectionId;
-  tenantId: string;
-  vertical: string;
-  externalAccountRef?: string | null;
-  ownerScopeId?: string | null;
-}
-
-type Select = { account?: string | null; owner?: string | null; expected?: ConnectionId };
-
-/** Open one Shopify connection's credential, by shop and owner, refusing any but the one expected (as WooCommerce's). */
-async function openShopifyCredential(admin: HostAdmin, tenant: string, vertical: string, select: Select): Promise<OpenConnection> {
-  const t = tenantIdSchema.parse(tenant);
-  const owner = select.owner ? scopeIdSchema.parse(select.owner) : undefined;
-  const open =
-    (select.account ? await admin.openConnection(t, vertical, 'shopify', select.account, owner) : undefined) ??
-    (await admin.openConnection(t, vertical, 'shopify', undefined, owner));
-  if (!open) throw new Error(`no live 'shopify' connection for tenant ${tenant} / vertical '${vertical}'`);
-  if (select.expected !== undefined && open.id !== select.expected) {
-    throw new Error(
-      `binding names connection ${select.expected}, but the live 'shopify' connection for tenant ${tenant} / ` +
-        `vertical '${vertical}' is ${open.id}. Re-bind the scope against ${open.id}.`,
-    );
-  }
-  return open;
-}
-
-/** {@link openShopifyCredential}, with health recorded on every call it makes. */
-async function openShopifyConnection(admin: HostAdmin, fetchImpl: FetchLike, tenant: string, vertical: string, timeoutMs: number, select: Select = {}): Promise<ConnectorConnection> {
-  const open = await openShopifyCredential(admin, tenant, vertical, select);
-  const bounded = deadlineFetch(fetchImpl, timeoutMs);
-  return {
-    ...open,
-    fetch: async (input, init) => {
-      const started = Date.now();
-      try {
-        const res = await bounded(input, init);
-        await admin.recordConnectionUse(open.id, settleConnectionUse('shopify', Date.now() - started, { response: res }));
-        return res;
-      } catch (err) {
-        await admin.recordConnectionUse(open.id, settleConnectionUse('shopify', Date.now() - started, { error: err }));
-        throw err;
-      }
-    },
-  };
-}
