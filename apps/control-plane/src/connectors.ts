@@ -91,19 +91,23 @@ import {
   type ShopifyBinding,
 } from '@substrat-run/connector-shopify';
 import {
+  MAIL_VERIFIED_PREFIX,
   MICROSOFT365_CONNECTION_GRANTS,
+  MICROSOFT365_FILES_EVENT,
+  MICROSOFT365_PROVIDER,
   Microsoft365CertificateRefusal,
+  SYNC_TIMEOUT_MS,
   bindMicrosoft365Scope,
   listMicrosoft365Bindings,
   unbindMicrosoft365Scope,
-  microsoft365FilesConnector,
   sweepMicrosoft365Files,
+  microsoft365CallConfig,
   microsoft365Certificate,
   microsoft365CredentialSummary,
-  microsoft365MailSender,
+  microsoft365FilesRequestOf,
+  microsoft365Mail,
   prepareMicrosoft365,
-  probeMicrosoft365Connection,
-  probeMicrosoft365Secret,
+  runMicrosoft365Call,
 } from '@substrat-run/connector-microsoft365';
 import {
   BOLAGSVERKET_CONNECTION_GRANTS,
@@ -980,24 +984,59 @@ const BOLAGSVERKET: ConnectorRegistration = {
  * when bound. Writes are a dispatch of `microsoft365.channel-files-requested`; reads are the
  * sweep, following the drive's change feed and landing what is in the folder through the
  * binding's operation.
+ *
+ * Over the one call contract (D-73, #3377), in this process: the probes and the file writes are
+ * calls into `runMicrosoft365Call`. A probe carries the connection's mail-verified rows as its state;
+ * a write is handed the connection's state live and the event's attachments as streams, which no hop
+ * carries. Binding a folder, the sweep and a send are no role of the contract and are handed one
+ * opened connection or its door, built here from the host and held to the connection id, so the
+ * connector is never handed the host. Every row keeps its key and shape.
  */
+function microsoft365Spec(env: ConnectorEnv): ConnectorScriptSpec {
+  return {
+    provider: MICROSOFT365_PROVIDER,
+    // No `events`: a delivery of any other type fails as it always did, rather than passing quietly.
+    probeState: MAIL_VERIFIED_PREFIX,
+    serve: (request, io) =>
+      runMicrosoft365Call(request, {
+        fetch: io.fetch,
+        // A dispatch carries no configuration over the contract (a scoped role): the host overrides go beside it.
+        options: microsoft365CallConfig(microsoft365Options(env)),
+        ...(io.state ? { state: io.state } : {}),
+        ...(io.delivery ? { delivery: { openAttachmentStream: io.delivery.openAttachmentStream } } : {}),
+        ...(io.rethrow ? { rethrow: true } : {}),
+      }),
+    config: () => microsoft365CallConfig(microsoft365Options(env)),
+    hosts: () => [
+      new URL(env.MICROSOFT365_LOGIN_BASE ?? 'https://login.microsoftonline.com').hostname,
+      new URL(env.MICROSOFT365_GRAPH_BASE ?? 'https://graph.microsoft.com').hostname,
+    ],
+  };
+}
+
+/** The live connection a row names, opened as the connector is handed it: refused if it is not that one. */
+const openMicrosoft365 = (h: ScopeHost, row: { id: string; tenantId: string; vertical: string }, io: { fetch: FetchLike; timeoutMs?: number } = { fetch: globalFetch }) =>
+  openFirstPartyConnection(h, { tenantId: row.tenantId, vertical: row.vertical, provider: MICROSOFT365_PROVIDER, connectionId: row.id }, { timeoutMs: 15_000, ...io });
+
 const MICROSOFT365: ConnectorRegistration = {
   provider: 'microsoft365',
   grants: MICROSOFT365_CONNECTION_GRANTS,
   inspector: (env) => ({
+    ...placedProbes(env, microsoft365Spec(env)),
     bindScope: (h, row, target) => {
       if (!target.folder) throw new Error('a Microsoft 365 binding names the channel folder');
       return bindMicrosoft365Scope(
-        h,
+        { ...connectionBindingDoor(h, row.id), open: () => openMicrosoft365(h, row) },
         { ...target, folder: target.folder, connectionId: row.id },
         microsoft365Options(env),
       );
     },
-    bindings: (h, row) => listMicrosoft365Bindings(h, row.id),
-    unbindScope: (h, row, scopeId) => unbindMicrosoft365Scope(h, row.id, scopeId),
-    probe: async (h, row) => probeMicrosoft365Connection(h, row, microsoft365Options(env)),
-    credential: (h, row) => microsoft365CredentialSummary(h, row),
-    probeCandidate: async (secret) => probeMicrosoft365Secret(secret, microsoft365Options(env)),
+    bindings: (h, row) => listMicrosoft365Bindings(connectionBindingDoor(h, row.id).state),
+    unbindScope: (h, row, scopeId) => unbindMicrosoft365Scope(connectionBindingDoor(h, row.id).state, scopeId),
+    credential: async (h, row) => {
+      const conn = await openMicrosoft365(h, row);
+      return microsoft365CredentialSummary(conn.secret, conn.state);
+    },
     // #3281: an owner's own pair the connector will not store (not their key's certificate, an
     // encrypted key, …) is a 422 in the connector's words, which never quote what was given.
     prepareCandidate: async (candidate, previous) => {
@@ -1008,11 +1047,26 @@ const MICROSOFT365: ConnectorRegistration = {
         throw err;
       }
     },
-    certificate: (h, row) => microsoft365Certificate(h, row),
+    certificate: async (h, row) => microsoft365Certificate((await openMicrosoft365(h, row)).secret),
   }),
-  dispatch: (env) => microsoft365FilesConnector(microsoft365Options(env)),
-  sweep: (env) => async (h, id, o) => sweepMicrosoft365Files(h, id, { ...microsoft365Options(env), fetch: o.fetch }),
-  mail: (env) => microsoft365MailSender(microsoft365Options(env)),
+  dispatch: (env) => {
+    const placed = placedDispatch(microsoft365Spec(env), { delivery: true });
+    return async (ctx, event) => {
+      // Judged before anything is opened, as the connector always did: a refused event costs no read.
+      if (event.type === MICROSOFT365_FILES_EVENT) microsoft365FilesRequestOf(event);
+      await placed(ctx, event);
+    };
+  },
+  // Each request of a pass is bounded by SYNC_TIMEOUT_MS: a file at the size cap must download.
+  sweep: (env) => async (h, id, o) =>
+    sweepMicrosoft365Files(firstPartyConnectionDoor(h, id, MICROSOFT365_PROVIDER, { fetch: o.fetch, timeoutMs: SYNC_TIMEOUT_MS }), microsoft365Options(env)),
+  mail: (env) => {
+    const mail = microsoft365Mail(microsoft365Options(env));
+    return {
+      senders: async (h, connection) => mail.senders((await openMicrosoft365(h, connection)).secret),
+      send: async (h, connection, message) => mail.send(await openMicrosoft365(h, connection), message),
+    };
+  },
 };
 
 /**

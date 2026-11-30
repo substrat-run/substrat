@@ -2,7 +2,8 @@ import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import type { DomainEvent } from '@substrat-run/contracts';
 import { verifiedStream, type ConnectorContext, type FetchLike, type IncrementalSha256, type SizedByteStream } from '@substrat-run/kernel';
-import { UPLOAD_CHUNK_BYTES, microsoft365FilesConnector, type Microsoft365FilesRequested } from '../src/index.js';
+import { UPLOAD_CHUNK_BYTES, type Microsoft365FilesRequested } from '../src/index.js';
+import { microsoft365FilesConnector } from './on-host.js';
 import { APP_ID, DRIVE, FakeDrive, GRAPH, LOGIN } from './fake-drive.js';
 
 /**

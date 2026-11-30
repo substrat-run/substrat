@@ -2,9 +2,10 @@
  * `@substrat-run/connector-microsoft365` — a tenant's own Microsoft 365, over Microsoft Graph
  * with app-only client credentials in the tenant's own Entra directory (#2100).
  *
- * Host code, never module code. It sends mail as the tenant: it implements the kernel's
- * `MailSender`, so the platform's email relay routes a vertical's message to it when the
- * message's `from` is one of the connection's addresses (#2098). And it keeps documents in one
+ * Host code, never module code, handed one connection per call and never the host (#3377,
+ * `connection.ts`). It sends mail as the tenant: the platform's email relay routes a vertical's
+ * message to it when the message's `from` is one of the connection's addresses (#2098), through
+ * the kernel's `MailSender`, which the platform builds from {@link microsoft365Mail}. And it keeps documents in one
  * Teams channel's SharePoint folder (#2101, `files.ts`): writes requested by an event
  * (`microsoft365.channel-files-requested`, dispatched), reads by a sweep of the library's change
  * feed, landed through the vertical's own operation.
@@ -40,15 +41,14 @@ import {
   type ConnectionCredential,
   type ConnectionProbe,
 } from '@substrat-run/contracts';
-import type { FetchLike, MailSender, ScopeHost } from '@substrat-run/kernel';
+import type { ConnectionContext, FetchLike, MailSendResult, OutboundMail } from '@substrat-run/kernel';
 import {
   graph,
   loginOf,
   nowOf,
-  openMicrosoft365Connection,
-  openSecret,
+  recordedMicrosoft365,
   signedInGraph,
-  type ConnectionRef,
+  type Microsoft365Opened,
   type Microsoft365Options,
 } from './connection.js';
 import {
@@ -86,7 +86,17 @@ export type { Microsoft365Secret, AuthMethod, SignInMethod, TokenOutcome } from 
 export { Microsoft365CertificateRefusal, MAX_SUPPLIED_BYTES, MIN_RSA_BITS, readSuppliedPair } from './supplied.js';
 export { GraphError, MAX_ATTACHMENT_BYTES, SIMPLE_UPLOAD_MAX_BYTES, UPLOAD_CHUNK_BYTES, sitePath } from './graph.js';
 export type { ConflictBehavior, DriveItem } from './graph.js';
-export { MICROSOFT365_PROVIDER, type Microsoft365Options } from './connection.js';
+export {
+  MICROSOFT365_PROVIDER,
+  type Microsoft365BindDoor,
+  type Microsoft365ConnectionDoor,
+  type Microsoft365Delivery,
+  type Microsoft365Opened,
+  type Microsoft365Options,
+  type Microsoft365Use,
+} from './connection.js';
+export { MAIL_VERIFIED_PREFIX } from './mail-verified.js';
+export { runMicrosoft365Call, microsoft365CallConfig, type Microsoft365CallDeps } from './call.js';
 export { FenceError, fencedPath, fencedSegment, MAX_RELATIVE_PATH } from './fence.js';
 export {
   MICROSOFT365_FILES_EVENT,
@@ -99,8 +109,10 @@ export {
   listMicrosoft365Bindings,
   unbindMicrosoft365Scope,
   microsoft365FilesConnector,
-  registerMicrosoft365FilesConnector,
+  microsoft365FilesRequestOf,
   declareMicrosoft365FilesConnector,
+  MICROSOFT365_FILES_RETRY,
+  type Microsoft365RoutingHost,
   syncMicrosoft365Scope,
   SYNC_PAGES_PER_CALL,
   SYNC_TIMEOUT_MS,
@@ -148,15 +160,18 @@ export async function probeMicrosoft365Secret(
   return probeWith(options.fetch, parsed.data, options, sendersOf(parsed.data).map((s) => [s, null]));
 }
 
-/** Check the live connection's credential — **Test connection**. */
+/**
+ * Check the live connection's credential — **Test connection**. Handed the opened connection: its
+ * credential, its recorded `fetch`, and its mail-verified rows (`MAIL_VERIFIED_PREFIX`). A successor
+ * certificate is checked through `options.fetch`, unrecorded.
+ */
 export async function probeMicrosoft365Connection(
-  host: ScopeHost,
-  connection: ConnectionRef,
+  conn: Pick<ConnectionContext, 'secret' | 'fetch'> & { readonly state: Pick<ConnectionContext['state'], 'list'> },
   options: Microsoft365Options,
 ): Promise<ConnectionProbe> {
-  const conn = await openMicrosoft365Connection(host.admin, options, connection);
-  const mail = await mailVerifiedOf(host.admin, conn.id, sendersOf(conn.secret));
-  return probeWith(conn.fetch, conn.secret, options, mail);
+  const secret = microsoft365Secret.parse(conn.secret);
+  const mail = await mailVerifiedOf(conn.state, sendersOf(secret));
+  return probeWith(conn.fetch, secret, options, mail);
 }
 
 async function probeWith(
@@ -250,11 +265,11 @@ async function successorFacts(secret: Microsoft365Secret, options: Microsoft365O
 
 /** The stored credential, reduced: identifiers whole, the client secret masked, no key. */
 export async function microsoft365CredentialSummary(
-  host: ScopeHost,
-  connection: ConnectionRef,
+  stored: Readonly<Record<string, unknown>>,
+  state: Pick<ConnectionContext['state'], 'list'>,
 ): Promise<ConnectionCredential> {
-  const { open, secret } = await openSecret(host.admin, connection);
-  const { verified } = mailLines(await mailVerifiedOf(host.admin, open.id, sendersOf(secret)));
+  const secret = microsoft365Secret.parse(stored);
+  const { verified } = mailLines(await mailVerifiedOf(state, sendersOf(secret)));
   const fields = [
     { key: 'tenantId', label: 'Directory (tenant) ID', value: secret.tenantId, masked: false },
     { key: 'clientId', label: 'Application (client) ID', value: secret.clientId, masked: false },
@@ -318,11 +333,8 @@ export async function microsoft365CredentialSummary(
 }
 
 /** The public certificate the tenant uploads to its app registration; `null` with a client secret. */
-export async function microsoft365Certificate(
-  host: ScopeHost,
-  connection: ConnectionRef,
-): Promise<ConnectionCertificate | null> {
-  const { secret } = await openSecret(host.admin, connection);
+export async function microsoft365Certificate(stored: Readonly<Record<string, unknown>>): Promise<ConnectionCertificate | null> {
+  const secret = microsoft365Secret.parse(stored);
   if (authMethodOf(secret) !== 'certificate' || !secret.certificate || !secret.certificateNotAfter) return null;
   const next = withNextOnly(secret);
   const [view, nextView] = await Promise.all([
@@ -359,12 +371,19 @@ export function prepareMicrosoft365(options: Microsoft365Options & { commonName:
   };
 }
 
-/** Mail as the tenant (#2098): the addresses the tenant scoped the app to, sent through Graph. */
-export function microsoft365MailSender(options: Microsoft365Options): MailSender {
+/**
+ * Mail as the tenant (#2098): the addresses the tenant scoped the app to, sent through Graph. The
+ * platform builds the kernel's `MailSender` from these two, opening the connection each send is for
+ * and handing it in (#3377).
+ */
+export function microsoft365Mail(options: Microsoft365Options): {
+  senders(secret: Readonly<Record<string, unknown>>): readonly string[];
+  send(opened: Microsoft365Opened, mail: OutboundMail): Promise<MailSendResult>;
+} {
   return {
-    senders: async (host, connection) => sendersOf((await openSecret(host.admin, connection)).secret),
-    send: async (host, connection, mail) => {
-      const conn = await openMicrosoft365Connection(host.admin, options, connection);
+    senders: (secret) => sendersOf(microsoft365Secret.parse(secret)),
+    send: async (opened, mail) => {
+      const conn = recordedMicrosoft365(opened);
       const client = await signedInGraph(conn, options);
       const result = await sendMail(client, mail, {
         // A draft of a large message that failed and could not be deleted stays in the sender's
@@ -377,7 +396,7 @@ export function microsoft365MailSender(options: Microsoft365Options): MailSender
       });
       // #2343: the address has now sent. Best-effort: the message is already with Microsoft, and
       // a throw here would read as a failed send that the relay retries into a second copy.
-      await recordMailVerified(host.admin, conn.id, mail.from.email, nowOf(options)).catch((e: unknown) =>
+      await recordMailVerified(opened.state, mail.from.email, nowOf(options)).catch((e: unknown) =>
         console.warn('microsoft365.mail-verified.unrecorded', { connectionId: conn.id, error: String(e) }),
       );
       return result;

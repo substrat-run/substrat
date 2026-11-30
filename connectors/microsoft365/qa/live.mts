@@ -34,15 +34,13 @@ import { testOperations } from '@substrat-run/contract-tests';
 import {
   GraphError,
   MICROSOFT365_FILES_EVENT,
-  bindMicrosoft365Scope,
-  listMicrosoft365Bindings,
   microsoft365ChannelChange,
-  registerMicrosoft365FilesConnector,
-  syncMicrosoft365Scope,
   type Microsoft365Binding,
   type Microsoft365ChannelChange,
   type Microsoft365FilesRequested,
 } from '../src/index.js';
+// The connector is handed one connection per call (#3377); the platform's doors, as the suite builds them.
+import { bindMicrosoft365Scope, listMicrosoft365Bindings, registerMicrosoft365FilesConnector, syncMicrosoft365Scope } from '../test/on-host.js';
 import { signedInGraphWith } from '../src/connection.js';
 import { GRAPH_BASE, microsoft365Secret } from '../src/credential.js';
 import { childrenPage, contentOf, itemUnder, type DriveItem, type GraphClient } from '../src/graph.js';

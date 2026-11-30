@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { DomainEvent } from '@substrat-run/contracts';
 import { bytesStream, type ConnectorContext } from '@substrat-run/kernel';
-import { MAX_EVENT_BYTES, MAX_FILE_BYTES, microsoft365FilesConnector, type Microsoft365FilesRequested } from '../src/index.js';
+import { MAX_EVENT_BYTES, MAX_FILE_BYTES, type Microsoft365FilesRequested } from '../src/index.js';
+import { microsoft365FilesConnector } from './on-host.js';
 import { APP_ID, DRIVE, FakeDrive, GRAPH, LOGIN } from './fake-drive.js';
 
 /**

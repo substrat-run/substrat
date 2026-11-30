@@ -110,6 +110,22 @@ export interface ConnectorScriptSpec {
   config(): Record<string, string>;
   /** The hosts the script's egress admits for a call under {@link config}. */
   hosts(): string[];
+  /**
+   * #3377 (Microsoft 365): the prefix of the connection's state a stored connection's probe reads,
+   * carried in the call's `state` as it stands when the probe starts. A probe writes none. Absent,
+   * a probe carries no state.
+   */
+  readonly probeState?: string;
+}
+
+/** The longest key the contract carries; a row under a longer one is left out of a probe's state. */
+const STATE_KEY_MAX = 200;
+
+/** A probe's state: the rows under the spec's prefix, as they stand, read only. */
+async function probeStateOf(host: ScopeHost, spec: ConnectorScriptSpec, id: Opened['open']['id']): Promise<{ key: string; value: unknown }[]> {
+  if (!spec.probeState) return [];
+  const rows = await host.admin.listConnectorState(id, spec.probeState);
+  return rows.filter((r) => r.value !== null && r.key.length <= STATE_KEY_MAX).map(({ key, value }) => ({ key, value }));
 }
 
 const ERROR_MAX = 600;
@@ -208,7 +224,12 @@ function clippedForDisplay(result: unknown): unknown {
 }
 
 /** A stored connection's probe, as the contract carries it, for an opened row. */
-const probeRequest = (spec: ConnectorScriptSpec, connection: Connection, { open, secret }: Opened): ConnectorScriptCallRequest => ({
+const probeRequest = (
+  spec: ConnectorScriptSpec,
+  connection: Connection,
+  { open, secret }: Opened,
+  state: { key: string; value: unknown }[] = [],
+): ConnectorScriptCallRequest => ({
   role: 'probe',
   provider: spec.provider,
   connection: {
@@ -220,7 +241,7 @@ const probeRequest = (spec: ConnectorScriptSpec, connection: Connection, { open,
     expiresAt: open.expiresAt === null ? null : instant.parse(open.expiresAt),
     secret,
   },
-  state: [],
+  state,
   config: spec.config(),
 });
 
@@ -278,7 +299,7 @@ export function placedProbes(env: ConnectorScriptEnv, spec: ConnectorScriptSpec)
         probe: async (host, connection) => {
           const opened = await openFor(host, connection, spec.provider);
           if (!opened.ok) throw new Error(opened.refused);
-          return inProcess(spec, probeRequest(spec, connection, opened), async (uses) => {
+          return inProcess(spec, probeRequest(spec, connection, opened, await probeStateOf(host, spec, opened.open.id)), async (uses) => {
             for (const use of uses) await host.admin.recordConnectionUse(opened.open.id, use);
           });
         },
@@ -291,7 +312,7 @@ export function placedProbes(env: ConnectorScriptEnv, spec: ConnectorScriptSpec)
         try {
           const opened = await openFor(host, connection, spec.provider);
           if (!opened.ok) return failure(opened.refused);
-          const { probe, uses } = await callScript(env, spec, connection.tenantId, probeRequest(spec, connection, opened));
+          const { probe, uses } = await callScript(env, spec, connection.tenantId, probeRequest(spec, connection, opened, await probeStateOf(host, spec, opened.open.id)));
           for (const use of uses) await host.admin.recordConnectionUse(opened.open.id, use);
           return probe;
         } catch (e) {
@@ -342,7 +363,7 @@ export function placedProbes(env: ConnectorScriptEnv, spec: ConnectorScriptSpec)
         // Opened once, before either clock starts: both samples probe the same credential.
         const opened = await openFor(host, connection, spec.provider);
         if (!opened.ok) return failure(opened.refused);
-        const request = probeRequest(spec, connection, opened);
+        const request = probeRequest(spec, connection, opened, await probeStateOf(host, spec, opened.open.id));
         return await compare(
           'probe',
           () => localCall(spec, request),

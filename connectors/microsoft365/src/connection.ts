@@ -1,21 +1,80 @@
-import { tenantId as tenantIdSchema } from '@substrat-run/contracts';
-import { deadlineFetch, settleConnectionUse, type FetchLike, type HostAdmin } from '@substrat-run/kernel';
+import type { AttachmentRecord } from '@substrat-run/contracts';
+import { settleConnectionUse, type ConnectionContext, type ConnectorUploadInput, type FetchLike, type OpenedAttachmentStream } from '@substrat-run/kernel';
 import { acquireToken, microsoft365Secret, type Microsoft365Secret } from './credential.js';
 import type { GraphClient } from './graph.js';
 
 export const MICROSOFT365_PROVIDER = 'microsoft365';
 
+/**
+ * What the Microsoft 365 connector is handed: one connection's worth of the platform per call, and
+ * nothing that reaches past it (#3377). No `ScopeHost`, no `HostAdmin`, no tenant to choose. The
+ * platform builds these (`@substrat-run/control-plane-api`'s first-party connection doors); the
+ * connector only names their shape, from types that exist at its peer floor.
+ */
+
+/** A connection's use, as the platform records it (`settleConnectionUse`). */
+export type Microsoft365Use = ReturnType<typeof settleConnectionUse>;
+
+/**
+ * An opened connection, top-level (a bind, a sweep, a send): the credential, a `fetch` bounded and
+ * recorded as this connection's uses as it is made, this connection's state, and doors into its
+ * scopes as the connection.
+ *
+ * Beside the recorded `fetch`, the same egress bounded and NOT recorded, and the recorder: a sign-in
+ * may take two requests mid-rotation (the current certificate, then its successor), and only the
+ * attempt that decided the answer is one use of the connection.
+ */
+export interface Microsoft365Opened extends ConnectionContext {
+  readonly unrecordedFetch: FetchLike;
+  recordUse(use: Microsoft365Use): Promise<void>;
+  scope(scopeId: string): Promise<{ invoke(operation: string, input?: unknown): Promise<unknown> }>;
+  attachments(scopeId: string): Promise<{ upload(input: ConnectorUploadInput): Promise<AttachmentRecord> }>;
+}
+
+/**
+ * A call that starts from a connection id (a sweep): its state, which reads without opening anything,
+ * and an opener that takes where a binding says the connection lives. The platform opens it there only
+ * if it IS `connectionId`, so a connection revoked and replaced under the same key is refused.
+ */
+export interface Microsoft365ConnectionDoor {
+  readonly connectionId: string;
+  readonly state: ConnectionContext['state'];
+  open(at: { tenantId: string; vertical: string }): Promise<Microsoft365Opened>;
+}
+
+/**
+ * A bind: this connection's state, whether it holds a key in one of its scopes (read off the tuples
+ * the landing invoke is gated on), and the opened connection, for the folder lookup in Graph.
+ */
+export interface Microsoft365BindDoor {
+  readonly state: ConnectionContext['state'];
+  holds(target: { tenantId: string; scopeId: string; permission: string }): Promise<boolean>;
+  open(): Promise<Microsoft365Opened>;
+}
+
+/**
+ * A files delivery (`microsoft365.files-requested`): the connection the drain opened, its `fetch`
+ * (bounded by the delivery's timeout and recorded), this connection's state, the scope the event
+ * came from, and that event's attachments as streams.
+ */
+export interface Microsoft365Delivery extends ConnectionContext {
+  readonly scopeId: string;
+  openAttachmentStream(attachmentId: string): Promise<OpenedAttachmentStream | null>;
+}
+
+
 export interface Microsoft365Options {
+  /**
+   * The egress for a call no connection is recorded against: a credential not stored yet, and a
+   * certificate successor's check, whose expected "not uploaded yet" is no failure of the connection.
+   * An opened connection's calls go through its own `fetch` instead.
+   */
   fetch: FetchLike;
   /** Overrides for a test deployment pointed at a stub. Unset = the real hosts. */
   loginBase?: string;
   graphBase?: string;
   now?: () => Date;
-  timeoutMs?: number;
 }
-
-/** Which connection: a row, or the ids a binding recorded. The tenant id is parsed on open. */
-export type ConnectionRef = { id: string; tenantId: string; vertical: string };
 
 export const nowOf = (o: Pick<Microsoft365Options, 'now'>) => (o.now ? o.now() : new Date());
 export const loginOf = (o: Microsoft365Options) => (o.loginBase ? { loginBase: o.loginBase } : {});
@@ -24,66 +83,38 @@ export function graph(fetchImpl: FetchLike, accessToken: string, options: Micros
   return { fetch: fetchImpl, accessToken, ...(options.graphBase ? { graphBase: options.graphBase } : {}) };
 }
 
-export async function openSecret(admin: HostAdmin, connection: ConnectionRef) {
-  const open = await admin.openConnection(
-    tenantIdSchema.parse(connection.tenantId),
-    connection.vertical,
-    MICROSOFT365_PROVIDER,
-  );
-  if (!open) {
-    throw new Error(
-      `no live '${MICROSOFT365_PROVIDER}' connection for tenant ${connection.tenantId} / vertical '${connection.vertical}'`,
-    );
-  }
-  // The row the caller named and the credential opened must be the same connection.
-  if (open.id !== connection.id) {
-    throw new Error(
-      `connection ${connection.id} is not the live '${MICROSOFT365_PROVIDER}' connection (${open.id}) for this tenant`,
-    );
-  }
-  return { open, secret: microsoft365Secret.parse(open.secret) };
-}
-
-/** The live connection, its parsed secret, and egress that records health against it. */
-export async function openMicrosoft365Connection(
-  admin: HostAdmin,
-  options: Microsoft365Options,
-  connection: ConnectionRef,
-) {
-  const { open, secret } = await openSecret(admin, connection);
-  const timeoutMs = options.timeoutMs ?? 15_000;
-  const bounded = deadlineFetch(options.fetch, timeoutMs);
+/**
+ * The opened connection's parsed secret and its egress, recorded: every call of `fetch` as it is
+ * made, and a sign-in's only once, by the attempt that decided it (`signInFetch`).
+ */
+export function recordedMicrosoft365(conn: Microsoft365Opened) {
+  const secret = microsoft365Secret.parse(conn.secret);
   type Settled = Parameters<typeof settleConnectionUse>[2];
-  const record = (durationMs: number, settled: Settled) =>
-    admin.recordConnectionUse(open.id, settleConnectionUse(MICROSOFT365_PROVIDER, durationMs, settled));
-  /** The fetch, timed out, reporting each settlement (with its duration) to `settle`. */
-  const timed =
-    (settle: (durationMs: number, settled: Settled) => Promise<void> | void): FetchLike =>
-    async (input, init) => {
-      const started = Date.now();
-      try {
-        const res = await bounded(input, init);
-        await settle(Date.now() - started, { response: res });
-        return res;
-      } catch (err) {
-        await settle(Date.now() - started, { error: err });
-        throw err;
-      }
-    };
   /** A fetch for one sign-in: every attempt is held, and `record` writes only the last. */
   const signInFetch = () => {
     let last: [number, Settled] | undefined;
+    const fetch: FetchLike = async (input, init) => {
+      const started = Date.now();
+      try {
+        const res = await conn.unrecordedFetch(input, init);
+        last = [Date.now() - started, { response: res }];
+        return res;
+      } catch (err) {
+        last = [Date.now() - started, { error: err }];
+        throw err;
+      }
+    };
     return {
-      fetch: timed((ms, settled) => void (last = [ms, settled])),
+      fetch,
       record: async () => {
-        if (last) await record(...last);
+        if (last) await conn.recordUse(settleConnectionUse(MICROSOFT365_PROVIDER, ...last));
       },
     };
   };
-  return { id: open.id, secret, fetch: timed(record), signInFetch };
+  return { id: conn.connection.id, secret, fetch: conn.fetch, signInFetch };
 }
 
-export type OpenedMicrosoft365 = Awaited<ReturnType<typeof openMicrosoft365Connection>>;
+export type OpenedMicrosoft365 = ReturnType<typeof recordedMicrosoft365>;
 
 /**
  * Sign in as the connection and hand back a Graph client on its recorded egress. One sign-in is
