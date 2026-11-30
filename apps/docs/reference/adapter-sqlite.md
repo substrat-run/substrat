@@ -48,7 +48,7 @@ await host.close();
 | `connectorCalls` | a no-op | where each connector call's data point goes. Self-host keeps the same shape and writes nothing; the hosted platform records them instead |
 | `versionId` | none | the registry id of the vertical version this host runs, stamped into every outbox row's `version`. Handed in by the harness, never read from the directory; omitted, rows read `NULL` |
 | `migrationsDigest` | none | the digest of the migration set stored for that version. A migration pass with anything pending applies nothing unless the registered set matches it; omitted, nothing is compared |
-| `permissions` | none | the vertical's declared permission surface, the `definePermissions(...)` value `substrat push` reads. Given, `registerModule` refuses a module it leaves out, since nothing that module declares would be judged by the push or the permission diff. `pnpm lint:host-permissions` refuses a vertical's host that registers modules without it |
+| `permissions` | none | the vertical's declared permission surface, the `definePermissions(...)` value `substrat push` reads. Given, `registerModule` refuses a module it leaves out, since nothing that module declares would be judged by the push or the permission diff. `pnpm lint:host-permissions` refuses a vertical's host that registers modules without it. Its [scope types](#scope-types-and-child-scopes), when it declares any, decide what each scope runs |
 | `scopeStores` | none | the runners that answer [scope stores](#scope-stores). Omitted, every store call is refused |
 | `purgeDue` | `'cadence'` | `'event'` makes a derived purge schedule run when its earliest binned row falls due, rather than on its cadence, as the hosted adapter does with `SUBSTRAT_PURGE_DUE=event` |
 | `deliveryBroker` · `brokerTelemetry` · `deliveryHandoff` | off | the delivery broker each scope hands its committed messages to (K-74), where each handoff round is reported, and whether every commit is handed off or only a scope whose mode says so. Omitted, nothing is handed off |
@@ -100,6 +100,7 @@ and links, connections and their sealed secrets, subject keys, impersonation ses
 Beyond `getScope`, the host implements the admin-side contract the platform drives:
 
 - **lifecycle** — `provisionScope`, `migrateScope`, `migrationFrontier`, `close`
+- **child scopes** — `getChildScope` ([above](#scope-types-and-child-scopes))
 - **copies** — `snapshotScope`, `importScope`, `restoreScope`, `deleteSnapshot`
   ([snapshots & test copies](/concepts/snapshots))
 - **stores** — `provisionTenantStore`, `openTenantStore`, `provisionBlobStore`
@@ -114,6 +115,25 @@ Beyond `getScope`, the host implements the admin-side contract the platform driv
 
 …plus `host.admin`, the [`HostAdmin`](/reference/kernel) surface every control-plane
 operation goes through.
+
+### Scope types and child scopes
+
+A vertical that declares [scope types](/concepts/tenancy) hands them to this host in
+`permissions`. A scope's type is named when it is provisioned
+(`provisionScope({ …, scopeType })`), recorded in the directory and fixed for the scope's life.
+The scope then runs only its type's modules, holds only its type's roles, and answers another
+type's operation `not_found`. A host given no types has one, `home`, running everything.
+
+A child scope is provisioned with `parentScopeId`, which only the `provision-child` platform
+intent sets. The host refuses a parent in another tenant or app, one that is not active, a copy,
+a child of a child, and a type the parent's type does not declare as a child. Host code reaches a
+child through `getChildScope`, as a person whose own grants in the child are checked. A child
+whose type accepts `parent` only refuses a direct `getScope`.
+
+As a platform directory with no modules of a vertical's own, the host judges a provision of that
+vertical's typed scope by the types its deployed version declares (the serving version, else
+`prod`). It also refuses a promote, or an in-place serve, of a version that leaves out a type some
+scope of the vertical holds.
 
 ### Per-tenant relational stores
 
