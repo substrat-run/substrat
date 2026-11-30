@@ -26,6 +26,14 @@ describe('an environment serving from a script of its own (D-83, #3530 step 4)',
   const staff = platformActorId.parse(ulid());
   const headers = { [DEV_ACTOR_HEADER]: staff, 'content-type': 'application/json' };
   const t = tenantId.parse(ulid());
+  const elsewhere = tenantId.parse(ulid());
+  // A CLI session is a builder's: the owner's own tenant, and another one's.
+  const BUILDER_HEADER = 'x-test-builder';
+  const builders: Record<string, { actor: ReturnType<typeof platformActorId.parse>; slug: string }> = {
+    [t]: { actor: platformActorId.parse(ulid()), slug: 'acme' },
+    [elsewhere]: { actor: platformActorId.parse(ulid()), slug: 'elsewhere' },
+  };
+  const asBuilder = (tenant: string) => ({ [BUILDER_HEADER]: tenant, 'content-type': 'application/json' });
   let dir: string;
   let host: SqliteScopeHost;
   let app: ReturnType<typeof createControlPlaneApi>;
@@ -81,6 +89,10 @@ describe('an environment serving from a script of its own (D-83, #3530 step 4)',
     app = createControlPlaneApi({
       host,
       authenticate: UNSAFE_devPlatformActorAuth(),
+      authenticateBuilder: (req: Request) => {
+        const b = builders[req.headers.get(BUILDER_HEADER) ?? ''];
+        return b ? { actor: b.actor, tenantId: tenantId.parse(req.headers.get(BUILDER_HEADER)!), tenantSlug: b.slug } : null;
+      },
       deployVertical: createWfpUploader({ accountId: 'acct', namespace: 'ns', apiToken: 'tok' }),
       fetchVerticalModules: async () => [
         { name: 'worker.js', content: new TextEncoder().encode('export default {}'), contentType: 'application/javascript+module' },
@@ -90,6 +102,7 @@ describe('an environment serving from a script of its own (D-83, #3530 step 4)',
       platformBaseDomains: ['global.substrat.run'],
     });
     await host.admin.createTenant(staff, { id: t, slug: 'acme', name: 'acme' });
+    await host.admin.createTenant(staff, { id: elsewhere, slug: 'elsewhere', name: 'elsewhere' });
   });
   afterAll(async () => {
     await host.close();
@@ -118,12 +131,24 @@ describe('an environment serving from a script of its own (D-83, #3530 step 4)',
     await host.admin.bindScopeVersion(staff, t, stage, v1.id);
     storeOf(await archiveOf(slug, v1.id)).set(stage, rows('a', 'b'));
     expect((await call(`${base}/environments`, { method: 'POST', body: JSON.stringify({ name: 'staging' }) })).status).toBe(201);
-    const serve = (versionId: string) => call(`${base}/environments/staging/serve`, { method: 'POST', body: JSON.stringify({ versionId }) });
+    const serve = (versionId: string, as: Record<string, string> = asBuilder(t)) =>
+      app.request(`${base}/environments/staging/serve`, { method: 'POST', headers: as, body: JSON.stringify({ versionId }) });
     const scope = async () => (await host.admin.getScopeRecord(staff, t, stage))!;
     const named = async () => ((await (await call(`${base}/environments`)).json()) as AppEnvironmentView[]).find((e) => e.name === 'staging')!;
 
-    // The first serve: a fresh script with its full class set, and the data moved onto it once.
+    // Another tenant's session finds no such app (404), and nothing is uploaded; the owner's own serves.
     const pushed = puts.length;
+    expect((await serve(v2.id, asBuilder(elsewhere))).status).toBe(404);
+    expect(puts.length).toBe(pushed);
+    // One serve at a time: while another holds the environment's lease, a serve uploads nothing.
+    const held = ulid();
+    const input = { tenantId: t, vertical: slug, name: 'staging' };
+    expect(await host.admin.claimEnvironmentServe(staff, input, held, 60_000)).toBe(true);
+    expect((await serve(v2.id)).status).toBe(409);
+    expect(puts.length).toBe(pushed);
+    await host.admin.releaseEnvironmentServe(staff, input, held);
+
+    // The first serve: a fresh script with its full class set, and the data moved onto it once.
     const first = await serve(v2.id);
     expect(first.status, await first.clone().text()).toBe(200);
     const ref = (await named()).serving!.ref;

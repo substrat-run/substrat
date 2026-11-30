@@ -173,10 +173,28 @@ export function appEnvironmentsContractSuite(adapterName: string, makeFixture: (
         .rejects.toMatchObject({ code: 'conflict' });
       await expect(host.admin.setEnvironmentServing(staff, { ...input, name: 'nowhere' }, record, null))
         .rejects.toMatchObject({ code: 'not_found' });
+      // One serve at a time: a second claim waits on a live one, the record lands only under the claim
+      // held, a release is the holder's own, and a lapsed claim is taken over.
+      const [a, b] = [ulid(), ulid()];
+      const claimFor = (claim: string, leaseMs = 60_000) => host.admin.claimEnvironmentServe(staff, input, claim, leaseMs);
+      expect(await claimFor(a)).toBe(true);
+      expect(await claimFor(b)).toBe(false);
+      await expect(host.admin.setEnvironmentServing(staff, input, { ...record, versionId: v1 }, record, b))
+        .rejects.toMatchObject({ code: 'precondition_failed' });
+      await host.admin.releaseEnvironmentServe(staff, input, b);
+      expect(await claimFor(b)).toBe(false);
+      await host.admin.releaseEnvironmentServe(staff, input, a);
+      expect(await claimFor(b, -1)).toBe(true);
+      expect(await claimFor(a)).toBe(true);
+      await host.admin.releaseEnvironmentServe(staff, input, a);
+      await expect(host.admin.claimEnvironmentServe(staff, { ...input, name: 'nowhere' }, a, 60_000)).rejects.toMatchObject({ code: 'not_found' });
       const rows = (await host.admin.auditLog(staff, { action: ['setEnvironmentServing'], since })).filter((r) => r.vertical === slug);
       expect(rows.map((r) => [r.scopeId, r.after])).toEqual([[stage, { vertical: slug, scopeId: stage, ref, versionId: v2 }]]);
 
       // The name stays while the data is on the script, and goes once the preview is reaped.
+      await expect(host.admin.removeEnvironment(staff, input)).rejects.toMatchObject({ code: 'conflict' });
+      // An archived preview keeps its data, and an unarchive would bring it back: the name still stays.
+      await host.admin.archiveScope(staff, t, stage);
       await expect(host.admin.removeEnvironment(staff, input)).rejects.toMatchObject({ code: 'conflict' });
       await host.deleteSnapshot(staff, t, stage);
       expect(await host.admin.removeEnvironment(staff, input)).toEqual({ removed: true });

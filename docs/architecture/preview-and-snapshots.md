@@ -259,12 +259,14 @@ From then on every serve, `preview create --tag test` from CI included, replaces
 place and moves only the version pointer, so the data is no longer copied onto each version's
 script, which is what K-33 ended for production. The record is four columns on the environment's
 row (`serving_ref`, `serving_version_id`, `serving_do_classes`, `serving_migration_tag`), and the
-script is fixed for the environment's life. The upload is the per-version script's: the version's
+script is fixed for the environment's life. Two more hold a serve's lease (`serve_claim`,
+`serve_claimed_until`), so an environment's serves run one at a time: an upload lands before its
+record, and two at once could leave the script running the one whose record lost. The upload is the per-version script's: the version's
 own bindings, no tenant store and nothing of production's (a secret put by hand on production's
 script is not on it). The scope is still a preview, so it still causes no outbound effects and is
 no end of an edge. Its route runs the version it is bound to, which is what its script was last
 served. A `--refresh` is refused, since it would fork afresh beside the script; the name comes off
-only with the data (`environment rm test --delete-data`, which reaps the preview through every
+only with the data (an archived preview keeps its data, so it counts) (`environment rm test --delete-data`, which reaps the preview through every
 script that holds it). The script stays in the namespace, empty, as every per-version script does:
 nothing deletes a script today.
 

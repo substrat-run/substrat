@@ -135,9 +135,11 @@ import {
   PEER_SWITCHES_DDL,
   PEER_BINDINGS_DDL,
   APP_ENVIRONMENTS_DDL,
+  claimEnvironmentServeIn,
   defineEnvironmentIn,
   ENVIRONMENT_SCRIPT_JOIN_SQL,
   environmentsOf,
+  releaseEnvironmentServeIn,
   removeEnvironmentIn,
   setEnvironmentServingIn,
   SWITCH_OWED_DDL,
@@ -1827,6 +1829,7 @@ export const REPLIED_METHODS = [
   'removeEnvironmentAndAudit',
   // #3530 step 4: an environment's own serving script recorded, with its admin row.
   'setEnvironmentServingAndAudit',
+  'claimEnvironmentServe',
 ] as const;
 export type RepliedMethod = (typeof REPLIED_METHODS)[number];
 
@@ -2645,6 +2648,8 @@ export class ControlPlaneDO extends DurableObject {
     this.addColumn('app_environments', 'serving_version_id TEXT');
     this.addColumn('app_environments', 'serving_do_classes TEXT');
     this.addColumn('app_environments', 'serving_migration_tag TEXT');
+    this.addColumn('app_environments', 'serve_claim TEXT');
+    this.addColumn('app_environments', 'serve_claimed_until TEXT');
     for (const stmt of LEGACY_SCOPE_ROWS_BACKFILL) this.sql.exec(stmt);
     // #2501: an ownership period for every vertical registered before the history existed.
     this.sql.exec(VERTICAL_OWNERS_BACKFILL);
@@ -4536,10 +4541,11 @@ export class ControlPlaneDO extends DurableObject {
     next: EnvironmentServing,
     expected: EnvironmentServing | null,
     audit: AdminEntryInput,
+    claim?: string,
   ): boolean {
     let out: { moved: boolean; before: EnvironmentServing | null; scopeId: string | null } | undefined;
     this.writeAndAudit(() => {
-      out = setEnvironmentServingIn(this.kernelSql, input, next, expected);
+      out = setEnvironmentServingIn(this.kernelSql, input, next, expected, claim);
       return out.moved;
     }, () => ({
       ...audit,
@@ -4548,6 +4554,29 @@ export class ControlPlaneDO extends DurableObject {
       after: { vertical: input.vertical, scopeId: out!.scopeId, ref: next.ref, versionId: next.versionId },
     }));
     return out!.moved;
+  }
+
+  /**
+   * #3530 step 4: take an environment's serve lease (kernel `claimEnvironmentServeIn`), so its serves
+   * run one at a time. Unaudited: it moves nothing a reader sees, and the serve it guards is audited.
+   */
+  claimEnvironmentServe(input: { tenantId: TenantId; vertical: string; name: string }, claim: string, leaseMs: number): boolean {
+    let held = false;
+    this.writeAndAudit(() => {
+      const now = Date.now();
+      held = claimEnvironmentServeIn(this.kernelSql, input, claim,
+        { now: new Date(now).toISOString(), until: new Date(now + leaseMs).toISOString() });
+      return held;
+    });
+    return held;
+  }
+
+  /** #3530 step 4: give the lease back, if `claim` still holds it. */
+  releaseEnvironmentServe(input: { tenantId: TenantId; vertical: string; name: string }, claim: string): void {
+    this.writeAndAudit(() => {
+      releaseEnvironmentServeIn(this.kernelSql, input, claim);
+      return true;
+    });
   }
 
   /** Directory write and endpoint checks share this DO's serialized unit. */

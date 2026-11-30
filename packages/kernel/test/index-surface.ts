@@ -493,6 +493,8 @@ export const INDEX_VALUE_EXPORTS = [
   'checkedWithin',
   'chooseAttachmentExtractor',
   // K-68 (directory split), step 3a: the registry claim, run by the Cloudflare registry object.
+  // #3530 step 4: an environment's serve lease, so its serves run one at a time.
+  'claimEnvironmentServeIn',
   'claimIn',
   'claimStoreDriverRebuildIn',
   'claimWireNonceIn',
@@ -986,6 +988,7 @@ export const INDEX_VALUE_EXPORTS = [
   'releaseArtifactsOf',
   // K-68 (directory split), step 3a: a claim release or tombstone, run by the Cloudflare registry object.
   'releaseClaimIn',
+  'releaseEnvironmentServeIn',
   'releaseRoleSetRefusal',
   'releaseRolesAskScopes',
   'releaseStoreDriverHoldIn',

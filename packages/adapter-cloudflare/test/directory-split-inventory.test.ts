@@ -51,8 +51,8 @@ describe('the directory split inventory (K-68)', () => {
     expect(sorted(inventoried(AUDITED_CALLERS))).toEqual(sorted(sitesBy(/this\.(audited|auditedConnectLink)\(/)));
   });
 
-  it('splits writeAndAudit’s callers as rfc §7.2 does (19 registry, 21 tenant, 2 lake, 4 crossing), plus step 2’s 4 per-object callers (#3403, #3406) and D-83’s 3 tenant ones (#3530 steps 3 and 4)', () => {
+  it('splits writeAndAudit’s callers as rfc §7.2 does (19 registry, 21 tenant, 2 lake, 4 crossing), plus step 2’s 4 per-object callers (#3403, #3406) and D-83’s 5 tenant ones (#3530 steps 3 and 4)', () => {
     const by = (lands: string, crossing = 'none') => WRITE_AND_AUDIT_CALLERS.filter((r) => r.lands === lands && r.crossing === crossing).length;
-    expect([by('registry'), by('tenant'), by('lake'), WRITE_AND_AUDIT_CALLERS.filter((r) => r.crossing !== 'none').length, by('both')]).toEqual([19, 21 + 3, 2, 4, 4]);
+    expect([by('registry'), by('tenant'), by('lake'), WRITE_AND_AUDIT_CALLERS.filter((r) => r.crossing !== 'none').length, by('both')]).toEqual([19, 21 + 5, 2, 4, 4]);
   });
 });

@@ -1067,7 +1067,11 @@ interface ControlPlaneStub {
     next: EnvironmentServing,
     expected: EnvironmentServing | null,
     audit: AdminEntry,
+    claim?: string,
   ): Promise<boolean>;
+  /** #3530 step 4: an environment's serve lease; called through `reply`. */
+  claimEnvironmentServe(input: { tenantId: string; vertical: string; name: string }, claim: string, leaseMs: number): Promise<boolean>;
+  releaseEnvironmentServe(input: { tenantId: string; vertical: string; name: string }, claim: string): Promise<void>;
   /** #2526: the guard, the demotion, the bind and its row, one unit; called through `reply`. */
   bindHostnameInDirectory(h: {
     hostname: string; tenantId: string; scopeId: string;
@@ -9366,11 +9370,17 @@ export class CloudflareScopeHost implements ScopeHost {
         return this.directory('removeEnvironmentAndAudit', { ...input, vertical },
           this.adminEntry(actor, 'removeEnvironment', { tenantId: input.tenantId, vertical }, null, null));
       },
+      claimEnvironmentServe: async (_actor: PlatformActorId, input: { tenantId: TenantId; vertical: string; name: string },
+        claim: string, leaseMs: number) =>
+        this.directory('claimEnvironmentServe', { ...input, vertical: verticalSlug.parse(input.vertical) }, claim, leaseMs),
+      releaseEnvironmentServe: async (_actor: PlatformActorId, input: { tenantId: TenantId; vertical: string; name: string }, claim: string) => {
+        await this.cp.releaseEnvironmentServe({ ...input, vertical: verticalSlug.parse(input.vertical) }, claim);
+      },
       setEnvironmentServing: async (actor: PlatformActorId, input: { tenantId: TenantId; vertical: string; name: string },
-        next: EnvironmentServing, expected: EnvironmentServing | null) => {
+        next: EnvironmentServing, expected: EnvironmentServing | null, claim?: string) => {
         const vertical = verticalSlug.parse(input.vertical);
         const moved = await this.directory('setEnvironmentServingAndAudit', { ...input, vertical }, next, expected,
-          this.adminEntry(actor, 'setEnvironmentServing', { tenantId: input.tenantId, vertical }, null, null));
+          this.adminEntry(actor, 'setEnvironmentServing', { tenantId: input.tenantId, vertical }, null, null), claim);
         if (!moved) {
           throw substratError('precondition_failed',
             `the environment '${input.name}' of '${vertical}' serves another record than the one this serve was diffed from: read it again`);

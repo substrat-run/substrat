@@ -1075,10 +1075,12 @@ export {
 export {
   APP_ENVIRONMENT_SERVING_COLUMNS,
   APP_ENVIRONMENTS_DDL,
+  claimEnvironmentServeIn,
   defineEnvironmentIn,
   ENVIRONMENT_SCRIPT_JOIN_SQL,
   environmentsOf,
   previewScopeSlug,
+  releaseEnvironmentServeIn,
   removeEnvironmentIn,
   setEnvironmentServingIn,
   type DefineEnvironmentInput,

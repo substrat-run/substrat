@@ -635,9 +635,11 @@ import {
   PEER_SWITCHES_DDL,
   PEER_BINDINGS_DDL,
   APP_ENVIRONMENTS_DDL,
+  claimEnvironmentServeIn,
   defineEnvironmentIn,
   ENVIRONMENT_SCRIPT_JOIN_SQL,
   environmentsOf,
+  releaseEnvironmentServeIn,
   removeEnvironmentIn,
   setEnvironmentServingIn,
   SWITCH_OWED_DDL,
@@ -11138,9 +11140,18 @@ export class SqliteScopeHost implements ScopeHost {
           }
           return { removed: out.removed };
         })(),
-      setEnvironmentServing: async (actor, input, next, expected) =>
+      claimEnvironmentServe: async (_actor, input, claim, leaseMs) =>
         this.directory.transaction(() => {
-          const out = setEnvironmentServingIn(switchSqlOf(this.directory), input, next, expected);
+          const now = Date.now();
+          return claimEnvironmentServeIn(switchSqlOf(this.directory), input, claim,
+            { now: new Date(now).toISOString(), until: new Date(now + leaseMs).toISOString() });
+        })(),
+      releaseEnvironmentServe: async (_actor, input, claim) => {
+        releaseEnvironmentServeIn(switchSqlOf(this.directory), input, claim);
+      },
+      setEnvironmentServing: async (actor, input, next, expected, claim) =>
+        this.directory.transaction(() => {
+          const out = setEnvironmentServingIn(switchSqlOf(this.directory), input, next, expected, claim);
           if (!out.moved) {
             throw substratError('precondition_failed',
               `the environment '${input.name}' of '${input.vertical}' serves another record than the one this serve was diffed from: read it again`);
@@ -15641,6 +15652,8 @@ export class SqliteScopeHost implements ScopeHost {
     this.ensureColumn(this.directory, 'app_environments', 'serving_version_id', 'serving_version_id TEXT');
     this.ensureColumn(this.directory, 'app_environments', 'serving_do_classes', 'serving_do_classes TEXT');
     this.ensureColumn(this.directory, 'app_environments', 'serving_migration_tag', 'serving_migration_tag TEXT');
+    this.ensureColumn(this.directory, 'app_environments', 'serve_claim', 'serve_claim TEXT');
+    this.ensureColumn(this.directory, 'app_environments', 'serve_claimed_until', 'serve_claimed_until TEXT');
     // §4.8's grace-window timestamp on tenants (mirrors scopes' archived_at).
     this.ensureColumn(this.directory, 'tenants', 'deleting_at', 'deleting_at TEXT');
     this.ensureColumn(

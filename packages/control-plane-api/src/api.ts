@@ -1172,6 +1172,12 @@ class MajorMoveRefused extends ControlPlaneError {
  * #3530 step 4: an environment's serve whose upload added a Durable Object class onto its script,
  * while another serve moved the environment's record. As `ServeRecordBehindScript` is for production.
  */
+/**
+ * #3530 step 4: how long an environment's serve holds its lease: as long as a preview create's
+ * request may run, which is what the serve runs inside.
+ */
+const ENVIRONMENT_SERVE_LEASE_MS = 15 * 60_000;
+
 class EnvironmentServeBehindScript extends ControlPlaneError {
   constructor(slug: string, name: string) {
     super(
@@ -2708,6 +2714,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     { method: 'POST', re: /\/verticals\/[^/]+\/previews$/ },
     { method: 'GET', re: /\/verticals\/[^/]+\/previews$/ },
     { method: 'DELETE', re: /\/verticals\/[^/]+\/previews\/[^/]+$/ },
+    // D-83 (#3530 steps 3 and 4): an app's environments and an environment's serve, owner-checked in
+    // the handler (`previewVertical`) like the previews they are built on.
+    { method: 'GET', re: /\/verticals\/[^/]+\/environments$/ },
+    { method: 'POST', re: /\/verticals\/[^/]+\/environments$/ },
+    { method: 'DELETE', re: /\/verticals\/[^/]+\/environments\/[^/]+$/ },
+    { method: 'POST', re: /\/verticals\/[^/]+\/environments\/[^/]+\/serve$/ },
     // The open changes of the builder's OWN vertical (`substrat changes`): its pull requests or
     // hosted chat branches, checks and previews. Owner-checked in the handler like the previews.
     { method: 'GET', re: /\/verticals\/[^/]+\/changes$/ },
@@ -11692,11 +11704,50 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     /** The script a first serve starts (`environmentServingRefFor`); an environment that has one keeps it. */
     firstRef: string,
   ): Promise<{ ref: string; firstServe: boolean; tables?: number }> => {
-    if (!options.deployVertical || !options.fetchVerticalModules || !options.resolveVerticalRef) {
+    const { deployVertical, fetchVerticalModules, resolveVerticalRef } = options;
+    if (!deployVertical || !fetchVerticalModules || !resolveVerticalRef) {
       throw new ControlPlaneError(501, 'this control plane deploys no scripts, so an environment cannot serve from one of its own');
     }
     const admin = c.var.admin;
     const actor = c.get('actor');
+    const input = { tenantId, vertical: slug, name };
+    // One serve of an environment at a time (the review on #3608): an upload lands before its record,
+    // so two at once could leave the script running the one whose record lost. The lease is taken
+    // before the record is read and held through the upload, the record and the bind. A holder that
+    // outlives it cannot record: the record write requires the claim still held.
+    const claim = ulid();
+    if (!(await admin.claimEnvironmentServe(actor, input, claim, ENVIRONMENT_SERVE_LEASE_MS))) {
+      throw new ControlPlaneError(409, `another serve of the environment '${name}' is in progress: retry once it finishes`);
+    }
+    try {
+      return await serveEnvironmentClaimed(c, { deployVertical, fetchVerticalModules, resolveVerticalRef },
+        tenantId, slug, name, scope.id, versionId, firstRef, claim);
+    } finally {
+      await admin.releaseEnvironmentServe(actor, input, claim).catch(() => undefined);
+    }
+  };
+
+  /** `serveEnvironmentInPlace`'s work, under the environment's serve lease `claim`. */
+  const serveEnvironmentClaimed = async (
+    c: ReqCtx,
+    deps: {
+      deployVertical: NonNullable<typeof options.deployVertical>;
+      fetchVerticalModules: NonNullable<typeof options.fetchVerticalModules>;
+      resolveVerticalRef: NonNullable<typeof options.resolveVerticalRef>;
+    },
+    tenantId: TenantId,
+    slug: string,
+    name: string,
+    scopeId: ScopeId,
+    versionId: string,
+    firstRef: string,
+    claim: string,
+  ): Promise<{ ref: string; firstServe: boolean; tables?: number }> => {
+    const admin = c.var.admin;
+    const actor = c.get('actor');
+    // Read under the lease: a serve that finished while this one waited has moved both.
+    const scope = await admin.getScopeRecord(actor, tenantId, scopeId);
+    if (!scope) throw new ControlPlaneError(404, `the preview of the environment '${name}' is gone`);
     const env = (await admin.listEnvironments(actor, tenantId, slug)).find((e) => !e.production && e.name === name);
     if (!env) throw new ControlPlaneError(404, `'${slug}' has no environment '${name}' (substrat environment add ${name})`);
     const prior = env.serving ?? null;
@@ -11719,9 +11770,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if (collision) throw new ControlPlaneError(422, platformScriptRefusal(slug, collision));
     const supplyBroker = manifest.platformBroker === true || (prior?.doClasses.includes(PLATFORM_BROKER_CLASS) ?? false);
     const doClasses = deployedDoClasses(manifest.doClasses, manifest.platformSweeper, supplyBroker);
-    const modules = await options.fetchVerticalModules(archiveRef);
+    const modules = await deps.fetchVerticalModules(archiveRef);
     const wire = await deployVerticalScript(
-      options.deployVertical,
+      deps.deployVertical,
       admin,
       actor,
       slug,
@@ -11768,7 +11819,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       versionId,
       doClasses: prior ? [...new Set([...prior.doClasses, ...doClasses])] : doClasses,
       migrationTag: prior ? (addedClasses ? nextMigrationTag(prior.migrationTag) : prior.migrationTag) : 'v1',
-    }, prior).catch((e: unknown) => {
+    }, prior, claim).catch((e: unknown) => {
       throw migrated && prior && errorCodeOf(e) === 'precondition_failed' ? new EnvironmentServeBehindScript(slug, name) : e;
     });
     if (scope.servingRef === ref) {
@@ -11776,11 +11827,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         await admin.bindScopeVersion(actor, tenantId, scope.id, versionId, { expectedVersionId: scope.verticalVersionId ?? null })
           .catch(relayHostRefusal);
       }
+      // A first serve whose bind landed and whose re-assert did not is finished here, on its retry.
+      await admin.reassertSystemSwitches(actor, { tenantId, scopeId: scope.id });
       return { ref, firstServe: false };
     }
     // The first serve: the preview's data moves from its version script onto the environment's, once.
     const source = await verticalForScope(c, scope);
-    const dest = await options.resolveVerticalRef(ref);
+    const dest = await deps.resolveVerticalRef(ref);
     if (!source || !dest) {
       throw new ControlPlaneError(502, `cannot move the environment '${name}' onto its script '${ref}': ` +
         `${!source ? 'the script holding its data' : 'its script'} could not be reached. Its script is uploaded; serve it again to move the data`);
@@ -15107,7 +15160,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if (c.req.query('deleteData') !== 'true') return c.json(await c.var.admin.removeEnvironment(actor, input));
     const env = (await c.var.admin.listEnvironments(actor, gate.tenantId, gate.slug)).find((e) => !e.production && e.name === name);
     if (!env) return c.json({ removed: false, deleted: null });
-    const preview = env.scopeIds[0] ? await c.var.admin.getScopeRecord(actor, gate.tenantId, env.scopeIds[0]) : undefined;
+    // Every preview of the tag that is not reaped, an archived one included: it keeps its data.
+    const preview = (await c.var.admin.listScopes(actor, { tenantId: gate.tenantId, vertical: gate.slug })).find(
+      (s) => s.kind === 'preview' && s.slug === previewSlug(gate.slug, name) && s.status !== 'reaped',
+    );
     let storageStranded = false;
     try {
       if (preview) {
