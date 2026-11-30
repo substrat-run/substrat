@@ -151,6 +151,8 @@ export const INDEX_VALUE_EXPORTS = [
   'GRANT_CHILDREN_INDEX_DDL',
   // K-74: the scope's back-off for a refused handoff, run by the Durable Object's alarm.
   'HANDOFF_RETRY_MS',
+  // #2993: scope types on a host — the type a provision fixes and the modules it runs; both adapters read them.
+  'HOME_SCOPE_TYPE',
   'IDEMPOTENCY_DDL',
   'IMPERSONATION_COLUMNS',
   'IMPERSONATION_DDL',
@@ -782,6 +784,7 @@ export const INDEX_VALUE_EXPORTS = [
   'openSealed',
   'openVerticalOwnerRow',
   'operationKeyOf',
+  'operationNotInScopeType',
   'operationSeriesQuery',
   'operationsFor',
   // #2540: the reference narrowing both adapters' ops-failure lists run.
@@ -829,6 +832,7 @@ export const INDEX_VALUE_EXPORTS = [
   'promoteReviewRefusalOf',
   // K-69: the provision reconcile's one rule, read by the batched pass, the on-wake handler and the count.
   'provisionReconcileTarget',
+  'provisionedScopeType',
   'provisionedVersionsParams',
   'pruneCostDayRows',
   // K-70: the window prune both adapters run.
@@ -1022,6 +1026,8 @@ export const INDEX_VALUE_EXPORTS = [
   'scopeScriptCopyOf',
   'scopeStoreLifecycleOf',
   'scopeStoreRunnersOf',
+  'scopeTypePlanOf',
+  'scopeTypeRuns',
   'scopesSwitchedOffFor',
   'sealTo',
   'searchAttachments',
