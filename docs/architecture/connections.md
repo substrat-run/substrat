@@ -360,6 +360,14 @@ relay (#303) — same secret, same trust derivation, same one uniform posture:
   from inside a Durable Object is never accepted on the proof. Every write (this upsert, bind,
   unbind, the connect-link mint and revoke, the mail-in request, rotate and revoke) still
   presents it until its export goes (decision (d)(3)). The credential path goes with step 7.
+- **A write with no credential in it is asked for by writing** (decision (d)(1)). Bind, unbind,
+  the connect-link revoke and the mail-in request, rotate and revoke are platform intents an
+  operation writes after its own check (`requestConnectionBind`, `requestConnectionUnbind`,
+  `requestConnectLinkRevoke`, `requestMailInAddressChange`). The drain runs the same core as the
+  route, for the scope it read the row from and the principal the kernel stamped on it, and writes
+  the outcome back as an event (platform-intents.md §3f). This upsert and the connect-link mint
+  stay relays: one carries the credential itself, the other answers a bearer URL, and neither may
+  rest in a scope's journal.
 - **Upsert keyed (tenant, vertical, provider, externalAccountRef).** No live connection →
   `createConnection` under a fresh id; one live → `updateConnectionSecret` in place —
   rotation preserves the connection id, and with it every `grantToConnection` tuple. The
@@ -627,7 +635,9 @@ holds one of the scope's 32 slots until it is redeemed, or until the first platf
 
 The relay stays accepted until K-58 step 7, so a version built with `requestConnectUrl` keeps working
 until then; `requestConnectUrl` is deprecated and goes in vertical-host's next major. The mailed link
-(§3.5.4) still calls up, and moves the same way in a later change.
+(§3.5.4) still calls up to be minted: its URL is a bearer capability for up to thirty days, so an
+intent's result cannot hold it. Revoking one is asked for by writing (`requestConnectLinkRevoke`,
+platform-intents.md §3f).
 
 **What is deliberately still absent.** The vertical cannot list its tenant's connections —
 it learns a landing from the return, and thereafter from the connector's own delivered

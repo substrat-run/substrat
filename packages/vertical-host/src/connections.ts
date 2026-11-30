@@ -158,8 +158,10 @@ export function upsertConnection(request: UpsertConnectionRequest): Promise<Conn
  * Bind the scope's own connection to that scope with these options; a rebind keeps options it does not name.
  *
  * @deprecated An up-call with the platform credential, which K-58 retires (rollout step 6, #3374).
- * Nothing in this repository calls it, so no transport replaces it (#3374, decision (d)(3)), and it
- * is removed in the next major of `@substrat-run/vertical-host`.
+ * Ask by writing instead: `requestConnectionBind(ctx, { connectionId, options })` from
+ * `@substrat-run/kernel`, in the operation after its own check, and consume
+ * `connection.binding-applied` (#3374, decision (d)(1)). Removed in the next major of
+ * `@substrat-run/vertical-host`.
  */
 export function bindConnection(request: BindConnectionRequest): Promise<ConnectionBindResult> {
   return relay(request, '/internal/connections/bind', connectionBindResult, `bind connection ${request.connectionId}`);
@@ -169,8 +171,9 @@ export function bindConnection(request: BindConnectionRequest): Promise<Connecti
  * Drop the binding and take its landing key back on this scope; what the scope landed stays. Idempotent.
  *
  * @deprecated An up-call with the platform credential, which K-58 retires (rollout step 6, #3374).
- * Nothing in this repository calls it, so no transport replaces it (#3374, decision (d)(3)), and it
- * is removed in the next major of `@substrat-run/vertical-host`.
+ * Ask by writing instead: `requestConnectionUnbind(ctx, { connectionId })` from
+ * `@substrat-run/kernel`, in the operation after its own check (#3374, decision (d)(1)). Removed in
+ * the next major of `@substrat-run/vertical-host`.
  */
 export function unbindConnection(request: UnbindConnectionRequest): Promise<ConnectionUnbindResult> {
   return relay(request, '/internal/connections/unbind', connectionUnbindResult, `unbind connection ${request.connectionId}`);

@@ -332,6 +332,59 @@ kernel table's columns and rules. The Auth Server is the one that does (`demos/a
   outside a router-served request (the bootstrap administrator's verification mail, at provision)
   waits for the pass.
 
+### 3f. The relay writes — asked for by writing (#3374, decision (d)(1))
+
+Four writes a vertical's worker used to make by calling up with the shared credential are intents
+now. Module code writes each after its own `ctx.check`, with a helper from `@substrat-run/kernel`:
+
+| Helper | Kind | Replaces | Outcome events |
+|---|---|---|---|
+| `requestConnectionBind` | `connection-bind` | `/internal/connections/bind` | `connection.binding-applied`, `connection.binding-refused` |
+| `requestConnectionUnbind` | `connection-unbind` | `/internal/connections/unbind` | the same two, with `action: 'unbind'` |
+| `requestConnectLinkRevoke` | `connect-link-revoke` | `/internal/connections/connect-links/revoke` | `connect-link.revoked`, `connect-link.revoke-refused` |
+| `requestMailInAddressChange` | `mail-in-address` | `/internal/mail-in/address` (`request`, `rotate`, `revoke`) | `mail-in.address-applied`, `mail-in.address-refused` |
+
+The control plane's handlers (`relayWriteIntentHandlers`, `control-plane-api`) run each relay's own
+core. Two inputs the relay took on the caller's word are read from where they cannot be forged:
+
+- **The scope** is the one the drain read the row from. The relay needed a caller the egress hop
+  proved. A row in the scope's own journal is the stronger proof, so each core is handed a proven
+  caller.
+- **The principal** is the kernel's `requestedBy` stamp. A bind, an unbind and a mail-in act record
+  a person (`boundBy`, `createdBy`), so a requester who is not a principal (a schedule, a consumer)
+  is refused. A link's revoke only takes something away and records nobody, so any requester may
+  ask for it.
+
+**What the journal keeps.** No payload or result carries a credential. The mail-in address is a
+capability that delivers into the scope, so a request or a rotation settles `{ action, active }` and
+its event says whether the scope holds an address, never which. A screen reads the address when it
+shows it, through the proven-caller read (`action: 'get'`, decision (d)(2)). A bind's `result` is the
+binding as the connector stored it, which is never a secret. A `mail-in-address` payload holds its
+`allowlist` (addresses or `@domain`s) for as long as the row is kept, as the directory's address
+record does.
+
+**Outcomes.** The event payloads carry the request id, the attempts, and on a refusal the taxonomy
+code and the relay's status, never its prose (that stays in `last_error`). A relay's refusal (a 4xx,
+or 501 for a provider with no binder) is final. Anything else is retried with a doubling wait from
+30 s, capped at 30 minutes and deferred between, so a kick after every operation does not burn
+attempts. The handler gives up itself at 10 attempts, writing the refused event with `gaveUp: true`
+rather than leaving the give-up to the generic ceiling, which writes none. The six types are
+kernel-authored, so `ctx.emit` refuses them from module code.
+
+**At least once.** A write whose settle is lost runs again. Bind, unbind, a link's revoke and a
+mail-in request are idempotent. A rotation's repeat is caught by the address's own time: a live
+address no older than the request was made since the scope asked, so the handler does not rotate
+again.
+
+**What is not an intent, and why.** Storing a pasted credential (`/internal/connections/upsert`):
+its payload is the credential, and an intent row is in every dump, fork and recovery window of the
+scope. Minting a mailed connect link (`/internal/connections/connect-links`): its URL carries a state
+the platform signs for the link's life, up to thirty days, so a result holding it would be a bearer
+credential at rest. Both stay on the relay, as the drain prompts do, until the owner decides their
+replacement.
+
+The relay routes stay accepted until K-58 step 7, so a version not rebuilt keeps working.
+
 ### 4. The router kick
 
 The router recognises a generic response header ("this scope has a pending platform request") and

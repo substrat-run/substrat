@@ -223,10 +223,9 @@ export function listConnectLinks(request: ConnectLinkListRequest): Promise<Conne
 
 /**
  * @deprecated An up-call with the platform credential, which K-58 retires (rollout step 6, #3374).
- * Replaced by a consent round the platform mints and owns (#3374, decision (b)): the vertical
- * writes a request, the platform mints the link and owns the callback, and the person is sent to a
- * page the platform owns. Not built yet. Removed in the next major of `@substrat-run/vertical-
- * host`.
+ * Ask by writing instead: `requestConnectLinkRevoke(ctx, { linkId })` from `@substrat-run/kernel`,
+ * in the operation after its own check, and consume `connect-link.revoked` (#3374, decision
+ * (d)(1)). Removed in the next major of `@substrat-run/vertical-host`.
  */
 export function revokeConnectLink(request: ConnectLinkRevokeRequest): Promise<ConnectLinkRevokeRelayResult> {
   return relay<ConnectLinkRevokeRelayResult>(

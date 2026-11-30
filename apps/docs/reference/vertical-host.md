@@ -548,6 +548,10 @@ not built yet. These exports are removed in the next major of `@substrat-run/ver
 Until then, `listConnectLinks` needs no `platformSecret` when you call it from your worker, on the
 request it is serving: the platform accepts the caller the dispatch proves instead. Minting and
 revoking still present it.
+Revoking a link is asked for by writing now: call `requestConnectLinkRevoke(ctx, { linkId })` from
+`@substrat-run/kernel` in your operation, after its own check, and the platform tells your app with a
+`connect-link.revoked` event (or `connect-link.revoke-refused`). Minting still calls up, because the
+link's URL is a credential that must not be kept in your app's records.
 :::
 
 The **mailed** sibling of `requestConnectUrl`. A bookkeeping bureau's staff work in the
@@ -618,8 +622,13 @@ retiring. Nothing replaces them, and they are removed in the next major of
 
 Until then, the reads (`listBindings` and `syncConnections`, and `requestCheckout`) need no
 `platformSecret`: you call them from your worker, on the request it is serving, and the platform
-accepts the caller the dispatch proves instead. Storing a credential, binding and unbinding still
-present it.
+accepts the caller the dispatch proves instead. Storing a credential still presents it.
+
+Binding and unbinding are asked for by writing now: call `requestConnectionBind(ctx, { connectionId,
+options })` or `requestConnectionUnbind(ctx, { connectionId })` from `@substrat-run/kernel` in your
+operation, after its own check. The platform runs it once the operation commits, as the person whose
+check passed, and tells your app with a `connection.binding-applied` event (or
+`connection.binding-refused`, with the code) naming the id the call returned.
 :::
 
 How a vertical stores a provider credential from its **own** admin screen, and binds a
@@ -752,8 +761,12 @@ retiring. Nothing replaces it, and it is removed in the next major of
 `@substrat-run/vertical-host`.
 
 Until then, reading the address (`action: 'get'`) needs no `platformSecret`: the platform accepts
-the caller the dispatch proves instead. Asking for, rotating and giving up an address still
-present it.
+the caller the dispatch proves instead.
+
+Asking for, rotating and giving up an address are asked for by writing now: call
+`requestMailInAddressChange(ctx, { action, allowlist })` from `@substrat-run/kernel` in your operation,
+after its own check, and consume `mail-in.address-applied` (or `mail-in.address-refused`). The event
+says whether your app holds an address, never the address itself; read it with `action: 'get'`.
 :::
 
 This scope's [inbound mail](/connectors/mail-in) address (#2611): ask for one, read it, rotate
