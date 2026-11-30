@@ -314,6 +314,7 @@ import {
   peerBinding as peerBindingSchema,
   appEnvironment as appEnvironmentSchema,
   type AppEnvironment,
+  type EnvironmentServing,
   verticalSlug,
   entityObjectRef,
   type Coverage,
@@ -1060,6 +1061,13 @@ interface ControlPlaneStub {
     input: { tenantId: string; vertical: string; name: string }, by: string, audit: AdminEntry,
   ): Promise<{ environment: AppEnvironment; created: boolean }>;
   removeEnvironmentAndAudit(input: { tenantId: string; vertical: string; name: string }, audit: AdminEntry): Promise<{ removed: boolean }>;
+  /** #3530 step 4; called through `reply`. False when the record moved since `expected`. */
+  setEnvironmentServingAndAudit(
+    input: { tenantId: string; vertical: string; name: string },
+    next: EnvironmentServing,
+    expected: EnvironmentServing | null,
+    audit: AdminEntry,
+  ): Promise<boolean>;
   /** #2526: the guard, the demotion, the bind and its row, one unit; called through `reply`. */
   bindHostnameInDirectory(h: {
     hostname: string; tenantId: string; scopeId: string;
@@ -9357,6 +9365,16 @@ export class CloudflareScopeHost implements ScopeHost {
         const vertical = verticalSlug.parse(input.vertical);
         return this.directory('removeEnvironmentAndAudit', { ...input, vertical },
           this.adminEntry(actor, 'removeEnvironment', { tenantId: input.tenantId, vertical }, null, null));
+      },
+      setEnvironmentServing: async (actor: PlatformActorId, input: { tenantId: TenantId; vertical: string; name: string },
+        next: EnvironmentServing, expected: EnvironmentServing | null) => {
+        const vertical = verticalSlug.parse(input.vertical);
+        const moved = await this.directory('setEnvironmentServingAndAudit', { ...input, vertical }, next, expected,
+          this.adminEntry(actor, 'setEnvironmentServing', { tenantId: input.tenantId, vertical }, null, null));
+        if (!moved) {
+          throw substratError('precondition_failed',
+            `the environment '${input.name}' of '${vertical}' serves another record than the one this serve was diffed from: read it again`);
+        }
       },
       resolveHostname: async (raw: string) =>
         // The router's per-request read. No actor, not logged — the same machine-path

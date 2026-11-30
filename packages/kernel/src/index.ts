@@ -1072,7 +1072,17 @@ export {
   resolveVerticalInstanceFrom,
   switchPeer,
 } from './peer.js';
-export { APP_ENVIRONMENTS_DDL, defineEnvironmentIn, environmentsOf, previewScopeSlug, removeEnvironmentIn, type DefineEnvironmentInput } from './app-environments.js';
+export {
+  APP_ENVIRONMENT_SERVING_COLUMNS,
+  APP_ENVIRONMENTS_DDL,
+  defineEnvironmentIn,
+  ENVIRONMENT_SCRIPT_JOIN_SQL,
+  environmentsOf,
+  previewScopeSlug,
+  removeEnvironmentIn,
+  setEnvironmentServingIn,
+  type DefineEnvironmentInput,
+} from './app-environments.js';
 export { PEER_BINDINGS_DDL, isPeerInstanceOf, peerCallerAt, peerVerticalSpellings, resolvePeerInstanceFrom, samePeerVertical } from './peer.js';
 export type { PeerDeclaration, PeerDeclarations, PeerGrantsRow, PeerSeat, PeerTenant, VerticalInstanceCandidate } from './peer.js';
 export {

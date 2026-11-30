@@ -446,18 +446,45 @@ export async function defineEnvironment(opts: {
   );
 }
 
-/** Take the name off. The preview stays; `substrat preview delete` reaps it after. */
+/**
+ * Take the name off. The preview stays; `substrat preview delete` reaps it after. #3530 step 4:
+ * `deleteData` reaps the preview first, wherever its data is, and then takes the name off: the only
+ * way to remove an environment that serves from a script of its own.
+ */
 export async function removeEnvironment(opts: {
   controlPlaneUrl: string;
   header: Record<string, string>;
   slug: string;
   name: string;
-}): Promise<{ removed: boolean }> {
-  return request<{ removed: boolean }>(
+  deleteData?: boolean;
+}): Promise<{ removed: boolean; deleted?: string | null; storageStranded?: boolean }> {
+  return request<{ removed: boolean; deleted?: string | null; storageStranded?: boolean }>(
     'environment rm failed',
     previewPlane(opts),
-    `/verticals/${encodeURIComponent(opts.slug)}/environments/${encodeURIComponent(opts.name)}`,
+    `/verticals/${encodeURIComponent(opts.slug)}/environments/${encodeURIComponent(opts.name)}${opts.deleteData ? '?deleteData=true' : ''}`,
     { method: 'DELETE' },
+    { retry: 'idempotent' },
+  );
+}
+
+/**
+ * Serve `versionId` on the environment's own script, in place (#3530 step 4). The first serve starts
+ * the script and moves the preview's data onto it once; each later one moves only the version, and
+ * `preview create --tag <name>` then serves in place too.
+ */
+export async function serveEnvironment(opts: {
+  controlPlaneUrl: string;
+  header: Record<string, string>;
+  slug: string;
+  name: string;
+  versionId: string;
+}): Promise<{ scopeId: string; url: string; versionId: string; notes: string[] }> {
+  return request<{ scopeId: string; url: string; versionId: string; notes: string[] }>(
+    'environment serve failed',
+    previewPlane(opts),
+    `/verticals/${encodeURIComponent(opts.slug)}/environments/${encodeURIComponent(opts.name)}/serve`,
+    { method: 'POST', body: JSON.stringify({ versionId: opts.versionId }) },
+    // A serve repeated lands where the first did: the same script, the same version.
     { retry: 'idempotent' },
   );
 }
@@ -473,7 +500,7 @@ export function formatEnvironments(rows: AppEnvironmentView[]): string {
           ? `production · ${r.scopeIds.length} install${r.scopeIds.length === 1 ? '' : 's'}`
           : r.scopeIds.length === 0
             ? '(its preview is being replaced)'
-            : `${r.hostname ?? '(no url)'}  ${r.versionId ?? '?'}`,
+            : `${r.hostname ?? '(no url)'}  ${r.versionId ?? '?'}${r.serving ? '  own script' : ''}`,
       ].join('  '),
     )
     .join('\n');

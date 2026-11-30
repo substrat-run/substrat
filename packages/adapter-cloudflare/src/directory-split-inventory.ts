@@ -127,7 +127,7 @@ export const DIRECTORY_TRANSACTION_SITES: readonly SiteRow[] = [
 /**
  * The members that call `writeAndAudit`: the 46 rfc §7.2 splits (19 G, 21 D, 2 L, 4 crossing), and the four
  * step 2 added afterwards (#3403's outbox shipping, #3406's window prune), which each object runs over its own,
- * and D-83's two (#3530 step 3), each in the tenant's object.
+ * and D-83's three (#3530 steps 3 and 4), each in the tenant's object.
  */
 export const WRITE_AND_AUDIT_CALLERS: readonly SiteRow[] = [
   ...['recordStoreDriverRelease', 'approveStoreDriverReleaseAndAudit', 'revokeStoreDriverReleaseAndAudit', 'beginStoreDriverRollout',
@@ -139,7 +139,7 @@ export const WRITE_AND_AUDIT_CALLERS: readonly SiteRow[] = [
     'setScopeExpiresAt', 'keepAlivePendingScopeCopy', 'moveScopeRow', 'markScopeStoresFenced', 'markScopeProvisioned', 'insertOrg',
     'grantEntitlement', 'revokeEntitlement', 'insertConnection', 'updateConnectionSecret', 'revokeConnection', 'linkIdentity',
     'unlinkIdentity', 'writeImpersonation', 'endImpersonation'].map((m) => row(m, 'writeAndAudit → D', 'tenant')),
-  ...['defineEnvironmentAndAudit', 'removeEnvironmentAndAudit'].map((m) =>
+  ...['defineEnvironmentAndAudit', 'removeEnvironmentAndAudit', 'setEnvironmentServingAndAudit'].map((m) =>
     row(m, 'writeAndAudit → D', 'tenant', 'none', 'D-83 (#3530 step 3): an environment and the preview scope it reads are the same tenant’s, in one object.')),
   row('markAccessLogDrained', 'writeAndAudit → L', 'lake', 'none', 'Log housekeeping: the access log ships to L (K-70).'),
   ...['ackDirectoryOutbox', 'advanceDirectoryLakeBackfill', 'setDirectoryLakeCapture'].map((m) =>

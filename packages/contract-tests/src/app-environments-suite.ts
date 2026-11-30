@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { platformActorId, principalId, scopeId, tenantId, type PlatformActorId, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import { previewScopeSlug, ulid, type ScopeHost } from '@substrat-run/kernel';
+import { fixtureVersion } from './fixture-version.js';
 
 /** D-83 (#3530 step 3): what the environments suite needs of an adapter. */
 export interface AppEnvironmentsFixture {
@@ -109,6 +110,77 @@ export function appEnvironmentsContractSuite(adapterName: string, makeFixture: (
       expect((await host.admin.getScopeRecord(staff, t, second))?.status).toBe('active');
       const removed = (await host.admin.auditLog(staff, { action: ['removeEnvironment'], since })).filter((r) => r.scopeId === second);
       expect(removed).toHaveLength(1);
+    });
+
+    it('serves a named environment from a script of its own, under its preview\'s version, and production moves nothing (#3530 step 4)', async () => {
+      const since = new Date(Date.now() - 1_000).toISOString();
+      const slug = `envsrv-${ulid().toLowerCase().slice(-8)}`;
+      await host.admin.registerVertical(staff, { slug, name: slug, source: 'cli' });
+      const version = async (outbound: string): Promise<string> => {
+        const id = ulid();
+        await host.admin.publishVersion(staff, {
+          id, verticalSlug: slug, version: fixtureVersion(id), manifestDigest: `m-${id}`, permissionDigest: 'p', migrationDigest: 'g',
+          deploymentRef: `${slug}-${id.toLowerCase()}`,
+          manifestJson: JSON.stringify({
+            version: '1.0.0', entry: 'index.js', compatibilityDate: '2026-07-01', outbound: [outbound],
+            registry: { permissions: [], roles: [], entityGrants: [] }, digests: { manifest: 'm', permission: 'p', migration: 'g' },
+          }),
+        });
+        await host.admin.admitVersion(staff, id);
+        return id;
+      };
+      const v1 = await version('prod.example');
+      const v2 = await version('staging.example');
+      const prodRef = `${slug}-serving`;
+      await host.admin.setVerticalServing(staff, slug, { ref: prodRef, versionId: v1, doClasses: ['ScopeDO'], migrationTag: 'v1' });
+      // The install is provisioned as today, born on production's serving script.
+      const live = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: t, scopeId: live, vertical: slug, slug });
+      await host.admin.activateScope(staff, t, live);
+      await host.admin.bindScopeVersion(staff, t, live, v1);
+      const liveHost = `${slug}.env.test.example`;
+      await host.admin.bindHostname(staff, { hostname: liveHost, tenantId: t, scopeId: live, surface: 'app', region: null, canonical: true });
+      await host.admin.setHostnameStatus(staff, liveHost, 'active');
+      const stage = scopeId.parse(ulid());
+      await host.provisionScope(staff, {
+        tenantId: t, scopeId: stage, vertical: slug, kind: 'preview', slug: previewScopeSlug(slug, 'staging'),
+        forkedFrom: live, forkedAt: new Date().toISOString(),
+      });
+      await host.admin.activateScope(staff, t, stage);
+      await host.admin.bindScopeVersion(staff, t, stage, v1);
+      const stageHost = `${slug}--staging.env.test.example`;
+      await host.admin.bindHostname(staff, { hostname: stageHost, tenantId: t, scopeId: stage, surface: 'app', region: null, canonical: false });
+      await host.admin.setHostnameStatus(staff, stageHost, 'active');
+      const input = { tenantId: t, vertical: slug, name: 'staging' };
+      await host.admin.defineEnvironment(staff, input);
+      const liveBefore = await host.admin.resolveHostname(liveHost);
+      expect(liveBefore).toMatchObject({ deploymentRef: prodRef, outboundHosts: ['prod.example'], primary: true });
+      expect((await host.admin.listEnvironments(staff, t, slug)).find((e) => e.name === 'staging')?.serving).toBeNull();
+
+      // The first serve: the record lands after the upload, then the route and the pointer move in one write.
+      const ref = `${slug}_e${ulid().toLowerCase()}`;
+      const record = { ref, versionId: v2, doClasses: ['ScopeDO'], migrationTag: 'v1' };
+      await host.admin.setEnvironmentServing(staff, input, record, null);
+      await host.admin.bindScopeVersion(staff, t, stage, v2, { servingRef: ref, expectedVersionId: v1 });
+      expect(await host.admin.resolveHostname(stageHost)).toMatchObject({ deploymentRef: ref, outboundHosts: ['staging.example'], primary: false });
+      expect(await host.admin.resolveHostname(liveHost)).toEqual(liveBefore);
+      expect((await host.admin.listEnvironments(staff, t, slug)).find((e) => e.name === 'staging')?.serving).toEqual(record);
+
+      // A record moved since the one a serve diffed from is refused, and the script is fixed for life.
+      await expect(host.admin.setEnvironmentServing(staff, input, { ...record, versionId: v1 }, null))
+        .rejects.toMatchObject({ code: 'precondition_failed' });
+      await expect(host.admin.setEnvironmentServing(staff, input, { ...record, ref: `${slug}_e${ulid().toLowerCase()}` }, record))
+        .rejects.toMatchObject({ code: 'conflict' });
+      await expect(host.admin.setEnvironmentServing(staff, { ...input, name: 'nowhere' }, record, null))
+        .rejects.toMatchObject({ code: 'not_found' });
+      const rows = (await host.admin.auditLog(staff, { action: ['setEnvironmentServing'], since })).filter((r) => r.vertical === slug);
+      expect(rows.map((r) => [r.scopeId, r.after])).toEqual([[stage, { vertical: slug, scopeId: stage, ref, versionId: v2 }]]);
+
+      // The name stays while the data is on the script, and goes once the preview is reaped.
+      await expect(host.admin.removeEnvironment(staff, input)).rejects.toMatchObject({ code: 'conflict' });
+      await host.deleteSnapshot(staff, t, stage);
+      expect(await host.admin.removeEnvironment(staff, input)).toEqual({ removed: true });
+      expect(await host.admin.resolveHostname(liveHost)).toEqual(liveBefore);
     });
   });
 }

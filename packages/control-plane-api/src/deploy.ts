@@ -427,6 +427,21 @@ export function majorServingRefFor(slug: string, major: number): string {
   return `${verticalScriptStem(slug)}_m${major}`;
 }
 
+/**
+ * The serving script of an app's named environment (D-83, #3530 step 4): `<stem>_e<id>`, `id` a ULID
+ * minted at the environment's first serve and kept for its life. Its scope's data lives there, so the
+ * name never follows the environment's name: one removed and defined again under the same name gets
+ * a fresh script, rather than an upload re-declaring classes on a script that already holds them.
+ *
+ * Collides with no other script: a slug never contains `_`, so no stem, per-version script
+ * (`<stem>-<ulid>`) or jurisdictional script holds one, and a major's script is `_m` and digits, while
+ * a ULID starts with a digit. The same length as a per-version script, plus one character.
+ */
+export function environmentServingRefFor(slug: string, id: string): string {
+  if (!/^[0-9a-hjkmnp-tv-z]{26}$/i.test(id)) throw new Error(`not a ulid: ${id}`);
+  return `${verticalScriptStem(slug)}_e${id.toLowerCase()}`;
+}
+
 /** Serving-script migration tags are `v1`, `v2`, … — bumped only when a version adds
  *  NEW DO classes to an existing serving script (`old_tag`/`new_tag` upload metadata). */
 export function nextMigrationTag(current: string): string {

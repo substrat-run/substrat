@@ -252,6 +252,22 @@ named, the preview routes keep that preview pinned (a create with no `--ttl` lea
 with a `--ttl` is refused) and refuse to reap it until the name is taken off. How it routes, what
 it runs and that it causes no outbound effects do not change.
 
+A named environment may serve from a script of its own (#3530 step 4): `substrat environment serve
+test --version <id>` uploads the version onto a fresh script, `<stem>_e<ulid>`, and moves the
+preview's data there once, data-first, as adopt-serving moves an install (§4's carry is not used).
+From then on every serve, `preview create --tag test` from CI included, replaces that script in
+place and moves only the version pointer, so the data is no longer copied onto each version's
+script, which is what K-33 ended for production. The record is four columns on the environment's
+row (`serving_ref`, `serving_version_id`, `serving_do_classes`, `serving_migration_tag`), and the
+script is fixed for the environment's life. The upload is the per-version script's: the version's
+own bindings, no tenant store and nothing of production's (a secret put by hand on production's
+script is not on it). The scope is still a preview, so it still causes no outbound effects and is
+no end of an edge. Its route runs the version it is bound to, which is what its script was last
+served. A `--refresh` is refused, since it would fork afresh beside the script; the name comes off
+only with the data (`environment rm test --delete-data`, which reaps the preview through every
+script that holds it). The script stays in the namespace, empty, as every per-version script does:
+nothing deletes a script today.
+
 > **Target architecture — the target names these rows.** A sticky tag in a CI file becomes an
 > environment of the app, with production as the one every app has
 > ([target §9](../target-architecture.md#9-versions-and-releases)).

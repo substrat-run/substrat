@@ -26,7 +26,7 @@
  * re-publishes the restored directory AND deletes every route it no longer holds.
  */
 import { ROUTE_SCOPE_HOSTNAMES_MAX } from '@substrat-run/contracts';
-import { earlierMajorsOf, isPrimaryScopeRow } from '@substrat-run/kernel';
+import { earlierMajorsOf, ENVIRONMENT_SCRIPT_JOIN_SQL, isPrimaryScopeRow } from '@substrat-run/kernel';
 import {
   peerCallKeyPart,
   ROUTE_READ_MODEL_VERSION,
@@ -175,6 +175,26 @@ const MAJOR_TRIGGERS: Array<[name: string, ddl: string]> = [
   ],
 ];
 
+/**
+ * #3530 step 4: a scope on its environment's own script is published with that environment's
+ * record (`environment_script`), so a serving record written, moved or deleted re-marks the routes
+ * of the scopes on its script. A scope moving onto the script is `rrm_scopes_au`'s, as any re-route.
+ */
+const routesOnEnvironmentScript = (row: 'NEW' | 'OLD') =>
+  append(
+    `SELECT 'h:' || h.hostname FROM scopes s JOIN hostnames h ON h.scope_id = s.scope_id
+      WHERE s.tenant_id = ${row}.tenant_id AND s.vertical = ${row}.vertical AND s.serving_ref = ${row}.serving_ref`,
+  );
+const ENVIRONMENT_TRIGGERS: Array<[name: string, ddl: string]> = [
+  ['rrm_app_environments_ai', `AFTER INSERT ON app_environments BEGIN ${routesOnEnvironmentScript('NEW')} END`],
+  [
+    'rrm_app_environments_au',
+    `AFTER UPDATE OF tenant_id, vertical, serving_ref ON app_environments BEGIN
+       ${routesOnEnvironmentScript('OLD')} ${routesOnEnvironmentScript('NEW')} END`,
+  ],
+  ['rrm_app_environments_ad', `AFTER DELETE ON app_environments BEGIN ${routesOnEnvironmentScript('OLD')} END`],
+];
+
 /** New names, never an edit of a route trigger: `install` creates a trigger only when its name is missing. */
 const PEER_TRIGGERS: Array<[name: string, ddl: string]> = [
   ['rrm_peer_scopes_ai', `AFTER INSERT ON scopes BEGIN ${peersOfTenant('NEW.tenant_id')} END`],
@@ -205,11 +225,12 @@ const PEER_TRIGGERS: Array<[name: string, ddl: string]> = [
 /** Every published or queued peer-call key: `c:` up to the next character, `;`. */
 const ALL_PEER_KEYS = `key >= 'c:' AND key < 'c;'`;
 
-export const ROUTE_READ_MODEL_TRIGGERS = [...TRIGGERS, ...PEER_TRIGGERS, ...MAJOR_TRIGGERS].map(([name]) => name);
+export const ROUTE_READ_MODEL_TRIGGERS = [...TRIGGERS, ...PEER_TRIGGERS, ...MAJOR_TRIGGERS, ...ENVIRONMENT_TRIGGERS].map(([name]) => name);
 
 /** The route read, as the read model stores it: the same joins and gates as `READ_ROUTE_SQL`. */
 const ROUTE_ENTRY_SQL = `SELECT h.tenant_id, h.scope_id, h.vertical_slug, h.surface, h.region, s.jurisdiction,
        s.serving_ref, s.vertical, s.kind, s.forked_from,
+       ae.serving_ref IS NOT NULL AS environment_script,
        vv.id AS version_id, vv.deployment_ref AS version_ref,
        json_extract(vv.manifest_json, '$.outbound') AS outbound_json,
        json_extract(vv.manifest_json, '$.calls') AS calls_json,
@@ -225,6 +246,7 @@ const ROUTE_ENTRY_SQL = `SELECT h.tenant_id, h.scope_id, h.vertical_slug, h.surf
   JOIN scopes s ON s.scope_id = h.scope_id AND s.tenant_id = h.tenant_id
   JOIN tenants t ON t.tenant_id = s.tenant_id
   LEFT JOIN vertical_versions vv ON vv.id = s.vertical_version_id
+  ${ENVIRONMENT_SCRIPT_JOIN_SQL}
  WHERE h.hostname = ? AND h.status = 'active' AND s.status = 'active' AND t.status = 'active'`;
 
 /**
@@ -235,6 +257,7 @@ const ROUTE_ENTRY_SQL = `SELECT h.tenant_id, h.scope_id, h.vertical_slug, h.surf
  */
 export const ROUTE_SOURCE_SQL = `SELECT h.tenant_id, h.scope_id, h.vertical_slug, h.surface, h.region, s.jurisdiction,
        s.serving_ref, s.vertical, s.kind, s.forked_from, s.vertical_version_id,
+       ae.serving_ref IS NOT NULL AS environment_script,
        EXISTS (SELECT 1 FROM hostnames INDEXED BY hostnames_scope
                 WHERE scope_id = s.scope_id AND status = 'active' AND region IS NOT NULL) AS scope_has_pinned,
        (SELECT json_group_array(sh.hostname) FROM (
@@ -245,6 +268,7 @@ export const ROUTE_SOURCE_SQL = `SELECT h.tenant_id, h.scope_id, h.vertical_slug
   FROM hostnames h
   JOIN scopes s ON s.scope_id = h.scope_id AND s.tenant_id = h.tenant_id
   JOIN tenants t ON t.tenant_id = s.tenant_id
+  ${ENVIRONMENT_SCRIPT_JOIN_SQL}
  WHERE h.hostname = ? AND h.status = 'active' AND s.status = 'active' AND t.status = 'active'`;
 
 /** K-68 step 3d: a bound version's dispatch fields, from the registry's `vertical_versions`. */
@@ -327,6 +351,11 @@ export interface RouteSourceFields {
   region: string | null;
   jurisdiction: string | null;
   serving_ref: string | null;
+  /**
+   * #3530 step 4: `serving_ref` is the scope's environment's own script, which runs the version the
+   * scope is bound to. Optional: a source read from before it reads as false, which it was.
+   */
+  environment_script?: boolean;
   /** The scope's vertical: whose serving policy a `serving` dispatch takes. */
   vertical: string | null;
   kind: string | null;
@@ -351,7 +380,18 @@ export function routeEntryOf(f: RouteSourceFields): RouteEntry | RefusedRouteEnt
   if (f.region !== null || isPinned(f.jurisdiction)) return null;
   if (f.routes && f.scopeHasPinnedHostname) return null;
   if (!f.routes) return f.hostnameActive ? { v: ROUTE_READ_MODEL_VERSION, refused: true } : null;
-  const dispatch: RouteEntry['dispatch'] = f.serving_ref !== null
+  // #3530 step 4: an environment's own script runs the scope's bound version, so its entry is that
+  // version's policy inline, as a version script's is, and only the ref is the environment's script.
+  // The router needs no new field, and the vertical's `v:` entry (production's policy) is untouched.
+  const dispatch: RouteEntry['dispatch'] = f.serving_ref !== null && f.environment_script
+    ? {
+        kind: 'version',
+        ref: f.serving_ref,
+        outbound_json: f.version?.outbound_json ?? null,
+        calls_json: f.version?.calls_json ?? null,
+        scope_stores_json: f.version?.scope_stores_json ?? null,
+      }
+    : f.serving_ref !== null
     ? { kind: 'serving', ref: f.serving_ref, vertical: f.vertical }
     : f.version
       ? {
@@ -543,6 +583,7 @@ export function routeEntryOfRead(read: RouteSourceRead, version: RouteVersionFie
     region: r['region'] as Text,
     jurisdiction: r['jurisdiction'] as Text,
     serving_ref: r['serving_ref'] as Text,
+    environment_script: Number(r['environment_script']) === 1,
     vertical: r['vertical'] as Text,
     kind: r['kind'] as Text,
     forked_from: r['forked_from'] as Text,
@@ -671,6 +712,11 @@ export class RouteReadModelPublisher {
     // K-65 (#3539 part 2): no vertical held an earlier major before this trigger existed, so its
     // arrival re-marks nothing.
     for (const [name, ddl] of MAJOR_TRIGGERS) {
+      if (!present.has(name)) this.sql.exec(`CREATE TRIGGER IF NOT EXISTS ${name} ${ddl}`);
+    }
+    // #3530 step 4: no environment served from a script of its own before these existed, so their
+    // arrival re-marks nothing either.
+    for (const [name, ddl] of ENVIRONMENT_TRIGGERS) {
       if (!present.has(name)) this.sql.exec(`CREATE TRIGGER IF NOT EXISTS ${name} ${ddl}`);
     }
     return fresh;

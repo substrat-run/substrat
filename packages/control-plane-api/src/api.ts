@@ -200,7 +200,7 @@ import type {
   TenantExport,
   TenantId,
 } from '@substrat-run/contracts';
-import { defineEnvironmentBody, type AppEnvironmentView } from '@substrat-run/contracts';
+import { defineEnvironmentBody, serveEnvironmentBody, type AppEnvironmentView } from '@substrat-run/contracts';
 import { upstreamHandleIn, upstreamReferenceOf, withUpstreamReference } from '@substrat-run/contracts';
 import { mailInAddressAct, mailInStanding, type MailInAddress, type MailInAddressAct, type MailInStanding } from '@substrat-run/contracts';
 import { ENGINE_ENTITLEMENT_KEYS, bareSlug, declarableEntitlementKey, entitlementNamespaceRefusal, grantableEntitlements } from '@substrat-run/contracts';
@@ -332,6 +332,7 @@ import {
   pushedPermissionRegistry,
   delegationsOf,
   deploymentRefFor,
+  environmentServingRefFor,
   majorServingRefFor,
   stableDeploymentRefFor,
   nextMigrationTag,
@@ -1167,6 +1168,20 @@ class MajorMoveRefused extends ControlPlaneError {
  * past the record's, so a re-serve diffed from the record names an `old_tag` the runtime refuses:
  * promoting again cannot land, and the record needs repair.
  */
+/**
+ * #3530 step 4: an environment's serve whose upload added a Durable Object class onto its script,
+ * while another serve moved the environment's record. As `ServeRecordBehindScript` is for production.
+ */
+class EnvironmentServeBehindScript extends ControlPlaneError {
+  constructor(slug: string, name: string) {
+    super(
+      409,
+      `the serving record of the environment '${name}' of '${slug}' changed while this serve's upload added a Durable ` +
+        "Object class, so the record's migration tag is behind its script's (#2577)",
+    );
+  }
+}
+
 class ServeRecordBehindScript extends ControlPlaneError {
   constructor(slug: string) {
     super(
@@ -5476,7 +5491,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     routeOpts: {
       acknowledge?: BindAcknowledgement;
       /** #2347: bind the scope in the SAME write that flips its route, conditional on both sides. */
-      bind?: { versionId: string; expectedVersionId: string | null; expectedServing: ExpectedServing };
+      bind?: { versionId: string; expectedVersionId: string | null; expectedServing?: ExpectedServing };
       /**
        * K-65 (#3539 part 3): run once the data has landed on the destination and before the route
        * flips. A throw there stops the move as any failure before the flip does, with the scope
@@ -11644,6 +11659,140 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   };
 
   /**
+   * Serve `versionId` on a named environment's own script, in place (D-83, #3530 step 4), and move
+   * the environment's preview scope onto it. The preview-create reuse path calls this in place of the
+   * carry, once the environment has a script or the caller asked for one (`environment serve`).
+   *
+   * - **The upload** is the archive upload's, onto the environment's script: the version's own
+   *   bindings, its migrations digest, the `preview` scope-work stamp and trace rate, no tenant store
+   *   and none of production's, since the scope is a preview and inert (#2005). The first serve
+   *   creates the script with the full class set; every later one replaces it in place, keeping what
+   *   was put on it, and adds only new classes, as production's serve does (K-33). A secret put by
+   *   hand on production's script is not on this one, which is the point.
+   * - **The record** lands only after the upload, compare-and-set on the record the upload diffed its
+   *   migrations from (`setEnvironmentServing`).
+   * - **The scope.** On its first serve it moves onto the script data-first (`moveOntoServing`: leased,
+   *   fenced, the route and the version pointer in one write); its old copy on the version script is
+   *   left to the fenced sweep, as adopt-serving leaves one. Already there, only the pointer moves, and
+   *   its object migrates when it next wakes. The pointer is what the route's policy is read from, so
+   *   it names what the script runs; between the upload and the bind the script runs the new code
+   *   under the old version's policy, as production's installs do between a serve and their rebind.
+   *
+   * Refused before anything moves: a control plane that serves no scripts (501), a name that is no
+   * environment, a version with no archive script or retained manifest, a scope pinned to some other
+   * script.
+   */
+  const serveEnvironmentInPlace = async (
+    c: ReqCtx,
+    tenantId: TenantId,
+    slug: string,
+    name: string,
+    scope: Scope,
+    versionId: string,
+    /** The script a first serve starts (`environmentServingRefFor`); an environment that has one keeps it. */
+    firstRef: string,
+  ): Promise<{ ref: string; firstServe: boolean; tables?: number }> => {
+    if (!options.deployVertical || !options.fetchVerticalModules || !options.resolveVerticalRef) {
+      throw new ControlPlaneError(501, 'this control plane deploys no scripts, so an environment cannot serve from one of its own');
+    }
+    const admin = c.var.admin;
+    const actor = c.get('actor');
+    const env = (await admin.listEnvironments(actor, tenantId, slug)).find((e) => !e.production && e.name === name);
+    if (!env) throw new ControlPlaneError(404, `'${slug}' has no environment '${name}' (substrat environment add ${name})`);
+    const prior = env.serving ?? null;
+    if (scope.servingRef && scope.servingRef !== prior?.ref) {
+      throw new ControlPlaneError(409,
+        `the preview of the environment '${name}' is pinned to the script '${scope.servingRef}', which is not the environment's: ` +
+        'push it once as a preview (substrat preview create) to move it back onto its version, then serve the environment');
+    }
+    const version = await admin.getVersion(actor, versionId, slug);
+    if (!version) throw new ControlPlaneError(404, `unknown version ${versionId} for vertical '${slug}'`);
+    if (!version.deploymentRef) throw new ControlPlaneError(502, `version ${versionId} has no archive script to serve from`);
+    const archiveRef = version.deploymentRef;
+    const manifestJson = await admin.versionManifest(actor, slug, versionId);
+    if (!manifestJson) {
+      throw new ControlPlaneError(502, `version ${versionId} retained no manifest — pushed pre-#286; push it again to serve in place`);
+    }
+    const manifest = storedDeployManifest.parse(JSON.parse(manifestJson));
+    const ref = prior?.ref ?? firstRef;
+    const collision = platformScriptCollision(slug) ?? (PLATFORM_SCRIPT_NAMES.has(ref) ? ref : null);
+    if (collision) throw new ControlPlaneError(422, platformScriptRefusal(slug, collision));
+    const supplyBroker = manifest.platformBroker === true || (prior?.doClasses.includes(PLATFORM_BROKER_CLASS) ?? false);
+    const doClasses = deployedDoClasses(manifest.doClasses, manifest.platformSweeper, supplyBroker);
+    const modules = await options.fetchVerticalModules(archiveRef);
+    const wire = await deployVerticalScript(
+      options.deployVertical,
+      admin,
+      actor,
+      slug,
+      ref,
+      'preview',
+      {
+        entry: manifest.entry,
+        compatibilityDate: manifest.compatibilityDate,
+        compatibilityFlags: manifest.compatibilityFlags,
+        modules,
+        doClasses,
+        bindings: verticalUploadBindings({
+          vertical: slug,
+          manifest,
+          drivers: options.storeDrivers,
+          platformBindings: [
+            ...(await migrationsDigestBindings(await admin.versionMigrations(actor, slug, versionId))),
+            // #3316: a preview's scope runs here, so its counts are a preview's, as on a version script.
+            ...scopeWorkBindings(slug, 'preview'),
+          ],
+        }),
+        versionId,
+        ...(manifest.usesModels ? { usesModels: true } : {}),
+        ...(manifest.platformSweeper ? { supplySweeper: true } : {}),
+        ...(supplyBroker ? { supplyBroker: true } : {}),
+        ...(manifest.assets
+          ? {
+              assets: {
+                ...manifest.assets,
+                ...(options.fetchVerticalAsset
+                  ? { recoverContent: (asset: Pick<AssetUpload, 'path' | 'hash'>) => options.fetchVerticalAsset!(archiveRef, asset) }
+                  : {}),
+              },
+            }
+          : {}),
+      },
+      prior ? { priorDoClasses: prior.doClasses, priorMigrationTag: prior.migrationTag } : undefined,
+    );
+    await recordWireUpload(admin, actor, versionId, wire);
+    const addedClasses = prior ? doClasses.some((cls) => !prior.doClasses.includes(cls)) : false;
+    const migrated = !prior || addedClasses;
+    await admin.setEnvironmentServing(actor, { tenantId, vertical: slug, name }, {
+      ref,
+      versionId,
+      doClasses: prior ? [...new Set([...prior.doClasses, ...doClasses])] : doClasses,
+      migrationTag: prior ? (addedClasses ? nextMigrationTag(prior.migrationTag) : prior.migrationTag) : 'v1',
+    }, prior).catch((e: unknown) => {
+      throw migrated && prior && errorCodeOf(e) === 'precondition_failed' ? new EnvironmentServeBehindScript(slug, name) : e;
+    });
+    if (scope.servingRef === ref) {
+      if (scope.verticalVersionId !== versionId) {
+        await admin.bindScopeVersion(actor, tenantId, scope.id, versionId, { expectedVersionId: scope.verticalVersionId ?? null })
+          .catch(relayHostRefusal);
+      }
+      return { ref, firstServe: false };
+    }
+    // The first serve: the preview's data moves from its version script onto the environment's, once.
+    const source = await verticalForScope(c, scope);
+    const dest = await options.resolveVerticalRef(ref);
+    if (!source || !dest) {
+      throw new ControlPlaneError(502, `cannot move the environment '${name}' onto its script '${ref}': ` +
+        `${!source ? 'the script holding its data' : 'its script'} could not be reached. Its script is uploaded; serve it again to move the data`);
+    }
+    const restored = await moveOntoServing(c, scope, source, dest, ref, {
+      bind: { versionId, expectedVersionId: scope.verticalVersionId ?? null },
+    });
+    await admin.reassertSystemSwitches(actor, { tenantId, scopeId: scope.id }, { appliedInUnit: restored.switchedOff });
+    return { ref, firstServe: true, tables: restored.tables };
+  };
+
+  /**
    * Reconcile the INSTALLED FLEET's per-tenant stores to what the version now being served
    * declares (#825). Runs on promote, after the in-place serve, because that is the act
    * that makes a declaration real: until the serve, `verticalServing` still names the old
@@ -13692,6 +13841,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     opts: {
       tag: string; versionId: string; ttlHours?: number | null; surface?: string; refresh?: boolean; async?: boolean; poll?: boolean; seed?: boolean;
       sample?: number; maxRows?: number; sampleOverCap?: number;
+      /** #3530 step 4: serve the environment `tag` from a script of its own, starting one if it has none. */
+      serveInPlace?: boolean;
     },
   ): Promise<PreviewCopying | {
     scopeId: ScopeId;
@@ -13859,10 +14010,33 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // The PR version's deployment (its own dispatch script) — where the fork must land so
     // the preview actually runs the PR's code. Falls back to prod/static resolution only
     // when a version resolver is not wired (co-located host / tests).
-    const target =
-      (await options.resolveVerticalVersion?.(slug, opts.versionId, actor)) ??
+    // #3530 step 4: an environment that serves from a script of its own (or a call asking it to) is
+    // served in place there (below), and reached there: its script is named here, a first serve's
+    // minted, so the deliveries after the serve go to it and never to the version's own script.
+    const environment = (await c.var.admin.listEnvironments(actor, tenantId, slug)).find((e) => !e.production && e.name === opts.tag);
+    const environmentRef = opts.serveInPlace || environment?.serving
+      ? (environment?.serving?.ref ?? environmentServingRefFor(slug, ulid()))
+      : null;
+    const target = environmentRef !== null
+      ? await options.resolveVerticalRef?.(environmentRef)
+      : (await options.resolveVerticalVersion?.(slug, opts.versionId, actor)) ??
       options.verticals?.[slug] ??
       (await options.resolveVertical?.(slug, actor));
+    // Refused before any branch below reaches `target`, which is the environment's script here: an
+    // environment's preview is reused in place or not at all, never forked afresh into it.
+    if (environmentRef !== null) {
+      if (!environment) {
+        throw new ControlPlaneError(404, `'${slug}' has no environment '${opts.tag}': name its pinned preview one first (substrat environment add ${opts.tag})`);
+      }
+      if (opts.refresh) {
+        throw new ControlPlaneError(409,
+          `the environment '${opts.tag}' serves from a script of its own, where its data lives, so it is not forked afresh: ` +
+          `delete it with its data (substrat environment rm ${opts.tag} --delete-data) and create it again`);
+      }
+      if (!existing || existing.status !== 'active') {
+        throw new ControlPlaneError(409, `the preview of the environment '${opts.tag}' is ${existing?.status ?? 'missing'}, not active: wait for its create to finish, then serve it again`);
+      }
+    }
 
     // Both the source and pushed versions must opt in to carrying an ordinary setting. A
     // missing or invalid source declaration allows none. The parent deployment reads only
@@ -14171,6 +14345,37 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       await c.var.admin.setScopeExpiresAt(actor, tenantId, existing.id, new Date().toISOString()).catch(() => undefined);
       if (!replaced) throw refuseFailedJob(forkJob);
       existing = (await c.var.admin.getScopeRecord(actor, tenantId, existing.id)) ?? existing;
+    }
+
+    // #3530 step 4: an environment that serves from a script of its own (or a call asking it to) is
+    // served in place there. Its data stays on that script, so nothing is carried and no fork is made.
+    if (environmentRef !== null && existing) {
+      if (await readCopyJob(copyJobId('carry', existing.id))) {
+        throw new ControlPlaneError(409, `a push to the environment '${opts.tag}' is still copying its data onto a version script: retry once it finishes`);
+      }
+      const served = await serveEnvironmentInPlace(c, tenantId, slug, opts.tag, existing, opts.versionId, environmentRef);
+      await c.var.admin.setScopeExpiresAt(actor, tenantId, existing.id, null);
+      const hostname = await bindPreviewHostname(c.var.admin, actor, baseHostname, tenantId, existing.id, opts.tag, surface);
+      // A fresh script has an empty config store, and a served one keeps it: the login and the
+      // declared settings are wired on every serve, as on every reuse.
+      const parent = existing.forkedFrom ? ((await c.var.admin.getScopeRecord(actor, tenantId, existing.forkedFrom)) ?? null) : null;
+      await carrySettings(existing.id, parent);
+      const auth = await wireLogin(existing.id, hostname, parent, false);
+      return {
+        scopeId: existing.id,
+        hostname,
+        url: `https://${hostname}`,
+        versionId: opts.versionId,
+        reused: true,
+        auth,
+        notes: [
+          served.firstServe
+            ? `Data: the environment now serves from a script of its own (${served.ref}); its data moved there once ` +
+              `(${served.tables ?? 0} tables), and later serves update it in place.`
+            : `Data: served in place on the environment's own script (${served.ref}); nothing was copied.`,
+          ...notesFor(parent),
+        ],
+      };
     }
 
     // Found above, before any remote read, so an in-flight refusal costs one directory read.
@@ -14888,11 +15093,67 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     return c.json(out, out.created ? 201 : 200);
   });
 
+  // #3530 step 4: `?deleteData=true` deletes the environment with its data: its preview is reaped
+  // first, through every script that holds it (its own script included), and the name goes after.
+  // Without it, an environment that serves from its own script keeps its name (the host refuses),
+  // since taking it off would leave the preview on a script nothing names. The script itself stays
+  // in the namespace, empty, as every version script does: the platform deletes no script today.
   app.delete('/verticals/:slug/environments/:name', async (c) => {
     const gate = await previewVertical(c);
     if ('error' in gate) return refuse(c, gate.refused, gate.error);
     const name = c.req.param('name');
-    return c.json(await c.var.admin.removeEnvironment(c.get('actor'), { tenantId: gate.tenantId, vertical: gate.slug, name }));
+    const actor = c.get('actor');
+    const input = { tenantId: gate.tenantId, vertical: gate.slug, name };
+    if (c.req.query('deleteData') !== 'true') return c.json(await c.var.admin.removeEnvironment(actor, input));
+    const env = (await c.var.admin.listEnvironments(actor, gate.tenantId, gate.slug)).find((e) => !e.production && e.name === name);
+    if (!env) return c.json({ removed: false, deleted: null });
+    const preview = env.scopeIds[0] ? await c.var.admin.getScopeRecord(actor, gate.tenantId, env.scopeIds[0]) : undefined;
+    let storageStranded = false;
+    try {
+      if (preview) {
+        await cancelPreviewJobs(c, preview);
+        ({ storageStranded } = await reapPreview(c, preview));
+      }
+    } catch (e) {
+      if (e instanceof ControlPlaneError) return relayRefusal(c, e);
+      throw e;
+    }
+    const out = await c.var.admin.removeEnvironment(actor, input);
+    return c.json({ ...out, deleted: preview?.id ?? null, ...(storageStranded ? { storageStranded: true } : {}) });
+  });
+
+  // #3530 step 4: serve a version on the environment's own script, in place. The first serve starts
+  // the script and moves the preview's data onto it once; every later one moves only the version, and
+  // a `preview create --tag <name>` for the environment then serves in place too. Owner only, like
+  // the preview routes; the version need not be admitted, as a preview's need not, because the scope
+  // is the owner's own preview, inert towards the outside wherever it is served from.
+  app.post('/verticals/:slug/environments/:name/serve', async (c) => {
+    const gate = await previewVertical(c);
+    if ('error' in gate) return refuse(c, gate.refused, gate.error);
+    const { tenantId, slug } = gate;
+    const name = c.req.param('name');
+    const parsed = serveEnvironmentBody.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return refuse(c, 'validation_failed', parsed.error.issues[0]?.message ?? 'invalid body');
+    const actor = c.get('actor');
+    const env = (await c.var.admin.listEnvironments(actor, tenantId, slug)).find((e) => !e.production && e.name === name);
+    if (!env) return refuse(c, 'not_found', `'${slug}' has no environment '${name}' (substrat environment add ${name})`);
+    const preview = env.scopeIds[0] ? await c.var.admin.getScopeRecord(actor, tenantId, env.scopeIds[0]) : undefined;
+    // The preview's hostname is minted from the scope it was forked from, so the same one is named.
+    const source = preview?.forkedFrom ? ((await c.var.admin.getScopeRecord(actor, tenantId, preview.forkedFrom)) ?? null) : null;
+    try {
+      const out = await orchestratedPreview(c, tenantId, slug, source, {
+        tag: name, versionId: parsed.data.versionId, ttlHours: null, serveInPlace: true,
+      });
+      // A preview still being forked answers its copy's progress, as its create does.
+      if ('copying' in out) {
+        c.header('Retry-After', String(out.retryAfter));
+        return c.json(out, 202);
+      }
+      return c.json(out, 200);
+    } catch (e) {
+      if (e instanceof ControlPlaneError) return relayRefusal(c, e);
+      throw e;
+    }
   });
 
   // -- roles, read only (§4.5 console item 4) --------------------------------

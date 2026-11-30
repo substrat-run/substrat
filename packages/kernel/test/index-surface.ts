@@ -17,6 +17,8 @@ export const INDEX_VALUE_EXPORTS = [
   'ADMIN_LOG_LAKE_KEEP',
   // D-83 (#3530 step 3): an app's environments, one rule both adapters' directories run.
   'APP_ENVIRONMENTS_DDL',
+  // #3530 step 4: an environment's own serving script, its columns and the route join both adapters read.
+  'APP_ENVIRONMENT_SERVING_COLUMNS',
   'ASYNC_LINES_PER_PASS',
   // #2501: a scope's attachment bytes, the one statement both adapters read them with.
   'ATTACHMENT_BYTES_SQL',
@@ -147,6 +149,7 @@ export const INDEX_VALUE_EXPORTS = [
   'EMITTED_REPORT_CAP',
   'ENTITY_STATE_MOVES_DDL',
   'ENTITY_UNBIND_OPERATION',
+  'ENVIRONMENT_SCRIPT_JOIN_SQL',
   'EXPORT_HOPS_SQL',
   'EXTRACTION_STRIDE',
   'FINDINGS_DDL',
@@ -1090,6 +1093,8 @@ export const INDEX_VALUE_EXPORTS = [
   'servesNowParams',
   'servingRaceRefusal',
   'setDirectoryLakeCapture',
+  // #3530 step 4: what an environment's own script runs, recorded by both adapters' directories.
+  'setEnvironmentServingIn',
   'setFindingStatus',
   'settleConnectionUse',
   'settleCopiedWork',

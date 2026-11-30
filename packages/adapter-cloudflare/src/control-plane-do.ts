@@ -136,8 +136,10 @@ import {
   PEER_BINDINGS_DDL,
   APP_ENVIRONMENTS_DDL,
   defineEnvironmentIn,
+  ENVIRONMENT_SCRIPT_JOIN_SQL,
   environmentsOf,
   removeEnvironmentIn,
+  setEnvironmentServingIn,
   SWITCH_OWED_DDL,
   clearSwitchOwed,
   markSwitchOwed,
@@ -331,6 +333,7 @@ import type {
   Tenant,
   TenantId,
   AppEnvironment,
+  EnvironmentServing,
   TenantStatus,
   PeerInstanceResolution,
   VerticalResolution,
@@ -520,10 +523,12 @@ export interface RouteRow {
  */
 export const READ_ROUTE_SQL = `SELECT h.tenant_id, h.scope_id, h.vertical_slug, h.surface, h.region,
                 COALESCE(s.serving_ref, vv.deployment_ref) AS deployment_ref,
-                CASE WHEN s.serving_ref IS NOT NULL
+                -- #3530 step 4: a scope on its environment's own script (\`ae\`) runs the version it is
+                -- bound to, which is what that script was last served: its policy is that version's.
+                CASE WHEN s.serving_ref IS NOT NULL AND ae.serving_ref IS NULL
                      THEN json_extract(sv.manifest_json, '$.outbound')
                      ELSE json_extract(vv.manifest_json, '$.outbound') END AS outbound_json,
-                CASE WHEN s.serving_ref IS NOT NULL
+                CASE WHEN s.serving_ref IS NOT NULL AND ae.serving_ref IS NULL
                      THEN json_extract(sv.manifest_json, '$.calls')
                      ELSE json_extract(vv.manifest_json, '$.calls') END AS calls_json,
                 -- #2207: the stores of the version the scope's script runs. A scope pinned to a
@@ -532,7 +537,7 @@ export const READ_ROUTE_SQL = `SELECT h.tenant_id, h.scope_id, h.vertical_slug, 
                 -- its store calls are refused. The control plane reads the same rule
                 -- (scopeStoresOf in control-plane-api). A scope on an earlier major's script runs
                 -- that major's version (K-65, #3539), which the row names: its stores.
-                CASE WHEN s.serving_ref IS NULL
+                CASE WHEN s.serving_ref IS NULL OR ae.serving_ref IS NOT NULL
                      THEN json_extract(vv.manifest_json, '$.scopeStores')
                      WHEN s.serving_ref = vr.serving_ref OR ${ON_EARLIER_MAJOR_SQL}
                      THEN json_extract(sv.manifest_json, '$.scopeStores')
@@ -552,6 +557,7 @@ export const READ_ROUTE_SQL = `SELECT h.tenant_id, h.scope_id, h.vertical_slug, 
            LEFT JOIN verticals vr ON vr.slug = s.vertical
            -- K-65 (#3539 part 2): the version the scope's script runs, an earlier major's included.
            LEFT JOIN vertical_versions sv ON sv.id = ${SCRIPT_SERVING_VERSION_SQL}
+           ${ENVIRONMENT_SCRIPT_JOIN_SQL}
           WHERE h.hostname = ? AND h.status = 'active'
             AND s.status = 'active' AND t.status = 'active'`;
 
@@ -1819,6 +1825,8 @@ export const REPLIED_METHODS = [
   // D-83 (#3530 step 3): an environment named or unnamed, with its admin row in the same transaction.
   'defineEnvironmentAndAudit',
   'removeEnvironmentAndAudit',
+  // #3530 step 4: an environment's own serving script recorded, with its admin row.
+  'setEnvironmentServingAndAudit',
 ] as const;
 export type RepliedMethod = (typeof REPLIED_METHODS)[number];
 
@@ -2630,6 +2638,13 @@ export class ControlPlaneDO extends DurableObject {
     this.addColumn('_substrat_entitlements', 'plan TEXT');
     this.addColumn('_substrat_entitlements', 'granted_at TEXT');
     this.addColumn('_substrat_entitlements', 'granted_by TEXT');
+    // #3530 step 4: an environment's own serving script; NULL on every row (no script of its own).
+    // Written out, not looped over the kernel's list: lint:spine-ddl reads each call, and
+    // directory-placement.ts's copy (`APP_ENVIRONMENT_SERVING_COLUMNS`) is held to these by directory-objects.
+    this.addColumn('app_environments', 'serving_ref TEXT');
+    this.addColumn('app_environments', 'serving_version_id TEXT');
+    this.addColumn('app_environments', 'serving_do_classes TEXT');
+    this.addColumn('app_environments', 'serving_migration_tag TEXT');
     for (const stmt of LEGACY_SCOPE_ROWS_BACKFILL) this.sql.exec(stmt);
     // #2501: an ownership period for every vertical registered before the history existed.
     this.sql.exec(VERTICAL_OWNERS_BACKFILL);
@@ -4509,6 +4524,30 @@ export class ControlPlaneDO extends DurableObject {
       return out.removed;
     }, () => ({ ...audit, scopeId: out!.scopeId, before: { vertical: input.vertical, scopeId: out!.scopeId } }));
     return { removed: out!.removed };
+  }
+
+  /**
+   * #3530 step 4: record what an environment's own serving script now runs, compare-and-set on the
+   * record the upload diffed from (kernel `setEnvironmentServingIn`), with its admin row in the
+   * same transaction. False, with nothing written and no row, when the record moved since.
+   */
+  setEnvironmentServingAndAudit(
+    input: { tenantId: TenantId; vertical: string; name: string },
+    next: EnvironmentServing,
+    expected: EnvironmentServing | null,
+    audit: AdminEntryInput,
+  ): boolean {
+    let out: { moved: boolean; before: EnvironmentServing | null; scopeId: string | null } | undefined;
+    this.writeAndAudit(() => {
+      out = setEnvironmentServingIn(this.kernelSql, input, next, expected);
+      return out.moved;
+    }, () => ({
+      ...audit,
+      scopeId: out!.scopeId,
+      before: out!.before ? { ref: out!.before.ref, versionId: out!.before.versionId } : null,
+      after: { vertical: input.vertical, scopeId: out!.scopeId, ref: next.ref, versionId: next.versionId },
+    }));
+    return out!.moved;
   }
 
   /** Directory write and endpoint checks share this DO's serialized unit. */
