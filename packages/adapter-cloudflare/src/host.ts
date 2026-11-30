@@ -334,6 +334,8 @@ import {
 } from '@substrat-run/contracts';
 import { normalizeHostname, toRouteTarget } from './route-resolver.js';
 import { prePromoteSnapshotExpiresAt } from '@substrat-run/kernel';
+import { breakingWithinMajorRefusal, releaseWithinMajorRefusal } from '@substrat-run/kernel';
+import { classify as classifyRelease } from '@substrat-run/model-view/bump';
 import { ACCESS_SUMMARY_METHOD, AccessSummary, openAccessSummary } from '@substrat-run/kernel';
 import type {
   DirectoryLakeBackfillPage,
@@ -1125,7 +1127,11 @@ interface ControlPlaneStub {
   /** #2555: `onlyWhile` removes the scope only if still in that status, judged in the DO's unit. */
   deleteScopeDirectory(scopeId: string, onlyWhile?: 'provisioning'): Promise<boolean | void>;
   readChannel(verticalSlug: string, channel: string): Promise<ChannelRow | undefined>;
-  promoteChannel(from: string | null, history: ChannelHistoryRow, unlistedOnly: boolean, audit: AdminEntry): Promise<boolean>;
+  promoteChannel(
+    from: string | null, history: ChannelHistoryRow, unlistedOnly: boolean, audit: AdminEntry,
+    /** #3539: the K-65 refusal this promote earns if the vertical is listed, judged in the unit. */
+    breakingWithinMajor?: string | null,
+  ): Promise<boolean>;
   listChannels(verticalSlug: string, page?: ListPage): Promise<ChannelRow[]>;
   insertChannelHistory(h: ChannelHistoryRow): Promise<void>;
   listChannelHistory(
@@ -9454,6 +9460,16 @@ export class CloudflareScopeHost implements ScopeHost {
             : [],
         );
 
+        // #3539 (K-65): a listed app takes no breaking change within its major. Ranked against what
+        // the channel names and what the serving script runs (a failed serve leaves it behind), by
+        // the rules `substrat changeset` writes with. Ahead of the acknowledgements, because none of
+        // them passes it. Refused here when the vertical is listed as read above, and judged again in
+        // the unit that moves the channel, so a listing that lands meanwhile is seen (#2565).
+        const breakingWithinMajor = channel === 'prod'
+          ? await this.releaseWithinMajor(verticalSlug, [outgoing, served ? await this.cp.readVersion(served.versionId) : undefined], incoming)
+          : null;
+        if (breakingWithinMajor && owning?.listed) throw breakingWithinMajorRefusal(breakingWithinMajor);
+
         // #2333: the acknowledgements answer the review they were given against, or none at all.
         const reviewed = async (v: VersionRow): Promise<ReviewedVersion> => ({
           id: v.id,
@@ -9512,7 +9528,7 @@ export class CloudflareScopeHost implements ScopeHost {
           { tenantId: null, vertical: verticalSlug },
           outgoing ? { versionId: outgoing.id, version: outgoing.version } : null,
           { channel, versionId, version: incoming.version, acknowledged: ack },
-        ));
+        ), breakingWithinMajor);
         if (!moved) throw promoteRaceRefusal(channel);
         // For a PRIVATE vertical, prod IS what the owner's apps run: re-point the
         // owning tenant's live scopes in the same act, so merge-to-main (push +
@@ -14253,6 +14269,27 @@ export class CloudflareScopeHost implements ScopeHost {
   private async servingPointerOf(scope: Scope, servingRef?: string | null): Promise<ServingPointer | null> {
     const vertical = scope.vertical && (scope.servingRef || servingRef) ? await this.cp.readVertical(scope.vertical) : undefined;
     return vertical?.serving_ref && vertical.serving_version_id ? { ref: vertical.serving_ref, versionId: vertical.serving_version_id } : null;
+  }
+
+  /**
+   * #3539 (K-65): the refusal promoting `incoming` over any of `bases` earns if the vertical is
+   * listed, each distinct version judged once, or null. The first that refuses is the one named.
+   */
+  private async releaseWithinMajor(
+    vertical: string,
+    bases: readonly (VersionRow | undefined)[],
+    incoming: VersionRow,
+  ): Promise<string | null> {
+    const side = (v: VersionRow) => ({ id: v.id, version: v.version, manifestJson: v.manifest_json });
+    const seen = new Set<string>();
+    const distinct = bases.filter((b): b is VersionRow => !!b && !seen.has(b.id) && !!seen.add(b.id));
+    // A first promote (nothing named, nothing served) is judged against nothing.
+    if (distinct.length === 0) return null;
+    for (const base of distinct) {
+      const refusal = releaseWithinMajorRefusal({ vertical, base: side(base), head: side(incoming), classify: classifyRelease });
+      if (refusal) return refusal;
+    }
+    return null;
   }
 
   /** #2178: refuse running `incoming` where any of `froms` ran, each distinct version judged once. */

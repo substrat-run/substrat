@@ -55,6 +55,7 @@ import {
   scopeAdminAuditTransactionSuite,
   scopePermissionAuditSuite,
   directoryAdminAuditTransactionSuite,
+  listedReleaseContractSuite,
   scopeHostContractSuite,
 } from '@substrat-run/contract-tests';
 import { CloudflareScopeHost, type ConnectorDelegation } from './test-host.js';
@@ -164,7 +165,8 @@ function interceptedControlPlane(
   } as unknown as typeof env.CONTROL_PLANE;
 }
 
-directoryAdminAuditTransactionSuite('adapter-cloudflare', async () => {
+/** #2528's race fixture, shared by the directory audit suite and #3539's listed-release suite. */
+const directoryAuditFixture = async () => {
   const directorySql = async (sql: string) => runInDurableObject(env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName('control-plane')),
     (_, state) => { state.storage.sql.exec(sql); });
   // #2528: the armed statement commits on its own just before the next ControlPlaneDO call that
@@ -185,7 +187,10 @@ directoryAdminAuditTransactionSuite('adapter-cloudflare', async () => {
     interleave: (sql: string) => { armed = sql; },
     cleanup: async () => host.close(),
   };
-});
+};
+
+directoryAdminAuditTransactionSuite('adapter-cloudflare', directoryAuditFixture);
+listedReleaseContractSuite('adapter-cloudflare', directoryAuditFixture);
 
 describe('#2479: directory audit across a coordinator/DO version skew', () => {
   it('refuses an old DO that ignores a trailing audit argument before changing directory state', async () => {

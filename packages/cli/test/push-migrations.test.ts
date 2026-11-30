@@ -253,6 +253,22 @@ describe('boundManifest (#1677)', () => {
     expect({ ...sent, migrations: over.migrations }).toEqual(over);
     expect(warnings).toHaveLength(1);
   });
+
+  // #3539: the artifacts compete with what the control plane stores, which is everything but the
+  // migrations (#1764), so large migrations alone never cost them.
+  it('drops `artifacts` only when the manifest as stored would pass the bound, keeping the migrations', () => {
+    const artifactsOf = (n: number) => ({ model: null, openapi: 'o'.repeat(n), permissions: null });
+    const base = sizeOf({ ...manifestOf(0), migrations: undefined, artifacts: artifactsOf(0) } as unknown as DeployManifest);
+    const withArtifacts = (n: number, sql = 0) => ({ ...manifestOf(sql), artifacts: artifactsOf(n) }) as unknown as DeployManifest;
+    warnings.length = 0;
+    const at = withArtifacts(DEPLOY_MANIFEST_BYTES_SAFE - base, 0);
+    expect(boundManifest({ ...at, migrations: undefined } as DeployManifest, warn).artifacts).toBeDefined();
+    expect(warnings).toEqual([]);
+
+    const over = boundManifest({ ...withArtifacts(DEPLOY_MANIFEST_BYTES_SAFE - base + 1), migrations: undefined } as DeployManifest, warn);
+    expect(over.artifacts).toBeUndefined();
+    expect(warnings).toEqual([expect.stringContaining('cannot be ranked, so it is refused unless it goes to a new major')]);
+  });
 });
 
 describe('the migration digest and the declared moves and discards (#2322)', () => {

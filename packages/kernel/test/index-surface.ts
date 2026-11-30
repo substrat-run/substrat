@@ -39,6 +39,8 @@ export const INDEX_VALUE_EXPORTS = [
   'BACKFILL_MOVE_ID',
   'BILLING_ROLLUP_RETENTION_MONTHS',
   'BIND_EXPORT_BREAK_REFUSAL',
+  // K-65 (#3539): a listed app's promote ranked major is refused within its major.
+  'BREAKING_WITHIN_MAJOR_REASON',
   // #3474: what a broker counts exactly, and the least time between two ships of its counts to the lake.
   'BROKER_COUNT_OUTCOMES',
   'BROKER_COUNT_SHIP_MS',
@@ -439,6 +441,7 @@ export const INDEX_VALUE_EXPORTS = [
   'boundShapesOfColumn',
   // #2263: a peer holds only what the running declaration names; both adapters wrap their checker.
   'boundToPeerDeclarations',
+  'breakingWithinMajorRefusal',
   // #3474: a broker point or state report as the data point it becomes.
   'brokerDataPoint',
   // #3474: a broker's counts as the lake rows both adapters' brokers ship.
@@ -700,6 +703,7 @@ export const INDEX_VALUE_EXPORTS = [
   'loadDropsRowsOf',
   // #2555: the directory's role set a load projects, judged against the state it has just loaded.
   'loadedRoleSetRefusedRole',
+  'majorOf',
   'manualClock',
   'mapDenialRow',
   'mapDenialSummaryBuckets',
@@ -921,11 +925,13 @@ export const INDEX_VALUE_EXPORTS = [
   // #3492: the relay's three seams over a host's own doors, and the key a resume is handed over under.
   'relayResumeKey',
   'relayScopeEnds',
+  'releaseArtifactsOf',
   // K-68 (directory split), step 3a: a claim release or tombstone, run by the Cloudflare registry object.
   'releaseClaimIn',
   'releaseRoleSetRefusal',
   'releaseRolesAskScopes',
   'releaseStoreDriverHoldIn',
+  'releaseWithinMajorRefusal',
   'repairDerivedObjects',
   'replayFor',
   // #2321: see MIGRATION_REPLAY_API.

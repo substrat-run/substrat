@@ -2,6 +2,7 @@ export { testOperations, type RawDerivedMaps } from './test-operations.js';
 export { scopeHostContractSuite, scopeAdminAuditTransactionSuite } from './scope-host-suite.js';
 export { scopePermissionAuditSuite } from './scope-permission-audit-suite.js';
 export { directoryAdminAuditTransactionSuite, type DirectoryAuditFixture } from './directory-audit-suite.js';
+export { listedReleaseContractSuite } from './listed-release-suite.js';
 export { directoryLakeContractSuite, type DirectoryLakeFixture } from './directory-lake-suite.js';
 export { accessSummaryContractSuite, type AccessSummaryFixture } from './access-summary-suite.js';
 export { derivedDigestOf, heldMigrations, heldVersion } from './held-migrations.js';

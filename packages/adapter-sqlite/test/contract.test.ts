@@ -54,6 +54,7 @@ import {
   scopeAdminAuditTransactionSuite,
   scopePermissionAuditSuite,
   directoryAdminAuditTransactionSuite,
+  listedReleaseContractSuite,
   switchRecordFaultSql,
   peerContractSuite,
   verticalResolutionContractSuite,
@@ -157,7 +158,8 @@ scopePermissionAuditSuite('adapter-sqlite', async () => {
   return fixture;
 });
 
-directoryAdminAuditTransactionSuite('adapter-sqlite', async () => {
+/** #2528's race fixture, shared by the directory audit suite and #3539's listed-release suite. */
+const directoryAuditFixture = async () => {
   const dir = mkdtempSync(join(tmpdir(), 'substrat-directory-audit-'));
   // A box, so a case can create the connection a grant names (#2526).
   const host = new SqliteScopeHost({ dir, checker: UNSAFE_allowAllChecker, secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)) });
@@ -190,7 +192,10 @@ directoryAdminAuditTransactionSuite('adapter-sqlite', async () => {
       rmSync(dir, { recursive: true, force: true });
     },
   };
-});
+};
+
+directoryAdminAuditTransactionSuite('adapter-sqlite', directoryAuditFixture);
+listedReleaseContractSuite('adapter-sqlite', directoryAuditFixture);
 
 // #2005: a fork or a preview causes no outbound effects. Allow-all, like the scope-host
 // suite: what this pins is whether an effect RUNS, not who may ask for one.
