@@ -3,7 +3,7 @@ import { moduleManifest, permissionKey, type EnvVarSpec } from '@substrat-run/co
 /**
  * Manyfold's ORDINARY declared environment — the deployment-default half of its auth
  * config (the structured per-scope `substrat:auth` choice always wins over these; see
- * worker.ts `authProviderFor`). OIDC-only (oidc-only-demos.md): the vertical runs no
+ * the door in the generated `worker.generated.ts`). OIDC-only (oidc-only-demos.md): the vertical runs no
  * built-in credential store. Read exclusively through `instanceAuthFor`'s settings pass
  * (delivered > env > default, #398), never via bare `env.X` — reading `env` directly is
  * how a per-install issuer saved in the dashboard silently never arrived (#374/#972).

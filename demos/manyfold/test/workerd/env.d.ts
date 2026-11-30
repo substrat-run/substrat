@@ -1,5 +1,5 @@
 // The bindings `cloudflare:test`'s `env` carries in `vitest.workers.config.ts`: the ones
-// `substrat push` derives from wrangler.jsonc, plus the suite's own vars.
+// `substrat push` derives from `substrat.runtimeNeeds`, plus the suite's own vars.
 declare namespace Cloudflare {
   interface Env {
     SCOPE: DurableObjectNamespace;

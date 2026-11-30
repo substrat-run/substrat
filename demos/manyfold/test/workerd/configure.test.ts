@@ -1,7 +1,7 @@
 /**
  * The per-install identity reaches a hosted Manyfold (#2201), through the deployed worker.
  *
- * `src/worker.ts` already read a delivered `substrat:auth` back from the tenant's identity
+ * The worker already read a delivered `substrat:auth` back from the tenant's identity
  * directory; what it lacked was the DELIVERY, so `/internal/configure` answered 501 and a hosted
  * Manyfold kept its binding-default OIDC (`OIDC_ISSUER` in `vitest.workers.config.ts`). This
  * drives the real mounted route as the platform does, then asks the worker which issuer it signs
@@ -115,11 +115,16 @@ const routed = (i: Install, extra: Record<string, string> = {}): Record<string, 
 const get = (i: Install, path: string, extra: Record<string, string> = {}) =>
   SELF.fetch(`https://manyfold.test${path}`, { headers: routed(i, extra), redirect: 'manual' });
 
-/** The `sub` the worker resolves a bearer to (`/api/session` is the provider's `resolve`), or null. */
-async function sessionOf(i: Install, token: string): Promise<{ sub: string } | null> {
-  const res = await get(i, '/api/session', { authorization: `Bearer ${token}` });
+/**
+ * Whether the worker signs a bearer in: `/api/me` names a principal for it. A first sign-in takes
+ * the install's open owner seat, so a later login it resolves but binds nowhere is a 401, the same
+ * answer as a login it does not resolve; each case below asks about one login per install for that.
+ */
+async function signsIn(i: Install, token: string): Promise<boolean> {
+  const res = await get(i, '/api/me', { authorization: `Bearer ${token}` });
+  if (res.status === 401) return false;
   expect(res.status).toBe(200);
-  return (await res.json()) as { sub: string } | null;
+  return typeof ((await res.json()) as { principal?: unknown }).principal === 'string';
 }
 
 // Made once: the worker caches an issuer's discovery and JWKS for the isolate's life, so a key
@@ -160,7 +165,7 @@ describe('/internal/configure on a hosted manyfold (#2201)', () => {
     const a = await install();
     const delivery = await deliver(a, choice('https://team-auth.test', a));
     const bodies = [await delivery.text()];
-    for (const path of ['/api/auth/login', '/api/session', '/api/me', '/api/sites']) {
+    for (const path of ['/api/auth/login', '/api/me', '/api/sites']) {
       const res = await get(a, path, { authorization: `Bearer ${await perInstall.mint('sub-ann')}` });
       bodies.push(`${[...res.headers].map(([k, v]) => `${k}: ${v}`).join('\n')}\n${await res.text()}`);
     }
@@ -192,8 +197,8 @@ describe('a delivered substrat:auth switches the install to the per-install issu
   it('twin: nothing delivered, the binding default serves and a bearer from it signs in', async () => {
     const a = await install();
     expect(await (await get(a, '/api/auth/login')).json()).toMatchObject({ provider: 'oidc', issuer: BINDING_ISSUER });
-    expect(await sessionOf(a, await binding.mint('sub-ann'))).toMatchObject({ sub: 'sub-ann' });
-    expect(await sessionOf(a, await perInstall.mint('sub-ann'))).toBeNull();
+    expect(await signsIn(a, await binding.mint('sub-ann'))).toBe(true);
+    expect(await signsIn(a, await perInstall.mint('sub-ann'))).toBe(false);
   });
 
   it('delivered: login goes to the per-install issuer, its bearer signs in, the binding default no longer does', async () => {
@@ -202,8 +207,8 @@ describe('a delivered substrat:auth switches the install to the per-install issu
     const login = await get(a, '/api/auth/login');
     expect(login.status).toBe(302);
     expect(login.headers.get('location')).toMatch(/^https:\/\/team-auth\.test\/authorize\?/);
-    expect(await sessionOf(a, await perInstall.mint('sub-ann'))).toMatchObject({ sub: 'sub-ann' });
-    expect(await sessionOf(a, await binding.mint('sub-ann'))).toBeNull();
+    expect(await signsIn(a, await perInstall.mint('sub-ann'))).toBe(true);
+    expect(await signsIn(a, await binding.mint('sub-ann'))).toBe(false);
   });
 
   it.each([
@@ -213,7 +218,7 @@ describe('a delivered substrat:auth switches the install to the per-install issu
     const a = await install();
     expect((await deliver(a, value)).status).toBe(200);
     expect(await (await get(a, '/api/auth/login')).json()).toMatchObject({ issuer: BINDING_ISSUER });
-    expect(await sessionOf(a, await binding.mint('sub-ann'))).toMatchObject({ sub: 'sub-ann' });
+    expect(await signsIn(a, await binding.mint('sub-ann'))).toBe(true);
   });
 
   it('pinned: an oidc choice that does not parse falls back to the binding default; one that parses but is incomplete is a 503', async () => {
@@ -221,7 +226,7 @@ describe('a delivered substrat:auth switches the install to the per-install issu
     const bad = await install();
     expect((await deliver(bad, JSON.stringify({ mode: 'oidc', issuer: 'not a url', clientId: 'c' }))).status).toBe(200);
     expect(await (await get(bad, '/api/auth/login')).json()).toMatchObject({ issuer: BINDING_ISSUER });
-    expect(await sessionOf(bad, await binding.mint('sub-ann'))).toMatchObject({ sub: 'sub-ann' });
+    expect(await signsIn(bad, await binding.mint('sub-ann'))).toBe(true);
     // Parses, but there is no clientId: the install is refused, not quietly given the binding issuer.
     const incomplete = await install();
     expect((await deliver(incomplete, JSON.stringify({ mode: 'oidc', issuer: 'https://team-auth.test' }))).status).toBe(200);
@@ -232,10 +237,10 @@ describe('a delivered substrat:auth switches the install to the per-install issu
     const a = await install();
     expect((await deliver(a, choice('http://insecure-issuer.test', a))).status).toBe(200);
     expect((await get(a, '/api/auth/login')).status).toBe(503);
-    expect((await get(a, '/api/session', { authorization: `Bearer ${await binding.mint('sub-ann')}` })).status).toBe(503);
+    expect((await get(a, '/api/me', { authorization: `Bearer ${await binding.mint('sub-ann')}` })).status).toBe(503);
     // Positive twin: another install of the tenant's neighbour is untouched.
     const other = await install();
-    expect(await sessionOf(other, await binding.mint('sub-ann'))).toMatchObject({ sub: 'sub-ann' });
+    expect(await signsIn(other, await binding.mint('sub-ann'))).toBe(true);
   });
 });
 
@@ -246,11 +251,11 @@ describe('the config is per scope: sites of one tenant (#2201)', () => {
     expect((await deliver(a, choice('https://team-auth.test', a))).status).toBe(200);
     // A: the per-install issuer.
     expect((await get(a, '/api/auth/login')).headers.get('location')).toMatch(/^https:\/\/team-auth\.test\//);
-    expect(await sessionOf(a, await perInstall.mint('sub-ann'))).toMatchObject({ sub: 'sub-ann' });
+    expect(await signsIn(a, await perInstall.mint('sub-ann'))).toBe(true);
     // B, routed on its own: still the binding default, and it signs in.
     expect(await (await get(b, '/api/auth/login')).json()).toMatchObject({ issuer: BINDING_ISSUER });
-    expect(await sessionOf(b, await binding.mint('sub-bob'))).toMatchObject({ sub: 'sub-bob' });
-    expect(await sessionOf(b, await perInstall.mint('sub-bob'))).toBeNull();
+    expect(await signsIn(b, await binding.mint('sub-bob'))).toBe(true);
+    expect(await signsIn(b, await perInstall.mint('sub-bob'))).toBe(false);
   });
 
   it('and the other way round: B\'s delivery does not reach A', async () => {
@@ -264,7 +269,7 @@ describe('the config is per scope: sites of one tenant (#2201)', () => {
   it.each([
     ['x-scope', (o: Install, _slug: string) => ({ 'x-scope': o.s })],
     ['x-site', (_o: Install, slug: string) => ({ 'x-site': slug })],
-  ])('a site picked with %s keeps the ROUTED site\'s identity, on /api/session and on /api/me', async (_name, select) => {
+  ])('a site picked with %s keeps the ROUTED site\'s identity on /api/me', async (_name, select) => {
     // Routed home A has a delivery; the selected sibling B has none. The login is the routed site's,
     // so who you are cannot depend on which site you look at; only the principal is B's.
     const home = await install();
@@ -275,11 +280,50 @@ describe('the config is per scope: sites of one tenant (#2201)', () => {
     const bearer = (token: string) => ({ authorization: `Bearer ${token}`, ...sel });
     const me = async (token: string) => (await (await get(home, '/api/me', bearer(token))).json()) as { principal?: string; status?: string };
     // The home's issuer signs in, and the first sign-in claims the SELECTED site's open owner seat.
-    expect((await (await get(home, '/api/session', bearer(await perInstall.mint('sub-ann')))).json())).toMatchObject({ sub: 'sub-ann' });
     expect((await me(await perInstall.mint('sub-ann'))).principal).toBeDefined();
     // The selected site's binding default is NOT consulted: its issuer's token resolves to nobody.
-    expect(await (await get(home, '/api/session', bearer(await binding.mint('sub-bob')))).json()).toBeNull();
     const bob = await me(await binding.mint('sub-bob'));
     expect(bob.principal).toBeUndefined();
+  });
+});
+
+/**
+ * What the app reads through the generated entry's door (#3524): the fields `/api/me` adds, the
+ * tenant's sites, the invite links and the platform's member verbs, each of which `src/worker.ts`
+ * used to wire by hand.
+ */
+describe('the door Manyfold declares (#3524)', () => {
+  const asOwner = (token: string, extra: Record<string, string> = {}) => ({ authorization: `Bearer ${token}`, ...extra });
+
+  it("/api/me carries the selected site and the caller's capabilities, and /api/sites the tenant's sites", async () => {
+    const home = await install();
+    const other = await install(home.t);
+    const token = await binding.mint('sub-owner');
+    const me = (await (await get(home, '/api/me', asOwner(token))).json()) as { principal?: string; site?: string; can?: Record<string, boolean> };
+    expect(me).toMatchObject({ site: home.s, can: { admin: true, author: true } });
+    const sites = (await (await get(home, '/api/sites')).json()) as { slug: string; name: string }[];
+    expect(sites).toHaveLength(2);
+    const slug = (await env.AUTH.get(env.AUTH.idFromName(home.t)).listSites()).find((x) => x.scopeId === other.s)!.slug;
+    expect(sites.map((s) => s.slug)).toContain(slug);
+    // Selected by slug: the sibling's own scope, where this login holds the open seat it claims now.
+    const there = (await (await get(home, '/api/me', asOwner(token, { 'x-site': slug }))).json()) as { site?: string };
+    expect(there.site).toBe(other.s);
+  });
+
+  it('invite links answer the admin and refuse nobody signed in', async () => {
+    const a = await install();
+    const token = await binding.mint('sub-owner');
+    expect((await get(a, '/api/me', asOwner(token))).status).toBe(200);
+    const res = await get(a, '/api/invites', asOwner(token));
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ roles: ['viewer', 'author', 'editor', 'publisher', 'admin'], invites: [] });
+    expect((await get(a, '/api/invites')).status).toBe(401);
+  });
+
+  it('the platform reads the members of an install', async () => {
+    const a = await install();
+    const res = await SELF.fetch(`https://manyfold.test/internal/members?tenantId=${a.t}&scopeId=${a.s}`, { headers: platformHeaders(env.PLATFORM_SECRET) });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ roles: ['viewer', 'author', 'editor', 'publisher', 'admin'] });
   });
 });

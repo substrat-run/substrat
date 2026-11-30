@@ -281,13 +281,6 @@ export const ALLOWED = [
     reason: 'a static file the inlined app does not have: a 404 for a browser fetching an asset',
   },
   {
-    area: 'demo assets',
-    path: 'demos/manyfold/src/assets.ts',
-    sites: 1,
-    kind: 'protocol',
-    reason: 'a static file the inlined app does not have: a 404 for a browser fetching an asset',
-  },
-  {
     area: 'demo: auth-server',
     path: 'demos/auth-server/src/auth-do.ts',
     sites: 1,

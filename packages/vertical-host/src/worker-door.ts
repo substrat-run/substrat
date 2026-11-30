@@ -64,6 +64,7 @@ import {
   errorCodeOf,
   peerClientAnswer,
   principalId,
+  scopeId,
   substratError,
   type BecomeLinkState,
   type CapabilityExchange,
@@ -190,6 +191,20 @@ export interface WorkerDoorDeps<E extends object> {
    * Set beside the standard fields, which win over a field of the same name.
    */
   me?: (scope: ScopeStub, who: { node: DoorNode; principal: PrincipalId }) => Promise<Record<string, unknown>>;
+  /**
+   * The tenant's scopes are picked in-app (#3524, multi-scope-manyfold.md): a request may select
+   * another scope of the ROUTED tenant, by id in `x-scope` or by slug in `x-site`, resolved through
+   * the tenant's own site registry, which this door fills as the platform provisions each scope.
+   * The selected scope is trusted only as one of the asserted tenant's: the registry is the
+   * tenant's, and `getScope` re-checks the (tenant, scope) pair, so no header reaches another
+   * tenant. A header naming nothing the tenant has selects the routed scope.
+   *
+   * Who a person is, their stub, their invites and the owner claim are the selected scope's. Sign-in
+   * stays the routed scope's: a tenant has one login across its scopes, and the caller is resolved
+   * before a scope can be selected, so the issuer is read from the scope the router asserted. Only
+   * the routed scope is reported as a place (#1670): the platform registers no other.
+   */
+  sites?: true;
   /**
    * The door's own file routes (#3139), over `attachments(c)`:
    *
@@ -462,6 +477,19 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
     throw substratError('forbidden', `'${master.master}' does not let this sign-in in here (${answer.reason})`);
   };
 
+  /** The scope this request is for: the routed one, or another of its tenant's the app selected (`sites`). */
+  const nodeOf = async (req: Request, env: E, routed = deps.nodeFor(req, env)): Promise<DoorNode> => {
+    if (!deps.sites) return routed;
+    const byId = scopeId.safeParse(req.headers.get('x-scope'));
+    if (byId.success) return { tenantId: routed.tenantId, scopeId: byId.data };
+    const site = req.headers.get('x-site');
+    if (site) {
+      const bySlug = scopeId.safeParse(await deps.directory(env, routed).resolveSiteScope(site));
+      if (bySlug.success) return { tenantId: routed.tenantId, scopeId: bySlug.data };
+    }
+    return routed;
+  };
+
   /** The provider a configuration selects; a refusal is its HTTP status, not a 500. */
   const providerOf = (instance: InstanceAuth): AuthProvider => {
     try {
@@ -504,18 +532,21 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
     deps.hostFor(env).getScope(principal, node.tenantId, node.scopeId, { ...options, verifiedEmail: verifiedEmailOf(subject) });
 
   const callerOf = async (env: E, req: Request) => {
-    const node = deps.nodeFor(req, env);
-    const instance = await wiring(env, node);
+    const routed = deps.nodeFor(req, env);
+    const node = await nodeOf(req, env, routed);
+    // Sign-in is the routed scope's (`sites`): one login across a tenant's scopes.
+    const instance = await wiring(env, routed);
+    const place = node.scopeId === routed.scopeId;
     const subject = await providerOf(instance).resolve(req.headers);
     const directory = deps.directory(env, node);
     if (people) {
       // A dependent: the master's answer, never the owner seat or an invite.
       const principal = subject ? await personOf(env, node, directory, instance, subject, people) : null;
-      return { node, subject, principal, identity: instance.identity, instance };
+      return { node, subject, principal, identity: instance.identity, instance, place };
     }
     let principal = subject ? await directory.resolvePrincipal(node.scopeId, subject.sub) : null;
     if (subject && !principal) principal = await admit(env, node, directory, subject);
-    return { node, subject, principal, identity: instance.identity, instance };
+    return { node, subject, principal, identity: instance.identity, instance, place };
   };
 
   /**
@@ -669,7 +700,7 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
   /** `mountInviteRoutes` over this door: its node, its host, its sign-in, and the vertical's gate. */
   const mountInviteLinks = (app: Hono<{ Bindings: E }>, links: DoorInviteLinks) =>
     mountInviteRoutes(app, {
-      nodeFor: deps.nodeFor,
+      nodeFor: nodeOf,
       requireAdmin: async (c) => {
         const { principal, scope } = await signedIn(c);
         if (!(await links.admits(scope))) throw new HTTPException(403, { message: 'only an admin can manage invites' });
@@ -710,7 +741,7 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
           return deps.me ? deps.me(scope, { node, principal: who }) : {};
         },
       });
-      if (!people) mountOwnerClaim(app, { nodeFor: deps.nodeFor, authProvider, directory: deps.directory, host: deps.hostFor });
+      if (!people) mountOwnerClaim(app, { nodeFor: nodeOf, authProvider, directory: deps.directory, host: deps.hostFor });
       if (deps.invites) {
         mountMemberInvites(app, { signedIn, directory: deps.directory, host: deps.hostFor, invites: deps.invites });
       }
@@ -725,7 +756,7 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
           }
         });
         // A download link needs no session: the file is read as the person who minted it.
-        mountDownloadLinkRedeem(app, { host: (c) => deps.hostFor(c.env), node: (c) => deps.nodeFor(c.req.raw, c.env) });
+        mountDownloadLinkRedeem(app, { host: (c) => deps.hostFor(c.env), node: (c) => nodeOf(c.req.raw, c.env) });
         app.delete(DOOR_ATTACHMENT_PATH, async (c) => {
           try {
             const removed = await (await attachmentsOf(c)).remove(c.req.param('attachmentId'));
@@ -786,6 +817,8 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
         const directory = deps.directory(env, b);
         // #3202: what the seat answers about a reserved address is the route's to check.
         const seat = await directory.setPendingOwner(b.scopeId, b.owner, b.parentScopeId, b.ownerEmail);
+        // Into the tenant's site registry (`sites`), so the app can list and select it. Idempotent.
+        if (deps.sites && b.slug && b.name) await directory.recordSite(b.scopeId, b.slug, b.name);
         // The places repair (#1670): a no-op before an issuer is delivered, and it never throws.
         const { identity } = await wiring(env, b);
         await reportScopeMembers(directory, placesReporter({ identity }), b.scopeId);
