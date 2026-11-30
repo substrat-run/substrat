@@ -46,7 +46,8 @@ import { DEV_PROVIDER } from './personas.js';
 import { mountApi } from './routes.js';
 import { startDemoSites } from '../harness/demo-site.js';
 import { mountWidgetSurface } from '../harness/widget-surface.js';
-import { confirmationEmail, mountSignupSurface } from '../harness/signups.js';
+import { mountSignupSurface } from '../harness/signups.js';
+import { devMailOutbox } from '@substrat-run/adapter-sqlite';
 import { mountInvites } from '../harness/invites.js';
 import { devInviteDesk, type DevNode } from '../harness/dev-invites.js';
 import { mountUnbindRoute } from '@substrat-run/vertical-auth/invite-routes';
@@ -88,6 +89,12 @@ async function boot() {
   await linkDevPersonas(host, { ...world, staff });
   // #2083: a cast seeded before a key was added to CONTACT_PORTAL receives it here.
   await reconcilePortalGrants(host, { ...world, staff });
+  // #3374 B1: the confirmation mail is an email intent the signup operation queues. Nothing sends
+  // mail in development: each one is written to `.data/outbox/<request>.eml` (or
+  // `$MAIL_OUTBOX_DIR`), with one line naming the file, and settled as the platform would — which
+  // is also what clears its message (#3568). Anything a previous run left queued goes now.
+  const outbox = devMailOutbox(host, { dataDir: DATA, actor: staff });
+  await outbox.drain();
 
   const port = Number(process.env.PORT ?? 8874);
   const apiOrigin = process.env.PUBLIC_ORIGIN ?? `http://localhost:${port}`;
@@ -291,7 +298,10 @@ async function boot() {
    */
   const signupDeskFor = async (desk: Desk) => {
     if (!desk.signup?.principal) return null;
-    const stub = await host.getScope(desk.signup.principal, desk.tenant, desk.scope);
+    // Drained once a signup that queued its confirmation commits, as the router's kick does hosted.
+    const stub = await host.getScope(desk.signup.principal, desk.tenant, desk.scope, {
+      ...outbox.kick({ tenantId: desk.tenant, scopeId: desk.scope }),
+    });
     const invoke = <T,>(op: string, input: unknown) => stub.invoke(op, input) as Promise<T>;
     const declared = await invoke<{ origins: string[] }>('ticket0/signup-origins', {});
     return {
@@ -317,26 +327,6 @@ async function boot() {
     // One process serves both desks, so the links in either desk's mail come back here.
     // In a hosted install this is the desk's own routed hostname.
     publicOriginOf: () => `http://localhost:${port}`,
-    /**
-     * No mail in development, and no mock transport either — the terminal IS the inbox.
-     *
-     * A `MockEmailTransport` would record the message somewhere nobody looks, and the
-     * one thing a developer needs from a double opt-in flow is the link. So it is
-     * printed, in full, next to the address it would have gone to. The hosted path is
-     * `sendConfirmationMail` in `src/worker.ts`, which sends this same body through the
-     * platform relay.
-     */
-    sendConfirmation: (_c, pending) => {
-      const { subject } = confirmationEmail(pending);
-      // Both links, because both are in the real mail and both are worth exercising by
-      // hand — the unsubscribe one especially, since nothing else in the demo reaches it.
-      process.stdout.write(
-        `\n[signup] ${pending.kind} — ${pending.email}\n` +
-          `  ${subject}\n` +
-          `  confirm:     ${pending.confirmUrl}\n` +
-          `  unsubscribe: ${pending.unsubscribeUrl}\n\n`,
-      );
-    },
   });
 
   // ── Go ────────────────────────────────────────────────────────────────────

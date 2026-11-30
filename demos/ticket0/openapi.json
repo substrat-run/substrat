@@ -17322,12 +17322,17 @@
                   "origin": {
                     "type": "string",
                     "format": "uri"
+                  },
+                  "publicOrigin": {
+                    "type": "string",
+                    "format": "uri"
                   }
                 },
                 "required": [
                   "kind",
                   "email",
-                  "origin"
+                  "origin",
+                  "publicOrigin"
                 ]
               }
             }
@@ -17358,27 +17363,12 @@
                         "confirmed",
                         "unsubscribed"
                       ]
-                    },
-                    "confirmToken": {
-                      "anyOf": [
-                        {
-                          "type": "string"
-                        },
-                        {
-                          "type": "null"
-                        }
-                      ]
-                    },
-                    "unsubscribeToken": {
-                      "type": "string"
                     }
                   },
                   "required": [
                     "id",
                     "kind",
-                    "state",
-                    "confirmToken",
-                    "unsubscribeToken"
+                    "state"
                   ],
                   "additionalProperties": false
                 }

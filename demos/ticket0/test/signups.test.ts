@@ -15,8 +15,15 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { manualClock, type ManualClock, type ScopeHost, type ScopeStub } from '@substrat-run/kernel';
-import type { CountedPage } from '@substrat-run/contracts';
+import { CLEARED_EMAIL_MARKER, manualClock, type ManualClock, type ScopeHost, type ScopeStub } from '@substrat-run/kernel';
+import {
+  EMAIL_SENT,
+  SEND_EMAIL_KIND,
+  isPlatformRequest,
+  type CountedPage,
+  type PlatformRequest,
+  type SendEmailRequest,
+} from '@substrat-run/contracts';
 import { SIGNUP_HOURLY_MAX, SIGNUP_RESEND_SECONDS } from '../spec/model.js';
 import { buildHost, seed, type Desk, type World } from '../src/seed.js';
 
@@ -28,12 +35,13 @@ let clock: ManualClock;
 /** The origin the seeded Substrat desk actually lists. Anything else is refused. */
 let origin = '';
 
+/** Where the host says the desk's links point. The operation builds the mail from it. */
+const PUBLIC_ORIGIN = 'https://desk.example';
+
 interface Submitted {
   id: string;
   kind: 'waitlist' | 'newsletter';
   state: 'pending' | 'confirmed' | 'unsubscribed';
-  confirmToken: string | null;
-  unsubscribeToken: string;
 }
 interface SignupRow {
   id: string;
@@ -67,7 +75,48 @@ async function submit(
     email: input.email,
     note: input.note ?? null,
     origin: input.origin ?? origin,
+    publicOrigin: PUBLIC_ORIGIN,
   })) as Submitted;
+}
+
+/**
+ * The confirmation mails a signup queued (#3374 B1), oldest first: the email intents about that
+ * signup in the desk's journal. This is the one place that stands in for a mail client — the
+ * token is read out of the link in the message, which is the only place it goes.
+ */
+async function mailsFor(desk: Desk, signupId: string): Promise<PlatformRequest[]> {
+  return (await host.listPlatformRequestHistory(desk.tenant, desk.scope, { kind: SEND_EMAIL_KIND, limit: 200 }))
+    .filter(isPlatformRequest)
+    .filter((r) => (r.payload as Partial<SendEmailRequest>).about?.entityId === signupId)
+    .reverse();
+}
+
+/** The `t=` of a link in a mail's text part. */
+function tokenIn(mail: PlatformRequest, path: '/confirm' | '/unsubscribe'): string {
+  const text = (mail.payload as SendEmailRequest).text;
+  const url = text.split('\n').find((line) => line.startsWith(`${PUBLIC_ORIGIN}${path}?t=`));
+  expect(url).toBeDefined();
+  return new URL(url!).searchParams.get('t')!;
+}
+
+/** The confirm token in the newest mail a signup queued. */
+async function confirmTokenOf(desk: Desk, signupId: string): Promise<string> {
+  return tokenIn((await mailsFor(desk, signupId)).at(-1)!, '/confirm');
+}
+
+/** Settle every queued mail of a desk as the platform's drain would on a send, which clears it. */
+async function deliverAll(desk: Desk): Promise<void> {
+  for (const r of (await host.listPlatformRequests(desk.tenant, desk.scope)).filter(isPlatformRequest)) {
+    if (r.kind !== SEND_EMAIL_KIND) continue;
+    await host.settlePlatformRequest(desk.tenant, desk.scope, r.id, {
+      status: 'done',
+      event: {
+        type: EMAIL_SENT,
+        entity: { entityType: 'signup', entityId: (r.payload as SendEmailRequest).about!.entityId },
+        payload: { request: r.id, about: (r.payload as SendEmailRequest).about!, sender: 'platform', messageId: null, attempts: 1, code: null, status: null },
+      },
+    });
+  }
 }
 
 /** Every row on a list, read the way the screen reads it. */
@@ -113,8 +162,8 @@ describe('the door', () => {
     const a = await submit(world.substrat, { kind: 'waitlist', email: both });
     const b = await submit(world.substrat, { kind: 'newsletter', email: both });
     expect(a.id).not.toBe(b.id);
-    expect(a.confirmToken).toBeTruthy();
-    expect(b.confirmToken).toBeTruthy();
+    expect(await mailsFor(world.substrat, a.id)).toHaveLength(1);
+    expect(await mailsFor(world.substrat, b.id)).toHaveLength(1);
   });
 
   /**
@@ -139,7 +188,8 @@ describe('nobody is on a list until they click', () => {
       note: 'A field-service app for lift inspections.',
     });
     expect(result.state).toBe('pending');
-    token = result.confirmToken as string;
+    expect(result).not.toHaveProperty('confirmToken');
+    token = await confirmTokenOf(world.substrat, result.id);
     expect(token).toBeTruthy();
 
     const row = (await list(world.substrat, { kind: 'waitlist', state: 'pending' })).find(
@@ -194,12 +244,12 @@ describe('a second submission', () => {
 
   it('re-issues nothing inside the throttle', async () => {
     const first = await submit(world.substrat, { kind: 'newsletter', email: address });
-    expect(first.confirmToken).toBeTruthy();
+    expect(await mailsFor(world.substrat, first.id)).toHaveLength(1);
 
     // Same person, same minute — a double click, a back button, an impatient reload.
     const second = await submit(world.substrat, { kind: 'newsletter', email: address });
     expect(second.id).toBe(first.id);
-    expect(second.confirmToken).toBeNull();
+    expect(await mailsFor(world.substrat, first.id)).toHaveLength(1);
 
     // And still one row, not two.
     const rows = await list(world.substrat, { kind: 'newsletter' });
@@ -209,7 +259,7 @@ describe('a second submission', () => {
   it('re-issues once the throttle has lapsed — the mail never arrived', async () => {
     clock.advance((SIGNUP_RESEND_SECONDS + 1) * 1000);
     const third = await submit(world.substrat, { kind: 'newsletter', email: address });
-    expect(third.confirmToken).toBeTruthy();
+    expect(await mailsFor(world.substrat, third.id)).toHaveLength(2);
   });
 
   /**
@@ -221,12 +271,12 @@ describe('a second submission', () => {
     const confirmed = 'known@customer.example';
     const first = await submit(world.substrat, { kind: 'newsletter', email: confirmed });
     await (await door(world.substrat)).invoke('ticket0/confirm-signup', {
-      token: first.confirmToken,
+      token: await confirmTokenOf(world.substrat, first.id),
     });
 
     const again = await submit(world.substrat, { kind: 'newsletter', email: confirmed });
     expect(again.state).toBe('confirmed');
-    expect(again.confirmToken).toBeNull();
+    expect(await mailsFor(world.substrat, first.id)).toHaveLength(1);
   });
 });
 
@@ -236,14 +286,13 @@ describe('leaving, and coming back', () => {
 
   it('takes the address off the list', async () => {
     const joined = await submit(world.substrat, { kind: 'newsletter', email: address });
-    await (await door(world.substrat)).invoke('ticket0/confirm-signup', {
-      token: joined.confirmToken,
-    });
+    const [mail] = await mailsFor(world.substrat, joined.id);
+    await (await door(world.substrat)).invoke('ticket0/confirm-signup', { token: tokenIn(mail!, '/confirm') });
 
-    // Straight off the submission, which is where the host gets it too. It used to be
+    // Out of the very first mail, which is where the person gets it. It used to be
     // hashed and dropped, which made the unsubscribe link unbuildable in production and
     // forced this test to write a known hash into the row to have anything to click.
-    unsubscribe = joined.unsubscribeToken;
+    unsubscribe = tokenIn(mail!, '/unsubscribe');
     expect(unsubscribe).toBeTruthy();
 
     const gone = (await (await door(world.substrat)).invoke('ticket0/unsubscribe-signup', {
@@ -273,7 +322,7 @@ describe('leaving, and coming back', () => {
     clock.advance((SIGNUP_RESEND_SECONDS + 1) * 1000);
     const back = await submit(world.substrat, { kind: 'newsletter', email: address });
     expect(back.state).toBe('pending');
-    expect(back.confirmToken).toBeTruthy();
+    expect(await mailsFor(world.substrat, back.id)).toHaveLength(2);
 
     const rows = await list(world.substrat, { kind: 'newsletter' });
     const row = rows.find((r) => r.email === address);
@@ -299,7 +348,10 @@ describe('the ceiling on new addresses', () => {
     const existing = (await list(desk)).length;
     for (let i = existing; i < SIGNUP_HOURLY_MAX; i += 1) {
       await submit(desk, { kind: 'newsletter', email: `flood${i}@example.com`, origin: kestrelOrigin });
+      // The platform drains as it goes; without it the scope's pending-intent cap binds first.
+      if (i % 20 === 0) await deliverAll(desk);
     }
+    await deliverAll(desk);
 
     await expect(
       submit(desk, { kind: 'newsletter', email: 'one-too-many@example.com', origin: kestrelOrigin }),
@@ -322,7 +374,8 @@ describe('the ceiling on new addresses', () => {
       email: 'flood0@example.com',
       origin: kestrelOrigin,
     });
-    expect(again.confirmToken).toBeTruthy();
+    // A fresh mail, queued now: the hour's flood is past the journal's newest 200, so not counted.
+    expect((await mailsFor(desk, again.id)).at(-1)?.status).toBe('pending');
   });
 
   it('lets new addresses in again once the hour has passed', async () => {
@@ -352,31 +405,13 @@ describe('the things a review found', () => {
     expect(second.id).toBe(first.id);
     // Inside the throttle, so no second mail either — which is the consequence that
     // matters and the one the two-row bug silently removed.
-    expect(second.confirmToken).toBeNull();
+    expect(await mailsFor(world.substrat, first.id)).toHaveLength(1);
 
     const rows = (await list(world.substrat, { kind: 'waitlist' })).filter(
       (r) => r.email.toLowerCase() === 'mixed.case@customer.example',
     );
     expect(rows).toHaveLength(1);
     expect(rows[0]?.email).toBe('mixed.case@customer.example');
-  });
-
-  /**
-   * The unsubscribe token has to be READABLE, or the "unsubscribe link that always
-   * works" the signup form promises can never be put in an email. It was hashed and
-   * the plaintext dropped, so no host could build one.
-   */
-  it('hands back an unsubscribe token even when there is nothing to confirm', async () => {
-    const address = 'settled@customer.example';
-    const first = await submit(world.substrat, { kind: 'newsletter', email: address });
-    await (await door(world.substrat)).invoke('ticket0/confirm-signup', {
-      token: first.confirmToken,
-    });
-
-    const again = await submit(world.substrat, { kind: 'newsletter', email: address });
-    expect(again.confirmToken).toBeNull();
-    // Every mail needs a way out, including one sent to somebody already confirmed.
-    expect(again.unsubscribeToken).toBe(first.unsubscribeToken);
   });
 
   /**
@@ -387,11 +422,47 @@ describe('the things a review found', () => {
     const address = 'stable@customer.example';
     const first = await submit(world.substrat, { kind: 'waitlist', email: address });
     clock.advance((SIGNUP_RESEND_SECONDS + 1) * 1000);
-    const reissued = await submit(world.substrat, { kind: 'waitlist', email: address });
+    await submit(world.substrat, { kind: 'waitlist', email: address });
 
-    expect(reissued.confirmToken).toBeTruthy();
-    expect(reissued.confirmToken).not.toBe(first.confirmToken);
-    expect(reissued.unsubscribeToken).toBe(first.unsubscribeToken);
+    const [one, two] = await mailsFor(world.substrat, first.id);
+    expect(tokenIn(two!, '/confirm')).not.toBe(tokenIn(one!, '/confirm'));
+    expect(tokenIn(two!, '/unsubscribe')).toBe(tokenIn(one!, '/unsubscribe'));
+  });
+});
+
+/**
+ * #3374 B1 + #3568: the confirm link is a capability the row keeps only as a hash, so the mail
+ * that carries it asks to be cleared. Queued, it holds the link — the platform reads it to send;
+ * once the send is over, the journal says a mail went to this address and how it ended, and the
+ * link is gone from it.
+ */
+describe('the confirmation mail', () => {
+  it('is queued with the signup, to the address typed, about the signup, and cleared once sent', async () => {
+    const desk = world.substrat;
+    const { id } = await submit(desk, { kind: 'waitlist', email: 'Mail.Me@Customer.Example' });
+    const [queued] = await mailsFor(desk, id);
+    expect(queued).toMatchObject({
+      status: 'pending',
+      payload: {
+        to: 'Mail.Me@Customer.Example',
+        fromName: 'Substrat',
+        subject: 'Confirm your place on the Substrat beta list',
+        about: { entityType: 'signup', entityId: id },
+        subjectId: id,
+        clearOnSettle: true,
+      },
+    });
+    const token = tokenIn(queued!, '/confirm');
+
+    await deliverAll(desk);
+    const [sent] = await mailsFor(desk, id);
+    expect(sent!.status).toBe('done');
+    expect(JSON.stringify(sent!.payload)).not.toContain(token);
+    expect(sent!.payload).toMatchObject({ to: 'Mail.Me@Customer.Example', [CLEARED_EMAIL_MARKER]: { reason: 'settled' } });
+
+    // The link still works: clearing the mail is not spending the token.
+    const confirmed = (await (await door(desk)).invoke('ticket0/confirm-signup', { token })) as SignupRow;
+    expect(confirmed.state).toBe('confirmed');
   });
 });
 

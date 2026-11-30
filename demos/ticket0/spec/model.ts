@@ -5196,19 +5196,21 @@ export const ticket0Operations = defineOperations(ticket0Entities, TICKET0_PERMI
    *
    *  - **pending** — re-issue the confirmation, at most once per `SIGNUP_RESEND_SECONDS`.
    *    This is the "the mail never arrived" path, and it has to work.
-   *  - **confirmed** — nothing to do, and `confirmToken` comes back null. Deliberately
+   *  - **confirmed** — nothing to do, and no mail is queued. Deliberately
    *    NOT an error: telling a stranger which addresses are already on the list turns
    *    a signup form into a membership oracle.
    *  - **unsubscribed** — back to pending with a fresh confirmation. Somebody who left
    *    and returned is asking again, and the way to honour that without ever guessing
    *    is to make them confirm again.
    *
-   * ## What comes back
+   * ## Where the token goes (#3374 B1)
    *
-   * `confirmToken` is the one field here that is a secret, and it is handed to the HOST
-   * — which sends the mail — rather than to the browser. Nothing in the response the
-   * form reads carries it, and nothing on this path is told whether the address was
-   * already known.
+   * Into the mail, and nowhere else. The operation queues the confirmation as an email
+   * intent (`requestEmail`) in its own transaction, with `clearOnSettle`, so the platform
+   * sends it once the signup commits and the kernel clears the message once the send is
+   * over (#3568). Until then the link sits in the scope's intent journal; after, only the
+   * hash in this row is left. Nothing that comes back carries a token, and nothing on this
+   * path is told whether the address was already known.
    */
   'ticket0/submit-signup': {
     // Not a tool: the signup service's surface — held by one principal, driven by a browser.
@@ -5220,27 +5222,17 @@ export const ticket0Operations = defineOperations(ticket0Entities, TICKET0_PERMI
       email: z.string().email(),
       note: z.string().max(SIGNUP_NOTE_MAX).nullable().optional(),
       origin: z.string().url(),
+      /**
+       * Where the links in the confirmation mail point: the desk's own routed origin, as
+       * the HOST knows it — never a field a browser supplies, because a URL built from a
+       * request is a URL somebody else can choose, and the mail goes to a stranger.
+       */
+      publicOrigin: z.string().url(),
     }),
     output: z.object({
       id: z.string(),
       kind: z.enum(['waitlist', 'newsletter']),
       state: z.enum(['pending', 'confirmed', 'unsubscribed']),
-      /**
-       * The confirmation token, for the host that is about to put it in an email —
-       * null when there is nothing to confirm. It is a capability over this row, so
-       * it is minted here, returned once, and stored only as a hash.
-       */
-      confirmToken: z.string().nullable(),
-      /**
-       * The unsubscribe token, which is NOT null even when `confirmToken` is.
-       *
-       * Every mail this desk ever sends this person needs a way out, including the
-       * confirmation itself, and the row's token is stable — so this is a read of what
-       * is already stored rather than something minted per call. An address that was
-       * already confirmed still gets one back, because the caller may be about to send
-       * them something.
-       */
-      unsubscribeToken: z.string(),
     }),
     http: { method: 'POST', path: '/signup' },
     emits: {
