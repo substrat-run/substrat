@@ -1003,7 +1003,7 @@ export interface Ticket0Client {
    *
    * `POST /signup` — `ticket0/submit-signup`
    */
-  submitSignup(input: { kind: "waitlist" | "newsletter"; email: string; note?: string | null; origin: string }): Promise<{ id: string; kind: "waitlist" | "newsletter"; state: "pending" | "confirmed" | "unsubscribed"; confirmToken: string | null; unsubscribeToken: string }>;
+  submitSignup(input: { kind: "waitlist" | "newsletter"; email: string; note?: string | null; origin: string; publicOrigin: string }): Promise<{ id: string; kind: "waitlist" | "newsletter"; state: "pending" | "confirmed" | "unsubscribed" }>;
 
   /**
    * Move a new conversation out of the inbox into the suspended queue

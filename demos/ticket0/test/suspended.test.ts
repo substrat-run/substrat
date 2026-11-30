@@ -1267,6 +1267,7 @@ describe('events carry no outside text', () => {
       const signupOrigin = ((await (await as(desk.signup)).invoke('ticket0/signup-origins', {})) as { origins: string[] }).origins[0]!;
       await (await as(desk.signup)).invoke('ticket0/submit-signup', {
         kind: 'waitlist', email: plant('signup.email', asEmail), note: plant('signup.note'), origin: signupOrigin,
+        publicOrigin: 'https://desk.example',
       });
       const rated = (await relay.invoke('ticket0/ingest-message', {
         conversationId: null, contactEmail: desk.customer.email, contactName: desk.customer.name,

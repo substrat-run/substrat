@@ -1,13 +1,15 @@
 /**
- * The signup surface — the public form, the confirmation mail, and the two pages its
- * links land on. The ONE implementation both hosts mount.
+ * The signup surface — the public form and the two pages its links land on. The ONE
+ * implementation both hosts mount.
  *
  * It lives under `harness/` for the reason everything here does: it reads request
- * headers, builds URLs, and sends email. None of that is available to module code and
- * none of it belongs in an operation. What is an operation is every decision that
- * matters — whether this origin may sign anybody up, whether a token opens a row, what
- * a second submission means. This file carries the token from the operation to the
- * person and back.
+ * headers and answers navigations. None of that is available to module code. What is an
+ * operation is every decision that matters — whether this origin may sign anybody up,
+ * whether a token opens a row, what a second submission means — and, since #3374 B1, the
+ * confirmation mail itself: `ticket0/submit-signup` queues it as an email intent in its
+ * own transaction (`src/signup-mail.ts`), so the token never leaves the operation except
+ * inside that mail. This file hands the operation the desk's public origin, and carries
+ * the token from the link back to the operation.
  *
  * ## Why the two doors are shaped differently
  *
@@ -55,22 +57,6 @@ import {
 /** A desk, resolved for one request: how to act as its signup service. */
 export type SignupDesk = PublicServiceActor;
 
-/** What a signup produced, for the host that is about to put it in an email. */
-export interface PendingConfirmation {
-  readonly kind: 'waitlist' | 'newsletter';
-  readonly email: string;
-  readonly confirmUrl: string;
-  /**
-   * The way out, in the very first message.
-   *
-   * Not an afterthought: the signup form promises "an unsubscribe link that always
-   * works", and a confirmation mail is a message like any other — somebody whose
-   * address was typed in by a stranger should not have to confirm first in order to
-   * get out.
-   */
-  readonly unsubscribeUrl: string;
-}
-
 export interface SignupSurfaceOptions {
   /** Which desk a browser on `origin` is signing up to. */
   readonly resolveDesk: (c: Context, origin: string) => Promise<SignupDesk | null>;
@@ -86,29 +72,10 @@ export interface SignupSurfaceOptions {
    * `Host` header is a URL somebody else can choose: put your own hostname on a
    * request and the confirmation mail we send to a stranger carries your link. Each
    * host answers this from what it actually knows — the routed hostname on the worker,
-   * the port it is listening on in development.
+   * the port it is listening on in development. It is handed to the operation, which
+   * builds the links into the mail it queues.
    */
   readonly publicOriginOf: (c: Context) => string;
-  /**
-   * Send the confirmation.
-   *
-   * Deliberately NOT awaited by the route: a mail provider's latency is not something
-   * the person who just clicked submit should hold a connection open for, and the row
-   * is already committed by the time this is called. The Hono context rides along
-   * because a Workers isolate needs the promise handed to `executionCtx.waitUntil` —
-   * "not awaited" and "not tracked" are different, and only one of them works.
-   */
-  readonly sendConfirmation?: (c: Context, pending: PendingConfirmation) => void;
-}
-
-/** `https://desk.example/confirm?t=…` — built once, so the mail and the route agree. */
-export function confirmUrl(publicOrigin: string, token: string): string {
-  return `${publicOrigin.replace(/\/+$/, '')}/confirm?t=${encodeURIComponent(token)}`;
-}
-
-/** `https://desk.example/unsubscribe?t=…`. */
-export function unsubscribeUrl(publicOrigin: string, token: string): string {
-  return `${publicOrigin.replace(/\/+$/, '')}/unsubscribe?t=${encodeURIComponent(token)}`;
 }
 
 /**
@@ -168,39 +135,26 @@ export function mountSignupSurface(
         };
         /**
          * `origin` comes from the header and never from the body — the same rule the
-         * widget's session route follows. Everything else is the person's own typing
-         * and is parsed by the host against the operation's declared input before it
-         * reaches the handler.
+         * widget's session route follows — and `publicOrigin` from the host, never from
+         * the request. Everything else is the person's own typing and is parsed by the
+         * host against the operation's declared input before it reaches the handler.
+         *
+         * The operation queues the confirmation mail itself, and only when there is
+         * something to confirm. An address already confirmed, or one re-submitted inside
+         * the throttle, queues none — and the answer here is the same either way, so the
+         * form cannot be used to find out which.
          */
-        const result = await desk.invoke<{
-          id: string;
-          kind: 'waitlist' | 'newsletter';
-          state: string;
-          confirmToken: string | null;
-          unsubscribeToken: string;
-        }>('ticket0/submit-signup', {
-          kind: body.kind,
-          email: body.email,
-          note: body.note ?? null,
-          origin,
-        });
-
-        /**
-         * Mail goes out only when there is a token, which is exactly when there is
-         * something to confirm. An address already confirmed, or one re-submitted
-         * inside the throttle, produces none — and the response is the same either
-         * way, so the form cannot be used to find out which.
-         */
-        if (result.confirmToken) {
-          const origin = options.publicOriginOf(c);
-          options.sendConfirmation?.(c, {
-            kind: result.kind,
-            email: String(body.email),
-            confirmUrl: confirmUrl(origin, result.confirmToken),
-            unsubscribeUrl: unsubscribeUrl(origin, result.unsubscribeToken),
-          });
-        }
-        // Never the token, and never whether this address was already known.
+        const result = await desk.invoke<{ id: string; kind: 'waitlist' | 'newsletter'; state: string }>(
+          'ticket0/submit-signup',
+          {
+            kind: body.kind,
+            email: body.email,
+            note: body.note ?? null,
+            origin,
+            publicOrigin: options.publicOriginOf(c),
+          },
+        );
+        // Never a token, and never whether this address was already known.
         return c.json({ ok: true, kind: result.kind });
       });
     },
@@ -340,45 +294,4 @@ function escapeHtml(value: string): string {
     .replaceAll('<', '&lt;')
     .replaceAll('>', '&gt;')
     .replaceAll('"', '&quot;');
-}
-
-/**
- * The confirmation email, both parts.
- *
- * `text` is not a courtesy: the transport port refuses a message without one
- * (`prepareMessage`), because a missing text part is a deliverability signal and some
- * clients render nothing else. So the two are built together, from the same words,
- * where they cannot drift.
- *
- * The link is the whole message. There is no marketing above it, no tracking pixel, and
- * no second call to action — this mail exists to be clicked once, and every extra thing
- * in it is a reason for a spam filter to hold it.
- */
-export function confirmationEmail(pending: PendingConfirmation): {
-  subject: string;
-  html: string;
-  text: string;
-} {
-  const waitlist = pending.kind === 'waitlist';
-  const subject = waitlist ? 'Confirm your place on the Substrat beta list' : 'Confirm your Substrat changelog subscription';
-  const lead = waitlist
-    ? 'Somebody asked for an invite to the Substrat private beta with this address.'
-    : 'Somebody asked for the weekly Substrat changelog at this address.';
-  const action = waitlist ? 'Confirm and join the list' : 'Confirm and subscribe';
-  const url = pending.confirmUrl;
-  return {
-    subject,
-    text:
-      `${lead}\n\nIf that was you, confirm here:\n${url}\n\n` +
-      `If it was not, ignore this — the address goes nowhere unless the link is clicked. ` +
-      `To make sure nothing ever reaches it:\n${pending.unsubscribeUrl}\n`,
-    html: `<!doctype html><html><body style="margin:0;padding:24px;font:16px/1.55 ui-sans-serif,system-ui,-apple-system,'Segoe UI',sans-serif;color:#1c1c1a;background:#fbfbfa">
-<div style="max-width:34rem;margin:0 auto">
-<p style="margin:0 0 1rem">${escapeHtml(lead)}</p>
-<p style="margin:0 0 1.4rem">If that was you, confirm it:</p>
-<p style="margin:0 0 1.4rem"><a href="${escapeHtml(url)}" style="display:inline-block;padding:10px 18px;border-radius:6px;background:#1c1c1a;color:#fff;text-decoration:none">${escapeHtml(action)}</a></p>
-<p style="margin:0 0 .8rem;color:#5c5c57;font-size:14px">If it was not you, ignore this — the address goes nowhere unless the link is clicked.</p>
-<p style="margin:0;color:#5c5c57;font-size:13px"><a href="${escapeHtml(pending.unsubscribeUrl)}" style="color:#5c5c57">Make sure nothing ever reaches this address</a></p>
-</div></body></html>`,
-  };
 }

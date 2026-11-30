@@ -59,7 +59,7 @@ import {
   SCOPE_SWEEPER_NAME,
   type ScopeSweeperDo,
 } from '@substrat-run/adapter-cloudflare';
-import { globalFetch, ulid, type ScopeStub } from '@substrat-run/kernel';
+import { globalFetch, ulid, type ScopeStub, type ScopeStubOptions } from '@substrat-run/kernel';
 import {
   kickFlags,
   mountLiveReads,
@@ -115,16 +115,7 @@ import { inboundConfigFor, receiveInbound } from '../harness/inbound.js';
 import { mountInvites, recordStaffProfile } from '../harness/invites.js';
 import { mountWidgetSurface } from '../harness/widget-surface.js';
 import { mountPortalLive } from '../harness/portal-live.js';
-import {
-  confirmationEmail,
-  mountSignupSurface,
-  type PendingConfirmation,
-} from '../harness/signups.js';
-import {
-  MockEmailTransport,
-  PlatformRelayEmailTransport,
-  type EmailTransport,
-} from '@substrat-run/adapter-email';
+import { mountSignupSurface } from '../harness/signups.js';
 
 /** The scope-DO class = the app binary: kernel + metering + ticket0, bundled. */
 export const ScopeDO = defineScopeDO(MODULES, {}, { permissions });
@@ -426,11 +417,12 @@ async function serviceStub(
   env: Env,
   node: DeskNode,
   role: ServiceRole,
+  options?: ScopeStubOptions,
 ): Promise<ScopeStub | null> {
   const services = await servicesOf(env, node);
   const principal = services?.[role];
   if (!principal) return null;
-  return hostFor(env).getScope(principal, node.tenantId, node.scopeId);
+  return hostFor(env).getScope(principal, node.tenantId, node.scopeId, options);
 }
 
 // ── Auth ─────────────────────────────────────────────────────────────────────
@@ -794,7 +786,9 @@ mountSignupSurface(app, {
   resolveDesk: async (c) => {
     const env = c.env as Env;
     const node = nodeFor(c.req.raw, env);
-    const signup = await serviceStub(env, node, 'signup');
+    // The kick flags (#381): a signup queues its confirmation mail as a platform intent, and
+    // the flag on this response is what has the router drain it in seconds, not at the sweep.
+    const signup = await serviceStub(env, node, 'signup', kickFlags((name, value) => c.header(name, value)));
     // Null before this desk has been reconciled onto a version that mints the signup
     // principal (#1172) — the same "not provisioned yet" a fresh install shows, and
     // the surface turns it into a denial rather than a crash.
@@ -826,80 +820,10 @@ mountSignupSurface(app, {
    * confirmation mail cannot be made to carry somebody else's link.
    */
   publicOriginOf: (c) => new URL(c.req.url).origin,
-  sendConfirmation: (c, pending) => {
-    // `waitUntil`, not a floating promise: a Workers isolate stops the moment the
-    // response returns, so an un-tracked send would be cancelled in flight and the
-    // person would wait for a mail that was never finished.
-    c.executionCtx.waitUntil(sendConfirmationMail(c.env as Env, c.req.raw, pending));
-  },
+  // No mail is sent from here (#3374 B1): `ticket0/submit-signup` queues the confirmation as an
+  // email intent in its own transaction, and the kick flags on the signup stub have the router
+  // drain it within seconds. No relay call, so no shared credential on this path.
 });
-
-/**
- * How this desk sends mail, chosen by what it was given.
- *
- * HOSTED — the platform secret and the control plane's origin are both injected — goes
- * through the relay, which sends on this vertical's behalf only while staff hold the
- * `emailSender` grant for it. Anything else gets the drop-mock: a `wrangler dev` with no
- * platform around it must not crash a signup, and the confirm link is still readable in
- * the tail.
- */
-function emailTransport(env: Env, node: DeskNode): EmailTransport {
-  if (env.PLATFORM_SECRET && env.CONTROL_PLANE_URL) {
-    return new PlatformRelayEmailTransport({
-      controlPlaneUrl: env.CONTROL_PLANE_URL,
-      platformSecret: env.PLATFORM_SECRET,
-      tenantId: node.tenantId,
-      scopeId: node.scopeId,
-    });
-  }
-  return new MockEmailTransport();
-}
-
-/**
- * Send one confirmation, out of band.
- *
- * Nothing that goes wrong here is allowed to be silent, for the reason `answerFor`
- * gives below: a signup whose mail never went is indistinguishable from a mail provider
- * that is merely slow, and the reason would live nowhere. The row is already committed
- * — the person can ask again once the throttle lapses, and the same token is re-issued
- * — so a failed send is a logged failure rather than a lost signup.
- */
-async function sendConfirmationMail(
-  env: Env,
-  req: Request,
-  pending: PendingConfirmation,
-): Promise<void> {
-  const { subject, html, text } = confirmationEmail(pending);
-  try {
-    await emailTransport(env, nodeFor(req, env)).send({
-      to: pending.email,
-      // The address is the PLATFORM's onboarded sender whatever is written here — the
-      // relay overwrites it and only forwards the display name, which is the point: a
-      // vertical must not be able to send as an arbitrary address on the platform's
-      // domain.
-      from: { email: 'no-reply@substrat.net', name: 'Substrat' },
-      subject,
-      html,
-      text,
-      /**
-       * No `List-Unsubscribe`, and that is a decision rather than an omission.
-       *
-       * RFC 8058 is for bulk mail, and this is the opposite: one message, sent because
-       * somebody typed their address, and the last one that address receives unless the
-       * link inside is clicked. There is nothing here to unsubscribe FROM — a pending
-       * row is sent nothing — so the header would advertise a token this path does not
-       * hold and could only get by asking for one it has no use for. It belongs on the
-       * newsletter itself, where an unsubscribe is a real thing to want.
-       */
-    });
-  } catch (error) {
-    console.error('ticket0: confirmation email failed', {
-      kind: pending.kind,
-      // Never the address: this is a log, and a log is a copy an erasure cannot reach.
-      error: error instanceof Error ? error.message : String(error),
-    });
-  }
-}
 
 /**
  * Answer one customer message as this desk's assistant, out of band.

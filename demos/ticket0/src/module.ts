@@ -35,6 +35,8 @@ import {
   type PermissionKey,
   type PrincipalId,
   MODEL_USAGE_KIND,
+  MAX_PENDING_PLATFORM_REQUESTS,
+  dataSubjectId,
 } from '@substrat-run/contracts';
 import {
   assertAllowed,
@@ -47,7 +49,9 @@ import {
   type OperationHandler,
   type SqlValue,
   operationsFor,
+  requestEmail,
 } from '@substrat-run/kernel';
+import { confirmationEmail, confirmUrl, unsubscribeUrl } from './signup-mail.js';
 import {
   closePeriod,
   configureMeter,
@@ -185,6 +189,52 @@ const REAP_BATCH = 200;
  * keeps `HEALTH_WINDOW_MS` down here.
  */
 const SIGNUP_WINDOW_MS = 60 * 60 * 1000;
+
+/**
+ * Refuse a signup whose confirmation the platform has no room to queue, before anything is
+ * written (#3374 B1). The scope holds at most `MAX_PENDING_PLATFORM_REQUESTS` pending intents,
+ * and `requestEmail` past that throws a plain error, which a public form would show as a fault.
+ * A burst faster than the drain is a "try again in a moment", so it is said as one. Counted over
+ * every pending intent, which can only refuse a little early, never late.
+ */
+function assertMailRoom(ctx: OperationContext): void {
+  const pending = ctx.platformRequests({ status: 'pending', limit: MAX_PENDING_PLATFORM_REQUESTS }).length;
+  if (pending >= MAX_PENDING_PLATFORM_REQUESTS)
+    throw substratError('rate_limited', 'this desk is sending a lot of mail right now; try again in a minute', {
+      retryAfter: 60,
+    });
+}
+
+/**
+ * Queue one confirmation mail (#3374 B1): an email intent written in the signup's transaction,
+ * so a signup that rolls back sends nothing. `clearOnSettle` because the confirm link is a
+ * capability over the row, which the row itself keeps only as a hash: once the platform has sent
+ * it (or given up), the kernel clears the message, and the journal keeps that a mail went to this
+ * address and how it ended (#3568). The row's own id is its erasure subject (see the `signup`
+ * entity), so an erasure finds the queued mail and cancels it.
+ *
+ * The address is the one the person typed, as the relay sent it; the row keeps `addressKey`'s.
+ * No `from`: the platform's own onboarded sender carries it, under this display name.
+ */
+function queueConfirmation(
+  ctx: OperationContext,
+  input: { email: string; publicOrigin: string },
+  row: { id: string; kind: 'waitlist' | 'newsletter'; unsubscribe_token: string },
+  confirmToken: string,
+): void {
+  requestEmail(ctx, {
+    to: input.email,
+    fromName: 'Substrat',
+    ...confirmationEmail({
+      kind: row.kind,
+      confirmUrl: confirmUrl(input.publicOrigin, confirmToken),
+      unsubscribeUrl: unsubscribeUrl(input.publicOrigin, row.unsubscribe_token),
+    }),
+    about: { entityType: 'signup', entityId: row.id },
+    subjectId: dataSubjectId.parse(row.id),
+    clearOnSettle: true,
+  });
+}
 
 /**
  * Every state an unfiltered inbox shows — which is every state the machine has, less
@@ -7693,6 +7743,7 @@ const bound = operationsFor(ticket0Operations)({
           { retryAfter: SIGNUP_WINDOW_MS / 1000 },
         );
 
+      assertMailRoom(ctx);
       const id = ulid();
       const confirmToken = signupToken();
       const unsubscribeToken = signupToken();
@@ -7715,7 +7766,8 @@ const bound = operationsFor(ticket0Operations)({
       );
       const row = signupOrThrow(ctx, id);
       announce(row);
-      return { id: row.id, kind: row.kind, state: row.state, confirmToken, unsubscribeToken };
+      queueConfirmation(ctx, input, row, confirmToken);
+      return { id: row.id, kind: row.kind, state: row.state };
     }
 
     // A row already exists. Where it had got to decides what a second submission means
@@ -7733,15 +7785,7 @@ const bound = operationsFor(ticket0Operations)({
        * sent because there is nothing to confirm.
        */
       announce(existing);
-      return {
-        id: existing.id,
-        kind: existing.kind,
-        state: existing.state,
-        confirmToken: null,
-        // Not null, and that is the point: the caller may be about to send this person
-        // something, and every mail needs a way out even when there is nothing to confirm.
-        unsubscribeToken: existing.unsubscribe_token,
-      };
+      return { id: existing.id, kind: existing.kind, state: existing.state };
     }
 
     /**
@@ -7758,15 +7802,10 @@ const bound = operationsFor(ticket0Operations)({
         new Date(now).getTime() - SIGNUP_RESEND_SECONDS * 1000;
     if (throttled) {
       announce(existing);
-      return {
-        id: existing.id,
-        kind: existing.kind,
-        state: existing.state,
-        confirmToken: null,
-        unsubscribeToken: existing.unsubscribe_token,
-      };
+      return { id: existing.id, kind: existing.kind, state: existing.state };
     }
 
+    assertMailRoom(ctx);
     const confirmToken = signupToken();
     ctx.sql.exec(
       `UPDATE ticket0_signups
@@ -7796,13 +7835,8 @@ const bound = operationsFor(ticket0Operations)({
      * it here would be the bug: a link in a mail archive has to keep working, and
      * replacing the token would silently break every copy of it this person still holds.
      */
-    return {
-      id: row.id,
-      kind: row.kind,
-      state: row.state,
-      confirmToken,
-      unsubscribeToken: row.unsubscribe_token,
-    };
+    queueConfirmation(ctx, input, row, confirmToken);
+    return { id: row.id, kind: row.kind, state: row.state };
   },
 
   'ticket0/confirm-signup': async (ctx, input) => {
