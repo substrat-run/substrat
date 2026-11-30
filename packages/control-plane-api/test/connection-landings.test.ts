@@ -46,7 +46,7 @@ import {
   type PlanimaPlanPage,
 } from '@substrat-run/connector-planima';
 import { connectionBindingOptions } from '../src/index.js';
-import { connectionBindingDoor, sweepFirstPartyConnection } from '../src/first-party-connections.js';
+import { connectionBindingDoor, firstPartyConnectionDoor, sweepFirstPartyConnection } from '../src/first-party-connections.js';
 
 /** Planima's sweep as the control plane composes it (#3377): answered by the connector, landed by the platform. */
 async function planimaSweep(host: ScopeHost, id: string, fetch: FetchLike, options: PlanimaReadOptions) {
@@ -187,14 +187,14 @@ describe('declared connection landings (#2316)', () => {
     return url.startsWith(planima.apiBase) ? planima.fetch(input, init) : fortnox.fetch(input, init);
   };
   const fortnoxSweeper: ConnectorSweeper = (h, id, o) =>
-    sweepFortnoxLedger(h, id, { ...o, apiBase: fortnox.apiBase, oauthBase: fortnox.oauthBase, now: () => NOW });
+    sweepFortnoxLedger(firstPartyConnectionDoor(h, id, 'fortnox', { fetch: o.fetch }), { apiBase: fortnox.apiBase, oauthBase: fortnox.oauthBase, now: () => NOW });
   /**
    * A connector that leaves its invoice bindings unpolled and says so — the answer the platform
    * records as `unsupported`. Fortnox polled no invoices before #2422; no connector answers this
    * today, but the platform still reads it, so these tests hold that reading.
    */
   const answeringUnsupported = (failed: { scopeId: string; error: string; said?: string }[] = []): ConnectorSweeper => async (h, id) => {
-    const bindings = await listFortnoxBindings(h, id);
+    const bindings = await listFortnoxBindings(connectionBindingDoor(h, id).state);
     return {
       found: bindings.length,
       failed,
@@ -208,11 +208,11 @@ describe('declared connection landings (#2316)', () => {
   /** `connectionBindersFor`, over this test's host. */
   const binders: Record<string, ConnectionBinder> = {
     fortnox: {
-      list: (h, row) => listFortnoxBindings(h, row.id),
+      list: (h, row) => listFortnoxBindings(connectionBindingDoor(h, row.id).state),
       bind: (h, row, target) =>
-        bindFortnoxScope(h, { ...(target as Parameters<typeof bindFortnoxScope>[1]), connectionId: row.id, externalAccountRef: row.externalAccountRef }),
+        bindFortnoxScope(connectionBindingDoor(h, row.id), { ...(target as Parameters<typeof bindFortnoxScope>[1]), connectionId: row.id, externalAccountRef: row.externalAccountRef }),
       bindBeforeGrant: (h, row, target) =>
-        bindFortnoxScope(h, { ...(target as Parameters<typeof bindFortnoxScope>[1]), connectionId: row.id, externalAccountRef: row.externalAccountRef, grantPreflighted: true }),
+        bindFortnoxScope(connectionBindingDoor(h, row.id), { ...(target as Parameters<typeof bindFortnoxScope>[1]), connectionId: row.id, externalAccountRef: row.externalAccountRef, grantPreflighted: true }),
       options: (raw, current) => {
         const parsed = connectionBindingOptions('fortnox').parse(raw ?? {});
         const oldKind = (current as { kind?: string } | undefined)?.kind ?? 'ledger';
@@ -300,7 +300,7 @@ describe('declared connection landings (#2316)', () => {
     expect(held.map((g) => `${g.connectionId} ${g.permission}`).sort()).toEqual(
       [`${companyA} ledger:record`, `${companyB} ledger:record`, `${plan} plan:record`].sort(),
     );
-    expect((await listFortnoxBindings(host, companyA))[0]).toMatchObject({ scopeId: s, operation: 'ledger/record-period', permission: 'ledger:record' });
+    expect((await listFortnoxBindings(connectionBindingDoor(host, companyA).state))[0]).toMatchObject({ scopeId: s, operation: 'ledger/record-period', permission: 'ledger:record' });
     expect((await listPlanimaBindings(connectionBindingDoor(host, plan).state))[0]).toMatchObject({
       scopeId: s,
       operation: 'maintenance/record-plan',
@@ -352,13 +352,13 @@ describe('declared connection landings (#2316)', () => {
 
     await pass();
 
-    expect((await listFortnoxBindings(host, id))[0]).toMatchObject({ kind: 'supplier-invoice', firstPass: 30, writeback: { read: 'invoices/writeback', record: 'invoices/writeback-record' } });
+    expect((await listFortnoxBindings(connectionBindingDoor(host, id).state))[0]).toMatchObject({ kind: 'supplier-invoice', firstPass: 30, writeback: { read: 'invoices/writeback', record: 'invoices/writeback-record' } });
     expect(invoicePages).toEqual([]);
 
     await host.admin.bindScopeVersion(staff, t, s, await publish(declaring('all')));
     await pass();
 
-    expect((await listFortnoxBindings(host, id))[0]).toMatchObject({ firstPass: 'all' });
+    expect((await listFortnoxBindings(connectionBindingDoor(host, id).state))[0]).toMatchObject({ firstPass: 'all' });
     expect(invoicePages.map((p) => p.invoices.map((i) => i.givenNumber))).toEqual([['1']]);
   });
 
@@ -396,7 +396,7 @@ describe('declared connection landings (#2316)', () => {
     expect(report.connectionLandings).toMatchObject({ granted: 0, bound: 0, failed: 1 });
     expect(report.errors).toEqual([expect.objectContaining({ error: expect.stringContaining('one Fortnox landing kind per scope; use a separate scope for the other kind') })]);
     expect(await host.connectionGrantsInScope(t, s)).toEqual(before);
-    expect((await listFortnoxBindings(host, id))[0]).toMatchObject({ kind: 'supplier-invoice', operation: 'invoices/record', permission: 'ledger:record' });
+    expect((await listFortnoxBindings(connectionBindingDoor(host, id).state))[0]).toMatchObject({ kind: 'supplier-invoice', operation: 'invoices/record', permission: 'ledger:record' });
   });
 
   it('audits a staged binding whose grant fails, then converges on retry without a second audit', async () => {
@@ -406,7 +406,7 @@ describe('declared connection landings (#2316)', () => {
     try {
       const interrupted = await pass();
       expect(interrupted.connectionLandings).toMatchObject({ granted: 0, bound: 1, failed: 1 });
-      expect((await listFortnoxBindings(host, id))[0]).toMatchObject({ scopeId: s, operation: 'ledger/record-period' });
+      expect((await listFortnoxBindings(connectionBindingDoor(host, id).state))[0]).toMatchObject({ scopeId: s, operation: 'ledger/record-period' });
       expect(await host.connectionGrantsInScope(t, s)).toEqual([]);
     } finally {
       grant.mockRestore();
@@ -414,7 +414,7 @@ describe('declared connection landings (#2316)', () => {
     const retried = await pass();
     expect(retried.connectionLandings).toEqual({ granted: 1, bound: 0, failed: 0 });
     expect(await host.connectionGrantsInScope(t, s)).toEqual([expect.objectContaining({ connectionId: id, permission: 'ledger:record' })]);
-    expect((await listFortnoxBindings(host, id))).toHaveLength(1);
+    expect((await listFortnoxBindings(connectionBindingDoor(host, id).state))).toHaveLength(1);
     expect(await audited('bindConnectionScope')).toBe(1);
   });
 
@@ -426,7 +426,7 @@ describe('declared connection landings (#2316)', () => {
     try {
       const report = await pass();
       expect(report.connectionLandings).toMatchObject({ granted: 0, bound: 0, failed: 1 });
-      expect(await listFortnoxBindings(host, id)).toEqual([]);
+      expect(await listFortnoxBindings(connectionBindingDoor(host, id).state)).toEqual([]);
       expect(await host.connectionGrantsInScope(t, s)).toEqual([]);
     } finally {
       binders.fortnox!.bindBeforeGrant = original;
@@ -479,7 +479,7 @@ describe('declared connection landings (#2316)', () => {
     expect(lastRun(id)).toMatchObject({ outcome, error: expect.stringContaining('invoice polling awaits an upgrade') });
     // #3103: what the connector said about why rides on the tenant's row; its error stays staff's.
     if (outcome === 'failed') expect(lastRun(id)?.error).toMatch(/\n1 of 2 bindings did not land: the ledger could not be read \(reference \w{26}\)$/);
-    expect((await listFortnoxBindings(host, id))).toEqual(expect.arrayContaining([
+    expect((await listFortnoxBindings(connectionBindingDoor(host, id).state))).toEqual(expect.arrayContaining([
       expect.objectContaining({ scopeId: s, operation }),
       expect.objectContaining({ scopeId: invoiceScope, kind: 'supplier-invoice' }),
     ]));
@@ -635,10 +635,10 @@ describe('declared connection landings (#2316)', () => {
     const company = await connect('fortnox', '111111');
     // A binding a person wrote before bindings recorded the company: it matches the declaration.
     await host.admin.grantToConnection(staff, { connectionId: company, permission: LEDGER_RECORD, node: { tenantId: t, scopeId: s }, grantedBy: staff });
-    await bindFortnoxScope(host, { connectionId: company, tenantId: t, scopeId: s, vertical: SLUG, operation: 'ledger/record-period', permission: LEDGER_RECORD });
+    await bindFortnoxScope(connectionBindingDoor(host, company), { connectionId: company, tenantId: t, scopeId: s, vertical: SLUG, operation: 'ledger/record-period', permission: LEDGER_RECORD });
 
     expect((await pass()).connectionLandings).toEqual({ granted: 0, bound: 1, failed: 0 });
-    expect((await listFortnoxBindings(host, company))[0]).toMatchObject({ externalAccountRef: '111111' });
+    expect((await listFortnoxBindings(connectionBindingDoor(host, company).state))[0]).toMatchObject({ externalAccountRef: '111111' });
     expect((await pass()).connectionLandings).toEqual({ granted: 0, bound: 0, failed: 0 });
   });
 

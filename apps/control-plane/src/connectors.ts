@@ -47,11 +47,13 @@ import {
   listFortnoxBindings,
   unbindFortnoxScope,
   FORTNOX_CONNECTION_GRANTS,
+  FORTNOX_PROBE_TIMEOUT_MS,
+  FORTNOX_PROBE_WRITES,
+  FORTNOX_SWEEP_TIMEOUT_MS,
   fortnoxConnectionActivity,
   fortnoxCredentialSummary,
-  probeFortnoxConnection,
-  probeFortnoxSecret,
   pollFortnoxScope,
+  runFortnoxCall,
   sweepFortnoxLedger,
 } from '@substrat-run/connector-fortnox';
 import {
@@ -532,6 +534,29 @@ const fortnoxConsentScopes = (env: ConnectorEnv): { consentScopes?: string[] } =
   return scopes.length > 0 ? { consentScopes: scopes } : {};
 };
 
+/** The host overrides and the consent set this deployment's Fortnox calls carry. */
+const fortnoxOptions = (env: ConnectorEnv) => ({
+  ...(env.FORTNOX_API_BASE ? { apiBase: env.FORTNOX_API_BASE } : {}),
+  ...(env.FORTNOX_OAUTH_BASE ? { oauthBase: env.FORTNOX_OAUTH_BASE } : {}),
+  ...fortnoxConsentScopes(env),
+});
+
+/**
+ * Fortnox over the one call contract (D-73, #3377): its probes are `runFortnoxCall` calls in this
+ * process, opened by the company the row is keyed on and the scope that owns it (`keyedInspection`).
+ * A stored connection's probe answers what the consent covers as a write of the connection's state,
+ * which the platform makes (`probeWrites`). The bindings, the sweep and a poll on request are no role
+ * of the contract, and each is handed one connection's door; none is handed a `HostAdmin`.
+ */
+const fortnoxSpec = (env: ConnectorEnv): KeyedConnectorSpec => ({
+  provider: 'fortnox',
+  probeWrites: FORTNOX_PROBE_WRITES,
+  serve: (request, io) => runFortnoxCall(request, { fetch: io.fetch, ...(io.rethrow ? { rethrow: true } : {}), options: fortnoxOptions(env) }),
+});
+
+/** One connection's door for a sweep or a poll: each provider call bounded and recorded against it. */
+const fortnoxDoor = (h: ScopeHost, id: string, fetch: FetchLike) => firstPartyConnectionDoor(h, id, 'fortnox', { fetch, timeoutMs: FORTNOX_SWEEP_TIMEOUT_MS });
+
 const FORTNOX: ConnectorRegistration = {
   provider: 'fortnox',
   grants: FORTNOX_CONNECTION_GRANTS,
@@ -540,49 +565,29 @@ const FORTNOX: ConnectorRegistration = {
   // round asked for as the scope's own, so each of a tenant's stores lands only its own books.
   // Every open names the owner: the binding records it, the inspector reads it off the row.
   scopeOwned: true,
-  inspector: (env) => ({
-    // #2316: the company rides on the binding, so the sweep opens THIS company's credential when a
-    // bureau has several connected.
-    bindScope: (h, row, target) =>
-      bindFortnoxScope(h, {
-        ...target,
-        connectionId: row.id,
-        externalAccountRef: row.externalAccountRef,
-        ownerScopeId: row.ownerScopeId,
-      }),
-    bindings: (h, row) => listFortnoxBindings(h, row.id),
-    unbindScope: (h, row, scopeId) => unbindFortnoxScope(h, row.id, scopeId),
-    probe: async (h, row) =>
-      probeFortnoxConnection(h, row, {
-        fetch: globalFetch,
-        ...(env.FORTNOX_API_BASE ? { apiBase: env.FORTNOX_API_BASE } : {}),
-        ...(env.FORTNOX_OAUTH_BASE ? { oauthBase: env.FORTNOX_OAUTH_BASE } : {}),
-        ...fortnoxConsentScopes(env),
-      }),
-    activity: async (h, row) => fortnoxConnectionActivity(h, row.id),
-    credential: (h, row) => fortnoxCredentialSummary(h, row),
-    probeCandidate: async (secret) =>
-      probeFortnoxSecret(secret, {
-        fetch: globalFetch,
-        ...(env.FORTNOX_API_BASE ? { apiBase: env.FORTNOX_API_BASE } : {}),
-        ...(env.FORTNOX_OAUTH_BASE ? { oauthBase: env.FORTNOX_OAUTH_BASE } : {}),
-        ...fortnoxConsentScopes(env),
-      }),
-  }),
-  sweep: (env) => async (h, id, o) =>
-    sweepFortnoxLedger(h, id, {
-      ...o,
-      ...(env.FORTNOX_API_BASE ? { apiBase: env.FORTNOX_API_BASE } : {}),
-      ...(env.FORTNOX_OAUTH_BASE ? { oauthBase: env.FORTNOX_OAUTH_BASE } : {}),
-      ...fortnoxConsentScopes(env),
-    }),
-  syncScope: (env) => (h, row, scopeId) =>
-    pollFortnoxScope(h, row.id, scopeId, {
-      fetch: globalFetch,
-      ...(env.FORTNOX_API_BASE ? { apiBase: env.FORTNOX_API_BASE } : {}),
-      ...(env.FORTNOX_OAUTH_BASE ? { oauthBase: env.FORTNOX_OAUTH_BASE } : {}),
-      ...fortnoxConsentScopes(env),
-    }),
+  inspector: (env) => {
+    // Each provider call of a probe is bounded, as a person is waiting on the form.
+    const inspection = keyedInspection(fortnoxSpec(env), { fetch: deadlineFetch(globalFetch, FORTNOX_PROBE_TIMEOUT_MS) });
+    return {
+      // #2316: the company rides on the binding, so the sweep opens THIS company's credential when a
+      // bureau has several connected.
+      bindScope: (h, row, target) =>
+        bindFortnoxScope(connectionBindingDoor(h, row.id), {
+          ...target,
+          connectionId: row.id,
+          externalAccountRef: row.externalAccountRef,
+          ownerScopeId: row.ownerScopeId,
+        }),
+      bindings: (h, row) => listFortnoxBindings(connectionBindingDoor(h, row.id).state),
+      unbindScope: (h, row, scopeId) => unbindFortnoxScope(connectionBindingDoor(h, row.id).state, scopeId),
+      probe: inspection.probe,
+      activity: async (h, row) => fortnoxConnectionActivity(connectionBindingDoor(h, row.id).state),
+      credential: async (h, row) => fortnoxCredentialSummary(await inspection.secret(h, row)),
+      probeCandidate: inspection.probeCandidate,
+    };
+  },
+  sweep: (env) => async (h, id, o) => sweepFortnoxLedger(fortnoxDoor(h, id, o.fetch), fortnoxOptions(env)),
+  syncScope: (env) => (h, row, scopeId) => pollFortnoxScope(fortnoxDoor(h, row.id, globalFetch), scopeId, fortnoxOptions(env)),
   consent: { startPath: '/api/integrations/fortnox/connect' },
 };
 

@@ -23,6 +23,7 @@ import {
   unbindFortnoxScope,
   type FortnoxLedgerPage,
 } from '@substrat-run/connector-fortnox';
+import { connectionBindingDoor, firstPartyConnectionDoor } from '../src/first-party-connections.js';
 import {
   ConnectUrlRelayError,
   ConnectionRelayError,
@@ -68,16 +69,16 @@ describe("a store's own Fortnox company lands in that store alone (#3410)", () =
   let landed: { scopeId: string; page: FortnoxLedgerPage }[];
 
   const binder: ConnectionBinder = {
-    list: (h, row) => listFortnoxBindings(h, row.id),
+    list: (h, row) => listFortnoxBindings(connectionBindingDoor(h, row.id).state),
     bind: (h, row, target) =>
-      bindFortnoxScope(h, {
+      bindFortnoxScope(connectionBindingDoor(h, row.id), {
         ...(target as Parameters<typeof bindFortnoxScope>[1]),
         connectionId: row.id,
         externalAccountRef: row.externalAccountRef,
         ownerScopeId: row.ownerScopeId,
       }),
     bindBeforeGrant: (h, row, target) =>
-      bindFortnoxScope(h, {
+      bindFortnoxScope(connectionBindingDoor(h, row.id), {
         ...(target as Parameters<typeof bindFortnoxScope>[1]),
         connectionId: row.id,
         externalAccountRef: row.externalAccountRef,
@@ -85,7 +86,7 @@ describe("a store's own Fortnox company lands in that store alone (#3410)", () =
         grantPreflighted: true,
       }),
     options: (raw) => connectionBindingOptions('fortnox').parse(raw ?? {}),
-    unbind: (h, row, s) => unbindFortnoxScope(h, row.id, s),
+    unbind: (h, row, s) => unbindFortnoxScope(connectionBindingDoor(h, row.id).state, s),
   };
   const landings = (b: ConnectionBinder = binder): ConnectionBindingRelayOptions['landings'] => ({
     read: (slug, versionId) => host.versionConnectionLandings(slug, versionId),
@@ -127,7 +128,7 @@ describe("a store's own Fortnox company lands in that store alone (#3410)", () =
       fetch,
       sweepers: {
         fortnox: (h, id, o) =>
-          sweepFortnoxLedger(h, id, { ...o, apiBase: books[COMPANY_A]!.apiBase, oauthBase: books[COMPANY_A]!.oauthBase, period: { from: '2026-01-01', to: '2026-12-31' } }),
+          sweepFortnoxLedger(firstPartyConnectionDoor(h, id, 'fortnox', { fetch: o.fetch }), { apiBase: books[COMPANY_A]!.apiBase, oauthBase: books[COMPANY_A]!.oauthBase, period: { from: '2026-01-01', to: '2026-12-31' } }),
       },
       drainRetries: false,
       recordFailure: () => {},
@@ -252,8 +253,8 @@ describe("a store's own Fortnox company lands in that store alone (#3410)", () =
     const fromB = await consented(await mint(b), COMPANY_A);
     expect(fromB).toMatchObject({ created: true, scopeId: b, bound: { scopeId: b } });
     expect(fromB.connectionId).not.toBe(first.connectionId);
-    expect((await listFortnoxBindings(host, first.connectionId)).map((x) => x.scopeId)).toEqual([a]);
-    expect((await listFortnoxBindings(host, fromB.connectionId)).map((x) => x.scopeId)).toEqual([b]);
+    expect((await listFortnoxBindings(connectionBindingDoor(host, first.connectionId).state)).map((x) => x.scopeId)).toEqual([a]);
+    expect((await listFortnoxBindings(connectionBindingDoor(host, fromB.connectionId).state)).map((x) => x.scopeId)).toEqual([b]);
 
     // A re-consent whose re-bind is refused writes nothing, so store A's binding stays and syncs:
     // the answer reports it. A first round refused the same way reports none.

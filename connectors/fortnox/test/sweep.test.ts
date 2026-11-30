@@ -22,16 +22,7 @@ import {
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import {
   FortnoxMock,
-  bindFortnoxScope,
-  fortnoxConnectionActivity,
-  probeFortnoxConnection,
   probeFortnoxSecret,
-  listFortnoxBindings,
-  pollFortnoxScope,
-  sweepFortnoxLedger,
-  syncFortnoxScope,
-  syncFortnoxSupplierInvoices,
-  unbindFortnoxScope,
   type FortnoxInvoiceFirstPass,
   type FortnoxInvoiceWriteback,
   type FortnoxInvoiceWritebackReceipt,
@@ -41,6 +32,17 @@ import {
   type FortnoxSupplierInvoicePage,
 } from '../src/index.js';
 import { SIE_FIXTURE } from './fixture.js';
+import {
+  bindFortnoxScope,
+  fortnoxConnectionActivity,
+  listFortnoxBindings,
+  pollFortnoxScope,
+  probeFortnoxConnection,
+  sweepFortnoxLedger,
+  syncFortnoxScope,
+  syncFortnoxSupplierInvoices,
+  unbindFortnoxScope,
+} from './on-host.js';
 
 /**
  * The whole inbound path, end to end: a connection is bound to a scope, a sweep mints a

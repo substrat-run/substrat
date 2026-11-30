@@ -2,7 +2,10 @@
 
 Fortnox accounting for Substrat: reads a company's bookkeeping out of Fortnox as **SIE4**, parses
 and sums it, and lands the result into a scope through the consuming vertical's own operation. A
-**connector** is host code — you sweep it on a scope host; it is never module code.
+**connector** is host code, never module code, and never handed the host (#3377): each call is
+handed one connection (its credential, a `fetch` the platform records against it, its own state,
+doors into its scopes as the connection), and its probes are calls of the one connector call contract
+(`runFortnoxCall`).
 
 **Full documentation: https://substrat.net/connectors/fortnox**
 
@@ -13,9 +16,8 @@ One half, not two. `connector-scrive` has a dispatch handler *and* a poll; this 
 initiates this work: a vertical does not *ask* for last month's bookkeeping the way it asks for a
 signature — the books simply change at Fortnox, and the platform finds out by looking.
 
-So there is no `registerFortnoxConnector`. `sweepFortnoxLedger` is a `ConnectorSweeper`, the
-deployment binds it into the platform sweeper exactly as it binds Scrive's, and that is the whole
-trigger surface.
+So there is no `registerFortnoxConnector`. `sweepFortnoxLedger` is what the platform's sweeper
+calls for each connection, handed that connection's door, and that is the whole trigger surface.
 
 Each pass, per bound scope: mint a token → list financial years → pick the one that **overlaps**
 the period → download SIE4 → hash it → parse, sum per (account, cost centre, month) → land it in
@@ -107,6 +109,7 @@ import {
   sweepFortnoxLedger,
   probeFortnoxSecret,
 } from '@substrat-run/connector-fortnox';
+import { connectionBindingDoor, firstPartyConnectionDoor } from '@substrat-run/control-plane-api';
 
 // 1. Check the credential BEFORE storing it (#605) — connecting should not mean
 //    "write the row and find out on the next sweep".
@@ -125,14 +128,15 @@ await host.admin.createConnection(actor, {
 await host.admin.grantToConnection(actor, {
   connectionId: id, permission: 'ledger:record', node, grantedBy: actor,
 });
-await bindFortnoxScope(host, {
+await bindFortnoxScope(connectionBindingDoor(host, id), {
   connectionId: id, tenantId, scopeId, vertical,
   operation: 'ledger/record-period',   // yours
   permission: 'ledger:record',         // what it checks
 });
 
-// 4. Schedule the poll — YOUR deployment calls the sweep on a timer, as with Scrive.
-const sweeper = (h, id, o) => sweepFortnoxLedger(h, id, { ...o });
+// 4. Schedule the poll — YOUR deployment calls the sweep on a timer, handing it one connection's
+//    door: its state, and an opener held to that connection, which each binding opens where it says.
+const sweeper = (h, id, o) => sweepFortnoxLedger(firstPartyConnectionDoor(h, id, 'fortnox', { fetch: o.fetch }), {});
 //    Node:        startPlatformSweeper(host, { sweepers: { fortnox: sweeper }, intervalMs })
 //    Cloudflare:  definePlatformSweeperDO (@substrat-run/adapter-cloudflare)
 ```
