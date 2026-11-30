@@ -10,7 +10,11 @@ build keeps the template's previous, generic entry: `src/worker.ts`, which impor
   reference (`src/reference.ts`), with the `package.json` and `tsconfig.json` adjusted to name them.
   The template's generated entry and its `src/entry-routes.ts` are hidden from a build.
 - `tools/template-sync.mjs` compiles them against the template in `packages/template-check/builder`,
-  so a surface change that breaks this entry is red in its own PR, as it is for the template.
+  so a surface change that breaks this entry is red in its own PR, as it is for the template. The
+  gates that judged the template's hand-written entry judge this one too: `lint:invocation-log`,
+  `lint:schedule-sweeper`, `lint:worker-node-imports` and `lint:worker-entry-exports`.
+- `src/worker.ts` and `tsconfig.worker.json` are byte-identical to the template's at the commit
+  before it moved; the package.json, tsconfig and vitest config a build receives are too.
 
 This is interim. Moving a build onto a generated entry (declaring `substrat.entry` once the model
-and the provision module exist, and running `substrat entry`) is a builder change of its own.
+and the provision module exist, and running `substrat entry`) is #3591.

@@ -82,7 +82,9 @@ export const CHECK_DIR = join(ROOT, 'packages', 'template-check');
  * never sees.
  */
 const BUILDER_PROJECT = join(ROOT, 'apps', 'builder', 'project');
-const BUILDER_DIR = join(CHECK_DIR, 'builder');
+export const BUILDER_DIR = join(CHECK_DIR, 'builder');
+/** The builder's entry, relative to `BUILDER_DIR` (and to `apps/builder/project`). */
+export const BUILDER_ENTRY = 'src/worker.ts';
 /** The template's generated entry, and the routes typed against it: not part of a build. */
 const NOT_IN_A_BUILD = ['worker.generated.ts', 'entry-routes.ts'];
 

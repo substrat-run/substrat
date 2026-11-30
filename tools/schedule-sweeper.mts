@@ -96,7 +96,7 @@ import {
   type ScheduleRef,
   type SweeperWiring,
 } from '../packages/cli/dist/schedule-sweeper.js';
-import { syncTemplate } from './template-sync.mjs';
+import { BUILDER_DIR, BUILDER_ENTRY, syncTemplate } from './template-sync.mjs';
 import { packageJson } from '../packages/create-substrat/project-files.js';
 import { deployedEntryOf } from '../packages/boundary-lint/dist/index.js';
 
@@ -264,6 +264,10 @@ export function deployables(): Deployable[] {
     // the same "cannot do its job" distinction every other early exit in this file draws.
     const checkDir = syncTemplate();
     found.push({ dir: checkDir, permissionsEntry: TEMPLATE_PERMISSIONS_ENTRY, entry: TEMPLATE_ENTRY, stores: TEMPLATE_STORES });
+    // The builder studio's project entry (#3524): the template's sources under the builder's own
+    // generic worker, materialized by the same sync, with the stores the builder's package.json
+    // declares, which are the template's.
+    found.push({ dir: BUILDER_DIR, permissionsEntry: TEMPLATE_PERMISSIONS_ENTRY, entry: BUILDER_ENTRY, stores: TEMPLATE_STORES });
   }
   return found;
 }

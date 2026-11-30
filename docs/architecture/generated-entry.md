@@ -44,8 +44,8 @@ roles are decided, and a generated entry names both, so a build keeps the templa
 generic `src/worker.ts`, which mounts `mountApi` and fits any vertical. It lives in
 `apps/builder/project`, the builder's template reference serves it with a package.json and
 tsconfig that name it and hides the generated entry, and `template-sync` compiles it against the
-template in `packages/template-check/builder`. Moving a build onto a generated entry is a builder
-change of its own.
+template in `packages/template-check/builder`, where the gates that judged the template's entry
+judge it too. Moving a build onto a generated entry is #3591.
 
 The gates that read an entry read the declared one: boundary-lint's R10 (which `substrat push` runs),
 `lint:invocation-log` and `lint:schedule-sweeper` follow `runtimeNeeds.entry`, and
@@ -271,5 +271,5 @@ the first version of the renderer emits it. The rest are follow-ups.
 - An outside vertical emits it with `substrat entry` (`--check` in its own CI), rendered by the
   model-emit it pins. The platform's build does not re-emit it (D-76, "Not built").
 - `substrat push` does not refuse a hand-written entry. Every vertical in this repository has
-  moved, but the builder studio still lays down a hand-written one, so the refusal waits on builds
-  moving too (#3525).
+  moved, but the builder studio still lays down a hand-written one, so the refusal (#3525) waits on
+  builds moving too (#3591).

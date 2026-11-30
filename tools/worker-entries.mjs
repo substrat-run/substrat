@@ -31,7 +31,7 @@ export async function workerEntries() {
   // Loaded here, not at the top, so a unit test of a rule that imports this needs no build.
   const { experimental_readRawConfig } = await import('wrangler');
   const { readRuntimeNeeds, wranglerConfigFor } = await import('../packages/cli/dist/push.js');
-  const { CHECK_DIR, syncTemplate } = await import('./template-sync.mjs');
+  const { BUILDER_DIR, BUILDER_ENTRY, CHECK_DIR, syncTemplate } = await import('./template-sync.mjs');
 
   /**
    * The config a deploy of `dir` builds with: `substrat.runtimeNeeds` wins, derived the way
@@ -70,6 +70,12 @@ export async function workerEntries() {
     name: 'the scaffold template (packages/template-check)',
     dir: CHECK_DIR,
     cfg: { main: JSON.parse(packageJson('template')).substrat.runtimeNeeds.entry, compatibility_flags: [] },
+  });
+  // The builder studio's project entry (#3524), materialized beside the template by the same sync.
+  workers.push({
+    name: "the builder studio's project entry (packages/template-check/builder)",
+    dir: BUILDER_DIR,
+    cfg: { main: BUILDER_ENTRY, compatibility_flags: [] },
   });
   return { workers, unreadable };
 }
