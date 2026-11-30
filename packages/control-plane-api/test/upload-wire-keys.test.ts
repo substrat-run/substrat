@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { LIST_PAGE_MAX, platformActorId, tenantId } from '@substrat-run/contracts';
+import { LIST_PAGE_MAX, platformActorId, SOCIAL_RELAY_SELF_PATH, tenantId, WIRE_UP_CALLS } from '@substrat-run/contracts';
 import { generateScopeStoreKeyPair, scopeStoreKeyId } from '@substrat-run/contracts/scope-store-envelope';
 import {
   WIRE_AUDIENCE_VAR,
@@ -22,7 +22,8 @@ import {
   stableDeploymentRefFor,
   UNSAFE_devPlatformActorAuth,
 } from '../src/index.js';
-import { wireKeysRolloutOf, wireSettingsRefusal, wireUploadFor, type WireUploadSettings } from '../src/wire-upload.js';
+import { wireKeysRolloutOf, wireSettingsRefusal, wireUpCallsOf, wireUploadFor, type WireUploadSettings } from '../src/wire-upload.js';
+import { withPlatformEntry } from '../src/platform-entry.js';
 import { heldManifest } from './held-manifest.js';
 
 /**
@@ -218,7 +219,7 @@ describe('the uploader gives the deployments the rollout names their lists, audi
       const records = await recordsOf(verticalSlug);
       for (const script of scripts) {
         expect(records[script]?.record, `${name} ${script}`).toEqual({
-          envelope: WIRE_ENVELOPE_VERSION, entrySkipped: null, state: 'legacy-only', audience: null, routerKids: [], platformKids: [], withheld: 'unconfigured',
+          envelope: WIRE_ENVELOPE_VERSION, entrySkipped: null, state: 'legacy-only', audience: null, routerKids: [], platformKids: [], withheld: 'unconfigured', upCalls: [],
         });
       }
     }
@@ -432,5 +433,29 @@ describe('wireUploadFor: every setting gives `dual` or nothing', () => {
         expect(wire.record.withheld === null, `${rollout}`).toBe(state !== undefined);
       }
     }
+  });
+});
+
+describe('wireUpCallsOf: the up-calls a bundle can make with the shared credential, read from what is uploaded', () => {
+  const js = (name: string, text: string, contentType = 'application/javascript+module') => ({ name, content: new TextEncoder().encode(text), contentType });
+  it.each([
+    ['names none', [js('worker.js', 'export default {}')], []],
+    // In the table's order, whatever order the modules name them in; a longer path of a family counts.
+    ['each family once, in the table’s order', [js('a.js', "f('/internal/connections/connect-links/revoke'); f('/internal/email/send')"), js('b.mjs', 'u=`${b}/internal/email/send`')], ['email-relay', 'consent']],
+    // A path matches whole: the bindings read is not the bind write, nor the list a connect link's mint.
+    ['a path is matched whole, never as the prefix of a longer one', [js('worker.js', "f('/internal/connections/bindings'); f('/internal/connections/connect-links/list')")], ['synchronous-read']],
+    ['a module that is not a script is not read', [js('worker.js', 'export default {}'), js('notes.txt', '/internal/drain-scope', 'text/plain'), js('data.bin', '/internal/mail-in/address', 'application/octet-stream')], []],
+  ])('%s', (_, modules, expected) => {
+    expect(wireUpCallsOf(modules)).toEqual(expected);
+  });
+
+  it('the platform’s supplied sweeper makes the drain prompt (A2), so an upload that supplies it is read with it; the entry alone makes none', () => {
+    const bundle = { entry: 'worker.js', modules: [js('worker.js', 'export default {}')] };
+    expect(wireUpCallsOf(withPlatformEntry(bundle).modules)).toEqual([]);
+    expect(wireUpCallsOf(withPlatformEntry({ ...bundle, supplySweeper: true }).modules)).toEqual(['drain-prompt']);
+  });
+
+  it('the self-heal path is the social relay’s own constant', () => {
+    expect(WIRE_UP_CALLS['social-relay-self']).toEqual([SOCIAL_RELAY_SELF_PATH]);
   });
 });

@@ -18,9 +18,9 @@
  * bundle carries the platform's entry (which holds the verifier), the state, the audience and the key
  * ids, or why nothing was given. The vertical never declares any of it.
  */
-import { verticalSlug, type WireAuthRecord } from '@substrat-run/contracts';
+import { verticalSlug, WIRE_UP_CALL_FAMILIES, WIRE_UP_CALLS, type WireAuthRecord, type WireUpCall } from '@substrat-run/contracts';
 import { wireEnvelopeTag, wireUploadSettings, wireVerificationKeys, WIRE_ENVELOPE_VERSION, WIRE_UPLOAD_STATE } from '@substrat-run/contracts/wire-signing';
-import { platformEntrySkipReason } from './platform-entry.js';
+import { platformEntrySkipReason, withPlatformEntry } from './platform-entry.js';
 import type { VerticalBundle } from './deploy.js';
 
 /** The control plane's own settings for what its uploads give, as its env holds them. */
@@ -78,15 +78,46 @@ export interface WireUpload {
  */
 export async function wireUploadFor(
   settings: WireUploadSettings | undefined,
-  upload: { readonly vertical: string; readonly deploymentRef: string; readonly bundle: Pick<VerticalBundle, 'entry' | 'modules'> },
+  upload: {
+    readonly vertical: string;
+    readonly deploymentRef: string;
+    readonly bundle: Pick<VerticalBundle, 'entry' | 'modules'> & Partial<Pick<VerticalBundle, 'supplySweeper' | 'supplyBroker'>>;
+  },
 ): Promise<WireUpload> {
-  return wireUploadGiven(settings, { vertical: upload.vertical, deploymentRef: upload.deploymentRef, entry: wireEntryOf(upload.bundle) });
+  // The up-calls are read from the modules as uploaded: the platform's sweeper and broker, which
+  // the uploader adds, make one of them (`withPlatformEntry` is what the uploader runs, and is pure).
+  const entry: WireEntry = { ...wireEntryOf(upload.bundle), upCalls: wireUpCallsOf(withPlatformEntry(upload.bundle).modules) };
+  return wireUploadGiven(settings, { vertical: upload.vertical, deploymentRef: upload.deploymentRef, entry });
 }
 
 /** Whether a bundle carries the platform's entry, which holds the verifier, as a record states it. */
-export function wireEntryOf(bundle: Pick<VerticalBundle, 'entry' | 'modules'>): WireEntry {
+export function wireEntryOf(bundle: Pick<VerticalBundle, 'entry' | 'modules'>): Pick<WireEntry, 'envelope' | 'entrySkipped'> {
   const skipped = platformEntrySkipReason(bundle) ?? null;
   return { envelope: skipped === null ? WIRE_ENVELOPE_VERSION : null, entrySkipped: skipped };
+}
+
+const isScriptModule = (m: VerticalBundle['modules'][number]) => m.contentType.includes('javascript') || /\.(m?js|cjs)$/.test(m.name);
+
+const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+/** Each family's paths as one pattern, each path whole: not followed by more of a path. */
+const UP_CALL_PATTERNS = WIRE_UP_CALL_FAMILIES.map((family) => [family, new RegExp(`(?:${WIRE_UP_CALLS[family].map(escape).join('|')})(?![\\w/-])`)] as const);
+
+/**
+ * The up-call families (`WIRE_UP_CALLS`) whose route path the script modules write as text, in that
+ * table's order. Every script module is read, the platform's included, since the supplied sweeper
+ * makes one; an asset or a data module is not. Text only: a path assembled at run time is not seen.
+ */
+export function wireUpCallsOf(modules: readonly VerticalBundle['modules'][number][]): WireUpCall[] {
+  const decoder = new TextDecoder();
+  const found = new Set<WireUpCall>();
+  for (const m of modules) {
+    if (!isScriptModule(m)) continue;
+    const text = decoder.decode(m.content);
+    for (const [family, pattern] of UP_CALL_PATTERNS) {
+      if (!found.has(family) && pattern.test(text)) found.add(family);
+    }
+  }
+  return WIRE_UP_CALL_FAMILIES.filter((f) => found.has(f));
 }
 
 /**
@@ -100,8 +131,11 @@ export function wireEntryEnvelopeOf(content: Uint8Array): 1 | 2 {
   return new TextDecoder().decode(content).includes(wireEnvelopeTag(2)) ? 2 : 1;
 }
 
-/** The record's half that is a fact about the bundle: its envelope version, or why the entry was left off. */
-export type WireEntry = Pick<WireAuthRecord, 'envelope' | 'entrySkipped'>;
+/**
+ * The record's half that is a fact about the bundle: its envelope version, or why the entry was left
+ * off, and the up-calls it can make when they were read.
+ */
+export type WireEntry = Pick<WireAuthRecord, 'envelope' | 'entrySkipped' | 'upCalls'>;
 
 /**
  * `wireUploadFor` from a bundle's entry state already known (`wireEntryOf`, or a record of the
@@ -113,7 +147,11 @@ export async function wireUploadGiven(
   upload: { readonly vertical: string; readonly deploymentRef: string; readonly entry: WireEntry },
 ): Promise<WireUpload> {
   const { vertical, deploymentRef } = upload;
-  const entry: WireEntry = { envelope: upload.entry.envelope, entrySkipped: upload.entry.entrySkipped };
+  const entry: WireEntry = {
+    envelope: upload.entry.envelope,
+    entrySkipped: upload.entry.entrySkipped,
+    ...(upload.entry.upCalls !== undefined ? { upCalls: [...upload.entry.upCalls] } : {}),
+  };
   const nothing = (withheld: NonNullable<WireAuthRecord['withheld']>, refusal: string | null = null): WireUpload => ({
     vertical,
     deploymentRef,
