@@ -189,14 +189,14 @@ the export is the admin's to make. The plugin's data is deleted with its scope, 
 Each is filed as its own issue and labelled `dibs`, so the hourly pipeline leaves them alone. None
 waits for facets or scope types.
 
-1. **The host link** (§3): the declaration, push's refusals, the install refused without the host,
+1. **The host link** (§3, #3611): the declaration, push's refusals, the install refused without the host,
    the host's retire refused while a plugin is installed. Needs Q1 and Q2.
-2. **Admission on the bytes** (§4): `bundleDigest` taken at publish, recorded by `admitVersion`,
+2. **Admission on the bytes** (§4, #3612): `bundleDigest` taken at publish, recorded by `admitVersion`,
    re-hashed before every upload. `[CHECKPOINT]`. Needs Q3. Independent of the others.
-3. **The install review** (§5): the read, its digest, the install's refusal when it is stale, the
+3. **The install review** (§5, #3613): the read, its digest, the install's refusal when it is stale, the
    admin-log line. After step 1. Needs Q4.
-4. **The dashboard** (§5, Q8): the catalog filtered by host, the review in the install dialog, the
+4. **The dashboard** (§5, Q8, #3614): the catalog filtered by host, the review in the install dialog, the
    plugins on the host app's object. After step 3.
-5. **Ranking a widening release** (§6): the classifier reads host contracts and outbound hosts.
+5. **Ranking a widening release** (§6, #3615): the classifier reads host contracts and outbound hosts.
    After step 1. Needs Q5.
-6. **Uninstall** (§7): the export offered before the retire. After step 1.
+6. **Uninstall** (§7, #3616): the export offered before the retire. After step 1.
