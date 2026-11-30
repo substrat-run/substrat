@@ -318,7 +318,6 @@ export {
   provisionedParent,
   provisionedScopeType,
   SCOPE_TYPE_META_KEY,
-  scopeTypeAccepts,
   scopeTypePlanOf,
   scopeTypeRoleRefusal,
   scopeTypeRuns,
