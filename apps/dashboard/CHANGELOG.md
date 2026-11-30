@@ -1,5 +1,28 @@
 # @substrat-run/dashboard
 
+## 0.49.39
+
+### Patch Changes
+
+- 1b644bd: An installed app's Deployments tab tells the team what its vertical released (K-65, #3539 part 3): an update applied within the app's major, with K-33's badge (`schema change` or `code only`), and a newer major, with the date the app's own major is served until. Whoever may update the app can move it with **Move to major N**, which copies its data onto the new major and keeps a snapshot on the old one; on an earlier major the tab offers no Update to the newer one, since that move is the hop.
+- 964d387: Microsoft 365's SharePoint site is optional (a connection that only sends mail names none), and a sharing link pasted as the site (`/:f:/s/Team/…`) is refused on save and on Test connection, naming the site address to give instead; `/s/<name>` is read as `/sites/<name>`. In the dashboard, a provider with no activity view no longer empties the connection's drawer, and Rotate starts from the identifiers the connection holds, so one field can be changed without disconnecting.
+- 8cfaf7c: The promote dialog's permission diff lists each scope type a release changes (#2993 part 4): a new or removed type, and the modules, roles, stores and children a type gains or loses.
+- 05279ae: A scope-store call needs a proof an operation minted (K-64, #2996). A vertical declares the permission key each store operation is called under on its permission surface (`definePermissions({ stores: [{ binding, operations: { <operation>: '<key>' } }] })`); the keys are in `PERMISSIONS.md` and the permission digest, and `substrat push` refuses a declared scope store with no keyed operation. An operation calls `ctx.storeProof(binding, operation)`, which checks the key and records a proof in its own transaction, and host code passes it as the third argument of `getScopeStore(...).invoke(operation, input, proof)`. The store's door spends it on the scope's queue before the call (one call, by the same principal, within a minute) and refuses a call without one; the router refuses a call that carries none. Breaking for a caller of `StoreStub.invoke`, which now takes the proof.
+- Updated dependencies [dd87b4b]
+- Updated dependencies [c35d74d]
+- Updated dependencies [2ede5c9]
+- Updated dependencies [47c57ef]
+- Updated dependencies [70ec2b4]
+- Updated dependencies [160b373]
+- Updated dependencies [8cfaf7c]
+- Updated dependencies [f1c0632]
+- Updated dependencies [05279ae]
+  - @substrat-run/kernel@0.221.0
+  - @substrat-run/control-plane-api@0.221.0
+  - @substrat-run/contracts@0.218.0
+  - @substrat-run/adapter-cloudflare@0.221.0
+  - @substrat-run/vertical-host@0.221.0
+
 ## 0.49.38
 
 ### Patch Changes

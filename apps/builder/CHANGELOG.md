@@ -1,5 +1,31 @@
 # @substrat-run/builder
 
+## 0.14.25
+
+### Patch Changes
+
+- 3b6700b: A new project runs on a generated worker entry: `src/worker.generated.ts`, emitted from `substrat.entry` in its package.json by `substrat entry`, with `@substrat-run/model-emit` pinned as a devDependency. `POST /api/invoke` is a route of the project's own, in `src/entry-routes.ts`. The builder studio keeps laying down its generic entry, and the agent rules page describes the generated one.
+- Updated dependencies [dd87b4b]
+- Updated dependencies [c35d74d]
+- Updated dependencies [2ede5c9]
+- Updated dependencies [70ec2b4]
+- Updated dependencies [160b373]
+- Updated dependencies [8cfaf7c]
+- Updated dependencies [f1c0632]
+- Updated dependencies [05279ae]
+- Updated dependencies [3b6700b]
+  - @substrat-run/kernel@0.221.0
+  - @substrat-run/control-plane-api@0.221.0
+  - @substrat-run/contracts@0.218.0
+  - @substrat-run/adapter-cloudflare@0.221.0
+  - @substrat-run/cli@0.65.0
+  - create-substrat@0.19.0
+  - @substrat-run/engine-assistant@0.2.0
+  - @substrat-run/engine-metering@0.7.0
+  - @substrat-run/builder-workspace@0.13.34
+  - @substrat-run/model-providers@0.6.3
+  - @substrat-run/builder-generator@0.12.35
+
 ## 0.14.24
 
 ### Patch Changes

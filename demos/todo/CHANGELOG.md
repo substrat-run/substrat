@@ -1,5 +1,25 @@
 # @substrat-run/demo-todo
 
+## 1.0.34
+
+### Patch Changes
+
+- f1c0632: `substrat serve` runs a vertical's generated worker entry locally, in workerd under the project's own wrangler, as the platform runs it: one scope provisioned and seated with its sample world, sign-in at the dev issuer, and mail written to `.data/outbox`. The Todo demo runs this way and no longer has a node dev server. Contracts exports the dev node's ids the generated entry answers from (`DEV_NODE_TENANT_ID`, `DEV_NODE_SCOPE_ID`) and the outbox mail files (`outboxMailOf`, `outboxMailSettlement`), which adapter-sqlite's `devMailOutbox` now writes through.
+- Updated dependencies [dd87b4b]
+- Updated dependencies [c35d74d]
+- Updated dependencies [2ede5c9]
+- Updated dependencies [47c57ef]
+- Updated dependencies [70ec2b4]
+- Updated dependencies [160b373]
+- Updated dependencies [8cfaf7c]
+- Updated dependencies [f1c0632]
+- Updated dependencies [05279ae]
+  - @substrat-run/kernel@0.221.0
+  - @substrat-run/contracts@0.218.0
+  - @substrat-run/adapter-sqlite@0.221.0
+  - @substrat-run/adapter-cloudflare@0.221.0
+  - @substrat-run/vertical-host@0.221.0
+
 ## 1.0.33
 
 ### Patch Changes

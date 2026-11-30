@@ -1,5 +1,23 @@
 # @substrat-run/demo-auth-server
 
+## 0.22.10
+
+### Patch Changes
+
+- 96c9732: A hosted Auth Server asks for its mail by writing (#3374, decision (e)): password resets, verification mail, invitations and sign-in codes are intents in the issuer's own journal, which the platform's drain sends and clears once each settles. Platform sign-in's self-heal no longer presents the shared credential: the control plane accepts the caller the dispatch proves instead.
+- Updated dependencies [dd87b4b]
+- Updated dependencies [c35d74d]
+- Updated dependencies [2ede5c9]
+- Updated dependencies [47c57ef]
+- Updated dependencies [70ec2b4]
+- Updated dependencies [160b373]
+- Updated dependencies [8cfaf7c]
+- Updated dependencies [f1c0632]
+- Updated dependencies [05279ae]
+  - @substrat-run/kernel@0.221.0
+  - @substrat-run/contracts@0.218.0
+  - @substrat-run/vertical-host@0.221.0
+
 ## 0.22.9
 
 ### Patch Changes

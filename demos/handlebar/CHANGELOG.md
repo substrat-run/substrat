@@ -1,5 +1,29 @@
 # @substrat-run/demo-bike-shop
 
+## 0.4.0
+
+### Minor Changes
+
+- 1fa2f99: `notifications/send-digests` is due by an event (#3540): holding a message for a digest makes the schedule due when that message is a day old, and each run makes it due again for the earliest person it left, so a scope holding nothing for a digest has nothing to wake for. The 15-minute cadence still runs it on a host that does not run due work from the scope's alarm, so the peer floor is unchanged.
+
+### Patch Changes
+
+- Updated dependencies [dd87b4b]
+- Updated dependencies [c35d74d]
+- Updated dependencies [2ede5c9]
+- Updated dependencies [1fa2f99]
+- Updated dependencies [47c57ef]
+- Updated dependencies [70ec2b4]
+- Updated dependencies [160b373]
+- Updated dependencies [8cfaf7c]
+- Updated dependencies [f1c0632]
+- Updated dependencies [05279ae]
+  - @substrat-run/kernel@0.221.0
+  - @substrat-run/contracts@0.218.0
+  - @substrat-run/adapter-sqlite@0.221.0
+  - @substrat-run/engine-notifications@0.5.0
+  - @substrat-run/vertical-host@0.221.0
+
 ## 0.3.65
 
 ### Patch Changes
