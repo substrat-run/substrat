@@ -37,6 +37,8 @@ import {
   MODEL_USAGE_KIND,
   MAX_PENDING_PLATFORM_REQUESTS,
   dataSubjectId,
+  instant,
+  type OperationImpl,
 } from '@substrat-run/contracts';
 import {
   assertAllowed,
@@ -3566,7 +3568,12 @@ function endSnooze(ctx: OperationContext, id: string): void {
  * deploy.
  */
 function abandonedAfter(ctx: OperationContext): number {
-  const configured = desk(ctx).abandoned_after_days;
+  return abandonedAfterOf(desk(ctx));
+}
+
+/** `abandonedAfter`, read off a desk row already in hand. */
+function abandonedAfterOf(row: DeskRow): number {
+  const configured = row.abandoned_after_days;
   return typeof configured === 'number' &&
     Number.isInteger(configured) &&
     configured >= ABANDONED_AFTER_MIN_DAYS &&
@@ -4033,10 +4040,188 @@ function overfetch(limit: number): number {
 }
 
 // ---------------------------------------------------------------------------
+// The desk's schedules, due by an event (#3540)
+// ---------------------------------------------------------------------------
+
+/**
+ * The scan `ticket0/wake-snoozed` runs: lapsed snoozes, soonest first. Binds
+ * `[...CANONICAL_INSTANT_PARTS, now, limit]`.
+ */
+const SNOOZE_LAPSED = `SELECT * FROM ticket0_conversations
+        WHERE state = 'snoozed'
+          AND ${inTheInbox()}
+          AND ${canonicalInstant('snoozed_until')}
+          AND snoozed_until <= ?
+        ORDER BY snoozed_until LIMIT ?`;
+
+/**
+ * A clock past every instant a column here holds. A schedule's own scan run with it, and a
+ * limit of one, returns the first row that scan will ever take: each time-bound scan is ordered by
+ * the very column it bounds, so the earliest row is the one that comes due first.
+ */
+const END_OF_TIME = '9999-12-31T23:59:59.999Z';
+
+/**
+ * When each of the desk's own schedules is next due, read from what the desk holds (#3540).
+ *
+ * Every one of them is declared `due: 'event'` in `src/manifest.ts`, and each answer here is its
+ * OWN scan, the one its run takes, run with the clock at `END_OF_TIME` and a limit of one. The
+ * predicate is the run's to the character, so the date cannot say "due" of a row the run would
+ * not take, or miss one it would, and the plan is the one `test/*` already pins for the scan.
+ *
+ * - a time-bound scan (snoozes, the reaper, auto-close, no-reply, service levels) is due when its
+ *   first row crosses the run's bound: `snoozed_until`, `updated_at` plus the desk's window, the
+ *   candidate instant plus the hours, a due instant plus one millisecond (a breach is STRICTLY
+ *   past it);
+ * - a scan with no clock (round-robin, auto-tag) is due now, if it holds a row at all.
+ *
+ * A behaviour the desk has switched off is never due: its run would return at its first line.
+ * Null is nothing due. `row` is the desk as stored, or undefined on a desk that has never
+ * written one, which has every switch off and the default window.
+ */
+const DUE_BY_EVENT: Record<string, (ctx: OperationContext, row: DeskRow | undefined, now: string) => string | null> = {
+  'ticket0/wake-snoozed': (ctx) =>
+    first<{ snoozed_until: string }>(ctx, SNOOZE_LAPSED, [...CANONICAL_INSTANT_PARTS, END_OF_TIME])?.snoozed_until ?? null,
+  'ticket0/reap-abandoned': (ctx, row) => {
+    const at = first<{ updated_at: string }>(ctx, REAP_ABANDONED_SQL, [END_OF_TIME])?.updated_at;
+    return at ? shiftDays(at, row ? abandonedAfterOf(row) : ABANDONED_AFTER_DAYS) : null;
+  },
+  'ticket0/assign-round-robin': (ctx, row, now) =>
+    row && roundRobinOn(row) &&
+    first(ctx, ROUND_ROBIN_WAITING, [row.assistant_autonomous === 1 ? 1 : 0, HANDED_TO_A_PERSON])
+      ? now
+      : null,
+  'ticket0/escalate-sla-breaches': (ctx, row) => {
+    if (!row || slaPolicy(row) === null) return null;
+    let earliest: string | null = null;
+    for (const target of SLA_TARGETS) {
+      const at = first<Record<string, string>>(ctx, slaOverdueScan(target.target), [END_OF_TIME])?.[target.due];
+      const due = at ? shiftInstant(at, 1) : null;
+      if (due && (earliest === null || due < earliest)) earliest = due;
+    }
+    return earliest;
+  },
+  'ticket0/auto-tag': (ctx, row, now) =>
+    row && autoTagRules(row).length > 0 && first(ctx, AUTO_TAG_PENDING, []) ? now : null,
+  'ticket0/auto-close': (ctx, row) => {
+    const days = row ? autoCloseDays(row) : null;
+    const at = days === null ? undefined : first<{ updated_at: string }>(ctx, AUTO_CLOSE_DUE, [END_OF_TIME])?.updated_at;
+    return at && days !== null ? shiftDays(at, days) : null;
+  },
+  'ticket0/notify-no-reply': (ctx, row) => {
+    const hours = row ? noReplyHours(row) : null;
+    const at = hours === null ? undefined : first<{ no_reply_candidate_at: string }>(ctx, NO_REPLY_WAITING, [END_OF_TIME])?.no_reply_candidate_at;
+    return at && hours !== null ? shiftInstant(at, hours * 3_600_000) : null;
+  },
+};
+
+/** The first row `sql` returns with `params` and a limit of one. */
+function first<T = Record<string, unknown>>(ctx: OperationContext, sql: string, params: SqlValue[]): T | undefined {
+  return ctx.sql.query<T & Record<string, unknown>>(sql, [...params, 1])[0];
+}
+
+/** Each schedule's cadence in milliseconds, as `src/manifest.ts` declares it. */
+const CADENCE_MS = new Map(
+  (ticket0Manifest.schedules ?? []).map((s) => [s.operation, s.cadence.everyMinutes * 60_000] as const),
+);
+
+/**
+ * Make each of the desk's schedules due for the work the desk holds now (`ctx.scheduleDue`), in the
+ * caller's transaction: every operation that writes ends with this (`armedAfterWrites`), so no
+ * write that creates work can leave its schedule asleep. The date only ever moves earlier, so a
+ * schedule already due sooner keeps its date, and nothing due writes nothing.
+ *
+ * `ran` is a schedule's own run, which clears its date before it starts and so writes its next:
+ * now, if its batch was full and it may have left more; else the next date its scan finds, unless
+ * that is already past. Work already due after a run that was not full is work the run could not
+ * act on — nobody in the round-robin ring, nobody on the desk to tell, a refused check — and it
+ * waits one cadence, as it did when the cadence was all there was. That is also why a run arms
+ * only itself (`rearmSchedule`): a schedule with work it cannot act on never makes another due,
+ * so two such schedules cannot keep waking each other. The snooze timer is the one exception, for
+ * the reason its run gives.
+ *
+ * Optional on the context: a kernel older than #3540 has no `scheduleDue`, and runs every schedule
+ * on its cadence, which is what it did before.
+ */
+function armSchedules(ctx: OperationContext, ran?: { operation: string; full: boolean }): void {
+  if (!ctx.scheduleDue) return;
+  const row = deskRowIfAny(ctx);
+  for (const operation of Object.keys(DUE_BY_EVENT)) {
+    const at = dueOf(ctx, operation, row, ran?.operation === operation ? ran : undefined);
+    if (at !== null) ctx.scheduleDue(operation, instant.parse(at));
+  }
+}
+
+/** The end of one schedule's run: `armSchedules` for that schedule alone. */
+function rearmSchedule(ctx: OperationContext, operation: string, full: boolean): void {
+  if (!ctx.scheduleDue) return;
+  const at = dueOf(ctx, operation, deskRowIfAny(ctx), { full });
+  if (at !== null) ctx.scheduleDue(operation, instant.parse(at));
+}
+
+/** When `operation` is next due; `ran` when it is the end of that schedule's own run. */
+function dueOf(
+  ctx: OperationContext,
+  operation: string,
+  row: DeskRow | undefined,
+  ran?: { full: boolean },
+): string | null {
+  const now = ctx.now();
+  if (ran?.full) return now;
+  const at = DUE_BY_EVENT[operation]!(ctx, row, now);
+  if (at === null || !ran || at > now) return at;
+  return shiftInstant(now, CADENCE_MS.get(operation) ?? 0);
+}
+
+/** The desk row as stored, without writing the default one `desk()` would. */
+function deskRowIfAny(ctx: OperationContext): DeskRow | undefined {
+  return ctx.sql.query<DeskRow>('SELECT * FROM ticket0_desk_settings WHERE id = ?', [DESK])[0];
+}
+
+/**
+ * The handlers, each operation that may write ending in `armSchedules` (#3540).
+ *
+ * "May write" is every operation but a `GET`, which reads, and the schedules themselves, which
+ * re-arm as their runs end. That is the whole of where this desk writes: it registers no consumer,
+ * and every handler is here. So whatever a person, the widget, the relay or an inbound mail does —
+ * a new conversation, a snooze, a reply, a resolve, a release from the suspended queue, a desk
+ * setting switched on — the schedules it makes due are made due in that same transaction, without
+ * a list of which write feeds which schedule that the next feature would have to remember to join.
+ *
+ * Each entry is its own handler, or one that awaits it unchanged and returns what it returned, so
+ * the map keeps every key and every signature the binder checks.
+ */
+function armedAfterWrites(handlers: Ticket0Handlers): Ticket0Handlers {
+  const armed: Record<string, (ctx: OperationContext, input: never) => unknown> = {};
+  for (const [operation, handler] of Object.entries(handlers) as [string, (ctx: OperationContext, input: never) => unknown][]) {
+    armed[operation] =
+      READS.has(operation) || operation in DUE_BY_EVENT
+        ? handler
+        : async (ctx, input) => {
+            const out = await handler(ctx, input);
+            armSchedules(ctx);
+            return out;
+          };
+  }
+  // Every key, each its own handler or one that awaits it unchanged: the type it was handed.
+  return armed as Ticket0Handlers;
+}
+
+/** The handler map the binder takes for this declaration. */
+type Ticket0Handlers = OperationImpl<typeof ticket0Operations, OperationContext>;
+
+/** The operations declared `GET`, which read and never write. */
+const READS = new Set(
+  Object.entries(ticket0Operations)
+    .filter(([, declared]) => 'http' in declared && declared.http.method === 'GET')
+    .map(([operation]) => operation),
+);
+
+// ---------------------------------------------------------------------------
 // Operations
 // ---------------------------------------------------------------------------
 
-const bound = operationsFor(ticket0Operations)({
+const bound = operationsFor(ticket0Operations)(armedAfterWrites({
   // --- The desk ------------------------------------------------------------
 
   'ticket0/get-desk': async (ctx) => {
@@ -4955,6 +5140,7 @@ const bound = operationsFor(ticket0Operations)({
     } else if (assigned > 0) {
       ctx.log.info('round-robin handed out {assigned} conversations', { assigned });
     }
+    rearmSchedule(ctx, 'ticket0/assign-round-robin', waiting.length === ROUND_ROBIN_BATCH);
     return { assigned };
   },
 
@@ -4993,11 +5179,13 @@ const bound = operationsFor(ticket0Operations)({
     const now = ctx.now();
     const told = new Set<string>();
     let breached = 0;
+    let full = false;
     for (const target of SLA_TARGETS) {
       const overdue = ctx.sql.query<ConversationRow>(slaOverdueScan(target.target), [
         now,
         SLA_BATCH,
       ]);
+      if (overdue.length === SLA_BATCH) full = true;
       for (const conversation of overdue) {
         assertAllowed(
           await ctx.check(T0_PERM.conversationEscalate, conversationRef(conversation.id)),
@@ -5016,6 +5204,7 @@ const bound = operationsFor(ticket0Operations)({
         conversations: told.size,
       });
     }
+    rearmSchedule(ctx, 'ticket0/escalate-sla-breaches', full);
     return { breached };
   },
 
@@ -5089,6 +5278,7 @@ const bound = operationsFor(ticket0Operations)({
     recordFired(ctx, 'autoTag', conversationsTagged);
     if (refused > 0) ctx.log.warn('auto-tag skipped {refused} conversations it may not act on', { refused });
     if (tagged > 0) ctx.log.info('auto-tagged {tagged} tags', { tagged });
+    rearmSchedule(ctx, 'ticket0/auto-tag', pending.length === AUTO_TAG_BATCH);
     return { tagged };
   },
 
@@ -5137,6 +5327,7 @@ const bound = operationsFor(ticket0Operations)({
     recordFired(ctx, 'autoClose', closed);
     if (refused > 0) ctx.log.warn('auto-close skipped {refused} conversations it may not act on', { refused });
     if (closed > 0) ctx.log.info('auto-closed {closed} resolved conversations', { closed });
+    rearmSchedule(ctx, 'ticket0/auto-close', due.length === AUTO_CLOSE_BATCH);
     return { closed };
   },
 
@@ -5215,6 +5406,7 @@ const bound = operationsFor(ticket0Operations)({
       });
     }
     if (notified > 0) ctx.log.info('told the desk about {notified} waiting customers', { notified });
+    rearmSchedule(ctx, 'ticket0/notify-no-reply', waiting.length === NO_REPLY_BATCH);
     return { notified };
   },
 
@@ -5342,15 +5534,7 @@ const bound = operationsFor(ticket0Operations)({
    */
   'ticket0/wake-snoozed': async (ctx) => {
     assertAllowed(await ctx.check(T0_PERM.conversationAssign));
-    const due = ctx.sql.query<ConversationRow>(
-      `SELECT * FROM ticket0_conversations
-        WHERE state = 'snoozed'
-          AND ${inTheInbox()}
-          AND ${canonicalInstant('snoozed_until')}
-          AND snoozed_until <= ?
-        ORDER BY snoozed_until LIMIT ?`,
-      [...CANONICAL_INSTANT_PARTS, ctx.now(), WAKE_BATCH],
-    );
+    const due = ctx.sql.query<ConversationRow>(SNOOZE_LAPSED, [...CANONICAL_INSTANT_PARTS, ctx.now(), WAKE_BATCH]);
     for (const conversation of due) {
       const next = step(ctx, conversation, 'ticket0/wake-snoozed');
       ctx.sql.exec('UPDATE ticket0_conversations SET snoozed_until = NULL WHERE id = ?', [
@@ -5370,6 +5554,9 @@ const bound = operationsFor(ticket0Operations)({
       notifyHolder(ctx, row, 'snooze-woke');
     }
     if (due.length > 0) ctx.log.info('woke {woke} snoozed conversations', { woke: due.length });
+    // #3540: a woken conversation is live work again, as one `ticket0/wake` opens is, so the run
+    // makes every schedule due for what the desk now holds, and itself for the next snooze.
+    armSchedules(ctx, { operation: 'ticket0/wake-snoozed', full: due.length === WAKE_BATCH });
     return { woke: due.length };
   },
 
@@ -5488,6 +5675,7 @@ const bound = operationsFor(ticket0Operations)({
     if (abandoned.length > 0) {
       ctx.log.info('closed {reaped} abandoned conversations', { reaped: abandoned.length });
     }
+    rearmSchedule(ctx, 'ticket0/reap-abandoned', abandoned.length === REAP_BATCH);
     return { reaped: abandoned.length };
   },
 
@@ -7931,7 +8119,7 @@ const bound = operationsFor(ticket0Operations)({
       })),
     };
   },
-});
+}));
 
 /**
  * The assistant's display name.

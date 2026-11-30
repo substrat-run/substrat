@@ -107,14 +107,14 @@ schedule can do exactly this and no more.
 
 | Operation | Cadence | System principal | Permissions |
 | --- | --- | --- | --- |
-| `ticket0/assign-round-robin` | every 5 min | `system:@substrat-run/demo-ticket0` | `conversation:assign` |
-| `ticket0/auto-close` | every 60 min | `system:@substrat-run/demo-ticket0` | `conversation:resolve` |
-| `ticket0/auto-tag` | every 5 min | `system:@substrat-run/demo-ticket0` | `conversation:assign` |
-| `ticket0/escalate-sla-breaches` | every 5 min | `system:@substrat-run/demo-ticket0` | `conversation:escalate` |
-| `ticket0/notify-no-reply` | every 15 min | `system:@substrat-run/demo-ticket0` | `conversation:escalate` |
+| `ticket0/assign-round-robin` | when its work is due, else every 5 min | `system:@substrat-run/demo-ticket0` | `conversation:assign` |
+| `ticket0/auto-close` | when its work is due, else every 60 min | `system:@substrat-run/demo-ticket0` | `conversation:resolve` |
+| `ticket0/auto-tag` | when its work is due, else every 5 min | `system:@substrat-run/demo-ticket0` | `conversation:assign` |
+| `ticket0/escalate-sla-breaches` | when its work is due, else every 5 min | `system:@substrat-run/demo-ticket0` | `conversation:escalate` |
+| `ticket0/notify-no-reply` | when its work is due, else every 15 min | `system:@substrat-run/demo-ticket0` | `conversation:escalate` |
 | `ticket0/purge-saved-reply` — purges a trashed `savedReply` after 30 days | every 60 min | `system:@substrat-run/demo-ticket0` | `saved-reply:purge` |
-| `ticket0/reap-abandoned` | every 60 min | `system:@substrat-run/demo-ticket0` | `conversation:resolve` |
-| `ticket0/wake-snoozed` | every 5 min | `system:@substrat-run/demo-ticket0` | `conversation:assign` |
+| `ticket0/reap-abandoned` | when its work is due, else every 60 min | `system:@substrat-run/demo-ticket0` | `conversation:resolve` |
+| `ticket0/wake-snoozed` | when its work is due, else every 5 min | `system:@substrat-run/demo-ticket0` | `conversation:assign` |
 
 A purge horizon's grant is scope-wide, and narrower than it reads: a key the system
 principal holds only for a purge is refused to it everywhere except the purge sweep's own

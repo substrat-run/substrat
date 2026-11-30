@@ -354,8 +354,12 @@ once: by `ticket0/escalate-sla-breaches` (a declared schedule under its own
 `conversation:escalate` key), or by a priority change made after the due instant (both
 send the `escalated` notification), or by the late reply or resolution itself (which
 notifies nobody, because it has just been dealt with). The inbox row says which target
-was missed. The schedule runs every 5 minutes at the soonest, so a breach is noticed up
-to one run late. On a hosted desk the schedules run on the deployment's own timer
+was missed. Like every schedule here, it is **due by an event** (#3540): each write that
+changes what the desk holds makes it due a millisecond after the earliest target still
+running, and a desk with no target running sets no alarm. Where the platform runs due work
+from the scope's own alarm, a breach is noticed as it happens. Elsewhere, which is every
+desk until the platform's switch is on, the schedule runs every 5 minutes at the soonest,
+so a breach is noticed up to one run late. On a hosted desk the schedules run on the deployment's own timer
 (`SweeperDO` in `src/worker.generated.ts`, #1646), a pass every two minutes over every desk it has been
 told about. A desk is told about when it is provisioned, and a desk provisioned before the
 timer existed when the platform next reconciles it. A desk on no roster records a breach only

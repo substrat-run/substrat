@@ -37,6 +37,7 @@ import {
 import { ticket0Manifest } from '../src/manifest.js';
 import { ASSISTANT_NAME } from '../src/module.js';
 import { ROLES } from '../src/provision.js';
+import type { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { buildHost } from '../src/seed.js';
 
 export const TICKET0 = moduleId.parse(ticket0Manifest.id);
@@ -73,7 +74,7 @@ export interface ConversationRead {
 
 export interface Kit {
   readonly dir: string;
-  readonly host: ScopeHost;
+  readonly host: SqliteScopeHost;
   readonly clock: ManualClock;
   freshDesk(opts: { agents: number }): Promise<Desk>;
   hire(desk: Desk): Promise<PrincipalId>;
@@ -128,10 +129,10 @@ export interface Kit {
   dispose(): void;
 }
 
-export function createKit(prefix: string): Kit {
+export function createKit(prefix: string, options: { purgeDue?: 'cadence' | 'event' } = {}): Kit {
   const dir = mkdtempSync(join(tmpdir(), prefix));
   const clock = manualClock('2026-09-30T08:00:00.000Z');
-  const host = buildHost(dir, clock.read);
+  const host = buildHost(dir, clock.read, undefined, options);
   let desks = 0;
   let mails = 0;
   const denied = new Set<string>();
