@@ -37,6 +37,8 @@ import { repoRoot, toPosix } from './repo-path.mjs';
 import { declaredOwnerGrants, ownerGrantSets, reservedKeyMessage, reservedKeyOffences, reservedKeysOf } from './reserved-keys.mts';
 // #3161: the delegation refusals `buildPermissionRegistry` and so `substrat push` apply, read from source.
 import { delegationOffenceLine, delegationOffences, reservedDelegationMessage } from '../packages/contracts/src/delegation-surface.ts';
+// #2993: the scope types a vertical declares, checked and resolved by the rule definePermissions applies.
+import { scopeTypeOffences, scopeTypesOf, type ScopeTypeDeclaration } from '../packages/contracts/src/scope-types.ts';
 
 // Structural shapes — deliberately not imported from the kernel. The tool needs
 // four fields, and depending on the packages it inspects would be a cycle.
@@ -127,12 +129,15 @@ interface Surface {
   ENTITY_GRANTS?: EntityGrantLike[];
   /** #2430: package.json `substrat.ownerGrants` — what an install grants its owner, a person. */
   OWNER_GRANTS?: string[];
+  /** #2993: the declared scope types, absent when the vertical has the one implicit home type. */
+  SCOPE_TYPES?: readonly ScopeTypeDeclaration[];
 }
 /** What a vertical's declared entry (`substrat.permissions`) exports: a definePermissions() result. */
 interface PermissionsLike {
   modules?: ModuleLike[];
   roles?: RoleLike[];
   entityGrants?: EntityGrantLike[];
+  scopeTypes?: readonly ScopeTypeDeclaration[];
 }
 interface VerticalModule {
   permissions?: PermissionsLike;
@@ -406,6 +411,11 @@ function render(rel: string, pkg: string, src: Surface, regenerate: string, entr
   // one could only ever be refused. Named here rather than left to read as a working ceiling.
   const reservedDelegated = delegationOffences(modules, declaredBy, reservedKeys).filter((o) => o.reason === 'reserved');
   if (reservedDelegated.length) cannot(reservedDelegationMessage(rel, reservedDelegated));
+  // #2993: `definePermissions` refuses these at load; a surface built without it is held here too.
+  const typeSurface = { modules, roles, scopeTypes: src.SCOPE_TYPES };
+  const typeOffences = scopeTypeOffences(typeSurface);
+  if (typeOffences.length) cannot(`${rel}/${entry}: the declared scope types do not hold together:\n${typeOffences.map((o) => `  - ${o}`).join('\n')}`);
+  const scopeTypes = scopeTypesOf(typeSurface);
 
   const holders = new Map<string, string[]>();
   for (const r of roles) for (const p of r.permissions) holders.set(p, [...(holders.get(p) ?? []), r.key]);
@@ -473,6 +483,40 @@ function render(rel: string, pkg: string, src: Surface, regenerate: string, entr
   );
 
   let section = 4;
+  // #2993: only a vertical that declares scope types gets this section, so every other artifact
+  // reads as it did. A scope runs its type's modules only, so a key and a role exist per type.
+  if (!scopeTypes[0]!.implicit) {
+    const keysOf = new Map(modules.map((m) => [m.manifest.id, m.manifest.permissions.map((p) => p.key)] as const));
+    const typesHolding = new Map<string, string[]>();
+    for (const t of scopeTypes) {
+      for (const key of new Set(t.modules.flatMap((id) => keysOf.get(id) ?? []))) {
+        typesHolding.set(key, [...(typesHolding.get(key) ?? []), t.name]);
+      }
+    }
+    const list = (values: readonly string[]) => values.map(code).join(', ') || '—';
+    out.push(
+      `## ${section}. Scope types — what a scope of each type runs`,
+      ``,
+      `A scope's type is fixed when it is provisioned. It runs only its type's modules (their`,
+      `tables, operations and keys), and only its type's roles exist on it. A key or role moving`,
+      `between types lands here, in the reviewed diff.`,
+      ``,
+      `| Type | Modules | Roles | Stores | Children | Reached |`,
+      `| --- | --- | --- | --- | --- | --- |`,
+      ...scopeTypes.map(
+        (t) =>
+          `| ${code(t.name)} | ${list(t.modules)} | ${list(t.roles)} | ${list(t.stores ?? [])} | ${list(t.children)} | ${t.accepts.map((a) => (a === 'direct' ? 'directly' : 'through its parent')).join(', ')} |`,
+      ),
+      ``,
+      `### ${section}a. Keys by scope type`,
+      ``,
+      `| Key | Exists on |`,
+      `| --- | --- |`,
+      ...registry.map((r) => `| ${code(r.key)} | ${list(typesHolding.get(r.key) ?? [])} |`),
+      ``,
+    );
+    section += 1;
+  }
   if (grants.length) {
     out.push(
       `## ${section}. Entity-narrowed grant shapes`,
@@ -896,6 +940,7 @@ for (const { rel, dir, entry, pkg, ownerGrants } of verticals) {
     ROLES: surface.roles,
     ENTITY_GRANTS: surface.entityGrants ?? [],
     OWNER_GRANTS: ownerGrants,
+    ...(surface.scopeTypes ? { SCOPE_TYPES: surface.scopeTypes } : {}),
   };
 
   // D-22 for exported events (#1705 PR 3): an export's payload is a contract with another

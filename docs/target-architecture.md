@@ -69,7 +69,7 @@ is kept in this document and nowhere else, so that it can be wrong in only one p
 | § | Part | Decision | Build |
 |---|---|---|---|
 | 1 | Five concepts and one glossary | `ratified` D-75 | `partly` |
-| 1 | Scope types, a parent link, a home scope | `ratified` K-64 | `not built` |
+| 1 | Scope types, a parent link, a home scope | `ratified` K-64 | `partly` |
 | 1 | Any tenant may own apps | `proposed` D-80 | `not built` |
 | 1 | A plugin is a module the host's home scope owns, placed as an app or inside the host app | `proposed` D-84 | `partly` |
 | 2 | A generated entry replaces the hand-written worker entry | `ratified` D-76 | `partly` |
@@ -117,7 +117,7 @@ directories keep their names.
 | Part | Decision | Build | On `main`, and what is missing |
 |---|---|---|---|
 | Five concepts and one glossary | `ratified` [D-75](decisions/D-075-five-concepts-and-one-glossary-scope-module-app-store-dependency.md) | `partly` | The record fixes the words. The published manual, the CLI's output and most of `docs/` still say vertical, engine and connector as separate kinds. Nothing in code is renamed, by decision. |
-| A scope has a declared type and may have a parent | `ratified` [K-64](decisions/K-064-a-scope-has-a-declared-type-and-may-have-a-parent-and-nothing-crosses-a-scope-s-boundary-inside-its-transaction.md) | `not built` | No scope type exists in the manifest or the directory. Tracked in #2992 and #2993. |
+| A scope has a declared type and may have a parent | `ratified` [K-64](decisions/K-064-a-scope-has-a-declared-type-and-may-have-a-parent-and-nothing-crosses-a-scope-s-boundary-inside-its-transaction.md) | `partly` | A vertical declares its types on its permission surface (`scopeTypes` on `definePermissions`, `packages/contracts/src/scope-types.ts`): each type's modules, roles, stores, child types and how it is reached, checked at load, with one implicit `home` type when none is declared. `lint:permissions` shows the types and the keys each one has. Missing: the type recorded in the directory when a scope is provisioned, a host that runs only a scope's type, the per-type migration diff and promote check, and the parent link (#2995). Tracked in #2992 and #2993. |
 | A home scope holds what concerns the whole tenant within an app | `ratified` K-64, D-75 | `not built` | Follows scope types. The home scope is measured before storage per tenant is removed. |
 | Any tenant may own apps; a host never co-owns them; a managed tenant is billed through its manager | `proposed` [D-80](decisions/D-080-any-tenant-may-own-apps-a-host-it-depends-on-never-co-owns-them-and-a-managed-tenant-is-billed-through-its-manager.md) | `not built` | |
 | A plugin is a module with a scope the host's home scope owns, in an object of its own; where it runs is a registration fact | `proposed` [D-84](decisions/D-084-a-plugin-is-a-module-with-a-scope-the-host-s-home-scope-owns-in-an-object-of-its-own-and-where-it-runs-is-a-registration-fact.md) | `partly` | On `main`: a plugin as an app of its own (`demos/notes` beside `demos/todo`, K-63's person contract, the delegated call of #3161). Missing: the plugin as a listed module with an admission of its bytes and a checkpoint at install, what a host declares as extensible, and the placement inside the host app, which needs scope types (K-64) and facets (§7). Tracked in #3535. |

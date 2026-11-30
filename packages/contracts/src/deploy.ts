@@ -17,6 +17,7 @@ import { verticalConnectorDeclarations, verticalConnectorProvider, type Vertical
 import { issuerScopes } from './machine-client.js';
 import { MAX_DELEGATED_PERMISSIONS, delegationChannels } from './delegations.js';
 import { delegationOffenceLine, delegationOffences } from './delegation-surface.js';
+import { scopeTypeMessage, scopeTypeOffences, type ScopeTypeDeclaration } from './scope-types.js';
 import {
   ownerGrantSets,
   reservedKeyLine,
@@ -2240,6 +2241,13 @@ export interface PermissionsInput {
   /** Entity-narrowed grant shapes — keys reachable outside the role table (default none). */
   entityGrants?: readonly EntityGrantShape[];
   /**
+   * The kinds of scope this vertical has (#2993, K-64), each naming the modules, roles and stores
+   * of the surface above that a scope of it runs, and the types it may hold as children. Absent:
+   * one `home` type holding everything, which is what every vertical runs today
+   * ({@link scopeTypesOf}). Checked at load by {@link definePermissions}.
+   */
+  scopeTypes?: readonly ScopeTypeDeclaration[];
+  /**
    * The declared keys, as literals — the array `defineOperations` needs (#1208).
    *
    * `modules` already carries every key, but not as a type anything can read back:
@@ -2298,6 +2306,9 @@ export type PermissionKeysOf<T extends PermissionsInput> = T['keys'] extends rea
  */
 export function definePermissions<const T extends PermissionsInput>(input: T): T {
   if (input.keys) assertKeysMatchModules(input.keys, input.modules);
+  // #2993: a declared set of scope types holds together, or the vertical does not load.
+  const typeOffences = scopeTypeOffences(input);
+  if (typeOffences.length) throw new Error(scopeTypeMessage(typeOffences));
   return input;
 }
 

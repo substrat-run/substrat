@@ -101,6 +101,7 @@ export * from './deploy.js';
 export * from './dev-recording.js';
 export * from './reserved-keys.js';
 export * from './delegation-surface.js';
+export * from './scope-types.js';
 export * from './entitlement-namespace.js';
 export * from './migration-diff.js';
 export * from './review-text.js';
