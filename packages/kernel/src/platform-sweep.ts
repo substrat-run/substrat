@@ -4195,7 +4195,8 @@ async function sweepConnections(
     // taken back, a name taken off or a preview archived leaves the connection bound and unswept, so
     // an environment without connections of its own is inert again. Recorded, as a pause is: the
     // connection is live and nothing polls it.
-    if (c.ownerScopeId !== null) {
+    // A connection that names no owner (null, or a record from before owners) is the tenant's.
+    if (c.ownerScopeId) {
       let reach: string;
       try {
         reach = await host.admin.connectionReach(options.actor, c.tenantId, c.ownerScopeId);
