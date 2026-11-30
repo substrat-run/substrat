@@ -85,6 +85,7 @@ import {
   moduleObjectsContractSuite,
   manyMigrationsContractSuite,
   scopeTypesContractSuite,
+  childScopesContractSuite,
   untypedScopeTypeContractSuite,
   SCOPE_TYPE_MODULES,
   SCOPE_TYPE_PERMISSIONS,
@@ -1523,6 +1524,20 @@ checkTallyContractSuite('adapter-sqlite', async () => {
 scopeTypesContractSuite('adapter-sqlite', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'substrat-scope-types-'));
   const host = new SqliteScopeHost({ dir, checker: UNSAFE_allowAllChecker, permissions: SCOPE_TYPE_PERMISSIONS });
+  for (const mod of SCOPE_TYPE_MODULES) host.registerModule(mod);
+  return {
+    host,
+    cleanup: async () => {
+      await host.close();
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+});
+// #2995: the parent link, the door into a child, and a lifecycle that follows the link. The real
+// checker, not the allow-all one above: the suite holds that a role at the parent grants nothing in a child.
+childScopesContractSuite('adapter-sqlite', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'substrat-child-scopes-'));
+  const host = new SqliteScopeHost({ dir, permissions: SCOPE_TYPE_PERMISSIONS });
   for (const mod of SCOPE_TYPE_MODULES) host.registerModule(mod);
   return {
     host,

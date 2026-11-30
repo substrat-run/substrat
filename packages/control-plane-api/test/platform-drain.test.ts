@@ -31,6 +31,7 @@ import {
   drainScopePlatformRequests,
   MAX_PLATFORM_REQUEST_ATTEMPTS,
   provisionSiblingHandler,
+  provisionChildHandler,
   archiveScopeHandler,
   provisionTenantHandler,
   setEntitlementsHandler,
@@ -1036,6 +1037,73 @@ describe('provisionSiblingHandler — provisions a sibling of the drained scope'
     expect(first.settled[0]).toMatchObject({ id: req.id, status: 'pending' });
     const next = fakeTransport([{ ...req, attempts: 1 }]);
     expect(await drainScopePlatformRequests(next.client, drainCtx, handler)).toMatchObject({ done: 1 });
+  });
+});
+
+describe('provisionChildHandler — provisions a child of the drained scope (#2995)', () => {
+  let dir: string;
+  let host: SqliteScopeHost;
+  const staff = platformActorId.parse(ulid());
+  const t = tenantId.parse(ulid());
+  const parent = scopeId.parse(ulid());
+  const owner = principalId.parse(ulid());
+  const drainCtx = () => ({ tenantId: t, scopeId: parent, vertical: 'demo-vert', scope: INSTALL, lifecycle: LIVE });
+  let captured: { parentScopeId?: string; scopeType?: string } | undefined;
+  const fakeVertical = {
+    provisionInstance: async (input: { scopeId: string; parentScopeId?: string; scopeType?: string }) => {
+      captured = input;
+      return { tenantId: t, scopeId: input.scopeId, owner };
+    },
+  } as unknown as VerticalClient;
+  const handlers = () => ({
+    'provision-child': provisionChildHandler({ host, actor: staff, resolveVerticalForScope: async () => fakeVertical }),
+    'provision-sibling': provisionSiblingHandler({ host, actor: staff, resolveVerticalForScope: async () => fakeVertical }),
+  });
+
+  beforeAll(async () => {
+    dir = mkdtempSync(join(tmpdir(), 'cp-drain-child-'));
+    // A typed surface with no module: `home` holds `record` children.
+    host = new SqliteScopeHost({
+      dir,
+      permissions: { modules: [], scopeTypes: [{ name: 'home', modules: [], children: ['record'] }, { name: 'record', modules: [] }] },
+    });
+    await host.admin.createTenant(staff, { id: t, slug: 'acme', name: 'Acme' });
+    await host.provisionScope(staff, { tenantId: t, scopeId: parent, vertical: 'demo-vert' });
+    await host.admin.activateScope(staff, t, parent);
+  });
+  afterAll(async () => {
+    await host.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('provisions and activates the child under the drained scope, and tells the vertical its parent and type', async () => {
+    const req = intent('provision-child', { payload: { scopeType: 'record', slug: 'p-1', name: 'Patient 1', owner } });
+    const { client, settled } = fakeTransport([req]);
+    expect(await drainScopePlatformRequests(client, drainCtx(), handlers())).toMatchObject({ done: 1 });
+    const child = scopeId.parse((settled[0]!.result as { scopeId: string }).scopeId);
+    expect(await host.admin.getScopeRecord(staff, t, child)).toMatchObject({ status: 'active', parentScopeId: parent, scopeType: 'record' });
+    expect(captured).toMatchObject({ parentScopeId: parent, scopeType: 'record' });
+
+    // A child provisions no sibling: its parent does, through provision-child.
+    const sibling = intent('provision-sibling', { payload: { slug: 'p-2', name: 'Patient 2', owner } });
+    const fromChild = fakeTransport([sibling]);
+    await drainScopePlatformRequests(fromChild.client, { ...drainCtx(), scopeId: child }, handlers());
+    expect(fromChild.settled[0]).toMatchObject({ status: 'failed', lastError: expect.stringMatching(/provisioned by its parent, through provision-child/) });
+  });
+
+  it('settles a link the host refuses failed at once, attributed to the platform, creating nothing', async () => {
+    // `home` is never a child (refused by the payload), and a `record` holds none (refused by the host).
+    const refusedByHost = intent('provision-child', { payload: { scopeType: 'record', slug: 'p-3', name: 'Patient 3', owner } });
+    const child = (await host.admin.listScopes(staff, { tenantId: t })).find((x) => x.parentScopeId === parent)!.id;
+    const before = (await host.admin.listScopes(staff, { tenantId: t })).length;
+    const { client, settled } = fakeTransport([refusedByHost]);
+    expect(await drainScopePlatformRequests(client, { ...drainCtx(), scopeId: child }, handlers())).toMatchObject({ failed: 1, pending: 0 });
+    expect(settled[0]).toMatchObject({
+      status: 'failed',
+      lastError: expect.stringMatching(/one level deep/),
+      failure: { origin: 'platform', code: 'validation_failed', permission: null },
+    });
+    expect(await host.admin.listScopes(staff, { tenantId: t })).toHaveLength(before);
   });
 });
 

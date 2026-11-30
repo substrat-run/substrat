@@ -64,6 +64,8 @@ describe('scopeTypeOffences', () => {
     ['a module in no type', [{ ...home, modules: ['clinic'] }, { ...record, modules: ['clinic'], roles: [] }], /module 'record' is in no scope type/],
     ['a role in no type', [home, { ...record, roles: ['clinician'] }], /role 'patient' is in no scope type/],
     ['a list naming one thing twice', [{ ...home, modules: ['clinic', 'clinic'] }, record], /lists module 'clinic' twice/],
+    // #2995: children are one level deep, so a child type, its own kind included, holds none.
+    ['a child type holding children', [home, { ...record, children: ['record'] }], /'record' is a child type and declares children of its own/],
   ])('refuses %s', (_, types, offence) => {
     expect(scopeTypeOffences(surface(types))).toContainEqual(expect.stringMatching(offence));
   });
@@ -73,11 +75,8 @@ describe('scopeTypeOffences', () => {
     expect(scopeTypeOffences(surface())).toEqual([]);
   });
 
-  it('lets a module and a role sit in more than one type, and a type hold its own kind', () => {
-    const shared = [
-      { ...TYPES[0]!, modules: ['clinic', 'record'], roles: ['staff', 'administrator', 'patient'] },
-      { ...TYPES[1]!, children: ['record'] },
-    ];
+  it('lets a module and a role sit in more than one type', () => {
+    const shared = [{ ...TYPES[0]!, modules: ['clinic', 'record'], roles: ['staff', 'administrator', 'patient'] }, TYPES[1]!];
     expect(scopeTypeOffences(surface(shared))).toEqual([]);
   });
 });

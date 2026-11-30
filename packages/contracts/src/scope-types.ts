@@ -11,9 +11,9 @@
  * `substrat push` and the hosts. A type names modules, roles and stores the vertical already
  * declares, by id. It adds no module, key or role of its own.
  *
- * This file is the declaration and its rules only. Which type a scope has, and a host running only
- * that type's modules, are later parts of #2993. Child provisioning (#2995) and store proofs
- * (#2996) are not here.
+ * This file is the declaration and its rules only. Which type a scope has and the modules a host runs
+ * on it are the kernel's (`scope-types.ts` there); the `provision-child` intent that writes a parent
+ * link is `platform-request.ts` (#2995). Store proofs (#2996) are not here.
  */
 
 /**
@@ -31,8 +31,9 @@ const STORE_BINDING = /^[A-Z][A-Z0-9_]*$/;
 /**
  * How a request may reach a scope of a type.
  * - `direct`: routed to the scope itself, as every scope is reached today.
- * - `parent`: through its parent's door (#2995). Declared now, so a type's reach is reviewed with
- *   the rest of it; nothing routes on it until child scopes are built.
+ * - `parent`: through its parent's door (#2995): host code of the parent's app calls into the child,
+ *   between two transactions, as the person it acts for. A scope with a parent whose type does not
+ *   accept `direct` refuses every direct request.
  */
 export type ScopeTypeAccess = 'direct' | 'parent';
 
@@ -134,6 +135,7 @@ export function scopeTypeNamed(types: readonly ScopeType[], name: string): Scope
  *   declares is a grant to nothing there.
  * - No type names the home type as a child, and the home type does not accept `parent`: it has no
  *   parent. Every other type is a child of some type, or nothing could ever provision it.
+ * - A child type declares no children (#2995): children are one level deep.
  * - A type is reached somehow: `accepts` is not empty, and names `direct` or `parent` only.
  */
 export function scopeTypeOffences(surface: ScopeTypeSurface): string[] {
@@ -229,6 +231,14 @@ export function scopeTypeOffences(surface: ScopeTypeSurface): string[] {
     }
   }
   for (const t of declared) {
+    // #2995: one level. A child's own children would be a parent link two deep, which no host
+    // provisions, so a declaration that needs one is refused here rather than at the first intent.
+    if (heldAsChild.has(t.name) && (t.children ?? []).length > 0) {
+      out.push(
+        `scope type '${t.name}' is a child type and declares children of its own. Children are one level deep: ` +
+          `name them as children of the type that holds '${t.name}'`,
+      );
+    }
     if (t.name !== HOME_SCOPE_TYPE && names.has(t.name) && !heldAsChild.has(t.name)) {
       out.push(`scope type '${t.name}' is no type's child, so nothing could provision it. Name it in a parent type's children`);
     }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { scopeText } from '../src/ids.js';
-import { provisionSiblingPayload, provisionTenantPayload } from '../src/platform-request.js';
+import { provisionChildPayload, provisionSiblingPayload, provisionTenantPayload } from '../src/platform-request.js';
 
 /** A principal id, as both payloads now require of their owner. */
 const OWNER = '01ARZ3NDEKTSV4RRFFQ69G5FAV';
@@ -71,5 +71,18 @@ describe('the provisioning payloads name a principal as owner', () => {
 
   it('accepts a principal id as owner in both', () => {
     expect(provisionSiblingPayload.parse({ slug: 'courts', name: 'Courts', owner: OWNER }).owner).toBe(OWNER);
+  });
+});
+
+/** #2995: a child names its type, which is a declared slug and never the home type. */
+describe('provisionChildPayload', () => {
+  const child = (scopeType: string) => ({ scopeType, slug: 'p-1', name: 'Patient 1', owner: OWNER });
+
+  it.each(['home', 'Record', '', 'a b'])('refuses the type %j', (scopeType) => {
+    expect(provisionChildPayload.safeParse(child(scopeType)).error?.issues.map((i) => i.path.join('.'))).toEqual(['scopeType']);
+  });
+
+  it('accepts a child of a declared slug type', () => {
+    expect(provisionChildPayload.parse(child('record')).scopeType).toBe('record');
   });
 });

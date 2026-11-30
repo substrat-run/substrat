@@ -56,6 +56,7 @@ export type {
   ScopeListing,
   UnreadableScopeRow,
   ScopeStub,
+  ChildScopeCaller,
   PersonScopeOptions,
   ScopeStubOptions,
   InvokeOptions,
@@ -307,16 +308,22 @@ export type { SubjectKeyRecords, SubjectKeyRow, SubjectKeys } from './subject-ke
 export { readableScopes, resolveScopeRecord } from './scope-record.js';
 export type { ResolvedScopeRecord } from './scope-record.js';
 // #2993: which modules a scope of each declared type runs, and the type a provision fixes.
+// #2995: the parent link a provision-child writes, and the doors it decides.
 export {
+  childDoorRefusal,
+  childScopeRefusal,
+  directAccessRefusal,
   HOME_SCOPE_TYPE,
   operationNotInScopeType,
+  provisionedParent,
   provisionedScopeType,
   SCOPE_TYPE_META_KEY,
+  scopeTypeAccepts,
   scopeTypePlanOf,
   scopeTypeRoleRefusal,
   scopeTypeRuns,
 } from './scope-types.js';
-export type { HostScopeTypeDeclaration, ScopeTypePlan, ScopeTypeSource } from './scope-types.js';
+export type { HostScopeTypeDeclaration, ParentScopeFacts, ScopeAccess, ScopeTypePlan, ScopeTypeSource } from './scope-types.js';
 export {
   assertAllowed,
   denyAllChecker,

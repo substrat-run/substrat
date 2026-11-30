@@ -5328,6 +5328,11 @@ export class CloudflareScopeHost implements ScopeHost {
 
   /** `provisionScope`, answering whether this call created the directory row (#2555: an import's teardown). */
   private async provisionScopeCreating(actor: PlatformActorId, input: ProvisionScopeInput): Promise<boolean> {
+    // #2995: this host does not keep parent links yet (the pure host does). A child provisioned here
+    // would be a scope with no link, reachable as a sibling and outliving its parent, so it is refused.
+    if (input.parentScopeId !== undefined) {
+      throw substratError('unavailable', 'a child scope cannot be provisioned on this host yet: the parent link is kept by the pure host only (#2995)');
+    }
     // Shared with the pure adapter so the defaults cannot drift between them.
     const record = resolveScopeRecord(input);
     // #2993: the type this provision gives the scope, by the kernel's rule, before anything is

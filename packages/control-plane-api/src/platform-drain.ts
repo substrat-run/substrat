@@ -19,6 +19,7 @@ import {
   scopeId as scopeIdSchema,
   tenantId as tenantIdSchema,
   provisionSiblingPayload,
+  provisionChildPayload,
   archiveScopePayload,
   callsDeclares,
   peerInvokePayload,
@@ -738,7 +739,18 @@ export interface ProvisionSiblingInput {
 
 export type ProvisionSiblingResult =
   | { ok: true; scopeId: ScopeId }
-  | { ok: false; status: number; error: string };
+  | {
+      ok: false;
+      status: number;
+      error: string;
+      /** #2995: the host's own refusal of a parent link, before it wrote anything. Settles the intent `failed`. */
+      refusal?: PlatformRequestFailure;
+    };
+
+/** #2995: a child's input: the sibling's, plus the type the parent's type declares as a child. */
+export interface ProvisionChildInput extends ProvisionSiblingInput {
+  scopeType: string;
+}
 
 /**
  * Provision a SIBLING scope of `parentScopeId` — the single home for the sequence M1's
@@ -752,25 +764,66 @@ export async function provisionSiblingScope(
   deps: ProvisionSiblingDeps,
   input: ProvisionSiblingInput,
 ): Promise<ProvisionSiblingResult> {
+  return provisionScopeBeside(deps, input);
+}
+
+/**
+ * Provision a CHILD of `parentScopeId` (#2995, K-64): the sibling's sequence, with the parent link
+ * and the child's type handed to the host, which refuses a link the parent's type does not declare,
+ * a parent of another tenant, a parent not active, a copy and a child of a child before it writes
+ * anything. That refusal is returned as `refusal`, so the drain settles it at once. The vertical's
+ * provision callback carries the parent and the child's type.
+ */
+export async function provisionChildScope(deps: ProvisionSiblingDeps, input: ProvisionChildInput): Promise<ProvisionSiblingResult> {
+  return provisionScopeBeside(deps, input, { scopeType: input.scopeType });
+}
+
+async function provisionScopeBeside(
+  deps: ProvisionSiblingDeps,
+  input: ProvisionSiblingInput,
+  child?: { scopeType: string },
+): Promise<ProvisionSiblingResult> {
   const { host, actor } = deps;
   const admin = host.admin;
   const parent = await admin.getScopeRecord(actor, input.tenantId, input.parentScopeId);
   if (!parent || !parent.vertical) {
     return { ok: false, status: 404, error: `unknown scope for tenant: (${input.tenantId}, ${input.parentScopeId})` };
   }
+  // #2995: a child's siblings are its parent's to provision, through provision-child. A sibling of a
+  // child would be a scope of a child type with no link: reached as no child is, and outliving the parent.
+  if (!child && parent.parentScopeId) {
+    return {
+      ok: false,
+      status: 409,
+      error: `scope ${input.parentScopeId} is a child of ${parent.parentScopeId}: its siblings are provisioned by its parent, through provision-child`,
+    };
+  }
   // #2993 part 3: a sibling is a scope of its parent's type. Named only when that is not 'home', so
-  // a sibling of an untyped scope is provisioned exactly as before.
-  const siblingType = parent.scopeType === undefined ? {} : { scopeType: parent.scopeType };
-  await host.provisionScope(actor, {
-    tenantId: input.tenantId,
-    scopeId: input.scopeId,
-    slug: input.slug,
-    name: input.name,
-    vertical: parent.vertical,
-    verticalSource: 'copy',
-    jurisdiction: parent.jurisdiction ?? undefined,
-    ...siblingType,
-  } as Parameters<ScopeHost['provisionScope']>[1]);
+  // a sibling of an untyped scope is provisioned exactly as before. #2995: a child is of its own type.
+  const siblingType = child ? { scopeType: child.scopeType } : parent.scopeType === undefined ? {} : { scopeType: parent.scopeType };
+  try {
+    await host.provisionScope(actor, {
+      tenantId: input.tenantId,
+      scopeId: input.scopeId,
+      slug: input.slug,
+      name: input.name,
+      vertical: parent.vertical,
+      verticalSource: 'copy',
+      jurisdiction: parent.jurisdiction ?? undefined,
+      ...siblingType,
+      ...(child ? { parentScopeId: input.parentScopeId } : {}),
+    } as Parameters<ScopeHost['provisionScope']>[1]);
+  } catch (e) {
+    // The host judges a link before it writes, so its refusal is the request's answer: terminal, once
+    // the directory confirms nothing was written. Any other throw, a throw after the row exists, and
+    // any throw for a sibling, are classified as they always were.
+    const code = errorCodeOf(e);
+    const refused = child && (code === 'validation_failed' || code === 'not_found' || code === 'conflict' || code === 'unavailable');
+    if (refused && !(await admin.getScopeRecord(actor, input.tenantId, input.scopeId))) {
+      return { ok: false, status: 422, error: e instanceof Error ? e.message : String(e), refusal: attributeFailure(e) };
+    }
+    throw e;
+  }
   const created = await adoptServingForProvisioning(
     host,
     actor,
@@ -860,6 +913,49 @@ export function provisionSiblingHandler(deps: ProvisionSiblingDeps): PlatformReq
       // After the writes have begun, a throw is classified as it always was: a vertical's refusal
       // is transient, and anything else leaves the request pending. A refusal settled terminal here
       // could leave a half-provisioned sibling that no later pass finishes.
+      if (e instanceof ControlPlaneError) return { status: 'pending', result: { scopeId }, error: e.message };
+      throw e;
+    }
+  };
+}
+
+/**
+ * The `provision-child` platform-request handler (#2995): provisions a child of the drained scope,
+ * which is the parent, of the type the payload names. The parent and the tenant come from the scope
+ * the intent was drained from and never from the payload, so a vertical provisions children under its
+ * own scope only. Idempotent as `provision-sibling` is: the child's id is minted once and recorded in
+ * the intent's `result`. The host's refusal of the link settles `failed` at once; a vertical's
+ * refusal stays `pending`, as a sibling's does.
+ */
+export function provisionChildHandler(deps: ProvisionSiblingDeps): PlatformRequestHandler {
+  return async (ctx, request) => {
+    const parsed = provisionChildPayload.safeParse(request.payload);
+    if (!parsed.success) return malformedPayload('provision-child', parsed.error);
+    const payload = parsed.data;
+    const prior = request.result;
+    const checked = checkedBeforeWrites(() => {
+      const scopeId =
+        prior && typeof prior === 'object' && 'scopeId' in prior
+          ? scopeIdSchema.parse((prior as { scopeId: string }).scopeId)
+          : scopeIdSchema.parse(ulid());
+      resolveScopeRecord({ tenantId: ctx.tenantId, scopeId, slug: payload.slug, name: payload.name });
+      return scopeId;
+    });
+    if (!checked.ok) return checked.refusal;
+    const scopeId = checked.value;
+    try {
+      const r = await provisionChildScope(deps, {
+        tenantId: ctx.tenantId,
+        parentScopeId: ctx.scopeId,
+        scopeId,
+        slug: payload.slug,
+        name: payload.name,
+        owner: payload.owner,
+        scopeType: payload.scopeType,
+      });
+      if (r.ok) return { status: 'done', result: { scopeId } };
+      return { status: 'failed', result: { scopeId }, error: r.error, ...(r.refusal ? { failure: r.refusal } : {}) };
+    } catch (e) {
       if (e instanceof ControlPlaneError) return { status: 'pending', result: { scopeId }, error: e.message };
       throw e;
     }

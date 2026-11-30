@@ -1138,6 +1138,21 @@ export interface ScopeStub {
  * around an operation can react to what the operation did without the module
  * carrying a new surface.
  */
+/**
+ * Who calls through `ScopeHost.getChildScope` (#2995): the calling scope, which the host holds to be
+ * the child's parent, and the actor the call acts for. These are the facts K-66's second envelope
+ * carries on the hosted path as the calling scope and the actor.
+ */
+export interface ChildScopeCaller {
+  /** The calling scope. A host refuses a child whose recorded parent is any other scope. */
+  readonly parentScopeId: ScopeId;
+  /**
+   * The person the call acts for, as the parent's own door named them. The app acting as itself,
+   * which K-64 allows where the child admits it, is not built: nothing yet says what a child admits.
+   */
+  readonly actor: { readonly kind: 'person'; readonly principal: PrincipalId };
+}
+
 /** `getScope`'s options: the person's door is the only one an address may arrive through. */
 export interface PersonScopeOptions extends ScopeStubOptions {
   /**
@@ -5165,6 +5180,15 @@ export interface ProvisionScopeInput {
    */
   scopeType?: string;
   /**
+   * #2995 (K-64): the scope this one is a CHILD of, in the same tenant and app. Written by the
+   * `provision-child` drain alone, with the scope the intent was drained from, and never from a
+   * request body: no route carries it. The host refuses a link its declaration does not allow
+   * (`childScopeRefusal`) before anything is written, and the link is fixed once written
+   * (`provisionedParent`): a re-provision restates it or names none. A host that cannot keep the
+   * link refuses the field rather than provisioning a scope without it.
+   */
+  parentScopeId?: ScopeId;
+  /**
    * Where `vertical` came from, which decides what it is held to. `'input'` (the default): a
    * caller named it, and it must be a `verticalSlug`. `'copy'`: it is the stored vertical of a
    * scope that already exists and this one copies (a snapshot, a sibling), taken as the directory
@@ -6316,6 +6340,33 @@ export interface ScopeHost {
     tenantId: TenantId,
     scopeId: ScopeId,
   ): Promise<ScopeAttachments>;
+
+  /**
+   * A person's stub on a CHILD scope, minted for host code of its parent (#2995, K-64): the door a
+   * parent's app calls a child through, between two of its own transactions. No operation reaches a
+   * child: there is no `ctx.scope(id).invoke()`. An ordered exchange commits the parent's intent
+   * first, host code calls through this door, and a second operation in the parent records the
+   * outcome; the two invocations share a request id, never a transaction.
+   *
+   * What it checks, before anything runs: the (tenant, child) pair as every door does; that the
+   * caller's scope is the child's own parent (`childDoorRefusal`: a sibling, another scope's child or
+   * another tenant's scope is `not_found`); that the child's type accepts `parent`; that the parent
+   * is active; and then the child's lifecycle gates, as `getScope` applies them.
+   *
+   * What it grants: nothing. The stub acts as `caller.actor`'s person, and every check in the child
+   * is that person's own grants in the child, under the child's own permissions. The parent holds
+   * no standing access to its child, so a person who holds a role at the parent and none at the
+   * child is refused there like anyone else.
+   *
+   * OPTIONAL: a host that does not keep parent links (the Durable Object host, until #2995's hosted
+   * half lands) does not have it, and a caller feature-detects it.
+   */
+  getChildScope?(
+    caller: ChildScopeCaller,
+    tenantId: TenantId,
+    scopeId: ScopeId,
+    options?: PersonScopeOptions,
+  ): Promise<ScopeStub>;
 
   /**
    * A scope stub whose authority is ANOTHER VERTICAL of the same tenant (#1706) — the sixth door,
