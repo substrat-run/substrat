@@ -17,18 +17,19 @@ Full documentation: **[substrat.net/connectors/planima](https://substrat.net/con
 - **Poll-only.** No event handler, no dispatch. Nothing inside a scope initiates this —
   the plan changes in Planima and the platform finds out by looking.
 - **Read-only.** Every call is a `GET`. Planima's write endpoints exist and are not used.
-- **Host code**, never module code: it is swept on a `ScopeHost`, and module code cannot
-  reach `fetch` at all.
+- **Host code**, never module code, and never handed the host (#3377): each call is handed one
+  connection (its token, a `fetch` the platform records against it, its own state), and module code
+  cannot reach `fetch` at all.
 
 ## Using it
 
 ```ts
-import { bindPlanimaScope, sweepPlanimaPlan } from '@substrat-run/connector-planima';
+import { bindPlanimaScope, listPlanimaBindings, sweepPlanimaConnection } from '@substrat-run/connector-planima';
+import { connectionBindingDoor, sweepFirstPartyConnection } from '@substrat-run/control-plane-api';
 import { globalFetch } from '@substrat-run/kernel';
 
 // Once, per scope. Refuses if the connection does not hold the permission.
-await bindPlanimaScope(host, {
-  connectionId,
+await bindPlanimaScope(connectionBindingDoor(host, connectionId), {
   tenantId,
   scopeId,
   vertical: 'maintenance',
@@ -39,8 +40,13 @@ await bindPlanimaScope(host, {
   horizonYears: 10,
 });
 
-// On a timer, from the platform sweeper.
-await sweepPlanimaPlan(host, connectionId, { fetch: globalFetch });
+// On a timer, from the platform sweeper: the connector reads every binding's plan in one call and
+// answers what each scope lands (the `sweep-connection` role's shape); the platform lands it through
+// each binding's operation and writes each scope's cursor only once all of its pages landed.
+await sweepFirstPartyConnection(host, connectionId, 'planima', { fetch: globalFetch }, {
+  bindings: listPlanimaBindings,
+  answer: (ctx) => sweepPlanimaConnection(ctx, {}),
+});
 ```
 
 Your landing operation receives a `PlanimaPlanPage`. Pages are global across one sync and

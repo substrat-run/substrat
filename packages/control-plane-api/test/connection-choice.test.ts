@@ -14,6 +14,7 @@ import {
   relayConnectionCheckout,
   type PaymentCheckout,
 } from '../src/index.js';
+import { connectionBindingDoor } from '../src/first-party-connections.js';
 import { heldVersion } from './held-manifest.js';
 
 /**
@@ -34,16 +35,16 @@ describe('choosing the connection an install lands through (#3221)', () => {
   let b: ScopeId;
 
   const binder = (exclusive = true): ConnectionBinder => ({
-    list: (h, row) => listPlanimaBindings(h, row.id),
-    bind: (h, row, target) => bindPlanimaScope(h, { ...(target as Parameters<typeof bindPlanimaScope>[1]), connectionId: row.id }),
+    list: (h, row) => listPlanimaBindings(connectionBindingDoor(h, row.id).state),
+    bind: (h, row, target) => bindPlanimaScope(connectionBindingDoor(h, row.id), target as Parameters<typeof bindPlanimaScope>[1]),
     // Staged before the grant, as the control plane binds a payment provider.
     bindBeforeGrant: (h, row, target) =>
-      bindPlanimaScope(h, { ...(target as Parameters<typeof bindPlanimaScope>[1]), connectionId: row.id, grantPreflighted: true }),
+      bindPlanimaScope(connectionBindingDoor(h, row.id), { ...(target as Parameters<typeof bindPlanimaScope>[1]), grantPreflighted: true }),
     options: (raw, current) => {
       const schema = connectionBindingOptions('planima');
       return schema.parse({ ...(current ? schema.strip().parse(current) : {}), ...(raw ?? {}) });
     },
-    unbind: (h, row, s) => unbindPlanimaScope(h, row.id, s),
+    unbind: (h, row, s) => unbindPlanimaScope(connectionBindingDoor(h, row.id).state, s),
     ...(exclusive ? { exclusive: true as const } : {}),
   });
   const landings = (exclusive = true) => ({ read: (slug: string, v: string) => host.versionConnectionLandings(slug, v), binders: { planima: binder(exclusive) } });
@@ -82,7 +83,7 @@ describe('choosing the connection an install lands through (#3221)', () => {
   /** Each scope's bound connections, as the binder lists them. */
   const boundTo = async (...conns: ConnectionId[]) => {
     const out: Record<string, ConnectionId[]> = { [a]: [], [b]: [] };
-    for (const c of conns) for (const x of await listPlanimaBindings(host, c)) out[x.scopeId]!.push(c);
+    for (const c of conns) for (const x of await listPlanimaBindings(connectionBindingDoor(host, c).state)) out[x.scopeId]!.push(c);
     return out;
   };
   const holds = async (s: ScopeId, c: ConnectionId) => (await host.connectionGrantsInScope(t, s)).some((g) => g.connectionId === c && g.permission === LAND);

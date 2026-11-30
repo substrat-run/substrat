@@ -25,13 +25,12 @@ import {
   listPlanimaBindings,
   planimaConnectionActivity,
   probePlanimaSecret,
-  sweepPlanimaPlan,
-  syncPlanimaScope,
   unbindPlanimaScope,
   windowFor,
   type PlanimaPlanPage,
 } from '../src/index.js';
 import { ACTIONS, BUILDINGS, COMPONENTS, FACILITIES } from './fixture.js';
+import { bindingDoorOn, stateOn, sweepOn, syncOn } from './on-host.js';
 
 /**
  * The whole inbound path, end to end: a connection is bound to a scope, a sweep walks
@@ -151,8 +150,7 @@ describe('planima connector — inbound sync', () => {
   };
 
   const bind = (overrides: Partial<Parameters<typeof bindPlanimaScope>[1]> = {}) =>
-    bindPlanimaScope(host, {
-      connectionId: connId,
+    bindPlanimaScope(bindingDoorOn(host, connId), {
       tenantId: t,
       scopeId: s,
       vertical: 'maintenance',
@@ -175,7 +173,7 @@ describe('planima connector — inbound sync', () => {
     };
   };
 
-  const only = async () => (await listPlanimaBindings(host, connId))[0]!;
+  const only = async () => (await listPlanimaBindings(stateOn(host, connId)))[0]!;
 
   beforeEach(async () => {
     await world();
@@ -195,7 +193,7 @@ describe('planima connector — inbound sync', () => {
     // and the failure surfaces later in a background timer with a whole maintenance
     // plan already fetched against a 10-per-10-second budget.
     await expect(bind()).rejects.toThrow(/does not hold 'plan:record'/);
-    expect(await listPlanimaBindings(host, connId)).toEqual([]);
+    expect(await listPlanimaBindings(stateOn(host, connId))).toEqual([]);
   });
 
   it('refuses a window that ends before it starts', async () => {
@@ -206,7 +204,7 @@ describe('planima connector — inbound sync', () => {
 
   it('syncs a bound scope end to end, landing the plan through the consumer operation', async () => {
     await bind();
-    const result = await syncPlanimaScope(host, connId, await only(), options());
+    const result = await syncOn(host, connId, await only(), options());
 
     expect(result.changed).toBe(true);
     expect(result.facilities).toBe(2);
@@ -257,7 +255,7 @@ describe('planima connector — inbound sync', () => {
     // sync because one action moved to a status added last week.
     planima.setAction({ ...ACTIONS[0]!, status: 'awaiting_procurement' });
     await bind();
-    await syncPlanimaScope(host, connId, await only(), options());
+    await syncOn(host, connId, await only(), options());
     expect(landed[0]!.actions.find((a) => a.id === ACTIONS[0]!.id)!.status).toBe(
       'awaiting_procurement',
     );
@@ -285,7 +283,7 @@ describe('planima connector — inbound sync', () => {
       }),
     });
     await bind();
-    const result = await syncPlanimaScope(host, connId, await only(), options());
+    const result = await syncOn(host, connId, await only(), options());
 
     expect(result.changed).toBe(true);
     expect(landed[0]!.components).toHaveLength(120);
@@ -311,7 +309,7 @@ describe('planima connector — inbound sync', () => {
       mock: new PlanimaMock({ facilities: [FACILITIES[0]!], buildings: [], components: [], actions: many }),
     });
     await bind();
-    const result = await syncPlanimaScope(host, connId, await only(), options());
+    const result = await syncOn(host, connId, await only(), options());
 
     expect(result.pages).toBe(3);
     expect(landed.map((p) => p.actions.length)).toEqual([500, 500, 100]);
@@ -324,11 +322,11 @@ describe('planima connector — inbound sync', () => {
 
   it('skips a second sweep when the plan has not changed', async () => {
     await bind();
-    const first = await sweepPlanimaPlan(host, connId, options());
+    const first = await sweepOn(host, connId, options());
     expect(first.synced).toHaveLength(1);
     expect(landed).toHaveLength(2);
 
-    const second = await sweepPlanimaPlan(host, connId, options());
+    const second = await sweepOn(host, connId, options());
     expect(second.unchanged).toBe(1);
     expect(second.synced).toHaveLength(0);
     // The skip saves the WRITES, not the round trips — Planima offers nothing to ask
@@ -338,10 +336,10 @@ describe('planima connector — inbound sync', () => {
 
   it('lands again once an action actually changes', async () => {
     await bind();
-    await sweepPlanimaPlan(host, connId, options());
+    await sweepOn(host, connId, options());
     planima.setAction({ ...ACTIONS[0]!, year: 2029, total_price: 1_400_000 });
 
-    const result = await sweepPlanimaPlan(host, connId, options());
+    const result = await sweepOn(host, connId, options());
     expect(result.synced).toHaveLength(1);
     expect(landed).toHaveLength(4);
     expect(landed[2]!.actions.find((a) => a.id === ACTIONS[0]!.id)!.year).toBe(2029);
@@ -354,10 +352,10 @@ describe('planima connector — inbound sync', () => {
     // unchanged, but what LANDS is filtered to the window, so a back-fill over a
     // different range must not be swallowed as "no change".
     await bind();
-    await syncPlanimaScope(host, connId, await only(), options());
+    await syncOn(host, connId, await only(), options());
     const before = landed.length;
 
-    const wider = await syncPlanimaScope(host, connId, await only(), {
+    const wider = await syncOn(host, connId, await only(), {
       ...options(),
       window: { fromYear: 2026, toYear: 2040 },
     });
@@ -399,7 +397,7 @@ describe('planima connector — inbound sync', () => {
       }),
     });
     await bind();
-    const result = await sweepPlanimaPlan(host, connId, options());
+    const result = await sweepOn(host, connId, options());
 
     expect(result.failed).toEqual([]);
     expect(result.synced).toHaveLength(1);
@@ -409,7 +407,7 @@ describe('planima connector — inbound sync', () => {
 
   it('reports a refusing landing operation without sinking the pass', async () => {
     await bind({ operation: REFUSING_OPERATION });
-    const result = await sweepPlanimaPlan(host, connId, options());
+    const result = await sweepOn(host, connId, options());
 
     expect(result.found).toBe(1);
     expect(result.synced).toHaveLength(0);
@@ -422,7 +420,7 @@ describe('planima connector — inbound sync', () => {
 
   it('narrows to one organization when the binding names it', async () => {
     await bind({ organizationId: 2 });
-    const result = await syncPlanimaScope(host, connId, await only(), options());
+    const result = await syncOn(host, connId, await only(), options());
     // Facility 20 belongs to organization 2; facility 10 does not.
     expect(result.facilities).toBe(1);
     expect(landed[0]!.facility!.id).toBe(20);
@@ -431,9 +429,9 @@ describe('planima connector — inbound sync', () => {
 
   it('steps over a tombstoned binding', async () => {
     await bind();
-    await unbindPlanimaScope(host, connId, s);
-    expect(await listPlanimaBindings(host, connId)).toEqual([]);
-    const result = await sweepPlanimaPlan(host, connId, options());
+    await unbindPlanimaScope(stateOn(host, connId), s);
+    expect(await listPlanimaBindings(stateOn(host, connId))).toEqual([]);
+    const result = await sweepOn(host, connId, options());
     expect(result.found).toBe(0);
     expect(landed).toEqual([]);
   });
@@ -484,7 +482,7 @@ describe('planima connector — inbound sync', () => {
     await world({ mock: new PlanimaMock({ facilities: [], buildings: [], components: [], actions: [] }) });
     await bind();
 
-    const result = await syncPlanimaScope(host, connId, await only(), options());
+    const result = await syncOn(host, connId, await only(), options());
     expect(result.changed).toBe(true);
     expect(result.facilities).toBe(0);
     expect(result.pages).toBe(1);
@@ -517,7 +515,7 @@ describe('planima connector — inbound sync', () => {
     }) as unknown as typeof inner;
 
     await bind();
-    const result = await sweepPlanimaPlan(host, connId, { ...options(), fetch: stripped });
+    const result = await sweepOn(host, connId, { ...options(), fetch: stripped });
     expect(result.synced).toHaveLength(0);
     expect(result.failed[0]!.error).toMatch(/no 'data' array/);
     expect(landed).toEqual([]);
@@ -535,8 +533,8 @@ describe('planima connector — inbound sync', () => {
     await bind();
     const stranger = connectionId.parse(ulid());
     await expect(
-      syncPlanimaScope(host, stranger, await only(), options()),
-    ).rejects.toThrow(/the credential that reads and the identity that writes/);
+      syncOn(host, stranger, await only(), options()),
+    ).rejects.toThrow(/a call for one connection is never handed another/);
     expect(landed).toEqual([]);
   });
 
@@ -559,7 +557,7 @@ describe('planima connector — inbound sync', () => {
     // throttle waiting — which is exactly what is under test.
     const frozen = Date.parse('2026-09-08T00:00:00Z');
     const opts = { ...options(), now: () => frozen };
-    await sweepPlanimaPlan(host, connId, opts);
+    await sweepOn(host, connId, opts);
 
     // Two scopes × (1 facilities + 3 × 2 facilities) = 14 requests on one token. With a
     // shared window the eleventh onward must wait; with a per-scope window the second
@@ -570,10 +568,10 @@ describe('planima connector — inbound sync', () => {
 
   it('projects the binding ledger for a console without touching the provider', async () => {
     await bind();
-    await sweepPlanimaPlan(host, connId, options());
+    await sweepOn(host, connId, options());
     const before = planima.requests.length;
 
-    const activity = await planimaConnectionActivity(host, connId);
+    const activity = await planimaConnectionActivity(stateOn(host, connId));
     expect(activity.live).toBe(false);
     expect(activity.entries).toHaveLength(1);
     expect(activity.entries[0]!.status).toBe('synced');

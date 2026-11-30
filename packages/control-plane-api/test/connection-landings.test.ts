@@ -16,6 +16,7 @@ import {
   type ModuleRegistration,
   type OperationHandler,
   type PlatformSweepOptions,
+  type ScopeHost,
 } from '@substrat-run/kernel';
 import {
   connectionId,
@@ -40,10 +41,21 @@ import {
   PlanimaMock,
   bindPlanimaScope,
   listPlanimaBindings,
-  sweepPlanimaPlan,
+  sweepPlanimaConnection,
+  type PlanimaReadOptions,
   type PlanimaPlanPage,
 } from '@substrat-run/connector-planima';
 import { connectionBindingOptions } from '../src/index.js';
+import { connectionBindingDoor, sweepFirstPartyConnection } from '../src/first-party-connections.js';
+
+/** Planima's sweep as the control plane composes it (#3377): answered by the connector, landed by the platform. */
+async function planimaSweep(host: ScopeHost, id: string, fetch: FetchLike, options: PlanimaReadOptions) {
+  const swept = await sweepFirstPartyConnection(host, id, 'planima', { fetch }, {
+    bindings: listPlanimaBindings,
+    answer: (ctx) => sweepPlanimaConnection(ctx, options),
+  });
+  return { found: swept.bindings.length, failed: [...(swept.answer?.failed ?? []), ...swept.failed] };
+}
 import { heldVersion } from './held-manifest.js';
 
 /**
@@ -191,7 +203,7 @@ describe('declared connection landings (#2316)', () => {
   };
   const sweepers: Record<string, ConnectorSweeper> = {
     fortnox: fortnoxSweeper,
-    planima: (h, id, o) => sweepPlanimaPlan(h, id, { ...o, apiBase: planima.apiBase, now: () => NOW, sleep: async () => {} }),
+    planima: (h, id, o) => planimaSweep(h, id, o.fetch, { apiBase: planima.apiBase, now: () => NOW, sleep: async () => {} }),
   };
   /** `connectionBindersFor`, over this test's host. */
   const binders: Record<string, ConnectionBinder> = {
@@ -211,9 +223,9 @@ describe('declared connection landings (#2316)', () => {
       stale: (binding, row) => ((binding as { externalAccountRef?: string | null }).externalAccountRef ?? null) !== row.externalAccountRef,
     },
     planima: {
-      list: (h, row) => listPlanimaBindings(h, row.id),
-      bind: (h, row, target) => bindPlanimaScope(h, { ...(target as Parameters<typeof bindPlanimaScope>[1]), connectionId: row.id }),
-      bindBeforeGrant: (h, row, target) => bindPlanimaScope(h, { ...(target as Parameters<typeof bindPlanimaScope>[1]), connectionId: row.id, grantPreflighted: true }),
+      list: (h, row) => listPlanimaBindings(connectionBindingDoor(h, row.id).state),
+      bind: (h, row, target) => bindPlanimaScope(connectionBindingDoor(h, row.id), target as Parameters<typeof bindPlanimaScope>[1]),
+      bindBeforeGrant: (h, row, target) => bindPlanimaScope(connectionBindingDoor(h, row.id), { ...(target as Parameters<typeof bindPlanimaScope>[1]), grantPreflighted: true }),
       options: (raw, current) => {
         const schema = connectionBindingOptions('planima');
         return schema.parse({ ...(current ? schema.strip().parse(current) : {}), ...(raw ?? {}) });
@@ -289,7 +301,7 @@ describe('declared connection landings (#2316)', () => {
       [`${companyA} ledger:record`, `${companyB} ledger:record`, `${plan} plan:record`].sort(),
     );
     expect((await listFortnoxBindings(host, companyA))[0]).toMatchObject({ scopeId: s, operation: 'ledger/record-period', permission: 'ledger:record' });
-    expect((await listPlanimaBindings(host, plan))[0]).toMatchObject({
+    expect((await listPlanimaBindings(connectionBindingDoor(host, plan).state))[0]).toMatchObject({
       scopeId: s,
       operation: 'maintenance/record-plan',
       permission: 'plan:record',
@@ -503,7 +515,7 @@ describe('declared connection landings (#2316)', () => {
     await host.admin.bindScopeVersion(staff, t, s, await publish(manifestDeclaring(DECLARED)));
     const plan = await connect('planima');
     await pass();
-    const cursor = (await listPlanimaBindings(host, plan))[0]!.lastSync;
+    const cursor = (await listPlanimaBindings(connectionBindingDoor(host, plan).state))[0]!.lastSync;
     expect(cursor).toBeDefined();
 
     const again = await pass();
@@ -511,17 +523,17 @@ describe('declared connection landings (#2316)', () => {
     expect(again.connectionLandings).toEqual({ granted: 0, bound: 0, failed: 0 });
     expect(await audited('grantToConnection')).toBe(1);
     expect(await audited('bindConnectionScope')).toBe(1);
-    expect(await listPlanimaBindings(host, plan)).toHaveLength(1);
+    expect(await listPlanimaBindings(connectionBindingDoor(host, plan).state)).toHaveLength(1);
     // A re-bind would have reset it, and the next sync would re-land the whole plan.
-    expect((await listPlanimaBindings(host, plan))[0]!.lastSync).toEqual(cursor);
+    expect((await listPlanimaBindings(connectionBindingDoor(host, plan).state))[0]!.lastSync).toEqual(cursor);
   });
 
   it('re-binds when the declaration changes, and leaves an option it does not name alone', async () => {
     const plan = await connect('planima');
     await host.admin.bindScopeVersion(staff, t, s, await publish(manifestDeclaring(DECLARED)));
     await pass();
-    await bindPlanimaScope(host, {
-      connectionId: plan, tenantId: t, scopeId: s, vertical: SLUG,
+    await bindPlanimaScope(connectionBindingDoor(host, plan), {
+      tenantId: t, scopeId: s, vertical: SLUG,
       operation: 'maintenance/record-plan', permission: 'plan:record',
       organizationId: 42, currency: 'EUR', window: { fromYear: 2026, toYear: 2030 }, horizonYears: 50,
     });
@@ -531,7 +543,7 @@ describe('declared connection landings (#2316)', () => {
     const report = await pass();
 
     expect(report.connectionLandings).toEqual({ granted: 0, bound: 1, failed: 0 });
-    expect((await listPlanimaBindings(host, plan))[0]).toMatchObject({
+    expect((await listPlanimaBindings(connectionBindingDoor(host, plan).state))[0]).toMatchObject({
       horizonYears: 10, organizationId: 42, currency: 'EUR', window: { fromYear: 2026, toYear: 2030 },
     });
     expect((await pass()).connectionLandings).toEqual({ granted: 0, bound: 0, failed: 0 });
@@ -551,7 +563,7 @@ describe('declared connection landings (#2316)', () => {
 
     expect(report.connectionLandings).toEqual({ granted: 0, bound: 1, failed: 0 });
     expect(report.connectionsSkipped).toBe(1);
-    expect((await listPlanimaBindings(host, plan))[0]).toMatchObject({ horizonYears: 10 });
+    expect((await listPlanimaBindings(connectionBindingDoor(host, plan).state))[0]).toMatchObject({ horizonYears: 10 });
     expect(planPages).toHaveLength(pages);
     expect(runs).toHaveLength(rows);
   });
@@ -668,7 +680,7 @@ describe('declared connection landings (#2316)', () => {
 
     expect(report.connectionLandings).toEqual({ granted: 1, bound: 1, failed: 0 });
     expect((await host.connectionGrantsInScope(t, s)).map((g) => g.connectionId)).toEqual([company]);
-    expect(await listPlanimaBindings(host, plan)).toEqual([]);
+    expect(await listPlanimaBindings(connectionBindingDoor(host, plan).state)).toEqual([]);
     expect(lastRun(plan)).toMatchObject({ outcome: 'skipped', error: NO_BINDING });
   });
 
@@ -685,7 +697,7 @@ describe('declared connection landings (#2316)', () => {
 
     expect(report.connectionLandings).toEqual({ granted: 1, bound: 1, failed: 0 });
     expect((await host.connectionGrantsInScope(t, s)).map((g) => g.connectionId)).toEqual([company]);
-    expect(await listPlanimaBindings(host, own)).toEqual([]);
+    expect(await listPlanimaBindings(connectionBindingDoor(host, own).state)).toEqual([]);
   });
 
   it('reports a declaration the provider refuses on the connection, never binding with a guess', async () => {
@@ -696,7 +708,7 @@ describe('declared connection landings (#2316)', () => {
     const report = await pass();
 
     expect(report.connectionLandings).toMatchObject({ bound: 0, failed: 1 });
-    expect(await listPlanimaBindings(host, plan)).toEqual([]);
+    expect(await listPlanimaBindings(connectionBindingDoor(host, plan).state)).toEqual([]);
     expect(lastRun(plan)).toMatchObject({ outcome: 'failed', error: expect.stringMatching(/^1 declared landing could not be granted or bound \(reference \w{26}\)$/) });
     expect(report.errors).toEqual([expect.objectContaining({ kind: 'sweep', id: plan, error: expect.stringContaining(`scope ${s}`) })]);
   });
@@ -741,7 +753,7 @@ describe('connector sweep outcome (#2316)', () => {
       actor: staff,
       fetch: planima.fetch,
       sweepers: {
-        planima: planimaSweeper ?? ((h, id, o) => sweepPlanimaPlan(h, id, { ...o, apiBase: planima.apiBase, sleep: async () => {} })),
+        planima: planimaSweeper ?? ((h, id, o) => planimaSweep(h, id, o.fetch, { apiBase: planima.apiBase, sleep: async () => {} })),
         // A dispatch connector whose answer has the same two names and means something else.
         scrive: async () => ({ found: 0, failed: [] }),
       },
@@ -752,7 +764,7 @@ describe('connector sweep outcome (#2316)', () => {
       // Planima binds; its answer is read. The version declares nothing, so nothing is granted here.
       connectionLandings: {
         read: async () => ({ kind: 'none' }),
-        binders: { planima: { list: (h, row) => listPlanimaBindings(h, row.id), bind: async () => undefined } },
+        binders: { planima: { list: (h, row) => listPlanimaBindings(connectionBindingDoor(h, row.id).state), bind: async () => undefined } },
       },
     });
     await Promise.all(filed);
@@ -811,7 +823,7 @@ describe('connector sweep outcome (#2316)', () => {
   it("records a binding whose every page is refused as failed, with the refusal on staff's row alone and the scope's row in the platform's words", async () => {
     const id = await connect();
     await host.admin.grantToConnection(staff, { connectionId: id, permission: PLAN_RECORD, node: { tenantId: t, scopeId: s }, grantedBy: staff });
-    await bindPlanimaScope(host, { connectionId: id, tenantId: t, scopeId: s, vertical: 'maintenance', operation: 'maintenance/record-plan', permission: PLAN_RECORD });
+    await bindPlanimaScope(connectionBindingDoor(host, id), { tenantId: t, scopeId: s, vertical: 'maintenance', operation: 'maintenance/record-plan', permission: PLAN_RECORD });
     const since = new Date().toISOString();
 
     const report = await sweep();

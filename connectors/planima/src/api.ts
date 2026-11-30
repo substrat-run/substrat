@@ -1,5 +1,14 @@
 import { z } from 'zod';
-import type { ConnectorConnection } from '@substrat-run/kernel';
+import type { FetchLike } from '@substrat-run/kernel';
+
+/**
+ * What the client is handed of a connection: its credential and the `fetch` the platform records
+ * as that connection's uses (#3377). Nothing else of the platform reaches it.
+ */
+export interface PlanimaApiConnection {
+  readonly secret: Readonly<Record<string, unknown>>;
+  readonly fetch: FetchLike;
+}
 
 // Web-standard everywhere this runs (Node, Workers); declared locally so the
 // connector pulls in no platform typings, exactly as `connector-fortnox` does.
@@ -340,7 +349,7 @@ const RATE_LIMIT_REQUESTS = 10;
 const RATE_LIMIT_WINDOW_MS = 10_000;
 
 export class PlanimaApi {
-  private readonly conn: ConnectorConnection;
+  private readonly conn: PlanimaApiConnection;
   private readonly apiBase: string;
   private readonly now: () => number;
   private readonly sleep: (ms: number) => Promise<void>;
@@ -363,7 +372,7 @@ export class PlanimaApi {
    */
   private readonly sent: number[];
 
-  constructor(conn: ConnectorConnection, options?: PlanimaApiOptions) {
+  constructor(conn: PlanimaApiConnection, options?: PlanimaApiOptions) {
     this.conn = conn;
     this.apiBase = options?.apiBase ?? PLANIMA_API_BASE;
     this.now = options?.now ?? (() => Date.now());

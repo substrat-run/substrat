@@ -1,18 +1,15 @@
 import { z } from 'zod';
 import {
   connectionActivity,
-  connectionId as connectionIdSchema,
   instant,
-  scopeId as scopeIdSchema,
-  tenantId as tenantIdSchema,
   type ConnectionActivity,
   type ConnectionCredential,
   type ConnectionProbe,
-  type ConnectionId,
 } from '@substrat-run/contracts';
-import type { ConnectorConnection, FetchLike, HostAdmin, ScopeHost } from '@substrat-run/kernel';
-import { deadlineFetch, settleConnectionUse } from '@substrat-run/kernel';
-import { PlanimaApi, PlanimaApiError, PLANIMA_API_BASE, planimaSecret } from './api.js';
+import type { ConnectionContext, FetchLike } from '@substrat-run/kernel';
+import { deadlineFetch } from '@substrat-run/kernel';
+import { PlanimaApi, PlanimaApiError, PLANIMA_API_BASE, planimaSecret, type PlanimaApiConnection } from './api.js';
+import type { PlanimaBindingDoor, PlanimaSweepContext } from './connection.js';
 import {
   actionFactIn,
   buildingFact,
@@ -39,6 +36,7 @@ export {
   PLANIMA_ACTION_STATUSES,
   planimaSecret,
   type PlanimaAction,
+  type PlanimaApiConnection,
   type PlanimaApiOptions,
   type PlanimaBuilding,
   type PlanimaComponent,
@@ -59,6 +57,8 @@ export {
   type PlanimaFacilityFact,
 } from './plan.js';
 export { PlanimaMock, type PlanimaMockOptions } from './mock.js';
+export type { PlanimaBindingDoor, PlanimaSweepContext } from './connection.js';
+export { runPlanimaCall, planimaCallConfig, type PlanimaCallAnswer, type PlanimaCallDeps } from './call.js';
 
 /**
  * The Planima connector — the INBOUND half of maintenance-plan integration.
@@ -298,6 +298,12 @@ export interface PlanimaConnectorOptions {
 }
 
 /**
+ * What a read of a stored connection takes beside it: the deployment's configuration and the
+ * test clocks. Its `fetch` is the connection's own, which the platform records (#3377).
+ */
+export type PlanimaReadOptions = Omit<PlanimaConnectorOptions, 'fetch'>;
+
+/**
  * Declare that a connection should sync one scope — the one-time setup a poll-only
  * connector needs in place of a dispatch.
  *
@@ -307,11 +313,12 @@ export interface PlanimaConnectorOptions {
  * fails in the worst possible place: after a whole maintenance plan has been fetched against a
  * 10-request-per-10-seconds budget, in a background timer nobody is watching. Here it
  * fails in the operator's hands, naming the permission to grant.
+ *
+ * Handed one connection's binding door (#3377): its state, and a check of its own grants.
  */
 export async function bindPlanimaScope(
-  host: ScopeHost,
+  door: PlanimaBindingDoor,
   input: {
-    connectionId: ConnectionId;
     tenantId: string;
     scopeId: string;
     vertical: string;
@@ -326,9 +333,6 @@ export async function bindPlanimaScope(
     now?: () => number;
   },
 ): Promise<PlanimaBinding> {
-  const tenant = tenantIdSchema.parse(input.tenantId);
-  const scope = scopeIdSchema.parse(input.scopeId);
-
   if (input.window && input.window.toYear < input.window.fromYear) {
     throw new Error(
       `window ${input.window.fromYear}..${input.window.toYear} ends before it starts — ` +
@@ -340,17 +344,15 @@ export async function bindPlanimaScope(
     throw new Error(`horizonYears must be a non-negative integer, got ${String(input.horizonYears)}`);
   }
 
-  // On the host, not `admin`: this is the same projection the permission checker reads,
-  // so a binding is verified against the tuples that will actually gate the invoke —
-  // not against a directory row that may not have reached the scope yet.
-  const granted = input.grantPreflighted ? [] : await host.connectionGrantsInScope(tenant, scope);
-  const held = input.grantPreflighted || granted.some(
-    (g: { connectionId: string; permission: string }) =>
-      g.connectionId === input.connectionId && g.permission === input.permission,
-  );
+  // The same projection the permission checker reads, so a binding is verified against the
+  // tuples that will actually gate the invoke — not against a directory row that may not
+  // have reached the scope yet.
+  const held =
+    input.grantPreflighted ||
+    (await door.holds({ tenantId: input.tenantId, scopeId: input.scopeId, permission: input.permission }));
   if (!held) {
     throw new Error(
-      `connection ${input.connectionId} does not hold '${input.permission}' on scope ${input.scopeId} — ` +
+      `this connection does not hold '${input.permission}' on scope ${input.scopeId} — ` +
         `a sweep would fetch the maintenance plan and then fail to land it. Grant it first ` +
         `(grantToConnection), then bind.`,
     );
@@ -368,16 +370,13 @@ export async function bindPlanimaScope(
     horizonYears,
     boundAt: new Date(input.now?.() ?? Date.now()).toISOString(),
   };
-  await host.admin.putConnectorState(input.connectionId, bindingKey(input.scopeId), binding);
+  await door.state.put(bindingKey(input.scopeId), binding);
   return binding;
 }
 
-/** Every scope this connection syncs into. */
-export async function listPlanimaBindings(
-  host: ScopeHost,
-  connectionId: ConnectionId,
-): Promise<PlanimaBinding[]> {
-  const rows = await host.admin.listConnectorState(connectionId, BINDING_PREFIX);
+/** Every scope this connection syncs into, read from the connection's own state. */
+export async function listPlanimaBindings(state: ConnectionContext['state']): Promise<PlanimaBinding[]> {
+  const rows = await state.list(BINDING_PREFIX);
   // Tombstones filtered, exactly as the sweep and the activity projection do.
   // `unbindPlanimaScope` writes `null` under the same key, and casting that to
   // `PlanimaBinding` hands a caller a typed value that throws on the first property
@@ -393,12 +392,8 @@ export async function listPlanimaBindings(
  * unbound scope that a later sweep silently re-adopts would be worse than a visible
  * dead row.
  */
-export async function unbindPlanimaScope(
-  host: ScopeHost,
-  connectionId: ConnectionId,
-  scopeId: string,
-): Promise<void> {
-  await host.admin.putConnectorState(connectionId, bindingKey(scopeId), null);
+export async function unbindPlanimaScope(state: ConnectionContext['state'], scopeId: string): Promise<void> {
+  await state.put(bindingKey(scopeId), null);
 }
 
 /** What one scope's sync did. */
@@ -435,42 +430,50 @@ export function windowFor(binding: PlanimaBinding, nowMs: number): { fromYear: n
 }
 
 /**
- * Sync ONE bound scope: read the plan, hash it, and land it through the binding's
- * operation as the connection itself (#97).
+ * What one scope's read answers (#3376's shape): the pages to land through the binding's operation,
+ * in order, and the cursor to write once every one of them landed. An unchanged plan answers no
+ * pages and no cursor.
+ */
+export interface PlanimaScopeRead {
+  sync: PlanimaSyncResult;
+  land: PlanimaPlanPage[];
+  /** Connection-state writes applied only after all of `land` landed: this scope's cursor. */
+  state: Record<string, unknown>;
+}
+
+/**
+ * Read ONE bound scope's plan and answer what lands: hash it, and page it in the shape the binding's
+ * operation takes. It lands nothing itself (#3377): the platform invokes each page in the scope as
+ * the connection (#97), and writes the cursor only after the last page landed.
  *
- * Idempotent and cheap to re-land on a no-op. The assembled plan is hashed before
- * anything is landed, and an unchanged hash returns `changed: false` without a single
- * `invoke` — which matters because a sweep runs on a timer and most passes find a plan
- * nobody has touched.
+ * Idempotent and cheap to re-land on a no-op. The assembled plan is hashed before anything is
+ * answered, and an unchanged hash answers `changed: false` with no pages — which matters because a
+ * sweep runs on a timer and most passes find a plan nobody has touched.
  *
  * Note what that does NOT save: the provider reads still happen, because Planima offers
  * no collection-level `updated_at` or ETag to ask "has anything changed" cheaply. The
  * skip saves the writes and the events, not the round trips. Being straight about that
  * is what makes the sweep interval a real decision — every pass costs
  * `1 + 3 × facilities` requests against a 10-per-10-second budget.
+ *
+ * `ctx` is the connection the platform opened for this sweep: the binding's own connection, or
+ * nothing. The platform refuses to open any other (the credential that reads and the identity that
+ * writes must be the same connection), so this never reads one company's plan with another's token.
  */
-export async function syncPlanimaScope(
-  host: ScopeHost,
-  connectionId: ConnectionId,
+export async function readPlanimaScope(
+  ctx: Pick<ConnectionContext, 'connection' | 'secret' | 'fetch'>,
   binding: PlanimaBinding,
-  options: PlanimaConnectorOptions & { window?: { fromYear: number; toYear: number } },
-): Promise<PlanimaSyncResult> {
-  const admin = host.admin;
-  const conn = await openPlanimaConnection(
-    admin,
-    options.fetch,
-    binding.tenantId,
-    binding.vertical,
-    options.timeoutMs ?? 30_000,
-    // The binding's own connection, or nothing. See `openPlanimaConnection`.
-    connectionId,
+  options: PlanimaReadOptions & { window?: { fromYear: number; toYear: number } },
+): Promise<PlanimaScopeRead> {
+  const api = new PlanimaApi(
+    { secret: ctx.secret, fetch: ctx.fetch },
+    {
+      apiBase: options.apiBase,
+      now: options.now,
+      sleep: options.sleep,
+      rateWindow: options.rateWindow,
+    },
   );
-  const api = new PlanimaApi(conn, {
-    apiBase: options.apiBase,
-    now: options.now,
-    sleep: options.sleep,
-    rateWindow: options.rateWindow,
-  });
 
   const nowMs = options.now?.() ?? Date.now();
   const window = options.window ?? windowFor(binding, nowMs);
@@ -517,19 +520,18 @@ export async function syncPlanimaScope(
     JSON.stringify({ window, currency, organizationId: binding.organizationId, plans }),
   );
   const actionCount = plans.reduce((n, p) => n + p.actions.length, 0);
-  if (binding.lastSync?.contentHash === contentHash) {
-    return {
-      scopeId: binding.scopeId,
-      changed: false,
-      syncId: contentHash,
-      window,
-      facilities: plans.length,
-      actions: actionCount,
-      pages: 0,
-    };
-  }
+  const sync = (changed: boolean, pages: number): PlanimaSyncResult => ({
+    scopeId: binding.scopeId,
+    changed,
+    syncId: contentHash,
+    window,
+    facilities: plans.length,
+    actions: actionCount,
+    pages,
+  });
+  if (binding.lastSync?.contentHash === contentHash) return { sync: sync(false, 0), land: [], state: {} };
 
-  // Every page of every facility, counted BEFORE the first invoke, because `pageCount`
+  // Every page of every facility, counted BEFORE the first is built, because `pageCount`
   // and `final` are on page 0 and a consumer swapping a plan atomically needs to know
   // from the first page how many are coming.
   //
@@ -541,18 +543,14 @@ export async function syncPlanimaScope(
     1,
     plans.reduce((n, p) => n + Math.max(1, Math.ceil(p.actions.length / PAGE_SIZE)), 0),
   );
-
-  // The connection acting as itself (#97). Refuses a scope in another tenant or running
-  // another vertical by construction, and the invoke below is gated on the connection's
-  // own grant — the one `bindPlanimaScope` verified.
-  const scope = await host.getConnectorScope(connectionId, scopeIdSchema.parse(binding.scopeId));
+  const connectionId = ctx.connection.id;
+  const land: PlanimaPlanPage[] = [];
 
   if (plans.length === 0) {
     // "This plan is now empty", said explicitly. Every facility deleted, an
     // organization filter that matches nothing, a token whose access was narrowed —
     // all of them arrive here, and all of them are a fact the consumer needs.
-    await scope.invoke(
-      binding.operation,
+    land.push(
       planimaPlanPage.parse({
         syncId: contentHash,
         connectionId,
@@ -575,22 +573,23 @@ export async function syncPlanimaScope(
   for (const plan of plans) {
     const facilityPages = Math.max(1, Math.ceil(plan.actions.length / PAGE_SIZE));
     for (let i = 0; i < facilityPages; i += 1) {
-      const payload = planimaPlanPage.parse({
-        syncId: contentHash,
-        connectionId,
-        organization: plan.organization,
-        facility: plan.facility,
-        window,
-        currency,
-        page,
-        pageCount,
-        final: page === pageCount - 1,
-        facilityHead: i === 0,
-        buildings: i === 0 ? plan.buildings : [],
-        components: i === 0 ? plan.components : [],
-        actions: plan.actions.slice(i * PAGE_SIZE, (i + 1) * PAGE_SIZE),
-      });
-      await scope.invoke(binding.operation, payload);
+      land.push(
+        planimaPlanPage.parse({
+          syncId: contentHash,
+          connectionId,
+          organization: plan.organization,
+          facility: plan.facility,
+          window,
+          currency,
+          page,
+          pageCount,
+          final: page === pageCount - 1,
+          facilityHead: i === 0,
+          buildings: i === 0 ? plan.buildings : [],
+          components: i === 0 ? plan.components : [],
+          actions: plan.actions.slice(i * PAGE_SIZE, (i + 1) * PAGE_SIZE),
+        }),
+      );
       page += 1;
     }
   }
@@ -604,23 +603,25 @@ export async function syncPlanimaScope(
       actions: actionCount,
     },
   };
-  // Written only AFTER every page landed, so a failure mid-way leaves the cursor at the
+  // Applied only AFTER every page landed, so a failure mid-way leaves the cursor at the
   // previous hash and the next sweep retries the whole plan rather than resuming into a
   // half-written one.
-  await admin.putConnectorState(connectionId, bindingKey(binding.scopeId), synced);
-
-  return {
-    scopeId: binding.scopeId,
-    changed: true,
-    syncId: contentHash,
-    window,
-    facilities: plans.length,
-    actions: actionCount,
-    pages: pageCount,
-  };
+  return { sync: sync(true, pageCount), land, state: { [bindingKey(binding.scopeId)]: synced } };
 }
 
-/** What one sweep pass over a connection did. */
+/**
+ * What one sweep of a connection answers (#3376's shape): per changed scope, the pages and the
+ * cursor; the scopes whose plan was unchanged; and the scopes whose read failed. `more` is always
+ * false: one call reads every binding's whole plan.
+ */
+export interface PlanimaConnectionSweep {
+  scopes: { scopeId: string; land: PlanimaPlanPage[]; state: Record<string, unknown>; sync: PlanimaSyncResult }[];
+  unchanged: PlanimaSyncResult[];
+  failed: { scopeId: string; error: string }[];
+  more: false;
+}
+
+/** What one sweep pass over a connection did, once the platform landed its answer. */
 export interface PlanimaSweepResult {
   found: number;
   synced: PlanimaSyncResult[];
@@ -629,48 +630,34 @@ export interface PlanimaSweepResult {
 }
 
 /**
- * Poll Planima for every scope this connection is bound to — the sweeper a deployment
- * schedules.
+ * Read Planima for every scope this connection is bound to, and answer what each should land —
+ * the connector's half of a sweep (#3376, #3377). The platform calls it once per connection, with
+ * every binding, and lands the answer; a timer calls the platform.
  *
- * A timer calls this; it holds no timer itself. That keeps the trigger a deployment
- * concern (`startPlatformSweeper` on node, `definePlatformSweeperDO`'s alarm on
- * Cloudflare) and this a plain, testable function.
+ * ONE rate-limit window for the whole call. Every binding under this connection shares its token,
+ * and Planima meters per token — so a per-scope window would let the second scope's first ten
+ * requests land on top of the first scope's ten.
  *
- * Robust the way a poller must be: an unchanged plan is skipped without landing
- * anything, and a failure on one scope is recorded and stepped over rather than sinking
- * the pass — one vertical's missing grant must not stop another tenant's plan syncing.
+ * Robust the way a poller must be: an unchanged plan answers nothing to land, and a failure reading
+ * one scope is recorded and stepped over rather than sinking the call — one vertical's broken
+ * organization filter must not stop another scope's plan syncing.
  */
-export async function sweepPlanimaPlan(
-  host: ScopeHost,
-  connectionId: ConnectionId,
-  options: PlanimaConnectorOptions & { window?: { fromYear: number; toYear: number } },
-): Promise<PlanimaSweepResult> {
-  const rows = await host.admin.listConnectorState(connectionId, BINDING_PREFIX);
-  const result: PlanimaSweepResult = { found: 0, synced: [], unchanged: 0, failed: [] };
-
-  // ONE rate-limit window for the whole pass. Every binding under this connection
-  // shares its token, and Planima meters per token — so a per-scope window would let
-  // the second scope's first ten requests land on top of the first scope's ten.
+export async function sweepPlanimaConnection(
+  ctx: PlanimaSweepContext,
+  options: PlanimaReadOptions & { window?: { fromYear: number; toYear: number } },
+): Promise<PlanimaConnectionSweep> {
   const rateWindow = options.rateWindow ?? [];
-
-  for (const { value } of rows) {
-    // A tombstoned binding (`unbindPlanimaScope`) — present as a row, not a target.
-    if (value === null || typeof value !== 'object') continue;
-    const binding = value as PlanimaBinding;
-    result.found += 1;
+  const answer: PlanimaConnectionSweep = { scopes: [], unchanged: [], failed: [], more: false };
+  for (const binding of ctx.bindings) {
     try {
-      const r = await syncPlanimaScope(host, connectionId, binding, { ...options, rateWindow });
-      if (r.changed) result.synced.push(r);
-      else result.unchanged += 1;
+      const read = await readPlanimaScope(ctx, binding, { ...options, rateWindow });
+      if (read.sync.changed) answer.scopes.push({ scopeId: binding.scopeId, land: read.land, state: read.state, sync: read.sync });
+      else answer.unchanged.push(read.sync);
     } catch (err) {
-      result.failed.push({
-        scopeId: binding.scopeId,
-        error: err instanceof Error ? err.message : String(err),
-      });
+      answer.failed.push({ scopeId: binding.scopeId, error: err instanceof Error ? err.message : String(err) });
     }
   }
-
-  return result;
+  return answer;
 }
 
 /**
@@ -704,39 +691,24 @@ export async function probePlanimaSecret(
         .join(', ')}`,
     };
   }
-  const timeoutMs = options.timeoutMs ?? 15_000;
-  const conn: ConnectorConnection = {
-    id: connectionIdSchema.parse('00000000000000000000000000'), // no row yet; never read
-    tenantId: '',
-    vertical: '',
-    provider: 'planima',
-    secret: parsed.data,
-    // Probe stub, not where expiry is set. Planima is a static token; the provider reports no expiry (api.ts), so null is the true answer. See connections.md §3.6.
-    expiresAt: null,
-    fetch: deadlineFetch(options.fetch, timeoutMs),
-  };
-  return probeWith(conn, options);
+  // No connection exists yet, so only the credential and a bounded fetch: nothing is recorded.
+  return probeWith({ secret: parsed.data, fetch: deadlineFetch(options.fetch, options.timeoutMs ?? 15_000) }, options);
 }
 
-/** Probe the credential a live connection already holds. Verifying is itself a use. */
+/**
+ * Probe the credential a live connection already holds, as the platform opened it (#3377).
+ * Verifying is itself a use, so the platform records each call `ctx.fetch` makes.
+ */
 export async function probePlanimaConnection(
-  host: ScopeHost,
-  connection: { tenantId: string; vertical: string },
-  options: PlanimaConnectorOptions,
+  ctx: PlanimaApiConnection,
+  options: PlanimaReadOptions,
 ): Promise<ConnectionProbe> {
-  const conn = await openPlanimaConnection(
-    host.admin,
-    options.fetch,
-    connection.tenantId,
-    connection.vertical,
-    options.timeoutMs ?? 15_000,
-  );
-  return probeWith(conn, options);
+  return probeWith({ secret: ctx.secret, fetch: deadlineFetch(ctx.fetch, options.timeoutMs ?? 15_000) }, options);
 }
 
 async function probeWith(
-  conn: ConnectorConnection,
-  options: PlanimaConnectorOptions,
+  conn: PlanimaApiConnection,
+  options: PlanimaReadOptions,
 ): Promise<ConnectionProbe> {
   const api = new PlanimaApi(conn, {
     apiBase: options.apiBase,
@@ -800,12 +772,11 @@ async function probeWith(
  * Reads the binding ledger rather than the provider: this answers "what has the platform
  * synced", which is the question an operator asks when a plan looks stale, and it
  * answers it without spending a provider round trip against a 10-per-10-second budget.
+ *
+ * Handed the connection's own state (#3377); it opens no credential.
  */
-export async function planimaConnectionActivity(
-  host: ScopeHost,
-  connectionId: ConnectionId,
-): Promise<ConnectionActivity> {
-  const rows = await host.admin.listConnectorState(connectionId, BINDING_PREFIX);
+export async function planimaConnectionActivity(state: ConnectionContext['state']): Promise<ConnectionActivity> {
+  const rows = await state.list(BINDING_PREFIX);
   const entries = rows
     .filter(({ value }) => value !== null && typeof value === 'object')
     .map(({ key, value }) => {
@@ -861,22 +832,11 @@ export async function planimaConnectionActivity(
  * surface is honest rather than useful, and the useful answer — *which* Planima account
  * this is — comes from {@link probePlanimaConnection}, which reads the organization
  * names back from the provider.
+ *
+ * Handed the credential the platform opened (#3377); it reads nothing else.
  */
-export async function planimaCredentialSummary(
-  host: ScopeHost,
-  connection: { tenantId: string; vertical: string },
-): Promise<ConnectionCredential> {
-  const open = await host.admin.openConnection(
-    tenantIdSchema.parse(connection.tenantId),
-    connection.vertical,
-    'planima',
-  );
-  if (!open) {
-    throw new Error(
-      `no live 'planima' connection for tenant ${connection.tenantId} / vertical '${connection.vertical}'`,
-    );
-  }
-  const secret = planimaSecret.parse(open.secret);
+export function planimaCredentialSummary(stored: Readonly<Record<string, unknown>>): ConnectionCredential {
+  const secret = planimaSecret.parse(stored);
   return {
     fields: [{ key: 'token', label: 'API token', value: maskSecret(secret.token), masked: true }],
   };
@@ -885,65 +845,3 @@ export async function planimaCredentialSummary(
 /** A bullet run plus the last four — or nothing at all when there is too little to hide behind. */
 const maskSecret = (value: string): string =>
   value.length < 8 ? '••••••••' : `••••••••${value.slice(-4)}`;
-
-/** Open the live Planima connection for a (tenant, vertical), with health recorded. */
-async function openPlanimaConnection(
-  admin: HostAdmin,
-  fetchImpl: FetchLike,
-  tenant: string,
-  vertical: string,
-  timeoutMs: number,
-  expected?: ConnectionId,
-): Promise<ConnectorConnection> {
-  const parsedTenant = tenantIdSchema.parse(tenant);
-  const open = await admin.openConnection(parsedTenant, vertical, 'planima');
-  if (!open) {
-    throw new Error(`no live 'planima' connection for tenant ${tenant} / vertical '${vertical}'`);
-  }
-  // The credential that READS and the identity that WRITES must be the same connection.
-  //
-  // A binding names a `connectionId`, and that id is what opens the scope, stamps the
-  // spine and is checked for the grant. The token, though, comes from
-  // `openConnection(tenant, vertical, provider)` — whichever live row exists. Nothing in
-  // THIS file makes those the same row; two layers below it do, and both were checked
-  // rather than assumed: the directory holds a UNIQUE constraint that refuses a second
-  // live connection for one (tenant, vertical, provider, account), and revoking one
-  // takes its bindings with it. So a mismatch is currently unreachable.
-  //
-  // This is a backstop for the day that stops being true, not a fix for a live bug. It
-  // is here because the invariant is load-bearing and invisible: if Planima ever gains
-  // an `accountRefField` — one token per client company, the shape Fortnox already has —
-  // a (tenant, vertical) grows several live connections, `openConnection` starts
-  // choosing between them, and the sweep would silently read one company's plan with
-  // another's credential while the audit trail named a connection that fetched nothing.
-  // One comparison buys a loud refusal instead of that.
-  if (expected !== undefined && open.id !== expected) {
-    throw new Error(
-      `binding names connection ${expected}, but the live 'planima' connection for tenant ` +
-        `${tenant} / vertical '${vertical}' is ${open.id} — the credential that reads and the ` +
-        `identity that writes must be the same connection. Re-bind the scope against ${open.id}.`,
-    );
-  }
-  const bounded = deadlineFetch(fetchImpl, timeoutMs);
-  return {
-    ...open,
-    fetch: async (input, init) => {
-      // #1691: timed, so the host's per-call data point carries a duration.
-      const started = Date.now();
-      try {
-        const res = await bounded(input, init);
-        await admin.recordConnectionUse(
-          open.id,
-          settleConnectionUse('planima', Date.now() - started, { response: res }),
-        );
-        return res;
-      } catch (err) {
-        await admin.recordConnectionUse(
-          open.id,
-          settleConnectionUse('planima', Date.now() - started, { error: err }),
-        );
-        throw err;
-      }
-    },
-  };
-}
