@@ -16,6 +16,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./bump": {
+      "types": "./dist/bump.d.ts",
+      "default": "./dist/bump.js"
     }
   },
   "files": [

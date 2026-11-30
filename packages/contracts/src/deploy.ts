@@ -2696,6 +2696,18 @@ export const DECLARED_MIGRATIONS_SQL_BYTES_MAX = 512 * 1024;
  */
 export const DEPLOY_MANIFEST_BYTES_SAFE = 1.5 * 1024 * 1024;
 
+/**
+ * A version's three artifacts of record as text (#3539, K-65) — see `deployManifest.artifacts`.
+ * Every key is required, so a recorded set says for each file whether the vertical has one (`null`:
+ * no such file); the whole object being absent says the version recorded none.
+ */
+export const releaseArtifacts = z.object({
+  model: z.string().nullable(),
+  openapi: z.string().nullable(),
+  permissions: z.string().nullable(),
+});
+export type ReleaseArtifacts = z.infer<typeof releaseArtifacts>;
+
 /** How many `moves` or `discards` entries one migration carries at most (#2322). */
 export const MIGRATION_DECLARATIONS_MAX = 64;
 /** How long a declared `table` or `table.column` is at most. */
@@ -2984,6 +2996,20 @@ export const deployManifest = z.object({
    *  with no `model.json` beside its package.json pushes without one, and versions pushed
    *  by a pre-#1214 CLI stay readable. */
   model: emittedModel.optional(),
+  /**
+   * The three artifacts of record, verbatim (#3539, K-65): the `model.json`, `openapi.json` and
+   * `PERMISSIONS.md` beside the vertical's package.json, each `null` when the vertical has no such
+   * file. A promote of a LISTED app is ranked by the classifier `substrat changeset` writes with
+   * (`@substrat-run/model-view/bump`), which reads these three texts and nothing else, so the
+   * platform holds the texts rather than a parse of them: `model` above is the Zod-parsed model, and
+   * a key the parser does not know would be dropped from it where the classifier ranks it major.
+   *
+   * Absent is its own fact: a version pushed before the field, or one whose manifest could not carry
+   * them under {@link DEPLOY_MANIFEST_BYTES_SAFE}. The control plane keeps them only for a listed
+   * vertical, the one whose promote is ranked, so a private app's versions do not grow the directory.
+   * Metadata, not code, and in no digest.
+   */
+  artifacts: releaseArtifacts.optional(),
   /** Owner-opted-in documentation for readers of this application, snapshotted per release.
    * Never discovered automatically: the CLI publishes only `substrat.concept`'s file. */
   concept: publishedConcept.optional(),

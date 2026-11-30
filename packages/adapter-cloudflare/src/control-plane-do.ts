@@ -281,7 +281,7 @@ import {
   SCOPE_SCRIPT_COPY_COLUMNS, copyMoveConfirmParams, copyMoveLiveParams,
   type ScopeCopyMoveConfirmation, type ScopeCopyRole, type ScopeScriptCopyRow,
 } from '@substrat-run/kernel';
-import { autoAdmittedProdRefusal, listedPromoteRefusal, opsFailureReferenceWhere } from '@substrat-run/kernel';
+import { autoAdmittedProdRefusal, breakingWithinMajorRefusal, listedPromoteRefusal, opsFailureReferenceWhere } from '@substrat-run/kernel';
 import { canonicalInstant } from '@substrat-run/kernel';
 import { doBuiltColumnsOf, doRedactionSql } from './sql.js';
 import {
@@ -5447,14 +5447,27 @@ export class ControlPlaneDO extends DurableObject {
    * `unlistedOnly`, and an auto-admitted version as a listed vertical's new prod. It replaces
    * `moveChannel`, which judged neither: a new name, so a DO from before refuses the call and a
    * coordinator from before finds no `moveChannel` to call. Both fail closed.
+   *
+   * #3539: `breakingWithinMajor` is the K-65 refusal the coordinator ranked the promote to earn, if
+   * any, thrown here only when the vertical is listed. A DO from before ignores it; the coordinator
+   * refuses on the listing it read itself first, so only a listing landing inside that window passes.
    */
-  promoteChannel(from: string | null, history: ChannelHistoryRow, unlistedOnly: boolean, audit: AdminEntryInput): boolean {
+  promoteChannel(
+    from: string | null,
+    history: ChannelHistoryRow,
+    unlistedOnly: boolean,
+    audit: AdminEntryInput,
+    breakingWithinMajor?: string | null,
+  ): boolean {
     return this.writeAndAudit(() => {
       const now = this.readChannel(history.vertical_slug, history.channel);
       if ((now?.version_id ?? null) !== from) return false;
       const vertical = this.readVertical(history.vertical_slug);
       const listed = vertical?.listed;
       if (listed && unlistedOnly) throw listedPromoteRefusal();
+      // #3539 (K-65): the coordinator ranked the promote; whether the vertical is listed is this unit's
+      // to read, so a listing that landed while it ranked is seen. A private app's promote is not judged.
+      if (listed && history.channel === 'prod' && breakingWithinMajor) throw breakingWithinMajorRefusal(breakingWithinMajor);
       // A re-promote of what prod already names, and what serves (if anything does), moves
       // nothing, so it is not judged again. One whose serve would change what runs is.
       const serving = vertical?.serving_ref && vertical.serving_version_id ? vertical.serving_version_id : history.version_id;

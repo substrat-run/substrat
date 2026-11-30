@@ -5252,6 +5252,21 @@ describe('control-plane API — deploy', () => {
     expect('supplySweeper' in deployed.at(-1)!.bundle).toBe(false);
   });
 
+  // #3539 (K-65): the artifacts a listed promote is ranked by are kept for a listed vertical only.
+  it("keeps a push's artifacts only while the vertical is listed", async () => {
+    const artifacts = { model: null, openapi: '{"paths":{}}', permissions: '# Permissions' };
+    const stored = async (slug: string, id: string) =>
+      (JSON.parse((await host.admin.versionManifest(staff, slug, id))!) as { artifacts?: unknown }).artifacts;
+    const first = await push('fsm-artifacts', form(manifest({ artifacts })));
+    expect(first.status).toBe(201);
+    const v = await first.json();
+    expect(await stored(v.verticalSlug, v.id)).toBeUndefined();
+    await host.admin.setVerticalListed(staff, v.verticalSlug, true);
+    const listed = await push('fsm-artifacts', form(manifest({ version: '0.1.1', artifacts })));
+    expect(listed.status).toBe(201);
+    expect(await stored(v.verticalSlug, (await listed.json()).id)).toEqual(artifacts);
+  });
+
   it('supplies the delivery broker to a bundle whose kernel registers one, and records it (A5, #3471)', async () => {
     const brokered = `globalThis[Symbol.for("${PLATFORM_DELIVERY_BROKER_KEY}")] ??= () => null; export default {}`;
     const res = await push('fsm-broker', form(manifest(), 'worker.js', brokered));

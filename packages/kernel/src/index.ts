@@ -1282,6 +1282,17 @@ export {
   type ExpectedServing,
   type ReviewedVersion,
 } from './promote-review.js';
+// K-65 (#3539): a listed app's promote ranked major is refused within its major. Both adapters judge with it.
+export {
+  BREAKING_WITHIN_MAJOR_REASON,
+  breakingWithinMajorRefusal,
+  majorOf,
+  releaseArtifactsOf,
+  releaseWithinMajorRefusal,
+  type RankedReleaseChange,
+  type ReleaseClassifier,
+  type ReleaseSide,
+} from './release-within-major.js';
 export {
   PROVISIONED_VERSIONS_SQL,
   installsReconciledOf,

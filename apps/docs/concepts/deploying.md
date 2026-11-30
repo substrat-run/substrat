@@ -121,6 +121,16 @@ Who has to *vouch* for a version depends on who will be exposed to it (decision 
   data?"* — and that is a **human** decision. A listed vertical's pushes land **pending** for
   staff admission, and its production promotion is a staff decision too.
 
+  Every install of a listed vertical follows its production version, so a promote of one may not
+  break them (decision K-65). The platform compares the version's `model.json`, `openapi.json` and
+  `PERMISSIONS.md`, which `substrat push` records, with those of the version it replaces, by the
+  rules `substrat changeset` writes with. A promote that removes or narrows anything, or that the
+  rules cannot rank, is refused unless it goes to a new major: `2.0.0` over `1.4.2`. No
+  acknowledgement passes that refusal. A rollback to an older version is compared the same way, so
+  taking back what a release added is refused within its major. Two promotes are not compared: the
+  first, and one over a version that recorded none of the three files. A new major still replaces
+  what every install runs, until majors are served side by side.
+
 The human gate did not disappear; it moved to the boundary where it means something. The place a
 private vertical becomes listed — `substrat publish`, the `setVerticalListed` decision — is where
 a human vouches. Publishing is the checkpoint, not every push.

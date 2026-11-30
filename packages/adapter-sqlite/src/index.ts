@@ -1077,6 +1077,8 @@ import {
   type MarkupScheduleRecord,
 } from '@substrat-run/kernel';
 import { prePromoteSnapshotExpiresAt } from '@substrat-run/kernel';
+import { breakingWithinMajorRefusal, releaseWithinMajorRefusal } from '@substrat-run/kernel';
+import { classify as classifyRelease } from '@substrat-run/model-view/bump';
 import {
   ADMIN_LOG_INDEXES_SQL,
   SETTLE_INTENT_SQL,
@@ -6107,6 +6109,23 @@ export class SqliteScopeHost implements ScopeHost {
       .prepare('SELECT serving_ref, serving_version_id FROM verticals WHERE slug = ?')
       .get(slug) as { serving_ref: string | null; serving_version_id: string | null } | undefined;
     return v?.serving_ref && v.serving_version_id ? { ref: v.serving_ref, versionId: v.serving_version_id } : null;
+  }
+
+  /**
+   * #3539 (K-65): the refusal promoting `incoming` over any of `bases` earns if the vertical is
+   * listed, each distinct version judged once, or null. The first that refuses is the one named.
+   */
+  private releaseWithinMajor(vertical: string, bases: readonly (VerticalVersion | undefined)[], incoming: VerticalVersion): string | null {
+    const side = (v: VerticalVersion) => ({ id: v.id, version: v.version, manifestJson: this.manifestJsonOf(v.id) ?? null });
+    const seen = new Set<string>();
+    const distinct = bases.filter((b): b is VerticalVersion => !!b && !seen.has(b.id) && !!seen.add(b.id));
+    if (distinct.length === 0) return null;
+    const head = side(incoming);
+    for (const base of distinct) {
+      const refusal = releaseWithinMajorRefusal({ vertical, base: side(base), head, classify: classifyRelease });
+      if (refusal) return refusal;
+    }
+    return null;
   }
 
   /**
@@ -11401,6 +11420,16 @@ export class SqliteScopeHost implements ScopeHost {
           served || owned.length > 0 ? this.provisionedVersionsOf(verticalSlug, served, owned.length > 0 ? owning!.ownerTenant : null) : [],
         );
 
+        // #3539 (K-65): a listed app takes no breaking change within its major. Ranked against what
+        // the channel names and what the serving script runs (a failed serve leaves it behind), by
+        // the rules `substrat changeset` writes with. Ahead of the acknowledgements, because none of
+        // them passes it. Refused here when the vertical is listed as read above, and judged again in
+        // the unit that moves the channel, so a listing that lands meanwhile is seen (#2565).
+        const breakingWithinMajor = channel === 'prod'
+          ? this.releaseWithinMajor(verticalSlug, [outgoing, served ? await readVersion(served.versionId) : undefined], incoming)
+          : null;
+        if (breakingWithinMajor && owning?.listed) throw breakingWithinMajorRefusal(breakingWithinMajor);
+
         // #2333: the acknowledgements answer the review they were given against, or none at all.
         const reviewed = (v: VerticalVersion): ReviewedVersion => ({
           ...v,
@@ -11449,6 +11478,8 @@ export class SqliteScopeHost implements ScopeHost {
           // #2565: the listing's rule and the builder's door, read where the listing could land.
           const listed = readVertical(verticalSlug)?.listed;
           if (listed && options?.unlistedOnly) throw listedPromoteRefusal();
+          // #3539 (K-65): ranked above; whether the vertical is listed is this unit's to read.
+          if (listed && channel === 'prod' && breakingWithinMajor) throw breakingWithinMajorRefusal(breakingWithinMajor);
           // A re-promote of what prod already names, and what serves (if anything does), moves
           // nothing, so it is not judged again. One whose serve would change what runs is.
           const serving = this.servingPointerOfVertical(verticalSlug)?.versionId ?? versionId;

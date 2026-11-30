@@ -48,6 +48,7 @@ import {
   type RuntimeNeeds,
   type VersionOrigin,
   type DeployManifest,
+  type ReleaseArtifacts,
   type SourceBuildRequest,
   assertDeclaredScopeStores,
   servedStoreDriverRegistration,
@@ -69,6 +70,7 @@ import {
   maskSource,
 } from '@substrat-run/boundary-lint';
 import { ControlPlaneError, walkPages } from '@substrat-run/control-plane-client';
+import { ARTIFACT_FILES } from './changeset.js';
 import { checkMigrationDataLoss, type DataLossCheck, type ReplayInputs } from './data-loss-check.js';
 import { parseJsonBody } from './http.js';
 import { readPublishedConcept } from './published-concept.js';
@@ -350,6 +352,7 @@ const UNCARRIED_PROMOTE =
  * over the bound WITHOUT migrations is sent as it is: that is not this field's to decide.
  */
 export function boundManifest(manifest: DeployManifest, warn: (message: string) => void = console.warn): DeployManifest {
+  manifest = boundArtifacts(manifest, warn);
   if (!manifest.migrations) return manifest;
   const bytes = utf8Length(JSON.stringify(manifest));
   if (bytes <= DEPLOY_MANIFEST_BYTES_SAFE) return manifest;
@@ -359,6 +362,47 @@ export function boundManifest(manifest: DeployManifest, warn: (message: string) 
   );
   const { migrations: _omitted, ...rest } = manifest;
   return rest;
+}
+
+/**
+ * What a version that carries no artifacts means at a listed promote (#3539, K-65): the platform
+ * cannot rank the change, and what cannot be ranked is major.
+ */
+const UNCARRIED_ARTIFACTS =
+  'a promote of this version to a LISTED app cannot be ranked, so it is refused unless it goes to a new major. ' +
+  'A private app is not affected.';
+
+/**
+ * The manifest without `artifacts` when the manifest the control plane STORES — everything but
+ * `migrations`, which it keeps a row each since #1764 — would pass {@link DEPLOY_MANIFEST_BYTES_SAFE}.
+ * Judged before the migrations, and on the stored form, because the two do not compete for one row.
+ */
+function boundArtifacts(manifest: DeployManifest, warn: (message: string) => void): DeployManifest {
+  if (!manifest.artifacts) return manifest;
+  const { migrations: _kept, ...stored } = manifest;
+  const bytes = utf8Length(JSON.stringify(stored));
+  if (bytes <= DEPLOY_MANIFEST_BYTES_SAFE) return manifest;
+  warn(
+    `⚠ model.json, openapi.json and PERMISSIONS.md are not carried in this version's manifest (it would be ${bytes} ` +
+      `bytes, over the ${DEPLOY_MANIFEST_BYTES_SAFE} the platform stores) — ${UNCARRIED_ARTIFACTS}`,
+  );
+  const { artifacts: _omitted, ...rest } = manifest;
+  return rest;
+}
+
+/**
+ * The three artifacts of record beside the vertical's package.json, verbatim (#3539) — what a
+ * promote of a listed app is ranked by, with the rules `substrat changeset` writes with (K-65).
+ * A file that is not there is `null`, as the classifier reads an absent file. Never refuses: each
+ * file is held to its source by its own `--check` gate, and the classifier judges what it cannot
+ * read as major rather than trusting a parse here.
+ */
+export function readReleaseArtifacts(dir: string): ReleaseArtifacts {
+  const read = (name: string): string | null => {
+    const file = join(dir, name);
+    return existsSync(file) ? readFileSync(file, 'utf8') : null;
+  };
+  return { model: read(ARTIFACT_FILES.model), openapi: read(ARTIFACT_FILES.openapi), permissions: read(ARTIFACT_FILES.permissions) };
 }
 
 export interface DeclaredSurface {
@@ -2132,6 +2176,8 @@ export async function buildRelease(
     // The emitted entity model (#1214) — metadata like envSpec/surfaces, not in any digest:
     // it describes what the migrations built, it does not build anything.
     ...(model ? { model } : {}),
+    // #3539: the three artifacts as text, which a listed promote is ranked by (K-65).
+    artifacts: readReleaseArtifacts(opts.dir),
     ...(concept !== undefined ? { concept } : {}),
     // #1321: the declared output surface travels with the version — `openapi.json`
     // is built inside the vertical and never sent, so the platform has no other way

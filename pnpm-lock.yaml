@@ -2053,6 +2053,9 @@ importers:
       '@substrat-run/kernel':
         specifier: workspace:^
         version: link:../kernel
+      '@substrat-run/model-view':
+        specifier: workspace:^
+        version: link:../model-view
     devDependencies:
       '@cloudflare/vitest-plugin':
         specifier: 'catalog:'
@@ -2108,6 +2111,9 @@ importers:
       '@substrat-run/kernel':
         specifier: workspace:^
         version: link:../kernel
+      '@substrat-run/model-view':
+        specifier: workspace:^
+        version: link:../model-view
       better-sqlite3:
         specifier: 'catalog:'
         version: 13.2.0

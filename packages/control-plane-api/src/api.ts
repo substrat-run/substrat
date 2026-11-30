@@ -12232,6 +12232,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         // hostname-binding picker, never behavior. Not part of any admission digest.
         ...(manifest.surfaces ? { surfaces: manifest.surfaces } : {}),
       });
+      // #3539 (K-65): the three artifacts a listed promote is ranked by are kept only for a vertical
+      // that is listed, the one whose promote is ranked, so a private app's versions — pushed per
+      // tenant, over time — do not grow the directory with them. A vertical listed later has a prod
+      // version without them, and its first promote after the listing is not ranked: the rule starts
+      // at the first version that recorded them (`releaseWithinMajorRefusal`).
+      const { artifacts, ...kept } = manifest;
+      const listed = artifacts ? (await verticalOf(c.var.admin, c.get('actor'), slug))?.listed === true : false;
+      const stored = listed ? manifest : kept;
       await c.var.admin.publishVersion(c.get('actor'), {
         id,
         verticalSlug: slug,
@@ -12244,7 +12252,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         // Retained for the serving upload (#286): the archive script keeps the module
         // bytes, this keeps their shape (entry, compat, doClasses, bindings).
         // #1902: with the sweeper decision the push made, which no later upload re-makes.
-        manifestJson: JSON.stringify({ ...manifest, platformSweeper: sweeper.supply, platformBroker: brokerSupply.supply }),
+        manifestJson: JSON.stringify({ ...stored, platformSweeper: sweeper.supply, platformBroker: brokerSupply.supply }),
       });
       return { wire };
     });
