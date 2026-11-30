@@ -11,9 +11,11 @@
  * `substrat push` and the hosts. A type names modules, roles and stores the vertical already
  * declares, by id. It adds no module, key or role of its own.
  *
- * This file is the declaration and its rules only. Which type a scope has and the modules a host runs
- * on it are the kernel's (`scope-types.ts` there); the `provision-child` intent that writes a parent
- * link is `platform-request.ts` (#2995). Store proofs (#2996) are not here.
+ * This file is the declaration, its rules, and (#2993 part 4) the checkpoints made per type: the
+ * permission diff by type, the types a migration runs on, and the promote rule that keeps a type
+ * some scope holds. Which type a scope has and the modules a host runs on it are the kernel's
+ * (`scope-types.ts` there); the `provision-child` intent that writes a parent link is
+ * `platform-request.ts` (#2995). Store proofs (#2996) are not here.
  */
 
 /**
@@ -259,4 +261,127 @@ export function scopeTypeOffences(surface: ScopeTypeSurface): string[] {
 /** The offences as the one error a load or a lint prints. */
 export function scopeTypeMessage(offences: readonly string[]): string {
   return `definePermissions: the declared scope types do not hold together (#2993):\n${offences.map((o) => `  - ${o}`).join('\n')}`;
+}
+
+/** A type as the registry carries it (#2993 part 4): every list present and sorted. */
+export interface RegistryScopeTypeLike {
+  readonly name: string;
+  readonly modules: readonly string[];
+  readonly roles: readonly string[];
+  readonly stores: readonly string[];
+  readonly children: readonly string[];
+  readonly accepts: readonly string[];
+}
+
+/**
+ * One scope type that changed between two versions (#2993 part 4): the permission diff, made per
+ * type. Each list is what the type gained or lost. A version with no declared types has none to
+ * diff, so going from none to some lists every type as new, and the reverse every type as gone.
+ */
+export interface ScopeTypeChange {
+  name: string;
+  isNew: boolean;
+  isGone: boolean;
+  addedModules: string[];
+  removedModules: string[];
+  addedRoles: string[];
+  removedRoles: string[];
+  addedStores: string[];
+  removedStores: string[];
+  addedChildren: string[];
+  removedChildren: string[];
+  addedAccepts: string[];
+  removedAccepts: string[];
+}
+
+const missingFrom = (from: readonly string[] | undefined, to: readonly string[] | undefined): string[] => {
+  const had = new Set(from ?? []);
+  return (to ?? []).filter((v) => !had.has(v));
+};
+
+/** Every declared type that moved going from `from` to `to`, by name. Both absent: `[]`. */
+export function scopeTypeChanges(
+  from: readonly RegistryScopeTypeLike[] | undefined,
+  to: readonly RegistryScopeTypeLike[] | undefined,
+): ScopeTypeChange[] {
+  const before = new Map((from ?? []).map((t) => [t.name, t]));
+  const after = new Map((to ?? []).map((t) => [t.name, t]));
+  const out: ScopeTypeChange[] = [];
+  for (const name of [...new Set([...before.keys(), ...after.keys()])].sort()) {
+    const b = before.get(name);
+    const a = after.get(name);
+    const change: ScopeTypeChange = {
+      name,
+      isNew: !b && !!a,
+      isGone: !!b && !a,
+      addedModules: missingFrom(b?.modules, a?.modules),
+      removedModules: missingFrom(a?.modules, b?.modules),
+      addedRoles: missingFrom(b?.roles, a?.roles),
+      removedRoles: missingFrom(a?.roles, b?.roles),
+      addedStores: missingFrom(b?.stores, a?.stores),
+      removedStores: missingFrom(a?.stores, b?.stores),
+      addedChildren: missingFrom(b?.children, a?.children),
+      removedChildren: missingFrom(a?.children, b?.children),
+      addedAccepts: missingFrom(b?.accepts, a?.accepts),
+      removedAccepts: missingFrom(a?.accepts, b?.accepts),
+    };
+    const moved = Object.entries(change).some(([k, v]) => k !== 'name' && (Array.isArray(v) ? v.length > 0 : v === true));
+    if (moved) out.push(change);
+  }
+  return out;
+}
+
+/** A type change as one sentence, for every reader of the diff to show as written. */
+export function scopeTypeNote(c: ScopeTypeChange): string {
+  const list = (vs: readonly string[]) => vs.join(', ');
+  if (c.isGone) return `scope type '${c.name}' is no longer declared`;
+  const parts = [
+    ...(c.addedModules.length ? [`runs ${list(c.addedModules)}`] : []),
+    ...(c.removedModules.length ? [`no longer runs ${list(c.removedModules)}`] : []),
+    ...(c.addedRoles.length ? [`holds role${c.addedRoles.length > 1 ? 's' : ''} ${list(c.addedRoles)}`] : []),
+    ...(c.removedRoles.length ? [`no longer holds ${list(c.removedRoles)}`] : []),
+    ...(c.addedStores.length ? [`has store${c.addedStores.length > 1 ? 's' : ''} ${list(c.addedStores)}`] : []),
+    ...(c.removedStores.length ? [`no longer has ${list(c.removedStores)}`] : []),
+    ...(c.addedChildren.length ? [`may hold ${list(c.addedChildren)} as children`] : []),
+    ...(c.removedChildren.length ? [`may no longer hold ${list(c.removedChildren)}`] : []),
+    ...(c.addedAccepts.length ? [`is reached ${list(c.addedAccepts)}`] : []),
+    ...(c.removedAccepts.length ? [`is no longer reached ${list(c.removedAccepts)}`] : []),
+  ];
+  return `${c.isNew ? 'new scope type' : 'scope type'} '${c.name}': ${parts.join('; ')}`;
+}
+
+/**
+ * The declared types whose scopes run `moduleId` (#2993 part 4): the migration diff, made per type.
+ * `undefined` when the version declares no types, where every scope runs every module.
+ */
+export function scopeTypesRunning(
+  types: readonly Pick<RegistryScopeTypeLike, 'name' | 'modules'>[] | undefined,
+  moduleId: string,
+): string[] | undefined {
+  if (types === undefined) return undefined;
+  return types.filter((t) => t.modules.includes(moduleId)).map((t) => t.name);
+}
+
+/**
+ * The promote check, made per type (#2993 part 4): of the types the vertical's scopes hold
+ * (`held`, from the directory), those `to` does not declare. A scope's type is fixed for its life,
+ * so a version that drops one would leave its scopes running nothing they were provisioned with.
+ * A version with no declared types has the one `home` type.
+ */
+export function scopeTypesDropped(
+  held: readonly string[],
+  to: readonly Pick<RegistryScopeTypeLike, 'name'>[] | undefined,
+): string[] {
+  const declared = new Set(to === undefined ? [HOME_SCOPE_TYPE] : to.map((t) => t.name));
+  return [...new Set(held)].filter((t) => !declared.has(t)).sort();
+}
+
+/** The refusal for a non-empty {@link scopeTypesDropped}. No acknowledgement passes it. */
+export function scopeTypesDroppedRefusal(vertical: string, dropped: readonly string[]): string {
+  const names = dropped.map((t) => `'${t}'`).join(', ');
+  return (
+    `this version of '${vertical}' does not declare scope type${dropped.length > 1 ? 's' : ''} ${names}, which ` +
+    `scopes of it hold. A scope's type is fixed when it is provisioned, so they would run none of their modules. ` +
+    'Keep the type declared while any scope holds it'
+  );
 }

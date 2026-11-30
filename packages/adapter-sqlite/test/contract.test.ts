@@ -57,6 +57,7 @@ import {
   scopePermissionAuditSuite,
   directoryAdminAuditTransactionSuite,
   listedReleaseContractSuite,
+  verticalScopeTypesContractSuite,
   switchRecordFaultSql,
   peerContractSuite,
   verticalResolutionContractSuite,
@@ -203,6 +204,7 @@ const directoryAuditFixture = async () => {
 
 directoryAdminAuditTransactionSuite('adapter-sqlite', directoryAuditFixture);
 listedReleaseContractSuite('adapter-sqlite', directoryAuditFixture);
+verticalScopeTypesContractSuite('adapter-sqlite', directoryAuditFixture);
 
 // #2005: a fork or a preview causes no outbound effects. Allow-all, like the scope-host
 // suite: what this pins is whether an effect RUNS, not who may ask for one.

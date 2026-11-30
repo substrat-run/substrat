@@ -28,6 +28,7 @@ import {
   connectorsOfManifestJson,
   exportsOfManifestJson,
   assertNoBindingShapeBreak,
+  assertScopeTypesKept,
   type ExportBreak,
   type ManifestImports,
   type ManifestConnectionLandings,
@@ -378,6 +379,7 @@ import {
   // #2993 part 3: the modules (and seats) a scope of each declared type has.
   HOME_SCOPE_TYPE,
   scopeTypePlanOf,
+  scopeTypePlanOfManifest,
   scopeTypeRuns,
   type ScopeTypePlan,
   ulid,
@@ -979,6 +981,8 @@ interface ControlPlaneStub {
   getScopeRecord(tenantId: string, scopeId: string): Promise<ScopeRow | undefined>;
   /** #2178: `PROVISIONED_VERSIONS_SQL` — the versions the scopes a promote or a serve moves last reconciled. */
   provisionedVersionsOf(vertical: string, serving: ServingPointer | null, ownerTenant: string | null): Promise<InstallsReconciled[]>;
+  /** #2993 part 4: the types other than `home` the vertical's unreaped scopes hold. */
+  scopeTypesHeldBy(vertical: string): Promise<string[]>;
   /** The getScope gate's refusal as data, null when access is allowed (#1718). */
   scopeAccessRefusal(
     tenantId: string,
@@ -5351,12 +5355,18 @@ export class CloudflareScopeHost implements ScopeHost {
     const record = resolveScopeRecord(input);
     // #2993: the type this provision gives the scope, by the kernel's rule, before anything is
     // written: an undeclared type, or one other than the type the directory records, is refused.
-    // A host with no declared types reads nothing for it, takes 'home' and refuses any other type
-    // (a module-less coordinator learns a vertical's types with its deploy manifest, #2993 part 4).
-    const typed = this.scopeTypePlan.declared;
+    // A host with no declared types reads nothing for it and takes 'home'. Part 4: a module-less
+    // coordinator asked for another type of a vertical's scope judges it by the types the
+    // vertical's deployed version declares (`verticalScopeTypePlan`); asked for none, or for
+    // 'home', it reads nothing, as before.
+    const own = this.scopeTypePlan;
+    const plan = !own.declared && input.scopeType !== undefined && input.scopeType !== HOME_SCOPE_TYPE && record.vertical
+      ? await this.verticalScopeTypePlan(record.vertical)
+      : own;
+    const typed = plan.declared;
     const recorded = typed ? await this.cp.getScopeRecord(input.tenantId, input.scopeId) : undefined;
     const scopeType = provisionedScopeType(
-      this.scopeTypePlan,
+      plan,
       input.scopeType,
       recorded === undefined ? undefined : (recorded.scope_type ?? null),
       input.scopeId,
@@ -5372,8 +5382,10 @@ export class CloudflareScopeHost implements ScopeHost {
       new Date().toISOString(),
     );
     // #2993 part 3: the scope's own object records its type before anything migrates it, so its
-    // first pass lays down only its type's tables. A host with no declared types asks nothing.
-    if (typed) unwrapReply(await this.scopeStub(input.scopeId).fixScopeTypeReply(scopeType, input.scopeId));
+    // first pass lays down only its type's tables. A host with no declared types asks nothing. A
+    // coordinator judging by a vertical's types (part 4) does not either: the vertical's own
+    // object is fixed by its `/internal/provision`, which the platform sends the type.
+    if (own.declared) unwrapReply(await this.scopeStub(input.scopeId).fixScopeTypeReply(scopeType, input.scopeId));
     // Instantiate the scope DO and trigger its lazy migration.
     await this.migrateAndRecord(input.scopeId);
     // Scope-local permissions: a freshly-provisioned scope evaluates from its own
@@ -5439,6 +5451,19 @@ export class CloudflareScopeHost implements ScopeHost {
       );
     }
     return created;
+  }
+
+  /**
+   * #2993 part 4: a vertical's scope types, as the version a new scope of it would run declares
+   * them: the version its serving script serves, else the one its `prod` channel names. Read from
+   * the stored manifest, unaudited, for the reason {@link versionImports} is. A vertical with no
+   * such version, or one that declares no types, has the one `home` type.
+   */
+  private async verticalScopeTypePlan(slug: string): Promise<ScopeTypePlan> {
+    const vertical = await this.cp.readVertical(slug);
+    const versionId = vertical?.serving_version_id ?? (await this.cp.readChannel(slug, 'prod'))?.version_id;
+    const version = versionId ? await this.cp.readVersion(versionId) : undefined;
+    return scopeTypePlanOfManifest(version?.manifest_json);
   }
 
   /** #2993 part 3: the peer declarations of the modules a scope of `scopeType` runs. */
@@ -9636,6 +9661,10 @@ export class CloudflareScopeHost implements ScopeHost {
           : null;
         if (breakingWithinMajor && owning?.listed) throw breakingWithinMajorRefusal(breakingWithinMajor);
 
+        // #2993 part 4: the incoming version declares every type the vertical's scopes hold. Ahead
+        // of the acknowledgements, because none of them passes it.
+        assertScopeTypesKept(verticalSlug, await this.cp.scopeTypesHeldBy(verticalSlug), incoming.manifest_json);
+
         // #2333: the acknowledgements answer the review they were given against, or none at all.
         const reviewed = async (v: VersionRow): Promise<ReviewedVersion> => ({
           id: v.id,
@@ -9910,6 +9939,8 @@ export class CloudflareScopeHost implements ScopeHost {
         if (r.serving_version_id && !supersede) {
           const incoming = await this.cp.readVersion(parsed.versionId);
           if (incoming) {
+            // #2993 part 4: and it declares every type their scopes hold.
+            assertScopeTypesKept(verticalSlug, await this.cp.scopeTypesHeldBy(verticalSlug), incoming.manifest_json);
             await this.assertNoStrandFrom(
               [r.serving_version_id],
               incoming.id,

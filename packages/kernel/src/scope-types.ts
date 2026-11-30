@@ -9,7 +9,7 @@
  * surface lists. A host given no `permissions`, or a surface declaring no types, has one `home`
  * type running every registered module, as every host does today.
  */
-import { HOME_SCOPE_TYPE, SCOPE_TYPE_NAME, substratError, type SubstratError } from '@substrat-run/contracts';
+import { HOME_SCOPE_TYPE, SCOPE_TYPE_NAME, scopeTypesOfManifestJson, substratError, type SubstratError } from '@substrat-run/contracts';
 
 export { HOME_SCOPE_TYPE };
 
@@ -106,6 +106,25 @@ export function scopeTypePlanOf(permissions: ScopeTypeSource | undefined): Scope
     }
   }
   return { declared: true, types, roles, typedRoles, children, accepts };
+}
+
+/**
+ * #2993 part 4: the plan of a vertical as its STORED deploy manifest declares it, for a module-less
+ * coordinator, which registers none of the vertical's modules and so has no `permissions` of its
+ * own for it. The types name the modules they run, so those are the modules listed. A manifest that
+ * declares no types, or none this reads, is the one implicit `home` type: such a coordinator then
+ * refuses every other type, as it did before the manifest carried them.
+ */
+export function scopeTypePlanOfManifest(manifestJson: string | null | undefined): ScopeTypePlan {
+  const declared = scopeTypesOfManifestJson(manifestJson);
+  if (declared === undefined) return { declared: false };
+  const modules = [...new Set(declared.flatMap((t) => t.modules))].map((id) => ({ manifest: { id } }));
+  try {
+    return scopeTypePlanOf({ modules, scopeTypes: declared });
+  } catch {
+    // A push refuses such a declaration (`pushedScopeTypeProblems`); one stored anyway is read as none.
+    return { declared: false };
+  }
 }
 
 /** Whether a scope of `type` runs `moduleId`. On a host with no declared types, every module runs. */

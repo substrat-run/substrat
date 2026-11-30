@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Button, Checkbox, Dialog, Dropdown, IconButton, Input, Select, Switch, Table, Tabs, Textarea, type TableColumn } from '@substrat-run/ui/wa';
 import { ApiError as TeamApiError } from '../lib/api.generated';
 import { api, teamApi, isApiError, type FieldCoverageView, type AppRow, type AppDeployments, type AppEvent, type AppAuthChoice, type AppAuthView, type AppHostnameRow, type AppHostnamesView, type DeclaredSurface, type AppModelView, type AppPermissionsView, type AppScope, type AssetEntry, type DeployAssets, type Deployment, type DeploymentVersion, type DumpTable, type DumpStore, type MigrationBookmark, type AppReleaseNotice, type PermissionRegistry, type PermissionRegistryEntry, type ScopeTable, type ScopeTablePage, type ScopeQueryResult, type AppEnvView, type SnapshotRow, type VerticalPreview, type OwnerSeatView, type OwnerClaimLinkView, type EmittedLifecycle, type AppMembersView, type MemberInviteView, type AuditedAnswerView } from '../lib/api';
-import { delegationNote, diffRegistries, grantShapeHolderNotes, hasRegistryChange, RESERVED_KEY_MARK, reservationNote, roleHolderNote } from '../lib/registry-diff';
+import { delegationNote, diffRegistries, grantShapeHolderNotes, hasRegistryChange, RESERVED_KEY_MARK, reservationNote, roleHolderNote, scopeTypeNote } from '../lib/registry-diff';
 import { timelineTargets, type TimelineTarget } from '../lib/history';
 import { readOwnerSeat } from '../lib/owner-seat';
 import { signInSetupFromViews } from '../lib/sign-in-setup';
@@ -1604,6 +1604,16 @@ export function AppPermissions({ teamId, app }: { teamId: string; app: AppRow })
                 <Pill kind="warning">acting for a person</Pill>
                 <MonoTag>{dc.actor}</MonoTag>
                 <span style={{ color: 'var(--text-secondary)' }}>{delegationNote(dc)}</span>
+              </div>
+            ))}
+            {/* #2993 part 4: the declared scope types, one row per type that moved. */}
+            {diff!.scopeTypeChanges.map((tc) => (
+              <div key={tc.name} style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <Pill kind={tc.isGone || tc.removedModules.length > 0 ? 'danger' : 'warning'}>
+                  {tc.isNew ? 'new scope type' : tc.isGone ? 'scope type removed' : 'scope type changed'}
+                </Pill>
+                <MonoTag>{tc.name}</MonoTag>
+                <span style={{ color: 'var(--text-secondary)' }}>{scopeTypeNote(tc)}</span>
               </div>
             ))}
           </div>

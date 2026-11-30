@@ -44,7 +44,7 @@ import {
 // The manifest schema itself lives in @substrat-run/contracts (deploy.ts there) so the
 // CLI validates the exact shape this server parses — re-exported here so hosts keep
 // importing it from the transport package.
-export { deployManifest, delegationsOf, pushedConnectorProblems, pushedDelegationProblems, pushedLandingProblems, pushedModuleRegistryProblems, pushedOwnerGrantProblems, pushedPermissionRegistry, storedDeployManifest } from '@substrat-run/contracts';
+export { deployManifest, delegationsOf, pushedConnectorProblems, pushedDelegationProblems, pushedLandingProblems, pushedModuleRegistryProblems, pushedOwnerGrantProblems, pushedPermissionRegistry, pushedScopeTypeProblems, storedDeployManifest } from '@substrat-run/contracts';
 export type { DeclaredBinding, DeployManifest } from '@substrat-run/contracts';
 
 /**

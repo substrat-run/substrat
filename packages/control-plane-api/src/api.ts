@@ -326,6 +326,7 @@ import {
   storedDeployManifest,
   pushedOwnerGrantProblems,
   pushedConnectorProblems,
+  pushedScopeTypeProblems,
   pushedModuleRegistryProblems,
   pushedLandingProblems,
   pushedDelegationProblems,
@@ -10903,6 +10904,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       if (ownerGrants.length > 0) return refuseManifest({ path: ['ownerGrants'], message: ownerGrants.join('; ') });
       const connectorProblems = pushedConnectorProblems(checked.data);
       if (connectorProblems.length > 0) return refuseManifest({ path: ['connectors'], message: connectorProblems.join('; ') });
+      // #2993 part 4: the declared scope types hold together, and each type's stores are declared ones.
+      const scopeTypeProblems = pushedScopeTypeProblems(checked.data);
+      if (scopeTypeProblems.length > 0) return refuseManifest({ path: ['registry', 'scopeTypes'], message: scopeTypeProblems.join('; ') });
       scopeStores = checked.data.scopeStores;
     }
     // #2210: publishing records the version's store bindings for the whole vertical's lifecycle
@@ -12425,6 +12429,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // vertical-connectors.md §7.1: a connector's standing grant is a declared, person-held key.
     const connectorProblems = pushedConnectorProblems(manifest);
     if (connectorProblems.length > 0) return refuse(c, 'validation_failed', `manifest connectors: ${connectorProblems.join('; ')}`);
+    // #2993 part 4: the declared scope types hold together, and each type's stores are declared ones.
+    const scopeTypeProblems = pushedScopeTypeProblems(manifest);
+    if (scopeTypeProblems.length > 0) return refuse(c, 'validation_failed', `manifest registry.scopeTypes: ${scopeTypeProblems.join('; ')}`);
 
     // §4 sandbox contract, before anything reaches the namespace.
     assertSandboxContract(manifest, options.storeDrivers);

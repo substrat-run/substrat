@@ -57,6 +57,7 @@ import {
   scopePermissionAuditSuite,
   directoryAdminAuditTransactionSuite,
   listedReleaseContractSuite,
+  verticalScopeTypesContractSuite,
   scopeHostContractSuite,
 } from '@substrat-run/contract-tests';
 import { CloudflareScopeHost, type ConnectorDelegation } from './test-host.js';
@@ -192,6 +193,7 @@ const directoryAuditFixture = async () => {
 
 directoryAdminAuditTransactionSuite('adapter-cloudflare', directoryAuditFixture);
 listedReleaseContractSuite('adapter-cloudflare', directoryAuditFixture);
+verticalScopeTypesContractSuite('adapter-cloudflare', directoryAuditFixture);
 
 describe('#2479: directory audit across a coordinator/DO version skew', () => {
   it('refuses an old DO that ignores a trailing audit argument before changing directory state', async () => {

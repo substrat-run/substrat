@@ -308,6 +308,20 @@ describe('the diff formatters', () => {
     expect(leftOut[2]).toMatch(/declares moves or discards, left out/);
   });
 
+  it('names the scope types a migration and a permission change are made for (#2993 part 4), and nothing without types', () => {
+    const types = [
+      { name: 'home', modules: ['clinic'], roles: [], stores: [], children: ['record'], accepts: ['direct'] },
+      { name: 'record', modules: ['desk'], roles: [], stores: [], children: [], accepts: ['parent'] },
+    ];
+    expect(formatMigrationDiff(diff(), false, types)[0]).toBe('+ desk 0002-priority  (scope type: record)');
+    expect(formatMigrationDiff(diff(), false)[0]).toBe('+ desk 0002-priority');
+    const typed = { ...reg(), scopeTypes: types } as unknown as PermissionRegistry;
+    expect(formatRegistryDiff(reg(), typed, true)).toEqual([
+      "+ new scope type 'home': runs clinic; may hold record as children; is reached direct",
+      "+ new scope type 'record': runs desk; is reached parent",
+    ]);
+  });
+
   it('formatMigrationDiff: no pusher string reaches the terminal raw — reason, target, id and SQL alike (#2322 r1)', () => {
     const c = (...p: number[]) => String.fromCodePoint(...p);
     // ESC, CR, BEL, DEL, CSI (C1), a bidi override, a zero-width space and a line separator.

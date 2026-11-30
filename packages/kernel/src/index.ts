@@ -320,6 +320,7 @@ export {
   provisionedScopeType,
   SCOPE_TYPE_META_KEY,
   scopeTypePlanOf,
+  scopeTypePlanOfManifest,
   scopeTypeRoleRefusal,
   scopeTypeRuns,
 } from './scope-types.js';

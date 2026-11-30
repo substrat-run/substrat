@@ -9,7 +9,7 @@ import type {
   VerticalChannel,
   VerticalVersion,
 } from '@substrat-run/contracts';
-import { clipReviewText, delegationNote, discardTally, grantShapeHolderNotes, promoteReviewReasonIn, RESERVED_KEY_MARK, reservationNote, reviewLine, reviewSql, roleHolderNote, type MigrationEntry } from '@substrat-run/contracts';
+import { clipReviewText, delegationNote, discardTally, scopeTypeNote, grantShapeHolderNotes, promoteReviewReasonIn, RESERVED_KEY_MARK, reservationNote, reviewLine, reviewSql, roleHolderNote, type MigrationEntry } from '@substrat-run/contracts';
 import {
   Badge,
   Button,
@@ -1424,6 +1424,8 @@ export function PermissionDiffView({ review }: { review: PermissionReview }) {
       ...grantShapeHolderNotes(g).map((n) => `  ${n}`),
     ]),
     ...diff.delegationChanges.map((c) => `! ${delegationNote(c)}`),
+    // #2993 part 4: the declared scope types, one line per type that moved.
+    ...diff.scopeTypeChanges.map((t) => `${t.isGone ? '−' : t.isNew ? '+' : '~'} ${scopeTypeNote(t)}`),
     ...unitemised.map((f) => `~ ${f} (not itemised)`),
   ];
   return (
