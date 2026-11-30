@@ -36,12 +36,13 @@
  * (so one unreachable object never holds back the others), and the alarm retries after
  * `MIRROR_RETRY_MS`. Only what an object confirmed is deleted from the outbox.
  *
- * **3c's backfill beside it** (not built here). A backfill page is read the same way: in one
- * transaction, take a new version (`takeMirrorVersion`) and read the rows, then send them through the
- * same `applyMirror`. A row written after the page was read has a larger version and wins; one
- * written before it is in the page already. A key deleted after the page was read left a tombstone
- * with a larger version, so the page cannot bring it back. The backfill and the dual-write therefore
- * need no coordination and no cursor shared between them.
+ * **3c's backfill beside it** (`directory-mirror-backfill.ts`, behind `DIRECTORY_BACKFILL`). A backfill
+ * page is read the same way: in one transaction, the rows and a new version (`takeMirrorVersion`),
+ * then sent through the same `applyMirror`. A row written after the page was read has a larger version
+ * and wins; one written before it is in the page already. A key deleted after the page was read left a
+ * tombstone with a larger version, so the page cannot bring it back. The backfill and the dual-write
+ * therefore need no coordination and no cursor shared between them. It drives itself from this
+ * mirror's kick (`attachBackfill`), one pass after the outbox, and from the directory's alarm.
  *
  * **3d's comparison** reads, per tenant, every directory row whose `mirrorTargetsSql` names that
  * tenant's object (the same SQL the triggers and the flush use, so the three cannot disagree about
@@ -69,22 +70,49 @@ export const MIRROR_FLUSH_MAX_ROWS = 1_000;
 // Each yields an owner (`registry`, `tenant:<id>`, as the crossing ledger names them) or NULL.
 // ---------------------------------------------------------------------------
 
-type TargetSql = (ref: string) => string;
+/**
+ * One target: its owner expression over a row named `ref`, and, per kind of owner it can name, an
+ * INDEXED filter for the rows it names for one such owner (3c's backfill reads a tenant's rows with
+ * it; `? IN (targets)` is ANDed beside it, so the filter narrows the read and never decides it).
+ * A tenant filter binds the tenant id `binds` times.
+ */
+interface TargetSql {
+  (ref: string): string;
+  rows: { registry?: RowsFilter; tenant?: RowsFilter };
+}
+type RowsFilter = (ref: string) => { sql: string; binds: number };
+const target = (sql: (ref: string) => string, rows: TargetSql['rows']): TargetSql => Object.assign(sql, { rows });
 
-const REGISTRY: TargetSql = () => `'${REGISTRY_OWNER}'`;
 const tenantPrefix = tenantOwnerOf('');
-const TENANT: TargetSql = (ref) => `'${tenantPrefix}' || ${ref}."tenant_id"`;
+const byTenantId: RowsFilter = (ref) => ({ sql: `${ref}."tenant_id" = ?`, binds: 1 });
+const REGISTRY = target(() => `'${REGISTRY_OWNER}'`, { registry: () => ({ sql: '1', binds: 0 }) });
+const TENANT = target((ref) => `'${tenantPrefix}' || ${ref}."tenant_id"`, { tenant: byTenantId });
 /** rfc §3: "written in the object that changes (D or G)": a tenant's row in D, a platform row in G. */
-const TENANT_OR_REGISTRY: TargetSql = (ref) => `CASE WHEN ${ref}."tenant_id" IS NULL THEN '${REGISTRY_OWNER}' ELSE '${tenantPrefix}' || ${ref}."tenant_id" END`;
-const VIA_CONNECTION: TargetSql = (ref) =>
-  `'${tenantPrefix}' || (SELECT c.tenant_id FROM _substrat_connections c WHERE c.id = ${ref}."connection_id")`;
-const viaScope = (column: string): TargetSql => (ref) =>
-  `'${tenantPrefix}' || (SELECT s.tenant_id FROM scopes s WHERE s.scope_id = ${ref}."${column}")`;
+const TENANT_OR_REGISTRY = target(
+  (ref) => `CASE WHEN ${ref}."tenant_id" IS NULL THEN '${REGISTRY_OWNER}' ELSE '${tenantPrefix}' || ${ref}."tenant_id" END`,
+  { registry: (ref) => ({ sql: `${ref}."tenant_id" IS NULL`, binds: 0 }), tenant: byTenantId },
+);
+const VIA_CONNECTION = target(
+  (ref) => `'${tenantPrefix}' || (SELECT c.tenant_id FROM _substrat_connections c WHERE c.id = ${ref}."connection_id")`,
+  { tenant: (ref) => ({ sql: `${ref}."connection_id" IN (SELECT c.id FROM _substrat_connections c WHERE c.tenant_id = ?)`, binds: 1 }) },
+);
+const viaScope = (column: string): TargetSql =>
+  target((ref) => `'${tenantPrefix}' || (SELECT s.tenant_id FROM scopes s WHERE s.scope_id = ${ref}."${column}")`, {
+    tenant: (ref) => ({ sql: `${ref}."${column}" IN (SELECT s.scope_id FROM scopes s WHERE s.tenant_id = ?)`, binds: 1 }),
+  });
 /** `tenant:<id>` is its tenant's; `scope:<id>` its scope's tenant's; `directory:epoch` is the store's own. */
-const LIFECYCLE_SUBJECT: TargetSql = (ref) =>
-  `CASE WHEN ${ref}."subject" GLOB 'tenant:*' THEN ${ref}."subject"
+const LIFECYCLE_SUBJECT = target(
+  (ref) =>
+    `CASE WHEN ${ref}."subject" GLOB 'tenant:*' THEN ${ref}."subject"
         WHEN ${ref}."subject" GLOB 'scope:*' THEN '${tenantPrefix}' || (SELECT s.tenant_id FROM scopes s WHERE s.scope_id = substr(${ref}."subject", 7))
-   END`;
+   END`,
+  {
+    tenant: (ref) => ({
+      sql: `(${ref}."subject" = '${tenantPrefix}' || ? OR ${ref}."subject" IN (SELECT 'scope:' || s.scope_id FROM scopes s WHERE s.tenant_id = ?))`,
+      binds: 2,
+    }),
+  },
+);
 
 export interface MirrorRoute {
   targets: readonly TargetSql[];
@@ -147,6 +175,19 @@ export function mirrorTargetsSql(table: string, ref: string): string[] {
   return route.targets.map((t) => t(ref));
 }
 
+/**
+ * 3c: the indexed filter for the rows of `table` one owner of `kind` takes, OR-ed over the table's
+ * targets, or null when no target of the table names that kind of owner (the table is not filled
+ * there). A tenant filter binds the tenant id `binds` times; a registry filter binds nothing.
+ */
+export function mirrorOwnerRowsSql(table: string, ref: string, kind: DirectoryObjectKind): { sql: string; binds: number } | null {
+  const route = mirrorRouteOf(table);
+  if (!route) throw new Error(`directory mirror: ${table} is not mirrored`);
+  const filters = route.targets.map((t) => t.rows[kind]?.(ref)).filter((f): f is { sql: string; binds: number } => f !== undefined);
+  if (filters.length === 0) return null;
+  return { sql: filters.map((f) => `(${f.sql})`).join(' OR '), binds: filters.reduce((n, f) => n + f.binds, 0) };
+}
+
 /** The object kind an owner names. */
 export const objectKindOfOwner = (owner: string): DirectoryObjectKind => (owner === REGISTRY_OWNER ? 'registry' : 'tenant');
 
@@ -172,7 +213,9 @@ export function parseDirectoryMirror(value: unknown): string[] {
 const OUTBOX = 'directory_mirror_outbox';
 const STATE = 'directory_mirror_state';
 const TABLES = 'directory_mirror_tables';
-const CLAIMS_DUE = 'directory_mirror_claims_due';
+/** Owners whose registry claim work is not drained yet; 3c's backfill records into it as the flush does. */
+export const MIRROR_CLAIMS_DUE_TABLE = 'directory_mirror_claims_due';
+const CLAIMS_DUE = MIRROR_CLAIMS_DUE_TABLE;
 
 const SOURCE_DDL = [
   // Append-only: `id` is the rowid, so no trigger insert can meet a constraint. No index: the flush
@@ -189,7 +232,7 @@ const SOURCE_DDL = [
   `CREATE TABLE IF NOT EXISTS ${CLAIMS_DUE} (owner TEXT PRIMARY KEY, since TEXT NOT NULL)`,
 ];
 
-const quoteIdent = (name: string): string => `"${name.replaceAll('"', '""')}"`;
+export const quoteIdent = (name: string): string => `"${name.replaceAll('"', '""')}"`;
 const triggerName = (verb: 'i' | 'u' | 'd', table: string): string => `dmirror_${verb}_${table}`;
 
 /** A table's key: its declared primary key, in order, or its rowid when it declares none. */
@@ -200,13 +243,34 @@ export function mirrorKeyColumns(sql: SqlStorage, table: string): string[] {
   return pk.length > 0 ? pk : ['rowid'];
 }
 
-const keySql = (keys: readonly string[], ref: string): string =>
+/** A row's key as the triggers spell it (`row_key`): the change key every side compares. */
+export const mirrorKeySql = (keys: readonly string[], ref: string): string =>
   `json_array(${keys.map((k) => (k === 'rowid' ? `${ref}.rowid` : `${ref}.${quoteIdent(k)}`)).join(', ')})`;
+
+/**
+ * A row as a capture read returns it (`SELECT t.*, [t.rowid AS "__mirror_rowid",] <targets> AS
+ * "__mirror_t<i>"`, and 3c's `"__mirror_key"`): the row an object applies, and the owners its targets
+ * name. One decoder for the flush and the backfill, so the two cannot disagree about a row's shape.
+ */
+export function decodeMirrorRow(table: string, found: Record<string, unknown>): { row: Record<string, MirrorValue>; owners: Set<string> } {
+  const row: Record<string, MirrorValue> = {};
+  const owners = new Set<string>();
+  for (const [column, value] of Object.entries(found)) {
+    if (column.startsWith('__mirror_t')) {
+      if (typeof value === 'string') owners.add(value);
+      continue;
+    }
+    if (column === '__mirror_key') continue;
+    if (value instanceof ArrayBuffer) throw new Error(`directory mirror: ${table}.${column} holds a BLOB, which the mirror does not carry`);
+    row[column === '__mirror_rowid' ? 'rowid' : column] = value as MirrorValue;
+  }
+  return { row, owners };
+}
 
 /** The triggers one table needs, spelled as `sqlite_master` keeps them (compared text for text). */
 export function directoryMirrorTriggerSql(sql: SqlStorage, table: string): { name: string; sql: string }[] {
   const keys = mirrorKeyColumns(sql, table);
-  const rows = (ref: string) => mirrorTargetsSql(table, ref).map((target) => `SELECT ${keySql(keys, ref)} AS k, ${target} AS x`);
+  const rows = (ref: string) => mirrorTargetsSql(table, ref).map((target) => `SELECT ${mirrorKeySql(keys, ref)} AS k, ${target} AS x`);
   // UNION, not UNION ALL: an update that changes neither key nor target appends one row, not two.
   const append = (refs: string[]) =>
     `INSERT INTO ${OUTBOX} (tbl, row_key, target) SELECT '${table}', k, x FROM (${refs.flatMap(rows).join(' UNION ')}) WHERE x IS NOT NULL;`;
@@ -347,6 +411,31 @@ const emptyFlush = (): MirrorFlush => ({
   rowsWrittenDirectory: 0, rowsWrittenObjects: 0, deferred: false, failed: [],
 });
 
+/** One pass of 3c's backfill (`directory-mirror-backfill.ts`), as the mirror drives it. */
+export interface MirrorBackfillPass {
+  /** Pages sent and acknowledged, and the rows they carried. */
+  pages: number;
+  rows: number;
+  /** Owners this pass finished filling, and owners whose page an object refused (retried later). */
+  filled: number;
+  failed: number;
+  /** A page recorded registry claim work, which the flush after the pass drains. */
+  claims: boolean;
+  /** Work is left: the next pass is due at `nextAt`. */
+  more: boolean;
+  nextAt: number | null;
+  /** Stopped because a directory method was running; that method's return starts the next pass. */
+  deferred: boolean;
+  rowsWrittenDirectory: number;
+  rowsWrittenObjects: number;
+}
+
+/** What the mirror needs of 3c's backfill: whether a pass is wanted, and one pass. */
+export interface MirrorBackfillRunner {
+  wanted(): boolean;
+  pass(): Promise<MirrorBackfillPass>;
+}
+
 export interface DirectoryMirrorOptions {
   sql: SqlStorage;
   /** The mirrored tables (`parseDirectoryMirror`), non-empty. */
@@ -364,14 +453,30 @@ export interface DirectoryMirrorOptions {
 export class DirectoryMirror {
   private readonly sql: SqlStorage;
   private readonly keys = new Map<string, string[]>();
-  private flushing: Promise<MirrorFlush> | null = null;
+  private flushing: Promise<unknown> | null = null;
   private again = false;
   private retryAfter = 0;
   /** The last flush's account, for status and tests. */
   last: MirrorFlush | null = null;
 
-  constructor(private readonly options: DirectoryMirrorOptions) {
+  /** 3c (`directory-mirror-backfill.ts`): attached where `DIRECTORY_BACKFILL` is on. */
+  private backfill: MirrorBackfillRunner | null = null;
+  /** A backfill pass is due: set on attach, by the alarm (`retry`), and after a deferred pass. */
+  private backfillDue = false;
+
+  constructor(readonly options: DirectoryMirrorOptions) {
     this.sql = options.sql;
+  }
+
+  /** 3c: drive this backfill from the mirror's own kick, one pass at a time, after the outbox. */
+  attachBackfill(backfill: MirrorBackfillRunner): void {
+    this.backfill = backfill;
+    this.backfillDue = backfill.wanted();
+  }
+
+  /** The backfill wants a pass now (the caller arms the alarm so it gets one). */
+  backfillWanted(): boolean {
+    return this.backfill !== null && this.backfill.wanted();
   }
 
   private now(): number {
@@ -460,17 +565,7 @@ export class DirectoryMirror {
       | Record<string, unknown>
       | undefined;
     if (!found) return { row: null, owners: new Set() };
-    const row: Record<string, MirrorValue> = {};
-    const owners = new Set<string>();
-    for (const [column, value] of Object.entries(found)) {
-      if (column.startsWith('__mirror_t')) {
-        if (typeof value === 'string') owners.add(value);
-        continue;
-      }
-      if (value instanceof ArrayBuffer) throw new Error(`directory mirror: ${table}.${column} holds a BLOB, which the mirror does not carry`);
-      row[column === '__mirror_rowid' ? 'rowid' : column] = value as MirrorValue;
-    }
-    return { row, owners };
+    return decodeMirrorRow(table, found);
   }
 
   /** One batch, read in one transaction: the version, then each key's current row. */
@@ -628,12 +723,18 @@ export class DirectoryMirror {
       this.again = true;
       return;
     }
-    if (!this.pending()) return;
+    const backfill = this.backfill !== null && this.backfillDue;
+    if (!backfill && !this.pending()) return;
     void this.own(async () => {
       let result: MirrorFlush;
       do {
         this.again = false;
         result = await this.flush();
+        // 3c: one backfill pass after the outbox, never instead of it, and only while quiet.
+        if (!result.deferred && this.backfill && this.backfillDue) {
+          this.backfillDue = false;
+          await this.backfillPass(this.backfill);
+        }
       } while (!result.deferred && (this.again || result.read >= MIRROR_FLUSH_MAX_ROWS));
       return result;
     }).catch(async (err) => {
@@ -643,10 +744,41 @@ export class DirectoryMirror {
     });
   }
 
-  /** The alarm's half: lift the backoff and flush. */
+  /**
+   * One backfill pass, then the flush that drains the claim work its pages recorded, then the alarm
+   * for the next pass while work is left. A pass that a running method deferred is due again on that
+   * method's return.
+   */
+  private async backfillPass(backfill: MirrorBackfillRunner): Promise<MirrorBackfillPass> {
+    const pass = await backfill.pass();
+    if (pass.deferred) this.backfillDue = true;
+    if (pass.claims) await this.flush();
+    if (pass.more && !pass.deferred) await this.options.armRetry(pass.nextAt ?? this.now());
+    return pass;
+  }
+
+  /** The alarm's half: lift the backoff, mark a backfill pass due, and flush. */
   retry(): void {
     this.retryAfter = 0;
+    if (this.backfill?.wanted()) this.backfillDue = true;
     this.kick();
+  }
+
+  /**
+   * Run backfill passes until none is wanted, or one makes no progress (an owner waiting out its
+   * retry, a running method): for a caller, and a test, that must see the fill land.
+   */
+  async settleBackfill(maxPasses = 10_000): Promise<MirrorBackfillPass[]> {
+    const passes: MirrorBackfillPass[] = [];
+    const backfill = this.backfill;
+    if (!backfill) return passes;
+    this.retryAfter = 0;
+    for (let i = 0; i < maxPasses && backfill.wanted(); i++) {
+      const pass = await this.own(() => this.backfillPass(backfill));
+      passes.push(pass);
+      if (pass.deferred || (pass.pages === 0 && pass.filled === 0 && pass.failed === 0)) break;
+    }
+    return passes;
   }
 
   /** Wait until the outbox is drained, or a flush fails (for a caller, and a test, that must see it land). */
@@ -660,7 +792,7 @@ export class DirectoryMirror {
     return last;
   }
 
-  private async own(flush: () => Promise<MirrorFlush>): Promise<MirrorFlush> {
+  private async own<T>(flush: () => Promise<T>): Promise<T> {
     while (this.flushing) await this.flushing.catch(() => undefined);
     const run = flush();
     this.flushing = run;

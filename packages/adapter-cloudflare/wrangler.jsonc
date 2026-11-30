@@ -138,7 +138,9 @@
       { "name": "TENANT_DIRECTORY", "class_name": "TenantDirectoryDO" },
       { "name": "ROUTES_CONTROL_PLANE", "class_name": "RoutesControlPlaneDO" },
       // K-68 step 3b: the directory with the dual-write on — directory-mirror.test.ts.
-      { "name": "MIRROR_CONTROL_PLANE", "class_name": "MirrorControlPlaneDO" }
+      { "name": "MIRROR_CONTROL_PLANE", "class_name": "MirrorControlPlaneDO" },
+      // K-68 step 3c: the directory with the dual-write and its backfill on — directory-backfill.test.ts.
+      { "name": "BACKFILL_CONTROL_PLANE", "class_name": "BackfillControlPlaneDO" }
     ]
   },
   "migrations": [
@@ -286,6 +288,10 @@
       "new_sqlite_classes": [
         "RelaySenderScopeDO", "RelayReceiverScopeDO", "RelayControlPlaneDO", "RealRelaySenderBrokerDO", "RealRelayReceiverBrokerDO"
       ]
+    },
+    {
+      "tag": "v36",
+      "new_sqlite_classes": ["BackfillControlPlaneDO"]
     }
   ],
   // #3395: the routing read model's namespace, seen by RoutesControlPlaneDO alone (as `ROUTES`).

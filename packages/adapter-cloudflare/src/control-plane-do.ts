@@ -297,6 +297,8 @@ import { readPeerCallTarget, type PeerCallTargetRow } from './peer-call-target.j
 // K-68 step 3b: the directory's dual-write to the registry and the tenant objects (off by default).
 import { DIRECTORY_MIRROR_TABLE_GLOB, directoryMirrorFor, isDirectoryMirrorTable, type DirectoryMirror, type MirrorFlush, type MirrorStatus } from './directory-mirror.js';
 import { durableMirrorSender } from './directory-objects.js';
+import { directoryBackfillFor, type BackfillLimits, type BackfillOwner, type BackfillStatus, type DirectoryBackfill } from './directory-mirror-backfill.js';
+import type { MirrorBackfillPass } from './directory-mirror.js';
 import type {
   AdminLogEntry,
   OnBehalfOf,
@@ -1928,7 +1930,16 @@ export class ControlPlaneDO extends DurableObject {
         if (current === null || current > at) await ctx.storage.setAlarm(at);
       },
     });
-    this.backfillArmed = ctx.blockConcurrencyWhile(() => this.armVersionMigrationsBackfill());
+    this.directoryBackfill = directoryBackfillFor(env, this.directoryMirror, this.directoryBackfillLimits());
+    this.backfillArmed = ctx.blockConcurrencyWhile(async () => {
+      await this.armVersionMigrationsBackfill();
+      // K-68 step 3c: the backfill's passes ride the alarm (directory-mirror-backfill.ts).
+      if (this.directoryMirror?.backfillWanted()) {
+        const current = await ctx.storage.getAlarm();
+        const at = Date.now() + 1_000;
+        if (current === null || current > at) await ctx.storage.setAlarm(at);
+      }
+    });
   }
 
   // -- K-68 step 3b: the dual-write to the split's objects (directory-mirror.ts) -----
@@ -1948,6 +1959,27 @@ export class ControlPlaneDO extends DurableObject {
 
   directoryMirrorStatus(): MirrorStatus | { enabled: false } {
     return this.directoryMirror ? this.directoryMirror.status() : { enabled: false };
+  }
+
+  // -- K-68 step 3c: the backfill into the split's objects (directory-mirror-backfill.ts) -----
+
+  /** Set where `DIRECTORY_BACKFILL` is on beside the mirror; null otherwise. */
+  private readonly directoryBackfill: DirectoryBackfill | null;
+
+  /** The backfill's page and pass budget: the production defaults, smaller in a test directory. */
+  protected directoryBackfillLimits(): Partial<BackfillLimits> | undefined {
+    return undefined;
+  }
+
+  /** Run backfill passes now until none is wanted or one makes no progress (staff, and tests). */
+  async settleDirectoryBackfill(maxPasses?: number): Promise<MirrorBackfillPass[] | null> {
+    return this.directoryMirror && this.directoryBackfill ? this.directoryMirror.settleBackfill(maxPasses) : null;
+  }
+
+  /** Where the backfill stands, and a page of owners (per tenant: filled or not) after `after`. */
+  directoryBackfillStatus(query: { after?: string; limit?: number } = {}): (BackfillStatus & { owners: BackfillOwner[] }) | { enabled: false } {
+    if (!this.directoryBackfill) return { enabled: false };
+    return { ...this.directoryBackfill.status(), owners: this.directoryBackfill.owners(query) };
   }
 
   // -- the routing read model (#3395) -------------------------------------------
@@ -8151,6 +8183,8 @@ const ROUTE_KICK_EXEMPT = new Set([
   'armRouteReadModelRetry', 'retryRouteReadModel',
   // K-68 step 3b: the dual-write's flush is kicked by the same return, and drives itself.
   'kickDirectoryMirror', 'settleDirectoryMirror',
+  // K-68 step 3c: the backfill runs inside the mirror's flush, and must see the directory quiet.
+  'settleDirectoryBackfill', 'directoryBackfillStatus', 'directoryBackfillLimits',
 ]);
 for (const name of Object.getOwnPropertyNames(ControlPlaneDO.prototype)) {
   if (ROUTE_KICK_EXEMPT.has(name)) continue;

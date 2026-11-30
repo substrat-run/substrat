@@ -1,0 +1,584 @@
+/**
+ * Step 3c of the directory split (K-68, directory split; rfc/tenant-scale.md §12): BACKFILL. The rows
+ * the directory held before its dual-write (step 3b, `directory-mirror.ts`) was switched on reached no
+ * object. This copies them, owner by owner (the registry, then each tenant in id order), into the
+ * object each row is placed in, and records per owner that it is filled.
+ *
+ * **Off by default, and only beside the mirror.** `DIRECTORY_BACKFILL` unset (or `off`) attaches
+ * nothing. `all` fills every table the mirror copies; a comma list fills those tables only. It does
+ * nothing while `DIRECTORY_MIRROR` is off: a row written then would reach no object, so the copy would
+ * be stale the moment it landed. Switching it off stops the work after the page in flight. What it
+ * leaves is its own bookkeeping, which nothing reads and nothing waits on: a half-filled owner is an
+ * owner the next run starts again.
+ *
+ * **The same apply path as the dual-write.** A page is read like a flush batch: in one synchronous
+ * transaction, the rows (the capture's own `SELECT t.*`, decoded by the same `decodeMirrorRow`) and a
+ * new mirror version (`takeMirrorVersion`). It is sent through the same `applyMirror`, which applies a
+ * key only at a version above the one it holds and keeps a tombstone for a delete. So:
+ * - a row written after the page was read is sent by the flush with a larger version, and wins;
+ * - a row written before it is in the page already, as it stood;
+ * - a key deleted after the page was read left a tombstone with a larger version, so the page cannot
+ *   bring it back.
+ * The backfill and the dual-write therefore need no coordination and share no cursor. A `tenants` or
+ * `hostnames` row the object did not hold makes its registry claim in the object, as a mirrored one
+ * does (`directory-mirror-claims.ts`); the owner is recorded due in the same transaction as the page's
+ * progress, and the flush after the pass drains it. So the registry's claims are backfilled too.
+ *
+ * **Which rows are an owner's.** `? IN (<the table's targets>)`, the same SQL the triggers and the flush
+ * place a row with (`mirrorTargetsSql`), so the backfill cannot disagree with them about placement. An
+ * indexed filter (`mirrorOwnerRowsSql`: `tenant_id = ?`, or the scope or connection the row hangs off)
+ * is ANDed in front of it so a page is an index range, not a scan of the whole table. Rows no object
+ * takes (a tenant-placed row with no tenant) are read by no owner, as the flush counts them `unplaced`.
+ *
+ * **A page at a time, resumable, inside a pass's budget.** A page holds one owner's rows, at most
+ * `pageRows` of them and about `pageBytes` (a `vertical_versions` manifest is large), in key order
+ * from the owner's cursor, across as many of its tables as fit. Its progress commits after the object
+ * acknowledged it, so a page that fails, or a pass the isolate dropped, is read again. A pass is at most
+ * `pagesPerPass` pages; the next is armed on the directory's alarm `pauseMs` later. The walk is the
+ * directory's own alarm, never a phase of the scheduled pass (K-69: no new phase in the pass that walks
+ * every scope).
+ *
+ * **One owner never holds back the rest.** A page an object refuses is recorded on the owner (its
+ * error, its failures, when it is tried again) and the walk moves on. Once every owner has been
+ * reached, the ones still unfilled are retried, `retryMs` apart, until each is filled.
+ *
+ * **A run is the tables it fills.** A run's signature is the tables it fills, the time each was
+ * switched on in the mirror (`directory_mirror_tables.since`), and the directory's last restore. When
+ * any of them changes (a table added to either switch, the mirror switched off and on, a restore), the
+ * next pass starts a new run and every owner is filled again: rows written while a table was not
+ * mirrored reached no object.
+ */
+import { REGISTRY_OWNER, tenantOwnerOf } from '@substrat-run/kernel';
+import {
+  decodeMirrorRow,
+  MIRROR_CLAIMS_DUE_TABLE,
+  MIRRORED_TABLES,
+  mirrorKeyColumns,
+  mirrorKeySql,
+  mirrorOwnerRowsSql,
+  mirrorTargetsSql,
+  objectKindOfOwner,
+  quoteIdent,
+  takeMirrorVersion,
+  type DirectoryMirror,
+  type MirrorBackfillPass,
+  type MirrorBackfillRunner,
+  type MirrorChange,
+  type MirrorSender,
+  type MirrorValue,
+} from './directory-mirror.js';
+import type { DirectoryObjectKind } from './directory-placement.js';
+
+const RUN = 'directory_mirror_fill_run';
+const FILL = 'directory_mirror_fill';
+
+export const BACKFILL_DDL = [
+  // One row: the run in progress. `run` only grows; an owner row of an older run is not filled.
+  `CREATE TABLE IF NOT EXISTS ${RUN} (
+     id          INTEGER PRIMARY KEY CHECK (id = 1),
+     run         INTEGER NOT NULL,
+     signature   TEXT NOT NULL,
+     tables      TEXT NOT NULL,
+     phase       TEXT NOT NULL,
+     current     TEXT,
+     after_tenant TEXT,
+     started_at  TEXT NOT NULL,
+     finished_at TEXT
+   )`,
+  // One row per owner the run reached: where its fill stands. Grows with tenants, never with time.
+  `CREATE TABLE IF NOT EXISTS ${FILL} (
+     owner      TEXT PRIMARY KEY,
+     run        INTEGER NOT NULL,
+     ord        INTEGER NOT NULL,
+     after      TEXT,
+     rows       INTEGER NOT NULL,
+     pages      INTEGER NOT NULL,
+     parked     INTEGER NOT NULL,
+     failures   INTEGER NOT NULL,
+     error      TEXT,
+     retry_at   TEXT,
+     started_at TEXT NOT NULL,
+     filled_at  TEXT
+   )`,
+];
+
+/** The budget of one page and one pass, and the pacing between them. */
+export interface BackfillLimits {
+  pageRows: number;
+  pageBytes: number;
+  pagesPerPass: number;
+  pauseMs: number;
+  retryMs: number;
+}
+
+export const BACKFILL_LIMITS: BackfillLimits = {
+  pageRows: 100,
+  // Under DO RPC's 32 MiB message, with room for the batch's own envelope.
+  pageBytes: 4 * 1024 * 1024,
+  pagesPerPass: 20,
+  pauseMs: 1_000,
+  retryMs: 60_000,
+};
+
+/**
+ * The switch as the control plane's environment spells it, read like `DIRECTORY_MIRROR`: unset, empty
+ * or `off` fills nothing; `all` every mirrored table; otherwise a comma list of `MIRRORED_TABLES`. A
+ * name it does not know is refused rather than ignored, so a typo cannot read as "on".
+ */
+export function parseDirectoryBackfill(value: unknown): string[] {
+  const text = typeof value === 'string' ? value.trim() : '';
+  if (text === '' || text === 'off') return [];
+  if (text === 'all') return [...MIRRORED_TABLES];
+  const names = [...new Set(text.split(',').map((s) => s.trim()).filter((s) => s !== ''))];
+  const unknown = names.filter((n) => !MIRRORED_TABLES.includes(n));
+  if (unknown.length > 0) throw new Error(`directory backfill: unknown or unmirrored table ${unknown.join(', ')} (or all, or off)`);
+  return names;
+}
+
+export type BackfillPhase = 'walk' | 'retry' | 'done';
+
+export interface BackfillOwner {
+  owner: string;
+  run: number;
+  /** The table being filled (null once filled), and the last key sent in it. */
+  table: string | null;
+  after: string | null;
+  rows: number;
+  pages: number;
+  /** Changes the object parked (for want of a parent, mostly): 3d lists them, they are not lost. */
+  parked: number;
+  failures: number;
+  error: string | null;
+  retryAt: string | null;
+  startedAt: string;
+  filledAt: string | null;
+}
+
+export interface BackfillStatus {
+  enabled: true;
+  /** The tables this run fills, in the order it fills them. */
+  tables: string[];
+  run: number | null;
+  phase: BackfillPhase | null;
+  /** The owner a page is being read for, and the last tenant the walk reached. */
+  current: string | null;
+  afterTenant: string | null;
+  startedAt: string | null;
+  finishedAt: string | null;
+  /** Tenants in the directory, and this run's owners by where they stand (the registry included). */
+  tenants: number;
+  registryFilled: boolean;
+  filled: number;
+  filling: number;
+  failing: number;
+  rows: number;
+  /** The owners whose last page an object refused, oldest retry first. */
+  failingSample: BackfillOwner[];
+}
+
+interface RunRow {
+  run: number;
+  signature: string;
+  tables: string;
+  phase: BackfillPhase;
+  current: string | null;
+  after_tenant: string | null;
+  started_at: string;
+  finished_at: string | null;
+}
+
+interface FillRow {
+  owner: string;
+  run: number;
+  ord: number;
+  after: string | null;
+  rows: number;
+  pages: number;
+  parked: number;
+  failures: number;
+  error: string | null;
+  retry_at: string | null;
+  started_at: string;
+  filled_at: string | null;
+}
+
+interface Page {
+  version: number;
+  changes: MirrorChange[];
+  /** Where the owner's cursor stands once this page is acknowledged. */
+  ord: number;
+  after: string | null;
+  /** The page reached the end of the owner's last table. */
+  done: boolean;
+}
+
+export interface DirectoryBackfillOptions {
+  sql: SqlStorage;
+  transaction: <T>(fn: () => T) => T;
+  sender: MirrorSender;
+  /** No directory method is running, so a read sees only committed writes. */
+  quiet: () => boolean;
+  /** The tables `DIRECTORY_BACKFILL` names; filled where the mirror copies them too. */
+  tables: readonly string[];
+  limits?: Partial<BackfillLimits>;
+  now?: () => number;
+}
+
+const tenantPrefix = tenantOwnerOf('');
+
+/** The directory's half of 3c, one per `ControlPlaneDO` instance while both switches are on. */
+export class DirectoryBackfill implements MirrorBackfillRunner {
+  private readonly sql: SqlStorage;
+  private readonly limits: BackfillLimits;
+  private readonly keys = new Map<string, string[]>();
+
+  constructor(private readonly options: DirectoryBackfillOptions) {
+    this.sql = options.sql;
+    this.limits = { ...BACKFILL_LIMITS, ...options.limits };
+  }
+
+  private now(): number {
+    return (this.options.now ?? Date.now)();
+  }
+
+  private iso(ms = this.now()): string {
+    return new Date(ms).toISOString();
+  }
+
+  /** The tables, in the run's order: backfilled AND mirrored now, as `directory_mirror_tables` says. */
+  private target(): { tables: string[]; signature: string } {
+    const since = new Map(
+      (this.sql.exec(`SELECT tbl, since FROM directory_mirror_tables`).toArray() as { tbl: string; since: string }[]).map((r) => [r.tbl, r.since]),
+    );
+    const wanted = new Set(this.options.tables);
+    const tables = MIRRORED_TABLES.filter((t) => wanted.has(t) && since.has(t));
+    const restored = (this.sql.exec(`SELECT restored_at FROM directory_mirror_state WHERE id = 1`).toArray()[0] as { restored_at: string | null } | undefined)?.restored_at ?? null;
+    return { tables, signature: JSON.stringify({ tables: tables.map((t) => [t, since.get(t)]), restored }) };
+  }
+
+  private runRow(): RunRow | null {
+    return (this.sql.exec(`SELECT run, signature, tables, phase, current, after_tenant, started_at, finished_at FROM ${RUN} WHERE id = 1`).toArray()[0] as unknown as RunRow | undefined) ?? null;
+  }
+
+  /** The run in effect, a new one when the signature moved. Inside the caller's transaction. */
+  private ensureRun(): RunRow | null {
+    const { tables, signature } = this.target();
+    if (tables.length === 0) return null;
+    const held = this.runRow();
+    if (held && held.signature === signature) return held;
+    const run = (held?.run ?? 0) + 1;
+    this.sql.exec(
+      `INSERT INTO ${RUN} (id, run, signature, tables, phase, current, after_tenant, started_at, finished_at) VALUES (1, ?, ?, ?, 'walk', NULL, NULL, ?, NULL)
+         ON CONFLICT (id) DO UPDATE SET run = excluded.run, signature = excluded.signature, tables = excluded.tables, phase = 'walk',
+           current = NULL, after_tenant = NULL, started_at = excluded.started_at, finished_at = NULL`,
+      run, signature, JSON.stringify(tables), this.iso(),
+    );
+    return this.runRow();
+  }
+
+  /** A pass is wanted: the switch names a mirrored table, and the run is not done (or has moved). */
+  wanted(): boolean {
+    const { tables, signature } = this.target();
+    if (tables.length === 0) return false;
+    const held = this.runRow();
+    return !held || held.signature !== signature || held.phase !== 'done';
+  }
+
+  /** The tables of the run an owner of `kind` takes, in the run's order. */
+  private tablesOf(run: RunRow, kind: DirectoryObjectKind): string[] {
+    return (JSON.parse(run.tables) as string[]).filter((t) => mirrorOwnerRowsSql(t, 't', kind) !== null);
+  }
+
+  private keyColumns(table: string): string[] {
+    let keys = this.keys.get(table);
+    if (!keys) this.keys.set(table, (keys = mirrorKeyColumns(this.sql, table)));
+    return keys;
+  }
+
+  private fillRow(owner: string): FillRow | null {
+    return (this.sql.exec(`SELECT * FROM ${FILL} WHERE owner = ?`, owner).toArray()[0] as unknown as FillRow | undefined) ?? null;
+  }
+
+  /**
+   * The owner the next page is for, inside the caller's transaction: the one in progress; else the
+   * registry, then the next tenant in id order; then the unfilled ones whose retry is due. Null with
+   * `waitUntil` when only owners waiting out a retry are left, and null alone when the run is done.
+   */
+  private nextOwner(run: RunRow): { owner: string | null; waitUntil: number | null } {
+    if (run.current) return { owner: run.current, waitUntil: null };
+    let owner: string | null = null;
+    if (run.phase === 'walk') {
+      const registry = this.fillRow(REGISTRY_OWNER);
+      if (!registry || registry.run !== run.run) {
+        owner = REGISTRY_OWNER;
+      } else {
+        const next = this.sql.exec(`SELECT tenant_id FROM tenants WHERE tenant_id > ? ORDER BY tenant_id LIMIT 1`, run.after_tenant ?? '').toArray()[0] as
+          | { tenant_id: string }
+          | undefined;
+        if (next) {
+          owner = tenantOwnerOf(next.tenant_id);
+          this.sql.exec(`UPDATE ${RUN} SET after_tenant = ? WHERE id = 1`, next.tenant_id);
+        } else {
+          this.sql.exec(`UPDATE ${RUN} SET phase = 'retry' WHERE id = 1`);
+          run.phase = 'retry';
+        }
+      }
+    }
+    if (!owner && run.phase === 'retry') {
+      const due = this.sql.exec(
+        `SELECT owner FROM ${FILL} WHERE run = ? AND filled_at IS NULL AND (retry_at IS NULL OR retry_at <= ?) ORDER BY retry_at, owner LIMIT 1`,
+        run.run, this.iso(),
+      ).toArray()[0] as { owner: string } | undefined;
+      if (due) {
+        owner = due.owner;
+      } else {
+        const wait = this.sql.exec(`SELECT MIN(retry_at) AS at FROM ${FILL} WHERE run = ? AND filled_at IS NULL`, run.run).one() as { at: string | null };
+        if (wait.at !== null) return { owner: null, waitUntil: Date.parse(wait.at) };
+        this.sql.exec(`UPDATE ${RUN} SET phase = 'done', finished_at = ? WHERE id = 1`, this.iso());
+        run.phase = 'done';
+        return { owner: null, waitUntil: null };
+      }
+    }
+    if (owner) {
+      this.sql.exec(`UPDATE ${RUN} SET current = ? WHERE id = 1`, owner);
+      const held = this.fillRow(owner);
+      if (!held || held.run !== run.run) {
+        this.sql.exec(
+          `INSERT INTO ${FILL} (owner, run, ord, after, rows, pages, parked, failures, error, retry_at, started_at, filled_at)
+             VALUES (?, ?, 0, NULL, 0, 0, 0, 0, NULL, NULL, ?, NULL)
+             ON CONFLICT (owner) DO UPDATE SET run = excluded.run, ord = 0, after = NULL, rows = 0, pages = 0, parked = 0, failures = 0,
+               error = NULL, retry_at = NULL, started_at = excluded.started_at, filled_at = NULL`,
+          owner, run.run, this.iso(),
+        );
+      }
+    }
+    return { owner, waitUntil: null };
+  }
+
+  /**
+   * One owner's next page, read in the caller's transaction: rows in key order from its cursor, as
+   * many tables on as fit, then the version they are sent with. The version is taken in the same
+   * synchronous transaction as the reads, so no directory write falls between them.
+   */
+  private readPage(run: RunRow, owner: string, fill: FillRow): Page {
+    const kind = objectKindOfOwner(owner);
+    const tables = this.tablesOf(run, kind);
+    const tenantId = kind === 'tenant' ? owner.slice(tenantPrefix.length) : null;
+    const changes: MirrorChange[] = [];
+    let bytes = 0;
+    let ord = fill.ord;
+    let after = fill.after;
+    while (ord < tables.length && changes.length < this.limits.pageRows && bytes < this.limits.pageBytes) {
+      const table = tables[ord]!;
+      const keys = this.keyColumns(table);
+      const filter = mirrorOwnerRowsSql(table, 't', kind)!;
+      const targets = mirrorTargetsSql(table, 't');
+      const keyExprs = keys.map((k) => (k === 'rowid' ? 't.rowid' : `t.${quoteIdent(k)}`));
+      const cursor = after === null ? null : (JSON.parse(after) as MirrorValue[]);
+      if (cursor && cursor.some((v) => v === null)) throw new Error(`directory backfill: ${table} has a key holding NULL (${after}), which no cursor can resume after`);
+      const rowid = keys[0] === 'rowid' ? ', t.rowid AS "__mirror_rowid"' : '';
+      const limit = this.limits.pageRows - changes.length;
+      const statement =
+        `SELECT t.*${rowid}, ${mirrorKeySql(keys, 't')} AS "__mirror_key" FROM ${quoteIdent(table)} t` +
+        ` WHERE (${filter.sql}) AND ? IN (${targets.join(', ')})` +
+        (cursor ? ` AND (${keyExprs.join(', ')}) > (${keyExprs.map(() => '?').join(', ')})` : '') +
+        ` ORDER BY ${keyExprs.join(', ')} LIMIT ?`;
+      const params: unknown[] = [...Array.from({ length: filter.binds }, () => tenantId), owner, ...(cursor ?? []), limit];
+      let read = 0;
+      let full = false;
+      for (const found of this.sql.exec(statement, ...params) as Iterable<Record<string, unknown>>) {
+        read += 1;
+        const { row } = decodeMirrorRow(table, found);
+        const key = String(found['__mirror_key']);
+        changes.push({ table, key, row });
+        after = key;
+        for (const v of Object.values(row)) bytes += typeof v === 'string' ? v.length : 8;
+        if (bytes >= this.limits.pageBytes) {
+          full = true;
+          break;
+        }
+      }
+      if (full || read === limit) break;
+      ord += 1;
+      after = null;
+    }
+    const version = changes.length > 0 ? takeMirrorVersion(this.sql) : 0;
+    return { version, changes, ord, after, done: ord >= tables.length };
+  }
+
+  /** The owner's page landed: its cursor moves, its claims are due, and it is filled at its end. */
+  private acknowledge(run: RunRow, owner: string, page: Page, parked: number, claims: boolean): { rows: number; filled: boolean } {
+    let rows = 0;
+    const at = this.iso();
+    rows += this.sql.exec(
+      `UPDATE ${FILL} SET ord = ?, after = ?, rows = rows + ?, pages = pages + ?, parked = parked + ?, failures = 0, error = NULL, retry_at = NULL,
+         filled_at = ? WHERE owner = ?`,
+      page.ord, page.after, page.changes.length, page.changes.length > 0 ? 1 : 0, parked, page.done ? at : null, owner,
+    ).rowsWritten;
+    if (claims) rows += this.sql.exec(`INSERT OR IGNORE INTO ${MIRROR_CLAIMS_DUE_TABLE} (owner, since) VALUES (?, ?)`, owner, at).rowsWritten;
+    if (page.done) rows += this.sql.exec(`UPDATE ${RUN} SET current = NULL WHERE id = 1 AND run = ?`, run.run).rowsWritten;
+    return { rows, filled: page.done };
+  }
+
+  /** The object refused the page: recorded on the owner, retried later, and the walk moves on. */
+  private refuse(run: RunRow, owner: string, err: unknown): number {
+    const error = String((err as Error)?.message ?? err).slice(0, 500);
+    return (
+      this.sql.exec(
+        `UPDATE ${FILL} SET failures = failures + 1, error = ?, retry_at = ? WHERE owner = ?`,
+        error, this.iso(this.now() + this.limits.retryMs), owner,
+      ).rowsWritten + this.sql.exec(`UPDATE ${RUN} SET current = NULL WHERE id = 1 AND run = ?`, run.run).rowsWritten
+    );
+  }
+
+  /** One pass: up to `pagesPerPass` pages, each its own read, send and acknowledgement. */
+  async pass(): Promise<MirrorBackfillPass> {
+    const out: MirrorBackfillPass = {
+      pages: 0, rows: 0, filled: 0, failed: 0, claims: false, more: false, nextAt: null, deferred: false, rowsWrittenDirectory: 0, rowsWrittenObjects: 0,
+    };
+    const { transaction, sender } = this.options;
+    for (let i = 0; i < this.limits.pagesPerPass; i++) {
+      if (!this.options.quiet()) {
+        out.deferred = true;
+        out.more = true;
+        return out;
+      }
+      // Read in one transaction: which owner, its page, and the version the page goes with.
+      const read = transaction(() => {
+        const run = this.ensureRun();
+        if (!run || run.phase === 'done') return { run, owner: null, waitUntil: null, page: null, error: null };
+        const { owner, waitUntil } = this.nextOwner(run);
+        if (!owner) return { run, owner, waitUntil, page: null, error: null };
+        try {
+          return { run, owner, waitUntil, page: this.readPage(run, owner, this.fillRow(owner)!), error: null };
+        } catch (err) {
+          return { run, owner, waitUntil, page: null, error: err };
+        }
+      });
+      if (!read.run || !read.owner) {
+        out.more = read.waitUntil !== null;
+        out.nextAt = read.waitUntil;
+        return out;
+      }
+      const { run, owner } = read;
+      if (read.error !== null || !read.page) {
+        out.rowsWrittenDirectory += transaction(() => this.refuse(run, owner, read.error));
+        out.failed += 1;
+        continue;
+      }
+      const page = read.page;
+      out.rowsWrittenDirectory += page.changes.length > 0 ? 1 : 0; // the version
+      let parked = 0;
+      let claims = false;
+      if (page.changes.length > 0) {
+        try {
+          const applied = await sender.send(owner, { version: page.version, changes: page.changes });
+          parked = applied.parked;
+          claims = !!applied.claims && (applied.claims.crossings.length > 0 || applied.claims.releases.length > 0);
+          out.rowsWrittenObjects += applied.rowsWritten;
+        } catch (err) {
+          console.error(`directory backfill: ${owner} refused a page; retried after ${this.limits.retryMs} ms`, err);
+          out.rowsWrittenDirectory += transaction(() => this.refuse(run, owner, err));
+          out.failed += 1;
+          continue;
+        }
+      }
+      // The run may have moved while the page was out (a restore, a switch): acknowledge only the run it was read for.
+      const done = transaction(() => {
+        const held = this.runRow();
+        const fill = this.fillRow(owner);
+        if (!held || held.run !== run.run || !fill || fill.run !== run.run) return null;
+        return this.acknowledge(run, owner, page, parked, claims);
+      });
+      if (!done) break;
+      out.rowsWrittenDirectory += done.rows;
+      out.pages += page.changes.length > 0 ? 1 : 0;
+      out.rows += page.changes.length;
+      out.claims ||= claims;
+      if (done.filled) out.filled += 1;
+    }
+    out.more = this.wanted();
+    if (out.more) out.nextAt = this.now() + this.limits.pauseMs;
+    return out;
+  }
+
+  status(): BackfillStatus {
+    const run = this.runRow();
+    const tables = run ? (JSON.parse(run.tables) as string[]) : this.target().tables;
+    const tenants = Number((this.sql.exec(`SELECT COUNT(*) AS n FROM tenants`).one() as { n: number }).n);
+    const counts = run
+      ? (this.sql.exec(
+          `SELECT COUNT(filled_at) AS filled, SUM(CASE WHEN filled_at IS NULL AND failures = 0 THEN 1 ELSE 0 END) AS filling,
+                  SUM(CASE WHEN filled_at IS NULL AND failures > 0 THEN 1 ELSE 0 END) AS failing, COALESCE(SUM(rows), 0) AS rows
+             FROM ${FILL} WHERE run = ?`,
+          run.run,
+        ).one() as { filled: number; filling: number | null; failing: number | null; rows: number })
+      : { filled: 0, filling: 0, failing: 0, rows: 0 };
+    const registry = this.fillRow(REGISTRY_OWNER);
+    const failing = run
+      ? (this.sql.exec(`SELECT * FROM ${FILL} WHERE run = ? AND filled_at IS NULL AND failures > 0 ORDER BY retry_at, owner LIMIT 20`, run.run).toArray() as unknown as FillRow[])
+      : [];
+    return {
+      enabled: true,
+      tables,
+      run: run?.run ?? null,
+      phase: run?.phase ?? null,
+      current: run?.current ?? null,
+      afterTenant: run?.after_tenant ?? null,
+      startedAt: run?.started_at ?? null,
+      finishedAt: run?.finished_at ?? null,
+      tenants,
+      registryFilled: !!run && !!registry && registry.run === run.run && registry.filled_at !== null,
+      filled: Number(counts.filled),
+      filling: Number(counts.filling ?? 0),
+      failing: Number(counts.failing ?? 0),
+      rows: Number(counts.rows),
+      failingSample: failing.map((r) => this.ownerOf(r, run!)),
+    };
+  }
+
+  /** A page of owners as the run records them, in owner order after `after`: per tenant, filled or not. */
+  owners(query: { after?: string; limit?: number } = {}): BackfillOwner[] {
+    const run = this.runRow();
+    if (!run) return [];
+    const limit = Math.max(1, Math.min(query.limit ?? 100, 500));
+    const rows = this.sql.exec(`SELECT * FROM ${FILL} WHERE run = ? AND owner > ? ORDER BY owner LIMIT ?`, run.run, query.after ?? '', limit).toArray() as unknown as FillRow[];
+    return rows.map((r) => this.ownerOf(r, run));
+  }
+
+  private ownerOf(r: FillRow, run: RunRow): BackfillOwner {
+    const tables = this.tablesOf(run, objectKindOfOwner(r.owner));
+    return {
+      owner: r.owner, run: Number(r.run), table: r.filled_at === null ? (tables[Number(r.ord)] ?? null) : null, after: r.after,
+      rows: Number(r.rows), pages: Number(r.pages), parked: Number(r.parked), failures: Number(r.failures),
+      error: r.error, retryAt: r.retry_at, startedAt: r.started_at, filledAt: r.filled_at,
+    };
+  }
+}
+
+/**
+ * The directory's backfill as its environment sets it, attached to its mirror: null when
+ * `DIRECTORY_BACKFILL` is off or refused, or when there is no mirror (`DIRECTORY_MIRROR` off). Its
+ * tables are created only when it is on. Called once, from `ControlPlaneDO`'s constructor.
+ */
+export function directoryBackfillFor(env: unknown, mirror: DirectoryMirror | null, limits?: Partial<BackfillLimits>): DirectoryBackfill | null {
+  let tables: string[];
+  try {
+    tables = parseDirectoryBackfill(Reflect.get(env as object, 'DIRECTORY_BACKFILL'));
+  } catch (err) {
+    console.error('directory backfill: DIRECTORY_BACKFILL refused, the backfill stays off:', (err as Error).message);
+    return null;
+  }
+  if (tables.length === 0) return null;
+  if (!mirror) {
+    console.error('directory backfill: DIRECTORY_BACKFILL is on but the mirror is off (DIRECTORY_MIRROR); nothing is filled');
+    return null;
+  }
+  const { sql, transaction, sender, quiet, now } = mirror.options;
+  const backfill = new DirectoryBackfill({ sql, transaction, sender, quiet, tables, ...(limits ? { limits } : {}), ...(now ? { now } : {}) });
+  transaction(() => {
+    for (const stmt of BACKFILL_DDL) sql.exec(stmt);
+  });
+  mirror.attachBackfill(backfill);
+  return backfill;
+}

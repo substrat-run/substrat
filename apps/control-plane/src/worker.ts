@@ -678,6 +678,13 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   DIRECTORY_MIRROR?: string;
   /**
+   * K-68 step 3c: the backfill of the rows the directory held before `DIRECTORY_MIRROR` was switched on
+   * (`directory-mirror-backfill.ts`), paced by the directory's own alarm. Read by `ControlPlaneDO`
+   * itself, and only beside the mirror. Unset or `off` (the default) fills nothing; `all`, or a comma
+   * list of mirrored tables.
+   */
+  DIRECTORY_BACKFILL?: string;
+  /**
    * K-74, A5 (#3471): the tenants whose scopes hand off to their app's delivery broker, which
    * delivers to its recorder alone (`delivery-broker-switch.ts`). Unset or `off` (the default):
    * none. `all`, or a comma list of tenant ids. The drain stays the real path.
@@ -3325,6 +3332,14 @@ interface RouteReadModelDirectory {
 const directoryRouteReadModel = (env: Env): RouteReadModelDirectory =>
   env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName('control-plane')) as unknown as RouteReadModelDirectory;
 
+/** K-68 step 3c: the directory object's split status reads. A stub per call, never held. */
+interface DirectorySplitDirectory {
+  directoryMirrorStatus(): Promise<unknown>;
+  directoryBackfillStatus(query: { after?: string; limit?: number }): Promise<unknown>;
+}
+const directorySplit = (env: Env): DirectorySplitDirectory =>
+  env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName('control-plane')) as unknown as DirectorySplitDirectory;
+
 function authFor(env: Env): PlatformActorAuth {
   const readers: PlatformActorAuth[] = [...humanStaffReaders(env)];
   // A connected vertical registers as a service (shared token), not staff.
@@ -4759,6 +4774,22 @@ export default {
       const result = await directoryRouteReadModel(c.env).publishRouteReadModel({ apply });
       console.log(JSON.stringify({ routeReadModel: apply ? 'backfill' : 'dry-run', actor, ...result }));
       return c.json(result);
+    });
+
+    // K-68 step 3c: where the directory split's dual-write and backfill stand, and a page of owners
+    // (per tenant: filled or not, and why not). Staff only, never the shared service token: it lists
+    // tenant ids. A read of the directory's own bookkeeping, so not an access-log entry.
+    app.get('/api/directory-split/backfill', async (c) => {
+      const actor = await authFor(c.env)(c.req.raw);
+      if (!actor) return refuse('unauthenticated', 'unauthenticated');
+      if (actor === SERVICE_ACTOR) return refuse('forbidden', 'staff only');
+      const after = c.req.query('after') ?? undefined;
+      const limit = Number(c.req.query('limit') ?? '100');
+      const directory = directorySplit(c.env);
+      return c.json({
+        mirror: await directory.directoryMirrorStatus(),
+        backfill: await directory.directoryBackfillStatus({ ...(after ? { after } : {}), limit: Number.isFinite(limit) ? limit : 100 }),
+      });
     });
 
     // The audited control-plane API under /api (the console's baseUrl). One host for the API and
