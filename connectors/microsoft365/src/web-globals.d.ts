@@ -38,6 +38,8 @@ declare function atob(data: string): string;
 
 declare class URL {
   constructor(url: string, base?: string);
+  readonly protocol: string;
+  readonly host: string;
   readonly hostname: string;
   readonly pathname: string;
 }

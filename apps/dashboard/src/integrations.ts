@@ -322,7 +322,15 @@ export const PROVIDERS: Record<string, ProviderSpec> = {
       { key: 'tenantId', label: 'Directory (tenant) ID', secret: false, placeholder: '00000000-0000-0000-0000-000000000000' },
       { key: 'clientId', label: 'Application (client) ID', secret: false, placeholder: '00000000-0000-0000-0000-000000000000' },
       { key: 'senders', label: 'Sender addresses (comma-separated)', secret: false, placeholder: 'noreply@example.com' },
-      { key: 'siteUrl', label: 'SharePoint site URL', secret: false, placeholder: 'https://example.sharepoint.com/sites/Team' },
+      // Optional: only the channel-folder sync reads a site; a connection that only sends mail names none.
+      // The site's own address — a sharing link (`/:f:/s/…`) is refused by the connector, naming the site it points into.
+      {
+        key: 'siteUrl',
+        label: 'SharePoint site URL (for documents)',
+        secret: false,
+        optional: true,
+        placeholder: 'https://example.sharepoint.com/sites/Team',
+      },
       // `SIGN_IN_FIELD` in the connector (#3281), in the owner's order: the simplest first. `heldWhen`
       // names the summary keys `microsoft365CredentialSummary` writes for each method, so a rotation
       // starts on the method the connection holds. A switch to a generated certificate still under
