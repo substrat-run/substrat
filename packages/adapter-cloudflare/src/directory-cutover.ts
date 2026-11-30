@@ -428,7 +428,7 @@ export class DirectoryCutover {
         const version = takeMirrorVersion(this.sql);
         const [report] = this.options.verify!.owners({ owner });
         this.sql.exec(
-          `INSERT INTO ${FLAGS} (tenant_id, state, since_version, applied_seq, verified_at, changed_at, changed_by, recorded_version)
+          `INSERT INTO directory_mirror_cutover (tenant_id, state, since_version, applied_seq, verified_at, changed_at, changed_by, recorded_version)
              VALUES (?, 'on', ?, 0, ?, ?, ?, NULL)
            ON CONFLICT (tenant_id) DO UPDATE SET state = 'on', since_version = excluded.since_version, verified_at = excluded.verified_at,
              changed_at = excluded.changed_at, changed_by = excluded.changed_by`,
@@ -491,7 +491,7 @@ export class DirectoryCutover {
         const from = Number(this.flag(tenantId)?.applied_seq ?? 0);
         const fresh = owed.filter((w) => w.seq > from).sort((a, b) => a.seq - b.seq);
         if (fresh.length === 0) return;
-        this.sql.exec(`INSERT OR IGNORE INTO ${APPLYING} (id) VALUES (1)`);
+        this.sql.exec(`INSERT OR IGNORE INTO directory_mirror_cutover_applying (id) VALUES (1)`);
         try {
           for (const w of fresh) {
             for (const change of w.changes) {
