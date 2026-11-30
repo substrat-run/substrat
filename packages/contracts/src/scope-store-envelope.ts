@@ -19,6 +19,29 @@
  * <nonce, base64url of 16 bytes>
  * ```
  *
+ * Version `2` (K-67) adds one line after `<operation>`, the actor, and changes the first line to
+ * `2`, so neither version parses as the other. The other eight lines keep their meaning and order:
+ *
+ * ```
+ * 2
+ * caller|platform
+ * <kid>
+ * <store script name>
+ * <object name>
+ * <operation>
+ * <actor: app | platform | person:<kid>:<hmac hex>>
+ * <sha256 hex of the exact request body>
+ * <iat, unix seconds>
+ * <nonce, base64url of 16 bytes>
+ * ```
+ *
+ * The actor is a closed row per audience: `caller` carries `app` or a person, `platform` carries
+ * `platform`. A person is `person:`, the key id of the platform's actor key (K-52's form), `:`, and
+ * 64 lowercase hex: the HMAC-SHA-256 the router computes over the issuer and the `sub` after it has
+ * verified the person's token. A store cannot check the HMAC and does not try: the signature over
+ * the line is what it trusts. Both versions are verified; a signer sends version 1 unless told
+ * otherwise, until the router switches (#3567).
+ *
  * The signature is base64url over those exact UTF-8 bytes. An envelope is fresh for
  * {@link SCOPE_STORE_ENVELOPE_WINDOW_SECONDS} on either side of the verifier's clock. This
  * function keeps no state: the store object spends each verified envelope's nonce in its own
@@ -33,12 +56,23 @@
 declare const btoa: (input: string) => string;
 declare const atob: (input: string) => string;
 
+/** The version a signer sends unless told otherwise. Verifiers accept every one of {@link SCOPE_STORE_ENVELOPE_VERSIONS}. */
 export const SCOPE_STORE_ENVELOPE_VERSION = 1;
+/** Every version a store verifies (K-67): version 1, and version 2 with the actor line. */
+export const SCOPE_STORE_ENVELOPE_VERSIONS = [1, 2] as const;
+export type ScopeStoreEnvelopeVersion = (typeof SCOPE_STORE_ENVELOPE_VERSIONS)[number];
 export const SCOPE_STORE_ENVELOPE_WINDOW_SECONDS = 60;
 /** The request header carrying base64url of the canonical bytes. */
 export const SCOPE_STORE_ENVELOPE_HEADER = 'x-substrat-store-envelope';
 /** The request header carrying the base64url signature. */
 export const SCOPE_STORE_SIGNATURE_HEADER = 'x-substrat-store-signature';
+/**
+ * The header on which a store entry hands its driver the actor of a verified version 2 call
+ * (K-67). The entry builds the driver's request itself, so the value is always the signed line and
+ * never anything the caller sent. A version 1 call carries no actor and the header is absent: a
+ * driver that ties a session to an actor treats that as matching no bound session.
+ */
+export const SCOPE_STORE_ACTOR_HEADER = 'x-substrat-store-actor';
 
 /**
  * The operations only the platform may send to a scope store (#2207). A vertical's
@@ -105,8 +139,13 @@ export function scopeStoreBodyBytes(body: string): number {
 
 export type ScopeStoreAudience = 'caller' | 'platform';
 
-export interface ScopeStoreEnvelope {
-  readonly v: 1;
+/**
+ * Who a version 2 store call acts for (K-67): the calling app as itself, the platform, or a person
+ * the router verified, as `person:<kid>:<hmac hex>`.
+ */
+export type ScopeStoreActor = 'app' | 'platform' | `person:${string}`;
+
+interface ScopeStoreEnvelopeLines {
   readonly aud: ScopeStoreAudience;
   readonly kid: string;
   readonly script: string;
@@ -117,21 +156,38 @@ export interface ScopeStoreEnvelope {
   readonly nonce: string;
 }
 
+/** A version 1 envelope names no actor; a version 2 envelope always names one. */
+export type ScopeStoreEnvelope =
+  | (ScopeStoreEnvelopeLines & { readonly v: 1; readonly actor?: undefined })
+  | (ScopeStoreEnvelopeLines & { readonly v: 2; readonly actor: ScopeStoreActor });
+
+const PERSON_ACTOR = /^person:([A-Za-z0-9_-]{11}):[0-9a-f]{64}$/;
+
+/** Whether `actor` is an actor line `aud` may carry: `caller` carries `app` or a person, `platform` carries `platform`. */
+export function scopeStoreActorAdmits(aud: string, actor: string): actor is ScopeStoreActor {
+  if (aud === 'platform') return actor === 'platform';
+  if (aud !== 'caller') return false;
+  if (actor === 'app') return true;
+  // The key id is 8 bytes in canonical base64url, as K-52's, so no second spelling names one person.
+  const person = PERSON_ACTOR.exec(actor);
+  return person !== null && isCanonicalBase64Url(person[1]!, 8);
+}
+
 /**
  * Which operations each (version, audience) admits. Closed: a pair not in this table is
  * refused. `platform` sends exactly the reserved operations and the fence, and `caller` sends
- * anything else, never a `substrat.*` name.
+ * anything else, never a `substrat.*` name. Version 2 carries version 1's table unchanged (K-67).
  */
-const ADMITTED: Readonly<Record<'1', Readonly<Record<ScopeStoreAudience, (op: string) => boolean>>>> = {
-  '1': {
-    platform: (op) => op === STORE_FENCE_OPERATION || (RESERVED_STORE_OPERATIONS as readonly string[]).includes(op),
-    caller: (op) => !op.startsWith('substrat.'),
-  },
+const PLATFORM_OPS = (op: string) => op === STORE_FENCE_OPERATION || (RESERVED_STORE_OPERATIONS as readonly string[]).includes(op);
+const CALLER_OPS = (op: string) => !op.startsWith('substrat.');
+const ADMITTED: Readonly<Record<'1' | '2', Readonly<Record<ScopeStoreAudience, (op: string) => boolean>>>> = {
+  '1': { platform: PLATFORM_OPS, caller: CALLER_OPS },
+  '2': { platform: PLATFORM_OPS, caller: CALLER_OPS },
 };
 
 /** Whether this version admits `op` from `aud`. */
 export function scopeStoreEnvelopeAdmits(v: number, aud: string, op: string): boolean {
-  const byAudience = Object.hasOwn(ADMITTED, String(v)) ? ADMITTED[String(v) as '1'] : undefined;
+  const byAudience = Object.hasOwn(ADMITTED, String(v)) ? ADMITTED[String(v) as '1' | '2'] : undefined;
   if (!byAudience || !Object.hasOwn(byAudience, aud)) return false;
   return byAudience[aud as ScopeStoreAudience](op);
 }
@@ -177,12 +233,17 @@ const DIGEST = /^[0-9a-f]{64}$/;
 // At most 15 digits, so every value it admits is a safe integer, as the encoder requires.
 const IAT = /^(0|[1-9]\d{0,14})$/;
 
-/** Nine lines, no trailing newline. Throws on a field the parser would refuse. */
+/** Nine lines for version 1, ten for version 2, no trailing newline. Throws on a field the parser would refuse. */
 export function canonicalScopeStoreEnvelope(envelope: ScopeStoreEnvelope): string {
-  if (envelope.v !== SCOPE_STORE_ENVELOPE_VERSION) throw new Error(`unknown store envelope version ${envelope.v}`);
+  if (!(SCOPE_STORE_ENVELOPE_VERSIONS as readonly number[]).includes(envelope.v)) throw new Error(`unknown store envelope version ${envelope.v}`);
+  if (envelope.v === 1 && envelope.actor !== undefined) throw new Error('a version 1 store envelope carries no actor');
+  if (envelope.v === 2 && typeof envelope.actor !== 'string') throw new Error('a version 2 store envelope names no actor');
   for (const field of [envelope.aud, envelope.kid, envelope.script, envelope.name, envelope.op, envelope.digest, envelope.nonce]) {
     if (field.length === 0) throw new Error('a store envelope field is empty');
     if (field.includes('\n')) throw new Error('a store envelope field contains a newline');
+  }
+  if (envelope.v === 2 && !scopeStoreActorAdmits(envelope.aud, envelope.actor)) {
+    throw new Error(`a store envelope of audience '${envelope.aud}' does not carry the actor '${envelope.actor}'`);
   }
   if (!Number.isSafeInteger(envelope.iat) || envelope.iat < 0) throw new Error('a store envelope iat is not a non-negative integer');
   const canonical = [
@@ -192,6 +253,7 @@ export function canonicalScopeStoreEnvelope(envelope: ScopeStoreEnvelope): strin
     envelope.script,
     envelope.name,
     envelope.op,
+    ...(envelope.v === 2 ? [envelope.actor] : []),
     envelope.digest,
     String(envelope.iat),
     envelope.nonce,
@@ -202,18 +264,25 @@ export function canonicalScopeStoreEnvelope(envelope: ScopeStoreEnvelope): strin
 
 /** The envelope those bytes name, or undefined when they are not exactly what the encoder emits. */
 export function parseScopeStoreEnvelope(canonical: string): ScopeStoreEnvelope | undefined {
-  const lines = canonical.split('\n');
-  if (lines.length !== 9) return undefined;
-  const [version, aud, kid, script, name, op, digest, iatText, nonce] = lines as [
+  const all = canonical.split('\n');
+  // The tag decides the line count: ten lines under `1`, or nine under `2`, is neither version.
+  const version = all[0];
+  if (!((version === '1' && all.length === 9) || (version === '2' && all.length === 10))) return undefined;
+  const actor = version === '2' ? all.splice(6, 1)[0]! : undefined;
+  const [, aud, kid, script, name, op, digest, iatText, nonce] = all as [
     string, string, string, string, string, string, string, string, string,
   ];
-  if (version !== '1' || (aud !== 'caller' && aud !== 'platform')) return undefined;
+  if (aud !== 'caller' && aud !== 'platform') return undefined;
   if (!script || !name || !op) return undefined;
   if (!KID.test(kid) || !DIGEST.test(digest) || !IAT.test(iatText) || !NONCE.test(nonce)) return undefined;
   // The kid is 8 bytes and the nonce 16, each in canonical base64url. IAT's grammar already
   // admits only the decimal text `String(n)` gives for a safe integer n: no sign, no leading zero.
   if (!isCanonicalBase64Url(kid, 8) || !isCanonicalBase64Url(nonce, 16)) return undefined;
-  return { v: 1, aud, kid, script, name, op, digest, iat: Number(iatText), nonce };
+  const lines = { aud, kid, script, name, op, digest, iat: Number(iatText), nonce } as const;
+  if (actor === undefined) return { v: 1, ...lines };
+  // The actor's row is closed per audience, so an actor the audience does not carry is no envelope.
+  if (!scopeStoreActorAdmits(aud, actor)) return undefined;
+  return { v: 2, ...lines, actor };
 }
 
 /** SHA-256 of the exact request body, lowercase hex. */
@@ -436,7 +505,9 @@ export interface IssuedScopeStoreEnvelope {
 
 /**
  * Build, digest and sign one envelope. `iat` and `nonce` default to now and 16 random bytes.
- * Throws {@link ScopeStoreKeyError} when the key is unusable, and an Error when a field is.
+ * `v` defaults to {@link SCOPE_STORE_ENVELOPE_VERSION}; version 2 takes the `actor` it signs, and
+ * version 1 takes none. Throws {@link ScopeStoreKeyError} when the key is unusable, and an Error when
+ * a field is.
  */
 export async function issueScopeStoreEnvelope(input: {
   readonly privateKey: string;
@@ -447,10 +518,12 @@ export async function issueScopeStoreEnvelope(input: {
   readonly body: string;
   readonly iat?: number;
   readonly nonce?: string;
+  readonly v?: ScopeStoreEnvelopeVersion;
+  readonly actor?: ScopeStoreActor;
 }): Promise<IssuedScopeStoreEnvelope> {
   const signer = await signingKey(input.privateKey);
-  const envelope: ScopeStoreEnvelope = {
-    v: 1,
+  const v = input.v ?? SCOPE_STORE_ENVELOPE_VERSION;
+  const lines: ScopeStoreEnvelopeLines = {
     aud: input.aud,
     kid: signer.kid,
     script: input.script,
@@ -460,6 +533,8 @@ export async function issueScopeStoreEnvelope(input: {
     iat: input.iat ?? Math.floor(Date.now() / 1000),
     nonce: input.nonce ?? bytesToBase64Url(crypto.getRandomValues(new Uint8Array(16))),
   };
+  // The shape is judged by the encoder below, which refuses an actor on version 1 and none on version 2.
+  const envelope = { v, ...lines, ...(input.actor === undefined ? {} : { actor: input.actor }) } as ScopeStoreEnvelope;
   if (!scopeStoreEnvelopeAdmits(envelope.v, envelope.aud, envelope.op)) {
     throw new Error(`audience '${envelope.aud}' does not send '${envelope.op}'`);
   }

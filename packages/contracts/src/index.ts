@@ -25,7 +25,9 @@ export * from './trace-sink.js';
 export * from './script-names.js';
 // The base64url helpers stay on the ./scope-store-envelope subpath, not the root.
 export {
+  SCOPE_STORE_ACTOR_HEADER,
   SCOPE_STORE_ENVELOPE_VERSION,
+  SCOPE_STORE_ENVELOPE_VERSIONS,
   SCOPE_STORE_ENVELOPE_WINDOW_SECONDS,
   SCOPE_STORE_ENVELOPE_HEADER,
   SCOPE_STORE_SIGNATURE_HEADER,
@@ -35,6 +37,7 @@ export {
   parseScopeStoreEnvelope,
   parseScopeStorePublicKeys,
   scopeStorePublicKeysFrom,
+  scopeStoreActorAdmits,
   scopeStoreBodyDigest,
   scopeStoreEnvelopeAdmits,
   scopeStoreEnvelopeFresh,
@@ -48,9 +51,11 @@ export {
   verifyScopeStoreCall,
   verifyScopeStoreEnvelope,
   type IssuedScopeStoreEnvelope,
+  type ScopeStoreActor,
   type ScopeStoreAudience,
   type ScopeStoreCallVerdict,
   type ScopeStoreEnvelope,
+  type ScopeStoreEnvelopeVersion,
   type ScopeStorePublicKeys,
   type ScopeStoreRefusal,
 } from './scope-store-envelope.js';
