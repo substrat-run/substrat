@@ -95,7 +95,11 @@ export function appEnvironmentsContractSuite(adapterName: string, makeFixture: (
       // One row for the two defines: the repeat wrote nothing.
       const rows = (await host.admin.auditLog(staff, { action: ['defineEnvironment'], since })).filter((r) => r.scopeId === first);
       expect(rows.map((r) => [r.tenantId, r.actor, r.vertical])).toEqual([[t, staff, app]]);
-      expect(JSON.stringify(rows[0]!.after)).not.toContain('qa');
+      // The name is in no field of the row. Judged per value, not as a substring of the whole row: the
+      // app's slug is built from a random id, which can itself contain the letters of the name.
+      const after = (rows[0]!.after ?? {}) as Record<string, unknown>;
+      expect(after).not.toHaveProperty('name');
+      expect(Object.values(after)).not.toContain('qa');
 
       // A refresh reaps the old preview and mints a new scope under the same tag: the name follows.
       await host.deleteSnapshot(staff, t, first);
