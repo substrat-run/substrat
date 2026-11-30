@@ -215,7 +215,9 @@ install since (#1653).
   or later if the publisher says so.
 - **The platform refuses a breaking change within a major.** A listed promote is classified by the
   rules `substrat changeset` and `lint:changeset-bump` use. One ranked major, or one the classifier
-  cannot rank, is refused unless it goes to a new major.
+  cannot rank, is refused unless it goes to a new major. Until a serving script per major exists, a
+  promote to a new major is refused as well (decided on #3539): without its own script it would
+  replace what every install runs. The change that builds the script per major lifts that refusal.
 - **Builders can roll back.** Re-pointing `prod` at an earlier, already-admitted version is the
   revert path for a bad release. It is a promote like any other, so it reaches every install on the
   major.

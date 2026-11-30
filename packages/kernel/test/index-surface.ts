@@ -208,6 +208,8 @@ export const INDEX_VALUE_EXPORTS = [
   // #2321: the migration replay `substrat push` calls through a vertical's own kernel, and its version.
   'MIGRATION_REPLAY_API',
   'MODEL_USAGE_RETENTION_DAYS',
+  // K-65 (#3539): a listed app's promote to a new major, refused until each major has a serving script.
+  'NEW_MAJOR_UNSERVED_REASON',
   // #2316: the text a connector sweep row carries when a connection has no binding.
   'NO_BINDING',
   'NotListable',

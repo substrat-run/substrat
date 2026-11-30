@@ -125,11 +125,13 @@ Who has to *vouch* for a version depends on who will be exposed to it (decision 
   break them (decision K-65). The platform compares the version's `model.json`, `openapi.json` and
   `PERMISSIONS.md`, which `substrat push` records, with those of the version it replaces, by the
   rules `substrat changeset` writes with. A promote that removes or narrows anything, or that the
-  rules cannot rank, is refused unless it goes to a new major: `2.0.0` over `1.4.2`. No
-  acknowledgement passes that refusal. A rollback to an older version is compared the same way, so
-  taking back what a release added is refused within its major. Two promotes are not compared: the
-  first, and one over a version that recorded none of the three files. A new major still replaces
-  what every install runs, until majors are served side by side.
+  rules cannot rank, is refused within its major. No acknowledgement passes that refusal. A
+  rollback to an older version is compared the same way, so taking back what a release added is
+  refused within its major. Two promotes are not compared: the first, and one over a version that
+  recorded none of the three files. A breaking change belongs in a new major (`2.0.0` over
+  `1.4.2`), and a listed vertical's new major is refused for now, whatever it changes: until
+  majors are served side by side, it would replace what every install runs. A private vertical is
+  not judged by either rule.
 
 The human gate did not disappear; it moved to the boundary where it means something. The place a
 private vertical becomes listed — `substrat publish`, the `setVerticalListed` decision — is where
