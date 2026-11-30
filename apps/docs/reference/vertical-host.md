@@ -544,6 +544,10 @@ These calls go up to the control plane with the platform credential, which the p
 retiring. They are replaced by a consent round the platform mints and owns: your app writes a request,
 and the person is sent to a page the platform owns, which returns them to your app. That round is
 not built yet. These exports are removed in the next major of `@substrat-run/vertical-host`.
+
+Until then, `listConnectLinks` needs no `platformSecret` when you call it from your worker, on the
+request it is serving: the platform accepts the caller the dispatch proves instead. Minting and
+revoking still present it.
 :::
 
 The **mailed** sibling of `requestConnectUrl`. A bookkeeping bureau's staff work in the
@@ -611,6 +615,11 @@ card and can revoke them there.
 These calls go up to the control plane with the platform credential, which the platform is
 retiring. Nothing replaces them, and they are removed in the next major of
 `@substrat-run/vertical-host`.
+
+Until then, the reads (`listBindings` and `syncConnections`, and `requestCheckout`) need no
+`platformSecret`: you call them from your worker, on the request it is serving, and the platform
+accepts the caller the dispatch proves instead. Storing a credential, binding and unbinding still
+present it.
 :::
 
 How a vertical stores a provider credential from its **own** admin screen, and binds a
@@ -741,6 +750,10 @@ The call goes through `POST /internal/connections/sync`.
 This call goes up to the control plane with the platform credential, which the platform is
 retiring. Nothing replaces it, and it is removed in the next major of
 `@substrat-run/vertical-host`.
+
+Until then, reading the address (`action: 'get'`) needs no `platformSecret`: the platform accepts
+the caller the dispatch proves instead. Asking for, rotating and giving up an address still
+present it.
 :::
 
 This scope's [inbound mail](/connectors/mail-in) address (#2611): ask for one, read it, rotate

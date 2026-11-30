@@ -59,6 +59,17 @@ describe('mailInAddress — the harness effects, the operation decides', () => {
     expect([read.action, revoke.action]).toEqual(['get', 'revoke']);
   });
 
+  it('reads the address on the proof alone, sending no credential it was not given (#3374 (d)(2))', async () => {
+    const { platformSecret: _, ...proven } = access;
+    const s = seam(200, { address });
+    expect((await mailInAddress({ ...proven, action: 'get', fetchImpl: s.fetchImpl }))?.address).toBe(address.address);
+    expect(PLATFORM_SECRET_HEADER in (s.calls[0]!.init.headers as Record<string, string>)).toBe(false);
+    // A write still presents it, in the type as the relay does at run time.
+    // @ts-expect-error — request, rotate and revoke carry the platform credential
+    const write: MailInAddressRequest = { ...proven, action: 'revoke', createdBy: '01J000000000000000ADMIN' };
+    expect(write.action).toBe('revoke');
+  });
+
   it("keeps the platform's refusal and its status", async () => {
     const s = seam(409, { error: "vertical 'docs' declares no mail-in landing" });
     const err = await mailInAddress({ ...access, action: 'request', createdBy: 'p', fetchImpl: s.fetchImpl }).catch((e: unknown) => e);

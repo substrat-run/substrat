@@ -58,6 +58,14 @@ export interface ConnectionRelayAccess {
 }
 
 /**
+ * What a synchronous read takes (`listBindings`, `syncConnections`, `requestCheckout`): the same
+ * access, with `platformSecret` optional. Made on the worker's own request path, a read needs none,
+ * because the platform accepts the caller the dispatch proves instead (#3374, decision (d)(2)).
+ * Every one of them needs a proven caller anyway, so leave it out.
+ */
+type ConnectionReadAccess = Omit<ConnectionRelayAccess, 'platformSecret'> & { platformSecret?: string };
+
+/**
  * @deprecated Goes with `upsertConnection` in the next major of `@substrat-run/vertical-host`
  * (#3374).
  */
@@ -75,17 +83,17 @@ export type UnbindConnectionRequest = ConnectionRelayAccess & ConnectionUnbindRe
 /**
  * @deprecated Goes with `listBindings` in the next major of `@substrat-run/vertical-host` (#3374).
  */
-export type ListBindingsRequest = ConnectionRelayAccess & ConnectionBindingsRequest;
+export type ListBindingsRequest = ConnectionReadAccess & ConnectionBindingsRequest;
 /**
  * @deprecated Goes with `syncConnections` in the next major of `@substrat-run/vertical-host`
  * (#3374).
  */
-export type SyncConnectionsRequest = ConnectionRelayAccess & ConnectionSyncRequest;
+export type SyncConnectionsRequest = ConnectionReadAccess & ConnectionSyncRequest;
 /**
  * @deprecated Goes with `requestCheckout` in the next major of `@substrat-run/vertical-host`
  * (#3374).
  */
-export type CheckoutRequest = ConnectionRelayAccess & z.input<typeof connectionCheckoutRequest>;
+export type CheckoutRequest = ConnectionReadAccess & z.input<typeof connectionCheckoutRequest>;
 
 /**
  * The relay refused, or answered something other than its result. Carries the status so a caller can map it.
@@ -112,14 +120,15 @@ export class ConnectionRequestError extends Error {
 }
 
 async function relay<S extends z.ZodTypeAny>(
-  { controlPlaneUrl, platformSecret, fetchImpl, ...body }: ConnectionRelayAccess & object,
+  { controlPlaneUrl, platformSecret, fetchImpl, ...body }: ConnectionReadAccess & object,
   path: string,
   result: S,
   what: string,
 ): Promise<z.infer<S>> {
   const res = await (fetchImpl ?? globalThis.fetch.bind(globalThis))(`${controlPlaneUrl.replace(/\/+$/, '')}${path}`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json', [PLATFORM_SECRET_HEADER]: platformSecret },
+    // Only when given one: a read on the worker's own request path is made on the proof alone (#3374).
+    headers: { 'content-type': 'application/json', ...(platformSecret ? { [PLATFORM_SECRET_HEADER]: platformSecret } : {}) },
     body: JSON.stringify(body),
   });
   const answer: unknown = await res.json().catch(() => ({}));
@@ -182,6 +191,10 @@ export function unbindConnection(request: UnbindConnectionRequest): Promise<Conn
  * @deprecated An up-call with the platform credential, which K-58 retires (rollout step 6, #3374).
  * Nothing in this repository calls it, so no transport replaces it (#3374, decision (d)(3)), and it
  * is removed in the next major of `@substrat-run/vertical-host`.
+ *
+ * Leave `platformSecret` out: called on the worker's own request path, as it must be, the platform
+ * accepts the caller the dispatch proves instead (#3374, decision (d)(2)). From inside a Durable
+ * Object nothing proves the caller, and the platform refuses it whatever it presents.
  */
 export function listBindings(request: ListBindingsRequest): Promise<ConnectionBindingsResult> {
   return relay(request, '/internal/connections/bindings', connectionBindingsResult, 'list connection bindings');
@@ -195,6 +208,10 @@ export function listBindings(request: ListBindingsRequest): Promise<ConnectionBi
  * @deprecated An up-call with the platform credential, which K-58 retires (rollout step 6, #3374).
  * Nothing in this repository calls it, so no transport replaces it (#3374, decision (d)(3)), and it
  * is removed in the next major of `@substrat-run/vertical-host`.
+ *
+ * Leave `platformSecret` out: called on the worker's own request path, as it must be, the platform
+ * accepts the caller the dispatch proves instead (#3374, decision (d)(2)). From inside a Durable
+ * Object nothing proves the caller, and the platform refuses it whatever it presents.
  */
 export function syncConnections(request: SyncConnectionsRequest): Promise<ConnectionSyncResult> {
   return relay(request, '/internal/connections/sync', connectionSyncResult, `poll ${request.provider} bindings`);
@@ -220,6 +237,10 @@ export function syncConnections(request: SyncConnectionsRequest): Promise<Connec
  * @deprecated An up-call with the platform credential, which K-58 retires (rollout step 6, #3374).
  * Nothing in this repository calls it, so no transport replaces it (#3374, decision (d)(3)), and it
  * is removed in the next major of `@substrat-run/vertical-host`.
+ *
+ * Leave `platformSecret` out: called on the worker's own request path, as it must be, the platform
+ * accepts the caller the dispatch proves instead (#3374, decision (d)(2)). From inside a Durable
+ * Object nothing proves the caller, and the platform refuses it whatever it presents.
  */
 export function requestCheckout(request: CheckoutRequest): Promise<ConnectionCheckoutResult> {
   return relay(request, '/internal/connections/checkout', connectionCheckoutResult, `open a ${request.provider} checkout`);

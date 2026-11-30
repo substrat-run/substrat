@@ -38,11 +38,24 @@ import type { ErrorCode, MailInAddress, MailInRelayRequest } from '@substrat-run
 export type MailInAddressRequest = MailInRelayRequest & {
   /** The control plane's origin, injected into the vertical as `CONTROL_PLANE_URL`. */
   controlPlaneUrl: string;
-  /** The `PLATFORM_SECRET` injected into this dispatch script. */
-  platformSecret: string;
   /** `fetch` seam for tests; defaults to the runtime's, bound (see `lint:bound-fetch`). */
   fetchImpl?: typeof fetch;
-};
+} & (
+    | {
+        action: 'get';
+        /**
+         * Leave it out: reading the address is a read, made on the worker's own request path as
+         * every action must be, and the platform accepts the caller the dispatch proves instead
+         * (#3374, decision (d)(2)).
+         */
+        platformSecret?: string;
+      }
+    | {
+        action: 'request' | 'rotate' | 'revoke';
+        /** The `PLATFORM_SECRET` injected into this dispatch script. A write still presents it. */
+        platformSecret: string;
+      }
+  );
 
 /**
  * The relay refused, or could not be reached. Carries the status so a caller can map it.
@@ -79,7 +92,10 @@ export async function mailInAddress(request: MailInAddressRequest): Promise<Mail
   const base = request.controlPlaneUrl.replace(/\/+$/, '');
   const res = await fetchImpl(`${base}/internal/mail-in/address`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json', [PLATFORM_SECRET_HEADER]: request.platformSecret },
+    headers: {
+      'content-type': 'application/json',
+      ...(request.platformSecret ? { [PLATFORM_SECRET_HEADER]: request.platformSecret } : {}),
+    },
     body: JSON.stringify({
       tenantId: request.tenantId,
       scopeId: request.scopeId,

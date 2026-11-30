@@ -82,6 +82,13 @@ describe('connect-link helpers — the harness effects, the operation decides', 
     expect(revoke.sent()).toEqual({ tenantId: access.tenantId, scopeId: access.scopeId, linkId: view.id });
   });
 
+  it('lists on the proof alone, sending no credential it was not given (#3374 (d)(2))', async () => {
+    const { platformSecret: _, ...proven } = access;
+    const list = seam(200, { links: [view] });
+    expect((await listConnectLinks({ ...proven, linkIds: [view.id], fetchImpl: list.fetchImpl })).links).toHaveLength(1);
+    expect(new Headers(list.calls[0]!.init.headers).has(PLATFORM_SECRET_HEADER)).toBe(false);
+  });
+
   it('throws the relay\'s status and words on a refusal, for each verb', async () => {
     const cases: [() => Promise<unknown>, number][] = [
       [() => mintConnectLink({ ...access, provider: 'fortnox', createdBy: 'x', fetchImpl: seam(403, { error: 'preview' }).fetchImpl }), 403],
