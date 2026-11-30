@@ -191,6 +191,12 @@ export const ADMIN_LOG_LAKE_KEEP: { readonly [A in AdminAction]: AdminLakeKeep }
     'subjectId', 'generatedAt', 'requesterVerified', 'jurisdiction', 'residencyExempt', 'events', 'erasedEvents', 'records',
     'stores', 'unreachedEntities', 'hookEntities', 'recipients',
   ),
+  // K-63 (#3624): which dependents an erasure reached, and how. A failure's text can carry a
+  // deployment's answer, so `error` stays in the directory.
+  eraseAtDependents: after(
+    'subjectId', 'dependents.vertical', 'dependents.scopeId', 'dependents.outcome', 'dependents.logins', 'dependents.seats',
+    'dependents.attempts',
+  ),
   shredSubject: both(
     ['erasureEpoch', 'path'],
     [

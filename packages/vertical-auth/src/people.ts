@@ -24,8 +24,8 @@
  *
  * What is kept is a login's `sub`, principal and status, and a person's seated roles. No name and
  * no address: the contract carries neither. A `sub` is still the issuer's identifier for a person,
- * and a row outlives its expiry, so erasing a person has to remove their rows here too; nothing
- * does yet (docs/rfc/dependent-people.md §5.2).
+ * and a row outlives its expiry, so erasing a person has to remove their rows here too. When the
+ * master erases a person, the platform asks this door to (`erasePerson`, K-63).
  */
 import {
   PEOPLE_TTL_SECONDS,
@@ -33,6 +33,7 @@ import {
   keptPeopleSeconds,
   personResolveOutput,
   principalId,
+  type PersonErasure,
   type PersonResolveInput,
   type PersonResolveOutput,
   type PersonStatus,
@@ -85,6 +86,11 @@ export interface PeopleStore {
   /** The roles this door seated for a person, in this vertical's own keys. */
   seated(scopeId: string, principal: string): Promise<string[]>;
   saveSeated(scopeId: string, principal: string, roles: string[]): Promise<void>;
+  /**
+   * Remove a person's login rows and seat row in this scope (K-63, an erasure at the master), and
+   * answer how many of each went. Safe to repeat: a second call removes nothing.
+   */
+  forget(scopeId: string, principal: string): Promise<PersonErasure>;
 }
 
 export interface PeopleDeps {
@@ -163,6 +169,27 @@ export async function admitPerson(deps: PeopleDeps, scopeId: string, login: Pers
   };
   await deps.store.saveLogin(scopeId, login.sub, copy);
   return answerOf(copy);
+}
+
+/** What {@link erasePerson} needs: the store, and the scope's verbs to unseat and unbind a person. */
+export interface ErasePersonDeps {
+  store: PeopleStore;
+  seat: PeopleDeps['seat'];
+  /** Remove every binding of a login to the principal in this scope's identity directory. Safe to repeat. */
+  unbind(principal: PrincipalId): Promise<void>;
+}
+
+/**
+ * The master erased this person (K-63): take back the roles seated for them, unbind their logins,
+ * and remove their login and seat rows, in that order. A failure part-way leaves the rows, so the
+ * platform's retry finds the person and repeats steps that are safe to repeat. Answers what was
+ * removed, for the erasure's receipt.
+ */
+export async function erasePerson(deps: ErasePersonDeps, scopeId: string, principal: PrincipalId): Promise<PersonErasure> {
+  const seated = await deps.store.seated(scopeId, principal);
+  if (seated.length > 0) await deps.seat(principal, { add: [], remove: seated });
+  await deps.unbind(principal);
+  return deps.store.forget(scopeId, principal);
 }
 
 /** Why a peer call made for a person is not let in as them. */
@@ -265,17 +292,26 @@ export function sqlPeopleStore(sql: RegistrySql): PeopleStore {
         JSON.stringify(roles),
       );
     },
+    async forget(scopeId, principal) {
+      const count = (table: string) =>
+        Number([...sql.exec(`SELECT COUNT(*) AS n FROM ${table} WHERE scope_id = ? AND principal = ?`, scopeId, principal)][0]?.n ?? 0);
+      const removed = { logins: count('person_login'), seats: count('person_seat') };
+      sql.exec('DELETE FROM person_login WHERE scope_id = ? AND principal = ?', scopeId, principal);
+      sql.exec('DELETE FROM person_seat WHERE scope_id = ? AND principal = ?', scopeId, principal);
+      return removed;
+    },
   };
 }
 
 /** A {@link PeopleStore} over the tenant's identity DO, for a hosted plugin. */
 export function identityPeopleStore(
-  directory: Pick<IdentityStub, 'personLogin' | 'savePersonLogin' | 'personSeated' | 'savePersonSeated'>,
+  directory: Pick<IdentityStub, 'personLogin' | 'savePersonLogin' | 'personSeated' | 'savePersonSeated' | 'forgetPerson'>,
 ): PeopleStore {
   return {
     login: (scopeId, sub) => directory.personLogin(scopeId, sub),
     saveLogin: (scopeId, sub, copy) => directory.savePersonLogin(scopeId, sub, copy),
     seated: (scopeId, principal) => directory.personSeated(scopeId, principal),
     saveSeated: (scopeId, principal, roles) => directory.savePersonSeated(scopeId, principal, roles),
+    forget: (scopeId, principal) => directory.forgetPerson(scopeId, principal),
   };
 }

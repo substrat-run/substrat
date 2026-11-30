@@ -9,6 +9,7 @@ import {
   grantExpiryContractSuite,
   facetRecencyContractSuite,
   impersonationContractSuite,
+  dependentErasureContractSuite,
   inertScopeContractSuite,
   unreadableScopeRowContractSuite,
   storedVerticalCopyContractSuite,
@@ -1569,6 +1570,19 @@ childScopesContractSuite('adapter-sqlite', async () => {
 untypedScopeTypeContractSuite('adapter-sqlite', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'substrat-scope-types-none-'));
   const host = new SqliteScopeHost({ dir, checker: UNSAFE_allowAllChecker });
+  return {
+    host,
+    cleanup: async () => {
+      await host.close();
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+});
+
+// K-63 (#3624): an erasure owed to a master's dependent is kept until its door answers.
+dependentErasureContractSuite('adapter-sqlite', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'substrat-dependents-'));
+  const host = new SqliteScopeHost({ dir });
   return {
     host,
     cleanup: async () => {

@@ -15,13 +15,14 @@
  * The same door takes a call the other app makes AS a person (#3161): `delegated` reads the token
  * the local broker carried, and admits the person it names exactly as their own sign-in would be.
  */
-import type { PersonResolveInput, PlatformActorId, PrincipalId, ScopeId, TenantId } from '@substrat-run/contracts';
+import type { PersonErasure, PersonResolveInput, PlatformActorId, PrincipalId, ScopeId, TenantId } from '@substrat-run/contracts';
 import type { AuthSubject } from '@substrat-run/vertical-auth/provider';
 import { verifiedEmailOf } from '@substrat-run/vertical-auth/oidc-rp-provider';
 import {
   PEOPLE_DDL,
   admitDelegated,
   admitPerson,
+  erasePerson,
   sqlPeopleStore,
   type DelegatedRefusal,
   type PeopleDeps,
@@ -45,6 +46,8 @@ export interface DevPeopleHost {
       actor: PlatformActorId,
       assignment: { principalId: PrincipalId; roleKey: string; node: { tenantId: TenantId; scopeId: ScopeId | null } },
     ): Promise<void>;
+    /** Remove the principal's links in the pool, for an erasure (K-63). Without it, `erase` refuses. */
+    unlinkIdentity?(actor: PlatformActorId, tenantId: TenantId, principal: PrincipalId): Promise<void>;
   };
 }
 
@@ -102,6 +105,12 @@ export interface DevPeople {
   delegated(call: { token: string; callerVertical: string }): Promise<
     { caller: DevCaller; scope: string[]; actor: string } | { refused: DelegatedRefusal }
   >;
+  /**
+   * The other app erased this person (K-63): their roles here, their logins' links and their login
+   * and seat rows go. What the hosted door's `/internal/people/erase` does, for the dev server's
+   * one scope; the local platform calls it. Answers what was removed. Safe to repeat.
+   */
+  erase(principal: PrincipalId): Promise<PersonErasure>;
 }
 
 export function devPeople(opts: DevPeopleOptions): DevPeople {
@@ -150,6 +159,12 @@ export function devPeople(opts: DevPeopleOptions): DevPeople {
           verifiedEmail,
         },
       };
+    },
+
+    erase: (principal) => {
+      const unlink = opts.host.admin.unlinkIdentity;
+      if (!unlink) return Promise.reject(new Error('dev-issuer: this host cannot unlink an identity, so it cannot erase a person'));
+      return erasePerson({ store, seat: deps.seat, unbind: (p) => unlink.call(opts.host.admin, opts.actor, tenantId, p) }, scopeId, principal);
     },
 
     async delegated(call) {

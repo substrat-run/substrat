@@ -11,6 +11,7 @@ import {
   PEOPLE_TTL_SECONDS,
   admitDelegated,
   admitPerson,
+  erasePerson,
   sqlPeopleStore,
   type DelegatedDoor,
   type PeopleDeps,
@@ -237,5 +238,38 @@ describe('admitDelegated', () => {
   ])('answers with the person refusal when the master says %s', async (_name, arrange, reason) => {
     arrange();
     expect(await admitDelegated(w.deps, SCOPE, call, door(delegated))).toEqual({ admitted: false, reason });
+  });
+});
+
+// K-63 (#3624): the master erased the person, and the platform asks this door to remove them.
+describe('erasePerson', () => {
+  it('takes back the seated roles, unbinds the logins and removes the rows, and repeats as a no-op', async () => {
+    await admitPerson(w.deps, SCOPE, login('bjorn'));
+    await admitPerson(w.deps, SCOPE, login('bjorn-work'));
+    const unbound: string[] = [];
+    const deps = { store: w.deps.store, seat: w.deps.seat, unbind: async (p: string) => void unbound.push(p) };
+
+    expect(await erasePerson(deps, SCOPE, BJORN as never)).toEqual({ logins: 2, seats: 1 });
+    expect(w.state.seats.at(-1)).toEqual({ add: [], remove: ['writer'] });
+    expect(unbound).toEqual([BJORN]);
+    expect(w.rows()).toEqual({ logins: [], seats: [] });
+
+    // A retry after it landed: nothing left to take back, and nothing removed.
+    expect(await erasePerson(deps, SCOPE, BJORN as never)).toEqual({ logins: 0, seats: 0 });
+    expect(w.state.seats).toHaveLength(2);
+  });
+
+  it('keeps the rows when unseating fails, so the retry finds the person', async () => {
+    await admitPerson(w.deps, SCOPE, login('bjorn'));
+    const deps = {
+      store: w.deps.store,
+      seat: async () => {
+        throw new Error('scope unavailable');
+      },
+      unbind: async () => undefined,
+    };
+    await expect(erasePerson(deps, SCOPE, BJORN as never)).rejects.toThrow('scope unavailable');
+    expect(w.rows().logins).toHaveLength(1);
+    expect(w.rows().seats).toHaveLength(1);
   });
 });

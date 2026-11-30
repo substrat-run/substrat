@@ -18,6 +18,7 @@ import {
 import { org, scope, scopeStatus, tenant, tenantStatus } from './tenancy.js';
 import { tenantRole } from './permission.js';
 import { erasedEntityCount, erasureHookCount, unreachedEntity } from './subject-erasure.js';
+import { dependentErasure } from './people.js';
 import { hostnameBinding } from './routing.js';
 import {
   connectLinkId,
@@ -224,6 +225,10 @@ export const adminAction = z.enum([
   // it becomes unreadable. The `after` carries the receipt (how many events, whether a key
   // existed) — an erasure that records no proof it happened is not a fulfilled DSAR.
   'shredSubject',
+  // K-63 (#3624) — what an erasure did at the apps that take their people from the erased
+  // person's master: one row per attempt to reach them, the outcomes as `after`. Its own row,
+  // because a dependent not reached is retried long after the shred's row was written.
+  'eraseAtDependents',
   // D-74: one data subject's package handed to the controller, with its receipt as `after`.
   'subjectAccess',
   // #1233 — the issues lifecycle: a staff verdict on a fingerprint-grouped failure class.
@@ -475,6 +480,14 @@ export const subjectShredReceipt = z.object({
    * honestly reached.
    */
   storeErasures: z.array(storeErasure).default([]),
+  /**
+   * The apps that take their people from this scope's app, and what became of the person in each
+   * (K-63): their login and seat rows, removed by the dependent's door. One line per dependent
+   * scope of the tenant. An `outstanding` line is kept by the platform and retried until the door
+   * answers; it is never reported as erased before then. Defaulted: a receipt from before
+   * dependents were reached, or for an app nothing depends on, carries none.
+   */
+  dependents: z.array(dependentErasure).default([]),
 });
 export type SubjectShredReceipt = z.infer<typeof subjectShredReceipt>;
 

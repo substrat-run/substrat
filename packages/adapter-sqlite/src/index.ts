@@ -653,6 +653,11 @@ import {
   setEnvironmentEffectsIn,
   connectionReachIn,
   SWITCH_OWED_DDL,
+  DEPENDENT_ERASURES_DDL,
+  DEPENDENT_ERASURE_DUE_SQL,
+  DEPENDENT_ERASURE_OWE_SQL,
+  DEPENDENT_ERASURE_SETTLE_SQL,
+  nextDependentErasureAt,
   SWITCH_FENCES_DDL,
   TABLE_OWNERS_DDL,
   assertMigrationLeavesLedgerAlone,
@@ -3374,6 +3379,8 @@ export class SqliteScopeHost implements ScopeHost {
       ${MEMBERSHIP_FENCES_DDL}
       ${PEER_SWITCHES_DDL}
       ${SWITCH_OWED_DDL}
+      -- K-63 (#3624): erasures owed to a master's dependents, kept until each door answers.
+      ${DEPENDENT_ERASURES_DDL}
       CREATE TABLE IF NOT EXISTS _substrat_admin_log (
         id TEXT PRIMARY KEY,
         actor TEXT NOT NULL,
@@ -13785,6 +13792,30 @@ export class SqliteScopeHost implements ScopeHost {
           .get(tenantId, scopeId) as { erasure_epoch: number } | undefined;
         if (!row) throw substratError('not_found', `unknown scope ${scopeId} in tenant ${tenantId}`);
         return row.erasure_epoch;
+      },
+      recordDependentErasures: async (actor, tenantId, subjectId, outcomes) => {
+        if (outcomes.length === 0) return;
+        const now = new Date().toISOString();
+        this.directory.transaction(() => {
+          for (const o of outcomes) {
+            if (o.outcome === 'erased') {
+              this.directory.prepare(DEPENDENT_ERASURE_SETTLE_SQL).run(tenantId, subjectId, o.scopeId);
+            } else {
+              this.directory
+                .prepare(DEPENDENT_ERASURE_OWE_SQL)
+                .run(tenantId, subjectId, o.scopeId, o.vertical, o.attempts, nextDependentErasureAt(now, o.attempts), o.error, now);
+            }
+          }
+          this.recordAdmin(actor, 'eraseAtDependents', { tenantId }, null, { subjectId, dependents: outcomes }, now);
+        })();
+      },
+      dueDependentErasures: async (_actor, now, limit) => {
+        const rows = this.directory.prepare(DEPENDENT_ERASURE_DUE_SQL).all(now, limit) as {
+          tenant_id: string; subject_id: string; scope_id: string; vertical: string; attempts: number;
+        }[];
+        return rows.map((r) => ({
+          tenantId: r.tenant_id as TenantId, subjectId: r.subject_id, scopeId: r.scope_id as ScopeId, vertical: r.vertical, attempts: r.attempts,
+        }));
       },
       finalizeSubjectShred: async (actor, tenantId, scopeId, subjectId, redactions, expected, storeErasures) => {
         if (redactions.length === 0) throw substratError('conflict', 'subject erasure has no confirmed scope redaction');

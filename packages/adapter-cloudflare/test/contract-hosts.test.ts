@@ -35,6 +35,7 @@ import {
   bindingInviteContractSuite,
   bindLinkContractSuite,
   impersonationContractSuite,
+  dependentErasureContractSuite,
   inertScopeContractSuite,
   unreadableScopeRowContractSuite,
   storedVerticalCopyContractSuite,
@@ -1905,3 +1906,9 @@ bindingInviteContractSuite(
       state.storage.sql.exec(sql, ...(params as SqlStorageValue[])).toArray(),
     ),
 );
+
+// K-63 (#3624): an erasure owed to a master's dependent is kept in the directory until its door answers.
+dependentErasureContractSuite('adapter-cloudflare', async () => {
+  const host = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE });
+  return { host, cleanup: async () => host.close() };
+});

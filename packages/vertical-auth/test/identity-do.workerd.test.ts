@@ -37,6 +37,25 @@ const source = `
           signedIn: await sweep.sessionRefresh('sid-new'),
         });
       }
+      if (path === '/forget') {
+        // K-63 (#3624): the master erased Björn. His two logins and his seat in scope-a go; his
+        // login in scope-b, and Ada's in scope-a, stay. A second call removes nothing.
+        const people = identityPeopleStore(env.IDENTITY.get(env.IDENTITY.idFromName('tenant-forget')));
+        const bjorn = '01JZ0000000000000000BJ0RN0';
+        const copy = (principal) => ({ principal, status: 'active', expiresAt: '2026-11-15T10:00:00.000Z' });
+        await people.saveLogin('scope-a', 'bjorn', copy(bjorn));
+        await people.saveLogin('scope-a', 'bjorn-work', copy(bjorn));
+        await people.saveLogin('scope-a', 'ada', copy('01JZ00000000000000000ADA00'));
+        await people.saveLogin('scope-b', 'bjorn', copy(bjorn));
+        await people.saveSeated('scope-a', bjorn, ['writer']);
+        const removed = await people.forget('scope-a', bjorn);
+        return Response.json({
+          removed,
+          again: await people.forget('scope-a', bjorn),
+          gone: [await people.login('scope-a', 'bjorn'), await people.login('scope-a', 'bjorn-work'), await people.seated('scope-a', bjorn)],
+          kept: [(await people.login('scope-a', 'ada'))?.principal, (await people.login('scope-b', 'bjorn'))?.principal],
+        });
+      }
       if (path !== '/stores') return Response.json({ owner: await stub.getOwnerOfRecord('scope-a') });
       const people = identityPeopleStore(stub);
       const copy = { principal: '01JZ0000000000000000BJ0RN0', status: 'active', expiresAt: '2026-11-15T10:00:00.000Z' };
@@ -107,5 +126,16 @@ it("sweeps an expired session's refresh token when someone signs in, and keeps t
     expired: null,
     otherDevice: { sub: 'ada', refreshToken: 'rt-sid-other-device' },
     signedIn: { sub: 'ada', refreshToken: 'rt-new' },
+  });
+});
+
+it("forgets a person the master erased in one scope, over the stub, and nothing else (K-63)", async () => {
+  const response = await runtime.dispatchFetch('https://acme.example/forget');
+  expect(response.status, await response.clone().text()).toBe(200);
+  expect(await response.json()).toEqual({
+    removed: { logins: 2, seats: 1 },
+    again: { logins: 0, seats: 0 },
+    gone: [null, null, []],
+    kept: ['01JZ00000000000000000ADA00', '01JZ0000000000000000BJ0RN0'],
   });
 });

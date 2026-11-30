@@ -20,8 +20,8 @@ import {
   type LocalDelegatedAnswer,
   type LocalVerticalClient,
 } from '@substrat-run/adapter-sqlite/vertical-broker';
-import { scopeId, type ScopeId, type TenantId } from '@substrat-run/contracts';
-import { ulid } from '@substrat-run/kernel';
+import { principalId, scopeId, type ScopeId, type SubjectShredReceipt, type TenantId } from '@substrat-run/contracts';
+import { reachDependents, ulid } from '@substrat-run/kernel';
 import type { DevPeople } from '@substrat-run/dev-issuer';
 import { DEV_PROVIDER } from '@substrat-run/demo-todo/src/personas.js';
 import { buildHost as buildTodoHost, seed as seedTodo, type World as TodoWorld } from '@substrat-run/demo-todo/src/seed.js';
@@ -113,4 +113,31 @@ export async function seedPair(dir: string): Promise<Pair> {
   const world = await seedTodo(pair.todo);
   const node = await installNotes(pair.notes, world);
   return { ...pair, world, node, peer: peerFor(node) };
+}
+
+/**
+ * Erase a person at Todo, as the platform does when the master erases someone (K-63, #3624): the
+ * subject is shredded in Todo's scope, then Notes' door is asked to remove the person's login and
+ * seat rows, the roles seated for them and their logins' links. Hosted, the control plane finds the
+ * dependents from each scope's running version and asks each one's `/internal/people/erase`; here
+ * the pair knows its one dependent, and the local platform calls its door directly. What Notes
+ * answered is on the receipt; a door that throws is `outstanding` there, and kept in Todo's
+ * directory until the scheduled pass reaches it.
+ */
+export async function eraseAtTodo(
+  pair: Pick<Pair, 'todo' | 'world' | 'node'>,
+  people: Pick<DevPeople, 'erase'>,
+  subject: string,
+): Promise<SubjectShredReceipt> {
+  const { staff, tenant, scope } = pair.world;
+  const receipt = await pair.todo.admin.shredSubject(staff, tenant, scope, subject);
+  const dependents = await reachDependents({
+    admin: pair.todo.admin,
+    actor: staff,
+    tenantId: tenant,
+    subjectId: subject,
+    dependents: [{ vertical: 'notes', scopeId: pair.node.scopeId }],
+    erase: (_dependent, principal) => people.erase(principalId.parse(principal)),
+  });
+  return { ...receipt, dependents };
 }

@@ -1,0 +1,91 @@
+/**
+ * K-63 (#3624): an erasure at a master reaches every dependent, and one not reached is kept and
+ * asked again until it answers. This suite holds both adapters' ledger to the one contract the
+ * kernel's fan-out (`reachDependents`, `retryOwedDependentErasures`) is written against:
+ *
+ * - an `outstanding` dependent is kept, is not due before its next try, and its attempts count up;
+ * - an `erased` one leaves the ledger, so it is never asked again;
+ * - every attempt leaves an `eraseAtDependents` admin row with its outcomes;
+ * - and, through the kernel's retry, a dependent is reported erased only once its door answered.
+ */
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { platformActorId, scopeId, tenantId, type DependentErasure, type ScopeId, type TenantId } from '@substrat-run/contracts';
+import { DEPENDENT_ERASURE_RETRY_MS, retryOwedDependentErasures, ulid, type ScopeHost } from '@substrat-run/kernel';
+import type { ScopeHostFixture } from './scope-host-suite.js';
+
+const later = (ms: number) => new Date(Date.now() + ms).toISOString();
+
+export function dependentErasureContractSuite(name: string, makeFixture: () => Promise<ScopeHostFixture>) {
+  describe(`${name}: an erasure owed to a dependent is kept until its door answers (K-63)`, () => {
+    let fixture: ScopeHostFixture;
+    let host: ScopeHost;
+    const staff = platformActorId.parse(ulid());
+    let tenant: TenantId;
+    const notesA = scopeId.parse(ulid());
+    const notesB = scopeId.parse(ulid());
+
+    beforeAll(async () => {
+      fixture = await makeFixture();
+      host = fixture.host;
+      tenant = tenantId.parse(ulid());
+      await host.admin.createTenant(staff, { id: tenant, slug: `dependents-${ulid().toLowerCase()}`, name: 'Dependents' });
+    });
+    afterAll(async () => fixture?.cleanup());
+
+    it('keeps an outstanding dependent until it is due, lets an erased one go, and logs both', async () => {
+      const subject = ulid();
+      const outcomes: DependentErasure[] = [
+        { vertical: 'notes', scopeId: notesA, outcome: 'outstanding', attempts: 1, error: 'no deployment serves the scope' },
+        { vertical: 'notes', scopeId: notesB, outcome: 'erased', logins: 2, seats: 1, attempts: 1 },
+      ];
+      await host.admin.recordDependentErasures!(staff, tenant, subject, outcomes);
+
+      const mine = async (at: string) => (await host.admin.dueDependentErasures!(staff, at, 100)).filter((o) => o.subjectId === subject);
+      expect(await mine(later(DEPENDENT_ERASURE_RETRY_MS / 2))).toEqual([]);
+      expect(await mine(later(DEPENDENT_ERASURE_RETRY_MS + 60_000))).toEqual([
+        { tenantId: tenant, subjectId: subject, vertical: 'notes', scopeId: notesA, attempts: 1 },
+      ]);
+
+      const rows = (await host.admin.auditLog(staff, { tenantId: tenant })).filter((e) => e.action === 'eraseAtDependents');
+      expect(rows.at(-1)!.after).toEqual({ subjectId: subject, dependents: outcomes });
+    });
+
+    it('asks again until the door answers, and reports it erased only then', async () => {
+      const subject = ulid();
+      const scope: ScopeId = scopeId.parse(ulid());
+      await host.admin.recordDependentErasures!(staff, tenant, subject, [
+        { vertical: 'notes', scopeId: scope, outcome: 'outstanding', attempts: 1, error: 'unreachable' },
+      ]);
+      const owedNow = async (at: string) => (await host.admin.dueDependentErasures!(staff, at, 100)).filter((o) => o.subjectId === subject);
+      let reachable = false;
+      const asked: string[] = [];
+      const pass = (at: string) =>
+        retryOwedDependentErasures({
+          admin: host.admin,
+          actor: staff,
+          now: at,
+          erase: async (owed, principal) => {
+            if (owed.subjectId !== subject) throw new Error('another test’s erasure');
+            asked.push(principal);
+            if (!reachable) throw new Error('still unreachable');
+            return { logins: 1, seats: 1 };
+          },
+        });
+
+      // Due, and still not reached: owed again, with one more attempt, and due later than before.
+      await pass(later(DEPENDENT_ERASURE_RETRY_MS + 60_000));
+      expect(await owedNow(later(DEPENDENT_ERASURE_RETRY_MS + 60_000))).toEqual([]);
+      expect(await owedNow(later(2 * DEPENDENT_ERASURE_RETRY_MS + 60_000))).toMatchObject([{ attempts: 2 }]);
+
+      // The door answers: the dependent leaves the ledger, and the log says it was erased.
+      reachable = true;
+      await pass(later(2 * DEPENDENT_ERASURE_RETRY_MS + 60_000));
+      expect(await owedNow(later(365 * 24 * 60 * 60_000))).toEqual([]);
+      expect(asked).toEqual([subject, subject]);
+      const rows = (await host.admin.auditLog(staff, { tenantId: tenant }))
+        .filter((e) => e.action === 'eraseAtDependents' && (e.after as { subjectId?: string }).subjectId === subject)
+        .map((e) => (e.after as { dependents: DependentErasure[] }).dependents.map((d) => d.outcome));
+      expect(rows).toEqual([['outstanding'], ['outstanding'], ['erased']]);
+    });
+  });
+}

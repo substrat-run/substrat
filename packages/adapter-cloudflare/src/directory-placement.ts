@@ -128,6 +128,11 @@ export const DIRECTORY_PLACEMENT: Readonly<Record<string, TablePlacement>> = {
   _substrat_system_switches: { to: 'tenant', rfc: 'D' },
   _substrat_peer_switches: { to: 'tenant', rfc: 'D' },
   _substrat_switch_owed: { to: 'tenant', rfc: 'D' },
+  _substrat_dependent_erasures: {
+    to: 'tenant',
+    rfc: 'not in the rfc (K-63, #3624, after it)',
+    ambiguous: 'An erasure owed to a dependent scope of the erased person’s tenant: both scopes are that tenant’s, so D.',
+  },
   _substrat_membership_fences: { to: 'tenant', rfc: 'D' },
   _substrat_findings: { to: 'tenant', rfc: 'D' },
   _substrat_finding_rules: { to: 'tenant', rfc: 'D' },

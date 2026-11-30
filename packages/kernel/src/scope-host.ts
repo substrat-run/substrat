@@ -152,6 +152,8 @@ import type {
   ScopeDump,
   ScopeDumpInput,
   SubjectShredReceipt,
+  DependentErasure,
+  OwedDependentErasure,
   SubjectReadPage,
   SubjectReadRequest,
   SubjectAccessReceipt,
@@ -4299,6 +4301,22 @@ export interface HostAdmin {
   ): Promise<{ subjects: string[]; nextCursor: string | null }>;
   /** Monotone directory fence against a carry from before subject erasure. */
   scopeErasureEpoch(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId): Promise<number>;
+  /**
+   * K-63 (#3624): keep what an erasure did at the apps that take their people from the erased
+   * person's master, in one transaction. An `erased` outcome settles the dependent (its ledger row
+   * goes); an `outstanding` one is owed (its row is kept, with its attempts, its last error, and
+   * when it is next due, from `nextDependentErasureAt`). Writes one `eraseAtDependents` admin row
+   * with the outcomes as `after`. Optional so a host without the ledger still compiles; the
+   * platform refuses to report dependents it cannot keep (`reachDependents`).
+   */
+  recordDependentErasures?(
+    actor: PlatformActorId,
+    tenantId: TenantId,
+    subjectId: string,
+    outcomes: readonly DependentErasure[],
+  ): Promise<void>;
+  /** K-63 (#3624): the owed dependent erasures due at `now`, oldest due first, at most `limit`. */
+  dueDependentErasures?(actor: PlatformActorId, now: string, limit: number): Promise<OwedDependentErasure[]>;
   /** Finish an orchestrated erasure only after every script holding a copy has redacted it.
    * The copy count fences a move that was recorded after the coordinator listed scripts;
    * ledger rows are append-only, so a changed count means that inventory is stale. */

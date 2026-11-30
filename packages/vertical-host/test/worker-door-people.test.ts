@@ -162,6 +162,13 @@ function directoryOf(refresh: { sub: string; refreshToken: string } | null = { s
     savePersonLogin: async (_s: string, sub: string, copy: unknown) => void logins.set(sub, copy),
     personSeated: async (_s: string, p: string) => seated.get(p) ?? [],
     savePersonSeated: async (_s: string, p: string, roles: string[]) => void seated.set(p, roles),
+    forgetPerson: vi.fn(async (_s: string, p: string) => {
+      const subs = [...logins].filter(([, copy]) => (copy as { principal: string }).principal === p).map(([sub]) => sub);
+      for (const sub of subs) logins.delete(sub);
+      const seats = seated.delete(p) ? 1 : 0;
+      return { logins: subs.length, seats };
+    }),
+    unbindPrincipal: vi.fn(async () => ['ada-sub']),
     sessionRefresh: vi.fn(async () => refresh),
     putSessionRefresh: vi.fn(async () => {}),
     deleteSessionRefresh: vi.fn(async () => {}),
@@ -266,6 +273,27 @@ describe('a dependent signs a person in through its master (#3161)', () => {
     door.mount(new Hono());
     expect(mountOwnerClaim).not.toHaveBeenCalled();
     await expect(door.platform.mintOwnerClaim({}, node, { origin: 'https://notes.test' })).rejects.toThrow(/no owner seat to claim/);
+  });
+});
+
+describe('the master erased a person: the platform asks the dependent to remove them (K-63, #3624)', () => {
+  it('unseats their roles, unbinds their logins and removes their rows, answering what went', async () => {
+    identity = { mode: 'oidc', issuer: ISSUER, clientId: 'notes-client' };
+    subject = signedIn();
+    net.person = { person: { id: ada, status: 'active', roles: ['admin'] } };
+    const { door, directory, host } = dependent();
+    expect((await signIn(door)).status).toBe(200);
+
+    expect(await door.platform.erasePerson!({}, node, ada)).toEqual({ logins: 1, seats: 1 });
+    expect(host.revokeScopeRole).toHaveBeenCalledWith(node.scopeId, ada, 'editor');
+    expect(directory.unbindPrincipal).toHaveBeenCalledWith(node.scopeId, ada);
+    expect(directory.forgetPerson).toHaveBeenCalledWith(node.scopeId, ada);
+    expect(await door.platform.erasePerson!({}, node, ada)).toEqual({ logins: 0, seats: 0 });
+  });
+
+  it('a vertical that owns its people offers no erasure route', () => {
+    const owner = workerDoor<object>({ directory: () => ({}) as never, nodeFor: () => node, hostFor: () => ({}) as never, envSpec: [] });
+    expect(owner.platform.erasePerson).toBeUndefined();
   });
 });
 

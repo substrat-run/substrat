@@ -96,6 +96,7 @@ import {
   type DirectoryLakeDataset,
   type DirectoryLakeSweepReport,
   PURGE_DUE_BY_EVENT,
+  retryOwedDependentErasures,
 } from '@substrat-run/kernel';
 import {
   CloudflareScopeHost,
@@ -122,6 +123,7 @@ import {
 import {
   type PersonaIssuerSeam,
   createControlPlaneApi,
+  erasePersonAtScope,
   sweepScopeScriptCopies,
   assertNoUnreachableScopeCopies,
   claimScopeScriptReap,
@@ -3598,6 +3600,19 @@ export default {
       if (resolveRef) {
         const copies = await sweepScopeScriptCopies({ admin: host.admin, actor: SWEEP_ACTOR, resolveRef });
         if (copies.failed) console.error(`scope-copy cleanup: ${copies.failed} of ${copies.expired + copies.retried} copies need retry`);
+      }
+      // K-63 (#3624): erasures still owed to a master's dependents, asked again. A bounded batch of
+      // what is owed, not a pass over scopes; a failure is the next pass's, and is logged.
+      try {
+        const owed = await retryOwedDependentErasures({
+          admin: host.admin,
+          actor: SWEEP_ACTOR,
+          now: new Date().toISOString(),
+          erase: erasePersonAtScope({ admin: host.admin, actor: SWEEP_ACTOR, deploymentOf: resolveVerticalForScopeFor(env) }),
+        });
+        if (owed.erased + owed.outstanding > 0) console.log(JSON.stringify({ dependentErasures: owed }));
+      } catch (err) {
+        console.error('dependent erasures: retry failed', err);
       }
       // #1416 — the failure digest's "since the previous pass", read BEFORE the sweep:
       // a drained batch this pass lands carries its vertical's own pass time, and read

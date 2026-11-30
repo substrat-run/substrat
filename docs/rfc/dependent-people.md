@@ -161,16 +161,17 @@ directory. A dependency may set a shorter time than 300 seconds, never a longer 
 ### 5.2 The profile half, and erasure
 
 The copy a dependent keeps today is not empty of personal data: `person_login` holds each login's
-`sub`, and the row outlives its expiry, which only stops it being answered from. Nothing deletes it
-when the master erases the person. An erasure has to remove a person's login rows and seat row in
-every dependent, and the platform has to do it, since the rows are the door's and not module code's.
-That is unbuilt.
+`sub`, and the row outlives its expiry, which only stops it being answered from. An erasure has to
+remove a person's login rows and seat row in every dependent, and the platform has to do it, since
+the rows are the door's and not module code's. Built (#3624): the control plane's erasure asks the
+door of every dependent scope of the tenant (`/internal/people/erase`), names each on the receipt,
+and keeps one that does not answer until the scheduled pass reaches it.
 
 Names and addresses are deferred, and a plugin that wants them will cache them in its own tables,
 which is the copy an erasure cannot reach. The proposed answer is a platform-held profile copy that
 module code reads and cannot write, erased by the platform when the master erases. **Decided by
-K-63**, together with the erasure of a person's login and seat rows in every dependent. Both are
-unbuilt.
+K-63**, together with the erasure of a person's login and seat rows in every dependent. The profile
+copy is unbuilt.
 
 ### 5.3 Calls on a person's behalf
 
