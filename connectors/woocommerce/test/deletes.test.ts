@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import type { CommerceChange } from '@substrat-run/contracts';
-import { listWooCommerceBindings, WOOCOMMERCE_RECONCILE_EVERY_MS, woocommerceConnectionActivity } from '../src/index.js';
+import { WOOCOMMERCE_RECONCILE_EVERY_MS } from '../src/index.js';
 import { WooCommerceMock, type WooCommerceMockOptions } from '../src/mock.js';
 import { ORDERS, PRODUCTS, VARIATIONS, product } from './fixture.js';
 import { touch, world, type World } from './world.js';
@@ -67,7 +67,7 @@ describe('woocommerce connector — deletes and the trash', () => {
     s.later();
     await s.sweep();
     expect(removals(s.w.landed)).toEqual(['p11:deleted']);
-    expect((await woocommerceConnectionActivity(s.w.host, s.w.connId)).entries[0]?.facts).toContainEqual({
+    expect((await s.w.activity()).entries[0]?.facts).toContainEqual({
       label: 'Deletes reconciled',
       value: '2026-11-16T13:00:00.000Z',
     });
@@ -133,7 +133,7 @@ describe('woocommerce connector — deletes and the trash', () => {
     const mock = store();
     const s = await swept(mock);
     // As the previous version left it: cursors, but no delivered ids and no marker.
-    const [binding] = await listWooCommerceBindings(s.w.host, s.w.connId);
+    const [binding] = await s.w.bindings();
     const { tracksDelivered: _, reconciledAt: __, ...legacy } = binding!.lastSync!;
     await s.w.host.admin.putConnectorState(s.w.connId, `woocommerce:binding:${s.w.scopeId}`, { ...binding, lastSync: legacy });
     for (const { key } of await s.w.host.admin.listConnectorState(s.w.connId, 'woocommerce:seen:')) {

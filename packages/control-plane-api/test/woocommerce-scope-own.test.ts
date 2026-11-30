@@ -27,17 +27,17 @@ import {
 } from '@substrat-run/contracts';
 import {
   WooCommerceMock,
-  bindWooCommerceScope,
-  listWooCommerceBindings,
   prepareWooCommerceCandidate,
   probeWooCommerceSecret,
-  sweepWooCommerce,
-  unbindWooCommerceScope,
+  runWooCommerceCall,
   woocommerceBindingHealth,
+  type WooCommerceBinding,
 } from '@substrat-run/connector-woocommerce';
 import {
   ConnectionRelayError,
   connectionBindingOptions,
+  keyedBindings,
+  keyedSweeper,
   relayConnectionBind,
   relayConnectionBindings,
   relayConnectionUpsert,
@@ -52,8 +52,9 @@ import { heldVersion } from './held-manifest.js';
  * platform sweep runs. Orders carry customers' names, emails and addresses, so the property held
  * here is that a store is never delivered another store's records — not even to discard them.
  *
- * The connector is wired as the control plane's registration wires it (`scopeOwned`, the binder
- * handing the row's account and owner to `bindWooCommerceScope`).
+ * The connector is wired as the control plane's registration wires it (`scopeOwned`, the platform's
+ * keyed bindings taking the row's account and owner, and its sweeper calling the connector over the
+ * call contract, #3377).
  */
 describe("a store's own WooCommerce shop lands in that store alone (#3201)", () => {
   const SLUG = 'acme-stores';
@@ -88,28 +89,17 @@ describe("a store's own WooCommerce shop lands in that store alone (#3201)", () 
   let shopB: WooCommerceMock;
   let fetch: FetchLike;
 
+  const wooBindings = keyedBindings('woocommerce');
+  type Target = Parameters<typeof wooBindings.bind>[2];
   const binder: ConnectionBinder = {
-    list: (h, row) => listWooCommerceBindings(h, row.id),
-    bind: (h, row, target) =>
-      bindWooCommerceScope(h, {
-        ...(target as Parameters<typeof bindWooCommerceScope>[1]),
-        connectionId: row.id,
-        externalAccountRef: row.externalAccountRef,
-        ownerScopeId: row.ownerScopeId,
-      }),
-    bindBeforeGrant: (h, row, target) =>
-      bindWooCommerceScope(h, {
-        ...(target as Parameters<typeof bindWooCommerceScope>[1]),
-        connectionId: row.id,
-        externalAccountRef: row.externalAccountRef,
-        ownerScopeId: row.ownerScopeId,
-        grantPreflighted: true,
-      }),
+    list: (h, row) => wooBindings.list(h, row.id),
+    bind: (h, row, target) => wooBindings.bind(h, row, target as Target),
+    bindBeforeGrant: (h, row, target) => wooBindings.bind(h, row, { ...(target as Target), grantPreflighted: true }),
     options: (raw, current) => {
       const schema = connectionBindingOptions('woocommerce');
       return schema.parse({ ...(current ? schema.strip().parse(current) : {}), ...(raw ?? {}) });
     },
-    unbind: (h, row, s) => unbindWooCommerceScope(h, row.id, s),
+    unbind: (h, row, s) => wooBindings.unbind(h, row.id, s),
   };
   const landings = (): ConnectionBindingRelayOptions['landings'] => ({
     read: (slug, versionId) => host.versionConnectionLandings(slug, versionId),
@@ -139,7 +129,7 @@ describe("a store's own WooCommerce shop lands in that store alone (#3201)", () 
     runPlatformSweep(host, {
       actor,
       fetch,
-      sweepers: { woocommerce: (h, id, o) => sweepWooCommerce(h, id, { fetch: o.fetch }) },
+      sweepers: { woocommerce: keyedSweeper({ provider: 'woocommerce', serve: (request, io) => runWooCommerceCall(request, io) }) },
       drainRetries: false,
       recordFailure: () => {},
       connectionLandings: landings(),
@@ -221,7 +211,7 @@ describe("a store's own WooCommerce shop lands in that store alone (#3201)", () 
       relayConnectionBind(host, actor, { tenantId: t, scopeId: a, connectionId: connA, options, boundBy: person }, { proven: true, landings: landings() });
     const rebound = await bindA({});
     expect(rebound.options).toEqual({});
-    const listed = await relayConnectionBindings(host, actor, { tenantId: t, scopeId: a }, { proven: true, bindings: (h, row) => listWooCommerceBindings(h, row.id) });
+    const listed = await relayConnectionBindings(host, actor, { tenantId: t, scopeId: a }, { proven: true, bindings: (h, row) => wooBindings.list(h, row.id) });
     expect(listed.bindings).toEqual([expect.objectContaining({ connectionId: connA, options: {} })]);
     await expect(bindA(rebound.options)).resolves.toMatchObject({ connectionId: connA, scopeId: a });
     // Another store's own connection is not one a scope can bind.
@@ -256,14 +246,14 @@ describe("a store's own WooCommerce shop lands in that store alone (#3201)", () 
     const tenantConn = ulid() as ConnectionId;
     await host.admin.createConnection(actor, { id: tenantConn, tenantId: t, vertical: SLUG, provider: 'woocommerce', label: 'Shop A', secret: shopA.secret, externalAccountRef: 'a.example.com' });
     await host.admin.grantToConnection(actor, { connectionId: tenantConn, permission: RECORD, node: { tenantId: t, scopeId: a }, grantedBy: actor });
-    await bindWooCommerceScope(host, { connectionId: tenantConn, tenantId: t, scopeId: a, vertical: SLUG, operation: OPERATION, permission: RECORD, externalAccountRef: 'a.example.com' });
+    await wooBindings.bind(host, { id: tenantConn, externalAccountRef: 'a.example.com', ownerScopeId: null }, { tenantId: t, scopeId: a, vertical: SLUG, operation: OPERATION, permission: RECORD });
     await pass();
     // The order behind the skipped product still landed.
     expect(into(a).map((c) => c.record)).toEqual(['order']);
 
     // As the control plane's registration reads them: each binding with its health.
     const bindings = async (h: SqliteScopeHost, row: { id: ConnectionId }) =>
-      (await listWooCommerceBindings(h, row.id)).map((x) => ({ ...x, health: woocommerceBindingHealth(x) }));
+      (await wooBindings.list(h, row.id)).map((x) => ({ ...x, health: woocommerceBindingHealth(x as WooCommerceBinding) }));
     const list = (health?: true) =>
       relayConnectionBindings(host, actor, { tenantId: t, scopeId: a, ...(health ? { health } : {}) }, { proven: true, bindings: (h, row) => bindings(h as SqliteScopeHost, row) });
     // A client that does not ask is answered as before: a tenant's connection is not listed.

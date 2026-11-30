@@ -1,0 +1,157 @@
+import { connectorScriptCallRequest, type ConnectorCallResponse, type ConnectorScriptCallRequest, type ScopeId } from '@substrat-run/contracts';
+import { ConnectorRefusal, isConnectorRefusal, type ConnectionContext, type FetchLike, type ScopedConnectionContext } from '@substrat-run/kernel';
+import {
+  WOOCOMMERCE_PROVIDER,
+  dispatchWooCommerceRequest,
+  probeWooCommerceConnection,
+  probeWooCommerceSecret,
+  sweepWooCommerceScope,
+  type WooCommerceCallOptions,
+} from './index.js';
+
+/**
+ * WooCommerce over the one call contract (D-73: `connectorScriptCallRequest` → `connectorCallResponse`, #3377).
+ *
+ * {@link runWooCommerceCall} is the connector's whole surface to the platform. The control plane calls
+ * it in its own process, one opened connection per call: the credential (`secret`, or the opened
+ * `connection.secret`), the deployment's configuration, and on a scoped call the platform's binding.
+ * Nothing else of the platform is handed in: no `ScopeHost`, no `HostAdmin`, no tenant to choose.
+ *
+ * The roles served:
+ *
+ * - `probe-candidate` and `probe`: the connect-time check and the stored connection's.
+ * - `sweep`: one bound scope's poll ({@link sweepWooCommerceScope}). Its `result` is a
+ *   `connectorSweepResult` (`landed`, `more`) with the scope's outcome beside it.
+ * - `dispatch`: a write-back request ({@link dispatchWooCommerceRequest}).
+ *
+ * The scoped roles need two doors the caller hands in, which the contract does not carry over a hop
+ * yet: the scope the call lands in (`scope`), and the connection's state for that scope (`state`,
+ * the sweep's cursor and delivered ids). In process the control plane supplies both; without them a
+ * scoped role is refused. `sweep-connection` (#3376) is not served: its answer is landed by the
+ * platform after the call, and the walk decides whether to wait at a record or move past it from that
+ * record's own landing (#3241), which an answer-then-land round cannot report back.
+ *
+ * Every provider call goes through `fetch`, which the platform records as a use of the connection as
+ * it is made, so the answer reports none again. Candidate preparation (the key pinned to its store),
+ * the credential summary, the activity and the binding health are plain functions of what the
+ * platform holds, and need no call.
+ */
+
+/** A door into the one scope a scoped call is for, opened as the connection. */
+export type WooCommerceScopeDoor = (connectionId: string, scopeId: string) => Promise<{ invoke(operation: string, input?: unknown): Promise<unknown> }>;
+
+export interface WooCommerceCallDeps {
+  /** The fetch the store is called through; the platform records each call made through it. */
+  fetch: FetchLike;
+  /** The configuration for a call that carries none (a scoped role carries no `config`). */
+  options?: WooCommerceCallOptions;
+  /** The scope a scoped call lands in. Absent, a scoped role is refused. */
+  scope?: WooCommerceScopeDoor;
+  /** The connection's state for the scope a `sweep` is for. Absent, a sweep is refused. */
+  state?: ConnectionContext['state'];
+  /**
+   * Throw what the connector threw instead of answering `ok: false`. The answer carries only
+   * `refused` and a message, and the drain decides a dispatch's terminality and who refused (#841)
+   * from the thrown error's status and code, so an in-process caller asks for the throw.
+   */
+  rethrow?: boolean;
+}
+
+const ERROR_MAX = 600;
+const message = (e: unknown): string => (e instanceof Error ? e.message : String(e)).slice(0, ERROR_MAX) || 'the connector call failed';
+
+/**
+ * The options a call's configuration names. WooCommerce has none: the store is the credential's,
+ * so an unknown key is refused rather than ignored.
+ */
+export function woocommerceCallOptionsOf(config: Record<string, string> | undefined): WooCommerceCallOptions {
+  const unknown = Object.keys(config ?? {});
+  if (unknown.length > 0) throw new Error(`unknown WooCommerce configuration: ${unknown.join(', ')}`);
+  return {};
+}
+
+/**
+ * Serve one call. A call the contract does not admit (malformed, another provider, a role this
+ * connector does not serve here) throws, and the caller reports it as its own failure. A call that ran
+ * answers the contract's response: a probe's verdict and a sweep's outcome are its `result`, and a
+ * dispatch that failed is `ok: false` (or, with `rethrow`, the thrown error).
+ */
+export async function runWooCommerceCall(body: unknown, deps: WooCommerceCallDeps): Promise<ConnectorCallResponse> {
+  const parsed = connectorScriptCallRequest.safeParse(body);
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0];
+    // Where, never the values: a call carries a credential.
+    throw new Error(`not a connector call: ${issue?.path.join('.') || '(root)'} ${issue?.message ?? ''}`.trim());
+  }
+  const req = parsed.data;
+  if (req.provider !== WOOCOMMERCE_PROVIDER) throw new Error(`this connector serves ${WOOCOMMERCE_PROVIDER}, not ${req.provider}`);
+  const served = ['probe-candidate', 'probe', ...(deps.scope ? ['dispatch', ...(deps.state ? ['sweep'] : [])] : [])];
+  if (!served.includes(req.role)) throw new Error(`${req.role} is not served by this connector here; it serves ${served.join(', ')}`);
+  const options = 'config' in req && req.config !== undefined ? { ...deps.options, ...woocommerceCallOptionsOf(req.config) } : (deps.options ?? {});
+
+  try {
+    const result = await runRole(req, options, deps);
+    // State is written through the door the platform handed in, as the call runs: none in the answer.
+    return { ok: true, result, state: [], uses: [] };
+  } catch (e) {
+    if (deps.rethrow) throw e;
+    return { ok: false, refused: isConnectorRefusal(e), error: message(e), uses: [] };
+  }
+}
+
+async function runRole(req: ConnectorScriptCallRequest, options: WooCommerceCallOptions, deps: WooCommerceCallDeps): Promise<unknown> {
+  if (req.role === 'probe-candidate') return probeWooCommerceSecret(req.secret, { ...options, fetch: deps.fetch });
+  if (req.role === 'probe') {
+    const { secret, ...connection } = req.connection;
+    return probeWooCommerceConnection({ connection, secret, fetch: deps.fetch }, options);
+  }
+  if (req.role === 'sweep') {
+    const outcome = await sweepWooCommerceScope(scopedContext(req.connection, req.binding.scopeId, req.binding, deps), options);
+    const landed = outcome.ok ? outcome.products + outcome.orders + outcome.removed : 0;
+    return { landed, more: outcome.ok ? !outcome.caughtUp : false, outcome };
+  }
+  if (req.role === 'dispatch') {
+    await dispatchWooCommerceRequest(scopedContext(req.connection, req.scopeId, req.binding, deps), req.event, options);
+    return null;
+  }
+  throw new ConnectorRefusal(`${req.role} is not served by the WooCommerce connector`);
+}
+
+type CallConnection = Extract<ConnectorScriptCallRequest, { role: 'dispatch' }>['connection'];
+type CallBinding = Extract<ConnectorScriptCallRequest, { role: 'dispatch' }>['binding'];
+
+function scopedContext(call: CallConnection, scopeId: ScopeId, binding: CallBinding, deps: WooCommerceCallDeps): ScopedConnectionContext {
+  const door = deps.scope!;
+  const { secret, ...connection } = call;
+  const operation = binding?.operation ?? null;
+  const invoke = async <O>(op: string, input?: unknown): Promise<O> => (await (await door(connection.id, scopeId)).invoke(op, input)) as O;
+  return {
+    connection,
+    secret,
+    fetch: deps.fetch,
+    state: deps.state ?? noState,
+    scope: { tenantId: connection.tenantId, scopeId, operation, options: binding?.options ?? {} },
+    land: async <O>(input: unknown) => {
+      if (operation === null) throw new ConnectorRefusal(`woocommerce: scope ${scopeId} has no binding, so there is no landing operation`);
+      return invoke<O>(operation, input);
+    },
+    invoke,
+    attachments: {
+      upload: async () => {
+        throw new ConnectorRefusal('woocommerce uploads no attachment');
+      },
+      open: async () => {
+        throw new ConnectorRefusal('woocommerce reads no attachment');
+      },
+    },
+  };
+}
+
+/** A dispatch keeps no state: reads find nothing, and a write is a bug. */
+const noState: ConnectionContext['state'] = {
+  get: async () => undefined,
+  put: async () => {
+    throw new Error('a woocommerce dispatch keeps no connector state');
+  },
+  list: async () => [],
+};

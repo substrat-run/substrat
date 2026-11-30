@@ -16,13 +16,23 @@ Full documentation: **[substrat.net/connectors/woocommerce](https://substrat.net
 
 - **Reads by poll.** Every read is a `GET`; an app that only reads needs a Read key.
 - **Writes on request** (#3136). The app emits `woocommerce.stock-set-requested` or
-  `woocommerce.order-complete-requested`; the dispatch (`woocommerceConnector`) writes it through
-  the connection bound to the asking scope, then lands the record as it now stands. Needs a
+  `woocommerce.order-complete-requested`; the dispatch (`dispatchWooCommerceRequest`) writes it
+  through the connection bound to the asking scope, then lands the record as it now stands. Needs a
   Read/Write key. Absolute writes, so a redelivery is safe.
 - **A keyset walk over "changed since"**, per resource, so a product saved mid-walk cannot push
   another out of sight. Correct whether `modified_after` includes its boundary or not.
 - **Deletes by reconcile**: once an hour it asks the store about the ids it delivered and reports
   each trashed or deleted one through the same landing operation (`change: 'removed'`).
+- **Handed one connection per call, and never the platform** (D-73, #3377). The control plane
+  calls `runWooCommerceCall` over the one connector call contract (`connectorScriptCallRequest` →
+  `connectorCallResponse`), in its own process: `probe-candidate`, `probe`, `sweep` (one bound
+  scope) and `dispatch`. Each call carries the opened credential, a `fetch` the platform records,
+  and for a scoped call a door that lands through the binding as the connection; a sweep is also
+  handed the connection's state for its scope (its cursor and delivered ids). Which connection a
+  binding or a request opens (the store it records, a scope's own), the landing-key wait and the
+  bindings themselves are the platform's (`keyed-connector-calls` in
+  `@substrat-run/control-plane-api`). The credential summary, the activity and the binding health
+  are plain functions of what the platform holds.
 - **Host code**, never module code. The store URL is tenant input and is judged before it is
   called (`src/store-url.ts`).
 
