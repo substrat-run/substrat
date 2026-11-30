@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { inflateRawSync } from 'node:zlib';
 import { Miniflare } from 'miniflare';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { generateScopeStoreKeyPair, issueScopeStoreEnvelope } from '@substrat-run/contracts/scope-store-envelope';
+import { generateScopeStoreKeyPair, issueScopeStoreEnvelope, type ScopeStoreActor } from '@substrat-run/contracts/scope-store-envelope';
 import { withPythonStoreEntry } from '@substrat-run/control-plane-api';
 
 /**
@@ -127,7 +127,7 @@ const filesUnder = (dir: string): string[] =>
 describe.each([
   ['the runtime\'s own SDK', false],
   ['workers-runtime-sdk as uv.lock pins it', true],
-] as const)('a fenced object on the Python entry, under %s', (_label, vendored) => {
+] as const)('the Python entry, its fence (D-71) and the actor it hands the driver (K-67), under %s', (_label, vendored) => {
   let mf: Miniflare;
   let persist: string;
   let caller: Awaited<ReturnType<typeof generateScopeStoreKeyPair>>;
@@ -183,14 +183,15 @@ describe.each([
   let serial = 0;
   const newObject = () => `tenant/docs/${vendored ? 'vendored' : 'runtime'}-${Date.now()}-${serial++}/GRAPH`;
 
-  async function signedCall(name: string, operation: string, aud: 'caller' | 'platform' = 'caller') {
+  async function signedCall(name: string, operation: string, aud: 'caller' | 'platform' = 'caller', actor?: ScopeStoreActor) {
     const body = JSON.stringify({ operation, objectName: name });
     const issued = await issueScopeStoreEnvelope({
       privateKey: aud === 'platform' ? platform.privateKey : caller.privateKey, aud, script: SCRIPT, name, op: operation, body,
+      ...(actor === undefined ? {} : { v: 2 as const, actor }),
     });
     return { body, headers: { 'content-type': 'application/json', 'x-substrat-store-envelope': issued.header, 'x-substrat-store-signature': issued.signature } };
   }
-  async function deliver(call: Awaited<ReturnType<typeof signedCall>>) {
+  async function deliver(call: { readonly body: string; readonly headers: Record<string, string> }) {
     const response = await mf.dispatchFetch('http://store/invoke', { method: 'POST', headers: call.headers, body: call.body });
     const text = await response.text();
     return { status: response.status, text };
@@ -231,6 +232,19 @@ describe.each([
     await ask(fenced, 'substrat.selfcheck', 'platform');
     await new Promise((resolve) => setTimeout(resolve, 800));
     expect(await alarms(fenced)).toBe(0);
+  });
+
+  it('hands the driver the signed actor of a version 2 call, and none for version 1 or from the caller', { timeout: TIMEOUT_MS }, async () => {
+    const person = `person:3q2-7wAAAAA:${'5f'.repeat(32)}` as const;
+    const name = newObject();
+    const plain = await signedCall(name, 'actor');
+    const smuggled = { body: plain.body, headers: { ...plain.headers, 'x-substrat-store-actor': person } };
+    expect([
+      result(await deliver(await signedCall(name, 'actor', 'caller', 'app'))),
+      result(await deliver(await signedCall(name, 'actor', 'caller', person))),
+      result(await ask(name, 'actor')),
+      result(await deliver(smuggled)),
+    ]).toEqual(['app', person, null, null]);
   });
 
   // Last in this block: it restarts the runtime the others share.

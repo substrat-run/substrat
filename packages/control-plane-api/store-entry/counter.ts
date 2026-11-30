@@ -5,7 +5,8 @@ import { DurableObject, env as ambient } from 'cloudflare:workers';
  * `env` answers the binding names the driver was constructed with, `ambient` the ones its module
  * reads from `cloudflare:workers`, `exports` what `ctx.exports` reaches, `echo` the exact body it
  * received and `inspect` its UTF-8 byte count and SHA-256 (for a body too big to echo), `arm` sets an alarm and `alarmed` counts the alarms the entry forwarded, `seen`
- * counts the calls this instance has had (in memory, so a driver built per call answers 1).
+ * counts the calls this instance has had (in memory, so a driver built per call answers 1), `actor`
+ * the actor header the entry handed it, or null (K-67).
  * `refuse` answers a 404 refusal in the envelope, `fail` a 500 one carrying a traceback, and
  * `garble` a 500 that is not the envelope. The reserved operations a suite calls answer the way a
  * driver's must, from the counter.
@@ -42,6 +43,8 @@ export class CounterStore extends DurableObject<Record<string, unknown>> {
       }
       case 'seen':
         return Response.json({ result: this.#seen });
+      case 'actor':
+        return Response.json({ result: request.headers.get('x-substrat-store-actor') });
       case 'arm':
         await this.ctx.storage.setAlarm(Date.now());
         return Response.json({ result: null });

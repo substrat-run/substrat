@@ -94,8 +94,15 @@ async def _verified(request, env):
     return verified if verified.ok else _refusal(verified)
 
 
-def _driver_request(url, body):
-    return Request(url, method="POST", headers={"content-type": "application/json"}, body=body)
+def _driver_request(url, body, envelope):
+    """The driver's request: the verified body, and the headers the verifier names for this envelope.
+
+    storeDriverHeaders gives the content type and, for a version 2 call, the signed actor (K-67), so the
+    header's name and the rule live in the verifier module alone. No header of the caller's is copied.
+    """
+    names = import_from_javascript(VERIFIER_MODULE).storeDriverHeaders(envelope)
+    headers = {str(entry[0]): str(entry[1]) for entry in Object.entries(names)}
+    return Request(url, method="POST", headers=headers, body=body)
 
 
 class SubstratStoreObject(DurableObject):
@@ -140,14 +147,14 @@ class SubstratStoreObject(DurableObject):
                 return _refusal(closed)
             body = verifier.storeFenceWipeBody(call.body)
             try:
-                return await self._driver_object().fetch(_driver_request(request.url, body))
+                return await self._driver_object().fetch(_driver_request(request.url, body, call.envelope))
             finally:
                 await fence.reassert()
         admitted = await fence.admit(call.envelope)
         if not admitted.ok:
             return _refusal(admitted)
         try:
-            return await self._driver_object().fetch(_driver_request(request.url, call.body))
+            return await self._driver_object().fetch(_driver_request(request.url, call.body, call.envelope))
         finally:
             await fence.leave()
 

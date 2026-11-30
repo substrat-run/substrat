@@ -57,6 +57,10 @@ class CounterStore(DurableObject):
             return _json({})
         if operation == "body":
             return _json(body)
+        if operation == "actor":
+            # The actor header the entry handed it, or None: a version 1 call carries none (K-67).
+            actor = request.headers.get("x-substrat-store-actor")
+            return _json(str(actor) if actor else None)
         if operation == "inspect":
             # The size and digest of the body, for one too big to answer with: the exact bytes the entry verified.
             import hashlib
