@@ -40,6 +40,7 @@ whatever the setting says.
 | `substrat changeset [dir]` | Write a `.changeset` file whose bump is **computed** from what your model, API and permissions changed, instead of chosen. `--check` refuses a changeset that declares less. Offline. |
 | `substrat concept sync [dir]` | Rewrite the generated sections of `spec/concept.md` — roles and permissions, the entity diagram, one state diagram per lifecycle — from `model.json` and `PERMISSIONS.md`. Offline, idempotent; `--check` writes nothing and exits 1 when the file is stale. |
 | `substrat entry [dir]` | Emit the generated worker entry `substrat.entry` declares, rendered by the `@substrat-run/model-emit` your project pins. `--check` writes nothing and exits 1 when the checked-in entry has drifted. Offline. |
+| `substrat surface [dir]` | Re-emit `model.json`, `openapi.json` and `PERMISSIONS.md` from your source, `PERMISSIONS.md` with the `@substrat-run/model-emit` your project pins. `--check` writes nothing and exits 1 when one differs: the check the platform build refuses a release on. Offline. |
 | `substrat plan [dir]` | The **concept delta** a design gate shows: entities before and after, lifecycle and permission changes, the spec-version impact, and the decisions-log entry approving it writes. `--approve <digest>` records a person's approval. Offline. |
 | `substrat login` | Sign in via the browser (per-human), or store a CI service token with `--token`. |
 | `substrat doctor [dir]` | Check that this machine and project can push: Node, the project's wrangler and, on Windows, long paths. `--fix` turns long paths on. |
@@ -165,6 +166,40 @@ part of your source, so upgrading model-emit is the change that moves it. Commit
 `substrat entry --check` in CI so a hand edit or a stale entry fails the build. It refuses (exit 2)
 a declaration the modules do not bear out, such as an `ownerRole` no role defines, and a
 `src/worker.ts` left beside the generated entry.
+
+### `surface`
+
+```bash
+substrat surface                 # write model.json, openapi.json and PERMISSIONS.md from source
+substrat surface --check         # write nothing; exit 1 if a file differs from what the source emits
+```
+
+Three files describe a vertical's surface for review: `model.json` (the entities, emitted from
+`spec/model.ts`, `src/model.ts` or `src/entities.ts`), `openapi.json` (the `API_DOCUMENT` of
+`src/api.ts`) and `PERMISSIONS.md` (the permission surface `substrat.permissions` names). Nothing
+reads them at run time. They are what a reviewer reads and what the platform records for a version.
+
+**The platform's build holds them to the source.** Every release is built from your source, and
+before the build assembles anything it re-emits each of the three files your source carries and
+compares it with yours, byte for byte. If one differs, the release is refused: nothing is uploaded
+and no version is recorded, and the refusal names the file, its first differing line and this
+command. Run `substrat surface`, read the diff (`PERMISSIONS.md` is a human checkpoint), commit it
+and push again. `substrat surface --check` in CI catches the same thing before a push.
+
+What is judged, and what is not:
+
+| Your source and your files | What the build does |
+|---|---|
+| The file is there, and re-emitting gives the same bytes | Holds it |
+| The file is there, and re-emitting gives other bytes | Refuses the release |
+| The file is there, and nothing in the source emits it (an `openapi.json` with no `src/api.ts`) | Refuses the release |
+| The file is not there | Does not judge it, and says so in the build output |
+| `PERMISSIONS.md` is there, and your project pins no `@substrat-run/model-emit` with a `PERMISSIONS.md` renderer | Does not judge it, and says so |
+
+`PERMISSIONS.md` is rendered by the `@substrat-run/model-emit` in your `node_modules`, never the
+CLI's or the platform's copy, so the version you pin decides its bytes and upgrading model-emit is
+the change that moves them. `model.json` and `openapi.json` are what your own packages compute,
+written as two-space JSON. A checkout with CRLF line endings is read as LF.
 
 ### `plan`
 
@@ -437,6 +472,7 @@ input defaults from the project; flags override each:
 | UI served? | refuse if `app/index.html` exists and nothing in the manifest would serve it | `--allow-unserved-ui` |
 | layer rules | the platform refuses [boundary-lint](/concepts/modules) violations | `--skip-lint` skips only the local preflight |
 | schedules run? | refuse if a module declares `schedules` and they would still go unrun: your own `defineScopeSweeperDO` unbound, the platform's `SWEEPER`/`SweeperDO` names taken, or a `@substrat-run/vertical-host` too old for the platform's sweeper | `--allow-unswept-schedules` |
+| reviewed surface | the platform build refuses a release whose `model.json`, `openapi.json` or `PERMISSIONS.md` is not what its source emits | none: run [`substrat surface`](#surface) and commit |
 | permission surface | derived from `"substrat": { "permissions" }` and shipped in the manifest | check it without pushing: [`--check`](#push-check-the-local-gate-without-pushing) |
 
 **Push refuses a UI that nothing would serve.** A front end ships as native assets: the push

@@ -87,6 +87,7 @@ import { underProject, withinProject } from './project-path.js';
 import { projectStorageKeys, withoutProject } from './project-removal.js';
 import { containerLabels, sourceBuildRequest, projectRepository, type SourceBuildRequest, type ProjectRepository } from '@substrat-run/contracts';
 import { collectRelease, RELEASE_DIR } from './release-files.js';
+import { surfaceRefusalIn, SurfaceRefused } from './surface-refusal.js';
 import { assertPnpmLockfile, checkedExec, checkoutBranch, checkoutRepository, mergeIntoBase, remoteTip, repositoryAccess, saveRepository, shellQuote, writeSandboxFile } from './repositories.js';
 import { ensureRepository, saveBuildSnapshot, snapshotRepositoryName } from './build-snapshots.js';
 import { chatStatus, chatStorageKeys, compareUrl, newChat, openChanges, titleFrom, withChats, withoutChat, type ChatEntry } from './chats.js';
@@ -454,7 +455,13 @@ export class BuilderAgent extends DurableObject<Env> {
 				const run = `cd /workspace/substrat && node --import tsx apps/builder/src/build-runner.ts /build/request.json ${RELEASE_DIR}`;
 				// The one step that runs the tenant's code, and the one whose output is kept.
 				await log.begin('install and build', { keepOutput: true });
-				await checkedExec(sb, `su -s /bin/sh substrat-build -c ${shellQuote(`${install} && ${run}`)}`);
+				try {
+					await checkedExec(sb, `su -s /bin/sh substrat-build -c ${shellQuote(`${install} && ${run}`)}`);
+				} catch (failed) {
+					// D-76: a release whose reviewed surface differs from its source is refused, not failed,
+					// and answered with the runner's sentence alone (surface-refusal.ts).
+					throw (await surfaceRefusalIn((path) => checkedExec(sb, `cat ${shellQuote(path)}`))) ?? failed;
+				}
 				await log.begin('collect the release');
 				const { form, dataLoss } = await collectRelease(async (path) => {
 					const file = await sb.readFile(path);
@@ -493,6 +500,7 @@ export class BuilderAgent extends DurableObject<Env> {
 			} catch (unstored) {
 				console.error('source.build.unstored', { buildId, cause: interruptionOf(unstored) }, unstored);
 			}
+			if (error instanceof SurfaceRefused) return refuse(422, `platform build refused the release: ${detail}`);
 			if (error instanceof SourceBuildError) return refuse(422, `platform build failed: ${detail}`);
 			return diagnosedResponse(500, `platform build failed: ${detail}`, cause);
 		} finally {

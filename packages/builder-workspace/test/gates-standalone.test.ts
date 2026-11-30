@@ -404,9 +404,10 @@ describe('permission-diff --root — the standalone permission checkpoint', () =
 		const rendered = await readFile(artifact, 'utf8');
 		expect(rendered).toContain('# Permission snapshot — acme-vertical');
 		expect(rendered).toContain('`acme:read`');
-		// Its header names a command that actually regenerates THIS file — the sweep
-		// (`pnpm lint:permissions`) never reaches a project outside demos/ and apps/.
-		expect(rendered).toContain('Regenerate: pnpm exec tsx tools/permission-diff.mts --root');
+		// Its header names a command that regenerates THIS file wherever it sits — the sweep
+		// (`pnpm lint:permissions`) never reaches a project outside this repository, and a path
+		// from this checkout would differ in the platform build that re-emits it (D-76).
+		expect(rendered).toContain('Regenerate: substrat surface\n');
 
 		expect((await tool(['tools/permission-diff.mts', '--root', dir, '--check'])).code).toBe(0);
 

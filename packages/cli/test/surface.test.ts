@@ -1,0 +1,93 @@
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { checkSurface, committedRevision, surfaceRefusal, writeSurface } from '../src/surface.js';
+
+/**
+ * `substrat surface` and the check the platform build runs with it (D-76, #3623). The fixture
+ * vertical carries its OWN model-emit in its node_modules, a stand-in that renders PERMISSIONS.md
+ * from the roles it is handed, so a render by any other copy would show.
+ */
+
+const write = (root: string, rel: string, body: string) => {
+  mkdirSync(dirname(join(root, rel)), { recursive: true });
+  writeFileSync(join(root, rel), body);
+};
+
+const PINNED = `export function renderPermissionsMd({ pkg, permissions }) {
+  return '# ' + pkg + '\\n' + permissions.roles.map((r) => '- ' + r.key).join('\\n') + '\\n';
+}\n`;
+
+const provision = (roles: string[]) =>
+  `export const permissions = { modules: [], roles: ${JSON.stringify(roles.map((key) => ({ key, permissions: [] })))} };\n`;
+
+const git = (root: string, ...args: string[]) =>
+  execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'core.hooksPath=/dev/null', ...args], { cwd: root, stdio: 'ignore' });
+
+let root: string;
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), 'substrat-surface-'));
+  write(root, 'package.json', JSON.stringify({ name: 'acme-desk', type: 'module', substrat: { permissions: 'src/provision.ts' } }));
+  write(root, 'src/provision.ts', provision(['admin']));
+  write(root, 'spec/model.ts', `export const model = { entities: { ticket: { table: 'desk_tickets', fields: { type: 'object' } } } };\n`);
+  write(root, 'node_modules/@substrat-run/model-emit/package.json',
+    JSON.stringify({ name: '@substrat-run/model-emit', version: '9.9.9', type: 'module', exports: { '.': './index.js' } }));
+  write(root, 'node_modules/@substrat-run/model-emit/index.js', PINNED);
+  write(root, '.gitignore', 'node_modules\n');
+});
+afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+describe('the reviewed surface (D-76)', () => {
+  it('refuses a revision whose committed PERMISSIONS.md is stale, naming the file, the line and the fix', async () => {
+    expect(await writeSurface(root)).toMatchObject({ written: ['model.json', 'PERMISSIONS.md'], skipped: [] });
+    expect(readFileSync(join(root, 'PERMISSIONS.md'), 'utf8')).toBe('# acme-desk\n- admin\n');
+    git(root, 'init', '-q');
+    git(root, 'add', '-A');
+    git(root, 'commit', '-qm', 'surface');
+    expect(await checkSurface(root, committedRevision(root))).toMatchObject({ refused: false });
+
+    // The source gains a role and the snapshot is not re-emitted: what a push of this revision carries.
+    write(root, 'src/provision.ts', provision(['admin', 'agent']));
+    git(root, 'commit', '-qam', 'a role, no snapshot');
+    // A file written beside the source after the revision (a build step's) is not what is judged.
+    await writeSurface(root);
+    const report = await checkSurface(root, committedRevision(root));
+    expect(report.refused).toBe(true);
+    expect(report.verdicts).toEqual([
+      { file: 'model.json', status: 'clean' },
+      { file: 'openapi.json', status: 'none' },
+      { file: 'PERMISSIONS.md', status: 'differs', line: 3, committed: null, emitted: '- agent' },
+    ]);
+    expect(surfaceRefusal(report)).toBe(
+      "the release's reviewed surface is not what its source emits (D-76). PERMISSIONS.md is not what the source emits, " +
+        'first at line 3: the revision has nothing there where re-emitting gives "- agent". Fix: in the vertical\'s directory run ' +
+        '`substrat surface`, which re-emits model.json, openapi.json and PERMISSIONS.md from the source with the ' +
+        '@substrat-run/model-emit the vertical pins. Commit the result and push again. PERMISSIONS.md is a human ' +
+        'checkpoint: read its diff before committing it.',
+    );
+  });
+
+  it('judges only what the revision carries and a renderer the vertical pins, and refuses a file nothing emits', async () => {
+    rmSync(join(root, 'node_modules/@substrat-run/model-emit'), { recursive: true });
+    write(root, 'PERMISSIONS.md', 'anything\n');
+    // A Windows checkout's CRLF is git's conversion of the same file, not a difference.
+    write(root, 'model.json', `${JSON.stringify({ entities: { ticket: { table: 'desk_tickets', fields: { type: 'object' } } } }, null, 2)}\n`.replace(/\n/g, '\r\n'));
+    write(root, 'openapi.json', '{}\n');
+    const report = await checkSurface(root);
+    expect(report.verdicts).toEqual([
+      { file: 'model.json', status: 'clean' },
+      expect.objectContaining({ file: 'openapi.json', status: 'stray', note: expect.stringContaining('there is no src/api.ts') }),
+      expect.objectContaining({ file: 'PERMISSIONS.md', status: 'unjudged', note: expect.stringContaining('pins no @substrat-run/model-emit') }),
+    ]);
+    expect(report.refused).toBe(true);
+
+    rmSync(join(root, 'openapi.json'));
+    rmSync(join(root, 'model.json'));
+    expect(await checkSurface(root)).toMatchObject({
+      refused: false,
+      verdicts: [{ file: 'model.json', status: 'absent' }, { file: 'openapi.json', status: 'none' }, { file: 'PERMISSIONS.md', status: 'unjudged' }],
+    });
+  });
+});

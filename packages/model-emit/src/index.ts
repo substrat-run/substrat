@@ -38,3 +38,9 @@ export {
   type XStateNode,
   type XStateTransition,
 } from './emit-xstate.js';
+export {
+  renderPermissionsMd,
+  permissionsRegenerateCommand,
+  PermissionsEmitError,
+  type PermissionsInput,
+} from './permissions-md.js';

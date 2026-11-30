@@ -935,6 +935,9 @@ importers:
       '@substrat-run/cli':
         specifier: workspace:^
         version: link:../../packages/cli
+      '@substrat-run/model-emit':
+        specifier: workspace:*
+        version: link:../../packages/model-emit
       '@substrat-run/vertical-auth':
         specifier: workspace:^
         version: link:../../packages/vertical-auth

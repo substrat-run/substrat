@@ -76,6 +76,7 @@ import { writeModelView } from './model.js';
 import { CannotRun, changesetCommand } from './changeset.js';
 import { syncConceptFile } from './concept.js';
 import { emitEntry, formatEntryResult } from './entry.js';
+import { checkSurface, formatSurfaceReport, formatSurfaceWrite, writeSurface } from './surface.js';
 import { planCommand } from './plan.js';
 import { dev } from './dev.js';
 import { serve } from './serve.js';
@@ -411,6 +412,11 @@ Usage:
                                               declares, rendered by the @substrat-run/model-emit
                                               the project pins. Offline; --check writes nothing
                                               and exits 1 when the checked-in entry has drifted
+  substrat surface [dir] [--check]            re-emit model.json, openapi.json and PERMISSIONS.md
+                                              from the source, PERMISSIONS.md with the
+                                              @substrat-run/model-emit the project pins. --check
+                                              writes nothing and exits 1 when one differs: the
+                                              check the platform build refuses a release on (D-76)
   substrat plan [dir] [--base <ref>]          the concept delta the design gate shows: entities
                     [--why <text>] [--json]   added/changed/removed (Mermaid before and after),
                                               lifecycle changes, the permission-diff table, the
@@ -1730,6 +1736,29 @@ async function cmdEntry(): Promise<void> {
 }
 
 /**
+ * `substrat surface [dir] [--check]` — the reviewed surface re-emitted from source (D-76, #3623):
+ * the check the platform build runs before it assembles a release, and the fix it names. Offline.
+ */
+async function cmdSurface(): Promise<void> {
+  const dir = positional(0, ['check']) ?? '.';
+  try {
+    if (argv.includes('--check')) {
+      const report = await checkSurface(dir);
+      (report.refused ? console.error : console.log)(formatSurfaceReport(report));
+      if (report.refused) process.exit(1);
+      return;
+    }
+    console.log(formatSurfaceWrite(await writeSurface(dir)));
+  } catch (err) {
+    if (err instanceof CannotRun) {
+      console.error(`error: ${err.message}`);
+      process.exit(2);
+    }
+    throw err;
+  }
+}
+
+/**
  * `substrat plan [dir] [--base <ref>] [--why <text>] [--json]` — the concept delta the design gate
  * shows (#2363); `--approve <digest> --by <name> --why <text>` records a person's approval of it in
  * spec/concept.md's Decisions log. Offline like `changeset`: artifacts at the merge-base and now.
@@ -1928,6 +1957,8 @@ async function main(): Promise<void> {
       return cmdPlan();
     case 'entry':
       return cmdEntry();
+    case 'surface':
+      return cmdSurface();
     case 'version':
     case '--version':
     case '-v':

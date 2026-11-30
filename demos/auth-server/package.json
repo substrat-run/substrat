@@ -75,6 +75,7 @@
     "@cloudflare/vitest-plugin": "catalog:",
     "@cloudflare/workers-types": "catalog:",
     "@substrat-run/cli": "workspace:^",
+    "@substrat-run/model-emit": "workspace:*",
     "@substrat-run/vertical-auth": "workspace:^",
     "@types/better-sqlite3": "^9.6.0",
     "@vitest/ui": "catalog:",
