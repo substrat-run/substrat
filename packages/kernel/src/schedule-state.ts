@@ -48,6 +48,12 @@ export const SCHEDULE_STATE_DDL = `
     -- 'schedule' row of a purge schedule holds one, and only mid-lap: NULL is the start
     -- of a lap, which is also the honest reading of every row written before the column.
     purge_cursor TEXT,
+    -- #3540: when a schedule declared due: 'event' is next due (schedule-due.ts). NULL: it
+    -- has not run once under that form, so its cadence decides -- the honest reading of every
+    -- row written before the column, and of every row of a cadence schedule. 'none': it has,
+    -- and nothing it acts on is due. Otherwise an ISO instant, which only ever moves earlier
+    -- until the schedule's next run clears it (a run's own transaction writes 'none' first).
+    due_at TEXT,
     -- The key LEADS with kind, and that is the point of #1288 rather than a tidy-up.
     -- Until it did, the two families were told apart by the spelling of one column:
     -- a freshness key could never LOOK like an operation (an event type has passed

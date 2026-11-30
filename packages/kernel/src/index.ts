@@ -1225,6 +1225,15 @@ export type { ConnectionBinder, ConnectionLandingOptionsInput, DeclaredLanding, 
 // #2732: a scope binding its own connection, held to the landing pass's own reading of a version.
 export { binderOf, declaredLandingFor, exclusiveLandingsOf, onRequestLandingFor } from './connection-landings.js';
 export { SCHEDULE_STATE_DDL, SCHEDULE_STATE_REBUILD, scheduleStateHasKind } from './schedule-state.js';
+export {
+  SCHEDULE_DUE_NONE,
+  consumeScheduleDue,
+  dueByEventSchedulesOf,
+  noteScheduleDue,
+  readScheduleDue,
+  scheduleDueAt,
+} from './schedule-due.js';
+export type { DueSchedule, ScheduleDueRow } from './schedule-due.js';
 export type { ScheduleSweepReport, ScheduleStateKind } from './schedule-state.js';
 export type {
   AccessLogSink,

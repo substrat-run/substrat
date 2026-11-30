@@ -451,6 +451,12 @@ import {
   PURGE_ALARM_MIN_GAP_MS,
   PURGE_BATCH,
   PURGE_DUE_BY_EVENT,
+  consumeScheduleDue,
+  dueByEventSchedulesOf,
+  noteScheduleDue,
+  readScheduleDue,
+  scheduleDueAt,
+  type DueSchedule,
   heldPurgePass,
   purgeDueAt,
   readPurgeLap,
@@ -683,6 +689,24 @@ export interface PurgeAlarmState {
   readonly tenantId: TenantId;
   readonly scopeId: ScopeId;
   readonly notBefore?: number;
+  /**
+   * A pass said this scope's sweeper takes `runScopeDue` (`ScheduleTick.alarmRunsDue`), so the alarm
+   * covers the `due: 'event'` schedules as well as the purges, and asks that call. Absent, it covers
+   * the purges alone, through `runScopePurges`, which every sweeper carrying #3580 answers.
+   */
+  readonly schedules?: true;
+}
+
+/** #3540: what `dueScheduleGate` answers the host about one `due: 'event'` schedule. */
+export interface DueScheduleGate {
+  /** When its operation last ran here, for its cadence where its cadence decides. */
+  readonly lastRunAt: string | null;
+  /** Whether it has run under the form (`readScheduleDue`). */
+  readonly established: boolean;
+  /** When it is next due, in epoch milliseconds, or null: nothing is, or it is not established. */
+  readonly dueAt: number | null;
+  /** The pass runs nothing: the scope's alarm runs it, and was armed for it. */
+  readonly byAlarm?: true;
 }
 
 interface RegisteredModule {
@@ -1874,6 +1898,11 @@ export function defineScopeDO(
     /** #119: a purge schedule's operation → the module that declared it and the entity it purges. */
     private readonly purgeSchedules = new Map<string, { moduleId: string; entityType: string; everyMinutes: number }>();
     /**
+     * #3540: every registered schedule declared `due: 'event'`, by operation — what `ctx.scheduleDue`
+     * may name, and the operations whose every run clears their date in its own transaction.
+     */
+    private readonly dueSchedules = new Map<string, DueSchedule>();
+    /**
      * #3540: true while this scope's alarm is waiting on its sweeper's purge run. The purges that
      * run meanwhile commit through `settleCommitted`, and must not arm the alarm the handler is about
      * to set from what the run left.
@@ -2108,6 +2137,7 @@ export function defineScopeDO(
         manifest.schedules,
       );
       this.purgeOnlyKeys.set(manifest.id, purgeOnlyKeysOf(manifest.schedules ?? []));
+      for (const [operation, due] of dueByEventSchedulesOf(manifest.schedules)) this.dueSchedules.set(operation, due);
       for (const schedule of manifest.schedules ?? []) {
         if (schedule.purge) {
           this.purgeSchedules.set(schedule.operation, {
@@ -4040,6 +4070,9 @@ export function defineScopeDO(
               parsed,
               purging ? { gate: this.purgeGateFacts(systemDoor!.moduleId, tenantId) } : undefined,
             );
+            // #3540: a run of a due-by-event schedule's operation clears its date first, in this
+            // transaction — the pure adapter's, through the same kernel function.
+            if (this.dueSchedules.has(operation)) consumeScheduleDue(doSpineSql(this.sql), operation);
             await this.runGuards(operation, ctx, parsed);
             // #2387: the handler's own checks only — the pure adapter's reset, for its reason.
             checks.calls = 0;
@@ -4391,7 +4424,20 @@ export function defineScopeDO(
      * for the alarm to ask, and a registered module declares a purge horizon.
      */
     private purgeDueByEvent(): boolean {
-      return this.env.SUBSTRAT_PURGE_DUE === PURGE_DUE_BY_EVENT && this.env.SWEEPER !== undefined && this.purgeSchedules.size > 0;
+      return this.dueByEventSwitched() && this.purgeSchedules.size > 0;
+    }
+
+    /** #3540: the switch is `event` and a sweeper is bound for the alarm to ask. */
+    private dueByEventSwitched(): boolean {
+      return this.env.SUBSTRAT_PURGE_DUE === PURGE_DUE_BY_EVENT && this.env.SWEEPER !== undefined;
+    }
+
+    /**
+     * #3540: whether anything here can be due by event: the switch, and a purge horizon or a
+     * `due: 'event'` schedule among the registered modules.
+     */
+    private dueAlarmApplies(): boolean {
+      return this.dueByEventSwitched() && (this.purgeSchedules.size > 0 || this.dueSchedules.size > 0);
     }
 
     /** #3540: when this scope's purges are next due, read from its own rows (`purgeDueAt`). */
@@ -4401,43 +4447,68 @@ export function defineScopeDO(
     }
 
     /**
-     * #3540: arm the scope's alarm for its earliest due row, and record the pair the alarm will ask
+     * #3540: when anything here is next due by event — the purges, and, once a pass has said its
+     * sweeper takes `runScopeDue` (`schedules`), the `due: 'event'` schedules that have run under
+     * that form (`scheduleDueAt`). Earliest wins.
+     */
+    private dueAtNow(now: number, schedules: boolean): number | null {
+      const purges = this.purgeDueByEvent() ? this.purgeDueAtNow(now) : null;
+      const events = schedules && this.dueSchedules.size > 0 ? scheduleDueAt(doSpineSql(this.sql), this.dueSchedules.values()) : null;
+      return purges === null ? events : events === null ? purges : Math.min(purges, events);
+    }
+
+    /**
+     * #3540: arm the scope's alarm for its earliest due work, and record the pair the alarm will ask
      * for. Never before the `notBefore` a run with no progress left. A copy arms nothing: a fork, a
      * snapshot or a preview runs no schedule. Answers whether anything is armed.
+     *
+     * `takesSchedules` is a pass saying its sweeper can take `runScopeDue` (`ScheduleTick.alarmRunsDue`);
+     * it is remembered, and only from then on does the alarm cover the `due: 'event'` schedules, so a
+     * scope whose sweeper predates that call never arms for work it would not run.
      */
-    private async armPurgeAlarm(tenantId: TenantId, scopeId: ScopeId): Promise<boolean> {
-      if (!this.purgeDueByEvent() || this.isCopyRead()) return false;
-      const at = this.purgeDueAtNow(Date.now());
-      if (at === null) return false;
+    private async armPurgeAlarm(tenantId: TenantId, scopeId: ScopeId, takesSchedules = false): Promise<boolean> {
+      if (!this.dueAlarmApplies() || this.isCopyRead()) return false;
       const held = (await this.ctx.storage.get<PurgeAlarmState>(PURGE_ALARM_KEY)) ?? null;
-      if (!held || held.tenantId !== tenantId || held.scopeId !== scopeId) {
-        await this.ctx.storage.put(PURGE_ALARM_KEY, { tenantId, scopeId } satisfies PurgeAlarmState);
+      const schedules = takesSchedules || held?.schedules === true;
+      const at = this.dueAtNow(Date.now(), schedules);
+      if (at === null && !(takesSchedules && !held?.schedules)) return false;
+      if (!held || held.tenantId !== tenantId || held.scopeId !== scopeId || (schedules && !held.schedules)) {
+        await this.ctx.storage.put(PURGE_ALARM_KEY, {
+          tenantId,
+          scopeId,
+          ...(held?.notBefore !== undefined && held.tenantId === tenantId && held.scopeId === scopeId ? { notBefore: held.notBefore } : {}),
+          ...(schedules ? { schedules: true as const } : {}),
+        } satisfies PurgeAlarmState);
       }
+      if (at === null) return false;
       await this.armAlarmBy(Math.max(at, held?.notBefore ?? 0));
       return true;
     }
 
     /**
-     * #3540: after a commit, arm the purge alarm for what is now earliest. Never fails the commit it
-     * follows: an alarm not armed costs latency, and the sweeper's pass re-arms it (the safety net).
+     * #3540: after a commit, arm the alarm for what is now earliest: a row it binned, or a date it
+     * wrote with `ctx.scheduleDue`. Never fails the commit it follows: an alarm not armed costs
+     * latency, and the sweeper's pass re-arms it (the safety net).
      */
     private async notePurgeDue(tenantId: TenantId, scopeId: ScopeId): Promise<void> {
-      if (this.#purgeAlarmRunning || !this.purgeDueByEvent()) return;
+      if (this.#purgeAlarmRunning || !this.dueAlarmApplies()) return;
       try {
         await this.armPurgeAlarm(tenantId, scopeId);
       } catch (err) {
-        console.error('substrat: purge alarm not armed after commit; the sweeper pass re-arms it', err);
+        console.error('substrat: due alarm not armed after commit; the sweeper pass re-arms it', err);
       }
     }
 
     /**
-     * #3540: the purge alarm's half of `alarm()`. When a purge is due, the scope asks its sweeper to
-     * run this scope's purge schedules (`runScopePurges`), which runs them through the coordinator's
-     * door, with every gate a pass applies. Then it re-arms from what its rows say now:
+     * #3540: the due alarm's half of `alarm()`. When something is due by event, the scope asks its
+     * sweeper to run it for this scope alone — `runScopeDue` (its purges and its `due: 'event'`
+     * schedules) once a pass has said the sweeper takes that call, `runScopePurges` until then — which
+     * runs it through the coordinator's door, with every gate a pass applies. Then it re-arms from
+     * what its rows say now:
      *
-     * - nothing left binned (a restore cancelled it, or the run purged it): nothing armed;
-     * - a lap left open by a run that answered: due again at once, since that run made progress;
-     * - otherwise never sooner than `PURGE_ALARM_MIN_GAP_MS`, or the schedule's cadence when the
+     * - nothing left due (a restore cancelled it, or the run did it): nothing armed;
+     * - a purge lap left open by a run that answered: due again at once, since that run made progress;
+     * - otherwise never sooner than `PURGE_ALARM_MIN_GAP_MS`, or the shortest cadence when the
      *   sweeper could not be asked, so a run that cannot progress cannot spin the alarm;
      * - a run the sweeper held (a lifecycle, a switch, a scope off its roster): not re-armed, and no
      *   commit re-arms it within the cadence. The pass re-arms it when the scope's schedules run.
@@ -4449,15 +4520,27 @@ export function defineScopeDO(
         const state = (await this.ctx.storage.get<PurgeAlarmState>(PURGE_ALARM_KEY)) ?? null;
         if (!state) return;
         // The switch turned off, or the scope became a copy: the pass has it again, or nothing does.
-        if (!this.purgeDueByEvent() || this.isCopyRead()) {
+        if (!this.dueAlarmApplies() || this.isCopyRead()) {
           await this.ctx.storage.delete(PURGE_ALARM_KEY);
           return;
         }
         await this.ensureMigrations();
+        const schedules = state.schedules === true;
+        const keep = (notBefore?: number): PurgeAlarmState => ({
+          tenantId: state.tenantId,
+          scopeId: state.scopeId,
+          ...(notBefore !== undefined ? { notBefore } : {}),
+          ...(schedules ? { schedules: true as const } : {}),
+        });
+        // Nothing due: only a record that says the sweeper takes `runScopeDue` is worth keeping.
+        const settle = async () => {
+          if (schedules) await this.ctx.storage.put(PURGE_ALARM_KEY, keep());
+          else await this.ctx.storage.delete(PURGE_ALARM_KEY);
+        };
         const now = Date.now();
-        const at = this.purgeDueAtNow(now);
+        const at = this.dueAtNow(now, schedules);
         if (at === null) {
-          await this.ctx.storage.delete(PURGE_ALARM_KEY);
+          await settle();
           return;
         }
         const notBefore = state.notBefore ?? 0;
@@ -4471,39 +4554,43 @@ export function defineScopeDO(
         try {
           const stub = sweeper.get(sweeper.idFromName(SCOPE_SWEEPER_NAME)) as unknown as {
             runScopePurges(tenantId: TenantId, scopeId: ScopeId): Promise<ScopePurgeAnswer>;
+            runScopeDue(tenantId: TenantId, scopeId: ScopeId): Promise<ScopePurgeAnswer>;
           };
-          answer = await stub.runScopePurges(state.tenantId, state.scopeId);
+          answer = schedules
+            ? await stub.runScopeDue(state.tenantId, state.scopeId)
+            : await stub.runScopePurges(state.tenantId, state.scopeId);
         } catch (err) {
           answer = { error: err instanceof Error ? err.message : String(err) };
         } finally {
           this.#purgeAlarmRunning = false;
         }
         const after = Date.now();
-        const next = this.purgeDueAtNow(after);
+        const next = this.dueAtNow(after, schedules);
         if (next === null) {
-          await this.ctx.storage.delete(PURGE_ALARM_KEY);
+          await settle();
           return;
         }
-        const cadence = after + Math.min(...[...this.purgeSchedules.values()].map((p) => p.everyMinutes)) * 60_000;
+        const minutes = [...this.purgeSchedules.values(), ...(schedules ? this.dueSchedules.values() : [])].map((p) => p.everyMinutes);
+        const cadence = after + Math.min(...minutes) * 60_000;
         if ('held' in answer) {
           // Not re-armed, and no commit re-arms it within the cadence: a held scope does not ask on
           // every write. The pass arms it again once the scope's schedules run.
-          await this.ctx.storage.put(PURGE_ALARM_KEY, { tenantId: state.tenantId, scopeId: state.scopeId, notBefore: cadence } satisfies PurgeAlarmState);
+          await this.ctx.storage.put(PURGE_ALARM_KEY, keep(cadence));
           return;
         }
         let floor: number;
         if ('error' in answer) {
-          console.error('substrat: the purge alarm could not ask its sweeper; asking again after the cadence', answer.error);
+          console.error('substrat: the due alarm could not ask its sweeper; asking again after the cadence', answer.error);
           floor = cadence;
         } else {
           const sql = doSpineSql(this.sql);
           const open = [...this.purgeSchedules.keys()].some((op) => readPurgeLap(sql, op).after !== null);
           floor = open ? after : after + PURGE_ALARM_MIN_GAP_MS;
         }
-        await this.ctx.storage.put(PURGE_ALARM_KEY, { tenantId: state.tenantId, scopeId: state.scopeId, notBefore: floor } satisfies PurgeAlarmState);
+        await this.ctx.storage.put(PURGE_ALARM_KEY, keep(floor));
         await this.armAlarmBy(Math.max(next, floor));
       } catch (err) {
-        console.error('substrat: purge alarm failed; the sweeper pass re-arms it', err);
+        console.error('substrat: due alarm failed; the sweeper pass re-arms it', err);
       }
     }
 
@@ -7329,6 +7416,26 @@ export function defineScopeDO(
      * the EVALUATOR's last recorded time for that event type — a cadence gate
      * driven by a verdict nothing ran.
      */
+    /**
+     * #3540: one `due: 'event'` schedule's state, for the host deciding who runs it (`DueScheduleGate`).
+     * `mode` is who asks: `deferrable`, a pass whose sweeper takes `runScopeDue` — then, with the switch
+     * on, the scope remembers that, and a schedule that has run under the form is left to its alarm
+     * (`byAlarm`), which is armed for it; or `alarm`, the scope's own alarm through that call, which
+     * only reads. Absent is a pass that cannot, answered with the state alone, as a cadence read.
+     */
+    async dueScheduleGate(operation: string, tenantId: TenantId, scopeId: ScopeId, mode?: PurgeSweepMode): Promise<DueScheduleGate> {
+      await this.ensureMigrations();
+      const due = this.dueSchedules.get(operation);
+      if (!due) return { lastRunAt: await this.scheduleLastRun(operation), established: false, dueAt: null };
+      const row = readScheduleDue(doSpineSql(this.sql), due);
+      if (mode === 'deferrable' && this.dueByEventSwitched() && !this.isCopyRead()) {
+        // The pair is the host's, which has already held it to this scope's record.
+        await this.armPurgeAlarm(tenantId, scopeId, true);
+        if (row.established) return { ...row, byAlarm: true };
+      }
+      return row;
+    }
+
     async scheduleLastRun(operation: string): Promise<string | null> {
       const row = this.sql
         .exec(
@@ -9413,6 +9520,9 @@ export function defineScopeDO(
         // #2096: a purge horizon's lap in progress, on a scope DO built before the column. NULL is
         // the start of a lap — the honest reading of every row already there.
         'ALTER TABLE _substrat_schedule_state ADD COLUMN purge_cursor TEXT',
+        // #3540: a due-by-event schedule's next date, on a scope DO built before the column. NULL is
+        // "not yet run under the form", so its cadence decides: the honest reading of every row there.
+        'ALTER TABLE _substrat_schedule_state ADD COLUMN due_at TEXT',
         // #2009: the copy classification on a scope DO built before it (NULL reads as a copy;
         // see `COPY_ORIGIN_DDL`).
         'ALTER TABLE _substrat_copy_origin ADD COLUMN is_copy INTEGER',
@@ -11271,6 +11381,8 @@ export function defineScopeDO(
         },
         atomic: createAtomic(runSub, { passed, signals }),
         noteTransition: noteTransitionInto(signals),
+        // #3540: the schedule named is due no later than `due`, written in this operation's transaction.
+        scheduleDue: (operation: string, due: Instant) => noteScheduleDue(doSpineSql(sql), this.dueSchedules, operation, due),
         // #1672: mint / revoke / list, written once in the kernel — the pure adapter hands
         // the same function the same four things. The raw spine seam (the kernel's own write
         // to `_substrat_capabilities`), the operation's OWN check, and `ctx.emit`. A

@@ -273,6 +273,8 @@ export const INDEX_VALUE_EXPORTS = [
   'REQUEST_ROLLUP_LIMIT_DEFAULT',
   'REQUEST_ROLLUP_LIMIT_MAX',
   'RequestRollupSaturated',
+  // #3540: `due_at` once a due-by-event schedule has run and nothing it acts on is due; both adapters read it.
+  'SCHEDULE_DUE_NONE',
   'SCHEDULE_STATE_DDL',
   'SCHEDULE_STATE_REBUILD',
   'SCOPE_COPY_LEASE_MS',
@@ -516,6 +518,8 @@ export const INDEX_VALUE_EXPORTS = [
   'consoleLogSink',
   'consumeConnectLinkRow',
   'consumeOrphanSweepLicence',
+  // #3540: a run of a due-by-event schedule clears its date in its own transaction; both adapters call it.
+  'consumeScheduleDue',
   'consumersFor',
   'copyBackfillParams',
   'copyBackfillRefusal',
@@ -568,6 +572,8 @@ export const INDEX_VALUE_EXPORTS = [
   // K-69: one scope's lake shipment, for a scope's own wake as well as the pass.
   'drainScopeEvents',
   'driverDeclarationsOf',
+  // #3540: which of a manifest's schedules are due by event; both adapters register them.
+  'dueByEventSchedulesOf',
   'dumpMetaValue',
   // #2555: why a staff restore or import on a host the control plane runs may not load a dump.
   'dumpRoleRefusal',
@@ -790,6 +796,8 @@ export const INDEX_VALUE_EXPORTS = [
   'noteDeclaredKeys',
   // #2430: each adapter's set of keys its registered modules reserve to a system principal.
   'noteReservedKeys',
+  // #3540: `ctx.scheduleDue`, one write both adapters wire.
+  'noteScheduleDue',
   'noteTransitionInto',
   'noteUncheckedCompletion',
   'observeFinding',
@@ -900,6 +908,8 @@ export const INDEX_VALUE_EXPORTS = [
   // #3540: the purge lap a scope's alarm reads to tell a run that made progress from one that did not.
   'readPurgeLap',
   'readRequestMeterDayRows',
+  // #3540: one due-by-event schedule's state, which decides who runs it and when.
+  'readScheduleDue',
   'readScopeHistory',
   'readScopeTimeline',
   'readStoreDump',
@@ -1045,6 +1055,8 @@ export const INDEX_VALUE_EXPORTS = [
   'sampleFilters',
   // #3232: a preview fork's sample, planned and read by the hosting adapter's own SQL.
   'sampleGraph',
+  // #3540: the earliest due-by-event schedule, which a scope arms its alarm for.
+  'scheduleDueAt',
   'scheduleStateHasKind',
   'scopeMoveOf',
   'scopeNotHeldRefusal',
