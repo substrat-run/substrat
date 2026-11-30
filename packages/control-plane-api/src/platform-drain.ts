@@ -971,10 +971,29 @@ export function provisionChildHandler(deps: ProvisionSiblingDeps): PlatformReque
     });
     if (!checked.ok) return checked.refusal;
     const scopeId = checked.value;
+    // #3625 (K-64): `parent: 'home'` names the app's home scope in the tenant, read off the directory.
+    // Asked by a parentless scope of the app only: a child's siblings are its parent's to provision.
+    let parentScopeId: ScopeId = ctx.scopeId;
+    if (payload.parent === 'home') {
+      const drained = await deps.host.admin.getScopeRecord(deps.actor, ctx.tenantId, ctx.scopeId);
+      if (!drained?.vertical) return { status: 'failed', result: { scopeId }, error: `unknown scope for tenant: (${ctx.tenantId}, ${ctx.scopeId})` };
+      if (drained.parentScopeId) {
+        return {
+          status: 'failed',
+          result: { scopeId },
+          error: `scope ${ctx.scopeId} is a child of ${drained.parentScopeId}: its siblings are provisioned by its parent, through provision-child`,
+        };
+      }
+      const home = await deps.host.admin.homeScopeOf(deps.actor, ctx.tenantId, drained.vertical);
+      if (!home) {
+        return { status: 'failed', result: { scopeId }, error: `tenant ${ctx.tenantId} has no home scope of '${drained.vertical}' to provision a child under` };
+      }
+      parentScopeId = home;
+    }
     try {
       const r = await provisionChildScope(deps, {
         tenantId: ctx.tenantId,
-        parentScopeId: ctx.scopeId,
+        parentScopeId,
         scopeId,
         slug: payload.slug,
         name: payload.name,
@@ -1429,6 +1448,8 @@ export function provisionTenantHandler(deps: ManagedTenantDeps): PlatformRequest
         slug: payload.instance.slug,
         name: payload.instance.name,
         vertical: payload.instance.vertical,
+        // #3625 (K-64): an install, refused while the tenant already has the app's home scope.
+        install: true,
       };
       resolveScopeRecord(scopeInput);
       return { tenantId, scopeId, scopeInput };
@@ -1478,6 +1499,16 @@ export function provisionTenantHandler(deps: ManagedTenantDeps): PlatformRequest
       // Past the first write, so a throw keeps its old classification (pending, retried): the
       // tenant exists, and a later pass is what finishes it.
       step = 'provisioning its scope';
+      // #3625 (K-64): the tenant already has the app installed, so no retry converges: settled here, in
+      // the manager's own words. The directory refuses it again in its write's unit.
+      const home = await admin.homeScopeOf(actor, tenantId, payload.instance.vertical);
+      if (home !== null && home !== scopeId) {
+        return {
+          status: 'failed',
+          result: { tenantId, scopeId },
+          error: `tenant '${payload.tenant.slug}' already has '${payload.instance.vertical}' installed: an app has one home scope per tenant and environment`,
+        };
+      }
       await host.provisionScope(actor, scopeInput);
       const created = await adoptServingForProvisioning(
         host,

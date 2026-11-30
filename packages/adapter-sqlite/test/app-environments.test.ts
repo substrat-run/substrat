@@ -1,12 +1,12 @@
-// D-83 (#3530 step 3): an app's environments, on the one-database host.
+// D-83 (#3530 step 3): an app's environments, and K-64's home scope (#3625), on the one-database host.
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { UNSAFE_allowAllChecker } from '@substrat-run/kernel';
-import { appEnvironmentsContractSuite } from '@substrat-run/contract-tests';
+import { appEnvironmentsContractSuite, homeScopeContractSuite } from '@substrat-run/contract-tests';
 import { SqliteScopeHost } from '../src/index.js';
 
-appEnvironmentsContractSuite('adapter-sqlite', async () => {
+const fixture = async () => {
   const dir = mkdtempSync(join(tmpdir(), 'substrat-app-environments-'));
   const host = new SqliteScopeHost({ dir, checker: UNSAFE_allowAllChecker });
   return {
@@ -16,4 +16,8 @@ appEnvironmentsContractSuite('adapter-sqlite', async () => {
       rmSync(dir, { recursive: true, force: true });
     },
   };
-});
+};
+
+appEnvironmentsContractSuite('adapter-sqlite', fixture);
+// #3625 (K-64): the home scope, over the same directory.
+homeScopeContractSuite('adapter-sqlite', fixture);

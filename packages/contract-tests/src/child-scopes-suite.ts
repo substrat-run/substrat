@@ -18,7 +18,8 @@
  *   outlives a reaped parent: a host that reaps them itself does (the pure host), and a host whose
  *   children's bytes live elsewhere refuses the parent's reap until each child is reaped (the Durable
  *   Object host, whose caller reaps them first: `reapsChildren: false`);
- * - a scope of a type other than home is provisioned with a parent, unless it is a copy;
+ * - a scope of a type other than home is provisioned with a parent, unless it is a copy, and one that
+ *   names none is a child of its app's home scope (#3625), refused where the tenant has none;
  * - a copy carries no link, and holds no children.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
@@ -116,17 +117,26 @@ export function childScopesContractSuite(
       expect((await host.admin.getScopeRecord(staff, t, state.record))?.parentScopeId).toBe(state.home);
     });
 
-    it('refuses a scope of a type other than home with no parent, and records nothing', async () => {
+    it("makes a scope of a type other than home with no parent a child of the app's home scope, and refuses it where there is none", async () => {
       const { host, t } = state;
-      const s = scopeId.parse(ulid());
-      await expect(host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: VERTICAL, scopeType: 'record' })).rejects.toMatchObject({
-        code: 'validation_failed',
-      });
-      expect((await host.admin.listScopes(staff, { tenantId: t })).map((x) => x.id)).not.toContain(s);
       // A parent's children are listed by the link.
       expect((await host.admin.listScopes(staff, { tenantId: t, parentScopeId: state.home })).map((x) => x.id).sort()).toEqual(
         [state.record, state.ledger].sort(),
       );
+      // #3625: a tenant without the app has no home scope to default to, so nothing is recorded.
+      const bare = await tenantOn(host);
+      const s = scopeId.parse(ulid());
+      await expect(host.provisionScope(staff, { tenantId: bare, scopeId: s, vertical: VERTICAL, scopeType: 'record' })).rejects.toMatchObject({
+        code: 'validation_failed',
+      });
+      expect((await host.admin.listScopes(staff, { tenantId: bare })).map((x) => x.id)).not.toContain(s);
+      // Once it has one, the typed scope is provisioned under it, and judged as a named parent is.
+      const home = await provisioned(host, bare);
+      const record = await provisioned(host, bare, { type: 'record' });
+      expect(await host.admin.getScopeRecord(staff, bare, record)).toMatchObject({ parentScopeId: home, scopeType: 'record' });
+      await expect(
+        host.provisionScope(staff, { tenantId: bare, scopeId: scopeId.parse(ulid()), vertical: VERTICAL, scopeType: 'home', install: true }),
+      ).rejects.toMatchObject({ code: 'conflict' });
     });
 
     it.each<[string, () => { type: string; parent: ScopeId }, string]>([

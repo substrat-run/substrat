@@ -383,6 +383,7 @@ import {
   // #2995: the parent link a provision-child writes, and the doors it decides.
   childDoorRefusal,
   childScopeRefusal,
+  claimsHome,
   directAccessRefusal,
   parentlessScopeRefusal,
   provisionedParent,
@@ -980,6 +981,8 @@ interface ControlPlaneStub {
       scopeType?: string | null;
       /** #2995: the parent a provision-child names, fixed and judged again in the write's unit. */
       parentScopeId?: string;
+      /** #3625: an install, refused in the write's unit while the app has a home scope in the tenant. */
+      claimsHome?: boolean;
     },
     createdAt: string,
   ): Promise<boolean>;
@@ -1083,6 +1086,8 @@ interface ControlPlaneStub {
     { ok: true; changed: boolean; previous: string | null } |
     { ok: false; code: 'not_found'; message: string }
   >;
+  /** #3625 (K-64): the home scope of (tenant, app, environment), or null (kernel `homeScopeIn`). */
+  homeScopeOf(tenantId: string, vertical: string, environment?: string): Promise<string | null>;
   /** D-83 (#3530 step 3): an app's environments, production first. */
   listEnvironments(tenantId: string, vertical: string): Promise<AppEnvironment[]>;
   /** Called through `reply`, so a refusal keeps its code. */
@@ -5417,9 +5422,17 @@ export class CloudflareScopeHost implements ScopeHost {
     // judges the parent's state and the link's fixedness again in the write's own unit, so an archive
     // of the parent landing between the two is refused there. Then (the owner's word on #3604's
     // fourth question) a new scope of a type other than home has a parent, unless it is a copy.
-    const parentScopeId = recorded === undefined && input.parentScopeId === undefined
+    const namedParent = recorded === undefined && input.parentScopeId === undefined
       ? null
       : provisionedParent(input.parentScopeId, recorded === undefined ? undefined : (recorded.parent_scope_id ?? null), input.scopeId);
+    // #3625 (K-64): a new typed scope that names no parent is a child of its app's home scope, judged
+    // below as any named parent is. Only where this host runs the scope's modules (`own.declared`) and so
+    // fixes the link on the scope's own object itself: a module-less coordinator's vertical learns a link
+    // from `/internal/provision`, which `provision-child` alone sends, so there it is named that way.
+    const parentScopeId = recorded === undefined && namedParent === null && own.declared &&
+        scopeType !== HOME_SCOPE_TYPE && record.forkedFrom === null && record.vertical !== null
+      ? ((await this.cp.homeScopeOf(input.tenantId, record.vertical)) as ScopeId | null)
+      : namedParent;
     if (recorded === undefined) {
       if (parentScopeId !== null) {
         const parent = await this.cp.getScopeRecord(input.tenantId, parentScopeId);
@@ -5450,8 +5463,22 @@ export class CloudflareScopeHost implements ScopeHost {
       // its own unit. An untyped host sends none and writes the row it always did.
       {
         ...(typed ? { ...record, scopeType: scopeType === HOME_SCOPE_TYPE ? null : scopeType } : record),
-        // #2995: the link as the caller named it; the directory fixes it against its row.
-        ...(input.parentScopeId === undefined ? {} : { parentScopeId: input.parentScopeId }),
+        // #2995: the link as the caller named it; the directory fixes it against its row. #3625: or the
+        // home scope a typed scope's parent defaulted to above.
+        ...(input.parentScopeId !== undefined
+          ? { parentScopeId: input.parentScopeId }
+          : recorded === undefined && parentScopeId !== null ? { parentScopeId } : {}),
+        // #3625 (K-64): an install, which the directory refuses in its own unit while the app has a home
+        // scope in the tenant (`secondHomeRefusal`). Sent only when true, so a write without it is judged
+        // as before.
+        ...(claimsHome({
+          vertical: record.vertical,
+          type: scopeType,
+          parentScopeId,
+          forkedFrom: record.forkedFrom,
+          kind: record.kind,
+          install: input.install,
+        }) ? { claimsHome: true } : {}),
       },
       new Date().toISOString(),
     );
@@ -9521,6 +9548,12 @@ export class CloudflareScopeHost implements ScopeHost {
         const answer = await this.cp.setPeerBinding(tenantId, callerScopeId, verticalSlug.parse(vertical), targetScopeId);
         if (!answer.ok) throw substratError(answer.code, answer.message);
         return { changed: answer.changed, previous: answer.previous as ScopeId | null };
+      },
+      // #3625 (K-64): the home scope of (tenant, app, environment). The rule is the kernel's (`home-scope.ts`).
+      homeScopeOf: async (actor: PlatformActorId, tenantId: TenantId, vertical: string, environment?: string) => {
+        const scopeId = await this.cp.homeScopeOf(tenantId, vertical, environment);
+        await this.recordAccess(actor, 'homeScopeOf', { tenantId }, { vertical, environment: environment ?? 'prod' }, scopeId ? 1 : 0);
+        return scopeId as ScopeId | null;
       },
       // D-83 (#3530 step 3): an app's environments. The rule is the kernel's (`app-environments.ts`).
       listEnvironments: async (actor: PlatformActorId, tenantId: TenantId, vertical: string) => {

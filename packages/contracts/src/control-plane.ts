@@ -1003,7 +1003,7 @@ export const ACCESS_LOG_METHODS = [
   'deadLetters', 'directoryLakeBackfill', 'directoryLakeCapture', 'directoryOutbox',
   'entityHistory', 'eventCause', 'eventEffects', 'exportDirectory', 'exportScope', 'facetEvents',
   'getConnectLink', 'getIdentityPool', 'getOrg', 'getScopeRecord', 'getStoreDriverRelease',
-  'getTenant', 'getVersion', 'importState', 'invocationEvents', 'lakeDirectory', 'lakeEvents',
+  'getTenant', 'getVersion', 'homeScopeOf', 'importState', 'invocationEvents', 'lakeDirectory', 'lakeEvents',
   'lifecycleFlow', 'listBlobStores', 'listCapabilities', 'listChannelHistory', 'listChannels',
   'listConnectLinks', 'listConnectionGrants', 'listConnections', 'listCostDays',
   'listCostRollupDays', 'listDenials', 'listEntitlements', 'listEnvironments', 'listFindingRules', 'listFindings',

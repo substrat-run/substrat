@@ -1352,6 +1352,9 @@ const provisionScopeBody = z.object({
   // A request naming a jurisdiction we cannot yet honour is refused at the Zod
   // boundary with 400, rather than recorded as a residency claim with no mechanism.
   jurisdiction: provisionableJurisdiction.optional(),
+  // #3625 (K-64): the caller is installing the app for the tenant, so the host refuses it (409) while
+  // the app already has a home scope there. Absent: provisioned as before, unjudged.
+  install: z.boolean().optional(),
 });
 
 const setTenantStatusBody = z.object({ status: tenantStatus });

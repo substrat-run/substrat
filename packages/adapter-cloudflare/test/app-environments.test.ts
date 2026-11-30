@@ -1,13 +1,17 @@
-// D-83 (#3530 step 3): an app's environments, in the ControlPlaneDO.
+// D-83 (#3530 step 3): an app's environments, and K-64's home scope (#3625), in the ControlPlaneDO.
 import { env } from 'cloudflare:test';
 import { beforeAll } from 'vitest';
-import { appEnvironmentsContractSuite } from '@substrat-run/contract-tests';
+import { appEnvironmentsContractSuite, homeScopeContractSuite } from '@substrat-run/contract-tests';
 import { warmControlPlane } from './do-warmup.js';
 import { CloudflareScopeHost } from './test-host.js';
 
 beforeAll(() => warmControlPlane(env.CONTROL_PLANE));
 
-appEnvironmentsContractSuite('adapter-cloudflare', async () => {
+const fixture = async () => {
   const host = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE });
   return { host, cleanup: async () => host.close() };
-});
+};
+
+appEnvironmentsContractSuite('adapter-cloudflare', fixture);
+// #3625 (K-64): the home scope, over the same directory.
+homeScopeContractSuite('adapter-cloudflare', fixture);

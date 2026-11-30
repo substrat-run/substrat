@@ -3225,6 +3225,17 @@ export interface HostAdmin {
     targetScopeId: ScopeId | null,
   ): Promise<{ changed: boolean; previous: ScopeId | null }>;
 
+  // -- the home scope (K-64, D-75, #3625; kernel home-scope.ts) --
+
+  /**
+   * The home scope of (tenant, app, environment), or null when there is none. Production (the
+   * default) answers the app's earliest live install in the tenant: primary, parentless and of type
+   * `home`, earliest by when it was provisioned, so a tenant with several installs finds the same one
+   * every time. A named environment answers the preview it is a name over, when that is of type
+   * `home`. Nothing is stored for it. Recorded as an admin read.
+   */
+  homeScopeOf(actor: PlatformActorId, tenantId: TenantId, vertical: string, environment?: string): Promise<ScopeId | null>;
+
   // -- an app's environments (D-83, #3530 step 3; kernel app-environments.ts) --
 
   /**
@@ -5275,6 +5286,14 @@ export interface ProvisionScopeInput {
    * no request body carries it.
    */
   verticalSource?: 'input' | 'copy';
+  /**
+   * #3625 (K-64): this provision installs the app for the tenant, and so claims its home scope in
+   * production. Set by the doors that install an app (the dashboard's, a manager's `provision-tenant`).
+   * Refused (`conflict`), in the directory write's own unit, while the app has a live home scope in the
+   * tenant (`secondHomeRefusal`). A provision without it is judged as before, so a sibling, a copy and
+   * the scopes platform code and suites make are untouched.
+   */
+  install?: boolean;
   storageShape?: StorageShape;
   jurisdiction?: Jurisdiction;
   /**
