@@ -38,7 +38,11 @@ describe('the registry carries the declared types', () => {
       { name: 'home', modules: ['clinic'], roles: ['staff'], stores: [], children: ['record'], accepts: ['direct'] },
       { name: 'record', modules: ['record'], roles: ['patient'], stores: ['GRAPH'], children: [], accepts: ['parent'] },
     ]);
-    expect(scopeTypesOfManifestJson(JSON.stringify({ registry: registryOf(TYPES) }))?.map((t) => t.name)).toEqual(['home', 'record']);
+    // A coordinator acts on the names, modules, roles, child types and ways in (#2995).
+    expect(scopeTypesOfManifestJson(JSON.stringify({ registry: registryOf(TYPES) }))).toEqual([
+      { name: 'home', modules: ['clinic'], roles: ['staff'], children: ['record'], accepts: ['direct'] },
+      { name: 'record', modules: ['record'], roles: ['patient'], children: [], accepts: ['parent'] },
+    ]);
     expect(scopeTypesOfManifestJson(JSON.stringify({ registry: registryOf() }))).toBeUndefined();
     expect(scopeTypesOfManifestJson('{')).toBeUndefined();
   });
