@@ -72,6 +72,9 @@ export const ADMIN_LOG_LAKE_KEEP: { readonly [A in AdminAction]: AdminLakeKeep }
   restoreToPeer: after(...SWITCH_PEER),
   revokeFromPeer: after(...SWITCH_PEER),
   setPeerBinding: after(...PHASE, 'vertical', 'targetScopeId', 'previousScopeId'),
+  // D-83: an environment's app and its preview's scope; never its name, which a person typed.
+  defineEnvironment: after('vertical', 'scopeId'),
+  removeEnvironment: both(['vertical', 'scopeId'], []),
   // Capabilities (#1672): never the label a sharer typed. The secret and its hash are never written.
   mintCapability: after(...PHASE, 'mode', 'principal', 'expiresAt', 'maxUses', 'capabilityId'),
   revokeCapability: both(
@@ -281,6 +284,7 @@ export const ACCESS_LOG_LAKE_KEEP: { readonly [M in AccessLogMethod]: LakeKeep }
   listCostRollupDays: FILTER,
   listDenials: FILTER,
   listEntitlements: FILTER,
+  listEnvironments: FILTER,
   listFindingRules: FILTER,
   listFindings: FILTER,
   listHostnames: FILTER,

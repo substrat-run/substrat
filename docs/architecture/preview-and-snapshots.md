@@ -245,6 +245,13 @@ separator (so a preview tag can't be confused with a tenant handle):
 per-build one whose binding never does. There is no `--staging` row — the staging channel was
 retired in #515; a staging environment is a scope with data, which is to say a preview.)
 
+A pinned tag can be named an environment of the app (D-83, #3530): `substrat environment add test`
+records the name in the directory (`app_environments`, per tenant and app), over the preview whose
+slug is `<app>--test`. Production is never recorded; it is the app's installs, listed first. Once
+named, the preview routes keep that preview pinned (a create with no `--ttl` leaves it so, and one
+with a `--ttl` is refused) and refuse to reap it until the name is taken off. How it routes, what
+it runs and that it causes no outbound effects do not change.
+
 > **Target architecture — the target names these rows.** A sticky tag in a CI file becomes an
 > environment of the app, with production as the one every app has
 > ([target §9](../target-architecture.md#9-versions-and-releases)).

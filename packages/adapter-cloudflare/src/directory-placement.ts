@@ -105,6 +105,11 @@ export const DIRECTORY_PLACEMENT: Readonly<Record<string, TablePlacement>> = {
     rfc: 'D (a cross-tenant one is a dependency, K-64, and lives in both)',
     ambiguous: '"Both" read as both tenants’ objects, never the registry.',
   },
+  app_environments: {
+    to: 'tenant',
+    rfc: 'D (not in the rfc: D-83, #3530 step 3, added after it)',
+    ambiguous: 'An environment is a name over one of the tenant’s own preview scopes, which are D, so it is D beside them.',
+  },
   store_driver_releases: { to: 'registry', rfc: 'G' },
   store_driver_approvals: { to: 'registry', rfc: 'G' },
   store_driver_revoke_walks: { to: 'registry', rfc: 'G' },

@@ -1054,6 +1054,7 @@ export {
   resolveVerticalInstanceFrom,
   switchPeer,
 } from './peer.js';
+export { APP_ENVIRONMENTS_DDL, defineEnvironmentIn, environmentsOf, previewScopeSlug, removeEnvironmentIn, type DefineEnvironmentInput } from './app-environments.js';
 export { PEER_BINDINGS_DDL, isPeerInstanceOf, peerCallerAt, peerVerticalSpellings, resolvePeerInstanceFrom, samePeerVertical } from './peer.js';
 export type { PeerDeclaration, PeerDeclarations, PeerGrantsRow, PeerSeat, PeerTenant, VerticalInstanceCandidate } from './peer.js';
 export {

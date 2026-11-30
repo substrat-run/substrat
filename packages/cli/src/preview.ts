@@ -10,7 +10,7 @@
  * the caller's tenant (§5), so a builder never types their own prefix. Auth is the same
  * tenant-scoped push token CI already carries.
  */
-import { oidcCallbackUrl, type PreviewAuth } from '@substrat-run/contracts';
+import { oidcCallbackUrl, type AppEnvironmentView, type PreviewAuth } from '@substrat-run/contracts';
 import { ControlPlaneUsageError, type ControlPlaneBuilderClient } from '@substrat-run/control-plane-client';
 import { parseJsonBody } from './http.js';
 import { planeFor } from './plane.js';
@@ -406,6 +406,74 @@ export function formatPreviews(rows: PreviewRow[]): string {
         (r.hostname ?? '(no url)').padEnd(width),
         (r.versionId ?? '?').padEnd(28),
         r.expiresAt ? `expires ${r.expiresAt}` : 'pinned',
+      ].join('  '),
+    )
+    .join('\n');
+}
+
+/**
+ * An app's environments (D-83, #3530 step 3): production, which every app has and which is what
+ * runs, and each name the owner put on a tagged, pinned preview. A command that names no
+ * environment means production, so nothing else in the CLI changes.
+ */
+export async function listEnvironments(opts: {
+  controlPlaneUrl: string;
+  header: Record<string, string>;
+  slug: string;
+}): Promise<AppEnvironmentView[]> {
+  return request<AppEnvironmentView[]>(
+    'environment list failed',
+    previewPlane(opts),
+    `/verticals/${encodeURIComponent(opts.slug)}/environments`,
+    undefined,
+    { retry: 'idempotent' },
+  );
+}
+
+/** Name the app's preview tagged `name` an environment. Idempotent: a name already one is no change. */
+export async function defineEnvironment(opts: {
+  controlPlaneUrl: string;
+  header: Record<string, string>;
+  slug: string;
+  name: string;
+}): Promise<{ environment: AppEnvironmentView; created: boolean }> {
+  return request<{ environment: AppEnvironmentView; created: boolean }>(
+    'environment add failed',
+    previewPlane(opts),
+    `/verticals/${encodeURIComponent(opts.slug)}/environments`,
+    { method: 'POST', body: JSON.stringify({ name: opts.name }) },
+    { retry: 'idempotent' },
+  );
+}
+
+/** Take the name off. The preview stays; `substrat preview delete` reaps it after. */
+export async function removeEnvironment(opts: {
+  controlPlaneUrl: string;
+  header: Record<string, string>;
+  slug: string;
+  name: string;
+}): Promise<{ removed: boolean }> {
+  return request<{ removed: boolean }>(
+    'environment rm failed',
+    previewPlane(opts),
+    `/verticals/${encodeURIComponent(opts.slug)}/environments/${encodeURIComponent(opts.name)}`,
+    { method: 'DELETE' },
+    { retry: 'idempotent' },
+  );
+}
+
+/** Render environments as an aligned table (the `substrat environment ls` output). Production first. */
+export function formatEnvironments(rows: AppEnvironmentView[]): string {
+  const width = Math.max(...rows.map((r) => r.name.length), 4);
+  return rows
+    .map((r) =>
+      [
+        r.name.padEnd(width),
+        r.production
+          ? `production · ${r.scopeIds.length} install${r.scopeIds.length === 1 ? '' : 's'}`
+          : r.scopeIds.length === 0
+            ? '(its preview is being replaced)'
+            : `${r.hostname ?? '(no url)'}  ${r.versionId ?? '?'}`,
       ].join('  '),
     )
     .join('\n');

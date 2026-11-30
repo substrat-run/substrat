@@ -70,6 +70,7 @@ import { cliVersion, warnIfDistStale } from './version.js';
 import { pullScope, restoreScope, resolveTenantId, adoptScopeServing, adoptVerticalServing, provisionScope, rebindScopeVertical, bindScopeVersion, scopeStatus } from './scope.js';
 import { printInstalls } from './installs.js';
 import { createPreview, deletePreview, listPreviews, formatPreviewLogin, formatPreviews, parsePreviewCopy, parseTtlHours, type PreviewCopy } from './preview.js';
+import { defineEnvironment, formatEnvironments, listEnvironments, removeEnvironment } from './preview.js';
 import { writeCiWorkflow, detectDefaultBranch, nextStepsMessage } from './init.js';
 import { writeModelView } from './model.js';
 import { CannotRun, changesetCommand } from './changeset.js';
@@ -359,6 +360,12 @@ Usage:
                                               and --require-data-loss-check
   substrat preview delete --tag <tag> [--slug <s>]  reap a preview (idempotent)
   substrat preview ls [--slug <s>]            list a vertical's active previews
+  substrat environment ls [--slug <s>]        list the app's environments: production, which
+                                              is what runs, then each named one
+  substrat environment add <name> [--slug <s>]  name the app's pinned preview tagged <name>
+                                              an environment (create it first with
+                                              'substrat preview create --tag <name> --ttl none')
+  substrat environment rm <name> [--slug <s>]  take the name off; the preview stays
   substrat model view [dir|model.json]        render the entity model as a self-contained
                     [--out <file>]            HTML page — entities, keys, parent edges,
                                               erasable fields flagged — and print its path;
@@ -1450,6 +1457,48 @@ async function cmdPreview(): Promise<void> {
 }
 
 /**
+ * An app's environments (D-83, #3530 step 3). Production is what runs and is never added; a named
+ * environment is a name over the app's tagged, pinned preview, which `preview create --tag <name>
+ * --ttl none` makes. Every other command still means production when it names no environment.
+ */
+async function cmdEnvironment(): Promise<void> {
+  const sub = argv[1];
+  const usage =
+    'usage: substrat environment ls [dir] [--slug <slug>]\n' +
+    '       substrat environment add <name> [--slug <slug>]\n' +
+    '       substrat environment rm <name> [--slug <slug>]';
+  const isList = sub === 'ls' || sub === 'list';
+  const isAdd = sub === 'add' || sub === 'create';
+  const isRemove = sub === 'rm' || sub === 'remove' || sub === 'delete';
+  const name = argv[2] && !argv[2].startsWith('--') ? argv[2] : undefined;
+  if (!isList && !isAdd && !isRemove) {
+    console.error(usage);
+    process.exit(1);
+  }
+  const slug = flag('slug') ?? readVerticalMeta(isList && name ? name : '.').slug;
+  if (!slug) {
+    console.error('no --slug given and none in package.json');
+    process.exit(1);
+  }
+  const { controlPlaneUrl, header } = resolveAuth({ cp: flag('cp'), token: flag('token'), tenant: flag('tenant') });
+  if (isList) {
+    console.log(formatEnvironments(await listEnvironments({ controlPlaneUrl, header, slug })));
+    return;
+  }
+  if (!name) {
+    console.error(usage);
+    process.exit(1);
+  }
+  if (isAdd) {
+    const r = await defineEnvironment({ controlPlaneUrl, header, slug, name });
+    console.log(r.created ? `✓ '${name}' is an environment of ${slug}` : `'${name}' was already an environment of ${slug}`);
+    return;
+  }
+  const r = await removeEnvironment({ controlPlaneUrl, header, slug, name });
+  console.log(r.removed ? `✓ '${name}' is no longer an environment; its preview stays (substrat preview delete --tag ${name} reaps it)` : `'${name}' was not an environment of ${slug}`);
+}
+
+/**
  * `substrat init --ci github` — generate the repo's deploy workflow.
  *
  * Deliberately OFFLINE: it never authenticates and never calls the control plane, so it
@@ -1789,6 +1838,9 @@ async function main(): Promise<void> {
       return cmdEntitlements();
     case 'preview':
       return cmdPreview();
+    case 'environment':
+    case 'env':
+      return cmdEnvironment();
     case 'init':
       return cmdInit();
     case 'model':

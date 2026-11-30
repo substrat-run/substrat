@@ -626,6 +626,10 @@ import {
   tenantSystemSwitchedOffMessage,
   PEER_SWITCHES_DDL,
   PEER_BINDINGS_DDL,
+  APP_ENVIRONMENTS_DDL,
+  defineEnvironmentIn,
+  environmentsOf,
+  removeEnvironmentIn,
   SWITCH_OWED_DDL,
   SWITCH_FENCES_DDL,
   TABLE_OWNERS_DDL,
@@ -2906,6 +2910,8 @@ export class SqliteScopeHost implements ScopeHost {
       CREATE INDEX IF NOT EXISTS private_continuation_positions_expiry
         ON private_continuation_positions (expires_at);
       ${PEER_BINDINGS_DDL}
+      -- D-83 (#3530 step 3): an app's named environments, each over its tagged, pinned preview.
+      ${APP_ENVIRONMENTS_DDL}
       -- The hostname map (K-26). A single environment-wide router resolves against
       -- this before dispatching to the vertical's worker.
       --
@@ -10937,6 +10943,30 @@ export class SqliteScopeHost implements ScopeHost {
         this.recordAccess(actor, 'peerBindings', { tenantId, scopeId: callerScopeId }, null, rows.length);
         return rows.map((r) => ({ tenantId, callerScopeId, vertical: r.vertical, targetScopeId: r.target_scope_id as ScopeId, invalidated: r.invalidated === 1 }));
       },
+      // D-83 (#3530 step 3): an app's environments. The rule is the kernel's (`app-environments.ts`).
+      listEnvironments: async (actor: PlatformActorId, tenantId: TenantId, vertical: string) => {
+        const rows = environmentsOf(switchSqlOf(this.directory), tenantId, vertical);
+        this.recordAccess(actor, 'listEnvironments', { tenantId }, { vertical }, rows.length);
+        return rows;
+      },
+      defineEnvironment: async (actor: PlatformActorId, input: { tenantId: TenantId; vertical: string; name: string }) =>
+        this.directory.transaction(() => {
+          const out = defineEnvironmentIn(switchSqlOf(this.directory), input, { at: new Date().toISOString(), by: actor });
+          if (out.created) {
+            this.recordAdmin(actor, 'defineEnvironment', { tenantId: input.tenantId, scopeId: out.scopeId, vertical: input.vertical },
+              null, { vertical: input.vertical, scopeId: out.scopeId });
+          }
+          return { environment: out.environment, created: out.created };
+        })(),
+      removeEnvironment: async (actor: PlatformActorId, input: { tenantId: TenantId; vertical: string; name: string }) =>
+        this.directory.transaction(() => {
+          const out = removeEnvironmentIn(switchSqlOf(this.directory), input);
+          if (out.removed) {
+            this.recordAdmin(actor, 'removeEnvironment', { tenantId: input.tenantId, scopeId: out.scopeId, vertical: input.vertical },
+              { vertical: input.vertical, scopeId: out.scopeId }, null);
+          }
+          return { removed: out.removed };
+        })(),
       setPeerBinding: async (_actor: PlatformActorId, tenantId: TenantId, callerScopeId: ScopeId, vertical: string, targetScopeId: ScopeId | null) =>
         this.directory.transaction(() => {
           const caller = this.directory.prepare(
@@ -13399,6 +13429,7 @@ export class SqliteScopeHost implements ScopeHost {
           '_substrat_membership_fences', // #1184: the latest removal, per principal
           '_substrat_peer_switches', // #2029: the peer switch's record, per scope
           'peer_bindings', // #1720: a tenant's explicit caller-to-target choices
+          'app_environments', // D-83: the names over the tenant's pinned previews
           '_substrat_switch_owed', // #2045: subjects owed a re-assert, per scope
           '_substrat_findings', // #1748: the tenant's findings
           '_substrat_finding_rules', // #1748: the tenant's suppress rules

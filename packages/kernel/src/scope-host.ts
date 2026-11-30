@@ -112,6 +112,7 @@ import type {
   VerticalCaller,
   VerticalResolution,
   PeerBinding,
+  AppEnvironment,
   PeerInstanceResolution,
   CreateOrgInput,
   Node,
@@ -3120,6 +3121,29 @@ export interface HostAdmin {
     vertical: string,
     targetScopeId: ScopeId | null,
   ): Promise<{ changed: boolean; previous: ScopeId | null }>;
+
+  // -- an app's environments (D-83, #3530 step 3; kernel app-environments.ts) --
+
+  /**
+   * The app's environments in the tenant: production first, always (the tenant's installs, never
+   * stored, so an app that runs today reads as production with no step), then each named one, a
+   * name over the tagged, pinned preview of that name. Recorded as an admin read.
+   */
+  listEnvironments(actor: PlatformActorId, tenantId: TenantId, vertical: string): Promise<AppEnvironment[]>;
+  /**
+   * Name the app's preview tagged `name` an environment. Refused unless that preview exists, is
+   * active and is pinned; `prod` is refused (production is never defined). Idempotent: a name that
+   * is already an environment answers `created: false` and writes nothing. Audited.
+   */
+  defineEnvironment(
+    actor: PlatformActorId,
+    input: { tenantId: TenantId; vertical: string; name: string },
+  ): Promise<{ environment: AppEnvironment; created: boolean }>;
+  /** Take the name off; the preview stays. `prod` is refused. Audited when a row went. */
+  removeEnvironment(
+    actor: PlatformActorId,
+    input: { tenantId: TenantId; vertical: string; name: string },
+  ): Promise<{ removed: boolean }>;
 
   // -- tenant registry (control-plane.md §4.1) -------------------------------
 
