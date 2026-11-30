@@ -1,0 +1,167 @@
+/**
+ * The connector driven on a host, through the platform's own adapter (#3377): every function here
+ * builds what the connector is handed the way the control plane builds it
+ * (`apps/control-plane/src/connectors.ts`, from `@substrat-run/control-plane-api`'s first-party
+ * connection doors), so a suite exercises the connector and the wiring together, under the call
+ * shapes it was written against. The connector itself is never handed the host.
+ */
+import { instant, type ConnectionId } from '@substrat-run/contracts';
+import {
+  connectionBindingDoor,
+  connectionStateOf,
+  deliveryConnectionOf,
+  firstPartyConnectionDoor,
+  openFirstPartyConnection,
+} from '@substrat-run/control-plane-api';
+import type { ConnectorContext, ConnectorOptions, MailSender, ScopeHost } from '@substrat-run/kernel';
+import type { DomainEvent } from '@substrat-run/contracts';
+import {
+  MAIL_VERIFIED_PREFIX,
+  MICROSOFT365_PROVIDER,
+  SYNC_TIMEOUT_MS,
+  bindMicrosoft365Scope as bindOn,
+  listMicrosoft365Bindings as listOn,
+  microsoft365CallConfig,
+  microsoft365Certificate as certificateOf,
+  microsoft365CredentialSummary as summaryOf,
+  microsoft365FilesConnector as filesOn,
+  MICROSOFT365_FILES_EVENT,
+  MICROSOFT365_FILES_RETRY,
+  microsoft365FilesRequestOf,
+  microsoft365Mail,
+  runMicrosoft365Call,
+  sweepMicrosoft365Files as sweepOn,
+  syncMicrosoft365Scope as syncOn,
+  unbindMicrosoft365Scope as unbindOn,
+  type Microsoft365Binding,
+  type Microsoft365Options,
+} from '../src/index.js';
+
+/** A connection as the directory row names it. */
+interface Row {
+  id: string;
+  tenantId: string;
+  vertical: string;
+}
+
+/** The live connection a row names, opened as the control plane opens it: refused if it is not that one. */
+const open = (host: ScopeHost, row: Row, options: Pick<Microsoft365Options, 'fetch'>, timeoutMs = 15_000) =>
+  openFirstPartyConnection(host, { tenantId: row.tenantId, vertical: row.vertical, provider: MICROSOFT365_PROVIDER, connectionId: row.id }, { fetch: options.fetch, timeoutMs });
+
+/**
+ * **Test connection**, as the control plane's in-process probe makes it: a contract call carrying the
+ * connection's mail-verified rows, whose uses are recorded against the connection once it answers.
+ */
+export async function probeMicrosoft365Connection(host: ScopeHost, row: Row, options: Microsoft365Options) {
+  const opened = await open(host, row, options);
+  const id = opened.connection.id;
+  const state = (await host.admin.listConnectorState(id, MAIL_VERIFIED_PREFIX)).filter((r) => r.value !== null).map(({ key, value }) => ({ key, value }));
+  const response = await runMicrosoft365Call(
+    {
+      role: 'probe',
+      provider: MICROSOFT365_PROVIDER,
+      connection: {
+        ...opened.connection,
+        // A stub host's row may carry none; a real one answers null.
+        expiresAt: opened.connection.expiresAt ? instant.parse(opened.connection.expiresAt) : null,
+        secret: opened.secret,
+      },
+      state,
+      config: microsoft365CallConfig(options),
+    },
+    { fetch: options.fetch, options: { ...(options.now ? { now: options.now } : {}) }, rethrow: true },
+  );
+  for (const use of response.uses) await host.admin.recordConnectionUse(id, use);
+  if (!response.ok) throw new Error(response.error);
+  return response.result as Awaited<ReturnType<typeof import('../src/index.js')['probeMicrosoft365Connection']>>;
+}
+
+export async function microsoft365CredentialSummary(host: ScopeHost, row: Row) {
+  const conn = await open(host, row, { fetch: async () => Promise.reject(new Error('a credential read calls nobody')) });
+  return summaryOf(conn.secret, conn.state);
+}
+
+export async function microsoft365Certificate(host: ScopeHost, row: Row) {
+  return certificateOf((await open(host, row, { fetch: async () => Promise.reject(new Error('a certificate read calls nobody')) })).secret);
+}
+
+/** The kernel's `MailSender`, as the control plane builds it from the connector's mail half. */
+export function microsoft365MailSender(options: Microsoft365Options): MailSender {
+  const mail = microsoft365Mail(options);
+  return {
+    senders: async (host, row) => mail.senders((await open(host, row, options)).secret),
+    send: async (host, row, message) => mail.send(await open(host, row, options), message),
+  };
+}
+
+export function bindMicrosoft365Scope(
+  host: ScopeHost,
+  input: Parameters<typeof bindOn>[1] & { connectionId: ConnectionId },
+  options: Microsoft365Options,
+) {
+  return bindOn({ ...connectionBindingDoor(host, input.connectionId), open: () => open(host, { id: input.connectionId, ...input }, options) }, input, options);
+}
+
+export const listMicrosoft365Bindings = (host: ScopeHost, id: ConnectionId) => listOn(connectionBindingDoor(host, id).state);
+export const unbindMicrosoft365Scope = (host: ScopeHost, id: ConnectionId, scopeId: string) => unbindOn(connectionBindingDoor(host, id).state, scopeId);
+
+/** The sweep's door, bounded as the control plane bounds a pass's requests. */
+const sweepDoor = (host: ScopeHost, id: ConnectionId, options: Microsoft365Options) =>
+  firstPartyConnectionDoor(host, id, MICROSOFT365_PROVIDER, { fetch: options.fetch, timeoutMs: SYNC_TIMEOUT_MS });
+
+export const syncMicrosoft365Scope = (host: ScopeHost, id: ConnectionId, binding: Microsoft365Binding, options: Parameters<typeof syncOn>[2]) =>
+  syncOn(sweepDoor(host, id, options), binding, options);
+
+export const sweepMicrosoft365Files = (host: ScopeHost, id: ConnectionId, options: Microsoft365Options) => sweepOn(sweepDoor(host, id, options), options);
+
+/**
+ * Register the write dispatch as the control plane runs it (`placedDispatch` in
+ * `apps/control-plane/src/connector-scripts.ts`): the request judged before anything is opened, then a
+ * `dispatch` call over the contract, handed the drain's recorded `fetch`, the connection's state live
+ * and the event's attachments as streams.
+ */
+export function registerMicrosoft365FilesConnector(host: ScopeHost, options: Microsoft365Options & { id?: string; retry?: ConnectorOptions }): void {
+  host.registerConnector(
+    options.id ?? MICROSOFT365_PROVIDER,
+    MICROSOFT365_FILES_EVENT,
+    async (ctx, event) => {
+      microsoft365FilesRequestOf(event);
+      const conn = await ctx.connection(MICROSOFT365_PROVIDER);
+      const response = await runMicrosoft365Call(
+        {
+          role: 'dispatch',
+          provider: MICROSOFT365_PROVIDER,
+          connection: {
+            id: conn.id,
+            tenantId: ctx.tenantId,
+            vertical: ctx.vertical,
+            provider: MICROSOFT365_PROVIDER,
+            externalAccountRef: null,
+            expiresAt: conn.expiresAt === null ? null : instant.parse(conn.expiresAt),
+            secret: conn.secret as Record<string, string>,
+          },
+          scopeId: ctx.scopeId,
+          binding: null,
+          event,
+          state: [],
+        },
+        {
+          fetch: conn.fetch,
+          // A dispatch carries no configuration over the contract: in process, it is handed beside the call.
+          options: { ...microsoft365CallConfig(options), ...(options.now ? { now: options.now } : {}) },
+          state: connectionStateOf(ctx.admin, conn.id),
+          delivery: { openAttachmentStream: (id) => conn.openAttachmentStream(id) },
+          rethrow: true,
+        },
+      );
+      if (!response.ok) throw new Error(response.error);
+    },
+    { ...MICROSOFT365_FILES_RETRY, ...options.retry, provider: MICROSOFT365_PROVIDER },
+  );
+}
+
+/** The write dispatch, handed a drain's delivery as a host that runs it hands it in (`deliveryConnectionOf`). */
+export const microsoft365FilesConnector =
+  (options: Microsoft365Options) =>
+  async (ctx: ConnectorContext, event: DomainEvent): Promise<void> =>
+    filesOn(options)(await deliveryConnectionOf(ctx, MICROSOFT365_PROVIDER), event);

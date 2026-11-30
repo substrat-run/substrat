@@ -7,17 +7,19 @@ import {
   UPLOAD_CHUNK_BYTES,
   classifyTokenError,
   generateCertificate,
-  microsoft365Certificate,
-  microsoft365CredentialSummary,
-  microsoft365MailSender,
   prepareMicrosoft365,
   prepareMicrosoft365Candidate,
-  probeMicrosoft365Connection,
   probeMicrosoft365Secret,
   sitePath,
   thumbprintS256,
   type Microsoft365Secret,
 } from '../src/index.js';
+import {
+  microsoft365Certificate,
+  microsoft365CredentialSummary,
+  microsoft365MailSender,
+  probeMicrosoft365Connection,
+} from './on-host.js';
 import { acquireToken } from '../src/credential.js';
 import { siteSegment } from '../src/graph.js';
 import { certificateMatchesKey, integer } from '../src/x509.js';
@@ -91,7 +93,7 @@ const withCert = async () =>
   (await prepareMicrosoft365Candidate(base, undefined, { now: NOW, commonName: 'Substrat test' })).secret;
 
 const conn = {
-  id: '01CONN',
+  id: '01HZZZZZZZZZZZZZZZZZZZZZC1',
   tenantId: '01HZZZZZZZZZZZZZZZZZZZZZZZ',
   vertical: 'desk',
   provider: 'microsoft365',
@@ -587,7 +589,7 @@ describe('a connection: summary, certificate and mail', () => {
           }),
         );
         await expect(sent).rejects.toMatchObject({ status: 429, retryAfter: 7, message: expect.stringMatching(/throttling/) });
-        expect(warn).toHaveBeenCalledWith('microsoft365.draft-left', { connectionId: '01CONN', status: 500 });
+        expect(warn).toHaveBeenCalledWith('microsoft365.draft-left', { connectionId: '01HZZZZZZZZZZZZZZZZZZZZZC1', status: 500 });
       } finally {
         warn.mockRestore();
       }
@@ -595,10 +597,10 @@ describe('a connection: summary, certificate and mail', () => {
   });
 
   it('refuses a connection row that is not the live one', async () => {
-    const other = { ...conn, id: '01OTHER' } as Connection;
+    const other = { ...conn, id: '01HZZZZZZZZZZZZZZZZZZZZZC2' } as Connection;
     await expect(
       microsoft365MailSender({ fetch: microsoft({}).fetchImpl }).senders(hostWith(await withCert()).host, other),
-    ).rejects.toThrow(/not the live/);
+    ).rejects.toThrow(/but the live 'microsoft365' connection/);
   });
 });
 

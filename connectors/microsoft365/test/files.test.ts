@@ -21,20 +21,22 @@ import {
   MAX_FILE_BYTES,
   MICROSOFT365_FILES_EVENT,
   SKIPPED_NEEDS_REDEPLOY,
-  bindMicrosoft365Scope,
-  listMicrosoft365Bindings,
   MAX_UNPLACED_ATTEMPTS,
-  unbindMicrosoft365Scope,
   SYNC_TIMEOUT_MS,
   microsoft365ChannelChange,
   microsoft365FilesRequested,
-  registerMicrosoft365FilesConnector,
-  syncMicrosoft365Scope,
-  sweepMicrosoft365Files,
   withSuffix,
   type Microsoft365ChannelChange,
   type Microsoft365FilesRequested,
 } from '../src/index.js';
+import {
+  bindMicrosoft365Scope,
+  listMicrosoft365Bindings,
+  unbindMicrosoft365Scope,
+  registerMicrosoft365FilesConnector,
+  syncMicrosoft365Scope,
+  sweepMicrosoft365Files,
+} from './on-host.js';
 import { APP_ID, FakeDrive, GRAPH, LOGIN } from './fake-drive.js';
 
 /**

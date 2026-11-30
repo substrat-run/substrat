@@ -1,9 +1,9 @@
 # @substrat-run/connector-microsoft365
 
 A tenant's own Microsoft 365, over Microsoft Graph with app-only client credentials in the
-tenant's Entra directory. It sends mail as the tenant's own addresses: it implements the
-kernel's `MailSender`, so the platform's email relay routes a message to it when the message's
-`from` is one of the connection's addresses. It cannot read a mailbox, unless the tenant also
+tenant's Entra directory. It sends mail as the tenant's own addresses: the platform's email relay
+routes a message to it when the message's `from` is one of the connection's addresses, through
+the kernel's `MailSender`, which the platform builds from `microsoft365Mail`. It cannot read a mailbox, unless the tenant also
 grants `Application Mail.ReadWrite` on its sender mailboxes, which a message with more than about
 2.5 MB of attachments needs: that one is sent as a draft with the large files uploaded in pieces.
 
@@ -19,5 +19,11 @@ the provider-neutral `fileSourceChange` and `fileSourceWriteRequest` from
 Signs in with a per-connection certificate the platform generates (the private key never leaves
 the platform; the tenant uploads the certificate), or with a client secret. Host code, never
 module code.
+
+It is handed one connection per call, never the host (#3377). The probes and the file writes are
+calls over the one connector call contract (`runMicrosoft365Call`), made in the control plane's
+process: a probe carries the connection's mail-verified rows as its state, and a write is handed
+the connection's state live and the event's attachments as streams. Binding a folder, the sweep
+and a send are handed one opened connection, or its door, built by the platform.
 
 Setup and limits: [substrat.net/connectors/microsoft365](https://substrat.net/connectors/microsoft365).

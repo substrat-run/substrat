@@ -2,6 +2,7 @@ import { connectionId as connectionIdSchema, scopeId as scopeIdSchema, tenantId 
 import {
   deadlineFetch,
   type ConnectionContext,
+  type ConnectionUseOutcome,
   type ConnectorContext,
   type ConnectorOptions,
   type FetchLike,
@@ -51,6 +52,13 @@ export function connectionStateOf(admin: HostAdmin, id: ConnectionId): FirstPart
 /** A connection opened top-level (a probe, a sweep, a callback, a console read), with doors into its scopes. */
 export interface FirstPartyConnection extends ConnectionContext {
   readonly state: FirstPartyConnectionState;
+  /**
+   * The same egress as `fetch`, bounded the same, and NOT recorded, with the recorder beside it: for a
+   * connector that records one use for several requests (Microsoft 365's sign-in, which may try the
+   * current certificate and then its successor, and is one use by the attempt that decided it).
+   */
+  readonly unrecordedFetch: FetchLike;
+  recordUse(use: ConnectionUseOutcome): Promise<void>;
   /** A scope of this connection's tenant and vertical, as the connection (`getConnectorScope`). */
   scope(scopeId: string): Promise<ScopeStub>;
   /** That scope's attachment surface, as the connection (`getConnectorAttachments`). */
@@ -89,6 +97,7 @@ export async function openFirstPartyConnection(host: ScopeHost, at: FirstPartyCo
     ...(at.connectionId !== undefined ? { expected: connectionIdSchema.parse(at.connectionId) } : {}),
   });
   const id = open.id;
+  const bounded = deadlineFetch(io.fetch, io.timeoutMs ?? 30_000);
   return {
     connection: {
       id,
@@ -100,7 +109,9 @@ export async function openFirstPartyConnection(host: ScopeHost, at: FirstPartyCo
     },
     secret: open.secret,
     // Bounded by the call's timeout, and each call recorded as a use of this connection (health, #1691).
-    fetch: recordingFetch(host.admin, at.provider, id, deadlineFetch(io.fetch, io.timeoutMs ?? 30_000)),
+    fetch: recordingFetch(host.admin, at.provider, id, bounded),
+    unrecordedFetch: bounded,
+    recordUse: (use) => host.admin.recordConnectionUse(id, use),
     state: connectionStateOf(host.admin, id),
     scope: (scopeId) => host.getConnectorScope(id, scopeIdSchema.parse(scopeId)),
     attachments: (scopeId) => host.getConnectorAttachments(id, scopeIdSchema.parse(scopeId)),

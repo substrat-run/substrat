@@ -1,5 +1,4 @@
-import type { ConnectionId } from '@substrat-run/contracts';
-import type { HostAdmin } from '@substrat-run/kernel';
+import type { ConnectionContext } from '@substrat-run/kernel';
 
 /**
  * Which sender addresses have sent (#2343). Mail cannot be probed without sending — the app
@@ -16,22 +15,22 @@ const MAIL_VERIFIED_REFRESH_MS = 86_400_000;
 type Verified = { at: string };
 const keyOf = (address: string) => `${PREFIX}${address.toLowerCase()}`;
 
-export async function recordMailVerified(admin: HostAdmin, connectionId: ConnectionId, address: string, now: Date) {
+export async function recordMailVerified(state: ConnectionContext['state'], address: string, now: Date) {
   const key = keyOf(address);
-  const prior = (await admin.getConnectorState(connectionId, key)) as Verified | undefined;
+  const prior = (await state.get(key)) as Verified | undefined;
   if (prior && now.getTime() - Date.parse(prior.at) < MAIL_VERIFIED_REFRESH_MS) return;
-  await admin.putConnectorState(connectionId, key, { at: now.toISOString() } satisfies Verified);
+  await state.put(key, { at: now.toISOString() } satisfies Verified);
 }
+
+/** The prefix a connection's mail-verified rows are kept under: what a probe reads of its state. */
+export const MAIL_VERIFIED_PREFIX = PREFIX;
 
 /** Each current sender with the day of its last recorded send, or `null`. A removed sender's record is left out. */
 export async function mailVerifiedOf(
-  admin: HostAdmin,
-  connectionId: ConnectionId,
+  state: Pick<ConnectionContext['state'], 'list'>,
   senders: readonly string[],
 ): Promise<[string, string | null][]> {
-  const at = new Map(
-    (await admin.listConnectorState(connectionId, PREFIX)).map((r) => [r.key, (r.value as Verified).at.slice(0, 10)]),
-  );
+  const at = new Map((await state.list(PREFIX)).map((r) => [r.key, (r.value as Verified).at.slice(0, 10)]));
   return senders.map((s) => [s, at.get(keyOf(s)) ?? null]);
 }
 

@@ -6,13 +6,15 @@ import type { FetchLike, ScopeHost } from '@substrat-run/kernel';
 import {
   Microsoft365CertificateRefusal,
   generateCertificate,
-  microsoft365Certificate,
-  microsoft365CredentialSummary,
   prepareMicrosoft365Candidate,
-  probeMicrosoft365Connection,
   probeMicrosoft365Secret,
   thumbprintS256,
 } from '../src/index.js';
+import {
+  microsoft365Certificate,
+  microsoft365CredentialSummary,
+  probeMicrosoft365Connection,
+} from './on-host.js';
 import { certificateMatchesKey } from '../src/x509.js';
 
 /**
@@ -29,7 +31,7 @@ const base = {
   senders: 'noreply@acme.example',
   siteUrl: 'https://acme.sharepoint.com/sites/Team',
 };
-const conn = { id: '01CONN', tenantId: '01HZZZZZZZZZZZZZZZZZZZZZZZ', vertical: 'desk', provider: 'microsoft365' } as unknown as Connection;
+const conn = { id: '01HZZZZZZZZZZZZZZZZZZZZZC1', tenantId: '01HZZZZZZZZZZZZZZZZZZZZZZZ', vertical: 'desk', provider: 'microsoft365' } as unknown as Connection;
 
 /** An owner's pair as the files they hold: the key as PKCS#8 PEM, the certificate as PEM and as a DER `.cer`. */
 async function ownerPair(opts: { now?: Date } = {}) {

@@ -33,25 +33,26 @@ import {
   scopeId as scopeIdSchema,
   substratError,
   tenantId as tenantIdSchema,
-  type ConnectionId,
   type DomainEvent,
   type FileSourceChange,
   type FileSourceWriteRequest,
 } from '@substrat-run/contracts';
 import {
   connectorUploadBody,
-  type ConnectorHandler,
+  type ConnectionContext,
   type ConnectorOptions,
   type OpenedAttachmentStream,
-  type ScopeHost,
   type SizedByteStream,
 } from '@substrat-run/kernel';
 import {
   MICROSOFT365_PROVIDER,
   nowOf,
-  openMicrosoft365Connection,
+  recordedMicrosoft365,
   signedInGraph,
   signedInGraphWith,
+  type Microsoft365BindDoor,
+  type Microsoft365ConnectionDoor,
+  type Microsoft365Delivery,
   type Microsoft365Options,
 } from './connection.js';
 import { microsoft365Secret } from './credential.js';
@@ -202,9 +203,9 @@ const needsRedeploy = (e: unknown): boolean => typeof e === 'object' && e !== nu
  * configured to read the folder and then fail to land it.
  */
 export async function bindMicrosoft365Scope(
-  host: ScopeHost,
+  door: Microsoft365BindDoor,
   input: {
-    connectionId: ConnectionId;
+    connectionId: string;
     tenantId: string;
     scopeId: string;
     vertical: string;
@@ -214,21 +215,16 @@ export async function bindMicrosoft365Scope(
   },
   options: Microsoft365Options,
 ): Promise<Microsoft365Binding> {
-  const tenant = tenantIdSchema.parse(input.tenantId);
-  const scope = scopeIdSchema.parse(input.scopeId);
+  const tenantId = tenantIdSchema.parse(input.tenantId);
+  const scopeId = scopeIdSchema.parse(input.scopeId);
   const segments = folderSegments(input.folder);
-  const granted = await host.connectionGrantsInScope(tenant, scope);
-  if (!granted.some((g) => g.connectionId === input.connectionId && g.permission === input.permission)) {
+  if (!(await door.holds({ tenantId, scopeId, permission: input.permission }))) {
     throw new Error(
       `connection ${input.connectionId} does not hold '${input.permission}' on scope ${input.scopeId} — ` +
         `a sweep would read the folder and then fail to land it. Grant it first, then bind.`,
     );
   }
-  const conn = await openMicrosoft365Connection(host.admin, options, {
-    id: input.connectionId,
-    tenantId: input.tenantId,
-    vertical: input.vertical,
-  });
+  const conn = recordedMicrosoft365(await door.open());
   const client = await signedInGraph(conn, options);
   let folder: DriveItem;
   try {
@@ -260,20 +256,20 @@ export async function bindMicrosoft365Scope(
   // unless the drive refused lookups of items it holds. Then a re-bind is the operator's "try those
   // again": their refusal counts are cleared and the next pass re-reads the library in full, which
   // looks each of them up afresh. Unchanged items still land nothing.
-  const prior = await readBinding(host, input.connectionId, input.scopeId);
+  const prior = await readBinding(door.state, input.scopeId);
   if (prior && prior.folderItemId === binding.folderItemId && prior.driveId === binding.driveId) {
     const prefix = itemPrefix(binding);
-    const refused = (await host.admin.listConnectorState(input.connectionId, prefix)).filter(
+    const refused = (await door.state.list(prefix)).filter(
       (r) => r.value && typeof r.value === 'object' && ((r.value as ItemEntry).unplaced ?? 0) > 0,
     );
-    for (const r of refused) await host.admin.putConnectorState(input.connectionId, r.key, { ...(r.value as ItemEntry), unplaced: 0 });
+    for (const r of refused) await door.state.put(r.key, { ...(r.value as ItemEntry), unplaced: 0 });
     if (!refused.length) {
       if (prior.deltaLink) binding.deltaLink = prior.deltaLink;
       if (prior.pass) binding.pass = prior.pass;
     }
     if (prior.lastSync) binding.lastSync = prior.lastSync;
   }
-  await host.admin.putConnectorState(input.connectionId, bindingKey(input.scopeId), binding);
+  await door.state.put(bindingKey(input.scopeId), binding);
   return binding;
 }
 
@@ -288,18 +284,18 @@ function folderSegments(folder: string): string[] {
   }
 }
 
-export async function listMicrosoft365Bindings(host: ScopeHost, connectionId: ConnectionId): Promise<Microsoft365Binding[]> {
-  const rows = await host.admin.listConnectorState(connectionId, BINDING_PREFIX);
+export async function listMicrosoft365Bindings(state: ConnectionContext['state']): Promise<Microsoft365Binding[]> {
+  const rows = await state.list(BINDING_PREFIX);
   return rows.filter((r) => r.value !== null && typeof r.value === 'object').map((r) => r.value as Microsoft365Binding);
 }
 
 /** Stop syncing a scope (a tombstone: connector state has no delete). */
-export async function unbindMicrosoft365Scope(host: ScopeHost, connectionId: ConnectionId, scopeId: string): Promise<void> {
-  await host.admin.putConnectorState(connectionId, bindingKey(scopeId), null);
+export async function unbindMicrosoft365Scope(state: ConnectionContext['state'], scopeId: string): Promise<void> {
+  await state.put(bindingKey(scopeId), null);
 }
 
-async function readBinding(host: Pick<ScopeHost, 'admin'>, connectionId: string, scopeId: string) {
-  const value = await host.admin.getConnectorState(connectionId as ConnectionId, bindingKey(scopeId));
+async function readBinding(state: Pick<ConnectionContext['state'], 'get'>, scopeId: string) {
+  const value = await state.get(bindingKey(scopeId));
   return value && typeof value === 'object' ? (value as Microsoft365Binding) : undefined;
 }
 
@@ -335,24 +331,32 @@ interface WriteLedger {
  * the bytes sent. Then `fail` reports a conflict and `rename` writes a second copy under its own
  * name. Adopting on anything weaker than the content would take another event's file instead.
  */
-export function microsoft365FilesConnector(options: Microsoft365Options): ConnectorHandler {
-  return async (ctx, event: DomainEvent) => {
-    const payload = microsoft365FilesRequested.parse(event.payload);
-    // The caps (in the parse, on the declared sizes) and the fence, before anything else: a refused
-    // event costs no read, no Graph call and no ledger row.
-    const directory = fencedPath(payload.directory, { allowEmpty: true });
-    for (const f of payload.files) if (f.name !== undefined) fencedSegment(f.name);
+/**
+ * A files request, judged: the caps (in the parse, on the declared sizes) and the fence, before
+ * anything else, so a refused event costs no read, no Graph call and no ledger row. The platform asks
+ * it before it opens the delivery's connection, for the same reason. Throws on a refused one.
+ */
+export function microsoft365FilesRequestOf(event: Pick<DomainEvent, 'payload'>): { payload: Microsoft365FilesRequested; directory: string[] } {
+  const payload = microsoft365FilesRequested.parse(event.payload);
+  const directory = fencedPath(payload.directory, { allowEmpty: true });
+  for (const f of payload.files) if (f.name !== undefined) fencedSegment(f.name);
+  return { payload, directory };
+}
 
-    const conn = await ctx.connection(MICROSOFT365_PROVIDER);
-    const binding = await readBinding(ctx, conn.id, ctx.scopeId);
+export function microsoft365FilesConnector(options: Microsoft365Options): (ctx: Microsoft365Delivery, event: DomainEvent) => Promise<void> {
+  return async (ctx, event: DomainEvent) => {
+    const { payload, directory } = microsoft365FilesRequestOf(event);
+
+    const conn = ctx;
+    const binding = await readBinding(ctx.state, ctx.scopeId);
     if (!binding) throw new Error(`no channel folder is bound for scope ${ctx.scopeId} on this connection`);
     if (binding.folderMissing) throw folderMissingError();
 
     const key = writeKey(event.id);
-    const prior = (await ctx.admin.getConnectorState(conn.id, key)) as WriteLedger | undefined;
+    const prior = (await ctx.state.get(key)) as WriteLedger | undefined;
     if (prior?.status === 'done') return;
     const ledger: WriteLedger = prior ?? { status: 'pending', startedAt: nowOf(options).toISOString(), files: [] };
-    if (!prior) await ctx.admin.putConnectorState(conn.id, key, ledger);
+    if (!prior) await ctx.state.put(key, ledger);
     const redelivery = prior !== undefined;
 
     const secret = microsoft365Secret.parse(conn.secret);
@@ -397,9 +401,9 @@ export function microsoft365FilesConnector(options: Microsoft365Options): Connec
         // A first read nothing took (a refusal before any upload) is let go, not left holding the object.
         if (first) await first.body.stream.getReader().cancel().catch(() => {});
       }
-      await ctx.admin.putConnectorState(conn.id, key, ledger);
+      await ctx.state.put(key, ledger);
     }
-    await ctx.admin.putConnectorState(conn.id, key, { ...ledger, status: 'done' });
+    await ctx.state.put(key, { ...ledger, status: 'done' });
   };
 }
 
@@ -477,16 +481,15 @@ async function suffixOf(eventId: string, attachmentId: string): Promise<string> 
 const folderMissingError = () =>
   new Error('the bound channel folder no longer exists in the document library — bind the scope again');
 
-/** Register the write dispatch on a host that runs it (self-host, the control plane). */
-export function registerMicrosoft365FilesConnector(
-  host: ScopeHost,
-  options: Microsoft365Options & { id?: string; retry?: ConnectorOptions },
-): void {
-  host.registerConnector(options.id ?? MICROSOFT365_PROVIDER, MICROSOFT365_FILES_EVENT, microsoft365FilesConnector(options), {
-    ...FILES_RETRY,
-    ...options.retry,
-    provider: MICROSOFT365_PROVIDER,
-  });
+/** The retry policy the write dispatch is registered with. */
+export const MICROSOFT365_FILES_RETRY: ConnectorOptions = { maxAttempts: 8, baseDelayMs: 5_000, maxDelayMs: 900_000, timeoutMs: 120_000 };
+
+/**
+ * The one verb of a host the routing declaration uses. Structural, so the connector names no host
+ * type: a scope host's `registerConnector` is one.
+ */
+export interface Microsoft365RoutingHost {
+  registerConnector(id: string, eventType: string, handler: () => Promise<never>, options?: ConnectorOptions): void;
 }
 
 /**
@@ -494,7 +497,7 @@ export function registerMicrosoft365FilesConnector(
  * intent and the control plane, which holds the credential, runs the dispatch.
  */
 export function declareMicrosoft365FilesConnector(
-  host: ScopeHost,
+  host: Microsoft365RoutingHost,
   options: { id?: string; retry?: ConnectorOptions } = {},
 ): void {
   host.registerConnector(
@@ -503,11 +506,10 @@ export function declareMicrosoft365FilesConnector(
     async () => {
       throw new Error('microsoft365: this host registered the connector for routing only — the dispatching host runs it');
     },
-    { ...FILES_RETRY, ...options.retry, provider: MICROSOFT365_PROVIDER },
+    { ...MICROSOFT365_FILES_RETRY, ...options.retry, provider: MICROSOFT365_PROVIDER },
   );
 }
 
-const FILES_RETRY: ConnectorOptions = { maxAttempts: 8, baseDelayMs: 5_000, maxDelayMs: 900_000, timeoutMs: 120_000 };
 
 // ── reads: the sync ──────────────────────────────────────────────────────────
 
@@ -557,30 +559,28 @@ export const SYNC_TIMEOUT_MS = 120_000;
  * call. A vertical's operation upserts by `itemId`, and may see an upsert, or a `content`, twice.
  */
 export async function syncMicrosoft365Scope(
-  host: ScopeHost,
-  connectionId: ConnectionId,
+  door: Microsoft365ConnectionDoor,
   binding: Microsoft365Binding,
   options: Microsoft365Options & { maxPages?: number; maxVerify?: number },
 ): Promise<Microsoft365SyncResult> {
   if (binding.folderMissing) throw folderMissingError();
-  const timed = { ...options, timeoutMs: options.timeoutMs ?? SYNC_TIMEOUT_MS };
-  const conn = await openMicrosoft365Connection(host.admin, timed, {
-    id: connectionId,
-    tenantId: binding.tenantId,
-    vertical: binding.vertical,
-  });
-  const client = await signedInGraph(conn, timed);
+  // Opened where the binding says, and only if it is this connection. The platform bounds each of its
+  // requests by SYNC_TIMEOUT_MS, which a file at MAX_FILE_BYTES needs to download.
+  const opened = await door.open({ tenantId: binding.tenantId, vertical: binding.vertical });
+  const conn = recordedMicrosoft365(opened);
+  const connectionId = conn.id;
+  const client = await signedInGraph(conn, options);
   /**
    * Write the binding back — onto what is stored NOW, and only while it is still the binding this
    * call started from. An unbind or a re-bind that happened meanwhile wins: the call stops rather
    * than resurrect the folder the operator moved away from. `false` means it stopped.
    */
   const save = async (patch: Partial<Microsoft365Binding>, opts: { endPass?: boolean } = {}) => {
-    const stored = await readBinding(host, connectionId, binding.scopeId);
+    const stored = await readBinding(door.state, binding.scopeId);
     if (!stored || stored.boundAt !== binding.boundAt || stored.folderItemId !== binding.folderItemId) return false;
     const next: Microsoft365Binding = { ...stored, ...patch };
     if (opts.endPass) delete next.pass;
-    await host.admin.putConnectorState(connectionId, bindingKey(binding.scopeId), next);
+    await door.state.put(bindingKey(binding.scopeId), next);
     return true;
   };
   const superseded = (pages: number, changes: number, full: boolean): Microsoft365SyncResult => ({
@@ -608,7 +608,7 @@ export async function syncMicrosoft365Scope(
 
   const prefix = itemPrefix(binding);
   const index = new Map<string, ItemEntry>();
-  for (const row of await host.admin.listConnectorState(connectionId, prefix)) {
+  for (const row of await door.state.list(prefix)) {
     if (row.value && typeof row.value === 'object') index.set(row.key.slice(prefix.length), row.value as ItemEntry);
   }
   const freshPass = (full: boolean, next: string | null): SyncPass => ({
@@ -620,13 +620,12 @@ export async function syncMicrosoft365Scope(
   });
   let pass = binding.pass ?? freshPass(!binding.deltaLink, binding.deltaLink ?? null);
 
-  const scopeRef = scopeIdSchema.parse(binding.scopeId);
-  const scope = await host.getConnectorScope(connectionId, scopeRef);
-  let attachments: Awaited<ReturnType<ScopeHost['getConnectorAttachments']>> | undefined;
+  const scope = await opened.scope(binding.scopeId);
+  let attachments: Awaited<ReturnType<typeof opened.attachments>> | undefined;
   const base = { connectionId };
   const skipped: { itemId: string; reason: string }[] = [];
   const put = async (id: string, entry: ItemEntry | null) => {
-    await host.admin.putConnectorState(connectionId, `${prefix}${id}`, entry);
+    await door.state.put(`${prefix}${id}`, entry);
     if (entry) index.set(id, entry);
     else index.delete(id);
   };
@@ -668,7 +667,7 @@ export async function syncMicrosoft365Scope(
       const target = fileSourceUpsertAnswer.safeParse(answer);
       if (target.success && target.data.entity) {
         const body = await contentOf(client, binding.driveId, item.id, MAX_FILE_BYTES);
-        attachments ??= await host.getConnectorAttachments(connectionId, scopeRef);
+        attachments ??= await opened.attachments(binding.scopeId);
         let record: Awaited<ReturnType<NonNullable<typeof attachments>['upload']>> | undefined;
         try {
           record = await attachments.upload({
@@ -1072,17 +1071,16 @@ export interface Microsoft365SweepResult {
   failed: { scopeId: string; error: string }[];
 }
 
-/** Sync every scope bound on a connection. One scope failing never stops another. */
-export async function sweepMicrosoft365Files(
-  host: ScopeHost,
-  connectionId: ConnectionId,
-  options: Microsoft365Options,
-): Promise<Microsoft365SweepResult> {
+/**
+ * Sync every scope bound on a connection. One scope failing never stops another. Handed the
+ * connection's door: each binding opens it where that binding says it lives.
+ */
+export async function sweepMicrosoft365Files(door: Microsoft365ConnectionDoor, options: Microsoft365Options): Promise<Microsoft365SweepResult> {
   const result: Microsoft365SweepResult = { found: 0, synced: [], failed: [] };
-  for (const binding of await listMicrosoft365Bindings(host, connectionId)) {
+  for (const binding of await listMicrosoft365Bindings(door.state)) {
     result.found += 1;
     try {
-      result.synced.push(await syncMicrosoft365Scope(host, connectionId, binding, options));
+      result.synced.push(await syncMicrosoft365Scope(door, binding, options));
     } catch (err) {
       result.failed.push({ scopeId: binding.scopeId, error: err instanceof Error ? err.message : String(err) });
     }
