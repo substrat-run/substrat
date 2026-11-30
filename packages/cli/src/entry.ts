@@ -24,6 +24,7 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { deployedEntryOf } from '@substrat-run/boundary-lint';
 import { CannotRun } from './changeset.js';
 import { importBundledAsData } from './push.js';
 
@@ -129,10 +130,13 @@ export async function emitEntry(dirArg: string, opts: { readonly check?: boolean
     throw new CannotRun(`substrat.entry.out is ${out}; an emitted entry is a src/*.generated.ts file`);
   }
   // The emitted file is only the entry if the push deploys it: a second, hand-written entry
-  // beside it would be what runs, and the generated one a reviewed file nobody executes.
-  if (s.runtimeNeeds?.entry !== out) {
+  // beside it would be what runs, and the generated one a reviewed file nobody executes. What push
+  // deploys is `runtimeNeeds.entry`, else an authored wrangler.jsonc's `main` (#3524).
+  const deployed = deployedEntryOf(dir, s);
+  if (deployed !== out) {
     throw new CannotRun(
-      `substrat.runtimeNeeds.entry is ${s.runtimeNeeds?.entry ?? 'unset'}, not ${out}.\n  Remedy: point runtimeNeeds.entry at the emitted file.`,
+      `the entry substrat push deploys is ${deployed}, not ${out}.\n` +
+        "  Remedy: point substrat.runtimeNeeds.entry (or, with no runtimeNeeds, wrangler.jsonc's main) at the emitted file.",
     );
   }
   if (existsSync(join(dir, 'src', 'worker.ts'))) {

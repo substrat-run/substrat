@@ -7,12 +7,5 @@
     "rootDir": ".",
     "types": ["@cloudflare/workers-types"]
   },
-  "include": [
-    "src/worker.ts",
-    "src/provision.ts",
-    "src/module.ts",
-    "src/auth-adapters.ts",
-    "src/assets.ts",
-    "src/assets.generated.ts"
-  ]
+  "include": ["src/worker.generated.ts"]
 }

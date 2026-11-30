@@ -140,6 +140,21 @@ describe('substrat entry (#3525)', () => {
     expect(JSON.parse(readFileSync(join(root, 'src/worker.generated.ts'), 'utf8').split('\n')[1]!).host).toBe('./host.js');
   });
 
+  // What push deploys with no runtimeNeeds is an authored wrangler.jsonc's `main` (#3524).
+  it.each([
+    ['src/worker.generated.ts', null],
+    ['./src/worker.generated.ts', null],
+    ['src/worker.ts', /the entry substrat push deploys is src\/worker\.ts/],
+  ])("reads wrangler.jsonc's main %s when there is no runtimeNeeds", async (main, refusal) => {
+    const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+    delete pkg.substrat.runtimeNeeds;
+    write(root, 'package.json', JSON.stringify(pkg));
+    write(root, 'wrangler.jsonc', `{\n  "main": "${main}"\n}\n`);
+    pinEmitter(root, '9.9.9', RENDER_CONFIG);
+    if (refusal) await expect(emitEntry(root)).rejects.toThrow(refusal);
+    else expect((await emitEntry(root)).code).toBe(0);
+  });
+
   it('refuses a hand-written src/worker.ts beside the emitted entry', async () => {
     pinEmitter(root, '9.9.9', RENDER_CONFIG);
     write(root, 'src/worker.ts', 'export default {};\n');
@@ -148,8 +163,8 @@ describe('substrat entry (#3525)', () => {
 
   // The real emitter over the repo's reference vertical: the CLI builds the same config the repo
   // tool does, so its --check agrees with `lint:entry` on the checked-in file.
-  it("agrees with lint:entry on demos/todo's checked-in entry", async () => {
-    const todo = resolve(dirname(fileURLToPath(import.meta.url)), '../../../demos/todo');
-    expect(await emitEntry(todo, { check: true })).toMatchObject({ code: 0, status: 'clean' });
+  it.each(['todo', 'meridian'])("agrees with lint:entry on demos/%s's checked-in entry", async (demo) => {
+    const dir = resolve(dirname(fileURLToPath(import.meta.url)), `../../../demos/${demo}`);
+    expect(await emitEntry(dir, { check: true })).toMatchObject({ code: 0, status: 'clean' });
   });
 });

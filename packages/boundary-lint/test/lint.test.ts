@@ -2,7 +2,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { lint, maskSource, resolvePackages, declaredEngines, type Violation } from '../src/index.js';
+import { deployedEntryOf, lint, maskSource, resolvePackages, declaredEngines, type Violation } from '../src/index.js';
 
 // ---------------------------------------------------------------------------
 // Fixtures: a standalone vertical with engines installed in node_modules, which
@@ -1533,17 +1533,37 @@ describe('R10 — the deployed worker mounts invocationLog first (#1746)', () =>
     expect(vs).toEqual([]);
   });
 
-  it('reads the entry runtimeNeeds declares, such as a generated one, in place of src/worker.ts', () => {
+  it.each([
+    ['runtimeNeeds declares', { runtimeNeeds: { entry: 'src/worker.generated.ts' } }, {}],
+    // #3524: what `substrat push` deploys when there is no runtimeNeeds; a commented line is no `main`.
+    ['an authored wrangler.jsonc names', {}, { 'wrangler.jsonc': '{\n  // "main": "src/worker.ts",\n  "main": "src/worker.generated.ts"\n}\n' }],
+    // Parsed, not matched: a `main` in a block comment is not read, and one line is a config too.
+    ['a wrangler.jsonc names past a block comment', {}, { 'wrangler.jsonc': '{\n  /*\n  "main": "src/worker.ts",\n  */\n  "main": "src/worker.generated.ts", // "/*" in a string: "a/*b"\n}\n' }],
+    ['a one-line wrangler.jsonc names', {}, { 'wrangler.jsonc': '{ "name": "acme", "main": "src/worker.generated.ts", }' }],
+  ])('reads the entry %s, such as a generated one, in place of src/worker.ts', (_case, substrat, extra) => {
     const vs = r10(
       lint(
         project({
-          'package.json': JSON.stringify({ name: 'acme-widgets', substrat: { slug: 'acme/widgets', runtimeNeeds: { entry: 'src/worker.generated.ts' } } }),
+          'package.json': JSON.stringify({ name: 'acme-widgets', substrat: { slug: 'acme/widgets', ...substrat } }),
           'src/module.ts': 'export const mod = {};\n',
           'src/worker.generated.ts': "const app = new Hono();\napp.get('/x', h);\n",
+          ...extra,
         }),
       ),
     );
     expect(vs.map((v) => v.file)).toEqual(['src/worker.generated.ts']);
+  });
+
+  // One entry, however it is spelled, so a caller comparing it with `substrat.entry.out` agrees (#3524).
+  it.each([
+    ['./src/worker.generated.ts', 'src/worker.generated.ts'],
+    ['src/./worker.generated.ts', 'src/worker.generated.ts'],
+    ['src\\worker.generated.ts', 'src/worker.generated.ts'],
+    ['../elsewhere/worker.ts', 'src/worker.ts'],
+    ['src/../../worker.ts', 'src/worker.ts'],
+    ['/abs/worker.ts', 'src/worker.ts'],
+  ])('deployedEntryOf reads %s as %s', (entry, expected) => {
+    expect(deployedEntryOf('/nowhere', { runtimeNeeds: { entry } })).toBe(expected);
   });
 
   it('does not apply to a package that declares no slug — it is not deployed', () => {

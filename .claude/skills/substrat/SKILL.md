@@ -238,7 +238,8 @@ in plain language, so nothing there is a surprise:
      `@substrat-run/vertical-auth`, bind its `IdentityDO` (the `sub → principal` directory,
      TOFU owner claim, invites) as a third DO store, read the platform-delivered
      `substrat:auth` config per scope (`authWiring`), and build `oidcRpAuthProvider` per
-     request — `demos/meridian/src/worker.ts` is the reference. The dashboard's New-app
+     request — `@substrat-run/vertical-host/worker-door` does all of it, and
+     `demos/meridian/src/worker.generated.ts` is the reference. The dashboard's New-app
      **Identity** section does the automatic half (dynamic client registration at the
      issuer + `/internal/configure` delivery) — but ONLY at app creation, and only for
      verticals that implement this seam. An install created without the identity choice
@@ -440,8 +441,8 @@ see other customers' data?*
 Only if the user asks. Local-first is a legitimate stopping point.
 
 Substrat runs on Cloudflare via `@substrat-run/adapter-cloudflare` (Durable Objects).
-`demos/ticket0/src/worker.ts` and `demos/meridian/src/worker.ts` are the references for the
-Worker topology (own ScopeDO + IdentityDO). A vertical declares what it needs at runtime with a `substrat.runtimeNeeds`
+`demos/ticket0/src/worker.ts` (hand-written) and `demos/meridian/src/worker.generated.ts`
+(generated, `substrat.entry`) are the references for the Worker topology (own ScopeDO + IdentityDO). A vertical declares what it needs at runtime with a `substrat.runtimeNeeds`
 block in `package.json` (stores, node-compat, build) instead of hand-authoring wrangler
 config — though the demos still ship an authored `wrangler.jsonc` today.
 

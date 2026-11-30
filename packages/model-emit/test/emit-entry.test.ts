@@ -70,14 +70,18 @@ describe('renderEntry', () => {
 
   it('mounts declared routes behind the door and ahead of the operations, and exports what they are typed against', () => {
     const plain = renderEntry(BASE);
-    expect(plain).not.toMatch(/mountRoutes|EntryRoutes|export interface Env/);
+    expect(plain).not.toMatch(/mountRoutes|EntryRoutes|export interface Env|grantDeclaredShape/);
     const out = renderEntry({ ...BASE, routes: './export-routes.js' });
     expect(out).toContain("import { mountRoutes } from './export-routes.js';");
     expect(out).toContain('export interface Env {');
     expect(out).toContain('export interface EntryRoutes {\n  /**');
+    // The one platform act a route may ask for: a declared bootstrap shape, for a signed-in caller.
+    // Every matching shape, as the reconcile treats each one, not the first.
+    expect(out).toContain('  await door.scope(c);\n  const shapes = (DECLARED.entityGrants ?? []).filter(');
+    expect(out).toContain('  for (const shape of shapes) await host.grantEntityShapeLocal(scopeId, principal, entity, shape.permissions);');
     const order = [
       'door.mount(app);',
-      'mountRoutes(app, { door, stub, nodeFor });',
+      'mountRoutes(app, { door, stub, nodeFor, grantDeclaredShape });',
       'mountOperations(app, todoOperations, stub);',
       "app.all('/internal/*'",
       "app.all('*'",

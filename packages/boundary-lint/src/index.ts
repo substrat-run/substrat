@@ -197,7 +197,7 @@
  * reaching into a stranger's tables.
  */
 import { readdirSync, readFileSync, statSync, existsSync } from 'node:fs';
-import { dirname, join, relative, sep } from 'node:path';
+import { dirname, join, posix, relative, sep } from 'node:path';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -2076,10 +2076,68 @@ function deployedAppFiles(entry: string): string[] {
 }
 
 /**
- * A package is a deployable vertical when its entry sits beside a `substrat.slug`: the
- * `runtimeNeeds.entry` it declares (a generated `src/worker.generated.ts`, #3378), else
- * `src/worker.ts`. An entry outside the package is not read.
+ * JSONC as wrangler reads it: `//` and `/* *\/` comments blanked where they sit outside a string,
+ * and a comma before `}` or `]` dropped. String-aware, so a comment marker inside a value stays,
+ * and a commented-out key is gone rather than read.
  */
+function parseJsonc(text: string): unknown {
+  let out = '';
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!;
+    if (ch === '"') {
+      const start = i;
+      for (i++; i < text.length && text[i] !== '"'; i++) if (text[i] === '\\') i++;
+      out += text.slice(start, i + 1);
+    } else if (ch === '/' && text[i + 1] === '/') {
+      while (i < text.length && text[i] !== '\n') i++;
+      out += '\n';
+    } else if (ch === '/' && text[i + 1] === '*') {
+      const end = text.indexOf('*/', i + 2);
+      i = end === -1 ? text.length : end + 1;
+      out += ' ';
+    } else {
+      out += ch;
+    }
+  }
+  return JSON.parse(out.replace(/,(\s*[}\]])/g, '$1'));
+}
+
+/**
+ * The top-level `main` a vertical's authored `wrangler.jsonc` names, which is what `substrat push`
+ * deploys when it declares no `runtimeNeeds` (#3524: meridian keeps its authored config and points
+ * it at a generated entry). Parsed, not matched, so a `main` in a comment is never the one read.
+ */
+function wranglerMain(dir: string): unknown {
+  let text: string;
+  try {
+    text = readFileSync(join(dir, 'wrangler.jsonc'), 'utf8');
+  } catch {
+    return undefined;
+  }
+  try {
+    const cfg = parseJsonc(text);
+    return cfg && typeof cfg === 'object' && !Array.isArray(cfg) ? (cfg as { main?: unknown }).main : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The entry `substrat push` deploys for the vertical at `dir`, relative to it: the
+ * `runtimeNeeds.entry` it declares (a generated `src/worker.generated.ts`, #3378), else its
+ * authored `wrangler.jsonc`'s `main`, else `src/worker.ts`, normalized (`./src/x.ts` is `src/x.ts`).
+ * A path that leaves the package is not one, and answers `src/worker.ts`. The gates that judge a deployed entry read it here
+ * (R10, `lint:invocation-log`, `lint:schedule-sweeper`), so they judge the file that ships.
+ */
+export function deployedEntryOf(dir: string, substrat: { runtimeNeeds?: { entry?: unknown } }): string {
+  const declared = substrat.runtimeNeeds ? substrat.runtimeNeeds.entry : wranglerMain(dir);
+  if (typeof declared !== 'string' || declared.startsWith('/')) return 'src/worker.ts';
+  // Canonical, so `./src/x.ts` and `src/x.ts` are one entry when a caller compares them.
+  const rel = posix.normalize(declared.split('\\').join('/'));
+  return rel === '..' || rel.startsWith('../') ? 'src/worker.ts' : rel;
+}
+
+/** A package is a deployable vertical when the entry it deploys sits beside a `substrat.slug`. */
 function deployableEntry(srcDir: string): string | null {
   let pkg: { substrat?: { slug?: unknown; runtimeNeeds?: { entry?: unknown } } };
   try {
@@ -2088,9 +2146,7 @@ function deployableEntry(srcDir: string): string | null {
     return null;
   }
   if (typeof pkg.substrat?.slug !== 'string') return null;
-  const declared = pkg.substrat.runtimeNeeds?.entry;
-  const rel = typeof declared === 'string' && !declared.startsWith('/') && !declared.split('/').includes('..') ? declared : 'src/worker.ts';
-  const entry = join(srcDir, '..', rel);
+  const entry = join(srcDir, '..', deployedEntryOf(join(srcDir, '..'), pkg.substrat));
   return existsSync(entry) ? entry : null;
 }
 

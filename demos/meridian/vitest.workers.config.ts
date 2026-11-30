@@ -3,7 +3,7 @@
  *
  * Every other suite here drives the module on the node host, where `server.ts` runs the
  * platform sweep on a timer — so none of them could see that the hosted worker ran no
- * schedules at all. This one runs `src/worker.ts`.
+ * schedules at all. This one runs the deployed entry, `src/worker.generated.ts`.
  *
  * The config is the one `substrat push` builds from: `resolveWranglerConfig` reads
  * `wrangler.jsonc` exactly as the push does, so a store dropped there is a binding missing

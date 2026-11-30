@@ -55,6 +55,7 @@ src/module.ts       the operation handlers, bound to operations.ts
 src/provision.ts    roles and the permission surface `substrat push` reads
 src/seed.ts         a world to develop against
 src/personas.ts     the local dev cast you sign in as
+src/world.ts        the sample world: the seed's records, and what a seeded preview holds
 src/routes.ts       the HTTP API — operation routes derived from operations.ts
 src/server.ts       a Node dev server (SQLite adapter)
 src/worker.ts       the Cloudflare entry, via @substrat-run/vertical-host
@@ -66,8 +67,10 @@ AGENTS.md · .substrat/playbook.md · .claude/ · .cursor/ · .opencode/
 An operation route is never written by hand: declare `http` on the operation in
 `src/operations.ts` and both `server.ts` and `worker.ts` serve it. What stays hand-written is
 only what the operations do not declare — the generic `POST /api/invoke` transport in
-`routes.ts`, and each entrypoint's own auth routes (`/api/auth/*` and `/api/me` in `server.ts`,
-`/api/me` in `worker.ts`). The one line `src/worker.ts` must keep first is its
+`routes.ts`, and the dev server's own sign-in (`/api/auth/*` and `/api/me` in `server.ts`).
+The deployed worker writes no sign-in of its own: `workerDoor` from
+`@substrat-run/vertical-host` serves `/api/auth/*`, `/api/me` and the owner claim, against the
+issuer the dashboard delivers. The one line `src/worker.ts` must keep first is its
 `invocationLog` mount — see [create-substrat](/reference/create-substrat#signing-in-locally).
 
 There is no `wrangler.jsonc` and you never write one. The `substrat` block in

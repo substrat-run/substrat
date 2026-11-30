@@ -13,6 +13,16 @@
     ],
     "permissions": "src/provision.ts",
     "conformance": "test/conformance.ts",
+    "entry": {
+      "out": "src/worker.generated.ts",
+      "model": "src/operations.ts",
+      "operations": "meridianOperations",
+      "ownerRole": "hr-admin",
+      "document": "src/api.ts",
+      "routes": "src/routes.ts",
+      "door": "src/door.ts",
+      "host": "src/host.ts"
+    },
     "entitlements": [
       "meridian",
       "protocol"

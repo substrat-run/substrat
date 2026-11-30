@@ -40,6 +40,12 @@ export function signOut(): void {
   window.location.assign('/api/auth/logout');
 }
 
+/** What a refusal says: a problem document's `detail`, or an older `{ error }` body's. */
+function errorOf(body: unknown): string | undefined {
+  const b = body as { detail?: string; error?: string } | null;
+  return b?.detail ?? b?.error;
+}
+
 async function invoke<T>(op: string, input?: unknown): Promise<T> {
   const res = await fetch('/api/invoke', {
     method: 'POST',
@@ -48,14 +54,14 @@ async function invoke<T>(op: string, input?: unknown): Promise<T> {
     body: JSON.stringify({ op, input }),
   });
   const body = (await res.json()) as T & { error?: string };
-  if (!res.ok) throw new ApiError((body as { error?: string }).error ?? `${res.status}`, res.status);
+  if (!res.ok) throw new ApiError(errorOf(body) ?? `${res.status}`, res.status);
   return body;
 }
 
 async function get<T>(path: string): Promise<T> {
   const res = await fetch(path, { credentials: 'same-origin', headers: headers() });
   const body = (await res.json()) as T & { error?: string };
-  if (!res.ok) throw new ApiError((body as { error?: string }).error ?? `${res.status}`, res.status);
+  if (!res.ok) throw new ApiError(errorOf(body) ?? `${res.status}`, res.status);
   return body;
 }
 

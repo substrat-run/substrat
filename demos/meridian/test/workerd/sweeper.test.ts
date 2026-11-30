@@ -7,7 +7,7 @@
  * actor. Until #1646 the hosted worker ran nothing on a timer, so that never happened on
  * a pushed deploy.
  *
- * This suite drives `src/worker.ts` the way the platform does — `/internal/provision`,
+ * This suite drives the deployed entry (`src/worker.generated.ts`) the way the platform does — `/internal/provision`,
  * `/internal/reconcile`, `/internal/delete-scope`, with the platform secret — and runs a
  * pass of the deployment's own sweeper, the one its alarm runs. Two tenants, one entitled
  * beyond a standard install and one holding exactly it:
@@ -55,7 +55,7 @@ import {
   type ScopeSweepReport,
   type ScopeSweeperDo,
 } from '@substrat-run/adapter-cloudflare';
-import { hostFor } from '../../src/worker.js';
+import { hostFor } from '../../src/worker.generated.js';
 import { EMPLOYEE_SELF, MODULES } from '../../src/provision.js';
 
 interface Leave {
@@ -508,7 +508,7 @@ describe("the schedule kill switch reaches a hosted Meridian's timer (#1666)", (
 // ── attachments on a hosted worker (#1575, #1995) ────────────────────────────────────────
 //
 // The kernel parses no file format; the parsers are passed to the host at its composition
-// root, and for a deployed vertical that root is `hostFor` (src/worker.ts). This builds its
+// root, and for a deployed vertical that root is `hostFor` (src/worker.generated.ts). This builds its
 // host from that function — so the wiring under test is the worker's own, not a copy — and
 // runs the extraction job the sweeper's pass would, on workerd, against the real ScopeDO's
 // SQLite (FTS5 and all).

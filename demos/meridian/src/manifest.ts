@@ -23,7 +23,7 @@ import { PERM as ABSENCE_PERM } from '@substrat-run/engine-absence';
 /**
  * Meridian's ORDINARY declared environment — the deployment-default half of its auth
  * config (the structured per-scope `substrat:auth` choice always wins over these; see
- * worker.ts `authProviderFor`). Read exclusively through `resolveScopedEnvSpec`
+ * the generated entry's door, `workerDoor`). Read exclusively through `resolveScopedEnvSpec`
  * (delivered > env > default, #398), so a hosted install's Env-tab override actually
  * takes effect — never via bare `env.X` reads, which can only ever see the shared
  * deployment default. Harness secrets (ROUTER_SECRET, PLATFORM_SECRET, ALLOW_DEV_NODE)

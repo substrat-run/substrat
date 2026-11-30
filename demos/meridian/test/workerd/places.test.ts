@@ -4,7 +4,7 @@
  *
  * The pool keeps one index per issuer, keyed on the `sub` it minted, and shows a login only its
  * own entries. So the question for a vertical is not "does it report" but "can what it reports
- * name anything but this login in this scope". This drives `src/worker.ts` as the router and the
+ * name anything but this login in this scope". This drives `src/worker.generated.ts` as the router and the
  * platform do (router assertion headers, `/internal/*` with the platform secret) against a fake
  * issuer that records every request, and holds:
  *

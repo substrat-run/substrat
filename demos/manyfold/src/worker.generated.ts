@@ -9,7 +9,16 @@
 import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { HTTPException } from 'hono/http-exception';
-import { scopeId, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
+import {
+  scopeId,
+  substratError,
+  tenantId,
+  type EntityRef,
+  type PermissionsInput,
+  type PrincipalId,
+  type ScopeId,
+  type TenantId,
+} from '@substrat-run/contracts';
 import {
   CloudflareScopeHost,
   defineScopeDO,
@@ -76,6 +85,8 @@ export interface EntryRoutes {
   readonly stub: typeof stub;
   /** The routed (tenant, scope), from the router's verified assertion. */
   readonly nodeFor: typeof nodeFor;
+  /** Give a person the bootstrap shapes the provision module declares on a record, now rather than never. */
+  readonly grantDeclaredShape: typeof grantDeclaredShape;
 }
 
 /** What this vertical's door module adds (#3524): the door's options this entry does not write itself. */
@@ -103,7 +114,8 @@ function nodeFor(req: Request, env: Env): Node {
   throw new HTTPException(503, { message: 'no scope was asserted for this request (missing router assertion)' });
 }
 
-function hostFor(env: Env): CloudflareScopeHost {
+/** The host every route, the sweeper and the platform surface build. Exported for a workerd suite. */
+export function hostFor(env: Env): CloudflareScopeHost {
   const host = new CloudflareScopeHost({ scope: env.SCOPE, attachmentExtractors: defaultAttachmentExtractors(), permissions });
   for (const m of MODULES) host.registerModule(m);
   return host;
@@ -126,6 +138,26 @@ function stub(c: Context<{ Bindings: Env }>): Promise<ScopeStub> {
   return door.scope(c, { ...kickFlags((name, value) => c.header(name, value)) });
 }
 
+/** The provision module's declaration, read as the type every vertical's satisfies. */
+const DECLARED: PermissionsInput = permissions;
+
+/**
+ * Give `principal` every shape the provision module declares `bootstrap` with a table holder on
+ * `entity`'s type (#2071), for a record a route has just linked to them, each as the reconcile
+ * treats it. The platform's reconcile tops a holder up but gives a shape to nobody who does not
+ * hold it yet, so without this a person linked after the shapes were first reconciled would never
+ * hold them. Only those declared shapes, only on that type, and only for a signed-in caller: a
+ * route gives nothing else this way.
+ */
+async function grantDeclaredShape(c: Context<{ Bindings: Env }>, entity: EntityRef, principal: PrincipalId): Promise<void> {
+  await door.scope(c);
+  const shapes = (DECLARED.entityGrants ?? []).filter((s) => s.bootstrap && typeof s.holder === 'object' && s.entityType === entity.entityType);
+  if (shapes.length === 0) throw substratError('forbidden', `no bootstrap shape with a table holder is declared for '${entity.entityType}'`);
+  const host = hostFor(c.env);
+  const { scopeId } = nodeFor(c.req.raw, c.env);
+  for (const shape of shapes) await host.grantEntityShapeLocal(scopeId, principal, entity, shape.permissions);
+}
+
 const app = new Hono<{ Bindings: Env }>();
 
 // FIRST: Hono composes in registration order, so a route above this line would go unlogged.
@@ -141,7 +173,7 @@ door.mount(app);
 
 app.onError((err, c) => problemResponse(c, err));
 // The vertical's own routes: behind the door, ahead of the declared operations and the catch-alls.
-mountRoutes(app, { door, stub, nodeFor });
+mountRoutes(app, { door, stub, nodeFor, grantDeclaredShape });
 mountOperations(app, manyfoldOperations, stub, { docs: { document: API_DOCUMENT } });
 
 mountPlatformSurface<Env>(app, {

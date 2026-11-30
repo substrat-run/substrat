@@ -1738,7 +1738,7 @@ export function resolveWranglerConfig(
         '    }',
         '',
         '  `entry` is the Cloudflare worker entrypoint (the sandbox-clean shape —',
-        '  demos/meridian/src/worker.ts is the reference); `stores` are the DO classes',
+        '  demos/meridian/src/worker.generated.ts is the reference); `stores` are the DO classes',
         '  it exports. A hand-authored wrangler.jsonc also works, but is not required.',
       ].join('\n'),
     );

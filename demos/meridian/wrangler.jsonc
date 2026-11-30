@@ -1,6 +1,6 @@
 {
 	"name": "substrat-meridian",
-	"main": "src/worker.ts",
+	"main": "src/worker.generated.ts",
 	"compatibility_date": "2025-01-01",
 	// Better Auth (end-user sign-in) needs Node built-ins on workerd.
 	"compatibility_flags": ["nodejs_compat"],
