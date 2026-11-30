@@ -1,0 +1,298 @@
+import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from 'vitest';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import Database from 'better-sqlite3';
+import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
+import { ulid } from '@substrat-run/kernel';
+import { platformActorId, principalId, scopeId, tenantId, traceIdSchema, type TraceView } from '@substrat-run/contracts';
+import {
+  createControlPlaneApi,
+  firstBuilderAuth,
+  mintPushToken,
+  mintTenantToken,
+  pushActorFor,
+  pushTokenBuilderAuth,
+  tenantTokenAuth,
+  DEV_ACTOR_HEADER,
+  SERVICE_TOKEN_HEADER,
+  UNSAFE_devPlatformActorAuth,
+} from '../src/index.js';
+import { compileLakeTraceEvents, queryLakeTraceEvents, LakeTenantMismatchError, type LakeQueryEngine } from '../src/lake-gateway.js';
+import { assembleTrace, traceWindow, type BrokerTracePoint, type TraceReads } from '../src/trace-view.js';
+import type { ObservabilityReader } from '../src/observability.js';
+import { createCfObservabilityReader } from '../src/cf-observability.js';
+import { ROUTER_SCRIPT_NAMES } from '@substrat-run/contracts';
+
+/**
+ * #3628: one trace through every hop it has. The mapping is pure (`trace-view.ts`); the lake half
+ * runs on a real SQLite table built from the provisioned stream schema; the route is held to the
+ * tenant it reads under and to saying which source it did not read.
+ */
+
+const A = tenantId.parse(ulid());
+const B = tenantId.parse(ulid());
+const scopeApp = scopeId.parse(ulid());
+const scopePeer = scopeId.parse(ulid());
+const TRACE = '4bf92f3577b34da6a3ce929d0e0e4736';
+const T0 = Date.UTC(2026, 10, 30, 9, 0, 0);
+const call = ulid(T0);
+const peerCall = ulid(T0 + 50);
+
+/** A Workers Logs event as the telemetry API returns it: the JSON line under `source`. */
+const line = (timestamp: number, source: Record<string, unknown>) => ({ timestamp, source, $metadata: { service: 'svc' } });
+
+/** A ticket0-shaped request: the router, the app's operation (with a store and an outbound call), a peer call. */
+const LINES = [
+  line(T0 + 400, { router: 'request', tenantId: A, scopeId: scopeApp, vertical: 'ticket0', hostname: 'help.example.test', status: 201, durationMs: 380, traceId: TRACE }),
+  line(T0 + 390, {
+    substrat: 'invocation', tenantId: A, scopeId: scopeApp, vertical: 'ticket0', invocationId: call, operation: 'ticket0/reply',
+    method: 'POST', path: '/api/tickets/x/replies', status: 201, threw: false, durationMs: 360, level: 'info', eventCount: 2, traceId: TRACE,
+    storeCalls: [{ binding: 'FILES', operation: 'put', outcome: 'ok', durationMs: 12 }],
+    outboundCalls: [{ host: 'peer.substrat.internal', path: '/notes/add', method: 'POST', status: 200, outcome: 'ok', durationMs: 80, atMs: 40 }],
+  }),
+  line(T0 + 150, {
+    substrat: 'invocation', tenantId: A, scopeId: scopePeer, vertical: 'notes', invocationId: peerCall, operation: 'notes/add',
+    status: 200, threw: false, durationMs: 70, level: 'info', eventCount: 0, parentInvocationId: call, parentScopeId: scopeApp, traceId: TRACE,
+  }),
+];
+
+const BROKER: BrokerTracePoint[] = [
+  { at: new Date(T0 + 1_000).toISOString(), app: 'ticket0', step: 'handoff', outcome: 'acked', scopeId: scopeApp, receiver: null, channel: 'intent', messageId: null, messages: 1, durationMs: 4, attempts: 0 },
+  { at: new Date(T0 + 2_000).toISOString(), app: 'ticket0', step: 'retry', outcome: 'scheduled', scopeId: scopeApp, receiver: 'platform', channel: 'intent', messageId: 'm1', messages: 1, durationMs: 30, attempts: 1 },
+  { at: new Date(T0 + 9_000).toISOString(), app: 'ticket0', step: 'delivery', outcome: 'delivered', scopeId: scopeApp, receiver: 'platform', channel: 'intent', messageId: 'm1', messages: 1, durationMs: 22, attempts: 2 },
+];
+
+const read = (src: TraceReads['sources']['logs']['state']) => ({ state: src, detail: null });
+
+const reads = (over: Partial<TraceReads> = {}): TraceReads => ({
+  traceId: TRACE,
+  ...traceWindow(T0, T0 + 3_600_000),
+  lines: LINES,
+  linesIncomplete: false,
+  lakeEvents: null,
+  brokerPoints: null,
+  sources: { logs: read('read'), lake: read('not-configured'), broker: read('not-configured') },
+  ...over,
+});
+
+const lakeEvent = (id: string, invocationId: string, i: number) => ({
+  id, type: 'ticket0.reply-added', schemaVersion: 1, occurredAt: new Date(T0 + 300 + i).toISOString() as never, scopeId: scopeApp,
+  actor: { system: 'x' } as never, entityType: 'ticket', entityId: 't1', piiClass: 'personal', operation: 'ticket0/reply', version: null,
+  causedBy: null, invocationId, impersonated: false,
+});
+
+describe('assembleTrace (#3628)', () => {
+  it('orders the router, the operation, its calls and the peer call, ids and names only', () => {
+    const view = assembleTrace(reads());
+    expect(view.hops.map((h) => [h.kind, h.name])).toEqual([
+      ['request', 'help.example.test'],
+      ['operation', 'ticket0/reply'],
+      ['store', 'FILES.put'],
+      ['outbound', 'POST peer.substrat.internal/notes/add'],
+      ['peer', 'notes/add'],
+    ]);
+    // A line is written at its end, so a hop starts its duration earlier.
+    expect(view.hops[0]).toMatchObject({ at: new Date(T0 + 20).toISOString(), status: 201, durationMs: 380, app: 'ticket0', scopeId: scopeApp });
+    expect(view.hops[4]).toMatchObject({ app: 'notes', invocationId: peerCall, parentInvocationId: call });
+    expect(view.awaiting).toEqual([]);
+    expect(view.sources.lake.state).toBe('not-configured');
+  });
+
+  it('owes the lake the events a call emitted, and says how many arrived', () => {
+    const view = assembleTrace(reads({ lakeEvents: [lakeEvent(ulid(T0 + 300), call, 0)], sources: { logs: read('read'), lake: read('read'), broker: read('not-configured') } }));
+    expect(view.hops.filter((h) => h.kind === 'event')).toMatchObject([{ name: 'ticket0.reply-added', app: 'ticket0', invocationId: call }]);
+    expect(view.awaiting).toMatchObject([{ kind: 'event', invocationId: call, expected: 2, received: 1 }]);
+  });
+
+  it('says the app has not answered when only the router line is there', () => {
+    const view = assembleTrace(reads({ lines: [LINES[0]] }));
+    expect(view.awaiting).toMatchObject([{ kind: 'operation', scopeId: scopeApp, app: 'ticket0', received: 0 }]);
+  });
+
+  it("follows the broker from the handoff to the delivery, and owes a message it has not finished", () => {
+    const sources = { logs: read('read'), lake: read('not-configured'), broker: read('read') };
+    const done = assembleTrace(reads({ brokerPoints: BROKER, sources }));
+    expect(done.hops.filter((h) => h.kind === 'handoff' || h.kind === 'delivery').map((h) => [h.kind, h.result, h.outcome])).toEqual([
+      ['handoff', 'ok', 'acked'],
+      ['delivery', 'warn', 'scheduled'],
+      ['delivery', 'ok', 'delivered (attempt 2)'],
+    ]);
+    expect(done.awaiting).toEqual([]);
+    const pending = assembleTrace(reads({ brokerPoints: BROKER.slice(0, 2), sources }));
+    expect(pending.awaiting).toMatchObject([{ kind: 'delivery', expected: 1, received: 0 }]);
+  });
+});
+
+describe('the lake half (#3628)', () => {
+  const SCHEMA = JSON.parse(readFileSync(new URL('../../../scripts/lake/outbox-stream-schema.generated.json', import.meta.url), 'utf8')) as {
+    fields: { name: string }[];
+  };
+  const db = new Database(':memory:');
+  db.exec(`ATTACH DATABASE ':memory:' AS kernel`);
+  db.exec(`CREATE TABLE kernel.events (${SCHEMA.fields.map((f) => f.name).join(', ')})`);
+  const asked: string[] = [];
+  const engine: LakeQueryEngine = { async query(sql) { asked.push(sql); return db.prepare(sql).all() as Record<string, unknown>[]; } };
+  const insert = (tenant: string, id: string, invocation: string) => {
+    const row: Record<string, unknown> = {
+      id, type: 'ticket0.reply-added', schema_version: 1, occurred_at: new Date(T0 + 300).toISOString(), tenant_id: tenant, scope_id: scopeApp,
+      actor: JSON.stringify({ system: 'x' }), entity_type: 'ticket', entity_id: 't1', pii_class: 'personal', payload: '{"secret":"body"}',
+      operation: 'ticket0/reply', invocation_id: invocation, bytes: 1,
+    };
+    const cols = Object.keys(row);
+    db.prepare(`INSERT INTO kernel.events (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`).run(...cols.map((c) => row[c]));
+  };
+  const window = traceWindow(T0, T0 + 3_600_000);
+  const e1 = ulid(T0 + 300);
+  beforeAll(() => {
+    insert(A, e1, call);
+    insert(A, e1, call); // at-least-once: the same row twice
+    insert(B, ulid(T0 + 301), call); // another tenant's row under the same invocation id
+  });
+  afterAll(() => db.close());
+
+  it("reads the tenant's own events for the trace's invocations, once each, no payload", async () => {
+    const { events, more } = await queryLakeTraceEvents(engine, A, [call], window);
+    expect(events.map((e) => e.id)).toEqual([e1]);
+    expect(more).toBe(false);
+    expect(asked.at(-1)).toMatch(new RegExp(`WHERE tenant_id = '${A}' AND invocation_id IN`));
+    expect(asked.at(-1)).not.toContain('payload');
+  });
+
+  it('refuses a literal outside the lake alphabet, and fails whole when the engine crosses tenants', async () => {
+    expect(() => compileLakeTraceEvents(A, ["x' OR '1'='1"], window)).toThrow(/lake alphabet/);
+    const leaking: LakeQueryEngine = { async query() { return db.prepare(`SELECT * FROM kernel.events WHERE tenant_id = ?`).all(B) as Record<string, unknown>[]; } };
+    await expect(queryLakeTraceEvents(leaking, A, [call], window)).rejects.toBeInstanceOf(LakeTenantMismatchError);
+  });
+});
+
+describe('GET /observability/trace (#3628)', () => {
+  const TENANT_SECRET = 'test-tenant-token-secret';
+  const PUSH_SECRET = 'test-push-token-secret';
+  const staff = platformActorId.parse(ulid());
+  const serviceActor = platformActorId.parse('01JZ00000000000000000000SV');
+  const asStaff = { [DEV_ACTOR_HEADER]: staff };
+  const at = () => new Date(Date.now() - 10 * 60_000).toISOString();
+  let dir: string;
+  let host: SqliteScopeHost;
+  let asTenant: Record<string, string>;
+  const lineReads: Array<{ tenantId: string; traceId: string }> = [];
+  const lakeAsked: string[] = [];
+
+  const reader = {
+    serviceMetrics: async () => [],
+    async traceLines(input: { tenantId: string; traceId: string }) {
+      lineReads.push(input);
+      return { events: input.tenantId === A ? LINES : [], incomplete: false };
+    },
+  } as unknown as ObservabilityReader;
+  const lakeQuery: LakeQueryEngine = { async query(sql) { lakeAsked.push(sql); return []; } };
+  const apiWith = (o: { observability?: ObservabilityReader; lakeQuery?: LakeQueryEngine }) =>
+    createControlPlaneApi({
+      host,
+      authenticate: UNSAFE_devPlatformActorAuth(),
+      authenticateTenantService: tenantTokenAuth(TENANT_SECRET, serviceActor),
+      authenticateBuilder: firstBuilderAuth(pushTokenBuilderAuth(PUSH_SECRET)),
+      tenantTokenSecret: TENANT_SECRET,
+      pushTokenSecret: PUSH_SECRET,
+      ...o,
+    });
+  const get = async (app: ReturnType<typeof apiWith>, query: string, headers: Record<string, string>) => {
+    const res = await app.request(`/observability/trace?${query}`, { headers });
+    return { status: res.status, body: res.status === 200 ? ((await res.json()) as TraceView) : null };
+  };
+
+  beforeAll(async () => {
+    dir = mkdtempSync(join(tmpdir(), 'cp-trace-'));
+    host = new SqliteScopeHost({ dir });
+    for (const [tenant, slug] of [[A, 'acme'], [B, 'tenant-b']] as const) await host.admin.createTenant(staff, { id: tenant, slug, name: slug });
+    asTenant = { [SERVICE_TOKEN_HEADER]: await mintTenantToken(TENANT_SECRET, { tenantId: A, principal: principalId.parse(ulid()) }) };
+  });
+  afterAll(async () => {
+    await host.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("reads under the credential's own tenant, and refuses a query naming another", async () => {
+    const app = apiWith({ observability: reader });
+    const own = await get(app, `tenantId=${A}&traceId=${TRACE}&at=${at()}`, asTenant);
+    expect(own.status).toBe(200);
+    expect(lineReads.at(-1)).toMatchObject({ tenantId: A, traceId: TRACE });
+    expect(own.body!.hops.length).toBe(5);
+    expect((await get(app, `tenantId=${B}&traceId=${TRACE}&at=${at()}`, asTenant)).status).toBe(403);
+  });
+
+  it('says which sources it did not read, rather than answering an empty trace', async () => {
+    const bare = await get(apiWith({}), `tenantId=${A}&traceId=${TRACE}&at=${at()}`, asStaff);
+    expect(bare.body).toMatchObject({ hops: [], sources: { logs: { state: 'not-configured' }, lake: { state: 'not-configured' }, broker: { state: 'not-configured' } } });
+    // The lake is read only when asked for (the dashboard asks for a caller who may read it).
+    const app = apiWith({ observability: reader, lakeQuery });
+    const unasked = await get(app, `tenantId=${A}&traceId=${TRACE}&at=${at()}`, asStaff);
+    expect(unasked.body!.sources.lake.state).toBe('not-permitted');
+    expect(lakeAsked).toEqual([]);
+  });
+
+  it('reads the lake when asked, and records the read before answering', async () => {
+    const before = (await host.admin.accessLog(staff, { method: 'lakeEvents' })).length;
+    const res = await get(apiWith({ observability: reader, lakeQuery }), `tenantId=${A}&traceId=${TRACE}&at=${at()}&events=lake`, asTenant);
+    expect(res.body!.sources.lake.state).toBe('read');
+    expect(lakeAsked.at(-1)).toContain(`tenant_id = '${A}'`);
+    // The trace's call emitted two events and the lake holds none yet: owed, not hidden.
+    expect(res.body!.awaiting).toMatchObject([{ kind: 'event', expected: 2, received: 0 }]);
+    const rows = await host.admin.accessLog(staff, { method: 'lakeEvents' });
+    expect(rows.length).toBe(before + 1);
+    expect(JSON.parse(rows.at(-1)!.params!)).toMatchObject({ source: 'trace', traceId: TRACE });
+  });
+
+  it("keeps the lake out of a builder's answer, even when asked", async () => {
+    const push = await mintPushToken(PUSH_SECRET, { actor: await pushActorFor(A), tenantId: A, tenantSlug: 'acme' });
+    const res = await get(apiWith({ observability: reader, lakeQuery }), `tenantId=${A}&traceId=${TRACE}&at=${at()}&events=lake`, { [SERVICE_TOKEN_HEADER]: push });
+    expect(res.status).toBe(200);
+    expect(res.body!.sources.lake.state).toBe('not-permitted');
+  });
+
+  it('refuses a malformed trace id or a future instant before anything is read', async () => {
+    const app = apiWith({ observability: reader });
+    const n = lineReads.length;
+    for (const q of [`traceId=${'0'.repeat(32)}&at=${at()}`, `traceId=XYZ&at=${at()}`, `traceId=${TRACE}&at=${new Date(Date.now() + 3_600_000).toISOString()}`]) {
+      expect((await get(app, `tenantId=${A}&${q}`, asStaff)).status, q).toBe(400);
+    }
+    expect(lineReads.length).toBe(n);
+    expect(traceIdSchema.safeParse(TRACE).success).toBe(true);
+  });
+});
+
+describe('the Cloudflare reader (#3628)', () => {
+  afterEach(() => vi.unstubAllGlobals());
+  const window = traceWindow(T0, T0 + 3_600_000);
+
+  it("ANDs the tenant and the trace onto every log read, and believes the router's lines only from its scripts", async () => {
+    const bodies: Array<{ parameters: { filters: Array<{ key?: string; value?: unknown; filters?: unknown[] }> } }> = [];
+    vi.stubGlobal('fetch', vi.fn(async (_url: unknown, init: { body?: string }) => {
+      bodies.push(JSON.parse(init.body ?? '{}'));
+      return Response.json({ success: true, result: { events: { events: [] } } });
+    }));
+    const reader = createCfObservabilityReader({ accountId: 'acct', apiToken: 'tok' });
+    await reader.traceLines!({ tenantId: A, traceId: TRACE, services: ['ticket0-abc'], ...window });
+    expect(bodies).toHaveLength(1 + ROUTER_SCRIPT_NAMES.length);
+    for (const b of bodies) {
+      const eq = Object.fromEntries(b.parameters.filters.filter((f) => f.key).map((f) => [f.key, f.value]));
+      expect(eq).toMatchObject({ tenantId: A, traceId: TRACE });
+    }
+    const routerServices = bodies.slice(1).map((b) => b.parameters.filters.find((f) => f.key === '$metadata.service')?.value);
+    expect(routerServices).toEqual([...ROUTER_SCRIPT_NAMES]);
+  });
+
+  it('reads the broker only when its dataset is named, by the tenant index and the trace blob', async () => {
+    expect(createCfObservabilityReader({ accountId: 'acct', apiToken: 'tok' }).brokerTrace).toBeUndefined();
+    const sqls: string[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (_url: unknown, init: { body?: string }) => {
+      sqls.push(init.body ?? '');
+      return Response.json({ data: [{ timestamp: '2026-11-30 09:00:09', app: 'ticket0', step: 'delivery', outcome: 'delivered', scope_id: scopeApp, receiver: 'platform', channel: 'intent', message_id: 'm1', messages: 1, duration_ms: 22, attempts: 2 }] });
+    }));
+    const reader = createCfObservabilityReader({ accountId: 'acct', apiToken: 'tok', brokerTelemetryDataset: 'substrat_broker_test' });
+    const points = await reader.brokerTrace!({ tenantId: A, traceId: TRACE, ...window });
+    expect(sqls[0]).toContain(`index1 = '${A}' AND blob7 = '${TRACE}'`);
+    expect(points).toEqual([{ at: '2026-11-30T09:00:09.000Z', app: 'ticket0', step: 'delivery', outcome: 'delivered', scopeId: scopeApp, receiver: 'platform', channel: 'intent', messageId: 'm1', messages: 1, durationMs: 22, attempts: 2 }]);
+  });
+});

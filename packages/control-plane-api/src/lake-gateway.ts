@@ -209,3 +209,57 @@ export async function queryLakeEvents(
   const nextCursor = more ? (page[page.length - 1]?.id ?? null) : null;
   return { events: page, nextCursor, consistency: 'eventual' };
 }
+
+/** #3628: most invocations one trace read asks the lake about, and most events it reads back. */
+export const LAKE_TRACE_INVOCATIONS_MAX = 50;
+export const LAKE_TRACE_EVENTS_MAX = 500;
+
+/**
+ * #3628: the events a trace's invocations emitted, oldest first, as SQL — the same closed shape
+ * as `compileLakeEvents`: `tenant_id` the first conjunct, every value a checked literal, and the
+ * `occurred_at` window bounding the scan. The invocation ids come from lines already read under
+ * this tenant, and the tenant predicate holds whatever they are.
+ */
+export function compileLakeTraceEvents(
+  tenantId: TenantId,
+  invocationIds: readonly string[],
+  window: { since: string; until: string },
+): string {
+  const ids = [...new Set(invocationIds)].slice(0, LAKE_TRACE_INVOCATIONS_MAX);
+  if (ids.length === 0) throw new Error('lake gateway: a trace read names at least one invocation');
+  const where = [
+    `tenant_id = ${literal(tenantId)}`,
+    `invocation_id IN (${ids.map(literal).join(', ')})`,
+    `occurred_at >= ${literal(window.since)}`,
+    `occurred_at < ${literal(window.until)}`,
+  ];
+  return (
+    `SELECT ${COLUMNS.join(', ')}, (impersonation IS NOT NULL) AS impersonated ` +
+    `FROM ${LAKE_TABLE} WHERE ${where.join(' AND ')} ORDER BY id ASC LIMIT ${LAKE_TRACE_EVENTS_MAX + 1}`
+  );
+}
+
+/**
+ * #3628: one tenant's events for a trace's invocations, deduplicated by id. Throws
+ * `LakeTenantMismatchError`, returning nothing, if the engine answers with another tenant's row.
+ * `more` says the lake held more than was read.
+ */
+export async function queryLakeTraceEvents(
+  engine: LakeQueryEngine,
+  tenantId: TenantId,
+  invocationIds: readonly string[],
+  window: { since: string; until: string },
+): Promise<{ events: LakeEvent[]; more: boolean }> {
+  if (invocationIds.length === 0) return { events: [], more: false };
+  const rows = await engine.query(compileLakeTraceEvents(tenantId, invocationIds, window));
+  if (rows.some((r) => r.tenant_id !== tenantId)) throw new LakeTenantMismatchError(tenantId);
+  const seen = new Set<string>();
+  const events: LakeEvent[] = [];
+  for (const row of rows.slice(0, LAKE_TRACE_EVENTS_MAX)) {
+    const event = toEvent(row);
+    if (seen.has(event.id)) continue;
+    seen.add(event.id);
+    events.push(event);
+  }
+  return { events, more: rows.length > LAKE_TRACE_EVENTS_MAX || new Set(invocationIds).size > LAKE_TRACE_INVOCATIONS_MAX };
+}

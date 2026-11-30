@@ -22,6 +22,7 @@ import {
 } from '@substrat-run/contracts';
 import { RequestRollupSaturated, type RequestDayCount } from '@substrat-run/kernel';
 import { readFieldCoverage } from './field-coverage-read.js';
+import type { BrokerTracePoint } from './trace-view.js';
 import type {
   ObservabilityReader,
   ObservedEgressRow,
@@ -323,6 +324,16 @@ function requestRecordOf(e: Record<string, unknown>): RequestRecord {
  */
 const MAX_CORRELATED_INVOCATIONS = 40;
 const MAX_LINES_PER_INVOCATION = 20;
+
+/**
+ * #3628: most lines one trace read takes from the apps, and from each router script. A trace is
+ * one request and what it set off: a few lines, rarely tens. Past these the answer says
+ * `incomplete` rather than paging, since a trace that long is one to read in Logs instead.
+ */
+const TRACE_LINES_LIMIT = 200;
+const TRACE_ROUTER_LINES_LIMIT = 20;
+/** #3628: most broker points one trace read takes. */
+const TRACE_BROKER_POINTS_LIMIT = 500;
 
 /**
  * How a service-grain read (`queryEvents`) is bounded while it fills its page after the wire line
@@ -756,6 +767,13 @@ export interface CfObservabilityOptions {
    * and the route 501s.
    */
   connectorCallsDataset?: string;
+  /**
+   * #3628: the Analytics Engine dataset the delivery broker writes its points into (#3474,
+   * `SUBSTRAT_BROKER_TELEMETRY` on an app's script). Stated by the caller and defaulted nowhere,
+   * for `routerDataset`'s reason. Absent ⇒ `brokerTrace` is not exposed, and a trace says its
+   * broker source is not configured.
+   */
+  brokerTelemetryDataset?: string;
   /**
    * #1904: the instant (ISO 8601) from which the request histogram and facets are read from
    * the router's Analytics Engine datapoints instead of Workers Logs — the deploy of the
@@ -1310,6 +1328,37 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
       return queryTenantLogs(input);
     },
 
+    // #3628: one trace's lines. Two reads, each with the tenant and the trace ANDed on: the apps'
+    // invocation lines from the tenant's own scripts, and the router's request lines from the
+    // router's scripts only — the two places a line about this tenant is believed (#1877).
+    async traceLines(input) {
+      const timeframe = { from: Date.parse(input.since), to: Date.parse(input.until) };
+      const trace: TelemetryFilter[] = [
+        { key: 'tenantId', operation: 'eq', type: 'string', value: input.tenantId },
+        { key: 'traceId', operation: 'eq', type: 'string', value: input.traceId },
+      ];
+      const [apps, ...routers] = await Promise.all([
+        queryRawPage([...trace, { key: 'substrat', operation: 'eq', type: 'string', value: 'invocation' }, ...serviceFilter(input.services)], timeframe, TRACE_LINES_LIMIT),
+        ...ROUTER_SCRIPT_NAMES.map((service) =>
+          queryRawPage(
+            [...trace, { key: 'router', operation: 'eq', type: 'string', value: 'request' }, { key: '$metadata.service', operation: 'eq', type: 'string', value: service }],
+            timeframe,
+            TRACE_ROUTER_LINES_LIMIT,
+          ),
+        ),
+      ]);
+      const pages = [apps!, ...routers];
+      return {
+        events: pages.flatMap((p) => p.events),
+        incomplete: apps!.fetched >= TRACE_LINES_LIMIT || routers.some((p) => p.fetched >= TRACE_ROUTER_LINES_LIMIT),
+      };
+    },
+
+    // #3628: the broker's points for one trace — present only when the dataset is named.
+    ...(opts.brokerTelemetryDataset
+      ? { brokerTrace: (input: { tenantId: string; traceId: string; since: string; until: string }) => queryBrokerTrace(opts.brokerTelemetryDataset!, input) }
+      : {}),
+
     async fieldCoverage(input) {
       const window = resolveObservabilityWindow(input);
       const timeframe = { from: Date.parse(window.since), to: Date.parse(window.until) };
@@ -1688,6 +1737,45 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
           durationP95: Number.isFinite(p95) && p95 >= 0 ? p95 * 1000 : 0,
         },
       ];
+    });
+  }
+
+  /**
+   * #3628: one trace's broker points (`BROKER_DATA_POINT_LAYOUT` in the kernel), oldest first.
+   * The tenant is the dataset's index and the trace its blob 7, both ANDed on; a state report
+   * (`blob2 = 'state'`) is no message's step and carries no trace, so it never matches.
+   */
+  async function queryBrokerTrace(
+    dataset: string,
+    input: { tenantId: string; traceId: string; since: string; until: string },
+  ): Promise<BrokerTracePoint[]> {
+    const sql = `
+      SELECT timestamp, blob1 AS app, blob2 AS step, blob3 AS outcome, blob4 AS scope_id, blob5 AS receiver,
+        blob6 AS channel, blob8 AS message_id, double1 AS messages, double3 AS duration_ms, double5 AS attempts
+      FROM ${aeDataset(dataset)}
+      WHERE index1 = ${aeLiteral(input.tenantId)} AND blob7 = ${aeLiteral(input.traceId)}
+        AND timestamp >= toDateTime(${Math.floor(Date.parse(input.since) / 1000)})
+        AND timestamp < toDateTime(${Math.ceil(Date.parse(input.until) / 1000)})
+      ORDER BY timestamp ASC
+      LIMIT ${TRACE_BROKER_POINTS_LIMIT}
+      FORMAT JSON`;
+    const rows = await analyticsEngineSql(sql);
+    return rows.flatMap((r) => {
+      const at = aeInstant(r['timestamp']);
+      if (at === null) return [];
+      return [{
+        at: new Date(Date.parse(at)).toISOString(),
+        app: blank(r['app']),
+        step: String(r['step'] ?? ''),
+        outcome: String(r['outcome'] ?? ''),
+        scopeId: blank(r['scope_id']),
+        receiver: blank(r['receiver']),
+        channel: blank(r['channel']),
+        messageId: blank(r['message_id']),
+        messages: aeNum(r['messages']),
+        durationMs: aeNum(r['duration_ms']),
+        attempts: aeNum(r['attempts']),
+      }];
     });
   }
 

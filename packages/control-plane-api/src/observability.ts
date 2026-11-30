@@ -14,6 +14,7 @@
  * for an unconfigured capability.
  */
 import type { AuthRecording } from '@substrat-run/contracts/auth-diagnostics';
+import type { BrokerTracePoint } from './trace-view.js';
 
 
 /** One service's invocation aggregates over the queried window. */
@@ -777,6 +778,30 @@ export interface ObservabilityReader {
     until?: string;
     limit: number;
   }): Promise<RecentLogs>;
+
+  /**
+   * #3628: every line one tenant's apps and the router wrote under one trace id — the router's
+   * request line and each app's invocation line, raw, for `trace-view.ts` to map. The trace id
+   * NARROWS within the tenant: a line of another tenant's carrying the same id never matches,
+   * and only the router's scripts and `services` (the tenant's apps' scripts) are believed, so a
+   * line a script forged for this tenant is not read either.
+   *
+   * Optional, with the tenant grain's usual reasons: absent, the trace read says its log source
+   * is not configured rather than answering a trace with no hops.
+   */
+  traceLines?(input: {
+    tenantId: string;
+    traceId: string;
+    services: readonly string[];
+    since: string;
+    until: string;
+  }): Promise<{ events: unknown[]; incomplete: boolean }>;
+
+  /**
+   * #3628: the delivery broker's points (#3474) for one trace, in one tenant, oldest first.
+   * Present only where the control plane is told the broker's Analytics Engine dataset.
+   */
+  brokerTrace?(input: { tenantId: string; traceId: string; since: string; until: string }): Promise<BrokerTracePoint[]>;
 
   /**
    * The tenant's `ctx.log` lines grouped by the template they were written from (#1747).

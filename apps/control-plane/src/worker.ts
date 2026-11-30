@@ -1025,6 +1025,13 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   CONNECTOR_ANALYTICS_DATASET?: string;
   /**
+   * #3628: the Analytics Engine dataset the delivery broker writes its points into (#3474), which a
+   * trace read takes each delivery from. Per environment and never defaulted, for
+   * ROUTER_ANALYTICS_DATASET's reason. Unset (everywhere today: no upload binds the broker's
+   * dataset yet) ⇒ a trace says its broker source is not configured.
+   */
+  BROKER_ANALYTICS_DATASET?: string;
+  /**
    * #1054: `on` makes the scheduled pass reconcile each closed day of model usage against
    * Cloudflare's AI analytics and file the gaps for staff. A checked-in var, set in production
    * only: the environments share one Cloudflare account (wrangler.jsonc says why).
@@ -1484,6 +1491,8 @@ function observabilityFor(env: Env) {
     ...(env.REQUESTS_FROM_ROUTER_SINCE ? { requestsFromRouterSince: env.REQUESTS_FROM_ROUTER_SINCE } : {}),
     // #1691: the same never-defaulted rule for the connector-call dataset.
     connectorCallsDataset: env.CONNECTOR_ANALYTICS_DATASET,
+    // #3628: the broker's points, for a trace's deliveries. Same never-defaulted rule.
+    ...(env.BROKER_ANALYTICS_DATASET ? { brokerTelemetryDataset: env.BROKER_ANALYTICS_DATASET } : {}),
   });
 }
 

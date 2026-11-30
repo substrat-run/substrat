@@ -6254,6 +6254,19 @@ const routeHandlers = {
   },
   'dashboard/list-team-audit': async ({ c, host, node }, { scopeId: asked, ...page }) =>
     auditLogOf(c, host, node, listPageQuery.parse(page), asked || undefined),
+  // #3628: anyone on the team follows a trace through its apps' log lines and the broker, as the
+  // Logs view reads them; the events it emitted come from the lake only for a caller who may read
+  // the team's lake events, and otherwise the answer says the lake was not read.
+  'dashboard/get-trace': async (ctx, { traceId, at }) => {
+    let lake = true;
+    try {
+      await assertMay(ctx.host, ctx.node, 'dashboard/authorize-event-lake-read');
+    } catch (e) {
+      if (!isPermissionDenial(e)) throw e;
+      lake = false;
+    }
+    return cpObservability(() => teamPlane(ctx).trace({ traceId, at, lake }));
+  },
   'dashboard/list-team-lake-events': async (ctx, input) => {
     await assertMay(ctx.host, ctx.node, 'dashboard/authorize-event-lake-read');
     const page = await teamPlane(ctx).lakeEvents(input);

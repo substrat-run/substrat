@@ -101,6 +101,41 @@ export function useRecordInUrl(): RecordInUrl | null {
   return recordInUrl(useSearch());
 }
 
+/**
+ * #3628: an open trace, addressed the same way — `trace=<32 hex>` and `traceAt=<epoch ms>`, the
+ * request's time the trace is read around. Opened from a request (its "Follow its trace"), it
+ * stacks over the page's own panels and Back closes it.
+ */
+export interface TraceInUrl {
+  traceId: string;
+  atMs: number;
+}
+
+export function traceInUrl(search: string): TraceInUrl | null {
+  const p = new URLSearchParams(search);
+  const traceId = p.get('trace');
+  const at = Number(p.get('traceAt'));
+  if (!traceId || !/^[0-9a-f]{32}$/.test(traceId) || !Number.isFinite(at) || Number.isNaN(new Date(at).getTime())) return null;
+  return { traceId, atMs: at };
+}
+
+export function openTraceInUrl(traceId: string, atMs: number): void {
+  const url = new URL(window.location.href);
+  url.searchParams.set('trace', traceId);
+  url.searchParams.set('traceAt', String(Math.round(atMs)));
+  push(url);
+}
+
+export function closeTraceInUrl(): void {
+  const url = new URL(window.location.href);
+  for (const k of ['trace', 'traceAt']) url.searchParams.delete(k);
+  push(url);
+}
+
+export function useTraceInUrl(): TraceInUrl | null {
+  return traceInUrl(useSearch());
+}
+
 /** The longest window the plane reads logs over; a request older than this is not findable. */
 export const REQUEST_WINDOW_MS = 72 * 3_600_000;
 

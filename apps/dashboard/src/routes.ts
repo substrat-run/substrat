@@ -43,6 +43,10 @@ import {
   eventFacetResult,
   historyEntry,
   lakeEventsPage,
+  traceAwaiting,
+  traceHop,
+  traceIdSchema,
+  traceView,
   LIST_PAGE_MAX,
   MAIL_IN_MAX_ALLOWLIST,
   mailInAddress,
@@ -1020,6 +1024,18 @@ export const eventEffects: z.ZodType<EventEffectsOut> = z.object({
 });
 const effectsTree = z.object({ root: eventEffects.nullable(), terminal: z.string(), count: z.number() });
 
+/**
+ * #3628: the plane's trace, with each vocabulary the plane owns (a hop's kind and result, an awaited
+ * hop's kind, a source's state) widened to a string, per the VERSION SKEW rule: a plane that learns a
+ * new hop kind must not fail this route. The panel draws a kind it does not know by its own name.
+ */
+const openTraceSource = z.object({ state: z.string(), detail: z.string().nullable() });
+const dashboardTraceView = traceView.extend({
+  hops: z.array(traceHop.extend({ kind: z.string(), result: z.string() })),
+  awaiting: z.array(traceAwaiting.extend({ kind: z.string() })),
+  sources: z.object({ logs: openTraceSource, lake: openTraceSource, broker: openTraceSource }),
+});
+
 export const dashboardRoutes = defineRoutes({
   'dashboard/list-entitlements': {
     summary: "Read this team's entitlement grants (owner or admin)",
@@ -1223,6 +1239,14 @@ export const dashboardRoutes = defineRoutes({
     // `consistency` is the plane's marker (`eventual` today), relayed open (#2401's rule).
     output: lakeEventsPage.extend({ available: z.boolean(), consistency: z.string() }),
     http: { method: 'GET', path: '/lake/events' },
+  },
+  'dashboard/get-trace': {
+    summary:
+      "One trace through every hop it has in this team's apps: the request, each app's operation, the calls between apps, the calls each made, the events they emitted and the broker's deliveries, in order, with no payload. `at` is the request's time, which the trace is read around. Each source says whether it was read, and a hop not received yet is listed as awaited",
+    // The events come from the lake only for a caller who may read the team's lake events.
+    input: z.object({ traceId: traceIdSchema, at: z.string().datetime({ offset: true }) }),
+    output: dashboardTraceView,
+    http: { method: 'GET', path: '/traces/{traceId}' },
   },
   'dashboard/fleet-health': {
     summary: "Every app of this team with its health verdict, worst first",

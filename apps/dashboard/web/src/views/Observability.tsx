@@ -12,7 +12,8 @@ import { LogQueryBar } from '../components/LogQueryBar';
 import { Flow } from './Flow';
 import { ProcessMap } from './ProcessMap';
 import { RequestSlideOver } from './RequestSlideOver';
-import { closeRecordInUrl, closeRequestInUrl, openRequestInUrl, recordInUrl, requestInUrl } from '../lib/request-url';
+import { TraceSlideOver } from './TraceSlideOver';
+import { closeRecordInUrl, closeRequestInUrl, closeTraceInUrl, openRequestInUrl, recordInUrl, requestInUrl, traceInUrl } from '../lib/request-url';
 import { RecordPanel } from './RecordPanel';
 import { Tabs } from '@substrat-run/ui/wa';
 import { Pulse } from './Pulse';
@@ -176,6 +177,7 @@ export function Observability({
   // the scope it belongs to when that is not the page's own.
   const open = requestInUrl(query);
   const rec = recordInUrl(query);
+  const trace = traceInUrl(query);
   const slideOver = (
     <>
       {rec && (rec.scopeId ?? scopeId) && (
@@ -184,6 +186,8 @@ export function Observability({
       {open && (open.scopeId ?? scopeId) && (
         <RequestSlideOver key={open.invocationId} teamId={teamId} scopeId={(open.scopeId ?? scopeId)!} invocationId={open.invocationId} atMs={open.atMs} onClose={closeRequestInUrl} teamApps={apps.map((a) => a.app_scope_id)} />
       )}
+      {/* #3628: a trace stacks over the request it was opened from; Back closes it first. */}
+      {trace && <TraceSlideOver key={trace.traceId} teamId={teamId} traceId={trace.traceId} atMs={trace.atMs} onClose={closeTraceInUrl} teamApps={apps.map((a) => a.app_scope_id)} />}
     </>
   );
 

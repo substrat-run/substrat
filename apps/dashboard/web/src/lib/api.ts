@@ -11,6 +11,11 @@ export type { AppDeployments, AppEvent, AppFailuresView, AppHostnameRow, AppMetr
 
 // The observability reads' parts (#2170), named as the views always have: each is the generated view's own member.
 export type AppMetricsRow = AppMetricsView['rows'][number];
+/** #3628: a trace as the client receives it (`dashboard/get-trace`). */
+export type TraceView = Awaited<ReturnType<DashboardClient['getTrace']>>;
+export type TraceHop = TraceView['hops'][number];
+export type TraceAwaiting = TraceView['awaiting'][number];
+export type TraceSource = TraceView['sources']['logs'];
 export type FlowFindingsView = FlowView['findings'];
 export type FlowFinding = FlowFindingsView['findings'][number];
 export type FlowGraph = FlowView['graph'];
@@ -966,6 +971,9 @@ export const api = {
     teamApi(teamId).readAppCause({ scopeId, eventId }) as Promise<CauseChain>,
   appEventEffects: (teamId: string, scopeId: string, eventId: string) =>
     teamApi(teamId).readAppEffects({ scopeId, eventId }) as Promise<EffectsTree>,
+  /** #3628: one trace through the team's apps, read around the request's time. */
+  trace: (teamId: string, traceId: string, atMs: number): Promise<TraceView> =>
+    teamApi(teamId).getTrace({ traceId, at: new Date(atMs).toISOString() }),
   appInvocationEvents: (teamId: string, scopeId: string, invocationId: string) =>
     teamApi(teamId).readAppInvocation({ scopeId, invocationId }) as Promise<InvocationEvents>,
   appDenials: (teamId: string, scopeId: string, opts: { until?: string; limit?: number } = {}) =>
