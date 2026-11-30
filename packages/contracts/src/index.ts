@@ -60,6 +60,7 @@ export {
   type ScopeStoreRefusal,
 } from './scope-store-envelope.js';
 export * from './scope-store-transport.js';
+export * from './scope-store-proof.js';
 export * from './routing.js';
 export * from './invocation-record.js';
 export * from './wire-headers.js';

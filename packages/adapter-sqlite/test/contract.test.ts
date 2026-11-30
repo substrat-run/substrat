@@ -19,6 +19,8 @@ import {
   findingsContractSuite,
   directoryCrossingContractSuite,
   scopeStoreContractSuite,
+  storeProofContractSuite,
+  STORE_PROOF_HOST,
   findingsAtomicContractSuite,
   capabilityAttachmentContractSuite,
   uploadLinkContractSuite,
@@ -280,9 +282,24 @@ connectLinkContractSuite(
 // #1748: findings — the tenant inbox, its lifecycle, rules and retention, on the directory.
 scopeStoreContractSuite('adapter-sqlite', async (scopeStores) => {
   const dir = mkdtempSync(join(tmpdir(), 'substrat-scope-store-'));
-  const host = new SqliteScopeHost({ dir, checker: UNSAFE_allowAllChecker, scopeStores });
+  const host = new SqliteScopeHost({ dir, checker: UNSAFE_allowAllChecker, scopeStores, ...STORE_PROOF_HOST });
   return {
     host,
+    cleanup: async () => {
+      await host.close();
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+});
+
+// #2996 (K-64): the proof a store call needs. A real checker, and a clock the expiry case moves.
+storeProofContractSuite('adapter-sqlite', async (scopeStores) => {
+  const dir = mkdtempSync(join(tmpdir(), 'substrat-store-proof-'));
+  const clock = manualClock();
+  const host = new SqliteScopeHost({ dir, scopeStores, clock: clock.read, ...STORE_PROOF_HOST });
+  return {
+    host,
+    advance: (ms: number) => void clock.advance(ms),
     cleanup: async () => {
       await host.close();
       rmSync(dir, { recursive: true, force: true });

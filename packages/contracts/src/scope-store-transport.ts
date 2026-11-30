@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { scopeId } from './ids.js';
 import { RESERVED_STORE_OPERATIONS, STORE_FENCE_OPERATION, storeOperationName } from './deploy.js';
+import { storeProofSecret } from './scope-store-proof.js';
 
 /**
  * The hosted transport for a scope-store call (#2207).
@@ -35,6 +36,13 @@ export const storeCallRequest = z
     // The same fixed-label rule a log line and a driver's catalog hold (#2245).
     operation: storeOperationName,
     input: z.unknown().optional(),
+    /**
+     * #2996 (K-64): the proof an operation minted for this call. Optional in the schema so the
+     * router answers its absence with its own code (`substrat.proof_required`) rather than as a
+     * body that is not a store call; the router refuses a call without it. The host's door has
+     * already redeemed it against the scope's record when it gets here (see the router).
+     */
+    proof: storeProofSecret.optional(),
   })
   .strict();
 export type StoreCallRequest = z.infer<typeof storeCallRequest>;

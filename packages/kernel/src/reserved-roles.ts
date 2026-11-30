@@ -1,5 +1,5 @@
 import type { HostScopeTypeDeclaration } from './scope-types.js';
-import { reservedKeysOf, type EntityGrantShape, type ReservedKeySource } from '@substrat-run/contracts';
+import { reservedKeysOf, type EntityGrantShape, type ReservedKeySource, type StoreOperationKeys } from '@substrat-run/contracts';
 
 /**
  * The runtime half of a key reserved to a system principal (#2430, K-55), shared by both adapters
@@ -561,6 +561,11 @@ export interface DeclaredPermissions {
    * (`scopeTypePlanOf`). Absent: one `home` type running every module, as before.
    */
   scopeTypes?: readonly HostScopeTypeDeclaration[];
+  /**
+   * #2996 (K-64): the key each scope-store operation is called under. `ctx.storeProof` checks it
+   * before it mints a proof. Absent, no store operation has a key, so none can be called.
+   */
+  stores?: readonly StoreOperationKeys[];
 }
 
 /**

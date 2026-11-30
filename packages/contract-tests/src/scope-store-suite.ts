@@ -4,6 +4,7 @@ import { ulid, type ScopeHost, type ScopeStoreRunner, type StoreCallReport } fro
 import { STORE_CALL_SINK_KEY, tallyStoreCall, type StoreCallTally } from '@substrat-run/kernel/invocation-line';
 import { counterScopeStoreRunner, invalidStoreInput, objectNameOf } from './counter-runner.js';
 import type { ScopeHostFixture } from './scope-host-suite.js';
+import { withStoreProofs } from './store-proof-module.js';
 
 /**
  * The trivial driver, with what this suite reads back about the host's calls:
@@ -102,7 +103,7 @@ export function scopeStoreContractSuite(
       (await host.admin.exportScope(staff, tenant, scope)).tables.map((table) => table.name);
 
     it('the runner is handed the tenant, the vertical, the scope and the binding', async () => {
-      const store = await host.getScopeStore(principal, tenant, scopeA, 'GRAPH');
+      const store = await withStoreProofs(host).getScopeStore(principal, tenant, scopeA, 'GRAPH');
       expect(await store.invoke('address')).toEqual({
         tenantId: tenant,
         vertical: 'docs',
@@ -141,9 +142,9 @@ export function scopeStoreContractSuite(
         await extra.host.provisionScope(staff, { tenantId: t, scopeId: scope, vertical: 'docs' });
         await extra.host.admin.activateScope(staff, t, scope);
         const pending = Promise.all([
-          extra.host.getScopeStore(principal, t, scope, 'A'),
-          extra.host.getScopeStore(principal, t, scope, 'B'),
-          extra.host.getScopeStore(principal, t, scope, 'A'),
+          withStoreProofs(extra.host).getScopeStore(principal, t, scope, 'A'),
+          withStoreProofs(extra.host).getScopeStore(principal, t, scope, 'B'),
+          withStoreProofs(extra.host).getScopeStore(principal, t, scope, 'A'),
         ]);
         const deadline = Date.now() + 2000;
         while (started === 0 && Date.now() < deadline) {
@@ -159,13 +160,13 @@ export function scopeStoreContractSuite(
     });
 
     it('a declared binding reaches its object', async () => {
-      const store = await host.getScopeStore(principal, tenant, scopeA, 'GRAPH');
+      const store = await withStoreProofs(host).getScopeStore(principal, tenant, scopeA, 'GRAPH');
       expect(await store.invoke('increment', { by: 1 })).toBe(1);
       expect(await store.invoke('read')).toBe(1);
     });
 
     it('an undeclared binding is refused', async () => {
-      const refusal = await host.getScopeStore(principal, tenant, scopeA, 'OTHER').then(
+      const refusal = await withStoreProofs(host).getScopeStore(principal, tenant, scopeA, 'OTHER').then(
         () => undefined,
         (err: unknown) => err,
       );
@@ -173,20 +174,20 @@ export function scopeStoreContractSuite(
     });
 
     it('two scopes never share an object', async () => {
-      const store = await host.getScopeStore(principal, tenant, scopeB, 'GRAPH');
+      const store = await withStoreProofs(host).getScopeStore(principal, tenant, scopeB, 'GRAPH');
       expect(await store.invoke('read')).toBe(0);
     });
 
     it('two verticals never share an object', async () => {
-      const store = await host.getScopeStore(principal, tenant, otherVertical, 'GRAPH');
+      const store = await withStoreProofs(host).getScopeStore(principal, tenant, otherVertical, 'GRAPH');
       expect(await store.invoke('read')).toBe(0);
       expect(await store.invoke('increment', { by: 5 })).toBe(5);
-      const docs = await host.getScopeStore(principal, tenant, scopeA, 'GRAPH');
+      const docs = await withStoreProofs(host).getScopeStore(principal, tenant, scopeA, 'GRAPH');
       expect(await docs.invoke('read')).toBe(1);
     });
 
     it('an administrator reads the size of each declared store', async () => {
-      const store = await host.getScopeStore(principal, tenant, scopeA, 'GRAPH');
+      const store = await withStoreProofs(host).getScopeStore(principal, tenant, scopeA, 'GRAPH');
       const current = await store.invoke('read');
       expect(await host.admin.scopeStoreSizes(staff, tenant, scopeA)).toEqual([
         { binding: 'GRAPH', bytes: current },
@@ -205,7 +206,7 @@ export function scopeStoreContractSuite(
 
     it("an erasure reaches the store and takes the subject's part, and a second one counts zero", async () => {
       const subject = ulid();
-      const store = await host.getScopeStore(principal, tenant, scopeA, 'GRAPH');
+      const store = await withStoreProofs(host).getScopeStore(principal, tenant, scopeA, 'GRAPH');
       const before = Number(await store.invoke('read'));
       await store.invoke('increment', { by: 2, subjectId: subject });
       const first = await host.admin.shredSubject(staff, tenant, scopeA, subject);
@@ -217,10 +218,10 @@ export function scopeStoreContractSuite(
     });
 
     it('a snapshot carries the store, and the fork then diverges', async () => {
-      const original = await host.getScopeStore(principal, tenant, scopeA, 'GRAPH');
+      const original = await withStoreProofs(host).getScopeStore(principal, tenant, scopeA, 'GRAPH');
       const before = await original.invoke('read');
       const fork = await host.snapshotScope(staff, tenant, scopeA);
-      const forked = await host.getScopeStore(principal, tenant, fork, 'GRAPH');
+      const forked = await withStoreProofs(host).getScopeStore(principal, tenant, fork, 'GRAPH');
       expect(await forked.invoke('read')).toBe(before);
       await original.invoke('increment', { by: 1 });
       expect(await forked.invoke('read')).toBe(before);
@@ -228,7 +229,7 @@ export function scopeStoreContractSuite(
     });
 
     it('a restore replaces the store', async () => {
-      const store = await host.getScopeStore(principal, tenant, scopeB, 'GRAPH');
+      const store = await withStoreProofs(host).getScopeStore(principal, tenant, scopeB, 'GRAPH');
       await store.invoke('increment', { by: 4 });
       const dump = await host.admin.exportScope(staff, tenant, scopeB);
       expect(dump.stores).toEqual([
@@ -243,7 +244,7 @@ export function scopeStoreContractSuite(
       const scope = scopeId.parse(ulid());
       await host.provisionScope(staff, { tenantId: tenant, scopeId: scope, vertical: 'docs' });
       await host.admin.activateScope(staff, tenant, scope);
-      const store = await host.getScopeStore(principal, tenant, scope, 'GRAPH');
+      const store = await withStoreProofs(host).getScopeStore(principal, tenant, scope, 'GRAPH');
       // Nine subjects of about a megabyte each: more than a dump page holds, so the store is a chain.
       const subjects = Array.from({ length: 9 }, (_, i) => `${i}:`.padEnd(1_000_000, 'x'));
       for (const [i, subjectId] of subjects.entries()) await store.invoke('increment', { by: i + 1, subjectId });
@@ -276,7 +277,7 @@ export function scopeStoreContractSuite(
     }, 60_000);
 
     it('a restore that names an unbound store writes nothing', async () => {
-      const store = await host.getScopeStore(principal, tenant, scopeB, 'GRAPH');
+      const store = await withStoreProofs(host).getScopeStore(principal, tenant, scopeB, 'GRAPH');
       // scopeB carries the counter the tests above left behind.
       const before = Number(await store.invoke('read'));
       await store.invoke('increment', { by: 3 });
@@ -299,7 +300,7 @@ export function scopeStoreContractSuite(
     // L8: a store of another driver would be handed to this driver's import, and a destination
     // with no vertical has no store object to load into. Both refuse before any write.
     it('a restore whose store is of another driver writes nothing', async () => {
-      const store = await host.getScopeStore(principal, tenant, scopeB, 'GRAPH');
+      const store = await withStoreProofs(host).getScopeStore(principal, tenant, scopeB, 'GRAPH');
       const before = Number(await store.invoke('read'));
       const dump = await host.admin.exportScope(staff, tenant, scopeB);
       await store.invoke('increment', { by: 2 });
@@ -319,7 +320,7 @@ export function scopeStoreContractSuite(
     // CodeRabbit on #2244: the host does not parse the dump it is handed, so a store with no
     // driver skipped the driver comparison above and was imported.
     it('a restore whose store names no driver writes nothing', async () => {
-      const store = await host.getScopeStore(principal, tenant, scopeB, 'GRAPH');
+      const store = await withStoreProofs(host).getScopeStore(principal, tenant, scopeB, 'GRAPH');
       const before = Number(await store.invoke('read'));
       const dump = await host.admin.exportScope(staff, tenant, scopeB);
       await store.invoke('increment', { by: 2 });
@@ -360,7 +361,7 @@ export function scopeStoreContractSuite(
     // The scope's tables load before its stores: a dump whose tables cannot load leaves the
     // store as it was, rather than replaced under tables that never arrived.
     it('a restore whose tables cannot load leaves the store as it was', async () => {
-      const store = await host.getScopeStore(principal, tenant, scopeA, 'GRAPH');
+      const store = await withStoreProofs(host).getScopeStore(principal, tenant, scopeA, 'GRAPH');
       const dump = await host.admin.exportScope(staff, tenant, scopeA);
       await store.invoke('increment', { by: 5 });
       const now = Number(await store.invoke('read'));
@@ -394,7 +395,7 @@ export function scopeStoreContractSuite(
       const fork = await host.snapshotScope(staff, tenant, scopeA);
       const seeded = await host.admin.exportScope(staff, tenant, fork);
       await host.restoreScope(staff, tenant, fork, { ...seeded, tables: [...seeded.tables, PROBE_TABLE] });
-      const store = await host.getScopeStore(principal, tenant, fork, 'GRAPH');
+      const store = await withStoreProofs(host).getScopeStore(principal, tenant, fork, 'GRAPH');
       await store.invoke('fail-wipe', true);
       try {
         const refusal = await host.deleteSnapshot(staff, tenant, fork).then(
@@ -413,7 +414,7 @@ export function scopeStoreContractSuite(
     it('deleting a fork wipes its store', async () => {
       const fork = await host.snapshotScope(staff, tenant, scopeA);
       await host.deleteSnapshot(staff, tenant, fork);
-      const live = await host.getScopeStore(principal, tenant, scopeA, 'GRAPH');
+      const live = await withStoreProofs(host).getScopeStore(principal, tenant, scopeA, 'GRAPH');
       const names = await live.invoke('wiped');
       expect(names).toContain(`${tenant}/docs/${fork}/GRAPH`);
     });
@@ -424,14 +425,17 @@ export function scopeStoreContractSuite(
       const doomed = scopeId.parse(ulid());
       await host.provisionScope(staff, { tenantId: tenant, scopeId: doomed, vertical: 'docs' });
       await host.admin.activateScope(staff, tenant, doomed);
-      const store = await host.getScopeStore(principal, tenant, doomed, 'GRAPH');
+      const store = await withStoreProofs(host).getScopeStore(principal, tenant, doomed, 'GRAPH');
       await store.invoke('increment', { by: 7 });
       // A table in the scope's own storage, so its survival is visible as well as the store's.
       const seeded = await host.admin.exportScope(staff, tenant, doomed);
       await host.restoreScope(staff, tenant, doomed, { ...seeded, tables: [...seeded.tables, PROBE_TABLE] });
       expect(await tableNames(doomed)).toContain(PROBE_TABLE.name);
       await host.admin.archiveScope(staff, tenant, doomed);
-      await store.invoke('fail-wipe', true);
+      // The switch is the runner's, not the object's. An archived scope runs no operation, so it
+      // mints no proof (#2996): the switch is thrown through a live scope's store.
+      const live = await withStoreProofs(host).getScopeStore(principal, tenant, scopeA, 'GRAPH');
+      await live.invoke('fail-wipe', true);
       try {
         const refusal = await host.admin.reapScope(staff, tenant, doomed).then(
           () => undefined,
@@ -443,7 +447,7 @@ export function scopeStoreContractSuite(
         expect(dump.stores.find((one) => one.binding === 'GRAPH')?.tables[0]?.rows).toEqual([[null, 7]]);
         expect(dump.tables.map((table) => table.name)).toContain(PROBE_TABLE.name);
       } finally {
-        await store.invoke('fail-wipe', false);
+        await live.invoke('fail-wipe', false);
       }
       await host.admin.reapScope(staff, tenant, doomed);
       expect((await host.admin.getScopeRecord(staff, tenant, doomed))?.status).toBe('reaped');
@@ -452,14 +456,14 @@ export function scopeStoreContractSuite(
     it('reaping a scope wipes its store', async () => {
       await host.admin.archiveScope(staff, tenant, scopeB);
       await host.admin.reapScope(staff, tenant, scopeB);
-      const live = await host.getScopeStore(principal, tenant, scopeA, 'GRAPH');
+      const live = await withStoreProofs(host).getScopeStore(principal, tenant, scopeA, 'GRAPH');
       const names = await live.invoke('wiped');
       expect(names).toContain(`${tenant}/docs/${scopeB}/GRAPH`);
     });
 
     it('a store call is reported without its input, and a thrown observer does not fail it', async () => {
       const reports: StoreCallReport[] = [];
-      const store = await host.getScopeStore(principal, tenant, scopeA, 'GRAPH', {
+      const store = await withStoreProofs(host).getScopeStore(principal, tenant, scopeA, 'GRAPH', {
         onStoreCall: (report) => reports.push(report),
       });
       const secret = 'store-call-secret-value';
@@ -476,7 +480,7 @@ export function scopeStoreContractSuite(
       expect(refusal).toBeDefined();
       expect(reports[1]).toMatchObject({ binding: 'GRAPH', operation: 'missing', outcome: 'error' });
       expect(JSON.stringify(reports)).not.toContain(secret);
-      const loud = await host.getScopeStore(principal, tenant, scopeA, 'GRAPH', {
+      const loud = await withStoreProofs(host).getScopeStore(principal, tenant, scopeA, 'GRAPH', {
         onStoreCall() {
           throw new Error('observer');
         },
@@ -494,7 +498,7 @@ export function scopeStoreContractSuite(
       g[key] = { current: () => (call: StoreCallReport) => tallyStoreCall(current, call) };
       try {
         const secret = 'store-call-secret-value';
-        const store = await host.getScopeStore(principal, tenant, scopeA, 'GRAPH');
+        const store = await withStoreProofs(host).getScopeStore(principal, tenant, scopeA, 'GRAPH');
         await store.invoke('increment', { by: 1, note: secret });
         await store.invoke('missing', { note: secret }).catch(() => undefined);
         expect(current.storeCalls).toEqual([
@@ -503,7 +507,7 @@ export function scopeStoreContractSuite(
         ]);
         expect(JSON.stringify(current)).not.toContain(secret);
         const heard: StoreCallReport[] = [];
-        const own = await host.getScopeStore(principal, tenant, scopeA, 'GRAPH', { onStoreCall: (r) => heard.push(r) });
+        const own = await withStoreProofs(host).getScopeStore(principal, tenant, scopeA, 'GRAPH', { onStoreCall: (r) => heard.push(r) });
         await own.invoke('read');
         expect(heard.map((r) => r.operation)).toEqual(['read']);
         expect(current.storeCalls).toHaveLength(2);
@@ -518,7 +522,7 @@ export function scopeStoreContractSuite(
       const before = g[key];
       try {
         g[key] = undefined;
-        const store = await host.getScopeStore(principal, tenant, scopeA, 'GRAPH');
+        const store = await withStoreProofs(host).getScopeStore(principal, tenant, scopeA, 'GRAPH');
         expect(await store.invoke('read')).toEqual(expect.any(Number));
         g[key] = { current: () => undefined };
         expect(await store.invoke('read')).toEqual(expect.any(Number));
@@ -535,7 +539,7 @@ export function scopeStoreContractSuite(
 
     it('an operation name that is not a fixed label is refused before the call, and not reported (#2245)', async () => {
       const reports: StoreCallReport[] = [];
-      const store = await host.getScopeStore(principal, tenant, scopeA, 'GRAPH', { onStoreCall: (r) => reports.push(r) });
+      const store = await withStoreProofs(host).getScopeStore(principal, tenant, scopeA, 'GRAPH', { onStoreCall: (r) => reports.push(r) });
       const count = await store.invoke('read');
       reports.length = 0;
       for (const name of ['incr:ement', 'incr ement', 'incr@ement', 'i'.repeat(65)]) {
@@ -550,7 +554,7 @@ export function scopeStoreContractSuite(
     });
 
     it('a reserved operation is refused through the stub', async () => {
-      const store = await host.getScopeStore(principal, tenant, scopeA, 'GRAPH');
+      const store = await withStoreProofs(host).getScopeStore(principal, tenant, scopeA, 'GRAPH');
       const before = await store.invoke('read');
       const refusal = await store.invoke('substrat.wipe').then(
         () => undefined,
@@ -572,7 +576,7 @@ export function scopeStoreContractSuite(
         return scope;
       };
       const erasedIn = async (scope: ScopeId, t = tenant) =>
-        (await host.getScopeStore(principal, t, scope, 'GRAPH')).invoke('erased');
+        (await withStoreProofs(host).getScopeStore(principal, t, scope, 'GRAPH')).invoke('erased');
 
       it('a scope with no store, on a host with stores, restores as it always did', async () => {
         const plain = scopeId.parse(ulid());
@@ -617,7 +621,7 @@ export function scopeStoreContractSuite(
 
       it('from a source this host does not know, restores and says the replay is incomplete', async () => {
         const target = await fresh();
-        const store = await host.getScopeStore(principal, tenant, target, 'GRAPH');
+        const store = await withStoreProofs(host).getScopeStore(principal, tenant, target, 'GRAPH');
         await store.invoke('increment', { by: 7 });
         const own = ulid();
         await host.admin.shredSubject(staff, tenant, target, own);

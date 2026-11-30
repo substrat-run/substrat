@@ -214,6 +214,7 @@ import type {
   EntityGrantShape,
   NotedTransition,
   VerticalTraceSampling,
+  StoreProof,
 } from '@substrat-run/contracts';
 import type { ConnectionUseOutcome } from './connector-calls.js';
 import type { ScopeDelegation } from './delegation-ceiling.js';
@@ -738,6 +739,26 @@ export interface OperationContext {
    * type that declares neither.
    */
   entityState(entity: EntityRef): EntityStateName | null;
+  /**
+   * Mint the proof a scope-store call needs (#2996, K-64). A module operation does not call its
+   * store inside its transaction: it checks the permission key the vertical declared for
+   * `operation` on `binding` (`definePermissions({ stores })`) and records a proof, and host code
+   * makes the call with it through `getScopeStore(...).invoke(operation, input, proof)`, between two
+   * transactions. A second operation records the result.
+   *
+   * - **Checks the declared key** as the caller, scope-wide; a denial throws `PermissionDenied`, and
+   *   a store operation with no declared key is refused `forbidden`, since nothing could prove it.
+   * - **Transactional.** The proof is a row in the scope's spine. A rollback takes it, so a proof
+   *   from an operation that failed redeems nothing.
+   * - **Narrow and short.** Good for one call of `operation` on `binding` in this scope, by this
+   *   principal's stub, within a minute; spent by that call whatever the store answers.
+   * - **A principal's operation only.** A consumer (whose checks allow unconditionally), a
+   *   capability session, a peer, a system actor and a read-only impersonation are refused.
+   *
+   * Return the proof in the operation's output so the host code that called it can make the call.
+   * The secret is withheld from the invocation's idempotency record, as every kernel secret is.
+   */
+  storeProof(binding: string, operation: string): Promise<StoreProof>;
   /**
    * One page of the TRASH of a declared entity (#119) — `ctx.page` over the trashed rows,
    * with the declared trash key checked on EACH row inside the kernel, so a handler cannot

@@ -133,6 +133,15 @@ export { introspectionReadsContractSuite, introspectionReadsOf, introspectionRea
 export { findingsContractSuite } from './findings-suite.js';
 export { directoryCrossingContractSuite, type DirectoryCrossingFixture } from './directory-crossing-suite.js';
 export { scopeStoreContractSuite } from './scope-store-suite.js';
+export { storeProofContractSuite } from './store-proof-suite.js';
+export {
+  SP_CALL,
+  SP_OTHER,
+  STORE_PROOF_HOST,
+  STORE_PROOF_TEST_KEYS,
+  storeProofMod,
+  withStoreProofs,
+} from './store-proof-module.js';
 // #2213: what a driver's own runner passes, and the trivial driver both suites run.
 export { scopeStoreRunnerContractSuite, type ScopeStoreRunnerFixture } from './scope-store-runner-suite.js';
 export { counterScopeStoreRunner } from './counter-runner.js';

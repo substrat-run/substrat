@@ -45,6 +45,7 @@ import {
   membershipExecutorContractSuite,
   findingsContractSuite,
   scopeStoreContractSuite,
+  storeProofContractSuite,
   findingsAtomicContractSuite,
   connectorTestFetch,
   permissionContractSuite,
@@ -882,6 +883,13 @@ scopeStoreContractSuite('adapter-cloudflare', async (scopeStores) => {
     checker: UNSAFE_allowAllChecker,
     scopeStores,
   });
+  return { host, cleanup: async () => host.close() };
+});
+
+// #2996 (K-64): the proof a store call needs, held by the same suite as the pure host. The
+// default checker, so a denied mint is a real denial. No clock (#956): the expiry is the pure host's.
+storeProofContractSuite('adapter-cloudflare', async (scopeStores) => {
+  const host = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE, scopeStores });
   return { host, cleanup: async () => host.close() };
 });
 

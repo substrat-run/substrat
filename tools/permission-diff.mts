@@ -133,6 +133,8 @@ interface Surface {
   OWNER_GRANTS?: string[];
   /** #2993: the declared scope types, absent when the vertical has the one implicit home type. */
   SCOPE_TYPES?: readonly ScopeTypeDeclaration[];
+  /** #2996: the key each scope-store operation is called under, absent when none is declared. */
+  STORES?: readonly { binding: string; operations: Readonly<Record<string, string>> }[];
 }
 /** What a vertical's declared entry (`substrat.permissions`) exports: a definePermissions() result. */
 interface PermissionsLike {
@@ -140,6 +142,7 @@ interface PermissionsLike {
   roles?: RoleLike[];
   entityGrants?: EntityGrantLike[];
   scopeTypes?: readonly ScopeTypeDeclaration[];
+  stores?: readonly { binding: string; operations: Readonly<Record<string, string>> }[];
 }
 interface VerticalModule {
   permissions?: PermissionsLike;
@@ -606,6 +609,30 @@ function render(rel: string, pkg: string, src: Surface, regenerate: string, entr
     section += 1;
   }
 
+  // §_. Store operations (#2996, K-64): the key an operation checks before it mints the proof a
+  // scope-store call needs. A store operation with no row here cannot be called, so widening what a
+  // store may be asked to do lands in this section. Rendered only when one is declared.
+  const storeRows = (src.STORES ?? [])
+    .flatMap((store) => Object.entries(store.operations).map(([operation, key]) => ({ binding: store.binding, operation, key })))
+    .sort((a, b) => a.binding.localeCompare(b.binding) || a.operation.localeCompare(b.operation));
+  if (storeRows.length) {
+    out.push(
+      `## ${section}. Store operations — which key a proof for each needs`,
+      ``,
+      `A module operation does not call its store inside its transaction. It checks the key below with`,
+      `\`ctx.storeProof\`, which records a proof good for one call of that operation, by that caller, for a`,
+      `minute; host code then makes the call with it. A store operation not listed cannot be called.`,
+      ``,
+      `| Binding | Store operation | Key |`,
+      `| --- | --- | --- |`,
+      // An operation name may hold a pipe (the grammar refuses only @, : and whitespace), which would
+      // split the row. Escaped for the table only; the declared name is unchanged.
+      ...storeRows.map((r) => `| ${code(r.binding)} | ${code(r.operation).replaceAll('|', '\\|')} | ${code(r.key)} |`),
+      ``,
+    );
+    section += 1;
+  }
+
   // §_. Delegations (#3161): the other apps of the tenant that may act for a PERSON here, with
   // which keys and over which exchange channels. Letting another app act for people lands in this
   // section, in the reviewed diff. Rendered only when one is declared, so no other artifact moves.
@@ -943,6 +970,7 @@ for (const { rel, dir, entry, pkg, ownerGrants } of verticals) {
     ENTITY_GRANTS: surface.entityGrants ?? [],
     OWNER_GRANTS: ownerGrants,
     ...(surface.scopeTypes ? { SCOPE_TYPES: surface.scopeTypes } : {}),
+    ...(surface.stores?.length ? { STORES: surface.stores } : {}),
   };
 
   // D-22 for exported events (#1705 PR 3): an export's payload is a contract with another

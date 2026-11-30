@@ -672,7 +672,7 @@ import {
 import { fenceAttachmentSweep, missingAttachmentStore, sweepOrphanAttachments, unsettledCopyRefusal, type OrphanSweepReport, type OrphanSweepRequest } from '@substrat-run/kernel';
 import { ConnectorRevokeUnsupported } from '@substrat-run/kernel';
 import { assertWireAuthFilter, wireAuthAccessTarget, COPY_RESTORE_FENCE_LAPSED, scopeScriptCopyOf, type CopyRestoreFence, type ScopeCopyMoveConfirmation, type ErasureEpochStamp, type SubjectErasureFence, type VerticalScopeStore, type DeploymentWireAuthFilter, type ScopeCopyBackfillResult, type ScopeCopyRole, type ScopeScriptCopyRow } from '@substrat-run/kernel';
-import { attributedView, isModuleErasureCounts, moduleErasurePlan, moduleRowsErased, callReservedStoreOperation, readStoreDump, writeStoreDump, callScopeStore, observeStoreCall, replayStoreErasures, type ReservedStoreResult, scopeStoreLifecycleOf, scopeStoreRunnersOf, type ScopeStoreHostOptions, type ScopeStoreLifecycle, type ScopeStoreRunner, type ScopeStoreStubOptions, type StoreErasureReplay, type StoreStub } from '@substrat-run/kernel';
+import { attributedView, isModuleErasureCounts, moduleErasurePlan, moduleRowsErased, callReservedStoreOperation, readStoreDump, writeStoreDump, callScopeStore, observeStoreCall, proofCheckedStoreInvoke, replayStoreErasures, type ReservedStoreResult, scopeStoreLifecycleOf, scopeStoreRunnersOf, type ScopeStoreHostOptions, type ScopeStoreLifecycle, type ScopeStoreRunner, type ScopeStoreStubOptions, type StoreErasureReplay, type StoreStub } from '@substrat-run/kernel';
 import { PLATFORM_BINDING_PREFIX, PLATFORM_STORE_CODE, parseTraceparent, scopeStoreBindingName, scopeStoreObjectName, STORE_CALL_URL, storeAnswerOf, StoreError, TRACEPARENT_HEADER, type ReservedStoreOperation, type StoreRequest } from '@substrat-run/contracts';
 import { currentTraceparent } from '@substrat-run/kernel/invocation-line';
 import type { PlatformRequestSettle, ShapeCursor } from '@substrat-run/kernel';
@@ -2130,6 +2130,8 @@ interface ScopeStubRpc {
   ): Promise<DoReply<UploadLinkInspection>>;
   /** #3139: who a download link reads `attachmentId` as — its minter, while it is live. */
   downloadLinkResolveReply(secret: string, attachmentId: string, tenantId: TenantId, scopeId: ScopeId): Promise<DoReply<PrincipalId>>;
+  /** #2996 (K-64): spend a store proof on one call; refused `forbidden` unless it is live and matches. */
+  storeProofRedeemReply(secret: string, binding: string, operation: string, principal: string): Promise<DoReply<null>>;
   attachmentListReply(
     entity: EntityRef,
     principal: PrincipalId,
@@ -6273,47 +6275,44 @@ export class CloudflareScopeHost implements ScopeHost {
   }
 
   async getScopeStore(
-    _principal: PrincipalId,
+    principal: PrincipalId,
     tenantId: TenantId,
     scopeId: ScopeId,
     binding: string,
     options?: ScopeStoreStubOptions,
   ): Promise<StoreStub> {
+    // #2996 (K-64): every path spends the proof on the scope's own queue before it sends the call,
+    // whatever the transport. The scope object is in this worker's own namespace on each of them.
+    const redeem = async (secret: string, operation: string): Promise<void> => {
+      unwrapReply(await this.scopeStub(scopeId).storeProofRedeemReply(secret, binding, operation, principal));
+    };
     if (this.scopeStoreTransport === 'platform') {
       return {
         tenantId,
         scopeId,
         subjectKind: 'principal',
-        invoke: (operation: string, input?: unknown, ...extra: unknown[]) =>
-          observeStoreCall(
-            binding,
-            operation,
-            () =>
-              callScopeStore(
-                {
-                  // The egress hop answers with the platform's own codes too (#2815).
-                  through: 'platform',
-                  send: async (request) => {
-                    // #3368: the request's trace, so the call joins it through egress and the router.
-                    const trace = currentTraceparent();
-                    const response = await this.fetchImpl(STORE_CALL_URL, {
-                      method: 'POST',
-                      headers: { 'content-type': 'application/json', ...(parseTraceparent(trace) ? { [TRACEPARENT_HEADER]: trace! } : {}) },
-                      body: JSON.stringify({ scopeId, binding, operation: request.operation, input: request.input }),
-                    });
-                    try {
-                      return await response.json();
-                    } catch {
-                      throw new StoreError({ code: PLATFORM_STORE_CODE.badEnvelope, status: 502 });
-                    }
-                  },
-                },
-                operation,
-                input,
-                ...extra,
-              ),
-            options?.onStoreCall,
-          ),
+        invoke: proofCheckedStoreInvoke({
+          binding,
+          redeem,
+          // The egress hop answers with the platform's own codes too (#2815).
+          throughPlatform: true,
+          send: async (request, proof) => {
+            // #3368: the request's trace, so the call joins it through egress and the router.
+            const trace = currentTraceparent();
+            const response = await this.fetchImpl(STORE_CALL_URL, {
+              method: 'POST',
+              headers: { 'content-type': 'application/json', ...(parseTraceparent(trace) ? { [TRACEPARENT_HEADER]: trace! } : {}) },
+              // The spent proof rides along, so the router can refuse a call that did not pass this door.
+              body: JSON.stringify({ scopeId, binding, operation: request.operation, input: request.input, proof }),
+            });
+            try {
+              return await response.json();
+            } catch {
+              throw new StoreError({ code: PLATFORM_STORE_CODE.badEnvelope, status: 502 });
+            }
+          },
+          onStoreCall: options?.onStoreCall,
+        }),
       };
     }
     // A missing binding is answered before any directory read. A CP-less host's
@@ -6331,19 +6330,12 @@ export class CloudflareScopeHost implements ScopeHost {
         tenantId,
         scopeId,
         subjectKind: 'principal',
-        invoke: (operation: string, input?: unknown, ...extra: unknown[]) =>
-          observeStoreCall(
-            binding,
-            operation,
-            () =>
-              callScopeStore(
-                (request) => runner.invoke({ tenantId, vertical, scopeId, binding }, request),
-                operation,
-                input,
-                ...extra,
-              ),
-            options?.onStoreCall,
-          ),
+        invoke: proofCheckedStoreInvoke({
+          binding,
+          redeem,
+          send: (request) => runner.invoke({ tenantId, vertical, scopeId, binding }, request),
+          onStoreCall: options?.onStoreCall,
+        }),
       };
     }
     const namespace = bound as ScopeStoreNamespace;
@@ -6353,15 +6345,10 @@ export class CloudflareScopeHost implements ScopeHost {
       tenantId,
       scopeId,
       subjectKind: 'principal',
-      invoke: (operation: string, input?: unknown, ...extra: unknown[]) =>
-        observeStoreCall(
-          binding,
-          operation,
-          () => callScopeStore(storeObjectSend(object), operation, input, ...extra),
-          options?.onStoreCall,
-        ),
+      invoke: proofCheckedStoreInvoke({ binding, redeem, send: storeObjectSend(object), onStoreCall: options?.onStoreCall }),
     };
   }
+
 
   /**
    * Which vertical names the store object. With a control plane, the scope row.

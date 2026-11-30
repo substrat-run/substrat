@@ -4,6 +4,7 @@ import { errorCodeOf, platformActorId, principalId, scopeId, scopeStoreObjectNam
 import { ulid, type ScopeStoreRunner } from '@substrat-run/kernel';
 import { CloudflareScopeHost } from './test-host.js';
 import { warmControlPlane } from './do-warmup.js';
+import { withStoreProofs } from '@substrat-run/contract-tests';
 
 describe('scope store door (cloudflare host, #2209)', () => {
   beforeAll(() => warmControlPlane(env.CONTROL_PLANE));
@@ -25,6 +26,17 @@ describe('scope store door (cloudflare host, #2209)', () => {
     await host.admin.activateScope(staff, t, b);
     return { host, t, a, b };
   };
+  /**
+   * #2996: a scope a host with a control plane provisioned, for a host under test that cannot mint
+   * a store proof itself (no control plane to grant with, or the platform hop). The proof is minted
+   * through `cp` and spent by the scope object both hosts reach.
+   */
+  const provisioned = async (local?: CloudflareScopeHost) => {
+    const { host: cp, t, a } = await world();
+    // A host with no control plane admits the scope once its tenant is recorded (#2035).
+    if (local) await local.restoreScopeLocal(a, [], { tenantId: t });
+    return { cp, t, s: a };
+  };
   /** A scope a host with no control plane admits: its tenant recorded, as a load naming it records it (#2035). */
   const recorded = async (host: CloudflareScopeHost) => {
     const t = tenantId.parse(ulid());
@@ -35,16 +47,16 @@ describe('scope store door (cloudflare host, #2209)', () => {
 
   it('reaches the bound object, and a second scope does not share it', async () => {
     const { host, t, a, b } = await world();
-    const first = await host.getScopeStore(principal, t, a, 'GRAPH');
+    const first = await withStoreProofs(host).getScopeStore(principal, t, a, 'GRAPH');
     expect(await first.invoke('increment', { by: 1 })).toBe(1);
     expect(await first.invoke('read')).toBe(1);
-    const second = await host.getScopeStore(principal, t, b, 'GRAPH');
+    const second = await withStoreProofs(host).getScopeStore(principal, t, b, 'GRAPH');
     expect(await second.invoke('read')).toBe(0);
   });
 
   it('refuses a reserved operation and leaves the counter where it was', async () => {
     const { host, t, a } = await world();
-    const store = await host.getScopeStore(principal, t, a, 'GRAPH');
+    const store = await withStoreProofs(host).getScopeStore(principal, t, a, 'GRAPH');
     await store.invoke('increment', { by: 4 });
     const refusal = await store.invoke('substrat.wipe').then(
       () => undefined,
@@ -56,7 +68,7 @@ describe('scope store door (cloudflare host, #2209)', () => {
 
   it('refuses a binding that was not injected', async () => {
     const { host, t, a } = await world();
-    const refusal = await host.getScopeStore(principal, t, a, 'OTHER').then(
+    const refusal = await withStoreProofs(host).getScopeStore(principal, t, a, 'OTHER').then(
       () => undefined,
       (err: unknown) => err,
     );
@@ -67,7 +79,7 @@ describe('scope store door (cloudflare host, #2209)', () => {
   it('refuses a scope the directory does not have, before any store call', async () => {
     const { host, t } = await world();
     const missing = scopeId.parse(ulid());
-    const refusal = await host.getScopeStore(principal, t, missing, 'GRAPH').then(
+    const refusal = await withStoreProofs(host).getScopeStore(principal, t, missing, 'GRAPH').then(
       () => undefined,
       (err: unknown) => err,
     );
@@ -76,7 +88,7 @@ describe('scope store door (cloudflare host, #2209)', () => {
 
   it('the store itself answers a reserved operation, which is how the stub refusal is visible', async () => {
     const { host, t, a } = await world();
-    await (await host.getScopeStore(principal, t, a, 'GRAPH')).invoke('increment', { by: 2 });
+    await (await withStoreProofs(host).getScopeStore(principal, t, a, 'GRAPH')).invoke('increment', { by: 2 });
     const name = scopeStoreObjectName(t, 'docs', a, 'GRAPH');
     const object = env.SUBSTRAT_STORE_GRAPH.get(env.SUBSTRAT_STORE_GRAPH.idFromName(name));
     const response = await object.fetch('https://scope-store/', {
@@ -94,20 +106,20 @@ describe('scope store door (cloudflare host, #2209)', () => {
   // no-store empty list is held on adapter-sqlite, where a host can be built without one.
   it('a host with no control plane sizes the object its door reached, under the vertical it was given', async () => {
     const host = new CloudflareScopeHost({ scope: env.SCOPE, scopeStores: { vertical: 'docs', runners: [], transport: 'binding' } });
-    const { t, s } = await recorded(host);
-    await (await host.getScopeStore(principal, t, s, 'GRAPH')).invoke('increment', { by: 3 });
+    const { cp, t, s } = await provisioned(host);
+    await (await withStoreProofs(host, { via: cp }).getScopeStore(principal, t, s, 'GRAPH')).invoke('increment', { by: 3 });
     // The test store answers its counter as its size, so 3 names this tenant, vertical and scope.
     expect(await host.scopeStoreSizesLocal(t, s)).toEqual([{ binding: 'GRAPH', bytes: 3 }]);
   });
 
   it('a host with no control plane refuses a size read on a scope its lifecycle holds, as the door does', async () => {
     const host = new CloudflareScopeHost({ scope: env.SCOPE, scopeStores: { vertical: 'docs', runners: [], transport: 'binding' } });
-    const { t, s } = await recorded(host);
-    await (await host.getScopeStore(principal, t, s, 'GRAPH')).invoke('increment');
+    const { cp, t, s } = await provisioned(host);
+    await (await withStoreProofs(host, { via: cp }).getScopeStore(principal, t, s, 'GRAPH')).invoke('increment');
     const at = '2026-10-01T00:00:00.000Z' as ScopeLifecycle['at'];
     await host.setLifecycleLocal(s, { scope: 'suspended', tenant: 'active', at, revision: { epoch: 0, scope: 1, tenant: 1 } });
     const refused = /scope not active \(status: suspended\)/;
-    await expect(host.getScopeStore(principal, t, s, 'GRAPH')).rejects.toThrow(refused);
+    await expect(withStoreProofs(host, { via: cp }).getScopeStore(principal, t, s, 'GRAPH')).rejects.toThrow(refused);
     await expect(host.scopeStoreSizesLocal(t, s)).rejects.toThrow(refused);
     // The twin: delivered active again, the read answers.
     await host.setLifecycleLocal(s, { scope: 'active', tenant: 'active', at, revision: { epoch: 0, scope: 2, tenant: 2 } });
@@ -116,8 +128,8 @@ describe('scope store door (cloudflare host, #2209)', () => {
 
   it('a reserved call whose answer is not JSON is a bad envelope, as at the door', async () => {
     const host = new CloudflareScopeHost({ scope: env.SCOPE, scopeStores: { vertical: 'docs', runners: [], transport: 'binding' } });
-    const { t, s } = await recorded(host);
-    await (await host.getScopeStore(principal, t, s, 'GRAPH')).invoke('break-envelope');
+    const { cp, t, s } = await provisioned(host);
+    await (await withStoreProofs(host, { via: cp }).getScopeStore(principal, t, s, 'GRAPH')).invoke('break-envelope');
     const refusal = await host.scopeStoreSizesLocal(t, s).then(
       () => undefined,
       (err: unknown) => err,
@@ -162,7 +174,8 @@ describe('scope store door (cloudflare host, #2209)', () => {
         return Response.json({ result: 9 });
       },
     });
-    const store = await host.getScopeStore(principal, tenantId.parse(ulid()), scopeId.parse(ulid()), 'GRAPH');
+    const { cp, t, s } = await provisioned();
+    const store = await withStoreProofs(host, { via: cp }).getScopeStore(principal, t, s, 'GRAPH');
     expect(await store.invoke('read')).toBe(9);
     expect(asked).toBe(STORE_CALL_URL);
     // #2815: the platform's own refusal keeps its reserved code on this hop.
@@ -180,7 +193,8 @@ describe('scope store door (cloudflare host, #2209)', () => {
         return Response.json({ result: 1 });
       },
     });
-    const store = await host.getScopeStore(principal, tenantId.parse(ulid()), scopeId.parse(ulid()), 'GRAPH');
+    const { cp, t, s } = await provisioned();
+    const store = await withStoreProofs(host, { via: cp }).getScopeStore(principal, t, s, 'GRAPH');
     const key = Symbol.for('substrat.store-call-sink');
     const g = globalThis as Record<symbol, unknown>;
     const previous = g[key];
@@ -234,7 +248,7 @@ describe('scope store door (cloudflare host, #2209)', () => {
 
   it('a host with no control plane and no binding refuses before asking the directory', async () => {
     const host = new CloudflareScopeHost({ scope: env.SCOPE, scopeStores: { transport: 'binding' } });
-    const refusal = await host.getScopeStore(principal, tenantId.parse(ulid()), scopeId.parse(ulid()), 'OTHER').then(
+    const refusal = await withStoreProofs(host).getScopeStore(principal, tenantId.parse(ulid()), scopeId.parse(ulid()), 'OTHER').then(
       () => undefined,
       (err: unknown) => err,
     );
@@ -250,15 +264,16 @@ describe('scope store door (cloudflare host, #2209)', () => {
         return Response.json({ result: 7 });
       },
     });
-    const store = await host.getScopeStore(principal, tenantId.parse(ulid()), scopeId.parse(ulid()), 'GRAPH');
+    const { cp, t, s } = await provisioned();
+    const store = await withStoreProofs(host, { via: cp }).getScopeStore(principal, t, s, 'GRAPH');
     expect(await store.invoke('read')).toBe(7);
     expect(asked).toBe(STORE_CALL_URL);
   });
 
   it('a bound store object exports a page, and an import stages it and commits it, over the binding (D-69)', async () => {
     const host = new CloudflareScopeHost({ scope: env.SCOPE, scopeStores: { vertical: 'docs', runners: [], transport: 'binding' } });
-    const { t, s } = await recorded(host);
-    const store = await host.getScopeStore(principal, t, s, 'GRAPH');
+    const { cp, t, s } = await provisioned(host);
+    const store = await withStoreProofs(host, { via: cp }).getScopeStore(principal, t, s, 'GRAPH');
     await store.invoke('increment', { by: 5 });
     const dump = await host.scopeStoreExportLocal(t, s);
     expect(dump).toEqual([
@@ -308,8 +323,8 @@ describe('scope store door (cloudflare host, #2209)', () => {
 
   it('a host with no control plane names the vertical it was given', async () => {
     const host = new CloudflareScopeHost({ scope: env.SCOPE, scopeStores: { vertical: 'docs', runners: [], transport: 'binding' } });
-    const { t, s: a } = await recorded(host);
-    const store = await host.getScopeStore(principal, t, a, 'GRAPH');
+    const { cp, t, s: a } = await provisioned(host);
+    const store = await withStoreProofs(host, { via: cp }).getScopeStore(principal, t, a, 'GRAPH');
     expect(await store.invoke('increment', { by: 1 })).toBe(1);
   });
 
@@ -357,7 +372,7 @@ describe('scope store door (cloudflare host, #2209)', () => {
       const at = '2026-10-01T00:00:00.000Z' as ScopeLifecycle['at'];
       await host.setLifecycleLocal(s, { scope: status, tenant: 'active', at, revision: { epoch: 0, scope: 1, tenant: 1 } });
       // The door is refused on it, so the scope's lifecycle is the one delivered.
-      await expect(host.getScopeStore(principal, t, s, 'GRAPH')).rejects.toThrow(`scope not active (status: ${status})`);
+      await expect(withStoreProofs(host).getScopeStore(principal, t, s, 'GRAPH')).rejects.toThrow(`scope not active (status: ${status})`);
       expect(await host.scopeStoreExportLocal(t, s)).toEqual([{ binding: 'GRAPH', driver: 'counter', tables: [] }]);
       await host.scopeStoreImportLocal(t, s, [{ binding: 'GRAPH', driver: 'counter', tables: [] }]);
       await host.deleteScopeLocal(s, t);
@@ -430,7 +445,7 @@ describe('scope store door (cloudflare host, #2209)', () => {
       scopeStores: { vertical: 'docs', runners: [{ binding: 'GRAPH', runner: runner('A', gate) }, { binding: 'OTHER', runner: runner('B') }] },
     });
     const { t, s } = await recorded(host);
-    const opening = host.getScopeStore(principal, t, s, 'GRAPH');
+    const opening = withStoreProofs(host).getScopeStore(principal, t, s, 'GRAPH');
     // The first start is in flight once A has been asked.
     while (log.length === 0) await new Promise((resolve) => setTimeout(resolve, 1));
     const closing = host.close();
@@ -467,8 +482,8 @@ describe('scope store door (cloudflare host, #2209)', () => {
         ],
       },
     });
-    const { t, s } = await recorded(host);
-    const open = () => host.getScopeStore(principal, t, s, 'GRAPH');
+    const { cp, t, s } = await provisioned(host);
+    const open = () => withStoreProofs(host, { via: cp }).getScopeStore(principal, t, s, 'GRAPH');
     await expect(open()).rejects.toThrow(/B start broke/);
     expect(await (await open()).invoke('read')).toBe(7);
     await open();
@@ -479,7 +494,7 @@ describe('scope store door (cloudflare host, #2209)', () => {
 
   it('a direct binding with no vertical answers unavailable, not a raw error', async () => {
     const host = new CloudflareScopeHost({ scope: env.SCOPE, scopeStores: { transport: 'binding' } });
-    const refusal = await host.getScopeStore(principal, tenantId.parse(ulid()), scopeId.parse(ulid()), 'GRAPH').then(
+    const refusal = await withStoreProofs(host).getScopeStore(principal, tenantId.parse(ulid()), scopeId.parse(ulid()), 'GRAPH').then(
       () => undefined,
       (err: unknown) => err,
     );
@@ -489,7 +504,7 @@ describe('scope store door (cloudflare host, #2209)', () => {
 
   it('a body that is not the envelope is a store error, and a 5xx body is not forwarded', async () => {
     const { host, t, a } = await world();
-    const store = await host.getScopeStore(principal, t, a, 'GRAPH');
+    const store = await withStoreProofs(host).getScopeStore(principal, t, a, 'GRAPH');
     const plain = await store.invoke('plain').then(
       () => undefined,
       (err: unknown) => err,
@@ -506,7 +521,7 @@ describe('scope store door (cloudflare host, #2209)', () => {
 
   it('a result on a non-2xx is a bad envelope, as on the platform hop (#2810)', async () => {
     const { host, t, a } = await world();
-    const store = await host.getScopeStore(principal, t, a, 'GRAPH');
+    const store = await withStoreProofs(host).getScopeStore(principal, t, a, 'GRAPH');
     const refusal = await store.invoke('result-on-500').then(
       () => undefined,
       (err: unknown) => err,

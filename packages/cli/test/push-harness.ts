@@ -50,7 +50,8 @@ export function vertical(
   modules: ModuleSpec[],
   stores: { binding: string; class: string }[] = STORES,
   /** `needs`: further `runtimeNeeds` fields, beside `entry` and `stores`. */
-  opts: { kernel?: boolean; adapterSqlite?: boolean; needs?: Record<string, unknown>; connectors?: unknown[] } = {},
+  /** `storeKeys`: the surface's `stores` (#2996), the key each scope-store operation is called under. */
+  opts: { kernel?: boolean; adapterSqlite?: boolean; needs?: Record<string, unknown>; connectors?: unknown[]; storeKeys?: unknown[] } = {},
 ): string {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'substrat-cli-migrations-')));
   writeFileSync(
@@ -89,7 +90,8 @@ export function vertical(
     mkdirSync(join(dir, 'node_modules', '@substrat-run'), { recursive: true });
     symlinkSync(workspaceAdapterSqlite, join(dir, 'node_modules', '@substrat-run', 'adapter-sqlite'), 'junction');
   }
-  writeFileSync(join(dir, 'perms.mjs'), `export const permissions = ${JSON.stringify({ modules: entries, roles: [] })};\n`);
+  const surface = { modules: entries, roles: [], ...(opts.storeKeys ? { stores: opts.storeKeys } : {}) };
+  writeFileSync(join(dir, 'perms.mjs'), `export const permissions = ${JSON.stringify(surface)};\n`);
   if (opts.connectors) {
     writeFileSync(join(dir, 'connectors.mjs'), `export const connectors = { declarations: () => (${JSON.stringify(opts.connectors)}) };\n`);
   }

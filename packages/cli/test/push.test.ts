@@ -1062,10 +1062,16 @@ export const permissions = {
     expect(r.stderr).toMatch(/connectors\.mjs exports no `connectors` with a `declarations\(\)`/);
   });
 
+  // #2996: the store has a keyed operation, so the refusal under test is the driver's, not the keys'.
+  const KEYED_SURFACE = SURFACE.replace(
+    '  roles:',
+    "  stores: [{ binding: 'GRAPH', operations: { read: 'workorder:read' } }],\n  roles:",
+  );
+
   // `graph` is registered (D-67) and serves no vertical yet, so a push of this one is refused.
   it.runIf(built)('refuses a scope store whose driver does not serve the vertical, as a push does (#2812)', () => {
     const r = runCheck(
-      verticalWith(SURFACE, {
+      verticalWith(KEYED_SURFACE, {
         substrat: {
           permissions: 'perms.mjs',
           runtimeNeeds: { entry: 'src/worker.ts', scopeStores: [{ binding: 'GRAPH', driver: 'graph' }] },
@@ -1079,7 +1085,7 @@ export const permissions = {
 
   // The registry a fork or a local test brings (#2813): `--check` judges by the file, not the built-in list.
   it.runIf(built)('judges a scope store by the registry --store-drivers names', () => {
-    const dir = verticalWith(SURFACE, {
+    const dir = verticalWith(KEYED_SURFACE, {
       substrat: {
         permissions: 'perms.mjs',
         runtimeNeeds: { entry: 'src/worker.ts', scopeStores: [{ binding: 'GRAPH', driver: 'graph' }] },

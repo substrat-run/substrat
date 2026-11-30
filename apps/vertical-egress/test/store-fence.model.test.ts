@@ -24,7 +24,8 @@ const SCOPE = '01J00000000000000000000S01';
 const SCRIPT = scopeStoreScriptName('docs', 'counter');
 const NAME = scopeStoreObjectName(TENANT, 'docs', SCOPE, 'GRAPH');
 const callerIdentity = { vertical: 'docs', tenantId: TENANT, scopeId: SCOPE, stores: [{ binding: 'GRAPH', driver: 'counter' }] };
-const callOf = (operation: string) => ({ scopeId: SCOPE, binding: 'GRAPH', operation });
+// #2996: a proof of the minted shape, which the host's door has already spent.
+const callOf = (operation: string) => ({ scopeId: SCOPE, binding: 'GRAPH', operation, proof: 'sbsp_' + 'A'.repeat(43) });
 const target = { vertical: 'docs', driver: 'counter', tenantId: TENANT, scopeId: SCOPE, binding: 'GRAPH' };
 
 /** Holds whoever awaits `pause` until the test or the schedule lets them go. */
