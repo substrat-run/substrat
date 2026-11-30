@@ -5,26 +5,29 @@ Evidence for [#3466](https://github.com/substrat-run/substrat/issues/3466), the 
 loaded isolate"*). Only the findings are kept here. The experiment code is not: it ran from commit
 `4121db2f8` on the branch `ao/substrat-258/scope-facet-kernel` (the commit before the one that added this
 file, so it stays reachable from this PR's history without being merged as code). **What was run** below
-says what it did.
+says what it did. The deployed half ran from commit `dae185554` (`ao/arkitektur-oversikt/facet-spike-deployed`),
+the same code with one change to the concurrency check, below.
 
-**Only the local half has run.** No Cloudflare account was used. The deployed half (a dispatch namespace of
-the spike's own on a test account, three runs, then the account's usage) is written and dry-run checked,
-and waits for a test-account credential. Every answer that only the edge can give says **not shown**
-below.
+**Both halves have run.** The local half on 2026-11-29. The deployed half on 2026-11-30, between 12:37 and
+12:46 (Europe/Madrid), on the **production** Cloudflare account, by the owner's explicit exception to the
+runbook's "test account only": no test account with Workers for Platforms and Workers Paid exists. It used a
+dispatch namespace of its own, `substrat-spike-scope-facet-kernel`, bound nothing the platform owns, and was
+deleted after the runs; the namespace list was read afterwards and no longer names it. One question, the bill,
+cannot be answered cleanly on that account (below).
 
 ## The answers
 
 | Question (#3466) | Verdict | Figure |
 | --- | --- | --- |
-| The JavaScript kernel plus an app's modules run as a facet, unchanged | **Holds** (local) | The adapter's `defineScopeDO(MODULES)` over demos/todo, driven by the platform's own `CloudflareScopeHost` through a namespace shim, provisions, invokes and keeps its rows. 10 of 12 checks passed in all six runs; the two others are the concurrency question below |
-| Cold start, first call on a fresh (release, tenant, app) id | **Measured locally, not shown on the edge** | Provision (load + construct + migrate + seat): 215, 255, 392 ms; minified bundle 204, 187, 256 ms |
-| Cold start of an existing scope under a new release id (a rollout, or an isolate the runtime dropped) | **Measured locally, not shown on the edge** | First operation: 208, 212, 724 ms; minified 213, 150, 196 ms. Rows kept (21 before, 21 after) in every run |
-| Warm call | **Measured locally, not shown on the edge** | `todo/create-list` median 1 ms (0–18), `todo/my-lists` median 3 ms (2–8), 20 each, every run |
-| Memory | **Not shown in the isolate; a local estimate only** | `process.memoryUsage()` reads all zeros inside the facet. workerd's resident memory grew 65.6, 54.5, 35.9 MB per newly loaded id (minified 37.2, 28.5, 27.8 MB). The control, ten more objects on an id already loaded, moved −13.1 to +5.5 MB per object, so the per-id figure is good to a few MB, no better |
-| Two objects with one loader id share an isolate | **Holds locally (6 of 6 objects in one isolate, every run). Not shown on the edge** | D-70 saw two objects with one id reach two isolates in all six deployed runs. The edge is what decides this |
-| Another tenant's scope never shares an isolate with the first | **Holds** (local) | A different id per tenant: a different isolate in every run. This is by construction of the id, so it holds wherever the id separates (D-70 showed it does, within one object, on the edge) |
-| Cloudflare bills per loader id or per isolate | **Not shown by measurement. The documentation answers it** | The pricing page counts "each unique Dynamic Worker created in a day", identified by "its Worker ID and code". Isolates are not mentioned. Same id and code invoked many times is one. A bill on the test account, compared with each run's ids and isolates, is what would confirm it |
-| Facet and parent run concurrently | **Not shown** | Locally the supervisor's own ping finished only when its facet's 300 ms spin did. So did the control, a ping to a *different* object, so local workerd runs everything on one thread and cannot answer. The docs say nothing either way |
+| The JavaScript kernel plus an app's modules run as a facet, unchanged | **Holds**, locally and on the edge | The adapter's `defineScopeDO(MODULES)` over demos/todo, driven by the platform's own `CloudflareScopeHost` through a namespace shim, provisions, invokes and keeps its rows. 10 of 12 checks passed in all six runs; the two others are the concurrency question below |
+| Cold start, first call on a fresh (release, tenant, app) id | **Measured on the edge** | Provision (load + construct + migrate + seat), timed in the supervisor: **505, 482, 499 ms**, three runs. Locally 215, 255, 392 ms |
+| Cold start of an existing scope under a new release id (a rollout, or an isolate the runtime dropped) | **Measured on the edge** | First operation: **407, 343, 294 ms**. Rows kept (21 before, 21 after) in every run. Locally 208, 212, 724 ms |
+| Warm call | **Measured on the edge** | `todo/create-list` median **35, 35, 34 ms** (33–41), `todo/my-lists` median **0 ms**, 20 each. Locally 1 ms and 3 ms. A write's time on the edge is the durable commit, which a read does not wait for; that is an interpretation, not measured |
+| Memory | **Not shown in the isolate or on the edge; a local estimate only** | `process.memoryUsage()` reads all zeros inside the facet. workerd's resident memory grew 65.6, 54.5, 35.9 MB per newly loaded id (minified 37.2, 28.5, 27.8 MB). The control, ten more objects on an id already loaded, moved −13.1 to +5.5 MB per object, so the per-id figure is good to a few MB, no better |
+| Two objects with one loader id share an isolate | **Almost never on the edge.** Locally always | 12 objects of one tenant under one id reached **11, 11 and 12 isolates**. Each object's first call loaded an isolate of its own: 290–588 ms. D-70 saw the same. So an isolate is per object in practice, and the id is only the floor of the separation |
+| Another tenant's scope never shares an isolate with the first | **Holds**, locally and on the edge | A different id per tenant: a different isolate in every run. This is by construction of the id, so it holds wherever the id separates (D-70 showed it does, within one object, on the edge) |
+| Cloudflare bills per loader id or per isolate | **Not shown by measurement, and not answerable on the account used.** The documentation answers it | The pricing page counts "each unique Dynamic Worker created in a day", identified by "its Worker ID and code". Isolates are not mentioned. Same id and code invoked many times is one. A bill on the test account, compared with each run's ids and isolates, is what would confirm it |
+| Facet and parent run concurrently | **No, on the edge.** The supervisor handles nothing while its facet computes | In two deployed runs the facet's spin settled **before** the supervisor's own ping and before the ping to another object, though both were sent at the same moment. The spin took 0 ms of clock time: the clock did not move, so no I/O event was handled in between. That is what a call on the supervisor's own thread looks like. Locally the same order, which there says nothing (one thread for everything) |
 
 Six runs of the sequence: three counted local runs, each of the unminified bundle and then the minified
 one, about five minutes apart, on 2026-11-29 between 00:06 and 00:16 (Europe/Madrid). The laptop was shared
@@ -107,20 +110,38 @@ rule), a dispatcher, `probe.mjs` (12 objects on one id, so isolates would far ou
 D-70 saw), and a runbook. It pins the account on every command, uses a namespace of its own,
 `substrat-spike-scope-facet-kernel`, puts every route behind a random token, and ends by deleting the script,
 the dispatcher and the namespace and listing namespaces to confirm. `wrangler deploy --dry-run` accepted it
-(the Worker Loader binding and the Text module both listed). It was not uploaded.
+(the Worker Loader binding and the Text module both listed). It was uploaded on 2026-11-30, as **The deployed
+half** says, and every step of the runbook's clean-up ran.
+
+## The deployed half
+
+Three runs of `probe.mjs` against a dispatcher in front of the namespace, about three to five minutes apart,
+each with a fresh release id. The figures are in the table above. Beside them:
+
+- **The env and the network hold on the edge.** The facet's env held only `SUBSTRAT_VERSION_ID`, and `fetch()`
+  threw *"not permitted to access the internet"* in all three runs.
+- **The concurrency check had to change.** As written for the local half it timed the spin with `Date.now()`,
+  which on the edge does not advance during pure computation, so run 1 read the spin as 0 ms and the check
+  could not compare. The check in `dae185554` records the **order** in which the spin and the two pings
+  settle instead. Run 2 asked for a spin ten times longer and the call answered 500, most likely a CPU limit;
+  that is not verified. Run 3, with a spin of 100 million iterations, settled in the order spin, then the
+  other object's ping, then the supervisor's own. Run 1's timings show the same order.
+- **Isolates are per object.** With an isolate per object rather than per id, both the memory and the cold
+  start are paid per scope, not per tenant: a scope that wakes on a new release, or after the runtime dropped
+  its isolate, pays about 0.3 to 0.6 s on its first call.
+
+What it means for the target: a second facet in a scope's object (D-84, "not decided here") would hold that
+scope while it computes. D-84's starting point, an object of its own for a plugin, stands on a measurement now.
 
 ## Not shown, and what showing it needs
 
-All four need the deployed half on a **test** account: one with Workers for Platforms that is not the account
-hosting production.
-
-- Cold start, warm call and memory **on the edge**, and any `exceededMemory` / `exceededCpu` outcome.
-- Whether objects with one (release, tenant, app) id **ever share an isolate on the edge**. D-70 saw none share,
-  across six runs.
-- Whether the **bill** counts ids, as the pricing page says, or isolates. The day's Dynamic Worker count
-  can be compared with the runs' `loaderIdsThisRun` (3 per run) and `distinctIsolatesObserved`. Usage shows some
-  hours after a run, so it is read the next day.
-- Whether a **facet and its supervisor run concurrently** on the edge.
+- **Memory on the edge**, and any `exceededMemory` / `exceededCpu` outcome. The facet reads zeros, and
+  Cloudflare's invocation analytics listed none of the spike's scripts in the hour after the runs, with the
+  scripts deleted by then. Reading it needs the analytics for scripts kept alive for a day, or Workers Logs.
+- **What run 2's 500 was.** A CPU limit is the likely reading.
+- Whether the **bill** counts ids or isolates. On the production account the day's Dynamic Worker count also
+  holds the platform's own use, so it cannot be compared with the runs (`loaderIdsThisRun` 3 per run,
+  `distinctIsolatesObserved` 13 and 14). A test account is still what this needs.
 
 Outside this spike, and the subject of #3466's other questions: an alarm committed with an outbox row, alarms and
 WebSocket hibernation through the supervisor, and a script isolate running only platform code.
