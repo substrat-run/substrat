@@ -540,3 +540,18 @@ export { builderSandboxObjectsService, type BuilderSandboxObjectsService } from 
 // #3379: the platform's half of a vertical-defined connector, for a local run.
 export { devConnectorPlatform, DEV_CONNECTOR_DEPLOYMENT } from './dev-connectors.js';
 export type { DevConnectorNode, DevConnectorPlatform, DevConnectorPlatformOptions, DevConnectorSweep } from './dev-connectors.js';
+
+// #3377: one connection's worth of a host, for a first-party connector (Scrive, Planima).
+export {
+  connectionStateOf,
+  deliveryConnectionOf,
+  firstPartyConnectionDoor,
+  openFirstPartyConnection,
+  recordedConnectionFetch,
+  registerFirstPartyConnector,
+  type DeliveryConnection,
+  type FirstPartyConnection,
+  type FirstPartyConnectionAt,
+  type FirstPartyConnectionIo,
+  type FirstPartyConnectorRegistration,
+} from './first-party-connections.js';
