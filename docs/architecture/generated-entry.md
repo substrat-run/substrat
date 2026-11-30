@@ -57,8 +57,8 @@ platform's version. The generated entry is the vertical's, at the version it pin
 - `out`: the file written. It must end in `.generated.ts` and be the entry `substrat push` deploys:
   the declared `runtimeNeeds.entry`, or, for a vertical that keeps an authored `wrangler.jsonc` and
   declares no `runtimeNeeds` (meridian), that file's `main`. The gates that judge a deployed entry
-  (R10, `lint:invocation-log`, `lint:schedule-sweeper`) resolve it the same way, with
-  `deployedEntryOf` from `@substrat-run/boundary-lint`.
+  (R10, `lint:invocation-log`, `lint:schedule-sweeper`), `lint:entry` and `substrat entry` resolve
+  it the same way, with `deployedEntryOf` from `@substrat-run/boundary-lint`.
 - `model` and `operations`: where the declared operations are, as `substrat.client` names them.
   Both take lists. The routes are `mountOperations` over these, the derivation `routes.ts` uses.
 - `ownerRole`: the role the owner seat takes. It must be one of the provision module's `ROLES`.
