@@ -608,13 +608,14 @@ What the page holds, and why:
 | Bound to its tenant and scope | The request is looked up only in the scope the path names, and the directory read is keyed on the tenant too. A URL naming another scope or tenant finds nothing, and spends nothing. |
 | Single-use | Redeeming settles the intent `done` with a compare-and-set on `pending` and a random nonce in `result`, then reads the row back. Only the visit whose nonce the row holds is redirected, so of two racing visits exactly one starts the round. A refresh or a replay finds no pending request. The signed state is never written to the row. |
 | Short-lived | `ttlSeconds`, at most 900, counts from the operation that wrote the request, and the state's `exp` is that same instant: redeeming late buys no time. Once the state is minted it is the relay's in-session state, with the relay's properties (a replay re-consents the same company, the consent code is single-use at the provider). |
-| No open redirect | The page sends a browser to two places only: the consent origin (a deployment var) at the provider's start path, and the request's `returnUrl` after the hostname map vouched for it. A refusal returns there with `?error=connect_unknown|connect_expired|connect_refused|connect_unavailable` only when that check passed; otherwise the page renders fixed copy that echoes nothing. Answers are `no-store` and `no-referrer`. |
-| Nothing spent on a platform fault | When the deployment cannot run a round (no consent origin or key, the scope's deployment unreachable), the request stays pending and redeemable. Every other refusal spends it. |
+| No open redirect | The page sends a browser to two places only: the consent origin (a deployment var) at the provider's start path, and the request's `returnUrl` after the hostname map vouched for it. A refusal returns there with `?error=` (`connect_unknown`, `connect_expired`, `connect_refused`, `connect_unavailable` or `connect_interrupted`) only when that check passed; otherwise the page renders fixed copy that echoes nothing. Answers are `no-store` and `no-referrer`. |
+| Nothing spent on a platform fault | When the deployment cannot run a round (no consent origin or key, the scope's deployment unreachable), the request stays pending and redeemable (`connect_unavailable`). A failure from the settle on may come after the request was spent, so it is answered `connect_interrupted`, which sends the person back to press Connect again. Every other refusal spends it. |
 
 The drain never redeems a request: its `connect-provider` handler leaves a fresh one pending
 (`deferred`, no attempt counted) however often the scope is drained, and settles one past its expiry
 `failed` as `expected`, which frees its pending-intent slot without an ops-failure row. A request
-holds one of the scope's 32 slots for at most its `ttlSeconds`.
+holds one of the scope's 32 slots until it is redeemed, or until the first platform drain after its
+`ttlSeconds` elapses.
 
 The relay stays accepted until K-58 step 7, so a version built with `requestConnectUrl` keeps working
 until then; `requestConnectUrl` is deprecated and goes in vertical-host's next major. The mailed link

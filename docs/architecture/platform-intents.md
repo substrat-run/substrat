@@ -306,7 +306,7 @@ the platform's page for the request (connections.md §3.5.3, *Asked for by writi
 drain, reads the row out of the scope and spends it. So the kind's drain handler never runs the
 request: it answers `deferred` while the request is fresh, and settles it `failed` once it has expired,
 with `expected` set on the outcome so the give-up files no ops-failure row. An abandoned request holds
-its pending slot for at most 15 minutes.
+its pending slot until the first drain after it expires.
 
 ### 4. The router kick
 

@@ -219,6 +219,14 @@ export async function redeemConnectRequest(
   // two visits racing past the read above exactly one write lands, and only the visit whose nonce
   // the row holds goes on. The state is never written to the row: it is a capability.
   const nonce = deps.nonce?.() ?? crypto.randomUUID();
+  // From the settle on, a failure may come after the request was spent, so it is never answered as
+  // "nothing was spent": the person goes back and presses Connect again, which writes a new one.
+  const interrupted: ConnectRequestAnswer = {
+    started: false,
+    refusal: 'connect_interrupted',
+    status: 503,
+    location: returnTo ? returnWith(returnTo, 'connect_interrupted', payload.subjectRef) : null,
+  };
   try {
     await client.settlePlatformRequest(tenantId, scopeId, request.id, {
       status: 'done',
@@ -229,7 +237,7 @@ export async function redeemConnectRequest(
     const spentBy = mine && !isUndecodablePlatformRequest(mine) ? (mine.result as { redemption?: unknown } | null)?.redemption : undefined;
     if (spentBy !== nonce) return unknown;
   } catch {
-    return unavailable;
+    return interrupted;
   }
   return { started: true, location: round.url };
 }

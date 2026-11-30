@@ -215,6 +215,26 @@ describe('a consent round asked for by writing (#3374)', () => {
     expect((await intent(id)).status).toBe('failed');
   });
 
+  it('never tells a person nothing was spent once the request may have been', async () => {
+    const id = await ask({ provider: 'fortnox', subjectRef: 'client-9', returnUrl: RETURN });
+    // The settle lands, then the deployment stops answering before the read-back.
+    const lost: ConnectRequestClient = {
+      listPlatformRequests: (...a) => client.listPlatformRequests(...a),
+      listPlatformRequestHistory: async () => {
+        throw new Error('the deployment stopped answering');
+      },
+      settlePlatformRequest: (...a) => client.settlePlatformRequest(...a),
+    };
+    const answer = await redeemConnectRequest(deps({}, lost), { tenantId: t1, scopeId: s1, requestId: id });
+    expect(answer).toEqual({
+      started: false,
+      refusal: 'connect_interrupted',
+      status: 503,
+      location: `${RETURN}?error=connect_interrupted&subjectRef=client-9`,
+    });
+    expect((await intent(id)).status).toBe('done');
+  });
+
   it('spends nothing when this deployment cannot run a round', async () => {
     const id = await ask({ provider: 'fortnox' });
     const answer = await redeemConnectRequest(

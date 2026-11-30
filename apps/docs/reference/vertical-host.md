@@ -469,9 +469,9 @@ What the platform decides, not the vertical:
 
 When the round settles, the browser returns to `returnUrl` with the outcome, as before, and with
 `subjectRef` echoed. A refusal at the page returns there with `?error=connect_unknown`,
-`connect_expired`, `connect_refused` or `connect_unavailable` (nothing was spent; try again). A
-request nobody followed expires, and the platform settles it, which frees its slot in the scope's
-pending requests.
+`connect_expired`, `connect_refused`, `connect_unavailable` (nothing was spent; try again) or
+`connect_interrupted` (the round may have been spent; press Connect again). A request nobody followed
+expires, and the platform's next drain settles it, which frees its slot in the scope's pending requests.
 
 `owner: 'scope'` asks for the scope's own connection (Fortnox, for a store that keeps its own
 books), held to the same conditions as before: the provider's connector opens a scope's own

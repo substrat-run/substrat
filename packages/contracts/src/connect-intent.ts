@@ -86,6 +86,14 @@ export function connectRequestUrl(
  *   person acting as themselves, a return URL this scope does not answer on.
  * - `connect_unavailable`: this deployment cannot run a round now (not configured, or the scope's
  *   deployment could not be reached). Nothing was spent; try again.
+ * - `connect_interrupted`: the round was being started when the scope's deployment stopped
+ *   answering, so the request may already be spent. Press Connect again for a new one.
  */
-export const connectRequestRefusal = z.enum(['connect_unknown', 'connect_expired', 'connect_refused', 'connect_unavailable']);
+export const connectRequestRefusal = z.enum([
+  'connect_unknown',
+  'connect_expired',
+  'connect_refused',
+  'connect_unavailable',
+  'connect_interrupted',
+]);
 export type ConnectRequestRefusal = z.infer<typeof connectRequestRefusal>;

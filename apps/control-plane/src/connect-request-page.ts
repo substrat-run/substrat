@@ -27,6 +27,10 @@ const COPY: Record<ConnectRequestRefusal, { title: string; body: string }> = {
     title: 'Connecting is not available right now',
     body: 'Nothing was changed. Try again in a moment.',
   },
+  connect_interrupted: {
+    title: 'The connection could not be started',
+    body: 'Something went wrong while starting it. Go back to the app and press Connect again.',
+  },
 };
 
 const HEADERS = { 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' } as const;

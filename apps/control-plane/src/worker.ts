@@ -4668,7 +4668,9 @@ export default {
         {
           host,
           actor: CONNECTION_RELAY_ACTOR,
-          clientFor: (rec) => resolveVerticalForScopeFor(c.env)(rec),
+          // The API's one ladder (serving script, bound version, slug), which also reaches a
+          // deployment served through a `VERTICAL_*` binding rather than the dispatch namespace.
+          clientFor: async (rec) => (await scopeDeployment(scopeDeploymentLadderFor(c.env), CONNECTION_RELAY_ACTOR, rec))?.client,
           options: {
             ...(c.env.PLATFORM_CONNECT_URL ? { connectOrigin: c.env.PLATFORM_CONNECT_URL } : {}),
             connectState: connectStateKeysOf(c.env),
