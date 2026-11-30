@@ -252,6 +252,7 @@ import type { EntityVersion } from './entity-version.js';
 import type { UndrainedEvents } from './outbox-event.js';
 import type { PruneDrainedEventsInput } from './outbox-prune.js';
 import type { AccessSummaryResult } from './access-summary.js';
+import type { SupersedeMajor } from './release-within-major.js';
 import type {
   DirectoryLakeBackfillPage,
   DirectoryLakeCaptureResult,
@@ -2541,6 +2542,12 @@ export interface HostAdmin {
    * version promised and the incoming one drops or re-versions, which a running consumer imports
    * (`exportBreaksOf`). The refusal counts what breaks and names no tenant, since this layer does
    * not know who is asking. `promotionImpact` is the listing, for a caller that may see it.
+   *
+   * **K-65 (#3539): a listed app's prod promote is judged by `releaseWithinMajorRefusal`.**
+   * `servesMajors` says the caller serves a new major from a script of its own, beside the old one
+   * (the control-plane API's in-place serve). A new major of a listed app is refused without it,
+   * and for an incoming version with no archive script (`deploymentRef` null), which no serve can
+   * put on a script of its own.
    */
   promoteVersion(
     actor: PlatformActorId,
@@ -2548,7 +2555,7 @@ export interface HostAdmin {
     channel: ChannelName,
     versionId: string,
     acknowledge?: PromotionAcknowledgement,
-    options?: { unlistedOnly?: boolean },
+    options?: { unlistedOnly?: boolean; servesMajors?: boolean },
   ): Promise<void>;
   /**
    * Which installed consumers promoting `versionId` to `channel` would break (#1705 PR 3): the
@@ -2712,12 +2719,20 @@ export interface HostAdmin {
    * gone. Its ref and version are not compared: a serve recorded meanwhile that moved only those
    * left the upload's migration right, and the record lands over it as it did before. Either
    * refusal is `precondition_failed` (`servingRaceRefusal`) and writes nothing.
+   *
+   * `supersede` (K-65, #3539 part 2) records the first serve of a NEW major, on a script of its
+   * own: in the same write, the serving state the row holds moves to `earlierMajors` as major
+   * `supersede.major`, served until `supersede.endsAt`, and `state` becomes the current major. It
+   * needs `expected` to be that state, non-null, on another ref; anything else is refused
+   * (`precondition_failed`) and writes nothing. No install moves: every scope on the earlier
+   * script stays there and runs what it ran, so the #2178 strand gate has nobody to judge.
    */
   setVerticalServing(
     actor: PlatformActorId,
     verticalSlug: string,
     state: VerticalServingState,
     expected?: VerticalServingState | null,
+    opts?: { supersede?: SupersedeMajor },
   ): Promise<void>;
   /**
    * The pushed DeployManifest (JSON) of one version — what a serve rebuilds upload

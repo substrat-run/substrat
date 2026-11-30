@@ -3,6 +3,7 @@ import {
   peerVerticalSpellings,
   resolvePeerInstanceFrom,
   samePeerVertical,
+  SCRIPT_SERVING_VERSION_SQL,
   type PeerTenant,
 } from '@substrat-run/kernel';
 import type { ScopeId, ScopeStatus, TenantId } from '@substrat-run/contracts';
@@ -115,7 +116,8 @@ export function readPeerCallTarget(
          FROM scopes s
          LEFT JOIN vertical_versions vv ON vv.id = s.vertical_version_id
          LEFT JOIN verticals vr ON vr.slug = s.vertical
-         LEFT JOIN vertical_versions sv ON sv.id = vr.serving_version_id
+         -- K-65 (#3539 part 2): the version the scope's script runs, an earlier major's included.
+         LEFT JOIN vertical_versions sv ON sv.id = ${SCRIPT_SERVING_VERSION_SQL}
         WHERE s.tenant_id = ? AND s.vertical IN (SELECT value FROM json_each(?))`,
       tenantId,
       JSON.stringify(peerVerticalSpellings(vertical, tenant.slug)),

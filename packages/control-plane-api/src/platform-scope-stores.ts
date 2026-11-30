@@ -128,7 +128,12 @@ export async function runningVersionOf(
     throw new ControlPlaneError(503, `the serving pointer of '${scope.vertical}' could not be read`);
   }
   const servingPointer = pointer ? { ref: pointer.ref, versionId: pointer.versionId } : null;
-  return { versionId: servingPointer?.ref === scope.servingRef ? servingPointer.versionId : null, servingPointer };
+  // K-65 (#3539 part 2): a scope on an earlier major's script runs that major's version.
+  const earlier = pointer?.earlier?.find((m) => m.ref === scope.servingRef);
+  return {
+    versionId: servingPointer?.ref === scope.servingRef ? servingPointer.versionId : (earlier?.versionId ?? null),
+    servingPointer,
+  };
 }
 
 /**

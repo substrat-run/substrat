@@ -129,9 +129,12 @@ Who has to *vouch* for a version depends on who will be exposed to it (decision 
   rollback to an older version is compared the same way, so taking back what a release added is
   refused within its major. Two promotes are not compared: the first, and one over a version that
   recorded none of the three files. A breaking change belongs in a new major (`2.0.0` over
-  `1.4.2`), and a listed vertical's new major is refused for now, whatever it changes: until
-  majors are served side by side, it would replace what every install runs. A private vertical is
-  not judged by either rule.
+  `1.4.2`). A listed vertical's new major is served beside the old one, from a script of its own:
+  every install of the old major stays on it, with its data, and new installs start on the new one.
+  The old major is served for at least 90 days after the new one is released; to serve it longer,
+  state the date when you promote the new major (`substrat promote --earlier-major-ends
+  2027-06-30`). Promoting a release into the old major is refused for now. A private vertical is
+  not judged by any of these rules: its promote replaces what it runs, whatever the major.
 
 The human gate did not disappear; it moved to the boundary where it means something. The place a
 private vertical becomes listed — `substrat publish`, the `setVerticalListed` decision — is where

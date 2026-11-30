@@ -230,6 +230,9 @@ Usage:
   substrat promote  <slug> --version <versionId>
                     [--ack-permissions] [--ack-migrations] [--ack-export-break]  (prod is the only channel)
                     [--review <token>]           the review the acks answer, as the refusal printed it
+                    [--earlier-major-ends <date>] releasing a listed app's new major: when the
+                                                 major it supersedes stops being served (at
+                                                 least 90 days on, the default; K-65)
   substrat promote  [slug] --review-only [--version <versionId>] [--json]
                                               what a promote to prod would change, read
                                               without promoting: both diffs, the apps it
@@ -819,7 +822,7 @@ async function cmdPromote(): Promise<void> {
   const version = flag('version');
   if (!slug || slug.startsWith('--') || !version) {
     console.error(
-      'usage: substrat promote <slug> --version <versionId> [--ack-permissions] [--ack-migrations] [--ack-export-break] [--review <token>]',
+      'usage: substrat promote <slug> --version <versionId> [--ack-permissions] [--ack-migrations] [--ack-export-break] [--review <token>] [--earlier-major-ends <date>]',
     );
     process.exit(1);
   }
@@ -843,7 +846,12 @@ async function cmdPromote(): Promise<void> {
       : review
         ? { review }
         : undefined;
-  const ch = await promote({ controlPlaneUrl, header, slug, channel, versionId: version, acknowledge });
+  // K-65 (#3539): stated when the promote releases a listed app's new major; the control plane judges it.
+  const earlierMajorEndsAt = flag('earlier-major-ends');
+  const ch = await promote({
+    controlPlaneUrl, header, slug, channel, versionId: version, acknowledge,
+    ...(earlierMajorEndsAt ? { earlierMajorEndsAt } : {}),
+  });
   console.log(`✓ ${slug} → ${ch.channel} now points at ${ch.versionId}`);
   if (ch.exportBreaks) {
     console.error(

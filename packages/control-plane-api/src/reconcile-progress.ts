@@ -23,6 +23,7 @@ export async function readReconcileProgress(
     admin.listScopes(actor, { vertical, status: 'active' }),
     admin.verticalServing(actor, vertical),
   ]);
-  const serving = state ? { ref: state.ref, versionId: state.versionId } : null;
+  // K-65 (#3539 part 2): an install on an earlier major is reconciled against what its script runs.
+  const serving = state ? { ref: state.ref, versionId: state.versionId, ...(state.earlier ? { earlier: state.earlier } : {}) } : null;
   return reconcileProgressReading.parse(reconcileProgressOf(vertical, state?.versionId ?? null, scopes, serving, asOf));
 }

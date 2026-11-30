@@ -140,6 +140,8 @@ export const INDEX_VALUE_EXPORTS = [
   'DO_SQL_LIMITS',
   // K-74 (A4): what a broker receiver throws to say how a delivery failed (retry, fail at once, slow down).
   'DeliveryFailure',
+  // K-65 (#3539 part 2): a listed app's release into an earlier major, refused.
+  'EARLIER_MAJOR_RELEASE_REASON',
   'EMITTED_REPORT_CAP',
   'ENTITY_STATE_MOVES_DDL',
   'ENTITY_UNBIND_OPERATION',
@@ -218,6 +220,8 @@ export const INDEX_VALUE_EXPORTS = [
   'NO_BINDING',
   'NotListable',
   'NotSearchable',
+  // K-65 (#3539 part 2): whether a scope runs an earlier major.
+  'ON_EARLIER_MAJOR_SQL',
   'OPS_FAILURE_RETENTION_DAYS',
   'ORPHAN_ATTACHMENT_SWEEP_BATCH',
   'ORPHAN_SWEEP_DRY_RUN_WINDOW_MS',
@@ -276,6 +280,8 @@ export const INDEX_VALUE_EXPORTS = [
   'SCOPE_WORK_BINDING',
   'SCOPE_WORK_KIND_BINDING',
   'SCOPE_WORK_VERTICAL_BINDING',
+  // K-65 (#3539 part 2): the version a scope's serving script runs, an earlier major's included.
+  'SCRIPT_SERVING_VERSION_SQL',
   // #2447: the scope statuses whose seats a role definition is judged against, on both adapters.
   'SEAT_HOLDING_SCOPE_STATUSES',
   'SECURE_DELETE_MIN_SQLITE',
@@ -561,6 +567,7 @@ export const INDEX_VALUE_EXPORTS = [
   // #2447: a dump's stored roles and seats, which a restore's role set is judged against.
   'dumpRoleState',
   'dumpRowsInsert',
+  'earlierMajorsOf',
   'effectiveOutcomes',
   'effectiveRoleGrantQuery',
   'emittedHere',
@@ -721,6 +728,9 @@ export const INDEX_VALUE_EXPORTS = [
   'loadDropsRowsOf',
   // #2555: the directory's role set a load projects, judged against the state it has just loaded.
   'loadedRoleSetRefusedRole',
+  // K-65 (#3539 part 2): an earlier major's end date, and the refusal of a stated one too soon.
+  'majorEndRefusal',
+  'majorEndsAt',
   'majorOf',
   'manualClock',
   'mapDenialRow',
@@ -1085,6 +1095,7 @@ export const INDEX_VALUE_EXPORTS = [
   'subjectErasureClaimParams',
   'subjectGrantState',
   'sumCostDayRows',
+  'supersededMajorsJson',
   'sweepOrphanAttachments',
   'sweepRunsIntentHasKind',
   'switchActionOf',

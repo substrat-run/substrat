@@ -41,6 +41,31 @@ export const verticalOwnersReading = z.object({
 });
 export type VerticalOwnersReading = z.infer<typeof verticalOwnersReading>;
 
+/**
+ * One earlier major of a listed app, still served beside the newer one (K-65, #3539). Its scopes
+ * keep their data on `ref`, which runs `versionId`; `doClasses` and `migrationTag` are the base the
+ * script's next upload diffs against, as `verticalServingState` is for the current major.
+ *
+ * `endsAt` is at least 90 days after `supersededAt`, the moment the next major was first served
+ * (K-65), later when the publisher stated so. What happens to an install still on it at that date
+ * is not decided (K-65, "Not decided here").
+ */
+export const earlierMajor = z.object({
+  major: z.number().int().nonnegative(),
+  ref: z.string().min(1),
+  versionId: z.string().min(1),
+  doClasses: z.array(z.string().min(1)),
+  migrationTag: z.string().min(1),
+  supersededAt: instant,
+  endsAt: instant,
+});
+export type EarlierMajor = z.infer<typeof earlierMajor>;
+/** The `verticals.earlier_majors` column's shape: oldest first. */
+export const earlierMajors = z.array(earlierMajor);
+
+/** K-65: the least a major is served after the next one is released. */
+export const MAJOR_END_MIN_DAYS = 90;
+
 /** Where a vertical came from. `builtin` is one we ship; the others are a customer's. */
 export const verticalSource = z.enum(['builtin', 'git', 'cli']);
 export type VerticalSource = z.infer<typeof verticalSource>;
@@ -191,9 +216,17 @@ export const vertical = z.object({
    * upload failed — visible state, retried by promoting again.
    */
   servingVersionId: z.string().min(1).nullish(),
+  /**
+   * K-65 (#3539): every EARLIER major of a listed app still served beside the current one, each
+   * from a serving script of its own. `servingRef`/`servingVersionId` above are the newest major's;
+   * a new major's first promote moves the major they named here, with its end date. Absent for an
+   * app that never released a second major, which keeps its one script and name.
+   */
+  earlierMajors: earlierMajors.optional(),
   createdAt: instant,
 });
 export type Vertical = z.infer<typeof vertical>;
+
 
 /**
  * What the serving script currently declares (#286) — the base the NEXT in-place
@@ -207,6 +240,12 @@ export const verticalServingState = z.object({
   versionId: z.string().min(1),
   doClasses: z.array(z.string().min(1)),
   migrationTag: z.string().min(1),
+  /**
+   * K-65 (#3539 part 2): the scripts of the vertical's earlier majors still served, with the version
+   * each runs, so a reader can say what a scope on one of them runs (`runningVersionOf`). Read-only:
+   * `setVerticalServing` ignores it, and an earlier major moves only through its `supersede`.
+   */
+  earlier: z.array(z.object({ ref: z.string().min(1), versionId: z.string().min(1) })).optional(),
 });
 export type VerticalServingState = z.infer<typeof verticalServingState>;
 

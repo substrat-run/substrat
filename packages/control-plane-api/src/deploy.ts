@@ -413,6 +413,20 @@ export function stableDeploymentRefFor(slug: string): string {
   return verticalScriptStem(slug);
 }
 
+/**
+ * The serving script of a listed app's major after its first (K-65, #3539 part 2): `<stem>_m<major>`.
+ * An app keeps the script it has for the major it was serving when it released its next one, so an
+ * app that never releases a breaking change keeps {@link stableDeploymentRefFor} and nothing moves.
+ *
+ * Collides with no other vertical's script: a slug never contains `_` (`verticalSlug`), so no stem,
+ * per-version script (`<stem>-<ulid>`) or jurisdictional script (`<stem>-eu`) holds one, and a stem
+ * inside the store or connector name space is refused at registration (`platformScriptCollision`).
+ */
+export function majorServingRefFor(slug: string, major: number): string {
+  if (!Number.isSafeInteger(major) || major < 0) throw new Error(`not a major: ${major}`);
+  return `${verticalScriptStem(slug)}_m${major}`;
+}
+
 /** Serving-script migration tags are `v1`, `v2`, … — bumped only when a version adds
  *  NEW DO classes to an existing serving script (`old_tag`/`new_tag` upload metadata). */
 export function nextMigrationTag(current: string): string {

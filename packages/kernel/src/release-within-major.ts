@@ -24,12 +24,18 @@
  *     refused all the same: that refusal reads only the version labels.
  *   - **A head that recorded none** cannot be ranked, so it is major.
  *   - **A new major** is a head whose semver major is greater than the base's. A label that is
- *     not semver has no major to read, so it never goes to a new major. A new major is REFUSED,
- *     whatever it changes and whatever the base recorded (decided on #3539, 2026-11-30): K-65
- *     serves each major from a script of its own, and until that exists a new major would replace
- *     what every install runs, which is what K-65 forbids. The refusal carries
- *     {@link NEW_MAJOR_UNSERVED_REASON}, and is lifted in the change that builds the serving
- *     script per major. A private app is not judged, so it is unaffected.
+ *     not semver has no major to read, so it never goes to a new major. A new major is not ranked:
+ *     it may break anything, because K-65 serves it from a script of its own, beside the old major,
+ *     whose installs stay where they are (#3539 part 2). So it is admitted only where the promote
+ *     can serve it that way (`servesMajors`): a dispatch-backed version, on a control plane that
+ *     serves in place. Anywhere else it would replace what every install runs, which K-65 forbids,
+ *     and it is refused with {@link NEW_MAJOR_UNSERVED_REASON}, as every new major was until each
+ *     major had a script (decided on #3539, 2026-11-30). A private app is not judged.
+ *   - **A release into an earlier major** (a head whose major is lower than the base's) is refused
+ *     with {@link EARLIER_MAJOR_RELEASE_REASON}. The channel names the newest major, so such a
+ *     promote would put older code on the newest major's script, under installs whose data has
+ *     moved past it. K-65 lets an earlier major take additive releases on its own script; that
+ *     door is not built yet, and until it is, an earlier major keeps serving what it serves.
  *   - **A rollback** is a promote like any other: an older version over the current one, ranked by
  *     the same rules. Rolling back what a release added removes it from the installs that already
  *     use it, which ranks major, and is refused within the major.
@@ -40,7 +46,7 @@
  * that moves the channel (across the control plane's Durable Object call, on the hosted side), and
  * {@link breakingWithinMajorRefusal} turns it into the error with the reason it was written for.
  */
-import { releaseArtifacts, substratError, type ReleaseArtifacts } from '@substrat-run/contracts';
+import { earlierMajor, earlierMajors, MAJOR_END_MIN_DAYS, releaseArtifacts, substratError, type EarlierMajor, type ReleaseArtifacts } from '@substrat-run/contracts';
 
 /** One ranked change, as the classifier reports it. Structural, so the kernel imports no classifier. */
 export interface RankedReleaseChange {
@@ -79,6 +85,16 @@ export const NEW_MAJOR_UNSERVED_REASON = 'new_major_unserved';
  */
 const NEW_MAJOR_UNSERVED = 'a new major of a listed app is not released until each major is served by a script of its own';
 
+/**
+ * The `reason` a promote of a listed app into a major EARLIER than the one the channel names
+ * carries (#3539 part 2): the channel serves the newest major, and an earlier major's own release
+ * door is not built yet.
+ */
+export const EARLIER_MAJOR_RELEASE_REASON = 'earlier_major_release';
+
+/** The words only the earlier-major refusal carries, as {@link NEW_MAJOR_UNSERVED} is for its own. */
+const EARLIER_MAJOR_RELEASE = 'a release into an earlier major of a listed app is not served yet';
+
 /** How many ranked-major changes a refusal names before it counts the rest. */
 const NAMED = 5;
 
@@ -109,26 +125,40 @@ export function releaseArtifactsOf(manifestJson: string | null): ReleaseArtifact
 /**
  * The sentence a promote of `head` over `base` is refused with, when the vertical is listed, or
  * `null` when K-65 lets it through. `base` is what the channel names now (`null`: a first promote).
+ * `servesMajors` says the promote serves a new major from a script of its own, beside the old one
+ * (#3539 part 2); without it, a new major is refused.
  */
 export function releaseWithinMajorRefusal(input: {
   readonly vertical: string;
   readonly base: ReleaseSide | null;
   readonly head: ReleaseSide;
   readonly classify: ReleaseClassifier;
+  readonly servesMajors?: boolean;
 }): string | null {
   const { vertical, base, head, classify } = input;
+  const servesMajors = input.servesMajors === true;
   if (!base || base.id === head.id) return null;
   const baseMajor = majorOf(base.version);
   const headMajor = majorOf(head.version);
   const subject = `promoting ${head.version} over ${base.version} of listed vertical '${vertical}'`;
-  // Judged before anything is read or ranked: what the release changes does not matter, only that
-  // it would replace the base's major for every install.
+  // Judged before anything is read or ranked: what the release changes does not matter, only which
+  // major it goes to.
   if (baseMajor !== null && headMajor !== null && headMajor > baseMajor) {
+    // Served beside the old major, whose installs stay on its script: not ranked.
+    if (servesMajors) return null;
     return (
       `${subject} is refused: ${head.version} is a new major, and ${NEW_MAJOR_UNSERVED} (K-65, #3539). ` +
       `Released now, it would replace major ${baseMajor} for every install, where K-65 serves the new major beside ` +
       `the old one and lets each tenant choose when to move. Release the change within major ${baseMajor}, keeping it ` +
       `additive. No acknowledgement passes this refusal.`
+    );
+  }
+  if (baseMajor !== null && headMajor !== null && headMajor < baseMajor) {
+    return (
+      `${subject} is refused: ${head.version} is in major ${headMajor}, earlier than major ${baseMajor} the channel ` +
+      `serves, and ${EARLIER_MAJOR_RELEASE} (K-65, #3539). Promoted here it would put major ${headMajor}'s code on the ` +
+      `script major ${baseMajor} is served from, under installs whose data has moved past it. Major ${headMajor} keeps ` +
+      `serving what it serves. No acknowledgement passes this refusal.`
     );
   }
   const baseArtifacts = releaseArtifactsOf(base.manifestJson);
@@ -139,14 +169,16 @@ export function releaseWithinMajorRefusal(input: {
       return `Its current version label '${base.version}' is not semver, so no major can be read from it: label releases ` +
         `with semver (MAJOR.MINOR.PATCH), and keep the change additive.`;
     }
-    return headMajor === null
-      ? `The label '${head.version}' is not semver, so no major can be read from it. Keep the change additive.`
+    if (headMajor === null) return `The label '${head.version}' is not semver, so no major can be read from it. Keep the change additive.`;
+    return servesMajors
+      ? `Keep the change additive, or release it as a new major (${baseMajor + 1}.0.0), served beside major ${baseMajor}.`
       : 'Keep the change additive.';
   })();
   // Never the words of NEW_MAJOR_UNSERVED: they are what tells the two refusals apart.
-  const tail =
-    ' No acknowledgement passes this refusal. A breaking change is a new major (K-65), and until each major is ' +
-    'served by a script of its own, a new major is refused too for now.';
+  const tail = servesMajors
+    ? ' No acknowledgement passes this refusal. A breaking change is a new major (K-65).'
+    : ' No acknowledgement passes this refusal. A breaking change is a new major (K-65), and until each major is ' +
+      'served by a script of its own, a new major is refused too for now.';
 
   const headArtifacts = releaseArtifactsOf(head.manifestJson);
   if (!headArtifacts) {
@@ -180,9 +212,121 @@ export function releaseWithinMajorRefusal(input: {
 
 /**
  * The refusal itself, for a sentence {@link releaseWithinMajorRefusal} wrote: `conflict`, carrying
- * {@link NEW_MAJOR_UNSERVED_REASON} for a new major and {@link BREAKING_WITHIN_MAJOR_REASON} otherwise.
+ * {@link NEW_MAJOR_UNSERVED_REASON} for a new major, {@link EARLIER_MAJOR_RELEASE_REASON} for a
+ * release into an earlier one, and {@link BREAKING_WITHIN_MAJOR_REASON} otherwise.
  */
 export function breakingWithinMajorRefusal(message: string): Error {
-  const reason = message.includes(NEW_MAJOR_UNSERVED) ? NEW_MAJOR_UNSERVED_REASON : BREAKING_WITHIN_MAJOR_REASON;
+  const reason = message.includes(NEW_MAJOR_UNSERVED)
+    ? NEW_MAJOR_UNSERVED_REASON
+    : message.includes(EARLIER_MAJOR_RELEASE)
+      ? EARLIER_MAJOR_RELEASE_REASON
+      : BREAKING_WITHIN_MAJOR_REASON;
   return substratError('conflict', message, { reason });
 }
+
+const DAY_MS = 86_400_000;
+
+/**
+ * When a major superseded at `supersededAt` stops being served, by K-65's rule: {@link
+ * MAJOR_END_MIN_DAYS} days after, or the later date its publisher stated. A stated date earlier
+ * than the floor is not lowered to it silently: {@link majorEndRefusal} refuses it before anything
+ * moves, and here the floor wins.
+ */
+export function majorEndsAt(supersededAt: string, stated?: string | null): string {
+  const floor = new Date(Date.parse(supersededAt) + MAJOR_END_MIN_DAYS * DAY_MS).toISOString();
+  if (!stated) return floor;
+  const at = Date.parse(stated);
+  return Number.isNaN(at) || at < Date.parse(floor) ? floor : new Date(at).toISOString();
+}
+
+/**
+ * Why a publisher's stated end date for the major a release supersedes is refused, or null. It is
+ * an instant at least {@link MAJOR_END_MIN_DAYS} days after `now`, the earliest the new major can be
+ * served (K-65). Judged before the promote moves anything.
+ */
+export function majorEndRefusal(stated: string, now: string): string | null {
+  const at = Date.parse(stated);
+  if (Number.isNaN(at)) return `the stated end of the earlier major, '${stated}', is not a date`;
+  const floor = Date.parse(now) + MAJOR_END_MIN_DAYS * DAY_MS;
+  if (at < floor) {
+    return (
+      `the stated end of the earlier major, ${new Date(at).toISOString()}, is earlier than K-65 allows: a major is served ` +
+      `at least ${MAJOR_END_MIN_DAYS} days after the next one is released, so no earlier than ${new Date(floor).toISOString()}`
+    );
+  }
+  return null;
+}
+
+/** What `setVerticalServing`'s `supersede` names: the major the current serving state was, and its end. */
+export interface SupersedeMajor {
+  readonly major: number;
+  readonly endsAt: string;
+}
+
+/**
+ * The earlier majors a `verticals.earlier_majors` column holds, oldest first, or none: an absent
+ * column, or one that does not parse as the recorded shape, holds none (K-65, #3539 part 2).
+ */
+export function earlierMajorsOf(json: string | null | undefined): EarlierMajor[] {
+  if (!json) return [];
+  let raw: unknown;
+  try {
+    raw = JSON.parse(json);
+  } catch {
+    return [];
+  }
+  const parsed = earlierMajors.safeParse(raw);
+  return parsed.success ? parsed.data : [];
+}
+
+/**
+ * The `earlier_majors` column after a new major's first serve supersedes `current` (K-65, #3539
+ * part 2): `current` appended as `supersede.major`, served until `supersede.endsAt`. Shared by both
+ * adapters, inside the unit that moves the row. Refused (`precondition_failed`) when nothing is
+ * served, when the new serve is on the same script (that is an in-place serve, not a new major), and
+ * when the major or the script is already an earlier one: each means the caller judged a row that
+ * is not this one.
+ */
+export function supersededMajorsJson(input: {
+  readonly vertical: string;
+  readonly earlierJson: string | null | undefined;
+  readonly current: { readonly ref: string | null; readonly versionId: string | null; readonly doClasses: readonly string[]; readonly migrationTag: string | null };
+  readonly nextRef: string;
+  readonly supersede: SupersedeMajor;
+  readonly supersededAt: string;
+}): string {
+  const { vertical, current, nextRef, supersede, supersededAt } = input;
+  const refuse = (why: string) =>
+    substratError('precondition_failed', `the serve of a new major of '${vertical}' cannot be recorded: ${why}`);
+  if (!current.ref || !current.versionId || !current.migrationTag) throw refuse('nothing is served to supersede');
+  if (current.ref === nextRef) throw refuse(`the new major is on '${nextRef}', the script it would supersede`);
+  const earlier = earlierMajorsOf(input.earlierJson);
+  if (earlier.some((m) => m.major === supersede.major || m.ref === current.ref || m.ref === nextRef)) {
+    throw refuse(`major ${supersede.major} or its script is already an earlier major`);
+  }
+  const entry = earlierMajor.parse({
+    major: supersede.major,
+    ref: current.ref,
+    versionId: current.versionId,
+    doClasses: [...current.doClasses],
+    migrationTag: current.migrationTag,
+    supersededAt,
+    endsAt: supersede.endsAt,
+  });
+  return JSON.stringify([...earlier, entry]);
+}
+
+/**
+ * SQL for the version a scope's SERVING SCRIPT runs (K-65, #3539 part 2), over a scope row `s`
+ * joined to its vertical `vr`: the earlier major's version when `s.serving_ref` is one of
+ * `vr.earlier_majors`, else the vertical's current serving version. Every route read joins its
+ * serving version through this, so an install left on an earlier major dispatches under that
+ * major's declared outbound hosts, peer calls and stores, never the newer major's.
+ */
+export const SCRIPT_SERVING_VERSION_SQL =
+  `COALESCE((SELECT json_extract(em.value, '$.versionId') FROM json_each(vr.earlier_majors) em ` +
+  `WHERE json_extract(em.value, '$.ref') = s.serving_ref), vr.serving_version_id)`;
+
+/** SQL: whether `s.serving_ref` is one of `vr.earlier_majors` (the scope runs an earlier major). */
+export const ON_EARLIER_MAJOR_SQL =
+  `EXISTS (SELECT 1 FROM json_each(vr.earlier_majors) em WHERE json_extract(em.value, '$.ref') = s.serving_ref)`;

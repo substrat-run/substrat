@@ -54,6 +54,8 @@ export interface PromoteOptions {
   channel: string;
   versionId: string;
   acknowledge?: { permissionChange?: boolean; migrationChange?: boolean; exportBreak?: boolean; review?: PromoteReviewBinding };
+  /** K-65: when this promote releases a listed app's new major, when the major it supersedes ends. */
+  earlierMajorEndsAt?: string;
 }
 
 /** How a review binding is written on the command line: `<base>:<digest>`, `-` for no base. */
@@ -95,7 +97,11 @@ export async function promote(opts: PromoteOptions): Promise<PromoteResult> {
   try {
     // The refusal is passed through as it is: it needs a second round-trip to explain, which a
     // synchronous mapper cannot make.
-    return await viaPlane(() => client.promoteChannel(opts.slug, opts.channel, opts.versionId, opts.acknowledge), (e) => e);
+    return await viaPlane(
+      () => client.promoteChannel(opts.slug, opts.channel, opts.versionId, opts.acknowledge,
+        opts.earlierMajorEndsAt ? { earlierMajorEndsAt: opts.earlierMajorEndsAt } : undefined),
+      (e) => e,
+    );
   } catch (e) {
     if (!(e instanceof ControlPlaneError)) throw e;
     const body = e.body ?? '';
