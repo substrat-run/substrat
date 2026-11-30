@@ -2076,9 +2076,36 @@ function deployedAppFiles(entry: string): string[] {
 }
 
 /**
- * The `main` a vertical's authored `wrangler.jsonc` names, which is what `substrat push` deploys
- * when it declares no `runtimeNeeds` (#3524: meridian keeps its authored config and points it at a
- * generated entry). Read off a line of its own, so a commented-out `main` is not taken for one.
+ * JSONC as wrangler reads it: `//` and `/* *\/` comments blanked where they sit outside a string,
+ * and a comma before `}` or `]` dropped. String-aware, so a comment marker inside a value stays,
+ * and a commented-out key is gone rather than read.
+ */
+function parseJsonc(text: string): unknown {
+  let out = '';
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!;
+    if (ch === '"') {
+      const start = i;
+      for (i++; i < text.length && text[i] !== '"'; i++) if (text[i] === '\\') i++;
+      out += text.slice(start, i + 1);
+    } else if (ch === '/' && text[i + 1] === '/') {
+      while (i < text.length && text[i] !== '\n') i++;
+      out += '\n';
+    } else if (ch === '/' && text[i + 1] === '*') {
+      const end = text.indexOf('*/', i + 2);
+      i = end === -1 ? text.length : end + 1;
+      out += ' ';
+    } else {
+      out += ch;
+    }
+  }
+  return JSON.parse(out.replace(/,(\s*[}\]])/g, '$1'));
+}
+
+/**
+ * The top-level `main` a vertical's authored `wrangler.jsonc` names, which is what `substrat push`
+ * deploys when it declares no `runtimeNeeds` (#3524: meridian keeps its authored config and points
+ * it at a generated entry). Parsed, not matched, so a `main` in a comment is never the one read.
  */
 function wranglerMain(dir: string): unknown {
   let text: string;
@@ -2087,7 +2114,12 @@ function wranglerMain(dir: string): unknown {
   } catch {
     return undefined;
   }
-  return /^\s*"main"\s*:\s*"([^"]+)"/m.exec(text)?.[1];
+  try {
+    const cfg = parseJsonc(text);
+    return cfg && typeof cfg === 'object' && !Array.isArray(cfg) ? (cfg as { main?: unknown }).main : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /**

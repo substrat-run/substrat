@@ -1537,6 +1537,9 @@ describe('R10 — the deployed worker mounts invocationLog first (#1746)', () =>
     ['runtimeNeeds declares', { runtimeNeeds: { entry: 'src/worker.generated.ts' } }, {}],
     // #3524: what `substrat push` deploys when there is no runtimeNeeds; a commented line is no `main`.
     ['an authored wrangler.jsonc names', {}, { 'wrangler.jsonc': '{\n  // "main": "src/worker.ts",\n  "main": "src/worker.generated.ts"\n}\n' }],
+    // Parsed, not matched: a `main` in a block comment is not read, and one line is a config too.
+    ['a wrangler.jsonc names past a block comment', {}, { 'wrangler.jsonc': '{\n  /*\n  "main": "src/worker.ts",\n  */\n  "main": "src/worker.generated.ts", // "/*" in a string: "a/*b"\n}\n' }],
+    ['a one-line wrangler.jsonc names', {}, { 'wrangler.jsonc': '{ "name": "acme", "main": "src/worker.generated.ts", }' }],
   ])('reads the entry %s, such as a generated one, in place of src/worker.ts', (_case, substrat, extra) => {
     const vs = r10(
       lint(
