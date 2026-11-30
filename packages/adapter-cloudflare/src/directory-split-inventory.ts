@@ -50,9 +50,9 @@ const ROUTING = 'Routing read model';
 const MIRROR = 'Dual-write (step 3b)';
 
 /**
- * `transactionSync` and `storage.transaction` sites: 54 in code (the rfc's 48, plus the routing read
- * model's two, #3395, the dual-write's one, step 3b, the paged restore's stage, #3494, and the archive
- * of a scope with its children, #2995).
+ * `transactionSync` and `storage.transaction` sites: 55 in code (the rfc's 48, plus the routing read
+ * model's two, #3395, the dual-write's one, step 3b, the paged restore's stage, #3494, the archive
+ * of a scope with its children, #2995, and the cut-over's one, step 3e).
  */
 export const DIRECTORY_TRANSACTION_SITES: readonly SiteRow[] = [
   row('alarm', SCHEMA, 'registry', 'none',
@@ -120,8 +120,9 @@ export const DIRECTORY_TRANSACTION_SITES: readonly SiteRow[] = [
   row('installRouteReadModel', ROUTING, 'every', 'none', 'The read model’s outbox, ledger and capture triggers, created with the object.'),
   row('publishRouteReadModel', ROUTING, 'every', 'none', 'The backfill: marks every key the object can publish dirty.'),
   row('constructor', MIRROR, 'retired', 'projection',
-    'The transaction `directory-mirror.ts` installs its triggers and reads each flush batch in. The mirror is the old ' +
-    'directory’s copy to the split’s objects: it exists only while both are written (3b–3e), and 3f’s reverse copy replaces it.'),
+    'The transaction `directory-mirror.ts` installs its triggers and reads each flush batch in, and the one `directory-cutover.ts` ' +
+    '(step 3e) flips a tenant, takes a first write’s version and applies its fallback in. Both are the old directory’s side of ' +
+    'the split: they exist only while both are written (3b–3e), and 3f’s reverse copy replaces them.', 2),
 
   row('writeAndAudit', '`writeAndAudit`', 'both', 'none', 'Split by caller: `WRITE_AND_AUDIT_CALLERS`.'),
 ];

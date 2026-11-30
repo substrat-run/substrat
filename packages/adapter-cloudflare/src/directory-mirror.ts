@@ -329,6 +329,14 @@ export interface MirrorChange {
 export interface MirrorBatch {
   version: number;
   changes: MirrorChange[];
+  /**
+   * K-68 step 3e (`directory-cutover.ts`): the owner's directory reads were cut over when this batch
+   * (or 3c page) was READ, so the tenant object writes the cut-over tables first and the directory's
+   * copy of them is only its fallback. The object drops those tables' changes from such a batch: a
+   * copy the directory took while it lagged would otherwise overwrite what the object wrote first.
+   * Absent everywhere the cut-over is off, which is what an object from before step 3e reads.
+   */
+  first?: true;
 }
 
 /** What an object did with a batch (`applyMirrorBatch`). */
@@ -422,7 +430,7 @@ interface ReadBatch {
   ids: number[];
   version: number;
   /** Per owner: its changes, and the outbox ids they stand for. */
-  byOwner: Map<string, { changes: MirrorChange[]; ids: number[] }>;
+  byOwner: Map<string, { changes: MirrorChange[]; ids: number[]; first: boolean }>;
   unplaced: number;
 }
 
@@ -486,6 +494,12 @@ export class DirectoryMirror {
    * (`retry`), and after a deferred pass.
    */
   private readonly runners: { runner: MirrorBackfillRunner; due: boolean }[] = [];
+
+  /**
+   * K-68 step 3e: whether an owner's directory reads are cut over (`directory-cutover.ts` sets it),
+   * asked inside the transaction that reads a batch or a 3c page. Null while the cut-over is off.
+   */
+  firstOf: ((owner: string) => boolean) | null = null;
 
   constructor(readonly options: DirectoryMirrorOptions) {
     this.sql = options.sql;
@@ -600,7 +614,8 @@ export class DirectoryMirror {
     const seen = new Set<string>();
     let unplaced = 0;
     for (const r of rows) {
-      const slot = byOwner.get(r.target) ?? { changes: [], ids: [] };
+      // 3e: read in the batch's transaction, so the flag and the rows are of the same moment.
+      const slot = byOwner.get(r.target) ?? { changes: [], ids: [], first: this.firstOf?.(r.target) ?? false };
       byOwner.set(r.target, slot);
       slot.ids.push(r.id);
       // Once per (owner, key) a batch, in the order the keys were first written.
@@ -639,7 +654,10 @@ export class DirectoryMirror {
       out.unplaced += batch.unplaced;
       const owners = [...batch.byOwner.keys()].filter((owner) => !failed.has(owner));
       const settled = await Promise.allSettled(
-        owners.map((owner) => this.options.sender.send(owner, { version: batch.version, changes: batch.byOwner.get(owner)!.changes })),
+        owners.map((owner) => {
+          const slot = batch.byOwner.get(owner)!;
+          return this.options.sender.send(owner, { version: batch.version, changes: slot.changes, ...(slot.first ? { first: true as const } : {}) });
+        }),
       );
       const ack: number[] = [];
       const back: number[] = [];

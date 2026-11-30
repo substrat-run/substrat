@@ -67,6 +67,12 @@ export interface MirrorTarget {
   now: () => number;
   /** A tenant object: the registry's claims its rows make are recorded here (`directory-mirror-claims.ts`). */
   claims?: { kernelSql: SwitchSql; owner: string };
+  /**
+   * K-68 step 3e: the tables this object writes FIRST while its tenant is cut over
+   * (`directory-cutover.ts`). A batch flagged `first` was read while the directory was only their
+   * fallback, so its changes to them are dropped (counted `stale`) rather than applied.
+   */
+  firstTables?: ReadonlySet<string>;
 }
 
 export interface MirrorTargetStatus {
@@ -102,8 +108,8 @@ function readRow(sql: SqlStorage, change: MirrorChange): Record<string, MirrorVa
   return (sql.exec(`SELECT * FROM ${quoteIdent(change.table)} WHERE ${where}`, ...keyValues).toArray()[0] as Record<string, MirrorValue> | undefined) ?? null;
 }
 
-/** Write one change (row or delete) into its table. Throws what the schema refuses. */
-function write(sql: SqlStorage, change: MirrorChange): number {
+/** Write one change (row or delete) into its table. Throws what the schema refuses. Also 3e's fallback apply. */
+export function writeMirrorChange(sql: SqlStorage, change: MirrorChange): number {
   const { where, keyValues } = keyWhere(sql, change);
   const table = quoteIdent(change.table);
   if (change.row === null) return sql.exec(`DELETE FROM ${table} WHERE ${where}`, ...keyValues).rowsWritten;
@@ -140,7 +146,7 @@ function applyOne(target: MirrorTarget, change: MirrorChange, version: number): 
       if (!target.tables.has(change.table)) throw new Error(`${change.table} is not placed in this object`);
       const claims = target.claims && CLAIMING_TABLES.has(change.table) ? target.claims : null;
       const before = claims ? readRow(sql, change) : null;
-      let rowsWritten = write(sql, change);
+      let rowsWritten = writeMirrorChange(sql, change);
       // In the same transaction as the row: the crossing's intent, or the release (rfc §7.3).
       if (claims) recordMirrorClaims({ sql, kernelSql: claims.kernelSql, owner: claims.owner, nowMs: target.now() }, change, before, version);
       rowsWritten += sql.exec(
@@ -171,6 +177,10 @@ export function applyMirrorBatch(target: MirrorTarget, batch: MirrorBatch): Mirr
   const out: MirrorApplyResult = { applied: 0, stale: 0, parked: 0, healed: 0, rowsWritten: 0 };
   const parkedNow = new Set<string>();
   for (const change of batch.changes) {
+    if (batch.first && target.firstTables?.has(change.table)) {
+      out.stale += 1;
+      continue;
+    }
     const r = applyOne(target, change, batch.version);
     out.rowsWritten += r.rowsWritten;
     out[r.kind] += 1;
@@ -197,6 +207,19 @@ export function applyMirrorBatch(target: MirrorTarget, batch: MirrorBatch): Mirr
   }
   if (target.claims) out.claims = mirrorClaimWork(target.sql, target.claims.kernelSql, target.claims.owner);
   return out;
+}
+
+/**
+ * K-68 step 3e: a key the object wrote first, stamped with the directory version taken for that write,
+ * in the write's transaction. A copy the directory read before it (a 3c page, a batch from before the
+ * flip) is then stale for that key; a version only goes up.
+ */
+export function stampFirstWrite(sql: SqlStorage, change: MirrorChange, version: number, nowIso: string): number {
+  return sql.exec(
+    `INSERT INTO directory_mirror_rows (tbl, row_key, version, deleted, at) VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT (tbl, row_key) DO UPDATE SET version = MAX(version, excluded.version), deleted = excluded.deleted, at = excluded.at`,
+    change.table, change.key, version, change.row === null ? 1 : 0, nowIso,
+  ).rowsWritten;
 }
 
 export function mirrorTargetStatus(sql: SqlStorage): MirrorTargetStatus {

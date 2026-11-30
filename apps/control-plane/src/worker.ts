@@ -703,6 +703,14 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   DIRECTORY_VERIFY?: string;
   /**
+   * K-68 step 3e: a tenant's directory reads cut over to its own object, and its writes made there first
+   * with the directory written after as the fallback (`directory-cutover.ts`). Read by `ControlPlaneDO`
+   * itself. Unset or `off` (the default) lets no tenant be flipped, and drains any still on back to the
+   * directory; `on` lets staff flip one tenant at a time, only once its comparison (3d) verified and
+   * with the mirror on. The flip is `POST /api/directory-split/cutover/:tenantId`.
+   */
+  DIRECTORY_CUTOVER?: string;
+  /**
    * K-74, A5 (#3471): the tenants whose scopes hand off to their app's delivery broker, which
    * delivers to its recorder alone (`delivery-broker-switch.ts`). Unset or `off` (the default):
    * none. `all`, or a comma list of tenant ids. The drain stays the real path.
@@ -3431,6 +3439,8 @@ interface DirectorySplitDirectory {
   directoryMirrorStatus(): Promise<unknown>;
   directoryBackfillStatus(query: { after?: string; limit?: number }): Promise<unknown>;
   directoryVerifyStatus(query: { after?: string; owner?: string; limit?: number }): Promise<unknown>;
+  directoryCutoverStatus(query: { tenantId?: string; after?: string; limit?: number }): Promise<unknown>;
+  cutOverTenantDirectory(tenantId: string, to: 'on' | 'off', actor: string): Promise<{ row: unknown } | { refused: string }>;
 }
 const directorySplit = (env: Env): DirectorySplitDirectory =>
   env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName('control-plane')) as unknown as DirectorySplitDirectory;
@@ -4938,6 +4948,34 @@ export default {
       return c.json(
         await directorySplit(c.env).directoryVerifyStatus({ ...(after ? { after } : {}), ...(owner ? { owner } : {}), limit: Number.isFinite(limit) ? limit : 100 }),
       );
+    });
+
+    // K-68 step 3e: where each tenant's cut-over flag stands (on, draining back, off), and the flip.
+    // Staff only, like the comparison's report: the flip moves where a tenant's rows are read and first
+    // written. On is refused (409, with the reason) unless the tenant's last comparison verified and the
+    // mirror is on; off answers `draining` until every write its object made first is in the directory.
+    app.get('/api/directory-split/cutover', async (c) => {
+      const actor = await authFor(c.env)(c.req.raw);
+      if (!actor) return refuse('unauthenticated', 'unauthenticated');
+      if (actor === SERVICE_ACTOR) return refuse('forbidden', 'staff only');
+      const after = c.req.query('after') ?? undefined;
+      const tenantId = c.req.query('tenant') ?? undefined;
+      const limit = Number(c.req.query('limit') ?? '100');
+      return c.json(
+        await directorySplit(c.env).directoryCutoverStatus({ ...(after ? { after } : {}), ...(tenantId ? { tenantId } : {}), limit: Number.isFinite(limit) ? limit : 100 }),
+      );
+    });
+    app.post('/api/directory-split/cutover/:tenantId', async (c) => {
+      const actor = await authFor(c.env)(c.req.raw);
+      if (!actor) return refuse('unauthenticated', 'unauthenticated');
+      if (actor === SERVICE_ACTOR) return refuse('forbidden', 'staff only');
+      const body: unknown = await c.req.json().catch(() => null);
+      const to = typeof body === 'object' && body !== null ? Reflect.get(body, 'to') : undefined;
+      if (to !== 'on' && to !== 'off') return refuse('validation_failed', 'the body is {"to": "on"} or {"to": "off"}');
+      const result = await directorySplit(c.env).cutOverTenantDirectory(c.req.param('tenantId'), to, actor);
+      console.log(JSON.stringify({ directoryCutover: to, actor, tenantId: c.req.param('tenantId'), ...('refused' in result ? { refused: result.refused } : {}) }));
+      if ('refused' in result) return refuse('conflict', result.refused);
+      return c.json(result.row);
     });
 
     // The audited control-plane API under /api (the console's baseUrl). One host for the API and
