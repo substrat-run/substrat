@@ -13,7 +13,9 @@
     "types": ["@cloudflare/workers-types"]
   },
   "include": [
-    "src/worker.ts",
+    "src/worker.generated.ts",
+    "harness/entry-routes.ts",
+    "src/door.ts",
     "src/provision.ts",
     "src/module.ts",
     "src/manifest.ts",

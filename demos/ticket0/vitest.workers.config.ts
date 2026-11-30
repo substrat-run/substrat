@@ -3,10 +3,10 @@
  *
  * Every other suite in this package drives the module on the node host, which is why
  * none of them could see that a hosted desk's schedules never fire: the timer that fires
- * them lives in `src/worker.ts`, and nothing ran that file.
+ * them lives in the deployed entry (`src/worker.generated.ts`), and nothing ran that file.
  *
  * There is no wrangler config to point at — this vertical declares `runtimeNeeds` and the
- * CLI derives one inside a push (`src/worker.ts` header). So the suite takes the SAME
+ * CLI derives one inside a push (README, "Deploying it"). So the suite takes the SAME
  * derivation (`resolveWranglerConfig`, the code `substrat push` runs) rather than a copy:
  * a store dropped from package.json is a binding missing here too, and the suite goes red
  * instead of the first provision in production. Two things are left out, both on purpose:

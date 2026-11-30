@@ -25,7 +25,8 @@
  *     "document": "src/api.ts",
  *     "routes": "src/export-routes.ts",
  *     "door": "src/door.ts",
- *     "host": "src/host.ts"
+ *     "host": "src/host.ts",
+ *     "services": "todo:services"
  *   },
  *   "runtimeNeeds": { "entry": "src/worker.generated.ts", … }
  * }
@@ -65,6 +66,7 @@ interface EntryDeclaration {
   routes?: string;
   door?: string;
   host?: string;
+  services?: string;
 }
 
 interface Pkg {
@@ -228,6 +230,21 @@ for (const { rel, dir, pkg, decl } of opted) {
     }
   }
 
+  // The vertical's service accounts (#3524): one per role the provision module exports as
+  // SERVICE_ROLES, each a role it defines, recorded under the declared key.
+  if (decl.services !== undefined) {
+    if (typeof decl.services !== 'string' || !decl.services.trim()) {
+      cannot(`${rel}: substrat.entry.services is the key the service accounts are recorded under; name one`);
+    }
+    const services = provision.SERVICE_ROLES;
+    if (!Array.isArray(services) || services.length === 0 || !services.every((r) => typeof r === 'string')) {
+      cannot(`${rel}: substrat.entry.services needs ${s.permissions} to export SERVICE_ROLES, a non-empty list of role keys`);
+    }
+    const unknown = (services as string[]).filter((r) => !roles.includes(r));
+    if (unknown.length) cannot(`${rel}: SERVICE_ROLES names ${unknown.join(', ')}, which no role in ${s.permissions} defines`);
+    if ((services as string[]).includes(decl.ownerRole!)) cannot(`${rel}: SERVICE_ROLES names the owner's role '${decl.ownerRole}'; a service account is never a person`);
+  }
+
   let content: string;
   try {
     content = renderEntry({
@@ -244,6 +261,7 @@ for (const { rel, dir, pkg, decl } of opted) {
       ...(decl.routes !== undefined ? { routes: specifierFor(out, decl.routes) } : {}),
       ...(decl.door !== undefined ? { door: specifierFor(out, decl.door) } : {}),
       ...(decl.host !== undefined ? { host: specifierFor(out, decl.host) } : {}),
+      ...(decl.services !== undefined ? { services: decl.services } : {}),
     });
   } catch (err) {
     if (err instanceof EntryEmitError) cannot(`${rel}: ${err.message}`);

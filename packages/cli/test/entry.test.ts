@@ -140,6 +140,22 @@ describe('substrat entry (#3525)', () => {
     expect(JSON.parse(readFileSync(join(root, 'src/worker.generated.ts'), 'utf8').split('\n')[1]!).host).toBe('./host.js');
   });
 
+  it.each([
+    ['passes the record key, its roles exported as SERVICE_ROLES', "['member']", null],
+    ['refuses a provision module exporting no SERVICE_ROLES', null, /export SERVICE_ROLES/],
+    ['refuses a service role no role defines', "['widget']", /SERVICE_ROLES names widget, which no role/],
+    ["refuses the owner's role as a service", "['admin']", /a service account is never a person/],
+  ])('services (#3524): %s', async (_label, roles, refusal) => {
+    const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+    pkg.substrat.entry.services = 'desk:services';
+    write(root, 'package.json', JSON.stringify(pkg));
+    if (roles) write(root, 'src/provision.ts', `${readFileSync(join(root, 'src/provision.ts'), 'utf8')}export const SERVICE_ROLES = ${roles};\n`);
+    pinEmitter(root, '9.9.9', RENDER_CONFIG);
+    if (refusal) return void (await expect(emitEntry(root)).rejects.toThrow(refusal));
+    await emitEntry(root);
+    expect(JSON.parse(readFileSync(join(root, 'src/worker.generated.ts'), 'utf8').split('\n')[1]!).services).toBe('desk:services');
+  });
+
   // What push deploys with no runtimeNeeds is an authored wrangler.jsonc's `main` (#3524).
   it.each([
     ['src/worker.generated.ts', null],
@@ -163,7 +179,7 @@ describe('substrat entry (#3525)', () => {
 
   // The real emitter over the repo's reference vertical: the CLI builds the same config the repo
   // tool does, so its --check agrees with `lint:entry` on the checked-in file.
-  it.each(['todo', 'meridian'])("agrees with lint:entry on demos/%s's checked-in entry", async (demo) => {
+  it.each(['todo', 'meridian', 'ticket0'])("agrees with lint:entry on demos/%s's checked-in entry", async (demo) => {
     const dir = resolve(dirname(fileURLToPath(import.meta.url)), `../../../demos/${demo}`);
     expect(await emitEntry(dir, { check: true })).toMatchObject({ code: 0, status: 'clean' });
   });

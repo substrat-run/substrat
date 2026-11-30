@@ -6,7 +6,7 @@
  *   1. `/api/*` — the staff and portal surface, behind an ordinary OIDC login.
  *   2. `/widget/*` — the PUBLIC widget surface: unauthenticated, CORS'd, running as
  *      each desk's own widget service. The routes come from `harness/widget-surface.ts`,
- *      which `src/worker.ts` mounts too; the platform half beneath them is
+ *      which the deployed entry mounts too (`harness/entry-routes.ts`); the platform half beneath them is
  *      `vertical-host`'s `mountPublicSurface` (#936).
  *   3. Two fake customer websites on their own ports, so the widget's calls are
  *      genuinely cross-origin rather than same-origin against their own API.
@@ -250,7 +250,7 @@ async function boot() {
     /**
      * One node, many desks — so here the EMBEDDING ORIGIN picks the desk. That is a
      * dev-server fact: a hosted install has one desk per hostname and the router
-     * asserts it, which is what `src/worker.ts` resolves from instead.
+     * asserts it, which is what the deployed entry resolves from instead.
      */
     resolveDesk: async (_c, origin) => {
       const desk = deskByOrigin(origin);

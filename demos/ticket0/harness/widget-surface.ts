@@ -14,7 +14,7 @@
  * session token, checked inside the operation.
  *
  * Both of this vertical's hosts mount it — the node dev server (`src/server.ts`) and
- * the deployed Cloudflare worker (`src/worker.ts`) — because two copies of a route
+ * the deployed Cloudflare worker (`harness/entry-routes.ts`, mounted by the generated entry) — because two copies of a route
  * table is how a preflight starts disagreeing with the operation behind it. What
  * differs between them is only `resolveDesk`: the embedding origin picks the desk on
  * the dev server, the routed hostname does in a hosted install, and neither is ever

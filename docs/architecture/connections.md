@@ -1067,7 +1067,7 @@ critical path.
 `surfaceName` is an open string ([contracts/routing.ts:24](../../packages/contracts/src/routing.ts)),
 so a callback surface needs no contract change. The auth pattern to copy is
 `/internal/provision`'s platform-secret gate
-([demos/ticket0/src/worker.ts](../../demos/ticket0/src/worker.ts)) — deliberately *not*
+([packages/vertical-host/src/index.ts](../../packages/vertical-host/src/index.ts), `mountPlatformSurface`, which every deployed vertical's entry mounts) — deliberately *not*
 under `/api/*`, which is the tenant-facing surface.
 
 > **Landed (#96).** Push exists beside poll, exactly as scheduler.md §2 shaped it. The

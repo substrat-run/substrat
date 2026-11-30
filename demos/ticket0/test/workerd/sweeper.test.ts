@@ -1,7 +1,8 @@
 /**
  * A hosted desk's schedules fire (#1646) — in workerd, through the deployed worker.
  *
- * `src/worker.ts` is what `substrat push` uploads, and until #1646 nothing in it ran the
+ * The deployed entry is what `substrat push` uploads (`src/worker.generated.ts` since #3524,
+ * `src/worker.ts` before), and until #1646 nothing in it ran the
  * four schedules `src/manifest.ts` declares: the control plane's cron sweeps a host with
  * no modules, and a dispatch script's own cron is not honoured. So a snooze lasted until
  * somebody pressed Wake, and every other suite in this package stayed green, because they
@@ -66,6 +67,8 @@ import { addBusinessMs, businessMsBetween, instantOf } from '../../src/business-
 import { ticket0Manifest } from '../../src/manifest.js';
 import { CONTACT_PORTAL, ENTITY_GRANTS, MODULES } from '../../src/provision.js';
 import { ticket0Migrations } from '../../src/migrations.generated.js';
+import entry from '../../src/worker.generated.js';
+import { ticket0Operations } from '../../spec/model.js';
 import { INBOX_PARTIAL_INDEXES, listsBefore0021 } from '../before-0021.js';
 import { listsBefore0027 } from '../before-0027.js';
 import { DESK_TABLES, populateDesk } from '../desk-fixture.js';
@@ -2449,15 +2452,15 @@ describe('ticket0 on workerd — invites through the deployed worker (#1686)', (
       .replaceAll('/', '_')
       .replace(/=+$/, '');
   const encodeJson = (value: unknown): string => b64url(new TextEncoder().encode(JSON.stringify(value)));
-  async function bearerFor(sub: string): Promise<string> {
+  async function bearerFor(sub: string, claims: Record<string, unknown> = {}): Promise<string> {
     const now = Math.floor(Date.now() / 1000);
-    const head = `${encodeJson({ alg: 'RS256', kid: 'inv-1', typ: 'JWT' })}.${encodeJson({ iss: ISSUER, sub, iat: now, exp: now + 300 })}`;
+    const head = `${encodeJson({ alg: 'RS256', kid: 'inv-1', typ: 'JWT' })}.${encodeJson({ iss: ISSUER, sub, iat: now, exp: now + 300, ...claims })}`;
     const signature = await crypto.subtle.sign('RSASSA-PKCS1-v1_5', signingKey, new TextEncoder().encode(head));
     return `${head}.${b64url(signature)}`;
   }
 
   /** A routed request to the desk, signed in as `sub`. */
-  async function as(sub: string, path: string, body?: unknown): Promise<Response> {
+  async function as(sub: string, path: string, body?: unknown, claims?: Record<string, unknown>): Promise<Response> {
     return SELF.fetch(`${ORIGIN}${path}`, {
       method: body === undefined && !path.endsWith('/revoke') && !path.endsWith('/unbind') ? 'GET' : 'POST',
       headers: {
@@ -2465,7 +2468,7 @@ describe('ticket0 on workerd — invites through the deployed worker (#1686)', (
         'x-substrat-tenant': tenant,
         'x-substrat-scope': desk,
         'x-substrat-router': env.ROUTER_SECRET,
-        authorization: `Bearer ${await bearerFor(sub)}`,
+        authorization: `Bearer ${await bearerFor(sub, claims)}`,
       },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
@@ -2574,6 +2577,27 @@ describe('ticket0 on workerd — invites through the deployed worker (#1686)', (
     expect(await unbound.json()).toEqual({ unbound: [invite.principal], revokedLinks: [] });
     expect(await contactPrincipal(contactId)).toBeNull();
     expect((await as('sub-owner', '/api/invites', { roleKey: 'customer', contactId })).status).toBe(201);
+  });
+
+  // #3524: the generated entry's door admits a person by a verified address an open invite names
+  // (K-61 phase 3). The desk turns that off (`admitByAddress: false` in src/door.ts): its invitee
+  // joins by the link, whose accept writes their staff profile, and would otherwise find it spent.
+  it('an invitee whose issuer verified the invited address is not let in by it, and joins by the link into the staff directory', async () => {
+    const claims = { email: 'olga@invites.example', email_verified: true, name: 'Olga' };
+    const created = await as('sub-owner', '/api/invites', { roleKey: 'agent', email: claims.email });
+    expect(created.status).toBe(201);
+    const invite = (await created.json()) as { principal: string; acceptUrl: string };
+    await as('sub-olga', '/api/me', undefined, claims);
+    expect(await directory().resolvePrincipal(desk, 'sub-olga')).toBeNull();
+    expect(await as('sub-olga', '/api/accept-invite', { token: tokenOf(invite.acceptUrl) }, claims).then((r) => r.json())).toEqual({
+      ok: true,
+      principal: invite.principal,
+    });
+    const agents = (await (await host().getScope(deskOwner, tenant, desk)).invoke<Page<{ principal: string; display_name: string }>>(
+      'ticket0/list-agents',
+      { limit: 100 },
+    )).entries;
+    expect(agents).toContainEqual(expect.objectContaining({ principal: invite.principal, display_name: 'Olga' }));
   });
 
   it('a withdrawn invite cannot be claimed', async () => {
@@ -2758,5 +2782,81 @@ describe('ticket0 on workerd — every load names its tenant, so none leaves a t
     expect(refused.status).toBe(400);
     expect(await refused.json()).toMatchObject(MISSING_TENANT);
     expect(await exportOf(unnamed)).toEqual(await exportOf(untouched));
+  });
+});
+
+/**
+ * #3524: ticket0 moved from a hand-written `src/worker.ts` onto the generated entry. This is the
+ * route inventory that move was held to: every route the hand-written entry registered that is
+ * neither a declared operation (mounted by `mountOperations` from `spec/model.ts` either way) nor
+ * one of the platform's own `/internal/*` verbs (`mountPlatformSurface`'s, the same for every
+ * vertical), in the order Hono composes them.
+ *
+ * The list is the hand-written entry's, read off its `app.routes` at the commit before the move,
+ * with two routes moved and nothing added or removed: the unbind route is the door's now, mounted
+ * beside sign-in, and the root `/openapi.json` is a declared route ahead of the operations. Neither
+ * shares a path with any route it moved past, so the route that answers a request is the one that
+ * answered it before.
+ */
+describe('ticket0 on workerd — the generated entry serves the routes the hand-written one did (#3524)', () => {
+  const HAND_WRITTEN = [
+    'ALL /*', // invocationLog, first
+    'GET /api/auth/*',
+    'POST /api/auth/*',
+    'GET /api/me',
+    'POST /api/claim-owner',
+    'POST /api/bindings/:entityType/:entityId/unbind', // moved: the door's, beside sign-in
+    'GET /api/invites',
+    'POST /api/invites',
+    'POST /api/invites/:principal/revoke',
+    'POST /api/accept-invite',
+    'POST /api/kb/sources/:sourceId/refresh',
+    'GET /api/assistant/status',
+    'ALL /widget/*',
+    'POST /widget/sessions',
+    'POST /widget/sessions/:sessionId/messages',
+    'POST /widget/sessions/:sessionId/handoff',
+    'GET /widget/sessions/:sessionId/messages',
+    'GET /widget/sessions/:sessionId/live',
+    'ALL /signup/*',
+    'POST /signup',
+    'GET /confirm',
+    'POST /confirm',
+    'GET /unsubscribe',
+    'POST /unsubscribe',
+    'POST /api/email/inbound',
+    'GET /api/live',
+    'GET /api/conversations/:conversationId/live',
+    'GET /openapi.json', // moved: a declared route, ahead of the operations
+    'GET /api/docs',
+    'GET /api/docs/renderer.js',
+    'GET /api/openapi.json',
+    'GET /.well-known/oauth-protected-resource/api/mcp',
+    'GET /.well-known/oauth-protected-resource',
+    'POST /api/mcp',
+    'GET /api/mcp',
+    'ALL /api/mcp',
+    'ALL /internal/*', // the platform secret's gate
+    'ALL /internal/*', // any other platform verb: 501
+    'ALL /*', // the 404 problem
+  ];
+  const REPLY = 'POST /api/conversations/:conversationId/replies';
+  const routes = (entry as unknown as { routes: { method: string; path: string }[] }).routes.map((r) => `${r.method} ${r.path}`);
+  const operations = new Set(
+    Object.values(ticket0Operations).flatMap((op) =>
+      'http' in op && op.http ? [`${op.http.method} /api${op.http.path.replace(/\{(\w+)\}/g, ':$1')}`] : [],
+    ),
+  );
+
+  it('registers the same routes of its own, in the same order', () => {
+    const own = routes.filter((r) => !operations.has(r) && (!r.split(' ')[1]!.startsWith('/internal/') || r.endsWith('/internal/*')));
+    expect(own).toEqual(HAND_WRITTEN);
+  });
+
+  it('serves every declared operation, and wraps the reply route with the mail sweep ahead of it', () => {
+    expect([...operations].filter((r) => !routes.includes(r))).toEqual([]);
+    // The sweep is middleware on the declared reply route, so it must come first to wrap it.
+    expect(routes.filter((r) => r === REPLY)).toHaveLength(2);
+    expect(routes.indexOf(REPLY)).toBeLessThan(routes.indexOf('GET /api/docs'));
   });
 });

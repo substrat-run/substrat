@@ -16,7 +16,10 @@
     "vitest.workers.config.ts"
   ],
   "exclude": [
-    "src/worker.ts",
+    // Compiled with the entry, against its exported types: tsconfig.worker.json.
+    "src/worker.generated.ts",
+    "harness/entry-routes.ts",
+    "src/door.ts",
     // Runs inside workerd, not node — its own project (tsconfig.workerd-test.json).
     "test/workerd"
   ]

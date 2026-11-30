@@ -21,8 +21,11 @@ one route of its own through it (a list as a Markdown file, below). The two depl
 (#3524). `demos/manyfold` has its sites selected in-app, and declares its sign-in options and its
 routes beside the entry (`src/door.ts`, `src/entry-routes.ts`). `demos/meridian` signs in through
 the door, and its generic invoke, its documented per-operation routes and its docs page are
-declared routes (`src/door.ts`, `src/routes.ts`). Every other vertical, and the scaffold template,
-still has a hand-written `src/worker.ts`.
+declared routes (`src/door.ts`, `src/routes.ts`). `demos/ticket0`, the production support desk,
+declares its service accounts (`services`), its sign-in options (`src/door.ts`) and its routes
+(`harness/entry-routes.ts`: the widget, the sign-up pages, mail in and out, the live feeds and its
+own invite flow), and serves the routes its hand-written entry served, in the same order. Every
+other vertical, and the scaffold template, still has a hand-written `src/worker.ts`.
 
 The gates that read an entry read the declared one: boundary-lint's R10 (which `substrat push` runs),
 `lint:invocation-log` and `lint:schedule-sweeper` follow `runtimeNeeds.entry`, and
@@ -48,7 +51,8 @@ platform's version. The generated entry is the vertical's, at the version it pin
     "document": "src/api.ts",
     "routes": "src/export-routes.ts",
     "door": "src/door.ts",
-    "host": "src/host.ts"
+    "host": "src/host.ts",
+    "services": "todo:services"
   },
   "runtimeNeeds": { "entry": "src/worker.generated.ts", "stores": [ … ] }
 }
@@ -74,11 +78,16 @@ platform's version. The generated entry is the vertical's, at the version it pin
   builds, after its modules are registered. It is for a declaration the host itself must carry
   wherever it is built (the request routes, the sweeper, the inline drain), such as a connector the
   vertical declares (`declareScriveConnector`). A route never gets the host; this is not a way to.
+- `services` (optional): the key the vertical's service accounts are recorded under in the tenant's
+  identity directory, one per role the provision module exports as `SERVICE_ROLES` (below). Fixed
+  for the life of the vertical: a new key mints a second set and leaves the first holding its keys.
 
 The provision module is the one `substrat.permissions` names. It must export `MODULES`, `ROLES` and
-`permissions`, and may export `envSpec`. The tool loads it and the model, and refuses a declaration
+`permissions`, and may export `envSpec`; with `services` it must export `SERVICE_ROLES`, roles it
+defines, none of them the owner's. The tool loads it and the model, and refuses a declaration
 that does not match them: an owner role no role defines, a join operation that is not declared or
-whose input is not `{ displayName }`, a `world`, `document` or `routes` module without the export, a `door` module exporting no `DOOR` object, a `host` module exporting no `configureHost` function.
+whose input is not `{ displayName }`, a `world`, `document` or `routes` module without the export, a `door` module exporting no `DOOR` object, a `host` module exporting no `configureHost` function, a
+`services` record with no `SERVICE_ROLES` or naming a role no role defines.
 
 ## Routes of a vertical's own
 
@@ -103,8 +112,8 @@ export function mountRoutes(app: Hono<{ Bindings: Env }>, { door, stub, nodeFor 
   the platform's `/internal/*` contract and the catch-alls. So every route is logged, `/api/auth/*`
   and `/api/me` stay the door's, and an unknown path still gets the 404 problem. A route on a
   declared operation's method and path would shadow it, so do not write one.
-- **What it is handed.** `door` (the caller's scope, files and settings, and a call to another app
-  as them), `stub` (the caller's scope stub, flagged as the declared operations' are) and `nodeFor`
+- **What it is handed.** `door` (the caller's scope, files and settings, a call to another app
+  as them, and the accessors below), `stub` (the caller's scope stub, flagged as the declared operations' are) and `nodeFor`
   (the routed tenant and scope, from the router's verified assertion). Not the host: a route acts
   as the person signed in, through the same checks an operation runs, never as the platform. The
   one platform act it may ask for is `grantDeclaredShape(c, entity, principal)`: every shape the
@@ -165,8 +174,35 @@ export const DOOR: EntryDoor = {
   nothing of the tenant's selects the routed scope, and `getScope` re-checks the pair.
 - **`members`** hands the platform the member verbs over the same directory, so a person invited
   from the dashboard accepts at the vertical's own route. Without it, `/internal/members*` is 501.
+- **`ownerClaim`** names the claimed thing in the signed-out refusal (`noun`) and runs `onClaimed`
+  as the owner just seated, before the answer: ticket0 puts its first colleague in its staff
+  directory there.
+- **`admitByAddress: false`** turns off admission by verified address (K-61 phase 3), for a vertical
+  whose own invite flow acts on the accept: ticket0 records a staff profile and binds a customer to
+  their contact, and an invitee admitted by address first would find the invite spent. A seat a
+  manager reserved for the owner's address is still claimed.
+- **`unbind`** mounts vertical-auth's `POST /api/bindings/:entityType/:entityId/unbind` (#1686).
 
-`EntryDoor` is `WorkerDoorDeps` without the options the entry writes, so the compiler refuses a
+The service accounts are not a `DOOR` option but an entry field (`services` above), so the entry
+tells the host about them as well (`servicePrincipals`, so a reconcile does not count them as
+people). The door mints one per role at provision: a role missing from the record is minted and
+recorded, and only then granted its role, so a failure in between leaves a recorded principal the
+next reconcile grants rather than an orphan holding a key. A role the record lacks reads as that
+service missing, never as the scope unprovisioned.
+
+A routes module reaches what the door holds through the door itself, never the host:
+
+- `door.caller(c)`: the signed-in caller bound here, with their session's expiry, or null. A live
+  feed's subscriber.
+- `door.subject(c)`: who the issuer says is signed in, bound or not. For accepting an invite.
+- `door.service(c, role, options)`: a service account's principal and a stub acting as it, or null
+  before provision minted it. For a public door nobody signed in to.
+- `door.liveReads(env)`: the host's live-read surface, subscribed only as `caller` or a `service`.
+- `door.inviteDesk(c)`: the scope's invite rows and the host's invite verbs, each that confers or
+  withdraws bounded by the caller it names, for a vertical whose invite flow is its own (ticket0's,
+  over `harness/invites.ts`).
+
+`EntryDoor` is `WorkerDoorDeps` without the options the entry writes (`services` among them), so the compiler refuses a
 module that names one of those. Like a routes module, it imports a type from the entry, so it
 compiles with the entry and not in the node program.
 
@@ -185,7 +221,7 @@ the first version of the renderer emits it. The rest are follow-ups.
 | Build the host: `CloudflareScopeHost` with the attachment extractors and `permissions`, every module registered (`lint:host-permissions`) | every entry | yes |
 | Mount `invocationLog` first, verifying the router's assertion (`lint:invocation-log`) | every entry | yes |
 | Sign-in through `workerDoor`: `/api/auth/*`, `/api/me`, the owner claim, join, self-held bootstrap shapes, invite by address | template | yes, with `join`; `invites` is a follow-up |
-| Sign-in hand-rolled: `authProviderFor`, `mountSession`, `mountOwnerClaim`, `mountInviteRoutes` with invite links | ticket0 | no: each moves to `workerDoor` first, which takes invite links and `/api/me`'s own fields with `door` (#3524), as manyfold and meridian have |
+| Sign-in hand-rolled: `authProviderFor`, `mountSession`, `mountOwnerClaim`, `mountInviteRoutes` with invite links | nobody since #3524 | yes, through `workerDoor` with `door`: invite links and `/api/me`'s own fields (manyfold, meridian); the owner claim's noun and first colleague, unbind and address admission off (ticket0, whose own invite flow is a route over `door.inviteDesk`) |
 | A tenant's scopes selected in-app (`x-site`, `x-scope`), sign-in kept on the routed scope, each scope recorded in the tenant's site registry at provision | manyfold | yes, with `door`'s `sites` (#3524) |
 | A scope stub carrying `kickFlags`, so a committed intent or export is drained in seconds | every entry | yes |
 | The declared operations' routes, `mountOperations`, with engine route bags beside the vertical's own | every entry | yes (`operations` takes a list) |
@@ -198,11 +234,12 @@ the first version of the renderer emits it. The rest are follow-ups.
 | Answer any other `/internal/*` with 501, never a 200 fallback | meridian, ticket0 | yes |
 | Unknown `/api/*` as a problem document | template, manyfold, meridian | yes |
 | The SPA as native assets with `runWorkerFirst` (#340) | meridian, ticket0, manyfold | not needed: native assets need nothing from the entry. Manyfold inlined its app into the worker until it moved (#3524); nothing inlines one now |
-| Routes of the vertical's own outside its operations (manyfold's `/api/sites`, ticket0's widget, inbound mail, sign-up pages, replies) | manyfold, meridian, ticket0 | yes, with `routes` (todo's list export, manyfold's sites and `/api/op/*`, meridian's `/api/invoke`, `/api/op/*` and docs page); ticket0 declares its own when it moves (#3524) |
-| Service principals minted at provision and kept in the identity directory | ticket0 | no |
-| A connector the vertical declares (`declareScriveConnector`), model host and attribution, mail transport | meridian, ticket0 | partly: a declaration on the host, with `host` (#3524); the model host and mail transport are follow-ups |
+| Routes of the vertical's own outside its operations (manyfold's `/api/sites`, ticket0's widget, inbound mail, sign-up pages, replies) | manyfold, meridian, ticket0 | yes, with `routes` (todo's list export, manyfold's sites and `/api/op/*`, meridian's `/api/invoke`, `/api/op/*` and docs page); ticket0's widget, sign-up pages, inbound mail, reply sweep, knowledge-base refresh and root `/openapi.json` (#3524) |
+| Service principals minted at provision and kept in the identity directory | ticket0 | yes, with `services` (#3524): minted by the door's provision hook, told to the host, acted as with `door.service` |
+| A connector the vertical declares (`declareScriveConnector`), model host and attribution, mail transport | meridian, ticket0 | a declaration on the host, with `host` (#3524); ticket0's model host, attribution and mail transport are its routes module's, over its own bindings and `door.settings` |
 | A person given a declared bootstrap shape when a record links them (meridian's employee, `EMPLOYEE_SELF`) | meridian | with `routes`: `grantDeclaredShape` |
-| Background work kept alive with `executionCtx.waitUntil` | ticket0 | no |
+| Background work kept alive with `executionCtx.waitUntil` | ticket0 | with `routes`: a route's own `c.executionCtx.waitUntil` (ticket0's assistant turn and its reply-mail sweep) |
+| Live reads: `/api/live`, and a feed of the vertical's own (ticket0's portal and widget feeds) | ticket0 | with `routes`, over `door.liveReads` and `door.caller` or `door.service` |
 | The person contract: a dependent's `people`, a master's `refreshTokens` and `peerAs` | notes and todo locally; none hosted | no |
 | A different kind of worker altogether: the issuer's own Durable Object | auth-server | out of scope: not a vertical on this shape |
 

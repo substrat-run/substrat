@@ -259,19 +259,20 @@ export const SERVICE_ROLES = [
    * vertical's `onProvision` runs once per scope ever, so a service principal shipped
    * later never reached a desk that predated it — #1164 added the fourth role, the desk
    * was re-pushed, and every customer message failed on a principal that had never been
-   * minted (#1172). Two things make it safe now, and both are load-bearing: `mintServices`
+   * minted (#1172). Two things make it safe now, and both are load-bearing: the door's
+   * provision hook (`services` in `workerDoor`, declared as `substrat.entry.services`)
    * fills what is MISSING rather than minting all-or-nothing, and the platform reconciles
    * a scope when its serving version changes, so a push is what delivers this. The other
-   * half of the same lesson is in `servicePrincipals` in `worker.ts` — the key must parse
-   * as OPTIONAL, or every desk provisioned before today reads as unprovisioned and its
-   * live widget goes dark until somebody notices.
+   * half of the same lesson is that the door reads each role of the record on its own: a
+   * role the record lacks is that service missing, never the whole desk unprovisioned, so
+   * a live widget does not go dark when a role is added.
    */
   'signup',
   /**
    * Added later still, and safe for the same two reasons the note above gives: an
    * existing desk gets this principal when the platform reconciles it onto the version
-   * that declares it, and `servicePrincipals` parses the key as OPTIONAL so a desk that
-   * has not reconciled yet reads as "no hook service" rather than as unprovisioned.
+   * that declares it, and the door reads a role the record lacks as that service missing,
+   * so a desk that has not reconciled yet reads as "no hook service" rather than as unprovisioned.
    * A refresh hook presented to a desk in that state is refused, not crashed on.
    */
   'ingest',

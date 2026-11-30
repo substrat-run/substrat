@@ -96,7 +96,7 @@ describe('renderEntry', () => {
     expect(out).toContain("import { IdentityDO, workerDoor, type WorkerDoorDeps } from '@substrat-run/vertical-host/worker-door';");
     expect(out).toContain("import { DOOR } from './door.js';");
     expect(out).toContain('export interface Env {');
-    expect(out).toContain("export type EntryDoor = Omit<WorkerDoorDeps<Env>, 'directory' | 'nodeFor' | 'hostFor' | 'envSpec' | 'join' | 'world' | 'attachments'>;");
+    expect(out).toContain("export type EntryDoor = Omit<WorkerDoorDeps<Env>, 'directory' | 'nodeFor' | 'hostFor' | 'envSpec' | 'join' | 'world' | 'attachments' | 'services'>;");
     // First in the literal: an option the entry writes after it wins, so the module adds and replaces nothing.
     expect(out).toContain('const door = workerDoor<Env>({\n  ...(DOOR satisfies EntryDoor),\n  directory: ');
   });
@@ -106,6 +106,14 @@ describe('renderEntry', () => {
     const out = renderEntry({ ...BASE, host: './host.js' });
     expect(out).toContain("import { configureHost } from './host.js';");
     expect(out).toContain('  for (const m of MODULES) host.registerModule(m);\n  configureHost(host);\n  return host;');
+  });
+
+  it('hands declared service accounts to the door and tells every host it builds about them', () => {
+    expect(renderEntry(BASE)).not.toMatch(/SERVICE_ROLES|servicePrincipals/);
+    const out = renderEntry({ ...BASE, services: 'desk:services' });
+    expect(out).toContain("import { MODULES, ROLES, SERVICE_ROLES, permissions } from './provision.js';");
+    expect(out).toContain("  services: { roles: SERVICE_ROLES, record: 'desk:services' },\n});");
+    expect(out).toContain('    servicePrincipals: (tenantId, scopeId) => door.servicePrincipals(env, { tenantId, scopeId }),');
   });
 
   it.each<[string, Partial<EntryConfig>, RegExp]>([
@@ -120,6 +128,8 @@ describe('renderEntry', () => {
     ['a name the entry binds', { operations: [{ from: './a.js', names: ['app'] }] }, /"app" is a name the entry binds/],
     ['a name twice', { operations: [{ from: './a.js', names: ['x'] }, { from: './b.js', names: ['x'] }] }, /"x" is named twice/],
     ['no owner role', { ownerRole: '' }, /ownerRole: name the role/],
+    ['a blank services record', { services: ' ' }, /services: name the key/],
+    ['an operations bag named SERVICE_ROLES', { operations: [{ from: './a.js', names: ['SERVICE_ROLES'] }] }, /"SERVICE_ROLES" is a name/],
   ])('refuses %s', (_case, patch, message) => {
     expect(() => renderEntry({ ...BASE, ...patch })).toThrow(EntryEmitError);
     expect(() => renderEntry({ ...BASE, ...patch })).toThrow(message);

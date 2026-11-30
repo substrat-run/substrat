@@ -24,6 +24,7 @@
     "@substrat-run/adapter-cloudflare": "workspace:^",
     "@substrat-run/adapter-email": "workspace:^",
     "@substrat-run/adapter-sqlite": "workspace:^",
+    "@substrat-run/attachment-extractors": "workspace:^",
     "@substrat-run/contracts": "workspace:^",
     "@substrat-run/dev-issuer": "workspace:^",
     "@substrat-run/engine-metering": "workspace:^",
@@ -91,6 +92,16 @@
       "out": "app/src/api.generated.ts",
       "name": "Ticket0"
     },
+    "entry": {
+      "out": "src/worker.generated.ts",
+      "model": "spec/model.ts",
+      "operations": "ticket0Operations",
+      "ownerRole": "desk-admin",
+      "document": "src/api.ts",
+      "routes": "harness/entry-routes.ts",
+      "door": "src/door.ts",
+      "services": "ticket0:services"
+    },
     "conformance": "test/conformance.ts",
     "tenant": "substrat-9yjbbn",
     "entitlements": [
@@ -123,7 +134,7 @@
       "substrat.net"
     ],
     "runtimeNeeds": {
-      "entry": "src/worker.ts",
+      "entry": "src/worker.generated.ts",
       "needsNodeCompat": true,
       "build": "pnpm --dir app build && node scripts/copy-widget.mjs",
       "stores": [

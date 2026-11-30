@@ -252,7 +252,7 @@ export const ticket0Manifest = moduleManifest.parse({
      * Five minutes is the cadence a person perceives as "it came back when I said",
      * and it is a floor rather than a promise — a schedule can never fire more often
      * than whatever sweeps the desk runs. On a hosted desk that is the deployment's own
-     * sweeper (`SweeperDO` in `src/worker.ts`, #1646): a pass two minutes after the last
+     * sweeper (`SweeperDO` in `src/worker.generated.ts`, #1646): a pass two minutes after the last
      * one ended, so a five-minute schedule fires on the third pass, about every six.
      */
     {
@@ -319,7 +319,7 @@ export const ticket0Manifest = moduleManifest.parse({
      * its due instant. So the lag between a target passing and the desk hearing of it is
      * one sweep interval at worst, never less than this.
      *
-     * On a HOSTED desk what sweeps is the deployment's own `SweeperDO` (`src/worker.ts`,
+     * On a HOSTED desk what sweeps is the deployment's own `SweeperDO` (`src/worker.generated.ts`,
      * #1646) — not the control plane, whose host registers no modules and so fires none
      * of the schedules here. The sweeper passes every two minutes over the desks it
      * has been told about, and a desk is told about at provision, or at a reconcile for

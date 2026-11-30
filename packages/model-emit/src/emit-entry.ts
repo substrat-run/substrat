@@ -97,6 +97,12 @@ export interface EntryConfig {
    * sweeper and the inline drain as much as a request, such as a connector the vertical declares.
    */
   readonly host?: string;
+  /**
+   * The key the vertical's service accounts are recorded under in the tenant's identity directory
+   * (#3524), with the roles the provision module exports as `SERVICE_ROLES`: the door mints one per
+   * role at provision and hands routes a stub acting as each, and the host is told them all.
+   */
+  readonly services?: string;
 }
 
 /** The names the emitted module binds itself; an operations export may not take one. */
@@ -109,7 +115,7 @@ const RESERVED = new Set([
   'WORLD', 'API_DOCUMENT', 'ScopeDO', 'SweeperDO', 'Env', 'Node', 'DEV_NODE', 'OWNER_ROLE_KEY',
   'ENV_SPEC', 'OPERATIONS', 'nodeFor', 'hostFor', 'sweeper', 'door', 'stub', 'app',
   'mountRoutes', 'EntryRoutes', 'DOOR', 'EntryDoor', 'WorkerDoorDeps', 'grantDeclaredShape', 'DECLARED',
-  'EntityRef', 'PrincipalId', 'PermissionsInput', 'substratError', 'configureHost',
+  'EntityRef', 'PrincipalId', 'PermissionsInput', 'substratError', 'configureHost', 'SERVICE_ROLES',
 ]);
 
 const IDENTIFIER = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
@@ -133,6 +139,7 @@ export function renderEntry(config: EntryConfig): string {
   if (config.routes !== undefined) specifier('routes', config.routes);
   if (config.door !== undefined) specifier('door', config.door);
   if (config.host !== undefined) specifier('host', config.host);
+  if (config.services !== undefined && !config.services.trim()) fail('services: name the key the service accounts are recorded under');
   const exportsEnv = config.routes !== undefined || config.door !== undefined;
 
   const seen = new Set<string>();
@@ -201,7 +208,7 @@ export function renderEntry(config: EntryConfig): string {
   line(
     `import { IdentityDO, workerDoor${config.door !== undefined ? ', type WorkerDoorDeps' : ''} } from '@substrat-run/vertical-host/worker-door';`,
   );
-  line(`import { MODULES, ROLES, ${config.envSpec ? 'envSpec, ' : ''}permissions } from ${lit(config.provision)};`);
+  line(`import { MODULES, ROLES, ${config.services !== undefined ? 'SERVICE_ROLES, ' : ''}${config.envSpec ? 'envSpec, ' : ''}permissions } from ${lit(config.provision)};`);
   for (const imp of config.operations) line(`import { ${imp.names.join(', ')} } from ${lit(imp.from)};`);
   if (config.document !== undefined) line(`import { API_DOCUMENT } from ${lit(config.document)};`);
   if (config.world !== undefined) line(`import { WORLD } from ${lit(config.world)};`);
@@ -259,7 +266,7 @@ export function renderEntry(config: EntryConfig): string {
   }
   if (config.door !== undefined) {
     line('/** What this vertical\'s door module adds (#3524): the door\'s options this entry does not write itself. */');
-    line("export type EntryDoor = Omit<WorkerDoorDeps<Env>, 'directory' | 'nodeFor' | 'hostFor' | 'envSpec' | 'join' | 'world' | 'attachments'>;");
+    line("export type EntryDoor = Omit<WorkerDoorDeps<Env>, 'directory' | 'nodeFor' | 'hostFor' | 'envSpec' | 'join' | 'world' | 'attachments' | 'services'>;");
     line();
   }
   line('/** An address for an un-routed local request, never an identity. Only under ALLOW_DEV_NODE. */');
@@ -286,7 +293,17 @@ export function renderEntry(config: EntryConfig): string {
   line();
   line('/** The host every route, the sweeper and the platform surface build. Exported for a workerd suite. */');
   line('export function hostFor(env: Env): CloudflareScopeHost {');
-  line('  const host = new CloudflareScopeHost({ scope: env.SCOPE, attachmentExtractors: defaultAttachmentExtractors(), permissions });');
+  if (config.services !== undefined) {
+    line('  const host = new CloudflareScopeHost({');
+    line('    scope: env.SCOPE,');
+    line('    attachmentExtractors: defaultAttachmentExtractors(),');
+    line('    permissions,');
+    line('    // The service accounts the door minted, so a reconcile does not count them as people (#1896).');
+    line('    servicePrincipals: (tenantId, scopeId) => door.servicePrincipals(env, { tenantId, scopeId }),');
+    line('  });');
+  } else {
+    line('  const host = new CloudflareScopeHost({ scope: env.SCOPE, attachmentExtractors: defaultAttachmentExtractors(), permissions });');
+  }
   line('  for (const m of MODULES) host.registerModule(m);');
   if (config.host !== undefined) line('  configureHost(host);');
   line('  return host;');
@@ -306,6 +323,7 @@ export function renderEntry(config: EntryConfig): string {
   if (config.join !== undefined) line(`  join: (scope, who) => scope.invoke(${lit(config.join)}, { displayName: who.display }),`);
   if (config.world !== undefined) line('  world: WORLD,');
   if (config.attachments) line('  attachments: true,');
+  if (config.services !== undefined) line(`  services: { roles: SERVICE_ROLES, record: ${lit(config.services)} },`);
   line('});');
   line();
   line('/** The caller\'s scope stub, flagged so a committed intent or export is drained in seconds. 401 if nobody. */');

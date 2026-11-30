@@ -48,6 +48,7 @@ vi.mock('@substrat-run/vertical-auth/session-route', async () => ({
 
 const { workerDoor } = await import('../src/worker-door.js');
 const { mountSession } = await import('@substrat-run/vertical-auth/session-route');
+const { mountOwnerClaim } = await import('@substrat-run/vertical-auth/owner-claim-routes');
 
 const node = { tenantId: tenantId.parse(ulid()), scopeId: scopeId.parse(ulid()) };
 const ann = principalId.parse(ulid());
@@ -195,6 +196,7 @@ describe('an invited person (K-61 phase 3)', () => {
     owner?: string;
     /** The worker's invites, given the log the fakes write to so its operations can write there too. */
     invites?: (calls: string[]) => NonNullable<Parameters<typeof workerDoor>[0]['invites']>;
+    admitByAddress?: false;
   } = {}) {
     const calls: string[] = [];
     let bound: string | null = null;
@@ -240,6 +242,7 @@ describe('an invited person (K-61 phase 3)', () => {
       hostFor: () => host as never,
       envSpec: [],
       ...(over.invites ? { invites: over.invites(calls) } : {}),
+      ...(over.admitByAddress === false ? { admitByAddress: false as const } : {}),
     });
     const app = new Hono<{ Bindings: object }>();
     built.mount(app);
@@ -271,6 +274,17 @@ describe('an invited person (K-61 phase 3)', () => {
     expect(directory.claimOwnerByAddress).toHaveBeenCalledWith(node.scopeId, 'founder', 'Founder@Acme.example');
     expect(calls).toEqual([]);
     expect(host.getScope).toHaveBeenCalledWith(owner, node.tenantId, node.scopeId, { verifiedEmail: 'Founder@Acme.example' });
+  });
+
+  it.each([
+    ['looks for no invite: 401', undefined, 401],
+    ['still claims a seat a manager reserved for the address (#3202)', principalId.parse(ulid()), 200],
+  ])('with admitByAddress off (#3524), %s', async (_label, owner, status) => {
+    subject = signedIn({ sub: 'cleo', email: 'Cleo@Acme.example' });
+    const { app, calls, host } = admitting({ admitByAddress: false, ...(owner ? { owner } : {}) });
+    expect((await app.request('/')).status).toBe(status);
+    expect(calls).toEqual([]);
+    expect(host.getScope).toHaveBeenCalledTimes(owner ? 1 : 0);
   });
 
   it('with an address the issuer did not verify, no invite is looked for — 401', async () => {
@@ -726,5 +740,95 @@ describe('sites', () => {
     await built.platform.onProvision({}, { ...node, owner: ulid(), slug: 'blog', name: 'Blog' } as never);
     expect(directory.recordSite).toHaveBeenCalledTimes(writes);
     if (writes) expect(directory.recordSite).toHaveBeenCalledWith(node.scopeId, 'blog', 'Blog');
+  });
+});
+
+/** A vertical's service accounts (#3524): minted at provision, recorded first, acted as by a public door. */
+describe('service accounts', () => {
+  const SERVICES = { roles: ['widget', 'relay'], record: 'desk:services' };
+  function serviceDoor(recorded?: Record<string, string>) {
+    const calls: string[] = [];
+    const config: Record<string, string> = recorded ? { [SERVICES.record]: JSON.stringify(recorded) } : {};
+    const directory = {
+      setPendingOwner: vi.fn(async () => ({ ownerAddressReserved: false })),
+      getScopeConfig: vi.fn(async () => ({ ...config })),
+      setScopeConfig: vi.fn(async (_scope: string, entries: { key: string; value: string }[]) => {
+        calls.push('record');
+        for (const e of entries) config[e.key] = e.value;
+      }),
+    };
+    const getScope = vi.fn(async (principal: string) => ({ principal }));
+    const assignScopeRole = vi.fn(async (_scope: string, _principal: string, role: string) => {
+      calls.push(`grant ${role}`);
+    });
+    const built = workerDoor<object>({
+      directory: () => directory as never,
+      nodeFor: () => node,
+      hostFor: () => ({ getScope, grantSelfShapesLocal: async () => [], assignScopeRole }) as never,
+      envSpec: [],
+      services: SERVICES,
+    });
+    const recordNow = () => JSON.parse(config[SERVICES.record] ?? 'null') as Record<string, string> | null;
+    return { built, calls, directory, getScope, assignScopeRole, recordNow };
+  }
+  const provision = (built: ReturnType<typeof serviceDoor>['built']) => built.platform.onProvision({}, { ...node, owner: ulid() } as never);
+  const ctx = { env: {}, req: { raw: new Request('http://x/') } } as never;
+
+  it('records every missing one before granting any, and grants each its own role', async () => {
+    const { built, calls, assignScopeRole, recordNow } = serviceDoor();
+    await provision(built);
+    expect(calls).toEqual(['record', 'grant widget', 'grant relay']);
+    const record = recordNow()!;
+    expect(Object.keys(record)).toEqual(['widget', 'relay']);
+    expect(record.widget).not.toBe(record.relay);
+    expect(assignScopeRole).toHaveBeenCalledWith(node.scopeId, record.widget, 'widget');
+  });
+
+  it('mints only a role the record lacks, keeps the rest, and grants every recorded one again', async () => {
+    const widget = ulid();
+    const { built, calls, recordNow } = serviceDoor({ widget });
+    await provision(built);
+    expect(calls).toEqual(['record', 'grant widget', 'grant relay']);
+    expect(recordNow()!.widget).toBe(widget);
+    calls.length = 0;
+    await provision(built);
+    expect(calls).toEqual(['grant widget', 'grant relay']);
+  });
+
+  it('acts as a recorded one, null for one not minted yet, and tells the host every one', async () => {
+    const widget = principalId.parse(ulid());
+    const { built, getScope } = serviceDoor({ widget });
+    expect(await built.service(ctx, 'widget', { onIntentsEnqueued: () => {} } as never)).toEqual({ principal: widget, scope: { principal: widget } });
+    expect(getScope).toHaveBeenCalledWith(widget, node.tenantId, node.scopeId, { onIntentsEnqueued: expect.any(Function) });
+    expect(await built.service(ctx, 'relay')).toBeNull();
+    expect(await built.servicePrincipals({}, node)).toEqual([widget]);
+    expect(await built.services({}, node)).toEqual({ widget });
+  });
+
+  it('reads a record that is not an object of principals as none', async () => {
+    const { built } = serviceDoor({ widget: 'not-a-principal' });
+    expect(await built.service(ctx, 'widget')).toBeNull();
+    expect(await built.servicePrincipals({}, node)).toEqual([]);
+  });
+});
+
+describe("the owner claim's options (#3524)", () => {
+  it('names the claimed thing, and runs onClaimed as the owner just seated', async () => {
+    const stub = { invoke: vi.fn() };
+    const getScope = vi.fn(async () => stub);
+    const onClaimed = vi.fn(async () => {});
+    workerDoor<object>({
+      directory: () => ({}) as never,
+      nodeFor: () => node,
+      hostFor: () => ({ getScope }) as never,
+      envSpec: [],
+      ownerClaim: { noun: 'desk', onClaimed },
+    }).mount(new Hono());
+    const deps = vi.mocked(mountOwnerClaim).mock.calls.at(-1)![1];
+    expect(deps.noun).toBe('desk');
+    const who = signedIn({ sub: 'owner' });
+    await deps.onClaimed!({ env: {} } as never, { node, principal: ann, subject: who });
+    expect(getScope).toHaveBeenCalledWith(ann, node.tenantId, node.scopeId, { verifiedEmail: 'Ann@Example.com' });
+    expect(onClaimed).toHaveBeenCalledWith(stub, { node, principal: ann, subject: who });
   });
 });
