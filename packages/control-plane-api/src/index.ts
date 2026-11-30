@@ -53,8 +53,11 @@ export {
   CONNECT_STATE_KEY_MIN_LENGTH,
 } from './connect-state.js';
 export type { ConnectStateClaim, ConnectStateKeys } from './connect-state.js';
-export { relayConnectUrl, ConnectUrlRelayError } from './connect-url.js';
-export type { ConnectFlowSpec, ConnectUrlRelayOptions } from './connect-url.js';
+export { relayConnectUrl, mintConnectRound, ConnectUrlRelayError } from './connect-url.js';
+export type { ConnectFlowSpec, ConnectRoundInput, ConnectUrlRelayOptions } from './connect-url.js';
+// K-58 step 6 (#3374): a consent round asked for by writing, redeemed on the platform's own page.
+export { redeemConnectRequest, connectRequestDrainHandler, connectRequestExpiry } from './connect-request.js';
+export type { ConnectRequestAnswer, ConnectRequestClient, ConnectRequestRedeemDeps } from './connect-request.js';
 export { relayConnectLinkMint, relayConnectLinkList, relayConnectLinkRevoke, connectLinkViewOf } from './connect-links.js';
 export {
   reconcileConnectionGrants,

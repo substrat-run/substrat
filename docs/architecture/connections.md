@@ -498,6 +498,10 @@ visible in the read-back, which is the trade this makes on purpose.
 
 #### 3.5.3 The connect-url relay — a consent round started from the vertical
 
+> **Target architecture — the target replaces this.** A vertical's calls up to the control plane give
+> way to its outbox ([target §3](../target-architecture.md#3-between-apps-one-door-one-envelope-one-dependency)). The round below
+> is asked for by writing, as *Asked for by writing* at the end of this section describes.
+
 §3.5.2 covers the provider whose credential the tenant admin already **holds**. It cannot
 cover the provider that mints one only at the end of a browser consent round, and the gap
 is not academic: the client credentials for that round are the platform's, and the
@@ -577,6 +581,44 @@ store's books.
   binds it. When the running version no longer declares the `on-request` landing, the next round is
   refused at mint as well, so the landing has to be restored and promoted before a retry can bind. The same company
   consented from another scope becomes that scope's own connection.
+
+**Asked for by writing** (#3374, K-58 step 6, decision (b) of 2026-11-30). The relay above is a call
+up with the shared platform credential, which a vertical stops holding at K-58 step 7. The same round
+is now asked for without it:
+
+- **The operation writes the request.** After its own `ctx.check`, it calls `requestConnect(ctx, {
+  provider, returnUrl?, subjectRef?, ttlSeconds?, owner? })` (`@substrat-run/kernel`), which writes a
+  `connect-provider` platform intent in the operation's transaction and returns its id.
+- **The worker redirects to the platform's page for it**, `GET {CONTROL_PLANE_URL}/connect-request/
+  :tenantId/:scopeId/:requestId` (`connectRequestUrl`), and is done. No call, no credential.
+- **The page mints the round** (`redeemConnectRequest`, `control-plane-api`). It reads the scope's
+  pending intents over the drain's own path into the scope's deployment, finds the request by id and
+  kind in that scope only, and holds it to the relay's checks through the one function both doors run
+  (`mintConnectRound`): the consent origin and the connect-state key are configured, the provider has
+  a platform round, the scope is the primary install, a scope's own round meets the three conditions
+  of §3.5.2, and the return URL is bound to the scope. Then it spends the request and redirects to the
+  consent origin with a state it signs itself. The callback, the exchange and the store are §3.5.3's,
+  unchanged.
+
+What the page holds, and why:
+
+| Property | How |
+|---|---|
+| The principal is the one whose check passed | It is the kernel's `requestedBy` stamp on the intent, never a value a harness passes. A requester that is not a principal (a schedule, a consumer, a connector), or one under impersonation (K-42), starts no round. |
+| Bound to its tenant and scope | The request is looked up only in the scope the path names, and the directory read is keyed on the tenant too. A URL naming another scope or tenant finds nothing, and spends nothing. |
+| Single-use | Redeeming settles the intent `done` with a compare-and-set on `pending` and a random nonce in `result`, then reads the row back. Only the visit whose nonce the row holds is redirected, so of two racing visits exactly one starts the round. A refresh or a replay finds no pending request. The signed state is never written to the row. |
+| Short-lived | `ttlSeconds`, at most 900, counts from the operation that wrote the request, and the state's `exp` is that same instant: redeeming late buys no time. Once the state is minted it is the relay's in-session state, with the relay's properties (a replay re-consents the same company, the consent code is single-use at the provider). |
+| No open redirect | The page sends a browser to two places only: the consent origin (a deployment var) at the provider's start path, and the request's `returnUrl` after the hostname map vouched for it. A refusal returns there with `?error=connect_unknown|connect_expired|connect_refused|connect_unavailable` only when that check passed; otherwise the page renders fixed copy that echoes nothing. Answers are `no-store` and `no-referrer`. |
+| Nothing spent on a platform fault | When the deployment cannot run a round (no consent origin or key, the scope's deployment unreachable), the request stays pending and redeemable. Every other refusal spends it. |
+
+The drain never redeems a request: its `connect-provider` handler leaves a fresh one pending
+(`deferred`, no attempt counted) however often the scope is drained, and settles one past its expiry
+`failed` as `expected`, which frees its pending-intent slot without an ops-failure row. A request
+holds one of the scope's 32 slots for at most its `ttlSeconds`.
+
+The relay stays accepted until K-58 step 7, so a version built with `requestConnectUrl` keeps working
+until then; `requestConnectUrl` is deprecated and goes in vertical-host's next major. The mailed link
+(§3.5.4) still calls up, and moves the same way in a later change.
 
 **What is deliberately still absent.** The vertical cannot list its tenant's connections —
 it learns a landing from the return, and thereafter from the connector's own delivered

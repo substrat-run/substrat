@@ -25,6 +25,7 @@ import { ReviewJobDO, REVIEW_SENTINEL_SCOPE, reviewConfig, spendDeps, spendReads
 import { reviewSpend } from './review-spend.js';
 import { ObservabilityCacheDO, durableCubeStore } from './obs-cache-do.js';
 import { checkRelayCaller, scopeNamedBy, type RelayCallerEnv, type RelayScopeLookup } from './relay-caller.js';
+import { connectRequestResponse } from './connect-request-page.js';
 import { sendAsTenant, TenantMailRefusal } from './tenant-mail.js';
 import {
   parsePlatformBaseDomains,
@@ -44,6 +45,8 @@ import {
   SWEEP_RUNS_KIND,
   PROVISION_RECONCILE_KIND,
   SEND_EMAIL_KIND,
+  CONNECT_PROVIDER_KIND,
+  CONNECT_REQUEST_PATH_PREFIX,
   connectorDispatchKind,
   CONNECTOR_DISPATCH_KIND_PREFIX,
   isVerticalConnectorProvider,
@@ -193,6 +196,8 @@ import {
   relayConnectionUnbind,
   ConnectionRelayError,
   relayConnectUrl,
+  redeemConnectRequest,
+  connectRequestDrainHandler,
   relayConnectLinkMint,
   relayConnectLinkList,
   relayConnectLinkRevoke,
@@ -3233,6 +3238,10 @@ async function drainOneScope(
           senders: mailSendersFor(env),
         }),
       ),
+      // #3374 (K-58 step 6): a consent round a vertical asked for by writing. Redeemed by the
+      // platform's page below, never here: the drain leaves a fresh one alone and settles an
+      // expired one, so an abandoned request does not hold its pending-intent slot.
+      [CONNECT_PROVIDER_KIND]: connectRequestDrainHandler(),
       // #574 phase 3: the outbound half of the platform-run connector pass. A CP-less
       // vertical routed a connector delivery here as an intent; this host holds the
       // directory, the sealed credential, and (via its connectorDelegation) the scope
@@ -4644,6 +4653,35 @@ export default {
         if (e instanceof ConnectUrlRelayError) return refuseRelayed(e);
         throw e;
       }
+    });
+
+    // The platform's page for a consent round a vertical asked for by WRITING (K-58 step 6, #3374;
+    // connections.md §3.5.3). The vertical's operation wrote a `connect-provider` intent and its
+    // harness redirected the browser here; no credential crossed for it. The page reads the
+    // request out of the scope that wrote it, holds it to the relay's own checks, spends it (once),
+    // and sends the browser to the consent origin with a state it signs itself. It answers a
+    // person in a browser: a redirect, or a short page. It never redirects to a URL it did not
+    // check against the scope's hostname map. The relay above stays accepted until step 7.
+    app.get(`${CONNECT_REQUEST_PATH_PREFIX}/:tenantId/:scopeId/:requestId`, async (c) => {
+      const host = hostFor(c.env);
+      const answer = await redeemConnectRequest(
+        {
+          host,
+          actor: CONNECTION_RELAY_ACTOR,
+          clientFor: (rec) => resolveVerticalForScopeFor(c.env)(rec),
+          options: {
+            ...(c.env.PLATFORM_CONNECT_URL ? { connectOrigin: c.env.PLATFORM_CONNECT_URL } : {}),
+            connectState: connectStateKeysOf(c.env),
+            flows: connectFlowsFor(),
+            scopeOwned: {
+              scopeOwnable,
+              readLandings: (slug, versionId) => host.versionConnectionLandings(slug, versionId),
+            },
+          },
+        },
+        { tenantId: c.req.param('tenantId'), scopeId: c.req.param('scopeId'), requestId: c.req.param('requestId') },
+      );
+      return connectRequestResponse(answer);
     });
 
     // The connect-LINK relays (connections.md §3.5.4) — the mailed sibling of the URL above.

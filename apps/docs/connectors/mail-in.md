@@ -97,7 +97,7 @@ refused and failed counts, and why the last message was refused. The address is 
 who may manage integrations, since whoever has it can send mail into the app.
 
 **From the app itself**, when it offers its own settings screen — from the app's own worker — the act checked by your own operation first, as with
-[`requestConnectUrl`](/reference/vertical-host#requestconnecturl-request):
+[`mintConnectLink`](/reference/vertical-host#mintconnectlink-request-listconnectlinks-request-revokeconnectlink-request):
 
 ```ts
 import { mailInAddress } from '@substrat-run/vertical-host';

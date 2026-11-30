@@ -299,6 +299,15 @@ already matches. A refused reconcile is a thrown handler, so the intent stays `p
 drain retries it, up to the attempt ceiling. The ask takes one slot of the shared 32; a journal at its
 cap asks on the next wake instead.
 
+### 3d. `connect-provider` — a request a page redeems, not the drain (#3374)
+
+A vertical asks for a provider consent round with `requestConnect(ctx, …)` and redirects its user to
+the platform's page for the request (connections.md §3.5.3, *Asked for by writing*). The page, not the
+drain, reads the row out of the scope and spends it. So the kind's drain handler never runs the
+request: it answers `deferred` while the request is fresh, and settles it `failed` once it has expired,
+with `expected` set on the outcome so the give-up files no ops-failure row. An abandoned request holds
+its pending slot for at most 15 minutes.
+
 ### 4. The router kick
 
 The router recognises a generic response header ("this scope has a pending platform request") and

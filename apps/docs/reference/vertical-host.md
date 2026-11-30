@@ -418,13 +418,75 @@ checked). The next frame, the next pass and the client's poll all see the change
 live-read freshness contract: a push is a hint that can be up to one evaluation stale, and the
 read it prompts is checked as usual.
 
+## `connectRequestUrl(controlPlaneUrl, ids)`
+
+How a vertical starts a provider consent round **itself**, for the case the
+[connections hub](/connectors/) does not fit: the people connecting a new client company to its
+bookkeeping provider work inside the vertical and have no dashboard account, and there is no
+credential to paste until the round has happened.
+
+The vertical asks by **writing**, and calls nothing. Its operation checks the permission and writes
+the request with `requestConnect` from `@substrat-run/kernel`. Its worker then sends the browser to
+the platform's own page for that request:
+
+```ts
+import { assertAllowed, requestConnect } from '@substrat-run/kernel';
+import { connectRequestUrl } from '@substrat-run/vertical-host';
+
+// module.ts — the authorizing act, and the only place a permission is checked
+const connectClientBooks: OperationHandler<{ clientId: string }, { requestId: string }> = async (ctx, raw) => {
+  assertAllowed(await ctx.check(PERM.manageIntegrations));
+  // …
+  const requestId = requestConnect(ctx, {
+    provider: 'fortnox',
+    subjectRef: client.id,                      // your name for what is being connected, echoed back
+    returnUrl: `https://${host}/clients/${client.id}`,
+  });
+  return { requestId };
+};
+
+// worker.ts — the redirect, and nothing else
+const { requestId } = await scope.invoke('crm/connect-client-books', { clientId });
+return Response.redirect(connectRequestUrl(env.CONTROL_PLANE_URL, { tenantId, scopeId, requestId }), 303);
+```
+
+The page reads the request out of the scope that wrote it, checks it, and sends the browser on to
+the provider's consent screen. Consent, exchange and sealing happen on the platform, which owns the
+callback. The vertical never holds the platform credential, the signed state, the consent code or
+the token. The connection is stamped `createdBy` the principal of the operation that wrote the
+request, as the kernel recorded it, so the audit trail leads back to that `ctx.check`.
+
+What the platform decides, not the vertical:
+
+- **Which vertical** the connection lands on, from the directory's record for the scope.
+- **Where the browser returns.** `returnUrl` must be an https surface bound to this scope. A request
+  whose `returnUrl` is not is refused, and the page shows its own message instead of redirecting.
+- **How long the request lasts.** `ttlSeconds` (at most 900, the default) counts from the operation
+  that wrote it. `requestConnect` refuses a longer value in the operation.
+- **Once.** The first visit spends the request. A refresh, a second tab or a replay is refused.
+- **Who may start one.** A person acting as themselves. A request written by a schedule, a consumer
+  or an impersonated session starts no round.
+
+When the round settles, the browser returns to `returnUrl` with the outcome, as before, and with
+`subjectRef` echoed. A refusal at the page returns there with `?error=connect_unknown`,
+`connect_expired`, `connect_refused` or `connect_unavailable` (nothing was spent; try again). A
+request nobody followed expires, and the platform settles it, which frees its slot in the scope's
+pending requests.
+
+`owner: 'scope'` asks for the scope's own connection (Fortnox, for a store that keeps its own
+books), held to the same conditions as before: the provider's connector opens a scope's own
+connection, and the scope's running version declares an `on-request` landing for it. The request
+needs no other proof of the caller, since the platform read it out of the scope's own journal.
+
 ## `requestConnectUrl(request)`
 
 ::: warning Deprecated
 This call goes up to the control plane with the platform credential, which the platform is
-retiring. It is replaced by a consent round the platform mints and owns: your app writes a request,
-and the person is sent to a page the platform owns, which returns them to your app. That round is
-not built yet. This export is removed in the next major of `@substrat-run/vertical-host`.
+retiring. Write the request from your operation and redirect to
+[`connectRequestUrl`](#connectrequesturl-controlplaneurl-ids) instead: the platform's own page
+starts the round and returns the person to your app. The route this calls stays accepted until the
+platform credential is withdrawn, so a version built with it keeps working until then. This export
+is removed in the next major of `@substrat-run/vertical-host`.
 :::
 
 How a vertical starts a provider consent round **itself** (#1310), for the case the

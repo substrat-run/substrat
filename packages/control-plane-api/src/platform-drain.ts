@@ -146,6 +146,11 @@ export interface PlatformRequestOutcome {
    * The journaled attribution keeps its origin and code, not a permission key read from the text.
    */
   withheld?: string;
+  /**
+   * #3374: a `failed` outcome that is the intent's own expected end, not a fault: a consent request
+   * nobody redeemed before it expired. Journaled like any failure, and files no ops-failure row.
+   */
+  expected?: true;
 }
 
 /** Executes one intent kind with platform authority. Registered per `kind` (mirrors connector sweepers). */
@@ -540,7 +545,7 @@ export async function drainScopePlatformRequests(
           reference,
         ),
       );
-    } else if (outcome.status === 'failed' && !inert) {
+    } else if (outcome.status === 'failed' && !inert && outcome.expected !== true) {
       const reference = ulid();
       if (withheld !== undefined) journaled = `${withheld} (reference ${reference})`;
       // An inert settle (#2005) is expected, not an operator's headline; the settle below

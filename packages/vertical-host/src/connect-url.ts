@@ -115,11 +115,13 @@ export class ConnectUrlRequestError extends Error {
 }
 
 /**
- * @deprecated An up-call with the platform credential, which K-58 retires (rollout step 6, #3374).
- * Replaced by a consent round the platform mints and owns (#3374, decision (b)): the vertical
- * writes a request, the platform mints the link and owns the callback, and the person is sent to a
- * page the platform owns. Not built yet. Removed in the next major of `@substrat-run/vertical-
- * host`.
+ * @deprecated K-58 step 6 (#3374): this is an up-call with the shared platform credential, and it
+ * goes. Write the request from the operation instead, with `requestConnect(ctx, …)` from
+ * `@substrat-run/kernel`, and redirect the browser to `connectRequestUrl(env.CONTROL_PLANE_URL,
+ * { tenantId, scopeId, requestId })`: the platform's own page reads the request out of the scope,
+ * mints the round and owns the callback, and the principal on the connection is the kernel's stamp
+ * rather than a value the harness passes. The route this calls stays accepted until K-58 step 7, so
+ * a version built with it keeps working until then; it is removed in vertical-host's next major.
  */
 export async function requestConnectUrl(request: ConnectUrlRequest): Promise<ConnectUrlRelayResult> {
   const fetchImpl = request.fetchImpl ?? globalThis.fetch.bind(globalThis);

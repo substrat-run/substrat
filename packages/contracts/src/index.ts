@@ -115,6 +115,7 @@ export * from './payment-source.js';
 export * from './mail-in.js';
 export * from './kernel-events.js';
 export * from './email-intent.js';
+export * from './connect-intent.js';
 export * from './entity-state.js';
 export * from './entity-stamps.js';
 export * from './subject-erasure.js';
