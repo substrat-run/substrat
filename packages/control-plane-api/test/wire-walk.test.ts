@@ -275,7 +275,8 @@ describe('the fleet walk', () => {
     const records = await recordsOf(v.slug);
     for (const s of v.scripts) {
       expect(wireOf(s), s).toEqual({ [WIRE_ROUTER_KEYS_VAR]: routerKeys, [WIRE_PLATFORM_KEYS_VAR]: platformKeys, [WIRE_AUDIENCE_VAR]: s, [WIRE_STATE_VAR]: 'dual' });
-      expect(records[s]?.record, s).toEqual({ envelope: WIRE_ENVELOPE_VERSION, entrySkipped: null, state: 'dual', audience: s, routerKids: kids.router, platformKids: kids.platform, withheld: null });
+      // The up-calls the upload read are carried: a walk changes no code.
+      expect(records[s]?.record, s).toEqual({ envelope: WIRE_ENVELOPE_VERSION, entrySkipped: null, state: 'dual', audience: s, routerKids: kids.router, platformKids: kids.platform, withheld: null, upCalls: [] });
       // Every other binding as the upload sent it, the secret kept.
       expect((scripts.get(s) ?? []).filter((b) => !WIRE.test(b.name)).map((b) => b.name).sort(), s).toEqual(
         expect.arrayContaining(['PLATFORM_HELD', 'SCOPE', 'SUBSTRAT_VERSION_ID']),
@@ -487,6 +488,8 @@ describe('the fleet walk', () => {
       routerKids: [],
       platformKids: [],
       withheld: 'unverified',
+      // Read from the modules the script runs, as its entry was.
+      upCalls: [],
       walkHold: { reason: 'verify', bindings: ['SCOPE'], at: expect.any(String) },
     });
   });

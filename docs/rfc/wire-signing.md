@@ -860,7 +860,10 @@ the entry narrows but does not end.
      it, and is blocked while the list still names it or would be left empty, by any script that still
      trusts it or lacks a key the list names now, by every unknown or unconfirmed script, and while the
      last confirming walk began before that moment. The credential withdrawal is blocked by its
-     standing blockers until steps 5, 6 and Q10 are recorded, and by everything that blocks
+     standing blockers until step 5 and Q10 are recorded; by every script whose bundle can still make
+     an up-call with the shared credential, named with the families it can make (step 6, recorded per
+     upload since #3374's decision (c): the uploader reads the route paths the uploaded modules name,
+     `WIRE_UP_CALLS`, and the walk carries them), or whose record predates that reading; and by everything that blocks
      `signed-only` but that step's standing blockers: every script that does not carry and verify
      signed calls still needs the shared credential, one given no lists under a canary or with the
      rollout off included. Refused settings are reported alone, without the rollout state they hide.

@@ -20,7 +20,7 @@
  * Every reason is a fixed sentence, naming at most a setting or a vertical; never a key, a key id or
  * a tenant.
  */
-import { instant, z, type AdminLogEntry, type DeploymentWireAuth, type PlatformActorId, type WireAuthRecord } from '@substrat-run/contracts';
+import { instant, z, type AdminLogEntry, type DeploymentWireAuth, type PlatformActorId, type WireAuthRecord, type WireUpCall } from '@substrat-run/contracts';
 import { wireUploadSettings, WIRE_UNSIGNED_ROUTES } from '@substrat-run/contracts/wire-signing';
 import type { HostAdmin } from '@substrat-run/kernel';
 import { wireSettingsRefusal, wireKeysRolloutOf, wireUploadGiven, type WireUploadSettings } from './wire-upload.js';
@@ -76,6 +76,11 @@ export interface WireReadinessScript {
   readonly state?: WireAuthRecord['state'];
   /** Whether its record was written after the last confirming walk began; `null` when that is unknown. */
   readonly confirmed: boolean | null;
+  /**
+   * The up-calls its bundle can make with the shared credential (`WIRE_UP_CALLS`), as its record
+   * states them. Absent when that is unknown: no record, or a record written before uploads read them.
+   */
+  readonly upCalls?: readonly WireUpCall[];
 }
 
 /** The key a person asks to drop, and when the control plane's list stopped naming it. */
@@ -109,7 +114,8 @@ export const WIRE_READINESS_REASONS = {
   nonceStore:
     'replay protection (the nonce store) is not present on a vertical-host or adapter before this version, and no record says which versions carry it, so a version without it, which cannot accept a signed call that changes state in signed-only, is shown only by the counters',
   notSignedOnly: 'no environment is signed-only: every upload and every walk gives dual',
-  upChannel: 'the up-channel removals (step 6) are not recorded per version, so no version is shown to make no up-call with the shared credential',
+  upCalls: 'its bundle can make up-calls with the shared credential, so it needs the credential until it is pushed again on a release that makes none of them, or until Q10’s values reach it',
+  upCallsUnknown: 'its record was written before uploads read which up-calls a bundle can make, so whether it still makes one with the shared credential is unknown: push it again',
   perDeployment: 'no version carries per-deployment values for its legacy checks (Q10), so a version never rebuilt still needs the shared credential',
   rolloutNotFleet: 'WIRE_KEYS_ROLLOUT is not fleet: not every deployment is given key lists',
   noRecord: 'it has no capability record, so what it carries is unknown',
@@ -214,6 +220,8 @@ export async function wireReadinessReport(
   const rollout = wireKeysRolloutOf(settings?.rollout);
   const kids = await listedKids(settings);
 
+  /** What blocks the credential's withdrawal alone, script by script: the up-calls each can make. */
+  const upCallBlockers: WireBlocker[] = [];
   const signedOnly: WireBlocker[] = [
     ...WIRE_UNSIGNED_ROUTES.map((r) => ({ kind: 'standing' as const, reason: `${r.method} ${r.path}: ${r.reason}` })),
     { kind: 'standing', reason: R.counters },
@@ -270,6 +278,9 @@ export async function wireReadinessReport(
     const record = stored.record;
     const confirmed = confirmation.status === 'confirmed' ? Date.parse(stored.recordedAt) >= Date.parse(confirmation.startedAt) : null;
     const verifies = record.envelope !== null && record.withheld === null;
+    // RFC §7's first test for the withdrawal: step 6 is complete for it. Unknown is never read as none.
+    if (record.upCalls === undefined) upCallBlockers.push(named(R.upCallsUnknown));
+    else if (record.upCalls.length > 0) upCallBlockers.push(named(`${R.upCalls} (${record.upCalls.join(', ')})`));
     if (record.envelope === null) {
       signedOnly.push(named(R.noEntry));
     } else if (record.withheld !== null) {
@@ -291,7 +302,7 @@ export async function wireReadinessReport(
       const listed = kids?.[keyDrop.issuer];
       if (trusted.length > 0 && listed && listed.some((k) => k !== keyDrop.kid && !trusted.includes(k))) drop.push(named(R.lacksKeyInUse));
     }
-    return { ...base, status: verifies ? 'verifies' : 'not-verifying', state: record.state, confirmed };
+    return { ...base, status: verifies ? 'verifies' : 'not-verifying', state: record.state, confirmed, ...(record.upCalls ? { upCalls: record.upCalls } : {}) };
   };
 
   const scripts: WireReadinessScript[] = [];
@@ -299,11 +310,13 @@ export async function wireReadinessReport(
   // Everything that blocks signed-only but its standing blockers blocks the withdrawal too: a script
   // that does not carry and verify signed calls still needs the shared credential. Signed-only's
   // standing blockers are covered by the withdrawal's own first one (no environment is signed-only).
+  // Then every script that can still make an up-call with the credential, or might: these are the
+  // versions that hold step 7 back by name, a script with no record among them as unknown.
   const withdrawal: WireBlocker[] = [
     { kind: 'standing', reason: R.notSignedOnly },
-    { kind: 'standing', reason: R.upChannel },
     { kind: 'standing', reason: R.perDeployment },
     ...signedOnly.filter((b) => b.kind !== 'standing'),
+    ...upCallBlockers,
   ];
   return {
     advisory: WIRE_READINESS_ADVISORY,

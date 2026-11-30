@@ -240,12 +240,18 @@ most a setting or a vertical, never a key, a key id or a tenant.
   which this report does not read yet. A streamed attachment read (`GET
   /internal/connector-attachment/:id`) is not among them: its request has no body and is signed like
   any call, and only its response streams.
-- **Standing blockers of the credential withdrawal.** No environment is `signed-only`, the up-channel
-  removals (step 6) are not recorded per version, and no version carries per-deployment values (Q10).
-  So the withdrawal is blocked today, by design and by name. Everything else that blocks
-  `signed-only` blocks the withdrawal too: a script that does not carry and verify signed calls (one
-  given no lists under a canary or with the rollout off, one without a standby, one unconfirmed)
-  still needs the shared credential.
+- **Standing blockers of the credential withdrawal.** No environment is `signed-only`, and no version
+  carries per-deployment values (Q10). So the withdrawal is blocked today, by design and by name.
+  Everything else that blocks `signed-only` blocks the withdrawal too: a script that does not carry
+  and verify signed calls (one given no lists under a canary or with the rollout off, one without a
+  standby, one unconfirmed) still needs the shared credential.
+- **The versions that hold the withdrawal back by their up-calls.** Each upload records the up-calls
+  its bundle can make with the shared credential, read from the route paths its modules name
+  (`WIRE_UP_CALLS` in contracts, by family: `drain-prompt`, `email-relay`, `consent`,
+  `connection-relay`, `mail-in`, `social-relay-self`), and the walk carries that forward. Each page
+  lists every script's `upCalls`, and the withdrawal names each script that can make one, with the
+  families. A record written before uploads read them is named as unknown: push it again. These are
+  the versions step 7 waits for, by name.
 - **Refused settings are reported alone.** While `WIRE_KEYS_ROLLOUT` does not parse or a list does
   not load, the report names that refusal and not the rollout state it hides: fix it first.
 - **As of the records, not live.** The answer is as of each record's recorded time: run the

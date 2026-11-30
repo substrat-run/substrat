@@ -117,6 +117,8 @@ describe('the readiness report', () => {
   let scripts: Map<string, ScriptBinding[]>;
   let settingsCalls: number;
   let moduleFetches: number;
+  /** The vertical's own module as last pushed, which the stubbed module read hands back, as the runtime would. */
+  let pushedWorker: string;
   let keys: { router: string[]; platform: string[] };
   let kids: { router: string[]; platform: string[] };
   const tenants: string[] = [];
@@ -127,6 +129,7 @@ describe('the readiness report', () => {
     scripts = new Map();
     settingsCalls = 0;
     moduleFetches = 0;
+    pushedWorker = 'export default {}';
     tenants.length = 0;
     const pairs = await Promise.all([1, 2, 3, 4, 5].map(() => generateScopeStoreKeyPair()));
     keys = { router: [pairs[0]!.publicKey, pairs[1]!.publicKey, pairs[4]!.publicKey], platform: [pairs[2]!.publicKey, pairs[3]!.publicKey] };
@@ -171,7 +174,7 @@ describe('the readiness report', () => {
         const kind = 'application/javascript+module';
         return [
           { name: PLATFORM_ENTRY_MODULE, content: new TextEncoder().encode('export default {}'), contentType: kind },
-          { name: 'worker.js', content: new TextEncoder().encode('export default {}'), contentType: kind },
+          { name: 'worker.js', content: new TextEncoder().encode(pushedWorker), contentType: kind },
         ];
       },
       wireSettings: settingsApi,
@@ -180,11 +183,12 @@ describe('the readiness report', () => {
   /** The lists as given: the key in use and its standby for each issuer. */
   const fleet = (router = keys.router.slice(0, 2), platform = keys.platform): WireUploadSettings => ({ rollout: 'fleet', routerKeys: router.join(','), platformKeys: platform.join(',') });
 
-  const vertical = async (app: ReturnType<typeof createControlPlaneApi>, slug: string) => {
+  const vertical = async (app: ReturnType<typeof createControlPlaneApi>, slug: string, worker = 'export default {}') => {
     const id = tenantId.parse(ulid());
     tenants.push(id);
     await host.admin.createTenant(person, { id, slug, name: slug });
     const push = async () => {
+      pushedWorker = worker;
       const fd = new FormData();
       const manifest = await heldManifest({
         version: `0.1.${ulid().toLowerCase()}`,
@@ -197,7 +201,7 @@ describe('the readiness report', () => {
       });
       fd.set('manifest', JSON.stringify(manifest));
       fd.set('tenant', slug);
-      fd.set('worker.js', new Blob(['export default {}'], { type: 'application/javascript+module' }), 'worker.js');
+      fd.set('worker.js', new Blob([worker], { type: 'application/javascript+module' }), 'worker.js');
       const res = await app.request('/verticals/crm/deploy', { method: 'POST', headers: { [DEV_ACTOR_HEADER]: person }, body: fd });
       expect(res.status, await res.clone().text()).toBe(201);
       return (await res.json()) as { id: string; verticalSlug: string };
@@ -279,7 +283,9 @@ describe('the readiness report', () => {
       R.nonceStore,
     ]);
     expect(r.fleetWide((p) => p.blockers.signedOnly)[0]!.reason).toMatch(/^POST \/internal\/connector-attachment-stream: /);
-    expect(r.fleetWide((p) => p.blockers.credentialWithdrawal).map((b) => b.reason)).toEqual([R.notSignedOnly, R.upChannel, R.perDeployment]);
+    expect(r.fleetWide((p) => p.blockers.credentialWithdrawal).map((b) => b.reason)).toEqual([R.notSignedOnly, R.perDeployment]);
+    // Each upload recorded what its bundle can call: nothing, here.
+    expect(r.scripts.map((s) => s.upCalls)).toEqual([[], [], []]);
     // Read-only: no admin row, no settings call, no module read.
     expect((await host.admin.auditLog(person)).length).toBe(rowsBefore);
     expect([settingsCalls, moduleFetches]).toEqual([calls, fetches]);
@@ -312,6 +318,23 @@ describe('the readiness report', () => {
     expect(reasonsFor((await report(app)).signedOnly, serving)).toEqual([]);
     // Unverified with no hold cannot be written (the record refuses it), so unverified is always held.
     await expect(rewrite(await recordOf(v.slug, serving), { state: 'legacy-only', audience: null, routerKids: [], platformKids: [], withheld: 'unverified' })).rejects.toThrow();
+  });
+
+  it('names each script whose bundle can make an up-call with the shared credential on the withdrawal alone, and one whose record predates the reading as unknown', async () => {
+    const app = appWith(fleet());
+    const worker = "export default { fetch: () => fetch(`${base}/internal/email/send`) }; const m = '/internal/mail-in/address';";
+    const v = await vertical(app, 'ready-up-calls', worker);
+    // The walk changes no code, so it carries what the upload read.
+    await confirmWalk(app);
+    const [serving, served, preview] = v.scripts as [string, string, string];
+    await rewrite(await recordOf(v.slug, preview), { upCalls: undefined });
+    const r = await report(app);
+    expect(r.scripts.map((s) => [s.deploymentRef, s.upCalls])).toEqual([[serving, ['email-relay', 'mail-in']], [served, ['email-relay', 'mail-in']], [preview, undefined]]);
+    const named = `${R.upCalls} (email-relay, mail-in)`;
+    expect([reasonsFor(r.withdrawal, serving), reasonsFor(r.withdrawal, served), reasonsFor(r.withdrawal, preview)]).toEqual([[named], [named], [R.upCallsUnknown]]);
+    // Not a down-channel matter: signed-only is untouched.
+    expect(r.signedOnly).toEqual([]);
+    expectNothingSecret(r.pages);
   });
 
   it('a record written before the last confirming walk began is unconfirmed, and blocks signed-only and a key drop', async () => {
