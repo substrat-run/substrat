@@ -184,6 +184,8 @@ export {
   type EmailClearReason,
 } from './email-intent.js';
 export type { OutcomeEventStamp, PlatformRequestSettle } from './email-intent.js';
+// K-58 step 6 (#3374): a consent round asked for by writing, never by calling up.
+export { requestConnect } from './connect-intent.js';
 export type {
   MailAddress,
   MailSender,

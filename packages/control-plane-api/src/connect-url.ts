@@ -147,7 +147,43 @@ export async function relayConnectUrl(
     );
   }
   const input = parsed.data;
+  return mintConnectRound(host, actor, {
+    tenantId: input.tenantId,
+    scopeId: input.scopeId,
+    provider: input.provider,
+    principal: input.createdBy,
+    ...(input.returnUrl ? { returnUrl: input.returnUrl } : {}),
+    ...(input.subjectRef ? { subjectRef: input.subjectRef } : {}),
+    owner: input.owner,
+    expiresAtMs: Date.now() + (input.ttlSeconds ?? DEFAULT_TTL_SECONDS) * 1000,
+  }, options);
+}
 
+/** What a round is minted for, however it was asked for: the relay's body, or a written request (#3374). */
+export interface ConnectRoundInput {
+  tenantId: TenantId;
+  scopeId: ScopeId;
+  provider: string;
+  /** The principal whose in-scope check authorized the round; stamped on the connection as `createdBy`. */
+  principal: string;
+  returnUrl?: string;
+  subjectRef?: string;
+  owner?: 'tenant' | 'scope';
+  /** Epoch ms after which the state verifies no more. */
+  expiresAtMs: number;
+}
+
+/**
+ * Every check a round is held to before its state is signed, and the signing: the one place both
+ * doors run, so the relay (kept until K-58 step 7) and the platform's redeem page (#3374) cannot
+ * judge a round apart. Throws {@link ConnectUrlRelayError}; signs nothing on any refusal.
+ */
+export async function mintConnectRound(
+  host: ScopeHost,
+  actor: PlatformActorId,
+  input: ConnectRoundInput,
+  options: ConnectUrlRelayOptions,
+): Promise<ConnectUrlRelayResult> {
   // Answered before anything else, and before the directory is read: both are knowable at
   // boot, so a deployment that cannot run a round says so as a typed 503 naming what is
   // missing, rather than minting a URL that dead-ends on a consent screen (#603).
@@ -209,13 +245,13 @@ export async function relayConnectUrl(
     });
   }
 
-  const expiresAtMs = Date.now() + (input.ttlSeconds ?? DEFAULT_TTL_SECONDS) * 1000;
+  const expiresAtMs = input.expiresAtMs;
   const token = await signConnectState(options.connectState!, {
     tenantId: input.tenantId,
     scopeId: input.scopeId,
     vertical: rec.vertical,
     provider: input.provider,
-    principal: input.createdBy,
+    principal: input.principal,
     ...(input.returnUrl ? { returnUrl: input.returnUrl } : {}),
     ...(input.subjectRef ? { subjectRef: input.subjectRef } : {}),
     ...(input.owner === 'scope' ? { owner: 'scope' as const } : {}),

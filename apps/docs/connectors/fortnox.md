@@ -263,15 +263,11 @@ would receive every store's books. Declare the landing `bind: 'on-request'` inst
 consent round from the store with `owner: 'scope'`:
 
 ```ts
-const { url } = await requestConnectUrl({
-  controlPlaneUrl: env.CONTROL_PLANE_URL,
-  platformSecret: env.PLATFORM_SECRET,
-  tenantId, scopeId,
-  provider: 'fortnox',
-  createdBy: principal,
-  owner: 'scope',
-  returnUrl: `https://${host}/books`,
-});
+// in the store's operation, after its own permission check
+const requestId = requestConnect(ctx, { provider: 'fortnox', owner: 'scope', returnUrl: `https://${host}/books` });
+
+// in its worker
+return Response.redirect(connectRequestUrl(env.CONTROL_PLANE_URL, { tenantId, scopeId, requestId }), 303);
 ```
 
 The round ends in that store's own connection, bound to that store alone, with no further call:
@@ -446,7 +442,7 @@ typed:
 
 **From the vertical itself.** A bookkeeping bureau whose staff work in its own vertical does
 not need the dashboard for either door: the vertical starts the round for the person in front
-of it with [`requestConnectUrl`](/reference/vertical-host#requestconnecturl-request), or mints
+of it by writing a request and redirecting to [`connectRequestUrl`](/reference/vertical-host#connectrequesturl-controlplaneurl-ids), or mints
 the copy-able link itself with
 [`mintConnectLink`](/reference/vertical-host#mintconnectlink-request-listconnectlinks-request-revokeconnectlink-request)
 and mails it to the client company's Fortnox administrator — the same single-use, revocable,
