@@ -4008,6 +4008,21 @@ export class ControlPlaneDO extends DurableObject {
     return this.sql.exec(sql, ...params).toArray() as unknown as ScopeRow[];
   }
 
+  /**
+   * #2993 part 4: the scope types other than `home` that the vertical's scopes hold, every tenant's
+   * and every status but `reaped`, each once. What a promote judges the incoming version's declared
+   * types against. A vertical none of whose scopes is typed answers `[]`.
+   */
+  scopeTypesHeldBy(vertical: string): string[] {
+    return this.sql
+      .exec(
+        "SELECT DISTINCT scope_type FROM scopes WHERE vertical = ? AND scope_type IS NOT NULL AND status <> 'reaped' ORDER BY scope_type",
+        vertical,
+      )
+      .toArray()
+      .map((r) => String((r as { scope_type: string }).scope_type));
+  }
+
   /** #2178: `PROVISIONED_VERSIONS_SQL` over the directory — one row per version, however many scopes. */
   provisionedVersionsOf(vertical: string, serving: ServingPointer | null, ownerTenant: string | null): InstallsReconciled[] {
     return installsReconciledOf(this.sql.exec(PROVISIONED_VERSIONS_SQL, ...provisionedVersionsParams(vertical, serving, ownerTenant)).toArray());

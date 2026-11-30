@@ -1086,6 +1086,7 @@ export const INDEX_VALUE_EXPORTS = [
   'scopeStoreLifecycleOf',
   'scopeStoreRunnersOf',
   'scopeTypePlanOf',
+  'scopeTypePlanOfManifest',
   'scopeTypeRoleRefusal',
   'scopeTypeRuns',
   'scopesSwitchedOffFor',

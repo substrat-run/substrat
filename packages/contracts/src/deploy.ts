@@ -17,7 +17,7 @@ import { verticalConnectorDeclarations, verticalConnectorProvider, type Vertical
 import { issuerScopes } from './machine-client.js';
 import { MAX_DELEGATED_PERMISSIONS, delegationChannels } from './delegations.js';
 import { delegationOffenceLine, delegationOffences } from './delegation-surface.js';
-import { scopeTypeMessage, scopeTypeOffences, type ScopeTypeDeclaration } from './scope-types.js';
+import { SCOPE_TYPE_NAME, scopeTypeMessage, scopeTypeOffences, scopeTypesDropped, scopeTypesDroppedRefusal, scopeTypesOf, type ScopeTypeDeclaration } from './scope-types.js';
 import { storeOperationKeyMessage, storeOperationKeyOffences, type StoreOperationKeys } from './scope-store-proof.js';
 import {
   ownerGrantSets,
@@ -1949,6 +1949,22 @@ export const permissionRegistryStore = z.object({
 });
 export type PermissionRegistryStore = z.infer<typeof permissionRegistryStore>;
 
+/**
+ * #2993 part 4: one declared scope type as the registry carries it, resolved by `scopeTypesOf`:
+ * defaults applied and every list sorted, so the permission digest does not move with the order an
+ * author wrote them in. The modules, roles and stores are named by id, binding and key, as the
+ * declaration names them.
+ */
+export const permissionRegistryScopeType = z.object({
+  name: z.string().regex(SCOPE_TYPE_NAME),
+  modules: z.array(z.string().min(1)).min(1),
+  roles: z.array(z.string().min(1)),
+  stores: z.array(z.string().regex(/^[A-Z][A-Z0-9_]*$/)),
+  children: z.array(z.string().regex(SCOPE_TYPE_NAME)),
+  accepts: z.array(z.enum(['direct', 'parent'])).min(1),
+});
+export type PermissionRegistryScopeType = z.infer<typeof permissionRegistryScopeType>;
+
 export const permissionRegistry = z.object({
   permissions: z.array(permissionRegistryEntry),
   roles: z.array(roleDefinition),
@@ -1973,6 +1989,11 @@ export const permissionRegistry = z.object({
   // none, likewise, so a vertical with no scope store keeps its digest; present, widening what a
   // store operation needs, or moving it to another key, cannot be promoted unacknowledged.
   stores: z.array(permissionRegistryStore).optional(),
+  // #2993 part 4: the scope types the vertical declares, each with its modules, roles, stores and
+  // children. Optional and omitted when it declares none, for the digest reason above: such a
+  // vertical has the one implicit `home` type, and its digest does not move. Present, a type's
+  // change moves the digest, so it cannot be promoted unacknowledged.
+  scopeTypes: z.array(permissionRegistryScopeType).optional(),
 });
 export type PermissionRegistry = z.infer<typeof permissionRegistry>;
 
@@ -2482,7 +2503,125 @@ export function buildPermissionRegistry(input: PermissionsInput): PermissionRegi
     ...(delegations.length ? { delegations } : {}),
     // #2996: omitted when none, so a vertical with no scope store keeps the digest it had.
     ...(stores.length ? { stores } : {}),
+    // #2993 part 4: omitted when the vertical declares no types, likewise.
+    ...(input.scopeTypes !== undefined ? { scopeTypes: registryScopeTypesOf(input) } : {}),
   };
+}
+
+/**
+ * #2993 part 4: a declared set of scope types as registry rows, resolved and sorted. Throws, as
+ * `definePermissions` does, on a declaration that does not hold together.
+ */
+function registryScopeTypesOf(input: PermissionsInput): PermissionRegistryScopeType[] {
+  return scopeTypesOf(input).map((t) => ({
+    name: t.name,
+    modules: [...t.modules],
+    roles: [...t.roles],
+    stores: [...(t.stores ?? [])],
+    children: [...t.children],
+    accepts: [...t.accepts],
+  }));
+}
+
+/**
+ * #2993 part 4: a push's declared scope types against the rest of what it carries, one sentence
+ * each; `[]` when it declares none. Called by `substrat push` before it uploads and by the control
+ * plane's push routes beside {@link pushedPermissionRegistry}, as {@link pushedOwnerGrantProblems} is.
+ *
+ * - The types hold together by the rules `definePermissions` applies at load
+ *   ({@link scopeTypeOffences}), read against the modules the push carries and the registry's roles.
+ * - The stores are checked per type against the scope stores the version declares
+ *   (`runtimeNeeds.scopeStores`): a type names only a declared store, and every declared store is
+ *   in some type, or no scope would have it. And the key each of a store's operations is called
+ *   under (#2996, `registry.stores`) is one the modules of every type holding it declare.
+ */
+export function pushedScopeTypeProblems(manifest: {
+  modules?: readonly DeployModuleDeclaration[];
+  scopeStores?: readonly { binding: string }[];
+  registry?: Pick<PermissionRegistry, 'roles' | 'scopeTypes' | 'stores'>;
+}): string[] {
+  const types = manifest.registry?.scopeTypes;
+  if (types === undefined) return [];
+  const problems: string[] = [];
+  if (manifest.modules !== undefined) {
+    problems.push(
+      ...scopeTypeOffences({
+        modules: manifest.modules.map((m) => ({ manifest: { id: m.id, permissions: m.permissions } })),
+        roles: manifest.registry?.roles ?? [],
+        scopeTypes: types,
+      }),
+    );
+  } else {
+    problems.push('the registry declares scope types, but the manifest carries no modules to check them against');
+  }
+  const declared = new Set((manifest.scopeStores ?? []).map((s) => s.binding));
+  const typed = new Set<string>();
+  for (const t of types) {
+    for (const store of t.stores) {
+      typed.add(store);
+      if (!declared.has(store)) {
+        problems.push(`scope type '${t.name}' names store '${store}', which runtimeNeeds.scopeStores does not declare`);
+      }
+    }
+  }
+  // #2996: a store's operations are called under keys (`registry.stores`), checked in the scope
+  // that holds the store. So on each type, every such key is one its own modules declare: a key of
+  // another type's module is a check no grant on that scope can satisfy.
+  const keysOfModule = new Map((manifest.modules ?? []).map((m) => [m.id as string, m.permissions.map((p) => p.key as string)]));
+  for (const t of types) {
+    const keys = new Set(t.modules.flatMap((id) => keysOfModule.get(id) ?? []));
+    for (const store of t.stores) {
+      for (const op of manifest.registry?.stores?.find((r) => r.binding === store)?.operations ?? []) {
+        if (!keys.has(op.permission)) {
+          problems.push(
+            `scope type '${t.name}' has store '${store}', whose operation '${op.operation}' is called under ${op.permission}, ` +
+              'which no module of this type declares',
+          );
+        }
+      }
+    }
+  }
+  for (const store of [...declared].sort()) {
+    if (!typed.has(store)) {
+      problems.push(`scope store '${store}' is in no scope type, so no scope would have it. Name it in a type's stores, or drop it from runtimeNeeds.scopeStores`);
+    }
+  }
+  return problems;
+}
+
+/**
+ * #2993 part 4: the promote check, made per type. Refuses (`precondition_failed`) running
+ * `incomingManifest` where scopes hold a type it does not declare (`held`, the directory's answer):
+ * a scope's type is fixed for its life. No acknowledgement passes it, as none passes a stranded
+ * binding. A manifest that declares no types has the one `home` type, so a vertical none of whose
+ * scopes is typed (`held` empty) is never refused.
+ */
+export function assertScopeTypesKept(vertical: string, held: readonly string[], incomingManifest: string | null | undefined): void {
+  if (held.length === 0) return;
+  const dropped = scopeTypesDropped(held, scopeTypesOfManifestJson(incomingManifest));
+  if (dropped.length > 0) throw substratError('precondition_failed', scopeTypesDroppedRefusal(vertical, dropped));
+}
+
+/**
+ * #2993 part 4: the scope types a STORED manifest declares, as a host acts on them (a name, the
+ * modules it runs, its roles, its child types and how it is reached, #2995), or `undefined` when it declares none, has no registry, or does
+ * not parse. A module-less coordinator judges a provision of a vertical's scope against these.
+ */
+export function scopeTypesOfManifestJson(
+  manifestJson: string | null | undefined,
+): { name: string; modules: string[]; roles: string[]; children: string[]; accepts: ('direct' | 'parent')[] }[] | undefined {
+  if (!manifestJson) return undefined;
+  let raw: unknown;
+  try {
+    raw = JSON.parse(manifestJson);
+  } catch {
+    return undefined;
+  }
+  const rows = (raw as { registry?: { scopeTypes?: unknown } } | null)?.registry?.scopeTypes;
+  if (rows === undefined) return undefined;
+  const parsed = z.array(permissionRegistryScopeType).safeParse(rows);
+  if (!parsed.success) return undefined;
+  return parsed.data.map((t) => ({ name: t.name, modules: t.modules, roles: t.roles, children: t.children, accepts: t.accepts }));
 }
 
 /** What a delegation that names no channel admits (`channelsOf` in `delegations.ts`). */

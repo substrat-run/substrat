@@ -11,6 +11,7 @@ export {
   RESERVED_KEY_MARK,
   reservationNote,
   roleHolderNote,
+  scopeTypeNote,
   type RegistryDiff,
   type RegistryDirection,
   type RegistryLike,

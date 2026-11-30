@@ -58,6 +58,7 @@ import {
   storeNamesOfBindings,
   manifestStoresOf,
   pushedConnectorProblems,
+  pushedScopeTypeProblems,
   verticalConnectorDeclarations,
   type VerticalConnectorDeclaration,
   issuerScopes as issuerScopesSchema,
@@ -688,6 +689,21 @@ async function readDeclaredConnectors(dir: string, entry: unknown): Promise<Vert
 }
 
 /**
+ * #2993 part 4: the declared scope types as the control plane judges them at push
+ * (`pushedScopeTypeProblems`), so a refusal costs no upload: they hold together, and each type's
+ * stores are scope stores `runtimeNeeds` declares, every one of them in some type. A vertical that
+ * declares no types is asked nothing.
+ */
+function assertScopeTypesPushable(
+  vertical: string,
+  manifest: Parameters<typeof pushedScopeTypeProblems>[0],
+): void {
+  const problems = pushedScopeTypeProblems(manifest);
+  if (problems.length === 0) return;
+  throw new Error(`${vertical}: the declared scope types cannot be pushed:\n${problems.map((p) => `  - ${p}`).join('\n')}`);
+}
+
+/**
  * vertical-connectors.md §7.1, the refusals the static half allows: a standing grant the registry
  * does not declare or reserves to a system principal (`pushedConnectorProblems`, the check the
  * control plane repeats), and a routed event type no module of the vertical declares it emits.
@@ -822,7 +838,7 @@ export async function checkPermissionSurface(
   /** The registry the scope stores are judged against; the built-in one when absent (#2813). */
   drivers?: readonly StoreDriverRegistration[],
 ): Promise<PermissionSurface> {
-  const { registry, envSpec: derived, schedules, replay, declaresAttachments } = await deriveDeclaredSurface(dir);
+  const { registry, modules, envSpec: derived, schedules, replay, declaresAttachments } = await deriveDeclaredSurface(dir);
   // The data-loss replay (#2321) a push makes, so `--check` is still the whole local gate. Its
   // narration goes where the caller's other notes go (stderr under `--json`).
   await checkMigrationDataLoss(replay, { require: dataLoss.require, log: dataLoss.log });
@@ -840,6 +856,7 @@ export async function checkPermissionSurface(
     ...(vertical ? { vertical } : {}),
     ...(drivers ? { drivers } : {}),
   });
+  assertScopeTypesPushable(basename(resolve(dir)), { registry, modules, scopeStores: needs?.scopeStores });
   // The envSpec drift check (#1206) runs here too, so `--check` in CI refuses the drift a push
   // would. It is not every push refusal: the lockfile one (#2959) reads a snapshot only a push
   // collects. The duplicate-copy note is push-time chatter, not part of the check artifact.
@@ -2068,6 +2085,7 @@ export async function buildRelease(
     vertical: opts.slug,
     ...(opts.storeDrivers ? { drivers: opts.storeDrivers } : {}),
   });
+  assertScopeTypesPushable(opts.slug, { registry, modules: declaredModules, scopeStores: needs?.scopeStores });
 
   // Declared schedules need a sweeper to run them on a hosted deploy (#1646). After the build
   // rather than before it, because this is where the push has always read the permission

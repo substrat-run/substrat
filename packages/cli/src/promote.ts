@@ -21,6 +21,8 @@
  */
 import {
   delegationNote,
+  scopeTypeNote,
+  scopeTypesRunning,
   diffRegistries,
   grantShapeHolderNotes,
   RESERVED_KEY_MARK,
@@ -187,7 +189,7 @@ export async function explainRefusal(
       ...formatRegistryDiff(from, to, refused.permission).map((l) => `  ${l}`),
       '',
       'migration changes:',
-      ...formatMigrationDiff(read.migrations, refused.migration).map((l) => `  ${l}`),
+      ...formatMigrationDiff(read.migrations, refused.migration, to?.scopeTypes).map((l) => `  ${l}`),
       '',
       token === null
         ? '(this control plane hands out no review token, so --review cannot be given)'
@@ -230,6 +232,8 @@ export function formatRegistryDiff(from: PermissionRegistry | null, to: Permissi
     ]),
     // #3161: another app acting for the people here, by actor.
     ...diff.delegationChanges.map((c) => `${c.isGone ? '-' : c.isNew ? '+' : '~'} delegation ${delegationNote(c)}`),
+    // #2993 part 4: the declared scope types, one line per type that moved.
+    ...diff.scopeTypeChanges.map((t) => `${t.isGone ? '-' : t.isNew ? '+' : '~'} ${scopeTypeNote(t)}`),
   ];
   const unitemised = unitemisedRegistryChanges(from, to, diff);
   if (unitemised.length > 0) {
@@ -281,9 +285,15 @@ function declarationLines(m: MigrationEntry): string[] {
 
 /**
  * The migrations a promote adds, each with its SQL. `null` is a version whose manifest carries
- * none. `digestMoved` is whether the gate refused on the migration digest.
+ * none. `digestMoved` is whether the gate refused on the migration digest. `scopeTypes` (#2993
+ * part 4) is the incoming version's declared types: each migration then names the types whose
+ * scopes run it. Absent, a vertical declaring none, the listing is as it always was.
  */
-export function formatMigrationDiff(diff: MigrationDiff | null, digestMoved: boolean): string[] {
+export function formatMigrationDiff(
+  diff: MigrationDiff | null,
+  digestMoved: boolean,
+  scopeTypes?: readonly { name: string; modules: readonly string[] }[],
+): string[] {
   if (!diff) {
     return [
       `SQL not available for this version${digestMoved ? ' — the migration digest changed' : ''}: it was pushed by a CLI ` +
@@ -294,8 +304,12 @@ export function formatMigrationDiff(diff: MigrationDiff | null, digestMoved: boo
   // version print bare only when they are plain ids and are quoted otherwise (`idOf`): a newline
   // in either would forge another entry above the real one. The SQL is split into its lines after
   // `reviewSql`, so a control or bidi character in it prints as `<U+XXXX>`, not as itself.
+  const typesOf = (moduleId: string) => {
+    const running = scopeTypesRunning(scopeTypes, moduleId);
+    return running === undefined ? '' : `  (scope type${running.length === 1 ? '' : 's'}: ${running.join(', ') || 'none'})`;
+  };
   const entry = (mark: string, m: MigrationEntry) => [
-    `${mark} ${idOf(m.moduleId)} ${idOf(m.version)}`,
+    `${mark} ${idOf(m.moduleId)} ${idOf(m.version)}${typesOf(m.moduleId)}`,
     ...declarationLines(m),
     ...(m.sql === null ? ['    (SQL left out: past the size bound of this answer)'] : reviewSql(m.sql).split('\n').map((l) => `    ${l}`)),
   ];

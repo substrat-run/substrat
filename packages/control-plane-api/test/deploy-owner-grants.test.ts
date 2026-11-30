@@ -38,7 +38,7 @@ describe('POST /verticals/:slug/deploy holds ownerGrants to the registry’s res
   });
   afterEach(() => vi.unstubAllGlobals());
 
-  const push = async (manifest: { ownerGrants?: string[]; marked: boolean; modules?: unknown[]; omitRegistry?: boolean; connectors?: unknown[]; registryConnectors?: unknown[]; registryDelegations?: unknown[] }, slugged?: (slug: string, tenant: string) => void) => {
+  const push = async (manifest: { ownerGrants?: string[]; marked: boolean; modules?: unknown[]; omitRegistry?: boolean; connectors?: unknown[]; registryConnectors?: unknown[]; registryDelegations?: unknown[]; registryScopeTypes?: unknown[] }, slugged?: (slug: string, tenant: string) => void) => {
     vi.stubGlobal(
       'fetch',
       vi.fn(async (url: string, init?: { method?: string }) => {
@@ -72,6 +72,7 @@ describe('POST /verticals/:slug/deploy holds ownerGrants to the registry’s res
             ? { connectors: manifest.registryConnectors ?? (manifest.connectors as { provider: string; grants: string[] }[]).map(({ provider, grants }) => ({ provider, grants })) }
             : {}),
           ...(manifest.registryDelegations ? { delegations: manifest.registryDelegations } : {}),
+          ...(manifest.registryScopeTypes ? { scopeTypes: manifest.registryScopeTypes } : {}),
         } } : {}),
         ...(manifest.ownerGrants ? { ownerGrants: manifest.ownerGrants } : {}),
         ...(manifest.modules ? { modules: manifest.modules } : {}),
@@ -138,6 +139,22 @@ describe('POST /verticals/:slug/deploy holds ownerGrants to the registry’s res
     );
     expect(uploads.length).toBe(before);
     expect((await push({ marked: false, modules, registryDelegations: [{ ...delegation, declaredBy: ['crm'] }] })).status).toBe(201);
+  });
+
+  it("refuses scope types whose stores the manifest does not declare, before upload (#2993 part 4)", async () => {
+    const modules = [{ id: 'crm', permissions: [
+      { key: 'crm:contact-read', description: 'Read a contact' },
+      { key: 'crm:sync-run', description: 'Run a sync' },
+    ] }];
+    const home = (stores: string[]) => ({ name: 'home', modules: ['crm'], roles: [], stores, children: [], accepts: ['direct'] });
+    const before = uploads.length;
+    const refused = await push({ marked: false, modules, registryScopeTypes: [home(['GRAPH'])] });
+    expect(refused.status).toBe(400);
+    expect(((await refused.json()) as { error: string }).error).toBe(
+      "manifest registry.scopeTypes: scope type 'home' names store 'GRAPH', which runtimeNeeds.scopeStores does not declare",
+    );
+    expect(uploads.length).toBe(before);
+    expect((await push({ marked: false, modules, registryScopeTypes: [home([])] })).status).toBe(201);
   });
 
   it('requires a registry when modules are sent before uploading a bundle', async () => {

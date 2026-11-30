@@ -149,7 +149,7 @@ export function formatPromoteReview(r: PromoteReview): string[] {
       : formatRegistryDiff(r.servingRegistry, r.incomingRegistry, false).map((l) => `  ${l}`)),
     '',
     'migration changes:',
-    ...formatMigrationDiff(r.migrations, false).map((l) => `  ${l}`),
+    ...formatMigrationDiff(r.migrations, false, r.incomingRegistry?.scopeTypes).map((l) => `  ${l}`),
   ];
   if (r.exportBreaks) {
     lines.push('', 'apps this promotion breaks (an export they import, dropped or re-versioned):', ...exportBreakLines(r.exportBreaks));

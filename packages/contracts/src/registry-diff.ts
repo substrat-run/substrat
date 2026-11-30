@@ -6,6 +6,8 @@
  *
  * The shapes are stated structurally: `PermissionRegistry` satisfies `RegistryLike`.
  */
+import { scopeTypeChanges, type RegistryScopeTypeLike, type ScopeTypeChange } from './scope-types.js';
+
 export interface RegistryLike {
   /** #2430: `holder: 'system'` marks a key reserved to a system principal. */
   permissions: ReadonlyArray<{ key: string; description: string; holder?: 'system' }>;
@@ -24,6 +26,8 @@ export interface RegistryLike {
    * `mcp` alone). Optional, as on the registry: a version stored before the field has none.
    */
   delegations?: ReadonlyArray<{ actor: string; permissions: readonly string[]; channels?: readonly string[] }>;
+  /** #2993 part 4: the declared scope types. Optional, as on the registry: absent is none declared. */
+  scopeTypes?: readonly RegistryScopeTypeLike[];
 }
 
 /** One grant shape of a {@link RegistryLike}. */
@@ -102,6 +106,11 @@ export interface RegistryDiff {
     isNew: boolean;
     isGone: boolean;
   }>;
+  /**
+   * #2993 part 4: the declared scope types that changed, one entry per type (`scopeTypeNote` says
+   * each). A type's modules, roles, stores and children are what a scope of it runs and holds.
+   */
+  scopeTypeChanges: ScopeTypeChange[];
 }
 
 /** The keys in `after` that `before` lacks — a list compared as a set, so order is no change. */
@@ -224,6 +233,7 @@ export function diffRegistries(from: RegistryLike, to: RegistryLike): RegistryDi
     roleChanges,
     grantChanges,
     delegationChanges,
+    scopeTypeChanges: scopeTypeChanges(from.scopeTypes, to.scopeTypes),
   };
 }
 
@@ -392,7 +402,8 @@ export function hasRegistryChange(d: RegistryDiff): boolean {
     d.reservationChanges.length > 0 ||
     d.roleChanges.length > 0 ||
     d.grantChanges.length > 0 ||
-    d.delegationChanges.length > 0
+    d.delegationChanges.length > 0 ||
+    d.scopeTypeChanges.length > 0
   );
 }
 
@@ -411,16 +422,24 @@ export function registryDirection(d: RegistryDiff): RegistryDirection {
     d.roleChanges.some((r) => r.isNew || r.added.length > 0) ||
     d.grantChanges.some((g) => g.isNew || g.added.length > 0 || !!g.bind?.to) ||
     // #3161: another app gaining a key or a channel to act for the people here.
-    d.delegationChanges.some((c) => c.isNew || c.added.length > 0 || c.addedChannels.length > 0);
+    d.delegationChanges.some((c) => c.isNew || c.added.length > 0 || c.addedChannels.length > 0) ||
+    // #2993 part 4: a type, or a role or store on one, arriving.
+    d.scopeTypeChanges.some((t) => t.isNew || t.addedRoles.length > 0 || t.addedStores.length > 0 || t.addedModules.length > 0);
   const removes =
     d.removedKeys.length > 0 ||
     d.reservationChanges.some((c) => c.reserved) ||
     d.roleChanges.some((r) => r.isGone || r.removed.length > 0) ||
     d.grantChanges.some((g) => g.isGone || g.removed.length > 0 || g.retired.length > 0 || !!g.bind?.from) ||
-    d.delegationChanges.some((c) => c.isGone || c.removed.length > 0 || c.removedChannels.length > 0);
+    d.delegationChanges.some((c) => c.isGone || c.removed.length > 0 || c.removedChannels.length > 0) ||
+    d.scopeTypeChanges.some((t) => t.isGone || t.removedRoles.length > 0 || t.removedStores.length > 0 || t.removedModules.length > 0);
   // A description re-worded, or a holder moved (a grant shape's or a role's), is a change that is
   // neither: it keeps a diff from being "only".
-  const other = d.changedKeys.length > 0 || d.grantChanges.some((g) => !!g.holder) || d.roleChanges.some((r) => !!r.holder);
+  // #2993 part 4: a type's children or how it is reached moving is neither, likewise.
+  const other =
+    d.changedKeys.length > 0 ||
+    d.grantChanges.some((g) => !!g.holder) ||
+    d.roleChanges.some((r) => !!r.holder) ||
+    d.scopeTypeChanges.some((t) => t.addedChildren.length + t.removedChildren.length + t.addedAccepts.length + t.removedAccepts.length > 0);
   if (!hasRegistryChange(d)) return 'none';
   if (adds && !removes && !other) return 'adds';
   if (removes && !adds && !other) return 'removes';
@@ -459,6 +478,8 @@ export function unitemisedRegistryChanges(
     entityGrants: diff.grantChanges.length > 0,
     // #3161: itemised by actor, keys and channels. A move in `declaredBy` alone is not, so it is named.
     delegations: diff.delegationChanges.length > 0,
+    // #2993 part 4: itemised per type.
+    scopeTypes: diff.scopeTypeChanges.length > 0,
   };
   const fields = [...new Set([...Object.keys(from), ...Object.keys(to)])].sort();
   return fields.filter((f) => !itemised[f] && canonical(from[f]) !== canonical(to[f]));

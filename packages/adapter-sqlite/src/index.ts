@@ -34,6 +34,7 @@ import {
   type ImportCursorMoved,
   exportsOfManifestJson,
   assertNoBindingShapeBreak,
+  assertScopeTypesKept,
   importsOfManifestJson,
   connectionLandingsOfManifestJson,
   connectorsOfManifestJson,
@@ -1055,6 +1056,7 @@ import {
   provisionedParent,
   provisionedScopeType,
   scopeTypePlanOf,
+  scopeTypePlanOfManifest,
   scopeTypeRoleRefusal,
   scopeTypeRuns,
   type ChildScopeCaller,
@@ -4117,7 +4119,14 @@ export class SqliteScopeHost implements ScopeHost {
       | undefined;
     const existing = existingRow !== undefined;
     // #2993: a declared type, and the one recorded if the scope exists. Refused before anything is written.
-    const scopeType = provisionedScopeType(this.scopeTypePlan, input.scopeType, existingRow?.scope_type, input.scopeId);
+    // Part 4: a module-less coordinator asked for another type of a vertical's scope judges it by
+    // the types the vertical's deployed version declares; this host's own objects still run as an
+    // untyped host's do (`scopeTypeOf`).
+    const plan =
+      !this.scopeTypePlan.declared && input.scopeType !== undefined && input.scopeType !== HOME_SCOPE_TYPE && record.vertical
+        ? this.verticalScopeTypePlan(record.vertical)
+        : this.scopeTypePlan;
+    const scopeType = provisionedScopeType(plan, input.scopeType, existingRow?.scope_type, input.scopeId);
     // #2995: the parent link, fixed at the first provision. A new child is held to its parent's declared
     // children, tenant, app, state and depth before its row is written. No await separates the check from
     // the INSERT below, so no archive of the parent can land between them.
@@ -4129,7 +4138,7 @@ export class SqliteScopeHost implements ScopeHost {
         | { tenant_id: string; status: string; vertical: string | null; scope_type: string | null; parent_scope_id: string | null; forked_from: string | null }
         | undefined;
       const refusal = childScopeRefusal(
-        this.scopeTypePlan,
+        plan,
         parentScopeId,
         parent && {
           tenantId: parent.tenant_id,
@@ -6228,6 +6237,36 @@ export class SqliteScopeHost implements ScopeHost {
       await this.handOffCommitted(rt);
       return result;
     });
+  }
+
+  /**
+   * #2993 part 4: a vertical's scope types, as the version a new scope of it would run declares
+   * them: the version it serves in place, else the one its `prod` channel names. A vertical with no
+   * such version, or one that declares no types, has the one `home` type.
+   */
+  private verticalScopeTypePlan(slug: string): ScopeTypePlan {
+    const serving = this.directory.prepare('SELECT serving_version_id FROM verticals WHERE slug = ?').get(slug) as
+      | { serving_version_id: string | null }
+      | undefined;
+    const prod = this.directory
+      .prepare("SELECT version_id FROM vertical_channels WHERE vertical_slug = ? AND channel = 'prod'")
+      .get(slug) as { version_id: string } | undefined;
+    const versionId = serving?.serving_version_id ?? prod?.version_id;
+    return scopeTypePlanOfManifest(versionId ? this.manifestJsonOf(versionId, slug) : undefined);
+  }
+
+  /**
+   * #2993 part 4: the types other than `home` the vertical's unreaped scopes hold, each once: what
+   * a promote judges the incoming version's declared types against.
+   */
+  private scopeTypesHeldBy(vertical: string): string[] {
+    return (
+      this.directory
+        .prepare(
+          "SELECT DISTINCT scope_type FROM scopes WHERE vertical = ? AND scope_type IS NOT NULL AND status <> 'reaped' ORDER BY scope_type",
+        )
+        .all(vertical) as { scope_type: string }[]
+    ).map((r) => r.scope_type);
   }
 
   /**
@@ -11840,6 +11879,10 @@ export class SqliteScopeHost implements ScopeHost {
           : null;
         if (breakingWithinMajor && owning?.listed) throw breakingWithinMajorRefusal(breakingWithinMajor);
 
+        // #2993 part 4: the incoming version declares every type the vertical's scopes hold. Ahead
+        // of the acknowledgements, because none of them passes it.
+        assertScopeTypesKept(verticalSlug, this.scopeTypesHeldBy(verticalSlug), this.manifestJsonOf(versionId, verticalSlug));
+
         // #2333: the acknowledgements answer the review they were given against, or none at all.
         const reviewed = (v: VerticalVersion): ReviewedVersion => ({
           ...v,
@@ -12272,6 +12315,11 @@ export class SqliteScopeHost implements ScopeHost {
         // K-65 (#3539 part 2): a new major supersedes exactly the serving state the caller read.
         if (supersede && (!expected || expected.ref !== r.serving_ref || expected.versionId !== r.serving_version_id)) {
           throw servingRaceRefusal(verticalSlug);
+        }
+        // #2993 part 4: every install on the serving script runs the new version from this moment,
+        // so it declares every type their scopes hold.
+        if (!supersede && r.serving_version_id) {
+          assertScopeTypesKept(verticalSlug, this.scopeTypesHeldBy(verticalSlug), this.manifestJsonOf(parsed.versionId, verticalSlug));
         }
         // #2178: every install on the serving script runs the new version from this moment. A new
         // major's first serve moves nobody onto its script: the installs stay on the earlier one.
