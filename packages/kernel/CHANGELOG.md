@@ -1,5 +1,46 @@
 # @substrat-run/kernel
 
+## 0.220.0
+
+### Minor Changes
+
+- fd1e996: An app has environments (D-83, #3530 step 3): production, which every app has and which is what runs today, and each name its owner puts on a tagged, pinned preview. `substrat environment ls`, `add <name>` and `rm <name>` and `GET/POST/DELETE /verticals/:slug/environments` list, name and unname them; `HostAdmin.listEnvironments` answers production first with no step by anyone. A named environment's preview stays pinned and is not reaped until the name is taken off. A command that names no environment still means production.
+- 18dfdd1: The broker relay's scope ends (K-74, #3492): `relayScopeEnds(doors)` makes a relay's `exports`, `local` and `resume` from a host's own doors. A pushed event is read through the producer's own export read, applied through a pushed import that journals by event id and moves no watermark (so the pull path finds it a duplicate, and an event pushed ahead of an earlier one never makes the pull path skip that one), and a request's outcome is handed to its record operation, run as the system of the module the resume target names, under one idempotency key per request.
+  `SqliteScopeHost` and `CloudflareScopeHost` gain `deliverPushedToPeer` and `relayScopeDoors`; the Cloudflare host also `importPushedLocal`, over the ScopeDO's new `importPushed`. Nothing is wired in a deployment yet.
+  `ResumeTarget` now names its `module`. Contracts: `pushedImport`, `relayEventBody` and `relayResumeInput`.
+  `brokerRelayContractSuite` takes `{ scopes: true }` and a fixture's `scopes` (`setUpRelayScopes`, `relaySenderMod`, `relayReceiverMod`); `createRelayTestNetwork` gains `useEnds`. Both adapters run the suite once more over real scopes.
+- 03cfce7: An emitted event type can declare how it is delivered (`events.emits[].delivery`: an ordering key, a time to live, whether a repeat is safe), and a scope's handoff carries it to the delivery broker on both hosts. A message past its time to live goes to dead letter and is not resent. Each vertical's events and their delivery policy are generated into an AsyncAPI document.
+- eca063b: A connector call role for a whole connection (`sweep-connection`, #3376): a vertical-defined connector may define `sweepConnection`, which reads the provider once for every bound scope and answers what each scope lands; the platform lands it in each scope's own deployment. Used only when each connection is swept from its own alarm (`CONNECTOR_SWEEP_OWNER=connection`, off by default).
+- 5a7c352: A provider consent round started from an app is asked for by writing (K-58 step 6, #3374). The operation calls `requestConnect(ctx, { provider, returnUrl?, subjectRef?, ttlSeconds?, owner? })` after its permission check, and the worker redirects to `connectRequestUrl(env.CONTROL_PLANE_URL, { tenantId, scopeId, requestId })`, the platform's own page, which reads the request out of the scope, spends it once and starts the round. No platform credential is used. `requestConnectUrl` is deprecated; the route it calls stays accepted until K-58 step 7.
+- d3fd2fe: An email intent can ask for its message to be cleared once it settles (#3568). `requestEmail` takes `clearOnSettle: true`, and `clearAlso` naming `fromName`, `attachments` or `about`. When the send is sent, refused, dead-lettered, settled inert on a preview or settled "not carried" by a copy, the kernel replaces its `subject`, `html` and `text` (and those fields) with a `_substratCleared` marker, in the transaction that records the outcome. The row keeps who asked, to whom, when and how it ended. A flagged intent is handed to the delivery broker already cleared. Kernel: `clearedEmailPayload`, `clearSettledEmailIn`, `CLEARED_EMAIL_MARKER`. The control plane's email handler accepts the new fields; deploy it before a vertical sends them.
+- 96e37e5: A promote of a listed app to a new major is refused until each major is served by a script of its own (K-65, #3539): without one, a new major replaces what every install runs. It is refused whatever it changes, over a version that recorded its artifacts or not, with the reason `new_major_unserved` (kernel: `NEW_MAJOR_UNSERVED_REASON`), beside the `breaking_within_major` refusal. No acknowledgement passes it, and a private app's promote is not judged. The change that builds the serving script per major lifts it.
+- d8fbc54: A listed app takes no breaking promote within its major (K-65, #3539). A promote of a listed app is ranked by the rules `substrat changeset` writes with, and one ranked major, or one that cannot be ranked, is refused unless its semver major is greater than the version it replaces. No acknowledgement passes it, and a private app's promote is not judged.
+  `@substrat-run/model-view/bump` is the classifier, moved from the CLI so a host can import it; `@substrat-run/cli` re-exports it unchanged.
+  `substrat push` carries the vertical's `model.json`, `openapi.json` and `PERMISSIONS.md` verbatim in the manifest's new optional `artifacts`, and leaves them out with a warning when the stored manifest would pass the size bound. The control plane keeps them for a listed vertical only.
+  Kernel: `releaseWithinMajorRefusal`, `breakingWithinMajorRefusal`, `majorOf` and `releaseArtifactsOf`. Both hosts refuse in the unit that moves the channel, where the listing is read. Contract tests: `listedReleaseContractSuite`.
+- 48153f0: A purge schedule of `trash: { purgeAfterDays }` can be due by its trashed rows rather than an hourly pass (#3540, K-69): a scope arms its one alarm for its earliest due row, and the alarm asks its sweeper to run that scope's purges. Behind `SUBSTRAT_PURGE_DUE=event` (bound at upload from `VERTICAL_PURGE_DUE`) and the pure host's `purgeDue: 'event'`, off by default.
+- 6eb94fa: Scope types on a host (#2993): `provisionScope` takes a `scopeType`, fixed for the scope's life. The pure SQLite host, given a surface that declares types, runs on each scope only its type's modules (migrations, operations, consumers, schedules). The Cloudflare host refuses any type but `home` until it runs them. New contract suites `scopeTypesContractSuite` and `untypedScopeTypeContractSuite`.
+- 47b178c: A listed app's new major is served from a script of its own, beside the major it supersedes (K-65, #3539 part 2). The control plane's promote uploads it as a fresh script, `<stem>_m<major>`, and records the script the app was served from as an earlier major, with its end date: 90 days after the new major's first serve, or the later date stated with `substrat promote --earlier-major-ends <date>` (`earlierMajorEndsAt`). Every install of the earlier major stays on its script, with its data, and dispatches under that version's outbound hosts, peer calls and stores; new installs are born on the new major. An app that never releases a second major keeps its one script and name. This lifts the `new_major_unserved` refusal for a version the control plane can serve that way; a release into an earlier major than prod's is refused with `earlier_major_release`.
+  Contracts: `Vertical.earlierMajors`, `earlierMajor`, `MAJOR_END_MIN_DAYS`, and `VerticalServingState.earlier`. Kernel: `HostAdmin.promoteVersion`'s `servesMajors`, `setVerticalServing`'s `supersede`, `ServingPointer.earlier`, `majorEndsAt`, `majorEndRefusal`, `earlierMajorsOf`, `supersededMajorsJson`, `SCRIPT_SERVING_VERSION_SQL`, `ON_EARLIER_MAJOR_SQL`, `EARLIER_MAJOR_RELEASE_REASON`. Control-plane client: `promoteChannel`'s `earlierMajorEndsAt`. Control-plane API: `majorServingRefFor`.
+
+### Patch Changes
+
+- e4efe22: An earlier major's end date is measured from the same instant its supersede is recorded at, so it is never a millisecond short of K-65's 90 days (#3539). `SupersedeMajor` now carries `supersededAt`, `supersedeMajor()` builds the pair from one instant, and both adapters record that instant and refuse an end under 90 days from it.
+- Updated dependencies [fd1e996]
+- Updated dependencies [18dfdd1]
+- Updated dependencies [03cfce7]
+- Updated dependencies [eca063b]
+- Updated dependencies [5a7c352]
+- Updated dependencies [d99ca35]
+- Updated dependencies [7585f4b]
+- Updated dependencies [d3fd2fe]
+- Updated dependencies [d8fbc54]
+- Updated dependencies [ad571cd]
+- Updated dependencies [2997564]
+- Updated dependencies [47b178c]
+- Updated dependencies [a7adfc9]
+  - @substrat-run/contracts@0.217.0
+
 ## 0.219.0
 
 ### Minor Changes

@@ -1,7 +1,0 @@
----
-'@substrat-run/connector-microsoft365': minor
-'@substrat-run/control-plane-api': minor
-'@substrat-run/control-plane': patch
----
-
-Microsoft 365 runs over the one connector call contract: its probes and its channel-folder writes are calls the control plane makes in its own process (`runMicrosoft365Call`), and every function is handed one connection instead of a `ScopeHost`. A stored connection's probe carries its mail-verified rows as the call's state; a write is handed the connection's state live and the event's attachments as streams. `bindMicrosoft365Scope` takes a bind door, `syncMicrosoft365Scope` and `sweepMicrosoft365Files` the connection's door, `listMicrosoft365Bindings` and `unbindMicrosoft365Scope` its state, `probeMicrosoft365Connection` the opened connection, `microsoft365CredentialSummary` and `microsoft365Certificate` the credential, and the write dispatch the delivery's connection. `microsoft365MailSender` is replaced by `microsoft365Mail`, from which the platform builds the kernel's `MailSender`; `registerMicrosoft365FilesConnector` is gone, and `declareMicrosoft365FilesConnector` takes any host with `registerConnector`. Bindings, item rows, write ledgers and mail-verified rows keep their keys and shape. `@substrat-run/control-plane-api`'s opened first-party connection also hands its egress unrecorded beside the recorded one, with `recordUse`, for a connector that records one use for several requests.

@@ -1,5 +1,11 @@
 # @substrat-run/connector-bolagsverket
 
+## 0.1.11
+
+### Patch Changes
+
+- b0e5a23: Bolagsverket runs over the one connector call contract: the control plane hands it one connection per call and no `HostAdmin`, in process, and holds its bindings itself.
+
 ## 0.1.10
 
 ### Patch Changes

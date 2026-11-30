@@ -1,5 +1,44 @@
 # @substrat-run/demo-ticket0
 
+## 1.0.0
+
+### Major Changes
+
+- 22add09: The signup confirmation mail is an email intent (#3374 B1). `ticket0/submit-signup` queues it with `requestEmail` in its own transaction, with `clearOnSettle` (#3568), so a signup that rolls back sends nothing and the confirm link leaves the scope's journal once the send is over. The worker no longer calls the control plane's email relay for it. The operation takes `publicOrigin` (the desk's routed origin, from the host) and no longer returns `confirmToken` or `unsubscribeToken`: the tokens go into the mail and nowhere else. A burst that would exceed the scope's pending-intent room is refused `rate_limited` before anything is written. The local dev server writes the mail to `.data/outbox` instead of printing the links.
+
+### Patch Changes
+
+- f1ace58: ticket0 runs on a generated entry (#3524). `workerDoor` takes `services` (service accounts minted at provision, recorded in the identity directory, acted as with `door.service`), `ownerClaim`, `admitByAddress: false` and `unbind`, and hands a vertical's routes `door.caller`, `door.subject`, `door.liveReads` and `door.inviteDesk`. `renderEntry`, `pnpm lint:entry` and `substrat entry` read `substrat.entry.services` with the provision module's `SERVICE_ROLES`, and tell the host about them. `@substrat-run/adapter-cloudflare/client-context` exports `cloudflareClientContext` without loading `cloudflare:workers`. ticket0 serves the same routes as before, in the same order.
+- Updated dependencies [fd1e996]
+- Updated dependencies [18dfdd1]
+- Updated dependencies [03cfce7]
+- Updated dependencies [eca063b]
+- Updated dependencies [5a7c352]
+- Updated dependencies [d99ca35]
+- Updated dependencies [7585f4b]
+- Updated dependencies [e359c69]
+- Updated dependencies [b883c89]
+- Updated dependencies [519ecf6]
+- Updated dependencies [d3fd2fe]
+- Updated dependencies [2ba3690]
+- Updated dependencies [96e37e5]
+- Updated dependencies [d8fbc54]
+- Updated dependencies [e4efe22]
+- Updated dependencies [ad571cd]
+- Updated dependencies [c371644]
+- Updated dependencies [48153f0]
+- Updated dependencies [2997564]
+- Updated dependencies [6eb94fa]
+- Updated dependencies [47b178c]
+- Updated dependencies [a7adfc9]
+- Updated dependencies [f1ace58]
+- Updated dependencies [119da9c]
+  - @substrat-run/contracts@0.217.0
+  - @substrat-run/kernel@0.220.0
+  - @substrat-run/adapter-sqlite@0.220.0
+  - @substrat-run/adapter-cloudflare@0.220.0
+  - @substrat-run/vertical-host@0.220.0
+
 ## 0.6.75
 
 ### Patch Changes

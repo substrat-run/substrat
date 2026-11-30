@@ -1,5 +1,24 @@
 # @substrat-run/dev-issuer
 
+## 0.9.19
+
+### Patch Changes
+
+- Updated dependencies [fd1e996]
+- Updated dependencies [18dfdd1]
+- Updated dependencies [03cfce7]
+- Updated dependencies [eca063b]
+- Updated dependencies [5a7c352]
+- Updated dependencies [d99ca35]
+- Updated dependencies [7585f4b]
+- Updated dependencies [d3fd2fe]
+- Updated dependencies [d8fbc54]
+- Updated dependencies [ad571cd]
+- Updated dependencies [2997564]
+- Updated dependencies [47b178c]
+- Updated dependencies [a7adfc9]
+  - @substrat-run/contracts@0.217.0
+
 ## 0.9.18
 
 ### Patch Changes

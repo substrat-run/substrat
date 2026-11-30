@@ -1,5 +1,12 @@
 # @substrat-run/portal-starter
 
+## 0.1.29
+
+### Patch Changes
+
+- Updated dependencies [c371644]
+  - @substrat-run/elements@0.10.2
+
 ## 0.1.28
 
 ### Patch Changes

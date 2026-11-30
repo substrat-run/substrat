@@ -1,5 +1,56 @@
 # @substrat-run/cli
 
+## 0.64.0
+
+### Minor Changes
+
+- fd1e996: An app has environments (D-83, #3530 step 3): production, which every app has and which is what runs today, and each name its owner puts on a tagged, pinned preview. `substrat environment ls`, `add <name>` and `rm <name>` and `GET/POST/DELETE /verticals/:slug/environments` list, name and unname them; `HostAdmin.listEnvironments` answers production first with no step by anyone. A named environment's preview stays pinned and is not reaped until the name is taken off. A command that names no environment still means production.
+- a34d827: `substrat entry [dir] [--check]` emits the generated worker entry `substrat.entry` declares, rendered by the `@substrat-run/model-emit` the project pins, and `--check` exits 1 when the checked-in entry has drifted.
+- 2ba3690: `substrat entry` passes `substrat.entry.door` and `substrat.entry.host` to the emitter, and refuses a pinned model-emit that would drop either.
+- d99ca35: contracts: `DEV_OUTBOUND_ENV` and `devOutboundOf`, the declared outbound hosts `substrat dev` hands a dev process.
+  vertical-host: `localConnectorCalls`, `heldToOutbound`, `connectorDoorOf` and `mountConnectorCalls`, so a local run calls a connector through the routes a deployment serves, held to the declared hosts.
+  control-plane-api: `devConnectorPlatform`, the control plane's connector proxy run over a dev server's SQLite host.
+  cli: `substrat dev` hands the dev script `substrat.outbound` as `SUBSTRAT_DEV_OUTBOUND`.
+- 7585f4b: contracts: the connector recording format, `scrubRecording`, `DEV_CONNECTORS_ENV` and `devConnectorModeOf`.
+  adapter-sqlite: `devConnectorNetwork`, a local connector run's network: live, recorded to `.data/`, or replayed from a recording.
+  cli: `substrat dev --connectors record|replay`, and `substrat recording scrub` to make a recording fit to commit.
+- 8cb1f88: model-emit: a generated entry with a routes module hands it `grantDeclaredShape`, which gives a person every bootstrap shape the provision module declares on a record a route has just linked to them, and the entry exports `hostFor`.
+  boundary-lint: R10 reads the entry `substrat push` deploys, an authored `wrangler.jsonc`'s top-level `main` when there is no `runtimeNeeds`, and exports that rule, normalized, as `deployedEntryOf`.
+  cli: `substrat entry` accepts an authored `wrangler.jsonc`'s `main` as the deployed entry, as `tools/entry-emit.mts` does; the `runtimeNeeds` hint names meridian's generated entry as the reference.
+- d8fbc54: A listed app takes no breaking promote within its major (K-65, #3539). A promote of a listed app is ranked by the rules `substrat changeset` writes with, and one ranked major, or one that cannot be ranked, is refused unless its semver major is greater than the version it replaces. No acknowledgement passes it, and a private app's promote is not judged.
+  `@substrat-run/model-view/bump` is the classifier, moved from the CLI so a host can import it; `@substrat-run/cli` re-exports it unchanged.
+  `substrat push` carries the vertical's `model.json`, `openapi.json` and `PERMISSIONS.md` verbatim in the manifest's new optional `artifacts`, and leaves them out with a warning when the stored manifest would pass the size bound. The control plane keeps them for a listed vertical only.
+  Kernel: `releaseWithinMajorRefusal`, `breakingWithinMajorRefusal`, `majorOf` and `releaseArtifactsOf`. Both hosts refuse in the unit that moves the channel, where the listing is read. Contract tests: `listedReleaseContractSuite`.
+- 47b178c: A listed app's new major is served from a script of its own, beside the major it supersedes (K-65, #3539 part 2). The control plane's promote uploads it as a fresh script, `<stem>_m<major>`, and records the script the app was served from as an earlier major, with its end date: 90 days after the new major's first serve, or the later date stated with `substrat promote --earlier-major-ends <date>` (`earlierMajorEndsAt`). Every install of the earlier major stays on its script, with its data, and dispatches under that version's outbound hosts, peer calls and stores; new installs are born on the new major. An app that never releases a second major keeps its one script and name. This lifts the `new_major_unserved` refusal for a version the control plane can serve that way; a release into an earlier major than prod's is refused with `earlier_major_release`.
+  Contracts: `Vertical.earlierMajors`, `earlierMajor`, `MAJOR_END_MIN_DAYS`, and `VerticalServingState.earlier`. Kernel: `HostAdmin.promoteVersion`'s `servesMajors`, `setVerticalServing`'s `supersede`, `ServingPointer.earlier`, `majorEndsAt`, `majorEndRefusal`, `earlierMajorsOf`, `supersededMajorsJson`, `SCRIPT_SERVING_VERSION_SQL`, `ON_EARLIER_MAJOR_SQL`, `EARLIER_MAJOR_RELEASE_REASON`. Control-plane client: `promoteChannel`'s `earlierMajorEndsAt`. Control-plane API: `majorServingRefFor`.
+- f1ace58: ticket0 runs on a generated entry (#3524). `workerDoor` takes `services` (service accounts minted at provision, recorded in the identity directory, acted as with `door.service`), `ownerClaim`, `admitByAddress: false` and `unbind`, and hands a vertical's routes `door.caller`, `door.subject`, `door.liveReads` and `door.inviteDesk`. `renderEntry`, `pnpm lint:entry` and `substrat entry` read `substrat.entry.services` with the provision module's `SERVICE_ROLES`, and tell the host about them. `@substrat-run/adapter-cloudflare/client-context` exports `cloudflareClientContext` without loading `cloudflare:workers`. ticket0 serves the same routes as before, in the same order.
+
+### Patch Changes
+
+- 6ae1465: The bump classifier compares `anyOf`, `oneOf` and `allOf` alternatives as sets (#3569): reordering a union ranks no change, a removed or added alternative is ranked by which way it bends, and a `oneOf` change ranks below major only where its branches provably cannot overlap. `substrat changeset`, `lint:changeset-bump` and the promote check of a listed app all gain it.
+- c371644: Dependency updates: better-sqlite3 13.2.0, @babel/parser 7.29.15, Web Awesome 3.15.0, ai 7.0.179 and its OpenAI-compatible provider 3.0.94.
+- Updated dependencies [fd1e996]
+- Updated dependencies [18dfdd1]
+- Updated dependencies [03cfce7]
+- Updated dependencies [6ae1465]
+- Updated dependencies [eca063b]
+- Updated dependencies [5a7c352]
+- Updated dependencies [d99ca35]
+- Updated dependencies [7585f4b]
+- Updated dependencies [d3fd2fe]
+- Updated dependencies [8cb1f88]
+- Updated dependencies [07c5d54]
+- Updated dependencies [d8fbc54]
+- Updated dependencies [ad571cd]
+- Updated dependencies [79128be]
+- Updated dependencies [2997564]
+- Updated dependencies [47b178c]
+- Updated dependencies [a7adfc9]
+  - @substrat-run/contracts@0.217.0
+  - @substrat-run/model-view@0.7.0
+  - @substrat-run/boundary-lint@0.10.0
+  - @substrat-run/control-plane-client@0.11.0
+
 ## 0.63.1
 
 ### Patch Changes

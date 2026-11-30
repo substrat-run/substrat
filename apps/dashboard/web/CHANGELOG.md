@@ -1,5 +1,27 @@
 # @substrat-run/dashboard-web
 
+## 0.21.54
+
+### Patch Changes
+
+- f8e8255: The dashboard shows an app as one object: the Verticals page is part of Apps, an app's owner promotes its versions from the app, and an environment switcher in the app's header shows production.
+- Updated dependencies [fd1e996]
+- Updated dependencies [18dfdd1]
+- Updated dependencies [03cfce7]
+- Updated dependencies [6ae1465]
+- Updated dependencies [eca063b]
+- Updated dependencies [5a7c352]
+- Updated dependencies [d99ca35]
+- Updated dependencies [7585f4b]
+- Updated dependencies [d3fd2fe]
+- Updated dependencies [d8fbc54]
+- Updated dependencies [ad571cd]
+- Updated dependencies [2997564]
+- Updated dependencies [47b178c]
+- Updated dependencies [a7adfc9]
+  - @substrat-run/contracts@0.217.0
+  - @substrat-run/model-view@0.7.0
+
 ## 0.21.53
 
 ### Patch Changes
