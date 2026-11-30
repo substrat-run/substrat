@@ -58,6 +58,8 @@ const SHARED_SCOPES = [
   'METERED_SCOPE',
   'NARROWED_PEER_SCOPE',
   'OWN_PARENT_SCOPE',
+  // #3540: scopes whose purges are due by event (purge-due.test.ts) — a CP-less host, so no directory is read.
+  'PURGE_DUE_SCOPE',
   'REMOVED_PEER_SCOPE',
   'SET_CHECK_SCOPE',
   // #3471 (A5): scopes that hand off by mode, to the platform's broker wiring and to the supplied class (broker-shadow.test.ts).
