@@ -346,12 +346,13 @@ describe('engine-notifications — digests', () => {
   });
 
   describe('who is due, and when', () => {
-    it('the schedule ticks every few minutes, under its own key', () => {
+    it('the schedule is due by an event, ticks every few minutes where it is not, under its own key', () => {
       expect(notificationsManifest.schedules).toEqual([
         {
           operation: 'notifications/send-digests',
           cadence: { everyMinutes: DIGEST_TICK_MINUTES },
           permissions: ['notifications:send-digests'],
+          due: 'event',
         },
       ]);
       expect(DIGEST_TICK_MINUTES).toBeLessThan(60);
@@ -644,5 +645,86 @@ describe('engine-notifications — digests', () => {
     clock.advance(DAY);
     await pass();
     expect((await intents()).map((i) => (i.payload as { to: string }).to)).toEqual(['other@example.test']);
+  });
+});
+
+/**
+ * #3540: the digest schedule is due by an event. Holding a message makes it due when that message is
+ * a window old, and each run makes it due for the earliest person it left, so a scope holding nothing
+ * has nothing to wake for. Driven on the pure host with work due by event, which runs the schedule
+ * when its date has come by the host's clock — the instant a Durable Object would arm its alarm for.
+ */
+describe('engine-notifications — digests are due by an event (#3540)', () => {
+  let h: EngineHarness;
+  let clock: ReturnType<typeof manualClock>;
+  const sweep = () => h.host.runDueSchedules(ENGINE, h.tenant, h.scope);
+  const alarm = () => h.host.dueAlarmAt(h.tenant, h.scope);
+  const send = (input: NotifyInput) => h.run((ctx) => notify(ctx, input));
+  const person = async (email: string) => {
+    const p = await h.mintPrincipal([PERM.self]);
+    await p.stub.invoke('notifications/set-my-address', { email });
+    await p.stub.invoke('notifications/set-my-preference', { topic: 'order-assigned', enabled: true, cadence: 'daily-digest' });
+    return p;
+  };
+
+  beforeEach(async () => {
+    clock = manualClock('2026-03-02T07:00:00.000Z');
+    h = await engineHarness({ modules: [notificationsModule], clock: clock.read, purgeDue: 'event' });
+    await send(assigned([], { dedupeKey: 'first' }));
+  });
+
+  afterEach(async () => {
+    await h.close();
+  });
+
+  it('a held message makes it due a window later, nothing runs before, and nothing held arms nothing', async () => {
+    // Its first run is on the cadence, and moves it onto the form; nothing is held.
+    expect(await sweep()).toMatchObject({ fired: 1 });
+    expect(await alarm()).toBeNull();
+
+    const tech = await person('tech@example.test');
+    await send(assigned([tech.principal], { vars: { orderId: 'WO-1' } }));
+    expect(await alarm()).toBe('2026-03-03T07:00:00.000Z');
+    clock.advance(DAY / 2);
+    const other = await person('other@example.test');
+    await send(assigned([other.principal, tech.principal], { vars: { orderId: 'WO-2' } }));
+    // The later message leaves the earlier date.
+    expect(await alarm()).toBe('2026-03-03T07:00:00.000Z');
+
+    // Not before its date, however many ticks of the cadence have passed.
+    clock.set('2026-03-03T06:59:59.000Z');
+    expect(await sweep()).toMatchObject({ fired: 0 });
+    clock.set('2026-03-03T07:00:00.000Z');
+    expect(await sweep()).toMatchObject({ fired: 1 });
+    expect((await intentsOf(h)).map((i) => (i.payload as { to: string }).to)).toEqual(['tech@example.test']);
+    // The run made it due again for the person it left, a window after their oldest.
+    expect(await alarm()).toBe('2026-03-03T19:00:00.000Z');
+
+    clock.set('2026-03-03T19:00:00.000Z');
+    expect(await sweep()).toMatchObject({ fired: 1 });
+    expect(await intentsOf(h)).toHaveLength(2);
+    expect(await alarm()).toBeNull();
+    clock.advance(DAY);
+    expect(await sweep()).toMatchObject({ fired: 0 });
+  });
+
+  it('a remainder a window old is due at once; people left for want of room wait one tick', async () => {
+    expect(await sweep()).toMatchObject({ fired: 1 });
+    const tech = await person('tech@example.test');
+    for (let i = 1; i <= DIGEST_MAX_ITEMS + 1; i += 1) await send(assigned([tech.principal], { vars: { orderId: `WO-${i}` } }));
+    clock.advance(DAY);
+    expect(await sweep()).toMatchObject({ fired: 1 });
+    expect(await alarm()).toBe(new Date(clock.read()).toISOString());
+    expect(await sweep()).toMatchObject({ fired: 1 });
+    expect(await alarm()).toBeNull();
+
+    const room = MAX_PENDING_PLATFORM_REQUESTS - DIGEST_RESERVE;
+    const crowd = [];
+    for (let i = 0; i < room; i += 1) crowd.push(await person(`p${i}@example.test`));
+    await send(assigned(crowd.map((p) => p.principal)));
+    clock.advance(DAY);
+    // Two mails wait on the drain, so two people are left: they are due again a tick from now.
+    expect(await sweep()).toMatchObject({ fired: 1 });
+    expect(await alarm()).toBe(new Date(Date.parse(clock.read()) + TICK).toISOString());
   });
 });
