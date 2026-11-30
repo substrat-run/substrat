@@ -284,3 +284,8 @@ _No lifecycle is declared: nothing here moves through stages._
   on every change to the model or to a permission.
 - 2026-10-18: PERMISSIONS.md re-emitted with its new Operations section, which names the key each
   operation declares it checks and what that check narrows to. No operation, key or role changed.
+- 2026-11-30: PERMISSIONS.md re-emitted because `engine-absence` declares its `absence/expire-stale`
+  schedule due by an event (#3540): a leave request makes the expiry due on the day after its start,
+  rather than the expiry waiting for its daily cadence. Its cadence column now reads "when its work is
+  due, else every 1440 min". The system principal, its key (`absence:approve`) and every role are
+  unchanged.
