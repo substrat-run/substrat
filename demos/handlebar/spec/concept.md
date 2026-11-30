@@ -164,3 +164,8 @@ _No lifecycle is declared: nothing here moves through stages._
   description of `notifications:self` now includes reading your own history, so `mechanic` and
   `workshop-admin` gain that one read of their own rows; it takes no principal, and its row leaves
   out the idempotency key, the send-intent id and the platform's outcome code.
+- 2026-11-30: PERMISSIONS.md re-emitted because `engine-notifications` declares its
+  `notifications/send-digests` schedule due by an event (#3540): holding a message for a digest
+  makes the schedule due when that message is a day old, rather than the schedule looking every 15
+  minutes. Its cadence column now reads "when its work is due, else every 15 min". The system
+  principal, its key (`notifications:send-digests`) and every role are unchanged.

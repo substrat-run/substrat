@@ -71,8 +71,12 @@ host.registerModule(notificationsModule);
   (`notifications/set-my-preference` with `cadence: 'daily-digest'`). `notify` then records the
   occasion as `skipped` with reason `digest` and holds the rendered message.
 
-  The engine's own schedule, `notifications/send-digests`, runs every 15 minutes
-  (`DIGEST_TICK_MINUTES`) under the engine's system principal. A person is due once their oldest
+  The engine's own schedule, `notifications/send-digests`, runs under the engine's system
+  principal. It is **due by an event** (#3540): holding a message makes it due when that message
+  is a day old, and each run makes it due again for the earliest person it left, or one tick
+  later when it left people for want of room in the send backlog. Where the platform does not run
+  due work from the scope's own alarm, it runs every 15 minutes (`DIGEST_TICK_MINUTES`), its
+  declared cadence. A person is due once their oldest
   held message is a day old, so nothing waits much longer than a day, and a person with no more
   than 50 held gets one digest a day. When a digest is due depends on that person's activity,
   not on a clock.

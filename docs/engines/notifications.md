@@ -34,8 +34,11 @@ when the platform's drain writes the outcome back.
 topic is required. `notify` then records the occasion `skipped` with reason `digest` and holds
 the rendered message.
 
-The engine's manifest declares a schedule, `notifications/send-digests`, every 15 minutes. It
-runs as the engine's system principal under `notifications:send-digests`, a key the manifest
+The engine's manifest declares a schedule, `notifications/send-digests`, **due by an event**
+(`due: 'event'`, #3540): holding a message makes it due when that message is a day old, and each
+run makes it due again for the earliest person it left, so a scope holding nothing has nothing to
+wake for. Where the platform does not run due work from the scope's own alarm, it runs every 15
+minutes instead, which is its declared cadence. It runs as the engine's system principal under `notifications:send-digests`, a key the manifest
 declares `holder: 'system'`, which reserves it to system principals. A person is due once their oldest held message is a day old. Nothing waits
 much longer than that, and a person with no more than 50 held gets one digest a day.
 

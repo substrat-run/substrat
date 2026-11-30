@@ -20,7 +20,8 @@
  *
  * Digests are the person's choice, per topic: a topic they take as `daily-digest` is held
  * rather than mailed. The engine's own schedule (`notifications/send-digests`, run by its system
- * principal every `DIGEST_TICK_MINUTES`) sends each person whose oldest held message is a day old
+ * principal when a held message comes due — or every `DIGEST_TICK_MINUTES` where the platform does
+ * not run due work from the scope's alarm, #3540) sends each person whose oldest held message is a day old
  * one mail of up to `DIGEST_MAX_ITEMS` of them, oldest first, through the same send intent and
  * delivery row as any notification, one person at a time and never more at once than the
  * scope's send backlog has room for. A mute still wins, and a required topic always goes out at
@@ -160,6 +161,22 @@ export const DIGEST_MAX_ITEMS = 50;
 /** The most set-aside rows a pass reads again. Each is a parse and an update, never a send. */
 const RELEASE_BATCH = 200;
 
+/** The digest schedule's operation, due by an event since #3540. */
+const DIGEST_SCHEDULE = 'notifications/send-digests';
+
+/**
+ * #3540: the digest schedule is due no later than `at` (`ctx.scheduleDue`), in the caller's
+ * transaction. A kernel older than the call has no `scheduleDue` and runs the schedule on its
+ * cadence, as before — which is why the call is optional, and why the floor this engine states
+ * still holds.
+ */
+function digestsDue(ctx: OperationContext, at: string): void {
+  (ctx as { scheduleDue?: (operation: string, at: string) => void }).scheduleDue?.(DIGEST_SCHEDULE, at);
+}
+
+/** An ISO instant `ms` after the instant `iso`. */
+const after = (iso: string, ms: number): string => new Date(Date.parse(iso) + ms).toISOString();
+
 // ============================================================================
 // Manifest and migrations
 // ============================================================================
@@ -167,7 +184,7 @@ const RELEASE_BATCH = 200;
 export const notificationsManifest = moduleManifest.parse({
   id: '@substrat-run/engine-notifications',
   // Versions the manifest SHAPE, not the package (#976), and read by `src/model.ts`.
-  version: '0.0.2',
+  version: '0.0.3',
   kernelContract: '^0.0.1',
   permissions: [
     { key: 'notifications:self', description: 'Set where your own notifications go and which topics reach you, and read what became of them' },
@@ -193,11 +210,18 @@ export const notificationsManifest = moduleManifest.parse({
   // Digests (#118), under the engine's system principal. The schedule ticks often and each
   // person is due on their own clock (`sendDigests`), so a backlog drains across passes instead
   // of waiting a day, and nobody's digest is tied to when the scope's schedule happened to run.
+  //
+  // Due by an event (#3540): holding a message makes the schedule due when that message is a
+  // window old (`holdForDigest`), and each run makes it due again for the earliest person it left
+  // (`sendDigests`), so a scope holding nothing for a digest has nothing to wake for. The cadence
+  // stays: it runs the schedule on a host that does not run due work from the scope's alarm, and
+  // it is how long a failed run waits.
   schedules: [
     {
-      operation: 'notifications/send-digests',
+      operation: DIGEST_SCHEDULE,
       cadence: { everyMinutes: DIGEST_TICK_MINUTES },
       permissions: ['notifications:send-digests'],
+      due: 'event',
     },
   ],
 });
@@ -455,6 +479,9 @@ function holdForDigest(
       ctx.now(),
     ],
   );
+  // #3540: this message makes the digest schedule due when it is a window old, in this transaction.
+  // A person holding older messages is due sooner already: the date only ever moves earlier.
+  digestsDue(ctx, after(ctx.now(), DIGEST_WINDOW_MS));
 }
 
 /**
@@ -796,9 +823,11 @@ const MUTED = `EXISTS (
  * out. A person who cleared their address since gets a `skipped` (`no_address`) digest, as an
  * immediate notification would have.
  *
- * The engine's schedule runs it through `notifications/send-digests` every
- * `DIGEST_TICK_MINUTES`; a vertical may also call it, after its own permission check, like every
- * by-call function here. Either way it is one pass, and it sends only the people who are due.
+ * The engine's schedule runs it through `notifications/send-digests` when a held message comes due
+ * (#3540), or every `DIGEST_TICK_MINUTES` where the platform does not run due work from the scope's
+ * alarm; a vertical may also call it, after its own permission check, like every by-call function
+ * here. Either way it is one pass, it sends only the people who are due, and it ends by making the
+ * schedule due for what it left (`nextDigestsDue`).
  */
 export async function sendDigests(ctx: OperationContext): Promise<DigestPass> {
   const now = ctx.now();
@@ -861,7 +890,39 @@ export async function sendDigests(ctx: OperationContext): Promise<DigestPass> {
       recordDigestFailure(ctx, principal, now, err);
     }
   }
+  nextDigestsDue(ctx, now, pass.deferred > 0);
   return pass;
+}
+
+/**
+ * #3540: each run of the digest schedule clears its due date, so it writes the next one for what it
+ * left — the earliest of:
+ *
+ * - each person still holding messages, a window after their oldest, or after their last failed
+ *   attempt when that is later: the rule `sendDigests` reads who is due by;
+ * - each set-aside row, a window after it was last read (`releaseReadable`).
+ *
+ * A date already past means work is left that is due now: a person holding more than one digest
+ * carries, or set-aside rows beyond one pass's batch. It is written as now, unless this run left
+ * people for want of room in the send backlog (`deferred`): nothing announces that the drain has
+ * made room, so they wait one tick, as they would have on the cadence. Nothing held writes nothing,
+ * and the scope has nothing to wake for.
+ */
+function nextDigestsDue(ctx: OperationContext, now: string, deferred: boolean): void {
+  const [next] = ctx.sql.query<{ held: string | null; setAside: string | null }>(
+    `SELECT
+       (SELECT MIN(since) FROM (
+          SELECT MAX(MIN(queued_at), COALESCE(MAX(failed_at), '')) AS since FROM notifications_digest_items
+           WHERE channel = ? AND quarantined_at IS NULL GROUP BY principal)) AS held,
+       (SELECT MIN(quarantined_at) FROM notifications_digest_items
+         WHERE channel = ? AND quarantined_at IS NOT NULL) AS setAside`,
+    [CHANNEL, CHANNEL],
+  );
+  const since = [next?.held, next?.setAside].filter((v): v is string => typeof v === 'string').sort()[0];
+  if (since === undefined) return;
+  const at = after(since, DIGEST_WINDOW_MS);
+  if (at > now) digestsDue(ctx, at);
+  else digestsDue(ctx, deferred ? after(now, DIGEST_TICK_MINUTES * 60_000) : now);
 }
 
 /**
