@@ -5057,7 +5057,6 @@ export class ControlPlaneDO extends DurableObject {
             },
             nextRef: s.ref,
             supersede,
-            supersededAt: new Date().toISOString(),
           })
         : (r.earlier_majors ?? null);
       this.sql.exec(

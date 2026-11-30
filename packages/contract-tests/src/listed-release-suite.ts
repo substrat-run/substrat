@@ -120,19 +120,23 @@ export function listedReleaseContractSuite(adapterName: string, makeFixture: () 
         await host.admin.setHostnameStatus(staff, hostname, 'active');
 
         const second = { ref: `${slug}_m2`, versionId: two, doClasses: ['ScopeDO'], migrationTag: 'v1' };
+        const supersededAt = '2026-12-01T00:00:00.000Z';
         const endsAt = '2027-06-30T00:00:00.000Z';
         // A supersede is judged against the state the caller read, and only that.
-        await expect(host.admin.setVerticalServing(staff, slug, second, null, { supersede: { major: 1, endsAt } }))
+        await expect(host.admin.setVerticalServing(staff, slug, second, null, { supersede: { major: 1, supersededAt, endsAt } }))
           .rejects.toMatchObject({ code: 'precondition_failed' });
-        await expect(host.admin.setVerticalServing(staff, slug, { ...second, ref: first.ref }, await host.admin.verticalServing(staff, slug), { supersede: { major: 1, endsAt } }))
+        await expect(host.admin.setVerticalServing(staff, slug, { ...second, ref: first.ref }, await host.admin.verticalServing(staff, slug), { supersede: { major: 1, supersededAt, endsAt } }))
           .rejects.toMatchObject({ code: 'precondition_failed' });
-        await host.admin.setVerticalServing(staff, slug, second, await host.admin.verticalServing(staff, slug), { supersede: { major: 1, endsAt } });
+        // The end is at least 90 days from the instant recorded, not one millisecond short of it.
+        await expect(host.admin.setVerticalServing(staff, slug, second, await host.admin.verticalServing(staff, slug), { supersede: { major: 1, supersededAt, endsAt: '2027-02-28T23:59:59.999Z' } }))
+          .rejects.toMatchObject({ code: 'precondition_failed' });
+        await host.admin.setVerticalServing(staff, slug, second, await host.admin.verticalServing(staff, slug), { supersede: { major: 1, supersededAt, endsAt } });
 
         expect(await host.admin.verticalServing(staff, slug)).toMatchObject({
           ref: second.ref, versionId: two, earlier: [{ ref: first.ref, versionId: one }],
         });
         const listed = (await host.admin.listVerticals(staff)).find((v) => v.slug === slug);
-        expect(listed?.earlierMajors).toEqual([{ ...first, major: 1, supersededAt: expect.any(String), endsAt }]);
+        expect(listed?.earlierMajors).toEqual([{ ...first, major: 1, supersededAt, endsAt }]);
         // The install stays on the earlier major's script, and dispatches under its version's policy.
         expect((await host.admin.getScopeRecord(staff, tenant, install))?.servingRef).toBe(first.ref);
         expect(await host.admin.resolveHostname(hostname)).toMatchObject({ deploymentRef: first.ref, outboundHosts: ['api.one.example'] });
@@ -141,7 +145,7 @@ export function listedReleaseContractSuite(adapterName: string, makeFixture: () 
         await host.provisionScope(staff, { tenantId: tenant, scopeId: fresh, vertical: slug });
         expect((await host.admin.getScopeRecord(staff, tenant, fresh))?.servingRef).toBe(second.ref);
         // A major is superseded once.
-        await expect(host.admin.setVerticalServing(staff, slug, { ...second, ref: `${slug}_m3` }, await host.admin.verticalServing(staff, slug), { supersede: { major: 1, endsAt } }))
+        await expect(host.admin.setVerticalServing(staff, slug, { ...second, ref: `${slug}_m3` }, await host.admin.verticalServing(staff, slug), { supersede: { major: 1, supersededAt, endsAt } }))
           .rejects.toMatchObject({ code: 'precondition_failed' });
       });
     });

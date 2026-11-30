@@ -12024,7 +12024,6 @@ export class SqliteScopeHost implements ScopeHost {
                 },
                 nextRef: parsed.ref,
                 supersede,
-                supersededAt: new Date().toISOString(),
               })
             : (now.earlier_majors ?? null);
           this.directory

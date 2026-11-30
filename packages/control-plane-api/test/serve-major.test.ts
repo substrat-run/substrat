@@ -49,6 +49,22 @@ describe('a serving script per major (K-65, #3539 part 2)', () => {
   });
   afterEach(() => vi.unstubAllGlobals());
 
+  /** A `Date` whose clock reads `from`, then a millisecond later on every read after. */
+  function tickingDate(from: number): DateConstructor {
+    const Real = Date;
+    let at = from;
+    const read = () => at++;
+    return class extends Real {
+      constructor(...args: unknown[]) {
+        if (args.length === 0) super(read());
+        else super(...(args as [string | number | Date]));
+      }
+      static override now() {
+        return read();
+      }
+    } as DateConstructor;
+  }
+
   function stubCloudflare() {
     vi.stubGlobal(
       'fetch',
@@ -140,10 +156,14 @@ describe('a serving script per major (K-65, #3539 part 2)', () => {
     expect(refused.status).toBe(409);
     expect(await refused.text()).toContain('earlier than major 2');
 
-    // A third major with no stated end: major 2 is served 90 days from the new one's first serve.
+    // A third major with no stated end: major 2 is served 90 days from the new one's first serve,
+    // measured from the instant recorded. The clock ticks a millisecond on every read, so an end
+    // taken from a second read of it (#3539: one in the API, another in the adapter) comes up short.
     const three = await release('3.0.0');
     const before = Date.now();
+    vi.stubGlobal('Date', tickingDate(before));
     expect((await promote(slug, three.id)).status).toBe(200);
+    vi.unstubAllGlobals();
     expect(puts.at(-1)!.script).toBe(majorServingRefFor(slug, 3));
     const majors = (await host.admin.listVerticals(staff)).find((v) => v.slug === slug)?.earlierMajors ?? [];
     expect(majors.map((m) => [m.major, m.ref])).toEqual([[1, stem], [2, m2]]);

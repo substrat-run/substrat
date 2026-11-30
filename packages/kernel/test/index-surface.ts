@@ -1101,6 +1101,7 @@ export const INDEX_VALUE_EXPORTS = [
   'subjectErasureClaimParams',
   'subjectGrantState',
   'sumCostDayRows',
+  'supersedeMajor',
   'supersededMajorsJson',
   'sweepOrphanAttachments',
   'sweepRunsIntentHasKind',
