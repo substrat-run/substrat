@@ -980,6 +980,8 @@ export const INDEX_VALUE_EXPORTS = [
   'repointScopeGrants',
   // #3474: the scope's handoff point, both adapters' scopes.
   'reportHandoff',
+  // #3374 (K-58 step 6): module code asks for a consent round by writing, as it asks for mail.
+  'requestConnect',
   'requestEmail',
   'requeueUnsupportedAttachmentText',
   'requiredEntitlementFor',
