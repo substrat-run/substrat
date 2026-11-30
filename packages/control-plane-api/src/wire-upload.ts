@@ -98,6 +98,10 @@ export function wireEntryOf(bundle: Pick<VerticalBundle, 'entry' | 'modules'>): 
 
 const isScriptModule = (m: VerticalBundle['modules'][number]) => m.contentType.includes('javascript') || /\.(m?js|cjs)$/.test(m.name);
 
+const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+/** Each family's paths as one pattern, each path whole: not followed by more of a path. */
+const UP_CALL_PATTERNS = WIRE_UP_CALL_FAMILIES.map((family) => [family, new RegExp(`(?:${WIRE_UP_CALLS[family].map(escape).join('|')})(?![\\w/-])`)] as const);
+
 /**
  * The up-call families (`WIRE_UP_CALLS`) whose route path the script modules write as text, in that
  * table's order. Every script module is read, the platform's included, since the supplied sweeper
@@ -109,8 +113,8 @@ export function wireUpCallsOf(modules: readonly VerticalBundle['modules'][number
   for (const m of modules) {
     if (!isScriptModule(m)) continue;
     const text = decoder.decode(m.content);
-    for (const family of WIRE_UP_CALL_FAMILIES) {
-      if (!found.has(family) && WIRE_UP_CALLS[family].some((path) => text.includes(path))) found.add(family);
+    for (const [family, pattern] of UP_CALL_PATTERNS) {
+      if (!found.has(family) && pattern.test(text)) found.add(family);
     }
   }
   return WIRE_UP_CALL_FAMILIES.filter((f) => found.has(f));

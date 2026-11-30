@@ -2759,6 +2759,7 @@ export const WALK_HOLD_BINDINGS_MAX = 64;
  * so the readiness report can name every version that still holds the withdrawal of the credential
  * (step 7) back.
  *
+ * A path matches only whole, so `/internal/connections/bind` is not found inside `…/bindings`.
  * A path is a string literal every build keeps, which is why it is the thing read: a minifier
  * renames functions and keeps a URL's text. A path found proves the bundle CAN make the call, not
  * that it does, which is the side a gate should err on. A path not found proves only that no module
@@ -2772,15 +2773,22 @@ export const WIRE_UP_CALLS = {
   'drain-prompt': ['/internal/drain-scope'],
   /** B1, B2: the outbound mail relay. */
   'email-relay': ['/internal/email/send'],
-  /** C1, C2: the consent URL and the mailed connect links. */
-  consent: ['/internal/connections/connect-url', '/internal/connections/connect-links'],
-  /** D1 to D4: the connection writes, the bindings read, the poll and the checkout. */
-  'connection-relay': [
-    '/internal/connections/upsert',
-    '/internal/connections/bind',
-    '/internal/connections/unbind',
+  /** C1, C2: the consent URL, and a connect link's mint and revoke. */
+  consent: ['/internal/connections/connect-url', '/internal/connections/connect-links', '/internal/connections/connect-links/revoke'],
+  /** D1: the connection writes. */
+  'connection-relay': ['/internal/connections/upsert', '/internal/connections/bind', '/internal/connections/unbind'],
+  /**
+   * D2 to D4 and C2's list: the synchronous reads. Since decision (d)(2) a read made on the worker's
+   * own request path is accepted on the caller the dispatch proves, and vertical-host sends the
+   * credential only when its caller passes it. The text cannot show whether one does, so a bundle
+   * naming one of these is counted, which over-counts a rebuilt bundle that leaves the credential out.
+   * The counters, which see what arrives, are what can tell them apart.
+   */
+  'synchronous-read': [
+    '/internal/connections/bindings',
     '/internal/connections/sync',
     '/internal/connections/checkout',
+    '/internal/connections/connect-links/list',
   ],
   /** E: the scope's inbound mail address. */
   'mail-in': ['/internal/mail-in/address'],

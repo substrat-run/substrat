@@ -442,6 +442,8 @@ describe('wireUpCallsOf: the up-calls a bundle can make with the shared credenti
     ['names none', [js('worker.js', 'export default {}')], []],
     // In the table's order, whatever order the modules name them in; a longer path of a family counts.
     ['each family once, in the table’s order', [js('a.js', "f('/internal/connections/connect-links/revoke'); f('/internal/email/send')"), js('b.mjs', 'u=`${b}/internal/email/send`')], ['email-relay', 'consent']],
+    // A path matches whole: the bindings read is not the bind write, nor the list a connect link's mint.
+    ['a path is matched whole, never as the prefix of a longer one', [js('worker.js', "f('/internal/connections/bindings'); f('/internal/connections/connect-links/list')")], ['synchronous-read']],
     ['a module that is not a script is not read', [js('worker.js', 'export default {}'), js('notes.txt', '/internal/drain-scope', 'text/plain'), js('data.bin', '/internal/mail-in/address', 'application/octet-stream')], []],
   ])('%s', (_, modules, expected) => {
     expect(wireUpCallsOf(modules)).toEqual(expected);

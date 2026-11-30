@@ -250,7 +250,9 @@ most a setting or a vertical, never a key, a key id or a tenant.
   its bundle can make with the shared credential, read from the route paths its modules write as text
   (a path assembled at run time is not seen)
   (`WIRE_UP_CALLS` in contracts, by family: `drain-prompt`, `email-relay`, `consent`,
-  `connection-relay`, `mail-in`, `social-relay-self`), and the walk carries that forward. Each page
+  `connection-relay`, `synchronous-read`, `mail-in`, `social-relay-self`), and the walk carries that
+  forward. `synchronous-read` over-counts: since decision (d)(2) such a read on the worker's own
+  request path may leave the credential out, which the text cannot show, so read the counters for it. Each page
   lists every script's `upCalls`, and the withdrawal names each script that can make one, with the
   families. A record written before uploads read them is named as unknown: push it again. These are
   the versions step 7 waits for, by name.
