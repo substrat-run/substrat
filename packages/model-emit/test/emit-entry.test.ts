@@ -97,11 +97,19 @@ describe('renderEntry', () => {
     expect(out).toContain('const door = workerDoor<Env>({\n  ...(DOOR satisfies EntryDoor),\n  directory: ');
   });
 
+  it('configures every host it builds with a declared host module, after the modules register', () => {
+    expect(renderEntry(BASE)).not.toContain('configureHost');
+    const out = renderEntry({ ...BASE, host: './host.js' });
+    expect(out).toContain("import { configureHost } from './host.js';");
+    expect(out).toContain('  for (const m of MODULES) host.registerModule(m);\n  configureHost(host);\n  return host;');
+  });
+
   it.each<[string, Partial<EntryConfig>, RegExp]>([
     ['a package specifier', { provision: '@acme/provision' }, /provision: .* relative import ending in \.js/],
     ['a .ts specifier', { world: './world.ts' }, /world: .* relative import/],
     ['a routes module outside the vertical', { routes: 'routes.js' }, /routes: .* relative import/],
     ['a door module outside the vertical', { door: 'door.js' }, /door: .* relative import/],
+    ['a host module outside the vertical', { host: 'host.js' }, /host: .* relative import/],
     ['an operations bag named DOOR', { operations: [{ from: './a.js', names: ['DOOR'] }] }, /"DOOR" is a name/],
     ['an operations bag named mountRoutes', { operations: [{ from: './a.js', names: ['mountRoutes'] }] }, /"mountRoutes" is a name/],
     ['no operations', { operations: [] }, /operations: name at least one/],

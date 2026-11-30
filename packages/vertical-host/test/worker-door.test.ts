@@ -663,8 +663,11 @@ describe("a vertical's own door options", () => {
     expect(build({ members: { roles: ['author', 'admin'] } }).platform.members?.roles).toEqual(['author', 'admin']);
   });
 
-  it('refuses invite links for a vertical that takes its people from another app', () => {
+  it.each([
+    ['invite links', { inviteLinks: { roles: [], admits: async () => true } }],
+    ['the member verbs', { members: { roles: [] } }],
+  ])('refuses %s for a vertical that takes its people from another app', (_label, over) => {
     const people = { master: 'todo', resolveOperation: 'todo/resolve-person', roles: () => [], delegations: [] };
-    expect(() => build({ people, inviteLinks: { roles: [], admits: async () => true } })).toThrow(/inviteLinks/);
+    expect(() => build({ people, ...over })).toThrow(/owns none/);
   });
 });

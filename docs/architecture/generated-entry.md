@@ -43,7 +43,8 @@ platform's version. The generated entry is the vertical's, at the version it pin
     "world": "src/world.ts",
     "document": "src/api.ts",
     "routes": "src/export-routes.ts",
-    "door": "src/door.ts"
+    "door": "src/door.ts",
+    "host": "src/host.ts"
   },
   "runtimeNeeds": { "entry": "src/worker.generated.ts", "stores": [ … ] }
 }
@@ -61,11 +62,15 @@ platform's version. The generated entry is the vertical's, at the version it pin
 - `routes` (optional): the module exporting `mountRoutes`, the vertical's HTTP routes of its own
   (below).
 - `door` (optional): the module exporting `DOOR`, the vertical's own options for the door (below).
+- `host` (optional): the module exporting `configureHost(host)`, called on every host the entry
+  builds, after its modules are registered. It is for a declaration the host itself must carry
+  wherever it is built (the request routes, the sweeper, the inline drain), such as a connector the
+  vertical declares (`declareScriveConnector`). A route never gets the host; this is not a way to.
 
 The provision module is the one `substrat.permissions` names. It must export `MODULES`, `ROLES` and
 `permissions`, and may export `envSpec`. The tool loads it and the model, and refuses a declaration
 that does not match them: an owner role no role defines, a join operation that is not declared or
-whose input is not `{ displayName }`, a `world`, `document` or `routes` module without the export, a `door` module exporting no `DOOR` object.
+whose input is not `{ displayName }`, a `world`, `document` or `routes` module without the export, a `door` module exporting no `DOOR` object, a `host` module exporting no `configureHost` function.
 
 ## Routes of a vertical's own
 
@@ -134,9 +139,11 @@ export const DOOR: EntryDoor = {
   beside `principal`, `display` and `email`, which win a clash.
 - **`inviteLinks`** mounts vertical-auth's four link routes over the door's node, host and
   sign-in. `admits` gates listing, creating and revoking, asked of the caller's own scope; anyone it
-  refuses is 403, and every role an invite confers is bounded by what the inviter holds. The
-  door's other invite, by address (`invites`), is not declarable yet: it needs the vertical's own
-  invite operations.
+  refuses is 403, and every role an invite confers is bounded by what the inviter holds.
+- **`invites`**, the door's other invite, names a person by address (K-61 phase 3): `roles`, and the
+  vertical's own `send` and `cancel`, which run as the inviter around the platform's half. Any door
+  option that is not one the entry writes can be named here; `invites` needs operations of the
+  vertical's own to send and cancel with, which is why the template's move waits on it.
 - **`members`** hands the platform the member verbs over the same directory, so a person invited
   from the dashboard accepts at the vertical's own route. Without it, `/internal/members*` is 501.
 
@@ -173,7 +180,7 @@ the first version of the renderer emits it. The rest are follow-ups.
 | The SPA: inlined into the worker (`serveAsset`) or native assets with `runWorkerFirst` | manyfold, meridian (inlined), ticket0 (native) | no: native assets need nothing from the entry; the inlined form is a follow-up |
 | Routes of the vertical's own outside its operations (manyfold's `/api/sites`, ticket0's widget, inbound mail, sign-up pages, replies) | manyfold, ticket0 | yes, with `routes` (todo's list export); manyfold and ticket0 declare theirs when they move (#3524) |
 | Service principals minted at provision and kept in the identity directory | ticket0 | no |
-| A connector the vertical declares (`declareScriveConnector`), model host and attribution, mail transport | meridian, ticket0 | no |
+| A connector the vertical declares (`declareScriveConnector`), model host and attribution, mail transport | meridian, ticket0 | partly: a declaration on the host, with `host` (#3524); the model host and mail transport are follow-ups |
 | Background work kept alive with `executionCtx.waitUntil` | ticket0 | no |
 | The person contract: a dependent's `people`, a master's `refreshTokens` and `peerAs` | notes and todo locally; none hosted | no |
 | A different kind of worker altogether: the issuer's own Durable Object | auth-server | out of scope: not a vertical on this shape |

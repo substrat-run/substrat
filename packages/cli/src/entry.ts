@@ -43,6 +43,8 @@ export interface EntryDeclaration {
   routes?: string;
   /** A module of the vertical's own door options, exporting `DOOR` (#3524). */
   door?: string;
+  /** A module exporting `configureHost(host)`, called on every host the entry builds (#3524). */
+  host?: string;
 }
 
 interface Pkg {
@@ -240,7 +242,7 @@ export async function emitEntry(dirArg: string, opts: { readonly check?: boolean
   // The vertical's own routes (#3523) and door options (#3524): modules the entry imports, so each
   // must hold the export the entry uses. What they are is the compiler's to judge; this refuses a
   // name that would fail at import.
-  const ownModule = async (field: 'routes' | 'door', what: string, name: string, kind: 'function' | 'object') => {
+  const ownModule = async (field: 'routes' | 'door' | 'host', what: string, name: string, kind: 'function' | 'object') => {
     const file = decl[field];
     if (file === undefined) return undefined;
     if (file === out) throw new CannotRun(`substrat.entry.${field} names the emitted entry itself; name the module of the vertical's own ${what}`);
@@ -252,6 +254,7 @@ export async function emitEntry(dirArg: string, opts: { readonly check?: boolean
   };
   const routes = await ownModule('routes', 'routes', 'mountRoutes', 'function');
   const door = await ownModule('door', 'door options', 'DOOR', 'object');
+  const host = await ownModule('host', 'host configuration', 'configureHost', 'function');
 
   let content: string;
   try {
@@ -268,6 +271,7 @@ export async function emitEntry(dirArg: string, opts: { readonly check?: boolean
       ...(decl.attachments ? { attachments: true } : {}),
       ...(routes !== undefined ? { routes } : {}),
       ...(door !== undefined ? { door } : {}),
+      ...(host !== undefined ? { host } : {}),
     });
   } catch (err) {
     const isEmitError =
@@ -283,6 +287,7 @@ export async function emitEntry(dirArg: string, opts: { readonly check?: boolean
   for (const [field, spec, does] of [
     ['routes', routes, "mounts a vertical's own routes"],
     ['door', door, "applies a vertical's own door options"],
+    ['host', host, "configures the host a vertical declares"],
   ] as const) {
     if (spec !== undefined && !content.includes(q(spec)) && !content.includes(`'${spec}'`)) {
       throw new CannotRun(

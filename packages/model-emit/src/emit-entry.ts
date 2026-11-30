@@ -90,6 +90,12 @@ export interface EntryConfig {
    * `EntryDoor`, which that module's `DOOR` is written against.
    */
   readonly door?: string;
+  /**
+   * The module exporting `configureHost(host)`, called on every host `hostFor` builds, after the
+   * modules are registered (#3524): a declaration the host must carry wherever it is built, the
+   * sweeper and the inline drain as much as a request, such as a connector the vertical declares.
+   */
+  readonly host?: string;
 }
 
 /** The names the emitted module binds itself; an operations export may not take one. */
@@ -101,7 +107,7 @@ const RESERVED = new Set([
   'RouterAssertionError', 'IdentityDO', 'workerDoor', 'MODULES', 'ROLES', 'permissions', 'envSpec',
   'WORLD', 'API_DOCUMENT', 'ScopeDO', 'SweeperDO', 'Env', 'Node', 'DEV_NODE', 'OWNER_ROLE_KEY',
   'ENV_SPEC', 'OPERATIONS', 'nodeFor', 'hostFor', 'sweeper', 'door', 'stub', 'app',
-  'mountRoutes', 'EntryRoutes', 'DOOR', 'EntryDoor', 'WorkerDoorDeps',
+  'mountRoutes', 'EntryRoutes', 'DOOR', 'EntryDoor', 'WorkerDoorDeps', 'configureHost',
 ]);
 
 const IDENTIFIER = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
@@ -124,6 +130,7 @@ export function renderEntry(config: EntryConfig): string {
   if (config.document !== undefined) specifier('document', config.document);
   if (config.routes !== undefined) specifier('routes', config.routes);
   if (config.door !== undefined) specifier('door', config.door);
+  if (config.host !== undefined) specifier('host', config.host);
   const exportsEnv = config.routes !== undefined || config.door !== undefined;
 
   const seen = new Set<string>();
@@ -185,6 +192,7 @@ export function renderEntry(config: EntryConfig): string {
   if (config.world !== undefined) line(`import { WORLD } from ${lit(config.world)};`);
   if (config.routes !== undefined) line(`import { mountRoutes } from ${lit(config.routes)};`);
   if (config.door !== undefined) line(`import { DOOR } from ${lit(config.door)};`);
+  if (config.host !== undefined) line(`import { configureHost } from ${lit(config.host)};`);
   line();
   line('/** The scope class: the kernel, the engines and this vertical, on one database per scope. */');
   line('export const ScopeDO = defineScopeDO(MODULES, {}, { permissions });');
@@ -262,6 +270,7 @@ export function renderEntry(config: EntryConfig): string {
   line('function hostFor(env: Env): CloudflareScopeHost {');
   line('  const host = new CloudflareScopeHost({ scope: env.SCOPE, attachmentExtractors: defaultAttachmentExtractors(), permissions });');
   line('  for (const m of MODULES) host.registerModule(m);');
+  if (config.host !== undefined) line('  configureHost(host);');
   line('  return host;');
   line('}');
   line();

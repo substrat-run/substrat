@@ -180,7 +180,8 @@ export interface WorkerDoorDeps<E extends object> {
   /**
    * Let the platform manage this vertical's members (#1150), the dashboard's Members section:
    * `door.platform.members`, over the tenant's directory. `roles` are those a person may be invited
-   * at or moved to. Omit it and every `/internal/members*` route answers 501.
+   * at or moved to. Omit it and every `/internal/members*` route answers 501. Not with `people`: a
+   * dependent's roles are its master's to give, so the platform may not seat one here.
    */
   members?: { roles: readonly string[] };
   /**
@@ -371,8 +372,8 @@ export interface WorkerDoor<E extends object> {
 }
 
 export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoor<E> {
-  if (deps.people && (deps.invites || deps.inviteLinks || deps.join)) {
-    throw new Error('workerDoor: a vertical that takes its people from another app (`people`) owns none, so it names neither `invites`, `inviteLinks` nor `join`');
+  if (deps.people && (deps.invites || deps.inviteLinks || deps.members || deps.join)) {
+    throw new Error('workerDoor: a vertical that takes its people from another app (`people`) owns none, so it names neither `invites`, `inviteLinks`, `members` nor `join`');
   }
   const people = deps.people;
 

@@ -130,6 +130,16 @@ describe('substrat entry (#3525)', () => {
     await expect(emitEntry(root)).rejects.toThrow(/model-emit 0\.1\.0 does not render substrat\.entry\.door/);
   });
 
+  it('passes the host module to the emitter (#3524)', async () => {
+    const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+    pkg.substrat.entry.host = 'src/host.ts';
+    write(root, 'package.json', JSON.stringify(pkg));
+    write(root, 'src/host.ts', 'export function configureHost() {}\n');
+    pinEmitter(root, '9.9.9', RENDER_CONFIG);
+    await emitEntry(root);
+    expect(JSON.parse(readFileSync(join(root, 'src/worker.generated.ts'), 'utf8').split('\n')[1]!).host).toBe('./host.js');
+  });
+
   it('refuses a hand-written src/worker.ts beside the emitted entry', async () => {
     pinEmitter(root, '9.9.9', RENDER_CONFIG);
     write(root, 'src/worker.ts', 'export default {};\n');
