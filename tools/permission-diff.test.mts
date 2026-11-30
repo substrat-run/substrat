@@ -379,3 +379,54 @@ test('a delegation of a key reserved to a system principal is refused: no person
   assert.equal(r.status, 2);
   assert.match(r.stderr, /reserved to a system principal:\n {4}delegation `todo` → `notes:sweep`/);
 });
+
+// ─── #2993: scope types ──────────────────────────────────────────────────────────────────────
+
+/** A clinic: the home scope books, a record is its child with its own people. */
+const writeTypesFixture = (dir: string, scopeTypes: unknown): string => {
+  mkdirSync(join(dir, 'src'), { recursive: true });
+  writeFileSync(
+    join(dir, 'package.json'),
+    JSON.stringify({ name: 'fixture', type: 'module', substrat: { permissions: 'src/p.mjs' } }),
+  );
+  writeFileSync(
+    join(dir, 'src/p.mjs'),
+    `export const permissions = {
+  roles: [
+    { key: 'staff', permissions: ['clinic:book'], source: 'vertical' },
+    { key: 'clinician', permissions: ['record:read'], source: 'vertical' },
+  ],
+  modules: [
+    { manifest: { id: '@fixture/clinic', permissions: [{ key: 'clinic:book', description: 'book a visit' }] } },
+    { manifest: { id: '@fixture/record', permissions: [{ key: 'record:read', description: 'read a record' }] } },
+  ],
+  scopeTypes: ${JSON.stringify(scopeTypes)},
+};`,
+  );
+  return dir;
+};
+
+test('declared scope types get a section: each type\'s modules, roles, stores, children and reach, and the types each key exists on', () => {
+  const dir = writeTypesFixture(mkdtempSync(join(tmpdir(), 'permission-diff-')), [
+    { name: 'record', modules: ['@fixture/record'], roles: ['clinician'], stores: ['GRAPH'] },
+    { name: 'home', modules: ['@fixture/clinic'], roles: ['staff'], children: ['record'] },
+  ]);
+  const r = run(dir);
+  assert.equal(r.status, 0, r.stderr);
+  const md = rendered(dir);
+  assert.match(md, /## 4\. Scope types — what a scope of each type runs/);
+  assert.match(md, /\| `home` \| `@fixture\/clinic` \| `staff` \| — \| `record` \| directly \|\n\| `record` \| `@fixture\/record` \| `clinician` \| `GRAPH` \| — \| through its parent \|/);
+  assert.match(md, /\| `clinic:book` \| `home` \|\n\| `record:read` \| `record` \|/);
+});
+
+test('its twin: a vertical that declares no scope types renders no Scope types section, and one whose types do not hold together is exit 2', () => {
+  const none = writeFixture(mkdtempSync(join(tmpdir(), 'permission-diff-')), [note]);
+  assert.equal(run(none).status, 0);
+  assert.doesNotMatch(rendered(none), /Scope types/);
+  const broken = writeTypesFixture(mkdtempSync(join(tmpdir(), 'permission-diff-')), [
+    { name: 'home', modules: ['@fixture/clinic'], roles: ['staff'] },
+  ]);
+  const r = run(broken);
+  assert.equal(r.status, 2);
+  assert.match(r.stderr, /module '@fixture\/record' is in no scope type/);
+});
