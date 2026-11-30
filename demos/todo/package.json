@@ -10,14 +10,13 @@
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.worker.json",
     "test": "vitest run",
     "test:ui": "vitest --watch --ui --open=false -c ../../tools/vitest/ui.config.mjs --api.host=127.0.0.1 --api.port=${VITEST_UI_PORT:-5299}",
-    "dev": "concurrently -n issuer,api,web -c magenta,blue,green \"pnpm run issuer\" \"tsx src/server.ts\" \"pnpm --dir app dev\"",
+    "dev": "concurrently -n issuer,api,web -c magenta,blue,green \"pnpm run issuer\" \"pnpm run server\" \"pnpm --dir app dev\"",
     "emit:migrations": "tsx tools/emit-migrations.mts",
-    "server": "tsx src/server.ts",
+    "server": "substrat serve --port ${PORT:-8878}",
     "demo": "pnpm run dev",
     "issuer": "tsx ../../packages/dev-issuer/src/cli.ts --personas src/personas.ts"
   },
   "dependencies": {
-    "@hono/node-server": "^1.13.0",
     "@substrat-run/adapter-cloudflare": "workspace:^",
     "@substrat-run/adapter-sqlite": "workspace:^",
     "@substrat-run/attachment-extractors": "workspace:^",
@@ -31,6 +30,7 @@
   },
   "devDependencies": {
     "@cloudflare/workers-types": "catalog:",
+    "@substrat-run/cli": "workspace:^",
     "@substrat-run/contract-tests": "workspace:^",
     "@substrat-run/model-emit": "workspace:*",
     "@types/node": "catalog:",
@@ -38,7 +38,8 @@
     "concurrently": "^9.0.0",
     "tsx": "^4.19.0",
     "typescript": "catalog:",
-    "vitest": "catalog:"
+    "vitest": "catalog:",
+    "wrangler": "catalog:"
   },
   "substrat": {
     "slug": "todo",
@@ -91,7 +92,7 @@
         "name": "api",
         "run": "server",
         "portEnv": "PORT",
-        "portFrom": "src/server.ts"
+        "portFrom": "package.json"
       },
       {
         "name": "web",

@@ -3,7 +3,7 @@
  *
  * `apiCatalogFrom` reads the summaries and the input/output schemas off the
  * declared operations, so the document and the handlers cannot disagree: they
- * are the same objects. Served live at `/openapi.json` by `server.ts`, and written
+ * are the same objects. Served live at `/openapi.json` by the generated entry, and written
  * to the checked-in `openapi.json` that `pnpm lint:api --check` holds against
  * drift — the file is the reviewable artifact (api-surface.md §2.4), never what a
  * caller reads.
