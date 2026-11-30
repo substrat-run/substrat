@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { dataSubjectId } from '@substrat-run/contracts';
+import { dataSubjectId, moduleId } from '@substrat-run/contracts';
+import { manualClock } from '@substrat-run/kernel';
 import { engineHarness, type EngineHarness } from '@substrat-run/engine-test-kit';
 import {
   PERM,
@@ -425,5 +426,55 @@ describe('engine-absence', () => {
       reversal: { entryKind: string } | null;
     };
     expect(cancelled.reversal?.entryKind).toBe('reversal');
+  });
+});
+
+describe('the expiry is due by an event (#3540)', () => {
+  it('a request makes it due the day after its start, each run makes it due for the earliest request left, and none left arms nothing', async () => {
+    const clock = manualClock('2030-06-01T12:00:00.000Z');
+    const h = await engineHarness({ modules: [absenceModule], clock: clock.read, purgeDue: 'event' });
+    try {
+      const module = moduleId.parse(absenceModule.manifest.id);
+      const pass = () => h.host.runDueSchedules(module, h.tenant, h.scope);
+      const alarm = () => h.host.dueAlarmAt(h.tenant, h.scope);
+      const request = (startDate: string) =>
+        h.run(
+          (ctx) => requestAbsence(ctx, { subject: subj(1), leaveTypeKey: 'vacation', startDate, endDate: startDate, days: '1' }).id,
+          ALL,
+        );
+      const status = (id: string) => h.run((ctx) => listRequests(ctx, { subject: subj(1).ref }).find((r) => r.id === id)!.status, ALL);
+      await h.run((ctx) => {
+        configureLeaveType(ctx, { key: 'vacation' });
+        recordEntry(ctx, { subject: subj(1), leaveTypeKey: 'vacation', entryKind: 'accrual', delta: '25', effectiveDate: '2030-01-01' });
+      }, ALL);
+
+      // Its first run is on the daily cadence, and moves it onto the form; nothing is pending.
+      expect((await pass()).fired).toBe(1);
+      expect(await alarm()).toBeNull();
+
+      const later = await request('2030-06-10');
+      const sooner = await request('2030-06-05');
+      expect(await alarm()).toBe('2030-06-06T00:00:00.000Z');
+
+      // Not before its date, whatever the cadence says.
+      clock.set('2030-06-05T23:59:59.000Z');
+      expect((await pass()).fired).toBe(0);
+      clock.set('2030-06-06T00:00:01.000Z');
+      expect((await pass()).fired).toBe(1);
+      expect(await status(sooner)).toBe('cancelled');
+      expect(await status(later)).toBe('requested');
+      // The run made it due again for the one it left.
+      expect(await alarm()).toBe('2030-06-11T00:00:00.000Z');
+
+      // Approved meanwhile: the run that date makes finds nothing, and leaves nothing due.
+      await h.run((ctx) => decideAbsence(ctx, { requestId: later, decision: 'approve' }), ALL);
+      clock.set('2030-06-11T00:00:01.000Z');
+      expect((await pass()).fired).toBe(1);
+      expect(await status(later)).toBe('approved');
+      expect(await alarm()).toBeNull();
+      expect((await pass()).fired).toBe(0);
+    } finally {
+      await h.close();
+    }
   });
 });

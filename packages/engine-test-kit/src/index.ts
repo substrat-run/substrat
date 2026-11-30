@@ -277,6 +277,12 @@ export interface EngineHarnessOptions {
    * over the wire (#961).
    */
   clock?: Clock;
+  /**
+   * #3540: `event` runs the host with work due by event (`SqliteScopeHostOptions.purgeDue`): a purge
+   * horizon, and a schedule declared `due: 'event'` once it has run under that form, run when their
+   * date has come by `clock`, and `host.dueAlarmAt` answers when that is. Off (`cadence`) by default.
+   */
+  purgeDue?: 'cadence' | 'event';
 }
 
 /**
@@ -292,6 +298,7 @@ export async function engineHarness(opts: EngineHarnessOptions): Promise<EngineH
     dir,
     secretBox: webCryptoSecretBox('engine-test-kit', new Uint8Array(32).fill(7)),
     ...(opts.clock ? { clock: opts.clock } : {}),
+    ...(opts.purgeDue ? { purgeDue: opts.purgeDue } : {}),
   });
 
   const modules = [...opts.modules, buildProbeModule(opts.entityRelations ?? [])];

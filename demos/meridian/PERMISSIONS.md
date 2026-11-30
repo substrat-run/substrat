@@ -88,7 +88,7 @@ schedule can do exactly this and no more.
 
 | Operation | Cadence | System principal | Permissions |
 | --- | --- | --- | --- |
-| `absence/expire-stale` | every 1440 min | `system:@substrat-run/engine-absence` | `absence:approve` |
+| `absence/expire-stale` | when its work is due, else every 1440 min | `system:@substrat-run/engine-absence` | `absence:approve` |
 
 ## 6. Operations — which key each checks
 

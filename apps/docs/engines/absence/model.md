@@ -93,9 +93,13 @@ ledger" from a convention into a construction.
 <StateMachine engine="absence" />
 
 **Expiry** is the platform's date-triggered seam: the manifest declares an
-`absence/expire-stale` schedule (daily), so a request still `requested` past its
-`start_date` is cancelled by the platform sweep under
-`{ system: '@substrat-run/engine-absence' }`. The pass is idempotent (only `requested`
+`absence/expire-stale` schedule, so a request still `requested` past its
+`start_date` is cancelled by the platform under
+`{ system: '@substrat-run/engine-absence' }`. The schedule is **due by an event**
+(`due: 'event'`): a request makes it due on the day after its start, and each run makes it
+due again for the earliest request it left, so a scope with no pending request has nothing
+to wake for. Where the platform does not run due work from the scope's own alarm, it runs
+daily instead, which is its declared cadence. The pass is idempotent (only `requested`
 rows past their start) and paged (a bounded batch per pass), so a backlog drains across
 passes rather than blowing one invoke.
 
