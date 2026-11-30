@@ -1,4 +1,6 @@
 import {
+  EMAIL_CLEARABLE_FIELDS,
+  EMAIL_CLEARED_FIELDS,
   SEND_EMAIL_KIND,
   domainEvent,
   eventId,
@@ -106,6 +108,9 @@ export function settlePlatformRequestIn(
     outcome.status === 'pending' ? null : stamp.now,
     id,
   );
+  // #3568: the settle that moves a row out of `pending` clears the message it asked to have cleared,
+  // in this transaction. An event-less settle (inert, unknown kind, undecodable) clears the same.
+  if (was === 'pending' && outcome.status !== 'pending') clearSettledEmailIn(db, id, stamp.now);
   if (!event || was !== 'pending') return;
   const full = domainEvent.parse({
     id: eventId.parse(stamp.mintEventId(Date.parse(stamp.now))),
@@ -121,4 +126,73 @@ export function settlePlatformRequestIn(
   });
   const st = kernelOutboxInsertSql(full, stamp.version);
   db.run(st.sql, ...st.params);
+}
+
+/**
+ * The key a cleared send-email payload carries (#3568), beside what it kept. Underscore-prefixed on
+ * the `_substrat_*` habit, as the erasure's `_substratRedacted` is: a vertical's mail cannot own it.
+ */
+export const CLEARED_EMAIL_MARKER = '_substratCleared';
+
+/** Why a payload was cleared: its intent settled, or it was handed to a broker (which never reads it). */
+export type EmailClearReason = 'settled' | 'handed-off';
+
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+
+/**
+ * A send-email payload without its message, or null when it did not ask for that (#3568): no
+ * `clearOnSettle`, already cleared, or not a payload this can read (left as it is — nothing in it
+ * says the sender asked). Pure, so the settle, a copy's settle and the broker handoff all decide the
+ * same way.
+ *
+ * What goes: `subject`, `html`, `text`, and each field `clearAlso` names. What stays is everything
+ * else, so the row still says to whom, from which sender, about which entity (unless cleared), and
+ * the `subjectId` an erasure finds it by. The marker names what went and when, so a reader of the
+ * journal never mistakes a cleared row for a malformed one. The result fails `sendEmailRequest`, so
+ * no drain can send a cleared row as if it were mail.
+ */
+export function clearedEmailPayload(payload: string, at: string, reason: EmailClearReason = 'settled'): string | null {
+  let mail: unknown;
+  try {
+    mail = JSON.parse(payload);
+  } catch {
+    return null;
+  }
+  if (!isRecord(mail) || mail.clearOnSettle !== true || CLEARED_EMAIL_MARKER in mail) return null;
+  const also = Array.isArray(mail.clearAlso)
+    ? EMAIL_CLEARABLE_FIELDS.filter((f) => (mail.clearAlso as unknown[]).includes(f))
+    : [];
+  const clear = new Set<string>([...EMAIL_CLEARED_FIELDS, ...also]);
+  const fields = Object.keys(mail).filter((k) => clear.has(k));
+  const kept = Object.fromEntries(Object.entries(mail).filter(([k]) => !clear.has(k)));
+  return JSON.stringify({ ...kept, [CLEARED_EMAIL_MARKER]: { reason, at, fields } });
+}
+
+/**
+ * Clear one settled send-email intent's message, when it asked (#3568). Run it in the transaction
+ * that settled the row. A pending row is never touched: the platform still has to read it to send.
+ * Idempotent: a cleared row stays as it is. Answers whether it wrote.
+ */
+export function clearSettledEmailIn(db: SwitchSql, id: string, at: string): boolean {
+  const row = db.all(
+    `SELECT payload FROM _substrat_platform_requests WHERE id = ? AND kind = ? AND status != 'pending'`,
+    id,
+    SEND_EMAIL_KIND,
+  )[0];
+  if (typeof row?.payload !== 'string') return false;
+  const cleared = clearedEmailPayload(row.payload, at);
+  if (cleared === null) return false;
+  db.run('UPDATE _substrat_platform_requests SET payload = ? WHERE id = ?', cleared, id);
+  return true;
+}
+
+/**
+ * The ids of the pending send-email intents a bulk settle is about to move — read BEFORE it, so the
+ * clear that follows (`clearSettledEmailIn`, which decides by the payload) reaches exactly the rows
+ * that settle moved: a copy's not-carried settle, `settleCopiedWork`. Bounded by the pending cap.
+ */
+export function pendingEmailIds(db: SwitchSql): string[] {
+  return db
+    .all(`SELECT id FROM _substrat_platform_requests WHERE status = 'pending' AND kind = ?`, SEND_EMAIL_KIND)
+    .map((r) => String(r.id));
 }

@@ -210,6 +210,14 @@ deliberately won't let you bind for yourself:
   message, and erasing that subject cancels a send that has not gone yet and removes both. The direct relay stays for
   code that has no operation around it, such as the auth-server's sign-in mail.
 
+  If the mail carries something that works as a key, such as a confirmation link, a password
+  reset or a sign-in link, pass `clearOnSettle: true`. Once the send is over (sent, refused or
+  given up), the platform removes the subject and both bodies from the queued send, in the same
+  step that records the result. The record of who was written to, when, and how it ended stays.
+  Add `clearAlso: ['fromName']` (or `'attachments'`, `'about'`) to remove those too. Until the
+  send is over the message is kept, because the platform reads it to send, so a backup taken in
+  that window still holds it.
+
   On your local dev server nothing sends mail. `devMailOutbox` from `@substrat-run/adapter-sqlite`
   (the scaffold's `src/server.ts` wires it) writes each queued mail to `.data/outbox/<request>.eml`,
   or to `MAIL_OUTBOX_DIR`, logs one line naming the file, and settles it with `email.sent`, so an

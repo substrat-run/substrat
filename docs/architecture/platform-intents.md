@@ -256,6 +256,34 @@ intent redaction's kind-agnostic walk already matches that pair, so erasing the 
 tombstones the row and cancels it if it is still pending. A send without a `subjectId` is not
 linked to anybody.
 
+**A message that carries a capability (#3568).** A confirmation link, a password reset or a
+sign-in link is a credential while it is valid, and the intent journal is never pruned. So a
+sender may set `clearOnSettle: true`, with `clearAlso` naming `fromName`, `attachments` or
+`about` when those must go too. The kernel then replaces `subject`, `html` and `text` (and those
+fields) with a `_substratCleared` marker naming what went and when. It does this in the
+transaction that moves the row out of `pending`, whichever way it ends: sent, refused,
+dead-lettered, settled inert on a preview (#2005), given up at the ceiling, or settled "not
+carried" by a copy (#1686). Every settle writer runs it: `settlePlatformRequestIn`, the Durable
+Object's event-less settle verb, and `settleCopiedWork`. The row keeps its envelope (`to`,
+`from`, `subjectId`, `about` unless cleared, the requester, the times, the outcome, `last_error`),
+and the outcome event never carried the message. A cleared payload fails `sendEmailRequest`, so
+it can never be sent as mail. Module code still writes no `_substrat_*` table.
+
+Where the message is kept, copy by copy:
+
+| Copy | Keeps the message? |
+|---|---|
+| The intent row, while pending | Yes. The platform reads it to send. |
+| The intent row, once settled | No, when the sender asked. |
+| The outbox and the outcome event | Never. The outcome payload carries no address and no message. |
+| The delivery broker (K-74; `broker_messages.body`, which every dead letter is) | No. A flagged intent is handed off already cleared, since no receiver reads an intent's body: the live receiver reads the intent's state, and the recorder keeps no body. |
+| A dump, export, snapshot or fork taken while pending | Yes, in that artifact, for as long as the artifact is kept. A copy loaded from it settles the intent "not carried", which clears the copy's row. |
+| Durable Object point-in-time recovery | Yes, for the storage's recovery window. Restoring to a bookmark taken while pending brings the row back pending. |
+| SQLite free pages | Possibly, until the page is reused. Neither adapter runs `secure_delete`. |
+| Logs | No. Neither the kernel, the drain nor the email handler writes a payload into a log line. The local `devMailOutbox` writes each mail to a `.eml` file and logs its subject line; it is a development tool and runs nowhere hosted. |
+| The lake | No. Tier 2 ships outbox rows, and the directory lake carries drain counts. |
+| The provider | Yes. What a provider keeps of a sent message is outside the platform. |
+
 Retry classification follows the drain's rule (`isTerminalDispatchFailure`), read through the
 `cause` a tenant send's 502 carries, so the provider's own status decides. Delivery is at least
 once: if a send succeeds but its settle is lost, the mail is sent again on the next pass.

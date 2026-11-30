@@ -3,6 +3,7 @@ import { CAPABILITY_TABLE_NAMES } from './capability.js';
 import { DOWNLOAD_LINK_TABLE_NAMES } from './download-link.js';
 import { UPLOAD_LINK_TABLE_NAMES } from './upload-link.js';
 import type { SwitchSql } from './system-switch.js';
+import { clearSettledEmailIn, pendingEmailIds } from './email-intent.js';
 
 /**
  * What a dump leaves behind when it lands in a scope other than the one it was captured from
@@ -164,6 +165,9 @@ export function settleCopiedWork(
 ): void {
   if (!isCopyLoad(destScopeId, sourceScopeId)) return;
   const reason = notCarried(sourceScopeId);
+  // #3568: a copy never sends (#2005), so a mail that asked to be cleared once settled is cleared by
+  // this settle — the copy's journal keeps that it was asked for, never what it said.
+  const clearable = pendingEmailIds(sql);
   sql.run(
     `UPDATE _substrat_platform_requests
         SET status = 'failed', last_error = ?, last_failure = ?, settled_at = ?
@@ -172,6 +176,7 @@ export function settleCopiedWork(
     NOT_CARRIED_FAILURE,
     now,
   );
+  for (const id of clearable) clearSettledEmailIn(sql, id, now);
   sql.run(
     `UPDATE _substrat_deliveries SET next_attempt_at = NULL, error = ?, delivered_at = ?
       WHERE next_attempt_at IS NOT NULL`,

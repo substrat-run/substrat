@@ -739,6 +739,88 @@ export function scopeHostContractSuite(
       expect(row.status).toBe('done');
     });
 
+    /**
+     * #3568: a send-email intent that asked to be cleared loses its message in the transaction that
+     * settles it — sent, refused, dead-lettered, inert, or not carried by a copy — and keeps its
+     * envelope. Pending, it is whole: the platform reads it to send. The twin that did not ask keeps
+     * its message, so "cleared" is the flag's doing, not every settle's.
+     */
+    describe('an email intent that asked is cleared once it settles (#3568)', () => {
+      let s: ScopeId;
+      const asked = {
+        to: 'ada@example.com',
+        subject: 'Confirm your address',
+        html: '<a href="https://desk.example/confirm?t=capability-123">Confirm</a>',
+        text: 'https://desk.example/confirm?t=capability-123',
+        fromName: 'Ada Desk',
+        clearOnSettle: true,
+        clearAlso: ['fromName'],
+      };
+      const request = async (payload: unknown): Promise<PlatformRequestId> =>
+        platformRequestId.parse(
+          await (await host.getScope(alice, t1, s)).invoke<string>('platform/request', { kind: SEND_EMAIL_KIND, payload }),
+        );
+      const payloadAt = async (scope: ScopeId, id: string) =>
+        whole(await host.listPlatformRequestHistory(t1, scope)).find((r) => r.id === id)?.payload as Record<string, unknown>;
+      const outcome = (id: PlatformRequestId): PlatformOutcomeEvent => ({
+        type: EMAIL_SENT,
+        entity: { entityType: PLATFORM_REQUEST_ENTITY_TYPE, entityId: id },
+        payload: { request: id, about: null, sender: 'platform', messageId: null, attempts: 1, code: null, status: null },
+      });
+      const cleared = (payload: Record<string, unknown>) => {
+        expect(JSON.stringify(payload)).not.toContain('capability-123');
+        expect(payload).not.toHaveProperty('subject');
+        expect(payload).not.toHaveProperty('fromName');
+        expect(payload).toMatchObject({
+          to: 'ada@example.com',
+          clearOnSettle: true,
+          _substratCleared: { reason: 'settled', at: expect.any(String), fields: ['subject', 'html', 'text', 'fromName'] },
+        });
+      };
+
+      beforeAll(async () => {
+        s = scopeId.parse(ulid());
+        await host.provisionScope(staff, { tenantId: t1, scopeId: s, jurisdiction: 'eu', vertical: 'connector-vertical' });
+        await host.admin.activateScope(staff, t1, s);
+      });
+
+      it('pending it is whole; a settle with its outcome event, or without one, clears it; the twin keeps its own', async () => {
+        const sent = await request(asked);
+        const refused = await request(asked);
+        const plain = await request({ ...asked, clearOnSettle: undefined, clearAlso: undefined });
+
+        // A transient settle leaves it pending, and whole.
+        await host.settlePlatformRequest(t1, s, sent, { status: 'pending', lastError: 'try later' });
+        expect(await payloadAt(s, sent)).toMatchObject({ subject: 'Confirm your address', text: asked.text });
+
+        await host.settlePlatformRequest(t1, s, sent, { status: 'done', event: outcome(sent) });
+        // No event: the inert, unknown-kind and undecodable settles take this path.
+        await host.settlePlatformRequest(t1, s, refused, { status: 'failed', lastError: 'not sent' });
+        await host.settlePlatformRequest(t1, s, plain, { status: 'done', event: outcome(plain) });
+
+        cleared(await payloadAt(s, sent));
+        cleared(await payloadAt(s, refused));
+        expect(whole(await host.listPlatformRequestHistory(t1, s)).find((r) => r.id === refused)).toMatchObject({
+          status: 'failed',
+          lastError: 'not sent',
+        });
+        expect(await payloadAt(s, plain)).toMatchObject({ subject: 'Confirm your address', text: asked.text });
+      });
+
+      it("a copy settles the source's pending mail not carried, and that clears it; the source keeps it pending", async () => {
+        const pending = await request(asked);
+        const fork = scopeId.parse(ulid());
+        await host.importScope(
+          staff,
+          { tenantId: t1, scopeId: fork, jurisdiction: 'eu', vertical: 'connector-vertical' },
+          await host.admin.exportScope(staff, t1, s),
+        );
+        cleared(await payloadAt(fork, pending));
+        expect(await payloadAt(s, pending)).toMatchObject({ text: asked.text });
+        await host.settlePlatformRequest(t1, s, pending, { status: 'failed', lastError: 'done with it' });
+      });
+    });
+
     it('a transient failure keeps the intent pending and preserves a two-phase result (retry)', async () => {
       const stub = await host.getScope(alice, t1, s1);
       const id = await stub.invoke<string>('platform/request', { kind: 'provision-sibling', payload: {} });

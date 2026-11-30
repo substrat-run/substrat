@@ -73,6 +73,8 @@ export const INDEX_VALUE_EXPORTS = [
   // #3108: the guard a seeded preview's persona link is behind.
   'CLEAN_ROOM_COPY_SQL',
   // #3471 (A5): how many messages per scope one comparison read pairs.
+  // #3568: a settled email intent's message, cleared when its sender asked.
+  'CLEARED_EMAIL_MARKER',
   'COMPARISON_PER_SCOPE',
   // #3471 (A5): how many differing ids a comparison names.
   'COMPARISON_SAMPLE',
@@ -472,7 +474,10 @@ export const INDEX_VALUE_EXPORTS = [
   'claimWireNonceIn',
   'clearCopyMarker',
   'clearOrphanSweepLicence',
+  // #3568: a settled email intent's message, cleared when its sender asked.
+  'clearSettledEmailIn',
   'clearSwitchOwed',
+  'clearedEmailPayload',
   'closeVerticalOwnerRow',
   'collectPeers',
   // #3471 (A5): the shadow comparison per (tenant, app); both adapters' brokers.
