@@ -1,0 +1,90 @@
+import { connectorScriptCallRequest, type ConnectorCallResponse, type ConnectorScriptCallRequest } from '@substrat-run/contracts';
+import { ConnectorRefusal, isConnectorRefusal, type FetchLike } from '@substrat-run/kernel';
+import { probeStripeConnection, probeStripeSecret, type StripeCallOptions } from './index.js';
+
+/**
+ * Stripe over the one call contract (D-73: `connectorScriptCallRequest` → `connectorCallResponse`,
+ * #3377), shaped as Shopify's `runShopifyCall`.
+ *
+ * The control plane calls {@link runStripeCall} in its own process for the roles the contract has and
+ * Stripe serves: `probe-candidate` (the connect-time check) and `probe` (the stored connection's,
+ * opened by the account it is keyed on). Nothing else of the platform is handed in: no `ScopeHost`,
+ * no `HostAdmin`, no tenant to choose.
+ *
+ * The rest of the payment round trip is no role of the contract, and is handed one connection's door
+ * instead (`StripeConnectionDoor`, `StripeReturnDoor`):
+ *
+ * - **the checkout** opens a session inside the vertical's request and answers its page, which no
+ *   role does;
+ * - **the webhook and the sweep** read the connection's own ledger (the checkouts it opened) and land
+ *   each outcome in the scope its row names, through that scope's binding, rather than through the
+ *   one binding a scoped call carries;
+ * - all three write that ledger by compare and swap as they run (a reference's claim, a checkout's
+ *   landed status), which a hop's state snapshot cannot carry. So they run in the control plane's
+ *   process, against the live state. `sweep-connection` (#3376) is not served for the same reason:
+ *   its answer lands inputs and then writes state, where a Stripe landing is decided against a row
+ *   re-read just before it, and written back only over what was read.
+ */
+
+/** The bound on a stored connection's probe, and on a candidate's: a person is waiting on a form. */
+export const STRIPE_PROBE_TIMEOUT_MS = 15_000;
+/** The bound on each provider call of a checkout, which a buyer is waiting on. */
+export const STRIPE_CHECKOUT_TIMEOUT_MS = 20_000;
+/** The bound on each provider call of a webhook, which Stripe delivers again on a failure. */
+export const STRIPE_CALLBACK_TIMEOUT_MS = 20_000;
+/** The bound on each provider call of a sweep. */
+export const STRIPE_SWEEP_TIMEOUT_MS = 30_000;
+
+export interface StripeCallDeps {
+  /** The fetch Stripe is called through; for a stored connection, the platform records each call made through it. */
+  fetch: FetchLike;
+  /** The configuration for a call that carries none. */
+  options?: StripeCallOptions;
+  /** Throw what the connector threw instead of answering `ok: false`. */
+  rethrow?: boolean;
+}
+
+const ERROR_MAX = 600;
+const message = (e: unknown): string => (e instanceof Error ? e.message : String(e)).slice(0, ERROR_MAX) || 'the connector call failed';
+
+/** The options a call's configuration names: the API base, for a deployment pointed at a stub. */
+export function stripeCallOptionsOf(config: Record<string, string> | undefined): StripeCallOptions {
+  const { apiBase, ...rest } = config ?? {};
+  const unknown = Object.keys(rest);
+  if (unknown.length > 0) throw new Error(`unknown Stripe configuration: ${unknown.join(', ')}`);
+  return apiBase ? { apiBase } : {};
+}
+
+/**
+ * Serve one call. A call the contract does not admit (malformed, another provider, a role this
+ * connector does not serve) throws, and the caller reports it as its own failure. A call that ran
+ * answers the contract's response: a probe's verdict is its `result`.
+ */
+export async function runStripeCall(body: unknown, deps: StripeCallDeps): Promise<ConnectorCallResponse> {
+  const parsed = connectorScriptCallRequest.safeParse(body);
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0];
+    // Where, never the values: a call carries a credential.
+    throw new Error(`not a connector call: ${issue?.path.join('.') || '(root)'} ${issue?.message ?? ''}`.trim());
+  }
+  const req = parsed.data;
+  if (req.provider !== 'stripe') throw new Error(`this connector serves stripe, not ${req.provider}`);
+  const served = ['probe-candidate', 'probe'];
+  if (!served.includes(req.role)) throw new Error(`${req.role} is not served by this connector; it serves ${served.join(', ')}`);
+  const options = 'config' in req && req.config !== undefined ? { ...deps.options, ...stripeCallOptionsOf(req.config) } : (deps.options ?? {});
+
+  try {
+    const result = await runRole(req, options, deps);
+    // A probe writes no state, and every call it made went through the platform's recorded `fetch`.
+    return { ok: true, result, state: [], uses: [] };
+  } catch (e) {
+    if (deps.rethrow) throw e;
+    return { ok: false, refused: isConnectorRefusal(e), error: message(e), uses: [] };
+  }
+}
+
+async function runRole(req: ConnectorScriptCallRequest, options: StripeCallOptions, deps: StripeCallDeps): Promise<unknown> {
+  if (req.role === 'probe-candidate') return probeStripeSecret(req.secret, { ...options, fetch: deps.fetch, timeoutMs: STRIPE_PROBE_TIMEOUT_MS });
+  if (req.role === 'probe') return probeStripeConnection({ secret: req.connection.secret, fetch: deps.fetch }, options);
+  throw new ConnectorRefusal(`${req.role} is not served by the Stripe connector`);
+}

@@ -2,7 +2,7 @@
   "name": "@substrat-run/connector-stripe",
   "version": "0.0.16",
   "private": true,
-  "description": "Substrat connector: takes payments for a vertical through the tenant's own Stripe account — a hosted Checkout Session opened on request, and its outcome read back from Stripe and landed in a scope in the provider-neutral payment shape. Host code, never module code.",
+  "description": "Substrat connector: takes payments for a vertical through the tenant's own Stripe account \u2014 a hosted Checkout Session opened on request, and its outcome read back from Stripe and landed in a scope in the provider-neutral payment shape. Host code, never module code.",
   "license": "AGPL-3.0-only",
   "repository": {
     "type": "git",
@@ -29,6 +29,7 @@
   "devDependencies": {
     "@substrat-run/adapter-sqlite": "workspace:^",
     "@substrat-run/contracts": "workspace:*",
+    "@substrat-run/control-plane-api": "workspace:^",
     "@substrat-run/kernel": "workspace:*",
     "typescript": "catalog:",
     "vitest": "catalog:",

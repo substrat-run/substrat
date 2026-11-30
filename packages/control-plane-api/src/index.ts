@@ -556,6 +556,7 @@ export {
   type FirstPartyConnection,
   type FirstPartyConnectionAt,
   type FirstPartyConnectionIo,
+  type FirstPartyConnectionState,
   type FirstPartyConnectorRegistration,
   type FirstPartySweepBinding,
 } from './first-party-connections.js';

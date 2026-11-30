@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { ConnectorConnection } from '@substrat-run/kernel';
+import type { FetchLike } from '@substrat-run/kernel';
 
 /**
  * A thin, typed client over the Stripe REST API. Every call goes through the connection's `fetch`,
@@ -201,13 +201,19 @@ export interface StripeApiOptions {
 /** The first wait after a 429; doubled each time. Stripe sends no `Retry-After` to read instead. */
 const RETRY_BASE_MS = 1_000;
 
+/** What the client reads of a connection: the credential, and the `fetch` the platform records. */
+export interface StripeApiConnection {
+  readonly secret: Readonly<Record<string, unknown>>;
+  readonly fetch: FetchLike;
+}
+
 export class StripeApi {
-  private readonly conn: ConnectorConnection;
+  private readonly conn: StripeApiConnection;
   private readonly apiBase: string;
   private readonly sleep: (ms: number) => Promise<void>;
   private readonly maxRateLimitRetries: number;
 
-  constructor(conn: ConnectorConnection, options?: StripeApiOptions) {
+  constructor(conn: StripeApiConnection, options?: StripeApiOptions) {
     this.conn = conn;
     this.apiBase = (options?.apiBase ?? STRIPE_API_BASE).replace(/\/+$/, '');
     this.sleep = options?.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));

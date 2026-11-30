@@ -12,12 +12,12 @@ import {
   type ConnectionCredential,
   type ConnectionId,
   type ConnectionProbe,
-  type OpenConnection,
   type PaymentChange,
   type PaymentCheckoutStatus,
 } from '@substrat-run/contracts';
-import type { ConnectorConnection, FetchLike, HostAdmin, ScopeHost } from '@substrat-run/kernel';
-import { deadlineFetch, settleConnectionUse } from '@substrat-run/kernel';
+import type { ConnectionContext, FetchLike } from '@substrat-run/kernel';
+import { deadlineFetch } from '@substrat-run/kernel';
+import type { StripeBindingDoor, StripeConnection, StripeConnectionDoor, StripeReturnDoor, StripeState } from './connection.js';
 import {
   isLiveKey,
   maskKeys,
@@ -51,6 +51,16 @@ export {
 export { currencyOf, fromMinorUnits, stripeExponent, StripeMoneyError, STRIPE_MAX_AMOUNT, toMinorUnits } from './money.js';
 export { stripeSignatureHeader, verifyStripeSignature, STRIPE_SIGNATURE_TOLERANCE_SECONDS } from './signature.js';
 export { StripeMock, type StripeMockOptions } from './mock.js';
+export type { StripeBindingDoor, StripeConnection, StripeConnectionDoor, StripeReturnDoor, StripeScopeDoor, StripeState } from './connection.js';
+export {
+  runStripeCall,
+  stripeCallOptionsOf,
+  STRIPE_PROBE_TIMEOUT_MS,
+  STRIPE_CHECKOUT_TIMEOUT_MS,
+  STRIPE_CALLBACK_TIMEOUT_MS,
+  STRIPE_SWEEP_TIMEOUT_MS,
+  type StripeCallDeps,
+} from './call.js';
 
 /**
  * The Stripe connector — a vertical takes a payment through its tenant's own Stripe account
@@ -235,11 +245,13 @@ export type StripeWebhookRow =
   | { state: 'registered'; endpointId: string; secret: string; token: string; url: string; account: string; tenantId: string; vertical: string; registeredAt: string }
   | { state: 'failed'; url: string; error: string; account: string; tenantId: string; vertical: string; attemptedAt: string };
 
-export interface StripeConnectorOptions {
-  fetch: FetchLike;
+/**
+ * What a call on an opened connection is configured with. The connection's `fetch` is the
+ * platform's, bounded and recorded against it, so none is named here.
+ */
+export interface StripeCallOptions {
   /** For a test deployment pointed at a stub. Unset means the real API. */
   apiBase?: string;
-  timeoutMs?: number;
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
   /**
@@ -249,6 +261,15 @@ export interface StripeConnectorOptions {
   callbackBase?: string;
   /** Checkouts one sweep re-reads; {@link STRIPE_CHECKOUTS_PER_SWEEP} unless a test says otherwise. */
   checkoutsPerSweep?: number;
+}
+
+/**
+ * A credential that is not stored yet (the connect-time probe, a candidate's preparation) has no
+ * connection to be recorded against, so its `fetch` and the bound on it are named here.
+ */
+export interface StripeConnectorOptions extends StripeCallOptions {
+  fetch: FetchLike;
+  timeoutMs?: number;
 }
 
 /**
@@ -313,7 +334,7 @@ const iso = (ms: number): string => new Date(ms).toISOString();
 
 /** Declare that a connection's checkouts for one scope land there. Refuses a binding whose grant is missing. */
 export async function bindStripeScope(
-  host: ScopeHost,
+  door: StripeBindingDoor,
   input: {
     connectionId: ConnectionId;
     tenantId: string;
@@ -328,13 +349,9 @@ export async function bindStripeScope(
     now?: () => number;
   },
 ): Promise<StripeBinding> {
-  const tenant = tenantIdSchema.parse(input.tenantId);
-  const scope = scopeIdSchema.parse(input.scopeId);
-  const held =
-    input.grantPreflighted ||
-    (await host.connectionGrantsInScope(tenant, scope)).some(
-      (g: { connectionId: string; permission: string }) => g.connectionId === input.connectionId && g.permission === input.permission,
-    );
+  const tenantId = tenantIdSchema.parse(input.tenantId);
+  const scopeId = scopeIdSchema.parse(input.scopeId);
+  const held = input.grantPreflighted || (await door.holds({ tenantId, scopeId, permission: input.permission }));
   if (!held) {
     throw new Error(
       `connection ${input.connectionId} does not hold '${input.permission}' on scope ${input.scopeId} — ` +
@@ -350,28 +367,28 @@ export async function bindStripeScope(
     ...(input.externalAccountRef ? { externalAccountRef: input.externalAccountRef } : {}),
     boundAt: iso(input.now?.() ?? Date.now()),
   };
-  await host.admin.putConnectorState(input.connectionId, bindingKey(input.scopeId), binding);
+  await door.state.put(bindingKey(input.scopeId), binding);
   return binding;
 }
 
 /** Every scope this connection lands checkouts in. Tombstones are left out. */
-export async function listStripeBindings(host: ScopeHost, connectionId: ConnectionId): Promise<StripeBinding[]> {
-  const rows = await host.admin.listConnectorState(connectionId, BINDING_PREFIX);
+export async function listStripeBindings(state: ConnectionContext['state']): Promise<StripeBinding[]> {
+  const rows = await state.list(BINDING_PREFIX);
   return rows.filter((r) => r.value !== null && typeof r.value === 'object').map((r) => r.value as StripeBinding);
 }
 
 /** Stop landing in one scope. Checkouts already open for it keep their rows, and fail to land until it is bound again. */
-export async function unbindStripeScope(host: ScopeHost, connectionId: ConnectionId, scopeId: string): Promise<void> {
-  await host.admin.putConnectorState(connectionId, bindingKey(scopeId), null);
+export async function unbindStripeScope(state: ConnectionContext['state'], scopeId: string): Promise<void> {
+  await state.put(bindingKey(scopeId), null);
 }
 
-async function bindingOf(host: ScopeHost, connectionId: ConnectionId, scopeId: string): Promise<StripeBinding | null> {
-  const value = await host.admin.getConnectorState(connectionId, bindingKey(scopeId));
+async function bindingOf(state: ConnectionContext['state'], scopeId: string): Promise<StripeBinding | null> {
+  const value = await state.get(bindingKey(scopeId));
   return value !== null && typeof value === 'object' ? (value as StripeBinding) : null;
 }
 
-async function checkoutRowOf(host: ScopeHost, connectionId: ConnectionId, checkoutId: string): Promise<StripeCheckoutRow | null> {
-  const value = await host.admin.getConnectorState(connectionId, checkoutKey(checkoutId));
+async function checkoutRowOf(state: ConnectionContext['state'], checkoutId: string): Promise<StripeCheckoutRow | null> {
+  const value = await state.get(checkoutKey(checkoutId));
   return value !== null && typeof value === 'object' ? (value as StripeCheckoutRow) : null;
 }
 
@@ -383,17 +400,20 @@ async function checkoutRowOf(host: ScopeHost, connectionId: ConnectionId, checko
  * Open a Checkout Session for one bound scope — the checkout relay's provider half. The relay has
  * already established the caller as that scope, refused a preview, and found this connection; what
  * is decided here is whether the reference may be charged, and what Stripe is asked for.
+ *
+ * Handed the door of the connection the relay chose: its binding is read before the credential is
+ * opened, so an unbound scope is refused before anything reaches Stripe.
  */
 export async function createStripeCheckout(
-  host: ScopeHost,
-  connection: { id: ConnectionId; tenantId: string; vertical: string; externalAccountRef?: string | null },
+  door: StripeConnectionDoor,
   scopeId: string,
   request: Pick<ConnectionCheckoutRequest, 'reference' | 'currency' | 'lines' | 'successUrl' | 'cancelUrl' | 'customerEmail' | 'expiresInMinutes'>,
-  options: StripeConnectorOptions,
+  options: StripeCallOptions,
 ): Promise<ConnectionCheckoutResult> {
-  if (!(await bindingOf(host, connection.id, scopeId))) {
+  const connectionId = connectionIdSchema.parse(door.connectionId);
+  if (!(await bindingOf(door.state, scopeId))) {
     throw new StripeCheckoutRefusal(
-      `connection ${connection.id} is not bound to this scope, so a payment would have nowhere to land; bind it first`,
+      `connection ${connectionId} is not bound to this scope, so a payment would have nowhere to land; bind it first`,
       409,
     );
   }
@@ -413,28 +433,27 @@ export async function createStripeCheckout(
     JSON.stringify([request.currency, request.lines, request.successUrl, request.cancelUrl, request.customerEmail ?? null, request.expiresInMinutes ?? null]),
   );
 
-  const conn = await openStripeConnection(host.admin, options.fetch, connection.tenantId, connection.vertical, options.timeoutMs ?? 20_000, {
-    account: connection.externalAccountRef,
-    expected: connection.id,
-  });
+  const conn = await door.open();
+  const { state } = conn;
+  const connection = conn.connection;
   const api = new StripeApi(conn, { apiBase: options.apiBase, sleep: options.sleep });
   const account = await api.accountRef();
 
   const refKey = await referenceKey(scopeId, request.reference);
-  const held = await host.admin.getConnectorState(connection.id, refKey);
+  const held = await state.get(refKey);
   const ref = typeof held === 'object' && held !== null ? (held as StripeReferenceRow) : null;
   const busy = () => new StripeCheckoutRefusal(`a checkout for reference '${request.reference}' is being opened by another request; ask again in a moment`, 409);
   if (ref?.paidAt) throw new StripeCheckoutRefusal(`reference '${request.reference}' is already paid (${ref.checkoutId})`, 409);
   if (ref && !ref.checkoutId && now - Date.parse(ref.claimedAt ?? '') < CLAIM_MS) throw busy();
-  const previous = ref?.checkoutId ? await checkoutRowOf(host, connection.id, ref.checkoutId) : null;
+  const previous = ref?.checkoutId ? await checkoutRowOf(state, ref.checkoutId) : null;
   if (previous) {
-    const reused = await reuseOrClose(host, connection.id, api, previous, digest, now, options);
+    const reused = await reuseOrClose(conn, api, previous, digest, now, options);
     if (reused) return reused;
   }
   // One ask opens a session for a reference at a time. Without the claim, two asks arriving together
   // would both find nothing open, both open a session, and the buyer could pay both.
   const claim: StripeReferenceRow = { claimedAt: iso(now) };
-  if (!(await host.admin.swapConnectorState(connection.id, refKey, held, claim))) throw busy();
+  if (!(await state.swap(refKey, held, claim))) throw busy();
 
   const expiresAt = Math.floor(now / 1000) + stripeExpirySeconds(request.expiresInMinutes ?? DEFAULT_EXPIRY_MINUTES);
   const metadata = { substrat_connection: connection.id, substrat_scope: scopeId, substrat_reference: request.reference };
@@ -459,7 +478,7 @@ export async function createStripeCheckout(
     );
   } catch (err) {
     // Nothing was opened: let the next ask have the reference.
-    await host.admin.swapConnectorState(connection.id, refKey, claim, held ?? null).catch(() => undefined);
+    await state.swap(refKey, claim, held ?? null).catch(() => undefined);
     if (err instanceof StripeApiError && err.refused) {
       throw new StripeCheckoutRefusal("Stripe no longer accepts this connection's key; the tenant reconnects Stripe", 409);
     }
@@ -490,16 +509,16 @@ export async function createStripeCheckout(
     settledAt: null,
     account,
   };
-  await host.admin.putConnectorState(connection.id, checkoutKey(session.id), row);
+  await state.put(checkoutKey(session.id), row);
   // Published only while this ask still holds its claim: one that stalled past CLAIM_MS may have been
   // overtaken by a later ask, and two payable sessions for one reference is what the claim prevents.
-  if (!(await host.admin.swapConnectorState(connection.id, refKey, claim, { checkoutId: session.id }))) {
+  if (!(await state.swap(refKey, claim, { checkoutId: session.id }))) {
     await api.expireCheckoutSession(session.id).catch(() => undefined);
     throw busy();
   }
   // Best effort, never the buyer's problem: without an endpoint the sweep finds the outcome.
-  await ensureStripeWebhook(host, connection, api, options).catch(() => undefined);
-  return { connectionId: connection.id, checkoutId: session.id, url: session.url, expiresAt: instant.parse(row.expiresAt), live: session.livemode };
+  await ensureStripeWebhook(conn, api, options).catch(() => undefined);
+  return { connectionId, checkoutId: session.id, url: session.url, expiresAt: instant.parse(row.expiresAt), live: session.livemode };
 }
 
 /**
@@ -508,18 +527,18 @@ export async function createStripeCheckout(
  * previous one if it was still open.
  */
 async function reuseOrClose(
-  host: ScopeHost,
-  connectionId: ConnectionId,
+  conn: StripeConnection,
   api: StripeApi,
   previous: StripeCheckoutRow,
   digest: string,
   now: number,
-  options: StripeConnectorOptions,
+  options: StripeCallOptions,
 ): Promise<ConnectionCheckoutResult | null> {
+  const connectionId = conn.connection.id;
   // The scope's view may be behind Stripe's: read the truth before deciding on it.
   let status: PaymentCheckoutStatus;
   try {
-    ({ status } = await reconcileStripeCheckout(host, connectionId, api, previous, options));
+    ({ status } = await reconcileStripeCheckout(conn, api, previous, options));
   } catch (err) {
     if (err instanceof StripeAccountMismatch) throw new StripeCheckoutRefusal(`reference '${previous.reference}' cannot be charged: ${err.message}`, 409);
     if (!(err instanceof StripeCheckoutMissing)) throw err;
@@ -544,7 +563,7 @@ async function reuseOrClose(
   // Stripe refuses to close a session that completed between the read above and now; the read
   // below is what decides either way, so the refusal itself says nothing.
   await api.expireCheckoutSession(previous.checkoutId).catch(() => undefined);
-  const after = await reconcileStripeCheckout(host, connectionId, api, previous, options);
+  const after = await reconcileStripeCheckout(conn, api, previous, options);
   if (after.status === 'paid') throw new StripeCheckoutRefusal(`reference '${previous.reference}' was paid while it was being re-opened (${previous.checkoutId})`, 409);
   if (after.status !== 'expired' && after.status !== 'failed') {
     throw new StripeCheckoutRefusal(`reference '${previous.reference}' could not be re-opened: its checkout is ${after.status}`, 409);
@@ -604,12 +623,13 @@ export function paymentChangeOf(connectionId: string, row: Pick<StripeCheckoutRo
  * reports it and the next sweep tries again.
  */
 export async function reconcileStripeCheckout(
-  host: ScopeHost,
-  connectionId: ConnectionId,
+  conn: Pick<StripeConnection, 'connection' | 'state' | 'scope'>,
   api: StripeApi,
   row: StripeCheckoutRow,
   options: { now?: () => number },
 ): Promise<{ status: PaymentCheckoutStatus; landed: boolean }> {
+  const connectionId = conn.connection.id;
+  const { state } = conn;
   // Asked of the account it was opened on, or not at all: another account's Stripe would answer that
   // it has no such session, which says nothing about whether it was paid.
   const account = await api.accountRef();
@@ -620,26 +640,26 @@ export async function reconcileStripeCheckout(
   } catch (err) {
     // Asked of its own account and mode, a not-found is Stripe no longer having it.
     if (!(err instanceof StripeApiError) || err.status !== 404) throw err;
-    const held = (await checkoutRowOf(host, connectionId, row.checkoutId)) ?? row;
+    const held = (await checkoutRowOf(state, row.checkoutId)) ?? row;
     // Lost to a concurrent writer: the next read marks it.
-    if (held.missingAt === undefined) await host.admin.swapConnectorState(connectionId, checkoutKey(row.checkoutId), held, { ...held, missingAt: iso(nowOf(options)) });
+    if (held.missingAt === undefined) await state.swap(checkoutKey(row.checkoutId), held, { ...held, missingAt: iso(nowOf(options)) });
     throw new StripeCheckoutMissing(row.checkoutId);
   }
   const status = checkoutStatusOf(session);
   // Re-read the row: a webhook and a sweep can both be here, and the newer one wins.
-  const current = (await checkoutRowOf(host, connectionId, row.checkoutId)) ?? row;
+  const current = (await checkoutRowOf(state, row.checkoutId)) ?? row;
   if (current.landed !== null && (status === current.landed || RANK[status] <= RANK[current.landed])) {
     return { status: current.landed, landed: false };
   }
-  const binding = await bindingOf(host, connectionId, current.scopeId);
+  const binding = await bindingOf(state, current.scopeId);
   if (!binding) throw new Error(`scope ${current.scopeId} is no longer bound; checkout ${current.checkoutId} (${status}) is held until it is`);
   const observedAt = iso(nowOf(options));
   const change = paymentChangeOf(connectionId, current, session, observedAt);
-  const scope = await host.getConnectorScope(connectionId, scopeIdSchema.parse(current.scopeId));
+  const scope = await conn.scope(current.scopeId);
   await scope.invoke(binding.operation, change);
   const next: StripeCheckoutRow = { ...current, landed: status, settledAt: isFinal(status) ? observedAt : null, url: status === 'open' ? current.url : null };
   // Lost to a concurrent writer: it read at least what this did, so its row stands.
-  await host.admin.swapConnectorState(connectionId, checkoutKey(current.checkoutId), current, next);
+  await state.swap(checkoutKey(current.checkoutId), current, next);
   return { status, landed: true };
 }
 
@@ -660,10 +680,18 @@ export interface StripeSweepResult {
   failed: { scopeId: string; error: string; said?: string }[];
 }
 
-/** Re-read every open or settling checkout of this connection — the poll floor the platform schedules. */
-export async function sweepStripe(host: ScopeHost, connectionId: ConnectionId, options: StripeConnectorOptions): Promise<StripeSweepResult> {
-  const bindings = await listStripeBindings(host, connectionId);
-  const rows = (await host.admin.listConnectorState(connectionId, CHECKOUT_PREFIX))
+/**
+ * Re-read every open or settling checkout of this connection — the poll floor the platform schedules.
+ *
+ * Handed the connection's door, not a binding: what it reads is its own ledger (the checkouts it
+ * opened), and each outcome lands in the scope its row names, through that scope's binding. The
+ * connection is opened where its bindings and rows say it lives, on the account they record, and
+ * only if it is this one.
+ */
+export async function sweepStripe(door: StripeReturnDoor, options: StripeCallOptions): Promise<StripeSweepResult> {
+  const { state } = door;
+  const bindings = await listStripeBindings(state);
+  const rows = (await state.list(CHECKOUT_PREFIX))
     .filter((r) => r.value !== null && typeof r.value === 'object')
     .map((r) => r.value as StripeCheckoutRow);
   const result: StripeSweepResult = { found: bindings.length, checked: 0, landed: 0, caughtUp: true, pruned: 0, missing: 0, webhook: 'poll-only', failed: [] };
@@ -674,13 +702,10 @@ export async function sweepStripe(host: ScopeHost, connectionId: ConnectionId, o
   // Which account's connection this is: a binding records it, and every row this connection wrote
   // names the account its key reached, which is the one a keyed connection is for (#3211).
   const account = bindings.find((b) => b.externalAccountRef)?.externalAccountRef ?? rows[0]?.account;
-  const conn = await openStripeConnection(host.admin, options.fetch, anchor.tenantId, anchor.vertical, options.timeoutMs ?? 30_000, {
-    account,
-    expected: connectionId,
-  });
+  const conn = await door.open({ tenantId: anchor.tenantId, vertical: anchor.vertical, externalAccountRef: account ?? null });
   const api = new StripeApi(conn, { apiBase: options.apiBase, sleep: options.sleep });
   if (options.callbackBase) {
-    result.webhook = (await ensureStripeWebhook(host, { id: connectionId, tenantId: anchor.tenantId, vertical: anchor.vertical }, api, options)).state;
+    result.webhook = (await ensureStripeWebhook(conn, api, options)).state;
   }
 
   // Read in turn from where the last pass stopped, so checkouts that stay outstanding for days (a
@@ -691,16 +716,16 @@ export async function sweepStripe(host: ScopeHost, connectionId: ConnectionId, o
   const unsettled = rows.filter((r) => !isFinal(r.landed));
   const outstanding = unsettled.filter((r) => r.missingAt === undefined).sort((a, b) => order(a).localeCompare(order(b)));
   result.missing = unsettled.length - outstanding.length;
-  const cursor = await host.admin.getConnectorState(connectionId, SWEEP_CURSOR_KEY);
+  const cursor = await state.get(SWEEP_CURSOR_KEY);
   const from = typeof cursor === 'string' ? Math.max(0, outstanding.findIndex((r) => order(r) > cursor)) : 0;
   const batch = [...outstanding.slice(from), ...outstanding.slice(0, from)].slice(0, cap);
   result.caughtUp = outstanding.length <= cap;
-  if (!result.caughtUp) await host.admin.putConnectorState(connectionId, SWEEP_CURSOR_KEY, order(batch.at(-1)!));
-  else if (typeof cursor === 'string') await host.admin.putConnectorState(connectionId, SWEEP_CURSOR_KEY, null);
+  if (!result.caughtUp) await state.put(SWEEP_CURSOR_KEY, order(batch.at(-1)!));
+  else if (typeof cursor === 'string') await state.put(SWEEP_CURSOR_KEY, null);
   for (const row of batch) {
     result.checked += 1;
     try {
-      if ((await reconcileStripeCheckout(host, connectionId, api, row, options)).landed) result.landed += 1;
+      if ((await reconcileStripeCheckout(conn, api, row, options)).landed) result.landed += 1;
     } catch (err) {
       const error = maskKeys(err instanceof Error ? err.message : String(err));
       if (err instanceof StripeCheckoutMissing) {
@@ -719,13 +744,13 @@ export async function sweepStripe(host: ScopeHost, connectionId: ConnectionId, o
   const keepFrom = now - STRIPE_SETTLED_KEEP_DAYS * 24 * 60 * 60 * 1000;
   for (const row of rows) {
     if (!row.settledAt || Date.parse(row.settledAt) >= keepFrom) continue;
-    await host.admin.putConnectorState(connectionId, checkoutKey(row.checkoutId), null);
+    await state.put(checkoutKey(row.checkoutId), null);
     const refKey = await referenceKey(row.scopeId, row.reference);
-    const ref = await host.admin.getConnectorState(connectionId, refKey);
+    const ref = await state.get(refKey);
     if (typeof ref === 'object' && ref !== null && (ref as StripeReferenceRow).checkoutId === row.checkoutId) {
       // A paid reference stays refused after its row goes; any other is free to be charged again.
       const kept: StripeReferenceRow | null = row.landed === 'paid' ? { checkoutId: row.checkoutId, paidAt: row.settledAt } : null;
-      await host.admin.putConnectorState(connectionId, refKey, kept);
+      await state.put(refKey, kept);
     }
     result.pruned += 1;
   }
@@ -744,15 +769,15 @@ export async function sweepStripe(host: ScopeHost, connectionId: ConnectionId, o
  * refused. A key without Webhook Endpoints write leaves the connection poll-only, which the row records.
  */
 export async function ensureStripeWebhook(
-  host: ScopeHost,
-  connection: { id: ConnectionId; tenantId: string; vertical: string },
+  conn: Pick<StripeConnection, 'connection' | 'state'>,
   api: StripeApi,
-  options: StripeConnectorOptions,
+  options: StripeCallOptions,
 ): Promise<{ state: 'registered' | 'failed' | 'poll-only' }> {
   if (!options.callbackBase) return { state: 'poll-only' };
+  const { connection } = conn;
   const base = options.callbackBase.replace(/\/+$/, '');
   // The raw value is what the swap below compares against: `undefined` for no row, `null` for a tombstone.
-  const raw = await host.admin.getConnectorState(connection.id, WEBHOOK_KEY);
+  const raw = await conn.state.get(WEBHOOK_KEY);
   const held = raw as StripeWebhookRow | null | undefined;
   const account = await api.accountRef();
   const here = held?.url.startsWith(`${base}/`) === true && held.account === account;
@@ -781,7 +806,7 @@ export async function ensureStripeWebhook(
     next = { state: 'failed', url, error, account, tenantId: connection.tenantId, vertical: connection.vertical, attemptedAt: iso(now) };
   }
   // Two passes registering at once: the loser's endpoint is never answered, and is left in Stripe.
-  await host.admin.swapConnectorState(connection.id, WEBHOOK_KEY, raw, next);
+  await conn.state.swap(WEBHOOK_KEY, raw, next);
   return { state: next.state };
 }
 
@@ -798,14 +823,14 @@ export type StripeCallbackOutcome =
  * caller's 500, so Stripe delivers again; the sweep covers what is never delivered.
  */
 export async function handleStripeCallback(
-  host: ScopeHost,
-  ref: { connectionId: string; token: string },
+  door: StripeReturnDoor,
+  ref: { token: string },
   request: { body: string; signature: string | null },
-  options: StripeConnectorOptions,
+  options: StripeCallOptions,
 ): Promise<StripeCallbackOutcome> {
-  const id = connectionIdSchema.safeParse(ref.connectionId);
+  const id = connectionIdSchema.safeParse(door.connectionId);
   if (!id.success) return { accepted: false, reason: 'malformed connection id' };
-  const held = (await host.admin.getConnectorState(id.data, WEBHOOK_KEY)) as StripeWebhookRow | null | undefined;
+  const held = (await door.state.get(WEBHOOK_KEY)) as StripeWebhookRow | null | undefined;
   if (held?.state !== 'registered') return { accepted: false, reason: 'no endpoint registered for this connection' };
   if (!(await tokensMatch(ref.token, held.token))) return { accepted: false, reason: 'token mismatch' };
   if (!(await verifyStripeSignature(held.secret, request.body, request.signature, Math.floor(nowOf(options) / 1000)))) {
@@ -819,19 +844,16 @@ export async function handleStripeCallback(
   }
   if (typeof eventId !== 'string' || !/^evt_[A-Za-z0-9]+$/.test(eventId)) return { accepted: false, reason: 'no event id' };
 
-  const conn = await openStripeConnection(host.admin, options.fetch, held.tenantId, held.vertical, options.timeoutMs ?? 20_000, {
-    account: held.account,
-    expected: id.data,
-  });
+  const conn = await door.open({ tenantId: held.tenantId, vertical: held.vertical, externalAccountRef: held.account });
   const api = new StripeApi(conn, { apiBase: options.apiBase, sleep: options.sleep });
   const event = await api.event(eventId);
   const checkoutId = event.type.startsWith('checkout.session.') && event.data.object.object === 'checkout.session' ? (event.data.object.id ?? null) : null;
   if (!checkoutId) return { accepted: true, result: { eventId, type: event.type, checkoutId: null, status: null, landed: false } };
 
-  let row = await checkoutRowOf(host, id.data, checkoutId);
-  if (!row) row = await adopt(host, id.data, api, checkoutId, held);
+  let row = await checkoutRowOf(conn.state, checkoutId);
+  if (!row) row = await adopt(conn, api, checkoutId, held);
   if (!row) return { accepted: true, result: { eventId, type: event.type, checkoutId, status: null, landed: false } };
-  const { status, landed } = await reconcileStripeCheckout(host, id.data, api, row, options);
+  const { status, landed } = await reconcileStripeCheckout(conn, api, row, options);
   return { accepted: true, result: { eventId, type: event.type, checkoutId, status, landed } };
 }
 
@@ -841,17 +863,17 @@ export async function handleStripeCallback(
  * only for a scope still bound — anything else on the account is not this connector's to land.
  */
 async function adopt(
-  host: ScopeHost,
-  connectionId: ConnectionId,
+  conn: Pick<StripeConnection, 'connection' | 'state'>,
   api: StripeApi,
   checkoutId: string,
   held: { tenantId: string; vertical: string },
 ): Promise<StripeCheckoutRow | null> {
+  const connectionId = conn.connection.id;
   const session = await api.checkoutSession(checkoutId);
   const scopeId = session.metadata['substrat_scope'];
   const reference = session.metadata['substrat_reference'];
   if (session.metadata['substrat_connection'] !== connectionId || !scopeId || !reference) return null;
-  if (!(await bindingOf(host, connectionId, scopeId))) return null;
+  if (!(await bindingOf(conn.state, scopeId))) return null;
   const row: StripeCheckoutRow = {
     checkoutId,
     scopeId,
@@ -867,8 +889,8 @@ async function adopt(
     settledAt: null,
     account: await api.accountRef(),
   };
-  if (!(await host.admin.swapConnectorState(connectionId, checkoutKey(checkoutId), undefined, row))) {
-    return checkoutRowOf(host, connectionId, checkoutId);
+  if (!(await conn.state.swap(checkoutKey(checkoutId), undefined, row))) {
+    return checkoutRowOf(conn.state, checkoutId);
   }
   return row;
 }
@@ -877,18 +899,9 @@ async function adopt(
 // Probes, and what a console reads
 // ---------------------------------------------------------------------------------------------
 
-/** A connection for a credential that is not stored yet: no row, so nothing is recorded against one. */
-function candidateConnection(secret: StripeSecret, options: StripeConnectorOptions): ConnectorConnection {
-  return {
-    id: connectionIdSchema.parse('00000000000000000000000000'), // no row yet; never read
-    tenantId: '',
-    vertical: '',
-    provider: 'stripe',
-    secret,
-    // A secret key does not expire; it is rolled or deleted in Stripe.
-    expiresAt: null,
-    fetch: deadlineFetch(options.fetch, options.timeoutMs ?? 15_000),
-  };
+/** A credential that is not stored yet: no connection, so nothing is recorded against one. */
+function candidateConnection(secret: StripeSecret, options: StripeConnectorOptions): StripeCredential {
+  return { secret, fetch: deadlineFetch(options.fetch, options.timeoutMs ?? 15_000) };
 }
 
 /**
@@ -906,16 +919,11 @@ export async function probeStripeSecret(secret: Record<string, string>, options:
   return probeWith(candidateConnection(parsed.data, options), options);
 }
 
-/** Probe the credential a live connection already holds. Verifying is itself a use. */
-export async function probeStripeConnection(
-  host: ScopeHost,
-  connection: StripeConnectionRef,
-  options: StripeConnectorOptions,
-): Promise<ConnectionProbe> {
-  const conn = await openStripeConnection(host.admin, options.fetch, connection.tenantId, connection.vertical, options.timeoutMs ?? 15_000, {
-    account: connection.externalAccountRef,
-    expected: connection.id,
-  });
+/**
+ * Probe the credential a live connection already holds, as the platform opened it: by the account
+ * the connection is keyed on, with a `fetch` bounded and recorded against it. Verifying is itself a use.
+ */
+export async function probeStripeConnection(conn: StripeCredential, options: StripeCallOptions): Promise<ConnectionProbe> {
   return probeWith(conn, options);
 }
 
@@ -931,7 +939,7 @@ const failed = (refused: boolean, error: string): ConnectionProbe => ({
 const clip = (s: string, n = 200): string => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
 const NOT_ACCEPTED = 'Stripe does not accept this key: it is mistyped, rolled or deleted';
 
-async function probeWith(conn: ConnectorConnection, options: StripeConnectorOptions): Promise<ConnectionProbe> {
+async function probeWith(conn: StripeCredential, options: StripeCallOptions): Promise<ConnectionProbe> {
   // A probe answers a person waiting on a form: a 429 is "busy, try again", not a wait.
   const api = new StripeApi(conn, { apiBase: options.apiBase, maxRateLimitRetries: 0 });
   const mode = api.live() ? 'Live — real payments' : 'Test — no real money moves';
@@ -1029,9 +1037,9 @@ export function prepareStripeCandidate(
 }
 
 /** What this connection has been doing, for a console — its webhook, then one entry per checkout it keeps. */
-export async function stripeConnectionActivity(host: ScopeHost, connectionId: ConnectionId): Promise<ConnectionActivity> {
-  const webhook = (await host.admin.getConnectorState(connectionId, WEBHOOK_KEY)) as StripeWebhookRow | null | undefined;
-  const rows = (await host.admin.listConnectorState(connectionId, CHECKOUT_PREFIX))
+export async function stripeConnectionActivity(state: ConnectionContext['state']): Promise<ConnectionActivity> {
+  const webhook = (await state.get(WEBHOOK_KEY)) as StripeWebhookRow | null | undefined;
+  const rows = (await state.list(CHECKOUT_PREFIX))
     .filter(({ value }) => value !== null && typeof value === 'object')
     .map(({ key, value }) => ({ key, row: value as StripeCheckoutRow }))
     .sort((a, b) => b.row.createdAt.localeCompare(a.row.createdAt));
@@ -1066,12 +1074,8 @@ export async function stripeConnectionActivity(host: ScopeHost, connectionId: Co
 }
 
 /** The stored credential, reduced: the key's kind and mode, and its last four characters. */
-export async function stripeCredentialSummary(host: ScopeHost, connection: StripeConnectionRef): Promise<ConnectionCredential> {
-  const open = await openStripeCredential(host.admin, connection.tenantId, connection.vertical, {
-    account: connection.externalAccountRef,
-    expected: connection.id,
-  });
-  const { secretKey, account } = stripeSecret.parse(open.secret);
+export async function stripeCredentialSummary(secret: Readonly<Record<string, unknown>>): Promise<ConnectionCredential> {
+  const { secretKey, account } = stripeSecret.parse(secret);
   const prefix = /^(sk|rk)_(live|test)_/.exec(secretKey)?.[0] ?? '';
   return {
     fields: [
@@ -1086,72 +1090,10 @@ export async function stripeCredentialSummary(host: ScopeHost, connection: Strip
 // Plumbing
 // ---------------------------------------------------------------------------------------------
 
-/**
- * A Stripe connection as a caller knows it: its tenant and vertical, and — where the caller holds
- * the row — its id and `externalAccountRef`, the Stripe account and mode it is keyed on (#3211).
- */
-export interface StripeConnectionRef {
-  id?: ConnectionId;
-  tenantId: string;
-  vertical: string;
-  externalAccountRef?: string | null;
-}
-
-/**
- * Open one Stripe connection's credential (#3211).
- *
- * A tenant may connect several Stripe accounts to one app, one connection each, keyed on the
- * account (`externalAccountRef`), so a read that names no account throws once there are two.
- * `account` names it: the connection's own ref where the caller holds the row, else the account a
- * binding or a row this connection wrote records, which for a keyed connection is its ref. With no
- * connection on that account — a connection made before connections were keyed holds none, and is
- * then the app's only one — the read names no account.
- *
- * `expected` is the connection the caller acts for. The credential that reads and the identity that
- * lands must be the same connection, so whatever the account found, another connection is refused.
- */
-async function openStripeCredential(
-  admin: HostAdmin,
-  tenant: string,
-  vertical: string,
-  select: { account?: string | null; expected?: ConnectionId },
-): Promise<OpenConnection> {
-  const t = tenantIdSchema.parse(tenant);
-  const open =
-    (select.account ? await admin.openConnection(t, vertical, 'stripe', select.account) : undefined) ??
-    (await admin.openConnection(t, vertical, 'stripe'));
-  if (!open) throw new Error(`no live 'stripe' connection for tenant ${tenant} / vertical '${vertical}'`);
-  if (select.expected !== undefined && open.id !== select.expected) {
-    throw new Error(`the live 'stripe' connection for tenant ${tenant} / vertical '${vertical}' is ${open.id}, not ${select.expected}`);
-  }
-  return open;
-}
-
-/** {@link openStripeCredential}, with health recorded on every call it makes. */
-async function openStripeConnection(
-  admin: HostAdmin,
-  fetchImpl: FetchLike,
-  tenant: string,
-  vertical: string,
-  timeoutMs: number,
-  select: { account?: string | null; expected?: ConnectionId } = {},
-): Promise<ConnectorConnection> {
-  const open = await openStripeCredential(admin, tenant, vertical, select);
-  const bounded = deadlineFetch(fetchImpl, timeoutMs);
-  return {
-    ...open,
-    fetch: async (input, init) => {
-      const started = Date.now();
-      try {
-        const res = await bounded(input, init);
-        await admin.recordConnectionUse(open.id, settleConnectionUse('stripe', Date.now() - started, { response: res }));
-        return res;
-      } catch (err) {
-        await admin.recordConnectionUse(open.id, settleConnectionUse('stripe', Date.now() - started, { error: err }));
-        throw err;
-      }
-    },
-  };
+/** A Stripe credential and the `fetch` it is used through: all a probe and the API client read. */
+export interface StripeCredential {
+  readonly secret: Readonly<Record<string, unknown>>;
+  readonly fetch: FetchLike;
 }
 
 function mintToken(): string {
