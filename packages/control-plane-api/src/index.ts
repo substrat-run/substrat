@@ -543,14 +543,19 @@ export type { DevConnectorNode, DevConnectorPlatform, DevConnectorPlatformOption
 
 // #3377: one connection's worth of a host, for a first-party connector (Scrive, Planima).
 export {
+  connectionBindingDoor,
   connectionStateOf,
   deliveryConnectionOf,
   firstPartyConnectionDoor,
+  landConnectionSweep,
   openFirstPartyConnection,
   registerFirstPartyConnector,
+  sweepFirstPartyConnection,
+  type ConnectionSweepScopeAnswer,
   type DeliveryConnection,
   type FirstPartyConnection,
   type FirstPartyConnectionAt,
   type FirstPartyConnectionIo,
   type FirstPartyConnectorRegistration,
+  type FirstPartySweepBinding,
 } from './first-party-connections.js';

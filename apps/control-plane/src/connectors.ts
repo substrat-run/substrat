@@ -3,6 +3,7 @@ import {
   type ConnectorHandler,
   type ConnectionBinder,
   type ConnectorSweeper,
+  type FetchLike,
   type MailSender,
   type ScopeHost,
 } from '@substrat-run/kernel';
@@ -33,7 +34,7 @@ import {
   sweepScriveReconciliations,
   type ScriveConnectorOptions,
 } from '@substrat-run/connector-scrive';
-import { firstPartyConnectionDoor, openFirstPartyConnection } from '@substrat-run/control-plane-api';
+import { connectionBindingDoor, firstPartyConnectionDoor, openFirstPartyConnection, sweepFirstPartyConnection } from '@substrat-run/control-plane-api';
 import {
   bindFortnoxScope,
   listFortnoxBindings,
@@ -51,11 +52,12 @@ import {
   listPlanimaBindings,
   unbindPlanimaScope,
   PLANIMA_CONNECTION_GRANTS,
+  planimaCallConfig,
   planimaConnectionActivity,
   planimaCredentialSummary,
-  probePlanimaConnection,
-  probePlanimaSecret,
-  sweepPlanimaPlan,
+  runPlanimaCall,
+  sweepPlanimaConnection,
+  type PlanimaSweepResult,
 } from '@substrat-run/connector-planima';
 import {
   WOOCOMMERCE_CONNECTION_GRANTS,
@@ -583,6 +585,43 @@ const FORTNOX: ConnectorRegistration = {
  * else's buildings. `probePlanimaSecret` reads `/organizations` and names them back, so
  * the person pasting sees whose plan they just connected.
  */
+/**
+ * Planima over the one call contract (D-73, #3377): its probes are `runPlanimaCall` calls in this
+ * process. It has no dispatch and no script.
+ */
+function planimaSpec(env: ConnectorEnv): ConnectorScriptSpec {
+  return {
+    provider: 'planima',
+    serve: async (request, io) => {
+      const answer = await runPlanimaCall(request, io);
+      if (answer.status !== 200) throw new Error(answer.body.error);
+      return answer.body;
+    },
+    config: () => planimaCallConfig({ ...(env.PLANIMA_API_BASE ? { apiBase: env.PLANIMA_API_BASE } : {}) }),
+    hosts: () => [new URL(env.PLANIMA_API_BASE ?? 'https://api.planima.se').hostname],
+  };
+}
+
+/**
+ * The sweep, in the `sweep-connection` role's shape (#3376): one call to the connector for the
+ * whole connection, with every binding, which answers what each scope lands; the platform lands it
+ * through each binding's operation as the connection, and writes each scope's cursor only after
+ * all of its pages landed. In process: one large plan pages past what the wire carries in one answer.
+ */
+async function sweepPlanima(env: ConnectorEnv, host: ScopeHost, id: Parameters<ConnectorSweeper>[1], fetch: FetchLike): Promise<PlanimaSweepResult> {
+  const swept = await sweepFirstPartyConnection(host, id, 'planima', { fetch }, {
+    bindings: listPlanimaBindings,
+    answer: (ctx) => sweepPlanimaConnection(ctx, { ...(env.PLANIMA_API_BASE ? { apiBase: env.PLANIMA_API_BASE } : {}) }),
+  });
+  const landed = new Set(swept.landed);
+  return {
+    found: swept.bindings.length,
+    synced: (swept.answer?.scopes ?? []).filter((s) => landed.has(s.scopeId)).map((s) => s.sync),
+    unchanged: swept.answer?.unchanged.length ?? 0,
+    failed: [...(swept.answer?.failed ?? []), ...swept.failed],
+  };
+}
+
 const PLANIMA: ConnectorRegistration = {
   provider: 'planima',
   grants: PLANIMA_CONNECTION_GRANTS,
@@ -591,27 +630,15 @@ const PLANIMA: ConnectorRegistration = {
   // Two hours also leaves room for pagination and connect-time probes.
   sweepEveryMinutes: 120,
   inspector: (env) => ({
-    bindScope: (h, row, target) => bindPlanimaScope(h, { ...target, connectionId: row.id }),
-    bindings: (h, row) => listPlanimaBindings(h, row.id),
-    unbindScope: (h, row, scopeId) => unbindPlanimaScope(h, row.id, scopeId),
-    probe: async (h, row) =>
-      probePlanimaConnection(h, row, {
-        fetch: globalFetch,
-        ...(env.PLANIMA_API_BASE ? { apiBase: env.PLANIMA_API_BASE } : {}),
-      }),
-    activity: async (h, row) => planimaConnectionActivity(h, row.id),
-    credential: (h, row) => planimaCredentialSummary(h, row),
-    probeCandidate: async (secret) =>
-      probePlanimaSecret(secret, {
-        fetch: globalFetch,
-        ...(env.PLANIMA_API_BASE ? { apiBase: env.PLANIMA_API_BASE } : {}),
-      }),
+    ...placedProbes(env, planimaSpec(env)),
+    bindScope: (h, row, target) => bindPlanimaScope(connectionBindingDoor(h, row.id), target),
+    bindings: (h, row) => listPlanimaBindings(connectionBindingDoor(h, row.id).state),
+    unbindScope: (h, row, scopeId) => unbindPlanimaScope(connectionBindingDoor(h, row.id).state, scopeId),
+    activity: async (h, row) => planimaConnectionActivity(connectionBindingDoor(h, row.id).state),
+    credential: async (h, row) =>
+      planimaCredentialSummary((await openFirstPartyConnection(h, { tenantId: row.tenantId, vertical: row.vertical, provider: 'planima', connectionId: row.id }, { fetch: globalFetch })).secret),
   }),
-  sweep: (env) => async (h, id, o) =>
-    sweepPlanimaPlan(h, id, {
-      ...o,
-      ...(env.PLANIMA_API_BASE ? { apiBase: env.PLANIMA_API_BASE } : {}),
-    }),
+  sweep: (env) => async (h, id, o) => sweepPlanima(env, h, id, o.fetch),
 };
 
 /**

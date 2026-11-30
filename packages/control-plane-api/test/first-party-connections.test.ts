@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { ulid, type ScopeHost } from '@substrat-run/kernel';
-import { firstPartyConnectionDoor } from '../src/first-party-connections.js';
+import { firstPartyConnectionDoor, landConnectionSweep } from '../src/first-party-connections.js';
 
 /**
  * One connection's worth of a host (#3377). What a first-party connector is handed must be bound to
@@ -46,5 +46,35 @@ describe('a first-party connection door', () => {
       /binding names connection .*, but the live 'scrive' connection/,
     );
     expect(() => firstPartyConnectionDoor(h, 'not-an-id', 'scrive', { fetch: async () => { throw new Error('unused'); } })).toThrow();
+  });
+});
+
+describe('landing a connection-level sweep', () => {
+  it('lands each scope in order and writes its cursor only once all of it landed; a scope not carried lands nothing', async () => {
+    const invoked: string[] = [];
+    const written: string[] = [];
+    const conn = {
+      scope: async (scopeId: string) => ({
+        invoke: async (operation: string, input: unknown) => {
+          if (input === 'refused') throw new Error('the operation refused it');
+          invoked.push(`${scopeId} ${operation} ${String(input)}`);
+        },
+      }),
+      state: { get: async () => undefined, put: async (key: string) => void written.push(key), list: async () => [] },
+    } as never;
+    const result = await landConnectionSweep(conn, [{ scopeId: 'a', operation: 'm/land' }, { scopeId: 'b', operation: 'm/land' }], [
+      { scopeId: 'a', land: [1, 2], state: { 'cursor:a': 'x' } },
+      { scopeId: 'b', land: [1, 'refused'], state: { 'cursor:b': 'y' } },
+      { scopeId: 'c', land: [1], state: { 'cursor:c': 'z' } },
+    ]);
+    expect(invoked).toEqual(['a m/land 1', 'a m/land 2', 'b m/land 1']);
+    expect(written).toEqual(['cursor:a']);
+    expect(result).toEqual({
+      landed: ['a'],
+      failed: [
+        { scopeId: 'b', error: 'the operation refused it' },
+        { scopeId: 'c', error: expect.stringMatching(/did not carry/) },
+      ],
+    });
   });
 });

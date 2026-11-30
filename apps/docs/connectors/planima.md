@@ -25,7 +25,7 @@ facts.
 | **Status** | **Built, not yet live-verified** — poll-only, read-only, no outbound writes |
 | **Package** | `@substrat-run/connector-planima` — `0.x` |
 | **Consumes** | *nothing* — this connector answers no event |
-| **Registered with** | *nothing* — `sweepPlanimaPlan` is bound into the platform sweeper |
+| **Registered with** | *nothing* — `sweepPlanimaConnection` answers the platform's sweep of each connection |
 
 ## What it consumes
 
@@ -35,16 +35,16 @@ vertical does not *ask* for next year's maintenance plan the way it asks for a s
 changes in Planima — a surveyor walks a roof and moves an action from 2031 to 2027 — and the
 platform finds out by looking.
 
-So there is no `registerConnector` call and no dispatch handler. `sweepPlanimaPlan` is a sweeper,
-the deployment binds it into the platform sweeper beside Fortnox's, and that is the entire trigger
-surface.
+So there is no `registerConnector` call and no dispatch handler. `sweepPlanimaConnection` is the
+connector's half of a sweep: the platform calls it once per connection with every binding, it reads
+each binding's plan and answers what that scope should land, and the platform lands it. That is the
+entire trigger surface.
 
 What replaces the event is a **binding**: a one-time, explicit declaration of which scope this
 connection syncs into, made by `bindPlanimaScope`.
 
 ```ts
-await bindPlanimaScope(host, {
-  connectionId,
+await bindPlanimaScope(connectionBindingDoor(host, connectionId), {
   tenantId,
   scopeId,
   vertical: 'maintenance',

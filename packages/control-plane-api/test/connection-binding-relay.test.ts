@@ -37,6 +37,7 @@ import {
   type ScopeSyncResult,
   type VerticalConnectorDeps,
 } from '../src/index.js';
+import { connectionBindingDoor } from '../src/first-party-connections.js';
 import { heldVersion } from './held-manifest.js';
 
 /**
@@ -60,21 +61,21 @@ describe('a scope binds its own connection through the relay (#2732)', () => {
   let b: ScopeId;
 
   const binder: ConnectionBinder = {
-    list: (h, row) => listPlanimaBindings(h, row.id),
-    bind: (h, row, target) => bindPlanimaScope(h, { ...(target as Parameters<typeof bindPlanimaScope>[1]), connectionId: row.id }),
-    bindBeforeGrant: (h, row, target) => bindPlanimaScope(h, { ...(target as Parameters<typeof bindPlanimaScope>[1]), connectionId: row.id, grantPreflighted: true }),
+    list: (h, row) => listPlanimaBindings(connectionBindingDoor(h, row.id).state),
+    bind: (h, row, target) => bindPlanimaScope(connectionBindingDoor(h, row.id), target as Parameters<typeof bindPlanimaScope>[1]),
+    bindBeforeGrant: (h, row, target) => bindPlanimaScope(connectionBindingDoor(h, row.id), { ...(target as Parameters<typeof bindPlanimaScope>[1]), grantPreflighted: true }),
     options: (raw, current) => {
       const schema = connectionBindingOptions('planima');
       return schema.parse({ ...(current ? schema.strip().parse(current) : {}), ...(raw ?? {}) });
     },
-    unbind: (h, row, s) => unbindPlanimaScope(h, row.id, s),
+    unbind: (h, row, s) => unbindPlanimaScope(connectionBindingDoor(h, row.id).state, s),
   };
   const landings = (proven = true, with_: ConnectionBinder = binder): ConnectionBindingRelayOptions => ({
     proven,
     landings: { read: (slug, versionId) => host.versionConnectionLandings(slug, versionId), binders: { planima: with_ } },
   });
   /** The bindings read's options: Planima's stored bindings, as its inspector lists them. */
-  const statusOf = (proven = true) => ({ proven, bindings: (h: ScopeHost, row: Connection) => listPlanimaBindings(h, row.id) });
+  const statusOf = (proven = true) => ({ proven, bindings: (h: ScopeHost, row: Connection) => listPlanimaBindings(connectionBindingDoor(h, row.id).state) });
   const statusOfA = () => relayConnectionBindings(host, relayActor, { tenantId: t, scopeId: a }, statusOf()).then((r) => r.bindings);
 
   /** A version of the vertical declaring the landing in `mode`, holding `key`, and every scope given it. */
@@ -133,7 +134,7 @@ describe('a scope binds its own connection through the relay (#2732)', () => {
     expect(bound).toMatchObject({ connectionId: conn, scopeId: a, options: expect.objectContaining({ horizonYears: 10 }) });
     expect(await holds(a, conn)).toBe(true);
     expect(await holds(b, conn)).toBe(false);
-    expect((await listPlanimaBindings(host, conn)).map((x) => [x.scopeId, x.operation, x.permission])).toEqual([[a, 'drive/land', LAND]]);
+    expect((await listPlanimaBindings(connectionBindingDoor(host, conn).state)).map((x) => [x.scopeId, x.operation, x.permission])).toEqual([[a, 'drive/land', LAND]]);
     // Not swept yet: the status read lists it with neither time.
     expect(await statusOfA()).toEqual([expect.objectContaining({ connectionId: conn, boundAt: bound.boundAt, lastSyncedAt: null, lastError: null })]);
     const row = (await host.admin.auditLog(relayActor, { tenantId: t })).find((e) => e.action === 'bindConnectionScope');
@@ -154,7 +155,7 @@ describe('a scope binds its own connection through the relay (#2732)', () => {
     expect(await refusal(relayConnectionBind(host, relayActor, bindBody(a, ofA), landings()))).toBe(409);
     // Nothing above granted or bound anything.
     expect(await holds(a, ofA)).toBe(false);
-    expect(await listPlanimaBindings(host, ofA)).toEqual([]);
+    expect(await listPlanimaBindings(connectionBindingDoor(host, ofA).state)).toEqual([]);
   });
 
   it("takes back the key it granted when the connector's own bind refuses, as a vertical-defined connector does", async () => {
@@ -259,7 +260,7 @@ describe('a scope binds its own connection through the relay (#2732)', () => {
 
     await relayConnectionBind(host, relayActor, bindBody(a, conn, {}), landings(true, declarationOnly));
 
-    expect((await listPlanimaBindings(host, conn))[0]).toMatchObject({ horizonYears: 8 });
+    expect((await listPlanimaBindings(connectionBindingDoor(host, conn).state))[0]).toMatchObject({ horizonYears: 8 });
   });
 
   it('rebinds a Fortnox invoice landing the declaration names, keeping its kind and the scope\'s own first pass', async () => {
@@ -299,7 +300,7 @@ describe('a scope binds its own connection through the relay (#2732)', () => {
 
     const keys = async () => (await host.connectionGrantsInScope(t, a)).filter((g) => g.connectionId === conn).map((g) => g.permission);
     expect(await keys()).toEqual([INGEST]);
-    expect((await listPlanimaBindings(host, conn)).map((x) => x.permission)).toEqual([INGEST]);
+    expect((await listPlanimaBindings(connectionBindingDoor(host, conn).state)).map((x) => x.permission)).toEqual([INGEST]);
     await relayConnectionUnbind(host, relayActor, { tenantId: t, scopeId: a, connectionId: conn, unboundBy: person }, landings());
     expect(await keys()).toEqual([]);
   });
@@ -313,7 +314,7 @@ describe('a scope binds its own connection through the relay (#2732)', () => {
     await relayConnectionUnbind(host, relayActor, { tenantId: t, scopeId: a, connectionId: conn, unboundBy: person }, landings());
 
     expect(await holds(a, conn)).toBe(false);
-    expect(await listPlanimaBindings(host, conn)).toEqual([]);
+    expect(await listPlanimaBindings(connectionBindingDoor(host, conn).state)).toEqual([]);
   });
 
   it('unbinds: the binding and the key go, a second unbind is the same answer, and who asked is on the revoke', async () => {
@@ -325,7 +326,7 @@ describe('a scope binds its own connection through the relay (#2732)', () => {
     expect(await unbind()).toEqual({ connectionId: conn, scopeId: a, unbound: true });
     expect(await unbind()).toEqual({ connectionId: conn, scopeId: a, unbound: true });
     expect(await holds(a, conn)).toBe(false);
-    expect(await listPlanimaBindings(host, conn)).toEqual([]);
+    expect(await listPlanimaBindings(connectionBindingDoor(host, conn).state)).toEqual([]);
     expect(await statusOfA()).toEqual([]);
     // The connection itself stays the scope's, and binding again resumes, with a status of its own:
     // a failure before the rebind is not this binding's.
@@ -348,7 +349,7 @@ describe('a scope binds its own connection through the relay (#2732)', () => {
     const tenants = connectionId.parse(ulid());
     await host.admin.createConnection(relayActor, { id: tenants, tenantId: t, vertical: SLUG, provider: 'planima', label: 'tenant', secret: { token: 'tok' } });
     await host.admin.grantToConnection(relayActor, { connectionId: tenants, permission: LAND, node: { tenantId: t, scopeId: a }, grantedBy: relayActor });
-    await bindPlanimaScope(host, { tenantId: t, scopeId: a, vertical: SLUG, operation: 'drive/land', permission: LAND, connectionId: tenants });
+    await bindPlanimaScope(connectionBindingDoor(host, tenants), { tenantId: t, scopeId: a, vertical: SLUG, operation: 'drive/land', permission: LAND });
     await relayConnectionBind(host, relayActor, bindBody(b, await own(b)), landings());
 
     // One pass the provider fails with its own words, then one that syncs and moves the cursor.
@@ -369,7 +370,7 @@ describe('a scope binds its own connection through the relay (#2732)', () => {
       throw new Error(RAW);
     });
     await pass(async (h, id) => {
-      for (const x of await listPlanimaBindings(h, id)) {
+      for (const x of await listPlanimaBindings(connectionBindingDoor(h, id).state)) {
         await h.admin.putConnectorState(id, `planima:binding:${x.scopeId}`, { ...x, lastSync: { syncedAt: x.boundAt, contentHash: 'h', facilities: 1, actions: 1 } });
       }
       return { found: 1, failed: [] };
@@ -415,7 +416,7 @@ describe('a scope binds its own connection through the relay (#2732)', () => {
       const tenants = connectionId.parse(ulid());
       await host.admin.createConnection(relayActor, { id: tenants, tenantId: t, vertical: SLUG, provider: 'planima', label: 'tenant', secret: { token: 'tok' } });
       await host.admin.grantToConnection(relayActor, { connectionId: tenants, permission: LAND, node: { tenantId: t, scopeId: a }, grantedBy: relayActor });
-      await bindPlanimaScope(host, { tenantId: t, scopeId: a, vertical: SLUG, operation: 'drive/land', permission: LAND, connectionId: tenants });
+      await bindPlanimaScope(connectionBindingDoor(host, tenants), { tenantId: t, scopeId: a, vertical: SLUG, operation: 'drive/land', permission: LAND });
       const ofA = await own(a);
       await relayConnectionBind(host, relayActor, bindBody(a, ofA), landings());
       await relayConnectionBind(host, relayActor, bindBody(b, await own(b)), landings());
@@ -532,7 +533,7 @@ describe('a scope binds its own connection through the relay (#2732)', () => {
       const tenants = connectionId.parse(ulid());
       await host.admin.createConnection(relayActor, { id: tenants, tenantId: t, vertical: SLUG, provider: 'planima', label: 'tenant', secret: { token: 'tok' } });
       await host.admin.grantToConnection(relayActor, { connectionId: tenants, permission: LAND, node: { tenantId: t, scopeId: a }, grantedBy: relayActor });
-      await bindPlanimaScope(host, { tenantId: t, scopeId: a, vertical: SLUG, operation: 'drive/land', permission: LAND, connectionId: tenants });
+      await bindPlanimaScope(connectionBindingDoor(host, tenants), { tenantId: t, scopeId: a, vertical: SLUG, operation: 'drive/land', permission: LAND });
       expect(await refusal(relayConnectionCheckout(host, relayActor, order(a), paying()))).toBe(409);
       expect(asked).toHaveLength(1);
     });

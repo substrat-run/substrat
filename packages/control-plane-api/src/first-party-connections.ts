@@ -190,3 +190,104 @@ export function registerFirstPartyConnector(
     host.registerConnector(r.id, r.eventType, run, { ...spec.retry, ...(r.id === r.provider ? {} : { provider: spec.retry?.provider ?? r.provider }) });
   }
 }
+
+/**
+ * A connection's binding door (#3377): its state, and whether it holds a key on one of its scopes,
+ * read off the tuples the landing invoke is gated on (`connectionGrantsInScope`).
+ */
+export function connectionBindingDoor(
+  host: Pick<ScopeHost, 'admin' | 'connectionGrantsInScope'>,
+  id: string,
+): { state: ConnectionContext['state']; holds(target: { tenantId: string; scopeId: string; permission: string }): Promise<boolean> } {
+  const connectionId = connectionIdSchema.parse(id);
+  return {
+    state: connectionStateOf(host.admin, connectionId),
+    holds: async ({ tenantId, scopeId, permission }) =>
+      (await host.connectionGrantsInScope(tenantIdSchema.parse(tenantId), scopeIdSchema.parse(scopeId))).some(
+        (g) => g.connectionId === connectionId && g.permission === permission,
+      ),
+  };
+}
+
+/** One scope of a connection-level sweep's answer, in the `sweep-connection` role's shape (#3376). */
+export interface ConnectionSweepScopeAnswer {
+  scopeId: string;
+  /** Inputs for the binding's operation, landed in order. A landing must be safe to repeat. */
+  land: readonly unknown[];
+  /** Connection-state writes (`null` deletes) applied only once every one of this scope's inputs landed: its cursor. */
+  state?: Readonly<Record<string, unknown>>;
+}
+
+/**
+ * Land a connection-level sweep's answer, as the platform lands a `sweep-connection` call's (#3376):
+ * each scope's inputs in order, through its binding's operation, as the connection; then that
+ * scope's state writes, only once every one of its inputs landed. A scope that fails is recorded and
+ * stepped over, and keeps its cursor, so the next sweep reads it again. A scope the answer names and
+ * the bindings do not is refused, landing nothing.
+ */
+export async function landConnectionSweep(
+  conn: Pick<FirstPartyConnection, 'scope' | 'state'>,
+  bindings: readonly { scopeId: string; operation: string }[],
+  scopes: readonly ConnectionSweepScopeAnswer[],
+): Promise<{ landed: string[]; failed: { scopeId: string; error: string }[] }> {
+  const operations = new Map(bindings.map((b) => [b.scopeId, b.operation]));
+  const landed: string[] = [];
+  const failed: { scopeId: string; error: string }[] = [];
+  for (const answer of scopes) {
+    const operation = operations.get(answer.scopeId);
+    if (operation === undefined) {
+      failed.push({ scopeId: answer.scopeId, error: 'the connector answered for a scope this sweep did not carry; none of it was landed' });
+      continue;
+    }
+    try {
+      const scope = await conn.scope(answer.scopeId);
+      for (const input of answer.land) await scope.invoke(operation, input);
+      for (const [key, value] of Object.entries(answer.state ?? {})) await conn.state.put(key, value);
+      landed.push(answer.scopeId);
+    } catch (e) {
+      failed.push({ scopeId: answer.scopeId, error: e instanceof Error ? e.message : String(e) });
+    }
+  }
+  return { landed, failed };
+}
+
+/** A binding as a first-party connection sweep reads it: where it lands, and in which tenant and vertical. */
+export interface FirstPartySweepBinding {
+  scopeId: string;
+  operation: string;
+  tenantId: string;
+  vertical: string;
+}
+
+/**
+ * One sweep of a first-party connection, in the `sweep-connection` role's shape (#3376, #3377): read
+ * its bindings from its state, open the connection once (the bindings say where it lives, and the
+ * door refuses any connection but this one), hand the connector the connection and every binding,
+ * and land what it answers. Nothing is opened for a connection with no bindings. A connection that
+ * cannot be opened fails every binding, which the pass records per scope, as it did when each scope
+ * opened it.
+ */
+export async function sweepFirstPartyConnection<B extends FirstPartySweepBinding, A extends { scopes: readonly ConnectionSweepScopeAnswer[] }>(
+  host: ScopeHost,
+  id: string,
+  provider: string,
+  io: FirstPartyConnectionIo,
+  connector: {
+    bindings(state: ConnectionContext['state']): Promise<B[]>;
+    answer(ctx: FirstPartyConnection & { bindings: B[] }): Promise<A>;
+  },
+): Promise<{ bindings: B[]; answer: A | null; landed: string[]; failed: { scopeId: string; error: string }[] }> {
+  const door = firstPartyConnectionDoor(host, id, provider, io);
+  const bindings = await connector.bindings(door.state);
+  if (bindings.length === 0) return { bindings, answer: null, landed: [], failed: [] };
+  let conn: FirstPartyConnection;
+  try {
+    conn = await door.open(bindings[0]!);
+  } catch (e) {
+    const error = e instanceof Error ? e.message : String(e);
+    return { bindings, answer: null, landed: [], failed: bindings.map((b) => ({ scopeId: b.scopeId, error })) };
+  }
+  const answer = await connector.answer({ ...conn, bindings });
+  const { landed, failed } = await landConnectionSweep(conn, bindings, answer.scopes);
+  return { bindings, answer, landed, failed };
+}
