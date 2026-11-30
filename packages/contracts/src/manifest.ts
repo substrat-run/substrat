@@ -250,6 +250,16 @@ export const PLATFORM_SWEEPER_VAR = 'SUBSTRAT_SCOPE_SWEEPER';
 export const PLATFORM_SWEEP_HOST_KEY = 'substrat.scope-sweep-host';
 
 /**
+ * #3540: the `Symbol.for` key `mountPlatformSurface` ALSO registers the vertical's scope host under,
+ * for the vertical's own scope object: its due alarm runs the scope's work due by event through that
+ * host's door, rather than asking the deployment's scope sweeper to. A key of its own, and not
+ * {@link PLATFORM_SWEEP_HOST_KEY}, because adapter-cloudflare's scope object reads it and is in
+ * every bundle, and the control plane judges by that key's presence whether a bundle registers a
+ * host for the sweeper it would supply (#1646).
+ */
+export const SCOPE_DUE_HOST_KEY = 'substrat.scope-due-host';
+
+/**
  * K-74, A5 (#3471): the names the platform's delivery broker takes in an upload, beside the
  * sweeper's. The class is a small platform module that forwards to the broker the vertical's own
  * `defineScopeDO` registers under {@link PLATFORM_DELIVERY_BROKER_KEY}, so a scope and its broker
