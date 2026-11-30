@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { moduleId, permissionKey, scopeId, tenantId, verticalSlug } from './ids.js';
+import { peopleDeclaration } from './people.js';
 import { envVarSpec, capability, lifecycleHold, declaredEntityType, freshnessSpec, manifestDelegation, permissionDeclaration, scheduleSpec, PLATFORM_BINDING_PREFIX, type ModuleManifest } from './manifest.js';
 import { eventType } from './events.js';
 import { roleDefinition, type RoleDefinition } from './permission.js';
@@ -3131,6 +3132,13 @@ export const deployManifest = z.object({
    *  permissions live and where the permission diff reviews them. `[]` = this vertical calls
    *  no sibling. ABSENT = a version pushed before #1706: unenforced until the next push. */
   calls: z.array(verticalSlug).max(32).optional(),
+  /** Where this vertical's people come from, when it takes them from another app of the tenant
+   *  (K-63) — package.json `substrat.people`: the master it asks, which `calls` must name, and
+   *  how long it keeps an answer, never above `PEOPLE_TTL_SECONDS` (300). A push declaring more
+   *  is refused here, in the CLI before upload and at the control plane alike. A push that
+   *  declares none OMITS the field, as `connectors` does. ABSENT = not a dependent, or a
+   *  pre-K-63 CLI. */
+  people: peopleDeclaration.optional(),
   /** The vertical's DECLARED connectors (docs/architecture/vertical-connectors.md §5.1): the
    *  static half of its `defineConnectors` entry — the credential form, the connection's standing
    *  grants, the routed event types and which hooks it supplies. The platform resolves a

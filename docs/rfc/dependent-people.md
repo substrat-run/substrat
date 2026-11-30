@@ -88,8 +88,8 @@ What is built here is that projection, with the weakness stated as a number. The
 only authority; a dependent's copy is a cache with an expiry, and the bound is "within 300
 seconds, or refused", never "at once". K-63 records that projection and its bound as the decision,
 and the people do not move to the tenant directory as K-22 moved membership (§5.1). The bound is
-decided but not yet enforced: the door accepts whatever `ttlSeconds` its host wiring passes, so a
-host that sets 3600 keeps an answer for an hour until the cap is built.
+enforced (#3624): a push declaring more than 300 seconds is refused, and the door clamps its
+wiring to 300.
 
 ## 4. What is built, and what is not
 

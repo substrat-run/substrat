@@ -62,6 +62,7 @@ import {
   verticalConnectorDeclarations,
   type VerticalConnectorDeclaration,
   issuerScopes as issuerScopesSchema,
+  peopleDeclaration,
 } from '@substrat-run/contracts';
 import {
   lint,
@@ -1642,6 +1643,10 @@ export interface PushOptions {
    *  as `outbound` — `[]` when undeclared, because absence means "pushed before the
    *  declaration existed", which the platform reads as unenforced. */
   calls?: readonly unknown[];
+  /** Where the app's people come from (K-63), from package.json `substrat.people`: the master it
+   *  asks and how long it keeps an answer, at most 300 seconds. Refused before upload when it asks
+   *  for longer or names a master `calls` does not. Left out of the manifest when undeclared. */
+  people?: unknown;
   /** The issuer scopes the app's machine client should hold (#3134), from package.json
    *  `substrat.issuerScopes`: scopes of the team auth-server's own machine APIs, such as
    *  `read:users`. A request the issuer's operator bounds, so declaring one grants nothing by
@@ -2133,6 +2138,18 @@ export async function buildRelease(
         `team auth-server's machine APIs, such as "read:users":\n${issues.join('\n')}`,
     );
   }
+  const declaredPeople = opts.people === undefined ? undefined : peopleDeclaration.safeParse(opts.people);
+  if (declaredPeople && !declaredPeople.success) {
+    const issues = declaredPeople.error.issues.map((i) => `  - ${i.path.length ? `${i.path.join('.')}: ` : ''}${i.message}`);
+    throw new Error(`package.json \`substrat.people\` is not a declaration a push can carry:\n${issues.join('\n')}`);
+  }
+  // Asking the master is a peer call, which the platform refuses to a vertical `calls` does not name.
+  if (declaredPeople?.data && !(opts.calls ?? []).includes(declaredPeople.data.master)) {
+    throw new Error(
+      `package.json \`substrat.people\` takes its people from '${declaredPeople.data.master}', which \`substrat.calls\` ` +
+        `does not name: add it there, since asking the master who a sign-in is is a peer call`,
+    );
+  }
   const parseManifest = (input: unknown) => {
     try {
       return deployManifest.parse(input);
@@ -2240,6 +2257,9 @@ export async function buildRelease(
     // The issuer scopes the app's machine client should hold (#3134), absent when none is
     // declared, so an app without them pushes the manifest it did before.
     ...(declaredIssuerScopes.data.length > 0 ? { issuerScopes: declaredIssuerScopes.data } : {}),
+    // Where the app's people come from (K-63), absent when undeclared, so a vertical that owns its
+    // people pushes the manifest it did before.
+    ...(declaredPeople?.data ? { people: declaredPeople.data } : {}),
     // The declared permission surface travels with the bundle (D-39/D-41): keys+descriptions,
     // role templates, entity-grant shapes. Required — its content hash is digests.permission.
     registry,
@@ -2363,6 +2383,8 @@ export interface VerticalMeta {
   /** Declared outgoing peer calls (#1706), from package.json `substrat.calls`. Undefined
    *  travels as `[]`, for `outbound`'s reason. */
   calls: readonly unknown[] | undefined;
+  /** Where the app's people come from (K-63), from package.json `substrat.people`. */
+  people: unknown;
   /** Declared issuer scopes (#3134), from package.json `substrat.issuerScopes`. Undefined
    *  travels as no field at all: the app asks for no machine client. */
   issuerScopes: readonly unknown[] | undefined;
@@ -2379,7 +2401,7 @@ export function readVerticalMeta(dir: string): VerticalMeta {
   let pkg: {
     name?: string;
     version?: string;
-    substrat?: { slug?: string; name?: string; tenant?: string; envSpec?: unknown[]; ownerGrants?: unknown[]; entitlements?: unknown[]; provides?: unknown[]; requires?: unknown[]; provisions?: unknown[]; sendsEmail?: boolean; lifecycle?: unknown; usesModels?: boolean; surfaces?: unknown[]; outbound?: unknown[]; calls?: unknown[]; issuerScopes?: unknown[] };
+    substrat?: { slug?: string; name?: string; tenant?: string; envSpec?: unknown[]; ownerGrants?: unknown[]; entitlements?: unknown[]; provides?: unknown[]; requires?: unknown[]; provisions?: unknown[]; sendsEmail?: boolean; lifecycle?: unknown; usesModels?: boolean; surfaces?: unknown[]; outbound?: unknown[]; calls?: unknown[]; people?: unknown; issuerScopes?: unknown[] };
   } = {};
   try {
     pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as typeof pkg;
@@ -2408,6 +2430,7 @@ export function readVerticalMeta(dir: string): VerticalMeta {
     surfaces: s?.surfaces,
     outbound: s?.outbound,
     calls: s?.calls,
+    people: s?.people,
     issuerScopes: s?.issuerScopes,
   };
 }

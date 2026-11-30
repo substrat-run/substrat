@@ -733,6 +733,7 @@ async function cmdPush(): Promise<void> {
     surfaces: meta.surfaces,
     outbound: meta.outbound,
     calls: meta.calls,
+    people: meta.people,
     issuerScopes: meta.issuerScopes,
     controlPlaneUrl, authHeader: header,
   });
@@ -1427,6 +1428,7 @@ async function cmdPreview(): Promise<void> {
       surfaces: meta.surfaces,
       outbound: meta.outbound,
       calls: meta.calls,
+      people: meta.people,
       issuerScopes: meta.issuerScopes,
       controlPlaneUrl, authHeader: header,
     });

@@ -360,7 +360,11 @@ export interface DoorPeople {
   resolveOperation: string;
   /** The master's role keys mapped onto this vertical's own. A key it does not name maps to nothing. */
   roles(masterRoles: readonly string[]): readonly string[];
-  /** How long an answer is kept, the bound on how late a block lands. Defaults to the door's 300 s. */
+  /**
+   * How long an answer is kept, the bound on how late a block lands. Defaults to the door's 300 s
+   * and is clamped to it (K-63): shorter is allowed, longer is not. Keep it equal to the
+   * `substrat.people.ttlSeconds` the push declares, which is refused above 300.
+   */
   ttlSeconds?: number;
   /**
    * This vertical's declared `delegations`, every registered module's: `MODULES.flatMap((m) =>

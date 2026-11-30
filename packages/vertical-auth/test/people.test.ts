@@ -92,6 +92,21 @@ describe('admitPerson', () => {
     expect(w.state.seats).toHaveLength(1);
   });
 
+  // K-63: a dependency may shorten the kept time and never lengthen it, whatever its wiring asks.
+  it.each<[string, number, number]>([
+    ['600 s is kept 300', 600, PEOPLE_TTL_SECONDS],
+    ['60 s is kept 60', 60, 60],
+  ])('a wiring asking %s', async (_name, asked, kept) => {
+    const deps = { ...w.deps, ttlSeconds: asked };
+    await admitPerson(deps, SCOPE, login('bjorn'));
+    w.later(kept - 1);
+    await admitPerson(deps, SCOPE, login('bjorn'));
+    expect(w.state.asked).toBe(1);
+    w.later(1);
+    await admitPerson(deps, SCOPE, login('bjorn'));
+    expect(w.state.asked).toBe(2);
+  });
+
   it.each<[string, PersonResolveOutput, 'blocked' | null, { add: string[]; remove: string[] }]>([
     ['blocked', { person: { id: BJORN, status: 'blocked', roles: ['member'] } }, 'blocked', { add: [], remove: ['writer'] }],
     ['a changed role', { person: { id: BJORN, status: 'active', roles: ['guest'] } }, null, { add: ['reader'], remove: ['writer'] }],
