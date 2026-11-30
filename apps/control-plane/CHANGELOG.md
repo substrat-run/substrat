@@ -1,5 +1,31 @@
 # @substrat-run/control-plane
 
+## 0.19.23
+
+### Patch Changes
+
+- dd87b4b: An install of a listed app moves from an earlier major to the newest one when its tenant chooses to (K-65, #3539 part 3): `POST /tenants/:tenantId/scopes/:scopeId/adopt-major` with the major chosen, open to staff and the installing tenant's credential. Before anything moves it refuses a major that is not the newest served (`major_not_newest`), a newer major whose stored migrations do not continue from those the scope applied (`major_migrations_diverge`), the apps in the tenant it would break, and a scope over the copy size. It then binds the tenant's stores on the newer script, copies the data a page at a time, takes a snapshot on the earlier script once the copy has landed, and flips the route and the version in one write; a promote, a bind or an erasure since refuses that write (`major_move_stale`) and the earlier script keeps serving the scope intact. A bind naming another major than the scope's script runs is refused (`cross_major_bind`). `GET /tenants/:tenantId/scopes/:scopeId/release-notice` tells an install what it runs, an update applied within its major with K-33's badge (`code-only` or `schema-change`), and a newer major with the date its own major ends.
+  Kernel: `scriptMajorOf`, `majorMigrationsRefusal`, `crossMajorBindRefusal`, `installReleaseNoticeOf`, `MAJOR_MIGRATIONS_DIVERGE_REASON`, `CROSS_MAJOR_BIND_REASON`.
+- 2ede5c9: A named environment can serve from a script of its own (D-83, #3530 step 4), so it can run another version than production without its data being copied on every push. `substrat environment serve <name> --version <id>` (`POST /verticals/:slug/environments/:name/serve`) uploads the version onto the environment's own script and moves its preview's data there once; every later serve, `preview create --tag <name>` included, replaces that script in place and moves only the version. `substrat environment rm <name> --delete-data` deletes an environment with its data. Production's script, installs and channel do not change, and a command that names no environment still means production.
+- 96c9732: A hosted Auth Server asks for its mail by writing (#3374, decision (e)): password resets, verification mail, invitations and sign-in codes are intents in the issuer's own journal, which the platform's drain sends and clears once each settles. Platform sign-in's self-heal no longer presents the shared credential: the control plane accepts the caller the dispatch proves instead.
+- 964d387: Microsoft 365's SharePoint site is optional (a connection that only sends mail names none), and a sharing link pasted as the site (`/:f:/s/Team/…`) is refused on save and on Test connection, naming the site address to give instead; `/s/<name>` is read as `/sites/<name>`. In the dashboard, a provider with no activity view no longer empties the connection's drawer, and Rotate starts from the identifiers the connection holds, so one field can be changed without disconnecting.
+- 47c57ef: A synchronous read a vertical makes on its worker's own request path needs no platform credential (K-58 step 6, #3374 decision (d)(2)). The control plane accepts the caller the dispatch proves instead on the connection bindings, the poll-now, the checkout, the connect-link list and reading the mail-in address. A call it cannot prove, such as one from inside a Durable Object, still presents the credential, and every write still does. `listBindings`, `syncConnections`, `requestCheckout`, `listConnectLinks` and `mailInAddress({ action: 'get' })` take `platformSecret` as optional and send it only when given one.
+- 70ec2b4: A schedule may declare `due: 'event'` (#3540, K-69): the operation that creates its work writes when it is due with `ctx.scheduleDue`, every run clears that date and writes the next, and the scope's alarm runs it through the sweeper's new `runScopeDue`. Until it has run once under that form, and wherever the switch is off, its `cadence` decides as before. Behind the same switch as purges due by event (`SUBSTRAT_PURGE_DUE=event`, `purgeDue: 'event'`), off by default.
+- Updated dependencies [dd87b4b]
+- Updated dependencies [c35d74d]
+- Updated dependencies [2ede5c9]
+- Updated dependencies [47c57ef]
+- Updated dependencies [70ec2b4]
+- Updated dependencies [160b373]
+- Updated dependencies [8cfaf7c]
+- Updated dependencies [f1c0632]
+- Updated dependencies [05279ae]
+  - @substrat-run/kernel@0.221.0
+  - @substrat-run/control-plane-api@0.221.0
+  - @substrat-run/contracts@0.218.0
+  - @substrat-run/adapter-cloudflare@0.221.0
+  - @substrat-run/vertical-host@0.221.0
+
 ## 0.19.22
 
 ### Patch Changes

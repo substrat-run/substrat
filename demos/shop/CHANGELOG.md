@@ -1,5 +1,23 @@
 # @substrat-run/demo-shop
 
+## 0.2.133
+
+### Patch Changes
+
+- Updated dependencies [dd87b4b]
+- Updated dependencies [c35d74d]
+- Updated dependencies [2ede5c9]
+- Updated dependencies [47c57ef]
+- Updated dependencies [70ec2b4]
+- Updated dependencies [160b373]
+- Updated dependencies [8cfaf7c]
+- Updated dependencies [f1c0632]
+- Updated dependencies [05279ae]
+  - @substrat-run/kernel@0.221.0
+  - @substrat-run/contracts@0.218.0
+  - @substrat-run/adapter-sqlite@0.221.0
+  - @substrat-run/vertical-host@0.221.0
+
 ## 0.2.132
 
 ### Patch Changes

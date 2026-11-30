@@ -1,5 +1,30 @@
 # @substrat-run/control-plane-api
 
+## 0.221.0
+
+### Minor Changes
+
+- dd87b4b: An install of a listed app moves from an earlier major to the newest one when its tenant chooses to (K-65, #3539 part 3): `POST /tenants/:tenantId/scopes/:scopeId/adopt-major` with the major chosen, open to staff and the installing tenant's credential. Before anything moves it refuses a major that is not the newest served (`major_not_newest`), a newer major whose stored migrations do not continue from those the scope applied (`major_migrations_diverge`), the apps in the tenant it would break, and a scope over the copy size. It then binds the tenant's stores on the newer script, copies the data a page at a time, takes a snapshot on the earlier script once the copy has landed, and flips the route and the version in one write; a promote, a bind or an erasure since refuses that write (`major_move_stale`) and the earlier script keeps serving the scope intact. A bind naming another major than the scope's script runs is refused (`cross_major_bind`). `GET /tenants/:tenantId/scopes/:scopeId/release-notice` tells an install what it runs, an update applied within its major with K-33's badge (`code-only` or `schema-change`), and a newer major with the date its own major ends.
+  Kernel: `scriptMajorOf`, `majorMigrationsRefusal`, `crossMajorBindRefusal`, `installReleaseNoticeOf`, `MAJOR_MIGRATIONS_DIVERGE_REASON`, `CROSS_MAJOR_BIND_REASON`.
+- c35d74d: Child scopes on the pure host (#2995, K-64): a `provision-child` intent writes a scope's parent link, `getChildScope` lets a parent's host code call a child as a person, archiving or reaping a parent takes its children with it, and the Durable Object host refuses a parent link until it keeps one.
+- 2ede5c9: A named environment can serve from a script of its own (D-83, #3530 step 4), so it can run another version than production without its data being copied on every push. `substrat environment serve <name> --version <id>` (`POST /verticals/:slug/environments/:name/serve`) uploads the version onto the environment's own script and moves its preview's data there once; every later serve, `preview create --tag <name>` included, replaces that script in place and moves only the version. `substrat environment rm <name> --delete-data` deletes an environment with its data. Production's script, installs and channel do not change, and a command that names no environment still means production.
+- 70ec2b4: A schedule may declare `due: 'event'` (#3540, K-69): the operation that creates its work writes when it is due with `ctx.scheduleDue`, every run clears that date and writes the next, and the scope's alarm runs it through the sweeper's new `runScopeDue`. Until it has run once under that form, and wherever the switch is off, its `cadence` decides as before. Behind the same switch as purges due by event (`SUBSTRAT_PURGE_DUE=event`, `purgeDue: 'event'`), off by default.
+- 160b373: Scope types on the Durable Object (#2993): one `ScopeDO` class fixes a scope's type in its own storage at provision and runs on each scope only its type's modules. The hosted host records the type in the directory, `provisionScopeLocal` and `/internal/provision` take a `scopeType` (answered back once fixed), and a copy or a sibling takes its source's type. A scope's record carries `scopeType` when it is not `home`. On both hosts, a role that a vertical declares on other scope types only is refused at the scope-role doors.
+- 8cfaf7c: Scope types at push and promote (#2993 part 4). The permission registry a push carries now includes the vertical's declared scope types (`registry.scopeTypes`, left out when it declares none, so no existing permission digest moves). `substrat push` and the control plane refuse types that do not hold together, a type naming a scope store `runtimeNeeds.scopeStores` does not declare, and a declared scope store no type names. A module-less coordinator judges a provision of a vertical's typed scope by the types its deployed version declares, and records the type. A promote, or an in-place serve, of a version that leaves out a type some scope of the vertical holds is refused, whatever is acknowledged. The permission diff lists each scope type that changed, and `substrat promote` names the scope types each migration runs on.
+
+### Patch Changes
+
+- Updated dependencies [dd87b4b]
+- Updated dependencies [c35d74d]
+- Updated dependencies [2ede5c9]
+- Updated dependencies [70ec2b4]
+- Updated dependencies [160b373]
+- Updated dependencies [8cfaf7c]
+- Updated dependencies [f1c0632]
+- Updated dependencies [05279ae]
+  - @substrat-run/kernel@0.221.0
+  - @substrat-run/contracts@0.218.0
+
 ## 0.220.0
 
 ### Minor Changes

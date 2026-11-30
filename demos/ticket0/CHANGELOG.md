@@ -1,5 +1,28 @@
 # @substrat-run/demo-ticket0
 
+## 1.1.0
+
+### Minor Changes
+
+- 756ab2b: The desk's own seven schedules are due by an event (#3540): every operation that writes makes each schedule due for the work the desk then holds, and each run makes itself due for what it left, so a desk with nothing to wake, assign, tag, escalate, announce or close sets no alarm. Work a run could not act on waits one cadence, as before. Every cadence stays, and still runs the schedules where the platform does not run due work from the scope's alarm.
+
+### Patch Changes
+
+- Updated dependencies [dd87b4b]
+- Updated dependencies [c35d74d]
+- Updated dependencies [2ede5c9]
+- Updated dependencies [47c57ef]
+- Updated dependencies [70ec2b4]
+- Updated dependencies [160b373]
+- Updated dependencies [8cfaf7c]
+- Updated dependencies [f1c0632]
+- Updated dependencies [05279ae]
+  - @substrat-run/kernel@0.221.0
+  - @substrat-run/contracts@0.218.0
+  - @substrat-run/adapter-sqlite@0.221.0
+  - @substrat-run/adapter-cloudflare@0.221.0
+  - @substrat-run/vertical-host@0.221.0
+
 ## 1.0.0
 
 ### Major Changes
