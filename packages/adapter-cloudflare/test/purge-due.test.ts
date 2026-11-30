@@ -11,14 +11,15 @@ import { env, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test'
 import { beforeAll, describe, expect, it } from 'vitest';
 import { moduleId, permissionKey, principalId, scopeId, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
-import { purgeDueByEventContractSuite, TBOX_PURGE_DAYS, TRASH_MODULE_ID } from '@substrat-run/contract-tests';
+import { DUE_MODULE_ID, purgeDueByEventContractSuite, scheduleDueByEventContractSuite, TBOX_PURGE_DAYS, TRASH_MODULE_ID } from '@substrat-run/contract-tests';
 import { PURGE_ALARM_KEY, type PurgeAlarmState } from '../src/scope-do.js';
 import { SCOPE_SWEEPER_NAME, type ScopeSweeperDo } from '../src/scope-sweeper-do.js';
 import { purgeDueHost } from './worker.js';
 import { warmDurableObject } from './do-warmup.js';
 
 const MODULE = moduleId.parse(TRASH_MODULE_ID);
-const KEYS = ['box:read', 'box:write', 'box:archive', 'box:trash', 'box:delete'].map((k) => permissionKey.parse(k));
+const DUE_MODULE = moduleId.parse(DUE_MODULE_ID);
+const KEYS = ['box:read', 'box:write', 'box:archive', 'box:trash', 'box:delete', 'due:write', 'due:read'].map((k) => permissionKey.parse(k));
 const DAY = 86_400_000;
 const host = purgeDueHost(env.PURGE_DUE_SCOPE);
 const sweeper = () => env.PURGE_DUE_SWEEPER.get(env.PURGE_DUE_SWEEPER.idFromName(SCOPE_SWEEPER_NAME)) as unknown as ScopeSweeperDo;
@@ -138,5 +139,103 @@ describe('who a scope’s purge alarm asks, and what a no means (#3540)', () => 
     const report = await host.runDueSchedules(MODULE, tenant, w.scope);
     expect(report.fired).toBe(1);
     expect(await w.exists(id)).toBe(false);
+  });
+});
+
+/**
+ * #3540, step 2: a schedule declared `due: 'event'`, on the same scopes and sweeper. The pass says it
+ * takes `runScopeDue` (`alarmRunsDue`), which the scope remembers; from then on the alarm covers the
+ * schedule. `holdDue` keeps that, where `holdAlarm` above writes the purge-only state.
+ */
+const holdDue = (t: TenantId, s: ScopeId) =>
+  runInDurableObject(scopeDo(s), async (_i, state) => {
+    await state.storage.deleteAlarm();
+    const held = await state.storage.get<PurgeAlarmState>(PURGE_ALARM_KEY);
+    await state.storage.put(PURGE_ALARM_KEY, {
+      tenantId: t,
+      scopeId: s,
+      notBefore: Date.now() + 365 * DAY,
+      ...(held?.schedules ? { schedules: true as const } : {}),
+    } satisfies PurgeAlarmState);
+  });
+const fireDue = async (s: ScopeId): Promise<boolean> => {
+  await runInDurableObject(scopeDo(s), async (_i, state) => {
+    const held = await state.storage.get<PurgeAlarmState>(PURGE_ALARM_KEY);
+    if (held?.notBefore !== undefined) {
+      await state.storage.put(PURGE_ALARM_KEY, { tenantId: held.tenantId, scopeId: held.scopeId, ...(held.schedules ? { schedules: true as const } : {}) });
+    }
+  });
+  return runDurableObjectAlarm(scopeDo(s));
+};
+const duePass = (t: TenantId, s: ScopeId) => host.runDueSchedules(DUE_MODULE, t, s, { alarmRunsPurges: true, alarmRunsDue: true });
+
+scheduleDueByEventContractSuite('adapter-cloudflare', async () => ({
+  host,
+  freshScope: () => freshScope(),
+  raw,
+  alarmAt: (_t, s) => alarmAt(s),
+  fireAlarm: async (_t, s) => {
+    await fireDue(s);
+  },
+  // As the sweeper's own pass calls it: it can take the alarm's `runScopeDue`.
+  pass: duePass,
+  forgetAlarm: (t, s) => holdDue(t, s),
+  passRunsDue: false,
+  cleanup: async () => {},
+}));
+
+describe('who a due-by-event schedule’s alarm asks, and an older sweeper (#3540)', () => {
+  const overdue = async (rostered = true) => {
+    const { scope } = await freshScope(rostered);
+    const stub = await host.getScope(owner, tenant, scope);
+    const id = ulid();
+    const past = new Date(Date.now() - 1_000).toISOString();
+    await raw(tenant, scope, 'INSERT INTO due_reminders (id, at) VALUES (?, ?)', [id, past]);
+    const fires = async () => ((await stub.invoke('due/fires', { id })) as { fires: number }).fires;
+    return { scope, fires };
+  };
+
+  it('a pass from a sweeper that cannot take `runScopeDue` runs the schedule on its cadence, and the scope arms nothing for it', async () => {
+    const w = await overdue();
+    // The pass of a sweeper carrying #3580 alone: it says it takes purges, not due schedules.
+    const report = await host.runDueSchedules(DUE_MODULE, tenant, w.scope, { alarmRunsPurges: true });
+    expect(report.fired).toBe(1);
+    expect(await w.fires()).toBe(1);
+    // On the form now, but no pass has said the sweeper takes the call: nothing is armed for it.
+    await raw(tenant, w.scope, `UPDATE _substrat_schedule_state SET due_at = ? WHERE kind = 'schedule' AND schedule_op = 'due/fire'`, [
+      new Date(Date.now() + DAY).toISOString(),
+    ]);
+    await w.fires();
+    expect(await alarmAt(w.scope)).toBeNull();
+  });
+
+  it('the sweeper’s own pass leaves a due schedule to the alarm, which runs it through `runScopeDue`', async () => {
+    const w = await overdue();
+    expect((await duePass(tenant, w.scope)).fired).toBe(1); // the first run, on the cadence
+    await raw(tenant, w.scope, 'INSERT INTO due_reminders (id, at) VALUES (?, ?)', [ulid(), new Date(Date.now() - 1_000).toISOString()]);
+    await raw(tenant, w.scope, `UPDATE _substrat_schedule_state SET due_at = ? WHERE kind = 'schedule' AND schedule_op = 'due/fire'`, [
+      new Date(Date.now() - 1_000).toISOString(),
+    ]);
+    await holdDue(tenant, w.scope);
+    const outcome = await sweeper().sweepNow();
+    expect('error' in outcome).toBe(false);
+    const [left] = await runInDurableObject(scopeDo(w.scope), (_i, state) =>
+      state.storage.sql.exec('SELECT COUNT(*) AS n FROM due_reminders WHERE fired_at IS NULL').toArray(),
+    );
+    expect(left).toEqual({ n: 1 });
+    expect(await fireDue(w.scope)).toBe(true);
+    const [after] = await runInDurableObject(scopeDo(w.scope), (_i, state) =>
+      state.storage.sql.exec('SELECT COUNT(*) AS n FROM due_reminders WHERE fired_at IS NULL').toArray(),
+    );
+    expect(after).toEqual({ n: 0 });
+  });
+
+  it('a copy arms nothing for a due schedule either', async () => {
+    const w = await overdue();
+    // On the form, and the sweeper takes the call: a primary scope would arm for the reminder below.
+    await duePass(tenant, w.scope);
+    await (scopeDo(w.scope) as unknown as { markCopy(): Promise<boolean> }).markCopy();
+    await (await host.getScope(owner, tenant, w.scope)).invoke('due/add', { id: ulid(), at: new Date(Date.now() + DAY).toISOString() });
+    expect(await alarmAt(w.scope)).toBeNull();
   });
 });

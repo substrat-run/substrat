@@ -194,6 +194,12 @@ export interface ScopeSweeperDo {
    * event. Only a scope on the roster, under the same lifecycle gate a pass asks first.
    */
   runScopePurges(tenantId: TenantId, scopeId: ScopeId): Promise<ScopePurgeAnswer>;
+  /**
+   * #3540: run ONE scope's work due by event now, for its own alarm: its purge schedules, as
+   * `runScopePurges`, and its `due: 'event'` schedules whose date has come. A scope asks this only
+   * once a pass of this sweeper said it can (`ScheduleTick.alarmRunsDue`).
+   */
+  runScopeDue(tenantId: TenantId, scopeId: ScopeId): Promise<ScopePurgeAnswer>;
 }
 
 /**
@@ -299,6 +305,19 @@ export function defineScopeSweeperDO<Env>(
      * (`alarmRunsPurges`), so the two never run one purge, and the scope re-checks every cutoff.
      */
     async runScopePurges(tenantId: TenantId, scopeId: ScopeId): Promise<ScopePurgeAnswer> {
+      return this.#runScopeAlarm(tenantId, scopeId, false);
+    }
+
+    /**
+     * #3540: `runScopePurges`, and the scope's `due: 'event'` schedules beside its purges, told it is
+     * that alarm (`dueAlarm`), so each runs only when the date its work wrote has come. Same roster,
+     * same lifecycle gate, same door.
+     */
+    async runScopeDue(tenantId: TenantId, scopeId: ScopeId): Promise<ScopePurgeAnswer> {
+      return this.#runScopeAlarm(tenantId, scopeId, true);
+    }
+
+    async #runScopeAlarm(tenantId: TenantId, scopeId: ScopeId, schedules: boolean): Promise<ScopePurgeAnswer> {
       const t = parseId<TenantId>(tenantId, 'tenantId');
       const s = parseId<ScopeId>(scopeId, 'scopeId');
       if ((await this.ctx.storage.get<string>(`${ROSTER_PREFIX}${s}`)) !== t) {
@@ -312,9 +331,13 @@ export function defineScopeSweeperDO<Env>(
       let needsPlatformDrain = false;
       const passAt = new Date().toISOString();
       const passRuns: SweepRunsPayload['entries'] = [];
-      for (const reg of host.registeredSchedules().filter((r) => r.schedules.some((x) => x.purge))) {
+      const alarmed = (x: { purge?: unknown; due?: string }) => Boolean(x.purge) || (schedules && x.due === 'event');
+      for (const reg of host.registeredSchedules().filter((r) => r.schedules.some(alarmed))) {
         try {
-          const r = await host.runDueSchedules(reg.moduleId, t, s, { purgeAlarm: true, earlierPurgeRequests: purgeRequests });
+          const r = await host.runDueSchedules(reg.moduleId, t, s, {
+            ...(schedules ? { dueAlarm: true as const } : { purgeAlarm: true as const }),
+            earlierPurgeRequests: purgeRequests,
+          });
           answer.ran += r.fired;
           answer.failed += r.failed;
           answer.skipped += r.skipped;
@@ -476,6 +499,9 @@ export function defineScopeSweeperDO<Env>(
               const r = await host.runDueSchedules(reg.moduleId, tenantId, scopeId, {
                 earlierPurgeRequests: purgeRequests,
                 alarmRunsPurges: true,
+                // #3540: and `runScopeDue`, so a `due: 'event'` schedule that has run under that form
+                // is left to the scope's alarm too, which this pass only arms.
+                alarmRunsDue: true,
               });
               if (r.fired > 0 || r.failed > 0) touched = true;
               report.schedules.fired += r.fired;

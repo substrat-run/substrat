@@ -101,6 +101,8 @@ export { stateMod } from './entity-state-module.js';
 export { trashMod, TRASH_MODULE_ID, TBOX_PURGE_DAYS } from './entity-trash-module.js';
 export { entityTrashContractSuite } from './entity-trash-suite.js';
 export { purgeDueByEventContractSuite, type PurgeDueFixture } from './purge-due-suite.js';
+export { scheduleDueByEventContractSuite, type ScheduleDueFixture } from './schedule-due-suite.js';
+export { dueMod, DUE_MODULE_ID, DUE_SCHEDULE, DUE_CADENCE_MINUTES } from './schedule-due-module.js';
 export { derivedMod, DERIVED_MODULE_ID } from './derived-module.js';
 export { derivedHandlersContractSuite } from './derived-suite.js';
 export { updatedStampsContractSuite } from './stamps-suite.js';

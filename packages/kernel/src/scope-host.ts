@@ -900,6 +900,26 @@ export interface OperationContext {
    * `onEmitted`). Names only: a note whose type or states are not shaped like names is dropped.
    */
   noteTransition(transition: NotedTransition): void;
+  /**
+   * #3540 (K-69): the schedule `operation`, declared `due: 'event'`, is due no later than `at`.
+   * The operation that creates the work a schedule acts on calls this in the same transaction, so
+   * the date rolls back with the work; and the schedule's own operation calls it for the earliest
+   * work its run left, since every run clears the date first.
+   *
+   * ```ts
+   * ctx.scheduleDue?.('absence/expire-stale', `${dayAfter(startDate)}T00:00:00.000Z`);
+   * ```
+   *
+   * It only ever moves a date earlier, and it does nothing until the schedule has run once under
+   * this form: its cadence decides until then, and that first run writes what it found. Making a
+   * schedule due grants nothing: it runs as its own module's system principal, with its declared
+   * input, and `ctx.check` is still its only gate. Refused for an operation that is not a
+   * due-by-event schedule a registered module declares (`schedule-due.ts`).
+   *
+   * Optional, so an engine can call it on a host older than it: absent there, the schedule runs on
+   * its cadence, which is what it did before. Call it as `ctx.scheduleDue?.(…)`.
+   */
+  scheduleDue?(operation: string, at: Instant): void;
 }
 
 export type OperationHandler<I = unknown, O = unknown> = (
@@ -1587,6 +1607,21 @@ export interface ScheduleTick {
    * is what keeps an older coordinator from leaving them to an alarm nothing would answer.
    */
   alarmRunsPurges?: true;
+  /**
+   * #3540: the call comes from the scope's OWN alarm, which found work due by event: its purges
+   * (as `purgeAlarm`) and its `due: 'event'` schedules whose date has come (`readScheduleDue`). A
+   * cadence schedule is left to the pass. A host older than the field reads it as an ordinary pass,
+   * which is why a coordinator sends it only through `runScopeDue`, which an older scope never asks.
+   */
+  dueAlarm?: true;
+  /**
+   * #3540: the caller can take a scope alarm's `runScopeDue` call, so a `due: 'event'` schedule
+   * that has run under that form may be left to the scope's alarm: the scope arms it and the pass
+   * runs nothing. Absent, the pass runs it on its cadence, as it always did, which is what keeps an
+   * older coordinator from leaving it to an alarm nothing would answer. Separate from
+   * `alarmRunsPurges`, which a coordinator that cannot take that call already sends.
+   */
+  alarmRunsDue?: true;
 }
 
 /**

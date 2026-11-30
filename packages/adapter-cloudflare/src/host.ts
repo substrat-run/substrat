@@ -1,6 +1,6 @@
 import type { AccessLogMethod, EntityGrantShape } from '@substrat-run/contracts';
 import { restoreChunksOf } from './directory-restore-chunks.js';
-import type { LoadProjection, LoadRoleRepair, PurgeSweepMode, RoleJudge, TenantVerdict } from './scope-do.js';
+import type { DueScheduleGate, LoadProjection, LoadRoleRepair, PurgeSweepMode, RoleJudge, TenantVerdict } from './scope-do.js';
 import { env as ambientEnv } from 'cloudflare:workers';
 import { isRewindRefusal, REWIND_REFUSED } from './rewind-refusal.js';
 import { isSystemDoorMoved, SYSTEM_DOOR_MOVED, SYSTEM_DOOR_REGATES, type SystemDoorMoved } from './system-door.js';
@@ -1917,6 +1917,8 @@ interface ScopeStubRpc {
   writeSystemGrantAndAuditIntent(moduleId: string, relation: string, object: string, expiresAt: string | null): Promise<boolean>;
   /** The last time a schedule's operation ran on this scope (#383), or null if never. */
   scheduleLastRun(operation: string): Promise<string | null>;
+  /** #3540: one `due: 'event'` schedule's state, and whether its alarm runs it (`DueScheduleGate`). */
+  dueScheduleGate(operation: string, tenantId: TenantId, scopeId: ScopeId, mode?: PurgeSweepMode): Promise<DueScheduleGate>;
   /**
    * #119: one pass of a purge schedule — the DO picks what is due by its own clock and the declared
    * horizon, and purges it as the module's system principal. See the DO.
@@ -7467,14 +7469,34 @@ export class CloudflareScopeHost implements ScopeHost {
     let purgeRequests = 0;
     // #3540: what this call is — the scope's own alarm, which runs only the purges it found due, or a
     // pass, which tells the scope whether its sweeper can take that alarm's call (`purgeMode`).
-    const purgeMode: PurgeSweepMode | undefined = tick?.purgeAlarm ? 'alarm' : tick?.alarmRunsPurges ? 'deferrable' : undefined;
+    // `dueAlarm` is the same alarm, through `runScopeDue`, which also asks for its due schedules.
+    const alarm = tick?.purgeAlarm === true || tick?.dueAlarm === true;
+    const purgeMode: PurgeSweepMode | undefined = alarm ? 'alarm' : tick?.alarmRunsPurges ? 'deferrable' : undefined;
     for (const schedule of schedules) {
       if (tick?.purgeAlarm && !schedule.purge) continue;
-      const last = await stub.scheduleLastRun(schedule.operation);
+      // #3540: a `due: 'event'` schedule is the scope's to place — its alarm runs it once it has run
+      // under that form — wherever the caller can take that alarm's call; its cadence decides otherwise.
+      const byEvent = !schedule.purge && schedule.due === 'event';
+      if (tick?.dueAlarm && !schedule.purge && !byEvent) continue;
+      let byDate: number | undefined;
+      let last: string | null;
+      if (byEvent && (tick?.dueAlarm || tick?.alarmRunsDue)) {
+        const gate = await stub.dueScheduleGate(schedule.operation, tenantId, scopeId, tick.dueAlarm ? 'alarm' : 'deferrable');
+        if (gate.byAlarm || (tick.dueAlarm && (gate.dueAt === null || now < gate.dueAt))) {
+          // Its alarm runs it, or it is not due by its date: nothing ran, no line, no cadence row.
+          report.skipped += 1;
+          report.runs!.push({ operation: schedule.operation, outcome: 'skipped' });
+          continue;
+        }
+        if (tick.dueAlarm) byDate = gate.dueAt!;
+        last = gate.lastRunAt;
+      } else {
+        last = await stub.scheduleLastRun(schedule.operation);
+      }
       const lastRun = last ? Date.parse(last) : null;
-      const dueAt = lastRun === null ? -Infinity : lastRun + schedule.cadence.everyMinutes * 60_000;
+      const dueAt = byDate ?? (lastRun === null ? -Infinity : lastRun + schedule.cadence.everyMinutes * 60_000);
       // #3540: the scope's alarm found the purge due by its rows, so the cadence does not gate it.
-      if (now < dueAt && !tick?.purgeAlarm) {
+      if (now < dueAt && !(alarm && schedule.purge)) {
         report.skipped += 1;
         report.runs!.push({ operation: schedule.operation, outcome: 'skipped' });
         continue;
@@ -7565,8 +7587,8 @@ export class CloudflareScopeHost implements ScopeHost {
         startedAt,
         outcome: status,
         ...failure,
-        dueAt: lastRun === null ? null : new Date(dueAt).toISOString(),
-        latenessMs: lastRun === null ? null : now - dueAt,
+        dueAt: byDate === undefined && lastRun === null ? null : new Date(dueAt).toISOString(),
+        latenessMs: byDate === undefined && lastRun === null ? null : now - dueAt,
         ...(emitted ? { emitted } : {}),
       });
       report.runs!.push({ operation: schedule.operation, outcome: status === 'ok' ? 'ok' : 'failed' });

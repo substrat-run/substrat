@@ -170,6 +170,18 @@ export const scheduleSpec = z.object({
   // `trashed: 'purges'` for that entity; the host refuses to register anything else. Optional +
   // additive (D-28).
   purge: z.object({ entityType: z.string().min(1) }).optional(),
+  // WHICH KIND of schedule this is (#3540, K-69): `cadence` (the default, and every schedule
+  // declared before the field) is due again every `everyMinutes`, a stated cost for work whose
+  // only trigger is time. `event` is due when the work it acts on says so: the operation that
+  // creates that work writes when it is due, in its own transaction (`ctx.scheduleDue`), and
+  // every run of this schedule's operation clears the date and writes the next one for the work
+  // it leaves. Where the scope's alarm runs due work, that alarm runs it, and a scope with
+  // nothing due holds none. `cadence` stays required beside it, and is what an `event` schedule
+  // runs on wherever the alarm does not run it (a host without the switch, an older host, a
+  // scope whose schedule has not run once under this form), and how long a failed run waits.
+  // Optional + additive (D-28). A purge schedule's due date is its trashed rows (#3580), so it
+  // ignores this field.
+  due: z.enum(['cadence', 'event']).optional(),
 });
 export type ScheduleSpec = z.infer<typeof scheduleSpec>;
 

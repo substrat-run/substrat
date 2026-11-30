@@ -23,6 +23,7 @@ import {
   contractTestModules,
   contractTestBareOps,
   trashMod,
+  dueMod,
   orderedSenderMod,
   crmExportMod,
   freshnessMod,
@@ -431,7 +432,8 @@ interface PurgeDueEnv {
   PURGE_DUE_SCOPE: DurableObjectNamespace;
   PURGE_DUE_SWEEPER: DurableObjectNamespace;
 }
-const PurgeDueBase = defineScopeDO(contractTestModules, contractTestBareOps);
+// #3540: `dueMod` too, for schedule-due.test.ts — a `due: 'event'` schedule beside the purges.
+const PurgeDueBase = defineScopeDO([...contractTestModules, dueMod], contractTestBareOps);
 export class PurgeDueScopeDO extends PurgeDueBase {
   constructor(ctx: DurableObjectState, env: ScopeDoEnv & PurgeDueEnv) {
     super(ctx, { ...env, SUBSTRAT_PURGE_DUE: 'event', SWEEPER: env.PURGE_DUE_SWEEPER });
@@ -441,6 +443,7 @@ export class PurgeDueScopeDO extends PurgeDueBase {
 export function purgeDueHost(scope: DurableObjectNamespace): CloudflareScopeHost {
   const host = new CloudflareScopeHost({ scope, secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)) });
   host.registerModule(trashMod);
+  host.registerModule(dueMod);
   return host;
 }
 export const PurgeDueSweeperDO = defineScopeSweeperDO<PurgeDueEnv>({
