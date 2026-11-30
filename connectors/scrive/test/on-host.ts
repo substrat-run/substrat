@@ -1,0 +1,101 @@
+/**
+ * The connector driven on a real host, through the platform's own adapter (#3377): every function
+ * here builds what the connector is handed the way the control plane and a node self-host build it
+ * (`@substrat-run/control-plane-api`'s first-party connection doors), so a suite exercises the
+ * connector and the wiring together. The connector itself is never handed the host.
+ */
+import {
+  deliveryConnectionOf,
+  firstPartyConnectionDoor,
+  openFirstPartyConnection,
+  registerFirstPartyConnector,
+} from '@substrat-run/control-plane-api';
+import type { ConnectorHandler, ConnectorOptions, FetchLike, ScopeHost } from '@substrat-run/kernel';
+import {
+  handleScriveCallback,
+  probeScriveConnection,
+  reconcileScriveDispatch,
+  scriveConnectionActivity,
+  scriveCredentialSummary,
+  scriveRegistration,
+  sweepScriveReconciliations,
+  type ScriveCallbackOutcome,
+  type ScriveCallbackRef,
+  type ScriveConnectorOptions,
+  type ScriveHandler,
+  type ScriveInspection,
+} from '../src/index.js';
+
+/** A connection as the directory row names it. */
+export interface ConnectionRef {
+  id: string;
+  tenantId: string;
+  vertical: string;
+}
+
+/** Register the connector on a host that runs it, as `demos/meridian` does. */
+export function registerScrive(host: ScopeHost, options: ScriveConnectorOptions & { id?: string; retry?: ConnectorOptions }): void {
+  registerFirstPartyConnector(host, scriveRegistration(options));
+}
+
+/** A handler for `host.dispatchConnector`, handed the delivery's connection as the drain opens it. */
+export function onDelivery(handler: ScriveHandler): ConnectorHandler {
+  return async (ctx, event) => handler(await deliveryConnectionOf(ctx, 'scrive'), event);
+}
+
+const door = (host: ScopeHost, id: string, fetch: FetchLike) => firstPartyConnectionDoor(host, id, 'scrive', { fetch });
+
+export function reconcileOn(
+  host: ScopeHost,
+  id: string,
+  instanceId: string,
+  options: { fetch: FetchLike; baseUrl: string; honourHeld?: boolean },
+) {
+  const { fetch, ...rest } = options;
+  return reconcileScriveDispatch(door(host, id, fetch), instanceId, rest);
+}
+
+export function sweepOn(host: ScopeHost, id: string, options: { fetch: FetchLike; baseUrl: string }) {
+  return sweepScriveReconciliations(door(host, id, options.fetch), { baseUrl: options.baseUrl });
+}
+
+/** The callback as the control plane's route runs it: a malformed connection id is rejected before any read. */
+export async function callbackOn(
+  host: ScopeHost,
+  ref: ScriveCallbackRef,
+  options: { fetch: FetchLike; baseUrl: string },
+): Promise<ScriveCallbackOutcome> {
+  let d: ReturnType<typeof door>;
+  try {
+    d = door(host, ref.connectionId, options.fetch);
+  } catch {
+    return { accepted: false, reason: 'malformed connection id' };
+  }
+  return handleScriveCallback(d, ref, { baseUrl: options.baseUrl });
+}
+
+const opened = (host: ScopeHost, ref: ConnectionRef, fetch: FetchLike, timeoutMs?: number) =>
+  openFirstPartyConnection(host, { tenantId: ref.tenantId, vertical: ref.vertical, provider: 'scrive', connectionId: ref.id }, { fetch, ...(timeoutMs ? { timeoutMs } : {}) });
+
+export async function probeOn(host: ScopeHost, ref: ConnectionRef, options: { fetch: FetchLike; baseUrl: string }) {
+  return probeScriveConnection(await opened(host, ref, options.fetch, 15_000), { baseUrl: options.baseUrl });
+}
+
+export function inspectionOf(host: ScopeHost, ref: ConnectionRef, fetch: FetchLike): ScriveInspection {
+  return { state: door(host, ref.id, fetch).state, open: () => opened(host, ref, fetch, 15_000) };
+}
+
+export function activityOn(
+  host: ScopeHost,
+  ref: ConnectionRef,
+  options: Omit<Parameters<typeof scriveConnectionActivity>[1], 'baseUrl'> & { fetch: FetchLike; baseUrl: string },
+) {
+  const { fetch, ...rest } = options;
+  return scriveConnectionActivity(inspectionOf(host, ref, fetch), rest);
+}
+
+export async function credentialOn(host: ScopeHost, ref: ConnectionRef) {
+  return scriveCredentialSummary((await opened(host, ref, async () => {
+    throw new Error('a credential summary calls no provider');
+  })).secret);
+}

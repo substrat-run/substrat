@@ -21,7 +21,6 @@ import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { PROTOCOL_PERM as PERM, protocolModule } from '@substrat-run/engine-protocol';
 import {
   ScriveMock,
-  registerScriveConnector,
   scriveConnector,
   scriveCallbackPath,
   SENDER_PARTY_LABEL,
@@ -29,6 +28,7 @@ import {
   type ScriveDispatchState,
   type ScriveMockOptions,
 } from '../src/index.js';
+import { registerScrive } from './on-host.js';
 
 /**
  * The outbound half, end to end: a vertical freezes a document and asks for
@@ -93,7 +93,7 @@ describe('scrive connector — outbound dispatch', () => {
       } as never,
     });
 
-    registerScriveConnector(host, {
+    registerScrive(host, {
       baseUrl: 'https://api-testbed.scrive.test',
       callbackUrl: (ref) => `https://vertical.test${scriveCallbackPath(ref)}`,
       // Retry immediately, so a test can watch a failure recover rather than
@@ -454,15 +454,16 @@ describe('scrive connector — outbound dispatch', () => {
       });
       const created: unknown[] = [];
       const ctx = {
-        connection: async () => ({
-          id: 'conn-1',
-          unseal: async () => JSON.stringify({ email: 'anstalld@example.se' }),
-          fetch: async (...args: unknown[]) => {
-            created.push(args);
-            throw new Error('no provider call is expected');
-          },
-        }),
-        admin: { getConnectorState: async () => undefined },
+        connection: { id: 'conn-1', provider: 'scrive', tenantId: 't', vertical: 'meridian', externalAccountRef: null, expiresAt: null },
+        secret: {},
+        scopeId: 's',
+        unseal: async () => JSON.stringify({ email: 'anstalld@example.se' }),
+        openAttachmentStream: async () => null,
+        fetch: async (...args: unknown[]) => {
+          created.push(args);
+          throw new Error('no provider call is expected');
+        },
+        state: { get: async () => undefined, put: async () => {}, list: async () => [] },
       };
       const party = { kind: 'external', ref: null, authLevel: 'basic' } as const;
       await expect(
@@ -722,7 +723,7 @@ describe('scrive connector — outbound dispatch', () => {
     });
 
     it('reads as the credential it sends with, not as its registration id', async () => {
-      // The trap this seam nearly shipped with. `registerScriveConnector` takes an
+      // The trap this seam nearly shipped with. The registration takes an
       // `id`, and the handler opens its credential by the literal provider name
       // `'scrive'`. An earlier cut of #711 authorized the attachment read against
       // the REGISTRATION's slug instead — so `id: 'scrive-eu'` left the egress half

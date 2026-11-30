@@ -15,13 +15,10 @@ import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { PROTOCOL_PERM as PERM, protocolModule } from '@substrat-run/engine-protocol';
 import {
   ScriveMock,
-  probeScriveConnection,
   probeScriveSecret,
-  registerScriveConnector,
   scriveCallbackPath,
-  scriveConnectionActivity,
-  scriveCredentialSummary,
 } from '../src/index.js';
+import { activityOn, credentialOn, probeOn, registerScrive } from './on-host.js';
 
 /**
  * The INSPECTION half (#605): asking a live connection what it is and what it has done.
@@ -76,7 +73,7 @@ describe('scrive connector — inspection (probe + activity)', () => {
         entitlementKey: 'hr',
       } as never,
     });
-    registerScriveConnector(host, {
+    registerScrive(host, {
       baseUrl: BASE,
       callbackUrl: (r) => `https://vertical.test${scriveCallbackPath(r)}`,
       retry: { baseDelayMs: 0 },
@@ -144,7 +141,7 @@ describe('scrive connector — inspection (probe + activity)', () => {
   };
 
   it('probes the credential and names the account it acts as', async () => {
-    const probe = await probeScriveConnection(host, ref(), { fetch: scrive.fetch, baseUrl: BASE });
+    const probe = await probeOn(host, ref(), { fetch: scrive.fetch, baseUrl: BASE });
 
     expect(probe.ok).toBe(true);
     expect(probe.error).toBeNull();
@@ -163,7 +160,7 @@ describe('scrive connector — inspection (probe + activity)', () => {
   it('reports a refused credential as an answer, not a failure', async () => {
     scrive.failWith = 401;
 
-    const probe = await probeScriveConnection(host, ref(), { fetch: scrive.fetch, baseUrl: BASE });
+    const probe = await probeOn(host, ref(), { fetch: scrive.fetch, baseUrl: BASE });
 
     // The whole point: the provider's own words, so 'this feature is disabled' does
     // not read the same as 'your keys are wrong'.
@@ -181,7 +178,7 @@ describe('scrive connector — inspection (probe + activity)', () => {
   it('projects the dispatch ledger into activity, newest first', async () => {
     const sent = await issue();
 
-    const activity = await scriveConnectionActivity(host, ref(), { fetch: scrive.fetch, baseUrl: BASE });
+    const activity = await activityOn(host, ref(), { fetch: scrive.fetch, baseUrl: BASE });
 
     expect(activity.live).toBe(false); // no provider read was asked for
     expect(activity.entries).toHaveLength(1);
@@ -197,7 +194,7 @@ describe('scrive connector — inspection (probe + activity)', () => {
   it('never serves the callback capability token', async () => {
     await issue();
 
-    const activity = await scriveConnectionActivity(host, ref(), { fetch: scrive.fetch, baseUrl: BASE });
+    const activity = await activityOn(host, ref(), { fetch: scrive.fetch, baseUrl: BASE });
 
     // The ledger row holds `webhookToken` — the entire authentication of the callback
     // door. The projection is what keeps it out of a console response, so assert on the
@@ -211,7 +208,7 @@ describe('scrive connector — inspection (probe + activity)', () => {
   it('joins the provider’s current state when asked, and says so', async () => {
     await issue();
 
-    const activity = await scriveConnectionActivity(host, ref(), {
+    const activity = await activityOn(host, ref(), {
       fetch: scrive.fetch,
       baseUrl: BASE,
       live: true,
@@ -227,7 +224,7 @@ describe('scrive connector — inspection (probe + activity)', () => {
     await issue();
     scrive.failWith = 503;
 
-    const activity = await scriveConnectionActivity(host, ref(), {
+    const activity = await activityOn(host, ref(), {
       fetch: scrive.fetch,
       baseUrl: BASE,
       live: true,
@@ -249,7 +246,7 @@ describe('scrive connector — inspection (probe + activity)', () => {
       headers: { authorization: 'oauth_signature_method="PLAINTEXT"' },
     });
 
-    const archive = await scriveConnectionActivity(host, ref(), {
+    const archive = await activityOn(host, ref(), {
       fetch: scrive.fetch,
       baseUrl: BASE,
       source: 'provider',
@@ -270,12 +267,12 @@ describe('scrive connector — inspection (probe + activity)', () => {
     // No degraded view here, unlike the ledger read: an empty list would read as "the
     // account is empty", which is a lie an operator would act on.
     await expect(
-      scriveConnectionActivity(host, ref(), { fetch: scrive.fetch, baseUrl: BASE, source: 'provider' }),
+      activityOn(host, ref(), { fetch: scrive.fetch, baseUrl: BASE, source: 'provider' }),
     ).rejects.toThrow();
   });
 
   it('summarizes the stored credential — identifiers whole, secrets reduced', async () => {
-    const summary = await scriveCredentialSummary(host, ref());
+    const summary = await credentialOn(host, ref());
 
     const byKey = Object.fromEntries(summary.fields.map((f) => [f.key, f]));
     // An identifier that cannot be read identifies nothing.
@@ -296,7 +293,7 @@ describe('scrive connector — inspection (probe + activity)', () => {
       tokenSecret: 'tk-live-ijklmnop5432',
     });
 
-    const summary = await scriveCredentialSummary(host, ref());
+    const summary = await credentialOn(host, ref());
     const byKey = Object.fromEntries(summary.fields.map((f) => [f.key, f]));
 
     expect(byKey.clientSecret!.value).toBe('••••••••9876');
@@ -310,7 +307,7 @@ describe('scrive connector — inspection (probe + activity)', () => {
     const first = await issue('01JEMPLOYEE0000000000000AA');
     const second = await issue('01JEMPLOYEE0000000000000BB');
 
-    const activity = await scriveConnectionActivity(host, ref(), { fetch: scrive.fetch, baseUrl: BASE });
+    const activity = await activityOn(host, ref(), { fetch: scrive.fetch, baseUrl: BASE });
 
     expect(activity.entries).toHaveLength(2);
     const keys = activity.entries.map((e) => e.key);

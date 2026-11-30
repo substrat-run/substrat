@@ -16,12 +16,11 @@ import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { PROTOCOL_PERM as PERM, protocolModule, getProtocol } from '@substrat-run/engine-protocol';
 import {
   ScriveMock,
-  registerScriveConnector,
-  handleScriveCallback,
   scriveCallbackPath,
   type ScriveCallbackRef,
   type ScriveDispatchState,
 } from '../src/index.js';
+import { callbackOn, registerScrive } from './on-host.js';
 
 /**
  * The webhook INGRESS (#96): a dispatch mints a capability URL, the provider
@@ -87,7 +86,7 @@ describe('scrive connector — webhook ingress (capability URL → reconcile)', 
         entitlementKey: 'hr',
       } as never,
     });
-    registerScriveConnector(host, {
+    registerScrive(host, {
       baseUrl: BASE,
       callbackUrl: (ref) => `${CALLBACK_BASE}${scriveCallbackPath(ref)}`,
       retry: { baseDelayMs: 0 },
@@ -179,7 +178,7 @@ describe('scrive connector — webhook ingress (capability URL → reconcile)', 
   };
 
   const callback = (ref: ScriveCallbackRef) =>
-    handleScriveCallback(host, ref, { fetch: scrive.fetch, baseUrl: BASE });
+    callbackOn(host, ref, { fetch: scrive.fetch, baseUrl: BASE });
 
   it('mints a capability URL at dispatch and remembers its token in the ledger', async () => {
     const { instanceId, callbackUrl } = await issue();
@@ -282,7 +281,7 @@ describe('scrive connector — webhook ingress (capability URL → reconcile)', 
           entitlementKey: 'hr',
         } as never,
       });
-      registerScriveConnector(host2, { baseUrl: BASE, retry: { baseDelayMs: 0 } });
+      registerScrive(host2, { baseUrl: BASE, retry: { baseDelayMs: 0 } });
 
       const staff2 = platformActorId.parse(ulid());
       const t2 = tenantId.parse(ulid());
@@ -347,7 +346,7 @@ describe('scrive connector — webhook ingress (capability URL → reconcile)', 
       expect(row.webhookToken).toBeUndefined();
 
       // …so even a caller guessing the RIGHT ids is refused: no token, no door.
-      const refused = await handleScriveCallback(
+      const refused = await callbackOn(
         host2,
         { connectionId: conn2, instanceId: sent.instance.id, token: 'f'.repeat(64) },
         { fetch: scrive2.fetch, baseUrl: BASE },

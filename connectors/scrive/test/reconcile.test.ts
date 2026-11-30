@@ -20,12 +20,9 @@ import {
   ScriveApi,
   SCRIVE_MAX_DOWNLOAD_BYTES,
   ScriveMock,
-  registerScriveConnector,
-  reconcileScriveDispatch,
-  scriveConnectionActivity,
-  sweepScriveReconciliations,
   type ScriveDispatchState,
 } from '../src/index.js';
+import { activityOn, reconcileOn, registerScrive, sweepOn } from './on-host.js';
 
 /**
  * The RETURN path (#97), end to end: a document is dispatched, parties sign at
@@ -91,7 +88,7 @@ describe('scrive connector — return path (record signatures back)', () => {
         entitlementKey: 'hr',
       } as never,
     });
-    registerScriveConnector(host, { baseUrl: BASE, retry: { baseDelayMs: 0 } });
+    registerScrive(host, { baseUrl: BASE, retry: { baseDelayMs: 0 } });
 
     principal = principalId.parse(ulid());
     await host.admin.createTenant(staff, { id: t, slug: 'nordljus', name: 'Nordljus' });
@@ -192,9 +189,9 @@ describe('scrive connector — return path (record signatures back)', () => {
     });
 
   const reconcile = (instanceId: string) =>
-    reconcileScriveDispatch(host, connId, instanceId, { fetch: scrive.fetch, baseUrl: BASE });
+    reconcileOn(host, connId, instanceId, { fetch: scrive.fetch, baseUrl: BASE });
 
-  const sweep = () => sweepScriveReconciliations(host, connId, { fetch: scrive.fetch, baseUrl: BASE });
+  const sweep = () => sweepOn(host, connId, { fetch: scrive.fetch, baseUrl: BASE });
 
   const detail = (instanceId: string) => stub.invoke<ReturnType<typeof getProtocol>>('protocol/get', { instanceId });
 
@@ -293,7 +290,7 @@ describe('scrive connector — return path (record signatures back)', () => {
     const MAX = SCRIVE_MAX_DOWNLOAD_BYTES;
     /** A passive pass: the hold is honoured while the document is unchanged. */
     const passive = (instanceId: string) =>
-      reconcileScriveDispatch(host, connId, instanceId, { fetch: scrive.fetch, baseUrl: BASE, honourHeld: true });
+      reconcileOn(host, connId, instanceId, { fetch: scrive.fetch, baseUrl: BASE, honourHeld: true });
     const ledgerOf = async (instanceId: string) =>
       (await host.admin.getConnectorState(connId, `scrive:dispatch:${instanceId}`)) as ScriveDispatchState;
 
@@ -427,7 +424,7 @@ describe('scrive connector — return path (record signatures back)', () => {
     it('shows a held file on the activity view', async () => {
       const { instanceId } = await closedWith(MAX + 1, 8);
       await reconcile(instanceId);
-      const view = await scriveConnectionActivity(host, { id: connId, tenantId: t, vertical: 'meridian' }, { fetch: scrive.fetch, baseUrl: BASE });
+      const view = await activityOn(host, { id: connId, tenantId: t, vertical: 'meridian' }, { fetch: scrive.fetch, baseUrl: BASE });
       const rows = JSON.stringify(view.entries);
       expect(rows).toContain('not stored');
     });
@@ -534,7 +531,7 @@ describe('scrive connector — return path (record signatures back)', () => {
       // The deployment binds its provider base into the sweeper — `baseUrl` is
       // required with no default (#990), so a plane cannot poll the testbed by
       // omission the way production once did (#610).
-      sweepers: { scrive: (h, id, o) => sweepScriveReconciliations(h, id, { ...o, baseUrl: BASE }) },
+      sweepers: { scrive: (h, id, o) => sweepOn(h, id, { ...o, baseUrl: BASE }) },
     });
 
     expect(report.connectionsSwept).toBe(1);
@@ -565,7 +562,7 @@ describe('scrive connector — return path (record signatures back)', () => {
       });
     };
     const activity = () =>
-      scriveConnectionActivity(host, { id: connId, tenantId: t, vertical: 'meridian' }, {
+      activityOn(host, { id: connId, tenantId: t, vertical: 'meridian' }, {
         fetch: scrive.fetch,
         baseUrl: BASE,
       });

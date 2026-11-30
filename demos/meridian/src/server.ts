@@ -15,6 +15,7 @@ import {
   handleScriveCallback,
   sweepScriveReconciliations,
 } from '@substrat-run/connector-scrive';
+import { firstPartyConnectionDoor } from '@substrat-run/control-plane-api';
 import { devLogin, type DevCaller } from '@substrat-run/dev-issuer';
 import { DEV_PROVIDER } from './personas.js';
 import { platformActorId, principalId, substratError, type PrincipalId, type ScopeId, type TenantId,
@@ -300,10 +301,16 @@ if (scrive) {
   app.post(SCRIVE_CALLBACK_ROUTE, async (c) => {
     const ref = c.req.param();
     try {
-      const outcome = await handleScriveCallback(host, ref, {
-        fetch: s.egress,
-        baseUrl: s.config.baseUrl,
-      });
+      // The door of the connection the URL names (#3377); a malformed id is a rejection like any other.
+      let door: ReturnType<typeof firstPartyConnectionDoor> | undefined;
+      try {
+        door = firstPartyConnectionDoor(host, ref.connectionId ?? '', 'scrive', { fetch: s.egress });
+      } catch {
+        door = undefined;
+      }
+      const outcome = door
+        ? await handleScriveCallback(door, { instanceId: ref.instanceId ?? '', token: ref.token ?? '' }, { baseUrl: s.config.baseUrl })
+        : ({ accepted: false, reason: 'malformed connection id' } as const);
       if (!outcome.accepted) {
         // One uniform answer for every rejection; the WHY stays server-side.
         console.log(`[scrive-callback] rejected (${outcome.reason})`);
@@ -343,7 +350,7 @@ if (scrive) {
     sweepers: scrive
       ? {
           scrive: (h, id, o) =>
-            sweepScriveReconciliations(h, id, { ...o, baseUrl: scrive.config.baseUrl }),
+            sweepScriveReconciliations(firstPartyConnectionDoor(h, id, 'scrive', { fetch: o.fetch }), { baseUrl: scrive.config.baseUrl }),
         }
       : {},
     intervalMs: pollMs,
