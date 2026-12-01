@@ -158,7 +158,31 @@ describe('the console promote review (#1677)', () => {
       }),
       'v', 'old', 'new', { permission: false, migration: true },
     );
-    expect(calls).toEqual(['migrations']);
+    // The incoming registry is read for its scope types (#3649); the serving one is not.
+    expect(calls).toEqual(['registry', 'migrations']);
+  });
+
+  it('names the scope types each migration runs on (#3649); an app with one type is labelled nothing', async () => {
+    const typed = { ...registry(['a:read']), scopeTypes: [{ name: 'home', modules: ['m'], roles: [], stores: [], children: ['case'], accepts: ['direct'] }, { name: 'case', modules: ['other'], roles: [], stores: [], children: [], accepts: ['parent'] }] } as PermissionRegistry;
+    const r = await readReview(reader({ versionRegistry: async (_s, id) => ({ registry: id === 'new' ? typed : null }) }), 'v', 'old', 'new', { permission: false, migration: true });
+    if (r.kind !== 'ready') throw new Error(r.kind);
+    expect(renderToString(createElement(MigrationDiffView, { review: r.migration! }))).toContain('scope type: home');
+    expect(renderToString(createElement(MigrationDiffView, { review: migrationReviewOf(migrations) }))).not.toContain('scope type');
+  });
+
+  it('keeps the migration-only diff and acknowledgement when the registry read fails', async () => {
+    const needs = { permission: false, migration: true, exportBreak: false };
+    const binding = { base: 'old', digest: 'c'.repeat(64) };
+    const review = await readReview(
+      reader({
+        versionRegistry: async () => { throw new Error('502 bad gateway'); },
+        versionMigrations: async () => ({ migrations, review: binding }),
+      }),
+      'v', 'old', 'new', needs,
+    );
+    expect(review).toEqual({ kind: 'ready', permission: null, migration: { kind: 'diff', diff: migrations }, binding });
+    expect(promoteAckSatisfied(needs, {}, review)).toBe(false);
+    expect(promoteAckSatisfied(needs, { migrationChange: true }, review)).toBe(true);
   });
 
   // #2333: the acknowledgement names the review it answers.

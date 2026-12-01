@@ -5,6 +5,7 @@ import { diffRegistries, grantShapeHolderNotes, hasRegistryChange, registryDirec
 import {
   classifyRefusal,
   honour,
+  migrationScopeTypeLabel,
   planMigration,
   planPermission,
   promoteWithCheckpoint,
@@ -491,6 +492,21 @@ describe('the migration section from the review (#1677)', () => {
     expect(planMigration(withSql({ added: [], total: 0 }))).toBeNull();
     expect(planMigration(review({ serving: null, migrations: null }))).toBeNull();
     expect(planMigration(review({ serving: { versionId: 'v2' }, migrations: null }))).toBeNull();
+  });
+
+  it('each migration names the scope types that run it (#3649); an app with one type is labelled nothing', () => {
+    const typed = withSql();
+    typed.incomingRegistry = {
+      ...reg(),
+      scopeTypes: [
+        { name: 'home', modules: ['desk'], roles: [], stores: [], children: ['case'], accepts: ['direct'] },
+        { name: 'case', modules: ['desk', 'notes'], roles: [], stores: [], children: [], accepts: ['parent'] },
+      ],
+    };
+    const section = planMigration(typed)!;
+    expect(migrationScopeTypeLabel(section, 'desk')).toBe('scope types: home, case');
+    expect(migrationScopeTypeLabel(section, 'notes')).toBe('scope type: case');
+    expect(migrationScopeTypeLabel(planMigration(withSql())!, 'desk')).toBeNull();
   });
 
   it('planMigration: NO SQL carried is "not available" and asked about — never read as no change', () => {

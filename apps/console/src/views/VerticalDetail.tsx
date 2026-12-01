@@ -9,7 +9,7 @@ import type {
   VerticalChannel,
   VerticalVersion,
 } from '@substrat-run/contracts';
-import { clipReviewText, delegationNote, discardTally, scopeTypeNote, grantShapeHolderNotes, promoteReviewReasonIn, RESERVED_KEY_MARK, reservationNote, reviewLine, reviewSql, roleHolderNote, type MigrationEntry } from '@substrat-run/contracts';
+import { clipReviewText, delegationNote, discardTally, scopeTypeNote, scopeTypesRunning, grantShapeHolderNotes, promoteReviewReasonIn, RESERVED_KEY_MARK, reservationNote, reviewLine, reviewSql, roleHolderNote, type MigrationEntry } from '@substrat-run/contracts';
 import {
   Badge,
   Button,
@@ -1490,12 +1490,17 @@ export function MigrationDiffView({ review }: { review: MigrationReview }) {
       </span>
     );
   }
-  const { diff } = review;
+  const { diff, scopeTypes } = review;
   const entries = [
     ...diff.changed.map((m) => ({ ...m, tag: m.edited === 'declarations' ? 'redeclared' : 'edited' })),
     ...diff.added.map((m) => ({ ...m, tag: 'new' })),
   ];
   const discards = discardTally(diff);
+  // #3649 (K-64): the scope types whose scopes run a migration, as `substrat promote` names them.
+  const typesOf = (moduleId: string) => {
+    const running = scopeTypesRunning(scopeTypes, moduleId);
+    return running === undefined ? null : `scope type${running.length === 1 ? '' : 's'}: ${running.join(', ') || 'none'}`;
+  };
   return (
     <div style={diffBox}>
       <span style={{ color: 'var(--text-secondary)' }}>
@@ -1519,6 +1524,7 @@ export function MigrationDiffView({ review }: { review: MigrationReview }) {
       {entries.map((m) => (
         <div key={`${m.tag}:${m.moduleId}:${m.version}`}>
           <Tag mono>{reviewLine(`${m.moduleId}@${m.version}`)}</Tag>{' '}
+          {typesOf(m.moduleId) && <Tag>{typesOf(m.moduleId)}</Tag>}{' '}
           {m.tag === 'edited'
             ? 'edited after shipping — scopes that ran it will not run the new SQL'
             : m.tag === 'redeclared'

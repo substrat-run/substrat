@@ -1133,3 +1133,114 @@ describe('the three together', () => {
     }
   });
 });
+
+describe('PERMISSIONS.md — scope types (#3649, K-64)', () => {
+  type Row = [name: string, modules: string, roles: string, stores: string, children: string, reached: string];
+  const HOME: Row = ['home', '`@acme/vertical`', '`member`, `viewer`', '—', '`record`', 'directly'];
+  const RECORD: Row = ['record', '`@acme/record`', '`viewer`', '`GRAPH`', '—', 'through its parent'];
+  const KEYS = { 'list:create': '`home`', 'list:manage': '`home`', 'list:read': '`home`, `record`' };
+  /** PERMS with §"Scope types" as `lint:permissions` writes it for a vertical that declares types. */
+  const typed = (rows: Row[] = [HOME, RECORD], keys: Record<string, string> = KEYS) =>
+    `${PERMS.trimEnd()}\n\n## 6. Scope types — what a scope of each type runs\n\n` +
+    `A scope's type is fixed when it is provisioned.\n\n| Type | Modules | Roles | Stores | Children | Reached |\n| --- | --- | --- | --- | --- | --- |\n` +
+    rows.map(([name, ...cells]) => `| \`${name}\` | ${cells.join(' | ')} |\n`).join('') +
+    `\n### 6a. Keys by scope type\n\n| Key | Exists on |\n| --- | --- |\n` +
+    Object.entries(keys).map(([k, on]) => `| \`${k}\` | ${on} |\n`).join('');
+  const withRecord = (edit: Partial<Record<1 | 2 | 3 | 4 | 5, string>>): Row => RECORD.map((c, i) => edit[i as 1] ?? c) as Row;
+  const change = (path: string, level: 'minor' | 'major', detail: RegExp) =>
+    expect.objectContaining({ path, level, flagged: true, detail: expect.stringMatching(detail) });
+
+  it('is read, never an unread section, and restated unchanged ranks nothing', () => {
+    const snap = parsePermissions(typed());
+    expect(snap.unread).toEqual({});
+    expect(snap.scopeTypes?.record).toEqual({ modules: ['@acme/record'], roles: ['viewer'], stores: ['GRAPH'], children: [], accepts: ['parent'] });
+    expect(classifyPermissions(typed(), typed()).bump).toBe('none');
+  });
+
+  it('a type added is a flagged minor; removed is major', () => {
+    const homeOnly = typed([[...HOME.slice(0, 4), '—', 'directly'] as Row], { ...KEYS, 'list:read': '`home`' });
+    expect(classifyPermissions(homeOnly, typed())).toMatchObject({ bump: 'minor', changes: [change('scope type record', 'minor', /added/)] });
+    expect(classifyPermissions(typed(), homeOnly)).toMatchObject({ bump: 'major', changes: [change('scope type record', 'major', /removed/)] });
+  });
+
+  it("a type's modules narrowed is major; widened is a flagged minor", () => {
+    const wider = typed([HOME, withRecord({ 1: '`@acme/notes`, `@acme/record`' })]);
+    expect(classifyPermissions(wider, typed())).toMatchObject({ bump: 'major', changes: [change('scope type record', 'major', /no longer run @acme\/notes/)] });
+    expect(classifyPermissions(typed(), wider)).toMatchObject({ bump: 'minor', changes: [change('scope type record', 'minor', /now run @acme\/notes/)] });
+  });
+
+  it("a type's roles narrowed is major; widened is a flagged minor", () => {
+    const wider = typed([HOME, withRecord({ 2: '`member`, `viewer`' })]);
+    expect(classifyPermissions(wider, typed())).toMatchObject({ bump: 'major', changes: [change('scope type record', 'major', /no longer have role member/)] });
+    expect(classifyPermissions(typed(), wider)).toMatchObject({ bump: 'minor', changes: [change('scope type record', 'minor', /now have role member/)] });
+  });
+
+  it("a type's parent narrowed is major; a parent added is a flagged minor", () => {
+    // `note` is a second child type of home; record moving out of home's children narrows record's parent.
+    const NOTE: Row = ['note', '`@acme/note`', '—', '—', '—', 'through its parent'];
+    const both = typed([[...HOME.slice(0, 4), '`note`, `record`', 'directly'] as Row, NOTE, RECORD]);
+    const noteOnly = typed([[...HOME.slice(0, 4), '`note`', 'directly'] as Row, NOTE, RECORD]);
+    expect(classifyPermissions(both, noteOnly)).toMatchObject({ bump: 'major', changes: [change('scope type record', 'major', /no longer be a child of home/)] });
+    expect(classifyPermissions(noteOnly, both)).toMatchObject({ bump: 'minor', changes: [change('scope type record', 'minor', /now be a child of home/)] });
+  });
+
+  it("a type's stores or ways in narrowed are major; widened, a flagged minor", () => {
+    const noStore = typed([HOME, withRecord({ 3: '—' })]);
+    expect(classifyPermissions(typed(), noStore)).toMatchObject({ bump: 'major', changes: [change('scope type record', 'major', /no longer have store GRAPH/)] });
+    expect(classifyPermissions(noStore, typed()).bump).toBe('minor');
+    const direct = typed([HOME, withRecord({ 5: 'directly, through its parent' })]);
+    expect(classifyPermissions(direct, typed())).toMatchObject({ bump: 'major', changes: [change('scope type record', 'major', /no longer be reached directly/)] });
+    expect(classifyPermissions(typed(), direct)).toMatchObject({ bump: 'minor', changes: [change('scope type record', 'minor', /now be reached directly/)] });
+  });
+
+  it('a key no longer existing on a type, with no module moving, is major; newly existing is a flagged minor', () => {
+    const narrower = typed(undefined, { ...KEYS, 'list:read': '`home`' });
+    expect(classifyPermissions(typed(), narrower)).toMatchObject({ bump: 'major', changes: [change('key list:read', 'major', /no longer exists on scope type record/)] });
+    expect(classifyPermissions(narrower, typed())).toMatchObject({ bump: 'minor', changes: [change('key list:read', 'minor', /now exists on scope type record/)] });
+  });
+
+  it('declared for the first time: minor when home keeps every module and role the implicit type ran, major when not', () => {
+    // No store anywhere, so the base's unseen stores cannot be lost either.
+    const adopted = typed([HOME, withRecord({ 3: '—' })]);
+    const r = classifyPermissions(PERMS, adopted);
+    expect(r.bump).toBe('minor');
+    expect(r.changes).toEqual([change('scope type home', 'minor', /declared/), change('scope type record', 'minor', /added/)]);
+    const lostRole = typed([[HOME[0], HOME[1], '`member`', ...HOME.slice(3)] as Row, withRecord({ 3: '—' })]);
+    expect(classifyPermissions(PERMS, lostRole).changes).toContainEqual(change('scope type home', 'major', /does not have role viewer/));
+    // A store some type has and home does not: whether every scope had it is not in the artifact.
+    expect(classifyPermissions(PERMS, typed()).changes).toContainEqual(change('scope type home', 'major', /does not have store GRAPH/));
+    // A base whose keys do not name every module it counts: what home ran cannot be read.
+    const uncounted = PERMS.replace('3 keys · 1 modules', '3 keys · 2 modules');
+    expect(classifyPermissions(uncounted, adopted.replace('3 keys · 1 modules', '3 keys · 2 modules')).changes).toContainEqual(
+      change('scope type home', 'major', /cannot all be read from this artifact \(1 named, 2 counted\)/),
+    );
+  });
+
+  it('no longer declared: a type other than home is removed, major; home alone is a flagged minor', () => {
+    expect(classifyPermissions(typed(), PERMS)).toMatchObject({ bump: 'major', changes: [change('scope type record', 'major', /removed/)] });
+    const homeOnly = typed([[...HOME.slice(0, 4), '—', 'directly'] as Row], { ...KEYS, 'list:read': '`home`' });
+    expect(classifyPermissions(homeOnly, PERMS)).toMatchObject({ bump: 'minor', changes: [change('scope type home', 'minor', /no longer declared/)] });
+  });
+
+  it('first-time declarations that move a surviving key out of home rank major', () => {
+    const adopted = typed([HOME, withRecord({ 3: '—' })], { ...KEYS, 'list:manage': '`record`' });
+    const moved = adopted.replace(/^(\| `list:manage` \|[^\n]*?)`@acme\/vertical`/m, '$1`@acme/record`');
+    const result = classifyPermissions(PERMS, moved);
+    expect(result.bump).toBe('major');
+    expect(result.changes).toContainEqual(change('key list:manage', 'major', /no longer exists on scope type home/));
+  });
+
+  it('ranks a missing assignment for a registered key as major', () => {
+    const incomplete = typed().replace('| `list:read` | `home`, `record` |\n', '');
+    expect(classifyPermissions(typed(), incomplete)).toMatchObject({
+      bump: 'major', changes: [change('scope types', 'major', /no row for list:read/)],
+    });
+  });
+
+  it('a section this classifier cannot read is major when it changed, and nothing when it did not', () => {
+    const odd = typed().replace('| through its parent |', '| by courier |');
+    expect(parsePermissions(odd).scopeTypesUnreadable).toMatch(/by courier/);
+    expect(classifyPermissions(typed(), odd)).toMatchObject({ bump: 'major', changes: [change('scope types', 'major', /cannot be read now/)] });
+    expect(classifyPermissions(odd, odd).bump).toBe('none');
+  });
+});

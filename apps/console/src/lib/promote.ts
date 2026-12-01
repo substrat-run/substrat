@@ -63,7 +63,11 @@ export type PermissionReview =
   | { kind: 'diff'; diff: RegistryDiff; unitemised: string[] }
   | { kind: 'cannot-diff' };
 export type MigrationReview =
-  | { kind: 'diff'; diff: MigrationDiff }
+  /**
+   * `scopeTypes` (#3649, K-64): the incoming version's declared scope types, so each migration
+   * names the types whose scopes run it. Absent for an app that declares none.
+   */
+  | { kind: 'diff'; diff: MigrationDiff; scopeTypes?: PermissionRegistry['scopeTypes'] }
   | { kind: 'unavailable' };
 
 export function permissionReviewOf(
@@ -75,8 +79,9 @@ export function permissionReviewOf(
   return { kind: 'diff', diff, unitemised: unitemisedRegistryChanges(serving, incoming, diff) };
 }
 
-export function migrationReviewOf(migrations: MigrationDiff | null): MigrationReview {
-  return migrations ? { kind: 'diff', diff: migrations } : { kind: 'unavailable' };
+export function migrationReviewOf(migrations: MigrationDiff | null, scopeTypes?: PermissionRegistry['scopeTypes']): MigrationReview {
+  if (!migrations) return { kind: 'unavailable' };
+  return scopeTypes ? { kind: 'diff', diff: migrations, scopeTypes } : { kind: 'diff', diff: migrations };
 }
 
 export type ReviewState =
@@ -104,7 +109,7 @@ export interface ReviewReader {
 }
 
 /**
- * Reads only the diffs whose digest differs. A failed read is `error`, never an empty diff. The
+ * Reads only the diffs whose digest differs. A failed required read is `error`. The
  * migrations read is made whenever anything is to be acknowledged, since it is what hands out the
  * binding the acknowledgement carries (#2333); its diff is shown only when the migrations changed.
  */
@@ -116,18 +121,21 @@ export async function readReview(
   needs: { permission: boolean; migration: boolean },
 ): Promise<ReviewState> {
   try {
-    const [permission, migrations] = await Promise.all([
-      needs.permission
-        ? Promise.all([reader.versionRegistry(slug, servingId), reader.versionRegistry(slug, incomingId)]).then(
-            ([a, b]) => permissionReviewOf(a.registry, b.registry),
-          )
-        : null,
+    // For a migration-only review, the registry supplies optional scope-type labels (#3649).
+    const incomingRegistry = needs.permission
+      ? reader.versionRegistry(slug, incomingId)
+      : needs.migration
+        ? reader.versionRegistry(slug, incomingId).catch(() => null)
+        : null;
+    const [serving, incoming, migrations] = await Promise.all([
+      needs.permission ? reader.versionRegistry(slug, servingId) : null,
+      incomingRegistry,
       needs.permission || needs.migration ? reader.versionMigrations(slug, incomingId, servingId) : null,
     ]);
     return {
       kind: 'ready',
-      permission,
-      migration: needs.migration && migrations ? migrationReviewOf(migrations.migrations) : null,
+      permission: serving && incoming ? permissionReviewOf(serving.registry, incoming.registry) : null,
+      migration: needs.migration && migrations ? migrationReviewOf(migrations.migrations, incoming?.registry?.scopeTypes) : null,
       binding: migrations?.review ?? null,
     };
   } catch (e) {

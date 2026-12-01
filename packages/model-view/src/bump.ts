@@ -874,6 +874,17 @@ export interface PermissionSnapshot {
   operationsUnreadable?: string;
   /** Modules the section says are registered as a bare manifest, so their operations are not known. */
   operationsUnknownFor?: string[];
+  /**
+   * #3649 (K-64): the declared scope types, by name, as §"Scope types" lists them. `undefined` when
+   * the vertical declares none: it then has one implicit `home` type running every module and role.
+   */
+  scopeTypes?: Record<string, ScopeTypeRow>;
+  /** #3649: each key → the scope types it exists on (§"Keys by scope type"). Set with {@link scopeTypes}. */
+  scopeTypeKeys?: Record<string, string[]>;
+  /** #3649: the Scope types section is not the one the emitter writes. Judged major, never read as no types. */
+  scopeTypesUnreadable?: string;
+  /** #3649: the Scope types section as written, so an unreadable one that did not change ranks nothing. */
+  scopeTypesText?: string;
   /** Sections this parser does not read, by heading, with their text: judged whole. */
   readonly unread: Record<string, string>;
 }
@@ -886,7 +897,8 @@ const DERIVED_SECTIONS = [/^Coverage\b/, /^Not covered by this artifact/, /^No p
 
 const codesIn = (cell: string): string[] => [...cell.matchAll(/`([^`]+)`/g)].map((m) => m[1]!).sort();
 
-function rowsOf(section: string): string[][] {
+/** Every row of the section's table, header first, separator dropped. */
+function tableOf(section: string): string[][] {
   const rows: string[][] = [];
   for (const line of section.split('\n')) {
     const t = line.trim();
@@ -901,7 +913,63 @@ function rowsOf(section: string): string[][] {
     if (cells.every((c) => /^:?-+:?$/.test(c))) continue; // the separator
     rows.push(cells);
   }
-  return rows.slice(1); // the header row
+  return rows;
+}
+
+const rowsOf = (section: string): string[][] => tableOf(section).slice(1); // the header row
+
+/** One scope type as §"Scope types" lists it (#3649). `accepts` is `direct`/`parent`, as declared. */
+export interface ScopeTypeRow {
+  readonly modules: string[];
+  readonly roles: string[];
+  readonly stores: string[];
+  readonly children: string[];
+  readonly accepts: string[];
+}
+
+const SCOPE_TYPES_HEADER = ['Type', 'Modules', 'Roles', 'Stores', 'Children', 'Reached'];
+const SCOPE_TYPE_KEYS_HEADER = ['Key', 'Exists on'];
+const REACHED: Record<string, string> = { directly: 'direct', 'through its parent': 'parent' };
+
+/** A list cell as the emitter writes it: `—`, or code spans joined by `, `. Anything else is `undefined`. */
+function listCell(cell: string): string[] | undefined {
+  if (cell === '—') return [];
+  const codes = codesIn(cell);
+  return codes.length > 0 && cell === [...cell.matchAll(/`[^`]+`/g)].map((m) => m[0]).join(', ') ? codes : undefined;
+}
+
+/**
+ * §"Scope types" and its §"Keys by scope type" (#3649), read against the headers
+ * `lint:permissions` writes: the types by name and the types each key exists on, or why the
+ * section is not that. Only a vertical that declares types has the section.
+ */
+function readScopeTypes(
+  body: string,
+  keysBody: string | undefined,
+): { types: Record<string, ScopeTypeRow>; keys: Record<string, string[]> } | { unreadable: string } {
+  const [header = [], ...rows] = tableOf(body);
+  if (header.join('|') !== SCOPE_TYPES_HEADER.join('|')) return { unreadable: `its header is not | ${SCOPE_TYPES_HEADER.join(' | ')} |` };
+  if (rows.length === 0) return { unreadable: 'its table has no rows' };
+  const types: Record<string, ScopeTypeRow> = {};
+  for (const cells of rows) {
+    if (cells.length !== SCOPE_TYPES_HEADER.length) return { unreadable: `a row has ${cells.length} cells, not ${SCOPE_TYPES_HEADER.length}` };
+    const [name, ...lists] = cells.slice(0, 5).map(listCell);
+    if (name?.length !== 1 || lists.some((l) => l === undefined)) return { unreadable: `the row ${cells[0]} is not a type and its lists` };
+    const accepts = cells[5]!.split(', ').map((w) => REACHED[w]);
+    if (accepts.some((a) => a === undefined)) return { unreadable: `the type ${name[0]} is reached in a way this classifier does not know (${cells[5]})` };
+    const [modules, roles, stores, children] = lists as string[][];
+    types[name[0]!] = { modules: modules!, roles: roles!, stores: stores!, children: children!, accepts: (accepts as string[]).sort() };
+  }
+  if (keysBody === undefined) return { unreadable: 'it has no Keys by scope type table' };
+  const [keysHeader = [], ...keyRows] = tableOf(keysBody);
+  if (keysHeader.join('|') !== SCOPE_TYPE_KEYS_HEADER.join('|')) return { unreadable: `its Keys by scope type header is not | ${SCOPE_TYPE_KEYS_HEADER.join(' | ')} |` };
+  const keys: Record<string, string[]> = {};
+  for (const cells of keyRows) {
+    const [key, on] = [listCell(cells[0] ?? ''), listCell(cells[1] ?? '')];
+    if (cells.length !== 2 || key?.length !== 1 || on === undefined) return { unreadable: `the Keys by scope type row ${cells[0]} is not a key and its types` };
+    keys[key[0]!] = on;
+  }
+  return { types, keys };
 }
 
 /**
@@ -972,10 +1040,25 @@ export function parsePermissions(text: string): PermissionSnapshot {
         snap.operations = ops;
         snap.operationsUnknownFor = operationsUnknownFor(body);
       }
+    } else if (/^Scope types\b/.test(heading)) {
+      // #3649 (K-64): the types, and the keys each one has, read as one, since the second is the first's.
+      const keysSub = section.subsections.find((sub) => /^Keys by scope type\b/.test(sub.title));
+      unclaimed = section.subsections.filter((sub) => sub !== keysSub);
+      snap.scopeTypesText = [body, keysSub?.body ?? ''].join('\n').trim();
+      const read = readScopeTypes(body, keysSub?.body);
+      if ('unreadable' in read) snap.scopeTypesUnreadable = read.unreadable;
+      else {
+        snap.scopeTypes = read.types;
+        snap.scopeTypeKeys = read.keys;
+      }
     } else if (!DERIVED_SECTIONS.some((re) => re.test(heading))) {
       snap.unread[heading] = body.trim();
     }
     for (const sub of unclaimed) snap.unread[`${heading} › ${sub.title}`] = sub.body.trim();
+  }
+  if (snap.scopeTypeKeys && snap.registryUnreadable === undefined) {
+    const missing = Object.keys(snap.registry).filter((key) => !Object.hasOwn(snap.scopeTypeKeys!, key)).sort();
+    if (missing.length) snap.scopeTypesUnreadable = `Keys by scope type has no row for ${missing.join(', ')}`;
   }
   return snap;
 }
@@ -1083,6 +1166,8 @@ export function classifyPermissions(baseText: string | null, headText: string | 
     push('major', 'operations', 'section removed — which key each operation checks can no longer be compared', true);
   }
 
+  classifyScopeTypes(b, h, baseText!, push);
+
   for (const heading of [...new Set([...Object.keys(b.unread), ...Object.keys(h.unread)])].sort()) {
     if (b.unread[heading] !== h.unread[heading]) {
       push('major', `section "${heading}"`, 'changed (not a section this classifier reads, so judged as breaking)', true);
@@ -1090,6 +1175,132 @@ export function classifyPermissions(baseText: string | null, headText: string | 
   }
   if (out.length === 0 && baseText !== headText) push('patch', 'PERMISSIONS.md', 'prose only');
   return classification(out);
+}
+
+/**
+ * #3649 (K-64): the declared scope types. A type added, or one gaining a module, role, store, child
+ * or way in, is a flagged minor (a widening the checkpoint reads). A type removed, or one losing any
+ * of those, is major: a scope's type is fixed for its life, so a scope of it loses what it was
+ * provisioned with, and a type that may no longer hold a child, or be reached a way it was, refuses
+ * what an app did against it. A key no longer existing on a type is the same narrowing.
+ *
+ * A vertical that declares no types has one implicit `home` type running every module and role,
+ * and its artifact has no section. Declaring types for the first time is ranked against that: below
+ * major only when the declared `home` provably keeps everything the implicit one ran. The base's
+ * modules are read from the keys and operations it declares, and believed only when they account for
+ * its whole module count; its stores are not in this artifact, so a store a type declares that `home`
+ * does not have cannot be shown to be new, and ranks major.
+ */
+function classifyScopeTypes(b: PermissionSnapshot, h: PermissionSnapshot, baseText: string, push: Push): void {
+  if (b.scopeTypesText === h.scopeTypesText && b.scopeTypesUnreadable === h.scopeTypesUnreadable) return;
+  const flag = (path: string, detail: string) => push('minor', path, detail, true);
+  const breaks = (path: string, detail: string) => push('major', path, detail, true);
+  if (b.scopeTypesUnreadable !== undefined || h.scopeTypesUnreadable !== undefined) {
+    const side = h.scopeTypesUnreadable !== undefined ? 'now' : 'at the base';
+    breaks('scope types', `section cannot be read ${side} (${h.scopeTypesUnreadable ?? b.scopeTypesUnreadable}) — judged as breaking`);
+    return;
+  }
+  const reach = (a: readonly string[]) => a.map((x) => (x === 'direct' ? 'directly' : 'through its parent')).join(', ');
+  const listed = (xs: readonly string[]) => xs.join(', ') || 'nothing';
+
+  if (b.scopeTypes === undefined && h.scopeTypes !== undefined) {
+    // Declared for the first time. The one implicit `home` scope type ran everything.
+    const home = h.scopeTypes[HOME];
+    const roles = [...Object.keys(b.roles), ...Object.keys(b.systemRoles)];
+    const modules = modulesOf(b, baseText);
+    if (home === undefined) {
+      breaks(`scope type ${HOME}`, 'not declared — every existing scope is of it');
+    } else {
+      const lostRoles = roles.filter((r) => !home.roles.includes(r)).sort();
+      if (lostRoles.length) breaks(`scope type ${HOME}`, `does not have role ${lostRoles.join(', ')}, which every scope had — narrowing`);
+      if (typeof modules === 'string') breaks(`scope type ${HOME}`, `declared for the first time, and ${modules} — judged as breaking`);
+      else {
+        const lost = modules.filter((m) => !home.modules.includes(m)).sort();
+        if (lost.length) breaks(`scope type ${HOME}`, `does not run ${lost.join(', ')}, which every scope ran — narrowing`);
+      }
+      const stores = [...new Set(Object.values(h.scopeTypes).flatMap((t) => t.stores))].filter((s) => !home.stores.includes(s)).sort();
+      if (stores.length) {
+        breaks(`scope type ${HOME}`, `does not have store ${stores.join(', ')}, and whether every scope had it is not in this artifact — judged as breaking`);
+      }
+      if (!home.accepts.includes('direct')) breaks(`scope type ${HOME}`, 'is no longer reached directly — narrowing');
+      const assignments = h.scopeTypeKeys ?? {};
+      for (const key of Object.keys(b.registry).sort()) {
+        if (Object.hasOwn(h.registry, key) && !assignments[key]?.includes(HOME)) {
+          breaks(`key ${key}`, `no longer exists on scope type ${HOME} — narrowing`);
+        }
+      }
+      flag(`scope type ${HOME}`, 'declared, where the one implicit type ran every module and role');
+    }
+    for (const [name, t] of Object.entries(h.scopeTypes).sort()) {
+      if (name !== HOME) flag(`scope type ${name}`, `added (runs ${listed(t.modules)}; reached ${reach(t.accepts)}) — widening`);
+    }
+    return;
+  }
+  if (b.scopeTypes !== undefined && h.scopeTypes === undefined) {
+    // No longer declared: the one implicit `home` type runs every module and role, so only a type
+    // other than `home` is lost.
+    const others = Object.keys(b.scopeTypes).filter((n) => n !== HOME).sort();
+    for (const name of others) breaks(`scope type ${name}`, 'removed (types are no longer declared) — a scope of it runs nothing it was provisioned with');
+    if (others.length === 0) flag(`scope type ${HOME}`, 'no longer declared: the one implicit type runs every module and role');
+    return;
+  }
+  if (b.scopeTypes === undefined || h.scopeTypes === undefined) return;
+
+  const parentsOf = (types: Record<string, ScopeTypeRow>, child: string) => Object.keys(types).filter((p) => types[p]!.children.includes(child));
+  keyed(b.scopeTypes, h.scopeTypes, {
+    removed: (name) => breaks(`scope type ${name}`, 'removed — a scope of it runs nothing it was provisioned with'),
+    added: (name, t) => flag(`scope type ${name}`, `added (runs ${listed(t.modules)}; reached ${reach(t.accepts)}) — widening`),
+    both: (name, bt, ht) => {
+      const parts = [
+        ['modules', 'run', 'their tables, operations and keys leave its scopes'],
+        ['roles', 'have role', 'whoever holds it on a scope of this type loses it'],
+        ['stores', 'have store', 'its scopes lose the binding'],
+        ['accepts', 'be reached', 'a request that reached it that way is refused'],
+      ] as const;
+      for (const [part, verb, why] of parts) {
+        const fmt = (xs: string[]) => (part === 'accepts' ? reach(xs) : xs.join(', '));
+        const d = setDiff(bt[part], ht[part]);
+        if (d.removed.length) breaks(`scope type ${name}`, `may no longer ${verb} ${fmt(d.removed)} — narrowing: ${why}`);
+        if (d.added.length) flag(`scope type ${name}`, `may now ${verb} ${fmt(d.added)} — widening`);
+      }
+      // A type's parents are the types naming it as a child: one dropping it narrows where it may be provisioned.
+      const parents = setDiff(parentsOf(b.scopeTypes!, name), parentsOf(h.scopeTypes!, name));
+      if (parents.removed.length) breaks(`scope type ${name}`, `may no longer be a child of ${parents.removed.join(', ')} — narrowing its parent`);
+      if (parents.added.length) flag(`scope type ${name}`, `may now be a child of ${parents.added.join(', ')} — widening`);
+    },
+  });
+  // A key moving between types without a module doing so (its declaring module changed).
+  const bk = b.scopeTypeKeys ?? {};
+  const hk = h.scopeTypeKeys ?? {};
+  for (const key of Object.keys(bk).filter((k) => k in hk).sort()) {
+    const d = setDiff(bk[key], hk[key]);
+    // A type removed already ranked; what it took with it is not ranked twice.
+    const removed = d.removed.filter((t) => t in h.scopeTypes!);
+    if (removed.length) breaks(`key ${key}`, `no longer exists on scope type ${removed.join(', ')} — narrowing`);
+    const added = d.added.filter((t) => t in b.scopeTypes!);
+    if (added.length) flag(`key ${key}`, `now exists on scope type ${added.join(', ')} — widening`);
+  }
+}
+
+/** contracts' `HOME_SCOPE_TYPE`, written out: this subpath imports nothing at run time but `concept.ts`. */
+const HOME = 'home';
+
+/**
+ * The modules a vertical with no declared types registers, read off its `PERMISSIONS.md`: the
+ * modules its keys and its operations name as declaring them. Believed only when they number what
+ * the header line counts; otherwise the sentence saying why they cannot be read.
+ */
+function modulesOf(snap: PermissionSnapshot, text: string): string[] | string {
+  const count = /^\d+ keys · (\d+) modules · \d+ roles$/m.exec(text);
+  if (!count) return 'the module count line cannot be read';
+  const named = new Set<string>();
+  for (const r of Object.values(snap.registry)) for (const m of codesIn(r.terms[1] ?? '')) named.add(m);
+  for (const o of Object.values(snap.operations ?? {})) for (const m of codesIn(o.terms[2] ?? '')) named.add(m);
+  for (const m of snap.operationsUnknownFor ?? []) named.add(m);
+  if (named.size !== Number(count[1])) {
+    return `which modules its one implicit type ran cannot all be read from this artifact (${named.size} named, ${count[1]} counted)`;
+  }
+  return [...named].sort();
 }
 
 // ─── the three together ───────────────────────────────────────────────────────────────────────
