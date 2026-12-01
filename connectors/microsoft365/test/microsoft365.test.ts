@@ -10,6 +10,7 @@ import {
   prepareMicrosoft365,
   prepareMicrosoft365Candidate,
   probeMicrosoft365Secret,
+  sendMicrosoft365MailWith,
   normalizeSiteUrl,
   sitePath,
   thumbprintS256,
@@ -504,6 +505,23 @@ describe('a connection: summary, certificate and mail', () => {
     await expect(
       microsoft365MailSender({ fetch: ms.fetchImpl, now: () => NOW }).send(hostWith(await withCert()).host, conn, mail()),
     ).rejects.toThrow(/outside the scope the tenant granted/);
+  });
+
+  it('sends with a credential held outside any connection, and refuses a from it does not cover before any request', async () => {
+    const ms = microsoft({ ...tokenOk, '/sendMail': { status: 202, body: {} } });
+    const secret = await withCert();
+    const result = await sendMicrosoft365MailWith(secret, mail({ attachments: [] }), { fetch: ms.fetchImpl, now: () => NOW });
+    expect(result).toEqual({ delivered: [], queued: ['customer@example.com'], bounced: [] });
+    expect(ms.calls.map((c) => c.url.replace(/^https:\/\/[^/]+/, ''))).toEqual([
+      `/${base.tenantId}/oauth2/v2.0/token`,
+      '/v1.0/users/office%40acme.example/sendMail',
+    ]);
+
+    const before = ms.calls.length;
+    await expect(
+      sendMicrosoft365MailWith(secret, mail({ from: { email: 'ceo@acme.example' }, attachments: [] }), { fetch: ms.fetchImpl, now: () => NOW }),
+    ).rejects.toThrow(/'ceo@acme.example' is not one of the addresses/);
+    expect(ms.calls).toHaveLength(before);
   });
 
   describe('a message over the inline limit goes as a draft', () => {

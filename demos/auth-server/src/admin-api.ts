@@ -62,6 +62,18 @@ import {
   type BankIdTransport,
   type BankIdTransportKind,
 } from './bankid.js';
+import {
+  EmailProviderRefusal,
+  defaultEmailProviderRuntime,
+  deleteEmailProvider,
+  emailProviderPut,
+  putEmailProvider,
+  readEmailProvider,
+  sendTestMail,
+  testEmailProvider,
+  toWireEmailProvider,
+  type EmailProviderRuntime,
+} from './email-provider.js';
 import { SIGN_IN_LOG_RETENTION, countSignInsByWindow, readSignInLog, signInLogCutAt, readSignInLogEntry, signInLogQuery, signInWindowQuery } from './sign-in-log.js';
 import { importBody, importUsers, wallClock } from './user-import.js';
 import { platformOwnerOf } from './resources.js';
@@ -149,6 +161,11 @@ export interface AdminApiDeps {
    * Absent means the runtime has none.
    */
   bankidTransport?(cfg: BankIdConfig): { kind: BankIdTransportKind; transport: BankIdTransport } | undefined;
+  /**
+   * How the email provider's panel reaches Microsoft (`email-provider.ts`). Absent means the real
+   * hosts through the runtime's own `fetch`; a test hands in a stand-in.
+   */
+  emailProvider?: EmailProviderRuntime;
   /**
    * Run `fn` as one transaction — the DO's `storage.transactionSync`, better-sqlite3's
    * `transaction` on node. Required rather than defaulted: the one caller today is the user
@@ -966,6 +983,67 @@ export function createAdminApi(deps: AdminApiDeps): Hono {
     if (!readBankIdConfig(deps.sql)) throw new HTTPException(404, { message: 'BankID is not configured' });
     deleteBankIdConfig(deps.sql);
     return c.json({ deleted: 'bankid' });
+  });
+
+  /* ---- Email provider ---- */
+
+  /**
+   * The issuer's own email provider (`src/email-provider.ts`): its mail through the organisation's
+   * Microsoft 365, set up here as an Auth0 tenant's email provider is set up in Auth0. One read,
+   * one PUT, one DELETE, a connection test (sign-in only) and a test mail to the administrator
+   * asking. Key material and the client secret go in and never come back; the public certificate
+   * does, for the administrator to upload to the app registration.
+   */
+  const emailRuntime = (url: string): EmailProviderRuntime => ({
+    ...(deps.emailProvider ?? defaultEmailProviderRuntime()),
+    // The name Entra shows beside the certificate's thumbprint: which issuer it belongs to.
+    commonName: `Sign-in ${new URL(url).host}`,
+  });
+  const notConfigured = () => new HTTPException(404, { message: 'no email provider is configured' });
+
+  app.get('/email-provider', async (c) => {
+    const cfg = readEmailProvider(deps.sql);
+    return c.json({ emailProvider: cfg ? await toWireEmailProvider(cfg) : null });
+  });
+
+  app.put('/email-provider', async (c) => {
+    const input = parsedBody(emailProviderPut, await c.req.json().catch(() => null));
+    try {
+      const { config, created } = await putEmailProvider(deps.sql, input, emailRuntime(c.req.url));
+      return c.json(await toWireEmailProvider(config), created ? 201 : 200);
+    } catch (e) {
+      if (e instanceof EmailProviderRefusal) throw new HTTPException(e.status, { message: e.message });
+      throw e;
+    }
+  });
+
+  /** Sign in with the stored credential and record Microsoft's answer. Sends nothing. */
+  app.post('/email-provider/test', async (c) => {
+    const cfg = await testEmailProvider(deps.sql, emailRuntime(c.req.url));
+    if (!cfg) throw notConfigured();
+    return c.json(await toWireEmailProvider(cfg));
+  });
+
+  /**
+   * Send a test mail through the stored provider, switched on or not, to the administrator asking
+   * — only to their own address, so the panel is not a way to send mail as the organisation to
+   * anybody. Signing in proves the app registration; only a send proves Exchange lets it send as
+   * the From address.
+   */
+  app.post('/email-provider/test-mail', async (c) => {
+    const session = await deps.session(c.req.raw.headers);
+    if (!session?.email) throw new HTTPException(400, { message: 'your account has no email address to send the test mail to' });
+    if (!readEmailProvider(deps.sql)) throw notConfigured();
+    const issuer = deps.effectiveCfg().PUBLIC_ORIGIN ?? new URL(c.req.url).origin;
+    const cfg = await sendTestMail(deps.sql, session.email, issuer, emailRuntime(c.req.url));
+    if (!cfg) throw notConfigured();
+    return c.json(await toWireEmailProvider(cfg));
+  });
+
+  app.delete('/email-provider', (c) => {
+    if (!readEmailProvider(deps.sql)) throw notConfigured();
+    deleteEmailProvider(deps.sql);
+    return c.json({ deleted: 'email-provider' });
   });
 
   /**

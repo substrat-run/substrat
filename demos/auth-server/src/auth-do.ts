@@ -41,6 +41,7 @@ import {
 import { hopBankIdTransport } from './bankid-transport-hop.js';
 import type { EmailTransport } from '@substrat-run/adapter-email';
 import { IntentEmailTransport } from './email-intent.js';
+import { emailTransportFor } from './email-provider.js';
 import { pendingPlatformRequests, platformRequestHistory, settlePlatformRequest, type IssuerSettle } from './platform-requests.js';
 import { transportFor, senderFor, emailBrandOf } from './email.js';
 import { ISSUER_LOCALE, issuerLocale } from './locale-wire.js';
@@ -350,7 +351,8 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
   }
 
   /**
-   * Choose how this issuer sends mail (#303, #3374). HOSTED — an instance the platform
+   * Choose how this issuer sends mail (#303, #3374). An enabled email provider of its own
+   * (`email-provider.ts`) wins over both of the following. Otherwise HOSTED — an instance the platform
    * provisioned, so it has a recorded `(tenant, scope)` — writes each mail as a `send-email`
    * intent in its own journal (`email-intent.ts`), and the platform's drain sends it, gated by
    * the `emailSender` grant as the relay was. It holds no `send_email` binding (the §4 sandbox
@@ -361,8 +363,11 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
    * A new transport per call: `fetch` asks the one its request used whether it wrote.
    */
   private transport(): EmailTransport {
-    if (this.instanceMeta()) return new IntentEmailTransport({ sql: this.ctx.storage.sql });
-    return transportFor(this.env);
+    // The issuer's own provider first (`email-provider.ts`): an administrator who set up their
+    // organisation's Microsoft 365 here chose where this issuer's mail comes from, hosted or not.
+    return emailTransportFor(this.ctx.storage.sql, () =>
+      this.instanceMeta() ? new IntentEmailTransport({ sql: this.ctx.storage.sql }) : transportFor(this.env),
+    );
   }
 
   /**

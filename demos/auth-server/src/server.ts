@@ -25,6 +25,7 @@ import { emailBrandOf, senderFor } from './email.js';
 import { ISSUER_LOCALE, issuerLocale } from './locale-wire.js';
 import { AUTH_SERVER_ENV } from './manifest.js';
 import { createAdminApi } from './admin-api.js';
+import { emailTransportFor } from './email-provider.js';
 import type { SqlExec } from './introspect.js';
 import { PRUNE_DEFAULTS, pruneExpired, pruneSettingsOf } from './expiry-prune.js';
 import type { SessionSubject } from './do-contract.js';
@@ -176,7 +177,8 @@ const authFor = (overrides?: { allowSignup?: boolean }): Auth => {
     secret: process.env.AUTH_SECRET ?? 'dev-secret-not-for-production-000000000000',
     baseURL: ORIGIN,
     trustedOrigins: [ORIGIN, `http://localhost:${WEB_PORT}`],
-    transport,
+    // The issuer's own Microsoft 365 when an administrator enabled it, else the logging mock.
+    transport: emailTransportFor(sql, () => transport),
     sender: senderFor(cfg.EMAIL_FROM, cfg.EMAIL_FROM_NAME),
     defaultLocale: issuerLocale(cfg[ISSUER_LOCALE]),
     emailBrand: emailBrandOf(issuerTheme(cfg[ISSUER_THEME])),
