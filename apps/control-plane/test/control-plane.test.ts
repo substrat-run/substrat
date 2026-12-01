@@ -8,6 +8,7 @@ import { mintSession, type OidcEnv } from '@substrat-run/oidc-rp';
 import { d1StaffRoster, listStaff } from '../src/staff-roster.js';
 import worker, { deliveryModeForScope, deliveryOfScope, drainKickOf, kickCrossVertical, platformStoreClients, sameDeploymentScope, scopeWokeAtFor } from '../src/worker.js';
 import { SCOPE_WOKE_AT_KEY } from '../src/scope-wake.js';
+import { brokerHoldFrom } from '../src/delivery-broker-switch.js';
 
 /**
  * Slice 1's definition of done, as an automated workerd test (first-flow.md §4):
@@ -535,6 +536,10 @@ describe('router kick — /internal/drain-scope', () => {
     // A tenant whose switch is off names no environment either.
     expect(deliveryOfScope({}, staging, 'own')).toEqual({ mode: 'off' });
     expect(deliveryModeForScope(env, staging)).toBe('off');
+    // A live tenant's environment is held from every kick but its broker's, as production is.
+    const live = deliveryOfScope({ DELIVERY_BROKER_SHADOW: t, DELIVERY_BROKER_LIVE: t }, staging, 'own').mode;
+    expect(brokerHoldFrom(live, false, Date.now())).toBeDefined();
+    expect(brokerHoldFrom(live, true, Date.now())).toBeUndefined();
   });
 });
 

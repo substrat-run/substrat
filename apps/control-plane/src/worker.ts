@@ -3302,15 +3302,12 @@ async function drainOneScope(
   // #3530 step 6: read only for a scope that is not an install, so an install's drain reads what it did.
   const reach = isPrimaryScope(rec) ? undefined : await host.admin.connectionReach(SWEEP_ACTOR, t, s);
   // A5 (#3471): a live tenant's young intents are its broker's to ask for, unless this is that ask.
-  // The earlier of the two holds wins: it leaves more to the scope's own path. #3639: a named
-  // environment's scope is held only for the broker's own ask, which is the one that says its broker
-  // is the environment's; the scope's own wake asks again whatever the hold.
-  const brokerHold = brokerHoldFrom(
-    deliveryOfScope(env, rec, opts?.byBroker === true ? reach : undefined).mode,
-    opts?.byBroker === true,
-    Date.now(),
-    opts?.brokerHoldMs,
-  );
+  // The earlier of the two holds wins: it leaves more to the scope's own path. #3639: the same for
+  // the scope of a named environment given connections of its own, whose broker is the environment's:
+  // every kick but that broker's own is held. A scope on an adapter from before #3639 is never told
+  // `live`, so its intents wait out the hold (`BROKER_LIVE_HOLD_MS`) and then any kick runs them, as a
+  // production scope from before A5 in a live tenant does.
+  const brokerHold = brokerHoldFrom(deliveryOfScope(env, rec, reach).mode, opts?.byBroker === true, Date.now(), opts?.brokerHoldMs);
   const holdFrom = [opts?.holdFrom, brokerHold].filter((h): h is string => h !== undefined).sort()[0];
   // The managed-tenant capability (#412/#444): who may create tenants is the registry's
   // `tenantProvisioner` flag — a staff grant read by admitManager at drain time. The
