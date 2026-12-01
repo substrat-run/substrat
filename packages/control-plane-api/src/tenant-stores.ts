@@ -93,6 +93,27 @@ export async function resolveStoreDeclaration(
   };
 }
 
+/**
+ * K-65 (#3539): the earlier major a scope is served on, read from the script it is routed to
+ * (`servingRef`), or `undefined` when that script is not an earlier major's — the newest
+ * major's, a version's own, or none. What a scope's stores are judged against is what ITS
+ * script runs: an install on an earlier major runs that major's version, whose declaration
+ * may differ from the newest one's either way.
+ */
+export async function earlierMajorOfScope(
+  admin: HostAdmin,
+  actor: PlatformActorId,
+  scope: { vertical?: string | null; servingRef?: string | null },
+): Promise<number | undefined> {
+  if (!scope.vertical || !scope.servingRef) return undefined;
+  const v = (await admin.listVerticals(actor)).find((x) => x.slug === scope.vertical);
+  return v?.earlierMajors?.find((m) => m.ref === scope.servingRef)?.major;
+}
+
+/** `{ earlierMajor }` when one is named, else nothing: the option every resolution takes. */
+const majorOpt = (earlierMajor: number | undefined): { earlierMajor?: number } =>
+  earlierMajor !== undefined ? { earlierMajor } : {};
+
 /** One store a vertical declared that a tenant has no ledger row for (#825). */
 export interface MissingStore {
   binding: string;
@@ -148,9 +169,11 @@ export async function missingStoresForTenant(opts: {
   actor: PlatformActorId;
   slug: string;
   tenantId: TenantId;
+  /** The earlier major the scope asked about is served on (K-65): judged by its declaration. */
+  earlierMajor?: number;
 }): Promise<MissingStore[]> {
   const admin = opts.host.admin;
-  const declared = await resolveStoreDeclaration(admin, opts.actor, opts.slug);
+  const declared = await resolveStoreDeclaration(admin, opts.actor, opts.slug, majorOpt(opts.earlierMajor));
   if (!declared.tenantStores.length && !declared.blobStores.length) return [];
   const [tenantLedger, blobLedger] = await Promise.all([
     admin.listTenantStores(opts.actor, { tenantId: opts.tenantId, vertical: opts.slug }),
@@ -191,12 +214,7 @@ export async function backfillDeclaredStores(opts: {
   earlierMajor?: number;
 }): Promise<MintedStore[]> {
   const admin = opts.host.admin;
-  const declared = await resolveStoreDeclaration(
-    admin,
-    opts.actor,
-    opts.slug,
-    opts.earlierMajor !== undefined ? { earlierMajor: opts.earlierMajor } : {},
-  );
+  const declared = await resolveStoreDeclaration(admin, opts.actor, opts.slug, majorOpt(opts.earlierMajor));
   if (!declared.tenantStores.length && !declared.blobStores.length) return [];
   const [tenantLedger, blobLedger] = await Promise.all([
     admin.listTenantStores(opts.actor, { vertical: opts.slug }),
@@ -248,11 +266,13 @@ export async function collectTenantStoreHandles(opts: {
   tenantId: TenantId;
   /** Attach bindings on the dispatch script (Cloudflare); absent = no attach step. */
   patchBindings?: PatchScriptBindingsFn;
+  /** The earlier major the scope is served on (K-65): its declaration, its script. */
+  earlierMajor?: number;
 }): Promise<TenantStoreHandle[]> {
   const admin = opts.host.admin;
   // What the SERVING version declares (`resolveStoreDeclaration` owns the ladder), and
-  // which script its bindings must land on.
-  const declared = await resolveStoreDeclaration(admin, opts.actor, opts.slug);
+  // which script its bindings must land on — an earlier major's, for a scope served on one.
+  const declared = await resolveStoreDeclaration(admin, opts.actor, opts.slug, majorOpt(opts.earlierMajor));
   const needs = declared.tenantStores;
   if (needs.length === 0) return [];
 
@@ -294,9 +314,11 @@ export async function collectBlobStoreHandles(opts: {
   slug: string;
   tenantId: TenantId;
   patchBindings?: PatchScriptBindingsFn;
+  /** The earlier major the scope is served on (K-65): its declaration, its script. */
+  earlierMajor?: number;
 }): Promise<BlobStoreHandle[]> {
   const admin = opts.host.admin;
-  const declared = await resolveStoreDeclaration(admin, opts.actor, opts.slug);
+  const declared = await resolveStoreDeclaration(admin, opts.actor, opts.slug, majorOpt(opts.earlierMajor));
   const needs = declared.blobStores;
   if (needs.length === 0) return [];
 

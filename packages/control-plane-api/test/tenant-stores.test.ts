@@ -378,7 +378,7 @@ describe('control-plane API — per-tenant stores (#301)', () => {
    * installs that run it — never for an install on the newer major, whose version does not
    * declare the store. The newer major's own promote still reads its own declaration.
    */
-  it('mints what a release into an earlier major declares for that major\'s installs alone (K-65)', async () => {
+  it('mints what a release into an earlier major declares for that major\'s installs alone, and repairs them by it (K-65)', async () => {
     const [a, b, c] = [tenantId.parse(ulid()), tenantId.parse(ulid()), tenantId.parse(ulid())];
     for (const [t, s] of [[a, 'major-a'], [b, 'major-b'], [c, 'major-c']] as const) {
       await host.admin.createTenant(staff, { id: t, slug: s, name: s });
@@ -414,7 +414,7 @@ describe('control-plane API — per-tenant stores (#301)', () => {
     await host.admin.setVerticalListed(staff, slug, true);
     const one = await release('1.0.0', {});
     expect((await promoteInto(slug, one.id)).status).toBe(200);
-    await install(slug, a);
+    const scopeOfA = await install(slug, a);
     await install(slug, b);
     const two = await release('2.0.0', {});
     const m2Res = await promoteInto(slug, two.id);
@@ -445,11 +445,33 @@ describe('control-plane API — per-tenant stores (#301)', () => {
         bucketName: ledger.find((r) => r.tenantId === t)!.ref,
       });
     }
-    // The installs stay where they are, and the release again mints nothing.
+    // The installs stay where they are, and a release that declares nothing new mints nothing.
     expect(await onScript()).toEqual({ [a]: stem, [b]: stem, [c]: m2 });
     const again = await promoteInto(slug, (await release('1.1.1', { blobStores: [{ binding: 'ATTACHMENTS', kind: 'blob' }] })).id, 1);
     expect(again.status).toBe(200);
     expect((await again.json()).storeBackfill).toBeUndefined();
+
+    // A store minted for an earlier major is repaired by the scope's own major too: a 1.x relational
+    // store whose mint the host refuses at promote is reported missing by `/health` (major 2 does not
+    // declare it), and `substrat scope provision` mints it on major 1's script and hands its handle to
+    // the reconcile — the ready-gate that migrates it.
+    const ledgerDb = { blobStores: [{ binding: 'ATTACHMENTS', kind: 'blob' }], tenantStores: [{ binding: 'LEDGER_DB', kind: 'relational' }] };
+    const refused = vi.spyOn(host, 'provisionTenantStore').mockRejectedValue(new Error('D1 is not configured'));
+    const unminted = await promoteInto(slug, (await release('1.2.0', ledgerDb)).id, 1);
+    refused.mockRestore();
+    expect(unminted.status).toBe(200);
+    expect((await unminted.json()).storeBackfill.error).toEqual(expect.any(String));
+    const health = async () =>
+      (await (await app.request(`/tenants/${a}/scopes/${scopeOfA}/health`, { headers: auth })).json()).missingStores;
+    expect(await health()).toEqual([{ binding: 'LEDGER_DB', kind: 'relational' }]);
+    const patchesRepair = patches.length;
+    const repaired = await app.request(`/tenants/${a}/scopes/${scopeOfA}/provision`, { method: 'POST', headers: auth });
+    expect(repaired.status, await repaired.clone().text()).toBe(200);
+    const [store] = await host.admin.listTenantStores(staff, { tenantId: a, vertical: slug });
+    expect(store!.binding).toBe('LEDGER_DB');
+    expect(reconciled.at(-1)!.tenantStores).toEqual([{ binding: 'LEDGER_DB', kind: 'relational', ref: store!.ref }]);
+    expect(new Set(patches.slice(patchesRepair).map((p) => p.script))).toEqual(new Set([stem]));
+    expect(await health()).toEqual([]);
 
     // The newer major's promote reads ITS declaration, which does not carry major 1's bucket: c is
     // minted the store major 2 declares, never ATTACHMENTS, and the attach lands on major 2's script.

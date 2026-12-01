@@ -405,6 +405,7 @@ import {
   collectBlobStoreHandles,
   collectTenantStoreHandles,
   missingStoresForTenant,
+  earlierMajorOfScope,
   tenantStoreBindings,
   type MintedStore,
 } from './tenant-stores.js';
@@ -6721,12 +6722,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // answers no `liveRowCount`, and kept none, so its `rowCount` is that count.
     const roleCount = notHeld ? 0 : roles ? (roles.liveRowCount ?? roles.rowCount) : null;
     const roleProjectionEmpty = scope.status === 'active' && roleCount === 0;
+    // K-65 (#3539): judged by what the scope's own script runs, an earlier major's when it is on one.
     const missingStores = scope.vertical
       ? await missingStoresForTenant({
           host: c.var.host,
           actor: c.get('actor'),
           slug: scope.vertical,
           tenantId,
+          earlierMajor: await earlierMajorOfScope(c.var.admin, c.get('actor'), scope),
         })
       : [];
     return c.json({
@@ -6895,6 +6898,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         return undefined;
       }
     };
+    // K-65 (#3539): a scope on an earlier major's script runs that major's version, so its stores are
+    // what THAT version declares, attached to that script. A store a release into that major minted
+    // at promote has never been migrated, and this is the reconcile that hands it to the ready-gate.
+    const earlierMajor = await earlierMajorOfScope(c.var.admin, actor, scope);
+    const onMajor = earlierMajor !== undefined ? { earlierMajor } : {};
     // Independently, so a D1 refusal does not silently skip the R2 mint (and vice versa):
     // a scope declaring both would otherwise report one fault, get half its stores, and
     // need a second run to discover the other.
@@ -6906,6 +6914,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
             slug: scope.vertical as string,
             tenantId,
             patchBindings: options.patchScriptBindings,
+            ...onMajor,
           }),
         )) ?? [])
       : [];
@@ -6917,6 +6926,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           slug: scope.vertical as string,
           tenantId,
           patchBindings: options.patchScriptBindings,
+          ...onMajor,
         }),
       );
     }
