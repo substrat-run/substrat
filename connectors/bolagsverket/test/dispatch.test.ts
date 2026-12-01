@@ -15,8 +15,9 @@ const OPERATION = 'crm/record-organisation-lookup';
 const BINDING = { scopeId: SCOPE, operation: OPERATION, permission: 'organisation:record', options: {}, declared: {}, boundAt: new Date(NOW).toISOString() };
 
 /**
- * One lookup as the control plane makes it: a `dispatch` call over the contract, handed the opened
- * connection, the binding and a door into the event's scope, and nothing of the platform.
+ * One lookup as the control plane makes it: a `dispatch` call over the contract carrying the opened
+ * connection, the binding and the deployment's configuration, handed a door into the event's scope,
+ * and nothing of the platform.
  */
 function world(api: Reply[], opts: { token?: Reply; binding?: typeof BINDING | null; land?: () => never } = {}) {
   const fake = fakeFetch(api, opts.token);
@@ -42,10 +43,11 @@ function world(api: Reply[], opts: { token?: Reply; binding?: typeof BINDING | n
           payload: { requestId: 'req-1', organisationNumber, subject: SUBJECT },
         },
         state: [],
+        // The deployment's configuration rides on the dispatch itself (#3377), as on a probe.
+        config: { tokenUrl: TOKEN_URL, apiBase: API_BASE, environment: 'test' },
       },
       {
         fetch: fetchLikeOf(fake.fetch),
-        config: { tokenUrl: TOKEN_URL, apiBase: API_BASE, environment: 'test' },
         now: () => NOW,
         scope: async (connectionId, scopeId) => ({
           invoke: async (operation, input) => {

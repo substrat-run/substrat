@@ -1027,7 +1027,8 @@ function bolagsverketConfig(env: ConnectorEnv): BolagsverketConfig {
  * and never the platform. Its probes and its dispatch are calls the control plane makes into
  * `runBolagsverketCall`, in this process, or for the probes through `substrat-connector-bolagsverket`
  * with `bolagsverket` in `REMOTE_CONNECTORS` (docs/rfc/connector-scripts.md, a TEST-only pilot). A
- * dispatch is scoped, which no hop carries yet, so it runs here either way.
+ * dispatch is scoped, which no hop carries yet, so it runs here either way; it carries the
+ * environment's configuration in the call, as a probe does, rather than having it handed beside.
  */
 function bolagsverketSpec(env: ConnectorEnv): ConnectorScriptSpec {
   const config = bolagsverketConfig(env);
@@ -1036,8 +1037,9 @@ function bolagsverketSpec(env: ConnectorEnv): ConnectorScriptSpec {
     events: [BOLAGSVERKET_LOOKUP_REQUESTED],
     serve: async (request, io) => {
       // No `rethrow`: a failed call answers its status and who refused (#3377), which the
-      // dispatch and the probes rethrow as the drain reads them.
-      const answer = await runBolagsverketCall(request, { fetch: io.fetch, ...(io.scope ? { scope: io.scope } : {}), config });
+      // dispatch and the probes rethrow as the drain reads them. No `config` beside the call either:
+      // every call carries the environment's own, the dispatch included.
+      const answer = await runBolagsverketCall(request, { fetch: io.fetch, ...(io.scope ? { scope: io.scope } : {}) });
       if (answer.status !== 200) throw new Error(answer.body.error);
       return answer.body;
     },
@@ -1075,6 +1077,7 @@ const BOLAGSVERKET: ConnectorRegistration = {
   dispatch: (env, host) =>
     placedDispatch(bolagsverketSpec(env), {
       bindings: BOLAGSVERKET_BINDINGS,
+      config: true,
       scope: (id, scope) => host.getConnectorScope(connectionId.parse(id), scopeId.parse(scope)),
     }),
   sweep: () => sweepBolagsverket,

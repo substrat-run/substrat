@@ -21,8 +21,8 @@ import { dispatchBolagsverketLookup } from './dispatch.js';
  * run it: the control plane calls it in its own process, and the connector's script
  * (`script.ts`, docs/rfc/connector-scripts.md) serves it behind the router, with an outbound policy
  * naming {@link bolagsverketEgressHosts}. Everything a call needs arrives in it: the credential
- * (`secret`, or the opened `connection.secret`), the deployment's configuration (`config`), and on a
- * scoped call the binding. It holds nothing between calls: a fresh client per call, so no token
+ * (`secret`, or the opened `connection.secret`), the deployment's configuration (`config`, on a
+ * dispatch as on a probe), and on a scoped call the binding. It holds nothing between calls: a fresh client per call, so no token
  * outlives the request it was minted for.
  *
  * The roles served are the ones Bolagsverket has: `probe-candidate`, `probe`, and `dispatch` when the
@@ -83,7 +83,11 @@ export type BolagsverketScopeDoor = (connectionId: string, scopeId: string) => P
 export interface BolagsverketCallDeps {
   /** The fetch the provider is called through. Each call is collected as a use in the answer. */
   fetch: FetchLike;
-  /** The configuration for a call that carries none (a scoped role carries no `config`). */
+  /**
+   * The configuration for a call that carries none. A call's own `config` wins: the control plane
+   * sends it on every call, a dispatch included (#3377), so this is a caller's default, never an
+   * override.
+   */
   config?: BolagsverketConfig;
   scope?: BolagsverketScopeDoor;
   now?: () => number;

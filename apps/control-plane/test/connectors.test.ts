@@ -507,6 +507,9 @@ describe('a Bolagsverket dispatch, in process over the call contract (#3377)', (
     const w = world({ token: 401 });
     const err = await w.run(event('5560000001')).then(() => null, (e: unknown) => e);
     expect(err).toMatchObject({ name: 'ConnectorCallFailed', status: 401, message: expect.stringMatching(/token mint failed/) });
+    // The environment's token host, which only the dispatch call's own `config` names: nothing is
+    // handed beside it, so without it the lookup would reach production's (#3377).
+    expect(w.calls).toEqual([ENV.BOLAGSVERKET_TOKEN_URL]);
     expect(isTerminalDispatchFailure(err)).toBe(true);
     expect(attributeFailure(err)).toEqual({ origin: 'provider', code: null, permission: null });
     expect(isConnectorRefusal(err)).toBe(true);
