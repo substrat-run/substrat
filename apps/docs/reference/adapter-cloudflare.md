@@ -83,6 +83,18 @@ pnpm add @substrat-run/adapter-cloudflare
   release of it is approved yet, so this is implemented infrastructure rather than a store a
   vertical can deploy today.
   See [Scope stores](/concepts/scope-stores) for the lifecycle, dropped bindings and limits.
+- **The delivery broker** — one Durable Object per (tenant, app) that takes a scope's outgoing
+  messages after commit and owns their delivery: retries, a pause per receiver, ordering per key
+  and a dead letter kept 14 days. It runs behind two per-tenant switches, both off by default
+  (`DELIVERY_BROKER_SHADOW` beside the drain, `DELIVERY_BROKER_LIVE` as the path for intents), so
+  the control plane's drain is still what delivers today. The pure host runs the same contract.
+- **The directory's split objects** — a registry object and one directory object per tenant
+  (K-68), created beside `ControlPlaneDO` and kept as a copy of it by a trigger-captured
+  dual-write, a backfill and a comparison, each behind its own switch (`DIRECTORY_MIRROR`,
+  `DIRECTORY_BACKFILL`, `DIRECTORY_VERIFY`), all off by default. The first cut-over (a verified
+  tenant reads and first-writes its role definitions in its own object) is behind
+  `DIRECTORY_CUTOVER`, also off. Until it is switched, the one directory is what every read and
+  decision uses.
 - **Live reads** — `host.liveReads` subscribes a principal to a scope's change feed. The
   scope checks the declared read permission before sending a hint; the client re-reads
   through its normal operation. Narrowed feeds, session expiry and per-principal socket
@@ -193,10 +205,23 @@ listed them as deferred:
   With no delegation configured, a hosted scope's status read and re-assert refuse
   `unavailable` rather than answer from this host's placeholder namespace.
 
+- **Scope types and child scopes** — the Durable Object runs its scope's declared type (only that
+  type's modules), and a scope may have a parent on the hosted path too. Each (tenant, app,
+  environment) has one home scope, found by a lookup rather than stored.
+- **Work due by an event, from the scope's own alarm** — a purge, or a schedule declared
+  `due: 'event'`, arms the scope's one alarm for its earliest due row and runs there, without the
+  sweeper in between. The platform-intent and lake drains can arm the scope's own wake too
+  (behind `SCOPE_WAKE_PHASES`, unset by default). The `*/15` pass still runs, as the check.
+- **An erasure that reaches a master's dependents** — the `ControlPlaneDO` keeps a ledger of the
+  erasures owed to apps that take their people from an erased person's app
+  (`_substrat_dependent_erasures`, tenant-placed for the split). Each dependent is held as owed
+  before anything is erased, and leaves the ledger only once its door has answered
+  ([Identity](/concepts/identity)).
+
 Still deferred, honestly:
 
-- the directory is a single control-plane DO; the tenant-root-DO + global-D1 split
-  (kernel-design §3.2) is a later scaling/blast-radius refinement, and the many-scope fan-out
-  cost of projection for the platform's own tenant is an explicit open question;
+- the directory split is not cut over: the per-tenant objects above are copies, and only the role
+  definitions of a switched-on tenant are read from them. Every other family of a tenant's rows,
+  and every write after the first, is still the one directory's;
 - per-jurisdiction DO ids (K-7) are not built yet;
 - Shape B (DO control plane fronting per-tenant D1) is not built.
