@@ -409,6 +409,7 @@ refuse, `dev` hands over none and prints one warning, and every host is refused.
 substrat serve                    # the declared entry on :8891, signing in at localhost:8879
 substrat serve --port 8878        # or PORT=8878
 substrat serve --issuer http://localhost:9000   # or OIDC_ISSUER, or ISSUER_PORT
+substrat serve --peer ../crm=8892 # serve another app beside it, and carry peer calls between them
 ```
 
 It runs the worker entry your project declares (`substrat.runtimeNeeds.entry`, the generated
@@ -447,9 +448,19 @@ to sign in whom the sample world did not seat takes it. Values the worker reads 
 (a provider credential) go in `.data/serve/.dev.vars`, which wrangler reads beside the config
 `serve` writes there.
 
-What it does not do: it runs one scope only, with no router assertion (the entry's
+**Peer calls.** `--peer <dir>` serves another app's entry beside yours, on a scope of its own kept
+under your `.data/serve/peers/<slug>`, and `--peer <dir>=<port>` serves its screens on that port
+too. Repeat it for more apps. A call your app makes to another with `peerClient` then reaches it as
+it does hosted: every fetch your worker makes passes through `serve`, which plays the platform's
+part. The call is refused unless your `substrat.calls` names the target (with the words a push
+would teach you), a chain of calls stops at the same depth, and the target's own `peers` declaration
+and switch decide what runs, as on the platform. A target you do not serve answers as an app not
+installed in the tenant.
+
+What it does not do: it runs one scope per app, with no router assertion (the entry's
 `ALLOW_DEV_NODE`) and without the platform entry a push puts in front of the bundle. It sends
-nothing but mail, and as a clean room the scope runs no connector deliveries. `substrat dev`'s
+nothing but mail and peer calls, any other request your worker makes leaves as it is (your
+`substrat.outbound` is not enforced), and as a clean room the scope runs no connector deliveries. `substrat dev`'s
 request traces and model access reach a node process; the worker does not read them.
 
 ### `recording scrub`

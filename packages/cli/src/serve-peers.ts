@@ -1,0 +1,202 @@
+/**
+ * The local peer transport of `substrat serve` (#3378): a peer call made by a served entry, carried
+ * to another served entry the way the platform carries it hosted (#1706).
+ *
+ * Hosted, a vertical's harness fetches `PEER_CALL_URL` and names only the TARGET. The egress worker,
+ * which every dispatched `fetch` passes through, recognises the address and hands the call to the
+ * router with WHO is calling: the dispatch parameters the router set (the calling vertical, its
+ * scope, its declared `calls`, the chain depth). The router refuses a chain too deep or a target the
+ * caller did not declare, resolves the target in the caller's tenant, and dispatches the target's
+ * `/internal/vertical-invoke` behind the platform secret, where the target's own door admits the
+ * peer (`peers`, the switch) or verifies the person a delegated token names (#3161).
+ *
+ * Locally `substrat serve` runs each entry in workerd with an outbound hook (wrangler's
+ * `dev.outboundService`), the local egress: every fetch the worker makes passes through
+ * {@link LocalPeerRouter.outboundFor}, bound to the one vertical that worker serves. So the caller is
+ * this process's word, as it is the dispatch's hosted, and nothing in the request names it: the
+ * body is the same strict `peerCallRequest`. The worker's code is the code a push uploads, on the
+ * path it takes hosted; only the transport behind the reserved address is local.
+ *
+ * What is the same as hosted: the strict body; the depth cap and the undeclared-call refusal, in the
+ * router's words and codes; a target that is not served answers as one not installed; the target's
+ * `/internal/vertical-invoke`, so its peer admission, its operation allowlist, its switch and its
+ * person contract's door decide what runs; the refusal relayed to the caller as egress relays it.
+ *
+ * What is local, and said so: there is one tenant and every entry sits on its own dev node (the same
+ * ids, in its own storage), so the instance is the served one, with no binding, no ambiguity and no
+ * preview to refuse; the depth is the trace's (below) rather than a dispatch parameter; and a fetch
+ * from inside a Durable Object passes the hook too, where hosted it fails at the socket. Any other
+ * outbound fetch goes out unchanged, as a `wrangler dev` run always did: the declared outbound
+ * surface (`substrat.outbound`) is not enforced locally.
+ */
+import {
+  PARENT_REQUEST_ID_HEADER,
+  PEER_CALL_DEPTH_MAX,
+  PLATFORM_SECRET_HEADER,
+  PROBLEM_CATALOG,
+  PROBLEM_CONTENT_TYPE,
+  TRACEPARENT_HEADER,
+  callDepthMessage,
+  callsDeclares,
+  errorCode,
+  isPeerCallHost,
+  nextTraceparent,
+  parentRequestIdOf,
+  peerCallRequest,
+  peerCallResponse,
+  problemForStatus,
+  substratError,
+  toProblem,
+  traceIdOf,
+  undeclaredCallMessage,
+  type ErrorCode,
+  type Problem,
+  type ScopeId,
+  type TenantId,
+} from '@substrat-run/contracts';
+
+/** One entry `substrat serve` runs, as the router knows a dispatched deployment. */
+export interface LocalVertical {
+  /** Its registry slug, `substrat.slug`. */
+  slug: string;
+  /** Its declared `substrat.calls`, as a push sends them: none declared is `[]`, so every call is refused. */
+  calls: readonly string[];
+  /** Where its entry answers, without a trailing slash: the inner workerd origin, not the public port. */
+  origin: string;
+  /** The `PLATFORM_SECRET` it was started with. */
+  secret: string;
+}
+
+export interface LocalPeerRouterDeps {
+  /** The dev node every served entry answers from: the caller's tenant and scope, and the target's. */
+  node: { tenantId: TenantId; scopeId: ScopeId };
+  /** The transport to the targets and to the outside. Defaults to the runtime's `fetch`. */
+  fetch?: typeof fetch;
+  log?: (line: string) => void;
+}
+
+export interface LocalPeerRouter {
+  /** The outbound hook for the worker serving `slug`: every fetch it makes is handed here. */
+  outboundFor(slug: string): (request: Request) => Promise<Response>;
+}
+
+/** A refusal as egress answers it: a problem document whose `error` the peer client reads. */
+function problemResponse(problem: Problem): Response {
+  return new Response(JSON.stringify(problem), { status: problem.status, headers: { 'content-type': PROBLEM_CONTENT_TYPE } });
+}
+
+const byCode = (code: ErrorCode, detail: string): Response => problemResponse(toProblem(substratError(code, detail)));
+
+/** A target's refusal relayed: by its code when the catalog answers it at that status, else by the status (egress's `relayedProblem`). */
+function relayed(status: number, code: string, detail: string): Response {
+  const known = errorCode.safeParse(code);
+  return problemResponse(
+    known.success && PROBLEM_CATALOG[known.data].status === status
+      ? toProblem(substratError(known.data, detail))
+      : problemForStatus(status, detail),
+  );
+}
+
+/** A dispatch in flight: which trace it belongs to, which vertical it reached, and how deep. */
+interface InFlight {
+  trace: string;
+  target: string;
+  depth: number;
+}
+
+export function localPeerRouter(verticals: readonly LocalVertical[], deps: LocalPeerRouterDeps): LocalPeerRouter {
+  const doFetch = deps.fetch ?? fetch;
+  const log = deps.log ?? ((line: string) => process.stdout.write(`${line}\n`));
+  const served = new Map(verticals.map((v) => [v.slug, v]));
+  const inFlight = new Set<InFlight>();
+
+  /**
+   * How deep in a chain of peer calls the calling request sits. Hosted, the router sets it on the
+   * target's dispatch (`depth + 1`); one local worker serves every depth with one hook, so it is
+   * read from the trace instead: a call carries its request's trace, the dispatch continues it, and
+   * a request the router dispatched to `slug` in that trace sits one deeper than that dispatch. A
+   * call with no trace is a request a person made, depth 0. Two requests of one trace in the same
+   * vertical at once are counted at the deeper one, so the cap errs towards refusing.
+   */
+  const depthOf = (slug: string, trace: string | undefined): number => {
+    if (trace === undefined) return 0;
+    let depth = 0;
+    for (const f of inFlight) if (f.trace === trace && f.target === slug) depth = Math.max(depth, f.depth + 1);
+    return depth;
+  };
+
+  const peerCall = async (caller: LocalVertical, request: Request): Promise<Response> => {
+    const parsed = peerCallRequest.safeParse(await request.json().catch(() => null));
+    if (!parsed.success) {
+      return byCode('validation_failed', 'peer call refused: the body names a target vertical and an operation (#1706)');
+    }
+    const call = parsed.data;
+    const incoming = request.headers.get(TRACEPARENT_HEADER);
+    const depth = depthOf(caller.slug, traceIdOf(incoming));
+    // The router's gates, in its order and its words (`createPeerCallResolver`).
+    if (depth >= PEER_CALL_DEPTH_MAX) return byCode('forbidden', callDepthMessage(depth));
+    if (!callsDeclares(caller.calls, call.vertical)) return byCode('forbidden', undeclaredCallMessage(caller.slug, call.vertical));
+    if (call.vertical === caller.slug) return byCode('forbidden', `'${caller.slug}' cannot peer-call itself`);
+    const target = served.get(call.vertical);
+    if (!target) {
+      return byCode(
+        'not_found',
+        `vertical '${call.vertical}' is not installed in this tenant — locally, serve it beside this one: ` +
+          `substrat serve --peer <its directory>`,
+      );
+    }
+    const trace = nextTraceparent(incoming);
+    const parent = parentRequestIdOf(request.headers.get(PARENT_REQUEST_ID_HEADER));
+    const flight: InFlight = { trace: trace.traceId, target: target.slug, depth };
+    inFlight.add(flight);
+    let response: Response;
+    try {
+      response = await doFetch(`${target.origin}/internal/vertical-invoke`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          [PLATFORM_SECRET_HEADER]: target.secret,
+          'x-substrat-vertical': target.slug,
+          ...(parent ? { [PARENT_REQUEST_ID_HEADER]: parent } : {}),
+          [TRACEPARENT_HEADER]: trace.traceparent,
+        },
+        body: JSON.stringify({
+          caller: { vertical: caller.slug, scope: deps.node.scopeId },
+          tenantId: deps.node.tenantId,
+          scopeId: deps.node.scopeId,
+          operation: call.operation,
+          ...(call.input === undefined ? {} : { input: call.input }),
+          ...(call.idempotencyKey === undefined ? {} : { idempotencyKey: call.idempotencyKey }),
+          // The person a call is made for, as a token only the target verifies; passed on unread.
+          ...(call.onBehalf === undefined ? {} : { onBehalf: call.onBehalf }),
+        }),
+      });
+    } catch (e) {
+      log(`peer call ${caller.slug} → ${target.slug}: the entry did not answer: ${e instanceof Error ? e.message : String(e)}`);
+      return byCode('unavailable', `vertical '${target.slug}' is installed in this tenant but its deployment did not answer. Nothing ran; retry.`);
+    } finally {
+      inFlight.delete(flight);
+    }
+    const body = (await response.json().catch(() => null)) as { result?: unknown; error?: unknown } | null;
+    if (!response.ok) {
+      const detail = typeof body?.error === 'string' ? body.error : `the call was refused (${response.status})`;
+      log(`peer call ${caller.slug} → ${target.slug} ${call.operation}: ${response.status} ${detail}`);
+      return relayed(response.status, 'refused', detail);
+    }
+    const answer = peerCallResponse.safeParse(body);
+    if (!answer.success) return relayed(502, 'unavailable', 'peer target returned an invalid operation response; redeploy the target');
+    return Response.json({ result: answer.data.result ?? null });
+  };
+
+  return {
+    outboundFor(slug) {
+      const caller = served.get(slug);
+      if (!caller) throw new Error(`substrat serve: no served vertical '${slug}' to route outbound calls for`);
+      return async (request) => {
+        if (isPeerCallHost(new URL(request.url).hostname)) return peerCall(caller, request);
+        // Anything else leaves as it would from `wrangler dev`: the outbound surface is not enforced here.
+        return doFetch(request.url, request);
+      };
+    },
+  };
+}

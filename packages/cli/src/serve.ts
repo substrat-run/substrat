@@ -4,7 +4,7 @@
  *
  * RFC `one-model-for-shipped-code.md` §5.3 asks that "the same entry runs locally and hosted".
  * The generated entry is a workerd module (Durable Objects, the router's assertion), so locally
- * it runs where it runs hosted: in workerd, under the project's own wrangler (`wrangler dev`),
+ * it runs where it runs hosted: in workerd, under the project's own wrangler (loaded in-process),
  * with the deploy config `substrat push` derives from `substrat.runtimeNeeds`. Nothing in the
  * entry knows it is local except `ALLOW_DEV_NODE`, which the entry already reads: with no router,
  * every request is answered from the one dev node (`DEV_NODE_TENANT_ID`, `DEV_NODE_SCOPE_ID`).
@@ -28,16 +28,25 @@
  * host reads the dev tenant's bytes by, as the platform binds one per installed tenant.
  *
  * The proxy also refuses `/internal/*` from outside, as the router does, so the platform's verbs
- * are this process's alone. Not here, and said so: the platform entry the uploader puts in front
- * of a pushed bundle (its stamp and envelope check), a router assertion (the entry runs with
- * `ALLOW_DEV_NODE`), more than one scope, and any intent but mail.
+ * are this process's alone.
+ *
+ * **Peer calls** (#1706, #3378). `--peer <dir>[=<port>]` serves another project beside this one, on a
+ * dev node of its own, and every fetch a served worker makes passes through an outbound hook, the
+ * local egress (`serve-peers.ts`): a call to the reserved peer address is carried to the target's
+ * `/internal/vertical-invoke` as the router carries it, the caller named by this process, never by
+ * the request, and held to its declared `substrat.calls` and the chain depth. The target's own door
+ * then decides what runs. A peer given a port is served there too, for its screens.
+ *
+ * Not here, and said so: the platform entry the uploader puts in front of a pushed bundle (its stamp
+ * and envelope check), a router assertion (the entry runs with `ALLOW_DEV_NODE`), more than one scope
+ * of a vertical, the declared outbound surface (other fetches leave unchanged), and any intent but mail.
  */
-import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer, request as httpRequest, type Server } from 'node:http';
+import { createRequire } from 'node:module';
 import type { AddressInfo } from 'node:net';
-import { constants } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import {
   ATTACHMENT_BLOB_BINDING,
   blobStoreBindingName,
@@ -63,7 +72,8 @@ import {
   type AssetsNeed,
   type TenantId,
 } from '@substrat-run/contracts';
-import { deployConfigIfAny, readAssetsNeed, readRuntimeNeeds, resolveWrangler, wranglerEnv } from './push.js';
+import { deployConfigIfAny, readAssetsNeed, readRuntimeNeeds, readVerticalMeta, resolveWrangler, wranglerEnv } from './push.js';
+import { localPeerRouter } from './serve-peers.js';
 
 /** The dev node every local request is answered from: the generated entry's own. */
 export const LOCAL_NODE: Readonly<{ tenantId: TenantId; scopeId: ScopeId }> = {
@@ -80,7 +90,7 @@ export const DEFAULT_SERVE_PORT = 8891;
 export const DEFAULT_DEV_ISSUER_PORT = 8879;
 /** How often the mail is swept with no kick: what a schedule queued, which no response flags. */
 export const MAIL_SWEEP_MS = 60_000;
-/** How long wrangler may take to answer its first request. */
+/** How long an entry may take to be ready. */
 export const READY_TIMEOUT_MS = 90_000;
 
 /** The delivered-config key a vertical reads its identity choice from (vertical-auth's `AUTH_CONFIG_KEY`). */
@@ -94,6 +104,8 @@ export interface ServeOptions {
   issuer?: string;
   /** Where the local scope's storage, its state and its outbox live. Default `<dir>/.data`. */
   dataDir?: string;
+  /** Other projects served beside this one, each on its own dev node, reached by peer calls (#3378). */
+  peers?: ServePeer[];
 }
 
 /** What a run keeps between runs, beside the scope's storage: who provisioned it. */
@@ -117,7 +129,7 @@ function localSecret(): string {
 }
 
 /**
- * The config `wrangler dev` runs with: the one a push derives, with `main` made absolute (the
+ * The config the local worker runs with: the one a push derives, with `main` made absolute (the
  * file is written into the data directory, not beside the entry, and wrangler resolves a relative
  * path against the config's own directory), the static assets a push uploads beside the bundle,
  * and the two values a local run gives the entry. Throws when the project declares nothing to run.
@@ -290,7 +302,7 @@ function loadState(file: string): { state: LocalState; fresh: boolean } {
   return { state: { owner: principalId.parse(localUlid()) }, fresh: true };
 }
 
-/** A free loopback port for wrangler, which only this process talks to. */
+/** A free loopback port for a worker, which only this process talks to. */
 async function freePort(): Promise<number> {
   const server = createServer();
   await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
@@ -299,32 +311,8 @@ async function freePort(): Promise<number> {
   return port;
 }
 
-/** Whether anything answers HTTP on the loopback port, within two seconds. */
-function answers(port: number): Promise<boolean> {
-  return new Promise((done) => {
-    const probe = httpRequest({ host: '127.0.0.1', port, path: '/', method: 'GET', timeout: 2_000 }, (res) => {
-      res.resume();
-      done(true);
-    });
-    probe.on('timeout', () => probe.destroy());
-    probe.on('error', () => done(false));
-    probe.end();
-  });
-}
-
-/** Wait until wrangler answers anything, or fail when it exits or takes too long. */
-async function waitReady(port: number, child: ChildProcess): Promise<void> {
-  const deadline = Date.now() + READY_TIMEOUT_MS;
-  while (Date.now() < deadline) {
-    if (child.exitCode !== null || child.signalCode !== null) throw new Error('wrangler exited before the entry answered');
-    if (await answers(port)) return;
-    await new Promise((done) => setTimeout(done, 300));
-  }
-  throw new Error(`the entry did not answer within ${READY_TIMEOUT_MS / 1000} s`);
-}
-
 /**
- * The local router: every request passed to wrangler with its Host kept (the entry builds its
+ * The local router: every request passed to the entry with its Host kept (the entry builds its
  * sign-in callback from it, as hosted), `/internal/*` refused as the router refuses it, and a
  * response carrying the kick header answered by a drain.
  */
@@ -352,101 +340,179 @@ function localRouter(upstreamPort: number, onKick: () => void): Server {
   });
 }
 
+/** Another project served beside the main one (`--peer <dir>[=<port>]`), reached by peer calls. */
+export interface ServePeer {
+  dir: string;
+  /** A public port of its own, for its screens; without one it answers peer calls only. */
+  port?: number;
+}
+
+/** `--peer <dir>` or `--peer <dir>=<port>`. */
+export function parsePeerSpec(spec: string): ServePeer {
+  const at = spec.lastIndexOf('=');
+  if (at < 0) return { dir: spec };
+  const port = Number(spec.slice(at + 1));
+  if (!Number.isInteger(port) || port <= 0 || port > 65_535) throw new Error(`--peer ${spec}: expected <dir> or <dir>=<port>`);
+  return { dir: spec.slice(0, at), port };
+}
+
+/**
+ * The slug and declared calls of a served project, as a push reads and sends them: the router's
+ * identity for the worker, never anything the worker says. `calls` undeclared is `[]`, which a push
+ * sends too, so such a vertical's every peer call is refused.
+ */
+export function servedIdentity(project: string): { slug: string; calls: string[] } {
+  const meta = readVerticalMeta(project);
+  if (!meta.slug) throw new Error(`nothing names ${project}: declare substrat.slug in its package.json`);
+  const calls = Array.isArray(meta.calls) ? meta.calls.filter((c): c is string => typeof c === 'string') : [];
+  return { slug: meta.slug, calls };
+}
+
+/** The part of wrangler's programmatic API a local run uses (`unstable_startWorker`). */
+interface StartedWorker {
+  ready: Promise<void>;
+  dispose(): Promise<void>;
+}
+type StartWorker = (input: {
+  config: string;
+  dev: {
+    server: { hostname: string; port: number };
+    inspector: false;
+    persist: string;
+    watch: boolean;
+    logLevel: 'log';
+    outboundService: (request: Request) => Promise<Response>;
+  };
+}) => Promise<StartedWorker>;
+
+/**
+ * The project's own wrangler, loaded into this process (it never downloads one). In-process rather
+ * than `wrangler dev` in a child, for one option the command line does not carry: an outbound hook,
+ * the local egress every fetch the worker makes passes through, which is what carries a peer call.
+ */
+async function loadWrangler(project: string): Promise<StartWorker> {
+  resolveWrangler(project); // the same refusal a push gives when the project pins none
+  const entry = createRequire(join(project, 'package.json')).resolve('wrangler');
+  const mod = (await import(pathToFileURL(entry).href)) as { unstable_startWorker?: StartWorker };
+  if (typeof mod.unstable_startWorker !== 'function') {
+    throw new Error(`the wrangler in ${project} has no unstable_startWorker; upgrade it (wrangler 4)`);
+  }
+  return mod.unstable_startWorker;
+}
+
+/** One served project: where its worker answers, what it was started with, where it keeps its state. */
+interface Served {
+  project: string;
+  slug: string;
+  calls: string[];
+  secret: string;
+  innerPort: number;
+  publicPort: number | undefined;
+  local: string;
+  outboxDir: string;
+}
+
 export async function serve(options: ServeOptions = {}): Promise<number> {
   const project = resolve(options.dir ?? '.');
   const port = options.port ?? DEFAULT_SERVE_PORT;
   const issuer = (options.issuer ?? `http://localhost:${DEFAULT_DEV_ISSUER_PORT}`).replace(/\/+$/, '');
   const data = resolve(project, options.dataDir ?? '.data');
-  const local = join(data, 'serve');
-  mkdirSync(local, { recursive: true });
 
-  const secret = localSecret();
-  const configFile = join(local, 'wrangler.json');
-  writeFileSync(configFile, `${JSON.stringify(localConfigFor(project, secret), null, 2)}\n`);
-  const stateFile = join(local, 'state.json');
-  const { state, fresh } = loadState(stateFile);
-
-  const wrangler = resolveWrangler(project);
-  const innerPort = await freePort();
-  const grouped = process.platform !== 'win32';
-  const child = spawn(
-    process.execPath,
-    [
-      wrangler.bin,
-      'dev',
-      '--config', configFile,
-      '--ip', '127.0.0.1',
-      '--port', String(innerPort),
-      '--persist-to', join(local, 'storage'),
-      '--show-interactive-dev-session=false',
-    ],
-    { cwd: project, env: wranglerEnv(project), stdio: 'inherit', detached: grouped },
-  );
-  const exited = new Promise<number>((done) => {
-    child.once('error', (error) => {
-      process.stderr.write(`error: could not run wrangler: ${error.message}\n`);
-      done(127);
-    });
-    child.once('exit', (code, signal) => done(code ?? (signal ? 128 + (constants.signals[signal] ?? 1) : 1)));
-  });
-  const stop = (signal: NodeJS.Signals) => {
-    try {
-      if (grouped && child.pid) process.kill(-child.pid, signal);
-      else child.kill(signal);
-    } catch {
-      /* wrangler already exited */
-    }
-  };
-
-  const origin = `http://127.0.0.1:${innerPort}`;
-  const platform = localPlatform({ origin, secret, outboxDir: process.env.MAIL_OUTBOX_DIR ?? join(data, 'outbox') });
-  // One drain at a time: a kick that lands while one runs is answered by one more after it.
-  let draining: Promise<unknown> = Promise.resolve();
-  const drain = () => {
-    draining = draining
-      .then(() => platform.drainMail())
-      .catch((e: unknown) => process.stderr.write(`mail outbox: ${e instanceof Error ? e.message : String(e)}\n`));
-  };
-
-  const router = localRouter(innerPort, drain);
-  let sweep: ReturnType<typeof setInterval> | undefined;
-  const onInt = () => stop('SIGINT');
-  const onTerm = () => stop('SIGTERM');
-  process.on('SIGINT', onInt);
-  process.on('SIGTERM', onTerm);
+  const served: Served[] = [];
+  const workers: StartedWorker[] = [];
+  const routers: Server[] = [];
+  const sweeps: ReturnType<typeof setInterval>[] = [];
+  let stopped!: () => void;
+  const stop = new Promise<void>((done) => (stopped = done));
+  const onSignal = () => stopped();
+  process.on('SIGINT', onSignal);
+  process.on('SIGTERM', onSignal);
   try {
-    await Promise.race([waitReady(innerPort, child), exited.then(() => Promise.reject(new Error('wrangler exited before the entry answered')))]);
-    const personas = await platform.bootstrap({
-      owner: state.owner,
-      fresh,
-      issuer,
-      clientId: 'substrat-local',
-      clientSecret: localSecret(),
-    });
-    writeFileSync(stateFile, `${JSON.stringify(state, null, 2)}\n`);
-    drain();
-    sweep = setInterval(drain, MAIL_SWEEP_MS);
-    await new Promise<void>((done, fail) => {
-      router.once('error', fail);
-      router.listen(port, done);
-    });
-    process.stdout.write(
-      [
-        `entry on :${port}, in workerd — sign-in: ${issuer}`,
-        personas ? `  ${fresh ? 'seated' : 'kept'} ${personas.length} persona(s): ${personas.map((p) => p.name).join(', ')}` : '  no sample world declared: nobody is seated',
-        '',
-      ].join('\n'),
+    // The main project and each peer: one dev node each, in its own storage. A peer keeps its state
+    // under the main project's data directory, a copy of its own, not the world its own run serves.
+    const projects = [
+      { dir: project, publicPort: port as number | undefined, local: join(data, 'serve'), outboxDir: process.env.MAIL_OUTBOX_DIR ?? join(data, 'outbox') },
+      ...(options.peers ?? []).map((p) => {
+        const dir = resolve(project, p.dir);
+        const { slug } = servedIdentity(dir);
+        return { dir, publicPort: p.port, local: join(data, 'serve', 'peers', slug), outboxDir: join(data, 'outbox', slug) };
+      }),
+    ];
+    for (const p of projects) {
+      const { slug, calls } = servedIdentity(p.dir);
+      if (served.some((s) => s.slug === slug)) throw new Error(`'${slug}' is served twice: name each project once`);
+      mkdirSync(p.local, { recursive: true });
+      served.push({ project: p.dir, slug, calls, secret: localSecret(), innerPort: await freePort(), publicPort: p.publicPort, local: p.local, outboxDir: p.outboxDir });
+    }
+    const peers = localPeerRouter(
+      served.map((s) => ({ slug: s.slug, calls: s.calls, origin: `http://127.0.0.1:${s.innerPort}`, secret: s.secret })),
+      { node: LOCAL_NODE },
     );
-    return await exited;
+
+    // Wrangler builds with the project's own bins on PATH, as a push does.
+    process.env.PATH = wranglerEnv(project).PATH;
+    const startWorker = await loadWrangler(project);
+    const lines: string[] = [];
+    for (const s of served) {
+      const configFile = join(s.local, 'wrangler.json');
+      writeFileSync(configFile, `${JSON.stringify(localConfigFor(s.project, s.secret), null, 2)}\n`);
+      const worker = await startWorker({
+        config: configFile,
+        dev: {
+          server: { hostname: '127.0.0.1', port: s.innerPort },
+          inspector: false,
+          persist: join(s.local, 'storage'),
+          watch: true,
+          logLevel: 'log',
+          outboundService: peers.outboundFor(s.slug),
+        },
+      });
+      workers.push(worker);
+      await Promise.race([
+        worker.ready,
+        new Promise((_, fail) => setTimeout(() => fail(new Error(`${s.slug}: the entry did not answer within ${READY_TIMEOUT_MS / 1000} s`)), READY_TIMEOUT_MS).unref()),
+      ]);
+
+      const stateFile = join(s.local, 'state.json');
+      const { state, fresh } = loadState(stateFile);
+      const platform = localPlatform({ origin: `http://127.0.0.1:${s.innerPort}`, secret: s.secret, outboxDir: s.outboxDir });
+      const personas = await platform.bootstrap({ owner: state.owner, fresh, issuer, clientId: 'substrat-local', clientSecret: localSecret() });
+      writeFileSync(stateFile, `${JSON.stringify(state, null, 2)}\n`);
+      // One drain at a time: a kick that lands while one runs is answered by one more after it.
+      let draining: Promise<unknown> = Promise.resolve();
+      const drain = () => {
+        draining = draining
+          .then(() => platform.drainMail())
+          .catch((e: unknown) => process.stderr.write(`mail outbox (${s.slug}): ${e instanceof Error ? e.message : String(e)}\n`));
+      };
+      drain();
+      sweeps.push(setInterval(drain, MAIL_SWEEP_MS));
+      if (s.publicPort !== undefined) {
+        const router = localRouter(s.innerPort, drain);
+        routers.push(router);
+        await new Promise<void>((done, fail) => {
+          router.once('error', fail);
+          router.listen(s.publicPort, done);
+        });
+      }
+      lines.push(
+        `${s.slug}: ${s.publicPort !== undefined ? `entry on :${s.publicPort}` : 'peer calls only'}, in workerd — ` +
+          (personas ? `${fresh ? 'seated' : 'kept'} ${personas.length} persona(s): ${personas.map((p) => p.name).join(', ')}` : 'no sample world declared: nobody is seated'),
+      );
+    }
+    process.stdout.write(
+      [`sign-in: ${issuer}`, ...lines, ...(served.length > 1 ? [`peer calls carried between ${served.map((s) => s.slug).join(', ')}`] : []), ''].join('\n'),
+    );
+    await stop;
+    return 0;
   } catch (e) {
     process.stderr.write(`error: ${e instanceof Error ? e.message : String(e)}\n`);
-    stop('SIGTERM');
-    await exited;
     return 1;
   } finally {
-    if (sweep) clearInterval(sweep);
-    router.close();
-    process.off('SIGINT', onInt);
-    process.off('SIGTERM', onTerm);
+    for (const sweep of sweeps) clearInterval(sweep);
+    for (const router of routers) router.close();
+    await Promise.allSettled(workers.map((w) => w.dispose()));
+    process.off('SIGINT', onSignal);
+    process.off('SIGTERM', onSignal);
   }
 }

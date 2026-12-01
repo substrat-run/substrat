@@ -79,7 +79,7 @@ import { emitEntry, formatEntryResult } from './entry.js';
 import { checkSurface, formatSurfaceReport, formatSurfaceWrite, writeSurface } from './surface.js';
 import { planCommand } from './plan.js';
 import { dev } from './dev.js';
-import { DEFAULT_SERVE_PORT, serve } from './serve.js';
+import { DEFAULT_SERVE_PORT, parsePeerSpec, serve } from './serve.js';
 import { scrubRecordingFile } from './recording.js';
 import { devConnectorMode } from '@substrat-run/contracts';
 import {
@@ -174,12 +174,14 @@ Usage:
                                                through your login's workspace (no Cloudflare token);
                                                --connectors records a local connector run's calls or
                                                answers them from the recording
-  substrat serve    [dir] [--port <n>] [--issuer <url>]
+  substrat serve    [dir] [--port <n>] [--issuer <url>] [--peer <dir>[=<port>]]…
                                                run the declared worker entry locally in workerd, as the
                                                platform runs it: one scope provisioned, its sample world
                                                seated, sign-in at the dev issuer, mail written to
                                                .data/outbox. --port defaults to $PORT, else 8891;
-                                               --issuer to $OIDC_ISSUER, else localhost:$ISSUER_PORT (8879)
+                                               --issuer to $OIDC_ISSUER, else localhost:$ISSUER_PORT (8879);
+                                               --peer serves another vertical beside it, and carries
+                                               peer calls between them as the platform does
   substrat recording scrub <in> <out> [--secret-env <NAME>]…
                                                a recording fit to leave .data/: credentials, e-mail
                                                addresses and files removed; read it before you commit it
@@ -1925,6 +1927,7 @@ async function main(): Promise<void> {
         dir: positional(0),
         port,
         issuer: flag('issuer') ?? process.env.OIDC_ISSUER ?? `http://localhost:${process.env.ISSUER_PORT ?? 8879}`,
+        peers: argv.flatMap((tok, i) => (tok === '--peer' && argv[i + 1] ? [parsePeerSpec(argv[i + 1]!)] : [])),
       });
       return;
     }
