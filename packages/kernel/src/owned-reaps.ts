@@ -109,10 +109,13 @@ export async function reapTenantThroughScopes(
   opts?: { deletingBy?: string },
 ): Promise<void> {
   const scopes = await admin.listScopes(actor, { tenantId });
-  for (const s of scopes) {
-    if (s.status === 'reaped') continue;
-    if (s.status !== 'archived') await admin.archiveScope(actor, tenantId, s.id);
-    await reapOneScope(tenantId, s.id);
+  for (const listed of scopes) {
+    if (listed.status === 'reaped') continue;
+    // In the alarm, a parent's reap can finish a child that was still live in this listing.
+    const current = opts?.deletingBy === undefined ? listed : await admin.getScopeRecord(actor, tenantId, listed.id);
+    if (!current || current.status === 'reaped') continue;
+    if (current.status !== 'archived') await admin.archiveScope(actor, tenantId, current.id);
+    await reapOneScope(tenantId, current.id);
   }
   await admin.reapTenant(actor, tenantId, opts);
 }

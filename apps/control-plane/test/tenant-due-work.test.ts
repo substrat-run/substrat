@@ -40,6 +40,7 @@ async function fire(tenant: string, items: TenantDueItem[], bindings: object) {
     const owner = new TenantDueWorkDO(state, { ...env, ...bindings } as never);
     await owner.ensure(tenant, items);
     expect(await state.storage.getAlarm()).not.toBeNull();
+    await state.storage.setAlarm(Date.now() + 60_000);
     await owner.alarm();
   });
 }
@@ -153,6 +154,28 @@ describe('K-69 tenant due work', () => {
     await runInDurableObject(ownerOf(t), async (_instance, state) => {
       expect(await state.storage.getAlarm()).toBeGreaterThan(Date.now());
     });
+  });
+
+  it("finishes a deleting tenant's parent and child in one alarm", async () => {
+    const { h, t, s: parentScopeId } = await provision(false);
+    const child = scopeId.parse(ulid());
+    await h.provisionScope(actor, { tenantId: t, scopeId: child });
+    await h.admin.activateScope(actor, t, child);
+    // Hosted child types are declared by the vertical. Seed the link the module-less
+    // control plane uses for archival and reaping.
+    const directory = env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName('control-plane'));
+    await runInDurableObject(directory, (_instance, state) => {
+      state.storage.sql.exec("UPDATE scopes SET parent_scope_id = ?, scope_type = 'child' WHERE scope_id = ?", parentScopeId, child);
+    });
+    await h.admin.setTenantStatus(actor, t, 'deleting');
+    const bindings = { REAP_OWNER: 'tenant', TENANT_RETENTION_DAYS: '0' };
+    const { handoffs, TENANT_DUE_WORK } = captureHandoffs();
+    await pass({ ...bindings, TENANT_DUE_WORK });
+    expect((await h.admin.getTenant(actor, t))?.status).toBe('deleting');
+    await fire(t, handoffs.get(t) ?? [], bindings);
+    expect((await h.admin.getTenant(actor, t))?.status).toBe('reaped');
+    expect((await h.admin.getScopeRecord(actor, t, parentScopeId))?.status).toBe('reaped');
+    expect((await h.admin.getScopeRecord(actor, t, child))?.status).toBe('reaped');
   });
 
   it('runs both phases from the pass with their switches unset', async () => {
