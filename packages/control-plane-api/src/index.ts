@@ -185,7 +185,7 @@ export type { ReconcilePayload, ReconcileGatherAdmin } from './reconcile.js';
 // K-69: the on-wake provision reconcile's handler, and the progress count staff read.
 export { provisionReconcileHandler, reconcileOnWakeEnabled, type ProvisionReconcileIntentDeps } from './provision-reconcile-intent.js';
 export { readReconcileProgress } from './reconcile-progress.js';
-export { attributeFailure, terminalFailureNote } from './failure-attribution.js';
+export { attributeFailure, ConnectorCallFailed, terminalFailureNote } from './failure-attribution.js';
 export {
   sendEmailHandler,
   sendFailureStatus,

@@ -21,8 +21,11 @@
 import {
   errorCodeOf,
   permissionKey,
+  platformRequestFailureOrigin,
+  type ConnectorCallFailure,
   type ErrorCode,
   type PlatformRequestFailure,
+  type PlatformRequestFailureOrigin,
 } from '@substrat-run/contracts';
 import { providerErrorStatus } from './provider-error.js';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
@@ -48,7 +51,47 @@ function permissionOf(error: unknown, message: string): string | null {
 }
 
 /**
+ * A connector call's failed answer, rebuilt as the throw the drain reads (#3377).
+ *
+ * A connector served over the one call contract answers `ok: false` instead of throwing, and the
+ * answer carries what the drain decides from: the `status` (terminality), the `origin` and the
+ * taxonomy `code` (who refused, #841), and `refused` (a `ConnectorRefusal`). This error holds each
+ * where the drain's structural reads look for it — `status` for {@link isTerminalDispatchFailure},
+ * `code` for `errorCodeOf`, `refused` for `isConnectorRefusal` — and {@link attributeFailure} takes
+ * the `origin` as the answer says, so a dispatch that answered settles exactly as one that threw.
+ *
+ * An answer that carries none of them (a connector written before they existed) rebuilds as a bare
+ * message, which is what the platform made of it before.
+ */
+export class ConnectorCallFailed extends Error {
+  readonly status?: number;
+  readonly code?: ErrorCode;
+  readonly origin?: PlatformRequestFailureOrigin;
+  readonly refused?: true;
+  constructor(answer: ConnectorCallFailure) {
+    super(answer.error);
+    this.name = 'ConnectorCallFailed';
+    if (answer.status !== undefined) this.status = answer.status;
+    if (answer.code !== undefined) this.code = answer.code;
+    if (answer.origin !== undefined) this.origin = answer.origin;
+    if (answer.refused) this.refused = true;
+  }
+}
+
+/** The origin a {@link ConnectorCallFailed} carries, read by shape like the drain's other reads. */
+function carriedOrigin(error: unknown): PlatformRequestFailureOrigin | undefined {
+  if ((error as { name?: unknown } | null)?.name !== 'ConnectorCallFailed') return undefined;
+  const parsed = platformRequestFailureOrigin.safeParse((error as { origin?: unknown }).origin);
+  return parsed.success ? parsed.data : undefined;
+}
+
+/**
  * Attribute one failed dispatch.
+ *
+ * 0. **A connector call's answer that says who refused is taken at its word** (#3377). The
+ *    connector classified its own throw by the rules below before the answer crossed the
+ *    contract, so this is the same verdict, not a second opinion; reading the rebuilt error by
+ *    rules 1–4 instead would call a platform refusal that carried no code the provider's.
  *
  * 1. **A `ControlPlaneError` is always ours.** It is constructed in exactly one place — when a
  *    call WE made to the vertical's `/internal` surface came back non-2xx — so whatever status
@@ -68,6 +111,10 @@ export function attributeFailure(error: unknown): PlatformRequestFailure {
   const message = error instanceof Error ? error.message : String(error);
   const code: ErrorCode | null = errorCodeOf(error) ?? null;
 
+  const carried = carriedOrigin(error);
+  if (carried !== undefined) {
+    return carried === 'platform' ? { origin: 'platform', code, permission: permissionOf(error, message) } : { origin: carried, code: null, permission: null };
+  }
   if (error instanceof ControlPlaneError || (error as { name?: unknown } | null)?.name === 'ControlPlaneError') {
     return { origin: 'platform', code, permission: permissionOf(error, message) };
   }

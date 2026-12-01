@@ -1005,7 +1005,9 @@ function bolagsverketSpec(env: ConnectorEnv): ConnectorScriptSpec {
     provider: BOLAGSVERKET_PROVIDER,
     events: [BOLAGSVERKET_LOOKUP_REQUESTED],
     serve: async (request, io) => {
-      const answer = await runBolagsverketCall(request, { ...io, config });
+      // No `rethrow`: a failed call answers its status and who refused (#3377), which the
+      // dispatch and the probes rethrow as the drain reads them.
+      const answer = await runBolagsverketCall(request, { fetch: io.fetch, ...(io.scope ? { scope: io.scope } : {}), config });
       if (answer.status !== 200) throw new Error(answer.body.error);
       return answer.body;
     },

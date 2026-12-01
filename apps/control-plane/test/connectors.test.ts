@@ -1,4 +1,5 @@
-import { ulid, type ScopeHost } from '@substrat-run/kernel';
+import { isConnectorRefusal, PermissionDenied, ulid, type ScopeHost } from '@substrat-run/kernel';
+import { attributeFailure, isTerminalDispatchFailure } from '@substrat-run/control-plane-api';
 import { connectionId, permissionKey, scopeId, tenantId } from '@substrat-run/contracts';
 import { describe, expect, it } from 'vitest';
 import { SCRIVE_CALLBACK_ROUTE, SCRIVE_CONNECTION_GRANTS, ScriveMock } from '@substrat-run/connector-scrive';
@@ -397,7 +398,8 @@ describe('connection binders (#2316)', () => {
 /**
  * Bolagsverket's dispatch over the one call contract, in this process (#3377): what the platform
  * decides before the connector runs (the event, the binding it holds, the landing grant), and that
- * what the connector throws reaches the drain as thrown, so its status still decides terminality.
+ * a failure the connector answers rather than throws reaches the drain carrying its status and who
+ * refused, so the drain settles it as it settled the throw.
  */
 describe('a Bolagsverket dispatch, in process over the call contract (#3377)', () => {
   const T = tenantId.parse(ulid());
@@ -420,7 +422,7 @@ describe('a Bolagsverket dispatch, in process over the call contract (#3377)', (
     payload: { requestId: 'req-1', organisationNumber },
   });
 
-  function world(opts: { grants?: string[]; token?: number; redirect?: { to: string; followed?: true } } = {}) {
+  function world(opts: { grants?: string[]; token?: number; redirect?: { to: string; followed?: true }; land?: () => never } = {}) {
     const grants = opts.grants ?? [PERMISSION];
     const calls: string[] = [];
     const landed: unknown[] = [];
@@ -460,7 +462,10 @@ describe('a Bolagsverket dispatch, in process over the call contract (#3377)', (
     };
     const host = {
       getConnectorScope: async (connection: string, scope: string) => ({
-        invoke: async (operation: string, input: unknown) => void landed.push({ connection, scope, operation, input }),
+        invoke: async (operation: string, input: unknown) => {
+          opts.land?.();
+          landed.push({ connection, scope, operation, input });
+        },
       }),
     } as unknown as ScopeHost;
     const run = async (e: ReturnType<typeof event>, env: Record<string, string> = ENV) => bolagsverket().dispatch!(env, host)(ctx as never, e as never);
@@ -488,10 +493,28 @@ describe('a Bolagsverket dispatch, in process over the call contract (#3377)', (
     expect(w.landed).toHaveLength(1);
   });
 
-  it("hands the drain the provider's refusal as thrown, status and all, after landing it", async () => {
+  // The drain asks the throw two questions (platform-drain's connector handler): is it over
+  // (`isTerminalDispatchFailure`, the status) and who refused (`attributeFailure`, #841).
+  it("hands the drain the provider's refusal from the call's answer, terminal and the provider's, after landing it", async () => {
     const w = world({ token: 401 });
-    await expect(w.run(event('5560000001'))).rejects.toMatchObject({ code: 'refused', status: 401 });
+    const err = await w.run(event('5560000001')).then(() => null, (e: unknown) => e);
+    expect(err).toMatchObject({ name: 'ConnectorCallFailed', status: 401, message: expect.stringMatching(/token mint failed/) });
+    expect(isTerminalDispatchFailure(err)).toBe(true);
+    expect(attributeFailure(err)).toEqual({ origin: 'provider', code: null, permission: null });
+    expect(isConnectorRefusal(err)).toBe(true);
     expect(w.landed).toEqual([expect.objectContaining({ input: expect.objectContaining({ outcome: 'refused' }) })]);
+  });
+
+  it('hands the drain a landing the scope refused as the platform\'s refusal, never the provider\'s', async () => {
+    const w = world({
+      land: () => {
+        throw new PermissionDenied('permission denied: organisation:record');
+      },
+    });
+    const err = await w.run(event('811218-9876')).then(() => null, (e: unknown) => e);
+    expect(isTerminalDispatchFailure(err)).toBe(true);
+    expect(attributeFailure(err)).toEqual({ origin: 'platform', code: 'permission_denied', permission: 'organisation:record' });
+    expect(w.calls).toEqual([]);
   });
 
   it("holds the client secret to its token host (D-81, #3640): enforced, a redirect elsewhere is refused and a failed use; observed, the call is as before and one log line", async () => {

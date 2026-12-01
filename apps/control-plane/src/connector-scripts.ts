@@ -14,7 +14,7 @@ import {
   type ConnectorScriptCallRequest,
 } from '@substrat-run/contracts';
 import { globalFetch, type ConnectionContext, type ConnectionUseOutcome, type ConnectorHandler, type FetchLike, type ScopeHost } from '@substrat-run/kernel';
-import { connectionStateOf, openFirstPartyConnection, type CredentialGuard, type DeliveryConnection } from '@substrat-run/control-plane-api';
+import { ConnectorCallFailed, connectionStateOf, openFirstPartyConnection, type CredentialGuard, type DeliveryConnection } from '@substrat-run/control-plane-api';
 import { contractBindingOf, type PlatformBindings } from './platform-bindings.js';
 
 /**
@@ -78,10 +78,12 @@ export interface InProcessCall {
   /** The door a scoped role lands through. Absent, a scoped role is refused. */
   scope?: ConnectorScopeDoor;
   /**
-   * Throw what the connector threw instead of answering `ok: false`. The answer carries only
-   * `refused` and a message, and the drain decides a dispatch's terminality and who refused (#841)
-   * from the thrown error's status and code, so an in-process caller that must behave as before
-   * asks for the throw.
+   * Throw what the connector threw instead of answering `ok: false`. The drain decides a dispatch's
+   * terminality and who refused (#841) from the thrown error's status and code, so an in-process
+   * caller that must behave as before asks for the throw. Since #3377 a failed answer may carry
+   * those facts itself (`status`, `origin`, `code`), and a connector that answers them (Bolagsverket)
+   * ignores this: its `ok: false` is rethrown as a {@link ConnectorCallFailed}, which the drain reads
+   * as it read the throw.
    */
   rethrow?: boolean;
   /**
@@ -307,7 +309,7 @@ async function localCall(spec: ConnectorScriptSpec, request: ConnectorScriptCall
 async function inProcess(spec: ConnectorScriptSpec, request: ConnectorScriptCallRequest, record: (uses: ConnectionUseOutcomeWire[]) => Promise<void>): Promise<ConnectionProbe> {
   const response = await spec.serve(request, { fetch: egressOf(spec, request), rethrow: true });
   await record(response.uses);
-  if (!response.ok) throw new Error(response.error);
+  if (!response.ok) throw new ConnectorCallFailed(response);
   if (response.state.length > 0) throw new Error(`the ${spec.provider} connector wrote connector state, which a probe never does`);
   return response.result as ConnectionProbe;
 }
@@ -417,7 +419,9 @@ export function placedProbes(env: ConnectorScriptEnv, spec: ConnectorScriptSpec)
  * decided them itself with the platform in reach: an event it does not route is ignored, and a binding
  * whose key the connection does not hold yet is retried rather than landed (the landing pass writes a
  * binding before its grant, and a landing without the key would be a terminal 403). What the connector
- * throws reaches the drain as it was thrown, so its status still decides terminality and attribution.
+ * throws reaches the drain as it was thrown, so its status still decides terminality and attribution;
+ * what a connector answers as a failure (Bolagsverket, #3377) reaches it as a {@link ConnectorCallFailed}
+ * carrying the same status, origin and code.
  *
  * #3377 added, for a connector with no bindings (Scrive, which lands where its own ledger says):
  * `bindings` and `scope` are optional, and a call made without them carries `binding: null` and no
@@ -480,7 +484,7 @@ export function placedDispatch(
         rethrow: true,
       },
     );
-    if (!response.ok) throw new Error(response.error);
+    if (!response.ok) throw new ConnectorCallFailed(response);
     if (response.state.length > 0) throw new Error(`the ${spec.provider} connector wrote connector state, which no first-party call carries yet`);
   };
 }
@@ -533,7 +537,7 @@ export function placedBind(
       { fetch: conn.unrecordedFetch, recordUse: conn.recordUse, rethrow: true },
     );
     for (const use of response.uses) await host.admin.recordConnectionUse(id, use);
-    if (!response.ok) throw new Error(response.error);
+    if (!response.ok) throw new ConnectorCallFailed(response);
     if (response.state.length > 0) throw new Error(`the ${spec.provider} connector wrote connector state, which a bind never does`);
     const result = connectorBindResult.safeParse(response.result);
     if (!result.success) throw new Error(`the ${spec.provider} connector answered a binding that does not read as one`);

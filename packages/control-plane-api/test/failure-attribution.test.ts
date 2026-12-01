@@ -3,7 +3,9 @@ import { substratError, type PlatformRequestFailure } from '@substrat-run/contra
 import { PermissionDenied } from '@substrat-run/kernel';
 import { permissionKey, principalId, tenantId } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
-import { attributeFailure, terminalFailureNote } from '../src/failure-attribution.js';
+import { attributeFailure, ConnectorCallFailed, terminalFailureNote } from '../src/failure-attribution.js';
+import { isTerminalDispatchFailure } from '../src/provider-error.js';
+import { isConnectorRefusal } from '@substrat-run/kernel';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 
 /** A connector's own error: a real provider response, recognised only by its numeric status. */
@@ -108,5 +110,29 @@ describe('attributeFailure — who refused this delivery (#841)', () => {
       code: null,
       permission: null,
     });
+  });
+});
+
+describe('a connector call that answered its failure instead of throwing (#3377)', () => {
+  const answer = { ok: false, refused: false, error: 'it failed', uses: [] } as const;
+
+  it('settles as the throw it stands for: the status decides terminality, the carried origin who refused', () => {
+    const provider = new ConnectorCallFailed({ ...answer, status: 403, origin: 'provider' });
+    expect(isTerminalDispatchFailure(provider)).toBe(true);
+    expect(attributeFailure(provider)).toEqual({ origin: 'provider', code: null, permission: null });
+    const ours = new ConnectorCallFailed({ ...answer, error: 'permission denied: protocol:read', status: 403, origin: 'platform', code: 'permission_denied' });
+    expect(attributeFailure(ours)).toEqual({ origin: 'platform', code: 'permission_denied', permission: 'protocol:read' });
+    // A refusal of the vertical's /internal surface carries a status and no code: by rules 1–4 the
+    // rebuilt error would read as the provider's, so the answer's word is what holds.
+    expect(attributeFailure(new ConnectorCallFailed({ ...answer, status: 403, origin: 'platform' }))).toEqual({ origin: 'platform', code: null, permission: null });
+    expect(attributeFailure(new ConnectorCallFailed({ ...answer, origin: 'unknown' }))).toEqual({ origin: 'unknown', code: null, permission: null });
+  });
+
+  it('keeps a refusal a refusal, and reads an answer carrying no facts as it always did', () => {
+    expect(isConnectorRefusal(new ConnectorCallFailed({ ...answer, refused: true }))).toBe(true);
+    const bare = new ConnectorCallFailed(answer);
+    expect(isConnectorRefusal(bare)).toBe(false);
+    expect(isTerminalDispatchFailure(bare)).toBe(false);
+    expect(attributeFailure(bare)).toEqual({ origin: 'unknown', code: null, permission: null });
   });
 });
