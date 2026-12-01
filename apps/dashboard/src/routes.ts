@@ -393,6 +393,28 @@ export const appHostnameRow = z.object({
   validationRecords: z.array(dnsRecordOut),
 });
 
+/**
+ * One environment of an app, as the app page's environment switcher lists it (D-83, #3648).
+ * Production is the install the page is about: its `scopeId` is the app's own scope, and its
+ * version and hostname are read where they always were (the Deployments tab, the header). A named
+ * environment's `scopeId` is its preview's, the scope its views read through, or null while it
+ * has none (between a refresh's reap and the new preview).
+ */
+export const appEnvironmentRow = z.object({
+  name: z.string(),
+  production: z.boolean(),
+  scopeId: z.string().nullable(),
+  /** The version a named environment's scope runs; null for production. */
+  versionId: z.string().nullable(),
+  hostname: z.string().nullable(),
+  url: z.string().nullable(),
+  /** What a named environment may cause outside: `none` or `own-connections`; null for production, which causes everything. */
+  effects: z.string().nullable(),
+  /** Whether a named environment serves from a script of its own (`substrat environment serve`). */
+  ownScript: z.boolean(),
+  createdAt: z.string().nullable(),
+});
+
 /** A role a member can be invited at — the owner is the un-invitable first member. */
 export const inviteRole = z.enum(['admin', 'member', 'viewer']);
 
@@ -1758,6 +1780,15 @@ export const dashboardRoutes = defineRoutes({
   // -- apps: hostnames (#2170) ------------------------------------------------
   // One scope can front more than one app (K-26): the hostname decides the surface. Binding and
   // unbinding are gated in the dashboard scope by `dashboard:provision-app`, as the cookie routes were.
+  // D-83 (#3648): the app page's environment switcher. The vertical's owner sees its environments,
+  // production first; a team that installed somebody else's listed app sees production alone,
+  // its own install, and nothing of the publisher's.
+  'dashboard/list-app-environments': {
+    summary: "An app's environments, production first: the publisher's named ones only to the team that owns the vertical",
+    input: z.object({ scopeId: z.string().min(1) }),
+    output: z.array(appEnvironmentRow),
+    http: { method: 'GET', path: '/apps/{scopeId}/environments' },
+  },
   'dashboard/list-app-hostnames': {
     summary: "An app's hostname bindings, the surfaces its vertical declares, and its untouchable default",
     input: z.object({ scopeId: z.string().min(1) }),

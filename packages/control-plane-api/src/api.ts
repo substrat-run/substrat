@@ -2187,6 +2187,7 @@ const TENANT_ROUTES: readonly { method: string; re: RegExp; pin: TenantPin }[] =
   { method: 'POST', re: /\/verticals\/[^/]+\/channels\/[^/]+\/promote$/, pin: 'owner' },
   { method: 'GET', re: /\/verticals\/[^/]+\/channels\/[^/]+\/promote-impact$/, pin: 'owner' },
   { method: 'GET', re: /\/verticals\/[^/]+\/previews$/, pin: 'owner' },
+  { method: 'GET', re: /\/verticals\/[^/]+\/environments$/, pin: 'owner' },
   // The open pull requests or hosted chat branches of a vertical the tenant owns, with checks and previews.
   { method: 'GET', re: /\/verticals\/[^/]+\/changes$/, pin: 'owner' },
   { method: 'POST', re: /\/verticals\/[^/]+\/previews$/, pin: 'owner' },

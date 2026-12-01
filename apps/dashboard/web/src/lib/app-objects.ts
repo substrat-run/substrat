@@ -34,14 +34,40 @@ export function uninstalledVerticals(apps: readonly AppRow[], deployments: reado
 }
 
 /**
- * The environments an app has. Production always, and it is what runs today: the `prod`
- * channel, the serving script, the installs and their hostnames (D-83). Named environments
- * beside it are step 3 of #3530 and do not exist yet, so the switcher lists this one.
+ * An app's environments (D-83, #3648): production always, which is what runs (the `prod`
+ * channel, the serving script, the installs and their hostnames), and the named ones beside it
+ * that the vertical's owner adds (`substrat environment add`). `prod` is production's name, as
+ * the channel's; the switcher reads the rest off `listAppEnvironments`.
  */
-export interface AppEnvironment {
-  /** The identifier a command or a route names; `prod` is production's, as the channel is. */
-  id: string;
-  label: string;
+export const PRODUCTION_ENVIRONMENT = 'prod';
+
+/** How the page names an environment: Production, or the name a person gave it. */
+export function environmentLabel(name: string): string {
+  return name === PRODUCTION_ENVIRONMENT ? 'Production' : name;
 }
-export const PRODUCTION: AppEnvironment = { id: 'prod', label: 'Production' };
-export const APP_ENVIRONMENTS: readonly AppEnvironment[] = [PRODUCTION];
+
+/**
+ * Which environment the page shows, given the one its address names and the app's list.
+ *
+ * - `production`: no environment named (every link written before #3648), or `prod`.
+ * - `loading`: a named one, while the list is still being read.
+ * - `named`: a named one the list holds, with the scope its views read through.
+ * - `missing`: a named one the list does not hold (removed, a stale link, an install of somebody
+ *   else's listed app), or the list could not be read. The page says so and offers production,
+ *   rather than showing production's data under the name.
+ */
+export type ShownEnvironment<E> =
+  | { kind: 'production' }
+  | { kind: 'loading'; name: string }
+  | { kind: 'named'; name: string; env: E & { scopeId: string } }
+  | { kind: 'missing'; name: string };
+
+export function shownEnvironment<E extends { name: string; production: boolean; scopeId: string | null }>(
+  named: string | null,
+  environments: readonly E[] | null | undefined,
+): ShownEnvironment<E> {
+  if (!named || named === PRODUCTION_ENVIRONMENT) return { kind: 'production' };
+  if (environments === undefined) return { kind: 'loading', name: named };
+  const env = environments?.find((e) => !e.production && e.name === named);
+  return env && env.scopeId ? { kind: 'named', name: named, env: env as E & { scopeId: string } } : { kind: 'missing', name: named };
+}

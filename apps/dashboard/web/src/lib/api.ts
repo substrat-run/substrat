@@ -704,6 +704,8 @@ export type AppFreshnessRow = NonNullable<AppSchedulesView['freshness']>[number]
 
 /** `GET /api/teams/:teamId/apps/:scope/hostnames` — bindings + declared surfaces + the untouchable default. */
 export type AppHostnamesView = Out<'listAppHostnames'>;
+/** One environment of an app, as the page's environment switcher lists it (D-83, #3648). */
+export type AppEnvironmentRow = Out<'listAppEnvironments'>[number];
 /** A surface the app's vertical declares it serves — the Domains tab's picker. */
 export type DeclaredSurface = AppHostnamesView['surfaces'][number];
 

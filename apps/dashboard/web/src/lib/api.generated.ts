@@ -1146,6 +1146,13 @@ export interface DashboardClient {
   listAppDenials(input: { scopeId: string; until?: string; limit?: number }): Promise<{ entries: ({ id: string; actor: string | { system: string } | { connection: string } | { capability: string } | { vertical: string; scope: string }; permission: string; tenantId: string; scopeId: string | null; operation: string | null; impersonation: { session: string; by: string } | null; delegation?: { actor: string } | null; invocationId: string | null; at: string; drainedAt: string | null; decodeError?: string })[]; limit: number }>;
 
   /**
+   * An app's environments, production first: the publisher's named ones only to the team that owns the vertical
+   *
+   * `GET /apps/{scopeId}/environments` — `dashboard/list-app-environments`
+   */
+  listAppEnvironments(input: { scopeId: string }): Promise<({ name: string; production: boolean; scopeId: string | null; versionId: string | null; hostname: string | null; url: string | null; effects: string | null; ownScript: boolean; createdAt: string | null })[]>;
+
+  /**
    * One page of an app's lifecycle trail (Activity panel), newest first
    *
    * `GET /apps/{scopeId}/events` — `dashboard/list-app-events`
@@ -1921,6 +1928,8 @@ export function createClient(options: ClientOptions = {}): DashboardClient {
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/dead-letters`, "GET", undefined, omit(input, ["scopeId"])),
     listAppDenials: (input: Args) =>
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/denials`, "GET", undefined, omit(input, ["scopeId"])),
+    listAppEnvironments: (input: Args) =>
+      send(`/apps/${encodeURIComponent(String(input.scopeId))}/environments`, "GET", undefined, omit(input, ["scopeId"])),
     listAppEvents: (input: Args) =>
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/events`, "GET", undefined, omit(input, ["scopeId"])),
     listAppHostnames: (input: Args) =>

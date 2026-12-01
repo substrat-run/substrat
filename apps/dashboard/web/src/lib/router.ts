@@ -48,6 +48,15 @@ export function obsPath(
 }
 
 /**
+ * An app page's address (D-83, #3648): `/apps/<scope>/<tab>`, with `?env=<name>` when a named
+ * environment is shown. Production writes no `env`, so its address is the one every link has
+ * always had, and a link that names no environment lands on production.
+ */
+export function appPagePath(scopeId: string, tab: string, env?: string | null): string {
+  return `/apps/${scopeId}/${tab}${env && env !== 'prod' ? `?env=${encodeURIComponent(env)}` : ''}`;
+}
+
+/**
  * Whether a click on a real-href anchor is one the SPA should take over: an unmodified
  * primary click. Cmd/Ctrl/Shift/Alt-click and the middle button belong to the browser
  * (new tab, new window, download), which is the whole reason the anchor has an href.

@@ -1,14 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Button, Checkbox, Dialog, Dropdown, IconButton, Input, Select, Switch, Table, Tabs, Textarea, type TableColumn } from '@substrat-run/ui/wa';
 import { ApiError as TeamApiError } from '../lib/api.generated';
-import { api, teamApi, isApiError, type FieldCoverageView, type AppRow, type AppDeployments, type AppEvent, type AppAuthChoice, type AppAuthView, type AppHostnameRow, type AppHostnamesView, type DeclaredSurface, type AppModelView, type AppPermissionsView, type AppScope, type AssetEntry, type DeployAssets, type Deployment, type DeploymentVersion, type DumpTable, type DumpStore, type MigrationBookmark, type AppReleaseNotice, type PermissionRegistry, type PermissionRegistryEntry, type ScopeTable, type ScopeTablePage, type ScopeQueryResult, type AppEnvView, type SnapshotRow, type VerticalPreview, type OwnerSeatView, type OwnerClaimLinkView, type EmittedLifecycle, type AppMembersView, type MemberInviteView, type AuditedAnswerView } from '../lib/api';
+import { api, teamApi, isApiError, type FieldCoverageView, type AppRow, type AppDeployments, type AppEvent, type AppAuthChoice, type AppAuthView, type AppHostnameRow, type AppHostnamesView, type AppEnvironmentRow, type DeclaredSurface, type AppModelView, type AppPermissionsView, type AppScope, type AssetEntry, type DeployAssets, type Deployment, type DeploymentVersion, type DumpTable, type DumpStore, type MigrationBookmark, type AppReleaseNotice, type PermissionRegistry, type PermissionRegistryEntry, type ScopeTable, type ScopeTablePage, type ScopeQueryResult, type AppEnvView, type SnapshotRow, type VerticalPreview, type OwnerSeatView, type OwnerClaimLinkView, type EmittedLifecycle, type AppMembersView, type MemberInviteView, type AuditedAnswerView } from '../lib/api';
 import { delegationNote, diffRegistries, grantShapeHolderNotes, hasRegistryChange, RESERVED_KEY_MARK, reservationNote, roleHolderNote, scopeTypeNote } from '../lib/registry-diff';
 import { timelineTargets, type TimelineTarget } from '../lib/history';
 import { readOwnerSeat } from '../lib/owner-seat';
 import { signInSetupFromViews } from '../lib/sign-in-setup';
 import { verticalMeta, APP_TABS, MOCK_SIGN_IN_ENV, MOCK_SCOPE_TABLES, MOCK_SCOPE_TABLE_PAGES, MOCK_APP_ENV, MOCK_APP_SCOPES } from '../lib/demo';
 import { MOCK_TIMELINE_TARGETS } from '../lib/mock-timeline';
-import { DEV_MOCK, MOCK_INSTALLED_APP_SCOPE, MOCK_APP_HOSTNAMES, MOCK_APP_MODEL, MOCK_APP_PERMISSIONS, MOCK_DEPLOYMENTS, MOCK_SNAPSHOTS } from '../lib/mock';
+import { DEV_MOCK, MOCK_INSTALLED_APP_SCOPE, MOCK_APP_ENVIRONMENTS, MOCK_APP_HOSTNAMES, MOCK_APP_MODEL, MOCK_APP_PERMISSIONS, MOCK_DEPLOYMENTS, MOCK_SNAPSHOTS } from '../lib/mock';
 import { MOCK_APP_DEPLOYMENTS, MOCK_INSTALLED_APP_DEPLOYMENTS } from '../lib/mock-deployments';
 import { updatePlacement } from '../lib/release-ledger';
 import { renderModelHtml } from '@substrat-run/model-view';
@@ -26,7 +26,9 @@ import { AppPeers } from './AppPeers';
 import { AppEdges } from './AppEdges';
 import { AppSchedulesCard } from './AppSchedulesCard';
 import { AppDeadLetters } from './AppDeadLetters';
+import { TenantLogs } from './ObservabilityPanels';
 import { AppHeader } from './AppHeader';
+import { PRODUCTION_ENVIRONMENT, environmentLabel, shownEnvironment, type ShownEnvironment } from '../lib/app-objects';
 import { OwnerPanels } from './Verticals';
 import { EntityTimeline } from './EventHistory';
 import { RequestSlideOver } from './RequestSlideOver';
@@ -132,6 +134,8 @@ export function AppDetail({
   app,
   tab,
   onTab,
+  environment = null,
+  onEnvironment,
   onDeleted,
   authServers = [],
   teamApps = [],
@@ -146,6 +150,13 @@ export function AppDetail({
   app: AppRow;
   tab: string;
   onTab: (t: string) => void;
+  /**
+   * The environment the page's address names (D-83, #3648), or null for production, which is
+   * every link written before environments had a place here.
+   */
+  environment?: string | null;
+  /** Show another environment: production is `prod`, and its address names none. */
+  onEnvironment?: (name: string) => void;
   onDeleted: () => void;
   /** The team's active Auth Server apps — offered as issuers on the Settings Identity card. */
   authServers?: AppRow[];
@@ -191,6 +202,27 @@ export function AppDetail({
     };
   }, [teamId, app.app_scope_id]);
   const surfaceUrls = deriveSurfaceUrls(hostnames, app.hostname);
+
+  // D-83 (#3648): the app's environments, for the switcher and for the views that take one.
+  // `undefined` while reading, `null` when the read failed.
+  const [environments, setEnvironments] = useState<AppEnvironmentRow[] | null | undefined>(undefined);
+  useEffect(() => {
+    if (DEV_MOCK) {
+      setEnvironments(MOCK_APP_ENVIRONMENTS(app.app_scope_id, app.hostname));
+      return;
+    }
+    let live = true;
+    setEnvironments(undefined);
+    teamApi(teamId)
+      .listAppEnvironments({ scopeId: app.app_scope_id })
+      .then((v) => live && setEnvironments(v))
+      .catch(() => live && setEnvironments(null));
+    return () => {
+      live = false;
+    };
+  }, [teamId, app.app_scope_id, app.hostname]);
+  const shown = shownEnvironment(environment, environments);
+  const showProduction = () => onEnvironment?.(PRODUCTION_ENVIRONMENT);
   // #1916: a request opened from a record's timeline (Data tab) is part of the address, as
   // on the Observability pages — linkable, kept on reload, closed by Back.
   const openRequest = useRequestInUrl();
@@ -230,7 +262,10 @@ export function AppDetail({
         app={app}
         statusKind={statusKind}
         statusLabel={statusLabel}
-        actions={<VisitControl surfaces={surfaceUrls} />}
+        actions={shown.kind === 'production' ? <VisitControl surfaces={surfaceUrls} /> : undefined}
+        environments={environments}
+        shownEnvironment={shown.kind === 'production' ? PRODUCTION_ENVIRONMENT : shown.name}
+        onEnvironment={(name) => onEnvironment?.(name)}
       />
 
       <Tabs
@@ -239,18 +274,19 @@ export function AppDetail({
         onChange={onTab}
       />
 
-      {main === 'overview' && <Overview teamId={teamId} app={app} meta={meta} statusKind={statusKind} statusLabel={statusLabel} surfaceUrls={surfaceUrls} canClaimOwnerSeat={canRestore} />}
-      {main === 'data' && (
+      {shown.kind !== 'production' && <EnvironmentTab shown={shown} main={main ?? 'overview'} sub={sub} teamId={teamId} app={app} onTab={onTab} canRestore={canRestore} onProduction={showProduction} />}
+      {shown.kind === 'production' && main === 'overview' && <Overview teamId={teamId} app={app} meta={meta} statusKind={statusKind} statusLabel={statusLabel} surfaceUrls={surfaceUrls} canClaimOwnerSeat={canRestore} />}
+      {shown.kind === 'production' && main === 'data' && (
         <Data
           teamId={teamId}
           app={app}
-          section={sub ?? 'tables'}
+          section={sub === 'logs' ? 'tables' : (sub ?? 'tables')}
           onSection={(s) => onTab(s === 'tables' ? 'data' : `data/${s}`)}
           canRestore={canRestore}
         />
       )}
-      {main === 'deployments' && <Deployments teamId={teamId} app={app} canManageApp={canManageApp} ownedVertical={ownedVertical} promoting={promoting} onPromote={onPromote} />}
-      {main === 'settings' && (
+      {shown.kind === 'production' && main === 'deployments' && <Deployments teamId={teamId} app={app} canManageApp={canManageApp} ownedVertical={ownedVertical} promoting={promoting} onPromote={onPromote} />}
+      {shown.kind === 'production' && main === 'settings' && (
         <Settings
           teamId={teamId}
           app={app}
@@ -261,6 +297,108 @@ export function AppDetail({
         />
       )}
     </Page>
+  );
+}
+
+/**
+ * A named environment's page (D-83, #3648). The four tabs stay four, and each says what it shows
+ * of the environment: Overview is its record, Deployments the version it runs, Data its tables and
+ * its broker's dead letter, read through its own scope. What is production's install alone (its
+ * settings, its exports, its previews, its traffic) is not shown under the environment's name:
+ * the section says so and offers production.
+ */
+function EnvironmentTab({
+  shown, main, sub, teamId, app, onTab, canRestore, onProduction,
+}: {
+  shown: Exclude<ShownEnvironment<AppEnvironmentRow>, { kind: 'production' }>;
+  main: string;
+  sub: string | undefined;
+  teamId: string;
+  app: AppRow;
+  onTab: (t: string) => void;
+  canRestore: boolean;
+  onProduction: () => void;
+}) {
+  if (shown.kind === 'loading') return <div style={{ fontSize: 12.5, color: 'var(--text-tertiary)' }}>Reading {app.name}’s environments…</div>;
+  if (shown.kind === 'missing') {
+    return (
+      <div data-environment-missing={shown.name} style={{ ...card, padding: 20, display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+        <span style={{ fontSize: 13, color: 'var(--text-primary)', flex: 1, minWidth: 240 }}>
+          {app.name} has no environment named <MonoTag>{shown.name}</MonoTag> that this team can see, so nothing is shown under that name.
+        </span>
+        <Button size="sm" variant="secondary" onClick={onProduction}>Show production</Button>
+      </div>
+    );
+  }
+  const env = shown.env;
+  if (main === 'overview') return <EnvironmentOverview app={app} env={env} />;
+  if (main === 'deployments') return <EnvironmentVersion env={env} />;
+  if (main === 'data') {
+    return (
+      <Data
+        teamId={teamId}
+        app={app}
+        section={sub ?? 'tables'}
+        onSection={(s) => onTab(s === 'tables' ? 'data' : `data/${s}`)}
+        canRestore={canRestore}
+        environment={{ name: env.name, scopeId: env.scopeId, onProduction }}
+      />
+    );
+  }
+  return <NotThisEnvironment name={env.name} what="Settings" onProduction={onProduction} />;
+}
+
+/** What a named environment is: its address, the version it runs, where it runs and what it may cause. */
+function EnvironmentOverview({ app, env }: { app: AppRow; env: AppEnvironmentRow & { scopeId: string } }) {
+  return (
+    <div data-environment-overview={env.name} style={{ ...card, padding: 20, display: 'flex', flexDirection: 'column', gap: 12 }}>
+      <Eyebrow>Environment</Eyebrow>
+      <div style={{ display: 'grid', gridTemplateColumns: '160px 1fr', fontSize: 13 }}>
+        <KV label="Name"><MonoTag>{env.name}</MonoTag></KV>
+        <KV label="Address">
+          {env.url ? <a href={env.url} target="_blank" rel="noreferrer" style={{ fontFamily: 'var(--font-mono)', color: 'var(--text-link)' }}>{env.hostname}</a> : <span style={{ color: 'var(--text-tertiary)' }}>No hostname</span>}
+        </KV>
+        <KV label="Version">{env.versionId ? <MonoTag>{env.versionId}</MonoTag> : <span style={{ color: 'var(--text-tertiary)' }}>Not read</span>}</KV>
+        <KV label="Runs on">{env.ownScript ? 'A script of its own, which runs another version than production without copying its data' : 'Its preview’s version script'}</KV>
+        <KV label="Outside effects">
+          {env.effects === 'own-connections'
+            ? 'Through connections of its own. It never reaches production’s, and sends to a broker of its own.'
+            : 'None: it sends no mail, calls no connection and runs no schedule.'}
+        </KV>
+        <KV label="Scope"><MonoTag>{env.scopeId}</MonoTag></KV>
+        <KV label="Created" last>{env.createdAt ? shortDate(env.createdAt) : '—'}</KV>
+      </div>
+      <div style={{ fontSize: 12.5, color: 'var(--text-tertiary)' }}>
+        Production is unchanged by anything done here. {app.name}’s installs, their hostnames and their settings are production’s.
+      </div>
+    </div>
+  );
+}
+
+/** The version a named environment serves. A promote moves production's; an environment's is served from the command line. */
+function EnvironmentVersion({ env }: { env: AppEnvironmentRow }) {
+  return (
+    <div data-environment-version={env.name} style={{ ...card, padding: 20, display: 'flex', flexDirection: 'column', gap: 10 }}>
+      <Eyebrow>Version served</Eyebrow>
+      <div style={{ fontSize: 13, color: 'var(--text-primary)' }}>
+        {env.versionId ? <>{environmentLabel(env.name)} runs <MonoTag>{env.versionId}</MonoTag>.</> : <>The version {environmentLabel(env.name)} runs could not be read.</>}
+      </div>
+      <div style={{ fontSize: 12.5, color: 'var(--text-tertiary)' }}>
+        A promote here moves production only. Serve another version to this environment with <MonoTag>{`substrat environment serve ${env.name}`}</MonoTag>.
+      </div>
+    </div>
+  );
+}
+
+/** A section that reads production's install and is not narrowed to an environment says so, rather than showing production's data under the environment's name. */
+function NotThisEnvironment({ name, what, onProduction }: { name: string; what: string; onProduction: () => void }) {
+  return (
+    <div data-not-narrowed={name} style={{ ...card, padding: 20, display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+      <span style={{ fontSize: 13, color: 'var(--text-secondary)', flex: 1, minWidth: 240 }}>
+        {what} shows production’s install and is not narrowed to <MonoTag>{name}</MonoTag> yet.
+      </span>
+      <Button size="sm" variant="secondary" onClick={onProduction}>Show production</Button>
+    </div>
   );
 }
 
@@ -2471,9 +2609,13 @@ const DATA_PAGE = 50;
  * `_substrat_*` spine grouped apart). Right: a paged view of the selected table.
  * Read-only by design — raw writes would bypass the event log and forge invariants.
  */
-function DataBrowser({ teamId, app }: { teamId: string; app: AppRow }) {
+/**
+ * `scopeId` reads that one scope and no other: a named environment's (#3648), whose page must
+ * not offer production's scopes under its name. Without it, the app's scopes, from its own.
+ */
+function DataBrowser({ teamId, app, scopeId: only }: { teamId: string; app: AppRow; scopeId?: string }) {
   const [scopes, setScopes] = useState<AppScope[] | null>(null);
-  const [activeScope, setActiveScope] = useState<string>(app.app_scope_id);
+  const [activeScope, setActiveScope] = useState<string>(only ?? app.app_scope_id);
   const [tables, setTables] = useState<ScopeTable[] | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
@@ -2524,9 +2666,13 @@ function DataBrowser({ teamId, app }: { teamId: string; app: AppRow }) {
   // several; the switcher below picks which one's database to browse. On 404/empty — or a
   // single-scope app — this falls back to just the app scope, so no switcher shows and nothing
   // changes for the common case.
-  const fallbackScopes: AppScope[] = [{ scopeId: app.app_scope_id, name: app.name, status: 'active', isDefault: true }];
+  const fallbackScopes: AppScope[] = [{ scopeId: only ?? app.app_scope_id, name: app.name, status: 'active', isDefault: true }];
   useEffect(() => {
-    setActiveScope(app.app_scope_id);
+    setActiveScope(only ?? app.app_scope_id);
+    if (only) {
+      setScopes(fallbackScopes);
+      return;
+    }
     if (DEV_MOCK) {
       setScopes(MOCK_APP_SCOPES);
       return;
@@ -2540,7 +2686,7 @@ function DataBrowser({ teamId, app }: { teamId: string; app: AppRow }) {
       live = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [teamId, app.app_scope_id, app.name]);
+  }, [teamId, app.app_scope_id, app.name, only]);
 
   // The table list for the ACTIVE scope. Auto-select the first non-system table (the vertical's
   // own data is what you usually want), falling back to the first table of any kind.
@@ -3356,7 +3502,20 @@ const DATA_SECTIONS = [
  * exactly there). Previews is here because a preview IS a copy of this scope's data
  * with a URL, which makes it a data fact, not a fifth noun.
  */
-export function Data({ teamId, app, section, onSection, canRestore }: { teamId: string; app: AppRow; section: string; onSection: (s: string) => void; canRestore: boolean }) {
+export function Data({ teamId, app, section, onSection, canRestore, environment }: { teamId: string; app: AppRow; section: string; onSection: (s: string) => void; canRestore: boolean; environment?: { name: string; scopeId: string; onProduction: () => void } }) {
+  // D-83 (#3648): under a named environment, the tables and the dead letter read through its
+  // scope; the other sections are about production's install and say so instead.
+  if (environment) {
+    return (
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+        <Tabs tabs={[...DATA_SECTIONS, { value: 'logs', label: 'Logs' }]} value={section} onChange={onSection} />
+        {section === 'tables' && <DataBrowser key={environment.scopeId} teamId={teamId} app={app} scopeId={environment.scopeId} />}
+        {section === 'dead-letter' && <AppDeadLetters key={`${teamId}/${environment.scopeId}`} teamId={teamId} app={app} scopeId={environment.scopeId} environment={environment.name} canManage={canRestore} />}
+        {section === 'logs' && <TenantLogs key={environment.scopeId} teamId={teamId} scopeId={environment.scopeId} hours={24} nonce={0} />}
+        {section !== 'tables' && section !== 'dead-letter' && section !== 'logs' && <NotThisEnvironment name={environment.name} what="This section" onProduction={environment.onProduction} />}
+      </div>
+    );
+  }
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
       <Tabs tabs={DATA_SECTIONS} value={section} onChange={onSection} />

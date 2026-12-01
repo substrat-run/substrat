@@ -32,7 +32,7 @@ import { effectVerdict, registerDashboardMembership } from './membership.js';
 import { globalFetch, ulid, type ExecutorOutcome, type ScopeStub, webCryptoSecretBox, SecretBoxUnconfiguredError, type ScopeHost, type SecretBox } from '@substrat-run/kernel';
 import { CATALOG, ensureCatalog, availableCatalog, oidcIssuerProviderSlugs } from './catalog.js';
 import { emailRefusalMessage, identifyEmail, mountOidcRoutes, signVisitorIdentity, verifySession, SESSION_COOKIE, type EmailIdentityEnv, type OidcEnv, type SessionUser } from '@substrat-run/oidc-rp';
-import { accountRoutes, dashboardRoutes, fieldReadsView, inviteRole, platformUsageOut, publicRoutes, type appEvent, type domainRow, type explanationView, type installAppInput, type memberRow } from './routes.js';
+import { accountRoutes, appEnvironmentRow, dashboardRoutes, fieldReadsView, inviteRole, platformUsageOut, publicRoutes, type appEvent, type domainRow, type explanationView, type installAppInput, type memberRow } from './routes.js';
 import { answered, mountRoutes } from '@substrat-run/vertical-host';
 import { dashboardRequestId, withRequestIdOf } from './request-id.js';
 import { dashboardManifest, dashboardModule, type AppAuthView, type DashboardAppRow, type ConnectLinkRow, type ConnectLinkConsume, type ExplanationBudget } from './module.js';
@@ -4830,15 +4830,13 @@ async function appMetricsIn({ c, host, node }: TeamContext, input: RouteInput<'d
 }
 
 async function appObservabilityLogsIn(ctx: TeamContext, input: RouteInput<'dashboard/app-observability-logs'>) {
-  const { c, node } = ctx;
-  const appRow = await appByScopeId(await teamScope(ctx), input.scopeId);
-  if (!appRow) throw new HTTPException(404, { message: 'app not found' });
-  const cp = controlPlaneFor(c.env, node.tenantId, node.principal);
+  const { c } = ctx;
+  const { cp, scope } = await browsableDataIn(ctx, input.scopeId);
   const hours = Number(input.hours ?? '24');
   const limit = Number(input.limit ?? '100');
   const { events, incomplete } = await cpObservability(() =>
     cp.tenantLogs({
-      scopeId: appRow.app_scope_id,
+      scopeId: scope,
       level: input.level || undefined,
       search: input.search || undefined,
       // Raw, so an empty value reaches the plane and is refused there rather than
@@ -6050,6 +6048,32 @@ async function appTraceSamplingIn(ctx: TeamContext, appScopeId: string, rates?: 
   return rates === undefined ? cp.traceSampling(row.vertical_slug) : cp.setTraceSampling(row.vertical_slug, rates);
 }
 
+/**
+ * The app page's environments (D-83, #3648), production first. Production is the install the
+ * page addresses. The named ones are the plane's record, asked only for a vertical this team
+ * owns: a team that installed somebody else's listed app sees its own install and nothing else,
+ * and the plane would refuse the read anyway (its environment routes are the owner's).
+ */
+async function appEnvironmentsIn(ctx: TeamContext, appScopeId: string): Promise<z.infer<typeof appEnvironmentRow>[]> {
+  const row = await appByScopeId(await teamScope(ctx), appScopeId);
+  if (!row) throw new HTTPException(404, { message: 'app not found' });
+  const production: z.infer<typeof appEnvironmentRow> = {
+    name: 'prod', production: true, scopeId: row.app_scope_id, versionId: null,
+    hostname: row.hostname, url: row.hostname ? `https://${row.hostname}` : null,
+    effects: null, ownScript: false, createdAt: null,
+  };
+  const cp = teamPlane(ctx);
+  if (!(await cp.listVerticals()).some((v) => v.slug === row.vertical_slug)) return [production];
+  const named = (await cp.listEnvironments(row.vertical_slug)).filter((e) => !e.production);
+  return [
+    production,
+    ...named.map((e) => ({
+      name: e.name, production: false, scopeId: e.scopeIds[0] ?? null, versionId: e.versionId,
+      hostname: e.hostname, url: e.url, effects: e.effects ?? 'none', ownScript: !!e.serving, createdAt: e.createdAt,
+    })),
+  ];
+}
+
 /** Data reads resolve the addressed app or secondary scope in the path team's dashboard scope. */
 async function browsableDataIn(ctx: TeamContext, asked: string) {
   const cp = teamPlane(ctx);
@@ -6375,6 +6399,7 @@ const routeHandlers = {
   'dashboard/verify-domain': async ({ c, node }, { hostname }) =>
     controlPlaneFor(c.env, node.tenantId, node.principal).verifyHostname(hostname),
   'dashboard/remove-domain': async (ctx, { hostname }) => removeDomainIn(ctx, hostname),
+  'dashboard/list-app-environments': async (ctx, { scopeId: app }) => appEnvironmentsIn(ctx, app),
   'dashboard/list-app-hostnames': async (ctx, { scopeId: app }) => listAppHostnamesIn(ctx, app),
   'dashboard/add-app-hostname': async (ctx, { scopeId: app, ...body }) => addAppHostnameIn(ctx, app, body),
   'dashboard/remove-app-hostname': async (ctx, { scopeId: app, hostname }) => removeAppHostnameIn(ctx, app, hostname),
