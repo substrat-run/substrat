@@ -938,6 +938,12 @@ export interface ControlPlaneApiOptions {
    */
   observability?: ObservabilityReader;
   /**
+   * #3628: why the delivery broker's dataset setting was refused (`brokerDatasetReadiness`), when it
+   * was. The host then gives neither the uploader nor `observability` the dataset, and a trace's
+   * broker source says `not-configured` with this reason instead of reading as never set up.
+   */
+  brokerDatasetRefused?: string;
+  /**
    * The Tier-2 lake's query engine (#1334), host-injected like `observability` so this
    * package holds no lake credential. Absent ⇒ `GET /tenants/:tenantId/lake/events` 501s.
    * Every read goes through `lake-gateway.ts`, which is what scopes it to one tenant.
@@ -13450,7 +13456,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     }
 
     let brokerPoints: BrokerTracePoint[] | null = null;
-    let broker: TraceSource = { state: 'not-configured', detail: 'the delivery broker\'s points are not read by this control plane' };
+    let broker: TraceSource = {
+      state: 'not-configured',
+      detail: options.brokerDatasetRefused
+        ? `the delivery broker's dataset setting is refused on this control plane: ${options.brokerDatasetRefused}`
+        : 'the delivery broker\'s points are not read by this control plane',
+    };
     if (options.observability?.brokerTrace) {
       try {
         const apps = [...new Set((await tenantScopes()).flatMap((s) => (s.vertical ? [s.vertical] : [])))];

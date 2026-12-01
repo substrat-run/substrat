@@ -252,6 +252,7 @@ export {
   type MigrationLoader,
 } from './migration-extract.js';
 export { createWfpUploader, createWfpModulesFetcher, createWfpBindingsPatcher } from './wfp.js';
+export { AE_DATASET_NAME, brokerDatasetReadiness, controlPlaneDatasetsTaken, type BrokerDatasetReadiness } from './broker-dataset.js';
 export { createWfpWireSettingsApi, type WireSettingsApi } from './wire-settings.js';
 export {
   approvalFactsOf,
