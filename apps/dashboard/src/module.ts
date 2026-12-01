@@ -21,6 +21,7 @@ import {
   MEMBER_REMOVE_REQUESTED,
   MEMBERSHIP_EXECUTOR_ID,
   membershipEntity,
+  memberRemoveRequestedPayload,
   readExecutorDelivery,
   ulid,
   type MemberRemoveRequestedPayload,
@@ -2343,4 +2344,8 @@ export const dashboardModule: ModuleRegistration = {
     'dashboard/settle-explanation': settleExplanationOp,
     'dashboard/get-explanation': getExplanationOp,
   }),
+  // `member.remove-requested` is emitted from `removeMemberOp`'s code, not an operation's `emits`
+  // (its payload is not drawn from the output), so its shape is stated here for the generated
+  // AsyncAPI contract (#3367): the membership executor's own parse, which is what reads it.
+  emittedPayloads: [{ type: MEMBER_REMOVE_REQUESTED, schemaVersion: 1, payload: memberRemoveRequestedPayload }],
 };

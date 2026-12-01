@@ -637,7 +637,7 @@ generated while nothing re-emits it. So a generated file has all three of:
    the comment for a year and no gate, so a hand-edit to shipped SQL passed every check
    in the repo.
 
-The re-emit gates today: `lint:permissions`, `lint:model`, `lint:api`, `lint:asyncapi` (`tools/asyncapi-emit.mts`, #3488: each vertical's `asyncapi.json`, the events its registered modules send and receive, each payload's JSON Schema from the sending operation's `emits` (#3651), and the delivery policy each travels under — the sender's ordering key, time to live and repeat-safe, the platform's receiver defaults), `lint:client`,
+The re-emit gates today: `lint:permissions`, `lint:model`, `lint:api`, `lint:asyncapi` (`tools/asyncapi-emit.mts`, #3488: each vertical's `asyncapi.json`, the events its registered modules send and receive, each payload's JSON Schema from the sending operation's `emits` (#3651) or, for an event emitted from code, the module's `emittedPayloads` (#3367), and the delivery policy each travels under — the sender's ordering key, time to live and repeat-safe, the platform's receiver defaults), `lint:client`,
 `lint:entry` (`tools/entry-emit.mts`, #3378: a vertical's `runtimeNeeds.entry`, emitted by model-emit's
 `renderEntry` from its declared operations and provision module; every deployed demo and the scaffold
 template, whose declaration `packageJson()` in `create-substrat/project-files.js` carries, so the tool loads

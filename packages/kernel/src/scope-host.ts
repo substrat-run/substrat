@@ -237,7 +237,7 @@ import type { LiveReadSurface } from './live-read.js';
 import type { CapabilityVerbs } from './capability.js';
 import type { AttachmentVerbs } from './upload-link.js';
 import type { AuditedOperationRef, AuditedOperationRow } from './audit-outcome.js';
-import { substratError, type EntityStateName } from '@substrat-run/contracts';
+import { substratError, type EntityStateName, type z } from '@substrat-run/contracts';
 import type { BuildUsageInput, TenantBuildUsageFilter, TenantBuildUsageRow } from './build-usage.js';
 import type { ModelUsageFilter, ModelUsageInput, ModelUsagePricing, ModelUsageWindow, TenantModelUsageMeterFilter, TenantModelUsageMeterRow } from './model-usage.js';
 import type { FindingPruneReport } from './findings.js';
@@ -1933,6 +1933,26 @@ export interface ModuleRegistration<C extends readonly EventContract[] = []> {
    * (`module-erasure.ts`). Requires `manifest.erasure`, whose `tables` is that reach.
    */
   onSubjectErased?: OnSubjectErased;
+  /**
+   * The payloads of events this module emits from code rather than through an operation's
+   * declared `emits` (#3367): a `ctx.emit` in a handler, a consumer or a helper, whose payload no
+   * declaration states. One entry per (type, schemaVersion), each naming the Zod schema the
+   * payload satisfies — the receiver's own parse where one exists, so the contract states what is
+   * actually read. Each must be an entry of `manifest.events.emits`.
+   *
+   * Declarative only: the host never reads it, so nothing about how the event is emitted or
+   * delivered changes. The generated AsyncAPI contract (`declaredPayloadsOf`) converts each
+   * schema to the message's payload with the conversion an operation's `emits` goes through, and
+   * refuses an entry the manifest does not emit.
+   */
+  emittedPayloads?: readonly EmittedPayload[];
+}
+
+/** The payload a module states for one event it emits from code (`ModuleRegistration.emittedPayloads`). */
+export interface EmittedPayload {
+  readonly type: string;
+  readonly schemaVersion: number;
+  readonly payload: z.ZodType;
 }
 
 /**

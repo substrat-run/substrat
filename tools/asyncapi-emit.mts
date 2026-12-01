@@ -11,8 +11,9 @@
  *
  * Each message's payload (#3651) comes from the registered modules' operation declarations, read back
  * off their bound `operations` and converted by `eventPayloadSchemasOf` — the conversion `model.json`'s
- * exported payloads go through — so the two artifacts cannot disagree. A message no declaration states
- * says so in the document.
+ * exported payloads go through — so the two artifacts cannot disagree. An event a module emits from
+ * code states its payload in the registration's `emittedPayloads` (#3367), converted the same way. A
+ * message no declaration states says so in the document.
  *
  * Deterministic by construction: the document is a pure function of the manifests. Its version is the
  * vertical's own manifest version, never the package's, so a release does not move it.
@@ -25,6 +26,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { repoRoot } from './repo-path.mjs';
 import { declaredPayloadsOf, deliveryContractOf, type ContractManifest } from '../packages/kernel/src/delivery-contract.ts';
+import type { EmittedPayload } from '../packages/kernel/src/scope-host.ts';
 
 const root = repoRoot(import.meta.url);
 const check = process.argv.slice(2).includes('--check');
@@ -68,7 +70,7 @@ if (verticals.length === 0) cannot('no package under demos/ or apps/ declares su
 const drifted: string[] = [];
 for (const v of verticals) {
   const mod = (await import(pathToFileURL(join(v.dir, v.entry)).href)) as {
-    permissions?: { modules?: readonly { manifest: ContractManifest; operations?: unknown }[] };
+    permissions?: { modules?: readonly { manifest: ContractManifest; operations?: unknown; emittedPayloads?: readonly EmittedPayload[] }[] };
   };
   const registered = mod.permissions?.modules;
   if (!Array.isArray(registered)) {

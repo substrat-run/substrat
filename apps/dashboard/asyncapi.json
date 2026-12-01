@@ -70,9 +70,32 @@
           "name": "member.remove-requested",
           "contentType": "application/json",
           "x-substrat-schema-version": 1,
-          "x-substrat-payload": {
-            "declared": false,
-            "reason": "sent by @substrat-run/dashboard, and no operation declaration states its payload"
+          "payload": {
+            "type": "object",
+            "properties": {
+              "principal": {
+                "type": "string",
+                "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$"
+              },
+              "orgId": {
+                "type": "string",
+                "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$"
+              },
+              "tenantId": {
+                "type": "string"
+              },
+              "roleKey": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "principal",
+              "orgId",
+              "tenantId",
+              "roleKey"
+            ],
+            "additionalProperties": false
           }
         }
       }
