@@ -52,6 +52,7 @@ import {
  * methods too.
  */
 import { authChecksOf } from '@substrat-run/contracts/auth-diagnostics';
+import { AE_DATASET_NAME } from './broker-dataset.js';
 
 export const HTTP_METHOD_PATTERN = "^[!#$%&'*+.^_`|~0-9A-Za-z-]+$";
 
@@ -2757,7 +2758,7 @@ export function createCloudflareUsageDayReader(opts: {
  * read down with it.
  */
 function aeDataset(dataset: string): string {
-  if (!/^[A-Za-z0-9_]{1,64}$/.test(dataset)) {
+  if (!AE_DATASET_NAME.test(dataset)) {
     // Shared by the router's dataset and the connector-call dataset (#1691), so it names
     // neither setting — the value it refused says which one is wrong.
     throw new Error(

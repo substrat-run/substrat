@@ -229,7 +229,7 @@ describe('GET /observability/trace (#3628)', () => {
     },
   } as unknown as ObservabilityReader;
   const lakeQuery: LakeQueryEngine = { async query(sql) { lakeAsked.push(sql); return []; } };
-  const apiWith = (o: { observability?: ObservabilityReader; lakeQuery?: LakeQueryEngine }) =>
+  const apiWith = (o: { observability?: ObservabilityReader; lakeQuery?: LakeQueryEngine; brokerDatasetRefused?: string }) =>
     createControlPlaneApi({
       host,
       authenticate: UNSAFE_devPlatformActorAuth(),
@@ -270,6 +270,9 @@ describe('GET /observability/trace (#3628)', () => {
   it('says which sources it did not read, rather than answering an empty trace', async () => {
     const bare = await get(apiWith({}), `tenantId=${A}&traceId=${TRACE}&at=${at()}`, asStaff);
     expect(bare.body).toMatchObject({ hops: [], sources: { logs: { state: 'not-configured' }, lake: { state: 'not-configured' }, broker: { state: 'not-configured' } } });
+    // A setting the host refused is still not configured, and says why rather than reading as never set up.
+    const refused = await get(apiWith({ brokerDatasetRefused: 'the dataset is already written by ROUTER_ANALYTICS_DATASET' }), `tenantId=${A}&traceId=${TRACE}&at=${at()}`, asStaff);
+    expect(refused.body!.sources.broker).toEqual({ state: 'not-configured', detail: expect.stringContaining('refused on this control plane: the dataset is already written by ROUTER_ANALYTICS_DATASET') });
     // The lake is read only when asked for (the dashboard asks for a caller who may read it).
     const app = apiWith({ observability: reader, lakeQuery });
     const unasked = await get(app, `tenantId=${A}&traceId=${TRACE}&at=${at()}`, asStaff);

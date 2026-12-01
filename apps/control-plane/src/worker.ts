@@ -164,6 +164,10 @@ import {
   loaderMigrationExtractor,
   createWfpWireSettingsApi,
   createCfObservabilityReader,
+  brokerDatasetReadiness,
+  controlPlaneDatasetsTaken,
+  type BrokerDatasetReadiness,
+  type CfObservabilityOptions,
   createRouterRequestDayReader,
   createCloudflareUsageDayReader,
   createCfDoNamespaceReader,
@@ -1070,7 +1074,9 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * ROUTER_ANALYTICS_DATASET's reason. Unset (everywhere today) ⇒ no script is given the binding,
    * the broker writes no points, and a trace says its broker source is not configured. Set, a
    * script gets the binding at its next upload or serve, and Analytics Engine creates the dataset
-   * at the first point written.
+   * at the first point written. A name that is not an identifier, or one the router's, the
+   * connector calls' or the scope work's dataset already uses, is refused for both halves
+   * (`brokerDatasetReadinessOf`); `pnpm lint:broker-dataset` refuses it in wrangler.jsonc first.
    */
   BROKER_ANALYTICS_DATASET?: string;
   /**
@@ -1276,8 +1282,14 @@ function traceSamplingDefaultsFor(env: Pick<Env, 'VERTICAL_TRACE_SAMPLING' | 'VE
 
 /** The WfP uploader, when the platform's CF credential is configured (self-serve-deploy.md). */
 function deployVerticalFor(env: Env): DeployVerticalFn | undefined {
+  const options = wfpUploaderOptionsFor(env);
+  return options ? createWfpUploader(options) : undefined;
+}
+
+/** What the WfP uploader is built with, or undefined without the platform's CF credential. */
+export function wfpUploaderOptionsFor(env: Env): Parameters<typeof createWfpUploader>[0] | undefined {
   if (!env.CF_API_TOKEN || !env.CF_ACCOUNT_ID) return undefined;
-  return createWfpUploader({
+  return {
     accountId: env.CF_ACCOUNT_ID,
     namespace: dispatchNamespaceOf(env),
     apiToken: env.CF_API_TOKEN,
@@ -1297,18 +1309,33 @@ function deployVerticalFor(env: Env): DeployVerticalFn | undefined {
     // pays for it, and no credential exists on the script to be read or rotated.
     bindAi: true,
     scopeWorkDataset: env.SCOPE_WORK_DATASET?.trim() || undefined,
-    // #3628: the same name the trace read takes broker points from (`observabilityReaderOf`).
+    // #3628: the same name the trace read takes broker points from (`observabilityOptionsFor`).
     brokerTelemetryDataset: brokerDatasetOf(env),
     ...(env.VERTICAL_PURGE_DUE?.trim() === PURGE_DUE_BY_EVENT ? { purgeDue: PURGE_DUE_BY_EVENT } : {}),
-  });
+  };
 }
 
 /**
- * #3628: the broker's dataset, as both the uploader binds it and the trace read reads it. Blank is
- * unset, so a stray space can neither bind a dataset nobody reads nor read one nobody writes.
+ * #3628: the broker's dataset setting, judged once for both halves (`brokerDatasetReadiness`): the
+ * uploader binds what this calls ready and the trace read reads it, and a refused setting is given
+ * to neither, so the dataset written and the dataset read cannot differ. Blank is unset. A name that
+ * is not an identifier, or that the router's, the connector calls' or the scope work's dataset
+ * already uses, is refused, and the trace's broker source says why (`brokerDatasetRefused`).
  */
+export function brokerDatasetReadinessOf(
+  env: Pick<Env, 'BROKER_ANALYTICS_DATASET' | 'ROUTER_ANALYTICS_DATASET' | 'CONNECTOR_ANALYTICS_DATASET' | 'SCOPE_WORK_DATASET'>,
+): BrokerDatasetReadiness {
+  return brokerDatasetReadiness(env.BROKER_ANALYTICS_DATASET, controlPlaneDatasetsTaken(env));
+}
+
 function brokerDatasetOf(env: Env): string | undefined {
-  return env.BROKER_ANALYTICS_DATASET?.trim() || undefined;
+  const readiness = brokerDatasetReadinessOf(env);
+  return readiness.state === 'ready' ? readiness.dataset : undefined;
+}
+
+function brokerDatasetRefusedOf(env: Env): string | undefined {
+  const readiness = brokerDatasetReadinessOf(env);
+  return readiness.state === 'refused' ? readiness.reason : undefined;
 }
 
 /**
@@ -1529,8 +1556,14 @@ function fetchVerticalAssetFor(env: Env): FetchVerticalAssetFn | undefined {
  * proxied queries fail with a Cloudflare auth error rather than 501.
  */
 function observabilityFor(env: Env) {
+  const options = observabilityOptionsFor(env);
+  return options ? createCfObservabilityReader(options) : undefined;
+}
+
+/** What the observability reader is built with, or undefined without the platform's CF credential. */
+export function observabilityOptionsFor(env: Env): CfObservabilityOptions | undefined {
   if (!env.CF_API_TOKEN || !env.CF_ACCOUNT_ID) return undefined;
-  return createCfObservabilityReader({
+  return {
     accountId: env.CF_ACCOUNT_ID,
     apiToken: env.CF_API_TOKEN,
     // #1877: each closed block of an app's script is counted once and kept here.
@@ -1545,7 +1578,7 @@ function observabilityFor(env: Env) {
     connectorCallsDataset: env.CONNECTOR_ANALYTICS_DATASET,
     // #3628: the broker's points, for a trace's deliveries. Same never-defaulted rule.
     ...(brokerDatasetOf(env) ? { brokerTelemetryDataset: brokerDatasetOf(env) } : {}),
-  });
+  };
 }
 
 /**
@@ -5357,6 +5390,7 @@ export default {
         fetchVerticalAsset: fetchVerticalAssetFor(env),
         patchScriptBindings: patchScriptBindingsFor(env),
         observability: observabilityFor(env),
+        ...(brokerDatasetRefusedOf(env) ? { brokerDatasetRefused: brokerDatasetRefusedOf(env) } : {}),
         // #1334: the lake's query engine. Absent unless fully configured ⇒ the lake route 501s.
         lakeQuery: lakeQueryFor(env),
         directoryLakeReads: directoryLakeReadsOf(env),

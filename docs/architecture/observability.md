@@ -813,7 +813,13 @@ order, with each hop's app, scope, outcome and duration and no payload, from thr
   add `"BROKER_ANALYTICS_DATASET"` to `apps/control-plane/wrangler.jsonc`'s vars,
   `substrat_broker` at the top level for production and `substrat_broker_test` under `env.test`,
   beside the router's `substrat_router` / `substrat_router_test`, so test points stay out of
-  production's; then deploy the control plane. Nothing is created by hand: Analytics Engine makes
+  production's; then deploy the control plane. `pnpm lint:broker-dataset` (in CI) holds the
+  edit first: each environment's name is a dataset identifier, no other writer's dataset (the
+  control plane's router, connector-call and scope-work settings, any app's
+  `analytics_engine_datasets` binding, in any environment) and not another environment's. The
+  control plane applies the same rule when it reads the var (`brokerDatasetReadiness`): a refused
+  name is bound nowhere and read nowhere, and the trace's broker source says `not-configured` with
+  the reason. Nothing is created by hand: Analytics Engine makes
   the dataset at the first point written. A script gets the binding at its next upload or serve,
   so traces from before an app's next push have no broker points, and the source says `read` with
   none. Turning it off is removing the var: the reader stops at once, and scripts keep writing

@@ -96,6 +96,11 @@ jobs:
       # from DEFAULT_HARNESS and only the post-release job found out.
       - run: node tools/boundary-lint.mjs
       - run: pnpm run lint:wrangler-config
+      # #3628: BROKER_ANALYTICS_DATASET, in each environment that sets it, is a name the
+      # control plane will bind and read (the same rule it applies at run time), is no other
+      # writer's dataset in any app's config, and is no other environment's. Unset passes.
+      - run: pnpm test:broker-dataset
+      - run: pnpm run lint:broker-dataset
       # scripts/secrets.mjs only enforces a secret it KNOWS about — this reads each
       # platform worker's own Env interface for one it declares "must be set" and
       # refuses if scripts/secrets.mjs never learned the name (#1602's TENANT_TOKEN_SECRET
