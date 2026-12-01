@@ -1,5 +1,6 @@
 import type { EntityGrantShape } from '@substrat-run/contracts';
 import { REWIND_REFUSED } from './rewind-refusal.js';
+import { EXECUTOR_ROUTE_NOT_DUE, type ExecutorRouteNotDue } from './executor-route.js';
 import { SYSTEM_DOOR_MOVED, type SystemDoorMoved } from './system-door.js';
 import { DurableObject } from 'cloudflare:workers';
 import {
@@ -8712,6 +8713,18 @@ export function defineScopeDO(
      * is counted over the routed deliveries alone (`MAX_PENDING_CONNECTOR_DISPATCHES`): module
      * intents and `sweep-runs` reports no longer take a delivery's slot, nor it theirs.
      *
+     * #3676: routed once per logical delivery. `pendingExecutorDeliveries` is a read, and more than
+     * one pass can act on the same read — the inline drain after a commit, the router's kick, the
+     * scope's alarm, `routeDueDeliveries`. Each used to insert an intent and bump the journal, so
+     * one event became as many intents as passes reached it, with as many attempts on its journal
+     * row, and a comparison by intent id could not see it. So the decision is made here, in the
+     * transaction that writes: a delivery this scope's journal no longer holds due (routed,
+     * dead-lettered, or waiting out a backoff) answers `'not-due'` and writes nothing. Due is the
+     * read's own predicate — no row, or a next attempt that has come — so a dead letter a person
+     * re-drives (`retryExecutorDelivery`) routes again, and a different `deliveryId` for the same
+     * event routes its own. The due check comes before the room check: a delivery already routed
+     * is not one waiting for room, and must not stop the caller's pass.
+     *
      * `invocationId` is LAST, and defaulted, for the RPC-skew reason `recordExecutorAttempt`
      * states at length.
      */
@@ -8728,38 +8741,65 @@ export function defineScopeDO(
        * so leaving it null would make the column read "no call" for the common case.
        */
       invocationId: string | null = null,
-    ): Promise<PlatformRequestId | null> {
-      if (this.pendingConnectorDispatches() >= MAX_PENDING_CONNECTOR_DISPATCHES) return null;
-      const id = platformRequestId.parse(this.mintIntentId());
-      // K-42: the intent inherits the SOURCE EVENT's stamp rather than being written
-      // unstamped. Nobody is impersonating at this moment — the drain runs long after
-      // the session's invoke returned — but the intent exists BECAUSE of an event that
-      // was raised under one, and the platform drain is where an operator asks who
-      // caused an outbound effect. Read here rather than passed over the RPC: the DO
-      // owns the outbox, so a coordinator cannot claim a stamp or drop one.
-      const source = this.sql
-        .exec('SELECT impersonation, tenant_id, scope_id FROM _substrat_outbox WHERE id = ?', eventId)
-        .toArray()[0] as { impersonation: string | null; tenant_id: string; scope_id: string } | undefined;
-      this.sql.exec(
-        `INSERT INTO _substrat_platform_requests
-           (id, kind, payload, requested_by, impersonation, status, attempts, requested_at)
-         VALUES (?, ?, ?, ?, ?, 'pending', 0, ?)`,
-        id,
-        kind,
-        payload,
-        requestedBy,
-        source?.impersonation ?? null,
-        instant.parse(new Date().toISOString()),
-      );
-      this.recordExecutorAttempt(eventId, deliveryId, null, null, invocationId);
+    ): Promise<PlatformRequestId | null | ExecutorRouteNotDue> {
+      const now = new Date().toISOString();
+      const routed = this.revision.transactionSync(() => {
+        if (!this.executorDeliveryDue(eventId, deliveryId, now)) return EXECUTOR_ROUTE_NOT_DUE;
+        if (this.pendingConnectorDispatches() >= MAX_PENDING_CONNECTOR_DISPATCHES) return null;
+        const id = platformRequestId.parse(this.mintIntentId());
+        // K-42: the intent inherits the SOURCE EVENT's stamp rather than being written
+        // unstamped. Nobody is impersonating at this moment — the drain runs long after
+        // the session's invoke returned — but the intent exists BECAUSE of an event that
+        // was raised under one, and the platform drain is where an operator asks who
+        // caused an outbound effect. Read here rather than passed over the RPC: the DO
+        // owns the outbox, so a coordinator cannot claim a stamp or drop one.
+        const source = this.sql
+          .exec('SELECT impersonation, tenant_id, scope_id FROM _substrat_outbox WHERE id = ?', eventId)
+          .toArray()[0] as { impersonation: string | null; tenant_id: string; scope_id: string } | undefined;
+        this.sql.exec(
+          `INSERT INTO _substrat_platform_requests
+             (id, kind, payload, requested_by, impersonation, status, attempts, requested_at)
+           VALUES (?, ?, ?, ?, ?, 'pending', 0, ?)`,
+          id,
+          kind,
+          payload,
+          requestedBy,
+          source?.impersonation ?? null,
+          instant.parse(now),
+        );
+        this.recordExecutorAttempt(eventId, deliveryId, null, null, invocationId);
+        return { id, source };
+      });
+      if (routed === null || routed === EXECUTOR_ROUTE_NOT_DUE) return routed;
+      const { id, source } = routed;
       // K-69: this intent is enqueued by the coordinator after the commit's own wake was armed, so
-      // it arms one too, under the ids its source event carries. Both writes above are made before
-      // this await, as one unit.
+      // it arms one too, under the ids its source event carries. Both writes above committed in
+      // one transaction, before this await.
       if (source) {
         await this.noteScopeWake(tenantIdOf.parse(source.tenant_id), scopeIdOf.parse(source.scope_id));
         await this.handOffCommitted(tenantIdOf.parse(source.tenant_id), scopeIdOf.parse(source.scope_id));
       }
       return id;
+    }
+
+    /**
+     * #3676: whether this executor delivery is still due — `pendingExecutorDeliveries`'s journal
+     * predicate for one row: never attempted, or retrying with its next attempt come. A routed or
+     * delivered row, a dead letter, and a retry still backing off are not.
+     */
+    private executorDeliveryDue(eventId: string, deliveryId: string, now: string): boolean {
+      return (
+        this.sql
+          .exec(
+            `SELECT 1 FROM _substrat_deliveries
+              WHERE event_id = ? AND consumer_module = ?
+                AND (next_attempt_at IS NULL OR next_attempt_at > ?)`,
+            eventId,
+            deliveryId,
+            now,
+          )
+          .toArray().length === 0
+      );
     }
 
     /** #3365: the routed connector deliveries this scope holds pending — their own room. */
