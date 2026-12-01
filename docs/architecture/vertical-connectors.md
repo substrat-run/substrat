@@ -121,7 +121,7 @@ export const connectors = defineConnectors({
     fields: [
       { key: 'company', label: 'Company code', secret: false },
       { key: 'user', label: 'User', secret: false },
-      { key: 'password', label: 'Password', secret: true },
+      { key: 'password', label: 'Password', secret: true, sentTo: { hosts: ['api.docbox.example'] } },
     ],
     grants: ['documents:land'],          // the connection's standing grants
     events: ['documents.files-requested'], // routed to dispatch()
@@ -143,6 +143,10 @@ becomes a `connector:<provider>` intent as a first-party routed connector's does
 Probes are **required**, as #1326 requires them of first-party connectors: a connection a tenant
 cannot test is a door that 501s.
 
+A secret field names where its value may be sent (`sentTo`, D-81): the hosts, and optionally the
+methods and path prefixes; `hosts: []` is a value sent nowhere. The vocabulary is
+`credentialBinding` in `@substrat-run/contracts`.
+
 ### 5.2 The capability a connector is handed
 
 > **Target architecture — the target changes this contract.** `secret` in `ConnectionContext` goes
@@ -159,7 +163,11 @@ interface ConnectionContext {
   };
   /** The credential the tenant connected. This connection's, nothing else. */
   readonly secret: Readonly<Record<string, string>>;
-  /** Deadline-bound; every call is recorded as a use of this connection (health, §3.7). */
+  /**
+   * Deadline-bound; every call is recorded as a use of this connection (health, §3.7). A request
+   * carrying a secret field's value to a host, method or path its `sentTo` does not admit is
+   * refused before it is sent, redirects judged hop by hop (D-81, the kernel's `credentialBoundFetch`).
+   */
   readonly fetch: FetchLike;
   /** Key/value state: the connection's own on a probe, the scope's own on a scoped call (never both). */
   readonly state: {
@@ -320,10 +328,13 @@ version that declares it again.
 - carries a standing grant the vertical does not declare, or one a module reserves to a system
   principal (`reservedKeyOffences`, #2430);
 - routes an event type none of its modules emits;
-- lacks `probe` or `probeCandidate`.
+- lacks `probe` or `probeCandidate`;
+- has a secret field that names no host it may be sent to (`sentTo`), or names one the version's
+  `outbound` does not declare (D-81). A version pushed before the binding still parses; its unbound
+  fields are not watched by `fetch`.
 
-The control plane re-parses the manifest (`deployManifest`) and repeats the reserved-key refusal,
-since the CLI is the builder's machine.
+The control plane re-parses the manifest (`deployManifest`) and repeats the reserved-key and
+credential-host refusals, since the CLI is the builder's machine.
 
 A connector's standing grants are lifted into the permission registry (`registry.connectors`), so
 they move the permission digest a promote acknowledges, and `push --check` prints them. They are

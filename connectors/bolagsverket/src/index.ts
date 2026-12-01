@@ -60,3 +60,4 @@ export {
 } from './organisation.js';
 export { parseOrgnr, type Orgnr, type OrgnrParse, type OrgnrRefusal } from './orgnr.js';
 export { RATE_LIMIT_REQUESTS, RATE_LIMIT_WINDOW_MS } from './throttle.js';
+export { bolagsverketCredentialHosts } from './credential-hosts.js';

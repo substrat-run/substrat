@@ -1155,3 +1155,4 @@ export async function dispatchWooCommerceRequest(ctx: ScopedConnectionContext, e
     throw err;
   }
 }
+export { woocommerceCredentialHosts } from './credential-hosts.js';

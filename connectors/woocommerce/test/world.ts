@@ -15,6 +15,7 @@ import {
 } from '@substrat-run/contracts';
 import {
   assertAllowed,
+  credentialBoundFetch,
   ulid,
   undeclaredOperations,
   webCryptoSecretBox,
@@ -26,6 +27,7 @@ import {
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import {
   runWooCommerceCall,
+  woocommerceCredentialHosts,
   woocommerceConnectionActivity,
   type WooCommerceBinding,
   type WooCommerceConnectorOptions,
@@ -124,7 +126,10 @@ export async function world(
   const t = tenantId.parse(ulid());
   const s = scopeId.parse(ulid());
   const connId: ConnectionId = connectionId.parse(ulid());
-  const host = new SqliteScopeHost({ dir, secretBox: webCryptoSecretBox('k', new Uint8Array(32).fill(7)), fetch: mock.fetch });
+  // D-81: every call the suite makes is held to the store the credential names, so a declaration
+  // that leaves out a host a call path uses turns that path's test red.
+  const fetch = credentialBoundFetch(mock.fetch, { provider: 'woocommerce', secret: mock.secret, bindings: woocommerceCredentialHosts(mock.secret) as never });
+  const host = new SqliteScopeHost({ dir, secretBox: webCryptoSecretBox('k', new Uint8Array(32).fill(7)), fetch });
   host.registerModule(module);
   await host.admin.createTenant(staff, { id: t, slug: 'acme', name: 'Acme' });
   await host.admin.grantEntitlement(staff, t, 'shop');
@@ -136,7 +141,7 @@ export async function world(
   }
   const waited: number[] = [];
   const options = (over: Partial<WooCommerceConnectorOptions> = {}): WooCommerceConnectorOptions => ({
-    fetch: mock.fetch,
+    fetch,
     sleep: async (ms) => {
       waited.push(ms);
     },

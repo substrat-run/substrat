@@ -8,9 +8,10 @@
  * and `packages/control-plane-api/test/connection-landings.test.ts`.
  */
 import { connectionId as connectionIdSchema, scopeId as scopeIdSchema, tenantId as tenantIdSchema, type ConnectionId, type ConnectionProbe } from '@substrat-run/contracts';
-import { deadlineFetch, settleConnectionUse, type FetchLike, type ScopeHost } from '@substrat-run/kernel';
+import { credentialBoundFetch, deadlineFetch, settleConnectionUse, type FetchLike, type ScopeHost } from '@substrat-run/kernel';
 import {
   bindFortnoxScope as bindWith,
+  fortnoxCredentialHosts,
   fortnoxConnectionActivity as activityOf,
   listFortnoxBindings as listIn,
   pollFortnoxScope as pollWith,
@@ -61,6 +62,14 @@ function recording(host: ScopeHost, id: ConnectionId, fetch: FetchLike): FetchLi
   };
 }
 
+/**
+ * D-81: every call the suite makes is held to the hosts this connector declares for its credential,
+ * so a declaration that leaves out a host a call path uses turns the test of that path red.
+ */
+function bound(secret: Record<string, string>, fetch: FetchLike, oauthBase?: string): FetchLike {
+  return credentialBoundFetch(fetch, { provider: 'fortnox', secret, bindings: fortnoxCredentialHosts(oauthBase ? { oauthBase } : {}) as never });
+}
+
 type At = { tenantId: string; vertical: string; externalAccountRef?: string | null; ownerScopeId?: string | null };
 
 /** The live connection at `at`, as the platform's keyed open finds it, refused unless it is `expected`. */
@@ -77,7 +86,7 @@ async function openRow(host: ScopeHost, at: At, expected?: string) {
   return open;
 }
 
-export function doorOn(host: ScopeHost, id: string, io: { fetch: FetchLike; timeoutMs?: number }): FortnoxConnectionDoor {
+export function doorOn(host: ScopeHost, id: string, io: { fetch: FetchLike; timeoutMs?: number; oauthBase?: string }): FortnoxConnectionDoor {
   const connectionId = connectionIdSchema.parse(id);
   return {
     connectionId,
@@ -94,7 +103,7 @@ export function doorOn(host: ScopeHost, id: string, io: { fetch: FetchLike; time
           expiresAt: open.expiresAt,
         },
         secret: open.secret as Record<string, string>,
-        fetch: recording(host, open.id, deadlineFetch(io.fetch, io.timeoutMs ?? 30_000)),
+        fetch: recording(host, open.id, bound(open.secret as Record<string, string>, deadlineFetch(io.fetch, io.timeoutMs ?? 30_000), io.oauthBase)),
         state: stateOn(host, open.id),
         scope: (scopeId) => host.getConnectorScope(open.id, scopeIdSchema.parse(scopeId)),
         attachments: (scopeId) => host.getConnectorAttachments(open.id, scopeIdSchema.parse(scopeId)),
@@ -103,7 +112,7 @@ export function doorOn(host: ScopeHost, id: string, io: { fetch: FetchLike; time
   };
 }
 
-const io = (o: Pick<FortnoxConnectorOptions, 'fetch' | 'timeoutMs'>) => ({ fetch: o.fetch, ...(o.timeoutMs === undefined ? {} : { timeoutMs: o.timeoutMs }) });
+const io = (o: Pick<FortnoxConnectorOptions, 'fetch' | 'timeoutMs' | 'oauthBase'>) => ({ fetch: o.fetch, ...(o.timeoutMs === undefined ? {} : { timeoutMs: o.timeoutMs }), ...(o.oauthBase === undefined ? {} : { oauthBase: o.oauthBase }) });
 const pass = <O extends FortnoxConnectorOptions>({ fetch: _f, timeoutMs: _t, ...rest }: O) => rest;
 
 export const bindFortnoxScope = (host: ScopeHost, input: Parameters<typeof bindWith>[1]) => bindWith(bindingDoorOn(host, input.connectionId), input);
@@ -154,7 +163,7 @@ export async function probeFortnoxConnection(
       },
       state: [],
     },
-    { fetch: recording(host, open.id, deadlineFetch(options.fetch, options.timeoutMs ?? 15_000)), options: callOptions, rethrow: true },
+    { fetch: recording(host, open.id, bound(open.secret as Record<string, string>, deadlineFetch(options.fetch, options.timeoutMs ?? 15_000), options.oauthBase)), options: callOptions, rethrow: true },
   );
   if (!response.ok) throw new Error(response.error);
   for (const { key, value } of response.state) await host.admin.putConnectorState(open.id, key, value);

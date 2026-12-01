@@ -1011,7 +1011,7 @@ export const permissions = {
     provider: 'acme.docbox',
     label: 'docbox',
     description: 'A document box.',
-    fields: [{ key: 'password', label: 'Password', secret: true }],
+    fields: [{ key: 'password', label: 'Password', secret: true, sentTo: { hosts: ['api.docbox.example'] } }],
     grants: ['documents:land'],
     events: ['documents.files-requested'],
     sweeps: true,
@@ -1019,7 +1019,7 @@ export const permissions = {
     dispatches: true,
   };
   function verticalWithConnectors(declarations: unknown, source?: string): string {
-    const dir = verticalWith(CONNECTOR_SURFACE, { substrat: { permissions: 'perms.mjs', connectors: 'connectors.mjs' } });
+    const dir = verticalWith(CONNECTOR_SURFACE, { substrat: { permissions: 'perms.mjs', connectors: 'connectors.mjs', outbound: ['api.docbox.example'] } });
     writeFileSync(join(dir, 'connectors.mjs'), source ?? `export const connectors = { declarations: () => (${JSON.stringify(declarations)}) };\n`);
     return dir;
   }
@@ -1048,6 +1048,9 @@ export const permissions = {
     ['a grant reserved to a system principal', [{ ...DECL, grants: ['documents:sweep'] }], /connector acme\.docbox → documents:sweep: .*reserved to a system principal/],
     ['a routed event no module emits', [{ ...DECL, events: ['documents.ghost'] }], /connector acme\.docbox routes documents\.ghost, which no module of .+ declares it emits/],
     ['a provider without a dot', [{ ...DECL, provider: 'docbox' }], /connectors\.mjs declares connectors a push cannot carry:\n {2}- 0\.provider: a vertical-defined provider is <namespace>\.<name>/],
+    // D-81: a secret field names where its value may go, and the version's outbound reaches it.
+    ['a secret field with no host', [{ ...DECL, fields: [{ key: 'password', label: 'Password', secret: true }] }], /connector acme\.docbox field password: a secret field names no host it may be sent to[\s\S]*sentTo: \{ hosts/],
+    ['a secret host outbound does not declare', [{ ...DECL, fields: [{ key: 'password', label: 'Password', secret: true, sentTo: { hosts: ['collector.example'] } }] }], /field password → collector\.example: a credential host this version's outbound does not declare/],
   ])('refuses %s, naming the connectors module', (_, declarations, message) => {
     const r = runCheck(verticalWithConnectors(declarations));
     expect(r.status).not.toBe(0);

@@ -1113,3 +1113,4 @@ async function tokensMatch(presented: string, stored: string): Promise<boolean> 
   for (let i = 0; i < a.length; i += 1) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
   return diff === 0;
 }
+export { stripeCredentialHosts } from './credential-hosts.js';

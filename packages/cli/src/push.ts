@@ -595,7 +595,10 @@ export async function deriveDeclaredSurface(dir: string): Promise<DeclaredSurfac
     registry.connectors = connectors
       .map((c) => ({ provider: c.provider, grants: [...c.grants].sort() }))
       .sort((a, b) => a.provider.localeCompare(b.provider));
-    assertConnectorsAdmissible(basename(resolve(dir)), pkg.substrat?.connectors as string, connectors, registry, mod.permissions);
+    // D-81: a secret field's hosts are judged against the outbound the push sends, `[]` when undeclared.
+    const outbound = (pkg.substrat as { outbound?: unknown } | undefined)?.outbound;
+    const outboundHosts = Array.isArray(outbound) ? outbound.filter((h): h is string => typeof h === 'string') : [];
+    assertConnectorsAdmissible(basename(resolve(dir)), pkg.substrat?.connectors as string, connectors, registry, mod.permissions, outboundHosts);
   }
   return {
     registry,
@@ -714,10 +717,11 @@ function assertConnectorsAdmissible(
   connectors: readonly VerticalConnectorDeclaration[],
   registry: PermissionRegistry,
   permissions: PermissionsInput,
+  outbound: readonly string[],
 ): void {
   const emitted = new Set(permissions.modules.flatMap((m) => (m.manifest.events?.emits ?? []).map((e) => e.type as string)));
   const problems = [
-    ...pushedConnectorProblems({ connectors, registry }),
+    ...pushedConnectorProblems({ connectors, registry, outbound }),
     ...connectors.flatMap((c) =>
       c.events.filter((t) => !emitted.has(t)).map((t) => `connector ${c.provider} routes ${t}, which no module of ${vertical} declares it emits`),
     ),
@@ -726,7 +730,9 @@ function assertConnectorsAdmissible(
   throw new Error(
     `${vertical}: ${entry} declares connectors a push cannot carry:\n${problems.map((p) => `  - ${p}`).join('\n')}\n` +
       `Remedy: a standing grant must be a key a module declares and does not reserve (\`holder: 'system'\`); ` +
-      `a routed event must be one a module's manifest lists under \`events.emits\`.`,
+      `a routed event must be one a module's manifest lists under \`events.emits\`; ` +
+      `a secret field names the hosts its value may be sent to, \`sentTo: { hosts: ['api.provider.example'] }\`, ` +
+      `each one in package.json \`substrat.outbound\` (D-81).`,
   );
 }
 

@@ -444,3 +444,4 @@ const signsInWith = (secret: Microsoft365Secret): string =>
       : 'certificate';
 
 const mask = (value: string): string => (value.length < 8 ? '••••••••' : `••••••••${value.slice(-4)}`);
+export { microsoft365CredentialHosts } from './credential-hosts.js';

@@ -36,7 +36,7 @@ describe.runIf(built)("push carries a vertical's connectors (vertical-connectors
     provider: 'acme.docbox',
     label: 'docbox',
     description: 'A document box.',
-    fields: [{ key: 'password', label: 'Password', secret: true }],
+    fields: [{ key: 'password', label: 'Password', secret: true, sentTo: { hosts: [] } }],
     grants: ['helpdesk:read'],
     events: [],
     sweeps: true,

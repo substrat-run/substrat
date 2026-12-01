@@ -72,8 +72,8 @@ if (CONNECTORS.length === 0) {
   fail('connector wiring: no connector registrations to check — refusing to report green', 2);
 }
 
-type Catalog = Record<string, { grants?: readonly string[]; sendsMail?: true; accountRefField?: string; accountFromProbe?: true; takesPayments?: true } | undefined>;
-type Connector = Pick<(typeof CONNECTORS)[number], 'provider' | 'grants' | 'mail' | 'inspector' | 'minted' | 'checkout'>;
+type Catalog = Record<string, { grants?: readonly string[]; fields?: readonly { key: string; secret: boolean }[]; sendsMail?: true; accountRefField?: string; accountFromProbe?: true; takesPayments?: true } | undefined>;
+type Connector = Pick<(typeof CONNECTORS)[number], 'provider' | 'grants' | 'mail' | 'inspector' | 'minted' | 'checkout' | 'credentialHosts'>;
 type EngineModule = { manifest: { id: string; permissions: readonly { key: string; description: string; holder?: 'system' }[] } };
 
 /**
@@ -123,6 +123,15 @@ function wiringProblems(connectors: readonly Connector[], catalog: Catalog, engi
           `no entry for it — no door can connect this provider at all`,
       );
       continue;
+    }
+    // D-81: every secret field the door renders names where its value may be sent. Read with no
+    // configuration and no credential, so a binding that depends on either still has its key.
+    const bound = connector.credentialHosts({}, {});
+    for (const f of (entry.fields ?? []).filter((f) => f.secret && !(f.key in bound))) {
+      problems.push(
+        `${provider}: the dashboard door's secret field \`${f.key}\` names no host in the registration's ` +
+          `\`credentialHosts\` — a credential is bound to the host its connector declares (D-81)`,
+      );
     }
     const carried = new Set(entry.grants ?? []);
     const missing = connector.grants.filter((g) => !carried.has(g));
@@ -207,7 +216,7 @@ function wiringProblems(connectors: readonly Connector[], catalog: Catalog, engi
 // each refused, through the same function the real run calls, and their unreserved twin is clean.
 {
   const engine: EngineModule = { manifest: { id: '@t/engine', permissions: [{ key: 'x:use', description: 'use' }, { key: 'x:run', description: 'run', holder: 'system' }] } };
-  const connector = (grants: string[]): Connector => ({ provider: 'p', grants, inspector: () => ({ probe: async () => ({ ok: true }), probeCandidate: async () => ({ ok: true }) }) }) as unknown as Connector;
+  const connector = (grants: string[]): Connector => ({ provider: 'p', grants, credentialHosts: () => ({}), inspector: () => ({ probe: async () => ({ ok: true }), probeCandidate: async () => ({ ok: true }) }) }) as unknown as Connector;
   const found = wiringProblems([connector(['x:run'])], { p: { grants: ['x:run'] } }, [engine]);
   const twin = wiringProblems([connector(['x:use'])], { p: { grants: ['x:use'] } }, [engine]);
   if (
@@ -229,6 +238,13 @@ function wiringProblems(connectors: readonly Connector[], catalog: Catalog, engi
     dottedTwin.length !== 0
   ) {
     fail(`connector wiring: the dotted-provider check does not report what it must (self-test): ${JSON.stringify({ dottedFound, dottedTwin })}`, 2);
+  }
+  // D-81: a door's secret field the registration binds nowhere is refused; bound, the pair is clean.
+  const door = { p: { grants: ['x:use'], fields: [{ key: 'id', secret: false }, { key: 'key', secret: true }] } };
+  const unbound = wiringProblems([connector(['x:use'])], door, [engine]);
+  const boundTwin = wiringProblems([{ ...connector(['x:use']), credentialHosts: () => ({ key: { hosts: ['api.p.example'] } }) } as Connector], door, [engine]);
+  if (unbound.length !== 1 || !unbound[0]!.startsWith("p: the dashboard door's secret field `key` names no host") || boundTwin.length !== 0) {
+    fail(`connector wiring: the credential-host check does not report what it must (self-test): ${JSON.stringify({ unbound, boundTwin })}`, 2);
   }
 }
 
@@ -263,7 +279,8 @@ if (problems.length > 0) {
       `the door's \`sendsMail\` and the registration's \`mail\` agree; for the account, the ` +
       `door's \`accountFromProbe\` and its inspector's; for payments, the door's \`takesPayments\` and the ` +
       `registration's \`checkout\`. A key reserved to a system ` +
-      `principal comes off both lists: no connection may hold one.`,
+      `principal comes off both lists: no connection may hold one. A secret field the door renders ` +
+      `needs an entry in the connector's credential hosts, exported by its package (D-81).`,
   );
   process.exit(1);
 }
@@ -271,5 +288,5 @@ if (problems.length > 0) {
 console.log(
   `connector wiring: ${CONNECTORS.length} connector${CONNECTORS.length === 1 ? '' : 's'} checked ` +
     `— each has a door, a probe, every declared grant the door carries, the same answer on mail, on payments and on keying by the probed account, ` +
-    `no key reserved to a system principal, and no dotted (vertical-defined) slug`,
+    `no key reserved to a system principal, no dotted (vertical-defined) slug, and a credential host for every secret field (D-81)`,
 );

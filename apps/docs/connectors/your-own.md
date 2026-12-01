@@ -40,7 +40,7 @@ export const connectors = defineConnectors({
     fields: [
       { key: 'company', label: 'Company code', secret: false },
       { key: 'user', label: 'User', secret: false },
-      { key: 'password', label: 'Password', secret: true },
+      { key: 'password', label: 'Password', secret: true, sentTo: { hosts: ['api.docbox.example'] } },
     ],
     grants: [],                          // standing grants the connection holds
     async probeCandidate(secret, { fetch }) {
@@ -78,6 +78,26 @@ mountPlatformSurface(app, { /* … */ connectors });
 
 `probe` and `probeCandidate` are required, as they are for every connector: a connection a tenant
 cannot test is a button that fails. A probe may answer `{ ok: true }` alone.
+
+## Saying where a secret may go
+
+Every field marked `secret: true` names the hosts its value may be sent to, in `sentTo`. A push
+refuses a secret field without one, and a host that `substrat.outbound` does not declare. You may
+narrow it further, to methods and path prefixes, when the secret is only ever sent to one endpoint:
+
+```ts
+{ key: 'clientSecret', label: 'Client secret', secret: true,
+  sentTo: { hosts: ['auth.docbox.example'], methods: ['POST'], paths: ['/oauth/token'] } },
+```
+
+A value that is never sent, such as a key that signs something locally, says `sentTo: { hosts: [] }`.
+
+`ctx.fetch` holds you to it. A request that carries a secret's value, in a header (a `Basic` pair
+included), the URL or the body, to a host, method or path its field does not name, is refused before
+it is sent: the call throws a refusal and the attempt shows on the connection's health. Redirects
+are followed one hop at a time while a secret rides, and a hop to another host is judged again. A
+request that carries no secret is sent as before. This is a guard against a mistake, not a wall:
+code that holds the value can still send it some other way.
 
 ## Declaring where it lands
 
@@ -117,16 +137,16 @@ choose one, and the event is retried until the attempt ceiling.
 ## What the context gives you
 
 ::: info Target architecture
-This page describes what runs today. `ctx.secret` hands your connector the credential itself. The
-platform is to bind a credential to the host its connector declares and add it to the request
-outside your code, so a connector can use a credential and never read one.
+This page describes what runs today. `ctx.secret` hands your connector the credential itself, and
+`ctx.fetch` refuses it on its way to a host its field does not name. The platform is to add the
+credential to the request outside your code, so a connector can use a credential and never read one.
 [What is decided and what is built](https://github.com/substrat-run/substrat/blob/main/docs/target-architecture.md#8-egress-credentials-and-connectors).
 :::
 
 | | |
 |---|---|
 | `ctx.secret` | the fields the tenant entered, for this connection |
-| `ctx.fetch` | bounded by a deadline, and every call is recorded on the connection's health |
+| `ctx.fetch` | bounded by a deadline, every call recorded on the connection's health, and a secret refused anywhere its field's `sentTo` does not name |
 | `ctx.state` | `get` / `put` / `list`, kept by the platform between calls; `put(key, null)` deletes |
 | `ctx.scope` | on a sweep, bind or dispatch: the scope, and the binding's operation and options |
 | `ctx.land(input)` / `ctx.invoke(op, input)` | run an operation in that scope as the connection; its grants decide |

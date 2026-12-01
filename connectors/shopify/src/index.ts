@@ -868,3 +868,4 @@ export function shopifyCredentialSummary(stored: Readonly<Record<string, unknown
 }
 
 const maskSecret = (value: string): string => (value.length < 8 ? '••••••••' : `••••••••${value.slice(-4)}`);
+export { shopifyCredentialHosts } from './credential-hosts.js';

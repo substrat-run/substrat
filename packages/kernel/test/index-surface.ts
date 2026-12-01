@@ -108,6 +108,8 @@ export const INDEX_VALUE_EXPORTS = [
   'COST_ROLLUP_DDL',
   'COST_ROLLUP_LIMIT_DEFAULT',
   'COST_ROLLUP_LIMIT_MAX',
+  // D-81 (#3626): the credential-bound fetch a connector's fetch is held to, and its refusal.
+  'CREDENTIAL_WATCH_MIN_LENGTH',
   // K-65 (#3539 part 3): a move between majors judged first, a cross-major bind refused, an install's notice.
   'CROSS_MAJOR_BIND_REASON',
   'CROSS_VERTICAL_CONSUMERS_PER_PASS',
@@ -116,6 +118,8 @@ export const INDEX_VALUE_EXPORTS = [
   'ConnectorRefusal',
   // #2732: a per-scope connection-grant revoke the serving deployment cannot take yet.
   'ConnectorRevokeUnsupported',
+  // D-81 (#3626): the credential-bound fetch a connector's fetch is held to, and its refusal.
+  'CredentialBindingRefusal',
   'CrossVerticalRegistry',
   'CursorMismatch',
   'DEFAULT_ATTACHMENT_TEXT_BOUNDS',
@@ -558,6 +562,8 @@ export const INDEX_VALUE_EXPORTS = [
   'createTrashedReads',
   'createTupleEvaluator',
   'createUlid',
+  // D-81 (#3626): the credential-bound fetch a connector's fetch is held to, and its refusal.
+  'credentialBoundFetch',
   'crossMajorBindRefusal',
   'crossVerticalHealth',
   // K-68 (directory split), step 3a: a crossing's read, run by both directory objects.

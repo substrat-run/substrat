@@ -15,6 +15,7 @@ import {
 } from '@substrat-run/contracts';
 import {
   assertAllowed,
+  credentialBoundFetch,
   ulid,
   undeclaredOperations,
   webCryptoSecretBox,
@@ -31,6 +32,7 @@ import {
   prepareStripeCandidate,
   runStripeCall,
   stripeConnectionActivity,
+  stripeCredentialHosts,
   sweepStripe,
   type StripeConnectionDoor,
   type StripeConnectorOptions,
@@ -102,7 +104,9 @@ export async function world(
     keyed?: true;
   } = {},
 ) {
-  const fetch = opts.fetch ?? mock.fetch;
+  // D-81: every call the suite makes is held to the host the connector declares for its key, so a
+  // declaration that leaves out a host a call path uses turns that path's test red.
+  const fetch = credentialBoundFetch(opts.fetch ?? mock.fetch, { provider: 'stripe', secret: mock.secret, bindings: stripeCredentialHosts() as never });
   const dir = mkdtempSync(join(tmpdir(), 'substrat-stripe-'));
   const landed: PaymentChange[] = [];
   const module: ModuleRegistration = {

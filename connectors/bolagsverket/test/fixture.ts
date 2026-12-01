@@ -1,3 +1,5 @@
+import { credentialBoundFetch } from '@substrat-run/kernel';
+import { bolagsverketCredentialHosts } from '../src/index.js';
 import type { BolagsverketApiOptions } from '../src/api.js';
 import type { Fetch } from '../src/token.js';
 
@@ -84,7 +86,14 @@ export function fakeFetch(api: Reply[], token: Reply = { status: 200, body: TOKE
       headers: { get: (name: string) => reply.headers?.[name] ?? null },
     };
   };
-  return { fetch, calls, apiCalls: () => calls.filter((c) => c.url !== TOKEN_URL) };
+  // D-81: every call the suite makes is held to where the connector declares its client secret may
+  // go, so a declaration that leaves out a host or path a call uses turns that path's test red.
+  const bound = credentialBoundFetch(fetch as never, {
+    provider: 'bolagsverket',
+    secret: CREDENTIAL,
+    bindings: bolagsverketCredentialHosts({ tokenUrl: TOKEN_URL, apiBase: API_BASE }) as never,
+  }) as unknown as Fetch;
+  return { fetch: bound, calls, apiCalls: () => calls.filter((c) => c.url !== TOKEN_URL) };
 }
 
 /** A clock the throttle and the token cache read, advanced by every `sleep`. */

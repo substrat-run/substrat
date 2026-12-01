@@ -14,6 +14,7 @@ import { Hono } from 'hono';
 import {
   attachmentRecord,
   connectionProbe,
+  credentialBindingsOf,
   matchesOutboundHost,
   substratError,
   toProblem,
@@ -40,6 +41,7 @@ import {
 } from '@substrat-run/contracts';
 import {
   ConnectorRefusal,
+  credentialBoundFetch,
   deadlineFetch,
   globalFetch,
   isConnectorRefusal,
@@ -224,10 +226,19 @@ export async function runConnectorCall(request: unknown, deps: ConnectorCallDeps
     if (uses.length > CONNECTOR_CALL_MAX_USES) uses.shift();
   };
   const bounded = deadlineFetch(deps.fetch, deps.timeoutMs ?? 30_000);
+  // D-81: a request carrying a secret field's value goes only where that field's `sentTo` admits.
+  // A refusal throws a `ConnectorRefusal` before anything is sent, and is recorded below as a
+  // failed use of the connection. A field this version declared no host for is not watched: a push
+  // refuses one, and a version pushed before the binding keeps working as it did.
+  const guarded = credentialBoundFetch(bounded, {
+    provider: req.provider,
+    secret: req.role === 'probe-candidate' ? req.secret : req.connection.secret,
+    bindings: credentialBindingsOf(def.fields),
+  });
   const fetch: FetchLike = async (input, init) => {
     const started = Date.now();
     try {
-      const response = await bounded(input, init);
+      const response = await guarded(input, init);
       record(settleConnectionUse(req.provider, Math.max(0, Date.now() - started), { response }));
       return response;
     } catch (error) {

@@ -16,6 +16,7 @@ import {
   connectorScriptCallTarget,
   connectorScriptName,
   connectorsOfManifestJson,
+  credentialBindingAdmits,
   pushedConnectorProblems,
   pushedPermissionRegistry,
   verticalConnectorDeclaration,
@@ -158,6 +159,42 @@ describe('vertical-defined connectors', () => {
     ]);
     const fine = [{ provider: 'acme.docbox', grants: [key('documents:land')] }];
     expect(pushedConnectorProblems({ connectors: fine, registry: { ...registry, connectors: fine } })).toEqual([]);
+  });
+
+  describe('D-81: a secret field names the hosts it may be sent to', () => {
+    const user = { key: 'user', label: 'User', secret: false };
+    const password = (sentTo?: object) => ({ key: 'password', label: 'Password', secret: true, ...(sentTo ? { sentTo } : {}) });
+    const judge = (fields: object[], outbound: string[]) =>
+      pushedConnectorProblems({ connectors: [{ provider: 'acme.docbox', grants: [], fields: fields as never }], registry: { permissions: [], connectors: [{ provider: 'acme.docbox', grants: [] }] }, outbound });
+
+    it.each([
+      ['no host', [user, password()], ['api.docbox.example'], /field password: a secret field names no host it may be sent to/],
+      ['a host outbound does not declare', [user, password({ hosts: ['evil.example'] })], ['api.docbox.example'], /field password → evil\.example: a credential host this version's outbound does not declare/],
+      ['a wildcard only exact hosts cover', [password({ hosts: ['*.docbox.example'] })], ['api.docbox.example'], /→ \*\.docbox\.example: a credential host/],
+      ['sentTo on a field that is not secret', [{ ...user, sentTo: { hosts: ['api.docbox.example'] } }, password({ hosts: ['api.docbox.example'] })], ['api.docbox.example'], /field user: sentTo is for a secret field/],
+    ])('refuses %s', (_, fields, outbound, message) => {
+      expect(judge(fields, outbound)).toEqual([expect.stringMatching(message)]);
+    });
+
+    it('admits a declared host, a wildcard under a wider one, and a field sent nowhere; parses it on the manifest', () => {
+      expect(judge([user, password({ hosts: ['api.docbox.example'], methods: ['POST'], paths: ['/oauth/token'] })], ['*.docbox.example'])).toEqual([]);
+      expect(judge([password({ hosts: ['*.eu.docbox.example'] })], ['*.docbox.example'])).toEqual([]);
+      expect(judge([password({ hosts: [] })], [])).toEqual([]);
+      const decl = verticalConnectorDeclaration.parse({ ...DECL, fields: [user, password({ hosts: ['api.docbox.example'] })] });
+      expect(decl.fields[1]!.sentTo).toEqual({ hosts: ['api.docbox.example'] });
+      expect(verticalConnectorDeclaration.safeParse({ ...DECL, fields: [password({ hosts: ['API.example'] })] }).success).toBe(false);
+      expect(verticalConnectorDeclaration.safeParse({ ...DECL, fields: [password({ hosts: ['a.example'], paths: ['/x?y'] })] }).success).toBe(false);
+    });
+
+    it.each([
+      ['the host', { hostname: 'api.docbox.example', method: 'post', pathname: '/oauth/token' }, true],
+      ['a path under the prefix', { hostname: 'api.docbox.example', method: 'POST', pathname: '/oauth/token/x' }, true],
+      ['another host', { hostname: 'docbox.example', method: 'POST', pathname: '/oauth/token' }, false],
+      ['another method', { hostname: 'api.docbox.example', method: 'GET', pathname: '/oauth/token' }, false],
+      ['a path sharing only the prefix text', { hostname: 'api.docbox.example', method: 'POST', pathname: '/oauth/tokenx' }, false],
+    ])('a binding judges %s', (_, target, admitted) => {
+      expect(credentialBindingAdmits({ hosts: ['api.docbox.example'], methods: ['POST'], paths: ['/oauth/token'] }, target)).toBe(admitted);
+    });
   });
 
   it.each([

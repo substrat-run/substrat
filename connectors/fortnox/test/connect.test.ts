@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { FortnoxApiError, FortnoxMock, completeFortnoxConsent } from '../src/index.js';
+import { credentialBoundFetch } from '@substrat-run/kernel';
+import { FortnoxApiError, FortnoxMock, completeFortnoxConsent, fortnoxCredentialHosts } from '../src/index.js';
 
 /**
  * The consent completion (#1220) — the exported sequence a hosted connect flow runs
@@ -12,7 +13,12 @@ describe('completeFortnoxConsent', () => {
     clientId: 'client-id',
     clientSecret: 'client-secret',
     redirectUri: 'https://app.example/api/integrations/fortnox/callback',
-    fetch: mock.fetch,
+    // D-81: the code exchange and the mint that proves it are held to the declared token endpoint.
+    fetch: credentialBoundFetch(mock.fetch, {
+      provider: 'fortnox',
+      secret: { clientSecret: 'client-secret' },
+      bindings: fortnoxCredentialHosts({ oauthBase: mock.oauthBase }) as never,
+    }),
     oauthBase: mock.oauthBase,
     apiBase: mock.apiBase,
   });

@@ -13,6 +13,8 @@ import { SCOPE_STORE_CANARY, STORE_DRIVER_ID } from './script-names.js';
 import { bindingShapeBreaks, bindingShapeRefusal } from './registry-diff.js';
 import { connectionLandingBind, connectionLandingOptions } from './connection-landing.js';
 import { connectionProvider } from './connections.js';
+import { outboundHost } from './outbound-host.js';
+import { credentialBindingProblems, type BoundField } from './credential-binding.js';
 import { verticalConnectorDeclarations, verticalConnectorProvider, type VerticalConnectorDeclaration } from './vertical-connector.js';
 import { issuerScopes } from './machine-client.js';
 import { MAX_DELEGATED_PERMISSIONS, delegationChannels } from './delegations.js';
@@ -1284,37 +1286,7 @@ export function assertDeclaredScopeStores(input: {
   if (input.vertical !== undefined) assertScopeStoresServeVertical(input.vertical, input.scopeStores ?? [], input.drivers);
 }
 
-/**
- * One declared outbound destination (#303, D-46): a lowercase hostname the vertical's
- * worker may `fetch()` directly, or a `*.`-prefixed wildcard matching any subdomain depth
- * (`*.googleapis.com` matches `oauth2.googleapis.com` and `a.b.googleapis.com`, never the
- * apex `googleapis.com` — declare the apex separately if it is called). Hostname only:
- * no scheme, no port, no path, no embedded wildcards. IDNs are declared in punycode,
- * because that is the hostname the runtime sees.
- */
-export const outboundHost = z
-  .string()
-  .max(253)
-  .regex(
-    /^(\*\.)?([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]([a-z0-9-]*[a-z0-9])?$/,
-    'a lowercase hostname (api.example.com) or a *.-prefixed wildcard (*.example.com)',
-  );
-export type OutboundHost = z.infer<typeof outboundHost>;
-
-/**
- * Does a destination hostname match the vertical's declared outbound surface? One
- * implementation for every seam that answers the question — the egress worker enforcing
- * (apps/vertical-egress), the CLI predicting, a console rendering — so "allowed" cannot
- * mean different things at different layers. Exact entries match exactly; `*.` entries
- * match any subdomain depth but never the apex. Case-insensitive on the hostname side
- * (DNS is), strict on the declared side (the schema only admits lowercase).
- */
-export function matchesOutboundHost(hostname: string, declared: readonly string[]): boolean {
-  const h = hostname.toLowerCase();
-  // `*.example.com` → suffix `.example.com`: the retained dot is the label boundary, so
-  // the apex and any `evil-example.com` lookalike never match.
-  return declared.some((d) => (d.startsWith('*.') ? h.endsWith(d.slice(1)) : h === d));
-}
+export { outboundHost, matchesOutboundHost, type OutboundHost } from './outbound-host.js';
 
 /**
  * The variable `substrat dev` hands a vertical's dev process its declared outbound surface in
@@ -2096,10 +2068,15 @@ export function pushedOwnerGrantProblems(manifest: { ownerGrants?: readonly stri
  * declarations must agree with `registry.connectors`, the copy the permission digest covers, so a
  * grant cannot widen without the digest moving. A function beside {@link pushedOwnerGrantProblems},
  * not a refinement, for the same reason as that one.
+ *
+ * D-81: every secret field names the hosts its value may be sent to (`sentTo`), each one inside the
+ * version's declared `outbound` ({@link credentialBindingProblems}). Judged here rather than in the
+ * schema, so a version stored before the binding existed still parses.
  */
 export function pushedConnectorProblems(manifest: {
-  connectors?: readonly Pick<VerticalConnectorDeclaration, 'provider' | 'grants'>[];
+  connectors?: readonly (Pick<VerticalConnectorDeclaration, 'provider' | 'grants'> & { fields?: readonly BoundField[] })[];
   registry?: Pick<PermissionRegistry, 'permissions' | 'connectors'>;
+  outbound?: readonly string[];
 }): string[] {
   const connectors = manifest.connectors ?? [];
   const registered = manifest.registry?.connectors ?? [];
@@ -2125,6 +2102,7 @@ export function pushedConnectorProblems(manifest: {
       if (!declared.has(key)) problems.push(`connector ${c.provider} → ${key}: a standing grant the registry does not declare`);
     }
   }
+  for (const c of connectors) problems.push(...credentialBindingProblems(c.provider, c.fields ?? [], manifest.outbound ?? []));
   return [
     ...problems,
     ...registryReservedKeyProblems(
