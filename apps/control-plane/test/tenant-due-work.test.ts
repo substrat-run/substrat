@@ -178,6 +178,48 @@ describe('K-69 tenant due work', () => {
     expect((await h.admin.getScopeRecord(actor, t, child))?.status).toBe('reaped');
   });
 
+  it("takes a custom domain's issuance steps on its tenant's alarm, not the pass (#3540)", async () => {
+    const { h, t, s } = await provision(false);
+    const name = `shop-${t.toLowerCase()}.example.com`;
+    await h.admin.bindHostname(actor, { hostname: name, tenantId: t, scopeId: s, surface: 'app', region: null, canonical: true });
+    const asked: string[] = [];
+    let validated = false;
+    const result = { id: 'ch_due', hostname: name, status: validated ? 'active' : 'pending', ssl: { status: 'pending_validation' } };
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (!url.startsWith('https://api.cloudflare.com/client/v4/zones/test-zone/custom_hostnames')) return realFetch(input, init);
+      asked.push(`${init?.method ?? 'GET'} ${url.endsWith('/ch_due') ? 'ch_due' : 'zone'}`);
+      const ch = validated ? { ...result, status: 'active', ssl: { status: 'active' } } : result;
+      return Response.json({ success: true, result: ch, errors: [] });
+    }) as typeof fetch;
+    const bindings = { HOSTNAME_OWNER: 'tenant', CF_API_TOKEN: 'test-token', CF_SAAS_ZONE_ID: 'test-zone', PLATFORM_BASE_DOMAINS: 'substrat.run' };
+    const row = async () => (await h.admin.listHostnames(actor, { tenantId: t })).find((r) => r.hostname === name);
+    // Each run as if its time had come: the pass hands over the old quarter hour, the create a minute.
+    const due = (items: TenantDueItem[]) => items.map((i) => ({ ...i, dueAt: Date.now() - 1 }));
+    try {
+      const { handoffs, TENANT_DUE_WORK } = captureHandoffs();
+      await pass({ ...bindings, TENANT_DUE_WORK });
+      expect(asked).toEqual([]);
+      const handed = handoffs.get(t) ?? [];
+      expect(handed).toEqual([expect.objectContaining({ kind: 'hostname', unit: name })]);
+
+      await fire(t, due(handed), bindings);
+      expect(asked).toEqual(['POST zone']);
+      expect(await row()).toMatchObject({ status: 'verifying', customHostnameId: 'ch_due' });
+
+      validated = true;
+      await fire(t, due(handed), bindings);
+      expect(asked).toEqual(['POST zone', 'GET ch_due']);
+      expect(await row()).toMatchObject({ status: 'active' });
+      await runInDurableObject(ownerOf(t), async (_instance, state) => {
+        expect(await state.storage.getAlarm()).toBeNull();
+      });
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+
   it('runs both phases from the pass with their switches unset', async () => {
     const preview = await provision(true);
     const copy = await provision(false);

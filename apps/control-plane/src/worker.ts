@@ -62,7 +62,7 @@ import {
   errorCodeOf,
   type ErrorCode,
 } from '@substrat-run/contracts';
-import type { Connection, ManifestImports, PlatformActorId, Scope, Tenant, TenantId, ScopeId } from '@substrat-run/contracts';
+import type { Connection, HostnameBinding, ManifestImports, PlatformActorId, Scope, Tenant, TenantId, ScopeId } from '@substrat-run/contracts';
 import { assertPlatformCall, PlatformCallError } from '@substrat-run/contracts/wire-auth';
 import {
   deliveryEnvironmentOf,
@@ -188,6 +188,9 @@ import {
   reconcileOutcomeOf,
   reconcileThenReassert,
   reconcilePendingHostnames,
+  runHostnameIssuance,
+  HOSTNAME_ISSUANCE_FIRST_LOOK_MS,
+  HOSTNAME_ISSUANCE_POLL_MS,
   reconcileScopeSocialRelay,
   relayHostnames,
   selfReconcileSocialRelay,
@@ -931,6 +934,11 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   /** K-69 (#3650): use tenant alarms for the respective phase when set to 'tenant'. */
   REAP_OWNER?: string;
   SCOPE_COPY_OWNER?: string;
+  /**
+   * K-69 (#3540): 'tenant' moves a custom domain's issuance steps (the `verifying` poll, the create
+   * retried) from the scheduled pass to its tenant's alarm. Needs a CF-for-SaaS zone, as the pass does.
+   */
+  HOSTNAME_OWNER?: string;
   /**
    * #1877: where closed blocks of log counts are kept — one object per deployed script.
    * Absent, every aggregate read counts its span live (and a long window can time out).
@@ -2795,9 +2803,34 @@ function retainedReapDepsFor(
 }
 
 function tenantOwnsDueWork(env: Env, kind: TenantDueKind): boolean {
-  return !!env.TENANT_DUE_WORK && (kind === 'copies'
-    ? env.SCOPE_COPY_OWNER === 'tenant' && !!env.DISPATCH && !!env.PLATFORM_SECRET
-    : env.REAP_OWNER === 'tenant');
+  if (!env.TENANT_DUE_WORK) return false;
+  if (kind === 'copies') return env.SCOPE_COPY_OWNER === 'tenant' && !!env.DISPATCH && !!env.PLATFORM_SECRET;
+  if (kind === 'hostname') return env.HOSTNAME_OWNER === 'tenant' && !!env.CF_API_TOKEN && !!env.CF_SAAS_ZONE_ID;
+  return env.REAP_OWNER === 'tenant';
+}
+
+/**
+ * K-69 (#3540): make each custom domain's next issuance step due on its tenant's alarm. `dueAt` is
+ * the latest the step should run: a handoff never moves a row the object already holds later, and
+ * the pass's check hands the old quarter hour, so it never moves a poll earlier than the pass did.
+ */
+async function handOverHostnames(env: Env, rows: readonly HostnameBinding[], dueAt: number): Promise<void> {
+  const byTenant = new Map<string, TenantDueItem[]>();
+  for (const row of rows) {
+    const items = byTenant.get(row.tenantId) ?? [];
+    items.push({ kind: 'hostname', unit: row.hostname, dueAt });
+    byTenant.set(row.tenantId, items);
+  }
+  let failures = 0;
+  for (const [tenant, items] of byTenant) {
+    try {
+      await ensureTenantDueWork(env, tenant, items);
+    } catch (err) {
+      failures += 1;
+      console.error('hostname alarm check failed', { tenantId: tenant, err });
+    }
+  }
+  if (failures) throw new Error(`could not arm hostname alarms for ${failures} tenants`);
 }
 
 async function ensureTenantDueWork(env: Env, tenant: string, items: readonly TenantDueItem[]): Promise<void> {
@@ -2859,6 +2892,19 @@ export const TenantDueWorkDO = defineTenantDueWorkDO<Env>({
     const admin = host.admin;
     const nowMs = Date.now();
     const now = new Date(nowMs).toISOString();
+    if (row.kind === 'hostname') {
+      const provisioner = provisionHostnameFor(env);
+      if (!provisioner) return 'done';
+      const bases = platformBaseDomains(env);
+      const onActivated = relayOnActivatedFor(env);
+      return runHostnameIssuance({
+        admin,
+        actor: SWEEP_ACTOR,
+        provisioner,
+        isCustom: (h) => isCustomHostname(h, bases),
+        ...(onActivated ? { onActivated } : {}),
+      }, t, row.unit);
+    }
     if (row.kind === 'copies') {
       const resolveRef = resolveVerticalRefFor(env);
       if (!resolveRef) return 'done';
@@ -4150,11 +4196,16 @@ export default {
             provisioner,
             isCustom: (h) => isCustomHostname(h, bases),
             onActivated: relayOnActivatedFor(env),
+            // K-69 (#3540): with the tenants' alarms owning issuance, this pass only checks the handoff.
+            ...(tenantOwnsDueWork(env, 'hostname')
+              ? { handOver: (rows: HostnameBinding[]) => handOverHostnames(env, rows, Date.now() + HOSTNAME_ISSUANCE_POLL_MS) }
+              : {}),
           });
           if (
             hostnameReport.activated ||
             hostnameReport.failed ||
             hostnameReport.created ||
+            hostnameReport.handedOver ||
             hostnameReport.healed ||
             hostnameReport.orphaned ||
             hostnameReport.errors.length ||
@@ -5363,6 +5414,11 @@ export default {
         // platform mint under one of these base domains rides the wildcard.
         provisionHostname: provisionHostnameFor(env),
         platformBaseDomains: platformBaseDomains(env),
+        // K-69 (#3540): a bind or a verify that leaves a custom domain owed a step makes it due on
+        // the tenant's alarm, a minute on. Off, the scheduled pass takes the step.
+        ...(tenantOwnsDueWork(env, 'hostname')
+          ? { onHostnameIssuanceOwed: (row: HostnameBinding) => handOverHostnames(env, [row], Date.now() + HOSTNAME_ISSUANCE_FIRST_LOOK_MS) }
+          : {}),
         // #1544 — an Auth Server install's client at the platform's social relay.
         socialRelay: socialRelayFor(env),
       }),

@@ -8235,6 +8235,8 @@ describe('control-plane API — custom-hostname issuance (#305)', () => {
   // whatever the current test told it to return next.
   let nextCheck: { customHostnameId: string; status: 'verifying' | 'active' | 'failed'; note: string | null; records: never[] };
   const removed: string[] = [];
+  /** K-69 (#3540): the custom domains a request left owed an issuance step, as `hostname:status`. */
+  const owed: string[] = [];
   const provisioner = {
     create: async (hostname: string) => ({
       customHostnameId: 'ch_' + hostname,
@@ -8259,6 +8261,7 @@ describe('control-plane API — custom-hostname issuance (#305)', () => {
       authenticate: UNSAFE_devPlatformActorAuth(),
       provisionHostname: provisioner as never,
       platformBaseDomains: ['substrat.run'],
+      onHostnameIssuanceOwed: async (row) => { owed.push(`${row.hostname}:${row.status}`); },
     });
     await host.admin.createTenant(staff, { id: t1, slug: 'acme-co', name: 'Acme Co' });
     await host.provisionScope(staff, { tenantId: t1, scopeId: s1, vertical: 'demo-vert' });
@@ -8283,6 +8286,7 @@ describe('control-plane API — custom-hostname issuance (#305)', () => {
     expect(body.status).toBe('active');
     expect(body.customHostnameId).toBeNull();
     expect(await host.admin.resolveHostname('acme-app.substrat.run')).toMatchObject({ scopeId: s1 });
+    expect(owed).toEqual([]);
   });
 
   it('a custom bind kicks off issuance — verifying, with DNS records to publish', async () => {
@@ -8302,6 +8306,8 @@ describe('control-plane API — custom-hostname issuance (#305)', () => {
     expect(txt).toMatchObject({ name: '_cf.legal.acme.com' });
     // Not servable until it goes active.
     expect(await host.admin.resolveHostname('legal.acme.com')).toBeUndefined();
+    // K-69 (#3540): the bind is the event that makes the first poll due on the tenant's alarm.
+    expect(owed).toEqual(['legal.acme.com:verifying']);
   });
 
   it('/verify re-polls and flips to active when Cloudflare validates', async () => {
@@ -8309,6 +8315,7 @@ describe('control-plane API — custom-hostname issuance (#305)', () => {
     const res = await json('/hostnames/legal.acme.com/verify', 'POST');
     expect((await res.json()).status).toBe('active');
     expect(await host.admin.resolveHostname('legal.acme.com')).toMatchObject({ scopeId: s1 });
+    expect(owed).toEqual(['legal.acme.com:verifying']); // active is owed nothing more
   });
 
   it('/verify heals a platform mint stranded in custom issuance (#423) — active, relics gone, CF object released', async () => {
