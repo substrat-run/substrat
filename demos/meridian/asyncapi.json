@@ -98,9 +98,22 @@
           "name": "hr.employee-created",
           "contentType": "application/json",
           "x-substrat-schema-version": 1,
-          "x-substrat-payload": {
-            "declared": false,
-            "reason": "sent by @substrat-run/demo-meridian, and no operation declaration states its payload"
+          "payload": {
+            "type": "object",
+            "properties": {
+              "employeeId": {
+                "type": "string"
+              },
+              "number": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "employeeId",
+              "number"
+            ],
+            "additionalProperties": false
           }
         }
       }
@@ -112,9 +125,27 @@
           "name": "hr.employment-terms-set",
           "contentType": "application/json",
           "x-substrat-schema-version": 1,
-          "x-substrat-payload": {
-            "declared": false,
-            "reason": "sent by @substrat-run/demo-meridian, and no operation declaration states its payload"
+          "payload": {
+            "type": "object",
+            "properties": {
+              "employeeId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "termsId": {
+                "type": "string"
+              },
+              "roleTitle": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "employeeId",
+              "termsId",
+              "roleTitle"
+            ],
+            "additionalProperties": false
           }
         }
       }
@@ -126,9 +157,29 @@
           "name": "hr.expense-decided",
           "contentType": "application/json",
           "x-substrat-schema-version": 1,
-          "x-substrat-payload": {
-            "declared": false,
-            "reason": "sent by @substrat-run/demo-meridian, and no operation declaration states its payload"
+          "payload": {
+            "type": "object",
+            "properties": {
+              "expenseId": {
+                "type": "string"
+              },
+              "employeeId": {
+                "type": "string"
+              },
+              "decision": {
+                "type": "string",
+                "enum": [
+                  "approved",
+                  "rejected"
+                ]
+              }
+            },
+            "required": [
+              "expenseId",
+              "employeeId",
+              "decision"
+            ],
+            "additionalProperties": false
           }
         }
       }
@@ -140,9 +191,37 @@
           "name": "hr.expense-submitted",
           "contentType": "application/json",
           "x-substrat-schema-version": 1,
-          "x-substrat-payload": {
-            "declared": false,
-            "reason": "sent by @substrat-run/demo-meridian, and no operation declaration states its payload"
+          "payload": {
+            "type": "object",
+            "properties": {
+              "expenseId": {
+                "type": "string"
+              },
+              "employeeId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "amount": {
+                "type": "string",
+                "pattern": "^\\d+(\\.\\d{1,6})?$"
+              },
+              "currency": {
+                "type": "string",
+                "pattern": "^[A-Z]{3}$"
+              },
+              "category": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "expenseId",
+              "employeeId",
+              "amount",
+              "currency",
+              "category"
+            ],
+            "additionalProperties": false
           }
         }
       }
@@ -154,9 +233,37 @@
           "name": "hr.payroll-exported",
           "contentType": "application/json",
           "x-substrat-schema-version": 1,
-          "x-substrat-payload": {
-            "declared": false,
-            "reason": "sent by @substrat-run/demo-meridian, and no operation declaration states its payload"
+          "payload": {
+            "type": "object",
+            "properties": {
+              "fromDate": {
+                "type": "string",
+                "format": "date",
+                "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+              },
+              "toDate": {
+                "type": "string",
+                "format": "date",
+                "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+              },
+              "expenseCount": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "absenceBookings": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "fromDate",
+              "toDate",
+              "expenseCount",
+              "absenceBookings"
+            ],
+            "additionalProperties": false
           }
         }
       }
@@ -168,9 +275,44 @@
           "name": "hr.time-logged",
           "contentType": "application/json",
           "x-substrat-schema-version": 1,
-          "x-substrat-payload": {
-            "declared": false,
-            "reason": "sent by @substrat-run/demo-meridian, and no operation declaration states its payload"
+          "payload": {
+            "type": "object",
+            "properties": {
+              "entryId": {
+                "type": "string"
+              },
+              "employeeId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "projectId": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "workDate": {
+                "type": "string",
+                "format": "date",
+                "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+              },
+              "hours": {
+                "type": "string",
+                "pattern": "^\\d+(\\.\\d{1,6})?$"
+              }
+            },
+            "required": [
+              "entryId",
+              "employeeId",
+              "projectId",
+              "workDate",
+              "hours"
+            ],
+            "additionalProperties": false
           }
         }
       }

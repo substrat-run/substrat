@@ -56,6 +56,15 @@ import {
 } from '@substrat-run/contracts';
 import { protocolEntities } from '@substrat-run/engine-protocol';
 import { meridianOperations } from './operations.js';
+import {
+  employeeCreatedPayload,
+  employmentTermsSetPayload,
+  expenseDecidedPayload,
+  expenseSubmittedPayload,
+  meridianEmittedPayloads,
+  payrollExportedPayload,
+  timeLoggedPayload,
+} from './events.js';
 import { HR_PERM, meridianManifest } from './manifest.js';
 import { meridianMigrations } from './migrations.js';
 
@@ -225,7 +234,7 @@ const createEmployeeOp: OperationHandler<z.infer<typeof createEmployeeInput>, Em
     entity: employeeRef(id),
     piiClass: 'pseudonymous',
     subjectId: dataSubjectId.parse(id),
-    payload: { employeeId: id, number: input.number },
+    payload: { employeeId: id, number: input.number } satisfies z.output<typeof employeeCreatedPayload>,
   });
   return getEmployee(ctx, id);
 }
@@ -530,7 +539,13 @@ const logTimeOp: OperationHandler<z.infer<typeof logTimeInput>, TimeEntryRow> = 
     entity: employeeRef(input.employeeId),
     piiClass: 'pseudonymous',
     subjectId: dataSubjectId.parse(input.employeeId),
-    payload: { entryId: id, employeeId: input.employeeId, projectId: input.projectId ?? null, workDate: input.workDate, hours: input.hours },
+    payload: {
+      entryId: id,
+      employeeId: input.employeeId,
+      projectId: input.projectId ?? null,
+      workDate: input.workDate,
+      hours: input.hours,
+    } satisfies z.output<typeof timeLoggedPayload>,
   });
   return ctx.sql.query<TimeEntryRow>('SELECT * FROM hr_time_entries WHERE id = ?', [id])[0]!;
 };
@@ -576,7 +591,13 @@ const submitExpenseOp: OperationHandler<z.infer<typeof submitExpenseInput>, Expe
     entity: employeeRef(input.employeeId),
     piiClass: 'pseudonymous',
     subjectId: dataSubjectId.parse(input.employeeId),
-    payload: { expenseId: id, employeeId: input.employeeId, amount: input.amount, currency: input.currency, category: input.category },
+    payload: {
+      expenseId: id,
+      employeeId: input.employeeId,
+      amount: input.amount,
+      currency: input.currency,
+      category: input.category,
+    } satisfies z.output<typeof expenseSubmittedPayload>,
   });
   return ctx.sql.query<ExpenseRow>('SELECT * FROM hr_expenses WHERE id = ?', [id])[0]!;
 };
@@ -609,7 +630,9 @@ const decideExpenseOp: OperationHandler<z.infer<typeof decideExpenseInput>, Expe
     entity: employeeRef(exp.employee_id),
     piiClass: 'pseudonymous',
     subjectId: dataSubjectId.parse(exp.employee_id),
-    payload: { expenseId: exp.id, employeeId: exp.employee_id, decision: status },
+    payload: { expenseId: exp.id, employeeId: exp.employee_id, decision: status } satisfies z.output<
+      typeof expenseDecidedPayload
+    >,
   });
   return ctx.sql.query<ExpenseRow>('SELECT * FROM hr_expenses WHERE id = ?', [exp.id])[0]!;
 };
@@ -698,7 +721,12 @@ const payrollExportOp: OperationHandler<z.infer<typeof payrollExportInput>, Payr
     schemaVersion: 1,
     entity: { entityType: 'payroll-run', entityId: ulid() },
     piiClass: 'none',
-    payload: { fromDate: input.fromDate, toDate: input.toDate, expenseCount: expenses.length, absenceBookings: absenceRows.length },
+    payload: {
+      fromDate: input.fromDate,
+      toDate: input.toDate,
+      expenseCount: expenses.length,
+      absenceBookings: absenceRows.length,
+    } satisfies z.output<typeof payrollExportedPayload>,
   });
   return {
     fromDate: input.fromDate,
@@ -801,7 +829,9 @@ const setTermsOp: OperationHandler<z.infer<typeof setTermsInput>, EmploymentTerm
     entity: employeeRef(input.employeeId),
     piiClass: 'pseudonymous',
     subjectId: dataSubjectId.parse(input.employeeId),
-    payload: { employeeId: input.employeeId, termsId: id, roleTitle: input.roleTitle },
+    payload: { employeeId: input.employeeId, termsId: id, roleTitle: input.roleTitle } satisfies z.output<
+      typeof employmentTermsSetPayload
+    >,
   });
   return ctx.sql.query<EmploymentTermsRow>('SELECT * FROM hr_employment_terms WHERE id = ?', [
     id,
@@ -1024,4 +1054,7 @@ export const meridianModule: ModuleRegistration = {
     'hr/start-onboarding': startOnboardingOp,
     'hr/timeline': timelineOp,
   }),
+  // The six `hr.*` events are emitted from handler code, not an operation's `emits`, so their
+  // payloads are stated here for the generated AsyncAPI contract (#3367). See `events.ts`.
+  emittedPayloads: meridianEmittedPayloads,
 };
