@@ -79,7 +79,7 @@ import { emitEntry, formatEntryResult } from './entry.js';
 import { checkSurface, formatSurfaceReport, formatSurfaceWrite, writeSurface } from './surface.js';
 import { planCommand } from './plan.js';
 import { dev } from './dev.js';
-import { serve } from './serve.js';
+import { DEFAULT_SERVE_PORT, serve } from './serve.js';
 import { scrubRecordingFile } from './recording.js';
 import { devConnectorMode } from '@substrat-run/contracts';
 import {
@@ -1906,10 +1906,11 @@ async function main(): Promise<void> {
       });
       return;
     case 'serve': {
-      const port = flag('port') ?? process.env.PORT;
+      // The shape `tools/launch-emit.mts` reads a scaffold's API port from (`portFrom: '@substrat-run/cli'`).
+      const port = Number(flag('port') ?? process.env.PORT ?? DEFAULT_SERVE_PORT);
       process.exitCode = await serve({
         dir: positional(0),
-        ...(port ? { port: Number(port) } : {}),
+        port,
         issuer: flag('issuer') ?? process.env.OIDC_ISSUER ?? `http://localhost:${process.env.ISSUER_PORT ?? 8879}`,
       });
       return;

@@ -23,20 +23,22 @@ describe('the template reference', () => {
 		await expect(todo!.readFile('package.json')).rejects.toThrow();
 	});
 
-	it("serves a build the builder's generic worker, never the template's generated entry", async () => {
+	it("serves the builder's own worker and local server", async () => {
 		const root = await mkdtemp(join(tmpdir(), 'builder-reference-'));
 		for (const dir of ['template/src', 'project/src']) await mkdir(join(root, dir), { recursive: true });
 		await writeFile(join(root, 'template/src/worker.generated.ts'), 'generated\n');
 		await writeFile(join(root, 'template/src/entry-routes.ts'), 'routes\n');
 		await writeFile(join(root, 'template/src/module.ts'), 'module\n');
 		await writeFile(join(root, 'project/src/worker.ts'), 'generic\n');
+		await writeFile(join(root, 'project/src/server.ts'), 'server\n');
 		await mkdir(join(root, 'template/.substrat'), { recursive: true });
 		await writeFile(join(root, 'template/AGENTS.md'), 'scaffold rules\n');
 		await writeFile(join(root, 'template/.substrat/playbook.md'), 'scaffold flow\n');
 		const { template } = openReferences((dir, id) => new LocalWorkspace({ root: join(root, dir === BUILDER_PROJECT_DIR ? 'project' : 'template'), id }));
 
 		expect(await template!.readFile('src/worker.ts')).toBe('generic\n');
-		expect((await template!.listFiles('src')).sort()).toEqual(['module.ts', 'worker.ts']);
+		expect(await template!.readFile('src/server.ts')).toBe('server\n');
+		expect((await template!.listFiles('src')).sort()).toEqual(['module.ts', 'server.ts', 'worker.ts']);
 		expect(await template!.exists('src/worker.generated.ts')).toBe(false);
 		await expect(template!.readFile('src/entry-routes.ts')).rejects.toThrow();
 		// The scaffold's instruction layer describes the generated entry's workflow, which a build does not have.
@@ -44,7 +46,11 @@ describe('the template reference', () => {
 		expect(await template!.listFiles('.')).not.toContain('.substrat/');
 		await expect(template!.readFile('.substrat/playbook.md')).rejects.toThrow();
 		await expect(template!.listFiles('.substrat')).rejects.toThrow();
-		const manifest = JSON.parse(await template!.readFile('package.json')) as { substrat: { entry?: unknown; runtimeNeeds: { entry: string } } };
+		const manifest = JSON.parse(await template!.readFile('package.json')) as {
+			scripts: Record<string, string>;
+			substrat: { entry?: unknown; runtimeNeeds: { entry: string } };
+		};
+		expect(manifest.scripts.server).toBe('tsx src/server.ts');
 		expect(manifest.substrat.runtimeNeeds.entry).toBe('src/worker.ts');
 		expect(manifest.substrat.entry).toBeUndefined();
 		expect(JSON.parse(await template!.readFile('tsconfig.json')).exclude).toEqual(['src/worker.ts']);

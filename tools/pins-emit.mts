@@ -80,6 +80,7 @@ const PINS = [
   { constant: 'DEV_ISSUER', pkg: 'packages/dev-issuer', fixedGroup: false },
   { constant: 'ATTACHMENT_EXTRACTORS', pkg: 'packages/attachment-extractors', fixedGroup: false },
   { constant: 'MODEL_EMIT', pkg: 'packages/model-emit', fixedGroup: false },
+  { constant: 'CLI', pkg: 'packages/cli', fixedGroup: false },
 ] as const;
 
 /** Exit 2: the tool cannot do its job. Always names the remedy. */

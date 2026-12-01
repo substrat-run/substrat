@@ -81,6 +81,7 @@ function cannot(message: string): never {
  * either, and the uniformity is worth keeping mechanical.
  */
 function portFrom(project: string, entry: DevServer): number {
+  if (entry.portFrom.startsWith('@substrat-run/')) return portFromPackage(project, entry);
   const file = join(ROOT, project, entry.portFrom);
   if (!existsSync(file)) {
     cannot(
@@ -103,6 +104,37 @@ function portFrom(project: string, entry: DevServer): number {
     );
   }
   return Number(match[1]);
+}
+
+/**
+ * The port a `@substrat-run/*` package's command binds, for a project that runs the command and
+ * holds no file of its own to read it from (the scaffold: `substrat serve`, the dev issuer). Read
+ * from the package's source in this repository, in the same shape, `process.env.<portEnv> ?? N`,
+ * where `N` may name a constant the package declares (`DEFAULT_SERVE_PORT`). Exactly one binding,
+ * so a second default for the same variable cannot be read past.
+ */
+function portFromPackage(project: string, entry: DevServer): number {
+  const dir = join(ROOT, 'packages', entry.portFrom.slice('@substrat-run/'.length), 'src');
+  if (!existsSync(dir)) {
+    cannot(`${project}: ${entry.name} declares portFrom "${entry.portFrom}", which is no package under packages/ with a src/.`);
+  }
+  const source = readdirSync(dir)
+    .filter((f) => f.endsWith('.ts') && !f.endsWith('.d.ts'))
+    .sort()
+    .map((f) => readFileSync(join(dir, f), 'utf8'))
+    .join('\n');
+  const bindings = [...source.matchAll(new RegExp(`process\\.env\\.${entry.portEnv}\\s*\\?\\?\\s*(\\d+|[A-Z][A-Z0-9_]*)\\b`, 'g'))];
+  if (bindings.length !== 1) {
+    cannot(
+      `${project}: ${entry.name} reads its port from ${entry.portFrom}, whose src/ binds ` +
+        `\`process.env.${entry.portEnv} ?? <port>\` ${bindings.length} times; it must bind it exactly once.`,
+    );
+  }
+  const value = bindings[0]![1]!;
+  if (/^\d+$/.test(value)) return Number(value);
+  const constant = new RegExp(`\\bconst\\s+${value}\\s*=\\s*(\\d+)\\s*;`).exec(source);
+  if (!constant) cannot(`${project}: ${entry.portFrom} defaults ${entry.portEnv} to ${value}, which it declares as no number.`);
+  return Number(constant[1]);
 }
 
 /**
