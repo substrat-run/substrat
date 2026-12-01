@@ -308,7 +308,8 @@ describe('the Cloudflare reader (#3628)', () => {
       return Response.json({ data: [{ timestamp: '2026-11-30 09:00:09', app: 'ticket0', step: 'delivery', outcome: 'delivered', scope_id: scopeApp, receiver: 'platform', channel: 'intent', message_id: 'm1', messages: 1, duration_ms: 22, attempts: 2 }] });
     }));
     const reader = createCfObservabilityReader({ accountId: 'acct', apiToken: 'tok', brokerTelemetryDataset: 'substrat_broker_test' });
-    const points = await reader.brokerTrace!({ tenantId: A, traceId: TRACE, apps: ['ticket0', 'notes'], ...window });
+    // An app no literal can carry is left out, and the tenant's other apps are still read.
+    const points = await reader.brokerTrace!({ tenantId: A, traceId: TRACE, apps: ['ticket0', 'x'.repeat(129), 'notes'], ...window });
     expect(sqls[0]).toContain(`index1 = '${A}' AND blob7 = '${TRACE}'`);
     // A point is believed only from an app the tenant runs; with none, nothing is asked.
     expect(sqls[0]).toContain(`blob1 IN ('ticket0', 'notes')`);
