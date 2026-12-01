@@ -6958,6 +6958,25 @@ export function scopeHostContractSuite(
       expect(await host.admin.renewScopeScriptCopy(staff, t1, s, other)).not.toBeNull();
     });
 
+    it("a tenant's claim of expired copies takes only that tenant's entries (K-69, #3650)", async () => {
+      const [a, b] = [scopeId.parse(ulid()), scopeId.parse(ulid())];
+      await host.provisionScope(staff, { tenantId: t1, scopeId: a });
+      await host.provisionScope(staff, { tenantId: t2, scopeId: b });
+      const [moveA, moveB] = [ulid(), ulid()];
+      const script = `version-${ulid().toLowerCase()}`;
+      await host.admin.recordScopeScriptCopy(staff, t1, a, script, moveA, { role: 'source', leaseMs: 1 });
+      await host.admin.recordScopeScriptCopy(staff, t2, b, script, moveB, { role: 'source', leaseMs: 1 });
+      await new Promise((r) => setTimeout(r, 5));
+      const claim = (tenant: typeof t1) => host.admin.claimExpiredScopeScriptCopies(staff, {
+        now: new Date().toISOString(), leaseUntil: new Date(Date.now() + 60_000).toISOString(), owner: `tenant:${tenant}`, limit: 1000, tenantId: tenant,
+      });
+      const first = await claim(t1);
+      expect(first.every((c) => c.tenantId === t1)).toBe(true);
+      expect(first.map((c) => c.moveId)).toContain(moveA);
+      // The other tenant's entry was left to its own claim.
+      expect((await claim(t2)).map((c) => c.moveId)).toContain(moveB);
+    });
+
     it('keeps a pending preview copy alive once, without reviving a settled move', async () => {
       const s = scopeId.parse(ulid());
       const old = new Date(Date.now() - 60_000).toISOString();

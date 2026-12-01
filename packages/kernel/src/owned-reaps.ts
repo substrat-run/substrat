@@ -1,0 +1,121 @@
+import type { PlatformActorId, Scope, ScopeId, Tenant, TenantId } from '@substrat-run/contracts';
+import type { HostAdmin } from './scope-host.js';
+
+/**
+ * K-69 (no scheduled walk over tenants), #3650: when a reap is due, said once, for the pass and for
+ * the object whose alarm runs it instead.
+ *
+ * The sweep's three reap phases (an expired preview or fork, a scope past its archive retention, a
+ * tenant past its delete grace) decide what is due with the predicates below, and so does the owning
+ * object's alarm (`defineTenantDueWorkDO` in adapter-cloudflare) at the moment it would reap. A reap is
+ * irreversible, so the alarm never trusts the due time it was armed for: it reads the record again
+ * and asks the same question the pass asks, against its own clock. An expiry renewed, a fork pinned,
+ * a scope unarchived, a tenant un-deleted or a retention window unset since the alarm was armed is
+ * then not due, and nothing is reaped. Each comparison is the pass's own, ISO instants compared as
+ * text, so the two can never disagree about the same record at the same instant.
+ */
+
+/** Which reap a due row is for. */
+export type OwnedReapKind = 'snapshot' | 'retention' | 'tenant';
+
+/** One reap the pass hands to its owner instead of running it (`PlatformSweepOptions.ownedReaps`). */
+export interface OwnedReap {
+  kind: OwnedReapKind;
+  tenantId: TenantId;
+  /** The scope reaped; absent for a tenant's reap. */
+  scopeId?: ScopeId;
+  /** When it is due, ISO 8601: the instant the predicates below first answer true. */
+  dueAt: string;
+}
+
+/**
+ * The pass's hand-over. With it, the reap phases reap nothing: every reap due by `horizonMs` from now
+ * is handed to `ensure`, which makes sure the owner's alarm is armed for it. Reaps due later are not
+ * handed over yet, so an owner is armed at most a horizon ahead and a preview that expires in a month
+ * costs its owner nothing until its last hour.
+ */
+export interface OwnedReapsOptions {
+  /** Default {@link OWNED_REAP_HORIZON_MS}. */
+  horizonMs?: number;
+  /** A throw is the pass's error (`reap-owner`); nothing is reaped in its place. */
+  ensure(due: readonly OwnedReap[]): Promise<void>;
+}
+
+/**
+ * How far ahead the pass hands a reap to its owner: an hour, four passes, so the owner is armed
+ * before the reap is due even when a pass or two fails.
+ */
+export const OWNED_REAP_HORIZON_MS = 60 * 60_000;
+
+const DAY_MS = 86_400_000;
+
+/** The scope's expiry if it is a reapable shape (a fork, or a source-less preview), else null. */
+export function snapshotReapDueAt(s: Pick<Scope, 'forkedFrom' | 'kind' | 'expiresAt'>): string | null {
+  return (s.forkedFrom !== null || s.kind === 'preview') && s.expiresAt !== null ? s.expiresAt : null;
+}
+
+/** The snapshot GC's predicate (§3/§9): a fork or preview whose expiry is at or before `now`. */
+export function isSnapshotReapDue(s: Pick<Scope, 'forkedFrom' | 'kind' | 'expiresAt'>, now: string): boolean {
+  const at = snapshotReapDueAt(s);
+  return at !== null && at <= now;
+}
+
+/** The archive retention's cutoff: a scope archived at or before it is due (control-plane.md §4.4). */
+export function retentionCutoff(days: number, nowMs: number): string {
+  return new Date(nowMs - days * DAY_MS).toISOString();
+}
+
+/**
+ * When an archived scope's retention reap is due, or null: not archived, or archived before the
+ * column shipped (no knowable age, so never reaped automatically), or no retention configured.
+ */
+export function retentionReapDueAt(s: Pick<Scope, 'status' | 'archivedAt'>, days: number | undefined): string | null {
+  if (days === undefined || days < 0 || s.status !== 'archived' || s.archivedAt === null) return null;
+  return new Date(Date.parse(s.archivedAt) + days * DAY_MS).toISOString();
+}
+
+/** The retention reap's predicate, the pass's own comparison. */
+export function isRetentionReapDue(s: Pick<Scope, 'status' | 'archivedAt'>, days: number | undefined, nowMs: number): boolean {
+  if (days === undefined || days < 0 || s.status !== 'archived' || s.archivedAt === null) return false;
+  return s.archivedAt <= retentionCutoff(days, nowMs);
+}
+
+/** When a deleting tenant's reap is due (control-plane.md §4.8), or null. */
+export function tenantReapDueAt(t: Pick<Tenant, 'status' | 'deletingAt'>, days: number | undefined): string | null {
+  if (days === undefined || days < 0 || t.status !== 'deleting' || t.deletingAt === null) return null;
+  return new Date(Date.parse(t.deletingAt) + days * DAY_MS).toISOString();
+}
+
+/** The tenant reap's predicate, the pass's own comparison. */
+export function isTenantReapDue(t: Pick<Tenant, 'status' | 'deletingAt'>, days: number | undefined, nowMs: number): boolean {
+  if (days === undefined || days < 0 || t.status !== 'deleting' || t.deletingAt === null) return false;
+  return t.deletingAt <= retentionCutoff(days, nowMs);
+}
+
+/**
+ * The tenant reap's default (§4.8): every one of the tenant's scopes through `reapOneScope`
+ * (archived first where it is not, since a scope reap accepts only `archived`), then the tenant's
+ * directory rows. A scope already `reaped` is skipped, so a reap that stopped part-way resumes.
+ *
+ * STRICT: `reapTenant` clears the tenant's directory, so a scope this loop stepped over would never
+ * have its storage reaped and would lose the rows that find it. A row that does not parse fails the
+ * reap instead, and the tenant waits for the row to be fixed.
+ */
+export async function reapTenantThroughScopes(
+  admin: HostAdmin,
+  actor: PlatformActorId,
+  tenantId: TenantId,
+  reapOneScope: (tenantId: TenantId, scopeId: ScopeId) => Promise<void>,
+  opts?: { deletingBy?: string },
+): Promise<void> {
+  const scopes = await admin.listScopes(actor, { tenantId });
+  for (const listed of scopes) {
+    if (listed.status === 'reaped') continue;
+    // In the alarm, a parent's reap can finish a child that was still live in this listing.
+    const current = opts?.deletingBy === undefined ? listed : await admin.getScopeRecord(actor, tenantId, listed.id);
+    if (!current || current.status === 'reaped') continue;
+    if (current.status !== 'archived') await admin.archiveScope(actor, tenantId, current.id);
+    await reapOneScope(tenantId, current.id);
+  }
+  await admin.reapTenant(actor, tenantId, opts);
+}

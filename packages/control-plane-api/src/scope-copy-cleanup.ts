@@ -100,14 +100,23 @@ export async function retryScopeScriptCopy(input: ScopeCopyCleanup, copy: ScopeS
   return 'done';
 }
 
-/** Bounded scheduled pass. Failures stay eligible and are retried on the next pass. */
-export async function retryScopeScriptCopies(input: ScopeCopyCleanup, limit = 100): Promise<{ tried: number; done: number; failed: number }> {
-  const copies = await input.admin.listScopeScriptCopies(input.actor, { state: 'eligible', limit });
+/**
+ * Bounded scheduled pass. Failures stay eligible and are retried on the next pass. K-69 (#3650):
+ * `tenantId` retries only that tenant's, for the tenant's own alarm.
+ */
+export async function retryScopeScriptCopies(
+  input: ScopeCopyCleanup, limit = 100, tenantId?: TenantId,
+): Promise<{ tried: number; done: number; failed: number }> {
+  const copies = await input.admin.listScopeScriptCopies(input.actor, { state: 'eligible', limit, ...(tenantId ? { tenantId } : {}) });
   let done = 0;
   let failed = 0;
   for (const copy of copies) {
     try {
-      if (await retryScopeScriptCopy(input, copy) === 'done') done++;
+      const result = await retryScopeScriptCopy(input, copy);
+      if (result === 'done') done++;
+      if (tenantId && result === 'skipped') {
+        await input.admin.touchScopeScriptCopy(input.actor, copy.tenantId, copy.scopeId, copy.scriptRef, copy.moveId);
+      }
     } catch {
       failed++;
       await input.admin.touchScopeScriptCopy(input.actor, copy.tenantId, copy.scopeId, copy.scriptRef, copy.moveId);
@@ -137,7 +146,7 @@ export async function retryScopeScriptCopies(input: ScopeCopyCleanup, limit = 10
  * again. Until then erasure and reap answer retry-later, as they do for any pending move.
  */
 export async function settleExpiredScopeScriptCopies(
-  input: ScopeCopyCleanup, opts: { now?: Date; limit?: number } = {},
+  input: ScopeCopyCleanup, opts: { now?: Date; limit?: number; tenantId?: TenantId } = {},
 ): Promise<{ claimed: number; settled: number; failed: number }> {
   const now = opts.now ?? new Date();
   const owner = `sweep:${ulid()}`;
@@ -146,6 +155,8 @@ export async function settleExpiredScopeScriptCopies(
     leaseUntil: new Date(now.getTime() + SCOPE_COPY_LEASE_MS).toISOString(),
     owner,
     limit: opts.limit ?? 50,
+    // K-69 (#3650): a tenant's own alarm claims only its own entries.
+    ...(opts.tenantId ? { tenantId: opts.tenantId } : {}),
   });
   let settled = 0;
   let failed = 0;
@@ -182,10 +193,12 @@ async function settledStateOf(input: ScopeCopyCleanup, copy: ScopeScriptCopy): P
   return result !== 'unfenced' && result.wiped ? 'done' : 'retained';
 }
 
-/** The scheduled pass over the ledger: crashed moves first, then the eligible sources' wipes. */
-export async function sweepScopeScriptCopies(input: ScopeCopyCleanup): Promise<{ expired: number; retried: number; failed: number }> {
-  const expired = await settleExpiredScopeScriptCopies(input);
-  const retried = await retryScopeScriptCopies(input);
+/** The copy ledger's crashed moves first, then eligible source wipes. An owner runs only its tenant. */
+export async function sweepScopeScriptCopies(
+  input: ScopeCopyCleanup, opts: { tenantId?: TenantId } = {},
+): Promise<{ expired: number; retried: number; failed: number }> {
+  const expired = await settleExpiredScopeScriptCopies(input, opts);
+  const retried = await retryScopeScriptCopies(input, 100, opts.tenantId);
   return { expired: expired.claimed, retried: retried.tried, failed: expired.failed + retried.failed };
 }
 

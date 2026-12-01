@@ -93,6 +93,15 @@ export const COPY_EXPIRED_SQL = `
   WHERE state = 'pending' AND (lease_until IS NULL OR lease_until <= ?)
   ORDER BY lease_until, tenant_id, scope_id, script_ref, move_id LIMIT ?`;
 
+/**
+ * K-69 (#3650): `COPY_EXPIRED_SQL` for one tenant, for the tenant's own alarm, so a tenant's claim
+ * never takes another tenant's entries. Params: now, tenantId, limit.
+ */
+export const COPY_EXPIRED_FOR_TENANT_SQL = `
+  SELECT tenant_id, scope_id, script_ref, move_id FROM scope_script_copies
+  WHERE state = 'pending' AND (lease_until IS NULL OR lease_until <= ?) AND tenant_id = ?
+  ORDER BY lease_until, tenant_id, scope_id, script_ref, move_id LIMIT ?`;
+
 /** Claim one expired entry, re-checked in the write. Params: owner, leaseUntil, the key, now. */
 export const COPY_CLAIM_SQL = `
   UPDATE scope_script_copies SET lease_owner = ?, lease_until = ?

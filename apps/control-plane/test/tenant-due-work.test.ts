@@ -1,0 +1,193 @@
+import { env, runInDurableObject } from 'cloudflare:test';
+import { beforeAll, describe, expect, it } from 'vitest';
+import { CloudflareScopeHost, tenantDueWorkName, type TenantDueItem } from '@substrat-run/adapter-cloudflare';
+import { platformActorId, scopeId, tenantId } from '@substrat-run/contracts';
+import { ulid } from '@substrat-run/kernel';
+import worker, { TenantDueWorkDO } from '../src/worker.js';
+import { warmControlPlane } from './do-warmup.js';
+
+const actor = platformActorId.parse(ulid());
+const host = () => new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE });
+const lapsed = () => new Date(Date.now() - 60_000).toISOString();
+const pass = (bindings: object) => worker.scheduled({} as ScheduledController, { ...env, ...bindings } as never);
+
+function ownerOf(tenant: string) {
+  const ns = Reflect.get(env, 'TENANT_DUE_WORK') as DurableObjectNamespace;
+  return ns.get(ns.idFromName(tenantDueWorkName(tenant)));
+}
+
+function captureHandoffs() {
+  const handoffs = new Map<string, TenantDueItem[]>();
+  return {
+    handoffs,
+    TENANT_DUE_WORK: {
+      idFromName: (name: string) => name,
+      get: () => ({
+        ensure: async (tenant: string, items: TenantDueItem[]) => {
+          handoffs.set(tenant, [...(handoffs.get(tenant) ?? []), ...items]);
+          return { held: 0, started: items.length, overdue: 0 };
+        },
+      }),
+    },
+  };
+}
+
+async function fire(tenant: string, items: TenantDueItem[], bindings: object) {
+  expect(items.length).toBeGreaterThan(0);
+  await runInDurableObject(ownerOf(tenant), async (_instance, state) => {
+    // Deliver the pass's handoff and fire the alarm in one turn, so the real timer cannot
+    // race the assertions or pick up the test pool's default switches.
+    const owner = new TenantDueWorkDO(state, { ...env, ...bindings } as never);
+    await owner.ensure(tenant, items);
+    expect(await state.storage.getAlarm()).not.toBeNull();
+    await state.storage.setAlarm(Date.now() + 60_000);
+    await owner.alarm();
+  });
+}
+
+async function provision(preview: boolean, expiresAt?: string) {
+  const h = host();
+  const t = tenantId.parse(ulid());
+  const s = scopeId.parse(ulid());
+  await h.admin.createTenant(actor, { id: t, slug: `due-${t.toLowerCase()}`, name: 'Due work' });
+  await h.provisionScope(actor, {
+    tenantId: t, scopeId: s,
+    ...(preview ? { kind: 'preview', expiresAt: expiresAt ?? lapsed() } : {}),
+  });
+  await h.admin.activateScope(actor, t, s);
+  return { h, t, s };
+}
+
+describe('K-69 tenant due work', () => {
+  beforeAll(async () => { await warmControlPlane(env.CONTROL_PLANE); });
+
+  it('leaves a due snapshot and expired copy lease to their respective owner alarms', async () => {
+    const preview = await provision(true);
+    const copy = await provision(false);
+    const move = ulid();
+    await copy.h.admin.recordScopeScriptCopy(actor, copy.t, copy.s, 'copy-destination', move, {
+      role: 'destination', loadStamp: 'initial', leaseMs: 0,
+    });
+    const copies = () => copy.h.admin.listScopeScriptCopies(actor, { tenantId: copy.t, scopeId: copy.s });
+    const record = () => preview.h.admin.getScopeRecord(actor, preview.t, preview.s);
+    const wipes: unknown[] = [];
+    const bindings = {
+      REAP_OWNER: 'tenant',
+      SCOPE_COPY_OWNER: 'tenant',
+      PLATFORM_SECRET: 'test-secret',
+      DISPATCH: {
+        get: (ref: string) => ({
+          fetch: async (url: string, init: RequestInit) => {
+            expect(ref).toBe('copy-destination');
+            expect(new URL(url).pathname).toBe('/internal/wipe-carried');
+            wipes.push(JSON.parse(String(init.body)));
+            return Response.json({ wiped: true });
+          },
+        }),
+      },
+    };
+
+    const { handoffs, TENANT_DUE_WORK } = captureHandoffs();
+    await pass({ ...bindings, TENANT_DUE_WORK });
+    expect(await record()).toBeDefined();
+    expect(wipes).toEqual([]);
+    expect(await copies()).toEqual([expect.objectContaining({ state: 'pending', moveId: move })]);
+
+    await fire(preview.t, handoffs.get(preview.t) ?? [], bindings);
+    expect(await record()).toBeUndefined();
+    expect(await copies()).toEqual([expect.objectContaining({ state: 'pending' })]);
+
+    await fire(copy.t, handoffs.get(copy.t) ?? [], bindings);
+    expect(await copies()).toEqual([expect.objectContaining({ state: 'done' })]);
+    expect(wipes).toEqual([expect.objectContaining({ scopeId: copy.s, expectLoadStamp: 'initial' })]);
+    handoffs.clear();
+    await pass({ ...bindings, TENANT_DUE_WORK });
+    expect(handoffs.has(copy.t)).toBe(false);
+    expect(handoffs.has(preview.t)).toBe(false);
+    expect(wipes).toHaveLength(1);
+    for (const t of [preview.t, copy.t]) {
+      await runInDurableObject(ownerOf(t), async (_instance, state) => {
+        expect(await state.storage.getAlarm()).toBeNull();
+      });
+    }
+  });
+
+  it('keeps renewed, pinned and future previews after a stale alarm', async () => {
+    const future = new Date(Date.now() + 30 * 60_000).toISOString();
+    const renewed = await provision(true);
+    const pinned = await provision(true);
+    const early = await provision(true, future);
+    const bindings = { REAP_OWNER: 'tenant' };
+
+    const { handoffs, TENANT_DUE_WORK } = captureHandoffs();
+    await pass({ ...bindings, TENANT_DUE_WORK });
+    await renewed.h.admin.setScopeExpiresAt(actor, renewed.t, renewed.s, future);
+    await pinned.h.admin.setScopeExpiresAt(actor, pinned.t, pinned.s, null);
+
+    for (const { h, t, s } of [renewed, pinned, early]) {
+      await fire(t, handoffs.get(t) ?? [], bindings);
+      expect(await h.admin.getScopeRecord(actor, t, s)).toBeDefined();
+    }
+    await runInDurableObject(ownerOf(pinned.t), async (_instance, state) => {
+      expect(await state.storage.getAlarm()).toBeNull();
+    });
+    for (const { t } of [renewed, early]) {
+      await runInDurableObject(ownerOf(t), async (_instance, state) => {
+        expect(await state.storage.getAlarm()).toBe(Date.parse(future));
+      });
+    }
+  });
+
+  it('keeps a failed copy claim and arms a retry', async () => {
+    const { h, t, s } = await provision(false);
+    const move = ulid();
+    await h.admin.recordScopeScriptCopy(actor, t, s, 'copy-destination', move, {
+      role: 'destination', loadStamp: 'initial', leaseMs: 0,
+    });
+    const copies = () => h.admin.listScopeScriptCopies(actor, { tenantId: t });
+    const bindings = { SCOPE_COPY_OWNER: 'tenant', PLATFORM_SECRET: 'test-secret', DISPATCH: {} };
+    const { handoffs, TENANT_DUE_WORK } = captureHandoffs();
+    await pass({ ...bindings, TENANT_DUE_WORK });
+    await fire(t, handoffs.get(t) ?? [], bindings);
+
+    expect(await copies()).toEqual([expect.objectContaining({ state: 'pending', moveId: move })]);
+    await runInDurableObject(ownerOf(t), async (_instance, state) => {
+      expect(await state.storage.getAlarm()).toBeGreaterThan(Date.now());
+    });
+  });
+
+  it("finishes a deleting tenant's parent and child in one alarm", async () => {
+    const { h, t, s: parentScopeId } = await provision(false);
+    const child = scopeId.parse(ulid());
+    await h.provisionScope(actor, { tenantId: t, scopeId: child });
+    await h.admin.activateScope(actor, t, child);
+    // Hosted child types are declared by the vertical. Seed the link the module-less
+    // control plane uses for archival and reaping.
+    const directory = env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName('control-plane'));
+    await runInDurableObject(directory, (_instance, state) => {
+      state.storage.sql.exec("UPDATE scopes SET parent_scope_id = ?, scope_type = 'child' WHERE scope_id = ?", parentScopeId, child);
+    });
+    await h.admin.setTenantStatus(actor, t, 'deleting');
+    const bindings = { REAP_OWNER: 'tenant', TENANT_RETENTION_DAYS: '0' };
+    const { handoffs, TENANT_DUE_WORK } = captureHandoffs();
+    await pass({ ...bindings, TENANT_DUE_WORK });
+    expect((await h.admin.getTenant(actor, t))?.status).toBe('deleting');
+    await fire(t, handoffs.get(t) ?? [], bindings);
+    expect((await h.admin.getTenant(actor, t))?.status).toBe('reaped');
+    expect((await h.admin.getScopeRecord(actor, t, parentScopeId))?.status).toBe('reaped');
+    expect((await h.admin.getScopeRecord(actor, t, child))?.status).toBe('reaped');
+  });
+
+  it('runs both phases from the pass with their switches unset', async () => {
+    const preview = await provision(true);
+    const copy = await provision(false);
+    await copy.h.admin.recordScopeScriptCopy(actor, copy.t, copy.s, 'copy-source', ulid(), { role: 'source', leaseMs: 0 });
+
+    await pass({ PLATFORM_SECRET: 'test-secret', DISPATCH: {} });
+
+    expect(await preview.h.admin.getScopeRecord(actor, preview.t, preview.s)).toBeUndefined();
+    expect(await copy.h.admin.listScopeScriptCopies(actor, { tenantId: copy.t })).toEqual([
+      expect.objectContaining({ state: 'retained' }),
+    ]);
+  });
+});

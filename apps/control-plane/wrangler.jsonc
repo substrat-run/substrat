@@ -176,7 +176,8 @@
 			{ "name": "TENANT_DIRECTORY", "class_name": "TenantDirectoryDO" },
 			// K-69, step 4.2 (#3376): one per connection, whose alarm runs that connection's sweep
 			// when CONNECTOR_SWEEP_OWNER is `connection`. Its address and its alarm, nothing else.
-			{ "name": "CONNECTION_SWEEP", "class_name": "ConnectionSweepDO" }
+			{ "name": "CONNECTION_SWEEP", "class_name": "ConnectionSweepDO" },
+			{ "name": "TENANT_DUE_WORK", "class_name": "TenantDueWorkDO" }
 		]
 	},
 	"migrations": [
@@ -223,6 +224,10 @@
 			// K-69, step 4.2 (#3376): the per-connection connector sweep.
 			"tag": "v9",
 			"new_sqlite_classes": ["ConnectionSweepDO"]
+		},
+		{
+			"tag": "v10",
+			"new_sqlite_classes": ["TenantDueWorkDO"]
 		}
 	],
 	// Pushed verticals are reached through the WfP dispatch namespace, not static
@@ -421,7 +426,8 @@
 					{ "name": "PLATFORM_DRAIN_KICK", "class_name": "PlatformDrainKickDO" },
 					{ "name": "DIRECTORY_REGISTRY", "class_name": "DirectoryRegistryDO" },
 					{ "name": "TENANT_DIRECTORY", "class_name": "TenantDirectoryDO" },
-					{ "name": "CONNECTION_SWEEP", "class_name": "ConnectionSweepDO" }
+					{ "name": "CONNECTION_SWEEP", "class_name": "ConnectionSweepDO" },
+					{ "name": "TENANT_DUE_WORK", "class_name": "TenantDueWorkDO" }
 				]
 			},
 			"migrations": [
@@ -433,7 +439,8 @@
 				{ "tag": "v6", "new_sqlite_classes": ["PersonaIssuerDO"] },
 				{ "tag": "v7", "new_sqlite_classes": ["PlatformDrainKickDO"] },
 				{ "tag": "v8", "new_sqlite_classes": ["DirectoryRegistryDO", "TenantDirectoryDO"] },
-				{ "tag": "v9", "new_sqlite_classes": ["ConnectionSweepDO"] }
+				{ "tag": "v9", "new_sqlite_classes": ["ConnectionSweepDO"] },
+				{ "tag": "v10", "new_sqlite_classes": ["TenantDueWorkDO"] }
 			],
 			// Own dispatch namespace — a test control plane must never push verticals
 			// into prod's `substrat-verticals`. Create: wrangler dispatch-namespace create substrat-verticals-test

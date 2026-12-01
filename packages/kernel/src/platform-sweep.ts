@@ -28,6 +28,18 @@ import type {
 import type { ExecutorDrainReport, HostAdmin, OpsFailureInput, ReconcileOutcome, ScopeFilter, ScopeHost, SweepRunInput } from './scope-host.js';
 import { withheldOpsFailure, withheldStaffFailure } from './ops-failure-reference.js';
 import { ulid } from './ulid.js';
+import {
+  OWNED_REAP_HORIZON_MS,
+  isRetentionReapDue,
+  isSnapshotReapDue,
+  isTenantReapDue,
+  reapTenantThroughScopes,
+  retentionReapDueAt,
+  snapshotReapDueAt,
+  tenantReapDueAt,
+  type OwnedReap,
+  type OwnedReapsOptions,
+} from './owned-reaps.js';
 import type { FindingPruneReport } from './findings.js';
 import { STORAGE_GAUGE_PRUNE_BATCH, STORED_SCOPE_STATUSES, holdsStore, type ScopeStorageReadingInput } from './storage-gauge.js';
 import { BILLING_ROLLUP_RETENTION_MONTHS, billingRollupHorizon, utcDayOf } from './billing-retention.js';
@@ -437,6 +449,13 @@ export interface PlatformSweepOptions {
    */
   reapTenantScopeFn?: (tenantId: TenantId, scopeId: ScopeId) => Promise<void>;
   /**
+   * K-69 (#3650): the reaps run from their owner's alarm, not this pass. Set, the three reap phases
+   * above (snapshots, archive retention, tenant grace) reap nothing: each reap due within
+   * `horizonMs` is handed to `ensure`, which arms the owner. The phases' own switches still decide
+   * whether a reap is due at all (`gcSnapshots`, `reapArchivedAfterDays`, `reapDeletingAfterDays`).
+   */
+  ownedReaps?: OwnedReapsOptions;
+  /**
    * Also drain the staff access log to Tier 2 and prune what it drained (K-24,
    * control-plane.md §4.4). UNSET (the default) skips the phase entirely, exactly like
    * `reapArchivedAfterDays`: a deployment that has named no durable target must not have
@@ -704,6 +723,11 @@ export interface PlatformSweepReport {
   archivedScopesReaped: number;
   /** Tenants past their grace window reaped this pass (§4.8). */
   tenantsReaped: number;
+  /**
+   * K-69 (#3650): reaps due within the horizon that this pass handed to their owner
+   * (`ownedReaps`) instead of running; null when the pass runs its reaps itself.
+   */
+  reapsHandedOver: number | null;
   /** Platform-intent drain outcomes summed across scopes (platform-intents.md). */
   platformRequestTotals: PlatformRequestDrainTotals;
   /**
@@ -780,6 +804,8 @@ export interface PlatformSweepReport {
       | 'gc'
       | 'reap'
       | 'reap-tenant'
+      // K-69 (#3650): the reaps' owner could not be armed. Nothing was reaped in its place.
+      | 'reap-owner'
       | 'migrate'
       | 'platform-request'
       | 'provision-reconcile'
@@ -1768,6 +1794,7 @@ async function runPlatformSweepPass(
     snapshotsReaped: 0,
     archivedScopesReaped: 0,
     tenantsReaped: 0,
+    reapsHandedOver: null,
     platformRequestTotals: { scopes: 0, drained: 0, done: 0, failed: 0, pending: 0, skipped: 0, unreachable: 0, unsettleable: 0 },
     provisionReconcile: null,
     migrations: null,
@@ -2170,6 +2197,12 @@ async function runPlatformSweepPass(
     report.orphanAttachments = await sweepOrphanAttachmentWindow(host, options, options.orphanAttachments, scopes, report);
   }
 
+  // K-69 (#3650): the reaps' owner. With `ownedReaps`, the three phases below reap nothing: each
+  // collects what is due within the horizon and hands it over, so the owner's alarm runs it.
+  const owned = options.ownedReaps;
+  const horizonMs = owned?.horizonMs ?? OWNED_REAP_HORIZON_MS;
+  const handOver: OwnedReap[] = [];
+
   if (options.gcSnapshots !== false) {
     // Reap expired previews (§3/§9). Two shapes qualify, both throwaway-by-construction:
     // a FORK (`forkedFrom` set — a snapshot of another scope) and a clean-room PREVIEW
@@ -2185,23 +2218,30 @@ async function runPlatformSweepPass(
     // claim (the control plane's `reapExpiredSnapshot` does).
     const now = new Date().toISOString();
     const scopes = await listScopes();
-    const expired = scopes.filter(
-      (s) => (s.forkedFrom !== null || s.kind === 'preview') && s.expiresAt !== null && s.expiresAt <= now,
-    );
-    const reap =
-      options.deleteSnapshotFn ??
-      (async (tenantId: TenantId, scopeId: ScopeId) => {
-        await host.admin.beginScopeScriptReap(options.actor, tenantId, scopeId, { expiredBy: now });
-        await host.deleteSnapshot(options.actor, tenantId, scopeId);
-      });
-    await mapBounded(expired, concurrency, async (s) => {
-      try {
-        await reap(s.tenantId, s.id);
-        report.snapshotsReaped += 1;
-      } catch (err) {
-        report.errors.push({ kind: 'gc', id: s.id, error: message(err) });
+    if (owned) {
+      const by = new Date(Date.now() + horizonMs).toISOString();
+      for (const s of scopes) {
+        if (s.status === 'reaped') continue;
+        const dueAt = snapshotReapDueAt(s);
+        if (dueAt !== null && dueAt <= by) handOver.push({ kind: 'snapshot', tenantId: s.tenantId, scopeId: s.id, dueAt });
       }
-    });
+    } else {
+      const expired = scopes.filter((s) => isSnapshotReapDue(s, now));
+      const reap =
+        options.deleteSnapshotFn ??
+        (async (tenantId: TenantId, scopeId: ScopeId) => {
+          await host.admin.beginScopeScriptReap(options.actor, tenantId, scopeId, { expiredBy: now });
+          await host.deleteSnapshot(options.actor, tenantId, scopeId);
+        });
+      await mapBounded(expired, concurrency, async (s) => {
+        try {
+          await reap(s.tenantId, s.id);
+          report.snapshotsReaped += 1;
+        } catch (err) {
+          report.errors.push({ kind: 'gc', id: s.id, error: message(err) });
+        }
+      });
+    }
   }
 
   // -- reap long-archived scopes (control-plane.md §4.4) ----------------------
@@ -2212,25 +2252,32 @@ async function runPlatformSweepPass(
   // knowable age and is left for a manual reap. `reapScope` re-checks the `archived`
   // status below the seam, so a row that changed underneath fails closed there.
   if (options.reapArchivedAfterDays !== undefined && options.reapArchivedAfterDays >= 0) {
-    const cutoff = new Date(
-      Date.now() - options.reapArchivedAfterDays * 86_400_000,
-    ).toISOString();
+    const days = options.reapArchivedAfterDays;
     const archived = await listScopes({ status: ['archived'] });
-    const due = archived.filter((s) => s.archivedAt !== null && s.archivedAt <= cutoff);
-    const reap =
-      options.reapScopeFn ??
-      // Retention reap is a deliberate policy on already-archived scopes: force past the
-      // bound-hostname guard (which exists to stop the INTERACTIVE per-scope mistake).
-      ((tenantId: TenantId, scopeId: ScopeId) =>
-        host.admin.reapScope(options.actor, tenantId, scopeId, { force: true }));
-    await mapBounded(due, concurrency, async (s) => {
-      try {
-        await reap(s.tenantId, s.id);
-        report.archivedScopesReaped += 1;
-      } catch (err) {
-        report.errors.push({ kind: 'reap', id: s.id, error: message(err) });
+    if (owned) {
+      const by = new Date(Date.now() + horizonMs).toISOString();
+      for (const s of archived) {
+        const dueAt = retentionReapDueAt(s, days);
+        if (dueAt !== null && dueAt <= by) handOver.push({ kind: 'retention', tenantId: s.tenantId, scopeId: s.id, dueAt });
       }
-    });
+    } else {
+      const nowMs = Date.now();
+      const due = archived.filter((s) => isRetentionReapDue(s, days, nowMs));
+      const reap =
+        options.reapScopeFn ??
+        // Retention reap is a deliberate policy on already-archived scopes: force past the
+        // bound-hostname guard (which exists to stop the INTERACTIVE per-scope mistake).
+        ((tenantId: TenantId, scopeId: ScopeId) =>
+          host.admin.reapScope(options.actor, tenantId, scopeId, { force: true }));
+      await mapBounded(due, concurrency, async (s) => {
+        try {
+          await reap(s.tenantId, s.id);
+          report.archivedScopesReaped += 1;
+        } catch (err) {
+          report.errors.push({ kind: 'reap', id: s.id, error: message(err) });
+        }
+      });
+    }
   }
 
   // -- reap tenants past their grace window (control-plane.md §4.8) ------------
@@ -2243,48 +2290,49 @@ async function runPlatformSweepPass(
   // applies here for free. `reapTenant` re-checks the `deleting` status below the seam,
   // so a row that changed underneath fails closed there.
   if (options.reapDeletingAfterDays !== undefined && options.reapDeletingAfterDays >= 0) {
-    const cutoff = new Date(
-      Date.now() - options.reapDeletingAfterDays * 86_400_000,
-    ).toISOString();
+    const days = options.reapDeletingAfterDays;
     const tenants = await host.admin.listTenants(options.actor);
-    const due = tenants.filter(
-      (t) => t.status === 'deleting' && t.deletingAt !== null && t.deletingAt <= cutoff,
-    );
-    const reapOneScope =
-      options.reapTenantScopeFn ??
-      options.reapScopeFn ??
-      // Tenant teardown releases every name by design: force past the bound-hostname guard.
-      ((tenantId: TenantId, scopeId: ScopeId) =>
-        host.admin.reapScope(options.actor, tenantId, scopeId, { force: true }));
-    const reapTenant =
-      options.reapTenantFn ??
-      (async (tenantId: TenantId) => {
-        // Co-located default: reap every one of the tenant's scopes through the scope
-        // seam (archive-if-needed first — reapScope only accepts `archived`), then clear
-        // the tenant's directory rows. A scope already `reaped` is skipped.
-        //
-        // STRICT, unlike every other read in this pass: `reapTenant` below clears the tenant's
-        // directory, so a scope this loop stepped over would never have its storage reaped and
-        // would lose the rows that find it. A row that does not parse fails this tenant's reap
-        // instead, into `errors` as `reap-tenant`, and the tenant waits for the row to be fixed.
-        const scopes = await host.admin.listScopes(options.actor, { tenantId });
-        for (const s of scopes) {
-          if (s.status === 'reaped') continue;
-          if (s.status !== 'archived') {
-            await host.admin.archiveScope(options.actor, tenantId, s.id);
-          }
-          await reapOneScope(tenantId, s.id);
-        }
-        await host.admin.reapTenant(options.actor, tenantId);
-      });
-    await mapBounded(due, concurrency, async (t) => {
-      try {
-        await reapTenant(t.id);
-        report.tenantsReaped += 1;
-      } catch (err) {
-        report.errors.push({ kind: 'reap-tenant', id: t.id, error: message(err) });
+    if (owned) {
+      const by = new Date(Date.now() + horizonMs).toISOString();
+      for (const t of tenants) {
+        const dueAt = tenantReapDueAt(t, days);
+        if (dueAt !== null && dueAt <= by) handOver.push({ kind: 'tenant', tenantId: t.id, dueAt });
       }
-    });
+    } else {
+      const nowMs = Date.now();
+      const due = tenants.filter((t) => isTenantReapDue(t, days, nowMs));
+      const reapOneScope =
+        options.reapTenantScopeFn ??
+        options.reapScopeFn ??
+        // Tenant teardown releases every name by design: force past the bound-hostname guard.
+        ((tenantId: TenantId, scopeId: ScopeId) =>
+          host.admin.reapScope(options.actor, tenantId, scopeId, { force: true }));
+      const reapTenant =
+        options.reapTenantFn ??
+        // Co-located default: every scope through the scope seam, then the tenant's directory rows.
+        ((tenantId: TenantId) => reapTenantThroughScopes(host.admin, options.actor, tenantId, reapOneScope));
+      await mapBounded(due, concurrency, async (t) => {
+        try {
+          await reapTenant(t.id);
+          report.tenantsReaped += 1;
+        } catch (err) {
+          report.errors.push({ kind: 'reap-tenant', id: t.id, error: message(err) });
+        }
+      });
+    }
+  }
+
+  if (owned) {
+    report.reapsHandedOver = handOver.length;
+    if (handOver.length > 0) {
+      try {
+        await owned.ensure(handOver);
+      } catch (err) {
+        // Nothing is reaped in its place: a reap is irreversible, and the owner may be mid-run.
+        // The next pass hands the same reaps over again.
+        report.errors.push({ kind: 'reap-owner', id: '*', error: message(err) });
+      }
+    }
   }
 
   // -- connector sweeps (#574, #3324) ------------------------------------------

@@ -2976,10 +2976,11 @@ export interface HostAdmin {
    * or a sweep that did), leasing each to `owner` until `leaseUntil`. An entry whose lease is
    * live is never returned, so a move still in flight keeps it; and a move whose lease ran out
    * can no longer confirm (`confirmMove`), so the claimant cannot lose a race to it.
+   * K-69 (#3650): `tenantId` claims only that tenant's entries, for the tenant's own alarm.
    */
   claimExpiredScopeScriptCopies(
     actor: PlatformActorId,
-    input: { now: string; leaseUntil: string; owner: string; limit: number },
+    input: { now: string; leaseUntil: string; owner: string; limit: number; tenantId?: TenantId },
   ): Promise<ScopeScriptCopy[]>;
   /** Reserve a scope for script cleanup only when no copy move is in flight. The claim is a
    * column on the directory row, not a ledger entry: it refuses new moves and the conditional
@@ -2999,9 +3000,10 @@ export interface HostAdmin {
    * The scope must be archived, in the same read as the write, so an unarchive that got in first wins and
    * no store is fenced: `conflict`. `whileTenantDeleting` holds the tenant the same way. Asked again on a
    * scope already marked it answers as before, whatever its status, for a reap's retry.
+   * Automatic reap cutoffs also check the current archive or deletion date in the same write.
    */
   markScopeStoresFenced(
-    actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId, opts?: { whileTenantDeleting?: boolean },
+    actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId, opts?: { whileTenantDeleting?: boolean; archivedBy?: string; deletingBy?: string },
   ): Promise<void>;
   /** When `markScopeStoresFenced` was asked for this scope, or null: never, or no such scope. */
   scopeStoresFencedAt(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId): Promise<string | null>;
@@ -3370,7 +3372,7 @@ export interface HostAdmin {
    * then calls this to clear the directory. Idempotent: re-running after a partial
    * failure converges (the DELETEs and the status flip are all set-to-empty).
    */
-  reapTenant(actor: PlatformActorId, tenantId: TenantId): Promise<void>;
+  reapTenant(actor: PlatformActorId, tenantId: TenantId, opts?: { deletingBy?: string }): Promise<void>;
   /**
    * The tenant registry — the directory's inventory (control-plane.md §4.5 console
    * item 1). Ordered by tenant id (ULID = chronological); the cursor is a tenant id.

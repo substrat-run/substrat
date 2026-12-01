@@ -67,6 +67,16 @@ import { assertPlatformCall, PlatformCallError } from '@substrat-run/contracts/w
 import {
   deliveryEnvironmentOf,
   runPlatformSweep,
+  OWNED_REAP_HORIZON_MS,
+  retentionReapDueAt,
+  retentionCutoff,
+  snapshotReapDueAt,
+  tenantReapDueAt,
+  isRetentionReapDue,
+  isSnapshotReapDue,
+  isTenantReapDue,
+  reapTenantThroughScopes,
+  type OwnedReap,
   runConnectorSweep,
   drainScopeEvents,
   type ConnectorSweepOptions,
@@ -108,6 +118,11 @@ import {
   defineScopeDO,
   defineKickCoalescerDO,
   defineConnectionSweepDO,
+  defineTenantDueWorkDO,
+  tenantDueWorkName,
+  type TenantDueItem,
+  type TenantDueKind,
+  type TenantDueWorkDo,
   kickCoalescerName,
   type KickCoalescerDo,
   type KickOutcome,
@@ -912,6 +927,10 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   PLATFORM_DRAIN_KICK?: DurableObjectNamespace;
   /** K-69, step 4.2: one Durable Object per connection, whose alarm runs its sweep (`ConnectionSweepDO`). */
   CONNECTION_SWEEP?: DurableObjectNamespace;
+  TENANT_DUE_WORK?: DurableObjectNamespace;
+  /** K-69 (#3650): use tenant alarms for the respective phase when set to 'tenant'. */
+  REAP_OWNER?: string;
+  SCOPE_COPY_OWNER?: string;
   /**
    * #1877: where closed blocks of log counts are kept — one object per deployed script.
    * Absent, every aggregate read counts its span live (and a long window can time out).
@@ -2759,6 +2778,132 @@ export async function declaredScopeStoresFence(
   };
 }
 
+function retainedReapDepsFor(
+  env: Env,
+  host: CloudflareScopeHost,
+  resolveRef = resolveVerticalRefFor(env),
+  resolveVersion = resolveVerticalVersionFor(env),
+) {
+  return {
+    host,
+    stores: platformStoresFor(env),
+    ...(resolveRef ? { resolveRef } : {}),
+    ...(resolveVersion ? { resolveVersion } : {}),
+    removeManagedSignIn: (tenantId: TenantId, scopeId: ScopeId, commit: () => Promise<void>) =>
+      removeManagedSignIn({ admin: host.admin, actor: SWEEP_ACTOR, resolveVerticalForScope: resolveVerticalForScopeFor(env) }, tenantId, scopeId, commit),
+  };
+}
+
+function tenantOwnsDueWork(env: Env, kind: TenantDueKind): boolean {
+  return !!env.TENANT_DUE_WORK && (kind === 'copies'
+    ? env.SCOPE_COPY_OWNER === 'tenant' && !!env.DISPATCH && !!env.PLATFORM_SECRET
+    : env.REAP_OWNER === 'tenant');
+}
+
+async function ensureTenantDueWork(env: Env, tenant: string, items: readonly TenantDueItem[]): Promise<void> {
+  const ns = env.TENANT_DUE_WORK!;
+  const owner = ns.get(ns.idFromName(tenantDueWorkName(tenant))) as unknown as TenantDueWorkDo;
+  const check = await owner.ensure(tenant, items);
+  if (check.overdue) console.warn(JSON.stringify({ tenantDueWork: 'overdue', tenantId: tenant, ...check }));
+}
+
+async function checkTenantReapAlarms(env: Env, due: readonly OwnedReap[]): Promise<void> {
+  const byTenant = new Map<TenantId, TenantDueItem[]>();
+  for (const reap of due) {
+    const items = byTenant.get(reap.tenantId) ?? [];
+    items.push({ kind: reap.kind, unit: reap.scopeId ?? reap.tenantId, dueAt: Date.parse(reap.dueAt) });
+    byTenant.set(reap.tenantId, items);
+  }
+  let failures = 0;
+  for (const [tenant, items] of byTenant) {
+    try {
+      await ensureTenantDueWork(env, tenant, items);
+    } catch (err) {
+      failures += 1;
+      console.error('reap alarm check failed', { tenantId: tenant, err });
+    }
+  }
+  if (failures) throw new Error(`Could not arm reap alarms for ${failures} tenants`);
+}
+
+const copyDueDirectory = (env: Env) =>
+  env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName('control-plane')) as unknown as
+    Pick<ControlPlaneDO, 'listDueScopeCopyTenants' | 'nextScopeCopyDue'>;
+
+async function checkTenantCopyAlarms(env: Env): Promise<void> {
+  const directory = copyDueDirectory(env);
+  const nowMs = Date.now();
+  const now = new Date(nowMs).toISOString();
+  const by = new Date(nowMs + OWNED_REAP_HORIZON_MS).toISOString();
+  const limit = 100;
+  let after = '';
+  for (;;) {
+    const page = await directory.listDueScopeCopyTenants({ after, now, by, limit });
+    for (const row of page) {
+      try {
+        await ensureTenantDueWork(env, row.tenantId, [{ kind: 'copies', unit: row.tenantId, dueAt: Date.parse(row.dueAt) }]);
+      } catch (err) {
+        console.error('copy alarm check failed', { tenantId: row.tenantId, err });
+      }
+      after = row.tenantId;
+    }
+    if (page.length < limit) return;
+  }
+}
+
+export const TenantDueWorkDO = defineTenantDueWorkDO<Env>({
+  owned: tenantOwnsDueWork,
+  async run(env, tenant, row) {
+    const t = tenantId.parse(tenant);
+    const host = hostFor(env);
+    const admin = host.admin;
+    const nowMs = Date.now();
+    const now = new Date(nowMs).toISOString();
+    if (row.kind === 'copies') {
+      const resolveRef = resolveVerticalRefFor(env);
+      if (!resolveRef) return 'done';
+      const result = await sweepScopeScriptCopies({ admin, actor: SWEEP_ACTOR, resolveRef }, { tenantId: t });
+      if (result.failed) return 'retry';
+      const checkedAt = Date.now();
+      const next = await copyDueDirectory(env).nextScopeCopyDue(t, new Date(checkedAt).toISOString());
+      if (next === null) return 'done';
+      const nextAt = Date.parse(next);
+      // An eligible copy can still be live or unrouted. Poll such rows at the old sweep cadence.
+      return { at: nextAt <= checkedAt ? checkedAt + 15 * 60_000 : nextAt };
+    }
+    if (row.kind === 'tenant') {
+      const record = await admin.getTenant(SWEEP_ACTOR, t);
+      if (!record) return 'done';
+      const days = parseRetentionDays(env.TENANT_RETENTION_DAYS);
+      const due = tenantReapDueAt(record, days);
+      if (due === null || days === undefined) return 'done';
+      if (!isTenantReapDue(record, days, nowMs)) return { at: Date.parse(due) };
+      const deps = retainedReapDepsFor(env, host);
+      const deletingBy = retentionCutoff(days, nowMs);
+      await reapTenantThroughScopes(admin, SWEEP_ACTOR, t, (tenant, scope) =>
+        reapRetainedScope(deps, tenant, scope, { whileTenantDeleting: true, deletingBy }), { deletingBy });
+      return 'done';
+    }
+    const s = scopeId.parse(row.unit);
+    const record = await admin.getScopeRecord(SWEEP_ACTOR, t, s);
+    if (!record || record.status === 'reaped') return 'done';
+    const deps = retainedReapDepsFor(env, host);
+    if (row.kind === 'snapshot') {
+      const due = snapshotReapDueAt(record);
+      if (due === null) return 'done';
+      if (!isSnapshotReapDue(record, now)) return { at: Date.parse(due) };
+      await reapExpiredSnapshot({ ...deps, issuerClient: resolveVerticalForScopeFor(env) }, t, s);
+    } else {
+      const days = parseRetentionDays(env.SCOPE_RETENTION_DAYS);
+      const due = retentionReapDueAt(record, days);
+      if (due === null || days === undefined) return 'done';
+      if (!isRetentionReapDue(record, days, nowMs)) return { at: Date.parse(due) };
+      await reapRetainedScope(deps, t, s, { archivedBy: retentionCutoff(days, nowMs) });
+    }
+    return 'done';
+  },
+});
+
 /**
  * The sweep's reap of an expired snapshot fork (preview-and-snapshots.md §3/§9): the ORCHESTRATED
  * delete. Every refusal that can be decided up front comes first (#2285): the reap claim, or no
@@ -2829,7 +2974,7 @@ export async function reapRetainedScope(
   tenantId: TenantId,
   scopeId: ScopeId,
   /** The tenant sweep's reap: the mark holds the tenant to `deleting`, so an un-delete that got in first stops it (D-71). */
-  opts: { whileTenantDeleting?: boolean } = {},
+  opts: { whileTenantDeleting?: boolean; archivedBy?: string; deletingBy?: string } = {},
 ): Promise<void> {
   const { host, resolveRef, resolveVersion } = deps;
   const actor = SWEEP_ACTOR;
@@ -2845,7 +2990,7 @@ export async function reapRetainedScope(
   else await assertNoUnreachableScopeCopies(host.admin, actor, tenantId, scopeId);
   // Past its retention it is archived, so the router no longer serves it, and reapScope below releases its names.
   // Built here, before it runs, so its stores are named (a refusal) before anything is touched.
-  const mark = () => host.admin.markScopeStoresFenced(actor, tenantId, scopeId, opts.whileTenantDeleting ? { whileTenantDeleting: true } : {});
+  const mark = () => host.admin.markScopeStoresFenced(actor, tenantId, scopeId, opts);
   const fence = rec ? await declaredScopeStoresFence(deps.stores, host.admin, rec, deps.drivers ?? STORE_DRIVERS, mark) : null;
   // #3261: past every refusal that touches nothing, and BEFORE the fence, whose run wipes the
   // stores: an auth-server that cannot be reached stops the reap with nothing wiped. The fence's
@@ -2853,6 +2998,8 @@ export async function reapRetainedScope(
   // reap, the tenant still deleting, and then blocks both recoveries), so a recovery either got in
   // first and keeps its client, or cannot land while the client is deleted.
   if (deps.removeManagedSignIn) await deps.removeManagedSignIn(tenantId, scopeId, mark);
+  // The directory deadline still applies when there are no declared stores or managed clients.
+  if (opts.archivedBy !== undefined || opts.deletingBy !== undefined) await mark();
   if (fence) await fence();
   if (resolveRef) {
     // As the snapshot reap above: a stranded script is recorded, then the reap goes on.
@@ -3637,19 +3784,15 @@ export default {
     try {
       const resolveVersion = resolveVerticalVersionFor(env);
       const resolveRef = resolveVerticalRefFor(env);
-      const retainedReapDeps = {
-        host,
-        stores: platformStoresFor(env),
-        ...(resolveRef ? { resolveRef } : {}),
-        ...(resolveVersion ? { resolveVersion } : {}),
-        // #3261, D-72: a managed tenant's scope takes its client and place at its manager's auth-servers with it.
-        removeManagedSignIn: (tenantId: TenantId, scopeId: ScopeId, commit: () => Promise<void>) =>
-          removeManagedSignIn({ admin: host.admin, actor: SWEEP_ACTOR, resolveVerticalForScope: resolveVerticalForScopeFor(env) }, tenantId, scopeId, commit),
-      };
-      // #1722: before the reaps below, so a preview whose carry crashed is settled, not refused.
+      const retainedReapDeps = retainedReapDepsFor(env, host, resolveRef, resolveVersion);
+      // #1722: settle crashed moves before reaps, which refuse an outstanding copy claim.
       if (resolveRef) {
-        const copies = await sweepScopeScriptCopies({ admin: host.admin, actor: SWEEP_ACTOR, resolveRef });
-        if (copies.failed) console.error(`scope-copy cleanup: ${copies.failed} of ${copies.expired + copies.retried} copies need retry`);
+        if (tenantOwnsDueWork(env, 'copies')) {
+          await checkTenantCopyAlarms(env).catch((err) => console.error('scope-copy alarm check failed', err));
+        } else {
+          const copies = await sweepScopeScriptCopies({ admin: host.admin, actor: SWEEP_ACTOR, resolveRef });
+          if (copies.failed) console.error(`scope-copy cleanup: ${copies.failed} of ${copies.expired + copies.retried} copies need retry`);
+        }
       }
       // K-63 (#3624): erasures still owed to a master's dependents, asked again. A bounded batch of
       // what is owed, not a pass over scopes; a failure is the next pass's, and is logged.
@@ -3750,6 +3893,7 @@ export default {
         // reapTenant — so the orchestrated per-scope wipe applies here without a separate
         // override. Left unset ⇒ the kernel skips the phase.
         reapDeletingAfterDays: parseRetentionDays(env.TENANT_RETENTION_DAYS),
+        ...(tenantOwnsDueWork(env, 'snapshot') ? { ownedReaps: { ensure: (due) => checkTenantReapAlarms(env, due) } } : {}),
         // Platform-intent drain (platform-intents.md B2/C): for each active scope, pull its pending
         // intents from the vertical's /internal surface (its DO lives in the vertical's deployment),
         // execute each with platform authority, and settle back. The same `drainOneScope` the router

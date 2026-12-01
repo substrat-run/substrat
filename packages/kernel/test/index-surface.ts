@@ -97,6 +97,7 @@ export const INDEX_VALUE_EXPORTS = [
   'COPY_BACKFILL_SQL',
   'COPY_BACKFILL_SUPERSEDE_SQL',
   'COPY_CLAIM_SQL',
+  'COPY_EXPIRED_FOR_TENANT_SQL',
   'COPY_EXPIRED_SQL',
   'COPY_MARK_CLEARED_KEY',
   'COPY_MOVE_CONFIRM_SQL',
@@ -259,6 +260,7 @@ export const INDEX_VALUE_EXPORTS = [
   'OUTBOX_MARK_SQL',
   'OUTBOX_PRUNED_DDL',
   // #2995: a child's link, held in its own object beside its type.
+  'OWNED_REAP_HORIZON_MS',
   'PARENT_SCOPE_META_KEY',
   'PEER_BINDINGS_DDL',
   'PEER_SWITCHES_DDL',
@@ -746,12 +748,15 @@ export const INDEX_VALUE_EXPORTS = [
   'isPeerInstanceOf',
   'isPrimaryScope',
   'isPrimaryScopeRow',
+  'isRetentionReapDue',
   'isSearchIndexTable',
   'isSecretBoxConfigured',
   // #2498: the streamed-body helpers the adapters, the platform's vertical client and test fakes use.
   'isSizedByteStream',
+  'isSnapshotReapDue',
   'isSpineTable',
   'isSupersededOutcome',
+  'isTenantReapDue',
   'isUnreachableParent',
   'isUpgradeRequest',
   'isVouchedWithin',
@@ -990,6 +995,7 @@ export const INDEX_VALUE_EXPORTS = [
   // Both adapters' `listScopesReadable` map directory rows through it, so they name an
   // unreadable row alike.
   'readableScopes',
+  'reapTenantThroughScopes',
   'reassertActionOf',
   'reassertEntry',
   'reassertOffRow',
@@ -1102,6 +1108,8 @@ export const INDEX_VALUE_EXPORTS = [
   'resolveVerticalInstanceFrom',
   'restoreConnectLinkRow',
   'restoreSwitchRecord',
+  'retentionCutoff',
+  'retentionReapDueAt',
   'retireScopeStorage',
   // K-74: the wait after n failures on a schedule; the handoff and the broker share it.
   'retryAfter',
@@ -1187,6 +1195,7 @@ export const INDEX_VALUE_EXPORTS = [
   'settlePlatformRequestIn',
   'shapeProtectedTypesQuery',
   'shapeTopUpBatch',
+  'snapshotReapDueAt',
   'spineColumnAdditions',
   'splitManifestMigrations',
   'splitSqlStatements',
@@ -1242,6 +1251,7 @@ export const INDEX_VALUE_EXPORTS = [
   'tenantHoldsGrant',
   // K-68 (directory split), step 3a: a tenant directory object's ledger owner.
   'tenantOwnerOf',
+  'tenantReapDueAt',
   'tenantSystemSwitchedOffMessage',
   'tooManyResultColumns',
   'tooManyTableColumns',
