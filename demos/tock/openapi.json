@@ -4020,7 +4020,25 @@
             "minLength": 1,
             "maxLength": 64
           },
-          "storeBody": {}
+          "storeBody": {},
+          "environment": {
+            "type": "string",
+            "minLength": 1
+          },
+          "base": {
+            "type": "string",
+            "minLength": 1
+          },
+          "checkpoints": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "permissions",
+                "migrations"
+              ]
+            }
+          }
         },
         "required": [
           "type",
