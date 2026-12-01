@@ -240,26 +240,89 @@ export function compileLakeTraceEvents(
 }
 
 /**
- * #3628: one tenant's events for a trace's invocations, deduplicated by id. Throws
- * `LakeTenantMismatchError`, returning nothing, if the engine answers with another tenant's row.
- * `more` says the lake held more than was read.
+ * #3628: how many rounds of `caused_by` a trace read follows past its invocations' own events.
+ * The lake keeps, for every event, the event it was emitted because of (#1237): a consumer's
+ * emission, in its own scope or another app's, points at the event that set it off. That link is
+ * the lake's own, so it reaches hops no log line names — a consumer on an app whose line carried
+ * no trace, or one whose line has not arrived — and it is kept as long as the lake keeps events.
+ * Three rounds reach an event's consumer, that consumer's consumer and one more; a chain longer
+ * than that says `more`.
+ */
+export const LAKE_TRACE_CAUSED_ROUNDS = 3;
+
+/**
+ * #3628: the events caused by some of a trace's events, oldest first, as SQL: the same closed
+ * shape as `compileLakeTraceEvents`, keyed by `caused_by` instead of `invocation_id`. The cause ids
+ * are event ids the lake has just answered under this tenant, and the tenant predicate holds
+ * whatever they are.
+ */
+export function compileLakeCausedEvents(
+  tenantId: TenantId,
+  causeIds: readonly string[],
+  window: { since: string; until: string },
+  limit: number = LAKE_TRACE_EVENTS_MAX,
+): string {
+  const ids = [...new Set(causeIds)].slice(0, LAKE_TRACE_INVOCATIONS_MAX);
+  if (ids.length === 0) throw new Error('lake gateway: a caused-by read names at least one event');
+  const where = [
+    `tenant_id = ${literal(tenantId)}`,
+    `caused_by IN (${ids.map(literal).join(', ')})`,
+    `occurred_at >= ${literal(window.since)}`,
+    `occurred_at < ${literal(window.until)}`,
+  ];
+  return (
+    `SELECT ${COLUMNS.join(', ')}, (impersonation IS NOT NULL) AS impersonated ` +
+    `FROM ${LAKE_TABLE} WHERE ${where.join(' AND ')} ORDER BY id ASC LIMIT ${Math.max(1, limit) + 1}`
+  );
+}
+
+/**
+ * #3628: one tenant's events for a trace's invocations, and then the events those caused, round by
+ * round (`LAKE_TRACE_CAUSED_ROUNDS`), deduplicated by id and within one budget of
+ * `LAKE_TRACE_EVENTS_MAX` events. Throws `LakeTenantMismatchError`, returning nothing, if the
+ * engine answers any query with another tenant's row. `more` says the lake held more than was
+ * read: more invocations or causes than one query names, more events than the budget, or a chain
+ * of causes longer than the rounds. `caused` counts the events reached only through `caused_by`.
  */
 export async function queryLakeTraceEvents(
   engine: LakeQueryEngine,
   tenantId: TenantId,
   invocationIds: readonly string[],
   window: { since: string; until: string },
-): Promise<{ events: LakeEvent[]; more: boolean }> {
-  if (invocationIds.length === 0) return { events: [], more: false };
-  const rows = await engine.query(compileLakeTraceEvents(tenantId, invocationIds, window));
-  if (rows.some((r) => r.tenant_id !== tenantId)) throw new LakeTenantMismatchError(tenantId);
+): Promise<{ events: LakeEvent[]; more: boolean; caused: number }> {
+  if (invocationIds.length === 0) return { events: [], more: false, caused: 0 };
   const seen = new Set<string>();
   const events: LakeEvent[] = [];
-  for (const row of rows.slice(0, LAKE_TRACE_EVENTS_MAX)) {
-    const event = toEvent(row);
-    if (seen.has(event.id)) continue;
-    seen.add(event.id);
-    events.push(event);
+  /** Decode and keep a query's rows, after the tenant check over all of them; answer the new ones. */
+  const take = (rows: readonly Record<string, unknown>[], budget: number): LakeEvent[] => {
+    if (rows.some((r) => r.tenant_id !== tenantId)) throw new LakeTenantMismatchError(tenantId);
+    const fresh: LakeEvent[] = [];
+    for (const row of rows.slice(0, budget)) {
+      const event = toEvent(row);
+      if (seen.has(event.id)) continue;
+      seen.add(event.id);
+      events.push(event);
+      fresh.push(event);
+    }
+    return fresh;
+  };
+  const first = await engine.query(compileLakeTraceEvents(tenantId, invocationIds, window));
+  let frontier = take(first, LAKE_TRACE_EVENTS_MAX);
+  let more = first.length > LAKE_TRACE_EVENTS_MAX || new Set(invocationIds).size > LAKE_TRACE_INVOCATIONS_MAX;
+  let caused = 0;
+  for (let round = 0; frontier.length > 0; round += 1) {
+    const budget = LAKE_TRACE_EVENTS_MAX - events.length;
+    if (round >= LAKE_TRACE_CAUSED_ROUNDS || budget <= 0) {
+      // Whether the next round would have found anything is unknown without asking, so a stop
+      // with causes still to follow is said, never read as the chain having ended.
+      more = true;
+      break;
+    }
+    if (frontier.length > LAKE_TRACE_INVOCATIONS_MAX) more = true;
+    const rows = await engine.query(compileLakeCausedEvents(tenantId, frontier.map((e) => e.id), window, budget));
+    if (rows.length > budget) more = true;
+    frontier = take(rows, budget);
+    caused += frontier.length;
   }
-  return { events, more: rows.length > LAKE_TRACE_EVENTS_MAX || new Set(invocationIds).size > LAKE_TRACE_INVOCATIONS_MAX };
+  return { events, more, caused };
 }

@@ -480,7 +480,7 @@ import { foldStaffPlatformCosts, foldTenantPlatformUsage, PLATFORM_USAGE_DAYS_MA
 import { usageDays, utcDaysBetween, type UsageDayModels, type UsageDayRequests, type UsageDayStorage } from './metered-usage-days.js';
 import { LakeTenantMismatchError, queryLakeEvents, queryLakeTraceEvents, teamWindowRefusal, type LakeQueryEngine } from './lake-gateway.js';
 import { assembleTrace, invocationIdsOf, traceWindow, type BrokerTracePoint } from './trace-view.js';
-import { traceIdSchema, type LakeEvent, type TraceSource } from '@substrat-run/contracts';
+import { OBSERVABILITY_RETENTION_DAYS, traceIdSchema, type LakeEvent, type TraceSource } from '@substrat-run/contracts';
 import { LakeQueryError } from './r2-sql-engine.js';
 import {
   isCustomHostname,
@@ -13309,6 +13309,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   //
   // K-24: a lake read is recorded before anything is returned, as `/lake/events` records its
   // own; a read that never reached the lake records nothing.
+  //
+  // The lake read follows `caused_by` from the invocations' own events (`queryLakeTraceEvents`),
+  // which reaches a consumer's emission in another of the tenant's apps that no line names. It is
+  // seeded by the lines, so a trace whose window is past Workers Logs' retention says `expired` for
+  // both rather than reading as a trace with nothing in it.
   app.get('/observability/trace', async (c) => {
     const tenantId = confinedTenant(c.get('principal')) ?? c.req.query('tenantId');
     if (!tenantId) throw new ControlPlaneError(400, 'tenantId is required');
@@ -13338,12 +13343,17 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     let lines: unknown[] | null = null;
     let linesIncomplete = false;
     let logs: TraceSource = { state: 'not-configured', detail: 'tenant-grain logs are not configured on this control plane' };
-    if (options.observability?.traceLines) {
+    const logsKeptSince = now - OBSERVABILITY_RETENTION_DAYS * 86_400_000;
+    const logsExpired = Date.parse(window.until) <= logsKeptSince;
+    if (options.observability?.traceLines && logsExpired) {
+      logs = { state: 'expired', detail: `Workers Logs keep lines for ${OBSERVABILITY_RETENTION_DAYS} days, and this trace is older` };
+    } else if (options.observability?.traceLines) {
       try {
         const services = scriptFamiliesOfScopes(await tenantScopes(), {});
         const read = await options.observability.traceLines({ tenantId: input.tenantId, traceId: input.traceId, services, ...window });
         lines = read.events;
-        linesIncomplete = read.incomplete;
+        // Part of the window is past retention: what was there may be gone, the request among it.
+        linesIncomplete = read.incomplete || Date.parse(window.since) < logsKeptSince;
         logs = { state: 'read', detail: null };
       } catch (e) {
         logs = failed(e);
@@ -13355,13 +13365,21 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       ? { state: 'not-configured', detail: 'the lake is not queryable on this control plane' }
       : input.events !== 'lake' || c.get('principal').kind === 'builder'
         ? { state: 'not-permitted', detail: 'the lake\'s events were not asked for, or this credential may not read them' }
-        : lines === null
-          ? { state: 'failed', detail: 'the lake is read by the invocations the log lines name, and those were not read' }
-          : { state: 'read', detail: null };
+        : logs.state === 'expired'
+          ? { state: 'expired', detail: 'the lake keeps the events, but finds them through the invocations the log lines name, and those lines are gone' }
+          : lines === null
+            ? { state: 'failed', detail: 'the lake is read by the invocations the log lines name, and those were not read' }
+            : { state: 'read', detail: null };
+    let scopeApps: Map<string, string> | undefined;
     if (lake.state === 'read' && lines !== null) {
       const ids = invocationIdsOf(lines);
       try {
         const read = await queryLakeTraceEvents(options.lakeQuery!, input.tenantId, ids, window);
+        if (read.caused > 0) {
+          // An event reached through `caused_by` may be in a scope no line named: its app is the
+          // tenant's own scope's, never a name the lake row could supply.
+          scopeApps = new Map((await tenantScopes()).flatMap((s) => (s.vertical ? [[s.id, s.vertical] as [string, string]] : [])));
+        }
         lakeEvents = read.events;
         if (read.more) linesIncomplete = true;
         if (ids.length > 0) {
@@ -13369,7 +13387,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
             method: 'lakeEvents',
             tenantId: input.tenantId,
             scopeId: null,
-            params: { source: 'trace', traceId: input.traceId, since: window.since, until: window.until },
+            params: { source: 'trace', traceId: input.traceId, since: window.since, until: window.until, caused: read.caused },
             resultCount: read.events.length,
           });
         }
@@ -13399,6 +13417,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       lakeEvents,
       brokerPoints,
       sources: { logs, lake, broker },
+      ...(scopeApps ? { scopeApps } : {}),
     }));
   });
 

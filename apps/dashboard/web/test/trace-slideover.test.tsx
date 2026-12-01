@@ -6,7 +6,7 @@ import { RequestSlideOver } from '../src/views/RequestSlideOver';
 import { api, type InvocationEvents, type TraceView } from '../src/lib/api';
 import { traceInUrl } from '../src/lib/request-url';
 import { recordFromLogs } from '../src/lib/request-detail';
-import { traceLayout } from '../src/lib/trace';
+import { sourceLine, traceLayout } from '../src/lib/trace';
 
 /**
  * #3628: a request's trace, followed through every hop it has — opened from the request panel,
@@ -100,5 +100,19 @@ describe('trace helpers', () => {
     expect(rows.map((r) => r.offsetMs)).toEqual([0, 10, 150, 30_000]);
     expect(Math.min(...rows.map((r) => r.widthPct))).toBeGreaterThan(0);
     expect(rows[3]!.leftPct + rows[3]!.widthPct).toBeLessThanOrEqual(100);
+  });
+
+  it("puts an event the lake reached through caused_by under its cause, by the cause's name, and says an expired source", () => {
+    const view: TraceView = {
+      ...VIEW,
+      hops: [
+        hop({ kind: 'event', at: iso(150), name: 'ticket0.reply-added', invocationId: 'CALL1', eventId: 'E1', causedBy: null }),
+        hop({ kind: 'event', at: iso(2_000), app: 'notes', scopeId: 'NOTE1', name: 'notes.reply-noted', eventId: 'E2', causedBy: 'E1' }),
+        hop({ kind: 'event', at: iso(3_000), app: 'notes', scopeId: 'NOTE1', name: 'notes.archived', eventId: 'E3', causedBy: 'GONE' }),
+      ],
+    };
+    const { rows } = traceLayout(view);
+    expect(rows.map((r) => [r.depth, r.causedBy])).toEqual([[2, null], [3, 'ticket0.reply-added'], [3, 'an event outside this trace']]);
+    expect(sourceLine('logs', { state: 'expired', detail: null })).toMatchObject({ tone: 'quiet', text: expect.stringContaining('7 days') });
   });
 });
