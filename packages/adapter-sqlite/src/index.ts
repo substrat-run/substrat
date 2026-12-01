@@ -1146,7 +1146,7 @@ import {
 import { INERT_SCOPE_REASON, isPrimaryScopeRow, normalizeUploadMediaType, type RedeemedUploadLink, type UploadLinkRedeemInput, type UploadTarget } from '@substrat-run/kernel';
 import { opsFailureReferenceWhere } from '@substrat-run/kernel';
 import {
-  COPY_BACKFILL_SCOPE_SQL, COPY_BACKFILL_SQL, COPY_BACKFILL_SUPERSEDE_SQL, COPY_CLAIM_SQL, COPY_EXPIRED_SQL, COPY_MOVE_RENEW_SQL, copyMoveRenewParams, PENDING_COPY_KEEP_ALIVE_SQL, pendingCopyKeepAliveParams, copyBackfillParams, copyBackfillRefusal, type CopyBackfillScopeRow, type ErasureEpochStamp, SUBJECT_ERASURE_CLAIM_SQL, subjectErasureClaimParams, type SubjectErasureFence, type ScopeCopyBackfillResult, COPY_MOVE_CONFIRM_SQL, COPY_MOVE_LIVE_PREDICATE, SCOPE_COPY_LEASE_MS,
+  COPY_BACKFILL_SCOPE_SQL, COPY_BACKFILL_SQL, COPY_BACKFILL_SUPERSEDE_SQL, COPY_CLAIM_SQL, COPY_EXPIRED_SQL, COPY_EXPIRED_FOR_TENANT_SQL, COPY_MOVE_RENEW_SQL, copyMoveRenewParams, PENDING_COPY_KEEP_ALIVE_SQL, pendingCopyKeepAliveParams, copyBackfillParams, copyBackfillRefusal, type CopyBackfillScopeRow, type ErasureEpochStamp, SUBJECT_ERASURE_CLAIM_SQL, subjectErasureClaimParams, type SubjectErasureFence, type ScopeCopyBackfillResult, COPY_MOVE_CONFIRM_SQL, COPY_MOVE_LIVE_PREDICATE, SCOPE_COPY_LEASE_MS,
   SCOPE_SCRIPT_COPY_COLUMNS, copyMoveConfirmParams, copyMoveLiveParams, scopeScriptCopyOf,
   type ScopeCopyMoveConfirmation, type ScopeScriptCopyRow,
 } from '@substrat-run/kernel';
@@ -12258,7 +12258,9 @@ export class SqliteScopeHost implements ScopeHost {
       claimExpiredScopeScriptCopies: async (_actor, input) => {
         const limit = assertRowLimit('limit', input.limit);
         return this.directory.transaction(() => {
-          const due = this.directory.prepare(COPY_EXPIRED_SQL).all(input.now, limit) as
+          const due = (input.tenantId !== undefined
+            ? this.directory.prepare(COPY_EXPIRED_FOR_TENANT_SQL).all(input.now, input.tenantId, limit)
+            : this.directory.prepare(COPY_EXPIRED_SQL).all(input.now, limit)) as
             { tenant_id: string; scope_id: string; script_ref: string; move_id: string }[];
           const claimed: ScopeScriptCopyRow[] = [];
           for (const r of due) {
@@ -12274,15 +12276,24 @@ export class SqliteScopeHost implements ScopeHost {
       },
       markScopeStoresFenced: async (actor, tenantId, scopeId, opts) => {
         // No await between the read and the write, so an unarchive is before or after.
-        const scope = this.directory.prepare('SELECT status, stores_fenced_at FROM scopes WHERE tenant_id = ? AND scope_id = ?')
-          .get(tenantId, scopeId) as { status: string; stores_fenced_at: string | null } | undefined;
+        const scope = this.directory.prepare('SELECT status, archived_at, stores_fenced_at FROM scopes WHERE tenant_id = ? AND scope_id = ?')
+          .get(tenantId, scopeId) as { status: string; archived_at: string | null; stores_fenced_at: string | null } | undefined;
         if (!scope) throw substratError('not_found', `unknown scope for tenant: (${tenantId}, ${scopeId})`);
         if (scope.stores_fenced_at !== null) return;
         if (scope.status !== 'archived') {
           throw substratError('conflict', `scope ${scopeId} is ${scope.status}, not archived, so its stores are not fenced`);
         }
-        if (opts?.whileTenantDeleting && readTenant(tenantId)?.status !== 'deleting') {
-          throw substratError('conflict', `tenant ${tenantId} is no longer deleting, so the stores of scope ${scopeId} are not fenced`);
+        if (opts?.archivedBy !== undefined && (scope.archived_at === null || scope.archived_at > opts.archivedBy)) {
+          throw substratError('conflict', `scope ${scopeId} has not passed its archive retention`);
+        }
+        if (opts?.whileTenantDeleting || opts?.deletingBy !== undefined) {
+          const tenant = readTenant(tenantId);
+          if (tenant?.status !== 'deleting') {
+            throw substratError('conflict', `tenant ${tenantId} is no longer deleting, so the stores of scope ${scopeId} are not fenced`);
+          }
+          if (opts?.deletingBy !== undefined && (tenant.deletingAt === null || tenant.deletingAt > opts.deletingBy)) {
+            throw substratError('conflict', `tenant ${tenantId} has not passed its delete grace`);
+          }
         }
         this.directoryWriteAndAudit(() => this.directory.prepare(
           `UPDATE scopes SET stores_fenced_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE tenant_id = ? AND scope_id = ?`,
@@ -13961,7 +13972,7 @@ export class SqliteScopeHost implements ScopeHost {
         );
         return sessions;
       },
-      reapTenant: async (actor: PlatformActorId, tenantId: TenantId) => {
+      reapTenant: async (actor, tenantId, opts) => {
         // The terminal tenant reap (§4.8), the tenant analogue of reapScope. The
         // caller (the reap route / grace-window sweep) has already reaped every scope's
         // storage above the kernel; this clears the tenant's directory-side PII/config
@@ -14000,6 +14011,9 @@ export class SqliteScopeHost implements ScopeHost {
             throw substratError('conflict',
               `tenant ${tenantId} is ${before.status}, not deleting — only a deleting tenant may be reaped`,
             );
+          }
+          if (opts?.deletingBy !== undefined && (before.deletingAt === null || before.deletingAt > opts.deletingBy)) {
+            throw substratError('conflict', `tenant ${tenantId} has not passed its delete grace`);
           }
           for (const table of tables) {
             this.directory.prepare(`DELETE FROM ${table} WHERE tenant_id = ?`).run(tenantId);

@@ -222,6 +222,7 @@ export {
   subjectErasureClaimParams,
   type SubjectErasureFence,
   COPY_EXPIRED_SQL,
+  COPY_EXPIRED_FOR_TENANT_SQL,
   COPY_MOVE_RENEW_SQL,
   copyMoveRenewParams,
   PENDING_COPY_KEEP_ALIVE_SQL,
@@ -1280,6 +1281,19 @@ export {
   crossVerticalHealth,
   NO_BINDING,
 } from './platform-sweep.js';
+// K-69 (#3650): when a reap is due, for the pass and for the owner whose alarm runs it instead.
+export {
+  OWNED_REAP_HORIZON_MS,
+  isRetentionReapDue,
+  isSnapshotReapDue,
+  isTenantReapDue,
+  reapTenantThroughScopes,
+  retentionCutoff,
+  retentionReapDueAt,
+  snapshotReapDueAt,
+  tenantReapDueAt,
+} from './owned-reaps.js';
+export type { OwnedReap, OwnedReapKind, OwnedReapsOptions } from './owned-reaps.js';
 // #3314: a fork-before-promote snapshot expires, so the snapshot GC reaps it.
 export { PRE_PROMOTE_SNAPSHOT_TTL_MS, prePromoteSnapshotExpiresAt } from './snapshot-retention.js';
 // #2316: a vertical's declared connection landings, granted and bound by the connector pass.

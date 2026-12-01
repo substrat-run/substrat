@@ -163,6 +163,18 @@ describe('the sweep unroutes an expired snapshot before its wipe, and only then 
     expect((await host.admin.getScopeRecord(staff, t, scope))?.status).toBe('active');
   });
 
+  it('a scope archived after the retention cutoff is refused at the durable fence', async () => {
+    const host = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE });
+    const { t, fork: scope, hostname } = await routedFork(host);
+    await host.admin.archiveScope(staff, t, scope);
+    const { stores, seen } = witness(host, () => hostname);
+
+    await expect(reapRetainedScope({ host, stores, drivers: [graph] }, t, scope, { archivedBy: lapsed() }))
+      .rejects.toThrow(/has not passed its archive retention/);
+    expect(seen).toEqual([]);
+    expect(await host.admin.scopeStoresFencedAt(staff, t, scope)).toBeNull();
+  });
+
   it('a retention reap refused by a copy move in flight fences nothing, since a fence cannot be undone (D-71)', async () => {
     const host = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE });
     const { t, fork: scope, hostname } = await routedFork(host);

@@ -858,7 +858,7 @@ interface ControlPlaneStub {
   ): Promise<Tenant | null>;
   setTenantStatus(tenantId: string, status: TenantStatus, audit: AdminEntry): Promise<string>;
   setTenantName(tenantId: string, name: string, audit: AdminEntry): Promise<string>;
-  reapTenant(tenantId: string, audit: AdminEntry): Promise<string>;
+  reapTenant(tenantId: string, audit: AdminEntry, deletingBy?: string): Promise<string>;
   getTenant(tenantId: string): Promise<Tenant | undefined>;
   listTenants(page?: ListPage): Promise<Tenant[]>;
   getTenantStore(
@@ -1177,9 +1177,10 @@ interface ControlPlaneStub {
   claimSubjectErasure(tenantId: string, scopeId: string, fence: SubjectErasureFence): Promise<boolean>;
   recordScopeScriptCopy(tenantId: string, scopeId: string, scriptRef: string, moveId: string, role?: ScopeCopyRole | null, loadStamp?: string | null, leaseMs?: number): Promise<'recorded' | 'reaping' | 'missing' | 'invalid'>;
   backfillScopeScriptCopy(tenantId: string, scopeId: string, scriptRef: string, audit: AdminEntry): Promise<ScopeCopyBackfillResult>;
-  claimExpiredScopeScriptCopies(input: { now: string; leaseUntil: string; owner: string; limit: number }): Promise<ScopeScriptCopyRow[]>;
+  claimExpiredScopeScriptCopies(input: { now: string; leaseUntil: string; owner: string; limit: number; tenantId?: string }): Promise<ScopeScriptCopyRow[]>;
   beginScopeScriptReap(tenantId: string, scopeId: string, expiredBy?: string): Promise<'claimed' | 'pending' | 'missing' | 'not-due'>;
-  markScopeStoresFenced(tenantId: string, scopeId: string, whileTenantDeleting: boolean, audit: AdminEntry): Promise<void>;
+  markScopeStoresFenced(tenantId: string, scopeId: string, whileTenantDeleting: boolean, audit: AdminEntry,
+    deadlines?: { archivedBy?: string; deletingBy?: string }): Promise<void>;
   scopeStoresFencedAt(tenantId: string, scopeId: string): Promise<string | null>;
   settleScopeScriptCopy(tenantId: string, scopeId: string, scriptRef: string, moveId: string, state: string, loadStamp: string | null, revision: string | null, claimedBy?: string): Promise<boolean>;
   touchScopeScriptCopy(tenantId: string, scopeId: string, scriptRef: string, moveId: string): Promise<void>;
@@ -10067,7 +10068,8 @@ export class CloudflareScopeHost implements ScopeHost {
       },
       markScopeStoresFenced: async (actor, tenantId, scopeId, opts) => {
         await this.directory('markScopeStoresFenced', tenantId, scopeId, opts?.whileTenantDeleting === true,
-          this.adminEntry(actor, 'markScopeStoresFenced', { tenantId, scopeId }, null, { storesFenced: true }));
+          this.adminEntry(actor, 'markScopeStoresFenced', { tenantId, scopeId }, null, { storesFenced: true }),
+          opts?.archivedBy === undefined && opts?.deletingBy === undefined ? undefined : opts);
       },
       scopeStoresFencedAt: async (_actor, tenantId, scopeId) => this.cp.scopeStoresFencedAt(tenantId, scopeId),
       beginScopeScriptReap: async (_actor, tenantId, scopeId, opts) => {
@@ -10432,13 +10434,13 @@ export class CloudflareScopeHost implements ScopeHost {
         await this.directory('setTenantName', tenantId, name,
           this.adminEntry(actor, 'setTenantName', { tenantId }, null, { name }));
       },
-      reapTenant: async (actor, tenantId) => {
+      reapTenant: async (actor, tenantId, opts) => {
         // Directory-side terminal reap (§4.8). The caller reaped every scope's storage
         // first (archive-if-needed → reapScope in the vertical deployment); the DO clears
         // the tenant's PII/config rows and flips the row to a `reaped` tombstone, keeping
         // the row + admin log. Only a `deleting` tenant may be reaped (checked in the DO).
         await this.directory('reapTenant', tenantId,
-          this.adminEntry(actor, 'reapTenant', { tenantId }, null, { status: 'reaped' }));
+          this.adminEntry(actor, 'reapTenant', { tenantId }, null, { status: 'reaped' }), opts?.deletingBy);
       },
       listTenants: async (actor, page): Promise<Tenant[]> => {
         const tenants = (await this.cp.listTenants(page)).map((t) => tenantSchema.parse(t));

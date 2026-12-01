@@ -1,3 +1,4 @@
+import { tenantDueWorkName, type TenantDueItem, type TenantDueWorkDo } from './tenant-due-work-do.js';
 import { DurableObject } from 'cloudflare:workers';
 import {
   membershipFencesBackfillSql,
@@ -287,7 +288,7 @@ import {
   type ServingPointer,
 } from '@substrat-run/kernel';
 import {
-  COPY_BACKFILL_SCOPE_SQL, COPY_BACKFILL_SQL, COPY_BACKFILL_SUPERSEDE_SQL, COPY_CLAIM_SQL, COPY_EXPIRED_SQL, COPY_MOVE_RENEW_SQL, copyMoveRenewParams, PENDING_COPY_KEEP_ALIVE_SQL, pendingCopyKeepAliveParams, copyBackfillParams, copyBackfillRefusal, type CopyBackfillScopeRow, SUBJECT_ERASURE_CLAIM_SQL, subjectErasureClaimParams, type SubjectErasureFence, type ScopeCopyBackfillResult, COPY_MOVE_CONFIRM_SQL, COPY_MOVE_LIVE_PREDICATE, SCOPE_COPY_LEASE_MS, SERVES_NOW_CONDITION, SERVES_NOW_PREDICATE, servesNowParams, type ExpectedServing, servesAsFrom, type ServedFrom,
+  COPY_BACKFILL_SCOPE_SQL, COPY_BACKFILL_SQL, COPY_BACKFILL_SUPERSEDE_SQL, COPY_CLAIM_SQL, COPY_EXPIRED_SQL, COPY_EXPIRED_FOR_TENANT_SQL, COPY_MOVE_RENEW_SQL, copyMoveRenewParams, PENDING_COPY_KEEP_ALIVE_SQL, pendingCopyKeepAliveParams, copyBackfillParams, copyBackfillRefusal, type CopyBackfillScopeRow, SUBJECT_ERASURE_CLAIM_SQL, subjectErasureClaimParams, type SubjectErasureFence, type ScopeCopyBackfillResult, COPY_MOVE_CONFIRM_SQL, COPY_MOVE_LIVE_PREDICATE, SCOPE_COPY_LEASE_MS, SERVES_NOW_CONDITION, SERVES_NOW_PREDICATE, servesNowParams, type ExpectedServing, servesAsFrom, type ServedFrom,
   SCOPE_SCRIPT_COPY_COLUMNS, copyMoveConfirmParams, copyMoveLiveParams,
   type ScopeCopyMoveConfirmation, type ScopeCopyRole, type ScopeScriptCopyRow,
 } from '@substrat-run/kernel';
@@ -1959,6 +1960,44 @@ export class ControlPlaneDO extends DurableObject {
   /** Settles once the constructor's #1764 backfill check has run (awaited by the tests). */
   readonly backfillArmed: Promise<void>;
 
+  /** The pass recovers a handoff interrupted after the directory commit. */
+  private armTenantDueWork(tenantId: string, items: readonly TenantDueItem[]): void {
+    const env = this.env as {
+      TENANT_DUE_WORK?: DurableObjectNamespace;
+      REAP_OWNER?: string;
+      SCOPE_COPY_OWNER?: string;
+      DISPATCH?: unknown;
+      PLATFORM_SECRET?: string;
+    };
+    const ns = env.TENANT_DUE_WORK;
+    if (!ns || items.length === 0) return;
+    if (items[0]!.kind === 'copies') {
+      if (env.SCOPE_COPY_OWNER !== 'tenant' || !env.DISPATCH || !env.PLATFORM_SECRET) return;
+    } else if (env.REAP_OWNER !== 'tenant') return;
+    const owner = ns.get(ns.idFromName(tenantDueWorkName(tenantId))) as unknown as TenantDueWorkDo;
+    this.ctx.waitUntil(owner.ensure(tenantId, items).catch((err) => {
+      console.error('directory could not arm tenant due work', { tenantId, err });
+    }));
+  }
+
+  private autoReapAt(setting: 'SCOPE_RETENTION_DAYS' | 'TENANT_RETENTION_DAYS', at: number): number | undefined {
+    const raw = Reflect.get(this.env as object, setting) as string | undefined;
+    if (!raw?.trim()) return undefined;
+    const days = Number(raw);
+    const dueAt = at + days * 86_400_000;
+    return Number.isInteger(days) && days >= 0 && dueAt <= 8.64e15 ? dueAt : undefined;
+  }
+
+  private armSnapshotReap(scopeId: string, expiresAt: string | null): void {
+    if (expiresAt === null || Reflect.get(this.env as object, 'REAP_OWNER') !== 'tenant') return;
+    const row = this.sql.exec<{ tenant_id: string }>(
+      "SELECT tenant_id FROM scopes WHERE scope_id = ? AND (forked_from IS NOT NULL OR kind = 'preview')",
+      scopeId,
+    ).toArray()[0];
+    const dueAt = Date.parse(expiresAt);
+    if (row && Number.isFinite(dueAt)) this.armTenantDueWork(row.tenant_id, [{ kind: 'snapshot', unit: scopeId, dueAt }]);
+  }
+
   constructor(ctx: DurableObjectState, env: unknown) {
     super(ctx, env as never);
     this.sql = ctx.storage.sql;
@@ -3421,12 +3460,13 @@ export class ControlPlaneDO extends DurableObject {
     // Stamp/clear deleting_at so the grace-window sweep can age tenants (§4.8):
     // entering `deleting` stamps, leaving it (an un-delete) clears — the same shape
     // transitionScope uses for archived_at.
+    const now = Date.now();
     this.writeAndAudit(() => {
       const moved = (status === 'deleting'
         ? this.sql.exec(
           'UPDATE tenants SET status = ?, deleting_at = ? WHERE tenant_id = ?',
           status,
-          new Date().toISOString(),
+          new Date(now).toISOString(),
           tenantId,
         )
         : this.sql.exec(
@@ -3437,6 +3477,10 @@ export class ControlPlaneDO extends DurableObject {
       this.bumpLifecycleRevision(`tenant:${tenantId}`); // #1713, with the change it counts
       return moved;
     }, audit && { ...audit, before: { status: before.status } });
+    if (status === 'deleting') {
+      const dueAt = this.autoReapAt('TENANT_RETENTION_DAYS', now);
+      if (dueAt !== undefined) this.armTenantDueWork(tenantId, [{ kind: 'tenant', unit: tenantId, dueAt }]);
+    }
     return before.status;
   }
 
@@ -3448,13 +3492,16 @@ export class ControlPlaneDO extends DurableObject {
    * previous status (for the audit before/after). Idempotent: set-to-empty DELETEs
    * plus the status flip converge on a re-run after a partial failure.
    */
-  reapTenant(tenantId: string, audit?: AdminEntryInput): string {
+  reapTenant(tenantId: string, audit?: AdminEntryInput, deletingBy?: string): string {
     const before = this.readTenant(tenantId);
     if (!before) throw substratError('not_found', `unknown tenant: ${tenantId}`);
     if (before.status !== 'deleting') {
       throw substratError('conflict',
         `tenant ${tenantId} is ${before.status}, not deleting — only a deleting tenant may be reaped`,
       );
+    }
+    if (deletingBy !== undefined && (before.deletingAt === null || before.deletingAt > deletingBy)) {
+      throw substratError('conflict', `tenant ${tenantId} has not passed its delete grace`);
     }
     // KEPT as the tombstone: the `tenants` row itself and `_substrat_admin_log` (the
     // compliance witness — never swept). Scope rows were already reaped individually.
@@ -4050,6 +4097,7 @@ export class ControlPlaneDO extends DurableObject {
         inheritServingSlug,
         createdAt,
       );
+      this.armSnapshotReap(scopeId, record.expiresAt);
     }
     return !existed;
   }
@@ -4333,6 +4381,11 @@ export class ControlPlaneDO extends DurableObject {
       for (const child of children) this.applyTransition(tenantId, child.scopeId, child.status, 'archived');
       this.applyTransition(tenantId, scopeId, judged.status, 'archived');
     });
+    const dueAt = this.autoReapAt('SCOPE_RETENTION_DAYS', Date.now());
+    if (dueAt !== undefined) {
+      this.armTenantDueWork(tenantId, [scopeId, ...children.map((child) => child.scopeId)]
+        .map((unit) => ({ kind: 'retention', unit, dueAt })));
+    }
     return { ...judged, children };
   }
 
@@ -5488,17 +5541,21 @@ export class ControlPlaneDO extends DurableObject {
   /** Move a fork's GC deadline forward, or pin it (`null`) — preview-and-snapshots.md §9. False
    *  when a reap has claimed the row (#3314): its deadline no longer decides anything. */
   setScopeExpiresAt(scopeId: string, expiresAt: string | null, audit: AdminEntryInput): boolean {
-    return this.writeAndAudit(() => this.sql.exec(
+    const written = this.writeAndAudit(() => this.sql.exec(
       'UPDATE scopes SET expires_at = ? WHERE scope_id = ? AND reap_claimed_at IS NULL', expiresAt, scopeId,
     ).rowsWritten > 0, audit);
+    if (written) this.armSnapshotReap(scopeId, expiresAt);
+    return written;
   }
 
   /** One atomic compare-and-set across the preview row and every entry of its copy move. */
   keepAlivePendingScopeCopy(tenantId: string, scopeId: string, moveId: string, status: string,
     expectedExpiresAt: string | null, expiresAt: string | null, audit: AdminEntryInput): boolean {
-    return this.writeAndAudit(() => this.sql.exec(PENDING_COPY_KEEP_ALIVE_SQL,
+    const written = this.writeAndAudit(() => this.sql.exec(PENDING_COPY_KEEP_ALIVE_SQL,
       ...pendingCopyKeepAliveParams(expiresAt, tenantId, scopeId, status, expectedExpiresAt, moveId,
         new Date().toISOString())).rowsWritten > 0, audit);
+    if (written) this.armSnapshotReap(scopeId, expiresAt);
+    return written;
   }
 
   async listVersions(verticalSlug: string, page?: ListPage): Promise<VersionListRow[]> {
@@ -5611,7 +5668,8 @@ export class ControlPlaneDO extends DurableObject {
     }, audit?: AdminEntryInput,
   ): boolean {
     const now = new Date().toISOString();
-    return this.writeAndAudit(() => {
+    let confirmedTenant: string | undefined;
+    const written = this.writeAndAudit(() => {
       const moved = this.sql.exec(
         `UPDATE scopes SET ${set} WHERE scope_id = ?
          ${cond.expectedVersionId === undefined ? '' : 'AND vertical_version_id IS ?'}
@@ -5629,9 +5687,14 @@ export class ControlPlaneDO extends DurableObject {
         const { tenant_id } = this.sql.exec('SELECT tenant_id FROM scopes WHERE scope_id = ?', scopeId).one() as { tenant_id: string };
         this.sql.exec(COPY_MOVE_CONFIRM_SQL, ...copyMoveConfirmParams(cond.confirmMove, tenant_id, scopeId, now));
         this.sql.exec(COPY_BACKFILL_SUPERSEDE_SQL, tenant_id, scopeId);
+        if (cond.confirmMove.source === 'eligible') confirmedTenant = tenant_id;
       }
       return true;
     }, audit);
+    if (confirmedTenant !== undefined) {
+      this.armTenantDueWork(confirmedTenant, [{ kind: 'copies', unit: confirmedTenant, dueAt: Date.parse(now) }]);
+    }
+    return written;
   }
 
   /**
@@ -5764,14 +5827,18 @@ export class ControlPlaneDO extends DurableObject {
     role: ScopeCopyRole | null = null, loadStamp: string | null = null, leaseMs: number = SCOPE_COPY_LEASE_MS,
   ): 'recorded' | 'reaping' | 'missing' | 'invalid' {
     if (!scriptRef || !moveId) return 'invalid';
+    const dueAt = Date.now() + leaseMs;
     const written = this.sql.exec(
       `INSERT INTO scope_script_copies (tenant_id, scope_id, script_ref, move_id, state, role, load_stamp, lease_until)
        SELECT tenant_id, scope_id, ?, ?, 'pending', ?, ?, ? FROM scopes
        WHERE tenant_id = ? AND scope_id = ? AND reap_claimed_at IS NULL
        ON CONFLICT (tenant_id, scope_id, script_ref, move_id) DO NOTHING`,
-      scriptRef, moveId, role, loadStamp, new Date(Date.now() + leaseMs).toISOString(), tenantId, scopeId,
+      scriptRef, moveId, role, loadStamp, new Date(dueAt).toISOString(), tenantId, scopeId,
     );
-    if (written.rowsWritten > 0) return 'recorded';
+    if (written.rowsWritten > 0) {
+      this.armTenantDueWork(tenantId, [{ kind: 'copies', unit: tenantId, dueAt }]);
+      return 'recorded';
+    }
     const scope = this.sql.exec('SELECT reap_claimed_at FROM scopes WHERE tenant_id = ? AND scope_id = ?', tenantId, scopeId)
       .toArray()[0] as { reap_claimed_at: string | null } | undefined;
     if (!scope) return 'missing';
@@ -5804,10 +5871,12 @@ export class ControlPlaneDO extends DurableObject {
     return renewed ? { renewedAt, leaseUntil } : null;
   }
 
-  claimExpiredScopeScriptCopies(input: { now: string; leaseUntil: string; owner: string; limit: number }): ScopeScriptCopyRow[] {
+  claimExpiredScopeScriptCopies(input: { now: string; leaseUntil: string; owner: string; limit: number; tenantId?: string }): ScopeScriptCopyRow[] {
     const limit = assertRowLimit('limit', input.limit);
     return this.ctx.storage.transactionSync(() => {
-      const due = this.sql.exec(COPY_EXPIRED_SQL, input.now, limit).toArray() as
+      const due = (input.tenantId !== undefined
+        ? this.sql.exec(COPY_EXPIRED_FOR_TENANT_SQL, input.now, input.tenantId, limit)
+        : this.sql.exec(COPY_EXPIRED_SQL, input.now, limit)).toArray() as
         { tenant_id: string; scope_id: string; script_ref: string; move_id: string }[];
       const claimed: ScopeScriptCopyRow[] = [];
       for (const r of due) {
@@ -5824,16 +5893,27 @@ export class ControlPlaneDO extends DurableObject {
   }
 
   /** `HostAdmin.markScopeStoresFenced`: read and written in one synchronous step, so an unarchive is before or after. */
-  markScopeStoresFenced(tenantId: string, scopeId: string, whileTenantDeleting: boolean, audit?: AdminEntryInput): void {
-    const scope = this.sql.exec('SELECT status, stores_fenced_at FROM scopes WHERE tenant_id = ? AND scope_id = ?', tenantId, scopeId)
-      .toArray()[0] as { status: string; stores_fenced_at: string | null } | undefined;
+  markScopeStoresFenced(tenantId: string, scopeId: string, whileTenantDeleting: boolean, audit?: AdminEntryInput,
+    deadlines?: { archivedBy?: string; deletingBy?: string },
+  ): void {
+    const scope = this.sql.exec('SELECT status, archived_at, stores_fenced_at FROM scopes WHERE tenant_id = ? AND scope_id = ?', tenantId, scopeId)
+      .toArray()[0] as { status: string; archived_at: string | null; stores_fenced_at: string | null } | undefined;
     if (!scope) throw substratError('not_found', `unknown scope for tenant: (${tenantId}, ${scopeId})`);
     if (scope.stores_fenced_at !== null) return;
     if (scope.status !== 'archived') {
       throw substratError('conflict', `scope ${scopeId} is ${scope.status}, not archived, so its stores are not fenced`);
     }
-    if (whileTenantDeleting && this.readTenant(tenantId)?.status !== 'deleting') {
-      throw substratError('conflict', `tenant ${tenantId} is no longer deleting, so the stores of scope ${scopeId} are not fenced`);
+    if (deadlines?.archivedBy !== undefined && (scope.archived_at === null || scope.archived_at > deadlines.archivedBy)) {
+      throw substratError('conflict', `scope ${scopeId} has not passed its archive retention`);
+    }
+    if (whileTenantDeleting || deadlines?.deletingBy !== undefined) {
+      const tenant = this.readTenant(tenantId);
+      if (tenant?.status !== 'deleting') {
+        throw substratError('conflict', `tenant ${tenantId} is no longer deleting, so the stores of scope ${scopeId} are not fenced`);
+      }
+      if (deadlines?.deletingBy !== undefined && (tenant.deletingAt === null || tenant.deletingAt > deadlines.deletingBy)) {
+        throw substratError('conflict', `tenant ${tenantId} has not passed its delete grace`);
+      }
     }
     this.writeAndAudit(() => this.sql.exec(
       `UPDATE scopes SET stores_fenced_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE tenant_id = ? AND scope_id = ?`,
@@ -5871,7 +5951,7 @@ export class ControlPlaneDO extends DurableObject {
     tenantId: string, scopeId: string, scriptRef: string, moveId: string, state: string,
     loadStamp: string | null, revision: string | null, claimedBy?: string,
   ): boolean {
-    return this.ctx.storage.transactionSync(() => {
+    const written = this.ctx.storage.transactionSync(() => {
       const settled = this.sql.exec(
         `UPDATE scope_script_copies SET state = ?, load_stamp = ?, revision = ?,
            last_attempt_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
@@ -5884,6 +5964,10 @@ export class ControlPlaneDO extends DurableObject {
       if (settled && state === 'done') this.sql.exec(COPY_BACKFILL_SUPERSEDE_SQL, tenantId, scopeId);
       return settled;
     });
+    if (written && state === 'eligible') {
+      this.armTenantDueWork(tenantId, [{ kind: 'copies', unit: tenantId, dueAt: Date.now() }]);
+    }
+    return written;
   }
 
   touchScopeScriptCopy(tenantId: string, scopeId: string, scriptRef: string, moveId: string): void {
@@ -5892,6 +5976,26 @@ export class ControlPlaneDO extends DurableObject {
        WHERE tenant_id = ? AND scope_id = ? AND script_ref = ? AND move_id = ? AND state = 'eligible'`,
       tenantId, scopeId, scriptRef, moveId,
     );
+  }
+
+  nextScopeCopyDue(tenantId: string, now: string): string | null {
+    return this.sql.exec<{ dueAt: string | null }>(
+      `SELECT MIN(CASE WHEN state = 'eligible' THEN ? ELSE COALESCE(lease_until, ?) END) AS dueAt
+       FROM scope_script_copies WHERE tenant_id = ? AND state IN ('eligible', 'pending')`,
+      now, now, tenantId,
+    ).one().dueAt;
+  }
+
+  listDueScopeCopyTenants(input: { after: string; by: string; now: string; limit: number }): { tenantId: string; dueAt: string }[] {
+    return this.sql.exec<{ tenantId: string; dueAt: string }>(
+      `SELECT tenant_id AS tenantId,
+              MIN(CASE WHEN state = 'eligible' THEN ? ELSE COALESCE(lease_until, ?) END) AS dueAt
+       FROM scope_script_copies
+       WHERE tenant_id > ?
+         AND (state = 'eligible' OR (state = 'pending' AND (lease_until IS NULL OR lease_until <= ?)))
+       GROUP BY tenant_id ORDER BY tenant_id LIMIT ?`,
+      input.now, input.now, input.after, input.by, assertRowLimit('limit', input.limit),
+    ).toArray();
   }
 
   listScopeScriptCopies(filter: { tenantId?: string; scopeId?: string; state?: string; limit?: number;
