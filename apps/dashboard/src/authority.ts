@@ -504,8 +504,11 @@ export class TenantNarrowedControlPlane {
     return this.call(`/tenants/${this.tenantId}/platform-usage${days === undefined ? '' : `?days=${days}`}`);
   }
 
-  /** Write the directory row for a new scope (`provisioning`) in the pinned tenant. */
-  provisionScope(input: { scopeId: ScopeId; slug: string; name: string; vertical: string; jurisdiction: 'global' }): Promise<void> {
+  /**
+   * Write the directory row for a new scope (`provisioning`) in the pinned tenant. `install` (#3625):
+   * the scope installs the app, refused while the tenant already has the app's home scope.
+   */
+  provisionScope(input: { scopeId: ScopeId; slug: string; name: string; vertical: string; jurisdiction: 'global'; install?: boolean }): Promise<void> {
     return this.post('/scopes', { tenantId: this.tenantId, ...input });
   }
 

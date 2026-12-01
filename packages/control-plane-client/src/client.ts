@@ -73,6 +73,11 @@ export interface ClientProvisionScopeInput {
   vertical?: string | null;
   // The full storable vocabulary; the server gates which are accepted (K-32).
   jurisdiction?: 'eu' | 'us' | 'global';
+  /**
+   * #3625 (K-64): this provision installs the app for the tenant. Refused (409, `conflict`) while the
+   * app already has a home scope in the tenant. Absent: provisioned as before.
+   */
+  install?: boolean;
 }
 
 export class ControlPlaneClient extends ControlPlaneTransport {

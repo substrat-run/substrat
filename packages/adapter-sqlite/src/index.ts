@@ -644,6 +644,9 @@ import {
   defineEnvironmentIn,
   ENVIRONMENT_SCRIPT_JOIN_SQL,
   environmentsOf,
+  homeParentOf,
+  homeScopeIn,
+  secondHomeRefusal,
   releaseEnvironmentServeIn,
   removeEnvironmentIn,
   setEnvironmentServingIn,
@@ -4133,7 +4136,13 @@ export class SqliteScopeHost implements ScopeHost {
     // #2995: the parent link, fixed at the first provision. A new child is held to its parent's declared
     // children, tenant, app, state and depth before its row is written. No await separates the check from
     // the INSERT below, so no archive of the parent can land between them.
-    const parentScopeId = provisionedParent(input.parentScopeId, existing ? existingRow.parent_scope_id : undefined, input.scopeId);
+    const namedParent = provisionedParent(input.parentScopeId, existing ? existingRow.parent_scope_id : undefined, input.scopeId);
+    // #3625 (K-64): a new typed scope that names no parent is a child of its app's home scope, judged below as any
+    // named parent is. On a host that declares its own types, as the Durable Object host does: a module-less
+    // coordinator judging by a vertical's types names a link through provision-child, which tells the vertical.
+    const parentScopeId = existing || namedParent !== null || !this.scopeTypePlan.declared
+      ? namedParent
+      : homeParentOf(switchSqlOf(this.directory), input.tenantId, { vertical: record.vertical, type: scopeType, forkedFrom: record.forkedFrom });
     // #2995 (the owner's word on #3604's fourth question): a new scope of a type other than home has a parent.
     const parentless = existing ? null : parentlessScopeRefusal(scopeType, parentScopeId, record.forkedFrom, input.scopeId);
     if (parentless) throw parentless;
@@ -4176,6 +4185,18 @@ export class SqliteScopeHost implements ScopeHost {
             `by ${slugOwner.scope_id} (slugs are unique within a tenant)`,
         );
       }
+      // #3625 (K-64): one home scope per (tenant, app, environment). A second install of the app is
+      // refused; a sibling, a copy, a preview and a child are not installs. No await separates this
+      // read from the INSERT below.
+      const secondHome = secondHomeRefusal(switchSqlOf(this.directory), input.tenantId, input.scopeId, {
+        vertical: record.vertical,
+        type: scopeType,
+        parentScopeId,
+        forkedFrom: record.forkedFrom,
+        kind: record.kind,
+        install: input.install,
+      });
+      if (secondHome) throw secondHome;
       this.directory
         .prepare(
           `INSERT INTO scopes
@@ -11340,6 +11361,12 @@ export class SqliteScopeHost implements ScopeHost {
         ).all(tenantId, callerScopeId) as { vertical: string; target_scope_id: string; invalidated: number }[];
         this.recordAccess(actor, 'peerBindings', { tenantId, scopeId: callerScopeId }, null, rows.length);
         return rows.map((r) => ({ tenantId, callerScopeId, vertical: r.vertical, targetScopeId: r.target_scope_id as ScopeId, invalidated: r.invalidated === 1 }));
+      },
+      // #3625 (K-64): the home scope of (tenant, app, environment). The rule is the kernel's (`home-scope.ts`).
+      homeScopeOf: async (actor: PlatformActorId, tenantId: TenantId, vertical: string, environment?: string) => {
+        const scopeId = homeScopeIn(switchSqlOf(this.directory), tenantId, vertical, environment);
+        this.recordAccess(actor, 'homeScopeOf', { tenantId }, { vertical, environment: environment ?? 'prod' }, scopeId ? 1 : 0);
+        return scopeId;
       },
       // D-83 (#3530 step 3): an app's environments. The rule is the kernel's (`app-environments.ts`).
       listEnvironments: async (actor: PlatformActorId, tenantId: TenantId, vertical: string) => {

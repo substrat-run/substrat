@@ -538,7 +538,12 @@ describe('Dashboard — tenant-narrowed self-service provisioning', () => {
       ({
         tenantId: acme.tenantId,
         scopeStatus: async () => ({ status: 'active' }),
-        archiveScope: async (sid: string) => void archived.push(sid),
+        // Archived in the host too, as the control plane's archive is, so the twin below may install
+        // the app again (#3625: an app has one home scope per tenant).
+        archiveScope: async (sid: string) => {
+          archived.push(sid);
+          await host.admin.archiveScope(staff, acme.tenantId, scopeId.parse(sid));
+        },
         unbindScopeHostnames: async () => {},
         configureInstance: async (sid: string, entries: Array<{ key: string; value: string }>) => {
           if (refuse) throw new Error('issuer unreachable');

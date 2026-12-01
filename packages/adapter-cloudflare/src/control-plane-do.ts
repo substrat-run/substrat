@@ -137,6 +137,9 @@ import {
   defineEnvironmentIn,
   ENVIRONMENT_SCRIPT_JOIN_SQL,
   environmentsOf,
+  HOME_SCOPE_TYPE,
+  homeScopeIn,
+  secondHomeRefusal,
   releaseEnvironmentServeIn,
   removeEnvironmentIn,
   setEnvironmentServingIn,
@@ -3919,6 +3922,13 @@ export class ControlPlaneDO extends DurableObject {
        * write. The host has judged the types already. Absent: no parent named.
        */
       parentScopeId?: string;
+      /**
+       * #3625 (K-64): the host judged this provision an install (`claimsHome`): parentless, of type
+       * `home`, primary, naming its app itself. Refused here, in the write's own unit, while the app has a
+       * live home scope in the tenant, so two installs racing cannot both pass. Absent: not judged, as
+       * every write was before it.
+       */
+      claimsHome?: boolean;
     },
     createdAt: string,
   ): boolean {
@@ -3982,6 +3992,18 @@ export class ControlPlaneDO extends DurableObject {
           `scope slug '${record.slug}' already taken under tenant ${tenantId} ` +
             `by ${slugOwner.scope_id} (slugs are unique within a tenant)`,
         );
+      }
+      // #3625 (K-64): one home scope per (tenant, app, environment): a second install is refused.
+      if (record.claimsHome) {
+        const secondHome = secondHomeRefusal(this.kernelSql, tenantId, scopeId, {
+          vertical: record.vertical,
+          type: record.scopeType ?? HOME_SCOPE_TYPE,
+          parentScopeId,
+          forkedFrom: record.forkedFrom,
+          kind: record.kind,
+          install: true,
+        });
+        if (secondHome) throw secondHome;
       }
       // A scope born while its vertical serves in place (#286) is born ON the serving
       // script — provisioning dispatches there — so its routing points there from row
@@ -4644,6 +4666,11 @@ export class ControlPlaneDO extends DurableObject {
       'SELECT vertical, target_scope_id, invalidated FROM peer_bindings WHERE tenant_id = ? AND caller_scope_id = ? ORDER BY vertical',
       tenantId, callerScopeId,
     ).toArray() as { vertical: string; target_scope_id: string; invalidated: number }[];
+  }
+
+  /** #3625 (K-64): the home scope of (tenant, app, environment), or null (kernel `homeScopeIn`). */
+  homeScopeOf(tenantId: TenantId, vertical: string, environment?: string): ScopeId | null {
+    return homeScopeIn(this.kernelSql, tenantId, vertical, environment);
   }
 
   /** D-83 (#3530 step 3): the app's environments in the tenant, production first (kernel `environmentsOf`). */

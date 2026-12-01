@@ -1109,6 +1109,9 @@ export {
   setEnvironmentServingIn,
   type DefineEnvironmentInput,
 } from './app-environments.js';
+// #3625 (K-64): the home scope of (tenant, app, environment), the install it refuses, and the parent a typed child defaults to.
+export { claimsHome, homeParentOf, homeScopeIn, secondHomeRefusal } from './home-scope.js';
+export type { HomeClaimFacts } from './home-scope.js';
 export { PEER_BINDINGS_DDL, isPeerInstanceOf, peerCallerAt, peerVerticalSpellings, resolvePeerInstanceFrom, samePeerVertical } from './peer.js';
 export type { PeerDeclaration, PeerDeclarations, PeerGrantsRow, PeerSeat, PeerTenant, VerticalInstanceCandidate } from './peer.js';
 export {

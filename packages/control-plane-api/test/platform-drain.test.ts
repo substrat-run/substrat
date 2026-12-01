@@ -1106,6 +1106,19 @@ describe('provisionChildHandler — provisions a child of the drained scope (#29
     });
     expect(await host.admin.listScopes(staff, { tenantId: t })).toHaveLength(before);
   });
+
+  it("with parent 'home', provisions the child under the app's home scope, whichever install asked (#3625)", async () => {
+    // A second install from before #3625: an ordinary home-type scope, not the home.
+    const later = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: t, scopeId: later, vertical: 'demo-vert' });
+    await host.admin.activateScope(staff, t, later);
+    const req = intent('provision-child', { payload: { scopeType: 'record', slug: 'p-home', name: 'Patient H', owner, parent: 'home' } });
+    const { client, settled } = fakeTransport([req]);
+    expect(await drainScopePlatformRequests(client, { ...drainCtx(), scopeId: later }, handlers())).toMatchObject({ done: 1 });
+    const child = scopeId.parse((settled[0]!.result as { scopeId: string }).scopeId);
+    expect(await host.admin.getScopeRecord(staff, t, child)).toMatchObject({ parentScopeId: parent, scopeType: 'record' });
+    expect(captured).toMatchObject({ parentScopeId: parent, childOf: parent });
+  });
 });
 
 describe('archiveScopeHandler — archives a sibling named in the intent', () => {

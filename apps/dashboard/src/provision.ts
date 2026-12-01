@@ -1230,7 +1230,8 @@ async function provisionOnSharedPlane(
     for (const key of installEntitlements(input.verticalSlug, input.appEntitlements)) {
       await cp.grantEntitlement(key);
     }
-    await cp.provisionScope({ scopeId: input.appScopeId, slug, name: input.name, vertical: input.verticalSlug, jurisdiction: 'global' });
+    // #3625 (K-64): an install, refused while the tenant already has this app's home scope.
+    await cp.provisionScope({ scopeId: input.appScopeId, slug, name: input.name, vertical: input.verticalSlug, jurisdiction: 'global', install: true });
   });
 
   // The install form's config rides WITH provisioning (#426): the instance is born
@@ -1330,7 +1331,8 @@ async function provisionEmbedded(
     for (const key of installEntitlements(input.verticalSlug, input.appEntitlements)) {
       await host.admin.grantEntitlement(staff, tenantId, key);
     }
-    await host.provisionScope(staff, { tenantId, scopeId: input.appScopeId, jurisdiction: 'global', vertical: input.verticalSlug });
+    // #3625 (K-64): an install, refused while the tenant already has this app's home scope.
+    await host.provisionScope(staff, { tenantId, scopeId: input.appScopeId, jurisdiction: 'global', vertical: input.verticalSlug, install: true });
   });
   // No 'provision' step embedded: the modules run in-process, so there is no vertical
   // round-trip (and never a provision result). The step simply has no row.

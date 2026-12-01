@@ -217,6 +217,13 @@ export const provisionChildPayload = z.object({
   slug: z.string().min(1),
   name: scopeText,
   owner: principalId,
+  /**
+   * #3625 (K-64): `'home'` provisions the child under its app's home scope in the tenant (production)
+   * instead of under the scope the intent was drained from, so host code of another install of the
+   * app can place a child where the whole tenant's data lives. The platform resolves the home scope
+   * from its directory; the payload never names a scope. Absent: the drained scope is the parent.
+   */
+  parent: z.literal('home').optional(),
 });
 export type ProvisionChildPayload = z.infer<typeof provisionChildPayload>;
 

@@ -269,6 +269,7 @@ export const ACCESS_LOG_LAKE_KEEP: { readonly [M in AccessLogMethod]: LakeKeep }
   getStoreDriverRelease: FILTER,
   getTenant: FILTER,
   getVersion: FILTER,
+  homeScopeOf: FILTER,
   importState: FILTER,
   invocationEvents: FILTER,
   lakeDirectory: FILTER,

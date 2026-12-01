@@ -89,6 +89,15 @@ describe('the Apps lifecycle writes take their team from the path (#2170)', () =
 
   const appsOf = (t: string) => allApps(handle[t]!);
   const byScope = async (t: string, s: string) => (await appsOf(t)).find((a) => a.app_scope_id === s);
+  /**
+   * #3625 (K-64): an app has one home scope per team, so a team installs it once. Each lifecycle
+   * write below that installs it again (retry's fresh scope, resume's first directory row) runs
+   * after the team's live install is gone, as it would after the person removed it.
+   */
+  const uninstall = async (team: string) => {
+    const t = tenantId.parse(team);
+    for (let home; (home = await host.admin.homeScopeOf(staff, t, VERTICAL)); ) await host.admin.archiveScope(staff, t, home);
+  };
 
   beforeEach(async () => {
     dir = mkdtempSync(join(tmpdir(), 'substrat-apps-lifecycle-'));
@@ -264,6 +273,7 @@ describe('the Apps lifecycle writes take their team from the path (#2170)', () =
       expect(await byScope(second, theirs.failed)).toBeUndefined();
       expect((await byScope(tenant, mine.failed))?.status).toBe('failed');
 
+      await uninstall(second);
       const resumed = await send('POST', `/api/teams/${second}/apps/${theirs.stuck}/resume`, { cookieTeam: tenant });
       expect(resumed.status).toBe(200);
       expect(await resumed.json()).toMatchObject({ app_scope_id: theirs.stuck, status: 'active' });
@@ -335,7 +345,9 @@ describe('the Apps lifecycle writes take their team from the path (#2170)', () =
       const row = (await appsOf(tenant)).find((a) => a.app_scope_id === mine.active)!;
       const installed = await send('POST', `/api/teams/${tenant}/apps`, { sub: subs.member, body: INSTALL });
       expect(installed.status, await installed.clone().text()).toBe(201);
+      await uninstall(tenant);
       expect((await send('POST', `/api/teams/${tenant}/apps/${mine.failed}/retry`, { sub: subs.member })).status).toBe(201);
+      await uninstall(tenant);
       expect((await send('POST', `/api/teams/${tenant}/apps/${mine.stuck}/resume`, { sub: subs.member })).status).toBe(200);
       expect((await send('DELETE', `/api/teams/${tenant}/apps/${row.id}`, { sub: subs.member })).status).toBe(200);
     });
