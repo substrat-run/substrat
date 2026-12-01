@@ -2,8 +2,8 @@
  * Put `widget/widget.js` beside the built SPA, so the deployed desk serves it as a
  * static asset from the edge.
  *
- * The dev server hands it out from `src/server.ts` with a cache header; a hosted desk
- * has no reason to invoke a worker for a file that never changes between deploys. It
+ * A desk, hosted or under `substrat serve`, has no reason to invoke a worker for a file
+ * that never changes between deploys. It
  * is NOT part of the SPA's import graph — it is somebody else's page's script — so
  * Vite would never see it, which is why this is a copy rather than an import.
  *

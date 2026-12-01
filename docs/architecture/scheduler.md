@@ -380,7 +380,8 @@ alarms. Start with the latter — retry is the higher-frequency, more latency-se
    `@substrat-run/kernel`, with the injected sweeper registry, bounded concurrency, error
    isolation, and tests (fakes + real SQLite end to end).
 2. **Wire the call site** in the scrive vertical's runtime (§3.0). Both triggers now exist:
-   `startPlatformSweeper(host, …)` in a node server (live in `demos/meridian/src/server.ts`),
+   `startPlatformSweeper(host, …)` in a node server (Meridian's node dev server ran one until it
+   moved onto its generated entry, #3378; `test/scrive-loop.test.ts` drives the pass),
    and `definePlatformSweeperDO` on Cloudflare (the alarm above). What remains is a DEPLOYED
    scrive vertical wiring one up: the node demo registers the connector behind env flags, and a
    Cloudflare deployment additionally needs the connection directory in reach — a CP-less
@@ -414,8 +415,8 @@ alarms. Start with the latter — retry is the higher-frequency, more latency-se
 5. ~~**Add webhook push (#96)**~~ **Done** — `handleScriveCallback` (connector) verifies a
    per-dispatch capability token (Scrive signs nothing, so the minted token in the URL is the
    whole authentication) and calls the same `reconcileScriveDispatch`; the mount is
-   `SCRIVE_CALLBACK_ROUTE` + a `callbackUrl` config (live in `demos/meridian/src/server.ts`,
-   with `ScriveMock` delivering real POSTs offline — and on the shared control plane for
+   `SCRIVE_CALLBACK_ROUTE` + a `callbackUrl` config (Meridian's node dev server mounted it, with
+   `ScriveMock` delivering real POSTs offline, until #3378 — and on the shared control plane for
    hosted verticals, #574 phase 2). Poll stays as the floor.
 
 Step 1 is landed. Step 2 is the only thing between here and an autonomous connector, and it waits

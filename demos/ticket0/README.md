@@ -17,16 +17,29 @@ pnpm --filter @substrat-run/demo-ticket0 dev     # issuer :8879 · api :8874 · 
 |---|---|
 | [:5281](http://localhost:5281) | the desk — inbox, settings, portal (React) |
 | [:5279](http://localhost:5279) | a stand-in customer site with the widget on it — **Substrat's desk**, real docs, real answers |
-| :8874 | the API, and the public widget surface |
+| :8874 | the API and the public widget surface: the generated entry, in workerd (`substrat serve`) |
 | :8879 | the dev OIDC issuer — sign in by picking a name |
+
+The API is the entry a hosted desk runs (`src/worker.generated.ts`), not a node server of
+its own: `substrat serve` provisions one desk, seats the sample world in `src/world.ts`, and
+points its sign-in at the dev issuer. Its data persists in `.data/serve/`; delete that to
+start again.
 
 Sign in as **Markus** (desk admin — sees cost) or **Anna** (agent — cannot). The
 difference is visible on the same screen, and it is a permission rather than a flag.
 
-Kestrel has no stand-in site of its own. It is the **supervised** desk — its assistant
-drafts and never posts — so a marketing page to watch an assistant decline to answer
-was scenery for a negative. That behaviour is asserted in the tests and visible in the
-inbox as a draft awaiting a human (sign in as Dana or Omar).
+The inbox starts empty. A conversation arrives the way it does on a hosted desk: open
+[:5279](http://localhost:5279) and ask the widget something. The sample world is built as
+the desk's admin, through operations a person may call, so it configures the desk and its
+knowledge base and leaves the inbox to the people writing in. Priya and Nils get in by an
+invite (Settings → Team), as anyone does. The desk's owner seat is open until somebody claims
+it, as on a new install, so the first unseated person to sign in takes it: sign in as Markus
+or Anna first.
+
+A local run is one desk. Kestrel, the **supervised** desk whose assistant drafts and never
+posts, is the node suites': the scenario seats both desks (`src/seed.ts`) to prove neither
+reaches the other, and asserts Kestrel's drafts. Locally, Dana and Omar are strangers to the
+one desk.
 
 ## Embedding the widget
 
@@ -121,14 +134,13 @@ every 10s with no socket and every 60s with one; it used to load once. The porta
 conversations still loads once. A feed rooted at the contact would also reach their internal
 notes, and say when each was written.
 
-On the dev server all three live routes answer 501, since the node host has no live reads, and
-every screen polls as before.
+On a node host all three live routes answer 501, since it has no live reads, and every screen
+polls as before. `pnpm dev` runs the generated entry in workerd (`substrat serve`), which has them.
 
-The script is served by the dev server from `src/server.ts` with
-`access-control-allow-origin: *` — the script is public, the API behind it is not. A
-deployed desk serves it from the edge instead: `scripts/copy-widget.mjs` copies it beside
-the built SPA, deliberately outside Vite's import graph, because it is not part of this
-app — it is part of somebody else's.
+The script is public; the API behind it is not. A desk serves it as a static asset, hosted
+and under `substrat serve` alike: `scripts/copy-widget.mjs` copies it beside the built SPA,
+deliberately outside Vite's import graph, because it is not part of this app — it is part of
+somebody else's.
 
 ## The widget on the real docs site
 
@@ -217,18 +229,19 @@ card, or open Settings → Assistant and read the list.
 
 ## The knowledge base is the real Substrat docs
 
-On first boot the desk ingests `https://substrat.net/llms-full.txt` and turns it into
+The desk's source is `https://substrat.net/llms-full.txt`, which a read turns into
 **538 citable sections**, each anchored at the heading that answers — so a citation
 lands on the paragraph rather than a page to hunt through. Re-ingesting unchanged
-content writes nothing; the content hash sees to that. `TICKET0_SKIP_INGEST=1` skips it.
+content writes nothing; the content hash sees to that. A local run starts with three of
+those sections recorded by the sample world; **Re-read** in Settings reads the rest.
 
 Keeping that copy current is a **refresh hook** (below): the docs deploy calls one URL
 and the desk re-reads itself, because the published `llms-full.txt` moving and the
 desk's copy of it moving were two different events, and only the first had anything
 driving it.
 
-Kestrel's documentation URL is deliberately fake, so one source succeeds and one fails
-on every fresh boot. A desk whose knowledge base can only be seen working is a desk
+Kestrel's documentation URL is deliberately fake, so in the node suites one source
+succeeds and one fails. A desk whose knowledge base can only be seen working is a desk
 whose failure state nobody has looked at.
 
 ## The email relay
@@ -249,10 +262,9 @@ outage must not roll back an agent's work, so it leaves a public message with no
 crash between the two can send twice; closing that window needs a reservation column and
 is left for its own change.
 
-The trigger differs by host for the reason everything else in `harness/entry-routes.ts` vs
-`src/server.ts` does: node keeps a process up, so the dev server runs a timer; a Workers
-isolate does not, so the worker hangs the sweep off `executionCtx.waitUntil` on the reply
-request that created the work. Neither is load-bearing — a missed sweep loses nothing.
+The worker hangs the sweep off `executionCtx.waitUntil` on the reply request that created the
+work, since a Workers isolate keeps no process up to run a timer. It is not load-bearing — a
+missed sweep loses nothing.
 
 What gets recorded is the **`Message-ID` that went out on the wire**, not the provider's
 own handle for the row — at Resend those are two different values, and threading on the
@@ -263,9 +275,8 @@ twice is the worse of the two.
 
 Sending needs a provider. `RESEND_API_KEY` in the dashboard's Env tab selects Resend;
 absent, the relay refuses each send **loudly** rather than stamping a delivery nobody
-made, because a desk that looks answered and is not is the worse failure. Locally the
-loop is off unless `TICKET0_RELAY=1`, so a demo with no key does not fill the terminal
-with refusals.
+made, because a desk that looks answered and is not is the worse failure. A local run has
+no key, so a reply on an email conversation is refused in the log and stays undelivered.
 
 Receiving mail is the other half (#934): a Resend inbound webhook pointed at
 `POST /api/email/inbound` on the desk's hostname. It needs `RESEND_WEBHOOK_SECRET` beside
@@ -302,8 +313,9 @@ By default there is **no model**: the assistant retrieves the best-matching sect
 quotes it, labelled `offline/extractive` so a turn record can never be mistaken for a
 generated answer. The demo runs with no credentials at all.
 
-Give the platform a credential for the chosen provider and it generates instead — copy
-`.env.example` to `.env` (the dev server is the platform here):
+Give the platform a credential for the chosen provider and it generates instead. Locally
+that is a `.dev.vars` beside the config `substrat serve` hands wrangler —
+`mkdir -p .data/serve && cp .env.example .data/serve/.dev.vars`, then fill it in:
 
 ```sh
 # TICKET0_MODEL=cloudflare:@cf/meta/llama-3.1-8b-instruct-fp8   (the default)
@@ -398,17 +410,18 @@ substrat promote ticket0 --channel prod --version <id> --ack-permissions --ack-m
 substrat hostnames bind ticket0 --surface app
 ```
 
-Three things differ from `pnpm dev`, and all three live in `harness/entry-routes.ts`:
+`pnpm dev` runs the same entry, in workerd under `substrat serve`. What differs is around it:
 
-| | dev server | hosted |
+| | `pnpm dev` | hosted |
 |---|---|---|
-| which desk | the embedding origin, across two seeded desks on one node | the hostname the router resolved — one desk per install |
+| which desk | the one desk `substrat serve` provisioned, with no router in front | the hostname the router resolved — one desk per install |
 | the login | `packages/dev-issuer` | whatever OIDC issuer the tenant bound (`substrat:auth`); the desk runs no credential store |
-| the assistant's turn | floated; node keeps the process alive | `executionCtx.waitUntil`, or the isolate cancels it mid-answer |
+| settings and model credentials | none but the sign-in; provider credentials from `.data/serve/.dev.vars` | the dashboard's Env tab, and the platform's own |
+| the platform's mail (invites, sign-up confirmations) | written to `.data/outbox` as `.eml` files | sent by the platform |
 
-Everything else is shared code: the `/api` table comes from `spec/model.ts` through
-`src/routes.ts`, and the public `/widget/*` surface is the same
-`harness/widget-surface.ts` both hosts mount — its routes sit on
+Everything else is the same code: the `/api` table comes from `spec/model.ts` through
+`src/routes.ts`, and the public `/widget/*` surface is
+`harness/widget-surface.ts`, mounted by `harness/entry-routes.ts` — its routes sit on
 `vertical-host`'s `mountPublicSurface`, which owns the unauthenticated mount and the
 CORS gate for every vertical that needs one (#936).
 

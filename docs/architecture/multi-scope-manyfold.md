@@ -91,8 +91,8 @@ and it comes up with Manyfold's schema.
 - **Registry:** on each `/internal/provision`, record the site in the per-tenant AUTH/Identity
   DO (`scope_id`, `slug`, `name`, `created_at`). One writer, survives scope-DO wipes.
 - **`GET /api/sites`** in [`entry-routes.ts`](../../demos/manyfold/src/entry-routes.ts): read the registry,
-  replacing the static `world.sites` the dev server returns
-  ([`server.ts:67`](../../demos/manyfold/src/server.ts)).
+  replacing the static `world.sites` the node dev server returned (`server.ts`, since removed:
+  Manyfold runs its generated entry locally, #3378).
 - **Site switcher** in Manyfold's UI (already the intended shape in `demos/manyfold/spec/ui-brief.md`), picking
   the active scope via the existing `x-scope` header (the door's `sites` option, [`door.ts`](../../demos/manyfold/src/door.ts)).
 - **Relay calls from a selected scope (#2803).** The router dispatches the hostname's scope, so

@@ -2085,8 +2085,7 @@ function Assistant({ go }: { go: (v: View) => void }) {
               </>
             ) : null}
             Pick a model the platform runs — <span className="mono">TICKET0_MODEL</span> in this
-            install's environment (the dashboard's Env tab for a hosted desk,{' '}
-            <span className="mono">demos/ticket0/.env</span> for the dev server).
+            install's environment (the dashboard's Env tab).
           </div>
         )}
       </div>

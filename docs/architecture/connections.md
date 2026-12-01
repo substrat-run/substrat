@@ -1140,9 +1140,10 @@ under `/api/*`, which is the tenant-facing surface.
 > egress** without a verified token), then the SAME `reconcileScriveDispatch` the sweep
 > runs. No body is ever read, so replay protection needs no seen-set — a replayed callback
 > can assert nothing; it only triggers an idempotent re-read of `documents/{id}/get`. The
-> deployment mounts `SCRIVE_CALLBACK_ROUTE` and sets a public base
-> (`demos/meridian/src/server.ts`, `SCRIVE_CALLBACK_BASE`; mock mode delivers callbacks
-> against the server itself, so the loop runs offline). Poll remains the floor.
+> deployment mounts `SCRIVE_CALLBACK_ROUTE` and sets a public base (Meridian's node dev
+> server did, with `SCRIVE_CALLBACK_BASE`, until it moved onto its generated entry in #3378;
+> its mock mode delivered callbacks against the server itself, so the loop ran offline). Poll
+> remains the floor.
 
 ---
 

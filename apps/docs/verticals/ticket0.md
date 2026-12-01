@@ -90,6 +90,11 @@ pnpm --filter @substrat-run/demo-ticket0 dev
 # site    http://localhost:5279   (a stand-in customer page with the widget on it)
 ```
 
+The API is ticket0's generated worker entry, run in workerd by
+[`substrat serve`](/reference/cli#serve): one desk, Substrat's, configured by its admin, with
+an empty inbox that the widget on the stand-in page fills. Kestrel and the seeded inbox are
+the scenario test's.
+
 Embedding is the one tag the README documents — `<script src="https://desk.example/widget.js"
 data-user="…" data-signature="…">` — and this site carries it on every page, aimed at the
 hosted desk (`TICKET0_API=http://localhost:8874 pnpm --filter @substrat-run/docs dev` aims a

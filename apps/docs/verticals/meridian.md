@@ -214,9 +214,17 @@ flowchart TB
 pnpm --filter @substrat-run/demo-meridian dev
 ```
 
-Starts the API on `:8875` and the app on `:5275`. Open it, resize the window to watch the
-shell move between bottom-tabs and sidebar, and switch personas (Elin → Mats → Hedda) to
-watch the sections adapt.
+Starts the dev issuer on `:8879`, the API on `:8875` and the app on `:5275`. The API is
+Meridian's generated worker entry, run in workerd by [`substrat serve`](/reference/cli#serve),
+with the Swedish office seated in it. Open it, resize the window to watch the shell move
+between bottom-tabs and sidebar, and switch personas (Elin → Mats → Hedda) to watch the
+sections adapt.
+
+A local run is one scope, so it holds Sweden only: Spain beside it and the second company the
+cross-tenant beat turns away are the scenario test's, and so is Karin's contract going out
+for signature, which needs a Scrive connection. Pablo and Mallory are strangers to it, and the
+scope's owner seat is open until somebody claims it, as on a new install: the first stranger
+to sign in takes it.
 
 The executable spec is the scenario test — fourteen cases replayed headlessly on the
 pure-SQLite adapter:

@@ -74,8 +74,9 @@ export { runScriveCall, scriveCallConfig, type ScriveCallAnswer, type ScriveCall
  * Both triggers for the return path exist now (#96):
  *
  * - **Poll, the floor:** `sweepScriveReconciliations` runs on the platform
- *   sweeper — `startPlatformSweeper` in a node deployment (live in
- *   `demos/meridian/src/server.ts`), `definePlatformSweeperDO`'s alarm on
+ *   sweeper — `startPlatformSweeper` in a node deployment (its one pass,
+ *   `runPlatformSweep`, driven in `demos/meridian/test/scrive-loop.test.ts`),
+ *   `definePlatformSweeperDO`'s alarm on
  *   Cloudflare — and is the source of truth that survives lost callbacks.
  * - **Push, the latency layer:** `handleScriveCallback` verifies a capability
  *   URL (Scrive callbacks carry no signature, so the URL's minted token is the

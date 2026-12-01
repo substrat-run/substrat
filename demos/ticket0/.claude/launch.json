@@ -33,6 +33,16 @@
       "autoPort": false
     },
     {
+      "name": "site",
+      "runtimeExecutable": "pnpm",
+      "runtimeArgs": [
+        "run",
+        "site"
+      ],
+      "port": 5279,
+      "autoPort": false
+    },
+    {
       "name": "tests",
       "runtimeExecutable": "pnpm",
       "runtimeArgs": [

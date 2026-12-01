@@ -102,8 +102,8 @@ web app in the Browser pane, and — with `autoVerify` on — screenshots and ch
 after each edit it makes.
 
 This is worth more here than in most projects. A demo's scenario test composes the host
-directly and **never boots `src/server.ts`**, so a green suite says nothing at all about the
-HTTP layer. The Browser pane is the reliable way to drive the part the tests skip.
+directly and **never boots the HTTP layer** (`substrat serve`'s entry, or a `src/server.ts`), so
+a green suite says nothing at all about it. The Browser pane is the reliable way to drive the part the tests skip.
 
 Each process gets its **own** entry rather than the single `concurrently` line a demo's
 `dev` script runs, which is the point: Claude can attach the Browser to the web port while
@@ -143,7 +143,8 @@ The topology is declared once in the `substrat.devServers` block of each project
 `package.json`, and the launch file is generated from it by `pnpm lint:launch` (CI runs
 `--check` and fails on drift). A declaration names the env var that moves a port and the
 file that binds it; the **number is read out of that file**, so moving a port means editing
-`src/server.ts` or `app/vite.config.ts` and re-running the emitter — never editing the JSON.
+the `server` script in `package.json`, a `src/server.ts` or `app/vite.config.ts` and re-running
+the emitter — never editing the JSON.
 
 The same block carries `requires` — the keys a process cannot start **without** locally,
 checked by `tools/env-preflight.mjs` before the server boots. It is deliberately *not*
@@ -236,11 +237,12 @@ way to change the local world:
 
 ## Adding another application
 
-A "new application" is a new **vertical**. Seven of the eight demo verticals
-(`demos/{handlebar,manyfold,meridian,notes,shop,ticket0,tock}`) ship their own node dev server
-(`src/server.ts`), each composing its engines + module into a host. Todo ships none: its `dev`
-script runs its generated worker entry in workerd with
-[`substrat serve`](/reference/cli#serve), the same entry it deploys.
+A "new application" is a new **vertical**. Four of the eight demo verticals
+(`demos/{manyfold,meridian,ticket0,todo}`) ship no node dev server: their `dev` script runs
+their generated worker entry in workerd with [`substrat serve`](/reference/cli#serve), the same
+entry they deploy, holding one scope and the sample world `src/world.ts` names. The other four
+(`demos/{handlebar,notes,shop,tock}`) have no worker entry and ship their own node dev server
+(`src/server.ts`), each composing its engines + module into a host.
 (A ninth directory, `demos/auth-server`, is a shared OIDC provider, not a business vertical.)
 Run one with `pnpm --filter @substrat-run/demo-<name> dev`. To scaffold one, follow
 [Getting started](/guide/getting-started) with the engines you need, and

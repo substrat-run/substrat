@@ -498,8 +498,8 @@ describe('Meridian (HR) demo scenario (spec §9)', () => {
     });
     expect(stale.status).toBe('requested');
 
-    // No one touches it. The platform sweep — the same driver server.ts runs on a
-    // timer — invokes the ENGINE's `absence/expire-stale` (its manifest declares
+    // No one touches it. The platform sweep — the driver a node deployment runs on a
+    // timer (`startPlatformSweeper`) — invokes the ENGINE's `absence/expire-stale` (its manifest declares
     // the schedule since the §5 extraction) on every live scope, under a system
     // actor, and the leave is cancelled.
     const report = await runPlatformSweep(host, {
