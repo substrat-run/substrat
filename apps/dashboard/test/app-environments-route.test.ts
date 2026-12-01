@@ -1,0 +1,149 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
+import { platformActorId, principalId, scopeId, tenantId } from '@substrat-run/contracts';
+import { ulid } from '@substrat-run/kernel';
+import { MODULES, provisionDashboard } from '../src/index.js';
+
+/**
+ * The app page's environment switcher (D-83, #3648), driven through the WORKER as the dead-letter
+ * route test is. The team that owns the vertical sees its environments, production first, with a
+ * named one's scope; a team that installed somebody else's listed app sees production alone and
+ * the plane is never asked for the publisher's environments. And an environment's dead letters
+ * are read through its own scope, so the switcher reaches its broker.
+ */
+
+const shared = vi.hoisted(() => ({ host: null as unknown }));
+
+vi.mock('cloudflare:workers', () => ({ DurableObject: class {} }));
+vi.mock('@substrat-run/adapter-cloudflare', () => ({
+  defineScopeDO: () => class {},
+  defineScopeSweeperDO: () => class {},
+  SCOPE_SWEEPER_NAME: 'scope-sweeper',
+  ControlPlaneDO: class {},
+  CloudflareScopeHost: class {
+    constructor() {
+      const target = shared.host as object;
+      return new Proxy(target, {
+        get(t, key) {
+          if (key === 'registerModule' || key === 'registerExecutor') return () => undefined;
+          const v = Reflect.get(t, key) as unknown;
+          return typeof v === 'function' ? (v as (...a: unknown[]) => unknown).bind(t) : v;
+        },
+      });
+    }
+  },
+}));
+vi.mock('@substrat-run/oidc-rp', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@substrat-run/oidc-rp')>()),
+  mountOidcRoutes: () => undefined,
+  verifySession: async (_env: unknown, token: string | undefined) => (token ? { id: token } : null),
+}));
+
+// Through a variable: `tsconfig.json` excludes `src/worker.ts` (see findings-role-gate.test.ts).
+const workerModule = '../src/worker.js';
+const { default: app } = (await import(/* @vite-ignore */ workerModule)) as {
+  default: { request(path: string, init: RequestInit, env: unknown): Response | Promise<Response> };
+};
+
+const PROVIDER = 'authhero';
+const staff = platformActorId.parse(ulid());
+
+describe('the app environments route (#3648)', () => {
+  let dir: string;
+  let host: SqliteScopeHost;
+  const tenant = tenantId.parse(ulid());
+  const dashScope = scopeId.parse(ulid());
+  const ownScope = scopeId.parse(ulid());
+  const listedScope = scopeId.parse(ulid());
+  const stagingScope = scopeId.parse(ulid());
+  const owned = 'acme/shop';
+  /** Every request that reached the plane, as `METHOD path`. */
+  let asks: string[];
+  let env: Record<string, unknown>;
+
+  beforeAll(async () => {
+    dir = mkdtempSync(join(tmpdir(), 'substrat-environments-route-'));
+    host = new SqliteScopeHost({ dir });
+    shared.host = host;
+    for (const m of MODULES) host.registerModule(m);
+    const owner = principalId.parse(ulid());
+    const node = await provisionDashboard(host, { tenantId: tenant, scopeId: dashScope, owner, slug: 'envs', name: 'Envs' });
+    await host.admin.registerIdentityPool(staff, { provider: PROVIDER, topology: 'central', tenantId: null });
+    await host.admin.linkIdentity(staff, { provider: PROVIDER, externalId: 'sub-owner', principal: owner, tenantId: tenant, scopeId: dashScope });
+    const dash = await host.getScope(node.principal, node.tenantId, node.scopeId);
+    await dash.invoke('dashboard/provision-app', { appScopeId: ownScope, verticalSlug: owned, name: 'Shop' });
+    await dash.invoke('dashboard/provision-app', { appScopeId: listedScope, verticalSlug: 'publisher/crm', name: 'CRM' });
+    env = {
+      SCOPE: {},
+      CONTROL_PLANE: {},
+      SESSION_SECRET: 'test-session-secret',
+      CP_SERVICE_TOKEN: 'service-token',
+      CONTROL_PLANE_SVC: {
+        fetch: async (url: string | URL | Request, init?: RequestInit) => {
+          const u = new URL(String(url));
+          const path = u.pathname.replace(/^\/api/, '');
+          if (path === '/tenant-tokens') return Response.json({ token: 'tenant-token' });
+          asks.push(`${init?.method ?? 'GET'} ${path}`);
+          if (path === '/verticals') {
+            return Response.json({ entries: [{ slug: owned, name: 'Shop', source: 'pushed', ownerTenant: tenant }], nextCursor: null });
+          }
+          if (path === `/verticals/${encodeURIComponent(owned)}/environments`) {
+            return Response.json([
+              { tenantId: tenant, vertical: owned, name: 'prod', production: true, scopeIds: [ownScope], createdAt: null, createdBy: null, versionId: null, hostname: null, url: null },
+              {
+                tenantId: tenant, vertical: owned, name: 'staging', production: false, scopeIds: [stagingScope],
+                createdAt: '2026-11-30T09:00:00.000Z', createdBy: 'someone', effects: 'own-connections',
+                serving: { ref: 'env-script', versionId: 'v2', doClasses: [], migrationTag: 'm1' },
+                versionId: 'v2', hostname: 'shop--staging.example.test', url: 'https://shop--staging.example.test',
+              },
+            ]);
+          }
+          if (path === '/scopes') {
+            return Response.json({ entries: [{ id: stagingScope, tenantId: tenant, vertical: owned, kind: 'preview', status: 'active' }], nextCursor: null });
+          }
+          if (path.endsWith('/broker/dead-letters')) return Response.json({ entries: [], content: true });
+          return Response.json({ error: `unexpected ${path}` }, { status: 500 });
+        },
+      },
+    };
+  });
+  afterAll(async () => {
+    await host.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  beforeEach(() => {
+    asks = [];
+  });
+
+  const get = (path: string) => app.request(`/api/teams/${tenant}${path}`, { headers: { cookie: 'sb_session=sub-owner' } }, env);
+
+  it('the owner of the vertical sees production first, then each named environment with its scope', async () => {
+    const res = await get(`/apps/${ownScope}/environments`);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual([
+      { name: 'prod', production: true, scopeId: ownScope, versionId: null, hostname: null, url: null, effects: null, ownScript: false, createdAt: null },
+      {
+        name: 'staging', production: false, scopeId: stagingScope, versionId: 'v2', hostname: 'shop--staging.example.test',
+        url: 'https://shop--staging.example.test', effects: 'own-connections', ownScript: true, createdAt: '2026-11-30T09:00:00.000Z',
+      },
+    ]);
+  });
+
+  it('a team that installed a listed app sees its own install alone, and the publisher is never asked', async () => {
+    const res = await get(`/apps/${listedScope}/environments`);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual([
+      { name: 'prod', production: true, scopeId: listedScope, versionId: null, hostname: null, url: null, effects: null, ownScript: false, createdAt: null },
+    ]);
+    expect(asks.some((a) => a.includes('/environments'))).toBe(false);
+  });
+
+  it('a named environment’s dead letters are read through its own scope', async () => {
+    const res = await get(`/apps/${stagingScope}/broker-dead-letters`);
+    expect(res.status).toBe(200);
+    expect(asks).toContain(`GET /tenants/${tenant}/scopes/${stagingScope}/broker/dead-letters`);
+  });
+});

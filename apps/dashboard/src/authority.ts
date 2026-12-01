@@ -92,7 +92,7 @@ export interface ConnectionChoice {
 import type { MeteredUsageOut } from './routes.js';
 import { readPromotionReview, type ExportBreaks, type PromotionReview } from './promotion-review.js';
 import type { VerticalTraceSampling, VerticalTraceSamplingReading, MailInAddress, MailInAddressAct, MailInStanding, SubjectAccessBody, SubjectAccessReceipt } from '@substrat-run/contracts';
-import { FINDINGS_LIMIT_DEFAULT, LIST_PAGE_MAX, denialQuery, manifestDelegation, substratError, type BindAcknowledgement, type ExportBreak, type ManifestDelegation, type VerticalConnectorDeclaration } from '@substrat-run/contracts';
+import { FINDINGS_LIMIT_DEFAULT, LIST_PAGE_MAX, appEnvironmentView, type AppEnvironmentView, denialQuery, manifestDelegation, substratError, type BindAcknowledgement, type ExportBreak, type ManifestDelegation, type VerticalConnectorDeclaration } from '@substrat-run/contracts';
 import { z } from 'zod';
 import type { InstallReleaseNotice } from '@substrat-run/kernel';
 import {
@@ -2173,6 +2173,16 @@ export class TenantNarrowedControlPlane {
   /** The live previews of a vertical (fork + PR version + `--<tag>` URL each). */
   listPreviews(verticalSlug: string): Promise<PreviewRecord[]> {
     return this.call<PreviewRecord[]>(`/verticals/${encodeURIComponent(verticalSlug)}/previews`);
+  }
+
+  /**
+   * The app's environments in this tenant (D-83, #3648), production first, as the plane's
+   * `GET /verticals/:slug/environments` answers them. The plane answers it to the vertical's
+   * owner alone, as the preview routes; parsed, so a field that moved is a throw here rather
+   * than a wrong switcher.
+   */
+  async listEnvironments(verticalSlug: string): Promise<AppEnvironmentView[]> {
+    return z.array(appEnvironmentView).parse(await this.call<unknown>(`/verticals/${encodeURIComponent(verticalSlug)}/environments`));
   }
 
   /**
