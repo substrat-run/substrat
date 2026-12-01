@@ -141,7 +141,7 @@ describe('the on-wake provision reconcile, the scope’s half (K-69)', () => {
     expect(await runDurableObjectAlarm(object(s))).toBe(true);
     // Filtered: the other tests' scopes armed their own alarms, which may fire meanwhile.
     expect(kicks.filter((k) => k.body.scopeId === s)).toEqual([
-      { secret: 'wake-version-test-secret', body: { tenantId: t, scopeId: s, platformRequests: true, events: false, source: 'scope' } },
+      { secret: 'wake-version-test-secret', body: { tenantId: t, scopeId: s, platformRequests: true, events: false, source: 'scope', brokerEnvironments: true } },
     ]);
     await local.close();
   });

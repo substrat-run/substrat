@@ -16,24 +16,55 @@
  *
  * The fixture owns what differs: how a scope is told its mode (the hosted scope learns it on its
  * wake's answer), and how a delivery pass runs.
+ *
+ * #3639 (D-83) adds a broker per environment: the scope of a named environment given connections of
+ * its own hands off to that environment's broker and never production's, whose name is unchanged; a
+ * preview, and an environment nobody gave connections, hand off nothing; and a subject's erasure in
+ * the environment reaches the environment's broker. The suite tells each scope what the control plane
+ * would (`deliveryEnvironmentOf` over the scope's record and its connection reach). A hosted scope
+ * acts on what it is told; the pure host also decides from its own directory, and must agree.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import { isUndecodablePlatformRequest, platformActorId, principalId, scopeId, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
-import { ulid, type DeliveryComparison, type DeliveryMode, type DriveAnswer, type ScopeHost } from '@substrat-run/kernel';
+import {
+  dataSubjectId,
+  isUndecodablePlatformRequest,
+  platformActorId,
+  PRODUCTION_ENVIRONMENT,
+  principalId,
+  scopeId,
+  tenantId,
+  type ScopeId,
+  type TenantId,
+} from '@substrat-run/contracts';
+import {
+  deliveryEnvironmentOf,
+  isPrimaryScope,
+  previewScopeSlug,
+  ulid,
+  type DeliveryComparison,
+  type DeliveryMode,
+  type DriveAnswer,
+  type ScopeHost,
+} from '@substrat-run/kernel';
 
 /** The platform's answer to the live receiver's ask for one scope's drain. */
 export type DriveHandler = (ask: { tenantId: string; scopeId: string; intentId: string }) => Promise<DriveAnswer>;
 
 export interface BrokerShadowFixture {
   host: ScopeHost;
-  /** Tell a scope its tenant's mode, as its control plane's answer does. */
-  applyMode(tenant: TenantId, scope: ScopeId, mode: DeliveryMode): Promise<void>;
-  /** Run one delivery pass for the tenant's broker. */
-  deliverDue(tenant: TenantId): Promise<void>;
+  /**
+   * Tell a scope its tenant's mode, as its control plane's answer does, and (#3639) the named
+   * environment whose broker it hands off to; none is production's.
+   */
+  applyMode(tenant: TenantId, scope: ScopeId, mode: DeliveryMode, environment?: string): Promise<void>;
+  /** Run one delivery pass for the tenant's broker, of `environment` (#3639; production's when none). */
+  deliverDue(tenant: TenantId, environment?: string): Promise<void>;
   /** How the live receiver's ask of the platform is answered. */
   setDrive(handler: DriveHandler): void;
-  /** The message ids the tenant's recorder holds. */
-  recorded(tenant: TenantId): Promise<readonly string[]>;
+  /** The message ids the tenant's recorder holds, in the broker of `environment` (#3639; production's when none). */
+  recorded(tenant: TenantId, environment?: string): Promise<readonly string[]>;
+  /** #3639: each message the tenant's broker of `environment` stores (production's when none): its scope and body. */
+  stored(tenant: TenantId, environment?: string): Promise<readonly { scopeId: string; body: string }[]>;
   /** The tenant's comparison, with no grace: everything committed is compared. */
   comparison(tenant: TenantId): Promise<DeliveryComparison | null>;
   cleanup(): Promise<void>;
@@ -201,6 +232,111 @@ export function brokerShadowContractSuite(adapterName: string, makeFixture: () =
       expect(out!.intent.latencyMs.drain?.n).toBe(1);
       expect(out!.intent.latencyMs.broker?.n).toBe(2);
       expect(settled < waiting).toBe(true);
+    });
+
+    describe('a broker per environment (D-83, #3639)', () => {
+      const app = 'broker-vertical';
+
+      /** What the control plane tells a scope: the kernel's rule over its record and its connection reach. */
+      const tell = async (t: TenantId, s: ScopeId): Promise<string | null> => {
+        const rec = await host.admin.getScopeRecord(staff, t, s);
+        const reach = rec && !isPrimaryScope(rec) ? await host.admin.connectionReach(staff, t, s) : undefined;
+        const environment = deliveryEnvironmentOf(rec, reach);
+        const named = environment === null || environment === PRODUCTION_ENVIRONMENT ? undefined : environment;
+        await fixture.applyMode(t, s, environment === null ? 'off' : 'shadow', named);
+        return environment;
+      };
+
+      /**
+       * A tenant with an install, a named environment given connections of its own (`staging`), one
+       * nobody gave any (`sandbox`), and a plain preview (`qa`), each told what the platform tells it.
+       */
+      const world = async () => {
+        const { t, s: install } = await fresh();
+        const preview = async (tag: string): Promise<ScopeId> => {
+          const p = scopeId.parse(ulid());
+          await host.provisionScope(staff, {
+            tenantId: t,
+            scopeId: p,
+            vertical: app,
+            kind: 'preview',
+            slug: previewScopeSlug(app, tag),
+            forkedFrom: install,
+            forkedAt: new Date().toISOString(),
+          });
+          await host.admin.activateScope(staff, t, p);
+          return p;
+        };
+        const staging = await preview('staging');
+        const sandbox = await preview('sandbox');
+        const qa = await preview('qa');
+        await host.admin.defineEnvironment(staff, { tenantId: t, vertical: app, name: 'staging' });
+        await host.admin.defineEnvironment(staff, { tenantId: t, vertical: app, name: 'sandbox' });
+        await host.admin.setEnvironmentEffects(staff, { tenantId: t, vertical: app, name: 'staging' }, 'own-connections');
+        expect([await tell(t, install), await tell(t, staging), await tell(t, sandbox), await tell(t, qa)]).toEqual([
+          PRODUCTION_ENVIRONMENT,
+          'staging',
+          null,
+          null,
+        ]);
+        return { t, install, staging, sandbox, qa };
+      };
+      const emit = async (t: TenantId, s: ScopeId, secret: string, subject = ulid()) =>
+        (await host.getScope(alice, t, s)).invoke('test/emit-event', { subject, secret });
+      const deliverEverywhere = async (t: TenantId) => {
+        for (const env of [undefined, 'staging', 'sandbox', 'qa']) await fixture.deliverDue(t, env);
+      };
+
+      it("hands a named environment's messages to its own broker, never production's, whose name and messages are unchanged", async () => {
+        const w = await world();
+        for (const [s, secret] of [[w.install, 'from-prod'], [w.staging, 'from-staging'], [w.sandbox, 'from-sandbox'], [w.qa, 'from-qa']] as const) {
+          await emit(w.t, s, secret);
+        }
+        await deliverEverywhere(w.t);
+
+        const scopesIn = async (env?: string) => (await fixture.stored(w.t, env)).map((m) => m.scopeId);
+        // Production's broker holds the install's message alone, and records it, as before.
+        expect(await scopesIn()).toEqual([w.install]);
+        expect(await fixture.recorded(w.t)).toHaveLength(1);
+        // The environment's broker holds its own, and nothing of production's.
+        expect(await scopesIn('staging')).toEqual([w.staging]);
+        expect(await fixture.recorded(w.t, 'staging')).toHaveLength(1);
+        expect((await fixture.stored(w.t, 'staging')).map((m) => m.body).join()).toContain('from-staging');
+        // An environment nobody gave connections, and a plain preview, hand off nothing anywhere.
+        for (const env of [undefined, 'staging', 'sandbox', 'qa']) {
+          const held = (await fixture.stored(w.t, env)).map((m) => m.scopeId);
+          expect(held).not.toContain(w.sandbox);
+          expect(held).not.toContain(w.qa);
+        }
+      });
+
+      it("reaches the environment's broker with a subject's erasure in the environment", async () => {
+        const w = await world();
+        const subject = ulid();
+        await emit(w.t, w.staging, 'erased-staging', subject);
+        await emit(w.t, w.staging, 'kept-staging');
+        await fixture.deliverDue(w.t, 'staging');
+        const bodies = async () => (await fixture.stored(w.t, 'staging')).map((m) => m.body).join('\n');
+        expect(await bodies()).toContain('erased-staging');
+
+        await host.admin.shredSubject(staff, w.t, w.staging, dataSubjectId.parse(subject));
+
+        expect(await bodies()).not.toContain('erased-staging');
+        expect(await bodies()).toContain('kept-staging');
+      });
+
+      it('hands off nothing once the environment is taken back to no effects, and keeps what its broker took', async () => {
+        const w = await world();
+        await emit(w.t, w.staging, 'before');
+        await host.admin.setEnvironmentEffects(staff, { tenantId: w.t, vertical: app, name: 'staging' }, 'none');
+        expect(await tell(w.t, w.staging)).toBeNull();
+        await emit(w.t, w.staging, 'after');
+        await deliverEverywhere(w.t);
+        const held = (await fixture.stored(w.t, 'staging')).map((m) => m.body).join();
+        expect(held).toContain('before');
+        expect(held).not.toContain('after');
+        expect((await fixture.stored(w.t)).map((m) => m.scopeId)).not.toContain(w.staging);
+      });
     });
   });
 }

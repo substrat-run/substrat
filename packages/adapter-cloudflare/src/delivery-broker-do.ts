@@ -1,6 +1,7 @@
 /**
- * K-74 on the Durable Object: the delivery broker, one object per (tenant, app), named
- * `brokerName(tenantId, app)` in the namespace the app's script binds as `SUBSTRAT_DELIVERY_BROKER`.
+ * K-74 on the Durable Object: the delivery broker, one object per (tenant, app, environment), named
+ * `brokerName(tenantId, app, environment)` in the namespace the app's script binds as
+ * `SUBSTRAT_DELIVERY_BROKER`. Production's is `<tenant>/<app>`, as before environments (D-83, #3639).
  * It sits in the app's own script, so a scope's handoff is a direct call.
  *
  * It keeps what it accepts in its own SQLite, through the kernel's `BrokerStore` — the same store
@@ -174,6 +175,8 @@ export function defineDeliveryBrokerDO<Env = unknown>(options: DeliveryBrokerOpt
     private readonly witness: WitnessReader | null;
     private readonly lake: BrokerLakeSink | null;
     private readonly app: string;
+    /** #3639: the named environment this broker belongs to, or undefined for production's. */
+    private readonly environment: string | undefined;
     /** #3474: epoch ms before which no ship is tried again, after one that failed. In memory: a reset retries at once. */
     private shipBlockedUntil = 0;
 
@@ -213,7 +216,10 @@ export function defineDeliveryBrokerDO<Env = unknown>(options: DeliveryBrokerOpt
       // #3474: points and state reports, only when the script binds the dataset.
       const dataset = brokerTelemetryDataset(env);
       this.telemetry = dataset ? new BrokerTelemetry(this.store, analyticsBrokerSink(dataset), brokerIdsOf(ctx.id.name)) : null;
-      this.app = brokerIdsOf(ctx.id.name).app;
+      const named = brokerIdsOf(ctx.id.name);
+      this.app = named.app;
+      // #3639: a named environment's broker says so in what it ships; production's ships as before.
+      this.environment = named.environment;
       if (options.lake) {
         this.lake = options.lake(env);
       } else {
@@ -233,7 +239,7 @@ export function defineDeliveryBrokerDO<Env = unknown>(options: DeliveryBrokerOpt
       const due = this.store.nextCountShipAt();
       if (due === null || due > at || this.shipBlockedUntil > at) return;
       try {
-        await this.store.shipCounts(this.lake, this.app, at);
+        await this.store.shipCounts(this.lake, this.app, at, this.environment);
       } catch (err) {
         this.shipBlockedUntil = at + BROKER_COUNT_SHIP_MS;
         console.error('substrat: broker counts could not be shipped; the next ship retries them', err);

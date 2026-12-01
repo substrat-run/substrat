@@ -78,6 +78,8 @@ export interface BrokerPoint {
   outcome: BrokerOutcome;
   tenantId: string;
   app: string;
+  /** The environment the broker belongs to (#3639): absent for production's, as every point before it. */
+  environment?: string;
   scopeId: string | null;
   /** The receiver (the subscription's name) a delivery step is about, or a pause is of. */
   receiver: string | null;
@@ -103,6 +105,8 @@ export interface BrokerPoint {
 export interface BrokerStateReport extends BrokerStats {
   tenantId: string;
   app: string;
+  /** The environment the broker belongs to (#3639): absent for production's. */
+  environment?: string;
   /** Age of the oldest waiting message at the report, or 0 with none. */
   oldestAgeMs: number;
 }
@@ -134,6 +138,9 @@ export const BROKER_DATA_POINT_LAYOUT = {
     { ordinal: 'blob6', name: 'substrat.broker.channel', unit: null, absent: '' },
     { ordinal: 'blob7', name: 'trace.id', unit: null, absent: '' },
     { ordinal: 'blob8', name: 'substrat.message.id', unit: null, absent: '' },
+    // #3639 (D-83): a named environment's broker, and its scopes' handoffs. Empty is production's,
+    // which is also what every point written before this field reads as.
+    { ordinal: 'blob9', name: 'substrat.environment', unit: null, absent: '' },
   ],
   doubles: [
     { ordinal: 'double1', name: 'substrat.broker.messages', unit: '{message}', absent: 0 },
@@ -165,6 +172,7 @@ export function brokerDataPoint(record: BrokerPoint | BrokerStateReport): {
     ? {
         'substrat.tenant.id': record.tenantId,
         'substrat.vertical': record.app,
+        'substrat.environment': record.environment ?? null,
         'substrat.broker.step': 'state',
         'substrat.broker.outcome': 'changed',
         'substrat.broker.queue.depth': record.depth,
@@ -175,6 +183,7 @@ export function brokerDataPoint(record: BrokerPoint | BrokerStateReport): {
     : {
         'substrat.tenant.id': record.tenantId,
         'substrat.vertical': record.app,
+        'substrat.environment': record.environment ?? null,
         'substrat.broker.step': record.step,
         'substrat.broker.outcome': record.outcome,
         'substrat.scope.id': record.scopeId,
@@ -203,7 +212,7 @@ export function traceIdOf(traceparent: string | undefined): string | null {
   return id && /^[0-9a-f]{32}$/.test(id) ? id : null;
 }
 
-const EMPTY: Omit<BrokerPoint, 'step' | 'outcome' | 'tenantId' | 'app'> = {
+const EMPTY: Omit<BrokerPoint, 'step' | 'outcome' | 'tenantId' | 'app' | 'environment'> = {
   scopeId: null,
   receiver: null,
   channel: null,
@@ -239,7 +248,7 @@ export function handoffOutcome(sent: readonly BrokerMessage[], answer: HandOffAn
  */
 export function reportHandoff(
   sink: BrokerTelemetrySink,
-  ids: { tenantId: string; app: string; scopeId: string },
+  ids: { tenantId: string; app: string; environment?: string; scopeId: string },
   round: {
     sent: readonly BrokerMessage[];
     outcome: Extract<BrokerOutcome, 'acked' | 'partial' | 'failed'>;
@@ -279,7 +288,7 @@ export class BrokerTelemetry {
   constructor(
     private readonly store: BrokerStore,
     private readonly sink: BrokerTelemetrySink,
-    private readonly ids: { tenantId: string; app: string },
+    private readonly ids: { tenantId: string; app: string; environment?: string },
   ) {}
 
   /** Before `accept`: which of the messages the store holds already, or null when the read failed (unknown). */

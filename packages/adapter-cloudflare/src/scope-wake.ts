@@ -1,4 +1,4 @@
-import type { ScopeId, TenantId } from '@substrat-run/contracts';
+import { environmentName, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import { PLATFORM_SECRET_HEADER } from '@substrat-run/contracts/wire-headers';
 
 /**
@@ -75,6 +75,11 @@ export interface WakeAnswer {
    * plane from before it): unchanged.
    */
   broker?: 'off' | 'shadow' | 'live';
+  /**
+   * #3639 (D-83): the named environment whose broker the scope hands off to, answered only to a
+   * kick saying it can name one (`brokerEnvironments`). Absent: production's.
+   */
+  brokerEnvironment?: string;
 }
 
 /** The body a scope's kick carries — the router kick's, with `events` and its source. */
@@ -84,6 +89,12 @@ export interface WakeKick {
   platformRequests: boolean;
   events: boolean;
   source: 'scope';
+  /**
+   * #3639: this scope hands off to the broker of the environment its answer names. A control plane
+   * tells a named environment's scope a mode only on a kick that says so: a scope from before would
+   * hand off to production's broker.
+   */
+  brokerEnvironments: true;
 }
 
 /** What a scope keeps between its wakes, in its own storage (`SCOPE_WAKE_KEY`). */
@@ -189,6 +200,7 @@ export async function runWake(
     platformRequests: asks.intents,
     events: asks.events,
     source: 'scope',
+    brokerEnvironments: true,
   }).catch(() => null);
   const owner = (p: WakePhase): WakeOwner | 'lost' =>
     answer === null ? 'lost' : ((p === 'intents' ? answer.platformRequests : answer.events) ?? 'pass');
@@ -271,11 +283,24 @@ export async function kickControlPlane(
     await res.body?.cancel();
     return null;
   }
-  const answer = (await res.json().catch(() => ({}))) as { wake?: { platformRequests?: unknown; events?: unknown; broker?: unknown } };
+  const answer = (await res.json().catch(() => ({}))) as {
+    wake?: { platformRequests?: unknown; events?: unknown; broker?: unknown; brokerEnvironment?: unknown };
+  };
   const ownerOf = (v: unknown): WakeOwner | undefined => (v === 'scope' || v === 'pass' ? v : undefined);
   const wake = answer.wake ?? {};
   const platformRequests = ownerOf(wake.platformRequests);
   const events = ownerOf(wake.events);
   const broker = wake.broker === 'off' || wake.broker === 'shadow' || wake.broker === 'live' ? wake.broker : undefined;
-  return { ...(platformRequests ? { platformRequests } : {}), ...(events ? { events } : {}), ...(broker ? { broker } : {}) };
+  // #3639: an environment's name, never production's; anything else is not a name, and a mode it
+  // came with is not taken either, so a malformed answer never sends to production's broker instead.
+  const named = wake.brokerEnvironment === undefined ? undefined : environmentName.safeParse(wake.brokerEnvironment);
+  if (named && !named.success) {
+    return { ...(platformRequests ? { platformRequests } : {}), ...(events ? { events } : {}) };
+  }
+  return {
+    ...(platformRequests ? { platformRequests } : {}),
+    ...(events ? { events } : {}),
+    ...(broker ? { broker } : {}),
+    ...(named?.success ? { brokerEnvironment: named.data } : {}),
+  };
 }

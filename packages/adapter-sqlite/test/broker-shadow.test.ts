@@ -1,7 +1,8 @@
 /**
  * A5 (#3471) on the pure host: the shared shadow-and-switch suite over `InProcessDeliveryBroker`
  * wired as the platform wires the hosted one — the recorder, the live receiver for intents reading
- * the scope's own state — and a host that hands off by mode, as a hosted scope does.
+ * the scope's own state — and a host that hands off by mode, as a hosted scope does. One broker per
+ * `brokerName` (#3639): the host resolves a named environment's by the environment it decides.
  */
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -9,7 +10,7 @@ import { join } from 'node:path';
 import Database from 'better-sqlite3';
 import { scopeId, tenantId, type TenantId } from '@substrat-run/contracts';
 import { brokerShadowContractSuite, contractTestBareOps, type DriveHandler } from '@substrat-run/contract-tests';
-import { liveIntentReceiver } from '@substrat-run/kernel';
+import { brokerName, liveIntentReceiver, webCryptoSecretBox } from '@substrat-run/kernel';
 import { InProcessDeliveryBroker, SqliteScopeHost } from '../src/index.js';
 
 brokerShadowContractSuite('adapter-sqlite', async () => {
@@ -18,11 +19,13 @@ brokerShadowContractSuite('adapter-sqlite', async () => {
   const brokers = new Map<string, InProcessDeliveryBroker>();
   // eslint-disable-next-line prefer-const -- the brokers reach the host, and the host its brokers.
   let host: SqliteScopeHost;
-  const brokerOf = (tenant: string) => {
-    let b = brokers.get(tenant);
+  const fileOf = (tenant: string, environment?: string) => join(dir, `broker-${brokerName(tenant, 'broker-vertical', environment).replace(/[/@]/g, '_')}.sqlite`);
+  const brokerOf = (tenant: string, environment?: string) => {
+    const name = brokerName(tenant, 'broker-vertical', environment);
+    let b = brokers.get(name);
     if (!b) {
       b = new InProcessDeliveryBroker({
-        file: join(dir, `broker-${tenant}.sqlite`),
+        file: fileOf(tenant, environment),
         shadow: true,
         live: {
           receiver: liveIntentReceiver({
@@ -34,26 +37,44 @@ brokerShadowContractSuite('adapter-sqlite', async () => {
         },
         witness: (scope, before, limit) =>
           host.deliveryWitness(tenantId.parse(scope.tenantId), scopeId.parse(scope.scopeId), scope.start, before, limit),
-        ids: { tenantId: tenant, app: 'broker-vertical' },
+        ids: { tenantId: tenant, app: 'broker-vertical', ...(environment ? { environment } : {}) },
       });
-      brokers.set(tenant, b);
+      brokers.set(name, b);
     }
     return b;
   };
-  host = new SqliteScopeHost({ dir, deliveryBroker: ({ tenantId: t }) => brokerOf(t), deliveryHandoff: 'by-mode' });
+  host = new SqliteScopeHost({
+    dir,
+    deliveryBroker: ({ tenantId: t, environment }) => brokerOf(t, environment),
+    deliveryHandoff: 'by-mode',
+    // #3639: the environment's erasure case destroys a subject's key, which a host seals under its SecretBox.
+    secretBox: webCryptoSecretBox('k', new Uint8Array(32).fill(5)),
+  });
   for (const [name, handler] of Object.entries(contractTestBareOps)) host.defineOperation(name, handler);
   return {
     host,
     applyMode: (t, s, mode) => host.applyDeliveryMode(t, s, mode),
-    deliverDue: async (t: TenantId) => void (await brokerOf(t).deliverDue()),
+    deliverDue: async (t: TenantId, environment) => void (await brokerOf(t, environment).deliverDue()),
     setDrive: (handler) => void (drive = handler),
-    recorded: async (t) => {
-      brokerOf(t);
-      const db = new Database(join(dir, `broker-${t}.sqlite`), { readonly: true });
+    recorded: async (t, environment) => {
+      brokerOf(t, environment);
+      const db = new Database(fileOf(t, environment), { readonly: true });
       try {
         return (db.prepare('SELECT message_id FROM broker_shadow_records ORDER BY message_id').all() as { message_id: string }[]).map(
           (r) => r.message_id,
         );
+      } finally {
+        db.close();
+      }
+    },
+    stored: async (t, environment) => {
+      brokerOf(t, environment);
+      const db = new Database(fileOf(t, environment), { readonly: true });
+      try {
+        return (db.prepare('SELECT scope_id, body FROM broker_messages ORDER BY id').all() as { scope_id: string; body: string }[]).map((r) => ({
+          scopeId: r.scope_id,
+          body: r.body,
+        }));
       } finally {
         db.close();
       }

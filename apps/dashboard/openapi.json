@@ -19677,6 +19677,10 @@
                     "content": {
                       "type": "boolean"
                     },
+                    "environment": {
+                      "type": "string",
+                      "minLength": 1
+                    },
                     "available": {
                       "type": "boolean"
                     }

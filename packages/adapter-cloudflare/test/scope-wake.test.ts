@@ -86,7 +86,7 @@ describe('the wake decision (scope-wake.ts)', () => {
     const then = NOW + SCOPE_WAKE_EVENTS_DELAY_MS;
     // A control plane that predates the answer says nothing, which reads as the pass owning both.
     const state = await runWake(armed, then, () => ({ newestIntent: 'A', pendingIntents: true, undrainedEvents: true }), answering({}));
-    expect(kicks).toEqual([{ ...ids, platformRequests: true, events: true, source: 'scope' }]);
+    expect(kicks).toEqual([{ ...ids, platformRequests: true, events: true, source: 'scope', brokerEnvironments: true }]);
     expect(wakeDueAt(state)).toBeNull();
     expect(state!.eventsHeldUntil).toBe(then + SCOPE_WAKE_PASS_HOLD_MS);
     expect(wakeAfterCommit(state, ids, { newestIntent: 'A', undrainedEvents: true }, then + 1)).toBeNull();
@@ -176,7 +176,7 @@ describe('a real scope object wakes itself (WakeScopeDO)', () => {
 
     await fireWake(s, ['intents']);
     expect(kicks).toHaveLength(1);
-    expect(kicks[0]).toEqual({ secret: 'wake-test-secret', body: { tenantId: t, scopeId: s, platformRequests: true, events: false, source: 'scope' } });
+    expect(kicks[0]).toEqual({ secret: 'wake-test-secret', body: { tenantId: t, scopeId: s, platformRequests: true, events: false, source: 'scope', brokerEnvironments: true } });
     // The intent is still pending (nobody drained it): looked at again on the back-off.
     const after = await wakeOf(s);
     expect(after.wake!.retries).toEqual({ intents: 1 });
@@ -222,7 +222,7 @@ describe('a real scope object wakes itself (WakeScopeDO)', () => {
     await stub.invoke('test/emit-event', { subject: ulid() });
     await stub.invoke('platform/request', { kind: 'test.wake', payload: {} });
     await fireWake(s);
-    expect(kicks.map((k) => k.body)).toEqual([{ tenantId: t, scopeId: s, platformRequests: true, events: true, source: 'scope' }]);
+    expect(kicks.map((k) => k.body)).toEqual([{ tenantId: t, scopeId: s, platformRequests: true, events: true, source: 'scope', brokerEnvironments: true }]);
     const after = await wakeOf(s);
     expect(after.wake!.due).toEqual({});
     expect(after.wake!.eventsHeldUntil).toBeGreaterThan(Date.now());

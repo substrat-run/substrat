@@ -140,6 +140,8 @@ describe('BrokerTelemetry over a store (#3474)', () => {
       'blob6=substrat.broker.channel',
       'blob7=trace.id',
       'blob8=substrat.message.id',
+      // #3639: a named environment's broker; empty is production's.
+      'blob9=substrat.environment',
     ]);
     expect(BROKER_DATA_POINT_LAYOUT.doubles.map((f) => `${f.ordinal}=${f.name}`)).toEqual([
       'double1=substrat.broker.messages',

@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Database from 'better-sqlite3';
 import { afterAll, describe, expect, it } from 'vitest';
-import { platformActorId, principalId, scopeId, tenantId, type TenantId } from '@substrat-run/contracts';
+import { dataSubjectId, platformActorId, principalId, scopeId, tenantId, type TenantId } from '@substrat-run/contracts';
 import {
   brokerRelayContractSuite,
   contractTestBareOps,
@@ -23,7 +23,7 @@ import {
   type RelayBrokerHandle,
   type RelayTestNetwork,
 } from '@substrat-run/contract-tests';
-import { DeliveryFailure, relayScopeEnds, ulid, webCryptoSecretBox, type BrokerMessage, type DeliveryBroker } from '@substrat-run/kernel';
+import { brokerName, DeliveryFailure, previewScopeSlug, relayScopeEnds, ulid, webCryptoSecretBox, type BrokerMessage, type DeliveryBroker } from '@substrat-run/kernel';
 import { InProcessDeliveryBroker, SqliteScopeHost } from '../src/index.js';
 
 const bareHost = (options: ConstructorParameters<typeof SqliteScopeHost>[0]) => {
@@ -129,6 +129,67 @@ deliveryBrokerContractSuite('adapter-sqlite', async () => {
       rmSync(dir, { recursive: true, force: true });
     },
   };
+});
+
+describe("a named environment's broker after a restart (#3639): adapter-sqlite", () => {
+  it('erases from the broker the environment handed off to, after it was taken back to no effects and the host restarted', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'substrat-broker-env-'));
+    const brokers = new Map<string, InProcessDeliveryBroker>();
+    const fileOf = (name: string) => join(dir, `broker-${name.replace(/[/@]/g, '_')}.sqlite`);
+    const brokerFor = ({ tenantId: t, environment }: { tenantId: string; environment: string }) => {
+      const name = brokerName(t, 'broker-vertical', environment);
+      let b = brokers.get(name);
+      if (!b) brokers.set(name, (b = new InProcessDeliveryBroker({ file: fileOf(name) })));
+      return b;
+    };
+    const open = () => bareHost({ dir, deliveryBroker: brokerFor, secretBox: webCryptoSecretBox('k', new Uint8Array(32).fill(5)) });
+    const staff = platformActorId.parse(ulid());
+    const t = tenantId.parse(ulid());
+    const [install, staging] = [scopeId.parse(ulid()), scopeId.parse(ulid())];
+    const env = { tenantId: t, vertical: 'broker-vertical', name: 'staging' };
+    const bodies = (name: string) => {
+      const db = new Database(fileOf(name), { readonly: true });
+      try {
+        return (db.prepare('SELECT body FROM broker_messages').all() as { body: string }[]).map((r) => r.body).join('\n');
+      } finally {
+        db.close();
+      }
+    };
+    try {
+      const first = open();
+      await first.admin.createTenant(staff, { id: t, slug: 'env-restart', name: 'Env restart' });
+      await first.provisionScope(staff, { tenantId: t, scopeId: install, vertical: 'broker-vertical' });
+      await first.admin.activateScope(staff, t, install);
+      await first.provisionScope(staff, {
+        tenantId: t,
+        scopeId: staging,
+        vertical: 'broker-vertical',
+        kind: 'preview',
+        slug: previewScopeSlug('broker-vertical', 'staging'),
+        forkedFrom: install,
+        forkedAt: new Date().toISOString(),
+      });
+      await first.admin.activateScope(staff, t, staging);
+      await first.admin.defineEnvironment(staff, env);
+      await first.admin.setEnvironmentEffects(staff, env, 'own-connections');
+      const subject = ulid();
+      await (await first.getScope(principalId.parse(ulid()), t, staging)).invoke('test/emit-event', { subject, secret: 'erased-staging' });
+      expect(bodies(brokerName(t, 'broker-vertical', 'staging'))).toContain('erased-staging');
+      await first.admin.setEnvironmentEffects(staff, env, 'none');
+      await first.close();
+
+      const second = open();
+      try {
+        await second.admin.shredSubject(staff, t, staging, dataSubjectId.parse(subject));
+        expect(bodies(brokerName(t, 'broker-vertical', 'staging'))).not.toContain('erased-staging');
+      } finally {
+        await second.close();
+      }
+    } finally {
+      for (const b of brokers.values()) b.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('delivery broker off (K-74): adapter-sqlite', () => {

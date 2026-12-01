@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { ulid } from '@substrat-run/kernel';
+import { previewScopeSlug, ulid } from '@substrat-run/kernel';
 import { platformActorId, principalId, scopeId, tenantId } from '@substrat-run/contracts';
 import {
   createControlPlaneApi,
@@ -12,7 +12,7 @@ import {
   DEV_ACTOR_HEADER,
   SERVICE_TOKEN_HEADER,
   UNSAFE_devPlatformActorAuth,
-  type VerticalClient,
+  VerticalClient,
 } from '../src/index.js';
 
 /**
@@ -51,16 +51,16 @@ describe('/tenants/:tenantId/scopes/:scopeId/broker/dead-letters (#3474)', () =>
     lastError: 'receiver said: bad address for Ada',
     body: '{"payload":"{\\"name\\":\\"Ada\\"}"}',
   };
-  const asked: { content: boolean }[] = [];
+  const asked: { content: boolean; environment?: string }[] = [];
   const moves: string[] = [];
   let broker = true;
   const deployment = {
-    brokerDeadLetters: async (_t: string, _q: unknown, content: boolean) => {
-      asked.push({ content });
+    brokerDeadLetters: async (_t: string, _q: unknown, content: boolean, environment?: string) => {
+      asked.push({ content, ...(environment === undefined ? {} : { environment }) });
       return broker ? { entries: [entry], content } : null;
     },
-    moveBrokerDeadLetter: async (_t: string, verb: string, target: { messageId: string }) => {
-      moves.push(`${verb} ${target.messageId}`);
+    moveBrokerDeadLetter: async (_t: string, verb: string, target: { messageId: string }, environment?: string) => {
+      moves.push(`${verb} ${target.messageId}${environment === undefined ? '' : ` @${environment}`}`);
       return broker ? { moved: 1 } : null;
     },
   } as unknown as VerticalClient;
@@ -104,7 +104,8 @@ describe('/tenants/:tenantId/scopes/:scopeId/broker/dead-letters (#3474)', () =>
     asked.length = 0;
     const tenant = await read(asTenant);
     expect(tenant.status).toBe(200);
-    expect(await tenant.json()).toEqual({ content: true, entries: [entry] });
+    // #3639: production's broker, said so; the deployment is asked as before, naming no environment.
+    expect(await tenant.json()).toEqual({ content: true, entries: [entry], environment: 'prod' });
 
     const ops = await read(asStaff);
     expect(ops.status).toBe(200);
@@ -142,6 +143,50 @@ describe('/tenants/:tenantId/scopes/:scopeId/broker/dead-letters (#3474)', () =>
     expect((await move('resend', asTenant, { receiver: 'default' })).status).toBe(400);
   });
 
+  it("reads and moves a named environment's broker through its scope, and says which (#3639)", async () => {
+    const staging = scopeId.parse(ulid());
+    await host.provisionScope(staff, {
+      tenantId: A,
+      scopeId: staging,
+      vertical: 'acme/shop',
+      kind: 'preview',
+      slug: previewScopeSlug('acme/shop', 'staging'),
+      forkedFrom: s,
+      forkedAt: new Date().toISOString(),
+    });
+    await host.admin.activateScope(staff, A, staging);
+    asked.length = 0;
+    moves.length = 0;
+    // A preview the directory does not name an environment reads production's, as before.
+    expect(await (await app.request(`/tenants/${A}/scopes/${staging}/broker/dead-letters`, { headers: asTenant })).json()).toMatchObject({
+      environment: 'prod',
+    });
+    await host.admin.defineEnvironment(staff, { tenantId: A, vertical: 'acme/shop', name: 'staging' });
+    expect(await (await app.request(`/tenants/${A}/scopes/${staging}/broker/dead-letters`, { headers: asTenant })).json()).toMatchObject({
+      environment: 'staging',
+    });
+    expect(asked).toEqual([{ content: true }, { content: true, environment: 'staging' }]);
+    const resent = await app.request(`/tenants/${A}/scopes/${staging}/broker/dead-letters/resend`, {
+      method: 'POST',
+      headers: { ...asTenant, 'content-type': 'application/json' },
+      body: JSON.stringify({ messageId: entry.messageId }),
+    });
+    expect(await resent.json()).toEqual({ moved: 1 });
+    expect(moves).toEqual([`resend ${entry.messageId} @staging`]);
+    const audit = await host.admin.auditLog(staff, { tenantId: A, scopeId: staging, action: 'resendBrokerDeadLetter' });
+    expect(audit.map((r) => r.after)).toEqual([{ environment: 'staging', messageId: entry.messageId, moved: 1 }]);
+    const reads = (await host.admin.accessLog(staff, { method: 'brokerDeadLetters' })).filter((r) => r.scopeId === staging);
+    expect(reads.map((r) => JSON.parse(r.params ?? 'null'))).toEqual([{ content: true }, { content: true, environment: 'staging' }]);
+
+    // Archived, the preview keeps its data and its broker, and the environment keeps its name: still that broker's.
+    await host.admin.archiveScope(staff, A, staging);
+    asked.length = 0;
+    expect(await (await app.request(`/tenants/${A}/scopes/${staging}/broker/dead-letters`, { headers: asTenant })).json()).toMatchObject({
+      environment: 'staging',
+    });
+    expect(asked).toEqual([{ content: true, environment: 'staging' }]);
+  });
+
   it('answers 404 when the app runs no broker, and moves and records nothing', async () => {
     broker = false;
     try {
@@ -152,5 +197,20 @@ describe('/tenants/:tenantId/scopes/:scopeId/broker/dead-letters (#3474)', () =>
     } finally {
       broker = true;
     }
+  });
+});
+
+describe('VerticalClient.deliveryComparison for a named environment (#3639)', () => {
+  const answering = (body: unknown) =>
+    new VerticalClient({ fetch: (async () => Response.json(body)) as unknown as typeof fetch, platformSecret: 'secret' });
+  const T = tenantId.parse(ulid());
+
+  it("refuses an answer that does not say it is the environment's, and takes production's as before", async () => {
+    // A deployment from before #3639 ignores `environment` and answers production's comparison.
+    await expect(answering({ tenantId: T, app: 'shop' }).deliveryComparison(T, undefined, 'staging')).rejects.toMatchObject({ status: 501 });
+    expect(await answering({ tenantId: T, app: 'shop', environment: 'staging' }).deliveryComparison(T, undefined, 'staging')).toMatchObject({
+      environment: 'staging',
+    });
+    expect(await answering({ tenantId: T, app: 'shop' }).deliveryComparison(T)).toEqual({ tenantId: T, app: 'shop' });
   });
 });

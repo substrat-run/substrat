@@ -107,6 +107,14 @@ describe('the handoff retry decision (delivery-handoff.ts)', () => {
     expect(mergeHandoff({ marks: { event: 'B', intent: 'X' } }, { marks: { event: 'A' } }).marks).toEqual({ event: 'B', intent: 'X' });
     expect(mergeHandoff({ marks: { event: 'A' } }, { marks: { event: 'B' } }).marks).toEqual({ event: 'B' });
     expect(mergeHandoff(null, { retries: 1, due: NOW })).toEqual({ retries: 1, due: NOW });
+    // #3639: a scope's environment is its own for life: a write that does not name it keeps it.
+    expect(mergeHandoff({ environment: 'staging', marks: { event: 'A' } }, { tenantId: 'T', scopeId: 'S', marks: { event: 'B' } })).toEqual({
+      tenantId: 'T',
+      scopeId: 'S',
+      environment: 'staging',
+      marks: { event: 'B' },
+    });
+    expect(handoffAfterFailure({ environment: 'staging' }, undefined, NOW).environment).toBe('staging');
   });
 });
 

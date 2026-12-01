@@ -28,6 +28,7 @@ import { checkRelayCaller, platformCallRefusal, scopeNamedBy, type RelayCallerEn
 import { connectRequestResponse } from './connect-request-page.js';
 import { sendAsTenant, TenantMailRefusal } from './tenant-mail.js';
 import {
+  PRODUCTION_ENVIRONMENT,
   parsePlatformBaseDomains,
   personaIssuerUrl,
   platformActorId,
@@ -64,6 +65,7 @@ import {
 import type { Connection, ManifestImports, PlatformActorId, Scope, Tenant, TenantId, ScopeId } from '@substrat-run/contracts';
 import { assertPlatformCall, PlatformCallError } from '@substrat-run/contracts/wire-auth';
 import {
+  deliveryEnvironmentOf,
   runPlatformSweep,
   runConnectorSweep,
   drainScopeEvents,
@@ -3053,11 +3055,18 @@ export function sameDeploymentScope(
  * literal `true` asks for the edges: they cost a directory read and scope calls, so anything else
  * is read as not asking.
  */
-export function drainKickOf(body: { platformRequests?: unknown; exports?: unknown; events?: unknown; broker?: unknown }): {
+export function drainKickOf(body: {
+  platformRequests?: unknown;
+  exports?: unknown;
+  events?: unknown;
+  broker?: unknown;
+  brokerEnvironments?: unknown;
+}): {
   intents: boolean;
   exports: boolean;
   events: boolean;
   broker: boolean;
+  brokerEnvironments: boolean;
 } {
   const legacy = body.platformRequests === undefined && body.exports === undefined && body.events === undefined;
   // K-69: `events` is a scope's own wake asking for its lake shipment (`scope-wake.ts`).
@@ -3067,17 +3076,40 @@ export function drainKickOf(body: { platformRequests?: unknown; exports?: unknow
     exports: body.exports === true,
     events: body.events === true,
     broker: body.broker === true,
+    // #3639: the asking scope names its environment's broker when told one. A broker's own kick is
+    // from a script that does: a named environment's broker exists only because its scope did.
+    brokerEnvironments: body.brokerEnvironments === true || body.broker === true,
   };
 }
 
 /**
  * A5 (#3471): the delivery mode a scope is told on its wake's answer: its tenant's, for an active,
  * primary install of a vertical; `off` for anything else (a preview, a fork, a scope not on record),
- * which therefore never hands off (#2005).
+ * which therefore never hands off (#2005). `deliveryOfScope` is the same rule with a named
+ * environment's scope in it.
  */
 export function deliveryModeForScope(env: Pick<Env, 'DELIVERY_BROKER_SHADOW' | 'DELIVERY_BROKER_LIVE'>, rec: Scope | null | undefined): DeliveryBrokerMode {
-  if (!rec?.vertical || rec.status !== 'active' || !isPrimaryScope(rec)) return 'off';
-  return deliveryBrokerSwitchesOf(env).modeFor(rec.tenantId);
+  return deliveryOfScope(env, rec).mode;
+}
+
+/**
+ * #3639 (D-83): the delivery a scope is told, and the environment whose broker it hands off to. An
+ * install is production's, as before, and its answer names no environment. The scope of a named
+ * environment given connections of its own (`reach` `own`, the directory's `connectionReach`) is
+ * told its tenant's mode and the environment's name, so it hands off to that environment's broker
+ * and never production's. Every other scope is `off`, and so is a named environment's scope whose
+ * reach was not read: a caller passes `reach` only for a scope that can name an environment's broker
+ * (`drainKickOf`'s `brokerEnvironments`), since one from before would hand off to production's.
+ */
+export function deliveryOfScope(
+  env: Pick<Env, 'DELIVERY_BROKER_SHADOW' | 'DELIVERY_BROKER_LIVE'>,
+  rec: Scope | null | undefined,
+  reach?: ConnectionReach,
+): { mode: DeliveryBrokerMode; environment?: string } {
+  const environment = deliveryEnvironmentOf(rec, reach);
+  if (environment === null) return { mode: 'off' };
+  const mode = deliveryBrokerSwitchesOf(env).modeFor(rec!.tenantId);
+  return mode === 'off' || environment === PRODUCTION_ENVIRONMENT ? { mode } : { mode, environment };
 }
 
 /**
@@ -3267,9 +3299,15 @@ async function drainOneScope(
   const target = await drainTarget(opts?.rec ?? (await host.admin.getScopeRecord(SWEEP_ACTOR, t, s)), resolveVerticalForScope);
   if ('report' in target) return { ...target.report, attempted: [] };
   const { rec, vertical, client } = target;
+  // #3530 step 6: read only for a scope that is not an install, so an install's drain reads what it did.
+  const reach = isPrimaryScope(rec) ? undefined : await host.admin.connectionReach(SWEEP_ACTOR, t, s);
   // A5 (#3471): a live tenant's young intents are its broker's to ask for, unless this is that ask.
-  // The earlier of the two holds wins: it leaves more to the scope's own path.
-  const brokerHold = brokerHoldFrom(deliveryModeForScope(env, rec), opts?.byBroker === true, Date.now(), opts?.brokerHoldMs);
+  // The earlier of the two holds wins: it leaves more to the scope's own path. #3639: the same for
+  // the scope of a named environment given connections of its own, whose broker is the environment's:
+  // every kick but that broker's own is held. A scope on an adapter from before #3639 is never told
+  // `live`, so its intents wait out the hold (`BROKER_LIVE_HOLD_MS`) and then any kick runs them, as a
+  // production scope from before A5 in a live tenant does.
+  const brokerHold = brokerHoldFrom(deliveryOfScope(env, rec, reach).mode, opts?.byBroker === true, Date.now(), opts?.brokerHoldMs);
   const holdFrom = [opts?.holdFrom, brokerHold].filter((h): h is string => h !== undefined).sort()[0];
   // The managed-tenant capability (#412/#444): who may create tenants is the registry's
   // `tenantProvisioner` flag — a staff grant read by admitManager at drain time. The
@@ -3289,8 +3327,7 @@ async function drainOneScope(
       rec,
       vertical,
       await host.admin.getTenant(SWEEP_ACTOR, t),
-      // #3530 step 6: read only for a scope that is not an install, so an install's drain reads what it did.
-      isPrimaryScope(rec) ? undefined : await host.admin.connectionReach(SWEEP_ACTOR, t, s),
+      reach,
     ),
     {
       [PROVISION_SIBLING_KIND]: provisionSiblingHandler({
@@ -4351,6 +4388,7 @@ export default {
         events?: unknown;
         namedScopeId?: unknown;
         broker?: unknown;
+        brokerEnvironments?: unknown;
         source?: unknown;
       };
       const ids = tenantId.safeParse(body.tenantId);
@@ -4377,10 +4415,21 @@ export default {
         ? intentScopes[0]!.rec
         : await hostFor(c.env).admin.getScopeRecord(SWEEP_ACTOR, ids.data, sids.data).catch(() => undefined);
       routedRec = modeRec ?? null;
-      const broker = deliveryModeForScope(c.env, modeRec);
+      // #3639: a named environment's scope is told its environment, only when it can name that
+      // environment's broker; one from before is told `off`, as every preview was.
+      const reach = modeRec && kick.brokerEnvironments && !isPrimaryScope(modeRec)
+        ? await hostFor(c.env).admin.connectionReach(SWEEP_ACTOR, ids.data, sids.data).catch(() => 'none' as const)
+        : undefined;
+      const delivery = deliveryOfScope(c.env, modeRec, reach);
+      const broker = delivery.mode;
       // A live tenant's scope keeps looking on its back-off (`scope`): a kick of its own then runs
       // what its broker has not asked for within the hold, which is the backstop.
-      const wake = { ...owners, ...(broker === 'live' ? { platformRequests: 'scope' as const } : {}), broker };
+      const wake = {
+        ...owners,
+        ...(broker === 'live' ? { platformRequests: 'scope' as const } : {}),
+        broker,
+        ...(delivery.environment ? { brokerEnvironment: delivery.environment } : {}),
+      };
       // A broker asks for the drain only while its tenant is live: otherwise it is the drain's again.
       if (kick.broker && broker !== 'live') return c.json({ ...report, wake, broker: 'declined' });
       if (intentScopes) {

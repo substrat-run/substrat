@@ -3,6 +3,7 @@ import { REWIND_REFUSED } from './rewind-refusal.js';
 import { SYSTEM_DOOR_MOVED, type SystemDoorMoved } from './system-door.js';
 import { DurableObject } from 'cloudflare:workers';
 import {
+  PRODUCTION_ENVIRONMENT,
   ATTACHMENT_ADDED,
   ATTACHMENT_REMOVED,
   CAPTURE_REFUSALS,
@@ -4726,13 +4727,16 @@ export function defineScopeDO(
           return;
         }
         let answered: DeliveryMode | undefined;
+        let answeredEnvironment: string | undefined;
         const ran = await runWake(state, Date.now(), () => this.wakeWork(), async (body) => {
           const answer = await kickControlPlane(transport, body);
           answered = answer?.broker;
+          answeredEnvironment = answer?.brokerEnvironment;
           return answer;
         });
-        // A5: the delivery mode the control plane holds for this tenant, on the same answer.
-        if (answered) await this.applyDeliveryMode(state.tenantId, state.scopeId, answered);
+        // A5: the delivery mode the control plane holds for this tenant, on the same answer, and
+        // (#3639) the named environment whose broker it hands off to.
+        if (answered) await this.applyDeliveryMode(state.tenantId, state.scopeId, answered, answeredEnvironment);
         // The object took other calls while the kick was out: keep what a commit stored meanwhile.
         const next = keepRegisteredMeanwhile(state, ran, (await this.ctx.storage.get<ScopeWakeState>(SCOPE_WAKE_KEY)) ?? null);
         if (!next) {
@@ -4747,12 +4751,27 @@ export function defineScopeDO(
       }
     }
 
-    /** K-74: this scope's broker, or null when the script binds none (the broker is off). */
-    private deliveryBroker(tenantId: TenantId): DeliveryBrokerRpc | null {
+    /**
+     * K-74: this scope's broker, or null when the script binds none (the broker is off). #3639
+     * (D-83): its environment's, named by `environment`; production's (`<tenant>/<app>`, as before)
+     * when it names none.
+     */
+    private deliveryBroker(tenantId: TenantId, environment?: string): DeliveryBrokerRpc | null {
       const ns = this.env.SUBSTRAT_DELIVERY_BROKER;
       if (!ns) return null;
       const app = this.env.SUBSTRAT_VERTICAL ?? 'vertical';
-      return ns.get(ns.idFromName(brokerName(tenantId, app))) as unknown as DeliveryBrokerRpc;
+      return ns.get(ns.idFromName(brokerName(tenantId, app, environment))) as unknown as DeliveryBrokerRpc;
+    }
+
+    /**
+     * #3639: the named environment whose broker this scope hands off to, or undefined for
+     * production's: what the control plane last told it (`DELIVERY_MODE_KEY`), else what its last
+     * handoff stored, which outlives the mode going off.
+     */
+    private async handoffEnvironment(): Promise<string | undefined> {
+      const mode = (await this.ctx.storage.get<DeliveryModeState>(DELIVERY_MODE_KEY)) ?? null;
+      if (mode) return mode.environment;
+      return ((await this.ctx.storage.get<HandoffState>(DELIVERY_HANDOFF_KEY)) ?? null)?.environment;
     }
 
     /**
@@ -4772,12 +4791,15 @@ export function defineScopeDO(
       /** #3474: the invocation whose commit this follows, and its trace: its own rows carry the trace. */
       commit?: { invocationId: string | null; traceId: string | null },
     ): Promise<void> {
-      const broker = this.deliveryBroker(tenantId);
-      if (!broker) return;
+      if (!this.env.SUBSTRAT_DELIVERY_BROKER) return;
       // A5 (#3471): only while the tenant is in shadow or live, and under that mode.
       const options = await this.handoffOptions(tenantId, scopeId);
       if (options === null) return;
+      // #3639: to the broker of the scope's environment, which every state this writes keeps.
+      const environment = await this.handoffEnvironment();
+      const broker = this.deliveryBroker(tenantId, environment)!;
       const ids = { tenantId, scopeId };
+      const kept = { tenantId, scopeId, ...(environment ? { environment } : {}) };
       const stored = (await this.ctx.storage.get<HandoffState>(DELIVERY_HANDOFF_KEY)) ?? null;
       let marks = stored?.marks;
       /** #3474: the round now with the broker, so a throw reports what it tried. */
@@ -4804,7 +4826,7 @@ export function defineScopeDO(
             break;
           }
           if (!retry) {
-            retry = handoffPending(stored, marks, Date.now(), ids);
+            retry = handoffPending(stored, marks, Date.now(), kept);
             await this.keepHandoff(retry);
             await this.armAlarmBy(retry.due!);
           }
@@ -4815,7 +4837,7 @@ export function defineScopeDO(
             delete options.start;
           }
           const next = advanceMarks(marks, sent, answer);
-          this.reportHandoffRound(tenantId, scopeId, inFlight, handoffOutcome(sent, answer));
+          this.reportHandoffRound(tenantId, scopeId, inFlight, handoffOutcome(sent, answer), environment);
           inFlight = null;
           // An answer that acknowledges nothing new: stop, and leave the retry armed.
           if (sameMarks(next, marks)) throw new Error('the broker acknowledged none of the handoff');
@@ -4823,17 +4845,17 @@ export function defineScopeDO(
           await this.keepHandoff({ ...retry, marks });
         }
         if (drained) {
-          await this.keepHandoff({ tenantId, scopeId, marks });
+          await this.keepHandoff({ ...kept, marks });
           return;
         }
         // The round limit, with work left: continue on the first step of the back-off.
-        const more = handoffPending(null, marks, Date.now(), ids);
+        const more = handoffPending(null, marks, Date.now(), kept);
         await this.keepHandoff(more);
         await this.armAlarmBy(more.due!);
       } catch (err) {
-        if (inFlight) this.reportHandoffRound(tenantId, scopeId, inFlight, 'failed');
+        if (inFlight) this.reportHandoffRound(tenantId, scopeId, inFlight, 'failed', environment);
         console.error('substrat: delivery handoff failed; the scope alarm retries it', err);
-        const next = handoffAfterFailure(stored, marks, Date.now(), ids);
+        const next = handoffAfterFailure(stored, marks, Date.now(), kept);
         await this.keepHandoff(next);
         await this.armAlarmBy(next.due!);
       }
@@ -4881,16 +4903,18 @@ export function defineScopeDO(
      * Public for the platform and the suites; a caller in the script can only change which receivers
      * its own next messages are owed, never what the control plane lets the broker drive.
      */
-    async applyDeliveryMode(tenantId: TenantId, scopeId: ScopeId, mode: DeliveryMode): Promise<void> {
+    async applyDeliveryMode(tenantId: TenantId, scopeId: ScopeId, mode: DeliveryMode, environment?: string): Promise<void> {
       await this.ensureMigrations();
+      // #3639: production is named by no environment, whichever way an answer spells it.
+      const named = environment && environment !== PRODUCTION_ENVIRONMENT ? environment : undefined;
       const prior = (await this.ctx.storage.get<DeliveryModeState>(DELIVERY_MODE_KEY)) ?? null;
-      const { next, seeded } = deliveryModeAfter(prior, mode, () => this.handoffSeed());
+      const { next, seeded } = deliveryModeAfter(prior, mode, () => this.handoffSeed(), named);
       if (next === prior) return;
       if (!next) {
         await this.ctx.storage.delete(DELIVERY_MODE_KEY);
         return;
       }
-      if (seeded) await this.keepHandoff({ tenantId, scopeId, marks: seeded });
+      if (seeded) await this.keepHandoff({ tenantId, scopeId, ...(named ? { environment: named } : {}), marks: seeded });
       await this.ctx.storage.put(DELIVERY_MODE_KEY, next);
       // The window's start reaches the broker with the next handoff; one now, so a quiet scope has one too.
       if (seeded) await this.handOffCommitted(tenantId, scopeId);
@@ -4920,6 +4944,8 @@ export function defineScopeDO(
       scopeId: ScopeId,
       round: { sent: BrokerMessage[]; startedAt: number },
       outcome: 'acked' | 'partial' | 'failed',
+      /** #3639: the named environment whose broker the round went to; undefined for production's. */
+      environment?: string,
     ): void {
       if (this.brokerSink === undefined) {
         const dataset = brokerTelemetryDataset(this.env);
@@ -4928,7 +4954,7 @@ export function defineScopeDO(
       if (!this.brokerSink) return;
       reportHandoff(
         this.brokerSink,
-        { tenantId, app: this.env.SUBSTRAT_VERTICAL ?? 'vertical', scopeId },
+        { tenantId, app: this.env.SUBSTRAT_VERTICAL ?? 'vertical', ...(environment ? { environment } : {}), scopeId },
         { ...round, outcome, at: Date.now(), traceId: traceIdOf(currentTraceparent()) },
       );
     }
@@ -10722,7 +10748,9 @@ export function defineScopeDO(
      * one: whatever a handoff switch says, since a broker keeps what it took while it was on.
      *
      * The broker and the ids its messages are kept under are named first from the handoff state:
-     * the (tenant, scope) every handoff of this scope used, written before its first broker call. A
+     * the (tenant, scope) every handoff of this scope used, written before its first broker call, and
+     * (#3639) the environment whose broker those handoffs reached, so a named environment's messages
+     * are erased where they went, never looked for in production's broker. A
      * scope whose state is gone (a restore) falls back to its own identity, its `provisioned_for`
      * receipt and its object name, as `wakeForReconcileAsk` reads them. So `redactSubject` takes no
      * new argument, and a coordinator of any version reaches the broker. A scope that can name it by
@@ -10736,7 +10764,8 @@ export function defineScopeDO(
       if (!tenant.success || !scope.success) {
         throw substratError('unavailable', 'subject erasure: this scope cannot name its delivery broker, so its copies were not erased');
       }
-      await this.deliveryBroker(tenant.data)!.eraseSubject({ tenantId: tenant.data, scopeId: scope.data, subjectId, at });
+      // #3639: the broker of the scope's environment, which the handoff state keeps after the mode went off.
+      await this.deliveryBroker(tenant.data, await this.handoffEnvironment())!.eraseSubject({ tenantId: tenant.data, scopeId: scope.data, subjectId, at });
     }
 
     /**

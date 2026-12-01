@@ -494,9 +494,11 @@ export const INDEX_VALUE_EXPORTS = [
   'breakingWithinMajorRefusal',
   // #3474: a broker point or state report as the data point it becomes.
   'brokerDataPoint',
+  // #3639 (D-83): a broker's (tenant, app, environment) from its name, `brokerName`'s inverse.
+  'brokerIdsOf',
   // #3474: a broker's counts as the lake rows both adapters' brokers ship.
   'brokerLakeRows',
-  // K-74: a broker's name, one per (tenant, app); the scope and the harness resolve it alike.
+  // K-74: a broker's name, one per (tenant, app, environment) (D-83, #3639); production's keeps `<tenant>/<app>`.
   'brokerName',
   'bytesStream',
   'callReservedStoreOperation',
@@ -597,6 +599,10 @@ export const INDEX_VALUE_EXPORTS = [
   'delegationCeilingOf',
   // #3176: the record a delegated call leaves on the outbox and the denial log.
   'delegationStampOf',
+  // #3639 (D-83): the environment whose broker a scope hands off to, or none: connectionReachIn's rule.
+  'deliveryEnvironmentIn',
+  // #3639: the same rule over a scope record and its connection reach, for the control plane's wake answer.
+  'deliveryEnvironmentOf',
   'denialListQuery',
   'denialSummaryQuery',
   'denialTotalsQuery',
@@ -636,6 +642,10 @@ export const INDEX_VALUE_EXPORTS = [
   'entityVersionQuery',
   // #3638: the refusal of an unacknowledged serve into an environment, and the version it is judged against.
   'environmentCheckpointRefusal',
+  // #3639: the environment a preview's scope slug names, previewScopeSlug's inverse.
+  'environmentOfPreviewSlug',
+  // #3639: the environment a scope belongs to whatever its effects, what erasure finds its broker by.
+  'environmentOfScopeIn',
   'environmentServedVersionIn',
   // D-83 (#3530 step 3): an app's environments, production first, never stored.
   'environmentsOf',
