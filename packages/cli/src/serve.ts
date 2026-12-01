@@ -143,6 +143,15 @@ export function localConfigFor(project: string, secret: string): Record<string, 
   const assets = readAssetsNeed(cfg, readRuntimeNeeds(project));
   const { assets: _authored, ...rest } = cfg;
   const buckets = Array.isArray(cfg.r2_buckets) ? (cfg.r2_buckets as { binding?: unknown }[]) : [];
+  // An authored bucket under the attachment store's name would be a second meaning for it, which
+  // a push refuses too (`assertAttachmentBindingFree`). Refused here rather than replaced, so the
+  // worker never runs on storage other than what the file declares.
+  if (buckets.some((b) => b.binding === LOCAL_ATTACHMENT_BINDING)) {
+    throw new Error(
+      `the deploy config in ${project} binds an R2 bucket as '${LOCAL_ATTACHMENT_BINDING}', the name the host reads the ` +
+        `scope's attachments by (${ATTACHMENT_BLOB_BINDING}__<tenant>), which substrat serve binds itself. Rename the binding.`,
+    );
+  }
   return {
     ...rest,
     main: isAbsolute(main) ? main : resolve(project, main),
@@ -151,10 +160,7 @@ export function localConfigFor(project: string, secret: string): Record<string, 
     // platform binds per installed tenant when a push declares one (#1995), here a local bucket
     // wrangler keeps in the data directory. Bound whatever the modules declare, since nothing
     // reads it unless one declares an attachment target.
-    r2_buckets: [
-      ...buckets.filter((b) => b.binding !== LOCAL_ATTACHMENT_BINDING),
-      { binding: LOCAL_ATTACHMENT_BINDING, bucket_name: 'substrat-local-attachments' },
-    ],
+    r2_buckets: [...buckets, { binding: LOCAL_ATTACHMENT_BINDING, bucket_name: 'substrat-local-attachments' }],
     // Never the platform's secrets: a fresh one per run, and no router to assert a node.
     vars: { ...vars, ALLOW_DEV_NODE: 'true', PLATFORM_SECRET: secret },
   };

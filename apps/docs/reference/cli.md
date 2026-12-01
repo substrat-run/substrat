@@ -440,7 +440,7 @@ docs renderer) answers locally as it does hosted.
 Files your app keeps (its attachments) land in a local bucket under `.data/serve/storage`, bound
 under the name the host reads the scope's files by, as the platform binds one per installed
 tenant. An upload, a download and a removal through `ScopeHost.attachments` work locally as they
-do hosted.
+do hosted. A bucket your own `wrangler.jsonc` binds under that name is refused, as a push refuses it.
 
 The scope's owner seat is open until somebody claims it, as on a new install, so the first person
 to sign in whom the sample world did not seat takes it. Values the worker reads off its bindings

@@ -93,6 +93,23 @@ describe('localConfigFor', () => {
       assets: { directory: join(project, 'app/dist'), run_worker_first: ['/api/*', '/.well-known/*'] },
     });
   });
+
+  it('refuses an authored bucket under the attachment store\'s name rather than replacing it, and keeps any other', () => {
+    const project = scratch();
+    writeFileSync(join(project, 'package.json'), JSON.stringify({ name: 'demo' }));
+    const write = (binding: string) =>
+      writeFileSync(
+        join(project, 'wrangler.jsonc'),
+        JSON.stringify({ name: 'demo', main: 'src/worker.ts', r2_buckets: [{ binding, bucket_name: 'own' }] }),
+      );
+    write(`ATTACHMENTS__${DEV_NODE_TENANT_ID}`);
+    expect(() => localConfigFor(project, SECRET)).toThrow(/Rename the binding/);
+    write('MEDIA');
+    expect(localConfigFor(project, SECRET).r2_buckets).toEqual([
+      { binding: 'MEDIA', bucket_name: 'own' },
+      { binding: `ATTACHMENTS__${DEV_NODE_TENANT_ID}`, bucket_name: 'substrat-local-attachments' },
+    ]);
+  });
 });
 
 describe('localPlatform.bootstrap', () => {
