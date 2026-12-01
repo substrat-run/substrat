@@ -954,9 +954,10 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   HOSTNAME_HEAL_OWNER?: string;
   /**
-   * K-69 (#3540): 'tenant' moves the retry of a failed lifecycle delivery (#1713, #3119) from the
-   * scheduled pass's heal to the tenant's alarm. The heal keeps the holds, a first delivery and the
-   * tenant-record asks (#2016). Needs the delivery's own reach (DISPATCH, PLATFORM_SECRET).
+   * K-69 (#3540): 'tenant' moves the retry of a failed lifecycle delivery (#1713, #3119), and a
+   * scope's first delivery after a directory restore, from the scheduled pass's heal to the tenant's
+   * alarm. The heal keeps the holds and the tenant-record asks (#2016). Needs the delivery's own
+   * reach (DISPATCH, PLATFORM_SECRET).
    */
   LIFECYCLE_OWNER?: string;
   /**
@@ -2590,7 +2591,8 @@ function hostFor(env: Env): CloudflareScopeHost {
     // The lifecycle (#1713): a suspension reaches the deployment serving the scope, which holds
     // the scope's own timers, retries and background work by it.
     lifecycleDelegation: lifecycleDelegationFor(env),
-    // K-69 (#3540): with the tenants' alarms owning it, a failed delivery's retry is made due there.
+    // K-69 (#3540): with the tenants' alarms owning it, a failed delivery's retry, and a first
+    // delivery after a restore, are made due there.
     ...(tenantOwnsDueWork(env, 'lifecycle') ? { lifecycleRetryOwner: lifecycleRetryOwnerFor(env) } : {}),
     // The replay lever (#1705 PR 3): a hosted consumer's watermark moves where it lives.
     importCursorDelegation: importCursorDelegationFor(env),
@@ -2863,9 +2865,10 @@ function tenantOwnsDueWork(env: Env, kind: TenantDueKind): boolean {
 }
 
 /**
- * K-69 (#3540): a failed lifecycle delivery's retry, made due on its tenant's alarm. Grouped by
- * tenant; a tenant whose object cannot be reached throws after the rest are handed over, and the
- * host logs it: the failure row stays, and the next pass's heal hands the scope over again.
+ * K-69 (#3540): a failed lifecycle delivery's retry, or a first delivery after a restore, made due
+ * on its tenant's alarm. Grouped by tenant; a tenant whose object cannot be reached throws after the
+ * rest are handed over, and the host logs it: the scope is still owed what it was (a failure row, or
+ * no receipt in this epoch), and the next pass's heal hands it over again.
  */
 function lifecycleRetryOwnerFor(env: Env): LifecycleRetryOwner {
   return {
@@ -2992,7 +2995,8 @@ export const TenantDueWorkDO = defineTenantDueWorkDO<Env>({
       }, t, row.unit);
     }
     if (row.kind === 'lifecycle') {
-      // One retry of the scope's failed delivery; the directory's back-off says when the next is.
+      // One retry of the scope's failed delivery, or its first after a restore; the directory's
+      // back-off says when the next is.
       const next = await host.retryLifecycle(SWEEP_ACTOR, t, scopeId.parse(row.unit));
       return next === null ? 'done' : { at: next };
     }
@@ -4140,8 +4144,8 @@ export default {
       // #1713 — the lifecycle heal: re-deliver to every hosted scope whose deployment did not
       // acknowledge the directory's lifecycle, and to every scope held now. Each failed delivery is
       // already an ops-failure row (so it reaches the digest below); the tail says a pass had any.
-      // K-69 (#3540): with LIFECYCLE_OWNER=tenant a scope owed a retry is handed to its tenant's
-      // alarm instead of delivered, and the tail says so too.
+      // K-69 (#3540): with LIFECYCLE_OWNER=tenant a scope owed a retry, or its first delivery after
+      // a restore, is handed to its tenant's alarm instead of delivered, and the tail says so too.
       const lifecycle = await host.healLifecycles(SWEEP_ACTOR);
       if (lifecycle.failed > 0 || (lifecycle.handedOver ?? 0) > 0) console.log('lifecycle-heal', lifecycle);
       // Log whenever the pass DID something — reaps, errors, or any platform-intent
