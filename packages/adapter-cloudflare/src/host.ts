@@ -1170,6 +1170,7 @@ interface ControlPlaneStub {
   scopeErasureEpoch(tenantId: string, scopeId: string): Promise<number>;
   recordDependentErasures(tenantId: string, subjectId: string, outcomes: readonly DependentErasure[], audit: AdminEntry): Promise<void>;
   dueDependentErasures(now: string, limit: number): Promise<OwedDependentErasure[]>;
+  holdDependentErasures(tenantId: string, subjectId: string, dependents: readonly { vertical: string; scopeId: string }[]): Promise<void>;
   claimSubjectErasure(tenantId: string, scopeId: string, fence: SubjectErasureFence): Promise<boolean>;
   recordScopeScriptCopy(tenantId: string, scopeId: string, scriptRef: string, moveId: string, role?: ScopeCopyRole | null, loadStamp?: string | null, leaseMs?: number): Promise<'recorded' | 'reaping' | 'missing' | 'invalid'>;
   backfillScopeScriptCopy(tenantId: string, scopeId: string, scriptRef: string, audit: AdminEntry): Promise<ScopeCopyBackfillResult>;
@@ -11337,6 +11338,9 @@ export class CloudflareScopeHost implements ScopeHost {
           this.adminEntry(actor, 'eraseAtDependents', { tenantId }, null, { subjectId, dependents: outcomes }));
       },
       dueDependentErasures: async (_actor, now, limit) => this.cp.dueDependentErasures(now, limit),
+      holdDependentErasures: async (_actor, tenantId, subjectId, dependents) => {
+        if (dependents.length > 0) await this.cp.holdDependentErasures(tenantId, subjectId, dependents);
+      },
       finalizeSubjectShred: async (actor, tenantId, scopeId, subjectId, redactions, expected, storeErasures = []): Promise<SubjectShredReceipt> => {
         await this.assertScope(tenantId, scopeId);
         if (redactions.length === 0) throw substratError('conflict', 'subject erasure has no confirmed scope redaction');

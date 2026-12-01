@@ -148,6 +148,7 @@ import {
   SWITCH_OWED_DDL,
   DEPENDENT_ERASURES_DDL,
   DEPENDENT_ERASURE_DUE_SQL,
+  DEPENDENT_ERASURE_HOLD_SQL,
   DEPENDENT_ERASURE_OWE_SQL,
   DEPENDENT_ERASURE_SETTLE_SQL,
   nextDependentErasureAt,
@@ -5648,6 +5649,15 @@ export class ControlPlaneDO extends DurableObject {
       }
       return true;
     }, audit);
+  }
+
+  /**
+   * K-63 (#3624): hold each dependent as owed, before the master's erasure runs. The statements run
+   * in one synchronous call, so the object commits them together. A row already owed is kept.
+   */
+  holdDependentErasures(tenantId: string, subjectId: string, dependents: readonly { vertical: string; scopeId: string }[]): void {
+    const now = new Date().toISOString();
+    for (const d of dependents) this.sql.exec(DEPENDENT_ERASURE_HOLD_SQL, tenantId, subjectId, d.scopeId, d.vertical, now, now);
   }
 
   /** K-63 (#3624): the owed dependent erasures due at `now`, oldest due first. */

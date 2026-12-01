@@ -4315,6 +4315,17 @@ export interface HostAdmin {
     subjectId: string,
     outcomes: readonly DependentErasure[],
   ): Promise<void>;
+  /**
+   * K-63 (#3624): hold each dependent as owed an erasure, due now with no attempts, BEFORE the
+   * master's erasure runs. A dependent already owed keeps its attempts and next try. Not audited:
+   * the outcomes `recordDependentErasures` writes are, and this row is only the obligation.
+   */
+  holdDependentErasures?(
+    actor: PlatformActorId,
+    tenantId: TenantId,
+    subjectId: string,
+    dependents: readonly { vertical: string; scopeId: ScopeId }[],
+  ): Promise<void>;
   /** K-63 (#3624): the owed dependent erasures due at `now`, oldest due first, at most `limit`. */
   dueDependentErasures?(actor: PlatformActorId, now: string, limit: number): Promise<OwedDependentErasure[]>;
   /** Finish an orchestrated erasure only after every script holding a copy has redacted it.

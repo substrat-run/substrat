@@ -50,6 +50,23 @@ export function dependentErasureContractSuite(name: string, makeFixture: () => P
       expect(rows.at(-1)!.after).toEqual({ subjectId: subject, dependents: outcomes });
     });
 
+    it('holds a dependent as owed before it is asked, due at once, and a second hold keeps what it already owed', async () => {
+      const subject = ulid();
+      const scope: ScopeId = scopeId.parse(ulid());
+      await host.admin.holdDependentErasures!(staff, tenant, subject, [{ vertical: 'notes', scopeId: scope }]);
+      const owed = async () => (await host.admin.dueDependentErasures!(staff, later(1_000), 100)).filter((o) => o.subjectId === subject);
+      expect(await owed()).toEqual([{ tenantId: tenant, subjectId: subject, vertical: 'notes', scopeId: scope, attempts: 0 }]);
+
+      await host.admin.recordDependentErasures!(staff, tenant, subject, [
+        { vertical: 'notes', scopeId: scope, outcome: 'outstanding', attempts: 1, error: 'unreachable' },
+      ]);
+      await host.admin.holdDependentErasures!(staff, tenant, subject, [{ vertical: 'notes', scopeId: scope }]);
+      expect(await owed()).toEqual([]);
+      expect(
+        (await host.admin.dueDependentErasures!(staff, later(DEPENDENT_ERASURE_RETRY_MS + 60_000), 100)).filter((o) => o.subjectId === subject),
+      ).toMatchObject([{ attempts: 1 }]);
+    });
+
     it('asks again until the door answers, and reports it erased only then', async () => {
       const subject = ulid();
       const scope: ScopeId = scopeId.parse(ulid());

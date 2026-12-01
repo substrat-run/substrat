@@ -118,3 +118,46 @@ describe('an erasure at the master reaches every dependent (K-63)', () => {
     expect(notesState.asked).toHaveLength(3);
   });
 });
+
+describe('an erasure owed to a dependent survives a failure after the master erased (K-63)', () => {
+  it('is held before the master erases, so a failed write of the outcomes leaves it owed for the pass', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cp-dependents-held-'));
+    const host = new SqliteScopeHost({ dir, secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(5)) });
+    try {
+      const staff = platformActorId.parse(ulid());
+      const t = tenantId.parse(ulid());
+      await host.admin.createTenant(staff, { id: t, slug: `held-${t.toLowerCase()}`, name: 'Held' });
+      for (const slug of ['todo', 'notes']) await host.admin.registerVertical(staff, { slug, name: slug, source: 'cli' });
+      const todo = scopeId.parse(ulid());
+      const notes = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: t, scopeId: todo, vertical: 'todo' });
+      await host.provisionScope(staff, { tenantId: t, scopeId: notes, vertical: 'notes' });
+      for (const s of [todo, notes]) await host.admin.activateScope(staff, t, s);
+      const id = ulid();
+      await host.admin.publishVersion(staff, {
+        id, verticalSlug: 'notes', version: `1.0.${id.toLowerCase()}`, manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g',
+        deploymentRef: `notes-${id.toLowerCase()}`, manifestJson: JSON.stringify({ calls: ['todo'], people: { master: 'todo' } }),
+      });
+      await host.admin.admitVersion(staff, id).catch(() => undefined);
+      await host.admin.bindScopeVersion(staff, t, notes, id);
+
+      // The outcomes' write fails after the master erased and the door was asked.
+      host.admin.recordDependentErasures = async () => {
+        throw new Error('directory unavailable');
+      };
+      const notesDoor = { erasePerson: async () => { throw new Error('the deployment did not answer'); } } as unknown as VerticalClient;
+      const api = createControlPlaneApi({ host, authenticate: UNSAFE_devPlatformActorAuth(), verticals: { notes: notesDoor } });
+      const subject = dataSubjectId.parse(ulid());
+      const res = await api.request(`/tenants/${t}/scopes/${todo}/subjects/${subject}/shred`, {
+        method: 'POST', headers: { [DEV_ACTOR_HEADER]: staff, 'content-type': 'application/json' },
+      });
+      expect(res.status).toBeGreaterThanOrEqual(500);
+
+      const owed = (await host.admin.dueDependentErasures!(staff, '9999-01-01T00:00:00.000Z', 100)).filter((o) => o.subjectId === subject);
+      expect(owed).toEqual([{ tenantId: t, subjectId: subject, vertical: 'notes', scopeId: notes, attempts: 0 }]);
+    } finally {
+      await host.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

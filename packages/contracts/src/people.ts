@@ -152,6 +152,7 @@ export const owedDependentErasure = z.object({
   subjectId: z.string().min(1),
   vertical: verticalSlug,
   scopeId,
-  attempts: z.number().int().positive(),
+  /** Tries so far. Zero is one held before the master's erasure ran and not asked yet. */
+  attempts: z.number().int().nonnegative(),
 });
 export type OwedDependentErasure = z.infer<typeof owedDependentErasure>;

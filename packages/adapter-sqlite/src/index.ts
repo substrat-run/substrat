@@ -655,6 +655,7 @@ import {
   SWITCH_OWED_DDL,
   DEPENDENT_ERASURES_DDL,
   DEPENDENT_ERASURE_DUE_SQL,
+  DEPENDENT_ERASURE_HOLD_SQL,
   DEPENDENT_ERASURE_OWE_SQL,
   DEPENDENT_ERASURE_SETTLE_SQL,
   nextDependentErasureAt,
@@ -13792,6 +13793,12 @@ export class SqliteScopeHost implements ScopeHost {
           .get(tenantId, scopeId) as { erasure_epoch: number } | undefined;
         if (!row) throw substratError('not_found', `unknown scope ${scopeId} in tenant ${tenantId}`);
         return row.erasure_epoch;
+      },
+      holdDependentErasures: async (_actor, tenantId, subjectId, dependents) => {
+        const now = new Date().toISOString();
+        this.directory.transaction(() => {
+          for (const d of dependents) this.directory.prepare(DEPENDENT_ERASURE_HOLD_SQL).run(tenantId, subjectId, d.scopeId, d.vertical, now, now);
+        })();
       },
       recordDependentErasures: async (actor, tenantId, subjectId, outcomes) => {
         if (outcomes.length === 0) return;

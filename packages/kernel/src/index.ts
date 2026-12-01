@@ -1167,9 +1167,11 @@ export { mapRefusalRow, refusalListQuery, type RefusalDbRow } from './refusal-qu
 export {
   DEPENDENT_ERASURES_DDL,
   DEPENDENT_ERASURE_DUE_SQL,
+  DEPENDENT_ERASURE_HOLD_SQL,
   DEPENDENT_ERASURE_OWE_SQL,
   DEPENDENT_ERASURE_RETRY_MS,
   DEPENDENT_ERASURE_SETTLE_SQL,
+  holdDependents,
   nextDependentErasureAt,
   reachDependents,
   retryOwedDependentErasures,

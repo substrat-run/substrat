@@ -134,6 +134,8 @@ export const INDEX_VALUE_EXPORTS = [
   'DEPENDENT_ERASURES_DDL',
   // K-63 (#3624): an erasure at a master reaches its dependents; both adapters keep what is owed.
   'DEPENDENT_ERASURE_DUE_SQL',
+  // K-63 (#3624): an erasure owed to a dependent is held before the master's erasure runs.
+  'DEPENDENT_ERASURE_HOLD_SQL',
   // K-63 (#3624): an erasure at a master reaches its dependents; both adapters keep what is owed.
   'DEPENDENT_ERASURE_OWE_SQL',
   // K-63 (#3624): an erasure at a master reaches its dependents; both adapters keep what is owed.
@@ -678,6 +680,8 @@ export const INDEX_VALUE_EXPORTS = [
   // #3360: the keys a person could pass a check for, one helper so both adapters answer `heldPermissions` alike.
   'heldKeysOf',
   'heldPurgePass',
+  // K-63 (#3624): an erasure owed to a dependent is held before the master's erasure runs.
+  'holdDependents',
   'holdStoreDriverIn',
   // #3625 (K-64): the parent a typed scope naming none defaults to, on the pure host.
   'homeParentOf',

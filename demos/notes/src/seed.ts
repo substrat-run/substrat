@@ -21,7 +21,7 @@ import {
   type LocalVerticalClient,
 } from '@substrat-run/adapter-sqlite/vertical-broker';
 import { principalId, scopeId, type ScopeId, type SubjectShredReceipt, type TenantId } from '@substrat-run/contracts';
-import { reachDependents, ulid } from '@substrat-run/kernel';
+import { holdDependents, reachDependents, ulid } from '@substrat-run/kernel';
 import type { DevPeople } from '@substrat-run/dev-issuer';
 import { DEV_PROVIDER } from '@substrat-run/demo-todo/src/personas.js';
 import { buildHost as buildTodoHost, seed as seedTodo, type World as TodoWorld } from '@substrat-run/demo-todo/src/seed.js';
@@ -130,13 +130,16 @@ export async function eraseAtTodo(
   subject: string,
 ): Promise<SubjectShredReceipt> {
   const { staff, tenant, scope } = pair.world;
+  const notes = [{ vertical: 'notes', scopeId: pair.node.scopeId }];
+  // Owed before anything is erased, as the control plane holds it.
+  await holdDependents({ admin: pair.todo.admin, actor: staff, tenantId: tenant, subjectId: subject, dependents: notes });
   const receipt = await pair.todo.admin.shredSubject(staff, tenant, scope, subject);
   const dependents = await reachDependents({
     admin: pair.todo.admin,
     actor: staff,
     tenantId: tenant,
     subjectId: subject,
-    dependents: [{ vertical: 'notes', scopeId: pair.node.scopeId }],
+    dependents: notes,
     erase: (_dependent, principal) => people.erase(principalId.parse(principal)),
   });
   return { ...receipt, dependents };

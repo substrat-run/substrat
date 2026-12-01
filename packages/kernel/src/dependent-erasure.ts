@@ -10,8 +10,9 @@
  * The person's id at the master IS their principal at a dependent (K-63), and the master erases
  * them under that id, so the subject id erased is the principal asked about.
  *
- * **Delivery is durable and retried, and an outcome is never guessed.** Each dependent is asked
- * once, inline, and its outcome goes on the erasure's receipt. One that did not answer is
+ * **Delivery is durable and retried, and an outcome is never guessed.** Every dependent is held as
+ * owed BEFORE the master's erasure runs (`holdDependents`), so nothing that fails afterwards can
+ * leave one unrecorded. Each is then asked once, inline, and its outcome goes on the erasure's receipt. One that did not answer is
  * `outstanding`: it is kept in the platform's ledger (`_substrat_dependent_erasures`, one row per
  * erased subject and dependent scope still owed) and asked again by the scheduled pass, later each
  * time and at least daily, until it answers. A row leaves the ledger only when the door answered.
@@ -47,6 +48,15 @@ export const DEPENDENT_ERASURE_OWE_SQL = `INSERT INTO _substrat_dependent_erasur
   (tenant_id, subject_id, scope_id, vertical, attempts, next_at, last_error, first_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
   ON CONFLICT (tenant_id, subject_id, scope_id) DO UPDATE SET
     vertical = excluded.vertical, attempts = excluded.attempts, next_at = excluded.next_at, last_error = excluded.last_error`;
+
+/**
+ * Hold an erasure as owed before anything is erased, so it is found by the scheduled pass whatever
+ * happens after: tenant, subject, scope, vertical, next_at (now), first_at (now). Zero attempts. A
+ * row already owed keeps its attempts and its next try.
+ */
+export const DEPENDENT_ERASURE_HOLD_SQL = `INSERT INTO _substrat_dependent_erasures
+  (tenant_id, subject_id, scope_id, vertical, attempts, next_at, last_error, first_at) VALUES (?, ?, ?, ?, 0, ?, 'not asked yet', ?)
+  ON CONFLICT (tenant_id, subject_id, scope_id) DO NOTHING`;
 
 /** Settle an owed erasure the door answered: tenant, subject, scope. */
 export const DEPENDENT_ERASURE_SETTLE_SQL =
@@ -87,6 +97,26 @@ const reasonOf = (error: unknown): string => {
   const text = error instanceof Error ? error.message : String(error);
   return (text || 'the dependent did not answer').slice(0, ERROR_MAX);
 };
+
+/**
+ * Hold each dependent as owed, BEFORE the master's erasure runs. Whatever fails after this (the
+ * master's erasure, a door, the write of the outcomes, the worker itself), the scheduled pass finds
+ * every dependent due and asks it. Refuses (`unavailable`) on a host without the ledger, before
+ * anything is erased, so no dependent can be left owed with no record of it.
+ */
+export async function holdDependents(input: {
+  admin: Pick<HostAdmin, 'holdDependentErasures'>;
+  actor: PlatformActorId;
+  tenantId: TenantId;
+  subjectId: string;
+  dependents: readonly DependentScope[];
+}): Promise<void> {
+  if (input.dependents.length === 0) return;
+  if (!input.admin.holdDependentErasures) {
+    throw substratError('unavailable', 'this host cannot keep an erasure owed to a dependent, so nothing was erased');
+  }
+  await input.admin.holdDependentErasures(input.actor, input.tenantId, input.subjectId, input.dependents);
+}
 
 /**
  * Ask each dependent to erase the subject, record the outcomes in the ledger and the admin log, and
