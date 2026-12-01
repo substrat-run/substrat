@@ -34,6 +34,12 @@ import {
 import { MF_PERM, manyfoldManifest } from './manifest.js';
 import { manyfoldOperations } from './operations.js';
 import { manyfoldMigrations } from './migrations.js';
+import {
+  entryMovedPayload,
+  entryPublishedPayload,
+  entryRejectedPayload,
+  manyfoldEmittedPayloads,
+} from './events.js';
 
 /**
  * Manyfold's own conflicts — the reason narrows the platform's `conflict` (§2 of the
@@ -362,7 +368,13 @@ const submitForReviewOp: OperationHandler<z.infer<typeof entryIdInput>, EntryRow
   const input = entryIdInput.parse(raw);
   const entry = getEntry(ctx, input.entryId);
   transition(ctx, entry, 'manyfold/submit-for-review');
-  ctx.emit({ type: 'content.submitted', schemaVersion: 1, entity: entryRef(entry.id), piiClass: 'none', payload: { entryId: entry.id, typeKey: entry.type_key } });
+  ctx.emit({
+    type: 'content.submitted',
+    schemaVersion: 1,
+    entity: entryRef(entry.id),
+    piiClass: 'none',
+    payload: { entryId: entry.id, typeKey: entry.type_key } satisfies z.output<typeof entryMovedPayload>,
+  });
   return getEntry(ctx, input.entryId);
 };
 
@@ -371,7 +383,13 @@ const approveOp: OperationHandler<z.infer<typeof entryIdInput>, EntryRow> = asyn
   const input = entryIdInput.parse(raw);
   const entry = getEntry(ctx, input.entryId);
   transition(ctx, entry, 'manyfold/approve');
-  ctx.emit({ type: 'content.approved', schemaVersion: 1, entity: entryRef(entry.id), piiClass: 'none', payload: { entryId: entry.id, typeKey: entry.type_key } });
+  ctx.emit({
+    type: 'content.approved',
+    schemaVersion: 1,
+    entity: entryRef(entry.id),
+    piiClass: 'none',
+    payload: { entryId: entry.id, typeKey: entry.type_key } satisfies z.output<typeof entryMovedPayload>,
+  });
   return getEntry(ctx, input.entryId);
 };
 
@@ -380,7 +398,13 @@ const rejectOp: OperationHandler<z.infer<typeof rejectInput>, EntryRow> = async 
   const { entryId, note } = rejectInput.parse(raw);
   const entry = getEntry(ctx, entryId);
   transition(ctx, entry, 'manyfold/reject', note);
-  ctx.emit({ type: 'content.rejected', schemaVersion: 1, entity: entryRef(entry.id), piiClass: 'none', payload: { entryId: entry.id, typeKey: entry.type_key, note } });
+  ctx.emit({
+    type: 'content.rejected',
+    schemaVersion: 1,
+    entity: entryRef(entry.id),
+    piiClass: 'none',
+    payload: { entryId: entry.id, typeKey: entry.type_key, note } satisfies z.output<typeof entryRejectedPayload>,
+  });
   return getEntry(ctx, entryId);
 };
 
@@ -415,7 +439,7 @@ const publishOp: OperationHandler<z.infer<typeof entryIdInput>, EntryRow> = asyn
       revNo: rev.rev_no,
       hash,
       title: titleOf(loadType(ctx, entry.type_key), body, entry),
-    },
+    } satisfies z.output<typeof entryPublishedPayload>,
   });
   return getEntry(ctx, input.entryId);
 };
@@ -426,7 +450,13 @@ const unpublishOp: OperationHandler<z.infer<typeof entryIdInput>, EntryRow> = as
   const entry = getEntry(ctx, input.entryId);
   transition(ctx, entry, 'manyfold/unpublish');
   removeDelivery(ctx, entry.id);
-  ctx.emit({ type: 'content.unpublished', schemaVersion: 1, entity: entryRef(entry.id), piiClass: 'none', payload: { entryId: entry.id, typeKey: entry.type_key } });
+  ctx.emit({
+    type: 'content.unpublished',
+    schemaVersion: 1,
+    entity: entryRef(entry.id),
+    piiClass: 'none',
+    payload: { entryId: entry.id, typeKey: entry.type_key } satisfies z.output<typeof entryMovedPayload>,
+  });
   return getEntry(ctx, input.entryId);
 };
 
@@ -436,7 +466,13 @@ const archiveOp: OperationHandler<z.infer<typeof entryIdInput>, EntryRow> = asyn
   const entry = getEntry(ctx, input.entryId);
   transition(ctx, entry, 'manyfold/archive');
   removeDelivery(ctx, entry.id);
-  ctx.emit({ type: 'content.archived', schemaVersion: 1, entity: entryRef(entry.id), piiClass: 'none', payload: { entryId: entry.id, typeKey: entry.type_key } });
+  ctx.emit({
+    type: 'content.archived',
+    schemaVersion: 1,
+    entity: entryRef(entry.id),
+    piiClass: 'none',
+    payload: { entryId: entry.id, typeKey: entry.type_key } satisfies z.output<typeof entryMovedPayload>,
+  });
   return getEntry(ctx, input.entryId);
 };
 
@@ -864,4 +900,7 @@ export const manyfoldModule: ModuleRegistration = {
   manifest: manyfoldManifest,
   migrations: manyfoldMigrations,
   ...operationsFor(manyfoldOperations)(OPERATIONS),
+  // The six `content.*` events are emitted from handler code, not an operation's `emits`, so their
+  // payloads are stated here for the generated AsyncAPI contract (#3367). See `events.ts`.
+  emittedPayloads: manyfoldEmittedPayloads,
 };
