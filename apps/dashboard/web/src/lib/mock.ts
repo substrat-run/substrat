@@ -1,5 +1,5 @@
 import { SIGN_IN_SETUP_REMEDY } from '@substrat-run/contracts';
-import type { AppHealthRow, AppMetricsView, BusinessVolumesView, AppOverlays, BoundScopesView, AppHostnamesView, AppModelView, AppPermissionsView, AppRow, CatalogEntry, DeployFailureRow, DeploymentVersion, FailureGroupRow, ReleasesView, ReleaseComparison, TrafficSeries, TeamTrafficSeries, AppMigrationsView, AppDeployments, GitReposResult, Me, Member, ObservabilityLogEvent, TenantMetricsRow, SnapshotRow, VerticalPreview , AppSchedulesView } from './api';
+import type { AppHealthRow, AppMetricsView, BusinessVolumesView, AppOverlays, BoundScopesView, AppHostnamesView, AppEnvironmentRow, AppModelView, AppPermissionsView, AppRow, CatalogEntry, DeployFailureRow, DeploymentVersion, FailureGroupRow, ReleasesView, ReleaseComparison, TrafficSeries, TeamTrafficSeries, AppMigrationsView, AppDeployments, GitReposResult, Me, Member, ObservabilityLogEvent, TenantMetricsRow, SnapshotRow, VerticalPreview , AppSchedulesView } from './api';
 
 /**
  * Dev-preview mode — the Dashboard's analogue of the console's `VITE_DEV_ACTOR`
@@ -513,6 +513,15 @@ export const MOCK_FAILURES: DeployFailureRow[] = [
     reference: null,
     at: ago(2 * 86400e3),
   },
+];
+
+/** The switcher's sample (#3648): production, and a named environment with connections of its own. */
+export const MOCK_APP_ENVIRONMENTS = (prodScope: string, prodHostname: string | null): AppEnvironmentRow[] => [
+  { name: 'prod', production: true, scopeId: prodScope, versionId: null, hostname: prodHostname, url: prodHostname ? `https://${prodHostname}` : null, effects: null, ownScript: false, createdAt: null },
+  ...(prodScope === MOCK_INSTALLED_APP_SCOPE ? [] : [{
+    name: 'staging', production: false, scopeId: '01J2Q8Z3V9K4W7X2M5N6P7STGE', versionId: '01J2Q8Z3V9K4W7X2M5N6P7V2V2',
+    hostname: 'acme-hr--staging.substrat.run', url: 'https://acme-hr--staging.substrat.run', effects: 'own-connections', ownScript: true, createdAt: ago(4 * 86400e3),
+  }]),
 ];
 
 /** Domains-tab sample for the first mock app: default + a second surface + a pending custom domain. */

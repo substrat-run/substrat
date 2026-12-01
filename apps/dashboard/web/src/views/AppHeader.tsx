@@ -1,9 +1,10 @@
 import { useEffect, useId, useState, type ReactNode } from 'react';
 import { Badge, Button, IconButton } from '@substrat-run/ui/wa';
-import { api, type AppHealthRow, type AppRow } from '../lib/api';
+import { api, type AppEnvironmentRow, type AppHealthRow, type AppRow } from '../lib/api';
+import { PRODUCTION_ENVIRONMENT, environmentLabel } from '../lib/app-objects';
 import { DEV_MOCK, MOCK_FLEET_HEALTH } from '../lib/mock';
 import { VERDICTS, appVerdict } from '../lib/fleet-rows';
-import { navigate, obsPath, teamPath, isPlainClick } from '../lib/router';
+import { appPagePath, navigate, obsPath, teamPath, isPlainClick } from '../lib/router';
 import { Ic } from '../lib/icons';
 import { Pill, type PillKind } from '../components/ui';
 import { EnvironmentSwitcher } from '../components/EnvironmentSwitcher';
@@ -13,8 +14,10 @@ import { EnvironmentSwitcher } from '../components/EnvironmentSwitcher';
  * the vertical and hostname under it, and the two ways into Observability narrowed to
  * this app — the flow map and the logs — beside the app's own actions.
  *
- * The environment switcher sits beside the name (D-83, #3530): the page is about one
- * environment of the app, and today that is always production.
+ * The environment switcher sits beside the name (D-83, #3648): the page is about one
+ * environment of the app, production unless the address names another. Under a named one the
+ * line below the name is that environment's address. Logs read its scope, while the Flow
+ * map remains a production view.
  *
  * The verdict is the Apps table's, by the same rule (`appVerdict`), so the row a reader
  * clicked and the page it opened say the same word. Until the health read answers, the
@@ -26,9 +29,17 @@ export function AppHeader({
   statusKind,
   statusLabel,
   actions,
+  environments,
+  shownEnvironment = PRODUCTION_ENVIRONMENT,
+  onEnvironment,
 }: {
   teamId: string;
   app: AppRow;
+  /** The app's environments for the switcher: `undefined` while reading, `null` when the read failed. */
+  environments?: readonly AppEnvironmentRow[] | null;
+  /** The environment the page shows: `prod` for production. */
+  shownEnvironment?: string;
+  onEnvironment?: (name: string) => void;
   statusKind: PillKind;
   statusLabel: string;
   /** The app's own controls (Visit, the overflow menu), right of the Observability pair. */
@@ -68,6 +79,9 @@ export function AppHeader({
   const installing = app.status !== 'active';
   const judged = installing || health !== undefined ? appVerdict(app, health?.find((h) => h.scopeId === app.app_scope_id)) : null;
   const go = (view: string) => () => navigate(obsPath({ app: app.app_scope_id, view }));
+  const named = shownEnvironment !== PRODUCTION_ENVIRONMENT;
+  const hostname = named ? environments?.find((e) => !e.production && e.name === shownEnvironment)?.hostname ?? null : app.hostname;
+  const obsTitle = named ? `Opens production's; Observability is not narrowed to ${environmentLabel(shownEnvironment)}` : undefined;
 
   return (
     <div style={{ display: 'flex', alignItems: 'flex-end', gap: 16 }}>
@@ -77,30 +91,30 @@ export function AppHeader({
           <IconButton label="Rename" size="sm" style={{ color: 'var(--text-tertiary)' }}>
             <Ic name="pencil" size={14} />
           </IconButton>
-          {judged ? (
+          {named ? null : judged ? (
             <VerdictReason verdict={judged.verdict} why={judged.why} path={judged.verdict === 'failing' ? obsPath({ app: app.app_scope_id, view: 'failures', hours: '24' }) : undefined}>
               <Badge status={VERDICTS[judged.verdict].status}>{VERDICTS[judged.verdict].label}</Badge>
             </VerdictReason>
           ) : (
             <Pill kind={statusKind}>{statusLabel}</Pill>
           )}
-          <EnvironmentSwitcher />
+          <EnvironmentSwitcher environments={environments} shown={shownEnvironment} onSelect={(name) => onEnvironment?.(name)} />
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginTop: 2, fontSize: 12.5, color: 'var(--text-tertiary)', minWidth: 0 }}>
           <span style={{ fontFamily: 'var(--font-mono)' }}>{app.vertical_slug}</span>
-          {app.hostname && (
+          {hostname && (
             <>
               <span aria-hidden>·</span>
-              <a href={`https://${app.hostname}`} target="_blank" rel="noreferrer" style={{ fontFamily: 'var(--font-mono)', color: 'var(--text-link)', overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis' }}>
-                {app.hostname}
+              <a href={`https://${hostname}`} target="_blank" rel="noreferrer" style={{ fontFamily: 'var(--font-mono)', color: 'var(--text-link)', overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis' }}>
+                {hostname}
               </a>
             </>
           )}
         </div>
       </div>
       <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-        <Button variant="secondary" size="sm" onClick={go('flow')}>Flow map</Button>
-        <Button variant="secondary" size="sm" onClick={go('logs')}>Logs</Button>
+        <Button variant="secondary" size="sm" onClick={go('flow')} title={obsTitle}>{named ? 'Production flow map' : 'Flow map'}</Button>
+        <Button variant="secondary" size="sm" onClick={named ? () => navigate(appPagePath(app.app_scope_id, 'data/logs', shownEnvironment)) : go('logs')}>Logs</Button>
         {actions}
       </div>
     </div>

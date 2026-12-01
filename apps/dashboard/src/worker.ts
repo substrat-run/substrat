@@ -4830,15 +4830,13 @@ async function appMetricsIn({ c, host, node }: TeamContext, input: RouteInput<'d
 }
 
 async function appObservabilityLogsIn(ctx: TeamContext, input: RouteInput<'dashboard/app-observability-logs'>) {
-  const { c, node } = ctx;
-  const appRow = await appByScopeId(await teamScope(ctx), input.scopeId);
-  if (!appRow) throw new HTTPException(404, { message: 'app not found' });
-  const cp = controlPlaneFor(c.env, node.tenantId, node.principal);
+  const { c } = ctx;
+  const { cp, scope } = await browsableDataIn(ctx, input.scopeId);
   const hours = Number(input.hours ?? '24');
   const limit = Number(input.limit ?? '100');
   const { events, incomplete } = await cpObservability(() =>
     cp.tenantLogs({
-      scopeId: appRow.app_scope_id,
+      scopeId: scope,
       level: input.level || undefined,
       search: input.search || undefined,
       // Raw, so an empty value reaches the plane and is refused there rather than

@@ -6,7 +6,7 @@ import { api, signIn, signOut, teamApi, isApiError, needsOnboarding, type AppAut
 import { DEV_MOCK, MOCK_APPS, MOCK_CATALOG, MOCK_DEPLOYMENTS, MOCK_GIT_REPOS, MOCK_ME, MOCK_MEMBERS } from './lib/mock';
 import { removalRefusalDetail } from './lib/bound-scopes';
 import { promoteReviewOf, promoteWithCheckpoint, type Acks, type Checkpoint } from './lib/promote-review';
-import { navigate as go, obsPath, setTeamSlug, teamPath } from './lib/router';
+import { navigate as go, appPagePath, obsPath, setTeamSlug, teamPath } from './lib/router';
 import { verticalMeta } from './lib/demo';
 import { DashShell, type Crumb, type NavKey } from './components/DashShell';
 import { canManageFindings } from './lib/findings';
@@ -50,6 +50,11 @@ interface Route {
    *  not addresses it. */
   app?: string;
   tab?: string;
+  /**
+   * For `apps`, the environment the page shows (D-83, #3648), from `?env=`. Absent is
+   * production, which is every link written before environments had a place here.
+   */
+  env?: string;
   vertical?: string;
   /** For `observability`, which sub-view is open (`logs`, `events`, …) — a filter on a
    *  team page, so it rides the query string beside the app. */
@@ -106,7 +111,12 @@ function parsePath(): Route {
     return { section: 'verticals', team };
   }
   // The tab may carry a sub-section (settings/environment); AppDetail parses it.
-  if (parts[0] === 'apps' && parts[1]) return { section: 'apps', app: parts[1], tab: parts.slice(2).join('/') || 'overview', team };
+  // D-83 (#3648): the environment rides the query string, a filter on the app's page; no
+  // `env`, or `env=prod`, is production.
+  if (parts[0] === 'apps' && parts[1]) {
+    const env = new URLSearchParams(window.location.search).get('env');
+    return { section: 'apps', app: parts[1], tab: parts.slice(2).join('/') || 'overview', team, ...(env && env !== 'prod' ? { env } : {}) };
+  }
   // A vertical's slug (acme-co/helpdesk) carries a slash. In-app links URI-encode it into one
   // segment, but a deep link or refresh is redirected by the asset layer with `%2F` decoded to
   // `/`, so the slug can arrive split across two parts: the rest of the path is the slug.
@@ -1116,10 +1126,13 @@ export function App() {
         />
       ) : route.section === 'apps' && openApp ? (
         <AppDetail
+          key={`${me.currentTeamId}/${openApp.app_scope_id}`}
           teamId={me.currentTeamId}
           app={openApp}
           tab={route.tab ?? 'overview'}
-          onTab={(t) => go(`/apps/${openApp.app_scope_id}/${t}`)}
+          onTab={(t) => go(appPagePath(openApp.app_scope_id, t, route.env))}
+          environment={route.env ?? null}
+          onEnvironment={(env) => go(appPagePath(openApp.app_scope_id, env === 'prod' && route.tab === 'data/logs' ? 'data' : (route.tab ?? 'overview'), env))}
           onDeleted={() => void deleteApp(openApp)}
           authServers={authServers}
           teamApps={apps.map((a) => a.app_scope_id)}

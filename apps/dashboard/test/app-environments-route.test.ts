@@ -104,6 +104,10 @@ describe('the app environments route (#3648)', () => {
           if (path === '/scopes') {
             return Response.json({ entries: [{ id: stagingScope, tenantId: tenant, vertical: owned, kind: 'preview', status: 'active' }], nextCursor: null });
           }
+          if (path === '/observability/tenant-logs') {
+            asks.push(`log scope ${u.searchParams.get('scopeId')}`);
+            return Response.json([]);
+          }
           if (path.endsWith('/broker/dead-letters')) return Response.json({ entries: [], content: true });
           return Response.json({ error: `unexpected ${path}` }, { status: 500 });
         },
@@ -145,5 +149,10 @@ describe('the app environments route (#3648)', () => {
     const res = await get(`/apps/${stagingScope}/broker-dead-letters`);
     expect(res.status).toBe(200);
     expect(asks).toContain(`GET /tenants/${tenant}/scopes/${stagingScope}/broker/dead-letters`);
+  });
+  it('reads named-environment logs with the environment scope filter', async () => {
+    const res = await get(`/apps/${stagingScope}/observability/logs`);
+    expect(res.status).toBe(200);
+    expect(asks).toContain(`log scope ${stagingScope}`);
   });
 });

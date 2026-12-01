@@ -56,7 +56,25 @@ function readable(body: string): string {
  * Owner and admin only: the dashboard scope refuses anyone else before the platform is asked, and
  * `canManage` only decides what to draw.
  */
-export function AppDeadLetters({ teamId, app, canManage }: { teamId: string; app: AppRow; canManage: boolean }) {
+export function AppDeadLetters({
+  teamId,
+  app,
+  canManage,
+  scopeId,
+  environment,
+}: {
+  teamId: string;
+  app: AppRow;
+  canManage: boolean;
+  /**
+   * D-83 (#3648): a named environment's scope, whose read reaches that environment's own broker.
+   * Absent is production's install, as every page before environments.
+   */
+  scopeId?: string;
+  /** The named environment's name, for the copy; absent for production. */
+  environment?: string;
+}) {
+  const scope = scopeId ?? app.app_scope_id;
   const [state, setState] = useState<State>({ kind: 'loading' });
   const [open, setOpen] = useState<string | null>(null);
   const [pending, setPending] = useState<{ entry: BrokerDeadLetterRow; verb: 'resend' | 'discard' } | null>(null);
@@ -66,7 +84,7 @@ export function AppDeadLetters({ teamId, app, canManage }: { teamId: string; app
   const load = async (): Promise<State> => {
     if (DEV_MOCK) return { kind: 'ready', available: true, entries: MOCK_BROKER_DEAD_LETTERS };
     try {
-      const page = await teamApi(teamId).listAppBrokerDeadLetters({ scopeId: app.app_scope_id });
+      const page = await teamApi(teamId).listAppBrokerDeadLetters({ scopeId: scope });
       return { kind: 'ready', available: page.available, entries: page.entries };
     } catch (e) {
       const status = (e as { status?: number }).status;
@@ -84,7 +102,7 @@ export function AppDeadLetters({ teamId, app, canManage }: { teamId: string; app
       live = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [teamId, app.app_scope_id, canManage]);
+  }, [teamId, scope, canManage]);
 
   const act = async () => {
     if (!pending || busy) return;
@@ -96,7 +114,7 @@ export function AppDeadLetters({ teamId, app, canManage }: { teamId: string; app
         moved = 1;
         setState((s) => (s.kind === 'ready' ? { ...s, entries: s.entries.filter((e) => e.messageId !== entry.messageId) } : s));
       } else {
-        const input = { scopeId: app.app_scope_id, messageId: entry.messageId, receiver: entry.receiver };
+        const input = { scopeId: scope, messageId: entry.messageId, receiver: entry.receiver };
         ({ moved } = verb === 'resend'
           ? await teamApi(teamId).resendAppBrokerDeadLetter(input)
           : await teamApi(teamId).discardAppBrokerDeadLetter(input));
@@ -121,9 +139,9 @@ export function AppDeadLetters({ teamId, app, canManage }: { teamId: string; app
   return (
     <div style={{ ...card, padding: 20, display: 'flex', flexDirection: 'column', gap: 12 }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
-        <Eyebrow>Dead letter</Eyebrow>
+        <Eyebrow>{environment && state.kind === 'ready' && state.available ? `Dead letter · ${entries.length} shown` : 'Dead letter'}</Eyebrow>
         <span style={{ fontSize: 12.5, color: 'var(--text-tertiary)' }}>
-          Messages from {app.name} that could not be delivered after every retry. Each is kept 14 days, to resend once the receiver is fixed or to discard.
+          Messages from {app.name}{environment ? <> in <span style={{ fontFamily: 'var(--font-mono)' }}>{environment}</span>, from its own broker,</> : null} that could not be delivered after every retry. Each is kept 14 days, to resend once the receiver is fixed or to discard.
         </span>
       </div>
       {!canManage || state.kind === 'refused' ? (
