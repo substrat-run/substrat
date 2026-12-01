@@ -325,7 +325,7 @@ export interface ConnectorRegistration {
    * connection its scope OWNS and refusing the tenant's (production's). Absent, this provider's routed
    * event stays inert in every environment but production, because `dispatch` opens the tenant's.
    * Only a provider whose connection a scope may own (`scopeOwned` or `environmentOwned`) can set it.
-   * WooCommerce, Scrive and Microsoft 365 do.
+   * WooCommerce, Scrive, Microsoft 365 and Bolagsverket do.
    */
   ownDispatch?(env: ConnectorEnv, host: ScopeHost): ConnectorHandler;
   /** The poll floor (#574): re-read the provider's truth and write it back. */
@@ -369,8 +369,9 @@ export interface ConnectorRegistration {
    * asks no on-request landing of it when it is stored. Its `ownDispatch` sends through that
    * connection, its sweep and callback open it for the scope their records name, and a value the scope
    * seals is sealed to it. Scrive sets it, landing through the connection's standing grants with no
-   * binding; Microsoft 365 sets it, and the scope binds its folder through the binding relay under an
-   * on-request landing its running version declares, as any scope binds its own connection.
+   * binding; Microsoft 365 and Bolagsverket set it, and the scope binds its folder (Microsoft 365) or
+   * its landing (Bolagsverket) through the binding relay under an on-request landing its running
+   * version declares, as any scope binds its own connection.
    */
   readonly environmentOwned?: true;
   /**
@@ -1014,6 +1015,11 @@ const STRIPE: ConnectorRegistration = {
  * dispatch rather than from a sweep, so the answer arrives with the router's drain kick instead of
  * at the next 15-minute pass. The landing pass grants the declared key and binds each install with
  * the binding verbs below, as it does Planima's.
+ *
+ * #3530 step 6: a named environment given connections of its own looks numbers up through a
+ * Bolagsverket connection its scope owns (`environmentOwned`, `ownDispatch`), never the tenant's,
+ * which is production's. The scope binds that connection through the binding relay, under an
+ * on-request landing its running version declares, and its answers land in that scope alone.
  */
 function bolagsverketConfig(env: ConnectorEnv): BolagsverketConfig {
   return {
@@ -1057,6 +1063,21 @@ function bolagsverketSpec(env: ConnectorEnv): ConnectorScriptSpec {
 const BOLAGSVERKET_BINDINGS = platformBindings(BOLAGSVERKET_PROVIDER);
 
 /**
+ * Bolagsverket's lookup, production's or (`own`, #3530 step 6) a named environment's through a
+ * connection its scope owns. The binding is read for the opened connection and the delivering scope,
+ * and the answer lands through that connection into that scope, so an environment's lookup lands in
+ * its own scope alone.
+ */
+function bolagsverketDispatch(env: ConnectorEnv, host: ScopeHost, opts?: { own: true }): ConnectorHandler {
+  return placedDispatch(bolagsverketSpec(env), {
+    bindings: BOLAGSVERKET_BINDINGS,
+    config: true,
+    scope: (id, scope) => host.getConnectorScope(connectionId.parse(id), scopeId.parse(scope)),
+    ...(opts?.own ? { own: true as const } : {}),
+  });
+}
+
+/**
  * The credential summary and the bindings are the platform's own state, with no provider call, so
  * they stay here whatever the placement; so does the sweep, which calls nothing.
  */
@@ -1071,16 +1092,20 @@ const BOLAGSVERKET: ConnectorRegistration = {
       if (!open) throw new Error(`no live 'bolagsverket' connection for tenant ${row.tenantId} / vertical '${row.vertical}'`);
       return bolagsverketCredentialSummary(open.secret);
     },
-    bindScope: (h, row, target) => BOLAGSVERKET_BINDINGS.bind(h, row.id, target),
+    bindScope: async (h, row, target) => {
+      // #3530 step 6: an environment's own connection lands in its own scope alone.
+      if (row.ownerScopeId && row.ownerScopeId !== target.scopeId) {
+        throw new Error(`connection ${row.id} is scope ${row.ownerScopeId}'s own, and binds that scope alone, not ${target.scopeId}`);
+      }
+      return BOLAGSVERKET_BINDINGS.bind(h, row.id, target);
+    },
     bindings: (h, row) => BOLAGSVERKET_BINDINGS.list(h, row.id),
     unbindScope: (h, row, scopeId) => BOLAGSVERKET_BINDINGS.unbind(h, row.id, scopeId),
   }),
-  dispatch: (env, host) =>
-    placedDispatch(bolagsverketSpec(env), {
-      bindings: BOLAGSVERKET_BINDINGS,
-      config: true,
-      scope: (id, scope) => host.getConnectorScope(connectionId.parse(id), scopeId.parse(scope)),
-    }),
+  environmentOwned: true,
+  dispatch: (env, host) => bolagsverketDispatch(env, host),
+  // #3530 step 6: the same lookup for a named environment's scope, through its own connection alone.
+  ownDispatch: (env, host) => bolagsverketDispatch(env, host, { own: true }),
   sweep: () => sweepBolagsverket,
 };
 
@@ -1319,7 +1344,8 @@ export function scopeOwnable(provider: string): boolean {
 
 /**
  * #3530 step 6: whether the scope of a named environment given connections of its own may hold its own
- * connection of `provider` although an install's may not (`environmentOwned`). Scrive and Microsoft 365.
+ * connection of `provider` although an install's may not (`environmentOwned`). Scrive, Microsoft 365 and
+ * Bolagsverket.
  */
 export function environmentOwnable(provider: string): boolean {
   return CONNECTORS.some((c) => c.provider === provider && c.environmentOwned);

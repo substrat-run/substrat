@@ -192,10 +192,10 @@ describe('connector registry', () => {
     await expect(dispatcher(null as never, { type: 'shop.order-placed', payload: {} } as never)).resolves.toBeUndefined();
   });
 
-  it("opens a first-party dispatch to an environment given connections of its own for WooCommerce, Scrive and Microsoft 365 alone, held to the scope's own (#3530 step 6)", async () => {
+  it("opens a first-party dispatch to an environment given connections of its own for WooCommerce, Scrive, Microsoft 365 and Bolagsverket alone, held to the scope's own (#3530 step 6)", async () => {
     // A registration that dispatches only through the tenant's connection stays inert in every
     // environment: only a provider whose connection a scope may own, with an own-connection dispatch, is admitted.
-    expect(CONNECTORS.filter((c) => c.ownDispatch).map((c) => c.provider)).toEqual(['scrive', 'woocommerce', 'microsoft365']);
+    expect(CONNECTORS.filter((c) => c.ownDispatch).map((c) => c.provider)).toEqual(['scrive', 'woocommerce', 'bolagsverket', 'microsoft365']);
     for (const c of CONNECTORS.filter((c) => c.ownDispatch)) {
       expect(c.dispatch).toBeDefined();
       expect(c.scopeOwned === true || c.environmentOwned === true).toBe(true);
@@ -203,13 +203,15 @@ describe('connector registry', () => {
     expect(['connector:woocommerce', 'connector:scrive', 'connector:bolagsverket', 'connector:microsoft365', 'send-email'].filter(ownConnectionKind)).toEqual([
       'connector:woocommerce',
       'connector:scrive',
+      'connector:bolagsverket',
       'connector:microsoft365',
     ]);
-    // Scrive's and Microsoft 365's connections are an environment's own alone: no install's scope may
-    // hold one, so the install's relay and dispatch are what they were.
+    // Scrive's, Bolagsverket's and Microsoft 365's connections are an environment's own alone: no
+    // install's scope may hold one, so the install's relay and dispatch are what they were.
     expect(scopeOwnable('scrive')).toBe(false);
     expect(scopeOwnable('microsoft365')).toBe(false);
-    expect(CONNECTORS.filter((c) => c.environmentOwned).map((c) => c.provider)).toEqual(['scrive', 'microsoft365']);
+    expect(scopeOwnable('bolagsverket')).toBe(false);
+    expect(CONNECTORS.filter((c) => c.environmentOwned).map((c) => c.provider)).toEqual(['scrive', 'bolagsverket', 'microsoft365']);
     const own = CONNECTORS.find((c) => c.provider === 'woocommerce')!.ownDispatch!({}, null as never);
     await expect(own(null as never, { type: 'shop.order-placed', payload: {} } as never)).resolves.toBeUndefined();
     // Scrive's, like production's, refuses a delivery before anything is opened while no provider base is set.
@@ -435,7 +437,7 @@ describe('a Bolagsverket dispatch, in process over the call contract (#3377)', (
     payload: { requestId: 'req-1', organisationNumber },
   });
 
-  function world(opts: { grants?: string[]; token?: number; redirect?: { to: string; followed?: true }; land?: () => never } = {}) {
+  function world(opts: { grants?: string[]; token?: number; redirect?: { to: string; followed?: true }; land?: () => never; own?: true } = {}) {
     const grants = opts.grants ?? [PERMISSION];
     const calls: string[] = [];
     const landed: unknown[] = [];
@@ -468,8 +470,8 @@ describe('a Bolagsverket dispatch, in process over the call contract (#3377)', (
         getConnectorState: async (id: string, key: string) => (id === C && key === `bolagsverket:binding:${S}` ? binding : undefined),
         recordConnectionUse: async (id: string, use: { ok: boolean; error?: string }) => void (id === C && uses.push(use)),
       },
-      connection: async (provider: string) => {
-        opened.push(provider);
+      connection: async (provider: string, how?: { own?: true }) => {
+        opened.push(how?.own ? `${provider} (own)` : provider);
         return { id: C, tenantId: T, vertical: 'todo', provider, expiresAt: null, secret: { clientId: 'client', clientSecret: 'client-secret-value' }, fetch, grants: async () => [...grants] };
       },
     };
@@ -481,7 +483,8 @@ describe('a Bolagsverket dispatch, in process over the call contract (#3377)', (
         },
       }),
     } as unknown as ScopeHost;
-    const run = async (e: ReturnType<typeof event>, env: Record<string, string> = ENV) => bolagsverket().dispatch!(env, host)(ctx as never, e as never);
+    const run = async (e: ReturnType<typeof event>, env: Record<string, string> = ENV) =>
+      (opts.own ? bolagsverket().ownDispatch! : bolagsverket().dispatch!)(env, host)(ctx as never, e as never);
     return { calls, landed, opened, grants, uses, run };
   }
 
@@ -492,6 +495,14 @@ describe('a Bolagsverket dispatch, in process over the call contract (#3377)', (
     expect(w.calls).toEqual([]);
     await w.run(event('5560000001', 'crm.something-else'));
     expect(w.opened).toEqual(['bolagsverket']);
+  });
+
+  it("looks a named environment's number up through the scope's own connection alone, landing as it (#3530 step 6)", async () => {
+    const w = world({ own: true });
+    await w.run(event('811218-9876'));
+    // The scope's own connection is the one opened, never the tenant's; its binding is read and the answer lands through it.
+    expect(w.opened).toEqual(['bolagsverket (own)']);
+    expect(w.landed).toEqual([{ connection: C, scope: S, operation: OPERATION, input: expect.objectContaining({ connectionId: C, outcome: 'invalid' }) }]);
   });
 
   it('retries a binding whose landing grant has not arrived, before any provider call', async () => {
@@ -589,6 +600,9 @@ describe('a Bolagsverket dispatch, in process over the call contract (#3377)', (
     const row = { id: C } as Parameters<NonNullable<typeof inspector.bindScope>>[1];
     const target = { tenantId: T, scopeId: S, vertical: 'todo', operation: OPERATION, permission: PERMISSION };
     await expect(inspector.bindScope!(host, row, target)).rejects.toThrow(/does not hold 'organisation:record'/);
+    // #3530 step 6: a scope's own connection lands in that scope alone.
+    const other = scopeId.parse(ulid());
+    await expect(inspector.bindScope!(host, { ...row, ownerScopeId: other }, target)).rejects.toThrow(`binds that scope alone, not ${S}`);
     expect(records.size).toBe(0);
     held = [{ connectionId: C, permission: PERMISSION }];
     await inspector.bindScope!(host, row, target);

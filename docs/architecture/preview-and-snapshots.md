@@ -319,13 +319,19 @@ connection, and a scope's own connection binds that scope alone); the dispatch o
 alone and writes into the folder its binding names; and the sweep reads that folder back into that
 scope through the same door Scrive's return path takes, while the choice stands. The tenant's mail is
 sent through the tenant's connections alone, so an environment's own Microsoft 365 is never a sender
-for it. It never reaches the tenant's connections, which are production's: a tenant
+for it. Bolagsverket's organisation lookups are the fourth, and with them every first-party connector
+that dispatches has a dispatch held to the scope's own connection: a Bolagsverket connection is an
+environment's own alone (`environmentOwned`), stored for the environment's scope and refused an
+install's; the scope binds it through the binding relay under an on-request landing its running
+version declares, and a scope's own connection binds that scope alone; and the dispatch opens that
+connection alone, reads the binding it holds for the scope, and lands the answer through it into
+that scope. It never reaches the tenant's connections, which are production's: a tenant
 upsert, a tenant consent round and the choice among the tenant's connections are refused, a routed
 event with no own connection bound is settled refused instead of falling back to the tenant's, and
 a vertical-defined connector's call into the environment resolves only through a connection its
-scope owns. Everything else stays inert: mail, peer calls, every other first-party connector's
-routed dispatch (each takes the tenant's connection, so the drain settles its event inert),
-schedules, the egress of the app's own code, and the other intents. Taking the choice back (`… effects test none`), taking the name off or archiving the
+scope owns. Everything else stays inert: mail, peer calls, a first-party connector's routed
+dispatch wired without its own-connection half (the drain settles its event refused), schedules,
+the egress of the app's own code, and the other intents. Taking the choice back (`… effects test none`), taking the name off or archiving the
 preview makes it inert again at once: its connections stay, bound, and no door and no sweep reaches
 them. A fork or a snapshot of the environment is another scope, and reaches none.
 
@@ -367,7 +373,7 @@ slots straight in, alongside `forked_from`, `forked_at`, and a read-only flag fo
   | The email relay, the connection relay, connect-url | Refused 403 at entry: nothing is sent, no credential is written or rotated, no consent URL is minted. A consent round's callback stores through the same connection relay, so it is refused at write time, however old the round. |
   | Recurring schedules and freshness checks | Never run: the sweep filters on `isPrimaryScope` (lineage alone used to let a clean-room preview through). A CP-less vertical's own sweeper never learns a non-primary scope, because its roster is filled only by `/internal/provision` and `/internal/reconcile`, which the platform calls for installs (a preview is materialized by a restore). |
   | Peer calls, cross-vertical producer kicks, the provision reconcile, serving and upgrades | Primary-only already, by the same predicate. |
-  | A named environment given connections of its own (#3530 step 6) | The one exception, made by a person per environment: the connection doors, the connector sweep, a vertical-defined connector's routed event, WooCommerce's routed write-back, Scrive's signing requests and Microsoft 365's channel-file writes (the first-party dispatches with `ownDispatch`) admit that environment's scope through connections its own scope owns, and never the tenant's (`connectionReachIn`). Every other door above still treats it as inert. |
+  | A named environment given connections of its own (#3530 step 6) | The one exception, made by a person per environment: the connection doors, the connector sweep, a vertical-defined connector's routed event, WooCommerce's routed write-back, Scrive's signing requests, Microsoft 365's channel-file writes and Bolagsverket's organisation lookups (the first-party dispatches with `ownDispatch`) admit that environment's scope through connections its own scope owns, and never the tenant's (`connectionReachIn`). Every other door above still treats it as inert. |
 
   Two intent kinds still land, because they **record** something that already happened rather
   than ask for something to happen. One is `model-usage`: inference on the platform's own model
