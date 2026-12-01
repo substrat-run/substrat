@@ -58,7 +58,13 @@ describe('localConfigFor', () => {
       join(project, 'package.json'),
       JSON.stringify({
         name: 'demo',
-        substrat: { runtimeNeeds: { entry: 'src/worker.generated.ts', stores: [{ binding: 'SCOPE', class: 'ScopeDO' }] } },
+        substrat: {
+          runtimeNeeds: {
+            entry: 'src/worker.generated.ts',
+            stores: [{ binding: 'SCOPE', class: 'ScopeDO' }],
+            assets: { directory: 'app/dist', notFoundHandling: 'single-page-application', runWorkerFirst: ['/api/*'] },
+          },
+        },
       }),
     );
     const cfg = localConfigFor(project, SECRET);
@@ -67,8 +73,23 @@ describe('localConfigFor', () => {
       durable_objects: { bindings: [{ name: 'SCOPE', class_name: 'ScopeDO' }] },
       migrations: [{ tag: 'v1', new_sqlite_classes: ['ScopeDO'] }],
       vars: { ALLOW_DEV_NODE: 'true', PLATFORM_SECRET: SECRET },
+      // The declared assets, served as the upload routes them: the platform's prefixes worker-first too.
+      assets: { directory: join(project, 'app/dist'), not_found_handling: 'single-page-application', run_worker_first: ['/api/*', '/.well-known/*'] },
     });
     expect(() => localConfigFor(scratch(), SECRET)).toThrow(/nothing to serve/);
+  });
+
+  it("resolves an authored wrangler.jsonc's relative paths against the project, not the data directory", () => {
+    const project = scratch();
+    writeFileSync(join(project, 'package.json'), JSON.stringify({ name: 'demo' }));
+    writeFileSync(
+      join(project, 'wrangler.jsonc'),
+      JSON.stringify({ name: 'demo', main: 'src/worker.generated.ts', assets: { directory: './app/dist', run_worker_first: ['/api/*'] } }),
+    );
+    expect(localConfigFor(project, SECRET)).toMatchObject({
+      main: join(project, 'src/worker.generated.ts'),
+      assets: { directory: join(project, 'app/dist'), run_worker_first: ['/api/*', '/.well-known/*'] },
+    });
   });
 });
 

@@ -12,15 +12,15 @@
     "test:ui": "vitest --watch --ui --open=false -c ../../tools/vitest/ui.config.mjs --api.host=127.0.0.1 --api.port=${VITEST_UI_PORT:-5297}",
     "lint:boundaries": "substrat-boundary-lint",
     "emit:migrations": "tsx tools/emit-migrations.mts",
-    "server": "tsx src/server.ts",
+    "server": "substrat serve --port ${PORT:-8874}",
     "issuer": "tsx ../../packages/dev-issuer/src/cli.ts --personas src/personas.ts",
-    "dev": "concurrently -n issuer,api,web -c magenta,blue,green \"pnpm run issuer\" \"pnpm run server\" \"pnpm --dir app dev\"",
+    "dev": "concurrently -n issuer,api,web,site -c magenta,blue,green,cyan \"pnpm run issuer\" \"pnpm run server\" \"pnpm --dir app dev\" \"pnpm run site\"",
     "demo": "pnpm run dev",
-    "build:assets": "pnpm --dir app build && node scripts/copy-widget.mjs"
+    "build:assets": "pnpm --dir app build && node scripts/copy-widget.mjs",
+    "site": "tsx harness/site.ts"
   },
   "dependencies": {
     "@ai-sdk/anthropic": "^3.0.0",
-    "@hono/node-server": "^1.13.0",
     "@substrat-run/adapter-cloudflare": "workspace:^",
     "@substrat-run/adapter-email": "workspace:^",
     "@substrat-run/adapter-sqlite": "workspace:^",
@@ -69,7 +69,7 @@
         "name": "api",
         "run": "server",
         "portEnv": "PORT",
-        "portFrom": "src/server.ts"
+        "portFrom": "package.json"
       },
       {
         "name": "web",
@@ -77,6 +77,12 @@
         "dir": "app",
         "portEnv": "WEB_PORT",
         "portFrom": "app/vite.config.ts"
+      },
+      {
+        "name": "site",
+        "run": "site",
+        "portEnv": "SITE_PORT",
+        "portFrom": "harness/site.ts"
       },
       {
         "name": "tests",
@@ -97,6 +103,7 @@
       "model": "spec/model.ts",
       "operations": "ticket0Operations",
       "ownerRole": "desk-admin",
+      "world": "src/world.ts",
       "document": "src/api.ts",
       "routes": "harness/entry-routes.ts",
       "door": "src/door.ts",

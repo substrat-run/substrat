@@ -39,6 +39,7 @@ import {
   DEV_NODE_SCOPE_ID,
   DEV_NODE_TENANT_ID,
   PLATFORM_REQUEST_HEADER,
+  PLATFORM_WORKER_FIRST_PREFIXES,
   PLATFORM_SECRET_HEADER,
   SEED_WORLD_PATH,
   SEND_EMAIL_KIND,
@@ -54,9 +55,10 @@ import {
   type PrincipalId,
   type ScopeId,
   type SeededPersona,
+  type AssetsNeed,
   type TenantId,
 } from '@substrat-run/contracts';
-import { deployConfigIfAny, resolveWrangler, wranglerEnv } from './push.js';
+import { deployConfigIfAny, readAssetsNeed, readRuntimeNeeds, resolveWrangler, wranglerEnv } from './push.js';
 
 /** The dev node every local request is answered from: the generated entry's own. */
 export const LOCAL_NODE: Readonly<{ tenantId: TenantId; scopeId: ScopeId }> = {
@@ -108,8 +110,16 @@ function localSecret(): string {
 
 /**
  * The config `wrangler dev` runs with: the one a push derives, with `main` made absolute (the
- * file is written into the data directory, not beside the entry) and the two values a local run
- * gives the entry. Throws when the project declares nothing to run.
+ * file is written into the data directory, not beside the entry, and wrangler resolves a relative
+ * path against the config's own directory), the static assets a push uploads beside the bundle,
+ * and the two values a local run gives the entry. Throws when the project declares nothing to run.
+ *
+ * The assets are the declared ones, `runtimeNeeds.assets` or an authored `wrangler.jsonc`'s block,
+ * read as a push reads them (`readAssetsNeed`) and routed as the upload routes them: the
+ * vertical's worker-first routes with the platform's own. A push hands them to the platform rather
+ * than to wrangler, so the config it derives has none; a local run has no platform to hand them
+ * to, so it gives them to wrangler, whose build has just written them. A file a desk serves as an
+ * asset (ticket0's `widget.js`) is then served locally as it is hosted.
  */
 export function localConfigFor(project: string, secret: string): Record<string, unknown> {
   const cfg = deployConfigIfAny(project);
@@ -122,11 +132,27 @@ export function localConfigFor(project: string, secret: string): Record<string, 
   const main = cfg.main;
   if (typeof main !== 'string' || main.length === 0) throw new Error(`the deploy config in ${project} names no entry (main)`);
   const vars = (cfg.vars && typeof cfg.vars === 'object' ? cfg.vars : {}) as Record<string, unknown>;
+  const assets = readAssetsNeed(cfg, readRuntimeNeeds(project));
+  const { assets: _authored, ...rest } = cfg;
   return {
-    ...cfg,
+    ...rest,
     main: isAbsolute(main) ? main : resolve(project, main),
+    ...(assets ? { assets: localAssetsConfig(project, assets) } : {}),
     // Never the platform's secrets: a fresh one per run, and no router to assert a node.
     vars: { ...vars, ALLOW_DEV_NODE: 'true', PLATFORM_SECRET: secret },
+  };
+}
+
+/** Wrangler's `assets` block for a declared need, as the upload configures it (`assetConfigOf`). */
+function localAssetsConfig(project: string, need: AssetsNeed): Record<string, unknown> {
+  const workerFirst = Array.isArray(need.runWorkerFirst)
+    ? [...new Set([...need.runWorkerFirst, ...PLATFORM_WORKER_FIRST_PREFIXES])]
+    : need.runWorkerFirst;
+  return {
+    directory: isAbsolute(need.directory) ? need.directory : resolve(project, need.directory),
+    ...(need.htmlHandling ? { html_handling: need.htmlHandling } : {}),
+    ...(need.notFoundHandling ? { not_found_handling: need.notFoundHandling } : {}),
+    ...(workerFirst !== undefined ? { run_worker_first: workerFirst } : {}),
   };
 }
 

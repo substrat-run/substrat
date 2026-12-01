@@ -14,6 +14,7 @@
       "model": "src/operations.ts",
       "operations": "manyfoldOperations",
       "ownerRole": "admin",
+      "world": "src/world.ts",
       "document": "src/api.ts",
       "routes": "src/entry-routes.ts",
       "door": "src/door.ts"
@@ -73,7 +74,7 @@
         "name": "api",
         "run": "server",
         "portEnv": "PORT",
-        "portFrom": "src/server.ts"
+        "portFrom": "package.json"
       },
       {
         "name": "web",
@@ -100,14 +101,12 @@
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.worker.json --noEmit && tsc -p tsconfig.workerd-test.json --noEmit",
     "test": "vitest run && vitest run -c vitest.workers.config.ts",
     "test:ui": "vitest --watch --ui --open=false -c ../../tools/vitest/ui.config.mjs --api.host=127.0.0.1 --api.port=${VITEST_UI_PORT:-5294}",
-    "server": "tsx src/server.ts",
-    "dev": "concurrently -n issuer,api,web -c magenta,blue,green \"pnpm run issuer\" \"tsx src/server.ts\" \"pnpm --dir app dev\"",
+    "server": "substrat serve --port ${PORT:-8876}",
+    "dev": "concurrently -n issuer,api,web -c magenta,blue,green \"pnpm run issuer\" \"pnpm run server\" \"pnpm --dir app dev\"",
     "demo": "pnpm run dev",
-    "drive": "tsx scripts/drive.mjs",
     "issuer": "tsx ../../packages/dev-issuer/src/cli.ts --personas src/personas.ts"
   },
   "dependencies": {
-    "@hono/node-server": "^2.0.12",
     "@substrat-run/adapter-cloudflare": "workspace:^",
     "@substrat-run/adapter-sqlite": "workspace:^",
     "@substrat-run/attachment-extractors": "workspace:^",
@@ -123,7 +122,6 @@
   "devDependencies": {
     "@cloudflare/vitest-plugin": "catalog:",
     "@cloudflare/workers-types": "catalog:",
-    "@scalar/api-reference": "^1.82.1",
     "@substrat-run/cli": "workspace:^",
     "@substrat-run/contract-tests": "workspace:^",
     "@substrat-run/model-emit": "workspace:*",

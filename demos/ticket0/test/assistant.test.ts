@@ -824,10 +824,10 @@ describe('answering a customer', () => {
     })) as { id: string; conversation_id: string };
 
     /**
-     * Pick the answering principal the way BOTH hosts pick it — the desk's own
+     * Pick the answering principal the way the entry picks it — the desk's own
      * `assistant_autonomous` setting, read as the widget service. Hard-coding the
-     * supervised account here would have this test asserting something neither
-     * `worker.ts` nor `server.ts` does.
+     * supervised account here would have this test asserting something
+     * `harness/entry-routes.ts` does not do.
      */
     const { autonomous } = (await widget.invoke('ticket0/assistant-mode', {})) as {
       autonomous: boolean;

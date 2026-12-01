@@ -7,8 +7,8 @@
  * Under `harness/` with the surfaces it mounts, for the reason everything here is: it is the
  * worker's wiring, reading requests and acting as the desk's service accounts, not module code.
  *
- * The node dev server (`src/server.ts`) mounts the SAME surfaces from the same harness files. What
- * differs is host-specific and is all here: which desk a request belongs to (the hostname the router
+ * The node suites mount the SAME surfaces from the same harness files, over a node host (the
+ * invites, widget and assistant tests). What differs is host-specific and is all here: which desk a request belongs to (the hostname the router
  * resolved), where the login lives (the issuer the tenant bound), and how background work is kept
  * alive (`executionCtx.waitUntil`).
  *

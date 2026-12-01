@@ -13,12 +13,12 @@
  * and which origin, and it does no access control. What confines a visitor is the
  * session token, checked inside the operation.
  *
- * Both of this vertical's hosts mount it — the node dev server (`src/server.ts`) and
- * the deployed Cloudflare worker (`harness/entry-routes.ts`, mounted by the generated entry) — because two copies of a route
- * table is how a preflight starts disagreeing with the operation behind it. What
- * differs between them is only `resolveDesk`: the embedding origin picks the desk on
- * the dev server, the routed hostname does in a hosted install, and neither is ever
- * anything the caller sent.
+ * The generated entry mounts it (`harness/entry-routes.ts`), hosted and under `substrat
+ * serve`, and the node suites mount the same file over a node host, because two copies of a
+ * route table is how a preflight starts disagreeing with the operation behind it. What
+ * differs between them is only `resolveDesk`: the embedding origin picks the desk in a suite
+ * that serves several, the routed hostname does in the entry, and neither is ever anything the
+ * caller sent.
  */
 import type { Context, Hono } from 'hono';
 import {
@@ -49,18 +49,18 @@ export type WidgetDesk = PublicServiceActor & {
    * Which installation this is — the unit every rate-limit key is scoped to.
    *
    * It has to be a fact the HOST resolved, never anything the caller sent: the worker
-   * takes it from the router's SIGNED assertion of (tenant, scope), and the dev server
+   * takes it from the router's SIGNED assertion of (tenant, scope), and a node suite
    * from the desk the embedding origin picked. One script answers for many desks — a
-   * worker isolate serves every tenant the router sends it, and the dev server serves
-   * several stand-in sites at once — so without this in the key, two installations
+   * worker isolate serves every tenant the router sends it, and a node suite serves
+   * several desks at once — so without this in the key, two installations
    * sharing an embedding origin would spend one budget, and a desk that allowlists a
    * page could spend a neighbour's `start` allowance on it.
    */
   readonly deskKey: string;
   /**
    * How to hand this desk's visitors a live feed (#1853): the host's live-read surface, and
-   * the desk's widget service as the subscriber. Absent on a host with no live reads (the
-   * dev server), where the live route answers `501` and the widget keeps polling.
+   * the desk's widget service as the subscriber. Absent on a host with no live reads (a
+   * node host), where the live route answers `501` and the widget keeps polling.
    */
   readonly live?: {
     readonly surface: LiveReadSurface<Request, Response>;

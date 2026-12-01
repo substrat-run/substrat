@@ -43,6 +43,7 @@ import { IdentityDO, workerDoor, type WorkerDoorDeps } from '@substrat-run/verti
 import { MODULES, ROLES, envSpec, permissions } from './provision.js';
 import { meridianOperations } from './operations.js';
 import { API_DOCUMENT } from './api.js';
+import { WORLD } from './world.js';
 import { mountRoutes } from './routes.js';
 import { DOOR } from './door.js';
 import { configureHost } from './host.js';
@@ -133,6 +134,7 @@ const door = workerDoor<Env>({
   nodeFor,
   hostFor,
   envSpec: envSpec,
+  world: WORLD,
 });
 
 /** The caller's scope stub, flagged so a committed intent or export is drained in seconds. 401 if nobody. */

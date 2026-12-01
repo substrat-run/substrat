@@ -24,6 +24,7 @@ import { ASSISTANT_NAME } from './module.js';
 // node host and the deployed worker read them from. See the note at its head.
 import { ENTITY_GRANTS, MODULES, ROLES, permissions } from './provision.js';
 import { DEV_PROVIDER, PERSONAS } from './personas.js';
+import { SUBSTRAT_ARTICLES, SUBSTRAT_SAVED_REPLIES } from './world.js';
 
 export { MODULES, ROLES };
 
@@ -560,22 +561,6 @@ const SUBSTRAT_INBOX: InboxSeed[] = [
   },
 ];
 
-const SUBSTRAT_SAVED_REPLIES = [
-  {
-    title: 'Cert still issuing',
-    body:
-      'The certificate for your custom domain is still issuing — that usually completes ' +
-      'within fifteen minutes of the CNAME resolving. I’ll keep an eye on it and write ' +
-      'back the moment it goes live.',
-  },
-  {
-    title: 'Ask for a request id',
-    body:
-      'Could you send the request id from the response headers (x-substrat-ray)? That ' +
-      'lets me find the exact request rather than guessing from the timestamp.',
-  },
-];
-
 const KESTREL_INBOX: InboxSeed[] = [
   {
     key: 'export-fail',
@@ -605,43 +590,6 @@ const KESTREL_INBOX: InboxSeed[] = [
     confidence: 0.86,
     tokens: [520, 120],
     cite: 'rotat',
-  },
-];
-
-/** A few real pages, so the assistant has something true to cite. */
-const SUBSTRAT_ARTICLES = [
-  {
-    url: 'https://substrat.net/concepts/model',
-    title: 'The model',
-    headingPath: 'Concepts > The model',
-    body:
-      "A vertical's model is one TypeScript module declaring what exists: its entities, " +
-      'the operations over them, and the permissions those operations check. It is not a ' +
-      'schema language. It is TypeScript, because the compiler is what checks the joins ' +
-      'between those three things, and those joins are where the defects live.',
-  },
-  {
-    // `concepts/migrations` does not exist — migrations are a section of the modules
-    // page. An invented URL in a citation is worse than no citation: it is a 404 with
-    // our name on it, handed to a customer as an answer.
-    url: 'https://substrat.net/concepts/modules#migrations',
-    title: 'Migrations against a live scope',
-    headingPath: 'Modules & the manifest > Migrations',
-    body:
-      'Migrations are an append-only ordered list, journaled per module and applied lazily ' +
-      'per scope. A shipped migration is never edited: its old text has already run against ' +
-      'every scope that applied it. To change a table, append a new migration. Version ' +
-      'updates deploy in place and data carries forward.',
-  },
-  {
-    url: 'https://substrat.net/concepts/permissions',
-    title: 'Permissions and the proof path',
-    headingPath: 'Concepts > Permissions',
-    body:
-      'Every permission decision carries a proof path recording why it was allowed and ' +
-      'which grant allowed it. Grants can be narrowed to a single entity, and the walk ' +
-      'follows declared parent edges, so access to a child is decided by a grant on its ' +
-      'parent rather than by a WHERE clause somebody remembered to write.',
   },
 ];
 

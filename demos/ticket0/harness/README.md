@@ -16,12 +16,13 @@ making that trade.
 | `assistant.ts` | The model call — through the platform's model host (`@substrat-run/vertical-host/model`), or an offline extractive fallback — plus the retrieve → record → try-to-send flow. |
 | `kb-ingest.ts` | Fetches and parses a documentation corpus into citable articles. |
 | `demo-site.ts` | Two fake customer websites, so the widget's calls are genuinely cross-origin. |
-| `invites.ts` | How a second person reaches this desk: mint a principal, grant it a role, hand back a one-time link. Mounted by both hosts, because a flow that exists only in the deployment nobody runs locally cannot be demoed or tested. |
+| `site.ts` | `pnpm run site`: one of them, Substrat's stand-in page on :5279, embedding the widget from the API `pnpm dev` serves. Its own process, since `substrat serve` serves the vertical and nothing beside it. |
+| `invites.ts` | How a second person reaches this desk: mint a principal, grant it a role, hand back a one-time link. Mounted by the generated entry, hosted and under `substrat serve`, and by the invites suite over a node host, because a flow that exists only in a deployment cannot be tested. |
 | `dev-invites.ts` | The node half of that — a file-backed pending-invite store and the identity link an acceptance makes, standing in for the worker's identity DO. |
 
 Both `assistant.ts` and `kb-ingest.ts` are **connector-shaped**: they run outside the
 scope's transaction and come back in through ordinary operations. Neither is a registered
-connector. Both hosts run them as plain functions: the worker runs the assistant under
-`executionCtx.waitUntil` once the widget's response has gone out, and both hosts mount
-`kb-refresh.ts`'s route to run the ingest when someone asks for a re-read. The operations
+connector. The worker runs them as plain functions: the assistant under
+`executionCtx.waitUntil` once the widget's response has gone out, and the ingest through
+`kb-refresh.ts`'s route when someone asks for a re-read. The operations
 at either end are identical, which is the point.

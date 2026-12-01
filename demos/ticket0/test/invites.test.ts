@@ -10,9 +10,9 @@
  * forever. That was not hypothetical: the routes were written, complete, in the worker,
  * and the whole flow reached no caller in either host.
  *
- * `harness/invites.ts` is mounted here exactly as `src/server.ts` mounts it — same
- * file, same store, same identity directory — so what passes is the dev server's own
- * behaviour and not a re-description of it.
+ * `harness/invites.ts` is mounted here as the node dev server mounted it until it moved onto
+ * the generated entry (#3378), over a node host's own stores: the same file the entry mounts,
+ * so what passes is that file's behaviour and not a re-description of it.
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -71,8 +71,8 @@ beforeAll(async () => {
   dir = mkdtempSync(join(tmpdir(), 'ticket0-invites-'));
   host = buildHost(dir);
   world = await seed(host);
-  // Registers the identity pool the dev issuer's subjects live in — the same call
-  // `src/server.ts` makes on boot, and without which nothing may be LINKED into it.
+  // Registers the identity pool the dev issuer's subjects live in, without which nothing may
+  // be LINKED into it.
   await linkDevPersonas(host, world);
 
   app = new Hono();
@@ -94,7 +94,7 @@ beforeAll(async () => {
     appOrigin: () => 'http://localhost:5281',
     subjectOf: async () => signedIn,
     /**
-     * The admin gate, as `src/server.ts` writes it: `get-desk` IS the check, because
+     * The admin gate, as `harness/entry-routes.ts` writes it: `get-desk` IS the check, because
      * it asserts `desk:configure` inside the operation. A role list out here would be
      * a second opinion about the same question.
      */

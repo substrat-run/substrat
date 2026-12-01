@@ -432,6 +432,16 @@ Requests reach the entry through a small proxy on the port, which keeps the `Hos
 entry builds its sign-in callback from it) and refuses `/internal/*`, as the router does. The
 scope's data lives in `.data/serve/storage`; delete `.data/serve` to start from an empty world.
 
+The static files a push uploads (`runtimeNeeds.assets`, or the `assets` block of a `wrangler.jsonc`
+you keep) are served too, after your `build` runs, and routed as the upload routes them: your
+worker-first routes, and the platform's own. A file you serve as an asset (a widget script, a
+docs renderer) answers locally as it does hosted.
+
+The scope's owner seat is open until somebody claims it, as on a new install, so the first person
+to sign in whom the sample world did not seat takes it. Values the worker reads off its bindings
+(a provider credential) go in `.data/serve/.dev.vars`, which wrangler reads beside the config
+`serve` writes there.
+
 What it does not do: it runs one scope only, with no router assertion (the entry's
 `ALLOW_DEV_NODE`) and without the platform entry a push puts in front of the bundle. It sends
 nothing but mail, and as a clean room the scope runs no connector deliveries. `substrat dev`'s

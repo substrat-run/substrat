@@ -243,11 +243,20 @@ provision the dev node, mark it a clean-room copy, seat the `world` the entry na
 door builds its callback from it), refuses `/internal/*` as the router does, and drains the
 scope's mail into `.data/outbox` when a response carries the kick header, writing the same
 `.eml` files and settles as adapter-sqlite's `devMailOutbox` (both from `outboxMailOf` in
-contracts). The scope persists in `.data/serve/`.
+contracts). The scope persists in `.data/serve/`. The static files a push uploads beside the
+bundle (`runtimeNeeds.assets`, or an authored `wrangler.jsonc`'s `assets`) are handed to wrangler,
+routed as the upload routes them, so a file a vertical serves as an asset answers locally too.
 
-`demos/todo` runs this way: its `server` script is `substrat serve`, and it has no
-`src/server.ts`. Its node app (`src/app.ts`, `src/seed.ts`) stays, for the tests that drive it
-without a port and for the Notes pair, which serves a copy of Todo beside Notes in one process.
+Every demo on a generated entry runs this way: `demos/todo`, `demos/manyfold`, `demos/meridian`
+and `demos/ticket0` (#3378), each with `substrat serve` as its `server` script, a `world` in its
+entry, and no `src/server.ts`. A world seats one scope, so a local run holds what one scope holds:
+Manyfold's café alone, Meridian's Swedish office without Spain or the second company, ticket0's
+own desk without Kestrel, its inbox filled by the widget rather than seeded, since the seed acts
+as service accounts a world does not hold. The node seeds (`src/seed.ts`) keep the multi-scope
+worlds for the scenario suites. Todo's node app (`src/app.ts`) stays too, for the tests that drive
+it without a port and for the Notes pair, which serves a copy of Todo beside Notes in one process.
+`demos/handlebar`, `demos/notes`, `demos/shop` and `demos/tock` have no worker entry, and start
+their own node server.
 
 ## What a hand-written entry does today
 
@@ -288,9 +297,9 @@ the first version of the renderer emits it. The rest are follow-ups.
 
 ## What the generated entry does not do yet
 
-- Only todo runs its entry locally. The other demos and the scaffold template still start a node
-  server of their own (`src/server.ts`), and a local run is one scope, behind no router assertion
-  and no platform entry, sending nothing but mail (above).
+- A local run is one scope, behind no router assertion and no platform entry, sending nothing but
+  mail (above). Its settings are only the sign-in, and a connector it declares has no connection,
+  so Meridian's contract is not issued locally.
 - An outside vertical emits it with `substrat entry` (`--check` in its own CI), rendered by the
   model-emit it pins. The platform's build does not re-emit it (D-76, "Not built").
 - `substrat push` does not refuse a hand-written entry. Every vertical in this repository and every

@@ -79,7 +79,7 @@ export interface PlatformSweeperDo {
  * alarm is never left to workerd's own retry (which would tighten the interval
  * we promised to keep).
  *
- * Wire-up (mirror of the node call site in `demos/meridian/src/server.ts`):
+ * Wire-up (mirror of a node deployment's `startPlatformSweeper` call):
  *
  * ```ts
  * export const SweeperDO = definePlatformSweeperDO<Env>({

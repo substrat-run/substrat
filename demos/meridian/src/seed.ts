@@ -25,6 +25,7 @@ import {
   type ScriveCredential,
 } from './provision.js';
 import { DEV_PROVIDER, PERSONAS } from './personas.js';
+import { ANSTALLNINGSAVTAL_ES, ANSTALLNINGSAVTAL_SE, ONBOARDING_ES, ONBOARDING_SE } from './world.js';
 
 /**
  * The demo world and the local (SQLite) host that runs it. The portable half —
@@ -42,9 +43,9 @@ import { DEV_PROVIDER, PERSONAS } from './personas.js';
 export interface ScriveConfig {
   fetch?: FetchLike;
   /**
-   * The provider base — required, with no default (#990). `SCRIVE_TESTBED` is the
-   * developer's answer and `server.ts` resolves it; naming it here is what stops a
-   * production credential being sent to the testbed (#610).
+   * The provider base — required, with no default (#990). A suite against the testbed
+   * names `SCRIVE_TESTBED`; naming it here is what stops a production credential being
+   * sent to the testbed (#610).
    */
   baseUrl: string;
   secret: ScriveCredential;
@@ -124,85 +125,6 @@ export function buildDemoHost(dir: string, scrive?: ScriveConfig): SqliteScopeHo
   }
   return host;
 }
-
-const ONBOARDING_SE = {
-  key: 'onboarding-se',
-  title: 'Onboarding — Sverige',
-  content: {
-    sections: [
-      {
-        title: 'Första dagen',
-        items: [
-          // 'anstallningsavtal' used to be a checkbox here. It is a signed
-          // DOCUMENT now (ANSTALLNINGSAVTAL_SE below) — a checkbox recording
-          // that a contract was signed is not evidence that it was.
-          { key: 'utrustning', label: 'Dator och passerkort utlämnade', type: 'check' as const },
-          { key: 'bankuppgifter', label: 'Bankuppgifter för lön registrerade', type: 'check' as const },
-        ],
-      },
-    ],
-  },
-};
-
-const ONBOARDING_ES = {
-  key: 'onboarding-es',
-  title: 'Onboarding — España',
-  content: {
-    sections: [
-      {
-        title: 'Primer día',
-        items: [
-          // 'contrato' moved to ANSTALLNINGSAVTAL_ES for the same reason.
-          { key: 'equipo', label: 'Equipo y tarjeta de acceso entregados', type: 'check' as const },
-          { key: 'registro_jornada', label: 'Registro de jornada explicado', type: 'check' as const },
-        ],
-      },
-    ],
-  },
-};
-
-/**
- * The employment contract — a `document` protocol, not a checklist.
- *
- * There are no items. The engine holds a hash and a pointer to
- * `hr_employment_terms`; the terms themselves never leave this vertical.
- *
- * `hashRecipe` is REQUIRED by the engine, and it is the load-bearing half of a
- * document signature: an auditor reading this template years from now must be
- * able to recompute the hash from the vertical's own rows. It has to match
- * `employmentTermsHash()` in module.ts word for word.
- */
-const HASH_RECIPE =
-  "SHA-256 over, in this exact order, one field per line, each line terminated by \\n: " +
-  "'anstallningsavtal/1', 'employee=<employee id>', 'role=<role title>', " +
-  "'salary=<monthly salary> <currency>', 'scope=<occupancy pct>', " +
-  "'start=<ISO start date>', 'notice=<notice months>'. " +
-  'Values are taken verbatim from the latest hr_employment_terms row for the ' +
-  'employee; money is a decimal string, never a float. See employmentTermsHash().';
-
-const ANSTALLNINGSAVTAL_SE = {
-  key: 'anstallningsavtal-se',
-  title: 'Anställningsavtal — Sverige',
-  content: {
-    kind: 'document' as const,
-    documentType: 'anstallningsavtal',
-    hashRecipe: HASH_RECIPE,
-    description:
-      'Signeras av arbetsgivaren och den anställde med BankID via Scrive. Den ' +
-      'anställde har normalt inget konto i systemet när avtalet signeras.',
-  },
-};
-
-const ANSTALLNINGSAVTAL_ES = {
-  key: 'anstallningsavtal-es',
-  title: 'Contrato de trabajo — España',
-  content: {
-    kind: 'document' as const,
-    documentType: 'anstallningsavtal',
-    hashRecipe: HASH_RECIPE,
-    description: 'Firmado por la empresa y la persona contratada.',
-  },
-};
 
 export async function seedDemo(
   host: SqliteScopeHost,

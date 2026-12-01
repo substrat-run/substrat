@@ -39,7 +39,7 @@ describe('Meridian — Scrive signature loop (Gate 1)', () => {
   beforeAll(async () => {
     dir = mkdtempSync(join(tmpdir(), 'meridian-scrive-'));
     mock = new ScriveMock();
-    // Scrive enabled with the mock as egress — the exact shape server.ts builds.
+    // Scrive enabled with the mock as egress, as a node host with Scrive is built.
     host = buildDemoHost(dir, { fetch: mock.fetch, secret: SECRET, baseUrl: BASE });
     world = await seedDemo(host, dir, SECRET);
   });

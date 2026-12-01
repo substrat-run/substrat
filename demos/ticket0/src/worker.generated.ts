@@ -43,6 +43,7 @@ import { IdentityDO, workerDoor, type WorkerDoorDeps } from '@substrat-run/verti
 import { MODULES, ROLES, SERVICE_ROLES, envSpec, permissions } from './provision.js';
 import { ticket0Operations } from '../spec/model.js';
 import { API_DOCUMENT } from './api.js';
+import { WORLD } from './world.js';
 import { mountRoutes } from '../harness/entry-routes.js';
 import { DOOR } from './door.js';
 
@@ -137,6 +138,7 @@ const door = workerDoor<Env>({
   nodeFor,
   hostFor,
   envSpec: envSpec,
+  world: WORLD,
   services: { roles: SERVICE_ROLES, record: 'ticket0:services' },
 });
 
