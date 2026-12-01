@@ -43,10 +43,16 @@ async function objectSchema(kind: DirectoryObjectKind): Promise<Schema> {
   return runInDurableObject(stub, (_instance, state) => schemaOf(state));
 }
 
-/** The tables each new object adds of its own: the crossing ledger, its owner, and the registry's claims. */
+/**
+ * The tables each new object adds of its own: the crossing ledger, its owner, the registry's claims, the
+ * dual-write's bookkeeping, and step 3e's (a tenant's owed first writes, the registry's cut-over record).
+ */
 const OWN_TABLES: Record<DirectoryObjectKind, string[]> = {
-  registry: ['_substrat_directory_claims', '_substrat_directory_crossings', '_substrat_directory_self', 'directory_mirror_parked', 'directory_mirror_rows'],
-  tenant: ['_substrat_directory_crossings', '_substrat_directory_self', 'directory_mirror_parked', 'directory_mirror_releases', 'directory_mirror_rows'],
+  registry: ['_substrat_directory_claims', '_substrat_directory_crossings', '_substrat_directory_self', 'directory_mirror_parked', 'directory_mirror_rows', 'directory_tenant_cutover'],
+  tenant: [
+    '_substrat_directory_crossings', '_substrat_directory_self', 'directory_mirror_owed', 'directory_mirror_owed_seq', 'directory_mirror_parked',
+    'directory_mirror_releases', 'directory_mirror_rows',
+  ],
 };
 
 describe('directory placement (K-68)', () => {

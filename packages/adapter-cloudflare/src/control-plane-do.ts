@@ -8,9 +8,7 @@ import {
   RAISE_MEMBERSHIP_FENCE_SQL,
   memberAddedAudit,
   orgChangeBound,
-  reservedRoleDefinitionRefusal,
   reservedRoleRefusal,
-  TENANT_SEATED_ROLES_SQL,
   tenantCoverage,
   type MembershipChange,
   type MembershipChangeResult,
@@ -307,9 +305,14 @@ import { readPeerCallTarget, type PeerCallTargetRow } from './peer-call-target.j
 // K-68 step 3b: the directory's dual-write to the registry and the tenant objects (off by default).
 import { DIRECTORY_MIRROR_TABLE_GLOB, directoryMirrorFor, isDirectoryMirrorTable, type DirectoryMirror, type MirrorFlush, type MirrorStatus } from './directory-mirror.js';
 import { durableMirrorSender } from './directory-objects.js';
+export type { RoleRow } from './directory-tenant-roles.js';
 import { directoryBackfillFor, type BackfillLimits, type BackfillOwner, type BackfillStatus, type DirectoryBackfill } from './directory-mirror-backfill.js';
 import type { MirrorBackfillPass } from './directory-mirror.js';
 import { directoryVerifyFor, type DirectoryVerify, type VerifyLimits, type VerifyOwner, type VerifyStatus } from './directory-mirror-verify.js';
+// K-68 step 3e: a tenant's role definitions read from, and first written to, its own object (off by default).
+import { cutoverLive, directoryCutoverFor, type CutoverAdminEntry, type CutoverRow, type CutoverStatus, type DirectoryCutover } from './directory-cutover.js';
+import { durableCutoverSender } from './directory-objects.js';
+import { defineRoleRow, listRoleRows, readRole, type RoleRow } from './directory-tenant-roles.js';
 import type {
   AdminLogEntry,
   OnBehalfOf,
@@ -428,15 +431,6 @@ export interface ConnectionGrantDoRow {
   granted_by: string;
   granted_at: string;
   revoked_at: string | null;
-}
-
-export interface RoleRow {
-  tenant_id: string;
-  role_key: string;
-  permissions: string;
-  source: string;
-  /** Absent on an older control plane's projection wire. */
-  holder?: 'person' | 'system' | null;
 }
 
 /** The raw directory row; the coordinator maps it through the `scope` contract. */
@@ -1972,10 +1966,22 @@ export class ControlPlaneDO extends DurableObject {
     });
     this.directoryBackfill = directoryBackfillFor(env, this.directoryMirror, this.directoryBackfillLimits());
     this.directoryVerify = directoryVerifyFor(env, this.directoryMirror, this.directoryVerifyLimits());
+    this.directoryCutover = directoryCutoverFor(env, durableCutoverSender(env), {
+      sql: this.sql,
+      transaction: (fn) => ctx.storage.transactionSync(fn),
+      mirror: this.directoryMirror,
+      verify: this.directoryVerify,
+      recordAdmin: (entry) => this.recordAdmin(entry as unknown as AdminEntryInput),
+      armRetry: async (at) => {
+        const current = await ctx.storage.getAlarm();
+        if (current === null || current > at) await ctx.storage.setAlarm(at);
+      },
+      ...this.directoryCutoverOptions(),
+    });
     this.backfillArmed = ctx.blockConcurrencyWhile(async () => {
       await this.armVersionMigrationsBackfill();
       // K-68 step 3c: the backfill's passes ride the alarm (directory-mirror-backfill.ts).
-      if (this.directoryMirror?.backfillWanted()) {
+      if (this.directoryMirror?.backfillWanted() || this.directoryCutover?.wanted()) {
         const current = await ctx.storage.getAlarm();
         const at = Date.now() + 1_000;
         if (current === null || current > at) await ctx.storage.setAlarm(at);
@@ -2042,6 +2048,45 @@ export class ControlPlaneDO extends DurableObject {
   directoryVerifyStatus(query: { after?: string; owner?: string; limit?: number } = {}): (VerifyStatus & { owners: VerifyOwner[] }) | { enabled: false } {
     if (!this.directoryVerify) return { enabled: false };
     return { ...this.directoryVerify.status(), owners: this.directoryVerify.owners(query) };
+  }
+
+  // -- K-68 step 3e: reads cut over per tenant, writes first to its object (directory-cutover.ts) --
+
+  /** Set where `DIRECTORY_CUTOVER` is on, or a tenant is not off yet; null otherwise. */
+  private readonly directoryCutover: DirectoryCutover | null;
+
+  /** The cut-over's comparison age limit: the production default, other in a test directory. */
+  protected directoryCutoverOptions(): { verifyMaxAgeMs?: number } {
+    return {};
+  }
+
+  /**
+   * Flip a tenant's directory reads (and first writes) of the cut-over tables to its own object, or
+   * back. On is gated in code (`DirectoryCutover.refusal`): the dual-write on, the tenant's last
+   * comparison clean, nothing in flight. Off drains every write the object made first into this
+   * directory before reads return here. Staff only (the worker's route).
+   */
+  async cutOverTenantDirectory(tenantId: string, to: 'on' | 'off', actor: string): Promise<{ row: CutoverRow } | { refused: string }> {
+    if (!this.directoryCutover) return { refused: 'the directory cut-over is off (DIRECTORY_CUTOVER), or the split’s objects are not bound' };
+    try {
+      return { row: await this.directoryCutover.cutOver(tenantId, to, actor) };
+    } catch (err) {
+      // A refusal crosses the hop as data: a throw would reach the worker without its code.
+      if ((err as { code?: unknown })?.code === 'conflict') return { refused: (err as Error).message };
+      throw err;
+    }
+  }
+
+  /** Where each tenant's flag stands: a page after `after`, or the one `tenantId` names. */
+  directoryCutoverStatus(query: { tenantId?: string; after?: string; limit?: number } = {}): CutoverStatus | { enabled: false } {
+    return this.directoryCutover ? this.directoryCutover.status(query) : { enabled: false };
+  }
+
+  /** The alarm's cut-over pass, now (staff, and tests): drains, flips off it can complete, registry records. */
+  async settleDirectoryCutover(): Promise<CutoverStatus | { enabled: false }> {
+    if (!this.directoryCutover) return { enabled: false };
+    await this.directoryCutover.retry();
+    return this.directoryCutover.status();
   }
 
   // -- the routing read model (#3395) -------------------------------------------
@@ -2277,6 +2322,8 @@ export class ControlPlaneDO extends DurableObject {
     await this.retryRouteReadModel().catch((err: unknown) => console.error('route read model: retry failed', err));
     // K-68 step 3b: the dual-write's retry after a send an object refused.
     this.directoryMirror?.retry();
+    // K-68 step 3e: fallback writes still owed, flips off waiting on them, and the registry's record.
+    await this.directoryCutover?.retry().catch((err: unknown) => console.error('directory cutover: the alarm pass failed', err));
     let more: boolean;
     try {
       more = this.ctx.storage.transactionSync(() => splitVersionMigrationsBatch(this.kernelSql)).more;
@@ -3011,6 +3058,10 @@ export class ControlPlaneDO extends DurableObject {
       if (opts.requireEmpty && this.sql.exec('SELECT 1 FROM tenants LIMIT 1').toArray().length > 0) {
         throw substratError('conflict', RESTORE_OVERWRITE_REFUSAL);
       }
+      // K-68 step 3e: a tenant on its own object is not in a dump's past; flip every one off first.
+      if (cutoverLive(this.sql)) {
+        throw substratError('conflict', 'a tenant’s directory reads are cut over to its own object (K-68 step 3e): flip every tenant off before a restore');
+      }
       // #1713: the epoch this directory was in, read before the drops take it.
       const epochBefore = this.lifecycleEpoch();
       this.sql.exec('PRAGMA defer_foreign_keys = ON');
@@ -3068,6 +3119,8 @@ export class ControlPlaneDO extends DurableObject {
       // for 3c's backfill to fill again, not sent row by row.
       this.directoryMirror?.install();
       this.directoryMirror?.markRestored();
+      // K-68 step 3e: the cut-over's triggers went with the cut-over tables.
+      this.directoryCutover?.install();
     });
     // A restore is a new #1764 backfill episode. It replaced the data the old failure count and
     // backoff were about, so neither may delay or silence it: the count is cleared and the next
@@ -4373,10 +4426,13 @@ export class ControlPlaneDO extends DurableObject {
    * refusal is THROWN, so such a coordinator cannot read it as the previous role and audit a change
    * that never happened.
    */
-  defineRole(tenantId: string, role: RoleDefinition): RoleDefinition | null {
+  defineRole(tenantId: string, role: RoleDefinition): RoleDefinition | null | Promise<RoleDefinition | null> {
+    const settle = (outcome: { before: RoleDefinition | null } | { refused: string }): RoleDefinition | null => {
+      if ('refused' in outcome) throw new Error(outcome.refused);
+      return outcome.before;
+    };
     const outcome = this.defineRoleOrRefusal(tenantId, role);
-    if ('refused' in outcome) throw new Error(outcome.refused);
-    return outcome.before;
+    return outcome instanceof Promise ? outcome.then(settle) : settle(outcome);
   }
 
   /**
@@ -4397,99 +4453,30 @@ export class ControlPlaneDO extends DurableObject {
     reservation: { reserved: readonly string[]; declared: readonly string[] } = { reserved: [], declared: [] },
     seatedInScopes = false,
     audit?: AdminEntryInput,
-  ): { before: RoleDefinition | null } | { refused: string } {
+  ): { before: RoleDefinition | null } | { refused: string } | Promise<{ before: RoleDefinition | null } | { refused: string }> {
+    // K-68 step 3e: a cut-over tenant's role is judged and written in its own object first, the
+    // directory's copy and the admin row after it (`directory-cutover.ts`). Asked in the method's
+    // first synchronous step, so the flag and the write that follows it are of the same moment.
+    if (this.directoryCutover?.isCutOver(tenantId)) {
+      return this.directoryCutover.defineRole(tenantId, role, reservation, seatedInScopes, (audit as unknown as CutoverAdminEntry | undefined) ?? null);
+    }
     return this.ctx.storage.transactionSync(() => {
-      const outcome = this.defineRoleIn(tenantId, role, reservation, seatedInScopes);
+      const outcome = defineRoleRow(this.sql, tenantId, role, reservation, seatedInScopes, new Date().toISOString());
       if (audit && 'before' in outcome) this.recordAdmin({ ...audit, before: outcome.before });
       return outcome;
     });
   }
 
-  private defineRoleIn(
-    tenantId: string,
-    role: RoleDefinition,
-    reservation: { reserved: readonly string[]; declared: readonly string[] },
-    seatedInScopes: boolean,
-  ): { before: RoleDefinition | null } | { refused: string } {
-    const tenantRoles = this.listRoles({ tenantId }).map((r) => ({
-      key: r.role_key,
-      permissions: JSON.parse(r.permissions) as string[],
-      holder: r.holder ?? undefined,
-    }));
-    const stored = tenantRoles.find((r) => r.key === role.key);
-    const seated =
-      stored?.holder !== 'system' && role.holder === 'system' &&
-      (seatedInScopes ||
-        (this.sql.exec(TENANT_SEATED_ROLES_SQL, tenantId, new Date().toISOString()).toArray() as { role_key: string }[]).some((r) => r.role_key === role.key));
-    const refused = reservedRoleDefinitionRefusal(
-      role,
-      { reserved: new Set(reservation.reserved), declared: new Set(reservation.declared) },
-      tenantRoles,
-      seated,
-    );
-    if (refused) return { refused };
-    const before = this.getRole(tenantId, role.key) ?? null;
-    this.sql.exec(
-      `INSERT OR REPLACE INTO _substrat_roles (tenant_id, role_key, permissions, source, holder)
-       VALUES (?, ?, ?, ?, ?)`,
-      tenantId,
-      role.key,
-      JSON.stringify(role.permissions),
-      String(role.source),
-      role.holder ?? 'person',
-    );
-    return { before };
+  /** Raw rows; the coordinator parses them through the `tenantRole` contract. One cut-over tenant's are its object's (3e). */
+  listRoles(filter: { tenantId?: string; source?: string } & ListPage): RoleRow[] | Promise<RoleRow[]> {
+    if (filter.tenantId && this.directoryCutover?.isCutOver(filter.tenantId)) return this.directoryCutover.listRoles(filter.tenantId, filter);
+    return listRoleRows(this.sql, filter);
   }
 
-  /** Raw rows; the coordinator parses them through the `tenantRole` contract. */
-  listRoles(filter: { tenantId?: string; source?: string } & ListPage): RoleRow[] {
-    const where: string[] = [];
-    const params: (string | number)[] = [];
-    if (filter.tenantId) {
-      where.push('tenant_id = ?');
-      params.push(filter.tenantId);
-    }
-    if (filter.source) {
-      where.push('source = ?');
-      params.push(filter.source);
-    }
-    const order = (filter.order ?? 'asc') === 'desc' ? 'DESC' : 'ASC';
-    if (filter.cursor) {
-      // Composite sort key `${tenantId}|${roleKey}` (pagination.ts) — the
-      // tenant id is a ULID and never contains '|', so split on the FIRST.
-      const split = filter.cursor.indexOf('|');
-      const afterTenant = split === -1 ? filter.cursor : filter.cursor.slice(0, split);
-      const afterKey = split === -1 ? '' : filter.cursor.slice(split + 1);
-      const cmp = order === 'DESC' ? '<' : '>';
-      where.push(`(tenant_id ${cmp} ? OR (tenant_id = ? AND role_key ${cmp} ?))`);
-      params.push(afterTenant, afterTenant, afterKey);
-    }
-    let sql =
-      'SELECT tenant_id, role_key, permissions, source, holder FROM _substrat_roles' +
-      (where.length ? ` WHERE ${where.join(' AND ')}` : '') +
-      ` ORDER BY tenant_id ${order}, role_key ${order}`;
-    if (filter.limit !== undefined) {
-      sql += ' LIMIT ?';
-      params.push(assertRowLimit('limit', filter.limit));
-    }
-    return this.sql.exec(sql, ...params).toArray() as unknown as RoleRow[];
-  }
-
-  getRole(tenantId: string, key: string): RoleDefinition | undefined {
-    const row = this.sql
-      .exec(
-        'SELECT role_key, permissions, source, holder FROM _substrat_roles WHERE tenant_id = ? AND role_key = ?',
-        tenantId,
-        key,
-      )
-      .toArray()[0] as { role_key: string; permissions: string; source: string; holder: 'person' | 'system' | null } | undefined;
-    if (!row) return undefined;
-    return {
-      key: row.role_key,
-      permissions: JSON.parse(row.permissions),
-      source: row.source,
-      holder: row.holder ?? undefined,
-    } as RoleDefinition;
+  /** A role as stored; a cut-over tenant's from its object (3e). The decisions in this object read `readRole` directly. */
+  getRole(tenantId: string, key: string): RoleDefinition | undefined | Promise<RoleDefinition | undefined> {
+    if (this.directoryCutover?.isCutOver(tenantId)) return this.directoryCutover.getRole(tenantId, key);
+    return readRole(this.sql, tenantId, key);
   }
 
   // -- tenant-level tuples (checker rules 1, 2, 4) ----------------------------
@@ -4532,7 +4519,7 @@ export class ControlPlaneDO extends DurableObject {
    */
   assignTenantRole(tenantId: string, principal: string, roleKey: string, reserved: readonly string[], audit: AdminEntryInput): { refused?: string } {
     return this.ctx.storage.transactionSync(() => {
-      const role = reserved.length > 0 ? this.getRole(tenantId, roleKey) : undefined;
+      const role = reserved.length > 0 ? readRole(this.sql, tenantId, roleKey) : undefined;
       const refused = role ? reservedRoleRefusal(role, new Set(reserved), 'platform') : null;
       if (refused) return { refused };
       this.writeTenantTuple(tenantId, `principal:${principal}`, `role:${roleKey}`, `tenant:${tenantId}`, null);
@@ -5975,7 +5962,7 @@ export class ControlPlaneDO extends DurableObject {
   private readonly directoryReader: TenantDirectoryReader = {
     now: () => new Date().toISOString(),
     tenantTuples: (tenantId, subject, prefix) => this.tenantTuples(tenantId, subject, prefix),
-    getRole: (tenantId, key) => this.getRole(tenantId, key),
+    getRole: (tenantId, key) => readRole(this.sql, tenantId, key),
   };
 
   /**
@@ -6005,7 +5992,7 @@ export class ControlPlaneDO extends DurableObject {
           | undefined;
         if (fence) return { applied: false, removedAt: fence.removed_at };
       }
-      const role = this.getRole(tenantId, roleKey);
+      const role = readRole(this.sql, tenantId, roleKey);
       if (!role) return { applied: false, unknownRole: roleKey };
       const refused = change.op === 'add' ? reservedRoleRefusal(role, new Set(reserved), 'person') : null;
       if (refused) return { applied: false, reserved: refused };

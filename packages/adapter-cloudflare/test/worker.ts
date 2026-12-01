@@ -862,14 +862,15 @@ export class MirrorControlPlaneDO extends ControlPlaneDO {
   }
 }
 /**
- * K-68 steps 3c and 3d: the one directory with the dual-write, its backfill AND the comparison on,
+ * K-68 steps 3c to 3e: the one directory with the dual-write, its backfill, the comparison AND the
+ * cut-over on (inert until a suite flips a tenant, directory-cutover.test.ts),
  * with pages of two rows, a few pages a pass and no pause, so a suite sees a fill or a comparison
  * span pages, tables and passes. The backfill's retry and the comparison's interval are an hour, so a
  * refused owner waits it out, and a finished comparison is not run again, inside a test.
  */
 export class BackfillControlPlaneDO extends ControlPlaneDO {
   constructor(ctx: DurableObjectState, env: Record<string, unknown>) {
-    super(ctx, { ...env, DIRECTORY_MIRROR: 'all', DIRECTORY_BACKFILL: 'all', DIRECTORY_VERIFY: 'on' });
+    super(ctx, { ...env, DIRECTORY_MIRROR: 'all', DIRECTORY_BACKFILL: 'all', DIRECTORY_VERIFY: 'on', DIRECTORY_CUTOVER: 'on' });
   }
   protected override directoryBackfillLimits() {
     return { pageRows: 2, pagesPerPass: 3, pauseMs: 0, retryMs: 60_000 };

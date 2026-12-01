@@ -220,6 +220,8 @@ export interface DirectoryBackfillOptions {
   quiet: () => boolean;
   /** The tables `DIRECTORY_BACKFILL` names; filled where the mirror copies them too. */
   tables: readonly string[];
+  /** K-68 step 3e: an owner cut over when its page was read; the page is sent flagged `first`. */
+  firstOf?: (owner: string) => boolean;
   limits?: Partial<BackfillLimits>;
   now?: () => number;
 }
@@ -483,7 +485,7 @@ export class DirectoryBackfill implements MirrorBackfillRunner {
         const { owner, waitUntil } = this.nextOwner(run);
         if (!owner) return { run, owner, waitUntil, page: null, error: null };
         try {
-          return { run, owner, waitUntil, page: this.readPage(run, owner, this.fillRow(owner)!), error: null };
+          return { run, owner, waitUntil, page: this.readPage(run, owner, this.fillRow(owner)!), first: this.options.firstOf?.(owner) ?? false, error: null };
         } catch (err) {
           return { run, owner, waitUntil, page: null, error: err };
         }
@@ -505,7 +507,7 @@ export class DirectoryBackfill implements MirrorBackfillRunner {
       let claims = false;
       if (page.changes.length > 0) {
         try {
-          const applied = await sender.send(owner, { version: page.version, changes: page.changes });
+          const applied = await sender.send(owner, { version: page.version, changes: page.changes, ...('first' in read && read.first ? { first: true as const } : {}) });
           parked = applied.parked;
           claims = !!applied.claims && (applied.claims.crossings.length > 0 || applied.claims.releases.length > 0);
           out.rowsWrittenObjects += applied.rowsWritten;
@@ -608,7 +610,9 @@ export function directoryBackfillFor(env: unknown, mirror: DirectoryMirror | nul
     return null;
   }
   const { sql, transaction, sender, quiet, now } = mirror.options;
-  const backfill = new DirectoryBackfill({ sql, transaction, sender, quiet, tables, ...(limits ? { limits } : {}), ...(now ? { now } : {}) });
+  const backfill = new DirectoryBackfill({
+    sql, transaction, sender, quiet, tables, firstOf: (owner) => mirror.firstOf?.(owner) ?? false, ...(limits ? { limits } : {}), ...(now ? { now } : {}),
+  });
   transaction(() => {
     for (const stmt of BACKFILL_DDL) sql.exec(stmt);
   });

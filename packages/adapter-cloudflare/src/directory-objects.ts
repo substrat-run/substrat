@@ -55,6 +55,26 @@ import { MIRROR_CLAIMS_DDL, mirrorClaimWork, settleMirrorReleaseIn, type MirrorC
 import { switchSqlOver } from './scope-do.js';
 import { compareMirrorRange, type MirrorCompareRequest, type MirrorCompareResult } from './directory-mirror-verify.js';
 import { computeRouteReadModelEntry, readRouteSourceOfTenant, VERSION_POLICY_SQL, type RouteSourceRead } from './route-read-model-publisher.js';
+import { stampFirstWrite } from './directory-mirror-apply.js';
+import { mirrorKeyColumns } from './directory-mirror.js';
+import {
+  CUTOVER_OBJECT_DDL,
+  CUTOVER_REGISTRY_DDL,
+  CUTOVER_TABLE_SET,
+  owedAfterIn,
+  owedKeysIn,
+  readCutoverIn,
+  recordCutoverIn,
+  recordOwedIn,
+  rowChangeOf,
+  type CutoverRecord,
+  type CutoverSender,
+  type DefineRoleFirst,
+  type OwedWrite,
+  type RoleOutcome,
+} from './directory-cutover.js';
+import { defineRoleRow, listRoleRows, readRole, type RoleFilterRows, type RoleRow } from './directory-tenant-roles.js';
+import type { RoleDefinition } from '@substrat-run/contracts';
 
 /** The registry's object name. */
 export const REGISTRY_OBJECT_NAME = 'registry';
@@ -107,6 +127,8 @@ abstract class DirectoryObjectBase extends DurableObject {
       for (const stmt of MIRROR_TARGET_DDL) this.sql.exec(stmt);
       // A tenant object decides its claims (rfc §7.3), so it keeps the releases it owes the registry.
       if (kind === 'tenant') for (const stmt of MIRROR_CLAIMS_DDL) this.sql.exec(stmt);
+      // Step 3e: a tenant object's owed ledger (the writes it made first), and the registry's record of each flag.
+      for (const stmt of kind === 'tenant' ? CUTOVER_OBJECT_DDL : CUTOVER_REGISTRY_DDL) this.sql.exec(stmt);
     });
   }
 
@@ -120,7 +142,7 @@ abstract class DirectoryObjectBase extends DurableObject {
     return applyMirrorBatch(
       {
         sql: this.sql, transaction: (fn) => this.ctx.storage.transactionSync(fn), tables: this.placed, now: () => Date.now(),
-        ...(this.kind === 'tenant' ? { claims: { kernelSql: this.kernelSql, owner } } : {}),
+        ...(this.kind === 'tenant' ? { claims: { kernelSql: this.kernelSql, owner }, firstTables: CUTOVER_TABLE_SET } : {}),
       },
       batch,
     );
@@ -134,12 +156,24 @@ abstract class DirectoryObjectBase extends DurableObject {
   async compareMirror(owner: string, jurisdiction: Jurisdiction, req: MirrorCompareRequest): Promise<MirrorCompareResult> {
     this.assertOwner(owner, jurisdiction, false);
     if (!this.placed.has(req.table)) throw new Error(`${req.table} is not placed in this object`);
-    return compareMirrorRange(this.sql, req);
+    const result = await compareMirrorRange(this.sql, req);
+    // Step 3e: a key this object wrote first and still owes the directory is in flight, like a parked one.
+    const owed = owedKeysIn(this.sql, req.table, [...result.missing, ...result.differs, ...result.extra]);
+    if (owed.length > 0) result.parked = [...new Set([...result.parked, ...owed])];
+    return result;
   }
 
   /** What the dual-write has left here: rows, tombstones, and changes parked for want of a parent. */
   mirrorStatus(): MirrorTargetStatus {
     return mirrorTargetStatus(this.sql);
+  }
+
+  /** Step 3e: refuse a first write or a read the object cannot answer for: it was never bound (filled). */
+  protected assertBound(owner: string, jurisdiction: Jurisdiction): void {
+    this.assertOwner(owner, jurisdiction, false);
+    if (this.sql.exec('SELECT 1 FROM _substrat_directory_self WHERE id = 1').toArray().length === 0) {
+      throw new Error(`this directory object holds nothing for ${owner}: it is not cut over`);
+    }
   }
 
   /** Refuse a call meant for another object; bind this one to its owner on the first write. */
@@ -218,6 +252,16 @@ export class DirectoryRegistryDO extends DirectoryObjectBase {
     return ids.slice(0, 100).flatMap((id) => this.sql.exec(VERSION_POLICY_SQL, id).toArray() as Record<string, unknown>[]);
   }
 
+  /** Step 3e: record a tenant's cut-over flag (`directory-cutover.ts`); only a newer flip replaces one. */
+  recordTenantCutover(row: CutoverRecord): void {
+    this.ctx.storage.transactionSync(() => recordCutoverIn(this.sql, row));
+  }
+
+  /** Step 3e: a tenant's cut-over flag as the registry holds it, or null. */
+  tenantCutover(tenantId: string): CutoverRecord | null {
+    return readCutoverIn(this.sql, tenantId);
+  }
+
   /** Step 3d: the serving-policy entries of verticals, by slug, computed from this object's own rows. */
   servingPolicies(slugs: readonly string[]): (Record<string, unknown> | null)[] {
     return slugs.slice(0, 500).map((slug) => computeRouteReadModelEntry(this.sql, `v:${slug}`) as Record<string, unknown> | null);
@@ -234,6 +278,47 @@ export class TenantDirectoryDO extends DirectoryObjectBase {
   routeSources(owner: string, jurisdiction: Jurisdiction, hostnames: readonly string[]): RouteSourceRead[] {
     this.assertOwner(owner, jurisdiction, false);
     return hostnames.slice(0, 500).map((h) => readRouteSourceOfTenant(this.sql, h));
+  }
+
+  // -- step 3e: the cut-over tables, written here first and read here (`directory-cutover.ts`) --
+
+  /**
+   * Define a role here first, as the directory would (`defineRoleRow`), in one transaction with the
+   * key's version stamp and its entry in the owed ledger; the admin row, its `before` read here, rides
+   * the entry to the directory, which writes it with the role.
+   */
+  defineRoleFirst(owner: string, jurisdiction: Jurisdiction, input: DefineRoleFirst): { outcome: RoleOutcome; seq: number | null } {
+    return this.ctx.storage.transactionSync(() => {
+      this.assertBound(owner, jurisdiction);
+      if (owner !== tenantOwnerOf(input.tenantId)) throw new Error(`a role of ${input.tenantId} is not ${owner}'s`);
+      const now = new Date().toISOString();
+      const outcome = defineRoleRow(this.sql, input.tenantId, input.role, input.reservation, input.seatedInScopes, now);
+      if ('refused' in outcome) return { outcome, seq: null };
+      const change = rowChangeOf(this.sql, '_substrat_roles', mirrorKeyColumns(this.sql, '_substrat_roles'), [input.tenantId, input.role.key]);
+      stampFirstWrite(this.sql, change, input.version, now);
+      const seq = recordOwedIn(this.sql, [change], input.audit ? { ...input.audit, before: outcome.before } : null, now);
+      return { outcome, seq };
+    });
+  }
+
+  listRolesFirst(owner: string, jurisdiction: Jurisdiction, filter: RoleFilterRows): RoleRow[] {
+    this.assertBound(owner, jurisdiction);
+    if (!filter.tenantId || owner !== tenantOwnerOf(filter.tenantId)) throw new Error(`a role list must name ${owner}'s tenant`);
+    return listRoleRows(this.sql, filter);
+  }
+
+  getRoleFirst(owner: string, jurisdiction: Jurisdiction, tenantId: string, key: string): RoleDefinition | undefined {
+    this.assertBound(owner, jurisdiction);
+    if (owner !== tenantOwnerOf(tenantId)) throw new Error(`a role of ${tenantId} is not ${owner}'s`);
+    return readRole(this.sql, tenantId, key);
+  }
+
+  /** Drop what the directory applied; answer what this object still owes it, in `seq` order. */
+  owedAfter(owner: string, jurisdiction: Jurisdiction, appliedSeq: number): OwedWrite[] {
+    return this.ctx.storage.transactionSync(() => {
+      this.assertOwner(owner, jurisdiction, false);
+      return owedAfterIn(this.sql, appliedSeq);
+    });
   }
 
   /** Step 3b: one page of the registry claim work this object owes, asked until it is empty. */
@@ -306,6 +391,29 @@ export function durableDirectoryObjects(options: {
       return ledgerPort(stub as unknown as LedgerRpc, tenantOwnerOf(tenantId), jurisdiction);
     },
     complete: (ledger, crossingId) => runCrossing(ledger, claims, crossingId),
+  };
+}
+
+/**
+ * Step 3e: how the directory's cut-over reaches a tenant's object and the registry, or null where the
+ * two namespaces are not bound. Every tenant object is addressed `global`, as the dual-write does.
+ */
+export function durableCutoverSender(env: unknown): CutoverSender | null {
+  const registry = Reflect.get(env as object, 'DIRECTORY_REGISTRY');
+  const tenants = Reflect.get(env as object, 'TENANT_DIRECTORY');
+  if (!isNamespace(registry) || !isNamespace(tenants)) return null;
+  const tenantPrefix = tenantOwnerOf('');
+  const stubOf = (owner: string) => {
+    if (!owner.startsWith(tenantPrefix)) throw new Error(`directory cutover: not a tenant owner: ${owner}`);
+    return tenantDirectoryStub(tenants as DurableObjectNamespace<TenantDirectoryDO>, owner.slice(tenantPrefix.length), 'global');
+  };
+  return {
+    defineRoleFirst: async (owner, input) => stubOf(owner).defineRoleFirst(owner, 'global', input),
+    listRoles: async (owner, filter) => stubOf(owner).listRolesFirst(owner, 'global', filter),
+    getRole: async (owner, tenantId, key) => (await stubOf(owner).getRoleFirst(owner, 'global', tenantId, key)) as RoleDefinition | undefined,
+    owedAfter: async (owner, appliedSeq) => stubOf(owner).owedAfter(owner, 'global', appliedSeq),
+    parked: async (owner) => (await stubOf(owner).mirrorStatus()).parked,
+    record: async (row) => registryStub(registry as DurableObjectNamespace<DirectoryRegistryDO>).recordTenantCutover(row),
   };
 }
 
