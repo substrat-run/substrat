@@ -53,6 +53,14 @@ OIDC as relying parties (`@substrat-run/oidc-rp`), and this server can be their 
    verification) send through `@substrat-run/adapter-email` — `CloudflareEmailTransport` in
    production (a `send_email` binding), the in-memory mock in dev/tests. The Node dev server
    prints each reset link to the terminal so the flow is clickable without a sending domain.
+   Hosted, the mail is a `send-email` intent the platform's drain sends (`email-intent.ts`).
+   **Or the organisation's own Microsoft 365** (`email-provider.ts`), set up by the issuer's
+   administrator on the console's Branding page, as Auth0's email provider is set up in Auth0:
+   the Microsoft 365 connector's credential (a certificate this issuer generates, the
+   organisation's own, or a client secret), a sign-in test and a test mail. While it is switched
+   on it carries every mail this issuer sends, from its one address; switching it on needs a
+   passing sign-in test, and a mail Microsoft refuses fails rather than going from the
+   platform's address instead.
 3. **An admin dashboard that uses its own login.** A small React SPA signs in through this
    same issuer — the server is its own first relying party — and every admin action is gated
    server-side by the Better Auth `admin` role. A first-run bootstrap creates the first admin

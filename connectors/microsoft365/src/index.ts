@@ -48,6 +48,7 @@ import {
   nowOf,
   recordedMicrosoft365,
   signedInGraph,
+  signedInGraphWith,
   type Microsoft365Opened,
   type Microsoft365Options,
 } from './connection.js';
@@ -413,6 +414,30 @@ export function microsoft365Mail(options: Microsoft365Options): {
       return result;
     },
   };
+}
+
+/**
+ * Send one message with a credential the caller holds itself, outside any connection: the
+ * auth-server's own email provider, which an issuer's administrator sets up in the issuer, as an
+ * Auth0 tenant's email provider is set up in Auth0. Signs in as {@link acquireToken} does (a
+ * pending successor certificate signs once the current one has lapsed) and sends through Graph.
+ *
+ * Nothing is recorded: there is no connection to hold health or mail-verified rows, so the caller
+ * keeps what it wants to know. The `from` must be one of the credential's senders; Exchange would
+ * refuse any other, after a sign-in, in words that name the scope rather than the address.
+ */
+export async function sendMicrosoft365MailWith(
+  stored: Readonly<Record<string, unknown>>,
+  mail: OutboundMail,
+  options: Microsoft365Options,
+): Promise<MailSendResult> {
+  const secret = microsoft365Secret.parse(stored);
+  const from = mail.from.email.toLowerCase();
+  if (!sendersOf(secret).some((s) => s.toLowerCase() === from)) {
+    throw new Error(`'${mail.from.email}' is not one of the addresses this credential sends as`);
+  }
+  const client = await signedInGraphWith(options.fetch, secret, options);
+  return sendMail(client, mail);
 }
 
 // ── internals ────────────────────────────────────────────────────────────────

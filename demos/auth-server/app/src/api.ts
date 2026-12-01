@@ -1322,6 +1322,80 @@ export async function removeBankid(): Promise<void> {
   await admin('/bankid', { method: 'DELETE' });
 }
 
+/* ---- the issuer's own email provider (`/api/admin/email-provider`, `src/email-provider.ts`) ---- */
+
+export type EmailProviderSignIn = 'certificate' | 'own-certificate' | 'client-secret';
+
+/** The certificate the administrator uploads to the app registration; `next` while one is rotated in. */
+export interface EmailProviderCertificate {
+  pem: string;
+  thumbprint: string;
+  notAfter: string;
+  supplied?: boolean;
+  next?: { pem: string; thumbprint: string; notAfter: string };
+}
+
+/** An outcome the panel shows: a sign-in test, a test mail, or the last send that failed. */
+export interface EmailProviderOutcome {
+  ok: boolean;
+  at: number;
+  error: string | null;
+}
+
+export interface EmailProviderSettings {
+  provider: 'microsoft365';
+  from: string;
+  tenantId: string;
+  clientId: string;
+  signInWith: EmailProviderSignIn;
+  clientSecretSet: boolean;
+  clientSecretExpiresAt: string | null;
+  certificate: EmailProviderCertificate | null;
+  enabled: boolean;
+  updatedAt: number;
+  /** The last sign-in test; `refused` is Microsoft saying no for good rather than "not yet". */
+  probe: (EmailProviderOutcome & { refused: boolean; facts: { label: string; value: string }[] }) | null;
+  testMail: EmailProviderOutcome | null;
+  lastFailure: EmailProviderOutcome | null;
+}
+
+/** The editable half. A credential field left out means "keep the stored one". */
+export interface EmailProviderDraft {
+  provider: 'microsoft365';
+  from: string;
+  tenantId: string;
+  clientId: string;
+  signInWith: EmailProviderSignIn;
+  clientSecret?: string;
+  clientSecretExpiresOn?: string;
+  ownPrivateKey?: string;
+  ownCertificate?: string;
+  rotateCertificate?: boolean;
+  enabled: boolean;
+}
+
+export async function emailProviderSettings(): Promise<EmailProviderSettings | null> {
+  return (await admin<{ emailProvider: EmailProviderSettings | null }>('/email-provider')).emailProvider;
+}
+
+export async function saveEmailProvider(draft: EmailProviderDraft): Promise<EmailProviderSettings> {
+  return admin('/email-provider', { method: 'PUT', body: JSON.stringify(draft) });
+}
+
+/** Sign in with the stored credential and record Microsoft's answer. Sends nothing. */
+export async function testEmailProvider(): Promise<EmailProviderSettings> {
+  return admin('/email-provider/test', { method: 'POST' });
+}
+
+/** Send a test mail to the signed-in administrator through the stored provider. */
+export async function sendEmailProviderTestMail(): Promise<EmailProviderSettings> {
+  return admin('/email-provider/test-mail', { method: 'POST' });
+}
+
+export async function removeEmailProvider(): Promise<void> {
+  await admin('/email-provider', { method: 'DELETE' });
+}
+
 /* ---- what happened when people tried to sign in (`/api/admin/sign-in-log`) ---- */
 
 /**

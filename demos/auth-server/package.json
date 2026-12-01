@@ -13,6 +13,10 @@
       "oidc-issuer"
     ],
     "sendsEmail": true,
+    "outbound": [
+      "login.microsoftonline.com",
+      "graph.microsoft.com"
+    ],
     "lifecycle": "router",
     "devServers": [
       {
@@ -58,6 +62,7 @@
     "@better-auth/oauth-provider": "^1.7.18",
     "@hono/node-server": "^1.13.0",
     "@substrat-run/adapter-email": "workspace:^",
+    "@substrat-run/connector-microsoft365": "workspace:^",
     "@substrat-run/contracts": "workspace:^",
     "@substrat-run/kernel": "workspace:^",
     "@substrat-run/oidc-rp": "workspace:^",
