@@ -2,7 +2,15 @@ import { env, runInDurableObject } from 'cloudflare:test';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { errorCodeOf, permissionKey, platformActorId, principalId, scopeId, tenantId, type ScopeId, type ScopeLifecycle, type TenantId } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
-import { CloudflareScopeHost, LIFECYCLE_EPOCH_SKEW_MS, TENANT_UNRECORDED_PER_PASS, type LifecycleDelegation } from './test-host.js';
+import {
+  CloudflareScopeHost,
+  LIFECYCLE_EPOCH_SKEW_MS,
+  LIFECYCLE_RETRY_FIRST_LOOK_MS,
+  TENANT_UNRECORDED_PER_PASS,
+  type LifecycleDelegation,
+  type LifecycleRetryItem,
+  type LifecycleRetryOwner,
+} from './test-host.js';
 import { createRouteResolver } from '../src/route-resolver.js';
 import router, { type Env } from '../../../apps/router/src/worker.js';
 import { warmControlPlane } from './do-warmup.js';
@@ -1027,5 +1035,190 @@ describe('a vertical whose lifecycle is held at the router is delivered none (#1
     await platform().healLifecycles(actor, { limit: 1000 });
     expect(delivered).toContain(held);
     expect((await platform().admin.listOpsFailures(actor, { scopeId: held })).map((f) => f.stage)).toContain('deliver');
+  });
+});
+
+/**
+ * K-69 (#3540): with a retry owner (the tenant's alarm), a failed delivery's retry is the owner's.
+ * The failure hands it over as it happens; the heal delivers none of the scopes owed one and hands
+ * them over again, which is the check that recovers a lost handoff. Holds, first deliveries and the
+ * #2016 asks stay the heal's.
+ */
+describe("a failed lifecycle delivery is retried from its tenant's alarm, not the heal (K-69, #3540)", () => {
+  const actor = platformActorId.parse(ulid());
+  const owner = principalId.parse(ulid());
+  const USE = permissionKey.parse('perm:use');
+  const sent: string[] = [];
+  /** Scopes whose deployment refuses every delivery. */
+  const failing = new Set<string>();
+  const deployment = () => new CloudflareScopeHost({ scope: env.SCOPE });
+  const lifecycleDelegation: LifecycleDelegation = {
+    deliver: async ({ tenantId: t, scopeId: s, lifecycle }) => {
+      sent.push(s);
+      if (failing.has(s)) throw new Error('deployment unreachable');
+      return deployment().setLifecycleLocal(s, lifecycle, t);
+    },
+  };
+  const handed: LifecycleRetryItem[] = [];
+  let handOverFails = false;
+  const lifecycleRetryOwner: LifecycleRetryOwner = {
+    handOver: async (items) => {
+      if (handOverFails) throw new Error('tenant object unreachable');
+      handed.push(...items);
+    },
+  };
+  const directoryName = `lifecycle-retry-${ulid()}`;
+  const directory = {
+    idFromName: () => env.CONTROL_PLANE.idFromName(directoryName),
+    get: (id: DurableObjectId) => env.CONTROL_PLANE.get(id),
+  } as unknown as DurableObjectNamespace;
+  const platform = () => new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: directory, lifecycleDelegation, lifecycleRetryOwner });
+  /** The same deployment with the switch off. */
+  const sweepOnly = () => new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: directory, lifecycleDelegation });
+  beforeAll(() => warmControlPlane(directory));
+
+  const failureOf = (s: ScopeId) =>
+    runInDurableObject(env.CONTROL_PLANE.get(directory.idFromName('')), (_i, state) =>
+      state.storage.sql.exec('SELECT failures, retry_at FROM scope_lifecycle_failures WHERE scope_id = ?', s).toArray()[0] as
+        | { failures: number; retry_at: string }
+        | undefined,
+    );
+  const sentTo = (s: ScopeId) => sent.filter((x) => x === s).length;
+  const handedFor = (s: ScopeId) => handed.filter((i) => i.scopeId === s);
+  const heal = () => platform().healLifecycles(actor, { limit: 1000 });
+  const tenantOf = async () => {
+    const t = tenantId.parse(ulid());
+    await platform().admin.createTenant(actor, { id: t, slug: `retry-${t.toLowerCase()}`, name: 'Retry' });
+    return t;
+  };
+  /** `local: false` leaves the deployment's own store unprovisioned: enough for a scope every delivery to fails. */
+  const hosted = async (t: TenantId, local = true) => {
+    const s = scopeId.parse(ulid());
+    await platform().provisionScope(actor, { tenantId: t, scopeId: s, vertical: 'todo' });
+    await platform().admin.activateScope(actor, t, s);
+    if (!local) return s;
+    await deployment().provisionScopeLocal({
+      tenantId: t,
+      scopeId: s,
+      owner,
+      roles: [{ key: 'office-admin', permissions: [USE], source: 'vertical' }],
+      ownerRoleKey: 'office-admin',
+    });
+    return s;
+  };
+  /** Hosted scopes, each asked once for its tenant record (#2016), so the heal owes them nothing yet. */
+  const fleet = async (...tenants: TenantId[]) => {
+    const scopes: ScopeId[] = [];
+    for (const t of tenants) scopes.push(await hosted(t));
+    await heal();
+    return scopes;
+  };
+  const servedHere = (t: TenantId, s: ScopeId) => deployment().getScope(owner, t, s);
+
+  it('the failure hands the retry over; the alarm retries on the back-off until it lands, then the hold is the heal\'s again', async () => {
+    const t = await tenantOf();
+    const [s] = (await fleet(t)) as [ScopeId];
+    failing.add(s);
+    try {
+      const before = Date.now();
+      await platform().admin.suspendScope(actor, t, s); // resolves: the directory moved
+      expect(handedFor(s)).toEqual([{ tenantId: t, scopeId: s, dueAt: expect.any(Number) }]);
+      expect(handedFor(s)[0]!.dueAt).toBeGreaterThanOrEqual(before + LIFECYCLE_RETRY_FIRST_LOOK_MS);
+      expect(await failureOf(s)).toMatchObject({ failures: 1 });
+
+      // The heal delivers none of it: a first failure's back-off is over, so it hands it over again, due now.
+      const sends = sentTo(s);
+      await heal();
+      expect(sentTo(s)).toBe(sends);
+      expect(handedFor(s)).toHaveLength(2);
+      expect(handedFor(s)[1]!.dueAt).toBeLessThanOrEqual(Date.now());
+
+      // The alarm's retry, still failing: counted (#3119), and due at the end of the directory's back-off.
+      const next = await platform().retryLifecycle(actor, t, s);
+      expect(sentTo(s)).toBe(sends + 1);
+      expect(await failureOf(s)).toMatchObject({ failures: 2 });
+      expect(next).toBe(Date.parse((await failureOf(s))!.retry_at));
+      expect(next).toBeGreaterThan(Date.now() + LIFECYCLE_RETRY_FIRST_LOOK_MS);
+      expect(handedFor(s)).toHaveLength(2); // a retry hands nothing over itself
+      // Backing off: the heal neither delivers it nor hands it over.
+      await heal();
+      expect(sentTo(s)).toBe(sends + 1);
+      expect(handedFor(s)).toHaveLength(2);
+      // Another tenant's alarm naming the scope reaches nothing.
+      expect(await platform().retryLifecycle(actor, await tenantOf(), s)).toBeNull();
+      expect(sentTo(s)).toBe(sends + 1);
+
+      failing.delete(s);
+      expect(await platform().retryLifecycle(actor, t, s)).toBeNull();
+      expect(await failureOf(s)).toBeUndefined();
+      await expect(servedHere(t, s)).rejects.toThrow(/scope not active \(status: suspended\)/);
+      // Owed nothing now: a stale alarm delivers nothing, and the hold is delivered by the heal each pass.
+      expect(await platform().retryLifecycle(actor, t, s)).toBeNull();
+      expect(sentTo(s)).toBe(sends + 2);
+      await heal();
+      expect(sentTo(s)).toBe(sends + 3);
+      expect(handedFor(s)).toHaveLength(2);
+    } finally {
+      failing.delete(s);
+    }
+  });
+
+  it('a handoff that is lost is recovered by the heal, which still delivers none of it', async () => {
+    const t = await tenantOf();
+    const [s] = (await fleet(t)) as [ScopeId];
+    failing.add(s);
+    handOverFails = true;
+    try {
+      await platform().admin.suspendScope(actor, t, s); // the lever holds, whatever the owner said
+      expect((await platform().admin.getScopeRecord(actor, t, s))?.status).toBe('suspended');
+      expect(handedFor(s)).toEqual([]);
+      const sends = sentTo(s);
+      // The owner still unreachable: the heal hands nothing over and delivers nothing either.
+      expect((await heal()).handedOver).toBeUndefined();
+      expect(sentTo(s)).toBe(sends);
+      handOverFails = false;
+      await heal();
+      expect(handedFor(s)).toEqual([{ tenantId: t, scopeId: s, dueAt: expect.any(Number) }]);
+      expect(sentTo(s)).toBe(sends);
+
+      failing.delete(s);
+      expect(await platform().retryLifecycle(actor, t, s)).toBeNull();
+      await expect(servedHere(t, s)).rejects.toThrow(/scope not active \(status: suspended\)/);
+    } finally {
+      failing.delete(s);
+      handOverFails = false;
+    }
+  });
+
+  it('over a mixed fleet the heal hands over only the scopes owed a retry, each to its tenant; with the switch off it retries them', async () => {
+    const [ta, tb] = [await tenantOf(), await tenantOf()];
+    const owedA = await hosted(ta, false);
+    const owedB = await hosted(tb, false);
+    failing.add(owedA);
+    failing.add(owedB);
+    const [held] = (await fleet(ta)) as [ScopeId];
+    const all = [owedA, held, owedB];
+    try {
+      await platform().admin.suspendScope(actor, ta, owedA);
+      await platform().admin.suspendScope(actor, ta, held);
+      await platform().admin.suspendScope(actor, tb, owedB);
+      handed.length = 0;
+      const counts = () => all.map(sentTo);
+      const before = counts();
+      await heal();
+      // The hold is delivered as before, beside the two handed over.
+      expect(counts().map((n, i) => n - before[i]!)).toEqual([0, 1, 0]);
+      expect(handed.filter((i) => all.includes(i.scopeId)).map((i) => [i.tenantId, i.scopeId])).toEqual(
+        expect.arrayContaining([[ta, owedA], [tb, owedB]]),
+      );
+      expect(handed.filter((i) => all.includes(i.scopeId))).toHaveLength(2);
+
+      // The same fleet with the switch off: the heal retries them itself, as it did before.
+      const off = counts();
+      await sweepOnly().healLifecycles(actor, { limit: 1000 });
+      expect(counts().map((n, i) => n - off[i]!)).toEqual([1, 1, 1]);
+    } finally {
+      failing.clear();
+    }
   });
 });

@@ -24,6 +24,8 @@ export type {
   SystemSwitchDelegation,
   LifecycleDelegation,
   LifecycleDeliveryReport,
+  LifecycleRetryItem,
+  LifecycleRetryOwner,
 } from './host.js';
 export { defineScopeDO } from './scope-do.js';
 export { ControlPlaneDO } from './control-plane-do.js';
