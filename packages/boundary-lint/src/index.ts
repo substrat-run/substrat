@@ -332,6 +332,11 @@ export const DEFAULT_HARNESS = [
   // issuer is built on, not a domain module's data access; its clock is the issuer's real one,
   // as the BankID plugin's is. It calls nobody.
   'email-intent.ts',
+  // The issuer's own email provider: the same `EmailTransport` seam, sending through the
+  // organisation's Microsoft 365 with the connector's credential, which the issuer keeps in its
+  // own config table as BankID keeps its certificate. Host code in `email-intent.ts`'s class: no
+  // `ctx`, the issuer's real clock, reached from the issuer's admin API and its Durable Object only.
+  'email-provider.ts',
   // Better Auth's account invitation, social email and SMS factor adapters. Their verification
   // lifetimes use the issuer's real clock, and their delivery is a server transport,
   // just like the BankID plugin above; neither is reachable from a domain module.
