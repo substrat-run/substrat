@@ -4,7 +4,8 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { ulid } from '@substrat-run/kernel';
+import { ulid, type ScopeHost } from '@substrat-run/kernel';
+import { backfillDeclaredStores } from '../src/tenant-stores.js';
 import { heldManifest } from './held-manifest.js';
 import {
   blobStoreBindingName,
@@ -93,12 +94,12 @@ describe('control-plane API — per-tenant stores (#301)', () => {
     registry: { permissions: [], roles: [], entityGrants: [] },
     ...over,
   });
-  const push = async (pin: string, m: Record<string, unknown>) => {
+  const push = async (pin: string, m: Record<string, unknown>, name = 'authy') => {
     const fd = new FormData();
     fd.set('manifest', JSON.stringify(await heldManifest(m)));
     fd.set('tenant', pin);
     fd.set('worker.js', new Blob(['export default {}'], { type: 'application/javascript+module' }), 'worker.js');
-    return app.request('/verticals/authy/deploy', { method: 'POST', headers: auth, body: fd });
+    return app.request(`/verticals/${name}/deploy`, { method: 'POST', headers: auth, body: fd });
   };
   const promote = (slug: string, versionId: string) =>
     app.request(`/verticals/${encodeURIComponent(slug)}/channels/prod/promote`, {
@@ -373,6 +374,119 @@ describe('control-plane API — per-tenant stores (#301)', () => {
   });
 
   /**
+   * K-65 (#3539): a release into an earlier major is served on that major's script, so its store
+   * backfill reads THAT major's declaration and mints for the installs on it — the existing
+   * installs that run it — never for an install on the newer major, whose version does not
+   * declare the store. The newer major's own promote still reads its own declaration.
+   */
+  it('mints what a release into an earlier major declares for that major\'s installs alone, and repairs them by it (K-65)', async () => {
+    const [a, b, c] = [tenantId.parse(ulid()), tenantId.parse(ulid()), tenantId.parse(ulid())];
+    for (const [t, s] of [[a, 'major-a'], [b, 'major-b'], [c, 'major-c']] as const) {
+      await host.admin.createTenant(staff, { id: t, slug: s, name: s });
+    }
+    const release = async (version: string, over: Record<string, unknown>) => {
+      // A name of its own: listing it would make every other tenant's push of `authy` a fork.
+      const v = await (await push('major-a', manifest({ version, tenantStores: [], ...over }), 'majored')).json();
+      if ((await host.admin.getVersion(staff, v.id, v.verticalSlug))?.admission !== 'admitted') await host.admin.admitVersion(staff, v.id);
+      return v as { id: string; verticalSlug: string };
+    };
+    const promoteInto = (slug: string, versionId: string, earlierMajor?: number) =>
+      app.request(`/verticals/${encodeURIComponent(slug)}/channels/prod/promote`, {
+        method: 'POST',
+        headers: { ...auth, 'content-type': 'application/json' },
+        body: JSON.stringify({ versionId, ...(earlierMajor !== undefined ? { earlierMajor } : {}) }),
+      });
+    const install = async (slug: string, t: string) => {
+      const s = scopeId.parse(ulid());
+      const res = await app.request(`/verticals/${encodeURIComponent(slug)}/instances`, {
+        method: 'POST',
+        headers: { ...auth, 'content-type': 'application/json' },
+        body: JSON.stringify({ tenantId: t, scopeId: s, owner: '01JZ00000000000000000000OW', slug: 'main', name: 'Main' }),
+      });
+      expect(res.status, await res.clone().text()).toBe(201);
+      await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: slug } as never);
+      await host.admin.activateScope(staff, tenantId.parse(t), s);
+      return s;
+    };
+
+    // Created private, listed before its first release (a listed prod takes no self-admitted
+    // version, #2565). Major 1, installed by a and b; then major 2, on a script of its own, by c.
+    const { verticalSlug: slug } = await release('0.0.1', {});
+    await host.admin.setVerticalListed(staff, slug, true);
+    const one = await release('1.0.0', {});
+    expect((await promoteInto(slug, one.id)).status).toBe(200);
+    const scopeOfA = await install(slug, a);
+    await install(slug, b);
+    const two = await release('2.0.0', {});
+    const m2Res = await promoteInto(slug, two.id);
+    expect(m2Res.status, await m2Res.clone().text()).toBe(200);
+    await install(slug, c);
+    const stem = stableDeploymentRefFor(slug);
+    const m2 = (await host.admin.verticalServing(staff, slug))!.ref;
+    expect(m2).not.toBe(stem);
+    const onScript = async () =>
+      Object.fromEntries((await host.admin.listScopes(staff, { vertical: slug })).map((s) => [s.tenantId, s.servingRef]));
+    expect(await onScript()).toEqual({ [a]: stem, [b]: stem, [c]: m2 });
+
+    // An additive release into major 1 that newly declares a bucket: minted for a and b, on the
+    // promote itself, and attached to major 1's script; c, on major 2, is minted nothing.
+    const patchesBefore = patches.length;
+    const into = await promoteInto(slug, (await release('1.1.0', { blobStores: [{ binding: 'ATTACHMENTS', kind: 'blob' }] })).id, 1);
+    expect(into.status, await into.clone().text()).toBe(200);
+    const body = await into.json();
+    expect(body.earlierMajor).toMatchObject({ major: 1 });
+    expect(body.storeBackfill.minted.map((m: { tenantId: string }) => m.tenantId).sort()).toEqual([a, b].sort());
+    const ledger = await host.admin.listBlobStores(staff, { vertical: slug });
+    expect(ledger.map((r) => r.tenantId).sort()).toEqual([a, b].sort());
+    expect(patches.slice(patchesBefore).map((p) => p.script)).toEqual([stem]);
+    for (const t of [a, b]) {
+      expect(patches.at(-1)!.ensure).toContainEqual({
+        type: 'r2_bucket',
+        name: blobStoreBindingName('ATTACHMENTS', t),
+        bucketName: ledger.find((r) => r.tenantId === t)!.ref,
+      });
+    }
+    // The installs stay where they are, and a release that declares nothing new mints nothing.
+    expect(await onScript()).toEqual({ [a]: stem, [b]: stem, [c]: m2 });
+    const again = await promoteInto(slug, (await release('1.1.1', { blobStores: [{ binding: 'ATTACHMENTS', kind: 'blob' }] })).id, 1);
+    expect(again.status).toBe(200);
+    expect((await again.json()).storeBackfill).toBeUndefined();
+
+    // A store minted for an earlier major is repaired by the scope's own major too: a 1.x relational
+    // store whose mint the host refuses at promote is reported missing by `/health` (major 2 does not
+    // declare it), and `substrat scope provision` mints it on major 1's script and hands its handle to
+    // the reconcile — the ready-gate that migrates it.
+    const ledgerDb = { blobStores: [{ binding: 'ATTACHMENTS', kind: 'blob' }], tenantStores: [{ binding: 'LEDGER_DB', kind: 'relational' }] };
+    const refused = vi.spyOn(host, 'provisionTenantStore').mockRejectedValue(new Error('D1 is not configured'));
+    const unminted = await promoteInto(slug, (await release('1.2.0', ledgerDb)).id, 1);
+    refused.mockRestore();
+    expect(unminted.status).toBe(200);
+    expect((await unminted.json()).storeBackfill.error).toEqual(expect.any(String));
+    const health = async () =>
+      (await (await app.request(`/tenants/${a}/scopes/${scopeOfA}/health`, { headers: auth })).json()).missingStores;
+    expect(await health()).toEqual([{ binding: 'LEDGER_DB', kind: 'relational' }]);
+    const patchesRepair = patches.length;
+    const repaired = await app.request(`/tenants/${a}/scopes/${scopeOfA}/provision`, { method: 'POST', headers: auth });
+    expect(repaired.status, await repaired.clone().text()).toBe(200);
+    const [store] = await host.admin.listTenantStores(staff, { tenantId: a, vertical: slug });
+    expect(store!.binding).toBe('LEDGER_DB');
+    expect(reconciled.at(-1)!.tenantStores).toEqual([{ binding: 'LEDGER_DB', kind: 'relational', ref: store!.ref }]);
+    expect(new Set(patches.slice(patchesRepair).map((p) => p.script))).toEqual(new Set([stem]));
+    expect(await health()).toEqual([]);
+
+    // The newer major's promote reads ITS declaration, which does not carry major 1's bucket: c is
+    // minted the store major 2 declares, never ATTACHMENTS, and the attach lands on major 2's script.
+    const patchesM2 = patches.length;
+    const newer = await promoteInto(slug, (await release('2.1.0', { tenantStores: [{ binding: 'REPORTS_DB', kind: 'relational' }] })).id);
+    expect(newer.status, await newer.clone().text()).toBe(200);
+    const minted = (await newer.json()).storeBackfill.minted as { tenantId: string; binding: string }[];
+    expect(minted).toContainEqual(expect.objectContaining({ tenantId: c, binding: 'REPORTS_DB', kind: 'relational' }));
+    expect(minted.every((m) => m.binding === 'REPORTS_DB')).toBe(true);
+    expect((await host.admin.listBlobStores(staff, { vertical: slug })).map((r) => r.tenantId)).not.toContain(c);
+    expect(patches.slice(patchesM2).map((p) => p.script)).toEqual([m2]);
+  });
+
+  /**
    * #828. The repair lever is the one path that must not be fragile: it is what an
    * operator reaches for when something is already wrong, and #826 made it mint before
    * reconciling — so a mint that failed for reasons unrelated to this scope (a credential
@@ -480,6 +594,26 @@ describe('control-plane API — per-tenant stores (#301)', () => {
  * The WfP settings patcher (#301): read → merge → PATCH, additive-only, never
  * round-tripping secrets. Driven against a stubbed global fetch, like the uploader tests.
  */
+describe('backfillDeclaredStores', () => {
+  /**
+   * K-65 (#3539): an earlier major's manifest that cannot be read is a failure, not a version that
+   * declares nothing. It reaches the caller, whose catch the promote reports as `storeBackfill.error`.
+   */
+  it('lets a refused manifest read of an earlier major reach its caller (K-65)', async () => {
+    const host = {
+      admin: {
+        listVerticals: async () => [{ slug: 'shelf', earlierMajors: [{ major: 1, ref: 'shelf-stem', versionId: 'v1' }] }],
+        versionManifest: async () => {
+          throw new Error('the version store is unavailable');
+        },
+      },
+    } as unknown as ScopeHost;
+    await expect(
+      backfillDeclaredStores({ host, actor: platformActorId.parse(ulid()), slug: 'shelf', tenantIds: [], earlierMajor: 1 }),
+    ).rejects.toThrow('the version store is unavailable');
+  });
+});
+
 describe('createWfpBindingsPatcher', () => {
   afterEach(() => vi.unstubAllGlobals());
 

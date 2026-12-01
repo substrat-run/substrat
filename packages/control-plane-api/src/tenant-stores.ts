@@ -22,6 +22,10 @@ import type { ScriptBindingSpec, PatchScriptBindingsFn } from './wfp.js';
  * ladder provisioning itself resolves the `VerticalClient` through. A vertical with no
  * retained manifest (a pre-#286 push, or a statically-bound one) declares nothing, which
  * is what keeps every existing vertical untouched by all of this.
+ *
+ * K-65 (#3539): a listed app's earlier major is served from a script of its own, running a
+ * version of its own, so what it declares is read from that major's entry of
+ * `earlier_majors` (`earlierMajor`), never from the newest major's serving record or `prod`.
  */
 export interface StoreDeclaration {
   /** The version the declaration was read from — null when nothing is deployed. */
@@ -39,12 +43,34 @@ const NOTHING_DECLARED: StoreDeclaration = {
   blobStores: [],
 };
 
-/** Resolve {@link StoreDeclaration} for a vertical — see its doc for the version ladder. */
+/**
+ * Resolve {@link StoreDeclaration} for a vertical — see its doc for the version ladder.
+ * With `earlierMajor`, the declaration of the version that major's script runs, and that
+ * script; a major that is not an earlier major still served declares nothing.
+ */
 export async function resolveStoreDeclaration(
   admin: HostAdmin,
   actor: PlatformActorId,
   slug: string,
+  opts: { earlierMajor?: number } = {},
 ): Promise<StoreDeclaration> {
+  if (opts.earlierMajor !== undefined) {
+    const major = (await admin.listVerticals(actor))
+      .find((v) => v.slug === slug)
+      ?.earlierMajors?.find((m) => m.major === opts.earlierMajor);
+    if (!major) return NOTHING_DECLARED;
+    // A read that fails is not a version that declares nothing: it reaches the caller, which the
+    // promote's backfill reports as `storeBackfill.error` and the repair as a failed mint.
+    const manifestJson = await admin.versionManifest(actor, slug, major.versionId);
+    if (!manifestJson) return { ...NOTHING_DECLARED, versionId: major.versionId, scriptRef: major.ref };
+    const manifest = storedDeployManifest.parse(JSON.parse(manifestJson));
+    return {
+      versionId: major.versionId,
+      scriptRef: major.ref,
+      tenantStores: manifest.tenantStores,
+      blobStores: manifest.blobStores,
+    };
+  }
   const serving = await admin.verticalServing(actor, slug).catch(() => null);
   let versionId = serving?.versionId ?? null;
   if (!versionId) {
@@ -68,6 +94,27 @@ export async function resolveStoreDeclaration(
     blobStores: manifest.blobStores,
   };
 }
+
+/**
+ * K-65 (#3539): the earlier major a scope is served on, read from the script it is routed to
+ * (`servingRef`), or `undefined` when that script is not an earlier major's — the newest
+ * major's, a version's own, or none. What a scope's stores are judged against is what ITS
+ * script runs: an install on an earlier major runs that major's version, whose declaration
+ * may differ from the newest one's either way.
+ */
+export async function earlierMajorOfScope(
+  admin: HostAdmin,
+  actor: PlatformActorId,
+  scope: { vertical?: string | null; servingRef?: string | null },
+): Promise<number | undefined> {
+  if (!scope.vertical || !scope.servingRef) return undefined;
+  const v = (await admin.listVerticals(actor)).find((x) => x.slug === scope.vertical);
+  return v?.earlierMajors?.find((m) => m.ref === scope.servingRef)?.major;
+}
+
+/** `{ earlierMajor }` when one is named, else nothing: the option every resolution takes. */
+const majorOpt = (earlierMajor: number | undefined): { earlierMajor?: number } =>
+  earlierMajor !== undefined ? { earlierMajor } : {};
 
 /** One store a vertical declared that a tenant has no ledger row for (#825). */
 export interface MissingStore {
@@ -124,9 +171,11 @@ export async function missingStoresForTenant(opts: {
   actor: PlatformActorId;
   slug: string;
   tenantId: TenantId;
+  /** The earlier major the scope asked about is served on (K-65): judged by its declaration. */
+  earlierMajor?: number;
 }): Promise<MissingStore[]> {
   const admin = opts.host.admin;
-  const declared = await resolveStoreDeclaration(admin, opts.actor, opts.slug);
+  const declared = await resolveStoreDeclaration(admin, opts.actor, opts.slug, majorOpt(opts.earlierMajor));
   if (!declared.tenantStores.length && !declared.blobStores.length) return [];
   const [tenantLedger, blobLedger] = await Promise.all([
     admin.listTenantStores(opts.actor, { tenantId: opts.tenantId, vertical: opts.slug }),
@@ -151,6 +200,10 @@ export async function missingStoresForTenant(opts: {
  * mints nothing. The binding attach is a single ledger-derived PATCH after the mints, not
  * one per tenant, and runs only if something was actually minted (the serving upload that
  * just happened already carried every pre-existing binding).
+ *
+ * K-65 (#3539): a release into an earlier major names it (`earlierMajor`), and the
+ * declaration is that major's, the attach lands on that major's script, and the caller
+ * names only the tenants installed on it.
  */
 export async function backfillDeclaredStores(opts: {
   host: ScopeHost;
@@ -159,9 +212,11 @@ export async function backfillDeclaredStores(opts: {
   /** The tenants installed on this vertical, from the directory's own inventory. */
   tenantIds: TenantId[];
   patchBindings?: PatchScriptBindingsFn;
+  /** The earlier major a release went to, whose declaration governs (K-65). */
+  earlierMajor?: number;
 }): Promise<MintedStore[]> {
   const admin = opts.host.admin;
-  const declared = await resolveStoreDeclaration(admin, opts.actor, opts.slug);
+  const declared = await resolveStoreDeclaration(admin, opts.actor, opts.slug, majorOpt(opts.earlierMajor));
   if (!declared.tenantStores.length && !declared.blobStores.length) return [];
   const [tenantLedger, blobLedger] = await Promise.all([
     admin.listTenantStores(opts.actor, { vertical: opts.slug }),
@@ -213,11 +268,13 @@ export async function collectTenantStoreHandles(opts: {
   tenantId: TenantId;
   /** Attach bindings on the dispatch script (Cloudflare); absent = no attach step. */
   patchBindings?: PatchScriptBindingsFn;
+  /** The earlier major the scope is served on (K-65): its declaration, its script. */
+  earlierMajor?: number;
 }): Promise<TenantStoreHandle[]> {
   const admin = opts.host.admin;
   // What the SERVING version declares (`resolveStoreDeclaration` owns the ladder), and
-  // which script its bindings must land on.
-  const declared = await resolveStoreDeclaration(admin, opts.actor, opts.slug);
+  // which script its bindings must land on — an earlier major's, for a scope served on one.
+  const declared = await resolveStoreDeclaration(admin, opts.actor, opts.slug, majorOpt(opts.earlierMajor));
   const needs = declared.tenantStores;
   if (needs.length === 0) return [];
 
@@ -259,9 +316,11 @@ export async function collectBlobStoreHandles(opts: {
   slug: string;
   tenantId: TenantId;
   patchBindings?: PatchScriptBindingsFn;
+  /** The earlier major the scope is served on (K-65): its declaration, its script. */
+  earlierMajor?: number;
 }): Promise<BlobStoreHandle[]> {
   const admin = opts.host.admin;
-  const declared = await resolveStoreDeclaration(admin, opts.actor, opts.slug);
+  const declared = await resolveStoreDeclaration(admin, opts.actor, opts.slug, majorOpt(opts.earlierMajor));
   const needs = declared.blobStores;
   if (needs.length === 0) return [];
 
