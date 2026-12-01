@@ -1,7 +1,7 @@
 import { useState, type CSSProperties } from 'react';
 import { Button } from '@substrat-run/ui/wa';
 import { clipReviewText, discardTally, reviewLine, reviewSql, type MigrationEntry } from '@substrat-run/contracts';
-import type { MigrationSection } from '../lib/promote-review';
+import { migrationScopeTypeLabel, type MigrationSection } from '../lib/promote-review';
 import { Pill } from './ui';
 
 /**
@@ -9,6 +9,9 @@ import { Pill } from './ui';
  * with its id and SQL, one collapsible entry each so a long set stays readable. What a
  * migration declares it moves or discards (#2322) is shown under its id, outside the
  * collapsed SQL, because it is what a person approving a promote against live data most needs.
+ *
+ * Each migration names the scope types whose scopes run it (#3649, K-64), when the app declares
+ * types: a promote applies a type's migrations to that type's scopes only.
  *
  * Draws a `MigrationSection` and nothing else. The acknowledgement box stays in
  * `PromoteDialog`, beside the permission one, so there is still exactly one control per kind.
@@ -53,6 +56,7 @@ export function PromoteMigrations({ section }: { section: MigrationSection }) {
           )}
           {sql.changed.some((e) => e.edited !== 'declarations') && (
             <MigrationGroup
+              types={section}
               label="Edited after shipping"
               kind="danger"
               note="Same id as a migration the serving version already has, different SQL. A scope that already ran it will not run it again."
@@ -61,13 +65,14 @@ export function PromoteMigrations({ section }: { section: MigrationSection }) {
           )}
           {sql.changed.some((e) => e.edited === 'declarations') && (
             <MigrationGroup
+              types={section}
               label="Declarations edited after shipping"
               kind="warning"
               note="Same SQL as the serving version’s migration, with other moves or discards. A scope that already ran it is unaffected; one that has not is held to these."
               entries={sql.changed.filter((e) => e.edited === 'declarations')}
             />
           )}
-          {sql.added.length > 0 && <MigrationGroup label="New migrations, in the order they run" kind="info" entries={sql.added} />}
+          {sql.added.length > 0 && <MigrationGroup types={section} label="New migrations, in the order they run" kind="info" entries={sql.added} />}
           {sql.truncated && (
             <div style={muted}>
               This list is cut to a readable size ({sql.added.length + sql.changed.length} of {sql.total} shown, and an entry past the size
@@ -162,11 +167,13 @@ function Reason({ text }: { text: string }) {
 }
 
 function MigrationGroup({
+  types,
   label,
   kind,
   note,
   entries,
 }: {
+  types: Pick<MigrationSection, 'scopeTypes'>;
   label: string;
   kind: 'info' | 'danger' | 'warning';
   note?: string;
@@ -185,6 +192,9 @@ function MigrationGroup({
             <details>
               <summary style={{ ...mono, cursor: 'pointer' }}>
                 {reviewLine(e.moduleId)} · {reviewLine(e.version)}
+                {migrationScopeTypeLabel(types, e.moduleId) !== null && (
+                  <span style={{ ...muted, fontSize: 12, marginLeft: 8 }}>{migrationScopeTypeLabel(types, e.moduleId)}</span>
+                )}
               </summary>
               {e.sql === null ? (
                 <div style={{ ...muted, fontSize: 12, padding: '6px 0' }}>SQL left out: past the size bound of this answer.</div>

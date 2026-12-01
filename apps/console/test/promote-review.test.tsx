@@ -158,7 +158,16 @@ describe('the console promote review (#1677)', () => {
       }),
       'v', 'old', 'new', { permission: false, migration: true },
     );
-    expect(calls).toEqual(['migrations']);
+    // The incoming registry is read for its scope types (#3649); the serving one is not.
+    expect(calls).toEqual(['registry', 'migrations']);
+  });
+
+  it('names the scope types each migration runs on (#3649); an app with one type is labelled nothing', async () => {
+    const typed = { ...registry(['a:read']), scopeTypes: [{ name: 'home', modules: ['m'], roles: [], stores: [], children: ['case'], accepts: ['direct'] }, { name: 'case', modules: ['other'], roles: [], stores: [], children: [], accepts: ['parent'] }] } as PermissionRegistry;
+    const r = await readReview(reader({ versionRegistry: async (_s, id) => ({ registry: id === 'new' ? typed : null }) }), 'v', 'old', 'new', { permission: false, migration: true });
+    if (r.kind !== 'ready') throw new Error(r.kind);
+    expect(renderToString(createElement(MigrationDiffView, { review: r.migration! }))).toContain('scope type: home');
+    expect(renderToString(createElement(MigrationDiffView, { review: migrationReviewOf(migrations) }))).not.toContain('scope type');
   });
 
   // #2333: the acknowledgement names the review it answers.

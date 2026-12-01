@@ -1,4 +1,4 @@
-import { promoteReviewReasonIn, type MigrationDiff, type PromotionReviewBinding } from '@substrat-run/contracts';
+import { promoteReviewReasonIn, scopeTypesRunning, type MigrationDiff, type PromotionReviewBinding } from '@substrat-run/contracts';
 import type { PromotionReviewRow } from './api.generated.js';
 import { diffRegistries, hasRegistryChange, type RegistryDiff, type RegistryLike } from './registry-diff.js';
 
@@ -99,6 +99,26 @@ export interface MigrationSection {
   digests: string | null;
   sql: MigrationDiff | null;
   enforced: boolean;
+  /**
+   * #3649 (K-64): the incoming version's declared scope types, so each migration can name the
+   * types whose scopes run it. Absent for an app that declares none: it has one type, and the
+   * listing is as it always was.
+   */
+  scopeTypes?: readonly { name: string; modules: readonly string[] }[];
+}
+
+/** The incoming version's declared scope types, as a {@link MigrationSection} carries them. */
+const scopeTypesOf = (review: PromoteReviewWire): Pick<MigrationSection, 'scopeTypes'> =>
+  review.incomingRegistry?.scopeTypes ? { scopeTypes: review.incomingRegistry.scopeTypes } : {};
+
+/**
+ * #3649: the scope types a migration of `moduleId` runs on, as the dialog labels it — the same
+ * words `substrat promote` prints. Null for an app that declares no types.
+ */
+export function migrationScopeTypeLabel(section: Pick<MigrationSection, 'scopeTypes'>, moduleId: string): string | null {
+  const running = scopeTypesRunning(section.scopeTypes, moduleId);
+  if (running === undefined) return null;
+  return `scope type${running.length === 1 ? '' : 's'}: ${running.join(', ') || 'none'}`;
 }
 
 /**
@@ -112,8 +132,8 @@ export interface MigrationSection {
 export function planMigration(review: PromoteReviewWire): MigrationSection | null {
   if (review.serving === null || review.serving.versionId === review.incoming.versionId) return null;
   const sql = review.migrations;
-  if (sql === null) return { digests: null, sql: null, enforced: false };
-  return sql.total > 0 ? { digests: null, sql, enforced: false } : null;
+  if (sql === null) return { digests: null, sql: null, enforced: false, ...scopeTypesOf(review) };
+  return sql.total > 0 ? { digests: null, sql, enforced: false, ...scopeTypesOf(review) } : null;
 }
 
 /** What the dialog is asked to put in front of a person. */
@@ -327,7 +347,7 @@ export async function promoteWithCheckpoint(deps: PromoteDeps): Promise<PromoteO
         checkpoint =
           refusal.kind === 'permission'
             ? { ...checkpoint, permission: { kind: 'server-reported', digests: refusal.digests } }
-            : { ...checkpoint, migration: { digests: refusal.digests, sql: review.migrations, enforced: true } };
+            : { ...checkpoint, migration: { digests: refusal.digests, sql: review.migrations, enforced: true, ...scopeTypesOf(review) } };
       }
       if (!(await confirm())) return 'cancelled';
       round++;

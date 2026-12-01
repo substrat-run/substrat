@@ -63,7 +63,11 @@ export type PermissionReview =
   | { kind: 'diff'; diff: RegistryDiff; unitemised: string[] }
   | { kind: 'cannot-diff' };
 export type MigrationReview =
-  | { kind: 'diff'; diff: MigrationDiff }
+  /**
+   * `scopeTypes` (#3649, K-64): the incoming version's declared scope types, so each migration
+   * names the types whose scopes run it. Absent for an app that declares none.
+   */
+  | { kind: 'diff'; diff: MigrationDiff; scopeTypes?: PermissionRegistry['scopeTypes'] }
   | { kind: 'unavailable' };
 
 export function permissionReviewOf(
@@ -75,8 +79,9 @@ export function permissionReviewOf(
   return { kind: 'diff', diff, unitemised: unitemisedRegistryChanges(serving, incoming, diff) };
 }
 
-export function migrationReviewOf(migrations: MigrationDiff | null): MigrationReview {
-  return migrations ? { kind: 'diff', diff: migrations } : { kind: 'unavailable' };
+export function migrationReviewOf(migrations: MigrationDiff | null, scopeTypes?: PermissionRegistry['scopeTypes']): MigrationReview {
+  if (!migrations) return { kind: 'unavailable' };
+  return scopeTypes ? { kind: 'diff', diff: migrations, scopeTypes } : { kind: 'diff', diff: migrations };
 }
 
 export type ReviewState =
@@ -116,18 +121,17 @@ export async function readReview(
   needs: { permission: boolean; migration: boolean },
 ): Promise<ReviewState> {
   try {
-    const [permission, migrations] = await Promise.all([
-      needs.permission
-        ? Promise.all([reader.versionRegistry(slug, servingId), reader.versionRegistry(slug, incomingId)]).then(
-            ([a, b]) => permissionReviewOf(a.registry, b.registry),
-          )
-        : null,
+    // The incoming registry is read for a migration change too: its scope types say which scopes
+    // run each migration (#3649).
+    const [serving, incoming, migrations] = await Promise.all([
+      needs.permission ? reader.versionRegistry(slug, servingId) : null,
+      needs.permission || needs.migration ? reader.versionRegistry(slug, incomingId) : null,
       needs.permission || needs.migration ? reader.versionMigrations(slug, incomingId, servingId) : null,
     ]);
     return {
       kind: 'ready',
-      permission,
-      migration: needs.migration && migrations ? migrationReviewOf(migrations.migrations) : null,
+      permission: serving && incoming ? permissionReviewOf(serving.registry, incoming.registry) : null,
+      migration: needs.migration && migrations ? migrationReviewOf(migrations.migrations, incoming?.registry?.scopeTypes) : null,
       binding: migrations?.review ?? null,
     };
   } catch (e) {
