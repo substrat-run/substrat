@@ -4,6 +4,7 @@ import { CloudflareScopeHost } from '@substrat-run/adapter-cloudflare';
 import { connectionId, platformActorId, tenantId, type Connection } from '@substrat-run/contracts';
 import { ulid, webCryptoSecretBox, type ScopeHost } from '@substrat-run/kernel';
 import { connectionInspectorsFor, type ConnectorEnv } from '../src/connectors.js';
+import { placedBind, type ConnectorScriptSpec } from '../src/connector-scripts.js';
 import scriptConfig from '../../../connectors/bolagsverket/wrangler.jsonc?raw';
 import { warmControlPlane } from './do-warmup.js';
 
@@ -223,6 +224,46 @@ describe('a connector run as its own script (docs/rfc/connector-scripts.md)', ()
     } finally {
       log.mockRestore();
     }
+  });
+});
+
+/**
+ * The `bind` role in this process (#3377, Microsoft 365's folder bind): the stored connection opened
+ * and sent, the connector's normalised options answered, and each use recorded as it settles, so a
+ * bind the connector refuses keeps its status and the uses it made.
+ */
+describe('a bind over the contract (placedBind)', () => {
+  it('answers the normalised options, and a refusal reaches the caller as thrown with its uses recorded', async () => {
+    const real = host();
+    const recorded: unknown[] = [];
+    const recording = {
+      admin: {
+        openConnection: (...a: Parameters<typeof real.admin.openConnection>) => real.admin.openConnection(...a),
+        recordConnectionUse: async (_id: unknown, use: unknown) => void recorded.push(use),
+      },
+    } as unknown as ScopeHost;
+    const refusal = Object.assign(new Error('no folder there'), { status: 409 });
+    const seen: unknown[] = [];
+    const spec: ConnectorScriptSpec = {
+      provider: 'bolagsverket',
+      config: () => ({}),
+      hosts: () => [],
+      serve: async (request, io) => {
+        seen.push(request);
+        await io.recordUse!({ ok: true, status: 200, durationMs: 1 });
+        if (request.role === 'bind' && request.options.folder === 'missing') throw refusal;
+        return { ok: true, result: { options: { folder: 'General', id: 'item-1' } }, state: [], uses: [] };
+      },
+    };
+    const bind = placedBind(spec);
+    const row = { id: conn, tenantId: t, vertical: 'meridian' };
+    expect(await bind(recording, row, ulid(), { folder: 'General/' })).toEqual({ folder: 'General', id: 'item-1' });
+    expect(seen[0]).toMatchObject({ role: 'bind', connection: { id: conn, secret: STORED }, options: { folder: 'General/' } });
+    await expect(bind(recording, row, ulid(), { folder: 'missing' })).rejects.toBe(refusal);
+    expect(recorded).toHaveLength(2);
+    // Another connection's id is never opened in its place.
+    await expect(bind(recording, { ...row, id: connectionId.parse(ulid()) }, ulid(), { folder: 'General' })).rejects.toThrow();
+    expect(seen).toHaveLength(2);
   });
 });
 

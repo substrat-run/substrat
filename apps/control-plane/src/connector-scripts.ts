@@ -1,8 +1,10 @@
 import {
   connectionProbe,
+  connectorBindResult,
   connectorCallResponse,
   connectorScriptName,
   instant,
+  scopeId as scopeIdSchema,
   tenantId as tenantIdSchema,
   type Connection,
   type ConnectionProbe,
@@ -11,8 +13,8 @@ import {
   type ConnectorCallTransportResult,
   type ConnectorScriptCallRequest,
 } from '@substrat-run/contracts';
-import { globalFetch, type ConnectionContext, type ConnectorHandler, type FetchLike, type ScopeHost } from '@substrat-run/kernel';
-import { connectionStateOf, type CredentialGuard, type DeliveryConnection } from '@substrat-run/control-plane-api';
+import { globalFetch, type ConnectionContext, type ConnectionUseOutcome, type ConnectorHandler, type FetchLike, type ScopeHost } from '@substrat-run/kernel';
+import { connectionStateOf, openFirstPartyConnection, type CredentialGuard, type DeliveryConnection } from '@substrat-run/control-plane-api';
 import { contractBindingOf, type PlatformBindings } from './platform-bindings.js';
 
 /**
@@ -94,6 +96,12 @@ export interface InProcessCall {
    * stream. In process only: neither the key nor the stream crosses a hop.
    */
   delivery?: Pick<DeliveryConnection, 'unseal' | 'openAttachmentStream'>;
+  /**
+   * #3377 (Microsoft 365's bind): record each use against the call's connection as it settles. In
+   * process only, for a call that may throw (`rethrow`): its answer, and the uses it carries, never
+   * arrives, and a connector handed this records through it and answers none.
+   */
+  recordUse?: (use: ConnectionUseOutcome) => Promise<void>;
 }
 
 /** A connector the control plane calls over the contract, in process or as its script. */
@@ -474,5 +482,61 @@ export function placedDispatch(
     );
     if (!response.ok) throw new Error(response.error);
     if (response.state.length > 0) throw new Error(`the ${spec.provider} connector wrote connector state, which no first-party call carries yet`);
+  };
+}
+
+/**
+ * The `bind` role, in this process, over the contract (#3377, Microsoft 365 first): the platform opens
+ * the connection the binding is for (`openFirstPartyConnection`, which refuses any connection but
+ * `row.id`), sends its credential, the scope and the options as declared, and answers the options the
+ * connector normalised (`connectorBindResult`). Storing the binding is the caller's: a first-party
+ * connector's bindings keep the key and shape its own code writes, so no row moves.
+ *
+ * A bind is made while a person waits on the form, so what the connector throws reaches the route as
+ * it was thrown and its status is the answer's. Each use is recorded as it settles, beneath that
+ * throw ({@link InProcessCall.recordUse}); a connector that answers uses instead has them recorded
+ * once the call returns.
+ */
+export function placedBind(
+  spec: ConnectorScriptSpec,
+  io: { timeoutMs?: number } = {},
+): (host: ScopeHost, row: { id: string; tenantId: string; vertical: string }, scopeId: string, options: Record<string, unknown>) => Promise<Record<string, unknown>> {
+  return async (host, row, scopeId, options) => {
+    const conn = await openFirstPartyConnection(
+      host,
+      { tenantId: row.tenantId, vertical: row.vertical, provider: spec.provider, connectionId: row.id },
+      { fetch: globalFetch, ...(io.timeoutMs !== undefined ? { timeoutMs: io.timeoutMs } : {}), ...(spec.guard ? { guard: spec.guard } : {}) },
+    );
+    const id = conn.connection.id;
+    const secret: Record<string, string> = {};
+    for (const [key, value] of Object.entries(conn.secret as Record<string, unknown>)) {
+      if (typeof value !== 'string') throw new Error(`the stored credential of connection ${id} holds a non-string value under '${key}'`);
+      secret[key] = value;
+    }
+    const response = await spec.serve(
+      {
+        role: 'bind',
+        provider: spec.provider,
+        connection: {
+          id,
+          tenantId: tenantIdSchema.parse(row.tenantId),
+          vertical: row.vertical,
+          provider: spec.provider,
+          externalAccountRef: conn.connection.externalAccountRef,
+          expiresAt: conn.connection.expiresAt === null ? null : instant.parse(conn.connection.expiresAt),
+          secret,
+        },
+        scopeId: scopeIdSchema.parse(scopeId),
+        options,
+      },
+      // The opened egress is bounded and guarded, and records nothing: the connector records each use.
+      { fetch: conn.unrecordedFetch, recordUse: conn.recordUse, rethrow: true },
+    );
+    for (const use of response.uses) await host.admin.recordConnectionUse(id, use);
+    if (!response.ok) throw new Error(response.error);
+    if (response.state.length > 0) throw new Error(`the ${spec.provider} connector wrote connector state, which a bind never does`);
+    const result = connectorBindResult.safeParse(response.result);
+    if (!result.success) throw new Error(`the ${spec.provider} connector answered a binding that does not read as one`);
+    return result.data.options;
   };
 }

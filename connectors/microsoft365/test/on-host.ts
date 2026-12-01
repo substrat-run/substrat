@@ -94,12 +94,46 @@ export function microsoft365MailSender(options: Microsoft365Options): MailSender
   };
 }
 
+/**
+ * Bind as the control plane binds (`placedBind` in `apps/control-plane/src/connector-scripts.ts`): the
+ * binding door's checks, then the folder resolved by a `bind` call over the contract on the opened
+ * connection, its egress unrecorded and each use recorded as it settles.
+ */
 export function bindMicrosoft365Scope(
   host: ScopeHost,
   input: Parameters<typeof bindOn>[1] & { connectionId: ConnectionId },
   options: Microsoft365Options,
 ) {
-  return bindOn({ ...connectionBindingDoor(host, input.connectionId), open: () => open(host, { id: input.connectionId, ...input }, options) }, input, options);
+  const folder = async (path: string) => {
+    const conn = await open(host, { id: input.connectionId, ...input }, options);
+    const response = await runMicrosoft365Call(
+      {
+        role: 'bind',
+        provider: MICROSOFT365_PROVIDER,
+        connection: {
+          id: conn.connection.id,
+          tenantId: conn.connection.tenantId,
+          vertical: conn.connection.vertical,
+          provider: MICROSOFT365_PROVIDER,
+          externalAccountRef: null,
+          expiresAt: conn.connection.expiresAt === null ? null : instant.parse(conn.connection.expiresAt),
+          secret: conn.secret as Record<string, string>,
+        },
+        scopeId: input.scopeId,
+        options: { folder: path },
+      },
+      {
+        fetch: conn.unrecordedFetch,
+        // A bind carries no configuration over the contract: in process, it is handed beside the call.
+        options: { ...microsoft365CallConfig(options), ...(options.now ? { now: options.now } : {}) },
+        recordUse: conn.recordUse,
+        rethrow: true,
+      },
+    );
+    if (!response.ok) throw new Error(response.error);
+    return (response.result as { options: { folder: string; driveId: string; folderItemId: string } }).options;
+  };
+  return bindOn({ ...connectionBindingDoor(host, input.connectionId), folder }, input, options);
 }
 
 export const listMicrosoft365Bindings = (host: ScopeHost, id: ConnectionId) => listOn(connectionBindingDoor(host, id).state);

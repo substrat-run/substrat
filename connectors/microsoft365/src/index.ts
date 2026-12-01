@@ -109,6 +109,8 @@ export {
   microsoft365FilesRequested,
   microsoft365ChannelChange,
   bindMicrosoft365Scope,
+  resolveMicrosoft365Folder,
+  type Microsoft365Folder,
   listMicrosoft365Bindings,
   unbindMicrosoft365Scope,
   microsoft365FilesConnector,

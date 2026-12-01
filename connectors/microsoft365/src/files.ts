@@ -49,6 +49,7 @@ import {
   nowOf,
   recordedMicrosoft365,
   signedInGraph,
+  type OpenedMicrosoft365,
   signedInGraphWith,
   type Microsoft365BindDoor,
   type Microsoft365ConnectionDoor,
@@ -196,12 +197,52 @@ export const SKIPPED_NEEDS_REDEPLOY = 'the deployment serving this scope must be
 /** The streamed route's own "this deployment does not have me" answer: the platform client's 501. */
 const needsRedeploy = (e: unknown): boolean => typeof e === 'object' && e !== null && (e as { status?: unknown }).status === 501;
 
+/** A channel folder as Graph resolved it: its drive path, the drive, and the folder's item id. */
+export interface Microsoft365Folder {
+  folder: string;
+  driveId: string;
+  folderItemId: string;
+}
+
+/**
+ * The provider half of a bind, which the `bind` role of the call contract serves (#3377): sign in as
+ * the connection and resolve the folder's drive path to its drive and item id in the connection's
+ * SharePoint site. Refuses a connection that names no site, a folder that does not resolve, an item
+ * that is not a folder, and the library root. Writes nothing.
+ */
+export async function resolveMicrosoft365Folder(conn: OpenedMicrosoft365, folder: string, options: Microsoft365Options): Promise<Microsoft365Folder> {
+  const segments = folderSegments(folder);
+  const siteUrl = conn.secret.siteUrl;
+  if (!siteUrl) {
+    throw substratError('conflict', 'this Microsoft 365 connection names no SharePoint site — add the site to the connection, then bind');
+  }
+  const site = normalizeSiteUrl(siteUrl);
+  if (!site.ok) throw substratError('conflict', site.error);
+  const client = await signedInGraph(conn, options);
+  let item: DriveItem;
+  try {
+    item = await folderAtPath(client, site.siteUrl, segments);
+  } catch (e) {
+    if (e instanceof GraphError && e.status === 404) {
+      throw substratError('conflict', `no folder at '${segments.join('/')}' in the site's document library`);
+    }
+    throw e;
+  }
+  if (!item.folder || item.root) {
+    throw substratError('conflict', `'${segments.join('/')}' is not a folder in the document library`);
+  }
+  const driveId = item.parentReference?.driveId;
+  if (!driveId) throw new Error('Graph did not say which drive the folder is in');
+  return { folder: segments.join('/'), driveId, folderItemId: item.id };
+}
+
 /**
  * Declare that a connection syncs one scope with one channel folder.
  *
  * Refuses a folder that does not resolve, an item that is not a folder, the library root, and a
  * connection that does not hold the operation's permission on the scope — so a sweep can never be
- * configured to read the folder and then fail to land it.
+ * configured to read the folder and then fail to land it. The folder is resolved by the door
+ * (`Microsoft365BindDoor.folder`): the platform's `bind` call, served by {@link resolveMicrosoft365Folder}.
  */
 export async function bindMicrosoft365Scope(
   door: Microsoft365BindDoor,
@@ -225,28 +266,7 @@ export async function bindMicrosoft365Scope(
         `a sweep would read the folder and then fail to land it. Grant it first, then bind.`,
     );
   }
-  const conn = recordedMicrosoft365(await door.open());
-  const siteUrl = conn.secret.siteUrl;
-  if (!siteUrl) {
-    throw substratError('conflict', 'this Microsoft 365 connection names no SharePoint site — add the site to the connection, then bind');
-  }
-  const site = normalizeSiteUrl(siteUrl);
-  if (!site.ok) throw substratError('conflict', site.error);
-  const client = await signedInGraph(conn, options);
-  let folder: DriveItem;
-  try {
-    folder = await folderAtPath(client, site.siteUrl, segments);
-  } catch (e) {
-    if (e instanceof GraphError && e.status === 404) {
-      throw substratError('conflict', `no folder at '${segments.join('/')}' in the site's document library`);
-    }
-    throw e;
-  }
-  if (!folder.folder || folder.root) {
-    throw substratError('conflict', `'${segments.join('/')}' is not a folder in the document library`);
-  }
-  const driveId = folder.parentReference?.driveId;
-  if (!driveId) throw new Error('Graph did not say which drive the folder is in');
+  const { driveId, folderItemId } = await door.folder(segments.join('/'));
 
   const binding: Microsoft365Binding = {
     scopeId: input.scopeId,
@@ -256,7 +276,7 @@ export async function bindMicrosoft365Scope(
     permission: input.permission,
     folder: segments.join('/'),
     driveId,
-    folderItemId: folder.id,
+    folderItemId,
     boundAt: nowOf(options).toISOString(),
   };
   // The same folder bound again keeps its cursor, so a re-bind does not re-land the folder —
