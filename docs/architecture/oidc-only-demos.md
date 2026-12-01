@@ -87,6 +87,12 @@ row. One provider constant on both sides is what fixes it. The provider is now n
 the POOL (`oidc:<slug>`) rather than for whatever issuer currently fills it — a string
 carrying the issuer's name orphans every link in the directory the day the issuer changes.
 
+**Since #3378 the binding half is gone.** Shop runs on a generated worker entry, whose door
+admits a signed-in stranger only by the owner seat, an invite or a verified address: there is no
+open sign-up for it to bind. `dev|nykund` and the TOFU adapter were removed with the node server,
+since a new visitor signing in locally would take the open owner seat. The anonymous browse
+principal stays, as a service account (`generated-entry.md`).
+
 ## Handlebar, added later — the deferral resolved
 
 Handlebar was deferred above because `/api/cast` was answering a domain question: it filled

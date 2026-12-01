@@ -20,28 +20,11 @@ export const PERSONAS: DevPersona[] = [
   { sub: 'dev|gustav', name: 'Gustav (lager)', email: 'gustav@kallkalla.se', note: 'warehouse · lager och plock' },
   { sub: 'dev|elin', name: 'Elin – Café Pascal', email: 'elin@cafepascal.se', note: 'kund · ser bara sina egna ordrar' },
   { sub: 'dev|otto', name: 'Otto – Kontoret', email: 'otto@kontoret.se', note: 'kund · ser bara sina egna ordrar' },
-  // Deliberately absent from `PERSONA_PRINCIPALS` below: picking Ny Kund is how you see the
-  // self-service path a real storefront runs on. First arrival mints a principal, a customer
-  // and an entity-narrowed grant; the second arrival must land on the SAME principal, which
-  // is the beat that used to be broken.
-  { sub: 'dev|nykund', name: 'Ny Kund', email: 'ny@exempel.se', note: 'ny besökare · TOFU vid första inloggningen' },
 ];
 
-/**
- * The nav hint each login gets in the storefront and the back office. A HINT only — the
- * kernel enforces the real thing, and a wrong value here changes chrome, never access.
- * Keyed by `sub` rather than by email, because the subject is what the issuer asserts and
- * the email is a claim that a real issuer may not even send.
- *
- * Anyone not in the cast is a self-service shopper: they sign up at the issuer and TOFU
- * auto-mint gives them the `shopper` role on first arrival.
- */
-export const ROLE_HINTS: Record<string, string> = {
-  'dev|astrid': 'shop-admin',
-  'dev|gustav': 'warehouse',
-  'dev|elin': 'customer',
-  'dev|otto': 'customer',
-};
+// No self-service shopper persona: the generated entry's door admits a signed-in stranger only
+// by the owner seat, an invite or a verified address, so a new visitor signing in would take the
+// open owner seat rather than become a shopper. Open sign-up is not carried yet (#3378).
 
 /** Which seeded principal each persona IS — the key into `ShopWorld`. */
 export const PERSONA_PRINCIPALS: Record<string, 'astrid' | 'gustav' | 'elin' | 'otto'> = {

@@ -54,5 +54,11 @@ export const tockManifest = moduleManifest.parse({
   /** Derived from the operations' own `paged.over` — the index the kernel builds and the
    *  vocabulary the read offers are one fact, never written twice. */
   lists: listsDeclaredBy(tockOperations, tockEntities),
+  /**
+   * A delivered file is kept on the source it was delivered to (`src/entry-routes.ts`), in the
+   * scope's attachment store. Reading it is `row:read`, because the bytes ARE raw rows, as
+   * `tock/read-source-file` is; storing one is `run:manage`, as opening the run over it is.
+   */
+  attachmentTargets: [{ entityType: 'source', readPermission: TOCK_PERM.rowRead, writePermission: TOCK_PERM.runManage }],
   entitlementKey: 'tock',
 });

@@ -5,25 +5,26 @@
  * It used to invoke the operation with no input at all, while `jsonPage` still wrote a
  * `Link` from the page's cursor: following it answered page one again, and a portal
  * customer never saw past it. A scenario cannot see that — it calls `invoke()` and never
- * meets the route — so this drives the Hono app `server.ts` serves.
+ * meets the route — so this drives the route table the generated entry mounts (`mountShopRoutes`).
  *
- * The caller is resolved by a test adapter rather than an OIDC session: what is under test is
- * the route's mapping from query string to input, not sign-in.
+ * The caller is resolved from a test header rather than a session: what is under test is the
+ * route's mapping from query string to input, not sign-in.
  */
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import type { ScopeStub } from '@substrat-run/kernel';
+import { Hono } from 'hono';
+import { PermissionDenied, type ScopeStub } from '@substrat-run/kernel';
+import { problemResponse } from '@substrat-run/vertical-host';
 import type { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { buildShopHost, seedShop, type OrderRow, type ShopWorld } from '../src/index.js';
-import { publicAuth, type AuthAdapter } from '../src/auth-adapters.js';
-import { shopApi } from '../src/routes.js';
+import { mountShopRoutes } from '../src/routes.js';
 
 let dir: string;
 let host: SqliteScopeHost;
 let w: ShopWorld;
-let app: ReturnType<typeof shopApi>;
+let app: Hono;
 /** Elin's orders, newest first. */
 const hers: string[] = [];
 
@@ -50,16 +51,11 @@ beforeAll(async () => {
     hers.unshift(await checkout(elin, w.elinCustomerId!));
     await checkout(otto, w.ottoCustomerId!);
   }
-  const asElin: AuthAdapter = {
-    id: 'test',
-    async resolve(headers) {
-      return headers.get('x-test-as') === 'elin'
-        ? { principal: w.elin, tenantId: w.t1, scopeId: w.s1, via: 'test', display: 'Elin', role: 'customer' }
-        : null;
-    },
-  };
-  app = shopApi(host, [asElin, publicAuth(w)], async () => {
-    throw new Error('this test signs nobody in');
+  app = new Hono();
+  app.onError((err, c) => problemResponse(c, err));
+  mountShopRoutes(app, async (c) => {
+    if (c.req.header('x-test-as') === 'elin') return elin;
+    throw new PermissionDenied('not signed in');
   });
 });
 

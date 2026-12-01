@@ -272,7 +272,7 @@ export function parseDeliveredFile(text: string, plan: ReadPlan): ParsedFile {
 
 /** SHA-256 over the bytes, as `sha256:<hex>`. Web Crypto, the same API everywhere. */
 export async function contentHashOf(bytes: Uint8Array): Promise<string> {
-  const digest = await globalThis.crypto.subtle.digest('SHA-256', bytes as unknown as ArrayBuffer);
+  const digest = await crypto.subtle.digest('SHA-256', bytes as unknown as ArrayBuffer);
   const hex = Array.from(new Uint8Array(digest))
     .map((b) => b.toString(16).padStart(2, '0'))
     .join('');

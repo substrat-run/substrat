@@ -80,6 +80,18 @@ pnpm --filter @substrat-run/demo-shop dev
 # back-office  http://localhost:5274
 ```
 
+The API is the shop's generated worker entry, run in workerd by
+[`substrat serve`](/reference/cli#serve), with Kallkälla's storefront seated in it (Astrid
+shop-admin, Gustav warehouse, Elin and Otto as shoppers on their own customer records) and its
+coffees, stock, discount code and customers. A visitor who has not signed in browses as the
+shop's `public` service account, which the entry mints at provision and which may read the
+catalogue and nothing more. The second roastery the cross-tenant beat turns away is the scenario
+test's, since a local run is one scope.
+
+Self-service sign-up is not carried: the entry's door admits someone who signs in only by the
+owner seat, an invite or a verified address, so a new visitor signing in locally would take the
+scope's open owner seat, as on a new install. The cast has no such visitor.
+
 Two suites: `test/scenario.test.ts` (the oversell throw on the last-unit race, checkout mot faktura
 with a discount, frozen order lines, the invoicing underlag with provenance, lazy TTL release, the
 no-skip state machine, and every denial vector) and `test/provision.test.ts`.

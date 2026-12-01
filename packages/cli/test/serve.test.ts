@@ -73,6 +73,8 @@ describe('localConfigFor', () => {
       durable_objects: { bindings: [{ name: 'SCOPE', class_name: 'ScopeDO' }] },
       migrations: [{ tag: 'v1', new_sqlite_classes: ['ScopeDO'] }],
       vars: { ALLOW_DEV_NODE: 'true', PLATFORM_SECRET: SECRET },
+      // The dev node's attachment store, under the name the host reads it by (#1995).
+      r2_buckets: [{ binding: `ATTACHMENTS__${DEV_NODE_TENANT_ID}`, bucket_name: 'substrat-local-attachments' }],
       // The declared assets, served as the upload routes them: the platform's prefixes worker-first too.
       assets: { directory: join(project, 'app/dist'), not_found_handling: 'single-page-application', run_worker_first: ['/api/*', '/.well-known/*'] },
     });
@@ -90,6 +92,23 @@ describe('localConfigFor', () => {
       main: join(project, 'src/worker.generated.ts'),
       assets: { directory: join(project, 'app/dist'), run_worker_first: ['/api/*', '/.well-known/*'] },
     });
+  });
+
+  it('refuses an authored bucket under the attachment store\'s name rather than replacing it, and keeps any other', () => {
+    const project = scratch();
+    writeFileSync(join(project, 'package.json'), JSON.stringify({ name: 'demo' }));
+    const write = (binding: string) =>
+      writeFileSync(
+        join(project, 'wrangler.jsonc'),
+        JSON.stringify({ name: 'demo', main: 'src/worker.ts', r2_buckets: [{ binding, bucket_name: 'own' }] }),
+      );
+    write(`ATTACHMENTS__${DEV_NODE_TENANT_ID}`);
+    expect(() => localConfigFor(project, SECRET)).toThrow(/Rename the binding/);
+    write('MEDIA');
+    expect(localConfigFor(project, SECRET).r2_buckets).toEqual([
+      { binding: 'MEDIA', bucket_name: 'own' },
+      { binding: `ATTACHMENTS__${DEV_NODE_TENANT_ID}`, bucket_name: 'substrat-local-attachments' },
+    ]);
   });
 });
 

@@ -1,24 +1,19 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  definePermissions,
   platformActorId,
   principalId,
   scopeId,
   tenantId,
-  type EntityGrantShape,
-  type PermissionKey,
   type PrincipalId,
-  type RoleDefinition,
   type ScopeId,
   type TenantId,
 } from '@substrat-run/contracts';
 import { ulid, type Clock } from '@substrat-run/kernel';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { defaultAttachmentExtractors } from '@substrat-run/attachment-extractors';
-import { invoicingModule, INVOICING_PERM as INV } from '@substrat-run/engine-invoicing';
-import { shopModule, SHOP_PERM } from './module.js';
-import { SHOP_PERMISSIONS } from './operations.js';
+import { ENTITY_GRANTS, MODULES, ROLES, permissions, portalPerms } from './provision.js';
+import { stockTheShop } from './world.js';
 import { PERSONA_PRINCIPALS } from './personas.js';
 
 /**
@@ -55,77 +50,7 @@ export interface ShopWorld extends ShopInstance {
   chelbesaVariantId?: string; // Chelbesa 250 g — the TTL-release beat
 }
 
-/**
- * The modules this vertical composes, in registration order. Exported because
- * `tools/permission-diff.mts` renders the permission checkpoint from this same
- * array — the emitter and the running host read the one object, so the artifact
- * cannot drift from what is actually registered.
- */
-export const MODULES = [invoicingModule, shopModule];
-
-const adminPerms = [
-  SHOP_PERM.catalogManage, SHOP_PERM.stockManage, SHOP_PERM.discountManage,
-  SHOP_PERM.customerManage, SHOP_PERM.orderRead, SHOP_PERM.orderFulfil,
-  SHOP_PERM.browse, SHOP_PERM.checkout,
-  INV.read, INV.export,
-];
-
-/**
- * This vertical's role table — identical in every tenant, which is why it is a
- * plain constant and why the permission snapshot can render it without naming a
- * tenant. Per-tenant customisation is a console concern (runtime), not a
- * build-time one. Exported for the same reason as MODULES.
- */
-export const ROLES: RoleDefinition[] = [
-  { key: 'shop-admin', permissions: adminPerms, source: 'vertical' },
-  {
-    key: 'warehouse',
-    permissions: [SHOP_PERM.stockManage, SHOP_PERM.orderFulfil, SHOP_PERM.orderRead, SHOP_PERM.browse],
-    source: 'vertical',
-  },
-  { key: 'shopper', permissions: [SHOP_PERM.browse, SHOP_PERM.checkout], source: 'vertical' },
-  // Anonymous visitors: read the catalogue only. Not an auth bypass — a
-  // principal holding a thin role, checked on the same code path as every other.
-  { key: 'public', permissions: [SHOP_PERM.browse], source: 'vertical' },
-];
-
-/** What a portal customer receives, narrowed to their own customer record. */
-export const portalPerms: PermissionKey[] = [SHOP_PERM.orderRead];
-
-/**
- * Entity-narrowed grant SHAPES. The grants themselves are per-principal and
- * minted at runtime, so they can never be a build artifact; their shape can, and
- * it is what tells a reviewer which keys are reachable outside the role table.
- *
- * `customer` is a bootstrap shape (#2083): given whole with `grantEntityShape` to each person
- * linked to a customer record, and topped up for all of them when it grows. A customer record
- * names no principal and may have several people, so its holder is `'grantee'`: whoever holds a
- * key of it there. That stays true because `ctx.grant` cannot give these keys on a customer.
- */
-export const ENTITY_GRANTS: EntityGrantShape[] = [
-  { entityType: 'customer', permissions: portalPerms, bootstrap: true, holder: 'grantee' },
-];
-
-/**
- * The single typed source for this vertical's permission surface — what the permission
- * checkpoint and `substrat push` read (discovered via `package.json` `substrat.permissions`).
- * Derived from the same `MODULES`/`ROLES` the host registers, so it cannot drift from what runs.
- *
- * `keys` is the SAME array `operations.ts` hands `defineOperations` (#1208).
- *
- * It has to be written somewhere as literals — a manifest's keys are branded by the time
- * anything can read them back, so the union that turns a mistyped `permission:` into a
- * compile error cannot be derived from `MODULES`. Passing it here is what makes the
- * restatement checked: `definePermissions` throws at load if this vertical ever declares a
- * key the array does not name, or the other way round. `invoicing:*` is in it because a
- * Shop scope declares it — `MODULES` registers the invoicing engine.
- */
-export const permissions = definePermissions({
-  modules: MODULES,
-  roles: ROLES,
-  entityGrants: ENTITY_GRANTS,
-  keys: SHOP_PERMISSIONS,
-});
+export { MODULES, ROLES, ENTITY_GRANTS, permissions, portalPerms };
 
 /**
  * `clock` is the #812 seam: absent, the host reads the wall clock, which is every
@@ -272,40 +197,7 @@ export async function seedShop(host: SqliteScopeHost, dir: string): Promise<Shop
 
   if (fresh) {
     const stub = await host.getScope(world.astrid, world.t1, world.s1);
-
-    const gichichi = await stub.invoke<{ id: string }>('shop/create-product', {
-      slug: 'gichichi-aa', name: 'Gichichi AA', origin: 'Kenya · Nyeri',
-      notes: 'Svarta vinbär, blodgrapefrukt, rabarber.', roast: 1,
-    });
-    const microLot = await stub.invoke<{ id: string }>('shop/add-variant', {
-      productId: gichichi.id, sku: 'GICH-250-HB', grind: 'Hela bönor', sizeLabel: '250 g', priceAmount: '189',
-    });
-    await stub.invoke('shop/set-stock', { variantId: microLot.id, onHand: 1 }); // the micro-lot
-    await stub.invoke('shop/publish-product', { productId: gichichi.id });
-
-    const chelbesa = await stub.invoke<{ id: string }>('shop/create-product', {
-      slug: 'chelbesa', name: 'Chelbesa', origin: 'Etiopien · Gedeb',
-      notes: 'Jasmin, persika, bergamott.', roast: 1,
-    });
-    const chelbesaVariant = await stub.invoke<{ id: string }>('shop/add-variant', {
-      productId: chelbesa.id, sku: 'CHEL-250-HB', grind: 'Hela bönor', sizeLabel: '250 g', priceAmount: '165',
-    });
-    await stub.invoke('shop/set-stock', { variantId: chelbesaVariant.id, onHand: 20 });
-    await stub.invoke('shop/publish-product', { productId: chelbesa.id });
-
-    await stub.invoke('shop/create-discount', { code: 'KALLKALLA10', kind: 'pct', value: '10', uses: 100 });
-
-    const elinCustomer = await stub.invoke<{ id: string }>('shop/create-customer', {
-      number: 'K-100', name: 'Café Pascal', orgRef: 'org:cafe-pascal',
-    });
-    const ottoCustomer = await stub.invoke<{ id: string }>('shop/create-customer', {
-      number: 'K-101', name: 'Kontoret Otto AB',
-    });
-
-    world.elinCustomerId = elinCustomer.id;
-    world.ottoCustomerId = ottoCustomer.id;
-    world.microLotVariantId = microLot.id;
-    world.chelbesaVariantId = chelbesaVariant.id;
+    Object.assign(world, await stockTheShop((operation, input) => stub.invoke(operation, input)));
     writeFileSync(castPath, JSON.stringify(world, null, 2));
   }
 
@@ -325,8 +217,7 @@ export async function seedShop(host: SqliteScopeHost, dir: string): Promise<Shop
       grantedBy: world.astrid,
     });
   }
-  // ...and every shopper who signed up through the dev server since, topped up to the shape as
-  // it is now: what a deployed install's reconcile does (#2083).
+  // ...and topped up to the shape as it is now: what a deployed install's reconcile does (#2083).
   await host.admin.reconcileEntityGrantShapes(staff, { tenantId: world.t1, scopeId: world.s1 }, ENTITY_GRANTS);
 
   return world;
@@ -339,9 +230,6 @@ export async function seedShop(host: SqliteScopeHost, dir: string): Promise<Shop
  * Re-applied on every boot, not once: `seedShop` short-circuits when `cast.json` exists,
  * so a link written into a `.data` that was later cleared would never be rewritten. It is
  * idempotent, so running it every time costs nothing.
- *
- * Anyone NOT in this cast is a genuine self-service shopper and gets TOFU auto-mint on
- * first arrival — which is the path a real storefront runs on.
  */
 export async function linkDevPersonas(host: SqliteScopeHost, world: ShopWorld): Promise<void> {
   const staff = platformActorId.parse(ulid());

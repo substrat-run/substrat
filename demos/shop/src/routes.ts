@@ -1,69 +1,23 @@
 import { isPage, listPageQuery, nextPageLink, PAGE_LINK_HEADER } from '@substrat-run/contracts';
-import { Hono } from 'hono';
-import type { Context } from 'hono';
-import { PermissionDenied, type ScopeStub } from '@substrat-run/kernel';
-import type { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { externalInput, externalJson, problemResponse, invocationLog } from '@substrat-run/vertical-host';
-import { resolvePrincipal, type AuthAdapter, type AuthResult } from './auth-adapters.js';
+import type { Context, Hono } from 'hono';
+import type { ScopeStub } from '@substrat-run/kernel';
+import { externalInput, externalJson } from '@substrat-run/vertical-host';
 
 /**
- * The shop's HTTP surface, apart from the process that serves it (`server.ts`), so a test
- * can drive the routes themselves — a scenario calls `invoke()` and never meets a route's
- * mapping from query string to input (#2080).
+ * The shop's HTTP surface: every route a wrapper over one operation, mounted by the generated
+ * entry through `src/entry-routes.ts` and by a test that drives the routes themselves, since a
+ * scenario calls `invoke()` and never meets a route's mapping from query string to input (#2080).
  *
- * `adapters` resolve the caller, in precedence order; `auth` answers the relying-party
- * endpoints under `/api/auth/*`.
+ * `stub` is the caller's scope stub: the signed-in person's, or the anonymous browse
+ * principal's for someone who is not signed in. Every route asks it, and the operation's own
+ * check decides what each may do.
  */
-export function shopApi(
-  host: SqliteScopeHost,
-  adapters: AuthAdapter[],
-  auth: (req: Request) => Response | Promise<Response>,
-): Hono {
-  const app = new Hono();
-  // The request's stamp: an id on every response (`x-substrat-request-id`) and, under
-  // `substrat dev`, the HTTP half of its trace. FIRST, so it wraps every route below. Bare on
-  // purpose: no router fronts this server, so there is nothing to verify and no line to write.
-  app.use('*', invocationLog());
-
-  async function resolve(c: Context): Promise<AuthResult> {
-    const r = await resolvePrincipal(adapters, c.req.raw.headers);
-    if (!r) throw new PermissionDenied('not authenticated');
-    return r;
-  }
-  async function stub(c: Context): Promise<ScopeStub> {
-    const r = await resolve(c);
-    return host.getScope(r.principal, r.tenantId, r.scopeId);
-  }
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export function mountShopRoutes(app: Hono<any, any, any>, stub: (c: Context) => Promise<ScopeStub>): void {
   /** A request body, through the platform's one door (#2073): a caller cannot ask for row cursors. */
   async function body(c: Context): Promise<Record<string, unknown>> {
     return externalInput(await c.req.json<Record<string, unknown>>());
   }
-
-  // The relying-party endpoints — the redirect out to the issuer, the callback back, and
-  // sign-out. No sign-up and no password: this vertical hosts neither.
-  app.on(['POST', 'GET'], '/api/auth/*', (c) => auth(c.req.raw));
-
-  // Who am I right now, my role hint (for nav), and my customer id for checkout.
-  app.get('/api/me', async (c) => {
-    const r = await resolvePrincipal(adapters, c.req.raw.headers);
-    if (!r) return c.json({ authenticated: false, role: 'public' });
-    const authenticated = r.via === 'oidc';
-    let customerId: string | null = null;
-    if (authenticated) {
-      try {
-        const s = await host.getScope(r.principal, r.tenantId, r.scopeId);
-        customerId = (await s.invoke<{ id: string } | null>('shop/my-customer'))?.id ?? null;
-      } catch {
-        customerId = null;
-      }
-    }
-    return c.json({ authenticated, principal: r.principal, display: r.display, via: r.via, role: r.role, customerId });
-  });
-
-  // The shared vocabulary, rather than this app's own five lines of it (#113 phase 4).
-  // `/out of stock/` was the tell: a status read out of a sentence the code saying it did
-  // not know it was on. Every refusal in `module.ts` names its code now.
-  app.onError((err, c) => problemResponse(c, err));
 
   // storefront — `?includeUnpublished=1` is how the catalogue admin sees drafts;
   // the operation gates that flag on catalog:manage, so the storefront's own
@@ -153,5 +107,4 @@ export function shopApi(
   app.get('/api/invoicing/:id', async (c) => externalJson(c, await (await stub(c)).invoke('invoicing/get', { underlagId: c.req.param('id') })));
   app.post('/api/invoicing/:id/export', async (c) => externalJson(c, await (await stub(c)).invoke('invoicing/export', { underlagId: c.req.param('id') })));
 
-  return app;
 }

@@ -237,12 +237,12 @@ way to change the local world:
 
 ## Adding another application
 
-A "new application" is a new **vertical**. Four of the eight demo verticals
-(`demos/{manyfold,meridian,ticket0,todo}`) ship no node dev server: their `dev` script runs
-their generated worker entry in workerd with [`substrat serve`](/reference/cli#serve), the same
-entry they deploy, holding one scope and the sample world `src/world.ts` names. The other four
-(`demos/{handlebar,notes,shop,tock}`) have no worker entry and ship their own node dev server
-(`src/server.ts`), each composing its engines + module into a host.
+A "new application" is a new **vertical**. Seven of the eight demo verticals
+(`demos/{handlebar,manyfold,meridian,shop,ticket0,todo,tock}`) ship no node dev server: their
+`dev` script runs their generated worker entry in workerd with
+[`substrat serve`](/reference/cli#serve), the same entry they deploy, holding one scope and the
+sample world `src/world.ts` names. `demos/notes` has no worker entry: it is a plugin of Todo,
+asks Todo about every caller, and so runs as one node process serving both (`src/server.ts`).
 (A ninth directory, `demos/auth-server`, is a shared OIDC provider, not a business vertical.)
 Run one with `pnpm --filter @substrat-run/demo-<name> dev`. To scaffold one, follow
 [Getting started](/guide/getting-started) with the engines you need, and

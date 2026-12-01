@@ -3,7 +3,9 @@
   "version": "0.4.1",
   "private": true,
   "substrat": {
-    "permissions": "src/seed.ts",
+    "slug": "handlebar",
+    "name": "Handlebar",
+    "permissions": "src/provision.ts",
     "conformance": "test/conformance.ts",
     "client": {
       "model": [
@@ -46,6 +48,37 @@
       "out": "app/src/api.generated.ts",
       "name": "Handlebar"
     },
+    "entry": {
+      "out": "src/worker.generated.ts",
+      "model": "src/operations.ts",
+      "operations": [
+        "handlebarOperations",
+        "handlebarWorkorderRoutes",
+        "handlebarProtocolRoutes",
+        "handlebarInvoicingRoutes",
+        "handlebarNotificationsRoutes"
+      ],
+      "ownerRole": "workshop-admin",
+      "world": "src/world.ts",
+      "routes": "src/entry-routes.ts"
+    },
+    "runtimeNeeds": {
+      "entry": "src/worker.generated.ts",
+      "stores": [
+        {
+          "binding": "SCOPE",
+          "class": "ScopeDO"
+        },
+        {
+          "binding": "SWEEPER",
+          "class": "SweeperDO"
+        },
+        {
+          "binding": "AUTH",
+          "class": "IdentityDO"
+        }
+      ]
+    },
     "devServers": [
       {
         "name": "issuer",
@@ -57,10 +90,7 @@
         "name": "api",
         "run": "server",
         "portEnv": "PORT",
-        "portFrom": "src/server.ts",
-        "env": {
-          "ALLOW_DEV_HEADER": "true"
-        }
+        "portFrom": "package.json"
       },
       {
         "name": "web",
@@ -81,16 +111,16 @@
   "description": "Handlebar demo vertical — the v2 bike-shop skin, see spec/concept.md",
   "type": "module",
   "scripts": {
-    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.worker.json",
     "test": "vitest run",
     "test:ui": "vitest --watch --ui --open=false -c ../../tools/vitest/ui.config.mjs --api.host=127.0.0.1 --api.port=${VITEST_UI_PORT:-5293}",
-    "server": "tsx src/server.ts",
-    "dev": "concurrently -n issuer,api,web -c magenta,blue,green \"pnpm run issuer\" \"tsx src/server.ts\" \"pnpm --dir app dev\"",
+    "server": "substrat serve --port ${PORT:-8872}",
+    "dev": "concurrently -n issuer,api,web -c magenta,blue,green \"pnpm run issuer\" \"pnpm run server\" \"pnpm --dir app dev\"",
     "demo": "pnpm run dev",
     "issuer": "tsx ../../packages/dev-issuer/src/cli.ts --personas src/personas.ts"
   },
   "dependencies": {
-    "@hono/node-server": "^1.13.0",
+    "@substrat-run/adapter-cloudflare": "workspace:^",
     "@substrat-run/adapter-sqlite": "workspace:^",
     "@substrat-run/attachment-extractors": "workspace:^",
     "@substrat-run/contracts": "workspace:^",
@@ -106,6 +136,8 @@
     "zod": "catalog:"
   },
   "devDependencies": {
+    "@cloudflare/workers-types": "catalog:",
+    "@substrat-run/cli": "workspace:^",
     "@substrat-run/contract-tests": "workspace:^",
     "@substrat-run/model-emit": "workspace:*",
     "@types/better-sqlite3": "^9.6.0",
@@ -113,6 +145,7 @@
     "concurrently": "^9.0.0",
     "tsx": "^4.19.0",
     "typescript": "catalog:",
-    "vitest": "catalog:"
+    "vitest": "catalog:",
+    "wrangler": "catalog:"
   }
 }

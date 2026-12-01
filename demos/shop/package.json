@@ -3,8 +3,37 @@
   "version": "0.2.134",
   "private": true,
   "substrat": {
-    "permissions": "src/seed.ts",
+    "slug": "shop",
+    "name": "Shop",
+    "permissions": "src/provision.ts",
     "conformance": "test/conformance.ts",
+    "entry": {
+      "out": "src/worker.generated.ts",
+      "model": "src/operations.ts",
+      "operations": "shopOperations",
+      "ownerRole": "shop-admin",
+      "world": "src/world.ts",
+      "routes": "src/entry-routes.ts",
+      "door": "src/door.ts",
+      "services": "shop:services"
+    },
+    "runtimeNeeds": {
+      "entry": "src/worker.generated.ts",
+      "stores": [
+        {
+          "binding": "SCOPE",
+          "class": "ScopeDO"
+        },
+        {
+          "binding": "SWEEPER",
+          "class": "SweeperDO"
+        },
+        {
+          "binding": "AUTH",
+          "class": "IdentityDO"
+        }
+      ]
+    },
     "devServers": [
       {
         "name": "issuer",
@@ -16,7 +45,7 @@
         "name": "api",
         "run": "server",
         "portEnv": "PORT",
-        "portFrom": "src/server.ts"
+        "portFrom": "package.json"
       },
       {
         "name": "web",
@@ -44,16 +73,16 @@
   "description": "E-commerce demo vertical (Kallkälla Kaffe) — see spec/concept.md",
   "type": "module",
   "scripts": {
-    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.worker.json",
     "test": "vitest run",
     "test:ui": "vitest --watch --ui --open=false -c ../../tools/vitest/ui.config.mjs --api.host=127.0.0.1 --api.port=${VITEST_UI_PORT:-5296}",
-    "server": "tsx src/server.ts",
+    "server": "substrat serve --port ${PORT:-8873}",
     "issuer": "tsx ../../packages/dev-issuer/src/cli.ts --personas src/personas.ts",
-    "dev": "concurrently -n issuer,api,web,admin -c magenta,blue,green,cyan \"pnpm run issuer\" \"tsx src/server.ts\" \"pnpm --dir app dev\" \"pnpm --dir admin dev\"",
+    "dev": "concurrently -n issuer,api,web,admin -c magenta,blue,green,cyan \"pnpm run issuer\" \"pnpm run server\" \"pnpm --dir app dev\" \"pnpm --dir admin dev\"",
     "demo": "pnpm run dev"
   },
   "dependencies": {
-    "@hono/node-server": "^1.13.0",
+    "@substrat-run/adapter-cloudflare": "workspace:^",
     "@substrat-run/adapter-sqlite": "workspace:^",
     "@substrat-run/attachment-extractors": "workspace:^",
     "@substrat-run/contracts": "workspace:^",
@@ -66,6 +95,8 @@
     "zod": "catalog:"
   },
   "devDependencies": {
+    "@cloudflare/workers-types": "catalog:",
+    "@substrat-run/cli": "workspace:^",
     "@substrat-run/contract-tests": "workspace:^",
     "@substrat-run/model-emit": "workspace:*",
     "@types/better-sqlite3": "^9.6.0",
@@ -73,6 +104,7 @@
     "concurrently": "^9.0.0",
     "tsx": "^4.19.0",
     "typescript": "catalog:",
-    "vitest": "catalog:"
+    "vitest": "catalog:",
+    "wrangler": "catalog:"
   }
 }

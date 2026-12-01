@@ -266,7 +266,7 @@ function saltFor(ctx: OperationContext, day: string): { saltId: string; secret: 
     return { saltId: existing.salt_id, secret: existing.secret };
   }
   const saltId = ulid();
-  const secret = hex(globalThis.crypto.getRandomValues(new Uint8Array(32)).buffer as ArrayBuffer);
+  const secret = hex(crypto.getRandomValues(new Uint8Array(32)).buffer as ArrayBuffer);
   ctx.sql.exec(
     'INSERT INTO tock_salts (day, salt_id, secret, created_at, destroyed_at) VALUES (?, ?, ?, ?, NULL)',
     [day, saltId, secret, ctx.now()],
@@ -276,7 +276,7 @@ function saltFor(ctx: OperationContext, day: string): { saltId: string; secret: 
 
 async function subjectKey(secret: string, subject: string): Promise<string> {
   const bytes = new TextEncoder().encode(`${secret}:${subject}`);
-  return hex(await globalThis.crypto.subtle.digest('SHA-256', bytes));
+  return hex(await crypto.subtle.digest('SHA-256', bytes));
 }
 
 /** No non-null value has been seen yet, so nothing is known about the type. */
@@ -1274,7 +1274,7 @@ const countRunOp: OperationHandler<
       `destroyed:${day}`,
   );
   const saltHash = hex(
-    await globalThis.crypto.subtle.digest('SHA-256', new TextEncoder().encode(saltIds.join(','))),
+    await crypto.subtle.digest('SHA-256', new TextEncoder().encode(saltIds.join(','))),
   );
   /**
    * Which mapping made these numbers, captured beside the other rules.
@@ -1298,7 +1298,7 @@ const countRunOp: OperationHandler<
         ulid(),
         run.id,
         applied,
-        hex(await globalThis.crypto.subtle.digest('SHA-256', new TextEncoder().encode(applied))),
+        hex(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(applied))),
         ctx.now(),
       ],
     );

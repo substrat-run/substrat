@@ -19,9 +19,6 @@
         "server"
       ],
       "port": 8872,
-      "env": {
-        "ALLOW_DEV_HEADER": "true"
-      },
       "autoPort": false
     },
     {
