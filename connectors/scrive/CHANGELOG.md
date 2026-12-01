@@ -1,5 +1,15 @@
 # @substrat-run/connector-scrive
 
+## 0.18.0
+
+### Minor Changes
+
+- 69c325b: D-81: a connector's secret field names the hosts its value may be sent to (`sentTo`), and `substrat push` and the control plane refuse one that names none or a host outside `outbound`. The `fetch` a vertical-defined connector is handed refuses a request elsewhere that carries the value, redirects judged hop by hop (`credentialBoundFetch` in the kernel). Scrive, Fortnox and Planima export where their credentials may go (`scriveCredentialHosts`, `fortnoxCredentialHosts`, `planimaCredentialHosts`), and the control plane's registrations declare every first-party connector's.
+
+### Patch Changes
+
+- c2f3be6: The header names the suite that drives the node sweep, now that Meridian has no node dev server.
+
 ## 0.17.0
 
 ### Minor Changes

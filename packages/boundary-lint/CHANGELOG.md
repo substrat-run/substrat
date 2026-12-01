@@ -1,5 +1,11 @@
 # @substrat-run/boundary-lint
 
+## 0.10.2
+
+### Patch Changes
+
+- 7f2f314: The auth-server's `email-provider.ts` is harness code: the issuer's mail transport, like `email-intent.ts`.
+
 ## 0.10.1
 
 ### Patch Changes

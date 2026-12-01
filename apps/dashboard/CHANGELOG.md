@@ -1,5 +1,47 @@
 # @substrat-run/dashboard
 
+## 0.49.40
+
+### Patch Changes
+
+- 53a581f: Each vertical's generated `asyncapi.json` carries every message's payload as JSON Schema, converted from the sending operation's `emits` by the new `eventPayloadSchemasOf` — the same conversion `exportedEventSchemasOf` gives `model.json` — and a message no operation declaration states says so in `x-substrat-payload`.
+- cf0db46: A delivery broker per (tenant, app, environment) (D-83, #3639). The scope of a named environment given connections of its own hands its messages off to that environment's broker, never production's, and every other preview or fork still hands off nothing. Production's broker keeps its name, `<tenant>/<app>`, and what it stores, with no step by anyone. Subject erasure reaches the environment's broker, and the dead-letter view, the delivery comparison, the shipped counts and the broker's telemetry name the environment, production when none is named.
+- 232fb4b: A serve into a named environment is judged by the migration and permission checkpoints against the version that environment serves, not production's (D-83). A change to either is refused until it is acknowledged for that serve (`substrat environment serve <name> --version <id> --ack-permissions --ack-migrations --review <token>`), and the acknowledgement is recorded with that environment's serve alone: one given in another environment, or on a promote to production, never counts. A promote to production is unchanged.
+- 06d2e26: The home scope (#3625, K-64): every (tenant, app, environment) has one, and `HostAdmin.homeScopeOf(tenant, app, environment?)` finds it without a scope id. Production's is the app's earliest live install in the tenant, so an existing install is its home scope with nothing to change; a named environment's is its own preview. An install (`install: true` on a provision, `POST /scopes` and the client, set by the dashboard's install and a manager's `provision-tenant`) is refused with `conflict` while the tenant already has the app's home scope. A new typed scope that names no parent is provisioned as a child of the home scope, and `provision-child` takes `parent: 'home'`. Nothing is moved into the home scope.
+- f4e617e: A trace follows the lake's own links (#3628): beyond the events its calls emitted, the trace read follows `caused_by` through the tenant's lake, up to three rounds, so an event a consumer emitted in another of the tenant's apps is a hop even where no log line names it. An event hop carries its `eventId` and the `causedBy` it names, and the dashboard shows it under its cause. A trace older than Workers Logs keep its lines answers `expired` for the lines and the lake, instead of an empty trace.
+- 7511bed: A request can be followed through its trace (#3628): `GET /observability/trace` answers every hop one W3C trace id has in a tenant, in order, with each hop's app, scope, outcome and duration and no payload: the router's request, each app's operation, a call from one app into another, the calls each made, the events it emitted (from the lake) and the delivery broker's handoff and deliveries. Each source says whether it was read, and a hop not received yet is listed with how many arrived. In the dashboard, a request in Logs offers "Follow its trace".
+- Updated dependencies [53a581f]
+- Updated dependencies [4f793a4]
+- Updated dependencies [06cf84b]
+- Updated dependencies [69c325b]
+- Updated dependencies [fd35037]
+- Updated dependencies [f8dc58a]
+- Updated dependencies [b77e15d]
+- Updated dependencies [02720ce]
+- Updated dependencies [a0bb1cc]
+- Updated dependencies [7bea491]
+- Updated dependencies [cf0db46]
+- Updated dependencies [232fb4b]
+- Updated dependencies [fadc634]
+- Updated dependencies [06d2e26]
+- Updated dependencies [6430df5]
+- Updated dependencies [b12899c]
+- Updated dependencies [652bcd2]
+- Updated dependencies [0b9b689]
+- Updated dependencies [d7e511e]
+- Updated dependencies [7c1076e]
+- Updated dependencies [c2f3be6]
+- Updated dependencies [fdfac61]
+- Updated dependencies [f4e617e]
+- Updated dependencies [7511bed]
+  - @substrat-run/contracts@0.219.0
+  - @substrat-run/kernel@0.222.0
+  - @substrat-run/control-plane-api@0.222.0
+  - @substrat-run/vertical-host@0.222.0
+  - @substrat-run/connector-fortnox@0.13.0
+  - @substrat-run/adapter-cloudflare@0.222.0
+  - @substrat-run/control-plane-client@0.12.0
+
 ## 0.49.39
 
 ### Patch Changes
