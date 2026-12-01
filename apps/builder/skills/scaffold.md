@@ -44,16 +44,19 @@ Projects are standalone source repositories. Use published, pinned versions of
 `file:` or links to the platform checkout. `pnpm add --save-exact` resolves the available package version.
 Typical dependencies: `contracts`, `kernel`, `adapter-sqlite`, plus the engines composed.
 **The project files are already here.** `package.json`, `tsconfig.json`, `tsconfig.worker.json`,
-`vitest.config.ts`, `test/setup.ts`, `src/worker.ts`, `src/routes.ts`, `pnpm-workspace.yaml` and
+`vitest.config.ts`, `test/setup.ts`, `src/routes.ts`, `src/entry-routes.ts`, `pnpm-workspace.yaml` and
 `app/` were laid down from `template` and `portal`, and installed. Do not copy or read them from a
 reference. `src/routes.ts` exports `mountApi`, which mounts every operation `spec/model.ts`
-declares and `POST /api/invoke`, which the app calls: keep it as it is.
-`src/worker.ts` is the deployed entry, and `workerDoor` in it signs people in. It already runs
-the model's join when that takes the person's display name or nothing; name any other join in its
-options yourself. It imports only `MODULES`, `OWNER_ROLE_KEY`, `ROLES`,
-`permissions` and `envSpec` from `src/provision.ts`, and `mountApi` from `src/routes.ts`, so
-export those and leave the worker as it is. Never delete it: it is what `substrat push` deploys.
-`pnpm typecheck` compiles it. Edit `package.json`: the name and `substrat` block, and drop the
+declares and `POST /api/invoke`, which the app calls, and `mountInvoke`, that route alone, which
+`src/entry-routes.ts` mounts in the deployed entry: keep both as they are.
+The deployed entry is generated, never written: `src/worker.generated.ts`, from `substrat.entry` in
+package.json. Do not write a `src/worker.ts`. Once `src/provision.ts` exports `MODULES`, `ROLES`,
+`OWNER_ROLE_KEY` (one of `ROLES`), `permissions` and `envSpec`, the host declares `substrat.entry`
+after your turn: the operations `spec/model.ts` exports, that owner role, the model's join when it
+takes `{ displayName }` and nothing else, `src/world.ts`, and `src/entry-routes.ts`. It then
+re-emits the entry from that declaration after every turn, and the `entry` gate says when the
+declaration is wrong. To change what the entry does, change the declaration, never the generated
+file. `pnpm typecheck` compiles it. Edit `package.json`: the name and `substrat` block, and drop the
 engines you do not use, but keep `wrangler`, which the push builds with, and keep
 `"sendsEmail": true` under `substrat` whenever `src/` calls `requestEmail` (it is already set when
 the concept invites by email), and keep `runtimeNeeds.build` and `runtimeNeeds.assets`: they are
@@ -87,8 +90,10 @@ complete working verticals, compiled against this platform on every change. From
 `template`, read `src/seed.ts`, `src/world.ts`, `src/provision.ts`, `src/server.ts`, `src/routes.ts`
 and `src/personas.ts` before writing your own; from `todo`, `src/module.ts` for
 operations that create, link and share, and when the model has invitations, `todo/invite`
-and `shareInvitedLists` there. When people are invited to join at a role, the template's
-`src/worker.ts` and `src/server.ts` show the `invites` the door and the dev server are given. Copy their shape with your domain's names: that is how a host is built, a tenant
+and `shareInvitedLists` there. When people are invited to join at a role, the deployed door is
+given the `invites` in `src/door.ts`, named as `"door": "src/door.ts"` in `substrat.entry`:
+`import type { EntryDoor } from './worker.generated.js'; export const DOOR: EntryDoor = { invites: { … } };`,
+and the template's `src/server.ts` shows the same `invites` the dev server is given. Copy their shape with your domain's names: that is how a host is built, a tenant
 and scope provisioned, roles defined and assigned, and an operation invoked as a
 person. A file you would keep mostly as it is goes in with `copy_reference`, then
 gets edited, rather than being read and written back. Where this skill and the reference disagree, the reference wins — it is
@@ -182,7 +187,7 @@ node-free, as `template`'s does: `WORLD = { personas: PERSONAS, build }`, where
 each persona in `src/personas.ts` carries its `role` (`elsewhere: true` for the
 other tenant's attacker), and `build` creates entities via `as(sub).invoke`
 (never raw SQL) and gives portal principals their entity-narrowed grants with
-`grantShape`. `src/worker.ts` names the same world (`workerDoor({ world: WORLD })`):
+`grantShape`. The generated entry names the same world (`substrat.entry.world`):
 it is what a seeded preview of the deployed app holds, so the studio's Run
 signs in as these personas. Export `MODULES` and
 `ROLES: RoleDefinition[]` (from `@substrat-run/contracts` — `{ key, permissions,

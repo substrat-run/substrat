@@ -17,11 +17,18 @@ export function mountApi(
 ): { operation: string; method: string; path: string }[] {
   app.onError((err, c: Context) => problemResponse(c, err));
 
-  // The route the web app's `invoke` calls: a thin wrapper over one operation.
+  mountInvoke(app, resolveStub);
+  return mountOperations(app, operations, resolveStub);
+}
+
+/** The route the web app's `invoke` calls: a thin wrapper over one operation. */
+export function mountInvoke(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  app: Hono<any, any, any>,
+  resolveStub: ResolveStub,
+): void {
   app.post('/api/invoke', async (c) => {
     const { op, input } = await c.req.json<{ op: string; input?: unknown }>();
     return externalJson(c, (await (await resolveStub(c)).invoke(op, externalInput(input))) ?? null);
   });
-
-  return mountOperations(app, operations, resolveStub);
 }

@@ -79,8 +79,10 @@ export class ContainerWorkspace implements Workspace {
 			const tool = /^pnpm exec tsx tools\/(model-diff|migrations-emit|permission-diff|api-diff)\.mts(?=\s|$)/.exec(cmd);
 			if (tool) {
 				cmd = `${quote(`${this.#toolchainRoot}/node_modules/.bin/tsx`)} ${quote(`${this.#toolchainRoot}/tools/${tool[1]}.mts`)}${cmd.slice(tool[0].length)}`;
-			} else if (cmd.startsWith('node packages/boundary-lint/dist/cli.js ')) {
-				cmd = `node ${quote(`${this.#toolchainRoot}/packages/boundary-lint/dist/cli.js`)}${cmd.slice('node packages/boundary-lint/dist/cli.js'.length)}`;
+			} else if (/^node packages\/(boundary-lint|cli)\/dist\/cli\.js /.test(cmd)) {
+				// boundary-lint, and the CLI's `substrat entry` (#3591): built in the toolchain, never the project.
+				const bin = /^node (\S+)/.exec(cmd)![1]!;
+				cmd = `node ${quote(`${this.#toolchainRoot}/${bin}`)}${cmd.slice(`node ${bin}`.length)}`;
 			} else {
 				// Every `pnpm exec tsc` the command runs, not only a leading one: the
 				// model gate is a shell `if` with a tsc in each branch (#2727), and a

@@ -20,7 +20,8 @@
     "test"
   ],
   "exclude": [
-    "src/worker.ts",
+    "src/worker.generated.ts",
+    "src/entry-routes.ts",
     "src/config-do.ts"
   ]
 }

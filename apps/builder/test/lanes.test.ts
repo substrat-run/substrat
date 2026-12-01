@@ -329,9 +329,10 @@ describe('an unlaned build reads what it read on main (#2200 r1)', () => {
 		// D-66 changes source projects to standalone repos with pinned published
 		// dependencies and their own lockfile. Keep prompt changes deliberate.
 		// #3108: scaffold.md moves the seed's cast and records to src/world.ts.
+		// #3591: scaffold.md says the deployed entry is generated from substrat.entry, never written.
 		const rejoined = `${await skill('apps/builder/skills/scaffold.md')}\n${await skill('apps/builder/skills/ui.md')}`;
 		expect(createHash('sha256').update(rejoined).digest('hex')).toBe(
-			'7230fe6c5e0d20c05fa992c61c1721d337440d2dd8f413c0bf5b196c2af99d57',
+			'842fbebf8f407caa5dcf8093195a3a5a981c77ee20f698a0107e300c4a9e6172',
 		);
 	});
 

@@ -174,7 +174,7 @@ describe('standaloneGates — when each gate applies', () => {
 		['dev-join', 'src/server.ts', 'devLogin({}); process.env.PORT ?? 8891', "devLogin({}); process.env.PORT ?? 8891; await stub.invoke('todo/join', { displayName })", 'never runs it'],
 		['dev-mail', 'src/server.ts', 'devLogin({}); process.env.PORT ?? 8891', 'devLogin({}); devMailOutbox(host, { dataDir, actor }); getScope(p, t, s, { ...outbox.kick(caller) })', 'writes it nowhere'],
 		['migrations-registered', 'src/module.ts', 'export const appModule = { migrations: [] };', "import { migrations } from './migrations.generated.js'; export const appModule = { migrations };", 'Nothing in src/ registers'],
-		['hosted-join', 'src/worker.ts', 'workerDoor({ hostFor }) // join: todo/join', "workerDoor({ join: (s, w) => s.invoke('todo/join', { displayName: w.display }) })", 'todo/join'],
+		['hosted-join', 'package.json', '{"substrat":{"entry":{"operations":["todoOperations"]}}}', '{"substrat":{"entry":{"operations":["todoOperations"],"join":"todo/join"}}}', '"join": "todo/join"'],
 	] as const)('%s refuses what passed every other gate', async (name, file, bad, good, says) => {
 		const w = await fixtureWorkspace();
 		await w.writeFile(`${PROJECT}/app/package.json`, '{}');
@@ -217,11 +217,12 @@ describe('standaloneGates — when each gate applies', () => {
 		await w.dispose();
 	});
 
-	it('member-invites refuses an invite the worker, the dev server or the screen leaves unwired, then passes', async () => {
+	it('member-invites refuses an invite the door, the dev server or the screen leaves unwired, then passes', async () => {
 		const w = await fixtureWorkspace();
 		await w.writeFile(`${PROJECT}/spec/model.ts`, "defineOperations({ 'crm/invite-member': { input }, 'crm/cancel-invite': { input } })");
 		const send = "send: (scope, i) => scope.invoke('crm/invite-member', i)";
-		await w.writeFile(`${PROJECT}/src/worker.ts`, 'workerDoor({ hostFor }) // invites: crm/invite-member');
+		await w.writeFile(`${PROJECT}/package.json`, '{"substrat":{"entry":{"door":"src/door.ts"}}}');
+		await w.writeFile(`${PROJECT}/src/door.ts`, 'export const DOOR = {}; // invites: crm/invite-member');
 		await w.writeFile(`${PROJECT}/src/server.ts`, 'devLogin({})');
 		await w.writeFile(`${PROJECT}/app/src/invite.ts`, "invoke('crm/invite-member', { email })");
 		const says = async () => {
@@ -229,25 +230,26 @@ describe('standaloneGates — when each gate applies', () => {
 			return r.status === 'passed' ? 'passed' : r.output;
 		};
 
-		expect(await says()).toContain('src/worker.ts does not name it in workerDoor');
-		await w.writeFile(`${PROJECT}/src/worker.ts`, `workerDoor({ hostFor, invites: { roles, ${send} } })`);
+		expect(await says()).toContain("the worker's door does not name it");
+		await w.writeFile(`${PROJECT}/src/door.ts`, `export const DOOR = { invites: { roles, ${send} } }`);
 		expect(await says()).toContain('src/server.ts does not mount the member invites');
 		await w.writeFile(`${PROJECT}/src/server.ts`, `members.mount(app, { login, scope: stub, invites: { roles, ${send} } })`);
 		expect(await says()).toContain('nothing in app/src calls POST /api/member-invites');
 		await w.writeFile(`${PROJECT}/app/src/invite.ts`, "post('/api/member-invites', { email, roleKey })");
 		expect(await says()).toBe('passed');
 
-		// A model with no member invite asks nothing of the worker.
+		// A model with no member invite asks nothing of the door.
 		await w.writeFile(`${PROJECT}/spec/model.ts`, "defineOperations({ 'crm/join': { input } })");
-		await w.writeFile(`${PROJECT}/src/worker.ts`, 'workerDoor({ hostFor })');
+		await w.writeFile(`${PROJECT}/src/door.ts`, 'export const DOOR = {}');
 		expect(await says()).toBe('passed');
 		await w.dispose();
 	});
 
-	it('invite-roles refuses a role the worker offers that no inviting role covers, then passes', async () => {
+	it('invite-roles refuses a role the door offers that no inviting role covers, then passes', async () => {
 		const w = await fixtureWorkspace();
 		await w.writeFile(`${PROJECT}/spec/model.ts`, "defineOperations({ 'crm/invite-member': { input } })");
-		await w.writeFile(`${PROJECT}/src/worker.ts`, "workerDoor({ invites: { roles: ['rep', 'admin'], send } })");
+		await w.writeFile(`${PROJECT}/package.json`, '{"substrat":{"entry":{"door":"src/door.ts"}}}');
+		await w.writeFile(`${PROJECT}/src/door.ts`, "export const DOOR = { invites: { roles: ['rep', 'admin'], send } }");
 		const permissions = (admin: string) =>
 			[
 				"## 2. Roles — as defined by this vertical's provisioning code",
@@ -291,6 +293,26 @@ describe('standaloneGates — when each gate applies', () => {
 			await w.writeFile(`${PROJECT}/app/src/screens.ts`, offered);
 			expect((await runGate(w, gate('app-writes'), PROJECT)).status).toBe('passed');
 		}
+		await w.dispose();
+	});
+
+	it('entry runs `substrat entry --check`, refuses no declaration or a hand-written worker, and skips a project laid with one', async () => {
+		expect(gate('entry').cmd).toBe(`node packages/cli/dist/cli.js entry "${PROJECT}" --check`);
+		const w = await fixtureWorkspace();
+		await w.writeFile(`${PROJECT}/src/module.ts`, 'export const appModule = {};');
+		const laid = '{"substrat":{"runtimeNeeds":{"entry":"src/worker.generated.ts"}}}';
+		await w.writeFile(`${PROJECT}/package.json`, laid);
+		const refused = await runGate(w, gate('entry'), PROJECT);
+		expect(refused.status).toBe('failed');
+		expect(refused.output).toContain('declares no substrat.entry');
+
+		await w.writeFile(`${PROJECT}/src/worker.ts`, 'export default app;');
+		expect((await runGate(w, gate('entry'), PROJECT)).output).toContain('Delete src/worker.ts');
+
+		// Laid before #3591: it deploys its own worker and declares nothing, so it is left alone.
+		await w.writeFile(`${PROJECT}/package.json`, '{"substrat":{"runtimeNeeds":{"entry":"src/worker.ts"}}}');
+		expect((await runGate(w, gate('entry'), PROJECT)).status).toBe('skipped');
+		expect(w.ran).toEqual([]);
 		await w.dispose();
 	});
 

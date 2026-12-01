@@ -44,13 +44,12 @@ const template = () =>
 		'tsconfig.worker.json': '{}',
 		'vitest.config.ts': 'export default {};',
 		'test/setup.ts': '',
-		'src/worker.ts': "import { MODULES } from './provision.js';",
 		'pnpm-workspace.yaml': 'allowBuilds:\n  esbuild: false\n',
 	}).ws;
 const portal = () => memory({ 'package.json': '{}', 'src/screens.ts': 'screens' }).ws;
 
 describe('layProject', () => {
-	it('lays the deployed worker beside the project files and the app shell, and installs once', async () => {
+	it('lays the project files and the app shell, and no worker entry, and installs once', async () => {
 		const project = memory({});
 		expect(await layProject(project.ws, { template: template(), portal: portal() })).toBe(true);
 		expect([...project.store.keys()].sort()).toEqual([
@@ -58,7 +57,6 @@ describe('layProject', () => {
 			'app/src/screens.ts',
 			'package.json',
 			'pnpm-workspace.yaml',
-			'src/worker.ts',
 			'test/setup.ts',
 			'tsconfig.json',
 			'tsconfig.worker.json',
@@ -74,39 +72,36 @@ describe('layProject', () => {
 		expect(project.ran).toEqual([]);
 	});
 
-	it('settles the routes, the hosted join and the email flag from what the earlier stages decided', async () => {
+	it('settles the routes and the email flag from what the earlier stages decided, and leaves the join to the entry', async () => {
 		const golden = (f: string) => readFileSync(fileURLToPath(new URL(`../evals/todo/golden/${f}`, import.meta.url)), 'utf8');
 		const tpl = template();
-		await tpl.writeFile('src/worker.ts', 'const door = workerDoor<Env>({\n  nodeFor,\n});');
-		await tpl.writeFile('package.json', '{ "name": "template", "substrat": { "runtimeNeeds": { "entry": "src/worker.ts" } } }');
+		const laid = '{ "name": "template", "substrat": { "runtimeNeeds": { "entry": "src/worker.generated.ts" } } }';
+		await tpl.writeFile('package.json', laid);
 		const project = memory({ 'spec/model.ts': golden('spec/model.ts'), 'spec/concept.md': golden('spec/concept.md') });
 		await layProject(project.ws, { template: tpl, portal: portal() });
 		expect(project.store.get('src/routes.ts')).toContain("app.post('/api/invoke'");
-		expect(project.store.get('src/worker.ts')).toContain("join: (scope, who) => scope.invoke('lists/join', { displayName: who.display }),\n  nodeFor,");
-		expect(JSON.parse(project.store.get('package.json')!).substrat).toEqual({ runtimeNeeds: { entry: 'src/worker.ts' }, sendsEmail: true });
+		expect(project.store.get('src/routes.ts')).toContain('export function mountInvoke(');
+		// The routes module the generated entry mounts: the same /api/invoke, behind sign-in.
+		expect(project.store.get('src/entry-routes.ts')).toContain("import { mountInvoke } from './routes.js';");
+		expect(project.store.has('src/worker.ts')).toBe(false);
+		// The join is the entry's declaration, written by the host once src/provision.ts exists.
+		expect(JSON.parse(project.store.get('package.json')!).substrat).toEqual({ runtimeNeeds: { entry: 'src/worker.generated.ts' }, sendsEmail: true });
 
 		// With an app laid down, push needs it built and served.
 		const withApp = memory({ 'spec/model.ts': golden('spec/model.ts') });
 		const tpl3 = template();
-		await tpl3.writeFile('package.json', '{ "name": "template", "substrat": { "runtimeNeeds": { "entry": "src/worker.ts" } } }');
+		await tpl3.writeFile('package.json', laid);
 		await layProject(withApp.ws, { template: tpl3, portal: memory({ 'package.json': '{}', 'index.html': '<div id="app"></div>' }).ws });
 		expect(JSON.parse(withApp.store.get('package.json')!).substrat.runtimeNeeds).toEqual({
-			entry: 'src/worker.ts',
+			entry: 'src/worker.generated.ts',
 			build: 'pnpm --dir app build',
 			assets: { directory: 'app/dist', notFoundHandling: 'single-page-application', runWorkerFirst: ['/api/*', '/internal/*'] },
 		});
 
-		const bare = memory({ 'spec/model.ts': "export const operations = defineOperations(e, P)({ 'lists/join': { input: z.object({ email }) } });" });
-		await layProject(bare.ws, { template: template(), portal: portal() });
-		expect(bare.store.get('src/worker.ts')).not.toContain('join:');
-		expect(JSON.parse(bare.store.get('package.json')!).substrat).toBeUndefined();
-
 		const named = memory({ 'spec/model.ts': "export const todoOperations = defineOperations(e, P)({ 'todo/join': { input: z.object({}), output } });" });
-		const tpl2 = template();
-		await tpl2.writeFile('src/worker.ts', 'const door = workerDoor<Env>({\n  nodeFor,\n});');
-		await layProject(named.ws, { template: tpl2, portal: portal() });
+		await layProject(named.ws, { template: template(), portal: portal() });
 		expect(named.store.get('src/routes.ts')).toContain("import { todoOperations as operations } from '../spec/model.js';");
-		expect(named.store.get('src/worker.ts')).toContain("join: (scope) => scope.invoke('todo/join', {}),");
+		expect(JSON.parse(named.store.get('package.json')!).substrat).toBeUndefined();
 	});
 
 	it('is laid on the hosted path too, before a scaffold pass, for a fresh studio project', () => {

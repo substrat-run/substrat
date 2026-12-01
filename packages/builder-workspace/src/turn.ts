@@ -27,6 +27,7 @@ import {
 	type GateSpec,
 } from './gates.js';
 import { emitProjectModel, type ModelEmitResult } from './model.js';
+import { declareProjectEntry, emitProjectEntry } from './entry.js';
 import { emitProjectMigrations } from './migrations.js';
 import { isDependencyPath } from './snapshot.js';
 import type { Workspace } from './workspace.js';
@@ -244,11 +245,18 @@ export async function runTurn(ws: Workspace, opts: RunTurnOptions): Promise<Turn
 	// not load, a reserved key), not that nobody edited the file. Rendered only
 	// when what it reads may have moved (package.json or src/), or it is missing.
 	const permissions = await renderPermissions(ws, opts.verticalDir, written);
+	// The worker entry, generated (#3591): declared once the turn has left the model and the
+	// provision module it names, then re-emitted from the declaration after every turn, so the
+	// entry follows whatever the build changed there. The `entry` gate is the same call, `--check`.
+	const declared = await declareProjectEntry(ws, opts.verticalDir);
+	const entry = await emitProjectEntry(ws, opts.verticalDir);
 	// Re-read the tree: the emit may have written the artifact, and a turn whose
 	// ONLY change is the artifact still has to commit it — an uncommitted one never
 	// reaches the snapshot the Model tab reads, and dies with the container.
 	const files =
-		model.status === 'emitted' || migrations.status === 'emitted' || permissions === 'changed' ? await changedFiles(ws, opts.verticalDir) : written;
+		model.status === 'emitted' || migrations.status === 'emitted' || permissions === 'changed' || declared || entry.status === 'emitted'
+			? await changedFiles(ws, opts.verticalDir)
+			: written;
 
 	// The shared runner owns the verdict, including on direct gate rechecks.
 	// Reuse this turn's emission so it does not import the model a second time.

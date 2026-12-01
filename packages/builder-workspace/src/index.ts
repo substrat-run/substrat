@@ -69,6 +69,17 @@ export {
 } from './snapshot.js';
 
 export {
+	declaredEntry,
+	declareProjectEntry,
+	deriveEntryDeclaration,
+	emitProjectEntry,
+	ENTRY_DOOR,
+	ENTRY_OUT,
+	ENTRY_ROUTES,
+	type EntryDeclaration,
+} from './entry.js';
+
+export {
 	emitProjectModel,
 	MODEL_ARTIFACT_PATH,
 	MODEL_SOURCE_PATH,

@@ -31,6 +31,7 @@ import {
 	type ModelEmitResult,
 	type ModelEmitStatus,
 } from './model.js';
+import { declaredEntry, ENTRY_DOOR, ENTRY_OUT, entryCommand } from './entry.js';
 import { emitProjectMigrations } from './migrations.js';
 
 export type GateName =
@@ -56,6 +57,7 @@ export type GateName =
 	| 'invite-email'
 	| 'app-events'
 	| 'app-writes'
+	| 'entry'
 	| 'hosted-entry'
 	| 'hosted-assets'
 	| 'hosted-join'
@@ -395,7 +397,7 @@ async function rowClickUnheard(ws: Workspace, projectDir: string): Promise<strin
  * An operation that changes data and that no screen offers: the API has it, and a person using
  * the app never reaches it. Haiku builds left out delete-list, rename-list or edit-item in about one
  * in three, and every gate passed, since the scenario drives the module and never the screens.
- * The host's own calls (join, from server.ts or worker.ts) count as reached; an operation only
+ * The host's own calls (the join from server.ts, the invites from door.ts) count as reached; an operation only
  * another program calls says so in an `api-only:` comment in app/src.
  */
 async function writesUnoffered(ws: Workspace, projectDir: string): Promise<string | null> {
@@ -467,12 +469,15 @@ async function entryMissing(ws: Workspace, projectDir: string): Promise<string |
 	const needs = pkg.substrat?.runtimeNeeds;
 	if (needs === undefined) {
 		if (!(await ws.exists(`${projectDir}/wrangler.jsonc`))) {
-			return 'package.json declares no substrat.runtimeNeeds and the project has no wrangler.jsonc, so substrat push has nothing to build. Put back the template\'s "runtimeNeeds" under "substrat", with "entry": "src/worker.ts".';
+			return `package.json declares no substrat.runtimeNeeds and the project has no wrangler.jsonc, so substrat push has nothing to build. Put back the template's "runtimeNeeds" under "substrat", with "entry": "${ENTRY_OUT}".`;
 		}
 	} else if (typeof needs.entry !== 'string' || needs.entry.trim() === '') {
-		return 'substrat.runtimeNeeds in package.json names no entry, so substrat push has nothing to deploy. Set "entry": "src/worker.ts", the template\'s worker.';
+		return `substrat.runtimeNeeds in package.json names no entry, so substrat push has nothing to deploy. Set "entry": "${ENTRY_OUT}", the worker generated from substrat.entry.`;
 	} else if (!(await ws.exists(`${projectDir}/${needs.entry}`))) {
-		return `package.json names ${needs.entry} as the deployed entry (substrat.runtimeNeeds.entry), and it is not there, so the project cannot be pushed. Copy it back from the template (copy_reference template ${needs.entry}) and keep it: it imports only from src/provision.ts and src/routes.ts.`;
+		if (needs.entry === ENTRY_OUT) {
+			return `package.json names ${ENTRY_OUT} as the deployed entry (substrat.runtimeNeeds.entry), and it is not there, so the project cannot be pushed. It is generated: the host emits it from substrat.entry after every turn, and the entry gate says why it could not.`;
+		}
+		return `package.json names ${needs.entry} as the deployed entry (substrat.runtimeNeeds.entry), and it is not there, so the project cannot be pushed. Point it back at ${ENTRY_OUT}, the entry generated from substrat.entry.`;
 	}
 	if (needs !== undefined) {
 		// What push parses, by the schema push parses it with: a DeepSeek build declared
@@ -488,16 +493,22 @@ async function entryMissing(ws: Workspace, projectDir: string): Promise<string |
 }
 
 /**
- * A hosted person is joined by the worker's door, and only when the worker names the join. Every
+ * A hosted person is joined by the worker's door, and only when the entry declares the join. Every
  * local gate passes without it, because the dev server joins on sign-in itself; hosted, the owner
  * signs in and cannot create anything.
  */
 async function hostedJoinUnnamed(ws: Workspace, projectDir: string): Promise<string | null> {
-	const worker = withoutComments(await ws.readFile(`${projectDir}/src/worker.ts`).catch(() => ''));
+	const entry = await declaredEntry(ws, projectDir);
 	const declared = withoutComments(`${await readTree(ws, `${projectDir}/spec`)}\n${await readTree(ws, `${projectDir}/src`)}`);
 	const join = /['"]([a-z][a-z0-9-]*\/(?:join|sign-up))['"]\s*:/.exec(declared)?.[1];
-	if (!join || (/\bjoin\s*:/.test(worker) && worker.includes(join))) return null;
-	return `The model declares ${join}, and src/worker.ts does not name it in workerDoor, so a hosted person is never joined and cannot create anything. Add it to the workerDoor options: join: (scope, who) => scope.invoke('${join}', { displayName: who.display }), with the input your join takes.`;
+	if (!join || entry?.join === join) return null;
+	return `The model declares ${join}, and substrat.entry in package.json names no join, so a hosted person is never joined and cannot create anything. Add "join": "${join}" to substrat.entry. The door runs it with the person's { displayName }, so that must be its whole input. The host re-emits ${ENTRY_OUT} from the declaration after the turn.`;
+}
+
+/** The text of the door module `substrat.entry.door` names, comments removed; empty when none. */
+async function doorModule(ws: Workspace, projectDir: string): Promise<string> {
+	const door = (await declaredEntry(ws, projectDir))?.door;
+	return door ? withoutComments(await ws.readFile(`${projectDir}/${door}`).catch(() => '')) : '';
 }
 
 /**
@@ -514,9 +525,9 @@ async function memberInvitesUnwired(ws: Workspace, projectDir: string): Promise<
 	if (!op) return null;
 	const ns = op.split('/')[0];
 	const wiring = `invites: { roles: [...], send: (scope, i) => scope.invoke('${op}', { principal: i.principal, email: i.email, roleKey: i.roleKey }), cancel: (scope, i) => scope.invoke('${ns}/cancel-invite', { principal: i.principal }) }`;
-	const worker = withoutComments(await ws.readFile(`${projectDir}/src/worker.ts`).catch(() => ''));
-	if (!/\binvites\s*:/.test(worker) || !worker.includes(op)) {
-		return `The model declares ${op}, and src/worker.ts does not name it in workerDoor, so a person you invite is answered 401 when they sign in to the deployed app. Add to the workerDoor options: ${wiring}, as the template's src/worker.ts shows.`;
+	const door = await doorModule(ws, projectDir);
+	if (!/\binvites\s*:/.test(door) || !door.includes(op)) {
+		return `The model declares ${op}, and the worker's door does not name it, so a person you invite is answered 401 when they sign in to the deployed app. Write ${ENTRY_DOOR}: import type { EntryDoor } from './worker.generated.js'; export const DOOR: EntryDoor = { ${wiring} }; and add "door": "${ENTRY_DOOR}" to substrat.entry in package.json. The host re-emits ${ENTRY_OUT} from the declaration after the turn.`;
 	}
 	const dev = withoutComments(await ws.readFile(`${projectDir}/src/server.ts`).catch(() => ''));
 	if (!/\.mount\(/.test(dev) || !/\binvites\s*:/.test(dev) || !dev.includes(op)) {
@@ -550,8 +561,7 @@ async function inviteRolesUncovered(ws: Workspace, projectDir: string): Promise<
 	const declared = withoutComments(`${await readTree(ws, `${projectDir}/spec`)}\n${await readTree(ws, `${projectDir}/src`)}`);
 	const op = /['"]([a-z][a-z0-9-]*\/invite-member)['"]\s*:/.exec(declared)?.[1];
 	if (!op) return null;
-	const worker = withoutComments(await ws.readFile(`${projectDir}/src/worker.ts`).catch(() => ''));
-	const offered = /\binvites\s*:\s*\{[\s\S]*?\broles\s*:\s*\[([^\]]*)\]/.exec(worker)?.[1];
+	const offered = /\binvites\s*:\s*\{[\s\S]*?\broles\s*:\s*\[([^\]]*)\]/.exec(await doorModule(ws, projectDir))?.[1];
 	const md = await ws.readFile(`${projectDir}/PERMISSIONS.md`).catch(() => '');
 	if (!offered || !md) return null;
 	const roles = new Map(
@@ -570,7 +580,7 @@ async function inviteRolesUncovered(ws: Workspace, projectDir: string): Promise<
 		return missing.keys.length ? [`${role} (${missing.inviter} lacks ${missing.keys.join(', ')})`] : [];
 	});
 	if (gaps.length === 0) return null;
-	return `src/worker.ts offers invitations at roles no role holding ${key} (the key ${op} checks: ${inviters.map(([r]) => r).join(', ')}) covers: ${gaps.join('; ')}. A person may invite only at a role whose every key they hold, so each of these invitations is refused with 403. Give the inviting role those keys in ROLES, if the answers let it do what that role does; otherwise stop offering the role in the invites' roles.`;
+	return `The door (${ENTRY_DOOR}) offers invitations at roles no role holding ${key} (the key ${op} checks: ${inviters.map(([r]) => r).join(', ')}) covers: ${gaps.join('; ')}. A person may invite only at a role whose every key they hold, so each of these invitations is refused with 403. Give the inviting role those keys in ROLES, if the answers let it do what that role does; otherwise stop offering the role in the invites' roles.`;
 }
 
 /**
@@ -619,8 +629,23 @@ async function migrationsUnregistered(ws: Workspace, projectDir: string): Promis
 
 const shellQuote = (value: string): string => `'${value.replace(/'/g, `'\\''`)}'`;
 
+/**
+ * A project laid before builds moved onto a generated entry (#3591): it deploys its own
+ * `src/worker.ts` and declares no `substrat.entry`. It is left as it is, and the gates that read
+ * the declaration skip it.
+ */
+async function handWrittenEntry(ws: Workspace, projectDir: string): Promise<boolean> {
+	try {
+		const pkg = JSON.parse(await ws.readFile(`${projectDir}/package.json`)) as { substrat?: { entry?: unknown; runtimeNeeds?: { entry?: unknown } } };
+		return pkg.substrat?.entry === undefined && pkg.substrat?.runtimeNeeds?.entry === 'src/worker.ts';
+	} catch {
+		return false;
+	}
+}
+
 export function standaloneGates(projectDir: string): GateSpec[] {
 	const pkg = async (ws: Workspace): Promise<boolean> => await ws.exists(`${projectDir}/package.json`);
+	const declaresEntry = async (ws: Workspace): Promise<boolean> => (await declaredEntry(ws, projectDir)) !== null;
 	const hasApp = async (ws: Workspace): Promise<boolean> => await ws.exists(`${projectDir}/app/package.json`);
 	return [
 		{
@@ -796,6 +821,24 @@ export function standaloneGates(projectDir: string): GateSpec[] {
 			refuse: (ws) => appUnserved(ws, projectDir),
 		},
 		{
+			// The worker entry, generated from `substrat.entry` (#3591): the host declares it once the
+			// model and the provision module exist and re-emits it after every turn, so this `--check`
+			// fails on a declaration `substrat entry` refuses (an owner role no role defines, a join
+			// taking more than { displayName }) or an entry edited by hand. Exit 2 is the declaration's
+			// fault here, not the checker's, so it is failed rather than blocked: the build can fix it.
+			name: 'entry',
+			cmd: entryCommand(projectDir, true),
+			appliesWhen: async (ws) => (await ws.exists(`${projectDir}/src/module.ts`)) && !(await handWrittenEntry(ws, projectDir)),
+			refuse: async (ws) => {
+				if (await ws.exists(`${projectDir}/src/worker.ts`)) {
+					return `src/worker.ts is a hand-written worker entry, and the project deploys ${ENTRY_OUT}, which is generated from substrat.entry in package.json. Delete src/worker.ts: sign-in, the join and the member invites are declared there (join) and in ${ENTRY_DOOR} (door), and the host re-emits the entry after the turn.`;
+				}
+				if (await declaresEntry(ws)) return null;
+				return `src/module.ts exists and package.json declares no substrat.entry, so there is no worker entry to deploy. The host declares it once spec/model.ts exports its operations (defineOperations) and src/provision.ts exports OWNER_ROLE_KEY, one of ROLES; add whichever is missing.`;
+			},
+			note: 'no src/module.ts yet, or the project keeps the hand-written src/worker.ts it was laid with',
+		},
+		{
 			name: 'hosted-entry',
 			cmd: 'true',
 			appliesWhen: pkg,
@@ -826,22 +869,22 @@ export function standaloneGates(projectDir: string): GateSpec[] {
 		{
 			name: 'hosted-join',
 			cmd: 'true',
-			appliesWhen: async (ws) => await ws.exists(`${projectDir}/src/worker.ts`),
-			note: 'no src/worker.ts yet',
+			appliesWhen: declaresEntry,
+			note: 'no substrat.entry yet',
 			refuse: (ws) => hostedJoinUnnamed(ws, projectDir),
 		},
 		{
 			name: 'member-invites',
 			cmd: 'true',
-			appliesWhen: async (ws) => await ws.exists(`${projectDir}/src/worker.ts`),
-			note: 'no src/worker.ts yet',
+			appliesWhen: declaresEntry,
+			note: 'no substrat.entry yet',
 			refuse: (ws) => memberInvitesUnwired(ws, projectDir),
 		},
 		{
 			name: 'invite-roles',
 			cmd: 'true',
-			appliesWhen: async (ws) => await ws.exists(`${projectDir}/src/worker.ts`),
-			note: 'no src/worker.ts yet',
+			appliesWhen: declaresEntry,
+			note: 'no substrat.entry yet',
 			refuse: (ws) => inviteRolesUncovered(ws, projectDir),
 		},
 		{

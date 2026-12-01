@@ -1,4 +1,4 @@
-# Golden todo, version 4
+# Golden todo, version 5
 
 The reviewed reference for the `todo` fixture. A stage test starts from these files instead of
 rebuilding them: `pnpm builder evals --eval todo --from scaffold`.
@@ -24,6 +24,14 @@ Version 4 changes only the error bodies, and was not re-run end to end: the dev 
 worker's unknown-`/api` 404 answer an RFC 9457 problem document (`application/problem+json`, with
 `error` beside `detail`) where version 3 answered `{ error }` as `application/json`. Results recorded
 against version 3 describe that earlier body.
+
+Version 5 moves it onto the generated entry, as builds moved (#3591), and was not re-run end to end:
+`src/worker.ts` is gone, and `src/worker.generated.ts` is emitted by `substrat entry` from the
+`substrat.entry` its package.json declares (the `operations` bag, the `list-member` owner role, the
+`lists/join` join and `src/entry-routes.ts`, which mounts `POST /api/invoke` through `mountInvoke`
+from `src/routes.ts`). Rendering it needs a release that has the generated entry, so its packages
+move to the scaffold's pins of the day (0.221) and it pins `@substrat-run/model-emit` as a scaffold
+does. Both programs compiled against this repository's packages.
 
 Frozen means frozen. A change is a new version, and results against this one keep their meaning.
 Version 2 added email invites, and 2.1 asks to send them: `substrat.sendsEmail`, which a hosted send

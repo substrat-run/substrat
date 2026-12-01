@@ -4,7 +4,7 @@ verify-hosted.py -- does a generated Substrat vertical work AS DEPLOYED?
 
 The dev server (src/server.ts) joins people and grants them their own record itself, so a check
 that drives it cannot see whether the deployed worker does. This harness runs the vertical's own
-`substrat.runtimeNeeds.entry` (src/worker.ts) under `wrangler dev --local`, provisions and
+`substrat.runtimeNeeds.entry` (src/worker.generated.ts, emitted from `substrat.entry`, #3591) under `wrangler dev --local`, provisions and
 configures it the way the platform does (/internal/provision, then /internal/configure with the
 `substrat:auth` issuer choice), and signs a person in through a real OIDC round trip against the
 project's dev issuer, the way a browser would: /api/auth/login -> issuer /authorize -> pick a
@@ -48,7 +48,7 @@ PLATFORM_HEADER = 'x-substrat-platform'  # contracts/wire-headers
 AUTH_CONFIG_KEY = 'substrat:auth'  # vertical-auth instance-auth AUTH_CONFIG_KEY
 SHARED_ISSUER_KEY = 'substrat:auth:shared-issuer'  # contracts SHARED_ISSUER_CONFIG_KEY
 RUNTIME_BASELINE = '2026-08-06'  # contracts deploy.ts: the compatibility date a push derives
-# The template's fixed dev node, used when src/worker.ts cannot be read for one.
+# The template's fixed dev node, used when the deployed entry cannot be read for one.
 TEMPLATE_DEV_NODE = ('01JZ00000000000000000DEV01', '01JZ00000000000000000DEV02')
 
 PROCS = []  # (name, Popen, log path)
@@ -339,7 +339,7 @@ def dev_node(worker_src):
     t = re.search(r"tenantId(?:\.parse)?\(\s*['\"]([0-9A-HJKMNP-TV-Z]{26})['\"]", scope)
     s = re.search(r"scopeId(?:\.parse)?\(\s*['\"]([0-9A-HJKMNP-TV-Z]{26})['\"]", scope)
     if t and s:
-        return (t.group(1), s.group(1)), 'src/worker.ts DEV_NODE'
+        return (t.group(1), s.group(1)), f'{os.path.basename(worker_src)} DEV_NODE'
     return TEMPLATE_DEV_NODE, 'template default (no DEV_NODE found in the worker)'
 
 
@@ -424,7 +424,7 @@ def pick_ops(ops, create_override, list_override):
            (list_override if list_override and not lst else (lst or {}).get('name')), (join or {}).get('name')
 
 
-def door_facts(nm, work):
+def door_facts(nm, work, main):
     facts = {}
     vh = os.path.join(nm, '@substrat-run', 'vertical-host')
     try:
@@ -437,7 +437,7 @@ def door_facts(nm, work):
     except OSError:
         facts['door-joins-at-sign-in'] = '?'
     try:
-        worker = open(os.path.join(work, 'src', 'worker.ts')).read()
+        worker = open(os.path.join(work, main)).read()
         call = re.search(r'workerDoor<[^>]*>\(\{(.*?)\n\}\);', worker, re.S) or re.search(r'workerDoor\(\{(.*?)\n\}\);', worker, re.S)
         facts['worker-passes-join'] = 'yes' if call and re.search(r'^\s*join\s*[:(,]', call.group(1), re.M) else 'no'
     except OSError:
@@ -569,7 +569,7 @@ def main():
     if not facts['entitlementKeys']:
         facts['entitlementKeys'] = [slug]
     create_op, list_op, join_op = pick_ops(facts.get('operations') or [], args.create_op, args.list_op)
-    door = door_facts(nm, work)
+    door = door_facts(nm, work, cfg['main'])
     self_shape = next((g for g in (facts.get('entityGrants') or []) if g.get('holder') == 'self' and g.get('bootstrap')), None)
     self_table = (facts.get('tables') or {}).get(self_shape['entityType']) if self_shape else None
     owner = ulid()

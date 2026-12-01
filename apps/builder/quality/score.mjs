@@ -37,7 +37,7 @@ const record = {
 	invites: /engine-invites/.test(read(join(proj, 'package.json'))),
 };
 
-const pick = ['spec/concept.md', 'spec/model.ts', 'src/module.ts', 'src/routes.ts', 'src/server.ts', 'src/worker.ts', 'src/provision.ts', 'package.json'];
+const pick = ['spec/concept.md', 'spec/model.ts', 'src/module.ts', 'src/routes.ts', 'src/server.ts', 'src/worker.generated.ts', 'src/door.ts', 'src/provision.ts', 'package.json'];
 const files = [...pick.map((p) => join(proj, p)).filter(existsSync), ...appFiles];
 if (files.length > 3) {
 	const body = files.map((f) => `=== ${f.slice(proj.length + 1)} ===\n${read(f).slice(0, 40000)}`).join('\n\n');
@@ -75,16 +75,20 @@ if (files.length > 3) {
 		const module = read(join(proj, 'src/module.ts'));
 		const emits = count(module, /ctx\.emit\(/g);
 		items.push(['ui_reaches_api', !/['"`]\/api\/invoke/.test(app) || /\/api\/invoke|\/invoke['"`]/.test(server)]);
-		// Deployable means pushable and usable: a worker that compiles, signs people in through the door,
-		// joins a person when the model has a join (hosted, nothing else does), and the project's own
-		// wrangler, which `substrat push` builds it with.
-		const worker = read(join(proj, 'src/worker.ts'));
-		const compiled = r?.gates?.results?.find((g) => g.name === 'typecheck')?.status === 'passed';
+		// Deployable means pushable and usable: the generated entry (#3591), current with its declaration
+		// and compiling, signing people in through the door, joining a person when the model has a join
+		// (hosted, nothing else does), no hand-written entry beside it, and the project's own wrangler,
+		// which `substrat push` builds it with.
+		const worker = read(join(proj, 'src/worker.generated.ts'));
+		const gate = (name) => r?.gates?.results?.find((g) => g.name === name)?.status === 'passed';
+		const compiled = gate('typecheck') && gate('entry');
 		const joinOp = /['"]([a-z][a-z0-9-]*\/(?:join|sign-up))['"]\s*:/.exec(`${read(join(proj, 'spec/model.ts'))}\n${server}`)?.[1];
-		const door = worker.replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, '');
-		const joins = !joinOp || (/\bjoin\s*:/.test(door) && door.includes(joinOp));
+		let declared = {};
+		try { declared = JSON.parse(read(join(proj, 'package.json'))).substrat?.entry ?? {}; } catch { /* scored as not deployable below */ }
+		const joins = !joinOp || declared.join === joinOp;
 		const wrangler = /"wrangler"\s*:/.test(read(join(proj, 'package.json')));
-		items.push(['deployable', worker !== '' && compiled && /\bworkerDoor\s*(?:<[^>]*>)?\(/.test(door) && joins && wrangler]);
+		const handWritten = existsSync(join(proj, 'src/worker.ts'));
+		items.push(['deployable', worker !== '' && compiled && /\bworkerDoor\s*(?:<[^>]*>)?\(/.test(worker) && joins && wrangler && !handWritten]);
 		items.push(['engine_rules', emits > 0 && emitsUnchecked(module).length === 0]);
 		items.push(['real_signin', /devLogin|verticalAuth|oidcRp/.test(server) && !/x-principal/i.test(`${server}\n${app}`.replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, ''))]);
 		// An email really has to be queued from an invite: naming an invite helper proves nothing, as neither sends mail.

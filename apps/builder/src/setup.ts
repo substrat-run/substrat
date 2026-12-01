@@ -7,11 +7,17 @@
 import { standalonePackageJson } from '@substrat-run/builder-generator';
 import type { Workspace } from '@substrat-run/builder-workspace/edge';
 
-const PROJECT_FILES = ['package.json', 'tsconfig.json', 'tsconfig.worker.json', 'vitest.config.ts', 'test/setup.ts', 'src/worker.ts'];
+/**
+ * No worker entry among them: a build's is generated (`src/worker.generated.ts`), from the
+ * `substrat.entry` the host declares once the model and the provision module exist (#3591).
+ */
+const PROJECT_FILES = ['package.json', 'tsconfig.json', 'tsconfig.worker.json', 'vitest.config.ts', 'test/setup.ts'];
 
 /**
  * The routes every project mounts: each declared operation at its `http`, and `POST /api/invoke`,
  * which the app's `invoke` calls. Nothing in it is the vertical's, so no build should write it.
+ * The dev server mounts `mountApi`; the generated entry mounts the declared operations itself and
+ * `mountInvoke` through `src/entry-routes.ts`, the routes module its declaration names.
  */
 // Lines rather than one template literal: tools/declared-deps.mjs reads source text, so an import
 // line at the start of a template's line would count as one of the builder's own imports.
@@ -30,45 +36,59 @@ const routes = (ops: string): string =>
 		'  resolveStub: ResolveStub,',
 		'): { operation: string; method: string; path: string }[] {',
 		'  app.onError((err, c: Context) => problemResponse(c, err));',
-		"  // The route the app's `invoke` calls: a thin wrapper over one operation.",
+		'  mountInvoke(app, resolveStub);',
+		'  return mountOperations(app, operations, resolveStub);',
+		'}',
+		'',
+		"/** The route the app's `invoke` calls: a thin wrapper over one operation. */",
+		'export function mountInvoke(',
+		'  // eslint-disable-next-line @typescript-eslint/no-explicit-any',
+		'  app: Hono<any, any, any>,',
+		'  resolveStub: ResolveStub,',
+		'): void {',
 		"  app.post('/api/invoke', async (c) => {",
 		'    const { op, input } = await c.req.json<{ op: string; input?: unknown }>();',
 		'    return externalJson(c, (await (await resolveStub(c)).invoke(op, externalInput(input))) ?? null);',
 		'  });',
-		'  return mountOperations(app, operations, resolveStub);',
 		'}',
 		'',
 	].join('\n');
+
+/** The routes module `substrat.entry.routes` names: `POST /api/invoke`, behind sign-in. */
+const ENTRY_ROUTES_MODULE = [
+	'/**',
+	" * This app's HTTP routes of its own, outside its declared operations: the module",
+	' * `substrat.entry.routes` names in package.json, which the generated worker entry',
+	' * (`src/worker.generated.ts`) mounts behind sign-in and ahead of the declared operations.',
+	' * A route here runs as the person signed in: `stub` is their scope, 401 for nobody.',
+	' *',
+	' * Written against the `Env` and `EntryRoutes` the generated entry exports, so this file is',
+	' * compiled with the worker (`tsconfig.worker.json`) and left out of the node program.',
+	' */',
+	"import type { Hono } from 'hono';",
+	"import type { EntryRoutes, Env } from './worker.generated.js';",
+	"import { mountInvoke } from './routes.js';",
+	'',
+	'export function mountRoutes(app: Hono<{ Bindings: Env }>, { stub }: EntryRoutes): void {',
+	'  mountInvoke(app, stub);',
+	'}',
+	'',
+].join('\n');
 
 const withoutComments = (src: string): string => src.replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, '');
 
 /**
  * What the gates sent back to nearly every build's second turn, settled before its first: the
- * routes, the join a hosted first sign-in runs, and the email an invitation sends. Each is read
- * off what the earlier stages decided, `spec/model.ts` and the approved `spec/concept.md`.
+ * routes, the email an invitation sends, and the app served from the edge. Each is read off what
+ * the earlier stages decided, `spec/model.ts` and the approved `spec/concept.md`. The join a hosted
+ * first sign-in runs is the entry's declaration, written by the host once the provision module
+ * exists (`declareProjectEntry`, #3591).
  */
 async function wire(ws: Workspace): Promise<void> {
 	const model = withoutComments(await ws.readFile('spec/model.ts').catch(() => ''));
 	const ops = /export\s+const\s+(\w+)\s*=\s*defineOperations\b/.exec(model)?.[1];
 	if (ops && !(await ws.exists('src/routes.ts'))) await ws.writeFile('src/routes.ts', routes(ops));
-	const join = /['"]([a-z][a-z0-9-]*\/(?:join|sign-up))['"]\s*:/.exec(model);
-	// Only a join the platform's door can call: one that takes the person's display name, or nothing.
-	const block = join ? model.slice(join.index, join.index + 800).split(/\n\s*['"][a-z][a-z0-9-]*\/[a-z0-9-]+['"]\s*:/)[0]! : '';
-	const call = /\binput\s*:\s*z\.object\(\s*\{\s*\}\s*\)/.test(block)
-		? `(scope) => scope.invoke('${join?.[1]}', {})`
-		: /\bdisplayName\b/.test(block)
-			? `(scope, who) => scope.invoke('${join?.[1]}', { displayName: who.display })`
-			: null;
-	const worker = await ws.readFile('src/worker.ts').catch(() => '');
-	if (join && call && /workerDoor<Env>\(\{\n/.test(worker) && !/\bjoin\s*:/.test(withoutComments(worker))) {
-		await ws.writeFile(
-			'src/worker.ts',
-			worker.replace(
-				/workerDoor<Env>\(\{\n/,
-				`workerDoor<Env>({\n  // A person's first sign-in joins them, as the dev server's /api/me does.\n  join: ${call},\n`,
-			),
-		);
-	}
+	if (ops && !(await ws.exists('src/entry-routes.ts'))) await ws.writeFile('src/entry-routes.ts', ENTRY_ROUTES_MODULE);
 	const concept = await ws.readFile('spec/concept.md').catch(() => '');
 	const sendsEmail = /invit/i.test(concept) && /e-?mail/i.test(concept);
 	// The app is served from the edge, as push requires of a project with app/index.html: built by
@@ -86,16 +106,6 @@ async function wire(ws: Workspace): Promise<void> {
 		}
 		pkg.substrat = substrat;
 		await ws.writeFile('package.json', `${JSON.stringify(pkg, null, 2)}\n`);
-	}
-	if (hasApp) {
-		const door = await ws.readFile('src/worker.ts').catch(() => '');
-		const said = '// Unmatched /api/* fails as JSON; everything else gets a pointer, not a UI —\n// this starter ships no SPA (add one and inline it at build time when you do).';
-		if (door.includes(said)) {
-			await ws.writeFile(
-				'src/worker.ts',
-				door.replace(said, '// app/ is served from the edge (runtimeNeeds.assets), so this worker sees only the paths it\n// runs first: /api/*, /internal/* and the platform\'s. Anything else reaching it fails as JSON.'),
-			);
-		}
 	}
 }
 
