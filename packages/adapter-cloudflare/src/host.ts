@@ -2756,13 +2756,16 @@ export interface LifecycleDeliveryReport {
   /** Deliveries that did not land: each is an ops-failure row, and the heal sweep asks again. */
   failed: number;
   /**
-   * K-69 (#3540): scopes owed a retry that were handed to the {@link LifecycleRetryOwner} instead of
-   * delivered here. Absent without an owner.
+   * K-69 (#3540): scopes owed a retry, or their first delivery after a restore, that were handed to
+   * the {@link LifecycleRetryOwner} instead of delivered here. Absent without an owner.
    */
   handedOver?: number;
 }
 
-/** K-69 (#3540): one scope whose failed lifecycle delivery is owed a retry, and when it is due (epoch ms). */
+/**
+ * K-69 (#3540): one scope whose failed lifecycle delivery is owed a retry, or that is owed its first
+ * delivery after a directory restore, and when it is due (epoch ms).
+ */
 export interface LifecycleRetryItem {
   tenantId: TenantId;
   scopeId: ScopeId;
@@ -2774,8 +2777,12 @@ export interface LifecycleRetryItem {
  * the shared control plane's host, beside `lifecycleDelegation`, when the tenants' alarms own the
  * retry. A failed delivery is handed over as it fails (the event); the heal sweep then delivers none
  * of the scopes owed a retry and hands them over again, which recovers a handoff that was lost. The
- * owner runs each with {@link CloudflareScopeHost.retryLifecycle}. Holds, a first delivery and the
- * #2016 tenant-record asks stay the sweep's.
+ * owner runs each with {@link CloudflareScopeHost.retryLifecycle}.
+ *
+ * A scope's first delivery after a directory restore is the owner's too (`owedFirstDelivery`): a
+ * restore is no event any one scope sees, so the sweep is what finds each and hands it over, and
+ * the owner delivers it. One that fails then leaves a failure row and is a retry like any other.
+ * Holds and the #2016 tenant-record asks stay the sweep's.
  */
 export interface LifecycleRetryOwner {
   /** Make each item due on its tenant's owner. A throw is logged, and the next sweep hands the scope over again. */
@@ -2788,6 +2795,22 @@ export interface LifecycleRetryOwner {
  * looks again a minute on, then on the directory's back-off.
  */
 export const LIFECYCLE_RETRY_FIRST_LOOK_MS = 60_000;
+
+/**
+ * K-69 (#3540): whether a scope is owed its first lifecycle delivery after a directory restore. The
+ * restore minted an epoch (`epoch > 0`), and the deployment has acknowledged nothing in it: no
+ * receipt, or a receipt from another history, which is what a restored dump carries. No failure
+ * has been counted since (a scope with one is owed a retry, and `retry_at` says so). A transition
+ * whose own delivery was lost within the epoch is not one: its receipt names this epoch.
+ */
+function owedFirstDelivery(t: LifecycleTargetRow): boolean {
+  if (t.retry_at !== null || t.epoch <= 0) return false;
+  if (t.delivered === null) return true;
+  // `lifecycleReceipt`: `scope/tenant@epoch.scope.tenant`, or no revision at all for a lifecycle
+  // stored before revisions, which reads as another history.
+  const held = /@(\d+)\.\d+\.\d+$/.exec(t.delivered);
+  return held === null || Number(held[1]) !== t.epoch;
+}
 
 /**
  * The PEER kill switch's reach into the deployment actually serving a scope (#1706).
@@ -12652,9 +12675,10 @@ export class CloudflareScopeHost implements ScopeHost {
    * first failure against a receipt and a deployment, or another error than the last.
    *
    * K-69 (#3540): with a `lifecycleRetryOwner`, that retry is the owner's. A failed delivery is
-   * handed over as it fails, and the heal sweep hands over, undelivered, the scopes it finds owed one.
-   * `retry` is the owner's own run: only a scope owed a retry, delivered even when the receipt says
-   * nothing changed (a failure is owed whatever the receipt), and never handed over again.
+   * handed over as it fails, and the heal sweep hands over, undelivered, the scopes it finds owed one,
+   * and the live scopes it finds owed their first delivery after a restore (`owedFirstDelivery`).
+   * `retry` is the owner's own run: only a scope owed one of the two, delivered even when the receipt
+   * says nothing changed (a failure is owed whatever the receipt), and never handed over again.
    */
   private async deliverLifecycles(
     actor: PlatformActorId,
@@ -12690,7 +12714,7 @@ export class CloudflareScopeHost implements ScopeHost {
     for (const first of targets) {
       const tenantId = first.tenant_id as TenantId;
       const scopeId = first.scope_id as ScopeId;
-      if (filter.retry && first.retry_at === null) continue;
+      if (filter.retry && first.retry_at === null && !owedFirstDelivery(first)) continue;
       // K-69 (#3540): the sweep's check. A scope owed a retry is its owner's, at once: the directory
       // only lists one whose back-off is over, or whose receipt or deployment moved since.
       if (filter.drift && owner && first.retry_at !== null) {
@@ -12703,6 +12727,12 @@ export class CloudflareScopeHost implements ScopeHost {
         // A status this code does not know (a newer directory): delivering a guess could lift a hold.
         report.failed += 1;
         console.error(`substrat: scope ${scopeId} has a lifecycle this code cannot read (#1713)`);
+        continue;
+      }
+      // K-69 (#3540): a live scope's first delivery after a restore is its owner's too. A hold, and a
+      // scope the heal asks for its tenant record, are still delivered here.
+      if (filter.drift && owner && !askTenant.has(scopeId) && lifecycleRefusal(lifecycle) === null && owedFirstDelivery(t)) {
+        handOver.push({ tenantId, scopeId, dueAt: Date.now() });
         continue;
       }
       // A live scope whose deployment already acknowledged exactly this has nothing to receive,
@@ -12845,26 +12875,29 @@ export class CloudflareScopeHost implements ScopeHost {
    * The heal sweep (#1713): deliver the lifecycle to every hosted scope whose deployment's
    * acknowledged state differs from the directory, and again to every scope held now — which is
    * what puts a hold back on a store a carry or a restore landed without it. Bounded per pass
-   * (`limit`), drifted scopes first. Run from the shared control plane's cron.
+   * (`limit`), drifted scopes first. Run from the shared control plane's cron. With a
+   * `lifecycleRetryOwner` (K-69, #3540), the retries and the first deliveries after a restore are
+   * handed to it, undelivered.
    */
   async healLifecycles(actor: PlatformActorId, opts?: { limit?: number }): Promise<LifecycleDeliveryReport> {
     return this.deliverLifecycles(actor, { drift: true, limit: opts?.limit ?? 200 });
   }
 
   /**
-   * K-69 (#3540): one retry of a scope's failed lifecycle delivery, for its `lifecycleRetryOwner`.
-   * Re-reads the directory and delivers only when the scope is still owed a retry (a later
-   * transition that landed owes none), with the delivery's own epoch handling and failure count.
+   * K-69 (#3540): one retry of a scope's failed lifecycle delivery, or its first delivery after a
+   * directory restore, for its `lifecycleRetryOwner`. Re-reads the directory and delivers only when
+   * the scope is still owed one of the two (a later transition that landed owes neither), with the
+   * delivery's own epoch handling and failure count; a first delivery that fails is a retry from then.
    * Answers when to look again (epoch ms), or null when nothing more is owed. Throws only when the
    * directory cannot be read, so the owner keeps the retry.
    */
   async retryLifecycle(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId): Promise<number | null> {
     const [owed] = await this.cp.lifecycleTargets({ tenantId, scopeId });
-    if (!owed || owed.retry_at === null) return null;
+    if (!owed || (owed.retry_at === null && !owedFirstDelivery(owed))) return null;
     const report = await this.deliverLifecycles(actor, { tenantId, scopeId, retry: true });
     if (report.failed === 0) return null;
     // A failure the directory did not count (a foreign epoch, a status this code cannot read) is
-    // not a retry: the sweep delivers that scope itself, as it did before.
+    // not a retry: the sweep finds that scope again itself, as it did before.
     const [after] = await this.cp.lifecycleTargets({ tenantId, scopeId });
     if (!after || after.retry_at === null) return null;
     return Math.max(Date.parse(after.retry_at), Date.now() + LIFECYCLE_RETRY_FIRST_LOOK_MS);
