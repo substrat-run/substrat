@@ -4,6 +4,7 @@ import type { DueScheduleGate, LoadProjection, LoadRoleRepair, PurgeSweepMode, R
 import { env as ambientEnv } from 'cloudflare:workers';
 import { isRewindRefusal, REWIND_REFUSED } from './rewind-refusal.js';
 import { isSystemDoorMoved, SYSTEM_DOOR_MOVED, SYSTEM_DOOR_REGATES, type SystemDoorMoved } from './system-door.js';
+import { EXECUTOR_ROUTE_NOT_DUE, type ExecutorRouteNotDue } from './executor-route.js';
 import {
   delegatedReadParams,
   operationSeriesCount,
@@ -1745,8 +1746,10 @@ interface ScopeStubRpc {
     requestedBy: string,
     /** #1525: the call this routing ran in, or null. LAST and defaulted, as above. */
     invocationId?: string | null,
-    /** #3365: null when the scope holds no room for another routed delivery — not an attempt. */
-  ): Promise<PlatformRequestId | null>;
+    /** #3365: null when the scope holds no room for another routed delivery — not an attempt.
+     *  #3676: `'not-due'` when the scope's journal no longer holds the delivery due — another
+     *  pass routed it first. Nothing written, and not an attempt either. */
+  ): Promise<PlatformRequestId | null | ExecutorRouteNotDue>;
   /** #3365: re-drive a `failed` connector intent; whether a row moved. */
   retryPlatformRequest(id: string): Promise<boolean>;
   /** #3365: re-drive a dead-lettered executor delivery; whether a row moved. */
@@ -4066,6 +4069,13 @@ export class CloudflareScopeHost implements ScopeHost {
               report.awaitingRoom = (report.awaitingRoom ?? 0) + 1;
               roomFull = true;
               continue drain;
+            }
+            if (routed === EXECUTOR_ROUTE_NOT_DUE) {
+              // #3676: another pass acting on the same due read routed it first. The scope decided
+              // that in the transaction that would have written, so nothing was: not an attempt,
+              // and not a full room — the pass goes on to the next delivery.
+              report.attempted -= 1;
+              continue;
             }
             report.routedToPlatform! += 1;
             outcomeOf(event, 'routed');

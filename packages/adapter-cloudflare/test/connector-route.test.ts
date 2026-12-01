@@ -306,4 +306,93 @@ describe('a full room for routed deliveries (#3365)', () => {
     );
     expect(await host.retryPlatformRequestLocal(t, s, other as never)).toBe(false);
   });
+  /**
+   * #3676: the route decision is the scope's, made in the transaction that writes. Two passes that
+   * both read a delivery due used to route it twice: two intents for one event, two attempts on its
+   * journal row. Driven at the DO verb, so "a second pass acting on a stale due read" is exact.
+   */
+  it('routes one delivery once however many passes act on its due read, and keeps fan-out and retries (#3676)', async () => {
+    const { s, planted, inScope } = await fullScope();
+    const host = hostFor();
+    const scope = await host.getScope(owner, t, s);
+    await scope.invoke('perm/authorized-emit', { permission: USE });
+    await scope.invoke('perm/authorized-emit', { permission: USE });
+    const [first, second] = await inScope((sql) =>
+      sql.exec(`SELECT id FROM _substrat_outbox WHERE type = 'perm.acted' ORDER BY id`).toArray().map((r) => String(r.id)),
+    );
+    const stub = env.SCOPE.get(env.SCOPE.idFromName(s)) as unknown as RouteVerb;
+    const route = (eventId: string, deliveryId = 'executor:signer') =>
+      stub.routeExecutorEventToPlatform(eventId, deliveryId, 'connector:signer', JSON.stringify({ eventId, deliveryId }), CONNECTOR_DISPATCH_REQUESTED_BY);
+    const journal = (eventId: string, deliveryId = 'executor:signer') =>
+      inScope((sql) => ({
+        intents: sql.exec(`SELECT id FROM _substrat_platform_requests WHERE payload = ?`, JSON.stringify({ eventId, deliveryId })).toArray().length,
+        attempts: sql.exec(`SELECT attempts FROM _substrat_deliveries WHERE event_id = ? AND consumer_module = ?`, eventId, deliveryId).toArray()[0]?.attempts ?? 0,
+      }));
+    await inScope((sql) => sql.exec(`UPDATE _substrat_platform_requests SET status = 'done' WHERE id IN (?, ?)`, planted[0]!, planted[1]!));
+
+    const routed = await route(first!);
+    expect(routed).toMatch(/^[0-9A-Z]{26}$/);
+    // A second pass on the same read: nothing written. Again with the room full (31 planted + 1),
+    // where it must still answer not-due — never null, which would stop the caller's pass.
+    expect(await route(first!)).toBe('not-due');
+    await inScope((sql) => sql.exec(`UPDATE _substrat_platform_requests SET status = 'pending' WHERE id = ?`, planted[1]!));
+    expect(await route(first!)).toBe('not-due');
+    expect(await journal(first!)).toEqual({ intents: 1, attempts: 1 });
+    // Its intent completed, or failed and re-driven: retries live on that one intent, never a new one.
+    await host.settlePlatformRequest(t, s, routed as never, { status: 'failed', lastError: 'gave up' });
+    expect(await host.retryPlatformRequestLocal(t, s, routed as never)).toBe(true);
+    expect(await route(first!)).toBe('not-due');
+    await host.settlePlatformRequest(t, s, routed as never, { status: 'done', result: null });
+    expect(await route(first!)).toBe('not-due');
+    expect(await journal(first!)).toEqual({ intents: 1, attempts: 1 });
+
+    // Another delivery of the same event is its own: fan-out across delivery ids stays.
+    expect(await route(first!, 'executor:archiver')).toMatch(/^[0-9A-Z]{26}$/);
+    expect(await journal(first!, 'executor:archiver')).toEqual({ intents: 1, attempts: 1 });
+
+    // A delivery backing off is not due until its time; then it routes, as its next attempt.
+    await inScope((sql) =>
+      sql.exec(
+        `INSERT INTO _substrat_deliveries (event_id, consumer_module, delivered_at, error, attempts, next_attempt_at)
+         VALUES (?, 'executor:signer', ?, 'transient', 1, ?)`,
+        second!,
+        new Date().toISOString(),
+        new Date(Date.now() + 60_000).toISOString(),
+      ),
+    );
+    await inScope((sql) => sql.exec(`UPDATE _substrat_platform_requests SET status = 'done' WHERE id = ?`, planted[2]!));
+    expect(await route(second!)).toBe('not-due');
+    await inScope((sql) => sql.exec(`UPDATE _substrat_deliveries SET next_attempt_at = ? WHERE event_id = ?`, new Date(Date.now() - 1).toISOString(), second!));
+    expect(await route(second!)).toMatch(/^[0-9A-Z]{26}$/);
+    expect(await journal(second!)).toEqual({ intents: 1, attempts: 2 });
+  });
+
+  it('two drains acting on one due read route each delivery once (#3676)', async () => {
+    const { s, inScope } = await fullScope();
+    const host = hostFor();
+    const scope = await host.getScope(owner, t, s);
+    for (let i = 0; i < 3; i++) await scope.invoke('perm/authorized-emit', { permission: USE });
+    // Room again, and three deliveries due that nothing has routed.
+    await inScope((sql) => sql.exec(`UPDATE _substrat_platform_requests SET status = 'done' WHERE status = 'pending'`));
+
+    const reports = await Promise.all([host.drainDue(t, s), host.drainDue(t, s)]);
+    expect(reports.reduce((n, r) => n + (r.routedToPlatform ?? 0), 0)).toBe(3);
+    expect(reports.reduce((n, r) => n + r.attempted, 0)).toBe(3);
+    const rows = await inScope((sql) => ({
+      intents: sql.exec(`SELECT id FROM _substrat_platform_requests WHERE status = 'pending'`).toArray().length,
+      attempts: sql.exec(`SELECT attempts FROM _substrat_deliveries WHERE consumer_module = 'executor:signer'`).toArray().map((r) => Number(r.attempts)),
+    }));
+    expect(rows).toEqual({ intents: 3, attempts: [1, 1, 1] });
+  });
 });
+
+/** The DO verb #3676 makes idempotent, reached over its stub as a coordinator reaches it. */
+type RouteVerb = {
+  routeExecutorEventToPlatform(
+    eventId: string,
+    deliveryId: string,
+    kind: string,
+    payload: string,
+    requestedBy: string,
+  ): Promise<string | null>;
+};
