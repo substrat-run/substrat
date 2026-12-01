@@ -3,12 +3,14 @@ import { PageHeader } from '@substrat-run/ui';
 import { issuerSettings, setIssuerSettings, type IssuerSettings } from '../api';
 import { useThemeForm } from './applications/client-forms';
 import { PageTemplatePanel } from './PageTemplate';
+import { EmailProviderPanel } from './EmailProvider';
 
 /**
  * `/branding` — how this issuer's hosted screens look, for every application that does not say
  * otherwise, and for the screens with no application behind them (an invitation, a password
  * reset). Written to the declared config key `ISSUER_THEME`, so there is one answer whether it
- * was set here, on the platform's Env tab or as a `wrangler` var.
+ * was set here, on the platform's Env tab or as a `wrangler` var. Below it, the email provider
+ * (`EmailProvider.tsx`): where this issuer's mail comes from, as Auth0 keeps it beside branding.
  */
 export function BrandingView() {
   const [settings, setSettings] = useState<IssuerSettings | null>(null);
@@ -26,6 +28,7 @@ export function BrandingView() {
       {err && <p className="error">{err}</p>}
       {settings ? <BrandingForm settings={settings} /> : !err && <p className="muted">Loading…</p>}
       <PageTemplatePanel />
+      <EmailProviderPanel />
     </>
   );
 }
