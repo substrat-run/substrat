@@ -1035,10 +1035,13 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   CONNECTOR_ANALYTICS_DATASET?: string;
   /**
-   * #3628: the Analytics Engine dataset the delivery broker writes its points into (#3474), which a
-   * trace read takes each delivery from. Per environment and never defaulted, for
-   * ROUTER_ANALYTICS_DATASET's reason. Unset (everywhere today: no upload binds the broker's
-   * dataset yet) ⇒ a trace says its broker source is not configured.
+   * #3628: the Analytics Engine dataset the delivery broker writes its points into (#3474). One name
+   * for both halves: the uploader binds it on every pushed script as `SUBSTRAT_BROKER_TELEMETRY`,
+   * and a trace read takes each delivery from it. Per environment and never defaulted, for
+   * ROUTER_ANALYTICS_DATASET's reason. Unset (everywhere today) ⇒ no script is given the binding,
+   * the broker writes no points, and a trace says its broker source is not configured. Set, a
+   * script gets the binding at its next upload or serve, and Analytics Engine creates the dataset
+   * at the first point written.
    */
   BROKER_ANALYTICS_DATASET?: string;
   /**
@@ -1265,8 +1268,18 @@ function deployVerticalFor(env: Env): DeployVerticalFn | undefined {
     // pays for it, and no credential exists on the script to be read or rotated.
     bindAi: true,
     scopeWorkDataset: env.SCOPE_WORK_DATASET?.trim() || undefined,
+    // #3628: the same name the trace read takes broker points from (`observabilityReaderOf`).
+    brokerTelemetryDataset: brokerDatasetOf(env),
     ...(env.VERTICAL_PURGE_DUE?.trim() === PURGE_DUE_BY_EVENT ? { purgeDue: PURGE_DUE_BY_EVENT } : {}),
   });
+}
+
+/**
+ * #3628: the broker's dataset, as both the uploader binds it and the trace read reads it. Blank is
+ * unset, so a stray space can neither bind a dataset nobody reads nor read one nobody writes.
+ */
+function brokerDatasetOf(env: Env): string | undefined {
+  return env.BROKER_ANALYTICS_DATASET?.trim() || undefined;
 }
 
 /**
@@ -1502,7 +1515,7 @@ function observabilityFor(env: Env) {
     // #1691: the same never-defaulted rule for the connector-call dataset.
     connectorCallsDataset: env.CONNECTOR_ANALYTICS_DATASET,
     // #3628: the broker's points, for a trace's deliveries. Same never-defaulted rule.
-    ...(env.BROKER_ANALYTICS_DATASET ? { brokerTelemetryDataset: env.BROKER_ANALYTICS_DATASET } : {}),
+    ...(brokerDatasetOf(env) ? { brokerTelemetryDataset: brokerDatasetOf(env) } : {}),
   });
 }
 

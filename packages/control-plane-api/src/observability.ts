@@ -798,10 +798,11 @@ export interface ObservabilityReader {
   }): Promise<{ events: unknown[]; incomplete: boolean }>;
 
   /**
-   * #3628: the delivery broker's points (#3474) for one trace, in one tenant, oldest first.
-   * Present only where the control plane is told the broker's Analytics Engine dataset.
+   * #3628: the delivery broker's points (#3474) for one trace, in one tenant, oldest first, from
+   * the tenant's own `apps` only (slugs). Present only where the control plane is told the broker's
+   * Analytics Engine dataset.
    */
-  brokerTrace?(input: { tenantId: string; traceId: string; since: string; until: string }): Promise<BrokerTracePoint[]>;
+  brokerTrace?(input: { tenantId: string; traceId: string; apps: readonly string[]; since: string; until: string }): Promise<BrokerTracePoint[]>;
 
   /**
    * The tenant's `ctx.log` lines grouped by the template they were written from (#1747).

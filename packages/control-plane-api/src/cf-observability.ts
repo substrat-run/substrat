@@ -1356,7 +1356,7 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
 
     // #3628: the broker's points for one trace — present only when the dataset is named.
     ...(opts.brokerTelemetryDataset
-      ? { brokerTrace: (input: { tenantId: string; traceId: string; since: string; until: string }) => queryBrokerTrace(opts.brokerTelemetryDataset!, input) }
+      ? { brokerTrace: (input: { tenantId: string; traceId: string; apps: readonly string[]; since: string; until: string }) => queryBrokerTrace(opts.brokerTelemetryDataset!, input) }
       : {}),
 
     async fieldCoverage(input) {
@@ -1744,16 +1744,23 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
    * #3628: one trace's broker points (`BROKER_DATA_POINT_LAYOUT` in the kernel), oldest first.
    * The tenant is the dataset's index and the trace its blob 7, both ANDed on; a state report
    * (`blob2 = 'state'`) is no message's step and carries no trace, so it never matches.
+   *
+   * And the app, blob 1, is one of the tenant's own: the dataset is bound on every pushed script,
+   * whose own code can reach the binding (#862), so a point naming a tenant is that script's word.
+   * Holding it to the tenant's apps is the line §4.5 draws for log lines (#1877); a point naming an
+   * installed app from another script is still possible, and needs the trace id to land anywhere.
    */
   async function queryBrokerTrace(
     dataset: string,
-    input: { tenantId: string; traceId: string; since: string; until: string },
+    input: { tenantId: string; traceId: string; apps: readonly string[]; since: string; until: string },
   ): Promise<BrokerTracePoint[]> {
+    if (input.apps.length === 0) return [];
     const sql = `
       SELECT timestamp, blob1 AS app, blob2 AS step, blob3 AS outcome, blob4 AS scope_id, blob5 AS receiver,
         blob6 AS channel, blob8 AS message_id, double1 AS messages, double3 AS duration_ms, double5 AS attempts
       FROM ${aeDataset(dataset)}
       WHERE index1 = ${aeLiteral(input.tenantId)} AND blob7 = ${aeLiteral(input.traceId)}
+        AND blob1 IN (${input.apps.map(aeLiteral).join(', ')})
         AND timestamp >= toDateTime(${Math.floor(Date.parse(input.since) / 1000)})
         AND timestamp < toDateTime(${Math.ceil(Date.parse(input.until) / 1000)})
       ORDER BY timestamp ASC

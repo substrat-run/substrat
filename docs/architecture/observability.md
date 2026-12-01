@@ -792,9 +792,24 @@ order, with each hop's app, scope, outcome and duration and no payload, from thr
   read whole), envelope only. Read only when asked (`events=lake`), which the dashboard asks for a
   member holding `dashboard:read-event-lake`, never for a builder's credential; recorded in the
   access log (K-24) before it answers.
-- **The broker's points** (#3474): from the Analytics Engine dataset named by
-  `BROKER_ANALYTICS_DATASET`, index and trace ANDed on. Unnamed today, as no upload binds the
-  dataset yet.
+- **The broker's points** (#3474): from the Analytics Engine dataset named by the control plane's
+  `BROKER_ANALYTICS_DATASET`, with the tenant (the index), the trace (blob 7) and the tenant's own
+  apps (blob 1) ANDed on. The same setting is what the uploader binds on every pushed script as
+  `SUBSTRAT_BROKER_TELEMETRY`, so the dataset written and the dataset read cannot differ. The app
+  is held to the tenant's because a script's own code can reach the binding (#862): a point names
+  its tenant on that script's word, which is the line §4.5 draws for log lines. A point naming
+  one of the tenant's apps from another script still lands, and only with the trace id.
+
+  Unset in every environment today, so the broker writes no points and the source reads
+  `not-configured`. **To turn it on in an environment** (a human step, the environment's owner's):
+  add `"BROKER_ANALYTICS_DATASET"` to `apps/control-plane/wrangler.jsonc`'s vars,
+  `substrat_broker` at the top level for production and `substrat_broker_test` under `env.test`,
+  beside the router's `substrat_router` / `substrat_router_test`, so test points stay out of
+  production's; then deploy the control plane. Nothing is created by hand: Analytics Engine makes
+  the dataset at the first point written. A script gets the binding at its next upload or serve,
+  so traces from before an app's next push have no broker points, and the source says `read` with
+  none. Turning it off is removing the var: the reader stops at once, and scripts keep writing
+  until their next upload.
 
 The window is the request's time, from five minutes before to an hour after (a broker's retries).
 A tenant's credential reads its own tenant (`?tenantId=`, pinned); staff name any. **A gap is said,
