@@ -13,7 +13,11 @@
         "commerce.order-placed.v1": {
           "name": "commerce.order-placed",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "x-substrat-payload": {
+            "declared": false,
+            "reason": "no registered module sends it"
+          }
         }
       }
     },
@@ -23,7 +27,11 @@
         "email.dead-lettered.v1": {
           "name": "email.dead-lettered",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "x-substrat-payload": {
+            "declared": false,
+            "reason": "no registered module sends it"
+          }
         }
       }
     },
@@ -33,7 +41,11 @@
         "email.refused.v1": {
           "name": "email.refused",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "x-substrat-payload": {
+            "declared": false,
+            "reason": "no registered module sends it"
+          }
         }
       }
     },
@@ -43,7 +55,11 @@
         "email.sent.v1": {
           "name": "email.sent",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "x-substrat-payload": {
+            "declared": false,
+            "reason": "no registered module sends it"
+          }
         }
       }
     },
@@ -53,7 +69,11 @@
         "invoicing.underlag-exported.v2": {
           "name": "invoicing.underlag-exported",
           "contentType": "application/json",
-          "x-substrat-schema-version": 2
+          "x-substrat-schema-version": 2,
+          "x-substrat-payload": {
+            "declared": false,
+            "reason": "sent by @substrat-run/engine-invoicing, and no operation declaration states its payload"
+          }
         }
       }
     },
@@ -63,7 +83,11 @@
         "invoicing.underlag-updated.v1": {
           "name": "invoicing.underlag-updated",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "x-substrat-payload": {
+            "declared": false,
+            "reason": "sent by @substrat-run/engine-invoicing, and no operation declaration states its payload"
+          }
         }
       }
     },
@@ -73,7 +97,11 @@
         "notifications.delivery-recorded.v1": {
           "name": "notifications.delivery-recorded",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "x-substrat-payload": {
+            "declared": false,
+            "reason": "sent by @substrat-run/engine-notifications, and no operation declaration states its payload"
+          }
         }
       }
     },
@@ -83,7 +111,11 @@
         "notifications.delivery-settled.v1": {
           "name": "notifications.delivery-settled",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "x-substrat-payload": {
+            "declared": false,
+            "reason": "sent by @substrat-run/engine-notifications, and no operation declaration states its payload"
+          }
         }
       }
     },
@@ -93,7 +125,11 @@
         "notifications.digest-failed.v1": {
           "name": "notifications.digest-failed",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "x-substrat-payload": {
+            "declared": false,
+            "reason": "sent by @substrat-run/engine-notifications, and no operation declaration states its payload"
+          }
         }
       }
     },
@@ -103,7 +139,11 @@
         "notifications.digest-quarantined.v1": {
           "name": "notifications.digest-quarantined",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "x-substrat-payload": {
+            "declared": false,
+            "reason": "sent by @substrat-run/engine-notifications, and no operation declaration states its payload"
+          }
         }
       }
     },
@@ -113,7 +153,11 @@
         "notifications.digest-released.v1": {
           "name": "notifications.digest-released",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "x-substrat-payload": {
+            "declared": false,
+            "reason": "sent by @substrat-run/engine-notifications, and no operation declaration states its payload"
+          }
         }
       }
     },
@@ -123,7 +167,11 @@
         "notifications.digest-sent.v1": {
           "name": "notifications.digest-sent",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "x-substrat-payload": {
+            "declared": false,
+            "reason": "sent by @substrat-run/engine-notifications, and no operation declaration states its payload"
+          }
         }
       }
     },
@@ -133,7 +181,11 @@
         "notifications.digest-withdrawn.v1": {
           "name": "notifications.digest-withdrawn",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "x-substrat-payload": {
+            "declared": false,
+            "reason": "sent by @substrat-run/engine-notifications, and no operation declaration states its payload"
+          }
         }
       }
     },
@@ -143,7 +195,11 @@
         "notifications.preference-set.v1": {
           "name": "notifications.preference-set",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "x-substrat-payload": {
+            "declared": false,
+            "reason": "sent by @substrat-run/engine-notifications, and no operation declaration states its payload"
+          }
         }
       }
     },
@@ -153,7 +209,11 @@
         "notifications.recipient-updated.v1": {
           "name": "notifications.recipient-updated",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "x-substrat-payload": {
+            "declared": false,
+            "reason": "sent by @substrat-run/engine-notifications, and no operation declaration states its payload"
+          }
         }
       }
     },
@@ -163,7 +223,11 @@
         "notifications.topic-recorded.v1": {
           "name": "notifications.topic-recorded",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "x-substrat-payload": {
+            "declared": false,
+            "reason": "sent by @substrat-run/engine-notifications, and no operation declaration states its payload"
+          }
         }
       }
     },
@@ -173,7 +237,11 @@
         "protocol.content-bound.v1": {
           "name": "protocol.content-bound",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "x-substrat-payload": {
+            "declared": false,
+            "reason": "sent by @substrat-run/engine-protocol, and no operation declaration states its payload"
+          }
         }
       }
     },
@@ -183,7 +251,11 @@
         "protocol.countersigned.v1": {
           "name": "protocol.countersigned",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "x-substrat-payload": {
+            "declared": false,
+            "reason": "sent by @substrat-run/engine-protocol, and no operation declaration states its payload"
+          }
         }
       }
     },
@@ -193,7 +265,11 @@
         "protocol.instantiated.v1": {
           "name": "protocol.instantiated",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "x-substrat-payload": {
+            "declared": false,
+            "reason": "sent by @substrat-run/engine-protocol, and no operation declaration states its payload"
+          }
         }
       }
     },
@@ -203,7 +279,11 @@
         "protocol.response-recorded.v1": {
           "name": "protocol.response-recorded",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "x-substrat-payload": {
+            "declared": false,
+            "reason": "sent by @substrat-run/engine-protocol, and no operation declaration states its payload"
+          }
         }
       }
     },
@@ -213,7 +293,11 @@
         "protocol.signature-declined.v1": {
           "name": "protocol.signature-declined",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "x-substrat-payload": {
+            "declared": false,
+            "reason": "sent by @substrat-run/engine-protocol, and no operation declaration states its payload"
+          }
         }
       }
     },
@@ -223,7 +307,11 @@
         "protocol.signatures-cancelled.v1": {
           "name": "protocol.signatures-cancelled",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "x-substrat-payload": {
+            "declared": false,
+            "reason": "sent by @substrat-run/engine-protocol, and no operation declaration states its payload"
+          }
         }
       }
     },
@@ -233,7 +321,11 @@
         "protocol.signatures-requested.v1": {
           "name": "protocol.signatures-requested",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "x-substrat-payload": {
+            "declared": false,
+            "reason": "sent by @substrat-run/engine-protocol, and no operation declaration states its payload"
+          }
         }
       }
     },
@@ -243,7 +335,11 @@
         "protocol.signed.v1": {
           "name": "protocol.signed",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "x-substrat-payload": {
+            "declared": false,
+            "reason": "sent by @substrat-run/engine-protocol, and no operation declaration states its payload"
+          }
         }
       }
     },
@@ -253,7 +349,11 @@
         "protocol.voided.v1": {
           "name": "protocol.voided",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "x-substrat-payload": {
+            "declared": false,
+            "reason": "sent by @substrat-run/engine-protocol, and no operation declaration states its payload"
+          }
         }
       }
     },
@@ -263,7 +363,11 @@
         "timesheet.period-closed.v1": {
           "name": "timesheet.period-closed",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "x-substrat-payload": {
+            "declared": false,
+            "reason": "no registered module sends it"
+          }
         }
       }
     },
@@ -273,7 +377,11 @@
         "workorder.assigned.v1": {
           "name": "workorder.assigned",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "x-substrat-payload": {
+            "declared": false,
+            "reason": "sent by @substrat-run/engine-workorder, and no operation declaration states its payload"
+          }
         }
       }
     },
@@ -283,7 +391,11 @@
         "workorder.closed.v1": {
           "name": "workorder.closed",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "x-substrat-payload": {
+            "declared": false,
+            "reason": "sent by @substrat-run/engine-workorder, and no operation declaration states its payload"
+          }
         }
       }
     },
@@ -293,7 +405,11 @@
         "workorder.completed.v1": {
           "name": "workorder.completed",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "x-substrat-payload": {
+            "declared": false,
+            "reason": "sent by @substrat-run/engine-workorder, and no operation declaration states its payload"
+          }
         }
       }
     },
@@ -303,7 +419,11 @@
         "workorder.created.v1": {
           "name": "workorder.created",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "x-substrat-payload": {
+            "declared": false,
+            "reason": "sent by @substrat-run/engine-workorder, and no operation declaration states its payload"
+          }
         }
       }
     },
@@ -313,7 +433,11 @@
         "workorder.material-reported.v1": {
           "name": "workorder.material-reported",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "x-substrat-payload": {
+            "declared": false,
+            "reason": "sent by @substrat-run/engine-workorder, and no operation declaration states its payload"
+          }
         }
       }
     },
@@ -323,7 +447,11 @@
         "workorder.started.v1": {
           "name": "workorder.started",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "x-substrat-payload": {
+            "declared": false,
+            "reason": "sent by @substrat-run/engine-workorder, and no operation declaration states its payload"
+          }
         }
       }
     },
@@ -333,7 +461,11 @@
         "workorder.time-reported.v1": {
           "name": "workorder.time-reported",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "x-substrat-payload": {
+            "declared": false,
+            "reason": "sent by @substrat-run/engine-workorder, and no operation declaration states its payload"
+          }
         }
       }
     }

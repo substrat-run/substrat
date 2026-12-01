@@ -13,7 +13,31 @@
         "tock.mapping-saved.v1": {
           "name": "tock.mapping-saved",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "payload": {
+            "type": "object",
+            "properties": {
+              "source_key": {
+                "type": "string"
+              },
+              "variant_key": {
+                "type": "string"
+              },
+              "output_key": {
+                "type": "string"
+              },
+              "version": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "source_key",
+              "variant_key",
+              "output_key",
+              "version"
+            ],
+            "additionalProperties": false
+          }
         }
       }
     },
@@ -23,7 +47,27 @@
         "tock.output-schema-saved.v1": {
           "name": "tock.output-schema-saved",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "payload": {
+            "type": "object",
+            "properties": {
+              "source_key": {
+                "type": "string"
+              },
+              "key": {
+                "type": "string"
+              },
+              "version": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "source_key",
+              "key",
+              "version"
+            ],
+            "additionalProperties": false
+          }
         }
       }
     },
@@ -33,7 +77,90 @@
         "tock.run-counted.v1": {
           "name": "tock.run-counted",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "payload": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "source_key": {
+                "type": "string"
+              },
+              "schema_version": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "period_from": {
+                "type": "string"
+              },
+              "period_to": {
+                "type": "string"
+              },
+              "row_count": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "rejected_count": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "counted_at": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "status": {
+                "type": "string",
+                "enum": [
+                  "received",
+                  "profiled",
+                  "mapped",
+                  "counted",
+                  "failed"
+                ]
+              },
+              "complete": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "id",
+              "source_key",
+              "schema_version",
+              "period_from",
+              "period_to",
+              "row_count",
+              "rejected_count",
+              "counted_at",
+              "status",
+              "complete"
+            ],
+            "additionalProperties": false
+          }
         }
       }
     },
@@ -43,7 +170,34 @@
         "tock.run-mapped.v1": {
           "name": "tock.run-mapped",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "payload": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "source_key": {
+                "type": "string"
+              },
+              "schema_version": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "source_key",
+              "schema_version"
+            ],
+            "additionalProperties": false
+          }
         }
       }
     },
@@ -53,7 +207,49 @@
         "tock.run-profiled.v1": {
           "name": "tock.run-profiled",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "payload": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "source_key": {
+                "type": "string"
+              },
+              "row_count": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "status": {
+                "type": "string",
+                "enum": [
+                  "received",
+                  "profiled",
+                  "mapped",
+                  "counted",
+                  "failed"
+                ]
+              },
+              "complete": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "id",
+              "source_key",
+              "row_count",
+              "status",
+              "complete"
+            ],
+            "additionalProperties": false
+          }
         }
       }
     },
@@ -63,7 +259,80 @@
         "tock.run-received.v1": {
           "name": "tock.run-received",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "payload": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "source_key": {
+                "type": "string"
+              },
+              "filename": {
+                "type": "string"
+              },
+              "byte_size": {
+                "type": "number"
+              },
+              "content_hash": {
+                "type": "string"
+              },
+              "period_from": {
+                "type": "string"
+              },
+              "period_to": {
+                "type": "string"
+              },
+              "format": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "enum": [
+                      "csv",
+                      "jsonl"
+                    ]
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "time_field": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "subject_field": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "source_key",
+              "filename",
+              "byte_size",
+              "content_hash",
+              "period_from",
+              "period_to",
+              "format",
+              "time_field",
+              "subject_field"
+            ],
+            "additionalProperties": false
+          }
         }
       }
     },
@@ -73,7 +342,27 @@
         "tock.schema-saved.v1": {
           "name": "tock.schema-saved",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "payload": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "source_key": {
+                "type": "string"
+              },
+              "version": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "id",
+              "source_key",
+              "version"
+            ],
+            "additionalProperties": false
+          }
         }
       }
     },
@@ -83,7 +372,27 @@
         "tock.source-declared.v1": {
           "name": "tock.source-declared",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "payload": {
+            "type": "object",
+            "properties": {
+              "key": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "expected_cadence": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "key",
+              "title",
+              "expected_cadence"
+            ],
+            "additionalProperties": false
+          }
         }
       }
     },
@@ -93,7 +402,19 @@
         "tock.variants-declared.v1": {
           "name": "tock.variants-declared",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "payload": {
+            "type": "object",
+            "properties": {
+              "sourceKey": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "sourceKey"
+            ],
+            "additionalProperties": false
+          }
         }
       }
     }

@@ -13,7 +13,19 @@
         "todo.invite-cancelled.v1": {
           "name": "todo.invite-cancelled",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "payload": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "additionalProperties": false
+          }
         }
       }
     },
@@ -23,7 +35,19 @@
         "todo.invite-sent.v1": {
           "name": "todo.invite-sent",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "payload": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "additionalProperties": false
+          }
         }
       }
     },
@@ -33,7 +57,31 @@
         "todo.item-added.v1": {
           "name": "todo.item-added",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "payload": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "list_id": {
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              },
+              "added_by": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "list_id",
+              "text",
+              "added_by"
+            ],
+            "additionalProperties": false
+          }
         }
       }
     },
@@ -43,7 +91,19 @@
         "todo.item-deleted.v1": {
           "name": "todo.item-deleted",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "payload": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "additionalProperties": false
+          }
         }
       }
     },
@@ -53,7 +113,27 @@
         "todo.item-done-changed.v1": {
           "name": "todo.item-done-changed",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "payload": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "list_id": {
+                "type": "string"
+              },
+              "done": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "id",
+              "list_id",
+              "done"
+            ],
+            "additionalProperties": false
+          }
         }
       }
     },
@@ -63,7 +143,27 @@
         "todo.list-created.v1": {
           "name": "todo.list-created",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "payload": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "owner_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "name",
+              "owner_id"
+            ],
+            "additionalProperties": false
+          }
         }
       }
     },
@@ -73,7 +173,19 @@
         "todo.list-deleted.v1": {
           "name": "todo.list-deleted",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "payload": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "additionalProperties": false
+          }
         }
       }
     },
@@ -83,7 +195,23 @@
         "todo.list-renamed.v1": {
           "name": "todo.list-renamed",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "payload": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "name"
+            ],
+            "additionalProperties": false
+          }
         }
       }
     },
@@ -93,7 +221,27 @@
         "todo.list-shared.v1": {
           "name": "todo.list-shared",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "payload": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "list_id": {
+                "type": "string"
+              },
+              "principal": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "list_id",
+              "principal"
+            ],
+            "additionalProperties": false
+          }
         }
       }
     },
@@ -103,7 +251,19 @@
         "todo.owner-joined.v1": {
           "name": "todo.owner-joined",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "payload": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "additionalProperties": false
+          }
         }
       }
     },
@@ -113,7 +273,19 @@
         "todo.plugin-access-granted.v1": {
           "name": "todo.plugin-access-granted",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "payload": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "additionalProperties": false
+          }
         }
       }
     },
@@ -123,7 +295,19 @@
         "todo.plugin-access-revoked.v1": {
           "name": "todo.plugin-access-revoked",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "payload": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "additionalProperties": false
+          }
         }
       }
     },
@@ -133,7 +317,19 @@
         "todo.share-revoked.v1": {
           "name": "todo.share-revoked",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "payload": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "additionalProperties": false
+          }
         }
       }
     }

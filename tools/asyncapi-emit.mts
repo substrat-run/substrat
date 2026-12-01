@@ -9,6 +9,11 @@
  * `modules` are what the host registers, engines included, so an engine's events are in the contract
  * of every vertical that composes it. The document itself is `deliveryContractOf` in the kernel.
  *
+ * Each message's payload (#3651) comes from the registered modules' operation declarations, read back
+ * off their bound `operations` and converted by `eventPayloadSchemasOf` — the conversion `model.json`'s
+ * exported payloads go through — so the two artifacts cannot disagree. A message no declaration states
+ * says so in the document.
+ *
  * Deterministic by construction: the document is a pure function of the manifests. Its version is the
  * vertical's own manifest version, never the package's, so a release does not move it.
  *
@@ -19,7 +24,7 @@ import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from '
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { repoRoot } from './repo-path.mjs';
-import { deliveryContractOf, type ContractManifest } from '../packages/kernel/src/delivery-contract.ts';
+import { declaredPayloadsOf, deliveryContractOf, type ContractManifest } from '../packages/kernel/src/delivery-contract.ts';
 
 const root = repoRoot(import.meta.url);
 const check = process.argv.slice(2).includes('--check');
@@ -63,7 +68,7 @@ if (verticals.length === 0) cannot('no package under demos/ or apps/ declares su
 const drifted: string[] = [];
 for (const v of verticals) {
   const mod = (await import(pathToFileURL(join(v.dir, v.entry)).href)) as {
-    permissions?: { modules?: readonly { manifest: ContractManifest }[] };
+    permissions?: { modules?: readonly { manifest: ContractManifest; operations?: unknown }[] };
   };
   const registered = mod.permissions?.modules;
   if (!Array.isArray(registered)) {
@@ -79,7 +84,8 @@ for (const v of verticals) {
         `  Remedy: the vertical's own manifest id is its package name, as demos/todo's is.`,
     );
   }
-  const text = `${JSON.stringify(deliveryContractOf({ title: v.name, version: own.version, modules }), null, 2)}\n`;
+  const payloads = declaredPayloadsOf(registered);
+  const text = `${JSON.stringify(deliveryContractOf({ title: v.name, version: own.version, modules, payloads }), null, 2)}\n`;
   const file = join(v.dir, 'asyncapi.json');
   const current = existsSync(file) ? readFileSync(file, 'utf8') : null;
   if (current === text) continue;
@@ -93,7 +99,7 @@ for (const v of verticals) {
 if (drifted.length) {
   console.error(
     `asyncapi-emit: out of date — ${drifted.join(', ')}.\n` +
-      '  A declared event or its delivery policy changed. Run `pnpm lint:asyncapi` and commit the result,\n' +
+      '  A declared event, its payload or its delivery policy changed. Run `pnpm lint:asyncapi` and commit the result,\n' +
       '  so the change appears in the PR diff.\n',
   );
   process.exit(1);
