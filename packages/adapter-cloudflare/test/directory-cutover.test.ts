@@ -229,7 +229,7 @@ describe('directory cut-over, memberships and grants (K-68 step 3e)', () => {
   it('a verified tenant writes its memberships, grants and removals first to its own object, reads them there, and flipping it off returns it to the directory with no difference', async () => {
     const { directory, world } = await verified(withOwner);
     const t = world.t;
-    expect(await flip(directory, t, 'on')).toMatchObject({ state: 'on', tables: ['_substrat_roles', '_substrat_tenant_tuples', '_substrat_membership_fences'] });
+    expect(await flip(directory, t, 'on')).toMatchObject({ state: 'on', tables: ['_substrat_roles', '_substrat_tenant_tuples', '_substrat_membership_fences', 'orgs'] });
 
     // A grant, a membership with its org, and a removal: each decided and written in the object first.
     const grant = entry(t, 'grant');
@@ -391,5 +391,83 @@ describe('directory cut-over, memberships and grants (K-68 step 3e)', () => {
       { permission: 'tickets:read', revoked_at: revokedAt },
       { permission: 'tickets:write', revoked_at: revokedAt },
     ]);
+  });
+});
+
+// -- the third family: organizations ----------------------------------------------------------------
+
+const orgsIn = (stub: DurableObjectStub, tenantId: string) =>
+  runInDurableObject(stub, (_i, state) =>
+    state.storage.sql.exec(`SELECT org_id, slug, name FROM orgs WHERE tenant_id = ? ORDER BY slug`, tenantId).toArray(),
+  );
+
+describe('directory cut-over, organizations (K-68 step 3e)', () => {
+  it('a verified tenant creates its orgs first in its own object, judges them there, reads them there, and flipping it off returns it to the directory with no difference', async () => {
+    const { directory, world } = await verified(withOwner);
+    const t = world.t;
+    await flip(directory, t, 'on');
+    const org = ulid();
+    const created = entry(t, 'createOrg');
+    expect(await directory.insertOrg(org, t, 'support', 'Support', NOW, created as never)).toBe(true);
+    expect(await directory.insertOrg(org, t, 'support', 'Support', NOW, entry(t, 'createOrg') as never)).toBe(false);
+    await expect(() => directory.insertOrg(ulid(), t, 'support', 'Other', NOW, entry(t, 'createOrg') as never)).rejects.toThrow(/already taken/);
+    expect(await orgsIn(directory, t)).toEqual(await orgsIn(tenantObject(t), t));
+    expect(await adminIds(directory, [created.id])).toEqual([created.id]);
+
+    // The object judges an org by its own rows: one planted away in the directory's copy is still there.
+    await asFallback(directory, (sql) => sql.exec(`DELETE FROM orgs WHERE org_id = ?`, org));
+    expect((await directory.readOrg(t, org))?.name).toBe('Support');
+    expect((await directory.listOrgs(t)).map((o) => o.org_id)).toContain(org);
+    await directory.writeOrgTenantTuple(t, org, 'principal:p-owner', 'member', `org:${org}`, null, entry(t, 'addMember') as never);
+    expect(
+      await directory.applyMembership(
+        { op: 'add', tenantId: t, principal: 'p-b', roleKey: 'viewer', boundedBy: 'p-owner', orgId: org, unlessRemovedSince: '2000-01-01T00:00:00.000Z' } as never,
+        entry(t, 'addMember') as never, entry(t, 'joinOrg') as never,
+      ),
+    ).toEqual({ applied: true });
+    // And refuses one it does not hold, with the directory's code.
+    const unknown = ulid();
+    await expect(() => directory.writeOrgTenantTuple(t, unknown, 'principal:p-b', 'member', `org:${unknown}`, null, entry(t, 'addMember') as never)).rejects.toThrow(/unknown org/);
+    // The dual-write's copy of the drift is dropped; put it back as the fallback had it, then compare and flip off.
+    await directory.settleDirectoryMirror();
+    expect((await orgsIn(tenantObject(t), t)).map((o) => o['org_id'])).toContain(org);
+    await asFallback(directory, (sql) => insertOf(sql, 'orgs', { org_id: org, tenant_id: t, slug: 'support', name: 'Support', created_at: NOW }));
+    await directory.settleDirectoryMirror();
+    await compareAgain(directory);
+    expect(await verdictOf(directory, t)).toMatchObject({ verified: true, differs: 0, missing: 0, extra: 0 });
+    const fromObject = await directory.listOrgs(t);
+    await flip(directory, t, 'off');
+    expect(await directory.listOrgs(t)).toEqual(fromObject);
+  });
+
+  it('a tenant flipped before orgs moved creates them in the directory, and its object-first tuples ask the directory whether one exists', async () => {
+    const { directory, world } = await verified(withOwner);
+    const t = world.t;
+    await flip(directory, t, 'on');
+    await runInDurableObject(directory, (_i, state) =>
+      state.storage.sql.exec(`UPDATE directory_mirror_cutover SET tables = '|_substrat_roles|_substrat_tenant_tuples|_substrat_membership_fences|' WHERE tenant_id = ?`, t),
+    );
+    const org = ulid();
+    expect(await directory.insertOrg(org, t, 'billing', 'Billing', NOW, entry(t, 'createOrg') as never)).toBe(true);
+    // The org is the directory's write: the object owes nothing for it.
+    expect(await tenantObject(t).owedAfter(`tenant:${t}`, 'global', 0)).toEqual([]);
+    // One the dual-write has not delivered (its change held back): only the directory can say it exists,
+    // and a membership of it is admitted because the directory answered.
+    const held = ulid();
+    await runInDurableObject(directory, (_i, state) => {
+      insertOf(state.storage.sql, 'orgs', { org_id: held, tenant_id: t, slug: 'held', name: 'Held', created_at: NOW });
+      state.storage.sql.exec(`DELETE FROM directory_mirror_outbox WHERE tbl = 'orgs'`);
+    });
+    await directory.settleDirectoryMirror();
+    expect((await orgsIn(tenantObject(t), t)).map((o) => o['org_id'])).not.toContain(held);
+    await directory.writeOrgTenantTuple(t, held, 'principal:p-owner', 'member', `org:${held}`, null, entry(t, 'addMember') as never);
+    expect(
+      await directory.applyMembership(
+        { op: 'add', tenantId: t, principal: 'p-b', roleKey: 'viewer', boundedBy: 'p-owner', orgId: held, unlessRemovedSince: '2000-01-01T00:00:00.000Z' } as never,
+        entry(t, 'addMember') as never, entry(t, 'joinOrg') as never,
+      ),
+    ).toEqual({ applied: true });
+    await directory.settleDirectoryMirror();
+    expect((await orgsIn(tenantObject(t), t)).map((o) => o['org_id'])).toContain(org);
   });
 });

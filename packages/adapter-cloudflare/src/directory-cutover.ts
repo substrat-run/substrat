@@ -11,7 +11,10 @@
  *   (`_substrat_membership_fences`): every unit that writes them (`writeTenantTuple`, `assignTenantRole`,
  *   `writeOrgTenantTuple`, `writeTenantSystemGrant`, `applyMembership`, `revokeAndFence`, a tenant-level
  *   `grantConnectionInDirectory`) runs in the object first (`directory-tenant-tuples.ts`), and every
- *   read of them (`tenantTuples`, `dumpTenantTuples`, `listMembers`, `tenantHeldOf`) is answered there.
+ *   read of them (`tenantTuples`, `dumpTenantTuples`, `listMembers`, `tenantHeldOf`) is answered there;
+ * - organizations (`orgs`, `directory-tenant-orgs.ts`): `createOrg` and `insertOrg` write them first in
+ *   the object, `readOrg` and `listOrgs` read them there, and a unit naming an org (`writeOrgTenantTuple`,
+ *   `applyMembership`) asks the object's own rows whether it exists.
  * Everything else the tenant owns is still read and decided in the directory and copied to the object
  * by 3b's dual-write. A family moves by adding its tables here, its reads and writes to the object, and
  * its dispatch in `ControlPlaneDO`; the triggers and the drop below then hold it without more code.
@@ -22,7 +25,8 @@
  * a revocation still in the dual-write's outbox for it would otherwise be dropped as `first`.
  *
  * **What only the directory holds** is decided there and handed to the object's unit: whether an org
- * exists (orgs are never removed from a live tenant, so the answer cannot go stale); the system switches
+ * exists, for a tenant whose flip moved no orgs (orgs are never removed from a live tenant, so the
+ * answer cannot go stale); the system switches
  * a `system:` grant is refused under, and the connection a connection grant names, are read in the same
  * exclusive step (`ControlPlaneDO.exclusive`, no other call into the directory between the read, the
  * object's write and its fallback). A connection grant's record, still the directory's, is carried with
@@ -86,11 +90,11 @@ import type { TupleOp, TupleOpResult, TupleRead } from './directory-tenant-tuple
 /**
  * The tables a cut-over tenant's object writes first and serves, family by family, in the order they
  * moved: role definitions (the first family), then the tenant's tuples and the removal fences beside
- * them (memberships and tenant-level grants). A flip on freezes the list as it stands into the
+ * them (memberships and tenant-level grants), then its organizations. A flip on freezes the list as it stands into the
  * tenant's flag (`tables`), so a deploy that adds a family never widens a tenant already on: it gets
  * the new family at its next flip on, after a flip off has drained it back.
  */
-export const CUTOVER_TABLES: readonly string[] = ['_substrat_roles', '_substrat_tenant_tuples', '_substrat_membership_fences'];
+export const CUTOVER_TABLES: readonly string[] = ['_substrat_roles', '_substrat_tenant_tuples', '_substrat_membership_fences', 'orgs'];
 export const CUTOVER_TABLE_SET: ReadonlySet<string> = new Set(CUTOVER_TABLES);
 
 /** The tables of a flag flipped on before the flag recorded them (step 3e's first family). */

@@ -76,6 +76,7 @@ import {
 } from './directory-cutover.js';
 import { runTupleOp, runTupleRead, type TupleAdminEntry, type TupleOpResult, type TupleRead } from './directory-tenant-tuples.js';
 import { defineRoleRow, listRoleRows, readRole, type RoleFilterRows, type RoleRow } from './directory-tenant-roles.js';
+import { readOrgRow } from './directory-tenant-orgs.js';
 import type { RoleDefinition } from '@substrat-run/contracts';
 
 /** The registry's object name. */
@@ -332,8 +333,9 @@ export class TenantDirectoryDO extends DirectoryObjectBase {
           sql: this.sql,
           now: () => new Date().toISOString(),
           admin: (entry) => audits.push(entry),
-          // The directory decides an org's existence until orgs are cut over (`TupleOp`).
-          orgKnown: () => input.op.kind === 'membership' && input.op.orgKnown,
+          // The directory decides an org's existence until orgs are cut over (`TupleOp`); after, this object does.
+          orgKnown: (tenantId, orgId) =>
+            input.op.kind === 'membership' && input.op.orgKnown !== null ? input.op.orgKnown : readOrgRow(this.sql, tenantId, orgId) !== undefined,
           touched: (table, key) => touched.set(JSON.stringify([table, ...key]), { table, key }),
         },
         input.tenantId,

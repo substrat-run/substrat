@@ -329,6 +329,9 @@ import {
   type TupleStore,
 } from './directory-tenant-tuples.js';
 export type { MemberTupleRow } from './directory-tenant-tuples.js';
+// K-68 step 3e, the third family: a tenant's organizations (directory-tenant-orgs.ts).
+import { createOrgIn, listOrgRows, ORGS, readOrgRow, type OrgRow } from './directory-tenant-orgs.js';
+export type { OrgRow } from './directory-tenant-orgs.js';
 import { durableCutoverSender } from './directory-objects.js';
 import { defineRoleRow, listRoleRows, readRole, type RoleRow } from './directory-tenant-roles.js';
 import type {
@@ -665,14 +668,6 @@ export interface ChannelHistoryRow {
   from_version_id: string | null;
   actor: string;
   at: string;
-}
-
-export interface OrgRow {
-  org_id: string;
-  tenant_id: string;
-  slug: string;
-  name: string;
-  created_at: string;
 }
 
 export interface AccessLogRow {
@@ -4525,13 +4520,18 @@ export class ControlPlaneDO extends DurableObject {
     return this.directoryCutover?.cutOverFor(tenantId, TENANT_TUPLES) ?? false;
   }
 
+  /** Whether the tenant's organizations are read from, and first written to, its own object (the third family). */
+  private orgsCutOver(tenantId: string): boolean {
+    return this.directoryCutover?.cutOverFor(tenantId, ORGS) ?? false;
+  }
+
   /** This directory as a `TupleStore`: its rows, its admin log, its orgs. */
   private tupleStore(): TupleStore {
     return {
       sql: this.sql,
       now: () => new Date().toISOString(),
       admin: (entry) => this.recordAdmin(entry as unknown as AdminEntryInput),
-      orgKnown: (tenantId, orgId) => !!this.readOrg(tenantId, orgId),
+      orgKnown: (tenantId, orgId) => !!readOrgRow(this.sql, tenantId, orgId),
     };
   }
 
@@ -4618,14 +4618,23 @@ export class ControlPlaneDO extends DurableObject {
     expiresAt: string | null,
     audit: AdminEntryInput,
   ): void | Promise<void> {
+    const unknown = () => substratError('not_found', `unknown org ${orgId} in tenant ${tenantId}`);
+    if (this.orgsCutOver(tenantId)) {
+      // The org and the tuple are both the object's: it judges the one and writes the other in one unit.
+      return this.directoryCutover!.tupleWrite<{ unknownOrg?: true }>(tenantId, {
+        kind: 'orgTuple', orgId, subject, relation, object, expiresAt, audit: audit as unknown as TupleAdminEntry,
+      }).then((r) => {
+        if (r.unknownOrg) throw unknown();
+      });
+    }
     if (this.tuplesCutOver(tenantId)) {
-      if (!this.readOrg(tenantId, orgId)) throw substratError('not_found', `unknown org ${orgId} in tenant ${tenantId}`);
+      if (!readOrgRow(this.sql, tenantId, orgId)) throw unknown();
       return this.directoryCutover!.tupleWrite(tenantId, {
         kind: 'write', subject, relation, object, expiresAt, audit: audit as unknown as TupleAdminEntry,
       }).then(() => undefined);
     }
     this.writeAndAudit(() => {
-      if (!this.readOrg(tenantId, orgId)) throw substratError('not_found', `unknown org ${orgId} in tenant ${tenantId}`);
+      if (!readOrgRow(this.sql, tenantId, orgId)) throw unknown();
       writeTenantTupleIn(this.tupleStore(), tenantId, subject, relation, object, expiresAt);
       return true;
     }, audit);
@@ -6056,32 +6065,20 @@ export class ControlPlaneDO extends DurableObject {
 
   // -- organizations (K-22) ---------------------------------------------------
 
-  readOrg(tenantId: string, orgId: string): OrgRow | undefined {
-    return this.sql
-      .exec('SELECT * FROM orgs WHERE tenant_id = ? AND org_id = ?', tenantId, orgId)
-      .toArray()[0] as unknown as OrgRow | undefined;
+  // K-68 step 3e (the third family): a tenant whose flip froze its orgs in reads them from, and
+  // creates them first in, its own object (`directory-tenant-orgs.ts`, the same code in either store).
+
+  readOrg(tenantId: string, orgId: string): OrgRow | undefined | Promise<OrgRow | undefined> {
+    if (this.orgsCutOver(tenantId)) {
+      return this.directoryCutover!.tupleRead<OrgRow | null>(tenantId, { kind: 'org', orgId }).then((r) => r ?? undefined);
+    }
+    return readOrgRow(this.sql, tenantId, orgId);
   }
 
   /** Returns false when the org already exists (idempotent); throws on slug collision. */
-  createOrg(orgId: string, tenantId: string, slug: string, name: string, createdAt: string): boolean {
-    if (this.readOrg(tenantId, orgId)) return false;
-    const slugOwner = this.sql
-      .exec('SELECT org_id FROM orgs WHERE tenant_id = ? AND slug = ?', tenantId, slug)
-      .toArray()[0] as unknown as { org_id: string } | undefined;
-    if (slugOwner) {
-      throw substratError('conflict',
-        `org slug '${slug}' already taken by ${slugOwner.org_id} (slugs are unique per tenant)`,
-      );
-    }
-    this.sql.exec(
-      'INSERT INTO orgs (org_id, tenant_id, slug, name, created_at) VALUES (?, ?, ?, ?, ?)',
-      orgId,
-      tenantId,
-      slug,
-      name,
-      createdAt,
-    );
-    return true;
+  createOrg(orgId: string, tenantId: string, slug: string, name: string, createdAt: string): boolean | Promise<boolean> {
+    if (this.orgsCutOver(tenantId)) return this.createOrgFirst(orgId, tenantId, slug, name, createdAt, null);
+    return createOrgIn({ sql: this.sql }, orgId, tenantId, slug, name, createdAt);
   }
 
   /**
@@ -6090,14 +6087,30 @@ export class ControlPlaneDO extends DurableObject {
    * ControlPlaneDO already lists in `REPLIED_METHODS`: there the argument would be dropped and the
    * org created with no row, where an unknown method fails closed.
    */
-  insertOrg(orgId: string, tenantId: string, slug: string, name: string, createdAt: string, audit: AdminEntryInput): boolean {
-    return this.writeAndAudit(() => this.createOrg(orgId, tenantId, slug, name, createdAt), audit);
+  insertOrg(orgId: string, tenantId: string, slug: string, name: string, createdAt: string, audit: AdminEntryInput): boolean | Promise<boolean> {
+    if (this.orgsCutOver(tenantId)) return this.createOrgFirst(orgId, tenantId, slug, name, createdAt, audit);
+    return this.writeAndAudit(() => createOrgIn({ sql: this.sql }, orgId, tenantId, slug, name, createdAt), audit);
   }
 
-  listOrgs(tenantId: string): OrgRow[] {
-    return this.sql
-      .exec('SELECT * FROM orgs WHERE tenant_id = ? ORDER BY slug', tenantId)
-      .toArray() as unknown as OrgRow[];
+  /** A cut-over tenant's org, created first in its object; a slug's conflict is rethrown here with its code. */
+  private async createOrgFirst(
+    orgId: string,
+    tenantId: string,
+    slug: string,
+    name: string,
+    createdAt: string,
+    audit: AdminEntryInput | null,
+  ): Promise<boolean> {
+    const r = await this.directoryCutover!.tupleWrite<{ created: boolean } | { conflict: string }>(tenantId, {
+      kind: 'createOrg', orgId, slug, name, createdAt, audit: audit as unknown as TupleAdminEntry | null,
+    });
+    if ('conflict' in r) throw substratError('conflict', r.conflict);
+    return r.created;
+  }
+
+  listOrgs(tenantId: string): OrgRow[] | Promise<OrgRow[]> {
+    if (this.orgsCutOver(tenantId)) return this.directoryCutover!.tupleRead<OrgRow[]>(tenantId, { kind: 'orgs' });
+    return listOrgRows(this.sql, tenantId);
   }
 
   /**
@@ -6128,7 +6141,8 @@ export class ControlPlaneDO extends DurableObject {
         row: row as unknown as TupleAdminEntry,
         orgRow: (orgRow as unknown as TupleAdminEntry | undefined) ?? null,
         reserved: [...reserved],
-        orgKnown: !!change.orgId && !!this.readOrg(change.tenantId, change.orgId),
+        // Orgs moved with the tuples: the object reads its own. Otherwise the directory answers here.
+        orgKnown: this.orgsCutOver(change.tenantId) ? null : !!change.orgId && !!readOrgRow(this.sql, change.tenantId, change.orgId),
       });
     }
     return this.ctx.storage.transactionSync(() =>
