@@ -33,8 +33,12 @@
  * (`environmentCheckpointRefusal`), and the acknowledgement lands in this environment's serve
  * record, so it never counts for another environment, and a promote's never counts here.
  *
- * What is deliberately not here: edges and a broker per environment (D-83 step 5). A named
- * environment's scope is a preview, so everything but its own connections stays inert.
+ * **A broker per environment** (#3639): the scope of an environment given connections of its own hands
+ * its messages off to that environment's broker (`deliveryEnvironmentIn`), never production's, whose
+ * name does not change. Every other scope that is not an install hands off nothing.
+ *
+ * What is deliberately not here: edges between environments (D-83 step 5). A named environment's
+ * scope is a preview, so everything but its own connections and its own broker stays inert.
  */
 import {
   ENVIRONMENT_CHECKPOINT_REASON,
@@ -46,10 +50,11 @@ import {
   type EnvironmentEffects,
   type EnvironmentServeAcknowledgement,
   type EnvironmentServing,
+  type Scope,
   type ScopeId,
   type TenantId,
 } from '@substrat-run/contracts';
-import { isPrimaryScopeRow } from './scope-identity.js';
+import { isPrimaryScope, isPrimaryScopeRow } from './scope-identity.js';
 import type { SwitchSql } from './system-switch.js';
 
 /** Directory-owned, on both adapters. One row per named environment; production has none. */
@@ -478,21 +483,72 @@ export function setEnvironmentEffectsIn(
  *   environment nobody gave connections all read `none`, which is what they read before this rule.
  */
 export function connectionReachIn(sql: SwitchSql, tenantId: TenantId | string, scopeId: ScopeId | string): ConnectionReach {
+  return environmentReachIn(sql, tenantId, scopeId).reach;
+}
+
+/**
+ * The environment whose broker the scope hands its messages to (D-83, #3639), or null when it hands
+ * off nothing. Decided by `connectionReachIn`'s one rule, so a scope sends through a broker exactly
+ * when it may cause outside effects at all:
+ *
+ * - an install (`all`) hands off to production's broker, `PRODUCTION_ENVIRONMENT`, as before;
+ * - the scope of a named environment given connections of its own (`own`) hands off to that
+ *   environment's broker, never production's;
+ * - every other scope (a preview, a fork, a snapshot, an environment nobody gave connections, a scope
+ *   not on record) hands off nothing, which is what it did before.
+ */
+export function deliveryEnvironmentIn(sql: SwitchSql, tenantId: TenantId | string, scopeId: ScopeId | string): string | null {
+  const { reach, environment } = environmentReachIn(sql, tenantId, scopeId);
+  return reach === 'all' ? PRODUCTION_ENVIRONMENT : reach === 'own' ? environment : null;
+}
+
+/**
+ * `deliveryEnvironmentIn`'s rule over a scope record and the directory's `connectionReach` for it, for
+ * a caller that holds those rather than the directory (the control plane's wake answer, #3639): an
+ * active install is production's, an active scope whose reach is `own` its environment's, every other
+ * scope none. `reach` is not read for an install, and a scope whose reach was not asked is none.
+ */
+export function deliveryEnvironmentOf(
+  scope: Pick<Scope, 'vertical' | 'status' | 'kind' | 'forkedFrom' | 'slug'> | null | undefined,
+  reach?: ConnectionReach,
+): string | null {
+  if (!scope?.vertical || scope.status !== 'active') return null;
+  if (isPrimaryScope(scope)) return PRODUCTION_ENVIRONMENT;
+  return reach === 'own' ? environmentOfPreviewSlug(scope.vertical, scope.slug) : null;
+}
+
+/**
+ * The environment a preview's scope slug names, `previewScopeSlug`'s inverse: `staging` for
+ * `crm--staging` of `t-acme/crm`, or null for a slug that is not one of the app's previews.
+ */
+export function environmentOfPreviewSlug(vertical: string, slug: string | null | undefined): string | null {
+  const prefix = previewScopeSlug(vertical, '');
+  return slug && slug.startsWith(prefix) && slug.length > prefix.length ? slug.slice(prefix.length) : null;
+}
+
+/** `connectionReachIn`'s rule, with the environment an `own` scope is the scope of. */
+function environmentReachIn(
+  sql: SwitchSql,
+  tenantId: TenantId | string,
+  scopeId: ScopeId | string,
+): { reach: ConnectionReach; environment: string | null } {
+  const none = { reach: 'none' as const, environment: null };
   const row = sql.all(
     'SELECT tenant_id, vertical, kind, slug, forked_from, status, expires_at FROM scopes WHERE scope_id = ?',
     scopeId,
   )[0] as unknown as (ScopeRow & { tenant_id: string; vertical: string | null }) | undefined;
-  if (!row || row.tenant_id !== tenantId) return 'none';
-  if (isPrimaryScopeRow(row)) return 'all';
-  if (row.kind !== 'preview' || row.status !== 'active' || row.expires_at !== null || !row.vertical || !row.slug) return 'none';
-  const prefix = previewScopeSlug(row.vertical, '');
-  if (!row.slug.startsWith(prefix)) return 'none';
-  const name = row.slug.slice(prefix.length);
+  if (!row || row.tenant_id !== tenantId) return none;
+  if (isPrimaryScopeRow(row)) return { reach: 'all', environment: PRODUCTION_ENVIRONMENT };
+  if (row.kind !== 'preview' || row.status !== 'active' || row.expires_at !== null || !row.vertical || !row.slug) return none;
+  const name = environmentOfPreviewSlug(row.vertical, row.slug);
+  if (name === null) return none;
   const env = sql.all('SELECT effects FROM app_environments WHERE tenant_id = ? AND vertical = ? AND name = ?', tenantId, row.vertical, name)[0] as
     | { effects: string | null }
     | undefined;
-  if (!env || effectsOfColumn(env.effects) !== 'own-connections') return 'none';
-  return previewOf(liveScopesOf(sql, tenantId, row.vertical), row.vertical, name)?.scope_id === scopeId ? 'own' : 'none';
+  if (!env || effectsOfColumn(env.effects) !== 'own-connections') return none;
+  return previewOf(liveScopesOf(sql, tenantId, row.vertical), row.vertical, name)?.scope_id === scopeId
+    ? { reach: 'own', environment: name }
+    : none;
 }
 
 /**

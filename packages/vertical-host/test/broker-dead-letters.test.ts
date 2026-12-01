@@ -135,5 +135,12 @@ describe('/internal/broker/dead-letters on the broker the upload supplies (#3474
     });
     expect(await (await send('/internal/broker/dead-letters/resend', { tenantId: T, messageId: mine.messageId })).json()).toEqual({ moved: 1 });
     expect(names).toEqual([`${T}/shop`, `${T}/shop`]);
+
+    // #3639: a named environment's broker, by its own name; production is named by absence, never `prod`.
+    names.length = 0;
+    expect((await send('/internal/broker/dead-letters', { tenantId: T, environment: 'staging', content: false })).status).toBe(200);
+    expect((await send('/internal/broker/dead-letters/resend', { tenantId: T, environment: 'staging', messageId: mine.messageId })).status).toBe(200);
+    expect(names).toEqual([`${T}/shop@staging`, `${T}/shop@staging`]);
+    expect((await send('/internal/broker/dead-letters', { tenantId: T, environment: 'prod', content: false })).status).toBe(400);
   });
 });

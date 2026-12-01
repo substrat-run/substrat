@@ -3,6 +3,7 @@ import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, rea
 import { dirname, join } from 'node:path';
 import Database from 'better-sqlite3';
 import {
+  PRODUCTION_ENVIRONMENT,
   accessLogEntry,
   adminLogEntry,
   delegatedReadParams,
@@ -653,6 +654,7 @@ import {
   setEnvironmentServingIn,
   setEnvironmentEffectsIn,
   connectionReachIn,
+  deliveryEnvironmentIn,
   SWITCH_OWED_DDL,
   DEPENDENT_ERASURES_DDL,
   DEPENDENT_ERASURE_DUE_SQL,
@@ -1568,12 +1570,17 @@ export interface SqliteScopeHostOptions {
    */
   permissions?: DeclaredPermissions;
   /**
-   * K-74: the delivery broker each scope hands its committed messages to — one per (tenant, app),
-   * which the harness resolves (`brokerName`), since one pure host may serve several apps. Given,
-   * every commit hands off the events the scope emitted and the intents it raised past its marks,
-   * right after the commit's own dispatch. Omitted, nothing is handed off: the broker is off.
+   * K-74: the delivery broker each scope hands its committed messages to — one per (tenant, app,
+   * environment), which the harness resolves (`brokerName`), since one pure host may serve several
+   * apps. Given, every commit hands off the events the scope emitted and the intents it raised past
+   * its marks, right after the commit's own dispatch. Omitted, nothing is handed off: the broker is off.
+   *
+   * #3639 (D-83): `environment` is the one the directory decides (`deliveryEnvironmentIn`):
+   * `PRODUCTION_ENVIRONMENT` for an install, the environment's name for the scope of a named
+   * environment given connections of its own. Every other scope (a preview, a fork) hands off
+   * nothing, and this is not asked for it.
    */
-  deliveryBroker?: (ids: { tenantId: TenantId; scopeId: ScopeId }) => DeliveryBroker;
+  deliveryBroker?: (ids: { tenantId: TenantId; scopeId: ScopeId; environment: string }) => DeliveryBroker;
   /**
    * #3474: where each handoff round's point goes (`reportHandoff`), as the Durable Object writes it
    * to `SUBSTRAT_BROKER_TELEMETRY`, and the app a scope hands off under — the harness knows it, as it
@@ -2774,10 +2781,12 @@ export class SqliteScopeHost implements ScopeHost {
   private readonly dueSchedules = new Map<string, DueSchedule>();
   private readonly versionId: string | null;
   /** K-74: the broker each scope hands off to, or null (off). */
-  private readonly deliveryBroker: ((ids: { tenantId: TenantId; scopeId: ScopeId }) => DeliveryBroker) | null;
+  private readonly deliveryBroker: ((ids: { tenantId: TenantId; scopeId: ScopeId; environment: string }) => DeliveryBroker) | null;
   private readonly brokerTelemetry: SqliteScopeHostOptions['brokerTelemetry'] | null;
   /** K-74: each scope's handoff marks, a cache of what its broker holds (`DeliveryBroker.marks`). */
   private readonly handoffMarks = new Map<string, HandoffMarks>();
+  /** #3639: the environment each scope last handed off to, so erasure reaches that broker after the rule moved. */
+  private readonly handoffEnvironments = new Map<string, string>();
   /** A5: `deliveryHandoff`, and each scope's mode with its window start (in memory, as the marks are). */
   private readonly deliveryHandoff: 'always' | 'by-mode';
   private readonly deliveryModes = new Map<string, { mode: 'shadow' | 'live'; start: HandoffMarks; startPending: boolean }>();
@@ -9033,13 +9042,18 @@ export class SqliteScopeHost implements ScopeHost {
     // A5 (#3471): under `by-mode`, only while the scope's mode is on, and under it.
     const mode = this.deliveryModes.get(key);
     if (this.deliveryHandoff === 'by-mode' && !mode) return;
+    // #3639 (D-83): to the broker of the scope's environment, or to none: a preview or a fork, and an
+    // environment nobody gave connections of its own, hand off nothing, as a hosted one is told `off`.
+    const environment = deliveryEnvironmentIn(switchSqlOf(this.directory), rt.tenantId, rt.scopeId);
+    if (environment === null) return;
+    this.handoffEnvironments.set(key, environment);
     const options: HandOffOptions = mode
       ? { mode: mode.mode, ...(mode.startPending ? { start: { ...ids, after: mode.start } } : {}) }
       : {};
     /** #3474: the round now with the broker, so a throw reports what it tried. */
     let inFlight: { sent: BrokerMessage[]; startedAt: number } | null = null;
     try {
-      const broker = this.deliveryBroker(ids);
+      const broker = this.deliveryBroker({ ...ids, environment });
       let marks = this.handoffMarks.get(key) ?? (await broker.marks(rt.tenantId, rt.scopeId));
       // A backlog larger than one batch follows in the next round; bounded, so a commit never spins.
       for (let round = 0; round < 20; round++) {
@@ -9061,7 +9075,7 @@ export class SqliteScopeHost implements ScopeHost {
           delete options.start;
         }
         const next = advanceMarks(marks, sent, answer);
-        this.reportHandoffRound(rt, inFlight, handoffOutcome(sent, answer));
+        this.reportHandoffRound(rt, inFlight, handoffOutcome(sent, answer), environment);
         inFlight = null;
         // An answer that acknowledges nothing new: stop; the next commit or `retryHandoffs` tries again.
         if (next.event === marks.event && next.intent === marks.intent) break;
@@ -9070,9 +9084,22 @@ export class SqliteScopeHost implements ScopeHost {
       }
       this.handoffMarks.set(key, marks);
     } catch (err) {
-      if (inFlight) this.reportHandoffRound(rt, inFlight, 'failed');
+      if (inFlight) this.reportHandoffRound(rt, inFlight, 'failed', environment);
       console.error('substrat: delivery handoff failed; the next commit retries it', err);
     }
+  }
+
+  /**
+   * #3639: the broker a scope's messages went to: the environment it last handed off to, else the one
+   * the directory decides now, else production's (a scope that never handed off holds nothing in any).
+   * Only with `deliveryBroker` given.
+   */
+  private brokerOfScope(tenantId: TenantId, scopeId: ScopeId): DeliveryBroker {
+    const environment =
+      this.handoffEnvironments.get(`${tenantId}/${scopeId}`) ??
+      deliveryEnvironmentIn(switchSqlOf(this.directory), tenantId, scopeId) ??
+      PRODUCTION_ENVIRONMENT;
+    return this.deliveryBroker!({ tenantId, scopeId, environment });
   }
 
   /** #3474: one point per handoff round, when `brokerTelemetry` is given. */
@@ -9080,6 +9107,8 @@ export class SqliteScopeHost implements ScopeHost {
     rt: ScopeRuntime,
     round: { sent: BrokerMessage[]; startedAt: number },
     outcome: 'acked' | 'partial' | 'failed',
+    /** #3639: the environment whose broker the round went to; production's names none. */
+    environment: string,
   ): void {
     const t = this.brokerTelemetry;
     if (!t) return;
@@ -9088,7 +9117,7 @@ export class SqliteScopeHost implements ScopeHost {
     try {
       reportHandoff(
         t.sink,
-        { ...ids, app: t.appOf(ids) },
+        { ...ids, app: t.appOf(ids), ...(environment === PRODUCTION_ENVIRONMENT ? {} : { environment }) },
         { ...round, outcome, at: Date.now(), traceId: traceIdOf(currentTraceparent()) },
       );
     } catch (err) {
@@ -12613,7 +12642,7 @@ export class SqliteScopeHost implements ScopeHost {
         // truth, so the prune keeps more, never less.
         const handedOffThrough = this.deliveryBroker && (this.deliveryHandoff === 'always' || this.deliveryModes.has(`${tenantId}/${scopeId}`))
           ? ((this.handoffMarks.get(`${tenantId}/${scopeId}`) ??
-              (await this.deliveryBroker({ tenantId, scopeId }).marks(tenantId, scopeId).catch(() => ({})))) as HandoffMarks).event ?? null
+              (await this.brokerOfScope(tenantId, scopeId).marks(tenantId, scopeId).catch(() => ({})))) as HandoffMarks).event ?? null
           : undefined;
         // On the scope actor, like the stamp: issued mid-invoke it would otherwise be a
         // SAVEPOINT inside the invoke's transaction, and roll back with it.
@@ -13757,7 +13786,8 @@ export class SqliteScopeHost implements ScopeHost {
         // erasure's turn with its handoffs, so every later handoff reads the outbox redacted) and
         // before the key. A broker that throws refuses the erasure here, with the key untouched.
         if (this.deliveryBroker) {
-          await this.deliveryBroker({ tenantId, scopeId }).eraseSubject({ tenantId, scopeId, subjectId, at });
+          // #3639: the broker of the scope's environment, where its handoffs went.
+          await this.brokerOfScope(tenantId, scopeId).eraseSubject({ tenantId, scopeId, subjectId, at });
         }
         // Scope stores after the scope-side redaction and before the key (#2068). A store
         // that errors throws here, so the key below is untouched and a retry converges.

@@ -363,6 +363,8 @@ export interface UnreadScope {
 export interface DeliveryComparison {
   tenantId: string;
   app: string;
+  /** The environment whose broker was compared (#3639): absent for production's. */
+  environment?: string;
   /** Epoch ms it was read, and the window's end as an instant: younger messages are in flight. */
   at: number;
   before: string;
@@ -393,7 +395,7 @@ export type WitnessReader = (scope: ShadowScope, before: string, limit: number) 
 export async function compareDeliveries(
   recorder: ShadowRecorder,
   witness: WitnessReader,
-  ids: { tenantId: string; app: string },
+  ids: { tenantId: string; app: string; environment?: string },
   opts: { now: number; graceMs?: number; cursor?: string; scopes?: number; perScope?: number },
 ): Promise<DeliveryComparison> {
   const before = new Date(opts.now - (opts.graceMs ?? SHADOW_GRACE_MS)).toISOString();
@@ -434,6 +436,7 @@ export async function compareDeliveries(
   return {
     tenantId: ids.tenantId,
     app: ids.app,
+    ...(ids.environment ? { environment: ids.environment } : {}),
     at: opts.now,
     before,
     scopes: page.length - unread.length,

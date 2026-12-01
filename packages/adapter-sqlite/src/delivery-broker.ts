@@ -79,7 +79,7 @@ export interface InProcessDeliveryBrokerOptions {
   /** Epoch ms, for a test that judges retries on its own clock. */
   now?: () => number;
   /** #3474: where its points and state reports go, and the (tenant, app) it is the broker of. */
-  telemetry?: { sink: BrokerTelemetrySink; tenantId: string; app: string };
+  telemetry?: { sink: BrokerTelemetrySink; tenantId: string; app: string; environment?: string };
   /**
    * Broker to broker and request-reply (#3469): the router and the scope ends this broker relays
    * through, and the relay subscription's policy. Omitted, it relays nothing and answers another
@@ -93,9 +93,12 @@ export interface InProcessDeliveryBrokerOptions {
   /** A5: how the comparison reads a scope's witness (`SqliteScopeHost.deliveryWitness`). */
   witness?: WitnessReader;
   /** A5: the identity the comparison reports under. */
-  ids?: { tenantId: string; app: string };
-  /** #3474: where its exact counts are shipped, and the app they are counted for. Omitted: kept, shipped nowhere. */
-  lake?: { sink: BrokerLakeSink; app: string };
+  ids?: { tenantId: string; app: string; environment?: string };
+  /**
+   * #3474: where its exact counts are shipped, and the app they are counted for. Omitted: kept, shipped
+   * nowhere. #3639: `environment` for a named environment's broker; production's names none.
+   */
+  lake?: { sink: BrokerLakeSink; app: string; environment?: string };
 }
 
 /** One receiver of an in-process broker. */
@@ -115,7 +118,7 @@ export class InProcessDeliveryBroker implements DeliveryBroker {
   private readonly windows: ShadowRecorder;
   private readonly recorder: ShadowRecorder | null;
   private readonly options: InProcessDeliveryBrokerOptions;
-  private readonly lake: { sink: BrokerLakeSink; app: string } | null;
+  private readonly lake: { sink: BrokerLakeSink; app: string; environment?: string } | null;
 
   constructor(options: InProcessDeliveryBrokerOptions = {}) {
     this.options = options;
@@ -152,7 +155,9 @@ export class InProcessDeliveryBroker implements DeliveryBroker {
     }
     this.lake = options.lake ?? null;
     const t = options.telemetry;
-    this.telemetry = t ? new BrokerTelemetry(this.store, t.sink, { tenantId: t.tenantId, app: t.app }) : null;
+    this.telemetry = t
+      ? new BrokerTelemetry(this.store, t.sink, { tenantId: t.tenantId, app: t.app, ...(t.environment ? { environment: t.environment } : {}) })
+      : null;
   }
 
   async handOff(messages: readonly BrokerMessage[], options: HandOffOptions = {}): Promise<HandOffAnswer> {
@@ -264,7 +269,7 @@ export class InProcessDeliveryBroker implements DeliveryBroker {
 
   /** #3474: ship one batch of the counts the lake does not have, now. 0 without a lake. */
   async shipCounts(): Promise<number> {
-    return this.lake ? this.store.shipCounts(this.lake.sink, this.lake.app, this.now()) : 0;
+    return this.lake ? this.store.shipCounts(this.lake.sink, this.lake.app, this.now(), this.lake.environment) : 0;
   }
 
   /** How many messages it holds that some receiver is still owed. */

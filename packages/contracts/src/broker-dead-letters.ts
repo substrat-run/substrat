@@ -1,9 +1,13 @@
 import { z } from 'zod';
+import { environmentName } from './environments.js';
 import { instant, scopeId, tenantId } from './ids.js';
 
 // The delivery broker's dead letter, as people see it (K-74, rfc/broker-and-tenant-isolation.md
-// §4.6 and §9.1, #3474). A broker runs per (tenant, app) in the app's own deployment, and keeps a
-// message it gave up on for one receiver for 14 days, to be resent or discarded.
+// §4.6 and §9.1, #3474). A broker runs per (tenant, app, environment) in the app's own deployment
+// (D-83, #3639), and keeps a message it gave up on for one receiver for 14 days, to be resent or
+// discarded. A read through an app's instance reads the broker of that instance's environment:
+// production's through an install, a named environment's through its scope. A door request names a
+// named environment only (`environment`); naming none is production, as every request before it.
 //
 // **Who sees what is decided here, once.** The tenant's admin sees their own tenant's dead letters
 // WITH content: the message's row as the scope committed it, and the receiver's error text about it
@@ -62,6 +66,8 @@ export type BrokerDeadLetter = z.infer<typeof brokerDeadLetter>;
 export const brokerDeadLettersRequest = z
   .object({
     tenantId,
+    /** #3639: a named environment's broker; absent, production's. Never `prod`, which is absence. */
+    environment: environmentName.optional(),
     receiver: receiver.optional(),
     limit: z.number().int().min(1).max(BROKER_DEAD_LETTERS_MAX).optional(),
     content: z.boolean(),
@@ -74,6 +80,11 @@ export const brokerDeadLettersPage = z.object({
   entries: z.array(brokerDeadLetter),
   /** True only on the tenant's own read. A staff read is always false. */
   content: z.boolean(),
+  /**
+   * #3639: the environment whose broker was read: `prod` for production's, a named environment's
+   * name for its own. Absent from a control plane before it, which read production's alone.
+   */
+  environment: z.string().min(1).optional(),
 });
 export type BrokerDeadLettersPage = z.infer<typeof brokerDeadLettersPage>;
 
@@ -91,7 +102,9 @@ export const brokerDeadLetterTarget = z.object({ messageId, receiver: receiver.o
 export type BrokerDeadLetterTarget = z.infer<typeof brokerDeadLetterTarget>;
 
 /** What the door is asked to resend or discard. */
-export const brokerDeadLetterActionRequest = brokerDeadLetterTarget.extend({ tenantId }).strict();
+export const brokerDeadLetterActionRequest = brokerDeadLetterTarget
+  .extend({ tenantId, /** #3639: as `brokerDeadLettersRequest`'s. */ environment: environmentName.optional() })
+  .strict();
 export type BrokerDeadLetterActionRequest = z.infer<typeof brokerDeadLetterActionRequest>;
 
 /** How many deliveries moved: 0 when none was dead (already resent, discarded or expired). */
@@ -107,6 +120,8 @@ export const brokerDeadLetterAudit = z
     action: z.enum(['resend', 'discard']),
     tenantId,
     scopeId,
+    /** #3639: the named environment whose broker it was; absent for production's. */
+    environment: environmentName.optional(),
     messageId,
     receiver: receiver.optional(),
     moved: z.number().int().nonnegative(),
@@ -125,7 +140,7 @@ export function withoutContent(entry: BrokerDeadLetter): BrokerDeadLetter {
  * is true, and stripped of it otherwise, so a deployment that ignored the flag still shows staff
  * nothing of a message. Parsed, so a field the schema does not name never rides through.
  */
-export function deadLetterView(answer: unknown, content: boolean): BrokerDeadLettersPage {
+export function deadLetterView(answer: unknown, content: boolean, environment?: string): BrokerDeadLettersPage {
   const entries = z.object({ entries: z.array(brokerDeadLetter) }).parse(answer).entries;
-  return { entries: content ? entries : entries.map(withoutContent), content };
+  return { entries: content ? entries : entries.map(withoutContent), content, ...(environment ? { environment } : {}) };
 }

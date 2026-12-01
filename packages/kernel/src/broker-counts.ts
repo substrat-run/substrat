@@ -24,6 +24,7 @@
  *
  * Its table is step 5 of `broker-schema.ts`.
  */
+import { PRODUCTION_ENVIRONMENT } from '@substrat-run/contracts';
 import type { BrokerMessageKind, BrokerSql } from './delivery-broker.js';
 
 /** What happened, as a count names it. */
@@ -162,7 +163,7 @@ export interface BrokerLakeRow {
   kind: BrokerCountOutcome;
   actor: null;
   capturedAt: string;
-  /** The count, a JSON object text: `{ day, tenant_id, app, scope_id, channel, receiver, outcome, n }`. */
+  /** The count, a JSON object text: `{ day, tenant_id, app, scope_id, channel, receiver, outcome, n }`, and a named environment's `environment` (#3639). */
   row: string;
 }
 
@@ -175,11 +176,20 @@ export interface BrokerLakeSink {
   ship(rows: BrokerLakeRow[]): Promise<void>;
 }
 
-/** The lake rows for some counts of one app's broker. */
-export function brokerLakeRows(rows: readonly BrokerCountDay[], app: string, capturedAt: string): BrokerLakeRow[] {
+/**
+ * The lake rows for some counts of one app's broker. A named environment's broker (#3639) adds its
+ * environment to the key and the row; production's rows are what they were, byte for byte, so a key
+ * the lake already holds keeps its meaning.
+ */
+export function brokerLakeRows(rows: readonly BrokerCountDay[], app: string, capturedAt: string, environment?: string): BrokerLakeRow[] {
+  const named = environment && environment !== PRODUCTION_ENVIRONMENT ? environment : null;
   return rows.map((r) => ({
     dataset: 'broker_count_days',
-    rowKey: JSON.stringify([r.day, r.tenantId, app, r.scopeId, r.channel, r.receiver, r.outcome]),
+    rowKey: JSON.stringify(
+      named === null
+        ? [r.day, r.tenantId, app, r.scopeId, r.channel, r.receiver, r.outcome]
+        : [r.day, r.tenantId, app, named, r.scopeId, r.channel, r.receiver, r.outcome],
+    ),
     tenantId: r.tenantId,
     scopeId: r.scopeId,
     at: r.day,
@@ -187,7 +197,8 @@ export function brokerLakeRows(rows: readonly BrokerCountDay[], app: string, cap
     actor: null,
     capturedAt,
     row: JSON.stringify({
-      day: r.day, tenant_id: r.tenantId, app, scope_id: r.scopeId, channel: r.channel, receiver: r.receiver, outcome: r.outcome, n: r.n,
+      day: r.day, tenant_id: r.tenantId, app, ...(named === null ? {} : { environment: named }), scope_id: r.scopeId, channel: r.channel,
+      receiver: r.receiver, outcome: r.outcome, n: r.n,
     }),
   }));
 }
@@ -196,10 +207,16 @@ export function brokerLakeRows(rows: readonly BrokerCountDay[], app: string, cap
  * Ship one batch of what the lake does not have, and mark it. A sink that throws marks nothing: the
  * rows go again at the next ship. Returns how many rows went.
  */
-export async function shipBrokerCounts(sql: BrokerSql, sink: BrokerLakeSink, app: string, now: number): Promise<number> {
+export async function shipBrokerCounts(
+  sql: BrokerSql,
+  sink: BrokerLakeSink,
+  app: string,
+  now: number,
+  environment?: string,
+): Promise<number> {
   const rows = unshippedBrokerCounts(sql);
   if (rows.length === 0) return 0;
-  await sink.ship(brokerLakeRows(rows, app, new Date(now).toISOString()));
+  await sink.ship(brokerLakeRows(rows, app, new Date(now).toISOString(), environment));
   markBrokerCountsShipped(sql, rows);
   return rows.length;
 }

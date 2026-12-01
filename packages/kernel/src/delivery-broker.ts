@@ -1,6 +1,7 @@
 /**
- * The delivery broker (K-74, rfc/broker-and-tenant-isolation.md §4): one per (tenant, app), and the
- * owner of every message a scope sends once the scope has handed it off.
+ * The delivery broker (K-74, rfc/broker-and-tenant-isolation.md §4): one per (tenant, app,
+ * environment) (D-83, `brokerName`), and the owner of every message a scope sends once the scope has
+ * handed it off.
  *
  * Not the local PEER broker (`@substrat-run/adapter-sqlite/vertical-broker`, #1706), which stands in
  * for the router on a call between apps. This one takes custody of what a commit left behind.
@@ -25,7 +26,7 @@
  * holds what it accepted, bounded by `BROKER_HELD_RETENTION_MS`. Which receivers a message is owed is
  * the mode its handoff named (A5, `broker-shadow.ts`): the recorder alone in shadow. Its tables are `broker-schema.ts`.
  */
-import { SEND_EMAIL_KIND, type SenderDelivery } from '@substrat-run/contracts';
+import { PRODUCTION_ENVIRONMENT, SEND_EMAIL_KIND, type SenderDelivery } from '@substrat-run/contracts';
 import { clearedEmailPayload } from './email-intent.js';
 import { migrateBrokerStore } from './broker-schema.js';
 import {
@@ -154,8 +155,31 @@ export const BROKER_HELD_RETENTION_MS = BROKER_TIMING.heldRetentionMs;
 export const retryAfter = (schedule: readonly number[], attempts: number): number =>
   schedule[Math.min(Math.max(attempts, 1), schedule.length) - 1]!;
 
-/** The broker's name in its namespace: one per (tenant, app). */
-export const brokerName = (tenantId: string, app: string): string => `${tenantId}/${app}`;
+/**
+ * The broker's name in its namespace: one per (tenant, app, environment) (D-83, #3639).
+ *
+ * Production's is `<tenant>/<app>`, exactly what it was before environments, so an existing broker and
+ * the messages it stores are addressed by the same name with no step by anyone. Naming no environment
+ * names production. A named environment's is `<tenant>/<app>@<environment>`: an app's slug never holds
+ * an `@` and an environment's name is a DNS label, so no named environment's broker can share a name,
+ * and so an object, a queue, a pause or a dead letter, with production's.
+ */
+export const brokerName = (tenantId: string, app: string, environment?: string | null): string =>
+  !environment || environment === PRODUCTION_ENVIRONMENT ? `${tenantId}/${app}` : `${tenantId}/${app}@${environment}`;
+
+/**
+ * The (tenant, app, environment) a broker's name says, `brokerName`'s inverse. `environment` is absent
+ * for production's broker, so what a production broker reports is what it reported before. A name
+ * that is not a broker's reads as its whole text for the tenant and an empty app.
+ */
+export function brokerIdsOf(name: string | undefined): { tenantId: string; app: string; environment?: string } {
+  const at = name?.indexOf('/') ?? -1;
+  if (at <= 0) return { tenantId: name ?? '', app: '' };
+  const tenantId = name!.slice(0, at);
+  const rest = name!.slice(at + 1);
+  const env = rest.lastIndexOf('@');
+  return env > 0 ? { tenantId, app: rest.slice(0, env), environment: rest.slice(env + 1) } : { tenantId, app: rest };
+}
 
 /**
  * The reads a handoff makes, one per kind, past the scope's marks. Every row is the scope's own:
@@ -813,8 +837,8 @@ export class BrokerStore {
   }
 
   /** #3474: ship one batch of the counts the lake does not have yet; a throwing sink marks nothing. */
-  shipCounts(sink: BrokerLakeSink, app: string, now: number): Promise<number> {
-    return shipBrokerCounts(this.sql, sink, app, now);
+  shipCounts(sink: BrokerLakeSink, app: string, now: number, environment?: string): Promise<number> {
+    return shipBrokerCounts(this.sql, sink, app, now, environment);
   }
 
   /** #3474: when the counts are next due to ship, or null when the lake has them all. */

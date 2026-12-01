@@ -83,9 +83,10 @@ pnpm add @substrat-run/adapter-cloudflare
   release of it is approved yet, so this is implemented infrastructure rather than a store a
   vertical can deploy today.
   See [Scope stores](/concepts/scope-stores) for the lifecycle, dropped bindings and limits.
-- **The delivery broker** — one Durable Object per (tenant, app) that takes a scope's outgoing
-  messages after commit and owns their delivery: retries, a pause per receiver, ordering per key
-  and a dead letter kept 14 days. It runs behind two per-tenant switches, both off by default
+- **The delivery broker** — one Durable Object per (tenant, app, environment) that takes a scope's
+  outgoing messages after commit and owns their delivery: retries, a pause per receiver, ordering
+  per key and a dead letter kept 14 days. Production's is named `<tenant>/<app>`, as it was before
+  environments; a named environment given connections of its own has a broker of its own. It runs behind two per-tenant switches, both off by default
   (`DELIVERY_BROKER_SHADOW` beside the drain, `DELIVERY_BROKER_LIVE` as the path for intents), so
   the control plane's drain is still what delivers today. The pure host runs the same contract.
 - **The directory's split objects** — a registry object and one directory object per tenant

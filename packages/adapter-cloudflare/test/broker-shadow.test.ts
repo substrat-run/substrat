@@ -18,6 +18,7 @@ import {
   SHADOW_RECEIVER,
   ShadowRecorder,
   ulid,
+  webCryptoSecretBox,
   type BrokerSql,
   type DeliveryMode,
 } from '@substrat-run/kernel';
@@ -27,9 +28,12 @@ import { brokerShadowTest, DELIVERY_BROKER_APP, SUPPLIED_CONTROL_PLANE_URL, type
 
 declare const __PROBE_BROKER_SHADOW__: boolean;
 
-const brokerOf = (ns: DurableObjectNamespace, t: TenantId) => ns.get(ns.idFromName(brokerName(t, DELIVERY_BROKER_APP)));
+const brokerOf = (ns: DurableObjectNamespace, t: TenantId, environment?: string) =>
+  ns.get(ns.idFromName(brokerName(t, DELIVERY_BROKER_APP, environment)));
 const scopeOf = (ns: DurableObjectNamespace, s: ScopeId) =>
-  ns.get(ns.idFromName(s)) as unknown as { applyDeliveryMode(t: TenantId, s: ScopeId, mode: DeliveryMode): Promise<void> };
+  ns.get(ns.idFromName(s)) as unknown as {
+    applyDeliveryMode(t: TenantId, s: ScopeId, mode: DeliveryMode, environment?: string): Promise<void>;
+  };
 const recordedIn = (stub: DurableObjectStub) =>
   runInDurableObject(stub, (_i, state) =>
     (state.storage.sql.exec('SELECT message_id FROM broker_shadow_records ORDER BY message_id').toArray() as { message_id: string }[]).map(
@@ -38,18 +42,29 @@ const recordedIn = (stub: DurableObjectStub) =>
   );
 
 brokerShadowContractSuite('adapter-cloudflare', async () => {
-  const host = new CloudflareScopeHost({ scope: env.SHADOW_BROKER_SCOPE, controlPlane: env.CONTROL_PLANE });
+  const host = new CloudflareScopeHost({
+    scope: env.SHADOW_BROKER_SCOPE,
+    controlPlane: env.CONTROL_PLANE,
+    // #3639: the environment's erasure case destroys a subject's key, which a host seals under its SecretBox.
+    secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)),
+  });
   let drive: DriveHandler = async () => 'not-live';
   return {
     host,
-    applyMode: (t, s, mode) => scopeOf(env.SHADOW_BROKER_SCOPE, s).applyDeliveryMode(t, s, mode),
+    applyMode: (t, s, mode, environment) => scopeOf(env.SHADOW_BROKER_SCOPE, s).applyDeliveryMode(t, s, mode, environment),
     // The pass, then the asks it made, answered outside the broker (test/worker.ts says why).
-    deliverDue: async (t) => {
-      await runInDurableObject(brokerOf(env.SHADOW_DELIVERY_BROKER, t), (i) => (i as unknown as ShadowDeliveryBrokerDO).drive());
+    deliverDue: async (t, environment) => {
+      await runInDurableObject(brokerOf(env.SHADOW_DELIVERY_BROKER, t, environment), (i) => (i as unknown as ShadowDeliveryBrokerDO).drive());
       for (const ask of brokerShadowTest().asks.splice(0)) await drive(ask);
     },
     setDrive: (handler) => void (drive = handler),
-    recorded: (t) => recordedIn(brokerOf(env.SHADOW_DELIVERY_BROKER, t)),
+    recorded: (t, environment) => recordedIn(brokerOf(env.SHADOW_DELIVERY_BROKER, t, environment)),
+    stored: (t, environment) =>
+      runInDurableObject(brokerOf(env.SHADOW_DELIVERY_BROKER, t, environment), (_i, state) =>
+        (state.storage.sql.exec('SELECT scope_id, body FROM broker_messages ORDER BY id').toArray() as { scope_id: string; body: string }[]).map(
+          (r) => ({ scopeId: r.scope_id, body: r.body }),
+        ),
+      ),
     comparison: (t) =>
       (brokerOf(env.SHADOW_DELIVERY_BROKER, t) as unknown as { deliveryComparison(o: { graceMs: number }): Promise<never> }).deliveryComparison({
         graceMs: 0,
@@ -127,16 +142,25 @@ describe('the delivery mode on the wake answer (A5)', () => {
   afterEach(() => vi.restoreAllMocks());
 
   it('reads the tenant’s mode off the control plane’s answer, and nothing it does not know', async () => {
-    const answers = [{ wake: { platformRequests: 'pass', broker: 'live' } }, { wake: { broker: 'everything' } }, { wake: {} }];
+    const answers = [
+      { wake: { platformRequests: 'pass', broker: 'live' } },
+      { wake: { broker: 'everything' } },
+      { wake: {} },
+      // #3639: a named environment's broker; a name that is not one (production's included) takes the mode with it.
+      { wake: { broker: 'shadow', brokerEnvironment: 'staging' } },
+      { wake: { platformRequests: 'pass', broker: 'shadow', brokerEnvironment: 'prod' } },
+    ];
     vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json(answers.shift()));
     const kick = () =>
       kickControlPlane(
         { controlPlaneUrl: 'https://control-plane.mode.test', secret: 's' },
-        { tenantId: tenantId.parse(ulid()), scopeId: scopeId.parse(ulid()), platformRequests: true, events: false, source: 'scope' },
+        { tenantId: tenantId.parse(ulid()), scopeId: scopeId.parse(ulid()), platformRequests: true, events: false, source: 'scope', brokerEnvironments: true },
       );
     expect(await kick()).toEqual({ platformRequests: 'pass', broker: 'live' });
     expect(await kick()).toEqual({});
     expect(await kick()).toEqual({});
+    expect(await kick()).toEqual({ broker: 'shadow', brokerEnvironment: 'staging' });
+    expect(await kick()).toEqual({ platformRequests: 'pass' });
   });
 });
 

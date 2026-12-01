@@ -1843,27 +1843,34 @@ export class VerticalClient {
   /**
    * #3474: the app's delivery-broker dead letter for one tenant, raw: the caller passes the answer
    * through `deadLetterView`, which is where the content rule is applied. `content` is the control
-   * plane's decision. Null when the deployment runs no broker (404).
+   * plane's decision. Null when the deployment runs no broker (404). #3639: `environment` names a
+   * named environment's broker, and only then does the request carry it, so production's read is
+   * what it was and a deployment from before refuses a named one rather than answering production's.
    */
-  async brokerDeadLetters(tenantId: TenantId, query: BrokerDeadLettersQuery, content: boolean): Promise<unknown | null> {
+  async brokerDeadLetters(tenantId: TenantId, query: BrokerDeadLettersQuery, content: boolean, environment?: string): Promise<unknown | null> {
     try {
-      return await this.postInternal<unknown>(BROKER_DEAD_LETTERS_PATH, { tenantId, ...query, content }, 'broker-dead-letters');
+      return await this.postInternal<unknown>(
+        BROKER_DEAD_LETTERS_PATH,
+        { tenantId, ...(environment ? { environment } : {}), ...query, content },
+        'broker-dead-letters',
+      );
     } catch (err) {
       if (err instanceof ControlPlaneError && err.status === 404) return null;
       throw err;
     }
   }
 
-  /** #3474: resend or discard one broker dead letter. Null when the deployment runs no broker (404). */
+  /** #3474: resend or discard one broker dead letter. Null when the deployment runs no broker (404). #3639: `environment` as `brokerDeadLetters`'. */
   async moveBrokerDeadLetter(
     tenantId: TenantId,
     verb: 'resend' | 'discard',
     target: BrokerDeadLetterTarget,
+    environment?: string,
   ): Promise<BrokerDeadLetterActionAnswer | null> {
     const path = verb === 'resend' ? BROKER_DEAD_LETTER_RESEND_PATH : BROKER_DEAD_LETTER_DISCARD_PATH;
     try {
       return brokerDeadLetterActionAnswer.parse(
-        await this.postInternal<unknown>(path, { tenantId, ...target }, `broker-dead-letter-${verb}`),
+        await this.postInternal<unknown>(path, { tenantId, ...(environment ? { environment } : {}), ...target }, `broker-dead-letter-${verb}`),
       );
     } catch (err) {
       if (err instanceof ControlPlaneError && err.status === 404) return null;
@@ -2622,8 +2629,9 @@ export class VerticalClient {
    * drain delivered against what the broker recorded, with latency. Ids, types and times only. A
    * deployment with no broker answers 404, one whose broker records nothing 501; both throw.
    */
-  async deliveryComparison(tenantId: TenantId, cursor?: string): Promise<unknown> {
-    const q = new URLSearchParams({ tenantId, ...(cursor ? { cursor } : {}) });
+  async deliveryComparison(tenantId: TenantId, cursor?: string, environment?: string): Promise<unknown> {
+    // #3639: a named environment's broker; production's names none, as before.
+    const q = new URLSearchParams({ tenantId, ...(cursor ? { cursor } : {}), ...(environment ? { environment } : {}) });
     return this.getInternal<unknown>(`${DELIVERY_COMPARISON_PATH}?${q}`);
   }
 

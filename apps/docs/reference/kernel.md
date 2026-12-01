@@ -178,8 +178,11 @@ renames a table into such a name, is refused.
 
 ## The delivery broker
 
-One broker per (tenant, app) takes custody of what a scope's commit left behind (K-74).
-What both adapters share is here, so they cannot drift.
+One broker per (tenant, app, environment) takes custody of what a scope's commit left behind
+(K-74, D-83). `brokerName` names it: production's is `<tenant>/<app>`, and a named environment's
+`<tenant>/<app>@<environment>`. `deliveryEnvironmentIn` decides which one a scope hands off to: an
+install production's, the scope of an environment given connections of its own that environment's,
+any other scope none. What both adapters share is here, so they cannot drift.
 
 | Module | Export | What it is |
 |---|---|---|

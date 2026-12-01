@@ -2,11 +2,11 @@ import { SELF, env, runDurableObjectAlarm, runInDurableObject } from 'cloudflare
 import { beforeAll, describe, expect, it } from 'vitest';
 import { CloudflareScopeHost, kickCoalescerName } from '@substrat-run/adapter-cloudflare';
 import { DEV_ACTOR_HEADER } from '@substrat-run/control-plane-api';
-import { platformActorId, principalId, tenantId } from '@substrat-run/contracts';
+import { platformActorId, principalId, tenantId, type Scope } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { mintSession, type OidcEnv } from '@substrat-run/oidc-rp';
 import { d1StaffRoster, listStaff } from '../src/staff-roster.js';
-import worker, { drainKickOf, kickCrossVertical, platformStoreClients, sameDeploymentScope, scopeWokeAtFor } from '../src/worker.js';
+import worker, { deliveryModeForScope, deliveryOfScope, drainKickOf, kickCrossVertical, platformStoreClients, sameDeploymentScope, scopeWokeAtFor } from '../src/worker.js';
 import { SCOPE_WOKE_AT_KEY } from '../src/scope-wake.js';
 
 /**
@@ -505,16 +505,36 @@ describe('router kick — /internal/drain-scope', () => {
   });
 
   it('reads what the kick asks for: a legacy router means the intent drain, and only `true` runs edges', () => {
-    expect(drainKickOf({})).toEqual({ intents: true, exports: false, events: false, broker: false });
-    expect(drainKickOf({ platformRequests: true, exports: false })).toEqual({ intents: true, exports: false, events: false, broker: false });
-    expect(drainKickOf({ platformRequests: false, exports: true })).toEqual({ intents: false, exports: true, events: false, broker: false });
-    expect(drainKickOf({ platformRequests: true, exports: true })).toEqual({ intents: true, exports: true, events: false, broker: false });
-    expect(drainKickOf({ platformRequests: false, exports: 'yes' })).toEqual({ intents: false, exports: false, events: false, broker: false });
+    expect(drainKickOf({})).toEqual({ intents: true, exports: false, events: false, broker: false, brokerEnvironments: false });
+    expect(drainKickOf({ platformRequests: true, exports: false })).toEqual({ intents: true, exports: false, events: false, broker: false, brokerEnvironments: false });
+    expect(drainKickOf({ platformRequests: false, exports: true })).toEqual({ intents: false, exports: true, events: false, broker: false, brokerEnvironments: false });
+    expect(drainKickOf({ platformRequests: true, exports: true })).toEqual({ intents: true, exports: true, events: false, broker: false, brokerEnvironments: false });
+    expect(drainKickOf({ platformRequests: false, exports: 'yes' })).toEqual({ intents: false, exports: false, events: false, broker: false, brokerEnvironments: false });
     // K-69: a scope's own wake asking for its lake shipment alone is not a legacy kick.
-    expect(drainKickOf({ platformRequests: false, events: true })).toEqual({ intents: false, exports: false, events: true, broker: false });
+    expect(drainKickOf({ platformRequests: false, events: true })).toEqual({ intents: false, exports: false, events: true, broker: false, brokerEnvironments: false });
     // A5 (#3471): a delivery broker's ask, only on a literal `true`.
     expect(drainKickOf({ platformRequests: true, broker: true })).toMatchObject({ intents: true, broker: true });
-    expect(drainKickOf({ platformRequests: true, broker: 'yes' })).toMatchObject({ broker: false });
+    expect(drainKickOf({ platformRequests: true, broker: 'yes' })).toMatchObject({ broker: false, brokerEnvironments: false });
+    // #3639: a scope that can name its environment's broker says so; a broker's own ask is from one.
+    expect(drainKickOf({ platformRequests: true, brokerEnvironments: true })).toMatchObject({ brokerEnvironments: true });
+    expect(drainKickOf({ platformRequests: true, brokerEnvironments: 'yes' })).toMatchObject({ brokerEnvironments: false });
+    expect(drainKickOf({ platformRequests: true, broker: true })).toMatchObject({ brokerEnvironments: true });
+  });
+
+  it("tells a named environment's own scope its environment, only when its reach was read, and production none (#3639)", () => {
+    const t = ulid();
+    const env = { DELIVERY_BROKER_SHADOW: t };
+    const install = { tenantId: t, vertical: 'acme/shop', status: 'active', kind: 'shop', forkedFrom: null, slug: 'shop' } as unknown as Scope;
+    const staging = { ...install, kind: 'preview', slug: 'shop--staging', forkedFrom: ulid() } as unknown as Scope;
+    expect(deliveryOfScope(env, install)).toEqual({ mode: 'shadow' });
+    expect(deliveryOfScope(env, install, 'all')).toEqual({ mode: 'shadow' });
+    expect(deliveryOfScope(env, staging, 'own')).toEqual({ mode: 'shadow', environment: 'staging' });
+    // A scope from before, whose reach the plane did not read, and one nobody gave connections: off.
+    expect(deliveryOfScope(env, staging)).toEqual({ mode: 'off' });
+    expect(deliveryOfScope(env, staging, 'none')).toEqual({ mode: 'off' });
+    // A tenant whose switch is off names no environment either.
+    expect(deliveryOfScope({}, staging, 'own')).toEqual({ mode: 'off' });
+    expect(deliveryModeForScope(env, staging)).toBe('off');
   });
 });
 

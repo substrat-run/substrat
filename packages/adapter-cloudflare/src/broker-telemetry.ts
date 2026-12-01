@@ -25,9 +25,5 @@ export function analyticsBrokerSink(dataset: AnalyticsEngineDatasetLike): Broker
   };
 }
 
-/** The broker object's (tenant, app) from its name, `brokerName(tenantId, app)`. */
-export function brokerIdsOf(name: string | undefined): { tenantId: string; app: string } {
-  const at = name?.indexOf('/') ?? -1;
-  return at > 0 ? { tenantId: name!.slice(0, at), app: name!.slice(at + 1) } : { tenantId: name ?? '', app: '' };
-}
-
+/** The broker object's (tenant, app, environment) from its name: the kernel's `brokerIdsOf`. */
+export { brokerIdsOf } from '@substrat-run/kernel';
