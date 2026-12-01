@@ -133,6 +133,8 @@ import {
   type CapabilityDelegation,
   type SystemSwitchDelegation,
   type LifecycleDelegation,
+  type LifecycleRetryItem,
+  type LifecycleRetryOwner,
   analyticsEngineConnectorCallRecorder,
   type AnalyticsEngineDatasetLike,
   defineCopyJobDO,
@@ -950,6 +952,12 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * CF-for-SaaS zone the reconcile runs under, so the heal still releases a relic's Cloudflare object.
    */
   HOSTNAME_HEAL_OWNER?: string;
+  /**
+   * K-69 (#3540): 'tenant' moves the retry of a failed lifecycle delivery (#1713, #3119) from the
+   * scheduled pass's heal to the tenant's alarm. The heal keeps the holds, a first delivery and the
+   * tenant-record asks (#2016). Needs the delivery's own reach (DISPATCH, PLATFORM_SECRET).
+   */
+  LIFECYCLE_OWNER?: string;
   /**
    * #1877: where closed blocks of log counts are kept — one object per deployed script.
    * Absent, every aggregate read counts its span live (and a long window can time out).
@@ -2581,6 +2589,8 @@ function hostFor(env: Env): CloudflareScopeHost {
     // The lifecycle (#1713): a suspension reaches the deployment serving the scope, which holds
     // the scope's own timers, retries and background work by it.
     lifecycleDelegation: lifecycleDelegationFor(env),
+    // K-69 (#3540): with the tenants' alarms owning it, a failed delivery's retry is made due there.
+    ...(tenantOwnsDueWork(env, 'lifecycle') ? { lifecycleRetryOwner: lifecycleRetryOwnerFor(env) } : {}),
     // The replay lever (#1705 PR 3): a hosted consumer's watermark moves where it lives.
     importCursorDelegation: importCursorDelegationFor(env),
     // The operator's capability revoke (#1686): a leaked link is revoked where its row lives.
@@ -2847,7 +2857,36 @@ function tenantOwnsDueWork(env: Env, kind: TenantDueKind): boolean {
   if (kind === 'copies') return env.SCOPE_COPY_OWNER === 'tenant' && !!env.DISPATCH && !!env.PLATFORM_SECRET;
   if (kind === 'hostname') return env.HOSTNAME_OWNER === 'tenant' && !!env.CF_API_TOKEN && !!env.CF_SAAS_ZONE_ID;
   if (kind === 'hostname-heal') return env.HOSTNAME_HEAL_OWNER === 'tenant' && !!env.CF_API_TOKEN && !!env.CF_SAAS_ZONE_ID;
+  if (kind === 'lifecycle') return env.LIFECYCLE_OWNER === 'tenant' && !!env.DISPATCH && !!env.PLATFORM_SECRET;
   return env.REAP_OWNER === 'tenant';
+}
+
+/**
+ * K-69 (#3540): a failed lifecycle delivery's retry, made due on its tenant's alarm. Grouped by
+ * tenant; a tenant whose object cannot be reached throws after the rest are handed over, and the
+ * host logs it: the failure row stays, and the next pass's heal hands the scope over again.
+ */
+function lifecycleRetryOwnerFor(env: Env): LifecycleRetryOwner {
+  return {
+    async handOver(items: readonly LifecycleRetryItem[]) {
+      const byTenant = new Map<string, TenantDueItem[]>();
+      for (const item of items) {
+        const due = byTenant.get(item.tenantId) ?? [];
+        due.push({ kind: 'lifecycle', unit: item.scopeId, dueAt: item.dueAt });
+        byTenant.set(item.tenantId, due);
+      }
+      let failures = 0;
+      for (const [tenant, due] of byTenant) {
+        try {
+          await ensureTenantDueWork(env, tenant, due);
+        } catch (err) {
+          failures += 1;
+          console.error('lifecycle alarm check failed', { tenantId: tenant, err });
+        }
+      }
+      if (failures) throw new Error(`could not arm lifecycle alarms for ${failures} tenants`);
+    },
+  };
 }
 
 /**
@@ -2950,6 +2989,11 @@ export const TenantDueWorkDO = defineTenantDueWorkDO<Env>({
         isCustom: (h) => isCustomHostname(h, bases),
         ...(onActivated ? { onActivated } : {}),
       }, t, row.unit);
+    }
+    if (row.kind === 'lifecycle') {
+      // One retry of the scope's failed delivery; the directory's back-off says when the next is.
+      const next = await host.retryLifecycle(SWEEP_ACTOR, t, scopeId.parse(row.unit));
+      return next === null ? 'done' : { at: next };
     }
     if (row.kind === 'hostname-heal') {
       // The pass heals only under a CF-for-SaaS zone; so does the alarm, which `owned` already asks.
@@ -4095,8 +4139,10 @@ export default {
       // #1713 — the lifecycle heal: re-deliver to every hosted scope whose deployment did not
       // acknowledge the directory's lifecycle, and to every scope held now. Each failed delivery is
       // already an ops-failure row (so it reaches the digest below); the tail says a pass had any.
+      // K-69 (#3540): with LIFECYCLE_OWNER=tenant a scope owed a retry is handed to its tenant's
+      // alarm instead of delivered, and the tail says so too.
       const lifecycle = await host.healLifecycles(SWEEP_ACTOR);
-      if (lifecycle.failed > 0) console.log('lifecycle-heal', lifecycle);
+      if (lifecycle.failed > 0 || (lifecycle.handedOver ?? 0) > 0) console.log('lifecycle-heal', lifecycle);
       // Log whenever the pass DID something — reaps, errors, or any platform-intent
       // activity (drained/failed/still-pending). The last one matters most (#444): a
       // scope with intents stuck `pending` should leave a trace on every pass, so a

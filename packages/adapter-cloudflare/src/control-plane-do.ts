@@ -976,6 +976,12 @@ export interface LifecycleTargetRow {
   tenant_rev: number;
   /** #3119: the deployment serving the scope as the directory names it (`lifecycleDeployment`). */
   deployment: string;
+  /**
+   * K-69 (#3540): when a failed delivery to this scope may next be retried (#3119), or null when no
+   * delivery to it has failed since its last receipt. A scope with one is owed a retry, which a
+   * deployment may hand to the tenant's alarm.
+   */
+  retry_at: string | null;
 }
 
 /**
@@ -8103,7 +8109,7 @@ export class ControlPlaneDO extends DurableObject {
       .exec(
         `SELECT s.tenant_id, s.scope_id, s.status AS scope_status, t.status AS tenant_status, r.delivered,
                 ${epoch} AS epoch, COALESCE(rs.revision, 0) AS scope_rev, COALESCE(rt.revision, 0) AS tenant_rev,
-                ${LIFECYCLE_DEPLOYMENT} AS deployment
+                ${LIFECYCLE_DEPLOYMENT} AS deployment, f.retry_at
            FROM scopes s
            JOIN tenants t ON t.tenant_id = s.tenant_id
            LEFT JOIN verticals v ON v.slug = s.vertical

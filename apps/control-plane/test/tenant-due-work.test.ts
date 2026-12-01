@@ -259,6 +259,54 @@ describe('K-69 tenant due work', () => {
     }
   });
 
+  it("retries a failed lifecycle delivery on its tenant's alarm, not the pass (#3540)", async () => {
+    const { h, t, s } = await provision(false);
+    const ref = `lifecycle-due-${s.toLowerCase()}`;
+    await h.admin.suspendScope(actor, t, s); // this test host delivers nothing: the directory alone moves
+    // A served scope whose suspend did not land, and whose handoff was lost: the failure row the
+    // delivery leaves (#3119), with its back-off over.
+    const directory = env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName('control-plane'));
+    await runInDurableObject(directory, (_instance, state) => {
+      state.storage.sql.exec("UPDATE scopes SET vertical = 'todo', serving_ref = ? WHERE scope_id = ?", ref, s);
+      state.storage.sql.exec(
+        `INSERT INTO scope_lifecycle_failures (scope_id, wanted, deployment, error, failures, first_at, retry_at)
+         VALUES (?, 'suspended/active@0.1.0', ?, 'deployment unreachable', 1, ?, ?)`,
+        s, `${ref}|`, lapsed(), lapsed(),
+      );
+    });
+    const delivered: string[] = [];
+    const bindings = {
+      LIFECYCLE_OWNER: 'tenant',
+      PLATFORM_SECRET: 'test-secret',
+      DISPATCH: {
+        get: (script: string) => ({
+          fetch: async (url: string, init: RequestInit) => {
+            if (script !== ref || new URL(url).pathname !== '/internal/lifecycle') return new Response('not here', { status: 404 });
+            const body = JSON.parse(String(init.body)) as { scopeId: string; lifecycle: { scope: string } };
+            delivered.push(`${body.scopeId}:${body.lifecycle.scope}`);
+            return Response.json({ applied: true, changed: true, lifecycle: body.lifecycle, tenantRecorded: true });
+          },
+        }),
+      },
+    };
+    const failure = () =>
+      runInDurableObject(directory, (_instance, state) =>
+        state.storage.sql.exec('SELECT failures FROM scope_lifecycle_failures WHERE scope_id = ?', s).toArray()[0]);
+
+    const { handoffs, TENANT_DUE_WORK } = captureHandoffs();
+    await pass({ ...bindings, TENANT_DUE_WORK });
+    expect(delivered).toEqual([]);
+    const handed = handoffs.get(t) ?? [];
+    expect(handed).toEqual([expect.objectContaining({ kind: 'lifecycle', unit: s })]);
+
+    await fire(t, handed, bindings);
+    expect(delivered).toEqual([`${s}:suspended`]);
+    expect(await failure()).toBeUndefined();
+    await runInDurableObject(ownerOf(t), async (_instance, state) => {
+      expect(await state.storage.getAlarm()).toBeNull();
+    });
+  });
+
   it('runs both phases from the pass with their switches unset', async () => {
     const preview = await provision(true);
     const copy = await provision(false);
