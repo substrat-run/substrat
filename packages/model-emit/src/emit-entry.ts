@@ -74,7 +74,10 @@ export interface EntryConfig {
   readonly join?: string;
   /** The module exporting `WORLD`, the sample a seeded preview holds. */
   readonly world?: string;
-  /** The module exporting `API_DOCUMENT`, served at `/api/openapi.json` and `/api/docs`. */
+  /**
+   * The module exporting `API_DOCUMENT`, served at `/api/openapi.json` and `/api/docs`. Either way the
+   * reference offers the registered modules' event contract beside it, at `/api/asyncapi.json` (#3691).
+   */
   readonly document?: string;
   /** Whether the door serves and removes files at `/api/attachments/:attachmentId`. */
   readonly attachments?: boolean;
@@ -375,8 +378,10 @@ export function renderEntry(config: EntryConfig): string {
     line('mountRoutes(app, { door, stub, nodeFor, grantDeclaredShape });');
   }
   const bag = names.length === 1 ? names[0] : `{ ${names.map((n) => `...${n}`).join(', ')} }`;
-  const docs = config.document !== undefined ? ', { docs: { document: API_DOCUMENT } }' : '';
-  line(`mountOperations(app, ${bag}, stub${docs});`);
+  // The reference at /api/docs offers the modules' event contract beside the HTTP one (#3691): the
+  // modules the host registers, as `tools/asyncapi-emit.mts` reads them for the checked-in contract.
+  const document = config.document !== undefined ? 'document: API_DOCUMENT, ' : '';
+  line(`mountOperations(app, ${bag}, stub, { docs: { ${document}modules: permissions.modules } });`);
   line();
   line('mountPlatformSurface<Env>(app, {');
   line('  platformSecret: (env) => env.PLATFORM_SECRET,');

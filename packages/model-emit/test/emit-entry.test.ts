@@ -28,7 +28,7 @@ describe('renderEntry', () => {
     const order = [
       "app.use(\n  '*',\n  invocationLog<Env>({",
       'door.mount(app);',
-      'mountOperations(app, todoOperations, stub);',
+      'mountOperations(app, todoOperations, stub, { docs: { modules: permissions.modules } });',
       'mountPlatformSurface<Env>(app, {',
       "app.all('/internal/*'",
       "app.all('*'",
@@ -64,7 +64,7 @@ describe('renderEntry', () => {
     expect(out).toContain("  join: (scope, who) => scope.invoke('shop/join', { displayName: who.display }),");
     expect(out).toContain('  world: WORLD,\n  attachments: true,\n});');
     expect(out).toContain(
-      'mountOperations(app, { ...shopOperations, ...engineRoutes, ...extraOperations }, stub, { docs: { document: API_DOCUMENT } });',
+      'mountOperations(app, { ...shopOperations, ...engineRoutes, ...extraOperations }, stub, { docs: { document: API_DOCUMENT, modules: permissions.modules } });',
     );
   });
 
@@ -82,7 +82,7 @@ describe('renderEntry', () => {
     const order = [
       'door.mount(app);',
       'mountRoutes(app, { door, stub, nodeFor, grantDeclaredShape });',
-      'mountOperations(app, todoOperations, stub);',
+      'mountOperations(app, todoOperations, stub, { docs: { modules: permissions.modules } });',
       "app.all('/internal/*'",
       "app.all('*'",
     ].map((s) => out.indexOf(s));

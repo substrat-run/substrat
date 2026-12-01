@@ -178,7 +178,7 @@ door.mount(app);
 app.onError((err, c) => problemResponse(c, err));
 // The vertical's own routes: behind the door, ahead of the declared operations and the catch-alls.
 mountRoutes(app, { door, stub, nodeFor, grantDeclaredShape });
-mountOperations(app, meridianOperations, stub, { docs: { document: API_DOCUMENT } });
+mountOperations(app, meridianOperations, stub, { docs: { document: API_DOCUMENT, modules: permissions.modules } });
 
 mountPlatformSurface<Env>(app, {
   platformSecret: (env) => env.PLATFORM_SECRET,

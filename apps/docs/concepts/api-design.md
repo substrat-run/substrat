@@ -560,8 +560,10 @@ system is one where the cost of a wrong default compounds.
 
 ### 9. The document is generated, and CI diffs it
 
-Every vertical serves `/openapi.json` and a rendered reference at `/api/docs`, both built
-from the operation catalog — the same Zod schemas the handlers parse. The emitted document
+Every vertical serves `/api/openapi.json` and a rendered reference at `/api/docs`, both built
+from the operation catalog — the same Zod schemas the handlers parse. The same reference
+offers the vertical's event contract beside it (`/api/asyncapi.json`, AsyncAPI 3), built from
+the events its modules declare. The emitted document
 is checked in, and CI re-emits it to fail on drift.
 
 The reason to care: a hand-written spec is a description of what someone believed the API

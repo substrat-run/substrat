@@ -23,7 +23,7 @@
  * and every failure — a permission denial foremost — came back as a bare 500
  * with no seam to correct it (#791).
  */
-import { mountApiDocs } from './api-docs.js';
+import { eventContractOf, mountApiDocs, type EventContractModule } from './api-docs.js';
 import type { Context, Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import {
@@ -258,6 +258,10 @@ export interface MountOperationsOptions {
    * `false` turns off both. `info` names the document (default `{ title: 'API', version: '0' }`);
    * `document` serves one the vertical already builds, with its own tags and prose, instead. A
    * route the app registered at either path before this mount keeps answering there.
+   *
+   * `modules` (#3691) adds the event contract: the AsyncAPI 3 document of what those modules send
+   * and receive, at `${basePath}/asyncapi.json` behind the same door, which the reference offers
+   * beside the HTTP one. The generated entry passes the modules its host registers.
    */
   readonly docs?: false | MountDocsOptions;
 }
@@ -268,6 +272,11 @@ export interface MountDocsOptions {
   readonly info?: ApiDocumentInfo;
   /** A document to serve instead of the derived one. */
   readonly document?: Record<string, unknown>;
+  /**
+   * The modules the host registers (a provision module's `permissions.modules`): the reference
+   * offers their event contract beside the HTTP one, named for it. Absent, it offers HTTP only.
+   */
+  readonly modules?: readonly EventContractModule[];
 }
 
 /** What a derived document is called when the vertical names nothing. */
@@ -477,6 +486,7 @@ export function mountOperations(
       document: () =>
         docs.document ??
         openApiDocumentOf(Object.fromEntries(declared), docs.info ?? DEFAULT_DOCUMENT_INFO, servedPathOf(app, base)),
+      ...(docs.modules !== undefined ? { events: (document) => eventContractOf(docs.modules!, document) } : {}),
     });
   }
 

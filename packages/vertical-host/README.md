@@ -53,6 +53,9 @@ read through `resolveStub`. The page uses the app's current session and makes tr
 on the same origin. No app asset build changes are required. Register operations before a
 catch-all route. `docs: { document }` serves a document the app already builds instead; set
 `docs: false` when supplying your own reference, or register it before mounting operations.
+`docs: { modules }` (the modules the host registers, as the generated entry passes them) adds
+the event contract at `/api/asyncapi.json`, and the page offers it beside the HTTP reference as
+one Scalar reference with a document switch; without it the page renders HTTP alone.
 
 ## What it owns vs. what you supply
 

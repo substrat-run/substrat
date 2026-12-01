@@ -187,7 +187,16 @@ server's Vite proxy and a hosted app's `runWorkerFirst: ['/api/*']` already reac
 
 `docs: { info: { title, version } }` names the derived document, and
 `docs: { document }` serves one the app already builds (with its own tags and prose)
-instead. A route registered at `/api/docs` or `/api/openapi.json` before
+instead.
+
+`docs: { modules }` adds the app's event contract: the AsyncAPI 3 document of what those
+modules send and receive, at `GET /api/asyncapi.json` behind the same door, built by the
+kernel's `deliveryContractOf` (the function behind the checked-in `asyncapi.json`). The page
+then offers one reference with a switch between **HTTP API** and **Events**: channels, send
+and receive operations, and each message's payload schema. The generated entry passes the
+modules its host registers, so a vertical on one needs nothing more. With no `modules`, or
+modules that send and receive nothing (a 404 there), the page renders the HTTP reference
+alone. A route registered at `/api/docs`, `/api/openapi.json` or `/api/asyncapi.json` before
 `mountOperations` takes precedence; use `docs: false` to disable both when supplying your
 own reference.
 As with the other mounted routes, call `mountOperations` before an API catch-all.

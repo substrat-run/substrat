@@ -11,7 +11,7 @@ description: Every vertical serves its own OpenAPI; Scalar renders it.
 and the "API surface — build cheap early" buy/build row. **Depends on:**
 [vertical-auth-detach.md](./vertical-auth-detach.md) (vertical-owned sessions are the auth
 the docs page rides), [dashboard-ui.md](../briefs/dashboard-ui.md) (the AppDetail screen that links
-out). **Touches, later:** master-plan decision 29 (event schemas → AsyncAPI, §6).
+out). **Touches:** master-plan decision 29 (event schemas → AsyncAPI): the events section of §6 is built (#3691).
 
 ## 1. Problem
 
@@ -175,7 +175,7 @@ introspection reads.
 - **No public specs.** Gating behind the session is the conservative default; a vertical
   that wants a public developer portal opts out deliberately, later, with rate limits in
   front (API-surface row).
-- **No AsyncAPI authoring.** Deferred per decision 29 — but not forgotten, see §6.
+- **No AsyncAPI authoring.** The event contract is generated, never written (§6).
 
 ## 5. Revisit trigger: self-describing operations
 
@@ -186,16 +186,39 @@ re-grounded on them. §2.1's catalog is deliberately that declaration living one
 low: its entries move into `ModuleRegistration` field-for-field, the emit pipeline
 re-points, and nothing else changes — a moved reference, not a rewritten contract.
 
-## 6. Future: the events section, for free
+## 6. The events section, for free
 
 Decision 29 pins per-`(type, schemaVersion)` Zod event schemas with AsyncAPI *generated*
-from them once external consumers exist (AsyncAPI 3 embeds JSON Schema). Scalar renders
-AsyncAPI natively — including 3.1, channels, message payloads — and **mixes OpenAPI and
-AsyncAPI documents in a single reference**. When the decision-29 emit pipeline lands, the
-same `/api/docs` page grows an events section by adding one document to the Scalar config:
-the fat-event contract, documented beside the HTTP surface it complements, with no new
-tool. TypeSpec stays dropped (K-9); Scalar only ever sees emitted documents, which is all
-it needs.
+from them (AsyncAPI 3 embeds JSON Schema). Scalar renders AsyncAPI natively — channels,
+send and receive operations, message payloads — and mixes OpenAPI and AsyncAPI documents in
+a single reference. TypeSpec stays dropped (K-9); Scalar only ever sees emitted documents.
+
+**Built (#3691).** The same `/api/docs` page offers both documents, with a switch between
+them (Scalar's `sources`): **HTTP API**, the OpenAPI document at `/api/openapi.json`, and
+**Events**, the AsyncAPI 3 document at `/api/asyncapi.json`. Nothing in a vertical asks for
+it:
+
+- `mountOperations(app, ops, resolveStub, { docs: { modules } })` serves the event document,
+  built by the kernel's `deliveryContractOf` over `declaredPayloadsOf(modules)` — the
+  functions `tools/asyncapi-emit.mts` writes the checked-in `asyncapi.json` with (K-74,
+  #3488). The served document differs from the checked-in one only in its `info.title`,
+  which names the HTTP document beside it ("Todo events") rather than the package, because a
+  running worker knows the one and not the other. It is built on the first request and kept.
+- The generated entry (`docs/architecture/generated-entry.md`) passes `permissions.modules`,
+  the modules its host registers. A vertical on a generated entry gets the events section
+  from the platform's own build — `substrat serve` locally, the pushed worker hosted — with
+  no route or Scalar setup of its own.
+- The event document takes the same door as the HTTP one: `resolveStub`, so a signed-out
+  caller gets the 401 the page turns into a sign-in prompt, and a delegated (`act`) token is
+  refused as it is on every operation route (#1824).
+- **OpenAPI-only fallback.** A mount handed no `modules` has no `/api/asyncapi.json` route; a
+  vertical whose modules send and receive nothing answers 404 there. Either way — and when
+  the event document is refused or unreadable — the page renders the HTTP reference alone,
+  exactly as before. A hand-written entry opts in by passing `modules`.
+
+Verified with the pinned `@scalar/api-reference` 1.82.1 on `demos/todo` (13 channels, each
+message's payload schema expanded with its required fields, its `send` operations and its one
+`receive`, `todo.owner-joined`).
 
 ## 7. Open questions
 
