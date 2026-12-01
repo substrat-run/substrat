@@ -44,12 +44,16 @@ export interface Microsoft365ConnectionDoor {
 
 /**
  * A bind: this connection's state, whether it holds a key in one of its scopes (read off the tuples
- * the landing invoke is gated on), and the opened connection, for the folder lookup in Graph.
+ * the landing invoke is gated on), and the folder lookup in Graph. The lookup is the call contract's
+ * `bind` role (#3377): the platform opens the connection and calls `runMicrosoft365Call`, which
+ * answers the folder resolved (`resolveMicrosoft365Folder`), so the bind is never handed the
+ * opened connection.
  */
 export interface Microsoft365BindDoor {
   readonly state: ConnectionContext['state'];
   holds(target: { tenantId: string; scopeId: string; permission: string }): Promise<boolean>;
-  open(): Promise<Microsoft365Opened>;
+  /** The folder at this drive path in the connection's site, resolved: a `bind` call. */
+  folder(path: string): Promise<{ folder: string; driveId: string; folderItemId: string }>;
 }
 
 /**
@@ -87,7 +91,7 @@ export function graph(fetchImpl: FetchLike, accessToken: string, options: Micros
  * The opened connection's parsed secret and its egress, recorded: every call of `fetch` as it is
  * made, and a sign-in's only once, by the attempt that decided it (`signInFetch`).
  */
-export function recordedMicrosoft365(conn: Microsoft365Opened) {
+export function recordedMicrosoft365(conn: Pick<Microsoft365Opened, 'connection' | 'secret' | 'fetch' | 'unrecordedFetch' | 'recordUse'>) {
   const secret = microsoft365Secret.parse(conn.secret);
   type Settled = Parameters<typeof settleConnectionUse>[2];
   /** A fetch for one sign-in: every attempt is held, and `record` writes only the last. */

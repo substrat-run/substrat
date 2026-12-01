@@ -161,7 +161,7 @@ import {
   sweepMailIn,
 } from '@substrat-run/connector-mail-in';
 import { mailInInboundDeps, type MailInEnv } from './mail-in.js';
-import { placedDispatch, placedProbes, type ConnectorScriptEnv, type ConnectorScriptSpec } from './connector-scripts.js';
+import { placedBind, placedDispatch, placedProbes, type ConnectorScriptEnv, type ConnectorScriptSpec } from './connector-scripts.js';
 import { platformBindings } from './platform-bindings.js';
 import { credentialGuard, enforcesCredentialBinding, type CredentialGuardEnv } from './credential-guard.js';
 
@@ -1063,9 +1063,10 @@ const BOLAGSVERKET: ConnectorRegistration = {
  * Over the one call contract (D-73, #3377), in this process: the probes and the file writes are
  * calls into `runMicrosoft365Call`. A probe carries the connection's mail-verified rows as its state;
  * a write is handed the connection's state live and the event's attachments as streams, which no hop
- * carries. Binding a folder, the sweep and a send are no role of the contract and are handed one
- * opened connection or its door, built here from the host and held to the connection id, so the
- * connector is never handed the host. Every row keeps its key and shape.
+ * carries. Binding a folder resolves it with a `bind` call (`placedBind`), which records each use as
+ * it settles; the binding door records the binding at its key. The sweep and a send are no role of
+ * the contract and are handed one opened connection or its door, built here from the host and held to
+ * the connection id, so the connector is never handed the host. Every row keeps its key and shape.
  */
 function microsoft365Spec(env: ConnectorEnv): ConnectorScriptSpec {
   return {
@@ -1079,6 +1080,7 @@ function microsoft365Spec(env: ConnectorEnv): ConnectorScriptSpec {
         options: microsoft365CallConfig(microsoft365Options(env)),
         ...(io.state ? { state: io.state } : {}),
         ...(io.delivery ? { delivery: { openAttachmentStream: io.delivery.openAttachmentStream } } : {}),
+        ...(io.recordUse ? { recordUse: io.recordUse } : {}),
         ...(io.rethrow ? { rethrow: true } : {}),
       }),
     config: () => microsoft365CallConfig(microsoft365Options(env)),
@@ -1106,8 +1108,10 @@ const MICROSOFT365: ConnectorRegistration = {
     ...placedProbes(env, microsoft365Spec(env)),
     bindScope: (h, row, target) => {
       if (!target.folder) throw new Error('a Microsoft 365 binding names the channel folder');
+      // Each provider call of the folder lookup is bounded, as a person is waiting on the form.
+      const bind = placedBind(microsoft365Spec(env), { timeoutMs: 15_000 });
       return bindMicrosoft365Scope(
-        { ...connectionBindingDoor(h, row.id), open: () => openMicrosoft365(env, h, row) },
+        { ...connectionBindingDoor(h, row.id), folder: async (path) => microsoft365FolderOf(await bind(h, row, target.scopeId, { folder: path })) },
         { ...target, folder: target.folder, connectionId: row.id },
         microsoft365Options(env),
       );
@@ -1176,6 +1180,15 @@ const MAIL_IN: ConnectorRegistration = {
   }),
   sweep: (env) => async (h, id) => sweepMailIn(mintedConnectionDoor(h, id), mailInInboundDeps(env)),
 };
+
+/** A `bind` call's answer, read as the folder it resolved. */
+function microsoft365FolderOf(options: Record<string, unknown>): { folder: string; driveId: string; folderItemId: string } {
+  const { folder, driveId, folderItemId } = options;
+  if (typeof folder !== 'string' || typeof driveId !== 'string' || typeof folderItemId !== 'string') {
+    throw new Error('the microsoft365 connector answered a binding that does not name a resolved folder');
+  }
+  return { folder, driveId, folderItemId };
+}
 
 function microsoft365Options(env: ConnectorEnv) {
   return {
