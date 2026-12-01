@@ -264,9 +264,29 @@ filled by the widget rather than seeded, since the seed acts as service accounts
 hold; Handlebar's workshop without Rutger's, Tock's publisher without Petra's, the shop without
 the second roastery. The node seeds (`src/seed.ts`) keep the multi-scope worlds for the scenario
 suites. Todo's node app (`src/app.ts`) stays too, for the tests that drive it without a port and
-for the Notes pair, which serves a copy of Todo beside Notes in one process. `demos/notes` has no
-worker entry and starts that pair as its own node server: every request it answers asks Todo who
-the caller is, a peer call `substrat serve` does not carry.
+for the Notes pair, which serves a copy of Todo beside Notes in one process.
+
+`substrat serve` carries peer calls between the apps it runs (#3378). `--peer <dir>[=<port>]`
+serves another project beside the main one, each on a dev node of its own (the same ids, in its own
+storage, under the main project's `.data/serve/peers/<slug>`), and a peer given a port answers there
+for its screens too. Each entry runs in workerd through wrangler's programmatic `unstable_startWorker`,
+loaded from the project's own wrangler, with an outbound hook: every fetch the worker makes passes
+through it, as every dispatched fetch passes the egress worker hosted. A call to the reserved peer
+address (`PEER_CALL_URL`) is carried as the router carries it (`packages/cli/src/serve-peers.ts`):
+the strict `peerCallRequest` body, the caller named by `substrat serve` from the worker it started and
+never by the request, the router's refusals in its words (a chain at `PEER_CALL_DEPTH_MAX`, a target
+`substrat.calls` does not declare, a call to itself, a target nobody serves answered as one not
+installed), then the target's `/internal/vertical-invoke` behind its secret, where its own door admits
+the peer (`peers`, the operation allowlist, the switch) or verifies a delegated token, and the answer
+relayed as egress relays it. Locally the depth is read from the trace each dispatch continues, rather
+than from a dispatch parameter, a fetch from inside a Durable Object passes the hook where hosted it
+fails at the socket, and any other fetch leaves unchanged, as it did from `wrangler dev`.
+
+`demos/notes` still has no worker entry and starts its pair as its own node server. Every request it
+answers is a call to Todo for a person (the person contract), and the generated entry cannot declare
+that yet: a dependent's `people`, a master's `refreshTokens` and `peerAs` are `workerDoor` options
+the renderer does not emit. A local run also signs every app in as one OIDC client
+(`substrat-local`), where the person contract tells two apps apart by their clients.
 
 ## What a hand-written entry does today
 
@@ -302,7 +322,7 @@ the first version of the renderer emits it. The rest are follow-ups.
 | A person given a declared bootstrap shape when a record links them (meridian's employee, `EMPLOYEE_SELF`) | meridian | with `routes`: `grantDeclaredShape` |
 | Background work kept alive with `executionCtx.waitUntil` | ticket0 | with `routes`: a route's own `c.executionCtx.waitUntil` (ticket0's assistant turn and its reply-mail sweep) |
 | Live reads: `/api/live`, and a feed of the vertical's own (ticket0's portal and widget feeds) | ticket0 | with `routes`, over `door.liveReads` and `door.caller` or `door.service` |
-| The person contract: a dependent's `people`, a master's `refreshTokens` and `peerAs` | notes and todo locally; none hosted | no |
+| The person contract: a dependent's `people`, a master's `refreshTokens` and `peerAs` | notes and todo locally; none hosted | no: `workerDoor` takes them, the renderer does not declare them yet. The transport they ride is local too (`substrat serve --peer`, #3378) |
 | A different kind of worker altogether: the issuer's own Durable Object | auth-server | out of scope: not a vertical on this shape |
 
 ## What the generated entry does not do yet
@@ -311,8 +331,8 @@ the first version of the renderer emits it. The rest are follow-ups.
   verified address. The shop's node server made any new sign-in a shopper with a customer record of
   their own; on its generated entry nobody is admitted that way, and its cast lost the persona that
   showed it (#3378).
-- A local run is one scope, behind no router assertion and no platform entry, sending nothing but
-  mail (above). Its settings are only the sign-in, and a connector it declares has no connection,
+- A local run is one scope per app, behind no router assertion and no platform entry, sending
+  nothing but mail and peer calls between the apps it serves (above). Its settings are only the sign-in, and a connector it declares has no connection,
   so Meridian's contract is not issued locally.
 - An outside vertical emits it with `substrat entry` (`--check` in its own CI), rendered by the
   model-emit it pins. The platform's build does not re-emit it (D-76, "Not built").
