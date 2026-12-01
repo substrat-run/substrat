@@ -1164,6 +1164,20 @@ export {
   type RefusedGuard,
 } from './refusals.js';
 export { mapRefusalRow, refusalListQuery, type RefusalDbRow } from './refusal-query.js';
+export {
+  DEPENDENT_ERASURES_DDL,
+  DEPENDENT_ERASURE_DUE_SQL,
+  DEPENDENT_ERASURE_HOLD_SQL,
+  DEPENDENT_ERASURE_OWE_SQL,
+  DEPENDENT_ERASURE_RETRY_MS,
+  DEPENDENT_ERASURE_SETTLE_SQL,
+  holdDependents,
+  nextDependentErasureAt,
+  reachDependents,
+  retryOwedDependentErasures,
+  type DependentScope,
+  type ErasePersonAt,
+} from './dependent-erasure.js';
 export { readTimeline, readHistory, readScopeTimeline, readScopeHistory, facetEvents, walkEventCause, walkEventEffects, readInvocation, readDeadLetters, readExecutorDelivery, type ExecutorDelivery, type ExecutorDeliveryState } from './timeline.js';
 export type { ScopeWalkPage } from './timeline.js';
 export type { TimelineReader } from './timeline.js';

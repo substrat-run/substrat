@@ -245,6 +245,9 @@ import {
   SCOPE_DUE_HOST_KEY,
   type RelayAnswer,
   type RelayEnvelope,
+  personErasure,
+  personErasureRequest,
+  type PersonErasure,
 } from '@substrat-run/contracts';
 
 /**
@@ -1514,6 +1517,13 @@ export interface PlatformSurfaceDeps<Env> {
    */
   members?: MembersHook<Env>;
   /**
+   * K-63 (#3624): remove a person the master erased — their login and seat rows, the roles seated
+   * for them and their logins' bindings — from one scope of this dependent, at
+   * `/internal/people/erase`. `workerDoor({ people })` supplies it. Omit ⇒ that route answers 501:
+   * the vertical owns its people, and the platform asks it nothing.
+   */
+  erasePerson?: (env: Env, ref: { tenantId: TenantId; scopeId: ScopeId }, principal: PrincipalId) => Promise<PersonErasure>;
+  /**
    * Vertical-specific delete-scope side effect — e.g. drop the scope from a deployment
    * sweep roster (#461) so its alarm never wakes a reaped scope. Runs after the host has
    * wiped the scope's storage. The tenant is supplied by current control planes;
@@ -2304,6 +2314,15 @@ export function mountPlatformSurface<Env extends object>(
     await platformSweeperOf(c.env)?.forgetScope(body.scopeId);
     await deps.onDeleteScope?.(c.env, body.scopeId, body.tenantId);
     return c.json({ deleted: body.scopeId });
+  });
+
+  // K-63 (#3624): the master erased a person, and this app takes its people from it. The door removes
+  // their rows in one scope and answers what it removed, for the erasure's receipt. Safe to repeat.
+  app.post('/internal/people/erase', async (c) => {
+    const body = personErasureRequest.parse(await c.req.json());
+    if (!deps.erasePerson) return refuseStatus(c, 501, 'this vertical takes no people from another app');
+    const removed = await deps.erasePerson(c.env, { tenantId: body.tenantId, scopeId: body.scopeId }, principalIdOf.parse(body.principal));
+    return c.json(personErasure.parse(removed));
   });
 
   app.post('/internal/redact-subject', async (c) => {

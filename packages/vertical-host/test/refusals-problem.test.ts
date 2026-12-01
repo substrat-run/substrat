@@ -183,3 +183,36 @@ describe('no route in index.ts or live.ts answers a bare { error } again', () =>
     expect(bareErrorCalls(src)).toEqual([]);
   });
 });
+
+// K-63 (#3624): the platform asks a dependent's door to remove a person its master erased.
+describe('/internal/people/erase', () => {
+  const principal = ulid();
+
+  it('is a 501 problem on a vertical that owns its people', async () => {
+    const res = await call('/internal/people/erase', 'POST', { ...ids, principal });
+    expect(res.status).toBe(501);
+    expect(res.headers.get('content-type')).toBe(PROBLEM_CONTENT_TYPE);
+    expect(await res.json()).toMatchObject({ detail: 'this vertical takes no people from another app' });
+  });
+
+  it("answers the door's counts on a dependent, for the scope and person the body names", async () => {
+    const asked: unknown[] = [];
+    const dependent = new Hono<{ Bindings: Env }>();
+    mountPlatformSurface<Env>(dependent, {
+      platformSecret: (env: Env) => env.PLATFORM_SECRET,
+      hostFor: () => ({}) as unknown as VerticalScopeHost,
+      erasePerson: async (_env: Env, ref: unknown, p: unknown) => {
+        asked.push([ref, p]);
+        return { logins: 2, seats: 1 };
+      },
+    } as never);
+    const res = await dependent.request(
+      '/internal/people/erase',
+      { method: 'POST', headers, body: JSON.stringify({ ...ids, principal }) },
+      ENV,
+    );
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ logins: 2, seats: 1 });
+    expect(asked).toEqual([[ids, principal]]);
+  });
+});

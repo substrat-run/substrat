@@ -205,7 +205,7 @@ import { upstreamHandleIn, upstreamReferenceOf, withUpstreamReference } from '@s
 import { mailInAddressAct, mailInStanding, type MailInAddress, type MailInAddressAct, type MailInStanding } from '@substrat-run/contracts';
 import { ENGINE_ENTITLEMENT_KEYS, bareSlug, declarableEntitlementKey, entitlementNamespaceRefusal, grantableEntitlements } from '@substrat-run/contracts';
 import type { CopyRestoreFence, CrossVerticalOptions, HostAdmin, LoadMarker, MailSender, OpsFailureInput, ProvisionScopeInput, RoleState, ScopeHost } from '@substrat-run/kernel';
-import { DIRECTORY_LAKE_DATASET_NAMES, previewScopeSlug, type DirectoryLakeSink } from '@substrat-run/kernel';
+import { DIRECTORY_LAKE_DATASET_NAMES, holdDependents, previewScopeSlug, reachDependents, type DirectoryLakeSink } from '@substrat-run/kernel';
 import { SCOPE_COPY_LEASE_MS, copyRestoreFence, publishedMigrationDigest, replayStoreErasures, storesFencedRefusal, type StoreErasureReplay } from '@substrat-run/kernel';
 import { attributeFailure } from './failure-attribution.js';
 import { auditedChange, withAuditedOutcomes, type AuditedChange } from './audited-change.js';
@@ -273,6 +273,8 @@ import {
   type CopyJobRecord, type CopyJobs,
 } from './copy-job.js';
 import type { DeclaredScopeStore, PlatformScopeStores } from './platform-scope-stores.js';
+import { dependentsOf, erasePersonAtScope } from './dependent-people.js';
+import type { SubjectShredReceipt } from '@substrat-run/contracts';
 import { exportStoreDumps, runningVersionOf, runningVersionStoresOf, scopeStoreReachOf, scopeStoresOf, unrouteScope, type RunningVersion } from './platform-scope-stores.js';
 import { liveApprovalOf, type ScopeStoreEnsurerOptions, type StoreCanaryTarget, type StoreDriverApprovals } from './store-script.js';
 import { STORE_REBUILD_REQUEST_SUBREQUESTS, runStoreFleetRebuild, storeRebuildBudget, storeRebuildStatus, type StoreDriverRebuildPass } from './store-rebuild.js';
@@ -8360,6 +8362,29 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const subjectId = dataSubjectIdSchema.parse(c.req.param('subjectId'));
     const scope = await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId);
     if (!scope) return refuse(c, 'not_found', `unknown scope for tenant: (${tenantId}, ${scopeId})`);
+    // K-63 (#3624): the apps that take their people from this one, found BEFORE anything is erased,
+    // so a scope whose running version cannot be read refuses the erasure rather than being missed.
+    const dependents = await dependentsOf(c.var.admin, c.get('actor'), scope);
+    // Held as owed before the master's erasure commits, so a failure anywhere after this (a door, the
+    // outcomes' write, the worker) leaves each one for the scheduled pass rather than unrecorded.
+    await holdDependents({ admin: c.var.admin, actor: c.get('actor'), tenantId, subjectId, dependents }).catch(relayHostRefusal);
+    const eraseAt = erasePersonAtScope({
+      admin: c.var.admin,
+      actor: c.get('actor'),
+      deploymentOf: (dependent) => verticalForScope(c, dependent),
+    });
+    /** The master's receipt, then each dependent asked to remove the person, its outcome on the receipt. */
+    const withDependents = async (receipt: SubjectShredReceipt): Promise<SubjectShredReceipt> => ({
+      ...receipt,
+      dependents: await reachDependents({
+        admin: c.var.admin,
+        actor: c.get('actor'),
+        tenantId,
+        subjectId,
+        dependents,
+        erase: (dependent, principal) => eraseAt({ tenantId, scopeId: dependent.scopeId }, principal),
+      }).catch(relayHostRefusal),
+    });
     const copies = await listAllScopeScriptCopies(c.var.admin, c.get('actor'), tenantId, scopeId);
     // A move in flight can still restore a copy no inventory read now would name. Its entries
     // settle when it confirms or fails, or, if it died, when the sweep finds its lease run out.
@@ -8414,14 +8439,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       if (currentRef || copies.some((copy) => copy.state !== 'done')) {
         throw new ControlPlaneError(502, `scope ${scopeId} has script copies, but this control plane cannot reach their deployments`);
       }
-      return c.json(await shredHere());
+      return c.json(await withDependents(await shredHere()));
     }
     // A scope nothing routes may still keep its store where its vertical resolves by slug (where
     // it was provisioned), so erasure reaches that deployment too, as reap does (`reapScopeStorage`).
     const reached = currentRef ? undefined : await deploymentForScope(c, scope);
     const bySlug = reached?.client;
     if (!currentRef && !bySlug && copies.every((copy) => copy.state === 'done')) {
-      return c.json(await shredHere());
+      return c.json(await withDependents(await shredHere()));
     }
     const refs = new Set(copies.filter((copy) => copy.state !== 'done').map((copy) => copy.scriptRef));
     if (currentRef) refs.add(currentRef);
@@ -8433,8 +8458,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     }
     if (bySlug) redactions.push(await bySlug.redactSubject(scopeId, subjectId));
     const storeErasures = await eraseStores();
-    return c.json(await c.var.admin.finalizeSubjectShred(c.get('actor'), tenantId, scopeId, subjectId, redactions, fence,
-      storeErasures).catch(relayHostRefusal));
+    return c.json(await withDependents(await c.var.admin.finalizeSubjectShred(c.get('actor'), tenantId, scopeId, subjectId, redactions, fence,
+      storeErasures).catch(relayHostRefusal)));
   });
 
   // -- subject access (D-74, GDPR Art. 15) ------------------------------------

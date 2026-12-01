@@ -6,6 +6,9 @@ import {
   type BrokerDeadLetterActionAnswer,
   type BrokerDeadLetterTarget,
   type BrokerDeadLettersQuery,
+  personErasure,
+  type PersonErasure,
+  type PersonErasureRequest,
 } from '@substrat-run/contracts';
 import { DELIVERY_COMPARISON_PATH, PERSONAS_PATH, SEED_WORLD_PATH, seededPersonas, subjectReadPage, z, type PersonasBody, type SeedWorldBody, type SeededPersona, type SubjectReadPage, type SubjectReadRequest } from '@substrat-run/contracts';
 import type {
@@ -1901,6 +1904,18 @@ export class VerticalClient {
    */
   async deleteScope(input: { tenantId: TenantId; scopeId: ScopeId }): Promise<void> {
     await this.postInternal<unknown>('/internal/delete-scope', input, 'delete-scope');
+  }
+
+  /**
+   * K-63 (#3624): ask this dependent's door to remove a person its master erased, in one scope:
+   * their login and seat rows, the roles seated for them and their logins' bindings. Parsed, not
+   * trusted: an answer that is not the door's is the dependent not reached. A deployment pushed
+   * before the route existed answers 404, which is not reached either.
+   */
+  async erasePerson(input: PersonErasureRequest): Promise<PersonErasure> {
+    // Bounded: a door that never answers is not reached (504), and stays owed, rather than stalling
+    // every dependent after it and the scheduled pass.
+    return personErasure.parse(await this.postInternal<unknown>('/internal/people/erase', input, 'people-erase', AUDITED_CALL_DEADLINE_MS));
   }
 
   /** Scope-side erasure in this exact script; no key is destroyed by this verb. */

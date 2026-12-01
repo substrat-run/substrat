@@ -58,6 +58,7 @@ import {
 } from './member-directory.js';
 export type { InviteRow, MemberBinding } from './member-directory.js';
 import { PEOPLE_DDL, sqlPeopleStore, type LoginCopy } from './people.js';
+import type { PersonErasure } from '@substrat-run/contracts';
 import { SESSION_REFRESH_DDL, sqlRefreshStore, type RefreshEntry } from './session-refresh.js';
 
 /**
@@ -478,6 +479,21 @@ export class IdentityDO extends DurableObject<IdentityDoEnv> {
     return sqlPeopleStore(this.registrySql).saveSeated(scopeId, principal, roles);
   }
 
+  /** `PeopleStore.forget` (K-63): a person's login and seat rows, removed when their master erased them. */
+  async forgetPerson(scopeId: string, principal: string): Promise<PersonErasure> {
+    return sqlPeopleStore(this.registrySql).forget(scopeId, principal);
+  }
+
+  /** `PeopleStore.markErased` (K-63): the master erased this person; a late admission write is refused. */
+  async markPersonErased(scopeId: string, principal: string): Promise<void> {
+    return sqlPeopleStore(this.registrySql).markErased(scopeId, principal);
+  }
+
+  /** `PeopleStore.isErased`. */
+  async personErased(scopeId: string, principal: string): Promise<boolean> {
+    return sqlPeopleStore(this.registrySql).isErased(scopeId, principal);
+  }
+
   /** The refresh token a session keeps (#3161) — `RefreshStore.get`, for `identityRefreshStore`. */
   async sessionRefresh(sid: string): Promise<RefreshEntry | null> {
     return sqlRefreshStore(this.registrySql).get(sid);
@@ -546,6 +562,9 @@ export type IdentityStub = {
   savePersonLogin(scopeId: string, sub: string, copy: LoginCopy): Promise<void>;
   personSeated(scopeId: string, principal: string): Promise<string[]>;
   savePersonSeated(scopeId: string, principal: string, roles: string[]): Promise<void>;
+  forgetPerson(scopeId: string, principal: string): Promise<PersonErasure>;
+  markPersonErased(scopeId: string, principal: string): Promise<void>;
+  personErased(scopeId: string, principal: string): Promise<boolean>;
   sessionRefresh(sid: string): Promise<RefreshEntry | null>;
   putSessionRefresh(sid: string, entry: RefreshEntry): Promise<void>;
   deleteSessionRefresh(sid: string): Promise<void>;

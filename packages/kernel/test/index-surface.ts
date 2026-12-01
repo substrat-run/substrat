@@ -130,6 +130,18 @@ export const INDEX_VALUE_EXPORTS = [
   // #3471 (A5): off, shadow, live.
   'DELIVERY_MODES',
   'DENIAL_WINDOW_QUERY',
+  // K-63 (#3624): an erasure at a master reaches its dependents; both adapters keep what is owed.
+  'DEPENDENT_ERASURES_DDL',
+  // K-63 (#3624): an erasure at a master reaches its dependents; both adapters keep what is owed.
+  'DEPENDENT_ERASURE_DUE_SQL',
+  // K-63 (#3624): an erasure owed to a dependent is held before the master's erasure runs.
+  'DEPENDENT_ERASURE_HOLD_SQL',
+  // K-63 (#3624): an erasure at a master reaches its dependents; both adapters keep what is owed.
+  'DEPENDENT_ERASURE_OWE_SQL',
+  // K-63 (#3624): an erasure at a master reaches its dependents; both adapters keep what is owed.
+  'DEPENDENT_ERASURE_RETRY_MS',
+  // K-63 (#3624): an erasure at a master reaches its dependents; both adapters keep what is owed.
+  'DEPENDENT_ERASURE_SETTLE_SQL',
   // RFC wire-signing §7: the capability record's directory table and its statements, shared by both adapters.
   'DEPLOYMENT_WIRE_AUTH_DDL',
   // K-68 (directory split), step 3a: the registry's claims table, built by both adapters' directories.
@@ -668,6 +680,8 @@ export const INDEX_VALUE_EXPORTS = [
   // #3360: the keys a person could pass a check for, one helper so both adapters answer `heldPermissions` alike.
   'heldKeysOf',
   'heldPurgePass',
+  // K-63 (#3624): an erasure owed to a dependent is held before the master's erasure runs.
+  'holdDependents',
   'holdStoreDriverIn',
   // #3625 (K-64): the parent a typed scope naming none defaults to, on the pure host.
   'homeParentOf',
@@ -821,6 +835,8 @@ export const INDEX_VALUE_EXPORTS = [
   'moveSwitch',
   'newImpersonationSession',
   'newMarkupRow',
+  // K-63 (#3624): an erasure at a master reaches its dependents; both adapters keep what is owed.
+  'nextDependentErasureAt',
   'noSealingKeyMessage',
   'noopConnectorCallRecorder',
   'normalizeUploadMediaType',
@@ -921,6 +937,8 @@ export const INDEX_VALUE_EXPORTS = [
   // #2498: both adapters land an upload's bytes through it, a buffer or a stream.
   'putAttachmentBytes',
   'queueAttachmentTextBackfill',
+  // K-63 (#3624): an erasure at a master reaches its dependents; both adapters keep what is owed.
+  'reachDependents',
   'reachesWithin',
   'readAttachmentText',
   'readAttachmentTextRecheckPage',
@@ -1072,6 +1090,8 @@ export const INDEX_VALUE_EXPORTS = [
   'retireScopeStorage',
   // K-74: the wait after n failures on a schedule; the handoff and the broker share it.
   'retryAfter',
+  // K-63 (#3624): an erasure at a master reaches its dependents; both adapters keep what is owed.
+  'retryOwedDependentErasures',
   'revokeBecomeCapabilityAsPrincipal',
   'revokeCapabilityAsPlatform',
   'revokeConnectLinkRow',

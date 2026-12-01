@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { moduleId, permissionKey, scopeId, tenantId, verticalSlug } from './ids.js';
-import { peopleDeclaration } from './people.js';
+import { peopleDeclaration, type PeopleDeclaration } from './people.js';
 import { envVarSpec, capability, lifecycleHold, declaredEntityType, freshnessSpec, manifestDelegation, permissionDeclaration, scheduleSpec, PLATFORM_BINDING_PREFIX, type ModuleManifest } from './manifest.js';
 import { eventType } from './events.js';
 import { roleDefinition, type RoleDefinition } from './permission.js';
@@ -1537,6 +1537,21 @@ export function callsOfManifestJson(manifestJson: string | null | undefined): st
   try {
     const m = JSON.parse(manifestJson) as { calls?: unknown };
     return Array.isArray(m.calls) ? m.calls.filter((v): v is string => typeof v === 'string') : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Where a STORED manifest says the vertical takes its people from (K-63), or null: no manifest,
+ * unparseable, no declaration, or one that does not parse. What the control plane reads to find a
+ * master's dependents when the master erases a person.
+ */
+export function peopleOfManifestJson(manifestJson: string | null | undefined): PeopleDeclaration | null {
+  if (!manifestJson) return null;
+  try {
+    const parsed = peopleDeclaration.safeParse((JSON.parse(manifestJson) as { people?: unknown }).people);
+    return parsed.success ? parsed.data : null;
   } catch {
     return null;
   }

@@ -1,0 +1,189 @@
+/**
+ * An erasure at a master reaches every dependent (K-63, #3624).
+ *
+ * A dependent, an app that takes its people from another app of the tenant (its master), keeps a
+ * row per login (the issuer's `sub`, bound to the person's principal) and a row of the roles it
+ * seated for the person. Those rows are the dependent's DOOR's, not module code's, so no module
+ * erasure reaches them: the platform does. When the master's scope erases a subject, the platform
+ * asks the door of every dependent scope of the tenant to remove that person's rows.
+ *
+ * The person's id at the master IS their principal at a dependent (K-63), and the master erases
+ * them under that id, so the subject id erased is the principal asked about.
+ *
+ * **Delivery is durable and retried, and an outcome is never guessed.** Every dependent is held as
+ * owed BEFORE the master's erasure runs (`holdDependents`), so nothing that fails afterwards can
+ * leave one unrecorded. Each is then asked once, inline, and its outcome goes on the erasure's receipt. One that did not answer is
+ * `outstanding`: it is kept in the platform's ledger (`_substrat_dependent_erasures`, one row per
+ * erased subject and dependent scope still owed) and asked again by the scheduled pass, later each
+ * time and at least daily, until it answers. A row leaves the ledger only when the door answered.
+ * The ledger holds only what is owed, so it does not grow with erasures that landed.
+ *
+ * Every attempt, inline or retried, writes an `eraseAtDependents` admin row with its outcomes, so
+ * the log shows when an outstanding dependent was finally reached.
+ */
+import { personErasure, substratError, type DependentErasure, type OwedDependentErasure, type PlatformActorId, type ScopeId, type TenantId } from '@substrat-run/contracts';
+import type { HostAdmin } from './scope-host.js';
+
+/** The ledger table, in the directory (both adapters run {@link DEPENDENT_ERASURES_DDL}). */
+export const DEPENDENT_ERASURES_TABLE = '_substrat_dependent_erasures';
+
+/** The ledger: one row per (tenant, erased subject, dependent scope) still owed an erasure. */
+export const DEPENDENT_ERASURES_DDL = `
+  CREATE TABLE IF NOT EXISTS _substrat_dependent_erasures (
+    tenant_id  TEXT NOT NULL,
+    subject_id TEXT NOT NULL,
+    scope_id   TEXT NOT NULL,
+    vertical   TEXT NOT NULL,
+    attempts   INTEGER NOT NULL,
+    next_at    TEXT NOT NULL,
+    last_error TEXT NOT NULL,
+    first_at   TEXT NOT NULL,
+    PRIMARY KEY (tenant_id, subject_id, scope_id)
+  );
+  CREATE INDEX IF NOT EXISTS _substrat_dependent_erasures_due ON _substrat_dependent_erasures (next_at);
+`;
+
+/** Keep (or move on) an owed erasure: tenant, subject, scope, vertical, attempts, next_at, last_error, first_at. */
+export const DEPENDENT_ERASURE_OWE_SQL = `INSERT INTO _substrat_dependent_erasures
+  (tenant_id, subject_id, scope_id, vertical, attempts, next_at, last_error, first_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+  ON CONFLICT (tenant_id, subject_id, scope_id) DO UPDATE SET
+    vertical = excluded.vertical, attempts = excluded.attempts, next_at = excluded.next_at, last_error = excluded.last_error`;
+
+/**
+ * Hold an erasure as owed before anything is erased, so it is found by the scheduled pass whatever
+ * happens after: tenant, subject, scope, vertical, next_at (now), first_at (now). Zero attempts. A
+ * row already owed keeps its attempts and its next try.
+ */
+export const DEPENDENT_ERASURE_HOLD_SQL = `INSERT INTO _substrat_dependent_erasures
+  (tenant_id, subject_id, scope_id, vertical, attempts, next_at, last_error, first_at) VALUES (?, ?, ?, ?, 0, ?, 'not asked yet', ?)
+  ON CONFLICT (tenant_id, subject_id, scope_id) DO NOTHING`;
+
+/** Settle an owed erasure the door answered: tenant, subject, scope. */
+export const DEPENDENT_ERASURE_SETTLE_SQL =
+  'DELETE FROM _substrat_dependent_erasures WHERE tenant_id = ? AND subject_id = ? AND scope_id = ?';
+
+/** The owed erasures due at `now`, oldest due first: now, limit. */
+export const DEPENDENT_ERASURE_DUE_SQL = `SELECT tenant_id, subject_id, scope_id, vertical, attempts
+  FROM _substrat_dependent_erasures WHERE next_at <= ? ORDER BY next_at, tenant_id, subject_id, scope_id LIMIT ?`;
+
+/** The first retry, and how the wait grows: doubled per attempt, from the scheduled pass's own period. */
+export const DEPENDENT_ERASURE_RETRY_MS = 15 * 60_000;
+/** The longest wait between two attempts. An owed erasure is never given up on. */
+export const DEPENDENT_ERASURE_RETRY_MAX_MS = 24 * 60 * 60_000;
+/** How many owed erasures one scheduled pass asks about, at most. */
+export const DEPENDENT_ERASURE_PASS_MAX = 50;
+/** An error's reason is kept to this many characters on a receipt and in the ledger. */
+const ERROR_MAX = 300;
+
+/** When an erasure owed after `attempts` tries is next asked about. */
+export function nextDependentErasureAt(now: string, attempts: number): string {
+  const wait = Math.min(DEPENDENT_ERASURE_RETRY_MS * 2 ** Math.max(attempts - 1, 0), DEPENDENT_ERASURE_RETRY_MAX_MS);
+  return new Date(Date.parse(now) + wait).toISOString();
+}
+
+/** A dependent scope: an app of the tenant that takes its people from the erased person's master. */
+export interface DependentScope {
+  vertical: string;
+  scopeId: ScopeId;
+}
+
+/**
+ * Ask one dependent scope's door to remove a person's login and seat rows, and answer what it
+ * removed (`personErasure`). A throw, or an answer that is not one, is the dependent not reached.
+ */
+export type ErasePersonAt = (dependent: DependentScope, principal: string) => Promise<unknown>;
+
+const reasonOf = (error: unknown): string => {
+  const text = error instanceof Error ? error.message : String(error);
+  return (text || 'the dependent did not answer').slice(0, ERROR_MAX);
+};
+
+/**
+ * Hold each dependent as owed, BEFORE the master's erasure runs. Whatever fails after this (the
+ * master's erasure, a door, the write of the outcomes, the worker itself), the scheduled pass finds
+ * every dependent due and asks it. Refuses (`unavailable`) on a host without the ledger, before
+ * anything is erased, so no dependent can be left owed with no record of it.
+ */
+export async function holdDependents(input: {
+  admin: Pick<HostAdmin, 'holdDependentErasures'>;
+  actor: PlatformActorId;
+  tenantId: TenantId;
+  subjectId: string;
+  dependents: readonly DependentScope[];
+}): Promise<void> {
+  if (input.dependents.length === 0) return;
+  if (!input.admin.holdDependentErasures) {
+    throw substratError('unavailable', 'this host cannot keep an erasure owed to a dependent, so nothing was erased');
+  }
+  await input.admin.holdDependentErasures(input.actor, input.tenantId, input.subjectId, input.dependents);
+}
+
+/**
+ * Ask each dependent to erase the subject, record the outcomes in the ledger and the admin log, and
+ * answer them for the receipt. `attempts` on a dependent is the tries it already had (a retry's);
+ * absent, this is its first.
+ *
+ * Refuses (`unavailable`), after asking, when the host cannot keep what is owed: an outcome that is
+ * not kept could be reported as done by nobody and retried by nobody.
+ */
+export async function reachDependents(input: {
+  admin: Pick<HostAdmin, 'recordDependentErasures'>;
+  actor: PlatformActorId;
+  tenantId: TenantId;
+  subjectId: string;
+  dependents: readonly (DependentScope & { attempts?: number })[];
+  erase: ErasePersonAt;
+}): Promise<DependentErasure[]> {
+  if (input.dependents.length === 0) return [];
+  const outcomes: DependentErasure[] = [];
+  for (const dependent of input.dependents) {
+    const attempts = (dependent.attempts ?? 0) + 1;
+    const at = { vertical: dependent.vertical, scopeId: dependent.scopeId };
+    try {
+      const removed = personErasure.parse(await input.erase(at, input.subjectId));
+      outcomes.push({ ...at, outcome: 'erased', logins: removed.logins, seats: removed.seats, attempts });
+    } catch (error) {
+      outcomes.push({ ...at, outcome: 'outstanding', attempts, error: reasonOf(error) });
+    }
+  }
+  if (!input.admin.recordDependentErasures) {
+    throw substratError('unavailable', 'this host cannot keep an erasure owed to a dependent, so none is reported');
+  }
+  await input.admin.recordDependentErasures(input.actor, input.tenantId, input.subjectId, outcomes);
+  return outcomes;
+}
+
+/**
+ * The scheduled pass's half: ask again about the owed erasures due now, at most `limit`, grouped by
+ * erased subject so each group is one admin row. Answers how many were reached and how many are
+ * still owed. A host without the ledger has nothing owed.
+ */
+export async function retryOwedDependentErasures(input: {
+  admin: Pick<HostAdmin, 'recordDependentErasures' | 'dueDependentErasures'>;
+  actor: PlatformActorId;
+  now: string;
+  limit?: number;
+  erase: (owed: OwedDependentErasure, principal: string) => Promise<unknown>;
+}): Promise<{ erased: number; outstanding: number }> {
+  if (!input.admin.dueDependentErasures) return { erased: 0, outstanding: 0 };
+  const due = await input.admin.dueDependentErasures(input.actor, input.now, input.limit ?? DEPENDENT_ERASURE_PASS_MAX);
+  const groups = new Map<string, OwedDependentErasure[]>();
+  for (const owed of due) {
+    const key = `${owed.tenantId}\u0000${owed.subjectId}`;
+    groups.set(key, [...(groups.get(key) ?? []), owed]);
+  }
+  const tally = { erased: 0, outstanding: 0 };
+  for (const owed of groups.values()) {
+    const byScope = new Map(owed.map((o) => [o.scopeId as string, o]));
+    const outcomes = await reachDependents({
+      admin: input.admin,
+      actor: input.actor,
+      tenantId: owed[0]!.tenantId,
+      subjectId: owed[0]!.subjectId,
+      dependents: owed.map((o) => ({ vertical: o.vertical, scopeId: o.scopeId, attempts: o.attempts })),
+      erase: (dependent, principal) => input.erase(byScope.get(dependent.scopeId)!, principal),
+    });
+    for (const o of outcomes) tally[o.outcome] += 1;
+  }
+  return tally;
+}

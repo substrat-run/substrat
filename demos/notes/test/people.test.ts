@@ -14,17 +14,19 @@ import { join } from 'node:path';
 import Database from 'better-sqlite3';
 import type { Hono } from 'hono';
 import { principalId, type PrincipalId } from '@substrat-run/contracts';
-import { PEOPLE_TTL_SECONDS, devPeople, type DevCaller } from '@substrat-run/dev-issuer';
+import { PEOPLE_TTL_SECONDS, devPeople, type DevCaller, type DevPeople } from '@substrat-run/dev-issuer';
 import { ulid } from '@substrat-run/kernel';
 import { createApp as createTodoApp } from '@substrat-run/demo-todo/src/app.js';
 import { createApp } from '../src/app.js';
 import { rolesFromTodo } from '../src/provision.js';
-import { DEV_PROVIDER, seedPair, type Pair } from '../src/seed.js';
+import { DEV_PROVIDER, eraseAtTodo, seedPair, type Pair } from '../src/seed.js';
 
 let dir: string;
 let pair: Pair;
 let todoApp: Hono;
 let notesApp: Hono;
+let people: DevPeople;
+let peopleDb: InstanceType<typeof Database>;
 
 /** The door's clock, and whether Todo can be reached. */
 let now = Date.UTC(2026, 10, 13);
@@ -70,7 +72,8 @@ beforeAll(async () => {
     host: pair.todo,
     login: { handle: async () => new Response(null, { status: 404 }), caller: async (headers) => logins.get(sub(headers) ?? '')?.todo ?? null },
   });
-  const people = devPeople({
+  peopleDb = new Database(join(dir, 'people.sqlite'));
+  people = devPeople({
     login: {
       issuer: 'https://issuer.test',
       subject: async (headers) => {
@@ -79,7 +82,7 @@ beforeAll(async () => {
         return known ? { sub: login!, email: known.email, name: null, emailVerified: true } : null;
       },
     },
-    db: new Database(join(dir, 'people.sqlite')),
+    db: peopleDb,
     host: pair.notes,
     actor: world.staff,
     provider: DEV_PROVIDER,
@@ -187,5 +190,26 @@ describe('a plugin that takes its people from Todo', () => {
       todoDown = false;
     }
     expect((await notesApp.request('/api/notes', as(frida.sub))).status).toBe(200);
+  });
+});
+
+// K-63 (#3624): the master erases a person, and the platform reaches every dependent.
+describe('a person erased at Todo', () => {
+  it('loses their login and seat in Notes, and the erasure\'s receipt says so', async () => {
+    const erin = await member('erin');
+    expect((await access(erin.principal, 'POST')).status).toBe(200);
+    expect((await notesApp.request('/api/notes', as(erin.sub))).status).toBe(200);
+    const held = () => ({
+      logins: peopleDb.prepare('SELECT COUNT(*) AS n FROM person_login WHERE principal = ?').get(erin.principal),
+      seats: peopleDb.prepare('SELECT COUNT(*) AS n FROM person_seat WHERE principal = ?').get(erin.principal),
+    });
+    expect(held()).toEqual({ logins: { n: 1 }, seats: { n: 1 } });
+
+    const receipt = await eraseAtTodo(pair, people, erin.principal);
+
+    expect(receipt.dependents).toEqual([
+      { vertical: 'notes', scopeId: pair.node.scopeId, outcome: 'erased', logins: 1, seats: 1, attempts: 1 },
+    ]);
+    expect(held()).toEqual({ logins: { n: 0 }, seats: { n: 0 } });
   });
 });

@@ -270,3 +270,4 @@ export { shapeBackfillTies } from './shape-backfill-ties.js';
 export { shapeReconcilePlans } from './shape-reconcile-plan.js';
 // #3136: what every commerce-source connector does, whichever store platform it reads.
 export { commerceSourceSuite, type CommerceSourceHarness } from './commerce-source-suite.js';
+export { dependentErasureContractSuite } from './dependent-erasure-suite.js';

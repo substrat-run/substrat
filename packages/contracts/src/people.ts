@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { verticalSlug } from './ids.js';
+import { scopeId, tenantId, verticalSlug } from './ids.js';
 
 /**
  * PEOPLE shared between two apps of one tenant: the person contract.
@@ -99,3 +99,60 @@ export const peopleDeclaration = z
   })
   .strict();
 export type PeopleDeclaration = z.infer<typeof peopleDeclaration>;
+
+/**
+ * What a dependent's door removed when the master erased a person (K-63): how many of their login
+ * rows (each holding an issuer's `sub`, with its binding to the principal) and whether a seat row
+ * (the roles seated for them). Counts, never the subs: the answer lands on an erasure's receipt.
+ * Zero and zero is a dependent that held nothing of theirs, or a re-run.
+ */
+export const personErasure = z.object({
+  logins: z.number().int().nonnegative(),
+  seats: z.number().int().nonnegative(),
+});
+export type PersonErasure = z.infer<typeof personErasure>;
+
+/** What the platform asks a dependent's door to erase: one person, in one of its scopes. */
+export const personErasureRequest = z
+  .object({ tenantId, scopeId, principal: z.string().min(1) })
+  .strict();
+export type PersonErasureRequest = z.infer<typeof personErasureRequest>;
+
+/**
+ * One dependent on an erasure's receipt (K-63): the scope of an app that takes its people from the
+ * erased person's master, and what became of the person there.
+ *
+ * - `erased`: the dependent's door answered, with what it removed.
+ * - `outstanding`: it did not, this time. It is kept and retried until it answers, and is never
+ *   reported as erased before it has. `attempts` counts the tries so far, and `error` is the last
+ *   one's reason, in the platform's words.
+ */
+export const dependentErasure = z.discriminatedUnion('outcome', [
+  z.object({
+    vertical: verticalSlug,
+    scopeId,
+    outcome: z.literal('erased'),
+    logins: z.number().int().nonnegative(),
+    seats: z.number().int().nonnegative(),
+    attempts: z.number().int().positive(),
+  }),
+  z.object({
+    vertical: verticalSlug,
+    scopeId,
+    outcome: z.literal('outstanding'),
+    attempts: z.number().int().positive(),
+    error: z.string(),
+  }),
+]);
+export type DependentErasure = z.infer<typeof dependentErasure>;
+
+/** One erasure still owed to a dependent, as the platform's ledger keeps it until the door answers. */
+export const owedDependentErasure = z.object({
+  tenantId,
+  subjectId: z.string().min(1),
+  vertical: verticalSlug,
+  scopeId,
+  /** Tries so far. Zero is one held before the master's erasure ran and not asked yet. */
+  attempts: z.number().int().nonnegative(),
+});
+export type OwedDependentErasure = z.infer<typeof owedDependentErasure>;

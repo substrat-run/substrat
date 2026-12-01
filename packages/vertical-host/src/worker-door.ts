@@ -123,7 +123,7 @@ import {
 } from '@substrat-run/vertical-auth/invite-routes';
 import { mountOwnerClaim, type OwnerClaimRouteDeps } from '@substrat-run/vertical-auth/owner-claim-routes';
 import { mountSession, sessionAnswer } from '@substrat-run/vertical-auth/session-route';
-import { admitDelegated, admitPerson, identityPeopleStore, type PeopleDeps } from '@substrat-run/vertical-auth/people';
+import { admitDelegated, admitPerson, erasePerson, identityPeopleStore, type PeopleDeps } from '@substrat-run/vertical-auth/people';
 import { DelegatedTokenError, delegatedToken } from '@substrat-run/vertical-auth/delegate';
 import { identityRefreshStore } from '@substrat-run/vertical-auth/session-refresh';
 import { hardenFileResponse, serveAttachment } from './attachment-serve.js';
@@ -516,7 +516,7 @@ export interface WorkerDoor<E extends object> {
   /** Spread into `mountPlatformSurface`, so what the platform delivers lands in the directory. */
   platform: DoorHooks<E> &
     Required<Pick<PlatformSurfaceDeps<E>, 'peerClient'>> &
-    Pick<PlatformSurfaceDeps<E>, 'delegatedPeer'> & { seedWorld?: SeedWorldHook<E>; members?: MembersHook<E> };
+    Pick<PlatformSurfaceDeps<E>, 'delegatedPeer' | 'erasePerson'> & { seedWorld?: SeedWorldHook<E>; members?: MembersHook<E> };
 }
 
 export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoor<E> {
@@ -567,6 +567,8 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
       store: identityPeopleStore(directory),
       roles: master.roles,
       bind: (sub, principal) => directory.bindPersona(node.scopeId, sub, principal),
+      // K-63: what takes back an admission that raced an erasure of the same person.
+      unbind: async (principal) => void (await directory.unbindPrincipal(node.scopeId, principal)),
       // The master decided; seated as a PERSON's role, so a role holding a key reserved to a
       // system principal is refused here whatever the master's mapping says (#2447).
       seat: async (principal, { add, remove }) => {
@@ -1104,6 +1106,16 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
       ...(deps.members ? { members: membersHook({ roles: deps.members.roles, directory: deps.directory }) as MembersHook<E> } : {}),
       peerClient: async (env, node) => ({ clientId: clientOf(await wiring(env, node))?.clientId ?? null }),
       ...(people ? { delegatedPeer: delegatedPeer(people) } : {}),
+      // K-63 (#3624): the master erased a person; their rows here go, through the same seat verbs.
+      ...(people
+        ? {
+            erasePerson: (env: E, node: DoorNode, principal: PrincipalId) => {
+              const directory = deps.directory(env, node);
+              const { store, seat, unbind } = peopleDeps(env, node, directory, people);
+              return erasePerson({ store, seat, unbind: unbind! }, node.scopeId, principal);
+            },
+          }
+        : {}),
     },
   };
 }

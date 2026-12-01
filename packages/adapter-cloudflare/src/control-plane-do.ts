@@ -146,6 +146,12 @@ import {
   setEnvironmentEffectsIn,
   connectionReachIn,
   SWITCH_OWED_DDL,
+  DEPENDENT_ERASURES_DDL,
+  DEPENDENT_ERASURE_DUE_SQL,
+  DEPENDENT_ERASURE_HOLD_SQL,
+  DEPENDENT_ERASURE_OWE_SQL,
+  DEPENDENT_ERASURE_SETTLE_SQL,
+  nextDependentErasureAt,
   clearSwitchOwed,
   markSwitchOwed,
   scopeOwesSwitch,
@@ -351,6 +357,7 @@ import type {
   VerticalResolution,
   ErrorCode,
 } from '@substrat-run/contracts';
+import type { DependentErasure, OwedDependentErasure } from '@substrat-run/contracts';
 import { assertReplayableDump, AUTO_ADMISSION_NOTE, instant, isRuntimeTable, opsFailureFingerprint, ROUTE_SCOPE_HOSTNAMES_MAX, SCOPE_DUMP_PAGE_MAX_BYTES, SCOPE_GATE_REASONS, substratError } from '@substrat-run/contracts';
 import type { AccessLogMethod, DeploymentWireAuth, FindingEntry, FindingFilter, FindingRuleEntry, FindingRuleInput, FindingStatusInput } from '@substrat-run/contracts';
 import type { ConnectLink, ConnectLinkConsume } from '@substrat-run/contracts';
@@ -1392,6 +1399,8 @@ const DIRECTORY_DDL = `
   ${MEMBERSHIP_FENCES_DDL}
   ${PEER_SWITCHES_DDL}
   ${SWITCH_OWED_DDL}
+  -- K-63 (#3624): erasures owed to a master's dependents, kept until each door answers.
+  ${DEPENDENT_ERASURES_DDL}
   CREATE TABLE IF NOT EXISTS _substrat_admin_log (
     id TEXT PRIMARY KEY,
     actor TEXT NOT NULL,
@@ -5621,6 +5630,45 @@ export class ControlPlaneDO extends DurableObject {
   }
   setIssueStatusAndAudit(...args: Required<Parameters<ControlPlaneDO['setIssueStatus']>>): ReturnType<ControlPlaneDO['setIssueStatus']> {
     return this.setIssueStatus(...args);
+  }
+
+  /**
+   * K-63 (#3624): what an erasure did at a master's dependents. An `erased` dependent leaves the
+   * ledger, an `outstanding` one is kept with its next try; one admin row, in the same unit.
+   */
+  recordDependentErasures(tenantId: string, subjectId: string, outcomes: readonly DependentErasure[], audit: AdminEntryInput): void {
+    if (outcomes.length === 0) return;
+    this.writeAndAudit(() => {
+      for (const o of outcomes) {
+        if (o.outcome === 'erased') {
+          this.sql.exec(DEPENDENT_ERASURE_SETTLE_SQL, tenantId, subjectId, o.scopeId);
+        } else {
+          this.sql.exec(DEPENDENT_ERASURE_OWE_SQL, tenantId, subjectId, o.scopeId, o.vertical, o.attempts,
+            nextDependentErasureAt(audit.at, o.attempts), o.error, audit.at);
+        }
+      }
+      return true;
+    }, audit);
+  }
+
+  /**
+   * K-63 (#3624): hold each dependent as owed, before the master's erasure runs. The statements run
+   * in one synchronous call, so the object commits them together. A row already owed is kept.
+   */
+  holdDependentErasures(tenantId: string, subjectId: string, dependents: readonly { vertical: string; scopeId: string }[]): void {
+    const now = new Date().toISOString();
+    for (const d of dependents) this.sql.exec(DEPENDENT_ERASURE_HOLD_SQL, tenantId, subjectId, d.scopeId, d.vertical, now, now);
+  }
+
+  /** K-63 (#3624): the owed dependent erasures due at `now`, oldest due first. */
+  dueDependentErasures(now: string, limit: number): OwedDependentErasure[] {
+    return this.sql.exec(DEPENDENT_ERASURE_DUE_SQL, now, limit).toArray().map((r) => ({
+      tenantId: r.tenant_id as OwedDependentErasure['tenantId'],
+      subjectId: r.subject_id as string,
+      scopeId: r.scope_id as OwedDependentErasure['scopeId'],
+      vertical: r.vertical as string,
+      attempts: r.attempts as number,
+    }));
   }
 
   scopeErasureEpoch(tenantId: string, scopeId: string): number {

@@ -431,6 +431,14 @@ value you declare**. Left out, the door keeps an answer 300 seconds. Whatever th
 clamped to 300, and a copy kept under a longer setting before the cap is asked about again, so no
 setting lengthens the bound.
 
+**An erasure in the other app reaches the plugin.** The plugin's door keeps each login's `sub` and
+the roles it seated, and those are personal data. When the other app's scope erases a person, the
+platform asks the door of every app that declares it as `people.master` to remove that person's
+login and seat rows, the roles seated for them and their logins' links. The erasure's receipt
+names each plugin and what it removed. A plugin that does not answer is named `outstanding`, never
+erased, and the platform asks it again until it answers. The `people` declaration is what the
+platform reads to find a plugin, so a hosted plugin must declare it.
+
 | The other app answers | The plugin |
 |---|---|
 | a person, `active` | serves them, with the mapped roles |

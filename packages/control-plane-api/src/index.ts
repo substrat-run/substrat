@@ -221,6 +221,7 @@ export {
   type DeclaredScopeStore,
   declaredStoresOf,
 } from './platform-scope-stores.js';
+export { dependentsOf, erasePersonAtScope } from './dependent-people.js';
 export {
   assertSandboxContract,
   deployManifest,

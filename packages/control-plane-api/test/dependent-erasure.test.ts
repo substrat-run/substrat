@@ -1,0 +1,192 @@
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
+import { retryOwedDependentErasures, ulid, webCryptoSecretBox } from '@substrat-run/kernel';
+import { dataSubjectId, platformActorId, scopeId, tenantId, type ScopeId, type SubjectShredReceipt } from '@substrat-run/contracts';
+import {
+  createControlPlaneApi,
+  dependentsOf,
+  DEV_ACTOR_HEADER,
+  erasePersonAtScope,
+  UNSAFE_devPlatformActorAuth,
+  type VerticalClient,
+} from '../src/index.js';
+
+/**
+ * K-63 (#3624): an erasure at a master reaches every dependent. Erasing a person in Todo's scope
+ * asks the door of every scope of the tenant whose running version takes its people from Todo
+ * (Notes, here), and no other app. A dependent that does not answer is on the receipt as
+ * outstanding, kept, and asked again by the scheduled pass until it answers.
+ */
+describe('an erasure at the master reaches every dependent (K-63)', () => {
+  let dir: string;
+  let host: SqliteScopeHost;
+  const staff = platformActorId.parse(ulid());
+  const t = tenantId.parse(ulid());
+  const auth = { [DEV_ACTOR_HEADER]: staff, 'content-type': 'application/json' };
+  let todo: ScopeId;
+  let notes: ScopeId;
+  let crm: ScopeId;
+
+  /** A door that records what it is asked, and answers while `reachable` says so. */
+  const door = (state: { reachable: boolean; asked: unknown[] }) =>
+    ({
+      erasePerson: async (input: unknown) => {
+        state.asked.push(input);
+        if (!state.reachable) throw new Error('the deployment did not answer');
+        return { logins: 1, seats: 1 };
+      },
+    }) as unknown as VerticalClient;
+
+  const install = async (vertical: string, manifest: object | null): Promise<ScopeId> => {
+    const s = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical });
+    await host.admin.activateScope(staff, t, s);
+    if (manifest) {
+      const id = ulid();
+      await host.admin.publishVersion(staff, {
+        id, verticalSlug: vertical, version: `1.0.${id.toLowerCase()}`, manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g',
+        deploymentRef: `${vertical}-${id.toLowerCase()}`, manifestJson: JSON.stringify(manifest),
+      });
+      await host.admin.admitVersion(staff, id).catch(() => undefined);
+      await host.admin.bindScopeVersion(staff, t, s, id);
+    }
+    return s;
+  };
+
+  beforeAll(async () => {
+    dir = mkdtempSync(join(tmpdir(), 'cp-dependents-'));
+    host = new SqliteScopeHost({ dir, secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(5)) });
+    await host.admin.createTenant(staff, { id: t, slug: `dependents-${t.toLowerCase()}`, name: 'Dependents' });
+    for (const slug of ['todo', 'notes', 'crm']) await host.admin.registerVertical(staff, { slug, name: slug, source: 'cli' });
+    todo = await install('todo', null);
+    notes = await install('notes', { calls: ['todo'], people: { master: 'todo' } });
+    crm = await install('crm', { calls: ['todo'] });
+  });
+
+  afterAll(async () => {
+    await host.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const apiWith = (notesDoor: VerticalClient, crmDoor: VerticalClient) =>
+    createControlPlaneApi({ host, authenticate: UNSAFE_devPlatformActorAuth(), verticals: { notes: notesDoor, crm: crmDoor } });
+  const shred = async (api: ReturnType<typeof apiWith>, subject: string): Promise<SubjectShredReceipt> => {
+    const res = await api.request(`/tenants/${t}/scopes/${todo}/subjects/${subject}/shred`, { method: 'POST', headers: auth });
+    expect(res.status, await res.clone().text()).toBe(200);
+    return (await res.json()) as SubjectShredReceipt;
+  };
+
+  it("removes the person's login and seat at the dependent, says so on the receipt, and asks no other app", async () => {
+    const subject = dataSubjectId.parse(ulid());
+    const notesState = { reachable: true, asked: [] as unknown[] };
+    const crmState = { reachable: true, asked: [] as unknown[] };
+    const receipt = await shred(apiWith(door(notesState), door(crmState)), subject);
+
+    expect(receipt.dependents).toEqual([{ vertical: 'notes', scopeId: notes, outcome: 'erased', logins: 1, seats: 1, attempts: 1 }]);
+    expect(notesState.asked).toEqual([{ tenantId: t, scopeId: notes, principal: subject }]);
+    expect(crmState.asked).toEqual([]);
+    expect(crm).toBeDefined();
+    expect((await host.admin.dueDependentErasures!(staff, '9999-01-01T00:00:00.000Z', 100)).filter((o) => o.subjectId === subject)).toEqual([]);
+  });
+
+  it('keeps a dependent that does not answer as outstanding, and the scheduled pass reaches it later', async () => {
+    const subject = dataSubjectId.parse(ulid());
+    const notesState = { reachable: false, asked: [] as unknown[] };
+    const receipt = await shred(apiWith(door(notesState), door({ reachable: true, asked: [] })), subject);
+
+    expect(receipt.dependents).toEqual([
+      { vertical: 'notes', scopeId: notes, outcome: 'outstanding', attempts: 1, error: 'the deployment did not answer' },
+    ]);
+    const owed = async () => (await host.admin.dueDependentErasures!(staff, '9999-01-01T00:00:00.000Z', 100)).filter((o) => o.subjectId === subject);
+    expect(await owed()).toEqual([{ tenantId: t, subjectId: subject, vertical: 'notes', scopeId: notes, attempts: 1 }]);
+
+    // The pass, as `apps/control-plane` runs it: still unreachable keeps it owed, reachable settles it.
+    const pass = () =>
+      retryOwedDependentErasures({
+        admin: host.admin,
+        actor: staff,
+        now: '9999-01-01T00:00:00.000Z',
+        erase: erasePersonAtScope({ admin: host.admin, actor: staff, deploymentOf: async () => door(notesState) }),
+      });
+    expect(await pass()).toMatchObject({ outstanding: 1 });
+    expect(await owed()).toMatchObject([{ attempts: 2 }]);
+    notesState.reachable = true;
+    expect(await pass()).toMatchObject({ erased: 1 });
+    expect(await owed()).toEqual([]);
+    expect(notesState.asked).toHaveLength(3);
+  });
+});
+
+describe('an erasure owed to a dependent survives a failure after the master erased (K-63)', () => {
+  it('is held before the master erases, so a failed write of the outcomes leaves it owed for the pass', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cp-dependents-held-'));
+    const host = new SqliteScopeHost({ dir, secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(5)) });
+    try {
+      const staff = platformActorId.parse(ulid());
+      const t = tenantId.parse(ulid());
+      await host.admin.createTenant(staff, { id: t, slug: `held-${t.toLowerCase()}`, name: 'Held' });
+      for (const slug of ['todo', 'notes']) await host.admin.registerVertical(staff, { slug, name: slug, source: 'cli' });
+      const todo = scopeId.parse(ulid());
+      const notes = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: t, scopeId: todo, vertical: 'todo' });
+      await host.provisionScope(staff, { tenantId: t, scopeId: notes, vertical: 'notes' });
+      for (const s of [todo, notes]) await host.admin.activateScope(staff, t, s);
+      const id = ulid();
+      await host.admin.publishVersion(staff, {
+        id, verticalSlug: 'notes', version: `1.0.${id.toLowerCase()}`, manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g',
+        deploymentRef: `notes-${id.toLowerCase()}`, manifestJson: JSON.stringify({ calls: ['todo'], people: { master: 'todo' } }),
+      });
+      await host.admin.admitVersion(staff, id).catch(() => undefined);
+      await host.admin.bindScopeVersion(staff, t, notes, id);
+
+      // The outcomes' write fails after the master erased and the door was asked.
+      host.admin.recordDependentErasures = async () => {
+        throw new Error('directory unavailable');
+      };
+      const notesDoor = { erasePerson: async () => { throw new Error('the deployment did not answer'); } } as unknown as VerticalClient;
+      const api = createControlPlaneApi({ host, authenticate: UNSAFE_devPlatformActorAuth(), verticals: { notes: notesDoor } });
+      const subject = dataSubjectId.parse(ulid());
+      const res = await api.request(`/tenants/${t}/scopes/${todo}/subjects/${subject}/shred`, {
+        method: 'POST', headers: { [DEV_ACTOR_HEADER]: staff, 'content-type': 'application/json' },
+      });
+      expect(res.status).toBeGreaterThanOrEqual(500);
+
+      const owed = (await host.admin.dueDependentErasures!(staff, '9999-01-01T00:00:00.000Z', 100)).filter((o) => o.subjectId === subject);
+      expect(owed).toEqual([{ tenantId: t, subjectId: subject, vertical: 'notes', scopeId: notes, attempts: 0 }]);
+    } finally {
+      await host.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('finding dependents never drops a scope it cannot place (K-63)', () => {
+  const staff = platformActorId.parse(ulid());
+  const t = tenantId.parse(ulid());
+  const master = { id: scopeId.parse(ulid()), tenantId: t, vertical: 'todo' };
+  const scope = (over: Record<string, unknown>) => ({ id: scopeId.parse(ulid()), tenantId: t, vertical: 'notes', status: 'active', ...over });
+  /** The serving pointer names `notes-new`; `declaring` are the versions whose manifest takes its people from Todo. */
+  const admin = (scopes: unknown[], declaring: readonly string[]) => ({
+    listScopes: async () => scopes,
+    verticalServing: async () => ({ ref: 'notes-new', versionId: 'v-new', doClasses: [], migrationTag: null }),
+    listVersions: async () => [{ id: 'v-old' }, { id: 'v-new' }],
+    versionManifest: async (_a: unknown, _s: string, id: string) =>
+      JSON.stringify(declaring.includes(id) ? { people: { master: 'todo' } } : {}),
+  }) as never;
+
+  it('a scope served by a script that names no version is a dependent when any version of its app declared Todo', async () => {
+    const stale = scope({ servingRef: 'notes-old', verticalVersionId: null });
+    expect(await dependentsOf(admin([stale], ['v-old']), staff, master)).toEqual([{ vertical: 'notes', scopeId: stale.id }]);
+  });
+
+  it('and is not one when no version of its app ever did', async () => {
+    expect(await dependentsOf(admin([scope({ servingRef: 'notes-old', verticalVersionId: null })], []), staff, master)).toEqual([]);
+  });
+
+  it('skips a scope never bound to a version: no door has run there', async () => {
+    expect(await dependentsOf(admin([scope({ servingRef: null, verticalVersionId: null })], ['v-old', 'v-new']), staff, master)).toEqual([]);
+  });
+});

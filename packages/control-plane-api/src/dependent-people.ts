@@ -1,0 +1,87 @@
+/**
+ * The control plane's half of K-63's erasure (#3624): find the apps of a tenant that take their
+ * people from the app a person was erased at, and ask each one's door to remove them.
+ *
+ * A dependent is a scope of the same tenant whose RUNNING version declares `people.master` as the
+ * erased scope's vertical (package.json `substrat.people`, carried on the deploy manifest). The
+ * fan-out itself, its ledger and its retry are the kernel's (`reachDependents`,
+ * `retryOwedDependentErasures`); this file supplies the directory reads and the deployment call.
+ */
+import { peopleOfManifestJson, type OwedDependentErasure, type PlatformActorId, type Scope, type ScopeId, type TenantId } from '@substrat-run/contracts';
+import type { DependentScope, HostAdmin } from '@substrat-run/kernel';
+import { runningVersionOf } from './platform-scope-stores.js';
+import type { VerticalClient } from './vertical-client.js';
+
+/** A page of versions read while judging a scope whose serving script names no version. */
+const VERSION_PAGE = 100;
+
+/**
+ * The dependent scopes of `master`'s tenant: each one whose running version declares
+ * `people.master` as `master`'s app. Read BEFORE anything is erased, so a directory read that fails
+ * refuses the erasure whole rather than leaving a dependent off it.
+ *
+ * A scope served by a script that resolves to no version may still run a door holding the person,
+ * so it is never skipped on that ground. It is judged by every version its app has pushed: if any
+ * declares `master`'s app as its master, the scope is a dependent (held as owed, and asked until it
+ * answers); if none does, no version of it could have kept that person. A scope never bound to a
+ * version has run no door, and holds no one's rows.
+ */
+export async function dependentsOf(
+  admin: Pick<HostAdmin, 'listScopes' | 'verticalServing' | 'versionManifest' | 'listVersions'>,
+  actor: PlatformActorId,
+  master: Pick<Scope, 'id' | 'tenantId' | 'vertical'>,
+): Promise<DependentScope[]> {
+  if (!master.vertical) return [];
+  const masterApp = master.vertical;
+  const manifests = new Map<string, Promise<string | null>>();
+  const manifestOf = (vertical: string, versionId: string) => {
+    const key = `${vertical}@${versionId}`;
+    if (!manifests.has(key)) manifests.set(key, admin.versionManifest(actor, vertical, versionId));
+    return manifests.get(key)!;
+  };
+  const declares = async (vertical: string, versionId: string) => peopleOfManifestJson(await manifestOf(vertical, versionId))?.master === masterApp;
+  const anyVersion = new Map<string, Promise<boolean>>();
+  const anyVersionDeclares = (vertical: string) => {
+    if (!anyVersion.has(vertical)) {
+      anyVersion.set(vertical, (async () => {
+        let cursor: string | undefined;
+        for (;;) {
+          const page = await admin.listVersions(actor, vertical, { limit: VERSION_PAGE, ...(cursor ? { cursor } : {}) });
+          for (const version of page) if (await declares(vertical, version.id)) return true;
+          if (page.length < VERSION_PAGE) return false;
+          cursor = page.at(-1)!.id;
+        }
+      })());
+    }
+    return anyVersion.get(vertical)!;
+  };
+
+  const dependents: DependentScope[] = [];
+  for (const scope of await admin.listScopes(actor, { tenantId: master.tenantId })) {
+    if (scope.id === master.id || !scope.vertical || scope.vertical === masterApp || scope.status === 'reaped') continue;
+    const { versionId } = await runningVersionOf(admin, actor, scope);
+    const dependent = versionId
+      ? await declares(scope.vertical, versionId)
+      : Boolean(scope.servingRef) && (await anyVersionDeclares(scope.vertical));
+    if (dependent) dependents.push({ vertical: scope.vertical, scopeId: scope.id });
+  }
+  return dependents;
+}
+
+/**
+ * Ask the deployment that serves a dependent scope to erase a person there. A scope the directory
+ * no longer has, or that no deployment serves, is not reached: it stays owed, and the reason says so.
+ */
+export function erasePersonAtScope(deps: {
+  admin: Pick<HostAdmin, 'getScopeRecord'>;
+  actor: PlatformActorId;
+  deploymentOf: (scope: Scope) => Promise<Pick<VerticalClient, 'erasePerson'> | undefined>;
+}): (owed: Pick<OwedDependentErasure, 'tenantId' | 'scopeId'>, principal: string) => Promise<unknown> {
+  return async ({ tenantId, scopeId }, principal) => {
+    const scope = await deps.admin.getScopeRecord(deps.actor, tenantId as TenantId, scopeId as ScopeId);
+    if (!scope) throw new Error(`scope ${scopeId} is not in the directory`);
+    const deployment = await deps.deploymentOf(scope);
+    if (!deployment) throw new Error(`no deployment serves scope ${scopeId}`);
+    return deployment.erasePerson({ tenantId, scopeId, principal });
+  };
+}
