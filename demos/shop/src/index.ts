@@ -16,4 +16,4 @@ export {
   type ShopInstance,
   type ShopWorld,
 } from './seed.js';
-export { PERSONAS, ROLE_HINTS, PERSONA_PRINCIPALS } from './personas.js';
+export { PERSONAS, PERSONA_PRINCIPALS } from './personas.js';

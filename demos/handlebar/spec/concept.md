@@ -169,3 +169,9 @@ _No lifecycle is declared: nothing here moves through stages._
   makes the schedule due when that message is a day old, rather than the schedule looking every 15
   minutes. Its cadence column now reads "when its work is due, else every 15 min". The system
   principal, its key (`notifications:send-digests`) and every role are unchanged.
+- 2026-12-01: Handlebar runs on a generated worker entry (#3378). `substrat serve` runs it locally
+  in workerd, with the workshop seated from `src/world.ts`, in place of the node dev server; the
+  digest schedule runs from the entry's own sweeper rather than one the dev server started. The
+  modules, roles and portal shape moved from `src/seed.ts` to `src/provision.ts`, which the entry
+  imports, so `PERMISSIONS.md` names a new source; no key, role or shape changed. The repair
+  timeline and protocol list routes are declared beside the entry (`src/entry-routes.ts`).

@@ -12,5 +12,7 @@
     "src",
     "test",
     "tools"
-  ]
+  ],
+  // The entry and the routes module it mounts compile against workerd's types (tsconfig.worker.json).
+  "exclude": ["src/worker.generated.ts", "src/entry-routes.ts"]
 }

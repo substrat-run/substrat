@@ -101,6 +101,12 @@ pnpm --filter @substrat-run/demo-tock dev
 # web     http://localhost:5280
 ```
 
+The API is Tock's generated worker entry, run in workerd by
+[`substrat serve`](/reference/cli#serve), with Fjord Audio's three people seated in it. Petra
+admins another publisher, which the scenario test holds; locally she is a stranger, and the
+scope's owner seat is open until somebody claims it, as on a new install: the first stranger to
+sign in takes it. `sample/` holds files to upload.
+
 Sign in as **Ines** to model a schema, **Tomas** to run the lifecycle but not write one, and
 **Wren** to see the counts and be refused the rows. The app filters nothing — a viewer seeing
 less is the permission model on screen, and a 403 is rendered as a 403 rather than hidden
@@ -110,7 +116,7 @@ Three routes are **not** operations. Two of them touch bytes, which module code 
 third exists because one scope invocation is too small for a large run:
 
 ```
-POST /api/sources/:key/upload      the file itself; the server hashes it, stores it,
+POST /api/sources/:key/upload      the file itself; the route hashes it, stores it,
                                    reads the period out of it, and opens the run
 POST /api/runs/:runId/profile      reads those bytes back, re-checks the hash, parses,
                                    and profiles in batches
@@ -119,8 +125,11 @@ POST /api/runs/:runId/count-all    calls tock/count-run again and again until th
 ```
 
 The first two are the whole trust boundary. `tock/profile-run` declares no HTTP route, so
-nothing mounts it and a browser cannot hand records in — the parsing happens on the server,
-over bytes the server stored.
+nothing mounts it and a browser cannot hand records in — the parsing happens in the route,
+over bytes the scope stored. They are kept in the scope's attachment store, on the source the file
+was delivered to, readable with `row:read` like the rows themselves, and stored so that no text
+extractor reads them: a search index over them would be a second copy of the personal data
+`row:read` guards.
 
 The third is about size, not bytes. `tock/count-run` is a real operation with its own mounted
 route, and it counts **one chunk** per invocation — that is the honest surface, because an
@@ -129,7 +138,7 @@ who wants the whole run asks `count-all`, which is only the loop: the same input
 every pass, so a run counted through it records the same provenance as one whose chunks the
 caller drove by hand.
 
-**Nothing about a file's shape is assumed.** The server sniffs the format (CSV or JSON lines)
+**Nothing about a file's shape is assumed.** The upload route sniffs the format (CSV or JSON lines)
 and, for CSV, the delimiter — comma, semicolon, tab or pipe — because shape is a property of
 the bytes. Which column carries the instant, and which the subject, is a judgement only a
 person looking at the file can make, so the app proposes and you confirm. Nested JSON is

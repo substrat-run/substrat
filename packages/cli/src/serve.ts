@@ -24,6 +24,9 @@
  *      settles a sent mail. Hosted, a response carrying the kick header has the router drain at
  *      once; here a small proxy in front of wrangler reads the same header, plus a slow sweep.
  *
+ * Files a vertical keeps (its attachments) land in a local R2 bucket, bound under the name the
+ * host reads the dev tenant's bytes by, as the platform binds one per installed tenant.
+ *
  * The proxy also refuses `/internal/*` from outside, as the router does, so the platform's verbs
  * are this process's alone. Not here, and said so: the platform entry the uploader puts in front
  * of a pushed bundle (its stamp and envelope check), a router assertion (the entry runs with
@@ -36,6 +39,8 @@ import type { AddressInfo } from 'node:net';
 import { constants } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 import {
+  ATTACHMENT_BLOB_BINDING,
+  blobStoreBindingName,
   DEV_NODE_SCOPE_ID,
   DEV_NODE_TENANT_ID,
   PLATFORM_REQUEST_HEADER,
@@ -65,6 +70,9 @@ export const LOCAL_NODE: Readonly<{ tenantId: TenantId; scopeId: ScopeId }> = {
   tenantId: tenantId.parse(DEV_NODE_TENANT_ID),
   scopeId: scopeId.parse(DEV_NODE_SCOPE_ID),
 };
+
+/** The binding the host reads the dev node's attachment bytes through (`ATTACHMENTS__<tenant>`). */
+export const LOCAL_ATTACHMENT_BINDING = blobStoreBindingName(ATTACHMENT_BLOB_BINDING, LOCAL_NODE.tenantId);
 
 /** The scaffold template's API port (#983). A demo passes its own with `--port`. */
 export const DEFAULT_SERVE_PORT = 8891;
@@ -134,10 +142,19 @@ export function localConfigFor(project: string, secret: string): Record<string, 
   const vars = (cfg.vars && typeof cfg.vars === 'object' ? cfg.vars : {}) as Record<string, unknown>;
   const assets = readAssetsNeed(cfg, readRuntimeNeeds(project));
   const { assets: _authored, ...rest } = cfg;
+  const buckets = Array.isArray(cfg.r2_buckets) ? (cfg.r2_buckets as { binding?: unknown }[]) : [];
   return {
     ...rest,
     main: isAbsolute(main) ? main : resolve(project, main),
     ...(assets ? { assets: localAssetsConfig(project, assets) } : {}),
+    // The dev node's attachment store, under the name the host reads it by: the bucket the
+    // platform binds per installed tenant when a push declares one (#1995), here a local bucket
+    // wrangler keeps in the data directory. Bound whatever the modules declare, since nothing
+    // reads it unless one declares an attachment target.
+    r2_buckets: [
+      ...buckets.filter((b) => b.binding !== LOCAL_ATTACHMENT_BINDING),
+      { binding: LOCAL_ATTACHMENT_BINDING, bucket_name: 'substrat-local-attachments' },
+    ],
     // Never the platform's secrets: a fresh one per run, and no router to assert a node.
     vars: { ...vars, ALLOW_DEV_NODE: 'true', PLATFORM_SECRET: secret },
   };

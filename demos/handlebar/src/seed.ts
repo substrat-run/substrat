@@ -1,15 +1,11 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  definePermissions,
   platformActorId,
   principalId,
   scopeId,
   tenantId,
-  type EntityGrantShape,
-  type PermissionKey,
   type PrincipalId,
-  type RoleDefinition,
   type ScopeId,
   type TenantId,
   type Page,
@@ -17,13 +13,9 @@ import {
 import { ulid } from '@substrat-run/kernel';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { defaultAttachmentExtractors } from '@substrat-run/attachment-extractors';
-import { workorderModule, PERM as WO } from '@substrat-run/engine-workorder';
-import { invoicingModule, INVOICING_PERM as INV } from '@substrat-run/engine-invoicing';
-import { protocolModule, PROTOCOL_PERM as PROTO } from '@substrat-run/engine-protocol';
-import { notificationsModule, NOTIFICATIONS_PERM as NOTIFY } from '@substrat-run/engine-notifications';
-import { bikeShopModule, CS_PERM } from './module.js';
-import { HANDLEBAR_PERMISSIONS } from './operations.js';
+import { ENTITY_GRANTS, MODULES, ROLES, permissions, portalPerms } from './provision.js';
 import { DEV_PROVIDER, PERSONAS, PERSONA_PRINCIPALS } from './personas.js';
+import { PRICE_LIST, TILLSTANDSRAPPORT } from './world.js';
 
 /**
  * What ANY instance of this vertical has: one tenant, one scope, an owner.
@@ -57,84 +49,7 @@ export interface BikeShopWorld extends HandlebarInstance {
   bianchiId?: string; // Otto's bike
 }
 
-/**
- * The modules this vertical composes, in registration order. Exported because
- * `tools/permission-diff.mts` renders the permission checkpoint from this same
- * array — the emitter and the running host read the one object, so the artifact
- * cannot drift from what is actually registered.
- */
-export const MODULES = [workorderModule, invoicingModule, protocolModule, notificationsModule, bikeShopModule];
-
-// protocol:countersign is deliberately in NO role: the counter-signature is the
-// CUSTOMER's act at pickup, granted entity-narrowed per customer via
-// ENTITY_GRANTS — not even the verkstadschef can counter-sign on the customer's
-// behalf. The permission snapshot renders it as held by no role, which is the
-// design working, not a gap.
-const adminPerms = [
-  CS_PERM.customerManage, CS_PERM.bikeManage,
-  WO.create, WO.read, WO.assign, WO.report, WO.complete, WO.close,
-  INV.read, INV.export,
-  PROTO.create, PROTO.fill, PROTO.sign, PROTO.read, PROTO.void,
-  // The workshop lead manages their own notifications and reads what became of everyone's.
-  NOTIFY.self, NOTIFY.read,
-];
-
-/**
- * This vertical's role table — identical in every tenant, which is why it is a
- * plain constant and why the permission snapshot can render it without naming a
- * tenant. Per-tenant customisation is a console concern (runtime), not a
- * build-time one. Exported for the same reason as MODULES.
- */
-export const ROLES: RoleDefinition[] = [
-  { key: 'workshop-admin', permissions: adminPerms, source: 'vertical' },
-  // The mechanic fills the condition report; SIGNING stays with the workshop
-  // lead — the fill/sign permission split (engine-protocol.md §4.6).
-  { key: 'mechanic', permissions: [WO.read, WO.report, PROTO.read, PROTO.fill, NOTIFY.self], source: 'vertical' },
-];
-
-/**
- * What a portal customer receives, narrowed to their own customer record.
- * workorder:read lets them see their repairs; protocol:read + protocol:countersign
- * let them review and counter-sign the condition report at pickup — the grants
- * resolve along protocol → workorder → bike → customer.
- */
-const portalPerms = [WO.read, PROTO.read, PROTO.countersign];
-
-/**
- * Entity-narrowed grant SHAPES. The grants themselves are per-principal and
- * minted at runtime, so they can never be a build artifact; their shape can, and
- * it is what tells a reviewer which keys are reachable outside the role table —
- * protocol:countersign above all.
- *
- * `customer` is a bootstrap shape (#2083): given whole with `grantEntityShape` to each person
- * linked to a customer record, and topped up for all of them when it grows. A customer record
- * names no principal and may have several people, so its holder is `'grantee'`: whoever holds a
- * key of it there. That stays true because `ctx.grant` cannot give these keys on a customer.
- */
-export const ENTITY_GRANTS: EntityGrantShape[] = [
-  { entityType: 'customer', permissions: portalPerms, bootstrap: true, holder: 'grantee' },
-];
-
-/**
- * The single typed source for this vertical's permission surface — what the permission
- * checkpoint and `substrat push` read (discovered via `package.json` `substrat.permissions`).
- * Derived from the same `MODULES`/`ROLES` the host registers, so it cannot drift from what runs.
- *
- * `keys` is the SAME array `operations.ts` hands `defineOperations` (#1208).
- *
- * It has to be written somewhere as literals — a manifest's keys are branded by the time
- * anything can read them back, so the union that turns a mistyped `permission:` into a
- * compile error cannot be derived from `MODULES`. Passing it here is what makes the
- * restatement checked: `definePermissions` throws at load if this vertical ever declares a
- * key the array does not name, or the other way round. Engine keys are in it because they
- * are keys a Handlebar scope declares — `MODULES` registers all three engines.
- */
-export const permissions = definePermissions({
-  modules: MODULES,
-  roles: ROLES,
-  entityGrants: ENTITY_GRANTS,
-  keys: HANDLEBAR_PERMISSIONS,
-});
+export { MODULES, ROLES, ENTITY_GRANTS, permissions };
 
 export function buildBikeShopHost(dir: string): SqliteScopeHost {
   const host = new SqliteScopeHost({ dir, attachmentExtractors: defaultAttachmentExtractors(), permissions }); // default checker: the tuple engine
@@ -260,18 +175,7 @@ export async function seedBikeShop(host: SqliteScopeHost, dir: string): Promise<
     const bianchi = await stub.invoke<{ id: string }>('bike-shop/register-bike', {
       customerId: otto.id, label: 'Bianchi Oltre XR3',
     });
-    await stub.invoke('bike-shop/upsert-price', {
-      article: 'labor', description: 'Mekanikertid', unit: 'tim', priceAmount: '495', minQty: '0.5',
-    });
-    await stub.invoke('bike-shop/upsert-price', {
-      article: 'verkstadsmtrl', description: 'Verkstadsmaterial', unit: 'st', priceAmount: '15', internal: true,
-    });
-    await stub.invoke('bike-shop/upsert-price', {
-      article: 'sb:innerslang-28', description: 'Innerslang 28"', unit: 'st', priceAmount: '89',
-    });
-    await stub.invoke('bike-shop/upsert-price', {
-      article: 'sb:kedja-9v', description: 'Kedja 9-växlad', unit: 'st', priceAmount: '249',
-    });
+    for (const price of PRICE_LIST) await stub.invoke('bike-shop/upsert-price', price);
 
     world.lisbethId = lisbeth.id;
     world.ottoId = otto.id;
@@ -288,33 +192,7 @@ export async function seedBikeShop(host: SqliteScopeHost, dir: string): Promise<
   const stub = await host.getScope(world.greta, world.t1, world.s1);
   const { entries: templates } = await stub.invoke<Page<{ key: string }>>('protocol/list-templates');
   if (!templates.some((t) => t.key === 'tillstandsrapport')) {
-    await stub.invoke('protocol/define-template', {
-      key: 'tillstandsrapport',
-      title: 'Tillståndsrapport — cykel',
-      content: {
-        sections: [
-          {
-            title: 'Vid inlämning',
-            items: [
-              { key: 'ramskador', label: 'Ramskador / lackskador noterade', type: 'text' },
-              { key: 'dack-monsterdjup', label: 'Däck: skick och mönster', type: 'text' },
-              { key: 'belysning-fungerar', label: 'Belysning fungerar', type: 'check' },
-              { key: 'tillbehor', label: 'Medföljande tillbehör (lås, korg, …)', type: 'text' },
-            ],
-          },
-          {
-            title: 'Efter reparation',
-            items: [
-              { key: 'bromsar-ok', label: 'Bromsar kontrollerade fram och bak', type: 'check' },
-              { key: 'vaxlar-ok', label: 'Växlar justerade och testade', type: 'check' },
-              { key: 'ekerspanning', label: 'Ekerspänning bakhjul', type: 'value', unit: 'Nm' },
-              { key: 'provkord', label: 'Provkörd efter reparation', type: 'check' },
-              { key: 'anmarkningar', label: 'Anmärkningar till kunden', type: 'text' },
-            ],
-          },
-        ],
-      },
-    });
+    await stub.invoke('protocol/define-template', TILLSTANDSRAPPORT);
   }
 
   // Portal grants (idempotent): the declared `customer` shape on each person's customer record,

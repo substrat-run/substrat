@@ -73,6 +73,8 @@ describe('localConfigFor', () => {
       durable_objects: { bindings: [{ name: 'SCOPE', class_name: 'ScopeDO' }] },
       migrations: [{ tag: 'v1', new_sqlite_classes: ['ScopeDO'] }],
       vars: { ALLOW_DEV_NODE: 'true', PLATFORM_SECRET: SECRET },
+      // The dev node's attachment store, under the name the host reads it by (#1995).
+      r2_buckets: [{ binding: `ATTACHMENTS__${DEV_NODE_TENANT_ID}`, bucket_name: 'substrat-local-attachments' }],
       // The declared assets, served as the upload routes them: the platform's prefixes worker-first too.
       assets: { directory: join(project, 'app/dist'), not_found_handling: 'single-page-application', run_worker_first: ['/api/*', '/.well-known/*'] },
     });

@@ -66,9 +66,20 @@ from provisioning (`provisionHandlebar` returns a shape with no room for a cast)
 
 ```bash
 pnpm --filter @substrat-run/demo-handlebar dev
-# API  http://localhost:8872
-# web  http://localhost:5272
+# issuer  http://localhost:8879
+# API     http://localhost:8872
+# web     http://localhost:5272
 ```
+
+The API is Handlebar's generated worker entry, run in workerd by
+[`substrat serve`](/reference/cli#serve): the entry a hosted install runs, with Kedja &
+Kugghjul's workshop seated in it (Greta workshop-admin, Måns mechanic, Lisbeth and Otto in the
+portal on their own customer records) and its customers, bikes, price list and condition-report
+template. The notification digest runs from the entry's own sweeper, as hosted.
+
+A local run is one scope, so Rutger's rival workshop, which the cross-tenant beat turns away, is
+the scenario test's. Signing in, he is a stranger to this scope, and the scope's owner seat is
+open until somebody claims it, as on a new install: the first stranger to sign in takes it.
 
 Two suites: `test/provision.test.ts` (one tenant/one scope, only the owner gets a role, idempotent)
 and `test/scenario.test.ts` — the 13-step scenario covering the priced completion, the
