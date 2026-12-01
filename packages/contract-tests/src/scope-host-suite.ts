@@ -8255,8 +8255,10 @@ export function scopeHostContractSuite(
     });
 
     it('records the acknowledgement, so review is evidence rather than a claim', async () => {
+      // This suite's own vertical: a host shared with other suites holds their promotions too, some of
+      // them acknowledged by another actor (K-65's earlier-major release, #3539).
       const promotions = (await host.admin.auditLog(staff, {})).filter(
-        (e) => e.action === 'promoteVersion',
+        (e) => e.action === 'promoteVersion' && e.vertical === 'callout',
       );
       const acknowledged = promotions.filter((e) =>
         JSON.stringify(e.after).includes('"permissionChange":true'),

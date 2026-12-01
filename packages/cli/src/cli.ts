@@ -241,6 +241,9 @@ Usage:
                     [--earlier-major-ends <date>] releasing a listed app's new major: when the
                                                  major it supersedes stops being served (at
                                                  least 90 days on, the default; K-65)
+                    [--earlier-major <N>]        release the version into earlier major N of a
+                                                 listed app, on that major's own script; prod
+                                                 does not move (K-65)
   substrat promote  [slug] --review-only [--version <versionId>] [--json]
                                               what a promote to prod would change, read
                                               without promoting: both diffs, the apps it
@@ -852,7 +855,7 @@ async function cmdPromote(): Promise<void> {
   const version = flag('version');
   if (!slug || slug.startsWith('--') || !version) {
     console.error(
-      'usage: substrat promote <slug> --version <versionId> [--ack-permissions] [--ack-migrations] [--ack-export-break] [--review <token>] [--earlier-major-ends <date>]',
+      'usage: substrat promote <slug> --version <versionId> [--ack-permissions] [--ack-migrations] [--ack-export-break] [--review <token>] [--earlier-major-ends <date>] [--earlier-major <N>]',
     );
     process.exit(1);
   }
@@ -878,11 +881,21 @@ async function cmdPromote(): Promise<void> {
         : undefined;
   // K-65 (#3539): stated when the promote releases a listed app's new major; the control plane judges it.
   const earlierMajorEndsAt = flag('earlier-major-ends');
+  // K-65 (#3539): a release into an earlier major, on its own script; the control plane judges it.
+  const earlierMajorFlag = flag('earlier-major');
+  const earlierMajor = earlierMajorFlag === undefined ? undefined : Number(earlierMajorFlag);
+  if (earlierMajor !== undefined && !(Number.isInteger(earlierMajor) && earlierMajor >= 0)) {
+    console.error('--earlier-major takes the major to release into, a whole number (K-65)');
+    process.exit(1);
+  }
   const ch = await promote({
     controlPlaneUrl, header, slug, channel, versionId: version, acknowledge,
     ...(earlierMajorEndsAt ? { earlierMajorEndsAt } : {}),
+    ...(earlierMajor !== undefined ? { earlierMajor } : {}),
   });
-  console.log(`✓ ${slug} → ${ch.channel} now points at ${ch.versionId}`);
+  console.log(ch.earlierMajor
+    ? `✓ ${slug} → major ${ch.earlierMajor.major} now runs ${ch.earlierMajor.versionId}; ${ch.channel} still points at ${ch.versionId}`
+    : `✓ ${slug} → ${ch.channel} now points at ${ch.versionId}`);
   if (ch.exportBreaks) {
     console.error(
       `\n⚠ acknowledged: this version drops or re-versions an export these apps import — their edges stop delivering it:\n` +

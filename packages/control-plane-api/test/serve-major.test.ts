@@ -150,11 +150,29 @@ describe('a serving script per major (K-65, #3539 part 2)', () => {
     expect(puts.at(-1)!.meta).not.toHaveProperty('migrations');
     expect(await host.admin.verticalServing(staff, slug)).toMatchObject({ ref: m2, versionId: next.id, earlier: [{ ref: stem, versionId: one.id }] });
 
-    // A release into the earlier major is refused: no door serves it yet.
+    // A release into the earlier major that does not name it is refused, and names the door.
     const back = await release('1.2.0');
     const refused = await promote(slug, back.id);
     expect(refused.status).toBe(409);
-    expect(await refused.text()).toContain('earlier than major 2');
+    expect(await refused.text()).toContain('earlierMajor: 1');
+
+    // Named (#3539): served on major 1's own script, in place, its secrets kept and no class migration;
+    // prod and major 2 do not move. A version labelled in another major is refused before any upload.
+    const putsBack = puts.length;
+    const wrong = await promote(slug, next.id, { earlierMajor: 1 });
+    expect(wrong.status).toBe(409);
+    expect(await wrong.text()).toContain('2.1.0 is in major 2, not 1');
+    expect(puts.length).toBe(putsBack);
+    const into = await promote(slug, back.id, { earlierMajor: 1 });
+    expect(into.status, await into.clone().text()).toBe(200);
+    expect(await into.json()).toMatchObject({ versionId: next.id, earlierMajor: { major: 1, versionId: back.id } });
+    expect(puts.slice(putsBack).map((p) => p.script)).toEqual([stem]);
+    expect(puts.at(-1)).toMatchObject({ meta: { keep_bindings: ['secret_text', 'secret_key'] } });
+    expect(puts.at(-1)!.meta).not.toHaveProperty('migrations');
+    expect(await host.admin.verticalServing(staff, slug)).toMatchObject({
+      ref: m2, versionId: next.id, earlier: [{ ref: stem, versionId: back.id }],
+    });
+    expect((await host.admin.listChannels(staff, slug)).find((c) => c.channel === 'prod')?.versionId).toBe(next.id);
 
     // A third major with no stated end: major 2 is served 90 days from the new one's first serve,
     // measured from the instant recorded. The clock ticks a millisecond on every read, so an end

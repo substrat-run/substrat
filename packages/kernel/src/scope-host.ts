@@ -2625,6 +2625,16 @@ export interface HostAdmin {
    * (the control-plane API's in-place serve). A new major of a listed app is refused without it,
    * and for an incoming version with no archive script (`deploymentRef` null), which no serve can
    * put on a script of its own.
+   *
+   * **`earlierMajor` (K-65, #3539) releases the version into that earlier major instead**, on the
+   * script it is served from (`earlierMajorReleaseTarget`: prod only, a caller that `servesMajors`,
+   * an archive script, an earlier major still served, a version labelled in it). Every gate above is
+   * judged against the version that major's script runs, in place of the channel's: the K-65
+   * ranking within the major, the #2178 strand gate over the installs on that script, the scope
+   * types they hold, the review binding, both checkpoints and the export breaks. The channel does
+   * not move and no timeline row is written: what moves is the earlier major's serving record, after
+   * the caller's upload (`setVerticalServing`'s `earlierMajor`). The audited `promoteVersion` row
+   * names the major, and lands only while that major's script still runs the version judged.
    */
   promoteVersion(
     actor: PlatformActorId,
@@ -2632,7 +2642,7 @@ export interface HostAdmin {
     channel: ChannelName,
     versionId: string,
     acknowledge?: PromotionAcknowledgement,
-    options?: { unlistedOnly?: boolean; servesMajors?: boolean },
+    options?: { unlistedOnly?: boolean; servesMajors?: boolean; earlierMajor?: number },
   ): Promise<void>;
   /**
    * Which installed consumers promoting `versionId` to `channel` would break (#1705 PR 3): the
@@ -2803,13 +2813,22 @@ export interface HostAdmin {
    * needs `expected` to be that state, non-null, on another ref; anything else is refused
    * (`precondition_failed`) and writes nothing. No install moves: every scope on the earlier
    * script stays there and runs what it ran, so the #2178 strand gate has nobody to judge.
+   *
+   * `earlierMajor` (K-65, #3539) records a release into that earlier major instead, served on its
+   * own script: `state` is what that script now runs, and `expected` (required) what it ran, the
+   * base the upload diffed its migration from. Only that major's entry of `earlierMajors` moves;
+   * the current major's serving state is untouched. Its installs run the new version from this
+   * moment, so it is judged as an in-place serve is, over them alone: the #2178 strand gate and the
+   * scope types they hold. A compare-and-set (`releasedEarlierMajorJson`): refused
+   * (`precondition_failed`) when the entry runs another version, class set or tag than `expected`,
+   * or is served from another script than `state.ref`. Not combined with `supersede`.
    */
   setVerticalServing(
     actor: PlatformActorId,
     verticalSlug: string,
     state: VerticalServingState,
     expected?: VerticalServingState | null,
-    opts?: { supersede?: SupersedeMajor },
+    opts?: { supersede?: SupersedeMajor; earlierMajor?: number },
   ): Promise<void>;
   /**
    * The pushed DeployManifest (JSON) of one version — what a serve rebuilds upload

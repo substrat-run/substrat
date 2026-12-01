@@ -129,6 +129,11 @@ export interface PromoteResult {
   storeBackfill?: { minted: MintedStore[]; otherTenants?: number; error?: string };
   /** Present when an acknowledged export break reached installed apps (#1705 PR 3). */
   exportBreaks?: ExportBreaks;
+  /**
+   * K-65 (#3539): present when the promote released the version into an earlier major, on that
+   * major's own script. `channel` and `versionId` are then prod's as they stand, untouched.
+   */
+  earlierMajor?: { major: number; versionId: string };
 }
 
 export interface DumpTable {

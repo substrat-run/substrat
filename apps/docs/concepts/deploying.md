@@ -133,7 +133,10 @@ Who has to *vouch* for a version depends on who will be exposed to it (decision 
   every install of the old major stays on it, with its data, and new installs start on the new one.
   The old major is served for at least 90 days after the new one is released; to serve it longer,
   state the date when you promote the new major (`substrat promote --earlier-major-ends
-  2027-06-30`). Promoting a release into the old major is refused for now. An install moves to the
+  2027-06-30`). The old major still takes additive releases: promote one with
+  `substrat promote <slug> --version <id> --earlier-major 1`. It is ranked and checkpointed against
+  what the old major runs, served on the old major's script, and reaches only its installs; `prod`
+  stays on the new major. A release into the old major that does not name it is refused. An install moves to the
   new major only when its tenant chooses to: its data is copied onto the new major's script, a
   snapshot of it is kept on the old one, and only then does it start running the new major. That
   move is refused when the new major's migrations do not continue from the old one's: keep every

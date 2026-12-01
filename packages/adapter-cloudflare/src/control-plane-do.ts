@@ -292,7 +292,7 @@ import {
   SCOPE_SCRIPT_COPY_COLUMNS, copyMoveConfirmParams, copyMoveLiveParams,
   type ScopeCopyMoveConfirmation, type ScopeCopyRole, type ScopeScriptCopyRow,
 } from '@substrat-run/kernel';
-import { autoAdmittedProdRefusal, breakingWithinMajorRefusal, listedPromoteRefusal, ON_EARLIER_MAJOR_SQL, opsFailureReferenceWhere, SCRIPT_SERVING_VERSION_SQL, supersededMajorsJson, type SupersedeMajor } from '@substrat-run/kernel';
+import { autoAdmittedProdRefusal, breakingWithinMajorRefusal, earlierMajorsOf, listedPromoteRefusal, ON_EARLIER_MAJOR_SQL, opsFailureReferenceWhere, releasedEarlierMajorJson, SCRIPT_SERVING_VERSION_SQL, supersededMajorsJson, type SupersedeMajor } from '@substrat-run/kernel';
 import { canonicalInstant, provisionedParent } from '@substrat-run/kernel';
 import { doBuiltColumnsOf, doRedactionSql } from './sql.js';
 import {
@@ -1782,6 +1782,10 @@ export const REPLIED_METHODS = [
   // #2565: refuses a listed vertical's prod with forbidden (`unlistedOnly`) or conflict (an
   // auto-admitted version). A DO from before lists it not, so the current coordinator fails closed.
   'promoteChannel',
+  // K-65 (#3539): a release into an earlier major, judged and then recorded, each in its unit. New
+  // names, so a DO from before refuses them rather than moving prod or the newest major's record.
+  'recordEarlierMajorPromote',
+  'setEarlierMajorServing',
   // #2526: the role, grant and org writes at a tenant node, each with its admin row in its unit. A
   // DO from before lists none of them, so the current coordinator fails closed against it. That is
   // why the org write is `insertOrg` and not `createOrg` with a trailing row: an older DO lists
@@ -4184,11 +4188,14 @@ export class ControlPlaneDO extends DurableObject {
    * and every status but `reaped`, each once. What a promote judges the incoming version's declared
    * types against. A vertical none of whose scopes is typed answers `[]`.
    */
-  scopeTypesHeldBy(vertical: string): string[] {
+  scopeTypesHeldBy(vertical: string, servingRef?: string): string[] {
+    // K-65 (#3539): with `servingRef`, the scopes on that script alone: all a release into an earlier
+    // major reaches. A DO from before ignores it and judges every scope, which only refuses more.
+    const onScript = servingRef === undefined ? '' : ' AND serving_ref = ?';
     return this.sql
       .exec(
-        "SELECT DISTINCT scope_type FROM scopes WHERE vertical = ? AND scope_type IS NOT NULL AND status <> 'reaped' ORDER BY scope_type",
-        vertical,
+        `SELECT DISTINCT scope_type FROM scopes WHERE vertical = ?${onScript} AND scope_type IS NOT NULL AND status <> 'reaped' ORDER BY scope_type`,
+        ...(servingRef === undefined ? [vertical] : [vertical, servingRef]),
       )
       .toArray()
       .map((r) => String((r as { scope_type: string }).scope_type));
@@ -5498,6 +5505,30 @@ export class ControlPlaneDO extends DurableObject {
     return !raced;
   }
 
+  /**
+   * K-65 (#3539): record a release into an earlier major, served on its own script: only that major's
+   * entry of `earlier_majors` moves, compare-and-set on `expected` (`releasedEarlierMajorJson`, which
+   * refuses `precondition_failed`), and `audit`'s `before` is the entry this unit read.
+   */
+  setEarlierMajorServing(
+    slug: string,
+    major: number,
+    s: { ref: string; versionId: string; doClasses: string[]; migrationTag: string },
+    expected: { versionId: string; doClasses: string[]; migrationTag: string },
+    audit: AdminEntryInput,
+  ): boolean {
+    let before: unknown = null;
+    return this.writeAndAudit(() => {
+      const r = this.readVertical(slug);
+      if (!r) throw substratError('not_found', `unknown vertical '${slug}'`);
+      const held = earlierMajorsOf(r.earlier_majors).find((m) => m.major === major);
+      before = held ? { ref: held.ref, versionId: held.versionId } : null;
+      const earlier = releasedEarlierMajorJson({ vertical: slug, earlierJson: r.earlier_majors, major, expected, next: s });
+      this.sql.exec('UPDATE verticals SET earlier_majors = ? WHERE slug = ?', earlier, slug);
+      return true;
+    }, () => ({ ...audit, before }));
+  }
+
   /** #2351: the digest of the migrations read from a version's bundle, or `undefined` for no such version. */
   readMigrationsExtracted(id: string): { verticalSlug: string; digest: string | null } | undefined {
     return versionMigrationsExtractedOf(this.kernelSql, id);
@@ -6131,6 +6162,34 @@ export class ControlPlaneDO extends DurableObject {
         history.vertical_slug, history.channel, history.version_id, history.at, history.version_id, history.at,
       );
       this.insertChannelHistory(history);
+      return true;
+    }, audit);
+  }
+
+  /**
+   * K-65 (#3539): the unit of a release into an earlier major, which moves no channel: its admin row
+   * lands only while major `major`'s script still runs `from`, the version its gates were judged
+   * against, with the listing and the admission read here as `promoteChannel` reads them for prod.
+   * False, with nothing written, when that script moved.
+   */
+  recordEarlierMajorPromote(
+    slug: string,
+    major: number,
+    from: string,
+    versionId: string,
+    unlistedOnly: boolean,
+    audit: AdminEntryInput,
+    breakingWithinMajor: string | null,
+  ): boolean {
+    return this.writeAndAudit(() => {
+      const vertical = this.readVertical(slug);
+      if (earlierMajorsOf(vertical?.earlier_majors).find((m) => m.major === major)?.versionId !== from) return false;
+      const listed = vertical?.listed;
+      if (listed && unlistedOnly) throw listedPromoteRefusal();
+      if (listed && breakingWithinMajor) throw breakingWithinMajorRefusal(breakingWithinMajor);
+      if (listed && from !== versionId && this.versionAdmission(versionId).admission_note === AUTO_ADMISSION_NOTE) {
+        throw autoAdmittedProdRefusal(slug, versionId);
+      }
       return true;
     }, audit);
   }

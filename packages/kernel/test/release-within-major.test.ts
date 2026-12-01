@@ -3,11 +3,13 @@ import {
   BREAKING_WITHIN_MAJOR_REASON,
   breakingWithinMajorRefusal,
   EARLIER_MAJOR_RELEASE_REASON,
+  earlierMajorReleaseTarget,
   majorEndRefusal,
   majorEndsAt,
   majorOf,
   NEW_MAJOR_UNSERVED_REASON,
   releaseArtifactsOf,
+  releasedEarlierMajorJson,
   releaseWithinMajorRefusal,
   type RankedReleaseChange,
   type ReleaseClassifier,
@@ -93,6 +95,8 @@ describe('releaseWithinMajorRefusal (K-65, #3539)', () => {
     expect(refusal).toContain('1.9.0 is in major 1, earlier than major 2 the channel serves');
     expect(calls).toEqual([]);
     expect(breakingWithinMajorRefusal(refusal)).toMatchObject({ code: 'conflict', extensions: { reason: EARLIER_MAJOR_RELEASE_REASON } });
+    // The door is named only where the promote can serve a major on its own script.
+    expect(refusal.includes('`earlierMajor: 1`')).toBe(servesMajors);
   });
 
   it.each([
@@ -161,4 +165,66 @@ describe('majorOf and releaseArtifactsOf', () => {
 it('the refusal is a conflict carrying its reason', () => {
   const err = breakingWithinMajorRefusal('no');
   expect(err).toMatchObject({ code: 'conflict', message: 'no', extensions: { reason: BREAKING_WITHIN_MAJOR_REASON } });
+});
+
+describe('a release into an earlier major (K-65, #3539)', () => {
+  const one = {
+    major: 1, ref: 'acme', versionId: 'v1', doClasses: ['ScopeDO'], migrationTag: 'v1',
+    supersededAt: '2026-12-01T00:00:00.000Z', endsAt: '2027-03-01T00:00:00.000Z',
+  };
+  const two = { ...one, major: 2, ref: 'acme_m2', versionId: 'v2' };
+  const earlierJson = JSON.stringify([one, two]);
+  const target = (major: number, version: string, opts: { servesMajors?: boolean; deploymentRef?: string | null; earlierJson?: string | null } = {}) =>
+    earlierMajorReleaseTarget({
+      vertical: 'acme',
+      earlierJson: opts.earlierJson === undefined ? earlierJson : opts.earlierJson,
+      major,
+      head: { version, deploymentRef: opts.deploymentRef === undefined ? 'acme-ARCHIVE' : opts.deploymentRef },
+      servesMajors: opts.servesMajors ?? true,
+    });
+
+  it('goes to the earlier major the label is in, on its script', () => {
+    expect(target(1, '1.4.0')).toEqual(one);
+    expect(target(2, 'v2.0.1')).toEqual(two);
+  });
+
+  it.each([
+    ['where the promote serves no major on its own script', () => target(1, '1.4.0', { servesMajors: false }), 'does not serve a major'],
+    ['a version with no archive script', () => target(1, '1.4.0', { deploymentRef: null }), 'no archive script'],
+    ['a major not served as an earlier one', () => target(3, '3.1.0'), 'it serves 1, 2 beside the newest'],
+    ['an app with no earlier major', () => target(1, '1.4.0', { earlierJson: null }), 'serves no earlier major'],
+    ['a version in another major', () => target(1, '2.0.1'), '2.0.1 is in major 2, not 1'],
+    ['a label that is not semver', () => target(1, 'abc123'), "'abc123' is not semver"],
+  ])('refuses %s, with its reason', (_, release, phrase) => {
+    expect(release).toThrow(expect.objectContaining({
+      code: 'conflict', message: expect.stringContaining(phrase), extensions: { reason: EARLIER_MAJOR_RELEASE_REASON },
+    }));
+  });
+
+  const record = (expected: { versionId: string; doClasses: string[]; migrationTag: string }, next = { ref: 'acme', versionId: 'v1b', doClasses: ['ScopeDO', 'Extra'], migrationTag: 'v2' }) =>
+    releasedEarlierMajorJson({ vertical: 'acme', earlierJson, major: 1, expected, next });
+
+  it('moves that major\'s version, class set and tag, keeping its script, its end and every other major', () => {
+    expect(JSON.parse(record({ versionId: 'v1', doClasses: ['ScopeDO'], migrationTag: 'v1' }))).toEqual([
+      { ...one, versionId: 'v1b', doClasses: ['ScopeDO', 'Extra'], migrationTag: 'v2' },
+      two,
+    ]);
+  });
+
+  it.each([
+    ['another version', { versionId: 'v0', doClasses: ['ScopeDO'], migrationTag: 'v1' }, undefined, 'record changed'],
+    ['another class set', { versionId: 'v1', doClasses: [], migrationTag: 'v1' }, undefined, 'record changed'],
+    ['another tag', { versionId: 'v1', doClasses: ['ScopeDO'], migrationTag: 'v9' }, undefined, 'record changed'],
+    ['another script', { versionId: 'v1', doClasses: ['ScopeDO'], migrationTag: 'v1' }, { ref: 'acme_m2', versionId: 'v1b', doClasses: ['ScopeDO'], migrationTag: 'v1' }, "served from 'acme'"],
+  ])('refuses a record over %s than the release read', (_, expected, next, phrase) => {
+    expect(() => record(expected, next)).toThrow(expect.objectContaining({ code: 'precondition_failed', message: expect.stringContaining(phrase) }));
+  });
+
+  it('refuses a record for a major it does not serve', () => {
+    expect(() => releasedEarlierMajorJson({
+      vertical: 'acme', earlierJson: null, major: 1,
+      expected: { versionId: 'v1', doClasses: [], migrationTag: 'v1' },
+      next: { ref: 'acme', versionId: 'v1b', doClasses: [], migrationTag: 'v1' },
+    })).toThrow(expect.objectContaining({ code: 'precondition_failed' }));
+  });
 });

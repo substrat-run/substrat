@@ -1131,7 +1131,7 @@ import {
   type MarkupScheduleRecord,
 } from '@substrat-run/kernel';
 import { prePromoteSnapshotExpiresAt } from '@substrat-run/kernel';
-import { breakingWithinMajorRefusal, earlierMajorsOf, releaseWithinMajorRefusal, SCRIPT_SERVING_VERSION_SQL, supersededMajorsJson } from '@substrat-run/kernel';
+import { breakingWithinMajorRefusal, earlierMajorReleaseTarget, earlierMajorsOf, releasedEarlierMajorJson, releaseWithinMajorRefusal, SCRIPT_SERVING_VERSION_SQL, supersededMajorsJson } from '@substrat-run/kernel';
 import { classify as classifyRelease } from '@substrat-run/model-view/bump';
 import {
   ADMIN_LOG_INDEXES_SQL,
@@ -6303,15 +6303,17 @@ export class SqliteScopeHost implements ScopeHost {
 
   /**
    * #2993 part 4: the types other than `home` the vertical's unreaped scopes hold, each once: what
-   * a promote judges the incoming version's declared types against.
+   * a promote judges the incoming version's declared types against. K-65 (#3539): with `servingRef`,
+   * only the scopes on that script, which is all a release into an earlier major reaches.
    */
-  private scopeTypesHeldBy(vertical: string): string[] {
+  private scopeTypesHeldBy(vertical: string, servingRef?: string): string[] {
+    const onScript = servingRef === undefined ? '' : ' AND serving_ref = ?';
     return (
       this.directory
         .prepare(
-          "SELECT DISTINCT scope_type FROM scopes WHERE vertical = ? AND scope_type IS NOT NULL AND status <> 'reaped' ORDER BY scope_type",
+          `SELECT DISTINCT scope_type FROM scopes WHERE vertical = ?${onScript} AND scope_type IS NOT NULL AND status <> 'reaped' ORDER BY scope_type`,
         )
-        .all(vertical) as { scope_type: string }[]
+        .all(...(servingRef === undefined ? [vertical] : [vertical, servingRef])) as { scope_type: string }[]
     ).map((r) => r.scope_type);
   }
 
@@ -11904,7 +11906,7 @@ export class SqliteScopeHost implements ScopeHost {
         channel,
         versionId: string,
         acknowledge?: PromotionAcknowledgement,
-        options?: { unlistedOnly?: boolean; servesMajors?: boolean },
+        options?: { unlistedOnly?: boolean; servesMajors?: boolean; earlierMajor?: number },
       ) => {
         const incoming = await readVersion(versionId);
         if (!incoming) throw substratError('not_found', `unknown version ${versionId}`);
@@ -11917,18 +11919,37 @@ export class SqliteScopeHost implements ScopeHost {
             `version ${versionId} is ${incoming.admission}, not admitted — it cannot be promoted`,
           );
         }
-        const current = this.directory
-          .prepare('SELECT version_id FROM vertical_channels WHERE vertical_slug = ? AND channel = ?')
-          .get(verticalSlug, channel) as { version_id: string } | undefined;
+        // K-65 (#3539): a release that names an earlier major goes to that major's own script, and
+        // every gate below is judged against the version that script runs, in place of the channel's.
+        const target = options?.earlierMajor === undefined
+          ? null
+          : (() => {
+              if (channel !== 'prod') throw substratError('validation_failed', 'an earlier major is released on prod alone');
+              const row = this.directory.prepare('SELECT earlier_majors FROM verticals WHERE slug = ?')
+                .get(verticalSlug) as { earlier_majors: string | null } | undefined;
+              return earlierMajorReleaseTarget({
+                vertical: verticalSlug,
+                earlierJson: row?.earlier_majors,
+                major: options.earlierMajor,
+                head: { version: incoming.version, deploymentRef: incoming.deploymentRef },
+                servesMajors: options.servesMajors === true,
+              });
+            })();
+        const current = target
+          ? { version_id: target.versionId }
+          : (this.directory
+              .prepare('SELECT version_id FROM vertical_channels WHERE vertical_slug = ? AND channel = ?')
+              .get(verticalSlug, channel) as { version_id: string } | undefined);
         const outgoing = current ? await readVersion(current.version_id) : undefined;
         const ack = promotionAcknowledgement.parse(acknowledge ?? {});
 
         // The owning tenant's live scopes a PRIVATE prod promote re-points — below for an embedded
         // vertical, after the in-place serve for a dispatch-backed one (#321) — read before
-        // anything moves so the #2178 gate can judge each one.
+        // anything moves so the #2178 gate can judge each one. A release into an earlier major
+        // re-points none: only the installs on that major's script run it.
         const owning = channel === 'prod' ? readVertical(verticalSlug) : undefined;
         const owned =
-          owning && owning.ownerTenant !== null && !owning.listed
+          !target && owning && owning.ownerTenant !== null && !owning.listed
             ? (this.directory
                 .prepare(
                   `SELECT * FROM scopes
@@ -11941,7 +11962,9 @@ export class SqliteScopeHost implements ScopeHost {
         // moves something from: the channel's version, the version served in place (a prod promote
         // serves the incoming one next, and a failed serve leaves it behind the channel), and what each
         // re-pointed scope RUNS (`runningVersionOf`: on the serving script, the served version).
-        const served = channel === 'prod' ? this.servingPointerOfVertical(verticalSlug) : null;
+        const served = target
+          ? { ref: target.ref, versionId: target.versionId }
+          : channel === 'prod' ? this.servingPointerOfVertical(verticalSlug) : null;
         // And what each scope it moves last reconciled (`PROVISIONED_VERSIONS_SQL`).
         this.assertNoStrandFrom(
           [
@@ -11972,7 +11995,12 @@ export class SqliteScopeHost implements ScopeHost {
 
         // #2993 part 4: the incoming version declares every type the vertical's scopes hold. Ahead
         // of the acknowledgements, because none of them passes it.
-        assertScopeTypesKept(verticalSlug, this.scopeTypesHeldBy(verticalSlug), this.manifestJsonOf(versionId, verticalSlug));
+        // K-65 (#3539): a release into an earlier major reaches the scopes on its script alone.
+        assertScopeTypesKept(
+          verticalSlug,
+          this.scopeTypesHeldBy(verticalSlug, target?.ref),
+          this.manifestJsonOf(versionId, verticalSlug),
+        );
 
         // #2333: the acknowledgements answer the review they were given against, or none at all.
         const reviewed = (v: VerticalVersion): ReviewedVersion => ({
@@ -12006,6 +12034,33 @@ export class SqliteScopeHost implements ScopeHost {
             const breaks = await this.exportBreaksBetween(actor, verticalSlug, outgoing.id, incoming.id);
             if (breaks.length > 0) throw substratError('precondition_failed', exportBreakRefusal(breaks));
           }
+        }
+
+        // K-65 (#3539): a release into an earlier major moves no channel. Its gates were judged against
+        // the version that major's script runs, so its admin row, the acknowledgement's evidence, lands
+        // only while the script still runs it, with the listing and the admission read in that unit as
+        // a prod promote reads them. The caller then serves it on the script and records that.
+        if (target) {
+          const judged = this.directoryWriteAndAudit(() => {
+            const now = this.directory.prepare('SELECT earlier_majors FROM verticals WHERE slug = ?')
+              .get(verticalSlug) as { earlier_majors: string | null } | undefined;
+            if (earlierMajorsOf(now?.earlier_majors).find((m) => m.major === target.major)?.versionId !== target.versionId) return false;
+            const listed = readVertical(verticalSlug)?.listed;
+            if (listed && options?.unlistedOnly) throw listedPromoteRefusal();
+            if (listed && breakingWithinMajor) throw breakingWithinMajorRefusal(breakingWithinMajor);
+            if (listed && target.versionId !== versionId && versionAdmission(versionId).admission_note === AUTO_ADMISSION_NOTE) {
+              throw autoAdmittedProdRefusal(verticalSlug, versionId);
+            }
+            return true;
+          }, () => this.recordAdmin(
+            actor,
+            'promoteVersion',
+            { tenantId: null, vertical: verticalSlug },
+            outgoing ? { versionId: outgoing.id, version: outgoing.version } : null,
+            { channel, versionId, version: incoming.version, earlierMajor: target.major, acknowledged: ack },
+          ));
+          if (!judged) throw promoteRaceRefusal(channel);
+          return;
         }
 
         const promotedAt = new Date().toISOString();
@@ -12412,6 +12467,37 @@ export class SqliteScopeHost implements ScopeHost {
           .prepare('SELECT * FROM verticals WHERE slug = ?')
           .get(verticalSlug) as VerticalRow | undefined;
         if (!r) throw substratError('not_found', `unknown vertical '${verticalSlug}'`);
+        // K-65 (#3539): a release served on an earlier major's own script moves that major's entry alone.
+        if (opts?.earlierMajor !== undefined) {
+          const major = opts.earlierMajor;
+          if (supersede) throw substratError('validation_failed', 'a serve records a new major or a release into an earlier one, not both');
+          const entry = earlierMajorsOf(r.earlier_majors).find((m) => m.major === major);
+          if (!expected || !entry || entry.versionId !== expected.versionId) throw servingRaceRefusal(verticalSlug);
+          // #2993 part 4 and #2178, as an in-place serve is judged, over the installs on that script.
+          assertScopeTypesKept(verticalSlug, this.scopeTypesHeldBy(verticalSlug, entry.ref), this.manifestJsonOf(parsed.versionId, verticalSlug));
+          this.assertNoStrandFrom(
+            [entry.versionId],
+            parsed.versionId,
+            this.provisionedVersionsOf(verticalSlug, { ref: entry.ref, versionId: entry.versionId }, null),
+          );
+          let was: unknown = null;
+          this.directoryWriteAndAudit(() => {
+            const now = this.directory.prepare('SELECT earlier_majors FROM verticals WHERE slug = ?')
+              .get(verticalSlug) as { earlier_majors: string | null } | undefined;
+            const held = earlierMajorsOf(now?.earlier_majors).find((m) => m.major === major);
+            was = held ? { ref: held.ref, versionId: held.versionId } : null;
+            const earlier = releasedEarlierMajorJson({ vertical: verticalSlug, earlierJson: now?.earlier_majors, major, expected, next: parsed });
+            this.directory.prepare('UPDATE verticals SET earlier_majors = ? WHERE slug = ?').run(earlier, verticalSlug);
+            return true;
+          }, () => this.recordAdmin(
+            actor,
+            'setVerticalServing',
+            { tenantId: null },
+            was,
+            { vertical: verticalSlug, ref: parsed.ref, versionId: parsed.versionId, earlierMajor: major },
+          ));
+          return;
+        }
         // #2577: the caller's upload diffed its DO-class migration from `expected`'s class set and tag.
         if (expected !== undefined && !migratesFrom(r, expected)) throw servingRaceRefusal(verticalSlug);
         // K-65 (#3539 part 2): a new major supersedes exactly the serving state the caller read.
