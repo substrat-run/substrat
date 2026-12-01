@@ -593,7 +593,7 @@ export async function syncMicrosoft365Scope(
   if (binding.folderMissing) throw folderMissingError();
   // Opened where the binding says, and only if it is this connection. The platform bounds each of its
   // requests by SYNC_TIMEOUT_MS, which a file at MAX_FILE_BYTES needs to download.
-  const opened = await door.open({ tenantId: binding.tenantId, vertical: binding.vertical });
+  const opened = await door.open({ tenantId: binding.tenantId, vertical: binding.vertical, scopeId: binding.scopeId });
   const conn = recordedMicrosoft365(opened);
   const connectionId = conn.id;
   const client = await signedInGraph(conn, options);

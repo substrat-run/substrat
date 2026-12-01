@@ -5,15 +5,15 @@
  * connection doors), so a suite exercises the connector and the wiring together, under the call
  * shapes it was written against. The connector itself is never handed the host.
  */
-import { instant, type ConnectionId } from '@substrat-run/contracts';
+import { instant, platformActorId, type ConnectionId } from '@substrat-run/contracts';
 import {
   connectionBindingDoor,
   connectionStateOf,
   deliveryConnectionOf,
-  firstPartyConnectionDoor,
+  environmentOwnableConnectionDoor,
   openFirstPartyConnection,
 } from '@substrat-run/control-plane-api';
-import type { ConnectorContext, ConnectorOptions, MailSender, ScopeHost } from '@substrat-run/kernel';
+import type { ConnectionBinder, ConnectorContext, ConnectorHandler, ConnectorOptions, MailSender, ScopeHost } from '@substrat-run/kernel';
 import type { DomainEvent } from '@substrat-run/contracts';
 import {
   MAIL_VERIFIED_PREFIX,
@@ -42,11 +42,17 @@ interface Row {
   id: string;
   tenantId: string;
   vertical: string;
+  /** A scope's own connection (#3530 step 6, a named environment's); absent or null is the tenant's. */
+  ownerScopeId?: string | null;
 }
 
 /** The live connection a row names, opened as the control plane opens it: refused if it is not that one. */
 const open = (host: ScopeHost, row: Row, options: Pick<Microsoft365Options, 'fetch'>, timeoutMs = 15_000) =>
-  openFirstPartyConnection(host, { tenantId: row.tenantId, vertical: row.vertical, provider: MICROSOFT365_PROVIDER, connectionId: row.id }, { fetch: options.fetch, timeoutMs });
+  openFirstPartyConnection(
+    host,
+    { tenantId: row.tenantId, vertical: row.vertical, provider: MICROSOFT365_PROVIDER, connectionId: row.id, ownerScopeId: row.ownerScopeId ?? null },
+    { fetch: options.fetch, timeoutMs },
+  );
 
 /**
  * **Test connection**, as the control plane's in-process probe makes it: a contract call carrying the
@@ -101,7 +107,7 @@ export function microsoft365MailSender(options: Microsoft365Options): MailSender
  */
 export function bindMicrosoft365Scope(
   host: ScopeHost,
-  input: Parameters<typeof bindOn>[1] & { connectionId: ConnectionId },
+  input: Parameters<typeof bindOn>[1] & { connectionId: ConnectionId; ownerScopeId?: string | null },
   options: Microsoft365Options,
 ) {
   const folder = async (path: string) => {
@@ -139,9 +145,34 @@ export function bindMicrosoft365Scope(
 export const listMicrosoft365Bindings = (host: ScopeHost, id: ConnectionId) => listOn(connectionBindingDoor(host, id).state);
 export const unbindMicrosoft365Scope = (host: ScopeHost, id: ConnectionId, scopeId: string) => unbindOn(connectionBindingDoor(host, id).state, scopeId);
 
-/** The sweep's door, bounded as the control plane bounds a pass's requests. */
+/**
+ * Bind as the control plane's landing binder does (`connectionBindersFor`), which the binding relay
+ * hands a scope's own connection: a scope's own (#3530 step 6, an environment's) binds that scope alone.
+ */
+export function microsoft365Binder(options: Microsoft365Options): ConnectionBinder {
+  return {
+    list: (host, row) => listOn(connectionBindingDoor(host, row.id).state) as never,
+    bind: async (host, row, target) => {
+      const folder = typeof target.folder === 'string' ? target.folder : undefined;
+      if (!folder) throw new Error('a Microsoft 365 binding names the channel folder');
+      if (row.ownerScopeId && row.ownerScopeId !== target.scopeId) {
+        throw new Error(`connection ${row.id} is scope ${row.ownerScopeId}'s own, and binds that scope alone, not ${target.scopeId}`);
+      }
+      return bindMicrosoft365Scope(host, { ...target, folder, connectionId: row.id, ownerScopeId: row.ownerScopeId }, options) as never;
+    },
+    unbind: (host, row, scopeId) => unbindOn(connectionBindingDoor(host, row.id).state, scopeId),
+  };
+}
+
+/** The reader of an owning scope's reach, as the control plane's sweep door reads it. */
+const SWEEP_ACTOR = platformActorId.parse('01JZ00000000000000000000MS');
+
+/**
+ * The sweep's door, bounded as the control plane bounds a pass's requests: the tenant's connection as
+ * before, or (#3530 step 6) the scope's own its binding names, while that scope may make effects.
+ */
 const sweepDoor = (host: ScopeHost, id: ConnectionId, options: Microsoft365Options) =>
-  firstPartyConnectionDoor(host, id, MICROSOFT365_PROVIDER, { fetch: options.fetch, timeoutMs: SYNC_TIMEOUT_MS });
+  environmentOwnableConnectionDoor(host, id, MICROSOFT365_PROVIDER, { fetch: options.fetch, timeoutMs: SYNC_TIMEOUT_MS, actor: SWEEP_ACTOR });
 
 export const syncMicrosoft365Scope = (host: ScopeHost, id: ConnectionId, binding: Microsoft365Binding, options: Parameters<typeof syncOn>[2]) =>
   syncOn(sweepDoor(host, id, options), binding, options);
@@ -155,12 +186,22 @@ export const sweepMicrosoft365Files = (host: ScopeHost, id: ConnectionId, option
  * and the event's attachments as streams.
  */
 export function registerMicrosoft365FilesConnector(host: ScopeHost, options: Microsoft365Options & { id?: string; retry?: ConnectorOptions }): void {
-  host.registerConnector(
-    options.id ?? MICROSOFT365_PROVIDER,
-    MICROSOFT365_FILES_EVENT,
-    async (ctx, event) => {
+  host.registerConnector(options.id ?? MICROSOFT365_PROVIDER, MICROSOFT365_FILES_EVENT, microsoft365Dispatch(options), {
+    ...MICROSOFT365_FILES_RETRY,
+    ...options.retry,
+    provider: MICROSOFT365_PROVIDER,
+  });
+}
+
+/**
+ * The `connector:microsoft365` dispatch as the control plane runs it, production's or (`own`, #3530
+ * step 6) a named environment's, which opens the delivering scope's own connection and never the
+ * tenant's (`ctx.connection(provider, { own: true })`).
+ */
+export function microsoft365Dispatch(options: Microsoft365Options, opts?: { own: true }): ConnectorHandler {
+  return async (ctx, event) => {
       microsoft365FilesRequestOf(event);
-      const conn = await ctx.connection(MICROSOFT365_PROVIDER);
+      const conn = opts?.own ? await ctx.connection(MICROSOFT365_PROVIDER, { own: true }) : await ctx.connection(MICROSOFT365_PROVIDER);
       const response = await runMicrosoft365Call(
         {
           role: 'dispatch',
@@ -189,9 +230,7 @@ export function registerMicrosoft365FilesConnector(host: ScopeHost, options: Mic
         },
       );
       if (!response.ok) throw new Error(response.error);
-    },
-    { ...MICROSOFT365_FILES_RETRY, ...options.retry, provider: MICROSOFT365_PROVIDER },
-  );
+  };
 }
 
 /** The write dispatch, handed a drain's delivery as a host that runs it hands it in (`deliveryConnectionOf`). */

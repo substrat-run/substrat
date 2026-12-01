@@ -325,7 +325,7 @@ export interface ConnectorRegistration {
    * connection its scope OWNS and refusing the tenant's (production's). Absent, this provider's routed
    * event stays inert in every environment but production, because `dispatch` opens the tenant's.
    * Only a provider whose connection a scope may own (`scopeOwned` or `environmentOwned`) can set it.
-   * WooCommerce and Scrive do.
+   * WooCommerce, Scrive and Microsoft 365 do.
    */
   ownDispatch?(env: ConnectorEnv, host: ScopeHost): ConnectorHandler;
   /** The poll floor (#574): re-read the provider's truth and write it back. */
@@ -365,11 +365,12 @@ export interface ConnectorRegistration {
   readonly scopeOwned?: true;
   /**
    * #3530 step 6: the scope of a named environment given connections of its own may hold its own
-   * connection of this provider, which no install's scope may (it is not `scopeOwned`): the connector
-   * lands through the connection's standing grants on that scope and keeps no binding, so the relay
-   * asks no on-request landing of it. Its `ownDispatch` sends through that connection, its sweep and
-   * callback open it for the scope their records name, and a value the scope seals is sealed to it.
-   * Scrive sets it.
+   * connection of this provider, which no install's scope may (it is not `scopeOwned`), so the relay
+   * asks no on-request landing of it when it is stored. Its `ownDispatch` sends through that
+   * connection, its sweep and callback open it for the scope their records name, and a value the scope
+   * seals is sealed to it. Scrive sets it, landing through the connection's standing grants with no
+   * binding; Microsoft 365 sets it, and the scope binds its folder through the binding relay under an
+   * on-request landing its running version declares, as any scope binds its own connection.
    */
   readonly environmentOwned?: true;
   /**
@@ -1144,6 +1145,23 @@ const openMicrosoft365 = (env: ConnectorEnv, h: ScopeHost, row: { id: string; te
     { fetch: globalFetch, timeoutMs: 15_000, guard: guardFor(env, MICROSOFT365_PROVIDER) },
   );
 
+/**
+ * Microsoft 365's channel-file writes, production's or (`own`, #3530 step 6) a named environment's
+ * through a connection its scope owns. The request is judged before anything is opened, as the
+ * connector always did: a refused event costs no read. The folder written to is the binding the opened
+ * connection holds for the delivering scope, so an environment's write lands in its own folder alone.
+ */
+function microsoft365Dispatch(env: ConnectorEnv, opts?: { own: true }): ConnectorHandler {
+  const placed = placedDispatch(microsoft365Spec(env), { delivery: true, ...(opts?.own ? { own: true as const } : {}) });
+  return async (ctx, event) => {
+    if (event.type === MICROSOFT365_FILES_EVENT) microsoft365FilesRequestOf(event);
+    await placed(ctx, event);
+  };
+}
+
+/** The reader of a scope's reach for Microsoft 365's sweep: a door's own read, never recorded as an access. */
+const MICROSOFT365_SWEEP_ACTOR = platformActorId.parse('01JZ00000000000000000000MS');
+
 const MICROSOFT365: ConnectorRegistration = {
   provider: 'microsoft365',
   grants: MICROSOFT365_CONNECTION_GRANTS,
@@ -1152,6 +1170,10 @@ const MICROSOFT365: ConnectorRegistration = {
     ...placedProbes(env, microsoft365Spec(env)),
     bindScope: (h, row, target) => {
       if (!target.folder) throw new Error('a Microsoft 365 binding names the channel folder');
+      // #3530 step 6: an environment's own connection writes into its own scope's folder alone.
+      if (row.ownerScopeId && row.ownerScopeId !== target.scopeId) {
+        throw new Error(`connection ${row.id} is scope ${row.ownerScopeId}'s own, and binds that scope alone, not ${target.scopeId}`);
+      }
       // Each provider call of the folder lookup is bounded, as a person is waiting on the form.
       const bind = placedBind(microsoft365Spec(env), { timeoutMs: 15_000 });
       return bindMicrosoft365Scope(
@@ -1180,18 +1202,21 @@ const MICROSOFT365: ConnectorRegistration = {
     },
     certificate: async (h, row) => microsoft365Certificate((await openMicrosoft365(env, h, row)).secret),
   }),
-  dispatch: (env) => {
-    const placed = placedDispatch(microsoft365Spec(env), { delivery: true });
-    return async (ctx, event) => {
-      // Judged before anything is opened, as the connector always did: a refused event costs no read.
-      if (event.type === MICROSOFT365_FILES_EVENT) microsoft365FilesRequestOf(event);
-      await placed(ctx, event);
-    };
-  },
-  // Each request of a pass is bounded by SYNC_TIMEOUT_MS: a file at the size cap must download.
+  environmentOwned: true,
+  dispatch: (env) => microsoft365Dispatch(env),
+  // #3530 step 6: the same write for a named environment's scope, through its own connection alone.
+  ownDispatch: (env) => microsoft365Dispatch(env, { own: true }),
+  // Each request of a pass is bounded by SYNC_TIMEOUT_MS: a file at the size cap must download. The
+  // tenant's connection opens as before; an environment's own opens for the scope its binding names,
+  // while that scope may make effects (#3530 step 6).
   sweep: (env) => async (h, id, o) =>
     sweepMicrosoft365Files(
-      firstPartyConnectionDoor(h, id, MICROSOFT365_PROVIDER, { fetch: o.fetch, timeoutMs: SYNC_TIMEOUT_MS, guard: guardFor(env, MICROSOFT365_PROVIDER) }),
+      environmentOwnableConnectionDoor(h, id, MICROSOFT365_PROVIDER, {
+        fetch: o.fetch,
+        timeoutMs: SYNC_TIMEOUT_MS,
+        guard: guardFor(env, MICROSOFT365_PROVIDER),
+        actor: MICROSOFT365_SWEEP_ACTOR,
+      }),
       microsoft365Options(env),
     ),
   mail: (env) => {
@@ -1294,7 +1319,7 @@ export function scopeOwnable(provider: string): boolean {
 
 /**
  * #3530 step 6: whether the scope of a named environment given connections of its own may hold its own
- * connection of `provider` although an install's may not (`environmentOwned`). Scrive.
+ * connection of `provider` although an install's may not (`environmentOwned`). Scrive and Microsoft 365.
  */
 export function environmentOwnable(provider: string): boolean {
   return CONNECTORS.some((c) => c.provider === provider && c.environmentOwned);

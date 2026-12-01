@@ -131,6 +131,21 @@ describe('sending as a tenant address (#2098)', () => {
     expect(m365.sent.map((x) => x.connection.id)).toEqual([conn.id]);
   });
 
+  it("never sends a tenant's mail through a scope's own connection, a named environment's Microsoft 365 (#3530 step 6)", async () => {
+    const own = recordingSender(['office@acme.example']);
+    const envOwn = connection('microsoft365', { ownerScopeId: ulid() } as Partial<Connection>);
+    // The directory's filter: `ownerScopeId: null` is the tenant's connections alone, omitted is both.
+    const host = {
+      admin: {
+        listConnections: async (_a: unknown, f: { ownerScopeId?: string | null }) =>
+          [envOwn].filter((c) => f.ownerScopeId === undefined || (c.ownerScopeId ?? null) === f.ownerScopeId),
+      },
+    } as unknown as ScopeHost;
+    const e = await refusal(sendAsTenant({ ...deps([], { microsoft365: own.sender }), host }, input()));
+    expect(e.status).toBe(403);
+    expect(own.sent).toHaveLength(0);
+  });
+
   it('refuses when two connections claim the address, rather than choosing one', async () => {
     const a = recordingSender(['office@acme.example']);
     const b = recordingSender(['office@acme.example']);

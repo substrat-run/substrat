@@ -519,11 +519,17 @@ export function placedDispatch(
 export function placedBind(
   spec: ConnectorScriptSpec,
   io: { timeoutMs?: number } = {},
-): (host: ScopeHost, row: { id: string; tenantId: string; vertical: string }, scopeId: string, options: Record<string, unknown>) => Promise<Record<string, unknown>> {
+): (
+  host: ScopeHost,
+  row: { id: string; tenantId: string; vertical: string; ownerScopeId?: string | null },
+  scopeId: string,
+  options: Record<string, unknown>,
+) => Promise<Record<string, unknown>> {
   return async (host, row, scopeId, options) => {
     const conn = await openFirstPartyConnection(
       host,
-      { tenantId: row.tenantId, vertical: row.vertical, provider: spec.provider, connectionId: row.id },
+      // A scope's own connection (#3530 step 6, an environment's) opens as that scope's; the tenant's as before.
+      { tenantId: row.tenantId, vertical: row.vertical, provider: spec.provider, connectionId: row.id, ownerScopeId: row.ownerScopeId ?? null },
       { fetch: globalFetch, ...(io.timeoutMs !== undefined ? { timeoutMs: io.timeoutMs } : {}), ...(spec.guard ? { guard: spec.guard } : {}) },
     );
     const id = conn.connection.id;
