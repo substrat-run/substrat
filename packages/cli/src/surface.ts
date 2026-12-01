@@ -14,9 +14,11 @@
  * - `openapi.json` is the vertical's own `API_DOCUMENT` export from `src/api.ts`, written the same.
  * - `PERMISSIONS.md` is `renderPermissionsMd` from the VERTICAL's own `@substrat-run/model-emit`,
  *   imported where the vertical resolves it, as `substrat entry` does. Its output is a function of
- *   that version, so the version the vertical pinned decides it. A vertical whose model-emit
- *   predates the renderer, or that has none, has its `PERMISSIONS.md` left unjudged, and the
- *   report says why: the platform has no renderer of the app's to hold the file to.
+ *   that version, so the version the vertical pinned decides it. A vertical that declares a
+ *   permission surface and whose model-emit predates the renderer (before `RENDERER_SINCE`), or
+ *   that pins none, cannot have the file held to its source, so it is refused with the one fix
+ *   that makes it judgeable: pin a model-emit that renders it, then re-emit. Rendering it with the
+ *   platform's own copy instead would refuse every app the day the platform's renderer moved.
  *
  * The two JSON files carry no renderer version: their content is what the vertical's own pinned
  * packages compute, and the serialisation has not changed since the files were introduced.
@@ -24,12 +26,12 @@
  * ## What is judged
  *
  * A file the source emits and the revision carries is compared byte for byte, a CRLF checkout read
- * as LF (git's own conversion, not a difference in the file). A file the revision does not carry is
- * not re-emitted at all, so a vertical that never had one is not asked to be able to emit it; the
- * report says it was not judged (D-76 counts it as a difference; that half is not built). A file
- * the revision carries and
- * nothing in the source emits (an `openapi.json` beside no `src/api.ts`) is refused: it describes a
- * surface the code does not have.
+ * as LF (git's own conversion, not a difference in the file). A file the source declares and the
+ * revision does not carry is refused, as D-76 counts it: a difference from what re-emitting gives.
+ * It is refused without being re-emitted, so the refusal names the missing file rather than
+ * whatever stops its source loading. A file the revision carries and nothing in the source emits
+ * (an `openapi.json` beside no `src/api.ts`) is refused too: it describes a surface the code does
+ * not have. A file the source does not declare and the revision does not carry is not judged.
  *
  * Exit codes follow the repo tools: 0 = written or clean, 1 = a file differs (`--check`), 2 = the
  * surface cannot be re-emitted (a thrown `CannotRun`, naming the remedy).
@@ -42,6 +44,11 @@ import { ARTIFACT_FILES, CannotRun } from './changeset.js';
 import { importBundledAsData } from './push.js';
 
 const MODEL_EMIT = '@substrat-run/model-emit';
+/**
+ * The first `@substrat-run/model-emit` that exports `renderPermissionsMd` (#3632). A vertical
+ * pinning an older one is told to move to at least this; the release carrying #3632 publishes it.
+ */
+export const RENDERER_SINCE = '0.14.0';
 
 /** Where a vertical declares its entities, in the order `tools/model-diff.mts` prefers. */
 export const MODEL_SOURCES = ['spec/model.ts', 'src/model.ts', 'src/entities.ts'] as const;
@@ -64,7 +71,7 @@ export type Emitted =
   | { readonly file: SurfaceFile; readonly content: string; readonly source: string }
   /** The source declares nothing this file describes. `source` is where it would. */
   | { readonly file: SurfaceFile; readonly none: true; readonly source: string }
-  /** The source declares it, and the vertical pins no renderer for it. */
+  /** The source declares it, and the vertical pins no renderer for it: refused, `unjudged` says how to pin one. */
   | { readonly file: SurfaceFile; readonly unjudged: string };
 
 export type SurfaceStatus = 'clean' | 'differs' | 'stray' | 'absent' | 'unjudged' | 'none';
@@ -82,7 +89,7 @@ export interface SurfaceVerdict {
 
 export interface SurfaceReport {
   readonly verdicts: readonly SurfaceVerdict[];
-  /** A `differs` or `stray` verdict: the release is refused. */
+  /** Any verdict but `clean` or `none` (`REFUSING`): the release is refused. */
   readonly refused: boolean;
   /** The package name, which decides the repository fix command. */
   readonly pkg: string | undefined;
@@ -185,9 +192,11 @@ async function emitPermissionsMd(dir: string, pkg: Pkg): Promise<Emitted> {
   if (typeof render !== 'function') {
     return {
       file: 'PERMISSIONS.md',
-      unjudged: emitter.emit
-        ? `the ${MODEL_EMIT}${version ? ` ${version}` : ''} this vertical pins has no PERMISSIONS.md renderer (renderPermissionsMd); upgrade it to have the file held to its source`
-        : `this vertical pins no ${MODEL_EMIT}, so nothing renders PERMISSIONS.md at a version it chose; add it as a devDependency to have the file held to its source`,
+      unjudged:
+        (emitter.emit
+          ? `the ${MODEL_EMIT}${version ? ` ${version}` : ''} this vertical pins has no PERMISSIONS.md renderer (renderPermissionsMd, since ${RENDERER_SINCE})`
+          : `this vertical pins no ${MODEL_EMIT}, so nothing renders PERMISSIONS.md at a version it chose`) +
+        ': the file cannot be held to its source',
     };
   }
   const permissions = (await importSource(dir, entry.replace(/^\.\//, ''))).permissions;
@@ -301,9 +310,9 @@ export function judge(e: Emitted, raw: string): SurfaceVerdict {
 
 /**
  * Re-emit and judge each file the revision carries, read through `read` (the working tree by
- * default). A file the revision does not carry is not re-emitted at all, so a vertical that has
- * never had one is not asked to be able to emit it. Throws `CannotRun` when a carried file's
- * source cannot be re-emitted.
+ * default). A file the revision does not carry is not re-emitted: when the source declares it, it is
+ * refused as missing, by name; when it does not, there is nothing to judge. Throws `CannotRun` when
+ * a carried file's source cannot be re-emitted.
  */
 export async function checkSurface(dirArg: string, read: RevisionReader = workingTree(dirArg)): Promise<SurfaceReport> {
   const dir = resolve(dirArg);
@@ -313,23 +322,37 @@ export async function checkSurface(dirArg: string, read: RevisionReader = workin
     const raw = read(file);
     if (raw === undefined) {
       const source = declaredSource(dir, pkg, file);
-      verdicts.push(source ? { file, status: 'absent', note: `${file} is not in the revision, so it is not judged (${source} declares what it would describe)` } : { file, status: 'none' });
+      verdicts.push(
+        source
+          ? { file, status: 'absent', note: `${file} is not in the revision, and ${source} declares what it would describe: a missing file is a difference (D-76).` }
+          : { file, status: 'none' },
+      );
       continue;
     }
     verdicts.push(judge(await EMITTERS[file](dir, pkg), raw));
   }
-  return { verdicts, refused: verdicts.some((v) => v.status === 'differs' || v.status === 'stray'), pkg: pkg.name };
+  return { verdicts, refused: verdicts.some((v) => REFUSING.has(v.status)), pkg: pkg.name };
 }
+
+/** What makes an unjudged PERMISSIONS.md judgeable: a renderer the vertical pins. */
+const PIN = `pin ${MODEL_EMIT} ^${RENDERER_SINCE} or later as a devDependency and install`;
+
+/** The verdicts that refuse a release: every one but `clean` and `none` (D-76). */
+export const REFUSING: ReadonlySet<SurfaceStatus> = new Set(['differs', 'stray', 'absent', 'unjudged']);
 
 /** The fix for a refused report, in the words a refusal and `--check` both print. */
 export function surfaceFix(report: SurfaceReport): string {
-  const refused = report.verdicts.filter((v) => v.status === 'differs' || v.status === 'stray').map((v) => v.file);
+  const refused = report.verdicts.filter((v) => REFUSING.has(v.status)).map((v) => v.file);
   const repo = report.pkg?.startsWith('@substrat-run/')
     ? ` (in the Substrat repository: \`${[...new Set(refused.map((f) => REPO_COMMAND[f]))].join(' && ')}\`)`
     : '';
+  // Re-emitting cannot write PERMISSIONS.md without a renderer the vertical pins, so that comes first.
+  const pin = report.verdicts.some((v) => v.status === 'unjudged')
+    ? `first ${PIN}; then `
+    : '';
   const checkpoint = refused.includes('PERMISSIONS.md') ? ' PERMISSIONS.md is a human checkpoint: read its diff before committing it.' : '';
   return (
-    `Fix: in the vertical's directory run \`substrat surface\`${repo}, which re-emits model.json, openapi.json and ` +
+    `Fix: in the vertical's directory ${pin}run \`substrat surface\`${repo}, which re-emits model.json, openapi.json and ` +
     `PERMISSIONS.md from the source with the ${MODEL_EMIT} the vertical pins. Commit the result and push again.${checkpoint}`
   );
 }
@@ -346,10 +369,10 @@ function verdictLines(v: SurfaceVerdict): string[] {
         `      re-emitted:      ${v.emitted ?? '(the re-emitted file ends before this line)'}`,
       ];
     case 'stray':
-      return [`  ✗ ${v.note}`];
     case 'absent':
+      return [`  ✗ ${v.note}`];
     case 'unjudged':
-      return [`  – ${v.file} not judged: ${v.note}`];
+      return [`  ✗ ${v.file} cannot be judged: ${v.note}.`];
     case 'none':
       return [];
   }
@@ -369,7 +392,8 @@ export function formatSurfaceReport(report: SurfaceReport): string {
 export function surfaceRefusal(report: SurfaceReport): string | null {
   if (!report.refused) return null;
   const parts = report.verdicts.flatMap((v) => {
-    if (v.status === 'stray') return [v.note!];
+    if (v.status === 'stray' || v.status === 'absent') return [v.note!];
+    if (v.status === 'unjudged') return [`${v.file} cannot be judged: ${v.note}.`];
     if (v.status !== 'differs') return [];
     return [
       `${v.file} is not what the source emits, first at line ${v.line}: the revision has ` +
@@ -411,7 +435,7 @@ export function formatSurfaceWrite(r: SurfaceWriteResult): string {
   return [
     ...r.written.map((f) => `✓ wrote ${f}`),
     ...r.unchanged.map((f) => `✓ ${f} is up to date`),
-    ...r.skipped.map((s) => `– ${s.file} not written: ${s.note}`),
+    ...r.skipped.map((s) => `✗ ${s.file} not written: ${s.note}. To write it, ${PIN}, then run \`substrat surface\` again.`),
     ...(r.written.length + r.unchanged.length + r.skipped.length === 0
       ? ['– nothing to emit: no model, API document or permission surface is declared']
       : []),

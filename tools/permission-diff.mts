@@ -37,6 +37,14 @@
  * is a copy other than this checkout's and it has the renderer: the builder studio runs this tool
  * from its image, and a project pinned to an older renderer must get the bytes its release build
  * will re-emit, or every turn would rewrite a file the build then refuses.
+ *
+ * The sweep includes the scaffold template (#3623): D-76 refuses a release whose source declares
+ * a permission surface and whose revision carries no `PERMISSIONS.md`, so a scaffold ships one.
+ * The template has no package.json of its own and is no workspace member, so — as for
+ * `lint:entry` — its modules load from the copy `template-sync` materializes into
+ * `packages/template-check`, the snapshot is written back into the template, and it is rendered
+ * for the package name `bikeshop`, which `create-substrat` replaces with the project's in the
+ * heading, the one line the name reaches.
  */
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -45,6 +53,8 @@ import { pathToFileURL } from 'node:url';
 import { repoRoot, toPosix } from './repo-path.mjs';
 import { declaredOwnerGrants } from './reserved-keys.mts';
 import { PermissionsEmitError, renderPermissionsMd, type PermissionsInput } from '../packages/model-emit/src/permissions-md.ts';
+import { packageJson, TEMPLATE_NAME } from '../packages/create-substrat/project-files.js';
+import { syncTemplate } from './template-sync.mjs';
 
 /** The part of the surface this tool reads itself: the exported events, for the model.json check. */
 interface VerticalModule {
@@ -119,6 +129,8 @@ interface Vertical {
   pkg: string | undefined;
   /** package.json `substrat.ownerGrants`, the string members of it (#2430). */
   ownerGrants: string[];
+  /** Where PERMISSIONS.md is written and compared, when not `dir`: the scaffold template's. */
+  outDir?: string;
 }
 
 /** The declared entry of one project directory, or `undefined` when it declares none. */
@@ -216,10 +228,15 @@ if (projectDir !== undefined) {
   verticals.sort((a, b) => a.rel.localeCompare(b.rel));
 
   if (verticals.length === 0) cannot(`no package under demos/ or apps/ declares substrat.permissions.`);
+
+  // The scaffold template, read from the package.json `create-substrat` writes for it.
+  const template = 'packages/create-substrat/template';
+  const pkgJson = JSON.parse(packageJson(TEMPLATE_NAME)) as { name: string; substrat: { permissions: string } };
+  verticals.push({ rel: template, dir: syncTemplate(), outDir: join(root, template), entry: pkgJson.substrat.permissions, pkg: pkgJson.name, ownerGrants: [] });
 }
 
 const drifted: string[] = [];
-for (const { rel, dir, entry, pkg, ownerGrants } of verticals) {
+for (const { rel, dir, entry, pkg, ownerGrants, outDir = dir } of verticals) {
   const mod = (await import(pathToFileURL(join(dir, entry)).href)) as VerticalModule;
   const { render, from } = projectDir === undefined ? { render: renderPermissionsMd, from: 'this checkout' } : await rendererFor(dir);
   let content: string;
@@ -240,7 +257,7 @@ for (const { rel, dir, entry, pkg, ownerGrants } of verticals) {
   // artifact is read as checked in, and `lint:model --check` holds it to the declaration.
   const exported = (mod.permissions?.modules ?? []).flatMap((m) => m.manifest.events?.exports ?? []);
   if (exported.length > 0) {
-    const modelPath = join(dir, 'model.json');
+    const modelPath = join(outDir, 'model.json');
     let modelExports: Record<string, { schemaVersion?: number }> = {};
     if (existsSync(modelPath)) {
       try {
@@ -266,7 +283,7 @@ for (const { rel, dir, entry, pkg, ownerGrants } of verticals) {
   // the permission checkpoint. The machine-readable registry is no longer committed (D-41):
   // `substrat push` derives it from the same `permissions` entry via `buildPermissionRegistry`,
   // so there is no generated JSON in git to keep in sync.
-  const path = join(dir, 'PERMISSIONS.md');
+  const path = join(outDir, 'PERMISSIONS.md');
   // Repo-relative in the sweep; relative to where the caller stands in `--root`
   // mode, where the project is not under this repo's root at all.
   const shown = projectDir === undefined ? toPosix(relative(root, path)) : toPosix(relative(process.cwd(), path));

@@ -40,7 +40,7 @@ whatever the setting says.
 | `substrat changeset [dir]` | Write a `.changeset` file whose bump is **computed** from what your model, API and permissions changed, instead of chosen. `--check` refuses a changeset that declares less. Offline. |
 | `substrat concept sync [dir]` | Rewrite the generated sections of `spec/concept.md` — roles and permissions, the entity diagram, one state diagram per lifecycle — from `model.json` and `PERMISSIONS.md`. Offline, idempotent; `--check` writes nothing and exits 1 when the file is stale. |
 | `substrat entry [dir]` | Emit the generated worker entry `substrat.entry` declares, rendered by the `@substrat-run/model-emit` your project pins. `--check` writes nothing and exits 1 when the checked-in entry has drifted. Offline. |
-| `substrat surface [dir]` | Re-emit `model.json`, `openapi.json` and `PERMISSIONS.md` from your source, `PERMISSIONS.md` with the `@substrat-run/model-emit` your project pins. `--check` writes nothing and exits 1 when one differs: the check the platform build refuses a release on. Offline. |
+| `substrat surface [dir]` | Re-emit `model.json`, `openapi.json` and `PERMISSIONS.md` from your source, `PERMISSIONS.md` with the `@substrat-run/model-emit` your project pins. `--check` writes nothing and exits 1 when one differs, is missing, or has no renderer pinned: the check the platform build refuses a release on. Offline. |
 | `substrat plan [dir]` | The **concept delta** a design gate shows: entities before and after, lifecycle and permission changes, the spec-version impact, and the decisions-log entry approving it writes. `--approve <digest>` records a person's approval. Offline. |
 | `substrat login` | Sign in via the browser (per-human), or store a CI service token with `--token`. |
 | `substrat doctor [dir]` | Check that this machine and project can push: Node, the project's wrangler and, on Windows, long paths. `--fix` turns long paths on. |
@@ -171,7 +171,7 @@ a declaration the modules do not bear out, such as an `ownerRole` no role define
 
 ```bash
 substrat surface                 # write model.json, openapi.json and PERMISSIONS.md from source
-substrat surface --check         # write nothing; exit 1 if a file differs from what the source emits
+substrat surface --check         # write nothing; exit 1 if a file differs from what the source emits, or is missing
 ```
 
 Three files describe a vertical's surface for review: `model.json` (the entities, emitted from
@@ -180,8 +180,8 @@ Three files describe a vertical's surface for review: `model.json` (the entities
 reads them at run time. They are what a reviewer reads and what the platform records for a version.
 
 **The platform's build holds them to the source.** Every release is built from your source, and
-before the build assembles anything it re-emits each of the three files your source carries and
-compares it with yours, byte for byte. If one differs, the release is refused: nothing is uploaded
+before the build assembles anything it re-emits each of the three files your source declares and
+compares it with yours, byte for byte. If one differs or is missing, the release is refused: nothing is uploaded
 and no version is recorded, and the refusal names the file, its first differing line and this
 command. Run `substrat surface`, read the diff (`PERMISSIONS.md` is a human checkpoint), commit it
 and push again. `substrat surface --check` in CI catches the same thing before a push.
@@ -193,8 +193,13 @@ What is judged, and what is not:
 | The file is there, and re-emitting gives the same bytes | Holds it |
 | The file is there, and re-emitting gives other bytes | Refuses the release |
 | The file is there, and nothing in the source emits it (an `openapi.json` with no `src/api.ts`) | Refuses the release |
-| The file is not there | Does not judge it, and says so in the build output |
-| `PERMISSIONS.md` is there, and your project pins no `@substrat-run/model-emit` with a `PERMISSIONS.md` renderer | Does not judge it, and says so |
+| The file is not there, and your source declares what it describes (a model, `src/api.ts`, `substrat.permissions`) | Refuses the release, naming the missing file |
+| The file is not there, and your source declares nothing it would describe | Nothing to judge |
+| Your source declares a permission surface, and your project pins no `@substrat-run/model-emit` with a `PERMISSIONS.md` renderer (0.14.0 or later) | Refuses the release: pin one, install, run `substrat surface`, commit |
+
+A project from `npm create substrat` carries `model.json` and `PERMISSIONS.md` from the start, and
+pins a model-emit that renders them. A project made before that adds the files with
+`substrat surface`, after moving its `@substrat-run/model-emit` devDependency to `^0.14.0` or later.
 
 `PERMISSIONS.md` is rendered by the `@substrat-run/model-emit` in your `node_modules`, never the
 CLI's or the platform's copy, so the version you pin decides its bytes and upgrading model-emit is

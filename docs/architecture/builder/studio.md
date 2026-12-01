@@ -345,9 +345,11 @@ installation or build scripts execute. These run as an unprivileged user without
 credentials or write access to the image's toolchain. Installation uses a frozen lockfile;
 workspace dependencies build before the vertical's release assembly. Before that assembly
 adds anything of the platform's, the build re-emits each of `model.json`, `openapi.json` and
-`PERMISSIONS.md` the revision carries from its own source and compares it with the committed
-blob; one that differs refuses the release with the file and its first differing line named
-(D-76, `substrat surface`). The platform runs the
+`PERMISSIONS.md` the source declares and compares it with the committed blob; one that differs
+refuses the release with the file and its first differing line named, and so does one the
+revision does not carry, or a `PERMISSIONS.md` the project pins no renderer for (D-76,
+`substrat surface`). A studio project pins the scaffold's `@substrat-run/model-emit`, and the
+turn renders its `PERMISSIONS.md` with it, so the two agree. The platform runs the
 layer checks and assembles the same manifest, module and asset parts that the existing
 sandbox contract, admission and deployment path validate.
 

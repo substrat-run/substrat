@@ -372,7 +372,13 @@ same declaration real Workers AI through your `substrat login`, so a local serve
 npm test                        # the scenario, including the denials
 npx @substrat-run/boundary-lint # the layer rules (1–5, 12)
 npm run typecheck
+npx @substrat-run/cli surface --check  # model.json and PERMISSIONS.md are what the source emits
 ```
+
+`model.json` and `PERMISSIONS.md` are generated from `src/model.ts` and `src/provision.ts` by
+`npx @substrat-run/cli surface`, with the `@substrat-run/model-emit` you pin, and committed. The
+platform's build re-emits both from the revision you push and refuses the push when either is
+missing or differs by a byte. Change the source, re-emit, commit both; never edit them by hand.
 
 `boundary-lint` exits non-zero if it *couldn't do its job* (no module code found, no
 engines resolvable) — a pass that checked nothing is worse than no linter. Never wave that
@@ -420,7 +426,8 @@ Present these and stop:
 
 1. **Migration diff** — every new `SqlMigration`, verbatim. Migrations are append-only
    forever once shipped, so this is the last cheap moment to change your mind.
-2. **Permission diff** — a table: key → description → which roles hold it → why. Walk the
+2. **Permission diff** — a table: key → description → which roles hold it → why. Its
+   source is the diff of `PERMISSIONS.md` after you re-emit it. Walk the
    reviewer through it in their own vocabulary until they can answer *who can now see the
    money, and who can see other tenants' data?* A permission diff nobody understands is
    theater — it reproduces the exact failure Substrat exists to prevent.
