@@ -1222,7 +1222,7 @@ export async function reconcileScriveDispatch(
 
   // Read the provider's truth. A callback would only be a hint to do exactly
   // this; the fact is `documents/{id}/get`.
-  const conn = await door.open({ tenantId: state.tenantId, vertical: state.vertical });
+  const conn = await door.open({ tenantId: state.tenantId, vertical: state.vertical, scopeId: state.scopeId });
   const api = new ScriveApi(conn, options.baseUrl);
   const doc = await api.get(state.documentId);
 

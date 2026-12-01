@@ -1,5 +1,7 @@
-import { connectionId as connectionIdSchema, scopeId as scopeIdSchema, tenantId as tenantIdSchema, type ConnectionId, type DomainEvent } from '@substrat-run/contracts';
+import { connectionId as connectionIdSchema, scopeId as scopeIdSchema, tenantId as tenantIdSchema, type ConnectionId, type DomainEvent, type PlatformActorId } from '@substrat-run/contracts';
 import {
+  ConnectorRefusal,
+  INERT_SCOPE_REASON,
   deadlineFetch,
   type ConnectionContext,
   type ConnectionUseOutcome,
@@ -154,6 +156,45 @@ export function firstPartyConnectionDoor(
   };
 }
 
+/**
+ * #3530 step 6: {@link firstPartyConnectionDoor} for a provider whose connection the scope of a named
+ * environment given connections of its own may hold as its own (Scrive), for a call that starts from
+ * a bare connection id (a sweep, a callback). `open` takes the scope the caller's own records say the
+ * call is for: the tenant's connection is opened as before, and only when the id is not the tenant's
+ * is it opened as that scope's own, and then only while that scope may make effects (an install, or
+ * an environment still given connections of its own). Taken back, its own connection is refused here,
+ * as the sweep already passes it by.
+ */
+export function environmentOwnableConnectionDoor(
+  host: ScopeHost,
+  id: string,
+  provider: string,
+  io: FirstPartyConnectionIo & { actor: PlatformActorId },
+): {
+  connectionId: ConnectionId;
+  state: FirstPartyConnectionState;
+  open(at: { tenantId: string; vertical: string; scopeId?: string }): Promise<FirstPartyConnection>;
+} {
+  const { actor, ...rest } = io;
+  const door = firstPartyConnectionDoor(host, id, provider, rest);
+  return {
+    connectionId: door.connectionId,
+    state: door.state,
+    open: async ({ tenantId, vertical, scopeId }) => {
+      try {
+        return await door.open({ tenantId, vertical });
+      } catch (tenants) {
+        if (!scopeId) throw tenants;
+        const owner = scopeIdSchema.parse(scopeId);
+        if ((await host.admin.connectionReach(actor, tenantIdSchema.parse(tenantId), owner)) === 'none') {
+          throw new ConnectorRefusal(`connection ${door.connectionId} is not the tenant's, and scope ${owner} may make no effects through one of its own: ${INERT_SCOPE_REASON}`);
+        }
+        return door.open({ tenantId, vertical, ownerScopeId: owner });
+      }
+    },
+  };
+}
+
 /** A delivery's connection, as a first-party connector's dispatch is handed it. */
 export interface DeliveryConnection extends ConnectionContext {
   /** The scope the delivered event came from. */
@@ -171,12 +212,16 @@ export interface DeliveryConnection extends ConnectionContext {
  * Throws when the tenant holds no live connection of `provider` for the scope's vertical, as
  * `ctx.connection` does. With `ifAny`, that is `null` instead, for an event that needs no
  * connection (it costs one more directory read, so only such an event asks).
+ *
+ * `own` (#3530 step 6) opens the delivering scope's OWN connection and never the tenant's: the
+ * delivery of a named environment given connections of its own. `ifAny` then asks after that one.
  */
-export async function deliveryConnectionOf(ctx: ConnectorContext, provider: string): Promise<DeliveryConnection>;
-export async function deliveryConnectionOf(ctx: ConnectorContext, provider: string, options: { ifAny: true }): Promise<DeliveryConnection | null>;
-export async function deliveryConnectionOf(ctx: ConnectorContext, provider: string, options?: { ifAny: true }): Promise<DeliveryConnection | null> {
-  if (options?.ifAny && !(await ctx.admin.openConnection(ctx.tenantId, ctx.vertical, provider))) return null;
-  const conn = await ctx.connection(provider);
+export async function deliveryConnectionOf(ctx: ConnectorContext, provider: string, options?: { own?: boolean }): Promise<DeliveryConnection>;
+export async function deliveryConnectionOf(ctx: ConnectorContext, provider: string, options: { ifAny: true; own?: boolean }): Promise<DeliveryConnection | null>;
+export async function deliveryConnectionOf(ctx: ConnectorContext, provider: string, options?: { ifAny?: true; own?: boolean }): Promise<DeliveryConnection | null> {
+  const own = options?.own === true;
+  if (options?.ifAny && !(await ownOrTenants(ctx, provider, own))) return null;
+  const conn = own ? await ctx.connection(provider, { own: true }) : await ctx.connection(provider);
   return {
     connection: {
       id: conn.id,
@@ -195,6 +240,12 @@ export async function deliveryConnectionOf(ctx: ConnectorContext, provider: stri
     openAttachmentStream: (attachmentId) => conn.openAttachmentStream(attachmentId),
   };
 }
+
+/** The live connection a delivery would open, without opening its doors: the scope's own, or the tenant's. */
+const ownOrTenants = (ctx: ConnectorContext, provider: string, own: boolean) =>
+  own
+    ? ctx.admin.openConnection(ctx.tenantId, ctx.vertical, provider, undefined, scopeIdSchema.parse(ctx.scopeId))
+    : ctx.admin.openConnection(ctx.tenantId, ctx.vertical, provider);
 
 /** A first-party connector a host runs itself, as {@link registerFirstPartyConnector} registers it. */
 export interface FirstPartyConnectorRegistration {

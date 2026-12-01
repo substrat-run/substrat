@@ -310,3 +310,18 @@ export const noSealingKeyMessage = (provider: string, scopeId: string): string =
   `or it has one whose public key has not reached this scope, which a reconcile of this ` +
   `instance delivers. Refusing rather than emitting the value unsealed or dropping it, ` +
   `because a request nobody can be reached through is the failure this carrier exists to end.`;
+
+/**
+ * The keys one scope seals to (#3530 step 6): the tenant's, and for the scope of a named environment
+ * given connections of its own (`reach` `own`), its own connection's key IN PLACE of the tenant's for
+ * each provider it owns one of. Such a scope's dispatch opens only its own connection, so a value
+ * sealed to production's would reach nobody, and one sealed to its own is opened by no connection of
+ * production's. A provider it owns none of keeps the tenant's key, as before: its dispatch stays
+ * inert, and a scope that could seal a moment ago is not made to refuse. Every other reach (an
+ * install, a preview) is handed the tenant's alone, unchanged.
+ */
+export function sealingKeysForReach<K extends { provider: string }>(reach: 'all' | 'own' | 'none', tenants: readonly K[], own: readonly K[]): K[] {
+  if (reach !== 'own' || own.length === 0) return [...tenants];
+  const owned = new Set(own.map((k) => k.provider));
+  return [...tenants.filter((k) => !owned.has(k.provider)), ...own];
+}

@@ -34,7 +34,7 @@ export interface ReconcileGatherAdmin {
     tenantId: TenantId,
   ) => Promise<{ tenantId: TenantId }[]>;
   listConnectionGrants: (actor: PlatformActorId, tenantId: TenantId) => Promise<unknown[]>;
-  connectionSealingKeys: (tenantId: TenantId, vertical: string) => Promise<unknown[]>;
+  connectionSealingKeys: (tenantId: TenantId, vertical: string, scopeId?: ScopeId) => Promise<unknown[]>;
   versionManifest: (actor: PlatformActorId, verticalSlug: string, versionId: string) => Promise<string | null>;
 }
 
@@ -117,7 +117,7 @@ export async function reconcilePayloadFor(
       )
     : [];
   const connectionKeys = scope.vertical
-    ? await admin.connectionSealingKeys(scope.tenantId, scope.vertical)
+    ? await admin.connectionSealingKeys(scope.tenantId, scope.vertical, scope.id)
     : [];
   const entityGrants =
     scope.vertical && versionId ? await reviewedEntityGrants(admin, actor, scope.vertical, versionId) : undefined;

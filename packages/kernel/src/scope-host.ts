@@ -1716,8 +1716,13 @@ export interface ConnectorContext {
    * accident — the tenant and vertical are ambient, not arguments. Throws when
    * there is none: a connector that runs without a credential would otherwise
    * fail later, further from the cause.
+   *
+   * `own` (#3530 step 6) opens THIS scope's own connection of the provider (`openConnection`'s
+   * owner selector) and never the tenant's: the dispatch a named environment given connections of
+   * its own runs, so its effects go through a connection it owns and never production's. Throws when
+   * the scope owns none. Absent, the tenant's is opened, as before.
    */
-  connection(provider: string): Promise<ScopedConnectorConnection>;
+  connection(provider: string, options?: { own?: boolean }): Promise<ScopedConnectorConnection>;
 }
 
 export type ConnectorHandler = (ctx: ConnectorContext, event: DomainEvent) => void | Promise<void>;
@@ -4587,8 +4592,13 @@ export interface HostAdmin {
    *
    * Minting is idempotent per connection, so this doubles as the back-fill for a
    * tenant whose connections all predate the keypair.
+   *
+   * `scopeId` (#3530 step 6) names the scope the keys are for. For the scope of a named environment
+   * given connections of its own, its own connection's key replaces the tenant's for each provider it
+   * owns one of (`sealingKeysForReach`). Any other scope, or none named, is answered the tenant's
+   * keys alone, as before.
    */
-  connectionSealingKeys(tenantId: TenantId, vertical: string): Promise<ProjectedConnectionKey[]>;
+  connectionSealingKeys(tenantId: TenantId, vertical: string, scopeId?: ScopeId): Promise<ProjectedConnectionKey[]>;
 
   /** Metadata only — never the credential, at any privilege level. */
   listConnections(actor: PlatformActorId, filter?: ConnectionFilter): Promise<Connection[]>;

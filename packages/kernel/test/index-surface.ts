@@ -1168,6 +1168,8 @@ export const INDEX_VALUE_EXPORTS = [
   'scopesSwitchedOffFor',
   'scriptMajorOf',
   'sealTo',
+  // #3530 step 6: the keys a scope seals to by its reach; both adapters apply the one rule.
+  'sealingKeysForReach',
   'searchAttachments',
   'searchIndexMigrations',
   'searchIndexPlans',

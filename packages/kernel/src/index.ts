@@ -311,6 +311,7 @@ export {
   noSealingKeyMessage,
   openSealed,
   sealTo,
+  sealingKeysForReach,
   SealedKeyUnavailableError,
 } from './sealed-box.js';
 export type { SealingKeyPair, SealingPublicKey } from './sealed-box.js';

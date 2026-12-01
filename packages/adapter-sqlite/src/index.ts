@@ -654,6 +654,7 @@ import {
   setEnvironmentServingIn,
   setEnvironmentEffectsIn,
   connectionReachIn,
+  sealingKeysForReach,
   deliveryEnvironmentIn,
   environmentOfScopeIn,
   SWITCH_OWED_DDL,
@@ -3797,17 +3798,22 @@ export class SqliteScopeHost implements ScopeHost {
       tenantId: rt.tenantId,
       scopeId: rt.scopeId,
       vertical: vertical ?? '',
-      connection: async (provider: string) => {
+      connection: async (provider: string, options?: { own?: boolean }) => {
         if (!vertical) {
           throw new Error(
             `scope ${rt.scopeId} is bound to no vertical, so it has no connection namespace — ` +
               `provision it with a vertical before using connectors`,
           );
         }
-        const open = await admin.openConnection(rt.tenantId, vertical, provider);
+        // #3530 step 6: `own` opens this scope's own connection, and never the tenant's.
+        const open = options?.own
+          ? await admin.openConnection(rt.tenantId, vertical, provider, undefined, rt.scopeId)
+          : await admin.openConnection(rt.tenantId, vertical, provider);
         if (!open) {
           throw new Error(
-            `no live '${provider}' connection for tenant ${rt.tenantId} / vertical '${vertical}'`,
+            options?.own
+              ? `scope ${rt.scopeId} owns no live '${provider}' connection, and a dispatch held to its own opens no other`
+              : `no live '${provider}' connection for tenant ${rt.tenantId} / vertical '${vertical}'`,
           );
         }
         const readSurface = () =>
@@ -9577,6 +9583,28 @@ export class SqliteScopeHost implements ScopeHost {
    * back-fill, and it is idempotent: the partial-unique index makes a race
    * between two callers resolve to one current key rather than two.
    */
+  /**
+   * The public keys of the live connections `scopeId` owns (#3530 step 6), the oldest first, one per
+   * provider: what an environment given connections of its own seals to in place of the tenant's.
+   */
+  private async ownSealingKeys(tenantId: string, vertical: string, scopeId: string): Promise<ProjectedConnectionKey[]> {
+    const rows = this.directory
+      .prepare(
+        `SELECT id, provider FROM _substrat_connections
+         WHERE tenant_id = ? AND vertical = ? AND owner_scope_id = ? AND revoked_at IS NULL
+         ORDER BY created_at`,
+      )
+      .all(tenantId, vertical, scopeId) as { id: string; provider: string }[];
+    const seen = new Set<string>();
+    const out: ProjectedConnectionKey[] = [];
+    for (const r of rows) {
+      if (seen.has(r.provider)) continue;
+      seen.add(r.provider);
+      out.push(await this.ensureSealingKey(r.id));
+    }
+    return out;
+  }
+
   private async ensureSealingKey(connectionId: string): Promise<ProjectedConnectionKey> {
     const conn = this.connectionRow(connectionId);
     const read = () =>
@@ -14493,7 +14521,7 @@ export class SqliteScopeHost implements ScopeHost {
 
       connectionSealingKey: (id: ConnectionId) => this.ensureSealingKey(id),
 
-      connectionSealingKeys: async (tenantId: TenantId, vertical: string) => {
+      connectionSealingKeys: async (tenantId: TenantId, vertical: string, scopeId?: ScopeId) => {
         // LIVE connections only. A revoked connection's key is kept (its pending
         // ciphertext must still open) but stops being projected, so a scope can no
         // longer seal to a credential that has been withdrawn. Tenant-owned only (#2732): a
@@ -14506,7 +14534,9 @@ export class SqliteScopeHost implements ScopeHost {
           .all(tenantId, vertical) as { id: string }[];
         const out: ProjectedConnectionKey[] = [];
         for (const r of rows) out.push(await this.ensureSealingKey(r.id));
-        return out;
+        // #3530 step 6: the scope of an environment given connections of its own seals to its own.
+        if (!scopeId) return out;
+        return sealingKeysForReach(connectionReachIn(switchSqlOf(this.directory), tenantId, scopeId), out, await this.ownSealingKeys(tenantId, vertical, scopeId));
       },
 
       listConnections: async (actor: PlatformActorId, filter?: ConnectionFilter) => {
@@ -16913,13 +16943,19 @@ export class SqliteScopeHost implements ScopeHost {
               )
               .get(rt.tenantId, vertical, provider) as { id: string } | undefined)
           : undefined;
-        if (!row) {
+        // #3530 step 6: the same rule the projection applies (`sealingKeysForReach`): the scope of an
+        // environment given connections of its own seals to its own connection of the provider.
+        const own =
+          vertical && connectionReachIn(switchSqlOf(this.directory), rt.tenantId, rt.scopeId) === 'own'
+            ? (await this.ownSealingKeys(rt.tenantId, vertical, rt.scopeId)).find((k) => k.provider === provider)
+            : undefined;
+        if (!row && !own) {
           throw new ConnectionSealingKeyUnavailableError(
             provider,
             noSealingKeyMessage(provider, rt.scopeId),
           );
         }
-        const key = await this.ensureSealingKey(row.id);
+        const key = own ?? (await this.ensureSealingKey(row!.id));
         return sealTo({ keyId: key.keyId, publicKey: key.publicKey }, plaintext);
       },
     };

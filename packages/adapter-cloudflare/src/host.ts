@@ -627,6 +627,7 @@ import {
   scopeNotHeldRefusal,
   isPrimaryScope,
   isPrimaryScopeRow,
+  sealingKeysForReach,
   asyncInvocationId,
   asyncLinePass,
   assertNoCallerPurge,
@@ -3831,17 +3832,22 @@ export class CloudflareScopeHost implements ScopeHost {
       tenantId,
       scopeId,
       vertical: vertical ?? '',
-      connection: async (provider: string) => {
+      connection: async (provider: string, options?: { own?: boolean }) => {
         if (!vertical) {
           throw new Error(
             `scope ${scopeId} is bound to no vertical, so it has no connection namespace — ` +
               `provision it with a vertical before using connectors`,
           );
         }
-        const open = await admin.openConnection(tenantId, vertical, provider);
+        // #3530 step 6: `own` opens this scope's own connection, and never the tenant's.
+        const open = options?.own
+          ? await admin.openConnection(tenantId, vertical, provider, undefined, scopeId)
+          : await admin.openConnection(tenantId, vertical, provider);
         if (!open) {
           throw new Error(
-            `no live '${provider}' connection for tenant ${tenantId} / vertical '${vertical}'`,
+            options?.own
+              ? `scope ${scopeId} owns no live '${provider}' connection, and a dispatch held to its own opens no other`
+              : `no live '${provider}' connection for tenant ${tenantId} / vertical '${vertical}'`,
           );
         }
         return {
@@ -6234,7 +6240,7 @@ export class CloudflareScopeHost implements ScopeHost {
     const load = { sourceScopeId: dump.scopeId as ScopeId, exact: true };
     // #2555: an import lands with the directory's current permission state, as a restore does. A
     // snapshot is left as it was: a same-instant copy of a live scope the fan-out keeps current.
-    const projection = judge ? await this.loadProjectionFor(input.tenantId, input.vertical) : undefined;
+    const projection = judge ? await this.loadProjectionFor(input.tenantId, input.vertical, input.scopeId) : undefined;
     let reprojected: Reprojected | undefined;
     if (projection === undefined) await this.scopeStub(input.scopeId).importDump(dump.tables, input.scopeId, load);
     else {
@@ -6291,7 +6297,7 @@ export class CloudflareScopeHost implements ScopeHost {
     // #2555: judged before the fence, so a refused restore moves nothing.
     await this.refuseDumpRoles(tenantId, scopeId, dump);
     // #2555: the directory's state the load projects, judged again in its unit against the seats it loads.
-    const projection = await this.loadProjectionFor(tenantId, existing.vertical);
+    const projection = await this.loadProjectionFor(tenantId, existing.vertical, scopeId);
     // #2314: the load replaces the scope's rows, so the orphan sweep is fenced first.
     await this.fenceOrphanSweep(scopeId, tenantId);
     // #1742: a dump from before a switch was pulled brings the module's grants back live, so
@@ -11756,7 +11762,7 @@ export class CloudflareScopeHost implements ScopeHost {
 
       connectionSealingKey: async (id: ConnectionId) => this.ensureSealingKey(id),
 
-      connectionSealingKeys: async (tenantId: TenantId, vertical: string) => {
+      connectionSealingKeys: async (tenantId: TenantId, vertical: string, scopeId?: ScopeId) => {
         // LIVE connections only. A revoked connection's key is KEPT (its pending
         // ciphertext must still open) but stops being projected, so a scope can no
         // longer seal to a credential that has been withdrawn. Tenant-owned only (#2732): a
@@ -11764,7 +11770,22 @@ export class CloudflareScopeHost implements ScopeHost {
         const rows = await this.cp.listConnections({ tenantId, vertical, ownerScopeId: null });
         const out: ProjectedConnectionKey[] = [];
         for (const r of rows) out.push(await this.ensureSealingKey(r.id as ConnectionId));
-        return out;
+        if (!scopeId) return out;
+        // #3530 step 6: the scope of an environment given connections of its own seals to its own
+        // connection of a provider in place of the tenant's (`sealingKeysForReach`), the oldest per provider.
+        const reach = connectionReachSchema.parse(await this.cp.connectionReach(tenantId, scopeId));
+        if (reach !== 'own') return out;
+        const owned = (await this.cp.listConnections({ tenantId, vertical, ownerScopeId: scopeId })).sort((a, b) =>
+          String(a.created_at).localeCompare(String(b.created_at)),
+        );
+        const seen = new Set<string>();
+        const own: ProjectedConnectionKey[] = [];
+        for (const r of owned) {
+          if (seen.has(r.provider)) continue;
+          seen.add(r.provider);
+          own.push(await this.ensureSealingKey(r.id as ConnectionId));
+        }
+        return sealingKeysForReach(reach, out, own);
       },
 
       listConnections: async (actor, filter?: ConnectionFilter) => {
@@ -13604,9 +13625,10 @@ export class CloudflareScopeHost implements ScopeHost {
   private async connectionKeyRows(
     tenantId: TenantId,
     vertical: string | null | undefined,
+    scopeId?: ScopeId,
   ): Promise<{ connection_id: string; provider: string; key_id: string; public_key: string }[]> {
     if (!vertical) return [];
-    const keys = await this.admin.connectionSealingKeys(tenantId, vertical);
+    const keys = await this.admin.connectionSealingKeys(tenantId, vertical, scopeId);
     return keys.map((k) => ({
       connection_id: k.connectionId,
       provider: k.provider,
@@ -13625,7 +13647,7 @@ export class CloudflareScopeHost implements ScopeHost {
     const scope = await this.cp.getScopeRecord(tenantId, scopeId);
     if (!scope) throw unknownScopeForTenant(tenantId, scopeId);
     const { roles, tuples, entitlements, identities } = await this.tenantProjection(tenantId);
-    const connectionKeys = await this.connectionKeyRows(tenantId, scope.vertical);
+    const connectionKeys = await this.connectionKeyRows(tenantId, scope.vertical, scopeId);
     unwrapReply(await this.scopeStub(scopeId).applyProjectionReply(
       tenantId,
       roles,
@@ -13684,8 +13706,12 @@ export class CloudflareScopeHost implements ScopeHost {
     const settled = await Promise.allSettled(
       scopes.map(async (s) => {
         const vertical = s.vertical ?? '';
-        if (!keysByVertical.has(vertical)) {
-          keysByVertical.set(vertical, this.connectionKeyRows(tenantId, s.vertical));
+        // #3530 step 6: a scope that is no install may be a named environment's, given connections of
+        // its own, which seals to those: asked for itself, never shared with the vertical's installs.
+        const primary = isPrimaryScopeRow(s as { kind: string | null; forked_from: string | null });
+        const memo = primary ? vertical : `${vertical}\u0000${s.scope_id}`;
+        if (!keysByVertical.has(memo)) {
+          keysByVertical.set(memo, this.connectionKeyRows(tenantId, s.vertical, primary ? undefined : (s.scope_id as ScopeId)));
         }
         unwrapReply(await this.scopeStub(s.scope_id as ScopeId).applyProjectionReply(
           tenantId,
@@ -13694,7 +13720,7 @@ export class CloudflareScopeHost implements ScopeHost {
           entitlements,
           undefined,
           identities,
-          await keysByVertical.get(vertical),
+          await keysByVertical.get(memo),
         ));
       }),
     );
@@ -14033,9 +14059,10 @@ export class CloudflareScopeHost implements ScopeHost {
    * judge its roles by. Null on a host that does not project permissions into its scopes: there the
    * load only keeps the destination's permission flags.
    */
-  private async loadProjectionFor(tenantId: TenantId, vertical: string | null | undefined): Promise<LoadProjection | null> {
+  private async loadProjectionFor(tenantId: TenantId, vertical: string | null | undefined, scopeId?: ScopeId): Promise<LoadProjection | null> {
     if (!this.scopeLocalPermissions) return null;
-    const [state, connectionKeys] = await Promise.all([this.tenantProjection(tenantId), this.connectionKeyRows(tenantId, vertical)]);
+    // #3530 step 6: the keys the scope itself seals to, its own where it is an environment given its own.
+    const [state, connectionKeys] = await Promise.all([this.tenantProjection(tenantId), this.connectionKeyRows(tenantId, vertical, scopeId)]);
     return { tenantId, ...state, connectionKeys, judge: this.roleJudge() };
   }
 
@@ -14114,7 +14141,7 @@ export class CloudflareScopeHost implements ScopeHost {
     verb: 'restore' | 'import',
   ): Promise<{ reprojected?: Reprojected; error?: unknown }> {
     try {
-      const now = await this.loadProjectionFor(tenantId, vertical);
+      const now = await this.loadProjectionFor(tenantId, vertical, scopeId);
       if (!now || projectionDigest(now) === projectionDigest(loaded)) return {};
       unwrapReply(await this.scopeStub(scopeId).applyJudgedProjectionReply(
         this.roleJudge(), tenantId, now.roles, now.tuples, now.entitlements, undefined, now.identities, now.connectionKeys,
