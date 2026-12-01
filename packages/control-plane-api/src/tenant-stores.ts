@@ -59,7 +59,9 @@ export async function resolveStoreDeclaration(
       .find((v) => v.slug === slug)
       ?.earlierMajors?.find((m) => m.major === opts.earlierMajor);
     if (!major) return NOTHING_DECLARED;
-    const manifestJson = await admin.versionManifest(actor, slug, major.versionId).catch(() => null);
+    // A read that fails is not a version that declares nothing: it reaches the caller, which the
+    // promote's backfill reports as `storeBackfill.error` and the repair as a failed mint.
+    const manifestJson = await admin.versionManifest(actor, slug, major.versionId);
     if (!manifestJson) return { ...NOTHING_DECLARED, versionId: major.versionId, scriptRef: major.ref };
     const manifest = storedDeployManifest.parse(JSON.parse(manifestJson));
     return {

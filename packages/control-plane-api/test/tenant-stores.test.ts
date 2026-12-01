@@ -4,7 +4,8 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { ulid } from '@substrat-run/kernel';
+import { ulid, type ScopeHost } from '@substrat-run/kernel';
+import { backfillDeclaredStores } from '../src/tenant-stores.js';
 import { heldManifest } from './held-manifest.js';
 import {
   blobStoreBindingName,
@@ -593,6 +594,26 @@ describe('control-plane API — per-tenant stores (#301)', () => {
  * The WfP settings patcher (#301): read → merge → PATCH, additive-only, never
  * round-tripping secrets. Driven against a stubbed global fetch, like the uploader tests.
  */
+describe('backfillDeclaredStores', () => {
+  /**
+   * K-65 (#3539): an earlier major's manifest that cannot be read is a failure, not a version that
+   * declares nothing. It reaches the caller, whose catch the promote reports as `storeBackfill.error`.
+   */
+  it('lets a refused manifest read of an earlier major reach its caller (K-65)', async () => {
+    const host = {
+      admin: {
+        listVerticals: async () => [{ slug: 'shelf', earlierMajors: [{ major: 1, ref: 'shelf-stem', versionId: 'v1' }] }],
+        versionManifest: async () => {
+          throw new Error('the version store is unavailable');
+        },
+      },
+    } as unknown as ScopeHost;
+    await expect(
+      backfillDeclaredStores({ host, actor: platformActorId.parse(ulid()), slug: 'shelf', tenantIds: [], earlierMajor: 1 }),
+    ).rejects.toThrow('the version store is unavailable');
+  });
+});
+
 describe('createWfpBindingsPatcher', () => {
   afterEach(() => vi.unstubAllGlobals());
 
