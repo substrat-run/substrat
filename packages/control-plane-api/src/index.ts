@@ -157,6 +157,7 @@ export {
   modelUsageHandler,
   sweepRunsHandler,
   connectorDispatchHandler,
+  ENVIRONMENT_FIRST_PARTY_DISPATCH_REFUSAL,
   type ConnectorDispatchDeps,
   type ManagedTenantDeps,
   type PlatformDrainOptions,

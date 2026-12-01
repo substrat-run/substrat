@@ -1,5 +1,6 @@
 import {
   INERT_SCOPE_REASON,
+  isConnectorRefusal,
   isPrimaryScope,
   lifecycleRefusal,
   platformIntentFailureMessage,
@@ -1792,9 +1793,20 @@ export interface ConnectorDispatchDeps {
    * the host running it changes.
    */
   connector: ConnectorHandler;
+  /**
+   * #3530 step 6: the provider's dispatch held to the drained scope's OWN connection, run for the scope
+   * of a named environment given connections of its own (`connections: 'own'`). Absent, such a scope's
+   * routed event of this provider is refused and never handed to `connector`, which opens the tenant's
+   * connection, production's. An install is handed `connector` alone, as before.
+   */
+  ownConnector?: ConnectorHandler;
   /** Per-request egress timeout for this provider. Default 30s, the registration default. */
   timeoutMs?: number;
 }
+
+/** #3530 step 6: why a first-party connector's routed event from an environment was not sent. */
+export const ENVIRONMENT_FIRST_PARTY_DISPATCH_REFUSAL =
+  "this provider's dispatch opens the tenant's connection, which is production's, and an environment never uses the tenant's";
 
 /**
  * The `connector:<provider>` platform-request handler (#574 phase 3) — the outbound half
@@ -1822,15 +1834,37 @@ export function connectorDispatchHandler(deps: ConnectorDispatchDeps): PlatformR
           `which is not the drained scope (${ctx.tenantId}, ${ctx.scopeId})`,
       };
     }
+    // #3530 step 6: an install (and a caller that does not say) dispatches as it always did. Any other
+    // scope the drain let through is an environment given connections of its own, and is handed the
+    // dispatch held to those; a scope reaching none is refused here too, should a caller hand it one.
+    const reach = ctx.connections ?? 'all';
+    const own = reach === 'own';
+    const handler = reach === 'all' ? deps.connector : own ? deps.ownConnector : undefined;
+    if (!handler) {
+      return {
+        status: 'failed',
+        error: own ? ENVIRONMENT_FIRST_PARTY_DISPATCH_REFUSAL : INERT_SCOPE_REASON,
+        failure: { origin: 'platform', code: 'precondition_failed', permission: null },
+      };
+    }
     try {
       await deps.host.dispatchConnector(
         ctx.tenantId,
         ctx.scopeId,
-        deps.connector,
+        handler,
         payload.event,
         deps.timeoutMs === undefined ? undefined : { timeoutMs: deps.timeoutMs },
       );
     } catch (e) {
+      // An environment's refusal (a connection not its own) is final: no later pass makes the tenant's
+      // its own. Production's keeps the path below unchanged.
+      if (own && isConnectorRefusal(e)) {
+        return {
+          status: 'failed',
+          error: e.message ?? 'refused',
+          failure: { origin: 'platform', code: 'precondition_failed', permission: null },
+        };
+      }
       // #618: a non-retryable 4xx will be refused identically on attempt 101, so it settles
       // terminal here rather than falling to the drain's blanket catch and retrying for a
       // fortnight. Terminality is asked of the STATUS alone (`isTerminalDispatchFailure`) —

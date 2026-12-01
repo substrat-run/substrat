@@ -3455,11 +3455,17 @@ export function drainContextOf(
 /**
  * #3530 step 6: the intent kinds a named environment given connections of its own may raise: a
  * vertical-defined connector's routed event, whose handler uses the scope's own connection and never
- * the tenant's, and whose `resolve` refuses any other. A first-party connector's dispatch takes the
- * tenant's connection, so it stays inert in every environment but production.
+ * the tenant's, and whose `resolve` refuses any other; and a first-party connector's routed event when
+ * its registration declares `ownDispatch` (WooCommerce), the dispatch held to the scope's own
+ * connection. Every other first-party dispatch takes the tenant's connection, so it stays inert in
+ * every environment but production.
  */
-export const ownConnectionKind = (kind: string): boolean =>
-  kind.startsWith(CONNECTOR_DISPATCH_KIND_PREFIX) && isVerticalConnectorProvider(kind.slice(CONNECTOR_DISPATCH_KIND_PREFIX.length));
+const OWN_DISPATCH_PROVIDERS: ReadonlySet<string> = new Set(CONNECTORS.filter((c) => c.ownDispatch).map((c) => c.provider));
+export const ownConnectionKind = (kind: string): boolean => {
+  if (!kind.startsWith(CONNECTOR_DISPATCH_KIND_PREFIX)) return false;
+  const provider = kind.slice(CONNECTOR_DISPATCH_KIND_PREFIX.length);
+  return isVerticalConnectorProvider(provider) || OWN_DISPATCH_PROVIDERS.has(provider);
+};
 
 function withoutAttempted({ attempted: _, ...report }: ScopeDrainReport & { attempted: string[] }): ScopeDrainReport {
   return report;
@@ -3588,9 +3594,12 @@ async function drainOneScope(
         CONNECTORS.flatMap((connector) => {
           const dispatch = connector.dispatch?.(env, host);
           if (!dispatch) return [];
+          // #3530 step 6: production's dispatch for an install, the own-connection one for an
+          // environment given connections of its own, and none (refused) for a provider without it.
+          const ownDispatch = connector.ownDispatch?.(env, host);
           return [[
             connectorDispatchKind(connector.provider),
-            connectorDispatchHandler({ host, connector: dispatch }),
+            connectorDispatchHandler({ host, connector: dispatch, ...(ownDispatch ? { ownConnector: ownDispatch } : {}) }),
           ]];
         }),
       ),

@@ -297,13 +297,17 @@ own scope owns once that environment was given them (`own`), and every other sco
 So with the choice made, the environment's scope may store a credential as its own (the upsert
 relay with `owner: 'scope'`, or a consent round asked for as its own), bind it to itself, list,
 poll and charge through it, and have a vertical-defined connector's routed event sent through it;
-the sweep polls it. It never reaches the tenant's connections, which are production's: a tenant
+the sweep polls it. A first-party connector's routed dispatch goes through it only where the
+provider's registration declares a dispatch held to the scope's own connection (`ownDispatch`, the
+drain handing it `connections: 'own'`). WooCommerce's write-back is the one that does: it writes
+only through a store connection the environment's scope owns and binds, and refuses a request that
+names the tenant's store, bound there or not, terminally and before the store is asked anything. It never reaches the tenant's connections, which are production's: a tenant
 upsert, a tenant consent round and the choice among the tenant's connections are refused, a routed
 event with no own connection bound is settled refused instead of falling back to the tenant's, and
 a vertical-defined connector's call into the environment resolves only through a connection its
-scope owns. Everything else stays inert: mail, peer calls, a first-party connector's routed
-dispatch (it takes the tenant's connection), schedules, the egress of the app's own code, and the
-other intents. Taking the choice back (`… effects test none`), taking the name off or archiving the
+scope owns. Everything else stays inert: mail, peer calls, every other first-party connector's
+routed dispatch (each takes the tenant's connection, so the drain settles its event inert),
+schedules, the egress of the app's own code, and the other intents. Taking the choice back (`… effects test none`), taking the name off or archiving the
 preview makes it inert again at once: its connections stay, bound, and no door and no sweep reaches
 them. A fork or a snapshot of the environment is another scope, and reaches none.
 
@@ -345,7 +349,7 @@ slots straight in, alongside `forked_from`, `forked_at`, and a read-only flag fo
   | The email relay, the connection relay, connect-url | Refused 403 at entry: nothing is sent, no credential is written or rotated, no consent URL is minted. A consent round's callback stores through the same connection relay, so it is refused at write time, however old the round. |
   | Recurring schedules and freshness checks | Never run: the sweep filters on `isPrimaryScope` (lineage alone used to let a clean-room preview through). A CP-less vertical's own sweeper never learns a non-primary scope, because its roster is filled only by `/internal/provision` and `/internal/reconcile`, which the platform calls for installs (a preview is materialized by a restore). |
   | Peer calls, cross-vertical producer kicks, the provision reconcile, serving and upgrades | Primary-only already, by the same predicate. |
-  | A named environment given connections of its own (#3530 step 6) | The one exception, made by a person per environment: the connection doors, the connector sweep and a vertical-defined connector's routed event admit that environment's scope through connections its own scope owns, and never the tenant's (`connectionReachIn`). Every other door above still treats it as inert. |
+  | A named environment given connections of its own (#3530 step 6) | The one exception, made by a person per environment: the connection doors, the connector sweep, a vertical-defined connector's routed event and WooCommerce's routed write-back (the one first-party dispatch with `ownDispatch`) admit that environment's scope through connections its own scope owns, and never the tenant's (`connectionReachIn`). Every other door above still treats it as inert. |
 
   Two intent kinds still land, because they **record** something that already happened rather
   than ask for something to happen. One is `model-usage`: inference on the platform's own model
