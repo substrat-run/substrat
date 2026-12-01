@@ -109,7 +109,7 @@ export interface ReviewReader {
 }
 
 /**
- * Reads only the diffs whose digest differs. A failed read is `error`, never an empty diff. The
+ * Reads only the diffs whose digest differs. A failed required read is `error`. The
  * migrations read is made whenever anything is to be acknowledged, since it is what hands out the
  * binding the acknowledgement carries (#2333); its diff is shown only when the migrations changed.
  */
@@ -121,11 +121,15 @@ export async function readReview(
   needs: { permission: boolean; migration: boolean },
 ): Promise<ReviewState> {
   try {
-    // The incoming registry is read for a migration change too: its scope types say which scopes
-    // run each migration (#3649).
+    // For a migration-only review, the registry supplies optional scope-type labels (#3649).
+    const incomingRegistry = needs.permission
+      ? reader.versionRegistry(slug, incomingId)
+      : needs.migration
+        ? reader.versionRegistry(slug, incomingId).catch(() => null)
+        : null;
     const [serving, incoming, migrations] = await Promise.all([
       needs.permission ? reader.versionRegistry(slug, servingId) : null,
-      needs.permission || needs.migration ? reader.versionRegistry(slug, incomingId) : null,
+      incomingRegistry,
       needs.permission || needs.migration ? reader.versionMigrations(slug, incomingId, servingId) : null,
     ]);
     return {

@@ -170,6 +170,21 @@ describe('the console promote review (#1677)', () => {
     expect(renderToString(createElement(MigrationDiffView, { review: migrationReviewOf(migrations) }))).not.toContain('scope type');
   });
 
+  it('keeps the migration-only diff and acknowledgement when the registry read fails', async () => {
+    const needs = { permission: false, migration: true, exportBreak: false };
+    const binding = { base: 'old', digest: 'c'.repeat(64) };
+    const review = await readReview(
+      reader({
+        versionRegistry: async () => { throw new Error('502 bad gateway'); },
+        versionMigrations: async () => ({ migrations, review: binding }),
+      }),
+      'v', 'old', 'new', needs,
+    );
+    expect(review).toEqual({ kind: 'ready', permission: null, migration: { kind: 'diff', diff: migrations }, binding });
+    expect(promoteAckSatisfied(needs, {}, review)).toBe(false);
+    expect(promoteAckSatisfied(needs, { migrationChange: true }, review)).toBe(true);
+  });
+
   // #2333: the acknowledgement names the review it answers.
   describe('the review binding (#2333)', () => {
     const B = { base: 'old', digest: 'c'.repeat(64) };
