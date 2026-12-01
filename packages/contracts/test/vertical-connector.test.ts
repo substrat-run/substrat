@@ -236,6 +236,34 @@ describe('first-party connector scripts (docs/rfc/connector-scripts.md)', () => 
     expect(connectorScriptCallRequest.safeParse({ ...candidate, config: tooMany }).success).toBe(false);
   });
 
+  it('carries a per-call config on a dispatch too (#3377), and on no other scoped role', () => {
+    const connection = { id: '01HZ0000000000000000000009', tenantId: '01HZ0000000000000000000000', vertical: 'todo', provider: 'bolagsverket', externalAccountRef: null, expiresAt: null, secret: {} };
+    const event = {
+      id: '01HZ000000000000000000000E',
+      type: 'bolagsverket.organisation-lookup-requested',
+      schemaVersion: 1,
+      tenantId: connection.tenantId,
+      scopeId: '01HZ0000000000000000000001',
+      entity: { entityType: 'customer', entityId: 'c-1' },
+      piiClass: 'none',
+      actor: '01HZ000000000000000000000A',
+      occurredAt: '2026-12-01T09:00:00.000Z',
+      payload: {},
+    };
+    const dispatch = { role: 'dispatch', provider: 'bolagsverket', connection, scopeId: event.scopeId, binding: null, event, state: [], config: { environment: 'test' } };
+    expect(connectorScriptCallRequest.parse(dispatch)).toMatchObject({ role: 'dispatch', config: { environment: 'test' } });
+    const { config: _, ...bare } = dispatch;
+    expect(connectorScriptCallRequest.safeParse(bare).success).toBe(true);
+    // Held to the same bound as a probe's.
+    const tooMany = Object.fromEntries(Array.from({ length: 17 }, (_, i) => [`k${i}`, 'v']));
+    expect(connectorScriptCallRequest.safeParse({ ...dispatch, config: tooMany }).success).toBe(false);
+    // A bind carries its options, not the deployment's; a vertical's dispatch carries no config at all.
+    expect(connectorScriptCallRequest.safeParse({ role: 'bind', provider: 'bolagsverket', connection, scopeId: event.scopeId, options: {}, config: {} }).success).toBe(false);
+    const vertical = { ...bare, provider: 'acme.docbox', connection: { ...connection, provider: 'acme.docbox' } };
+    expect(connectorCallRequest.safeParse(vertical).success).toBe(true);
+    expect(connectorCallRequest.safeParse({ ...vertical, config: { environment: 'test' } }).success).toBe(false);
+  });
+
   it('targets only a reserved script name, with at least one egress host', () => {
     const target = { script: connectorScriptName('bolagsverket'), tenantId: '01HZ0000000000000000000000', hosts: ['gw.api.bolagsverket.se'] };
     expect(connectorScriptCallTarget.safeParse(target).success).toBe(true);

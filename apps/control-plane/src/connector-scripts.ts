@@ -432,10 +432,15 @@ export function placedProbes(env: ConnectorScriptEnv, spec: ConnectorScriptSpec)
  * #3530 step 6: `own` is the dispatch a named environment given connections of its own runs. It opens
  * the delivering scope's OWN connection (`ctx.connection(provider, { own: true })`) and never the
  * tenant's, which is production's, and `quietWithout` then asks whether the scope holds one of its own.
+ *
+ * #3377 (Bolagsverket): `config` sends the spec's configuration on the dispatch, as a probe sends it,
+ * so the connector answers from the call alone. Per wiring rather than for every spec, because a
+ * connector reads a call's own `config` over what its caller hands beside it, and only a connector
+ * moved onto it has been checked to read the same values either way.
  */
 export function placedDispatch(
   spec: ConnectorScriptSpec,
-  deps: { bindings?: PlatformBindings; scope?: ConnectorScopeDoor; delivery?: true; quietWithout?: readonly string[]; own?: true },
+  deps: { bindings?: PlatformBindings; scope?: ConnectorScopeDoor; delivery?: true; quietWithout?: readonly string[]; own?: true; config?: true },
 ): ConnectorHandler {
   return async (ctx, event) => {
     if (spec.events && !spec.events.includes(event.type)) return;
@@ -477,6 +482,7 @@ export function placedDispatch(
         binding: stored ? contractBindingOf(stored) : null,
         event,
         state: [],
+        ...(deps.config ? { config: spec.config() } : {}),
       },
       {
         // The drain's `fetch` records each call it makes; a refused one never reaches it, so the guard records it.

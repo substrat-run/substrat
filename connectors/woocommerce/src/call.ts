@@ -43,7 +43,10 @@ export type WooCommerceScopeDoor = (connectionId: string, scopeId: string) => Pr
 export interface WooCommerceCallDeps {
   /** The fetch the store is called through; the platform records each call made through it. */
   fetch: FetchLike;
-  /** The configuration for a call that carries none (a scoped role carries no `config`). */
+  /**
+   * The configuration for a call that carries none: a sweep carries no `config`, and the control
+   * plane sends none on this connector's dispatch.
+   */
   options?: WooCommerceCallOptions;
   /** The scope a scoped call lands in. Absent, a scoped role is refused. */
   scope?: WooCommerceScopeDoor;
