@@ -415,8 +415,9 @@ Usage:
   substrat surface [dir] [--check]            re-emit model.json, openapi.json and PERMISSIONS.md
                                               from the source, PERMISSIONS.md with the
                                               @substrat-run/model-emit the project pins. --check
-                                              writes nothing and exits 1 when one differs: the
-                                              check the platform build refuses a release on (D-76)
+                                              writes nothing and exits 1 when one differs, is
+                                              missing, or has no renderer pinned: the check
+                                              the platform build refuses a release on (D-76)
   substrat plan [dir] [--base <ref>]          the concept delta the design gate shows: entities
                     [--why <text>] [--json]   added/changed/removed (Mermaid before and after),
                                               lifecycle changes, the permission-diff table, the

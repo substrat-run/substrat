@@ -39,13 +39,22 @@
  * must never print a green light.
  */
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 // The PURE trash-gap rule, imported by path like conformance-emit's coverage plan: it reads the
 // operations structurally, so this tool still imports none of the packages it inspects.
 import { trashRefusalGapsOf } from '../packages/contracts/src/operations.js';
+import { syncTemplate } from './template-sync.mjs';
 
 const DEMOS = 'demos';
+/**
+ * The scaffold template (#3623). D-76 refuses a release whose source declares a model and whose
+ * revision carries no `model.json`, so a scaffold ships one. The template is no workspace member,
+ * so — as for `lint:entry` — its model loads from the copy `template-sync` materializes into
+ * `packages/template-check`, where `@substrat-run/*` resolves, and the artifact is written back
+ * into the template. Nothing in it names the project.
+ */
+const TEMPLATE = 'packages/create-substrat/template';
 
 /**
  * Where a vertical declares its entities, in the order the tool prefers.
@@ -403,6 +412,19 @@ async function main(): Promise<number> {
     }
 
     const out = await emitArtifact(src, join(DEMOS, demo, 'model.json'), 'pnpm lint:model');
+    lifecycles += out.lifecycles;
+    emitted += 1;
+    if (out.drifted) drift += 1;
+  }
+
+  {
+    const copy = syncTemplate();
+    const src = MODEL_SOURCES.map((c) => relative(process.cwd(), join(copy, c))).find((c) => existsSync(c));
+    if (!src) {
+      console.error(`model-diff: ${TEMPLATE} declares no model (${MODEL_SOURCES.join(', ')}), and a scaffold ships one`);
+      return 2;
+    }
+    const out = await emitArtifact(src, join(TEMPLATE, 'model.json'), 'pnpm lint:model');
     lifecycles += out.lifecycles;
     emitted += 1;
     if (out.drifted) drift += 1;

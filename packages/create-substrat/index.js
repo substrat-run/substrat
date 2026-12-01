@@ -16,7 +16,7 @@ import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { TSCONFIG, VITEST_CONFIG, packageJson } from './project-files.js';
+import { TSCONFIG, VITEST_CONFIG, packageJson, permissionsMdFor } from './project-files.js';
 import { offerLongPaths } from './windows.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -136,6 +136,10 @@ async function main() {
   // `substrat entry --check` is clean on a fresh scaffold.
   const entry = join(dest, 'src', 'worker.generated.ts');
   writeFileSync(entry, readFileSync(entry, 'utf8').replace(" * bikeshop's worker entry:", ` * ${name}'s worker entry:`));
+  // The permission snapshot names the package in its heading, as `substrat surface` renders it, so a
+  // fresh scaffold carries the model.json and PERMISSIONS.md the platform's build re-emits (D-76).
+  const snapshot = join(dest, 'PERMISSIONS.md');
+  writeFileSync(snapshot, permissionsMdFor(readFileSync(snapshot, 'utf8'), name));
   writeFileSync(join(dest, 'tsconfig.json'), TSCONFIG);
   writeFileSync(join(dest, 'vitest.config.ts'), VITEST_CONFIG);
   writeFileSync(join(dest, '.gitignore'), GITIGNORE);

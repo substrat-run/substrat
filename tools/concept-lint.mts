@@ -13,8 +13,9 @@
  *
  * A vertical that has a `model.json` must carry a concept document with the markers; one that
  * has the file without them is red, not skipped, so "migrated" cannot silently mean "ignored".
- * A concept document with no `model.json` beside it (the scaffold template, a prose-only design) is
- * skipped: with nothing to render from there is nothing to be stale. If NO document has one, the
+ * A concept document with no `model.json` beside it (a prose-only design) is skipped: with nothing
+ * to render from there is nothing to be stale. The scaffold template ships a `model.json` and a
+ * `PERMISSIONS.md` (D-76, #3623), so its document is judged like a vertical's. If NO document has one, the
  * tool exits 2 rather than print green over nothing.
  *
  * Two limits of the base rule, deliberate. It asks that the Decisions log text DIFFER from the

@@ -20,7 +20,10 @@ build keeps the template's previous, generic entry: `src/worker.ts`, which impor
   gates that judged the template's hand-written entry judge this one too: `lint:invocation-log`,
   `lint:schedule-sweeper`, `lint:worker-node-imports` and `lint:worker-entry-exports`.
 - `src/worker.ts` and `tsconfig.worker.json` are byte-identical to the template's at the commit
-  before it moved; the package.json, tsconfig and vitest config a build receives are too.
+  before it moved; the tsconfig and vitest config a build receives are too. The package.json is,
+  except that it pins `@substrat-run/model-emit` as a scaffold does: the platform's build renders
+  the project's `PERMISSIONS.md` with the model-emit the project pins, and refuses a project that
+  pins none (D-76, #3623).
 
 This is interim. Moving a build onto a generated entry (declaring `substrat.entry` once the model
 and the provision module exist, and running `substrat entry`) is #3591.

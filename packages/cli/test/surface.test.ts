@@ -69,7 +69,7 @@ describe('the reviewed surface (D-76)', () => {
     );
   });
 
-  it('judges only what the revision carries and a renderer the vertical pins, and refuses a file nothing emits', async () => {
+  it('refuses a file the source declares and the revision lacks, a file nothing emits, and a vertical pinning no renderer', async () => {
     rmSync(join(root, 'node_modules/@substrat-run/model-emit'), { recursive: true });
     write(root, 'PERMISSIONS.md', 'anything\n');
     // A Windows checkout's CRLF is git's conversion of the same file, not a difference.
@@ -83,11 +83,29 @@ describe('the reviewed surface (D-76)', () => {
     ]);
     expect(report.refused).toBe(true);
 
+    // The two files D-76 counts as differences that #3632 only reported: what a fresh scaffold, and
+    // a studio project before it pinned a renderer, would push.
     rmSync(join(root, 'openapi.json'));
     rmSync(join(root, 'model.json'));
-    expect(await checkSurface(root)).toMatchObject({
-      refused: false,
+    const missing = await checkSurface(root);
+    expect(missing).toMatchObject({
+      refused: true,
       verdicts: [{ file: 'model.json', status: 'absent' }, { file: 'openapi.json', status: 'none' }, { file: 'PERMISSIONS.md', status: 'unjudged' }],
     });
+    expect(surfaceRefusal(missing)).toBe(
+      "the release's reviewed surface is not what its source emits (D-76). model.json is not in the revision, and spec/model.ts " +
+        'declares what it would describe: a missing file is a difference (D-76). PERMISSIONS.md cannot be judged: this vertical ' +
+        'pins no @substrat-run/model-emit, so nothing renders PERMISSIONS.md at a version it chose: the file cannot be held to ' +
+        "its source. Fix: in the vertical's " +
+        'directory first pin @substrat-run/model-emit ^0.14.0 or later as a devDependency and install; then run `substrat surface`, ' +
+        'which re-emits model.json, openapi.json and PERMISSIONS.md from the source with the @substrat-run/model-emit the vertical ' +
+        'pins. Commit the result and push again. PERMISSIONS.md is a human checkpoint: read its diff before committing it.',
+    );
+
+    // Nothing declared and nothing carried is the one case with nothing to judge.
+    rmSync(join(root, 'spec'), { recursive: true });
+    rmSync(join(root, 'PERMISSIONS.md'));
+    write(root, 'package.json', JSON.stringify({ name: 'acme-desk', type: 'module' }));
+    expect(await checkSurface(root)).toMatchObject({ refused: false, verdicts: [{ status: 'none' }, { status: 'none' }, { status: 'none' }] });
   });
 });

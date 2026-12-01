@@ -44,7 +44,7 @@ import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { EntryEmitError, renderEntry, type EntryOperationsImport } from '../packages/model-emit/src/emit-entry.js';
 import { deployedEntryOf } from '../packages/boundary-lint/dist/index.js';
-import { packageJson } from '../packages/create-substrat/project-files.js';
+import { packageJson, TEMPLATE_NAME } from '../packages/create-substrat/project-files.js';
 import { syncTemplate } from './template-sync.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -128,7 +128,6 @@ for (const group of ['demos', 'apps']) {
 // names `bikeshop`, which `create-substrat` replaces with the project's name, as `substrat entry`
 // in the scaffold would write it.
 const TEMPLATE = 'packages/create-substrat/template';
-const TEMPLATE_NAME = 'bikeshop';
 {
   const pkg = JSON.parse(packageJson(TEMPLATE_NAME)) as Pkg;
   const decl = pkg.substrat?.entry;

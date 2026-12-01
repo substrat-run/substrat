@@ -41,6 +41,31 @@ const DEV_ISSUER = '^0.9.20';
 const ATTACHMENT_EXTRACTORS = '^0.2.82';
 const MODEL_EMIT = '^0.13.1';
 
+/**
+ * The name the template is written for. `create-substrat` replaces it with the project's where a
+ * file of the template carries it: the entitlement key, the generated entry's header and the
+ * permission snapshot's heading. The emitters that write the template's generated files render
+ * them for this name (`tools/entry-emit.mts`, `tools/permission-diff.mts`).
+ */
+export const TEMPLATE_NAME = 'bikeshop';
+
+/**
+ * The template's PERMISSIONS.md for a project called `name`. `renderPermissionsMd` (D-76) puts the
+ * package name in the heading and nowhere else, and decides the regenerate line by whether the name
+ * is `@substrat-run/`'s, which neither name is, so swapping the heading gives the bytes the
+ * project's own `substrat surface` renders. Refuses a snapshot without the heading rather than
+ * shipping one the project's first push is refused on.
+ */
+export function permissionsMdFor(templateMd, name) {
+  // The line, whatever ends it: a Windows checkout of this repository holds the template with CRLF,
+  // which the file keeps (`substrat surface --check` reads CRLF as LF).
+  const heading = new RegExp(`^# Permission snapshot — ${TEMPLATE_NAME}(?=\\r?$)`, 'gm');
+  if ((templateMd.match(heading) ?? []).length !== 1) {
+    throw new Error(`the template's PERMISSIONS.md has no single "# Permission snapshot — ${TEMPLATE_NAME}" heading`);
+  }
+  return templateMd.replace(heading, () => `# Permission snapshot — ${name}`);
+}
+
 export const TSCONFIG = `${JSON.stringify(
   {
     compilerOptions: {

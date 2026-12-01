@@ -26,7 +26,9 @@ export const REFERENCE_DIRS = {
  * keeps the template's previous, generic worker entry, `src/worker.ts`, because the scaffold's is
  * generated from operation bags and an owner role a build has not decided when it is laid down.
  * So the package.json deploys `src/worker.ts` and declares no `substrat.entry`, and the node
- * program leaves that file out instead of the generated one.
+ * program leaves that file out instead of the generated one. It keeps the scaffold's
+ * `@substrat-run/model-emit` pin all the same: that is the renderer the platform's build re-emits
+ * the project's PERMISSIONS.md with, and a project pinning none is refused (D-76, #3623).
  */
 export const BUILDER_PROJECT_DIR = 'apps/builder/project';
 /** Served from `BUILDER_PROJECT_DIR` in place of the template's own. */
@@ -47,11 +49,9 @@ const HIDDEN_DIRS: readonly string[] = HIDDEN_FROM_A_BUILD.dirs;
 function builderPackageJson(): string {
 	const pkg = JSON.parse(packageJson('my-app')) as {
 		substrat: { entry?: unknown; runtimeNeeds: { entry: string } };
-		devDependencies: Record<string, string>;
 	};
 	delete pkg.substrat.entry;
 	pkg.substrat.runtimeNeeds.entry = 'src/worker.ts';
-	delete pkg.devDependencies['@substrat-run/model-emit'];
 	return `${JSON.stringify(pkg, null, 2)}\n`;
 }
 
