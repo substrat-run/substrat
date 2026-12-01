@@ -13,7 +13,11 @@
         "content.approved.v1": {
           "name": "content.approved",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "x-substrat-payload": {
+            "declared": false,
+            "reason": "sent by @substrat-run/demo-manyfold, and no operation declaration states its payload"
+          }
         }
       }
     },
@@ -23,7 +27,11 @@
         "content.archived.v1": {
           "name": "content.archived",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "x-substrat-payload": {
+            "declared": false,
+            "reason": "sent by @substrat-run/demo-manyfold, and no operation declaration states its payload"
+          }
         }
       }
     },
@@ -33,7 +41,11 @@
         "content.published.v1": {
           "name": "content.published",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "x-substrat-payload": {
+            "declared": false,
+            "reason": "sent by @substrat-run/demo-manyfold, and no operation declaration states its payload"
+          }
         }
       }
     },
@@ -43,7 +55,11 @@
         "content.rejected.v1": {
           "name": "content.rejected",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "x-substrat-payload": {
+            "declared": false,
+            "reason": "sent by @substrat-run/demo-manyfold, and no operation declaration states its payload"
+          }
         }
       }
     },
@@ -53,7 +69,11 @@
         "content.submitted.v1": {
           "name": "content.submitted",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "x-substrat-payload": {
+            "declared": false,
+            "reason": "sent by @substrat-run/demo-manyfold, and no operation declaration states its payload"
+          }
         }
       }
     },
@@ -63,7 +83,11 @@
         "content.unpublished.v1": {
           "name": "content.unpublished",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "x-substrat-payload": {
+            "declared": false,
+            "reason": "sent by @substrat-run/demo-manyfold, and no operation declaration states its payload"
+          }
         }
       }
     }

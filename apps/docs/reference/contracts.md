@@ -261,7 +261,10 @@ read as permanently stale). Each `events.emits` entry may carry the sender's `de
 payload field) names the ordering lane a receiver that asks for order is held to, `ttl: { minutes }`
 is how long the message is worth delivering after its commit (past it, a delivery goes to dead letter
 and is not resent), and `repeatSafe: false` says a second delivery is not harmless outside the
-platform. Each vertical's `asyncapi.json` states them, re-emitted by `pnpm lint:asyncapi --check`.
+platform. Each vertical's `asyncapi.json` states them, re-emitted by `pnpm lint:asyncapi --check`,
+with each message's payload as JSON Schema: `eventPayloadSchemasOf(operations)` converts every
+operation's `emits` payload the way `exportedEventSchemasOf` converts an exported one for
+`model.json`, and a message no operation declares says so in `x-substrat-payload`.
 Field-by-field walkthrough in [Modules & the manifest](/concepts/modules).
 
 The platform's names for what an upload supplies beside the sweeper live here

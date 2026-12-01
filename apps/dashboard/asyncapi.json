@@ -13,7 +13,11 @@
         "invites.accepted.v1": {
           "name": "invites.accepted",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "x-substrat-payload": {
+            "declared": false,
+            "reason": "sent by @substrat-run/engine-invites, and no operation declaration states its payload"
+          }
         }
       }
     },
@@ -23,7 +27,11 @@
         "invites.revoked.v1": {
           "name": "invites.revoked",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "x-substrat-payload": {
+            "declared": false,
+            "reason": "sent by @substrat-run/engine-invites, and no operation declaration states its payload"
+          }
         }
       }
     },
@@ -33,7 +41,11 @@
         "invites.sent.v1": {
           "name": "invites.sent",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "x-substrat-payload": {
+            "declared": false,
+            "reason": "sent by @substrat-run/engine-invites, and no operation declaration states its payload"
+          }
         }
       }
     },
@@ -43,7 +55,11 @@
         "member.add-requested.v1": {
           "name": "member.add-requested",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "x-substrat-payload": {
+            "declared": false,
+            "reason": "sent by @substrat-run/engine-invites, and no operation declaration states its payload"
+          }
         }
       }
     },
@@ -53,7 +69,11 @@
         "member.remove-requested.v1": {
           "name": "member.remove-requested",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "x-substrat-payload": {
+            "declared": false,
+            "reason": "sent by @substrat-run/dashboard, and no operation declaration states its payload"
+          }
         }
       }
     }

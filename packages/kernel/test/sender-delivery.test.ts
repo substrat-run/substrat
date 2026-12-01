@@ -6,7 +6,9 @@
 import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
 import { BrokerStore, TTL_PASSED, messagesOf, runDeliveryPass, senderDeliveryOf, type BrokerSql } from '../src/delivery-broker.js';
-import { deliveryContractOf, type ContractManifest } from '../src/delivery-contract.js';
+import { z } from '@substrat-run/contracts';
+import { declaredPayloadsOf, deliveryContractOf, type ContractManifest } from '../src/delivery-contract.js';
+import { operationsFor, undeclaredOperations } from '../src/module-operations.js';
 import { BROKER_TIMING, DEFAULT_DELIVERY_POLICY } from '../src/delivery-policy.js';
 import { ulid } from '../src/ulid.js';
 
@@ -184,5 +186,52 @@ describe('the generated event contract (#3488)', () => {
       policy: DEFAULT_DELIVERY_POLICY,
     });
     expect(doc['x-substrat-platform']).toMatchObject({ receiver: DEFAULT_DELIVERY_POLICY, timing: BROKER_TIMING });
+  });
+
+  it('carries each payload its operation declarations state, and says why a message has none (#3651)', () => {
+    const manifest = (id: string, events: object) =>
+      ({ id, version: '1.0.0', events: { emits: [], consumes: [], ...events } }) as unknown as ContractManifest;
+    const output = z.object({ orderId: z.string(), total: z.string(), note: z.string() });
+    const emits = (type: string, payload: string[]) => ({ entity: 'order', entityIdFrom: 'orderId', type, schemaVersion: 1, piiClass: 'none', payload });
+    const declared = {
+      'shop/pay': { input: z.object({}), output, permission: 'order:pay', emits: emits('shop.order-paid', ['orderId', 'total']) },
+      'shop/note': { input: z.object({}), output, permission: 'order:pay', emits: emits('shop.order-noted', ['orderId']) },
+      'shop/renote': { input: z.object({}), output, permission: 'order:pay', emits: emits('shop.order-noted', ['orderId', 'note']) },
+    };
+    const handler = async () => ({ orderId: 'o', total: '1.00', note: '' });
+    const payloads = declaredPayloadsOf([
+      operationsFor(declared)({ 'shop/pay': handler, 'shop/note': handler, 'shop/renote': handler }),
+      undeclaredOperations('a fixture', {}),
+      {},
+    ]);
+    const doc = deliveryContractOf({
+      title: '@test/shop',
+      version: '1.0.0',
+      modules: [
+        manifest('@test/shop', {
+          emits: [
+            { type: 'shop.order-paid', schemaVersion: 1 },
+            { type: 'shop.order-noted', schemaVersion: 1 },
+          ],
+          consumes: [{ type: 'crm.customer-created', schemaVersion: 1, from: 'acme/crm' }],
+        }),
+        manifest('@test/engine', { emits: [{ type: 'engine.done', schemaVersion: 1 }], consumes: [{ type: 'ghost.seen', schemaVersion: 1 }] }),
+      ],
+      payloads,
+    }) as { channels: Record<string, { messages: Record<string, Record<string, unknown>> }> };
+    const message = (type: string) => doc.channels[type]!.messages[`${type}.v1`]!;
+    expect(message('shop.order-paid').payload).toMatchObject({ type: 'object', required: ['orderId', 'total'] });
+    expect(Object.keys((message('shop.order-paid').payload as { properties: object }).properties)).toEqual(['orderId', 'total']);
+    expect((message('shop.order-noted').payload as { oneOf: unknown[] }).oneOf).toHaveLength(2);
+    expect(message('engine.done')).not.toHaveProperty('payload');
+    expect(message('engine.done')['x-substrat-payload']).toEqual({
+      declared: false,
+      reason: 'sent by @test/engine, and no operation declaration states its payload',
+    });
+    expect(message('crm.customer-created')['x-substrat-payload']).toEqual({
+      declared: false,
+      reason: 'received from acme/crm, whose own contract states its payload',
+    });
+    expect(message('ghost.seen')['x-substrat-payload']).toEqual({ declared: false, reason: 'no registered module sends it' });
   });
 });

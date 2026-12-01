@@ -13,7 +13,27 @@
         "notes.item-note-added.v1": {
           "name": "notes.item-note-added",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "payload": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "item_id": {
+                "type": "string"
+              },
+              "author_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "item_id",
+              "author_id"
+            ],
+            "additionalProperties": false
+          }
         }
       }
     },
@@ -23,7 +43,23 @@
         "notes.note-added.v1": {
           "name": "notes.note-added",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "payload": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "author_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "author_id"
+            ],
+            "additionalProperties": false
+          }
         }
       }
     }

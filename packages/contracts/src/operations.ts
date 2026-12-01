@@ -2924,23 +2924,9 @@ export function exportedEventSchemasOf(
     let payload: Record<string, unknown> | null = null;
     let first = '';
     for (const [name, op] of Object.entries(operations)) {
-      const emits = (op as { emits?: { type?: unknown; payload?: readonly string[] } }).emits;
+      const emits = (op as { emits?: { type?: unknown } }).emits;
       if (emits?.type !== e.type) continue;
-      const output = (op as { output?: unknown }).output;
-      const keys = [...(emits.payload ?? [])];
-      let picked: z.ZodType;
-      if (keys.length === 0) picked = z.object({});
-      else if (output instanceof z.ZodObject) {
-        picked = output.pick(Object.fromEntries(keys.map((k) => [k, true])) as Record<string, true>);
-      } else {
-        throw new Error(
-          `exportedEventSchemasOf: ${name} emits '${e.type}' with a payload drawn from an output that is not an object`,
-        );
-      }
-      const { $schema: _drop, ...schema } = z.toJSONSchema(picked, { io: 'output', target: 'draft-2020-12' }) as Record<
-        string,
-        unknown
-      >;
+      const schema = emittedPayloadSchema('exportedEventSchemasOf', name, op);
       if (payload === null) {
         payload = schema;
         first = name;
@@ -2956,6 +2942,61 @@ export function exportedEventSchemasOf(
     }
     return { type: e.type, schemaVersion: e.schemaVersion, readPermission: e.readPermission, payload };
   });
+}
+
+/**
+ * The payload one operation's `emits` declares, as JSON Schema: those fields of its `output`, or an
+ * empty object when it names none. The ONE conversion behind both `exportedEventSchemasOf` (the
+ * exported payloads in `model.json`) and `eventPayloadSchemasOf` (every payload in `asyncapi.json`,
+ * #3651), so the two artifacts cannot state one event's payload differently.
+ */
+function emittedPayloadSchema(caller: string, name: string, op: object): Record<string, unknown> {
+  const emits = (op as { emits?: { type?: unknown; payload?: readonly string[] } }).emits;
+  const output = (op as { output?: unknown }).output;
+  const keys = [...(emits?.payload ?? [])];
+  let picked: z.ZodType;
+  if (keys.length === 0) picked = z.object({});
+  else if (output instanceof z.ZodObject) {
+    picked = output.pick(Object.fromEntries(keys.map((k) => [k, true])) as Record<string, true>);
+  } else {
+    throw new Error(`${caller}: ${name} emits '${String(emits?.type)}' with a payload drawn from an output that is not an object`);
+  }
+  const { $schema: _drop, ...schema } = z.toJSONSchema(picked, { io: 'output', target: 'draft-2020-12' }) as Record<
+    string,
+    unknown
+  >;
+  return schema;
+}
+
+/**
+ * Every emitted event's payload as JSON Schema (#3651), for the generated AsyncAPI contract: one
+ * entry per (type, schemaVersion) an operation's `emits` declares, converted exactly as
+ * `exportedEventSchemasOf` converts an exported one.
+ *
+ * `payloads` lists each distinct shape once, in the order of the first operation (by name) that
+ * emits it. Two operations emitting one type with different payloads is legal for a type that stays
+ * in the scope (the message is one of those shapes), so it is reported, not refused; an EXPORTED type
+ * is held to one shape by `exportedEventSchemasOf`. An event emitted from code that no operation
+ * declares — an engine's in-scope function, say — is absent here, and the contract says so.
+ */
+export function eventPayloadSchemasOf(
+  operations: Readonly<Record<string, object>>,
+): { type: string; schemaVersion: number; payloads: Record<string, unknown>[] }[] {
+  const found = new Map<string, { type: string; schemaVersion: number; seen: Map<string, Record<string, unknown>> }>();
+  for (const name of Object.keys(operations).sort()) {
+    const op = operations[name]!;
+    const emits = (op as { emits?: { type?: unknown; schemaVersion?: unknown } }).emits;
+    if (typeof emits?.type !== 'string' || typeof emits.schemaVersion !== 'number') continue;
+    const key = `${emits.schemaVersion}:${emits.type}`;
+    const entry = found.get(key) ?? { type: emits.type, schemaVersion: emits.schemaVersion, seen: new Map() };
+    const schema = emittedPayloadSchema('eventPayloadSchemasOf', name, op);
+    const text = JSON.stringify(schema);
+    if (!entry.seen.has(text)) entry.seen.set(text, schema);
+    found.set(key, entry);
+  }
+  return [...found.values()]
+    .sort((a, b) => a.type.localeCompare(b.type) || a.schemaVersion - b.schemaVersion)
+    .map((e) => ({ type: e.type, schemaVersion: e.schemaVersion, payloads: [...e.seen.values()] }));
 }
 
 /**

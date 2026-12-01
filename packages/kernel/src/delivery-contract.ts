@@ -9,19 +9,29 @@
  * | AsyncAPI | Declaration |
  * |---|---|
  * | a channel per event type, its message per `schemaVersion` | `events.emits`, `events.consumes` |
+ * | a message's `payload` (#3651) | the `emits` of the operation declarations that send it, as `eventPayloadSchemasOf` converts them |
  * | `send` operations, with `x-substrat-delivery` | the sender's half (`events.emits[].delivery`): key, time to live, repeat-safe |
  * | `receive` operations | `events.consumes`; one from another vertical (`from`) is relayed by the broker under the receiver's policy |
  * | `x-substrat-export` on a channel | `events.exports`: who outside the vertical may receive it, under which key |
  * | `x-substrat-platform` | what the platform decides undeclared: `DEFAULT_DELIVERY_POLICY` and `BROKER_TIMING` |
  *
  * No subscription declares its own policy yet (the broker's subscriptions are the platform's), so
- * every receiver reads as the platform default. Payload schemas are not in it: the exported ones are
- * in `model.json`, and D-29's per-type schemas are their own step.
+ * every receiver reads as the platform default.
+ *
+ * A payload is the JSON Schema `eventPayloadSchemasOf` (contracts) makes of an operation's `emits`:
+ * the same conversion that puts an exported payload in `model.json`, so the two documents state one
+ * payload one way. It is the draft 2020-12 output `model.json` carries, `$schema` dropped, embedded
+ * as the message's schema. Two operations sending one (type, version) with different payloads give
+ * a `oneOf` of the shapes. A message no operation declaration states — an engine emits from its
+ * in-scope functions, whose payloads are TypeScript types until D-29's per-type schemas exist, and
+ * another vertical's event is described by its producer — carries `x-substrat-payload` saying so
+ * instead of a payload, so an absent schema is a visible fact rather than a gap.
  *
  * Deterministic: every map is built in sorted order and nothing here reads a clock or an id.
  */
-import type { ModuleManifest, SenderDelivery } from '@substrat-run/contracts';
+import { eventPayloadSchemasOf, type ModuleManifest, type SenderDelivery } from '@substrat-run/contracts';
 import { BROKER_TIMING, DEFAULT_DELIVERY_POLICY } from './delivery-policy.js';
+import { operationDeclarationOf } from './module-operations.js';
 
 /** The parts of a manifest the contract reads. */
 export type ContractManifest = Pick<ModuleManifest, 'id' | 'version'> & {
@@ -37,6 +47,33 @@ function senderTerms(d: SenderDelivery | undefined): Record<string, unknown> {
   };
 }
 
+/** The payloads a vertical's operation declarations state, one entry per (type, schemaVersion). */
+export type DeclaredPayloads = readonly { type: string; schemaVersion: number; payloads: readonly Record<string, unknown>[] }[];
+
+/**
+ * The payloads the registered modules' operation declarations state (#3651): each module's bound
+ * `operations`, read back to its declaration and converted by `eventPayloadSchemasOf`. A module bound
+ * with `undeclaredOperations`, or with none, states none. Shapes several modules state for one
+ * (type, version) are merged, each distinct shape once.
+ */
+export function declaredPayloadsOf(registrations: readonly { operations?: unknown }[]): DeclaredPayloads {
+  const merged = new Map<string, { type: string; schemaVersion: number; seen: Map<string, Record<string, unknown>> }>();
+  for (const r of registrations) {
+    const declaration = operationDeclarationOf(r.operations);
+    if (declaration === undefined) continue;
+    for (const e of eventPayloadSchemasOf(declaration)) {
+      const id = messageId(e.type, e.schemaVersion);
+      const entry = merged.get(id) ?? { type: e.type, schemaVersion: e.schemaVersion, seen: new Map() };
+      for (const p of e.payloads) {
+        const text = JSON.stringify(p);
+        if (!entry.seen.has(text)) entry.seen.set(text, p);
+      }
+      merged.set(id, entry);
+    }
+  }
+  return [...merged.values()].map((e) => ({ type: e.type, schemaVersion: e.schemaVersion, payloads: [...e.seen.values()] }));
+}
+
 const messageId = (type: string, schemaVersion: number) => `${type}.v${schemaVersion}`;
 /** An operation id as AsyncAPI admits one (`^[A-Za-z0-9.\-_]+$`): `@scope/name` reads `scope.name`. */
 const operationId = (...parts: string[]) => parts.join('/').replace(/^@/, '').replace(/[^A-Za-z0-9._-]/g, '.');
@@ -50,15 +87,24 @@ export function deliveryContractOf(input: {
   /** The vertical's own manifest version, which moves only when its declared shape does. */
   version: string;
   modules: readonly ContractManifest[];
+  /** What the modules' operation declarations state about each payload (`declaredPayloadsOf`). */
+  payloads?: DeclaredPayloads;
 }): Record<string, unknown> {
   const channels = new Map<string, Set<number>>();
   const note = (type: string, v: number) => (channels.get(type) ?? channels.set(type, new Set()).get(type)!).add(v);
+  // Who sends and who relays each message, for the statement a message without a payload carries.
+  const senders = new Map<string, Set<string>>();
+  const producers = new Map<string, Set<string>>();
+  const add = (map: Map<string, Set<string>>, id: string, who: string) =>
+    (map.get(id) ?? map.set(id, new Set()).get(id)!).add(who);
+  const declared = new Map((input.payloads ?? []).map((p) => [messageId(p.type, p.schemaVersion), p.payloads]));
   const operations: [string, Record<string, unknown>][] = [];
   const exported = new Map<string, Record<string, unknown>>();
 
   for (const m of [...input.modules].sort((a, b) => (a.id < b.id ? -1 : 1))) {
     for (const e of m.events.emits) {
       note(e.type, e.schemaVersion);
+      add(senders, messageId(e.type, e.schemaVersion), m.id);
       operations.push([
         operationId(m.id, 'send', e.type),
         {
@@ -72,6 +118,7 @@ export function deliveryContractOf(input: {
     }
     for (const c of m.events.consumes) {
       note(c.type, c.schemaVersion);
+      if (c.from !== undefined) add(producers, messageId(c.type, c.schemaVersion), c.from);
       operations.push([
         operationId(m.id, 'receive', ...(c.from === undefined ? [] : [c.from]), c.type),
         {
@@ -91,6 +138,20 @@ export function deliveryContractOf(input: {
     }
   }
 
+  const listed = (names: Set<string> | undefined) => [...(names ?? [])].sort().join(', ');
+  function payloadOf(id: string): Record<string, unknown> {
+    const shapes = declared.get(id);
+    if (shapes !== undefined && shapes.length > 0) {
+      return { payload: shapes.length === 1 ? shapes[0] : { oneOf: [...shapes] } };
+    }
+    const reason = senders.has(id)
+      ? `sent by ${listed(senders.get(id))}, and no operation declaration states its payload`
+      : producers.has(id)
+        ? `received from ${listed(producers.get(id))}, whose own contract states its payload`
+        : 'no registered module sends it';
+    return { 'x-substrat-payload': { declared: false, reason } };
+  }
+
   const channelEntries = [...channels.entries()].map(([type, versions]): [string, Record<string, unknown>] => [
     type,
     {
@@ -98,7 +159,12 @@ export function deliveryContractOf(input: {
       messages: sorted(
         [...versions].map((v): [string, Record<string, unknown>] => [
           messageId(type, v),
-          { name: type, contentType: 'application/json', 'x-substrat-schema-version': v },
+          {
+            name: type,
+            contentType: 'application/json',
+            'x-substrat-schema-version': v,
+            ...payloadOf(messageId(type, v)),
+          },
         ]),
       ),
       ...(exported.has(type) ? { 'x-substrat-export': exported.get(type) } : {}),

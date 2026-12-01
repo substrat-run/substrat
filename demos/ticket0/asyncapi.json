@@ -13,7 +13,11 @@
         "metering.meter-configured.v1": {
           "name": "metering.meter-configured",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "x-substrat-payload": {
+            "declared": false,
+            "reason": "sent by @substrat-run/engine-metering, and no operation declaration states its payload"
+          }
         }
       }
     },
@@ -23,7 +27,11 @@
         "metering.period-closed.v1": {
           "name": "metering.period-closed",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "x-substrat-payload": {
+            "declared": false,
+            "reason": "sent by @substrat-run/engine-metering, and no operation declaration states its payload"
+          }
         }
       }
     },
@@ -33,7 +41,11 @@
         "metering.usage-recorded.v1": {
           "name": "metering.usage-recorded",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "x-substrat-payload": {
+            "declared": false,
+            "reason": "sent by @substrat-run/engine-metering, and no operation declaration states its payload"
+          }
         }
       }
     },
@@ -43,7 +55,30 @@
         "ticket0.agent-offboarding-set.v1": {
           "name": "ticket0.agent-offboarding-set",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "payload": {
+            "type": "object",
+            "properties": {
+              "principal": {
+                "type": "string"
+              },
+              "offboarded_at": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "principal",
+              "offboarded_at"
+            ],
+            "additionalProperties": false
+          }
         }
       }
     },
@@ -53,7 +88,23 @@
         "ticket0.agent-profile-set.v1": {
           "name": "ticket0.agent-profile-set",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "payload": {
+            "type": "object",
+            "properties": {
+              "principal": {
+                "type": "string"
+              },
+              "created_at": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "principal",
+              "created_at"
+            ],
+            "additionalProperties": false
+          }
         }
       }
     },
@@ -63,7 +114,45 @@
         "ticket0.answer-recorded.v1": {
           "name": "ticket0.answer-recorded",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "payload": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "conversation_id": {
+                "type": "string"
+              },
+              "model": {
+                "type": "string"
+              },
+              "input_tokens": {
+                "type": "number"
+              },
+              "output_tokens": {
+                "type": "number"
+              },
+              "outcome": {
+                "type": "string",
+                "enum": [
+                  "drafted",
+                  "answered",
+                  "escalated",
+                  "failed"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "conversation_id",
+              "model",
+              "input_tokens",
+              "output_tokens",
+              "outcome"
+            ],
+            "additionalProperties": false
+          }
         }
       }
     },
@@ -73,7 +162,27 @@
         "ticket0.assistant-failed.v2": {
           "name": "ticket0.assistant-failed",
           "contentType": "application/json",
-          "x-substrat-schema-version": 2
+          "x-substrat-schema-version": 2,
+          "payload": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "conversation_id": {
+                "type": "string"
+              },
+              "model": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "conversation_id",
+              "model"
+            ],
+            "additionalProperties": false
+          }
         }
       }
     },
@@ -83,7 +192,36 @@
         "ticket0.block-rule-added.v1": {
           "name": "ticket0.block-rule-added",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "payload": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "email",
+                  "domain",
+                  "contact"
+                ]
+              },
+              "created_by": {
+                "type": "string"
+              },
+              "created_at": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "kind",
+              "created_by",
+              "created_at"
+            ],
+            "additionalProperties": false
+          }
         }
       }
     },
@@ -93,7 +231,28 @@
         "ticket0.block-rule-removed.v1": {
           "name": "ticket0.block-rule-removed",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "payload": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "email",
+                  "domain",
+                  "contact"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "kind"
+            ],
+            "additionalProperties": false
+          }
         }
       }
     },
@@ -103,7 +262,41 @@
         "ticket0.conversation-assigned.v1": {
           "name": "ticket0.conversation-assigned",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "payload": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "assignee": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "state": {
+                "type": "string",
+                "enum": [
+                  "new",
+                  "open",
+                  "snoozed",
+                  "resolved",
+                  "closed"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "assignee",
+              "state"
+            ],
+            "additionalProperties": false
+          }
         }
       }
     },
@@ -113,7 +306,19 @@
         "ticket0.conversation-closed.v1": {
           "name": "ticket0.conversation-closed",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "payload": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "additionalProperties": false
+          }
         }
       }
     },
@@ -123,7 +328,45 @@
         "ticket0.conversation-discarded.v1": {
           "name": "ticket0.conversation-discarded",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "payload": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "quarantine": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "enum": [
+                      "suspended",
+                      "discarded"
+                    ]
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "suspicion": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "quarantine",
+              "suspicion"
+            ],
+            "additionalProperties": false
+          }
         }
       }
     },
@@ -133,7 +376,23 @@
         "ticket0.conversation-followed.v1": {
           "name": "ticket0.conversation-followed",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "payload": {
+            "type": "object",
+            "properties": {
+              "conversation_id": {
+                "type": "string"
+              },
+              "follower": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "conversation_id",
+              "follower"
+            ],
+            "additionalProperties": false
+          }
         }
       }
     },
@@ -143,7 +402,30 @@
         "ticket0.conversation-merged.v1": {
           "name": "ticket0.conversation-merged",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "payload": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "merged_into": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "merged_into"
+            ],
+            "additionalProperties": false
+          }
         }
       }
     },
@@ -153,7 +435,61 @@
         "ticket0.conversation-priority-set.v1": {
           "name": "ticket0.conversation-priority-set",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "payload": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "priority": {
+                "type": "string",
+                "enum": [
+                  "low",
+                  "normal",
+                  "urgent"
+                ]
+              },
+              "state": {
+                "type": "string",
+                "enum": [
+                  "new",
+                  "open",
+                  "snoozed",
+                  "resolved",
+                  "closed"
+                ]
+              },
+              "first_response_due_at": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "resolution_due_at": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "priority",
+              "state",
+              "first_response_due_at",
+              "resolution_due_at"
+            ],
+            "additionalProperties": false
+          }
         }
       }
     },
@@ -163,7 +499,34 @@
         "ticket0.conversation-resolved.v1": {
           "name": "ticket0.conversation-resolved",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "payload": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "resolved_at": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "contact_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "resolved_at",
+              "contact_id"
+            ],
+            "additionalProperties": false
+          }
         }
       }
     },
@@ -173,7 +536,41 @@
         "ticket0.conversation-restored.v1": {
           "name": "ticket0.conversation-restored",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "payload": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "state": {
+                "type": "string",
+                "enum": [
+                  "new",
+                  "open",
+                  "snoozed",
+                  "resolved",
+                  "closed"
+                ]
+              },
+              "suspicion": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "state",
+              "suspicion"
+            ],
+            "additionalProperties": false
+          }
         }
       }
     },
@@ -183,7 +580,30 @@
         "ticket0.conversation-snoozed.v1": {
           "name": "ticket0.conversation-snoozed",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "payload": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "snoozed_until": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "snoozed_until"
+            ],
+            "additionalProperties": false
+          }
         }
       }
     },
@@ -193,7 +613,56 @@
         "ticket0.conversation-suspended.v1": {
           "name": "ticket0.conversation-suspended",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "payload": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "quarantine": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "enum": [
+                      "suspended",
+                      "discarded"
+                    ]
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "suspended_at": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "suspicion": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "quarantine",
+              "suspended_at",
+              "suspicion"
+            ],
+            "additionalProperties": false
+          }
         }
       }
     },
@@ -203,7 +672,27 @@
         "ticket0.conversation-tagged.v1": {
           "name": "ticket0.conversation-tagged",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "payload": {
+            "type": "object",
+            "properties": {
+              "conversation_id": {
+                "type": "string"
+              },
+              "tag": {
+                "type": "string"
+              },
+              "created_at": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "conversation_id",
+              "tag",
+              "created_at"
+            ],
+            "additionalProperties": false
+          }
         }
       }
     },
@@ -213,7 +702,23 @@
         "ticket0.conversation-unfollowed.v1": {
           "name": "ticket0.conversation-unfollowed",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "payload": {
+            "type": "object",
+            "properties": {
+              "conversation_id": {
+                "type": "string"
+              },
+              "follower": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "conversation_id",
+              "follower"
+            ],
+            "additionalProperties": false
+          }
         }
       }
     },
@@ -223,7 +728,23 @@
         "ticket0.conversation-untagged.v1": {
           "name": "ticket0.conversation-untagged",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "payload": {
+            "type": "object",
+            "properties": {
+              "conversation_id": {
+                "type": "string"
+              },
+              "tag": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "conversation_id",
+              "tag"
+            ],
+            "additionalProperties": false
+          }
         }
       }
     },
@@ -233,7 +754,30 @@
         "ticket0.conversation-woke.v1": {
           "name": "ticket0.conversation-woke",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "payload": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "state": {
+                "type": "string",
+                "enum": [
+                  "new",
+                  "open",
+                  "snoozed",
+                  "resolved",
+                  "closed"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "state"
+            ],
+            "additionalProperties": false
+          }
         }
       }
     },
@@ -243,7 +787,23 @@
         "ticket0.csat-submitted.v1": {
           "name": "ticket0.csat-submitted",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "payload": {
+            "type": "object",
+            "properties": {
+              "conversation_id": {
+                "type": "string"
+              },
+              "score": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "conversation_id",
+              "score"
+            ],
+            "additionalProperties": false
+          }
         }
       }
     },
@@ -253,7 +813,60 @@
         "ticket0.desk-configured.v1": {
           "name": "ticket0.desk-configured",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "payload": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "from_address": {
+                "type": "string"
+              },
+              "allowed_origins": {
+                "type": "string"
+              },
+              "assistant_autonomous": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "abandoned_after_days": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "settings": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "from_address",
+              "allowed_origins",
+              "assistant_autonomous",
+              "abandoned_after_days",
+              "settings"
+            ],
+            "additionalProperties": false
+          }
         }
       }
     },
@@ -263,7 +876,43 @@
         "ticket0.forward-requested.v1": {
           "name": "ticket0.forward-requested",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "payload": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "conversation_id": {
+                "type": "string"
+              },
+              "visibility": {
+                "type": "string",
+                "enum": [
+                  "public",
+                  "internal",
+                  "forward"
+                ]
+              },
+              "third_party_contact_id": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "conversation_id",
+              "visibility",
+              "third_party_contact_id"
+            ],
+            "additionalProperties": false
+          }
         }
       }
     },
@@ -273,7 +922,27 @@
         "ticket0.human-requested.v1": {
           "name": "ticket0.human-requested",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "payload": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "conversation_id": {
+                "type": "string"
+              },
+              "notified": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "id",
+              "conversation_id",
+              "notified"
+            ],
+            "additionalProperties": false
+          }
         }
       }
     },
@@ -283,7 +952,23 @@
         "ticket0.kb-ingest-failed.v2": {
           "name": "ticket0.kb-ingest-failed",
           "contentType": "application/json",
-          "x-substrat-schema-version": 2
+          "x-substrat-schema-version": 2,
+          "payload": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "url": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "url"
+            ],
+            "additionalProperties": false
+          }
         }
       }
     },
@@ -293,7 +978,32 @@
         "ticket0.kb-ingest-requested.v1": {
           "name": "ticket0.kb-ingest-requested",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "payload": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "llms-txt",
+                  "sitemap",
+                  "markdown"
+                ]
+              },
+              "url": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "kind",
+              "url"
+            ],
+            "additionalProperties": false
+          }
         }
       }
     },
@@ -303,7 +1013,45 @@
         "ticket0.kb-refresh-hook-redeemed.v1": {
           "name": "ticket0.kb-refresh-hook-redeemed",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "payload": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "url": {
+                "type": "string"
+              },
+              "refresh_token_hint": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "token_last_used_at": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "url",
+              "refresh_token_hint",
+              "token_last_used_at"
+            ],
+            "additionalProperties": false
+          }
         }
       }
     },
@@ -313,7 +1061,34 @@
         "ticket0.kb-refresh-token-minted.v1": {
           "name": "ticket0.kb-refresh-token-minted",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "payload": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "url": {
+                "type": "string"
+              },
+              "refresh_token_hint": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "url",
+              "refresh_token_hint"
+            ],
+            "additionalProperties": false
+          }
         }
       }
     },
@@ -323,7 +1098,23 @@
         "ticket0.kb-refresh-token-revoked.v1": {
           "name": "ticket0.kb-refresh-token-revoked",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "payload": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "url": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "url"
+            ],
+            "additionalProperties": false
+          }
         }
       }
     },
@@ -333,7 +1124,36 @@
         "ticket0.kb-source-added.v1": {
           "name": "ticket0.kb-source-added",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "payload": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "llms-txt",
+                  "sitemap",
+                  "markdown"
+                ]
+              },
+              "url": {
+                "type": "string"
+              },
+              "label": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "kind",
+              "url",
+              "label"
+            ],
+            "additionalProperties": false
+          }
         }
       }
     },
@@ -343,7 +1163,31 @@
         "ticket0.kb-source-ingested.v1": {
           "name": "ticket0.kb-source-ingested",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "payload": {
+            "type": "object",
+            "properties": {
+              "sourceId": {
+                "type": "string"
+              },
+              "added": {
+                "type": "number"
+              },
+              "updated": {
+                "type": "number"
+              },
+              "unchanged": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "sourceId",
+              "added",
+              "updated",
+              "unchanged"
+            ],
+            "additionalProperties": false
+          }
         }
       }
     },
@@ -353,7 +1197,34 @@
         "ticket0.message-delivered.v1": {
           "name": "ticket0.message-delivered",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "payload": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "conversation_id": {
+                "type": "string"
+              },
+              "delivered_at": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "conversation_id",
+              "delivered_at"
+            ],
+            "additionalProperties": false
+          }
         }
       }
     },
@@ -363,7 +1234,42 @@
         "ticket0.message-ingested.v1": {
           "name": "ticket0.message-ingested",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "payload": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "conversation_id": {
+                "type": "string"
+              },
+              "author_kind": {
+                "type": "string",
+                "enum": [
+                  "contact",
+                  "agent",
+                  "assistant",
+                  "system"
+                ]
+              },
+              "visibility": {
+                "type": "string",
+                "enum": [
+                  "public",
+                  "internal",
+                  "forward"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "conversation_id",
+              "author_kind",
+              "visibility"
+            ],
+            "additionalProperties": false
+          }
         }
       }
     },
@@ -373,7 +1279,42 @@
         "ticket0.note-posted.v1": {
           "name": "ticket0.note-posted",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "payload": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "conversation_id": {
+                "type": "string"
+              },
+              "author_kind": {
+                "type": "string",
+                "enum": [
+                  "contact",
+                  "agent",
+                  "assistant",
+                  "system"
+                ]
+              },
+              "visibility": {
+                "type": "string",
+                "enum": [
+                  "public",
+                  "internal",
+                  "forward"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "conversation_id",
+              "author_kind",
+              "visibility"
+            ],
+            "additionalProperties": false
+          }
         }
       }
     },
@@ -383,7 +1324,60 @@
         "ticket0.notification-read.v1": {
           "name": "ticket0.notification-read",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "payload": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "principal": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "assigned",
+                  "replied",
+                  "mentioned",
+                  "snooze-woke",
+                  "escalated"
+                ]
+              },
+              "conversation_id": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "read_at": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "created_at": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "principal",
+              "kind",
+              "conversation_id",
+              "read_at",
+              "created_at"
+            ],
+            "additionalProperties": false
+          }
         }
       }
     },
@@ -393,7 +1387,46 @@
         "ticket0.participant-added.v1": {
           "name": "ticket0.participant-added",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "payload": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "conversation_id": {
+                "type": "string"
+              },
+              "contact_id": {
+                "type": "string"
+              },
+              "role": {
+                "type": "string",
+                "enum": [
+                  "cc",
+                  "third-party"
+                ]
+              },
+              "added_by": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "conversation_id",
+              "contact_id",
+              "role",
+              "added_by"
+            ],
+            "additionalProperties": false
+          }
         }
       }
     },
@@ -403,7 +1436,23 @@
         "ticket0.participant-removed.v1": {
           "name": "ticket0.participant-removed",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "payload": {
+            "type": "object",
+            "properties": {
+              "conversation_id": {
+                "type": "string"
+              },
+              "contact_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "conversation_id",
+              "contact_id"
+            ],
+            "additionalProperties": false
+          }
         }
       }
     },
@@ -413,7 +1462,32 @@
         "ticket0.reply-requested.v1": {
           "name": "ticket0.reply-requested",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "payload": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "conversation_id": {
+                "type": "string"
+              },
+              "visibility": {
+                "type": "string",
+                "enum": [
+                  "public",
+                  "internal",
+                  "forward"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "conversation_id",
+              "visibility"
+            ],
+            "additionalProperties": false
+          }
         }
       }
     },
@@ -423,7 +1497,34 @@
         "ticket0.saved-reply-applied.v2": {
           "name": "ticket0.saved-reply-applied",
           "contentType": "application/json",
-          "x-substrat-schema-version": 2
+          "x-substrat-schema-version": 2,
+          "payload": {
+            "type": "object",
+            "properties": {
+              "saved_reply_id": {
+                "type": "string"
+              },
+              "conversation_id": {
+                "type": "string"
+              },
+              "message_id": {
+                "type": "string"
+              },
+              "also_used": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "saved_reply_id",
+              "conversation_id",
+              "message_id",
+              "also_used"
+            ],
+            "additionalProperties": false
+          }
         }
       }
     },
@@ -433,7 +1534,49 @@
         "ticket0.saved-reply-created.v2": {
           "name": "ticket0.saved-reply-created",
           "contentType": "application/json",
-          "x-substrat-schema-version": 2
+          "x-substrat-schema-version": 2,
+          "payload": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "owner": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "folder_id": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "created_by": {
+                "type": "string"
+              },
+              "created_at": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "owner",
+              "folder_id",
+              "created_by",
+              "created_at"
+            ],
+            "additionalProperties": false
+          }
         }
       }
     },
@@ -443,7 +1586,19 @@
         "ticket0.saved-reply-deleted.v2": {
           "name": "ticket0.saved-reply-deleted",
           "contentType": "application/json",
-          "x-substrat-schema-version": 2
+          "x-substrat-schema-version": 2,
+          "payload": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "additionalProperties": false
+          }
         }
       }
     },
@@ -453,7 +1608,31 @@
         "ticket0.saved-reply-folder-created.v1": {
           "name": "ticket0.saved-reply-folder-created",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "payload": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "created_by": {
+                "type": "string"
+              },
+              "created_at": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "name",
+              "created_by",
+              "created_at"
+            ],
+            "additionalProperties": false
+          }
         }
       }
     },
@@ -463,7 +1642,30 @@
         "ticket0.saved-reply-folder-deleted.v1": {
           "name": "ticket0.saved-reply-folder-deleted",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "payload": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "unfiled": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "id",
+              "name",
+              "unfiled"
+            ],
+            "additionalProperties": false
+          }
         }
       }
     },
@@ -473,7 +1675,23 @@
         "ticket0.saved-reply-folder-renamed.v1": {
           "name": "ticket0.saved-reply-folder-renamed",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "payload": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "name"
+            ],
+            "additionalProperties": false
+          }
         }
       }
     },
@@ -483,7 +1701,23 @@
         "ticket0.saved-reply-shared.v1": {
           "name": "ticket0.saved-reply-shared",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "payload": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "created_by": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "created_by"
+            ],
+            "additionalProperties": false
+          }
         }
       }
     },
@@ -493,7 +1727,49 @@
         "ticket0.saved-reply-updated.v2": {
           "name": "ticket0.saved-reply-updated",
           "contentType": "application/json",
-          "x-substrat-schema-version": 2
+          "x-substrat-schema-version": 2,
+          "payload": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "owner": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "folder_id": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "created_by": {
+                "type": "string"
+              },
+              "created_at": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "owner",
+              "folder_id",
+              "created_by",
+              "created_at"
+            ],
+            "additionalProperties": false
+          }
         }
       }
     },
@@ -503,7 +1779,47 @@
         "ticket0.signup-confirmed.v1": {
           "name": "ticket0.signup-confirmed",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "payload": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "waitlist",
+                  "newsletter"
+                ]
+              },
+              "state": {
+                "type": "string",
+                "enum": [
+                  "pending",
+                  "confirmed",
+                  "unsubscribed"
+                ]
+              },
+              "confirmed_at": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "kind",
+              "state",
+              "confirmed_at"
+            ],
+            "additionalProperties": false
+          }
         }
       }
     },
@@ -513,7 +1829,36 @@
         "ticket0.signup-requested.v1": {
           "name": "ticket0.signup-requested",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "payload": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "waitlist",
+                  "newsletter"
+                ]
+              },
+              "state": {
+                "type": "string",
+                "enum": [
+                  "pending",
+                  "confirmed",
+                  "unsubscribed"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "kind",
+              "state"
+            ],
+            "additionalProperties": false
+          }
         }
       }
     },
@@ -523,7 +1868,47 @@
         "ticket0.signup-unsubscribed.v1": {
           "name": "ticket0.signup-unsubscribed",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "payload": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "waitlist",
+                  "newsletter"
+                ]
+              },
+              "state": {
+                "type": "string",
+                "enum": [
+                  "pending",
+                  "confirmed",
+                  "unsubscribed"
+                ]
+              },
+              "unsubscribed_at": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "kind",
+              "state",
+              "unsubscribed_at"
+            ],
+            "additionalProperties": false
+          }
         }
       }
     },
@@ -533,7 +1918,19 @@
         "ticket0.verification-secret-rotated.v1": {
           "name": "ticket0.verification-secret-rotated",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "payload": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "additionalProperties": false
+          }
         }
       }
     },
@@ -543,7 +1940,31 @@
         "ticket0.widget-session-started.v2": {
           "name": "ticket0.widget-session-started",
           "contentType": "application/json",
-          "x-substrat-schema-version": 2
+          "x-substrat-schema-version": 2,
+          "payload": {
+            "type": "object",
+            "properties": {
+              "sessionId": {
+                "type": "string"
+              },
+              "verified": {
+                "type": "boolean"
+              },
+              "origin": {
+                "type": "string"
+              },
+              "startedAt": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "sessionId",
+              "verified",
+              "origin",
+              "startedAt"
+            ],
+            "additionalProperties": false
+          }
         }
       }
     }

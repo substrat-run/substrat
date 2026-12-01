@@ -51,6 +51,8 @@ interface DerivedMaps {
   /** #2387: the operations the host holds to a `ctx.check` — see {@link checkHeldOperationsOf}. */
   readonly checkHeld?: readonly string[];
   readonly checks?: Readonly<Record<string, OperationCheck>>;
+  /** #3651: the declaration itself, for the tools that render it — see {@link operationDeclarationOf}. */
+  readonly declaration?: Readonly<Record<string, object>>;
 }
 
 /**
@@ -74,6 +76,14 @@ const BRAND = Symbol.for('substrat.kernel.boundOperations');
  * the value leaves it behind (and is refused at registration anyway).
  */
 const CHECK_HELD = Symbol.for('substrat.kernel.checkHeld');
+
+/**
+ * #3651: where a bound value keeps the declaration it was bound from, for the build tools that render
+ * it (the generated AsyncAPI contract reads each emitted payload off it). Registered and
+ * non-enumerable for the reasons `BRAND` is. The host never reads it, and it is a reference rather
+ * than anything derived, so binding costs nothing more at module load.
+ */
+const DECLARATION = Symbol.for('substrat.kernel.operationDeclaration');
 
 /**
  * Everything a module hands the host about its operations, in one value only `operationsFor` and
@@ -123,6 +133,7 @@ export class BoundOperations<H = HandlerMap> {
     }
     Object.defineProperty(this, BRAND, { value: true });
     Object.defineProperty(this, CHECK_HELD, { value: Object.freeze([...(derived.checkHeld ?? [])]) });
+    if (derived.declaration !== undefined) Object.defineProperty(this, DECLARATION, { value: derived.declaration });
     // Frozen, all the way to what the adapters read (#2155 review): `readonly` does not stop
     // `Object.assign(bound, { inputs: undefined })`, and an edit in place keeps the brand, so the
     // value would register with its schemas gone or a handler added that nothing parses for.
@@ -233,8 +244,21 @@ export function operationsFor<const Ops extends Record<string, object>>(declarat
       impersonationRefused: operationImpersonationRefusalsOf(declaration),
       checkHeld: checkHeldOf(declaration),
       checks: operationChecksOf(declaration),
+      declaration,
     }),
   });
+}
+
+/**
+ * The declaration a bound value was bound from (#3651), or `undefined` for one with none:
+ * `undeclaredOperations`, the test seam, or a value an older kernel bound. Read by the tool that
+ * renders the generated AsyncAPI contract, which converts each operation's `emits` payload with the
+ * same function `model.json`'s exported payloads come from.
+ */
+export function operationDeclarationOf(operations: unknown): Readonly<Record<string, object>> | undefined {
+  if (!BoundOperations.is(operations)) return undefined;
+  const declaration = (operations as unknown as Record<symbol, unknown>)[DECLARATION];
+  return typeof declaration === 'object' && declaration !== null ? (declaration as Readonly<Record<string, object>>) : undefined;
 }
 
 /**

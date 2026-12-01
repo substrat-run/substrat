@@ -3,6 +3,7 @@ import {
   importsOfManifestJson,
   buildPermissionRegistry,
   eventsExportedBy,
+  eventPayloadSchemasOf,
   exportedEventSchemasOf,
   EDGE_STATE,
   edgeBadge,
@@ -176,6 +177,23 @@ describe('exportedEventSchemasOf — the payload another vertical parses, into t
     expect(Object.keys(withExports.exports ?? {})).toEqual(['m.made']);
     // What a control plane re-parses at a trust boundary still parses.
     expect(emittedModel.parse(JSON.parse(JSON.stringify(withExports)))).toEqual(withExports);
+  });
+
+  it('every emitted payload for the contract (#3651): an exported one is the model\'s, and each distinct shape is listed once', () => {
+    const ops = {
+      'm/make': op(['id', 'name']),
+      'm/remake': op(['id', 'name']),
+      'm/touch': { ...op(['id']), emits: { ...op(['id']).emits, type: 'm.touched' } },
+      'm/retouch': { ...op(['id', 'note']), emits: { ...op(['id', 'note']).emits, type: 'm.touched' } },
+      'm/read': { output },
+    };
+    const all = eventPayloadSchemasOf(ops);
+    expect(all.map((e) => [e.type, e.schemaVersion, e.payloads.length])).toEqual([
+      ['m.made', 1, 1],
+      ['m.touched', 1, 2],
+    ]);
+    const [exported1] = exportedEventSchemasOf({ 'm/make': ops['m/make'], 'm/remake': ops['m/remake'] }, exported);
+    expect(JSON.stringify(all[0]!.payloads[0])).toBe(JSON.stringify(exported1!.payload));
   });
 });
 

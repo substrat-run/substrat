@@ -13,7 +13,11 @@
         "commerce.order-placed.v1": {
           "name": "commerce.order-placed",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "x-substrat-payload": {
+            "declared": false,
+            "reason": "sent by @substrat-run/demo-shop, and no operation declaration states its payload"
+          }
         }
       }
     },
@@ -23,7 +27,11 @@
         "invoicing.underlag-exported.v2": {
           "name": "invoicing.underlag-exported",
           "contentType": "application/json",
-          "x-substrat-schema-version": 2
+          "x-substrat-schema-version": 2,
+          "x-substrat-payload": {
+            "declared": false,
+            "reason": "sent by @substrat-run/engine-invoicing, and no operation declaration states its payload"
+          }
         }
       }
     },
@@ -33,7 +41,11 @@
         "invoicing.underlag-updated.v1": {
           "name": "invoicing.underlag-updated",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "x-substrat-payload": {
+            "declared": false,
+            "reason": "sent by @substrat-run/engine-invoicing, and no operation declaration states its payload"
+          }
         }
       }
     },
@@ -43,7 +55,11 @@
         "timesheet.period-closed.v1": {
           "name": "timesheet.period-closed",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "x-substrat-payload": {
+            "declared": false,
+            "reason": "no registered module sends it"
+          }
         }
       }
     },
@@ -53,7 +69,11 @@
         "workorder.completed.v1": {
           "name": "workorder.completed",
           "contentType": "application/json",
-          "x-substrat-schema-version": 1
+          "x-substrat-schema-version": 1,
+          "x-substrat-payload": {
+            "declared": false,
+            "reason": "no registered module sends it"
+          }
         }
       }
     }
