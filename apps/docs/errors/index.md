@@ -57,6 +57,9 @@ The members a problem may carry. A member with codes beside it appears only on t
 - `retryAfter` ([`rate_limited`](/errors/rate-limited)): Seconds to wait before retrying, the same value as the `Retry-After` header.
 - `storeCode` ([`unauthenticated`](/errors/unauthenticated), [`forbidden`](/errors/forbidden), [`not_found`](/errors/not-found), [`conflict`](/errors/conflict), [`validation_failed`](/errors/validation-failed), [`precondition_failed`](/errors/precondition-failed), [`rate_limited`](/errors/rate-limited), [`unavailable`](/errors/unavailable)): The scope store's own error code, when the refusal came from a store. It is the store's vocabulary, not this taxonomy's.
 - `storeBody` ([`unauthenticated`](/errors/unauthenticated), [`forbidden`](/errors/forbidden), [`not_found`](/errors/not-found), [`conflict`](/errors/conflict), [`validation_failed`](/errors/validation-failed), [`precondition_failed`](/errors/precondition-failed), [`rate_limited`](/errors/rate-limited), [`unavailable`](/errors/unavailable)): The scope store's own error body: only a refusal's (a `4xx`), and only up to 1024 bytes of JSON.
+- `environment` ([`conflict`](/errors/conflict)): On a serve an environment's checkpoints refused (`environment_checkpoint`): the named environment whose serve waits on an acknowledgement.
+- `base` ([`conflict`](/errors/conflict)): On the same refusal: the version the environment serves, which the review its acknowledgement answers is read against.
+- `checkpoints` ([`conflict`](/errors/conflict)): On the same refusal: which checkpoints are unanswered, `permissions`, `migrations` or both.
 
 ## A body with no `code`
 

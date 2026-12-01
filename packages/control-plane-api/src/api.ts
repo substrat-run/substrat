@@ -200,7 +200,9 @@ import type {
   TenantExport,
   TenantId,
 } from '@substrat-run/contracts';
-import { defineEnvironmentBody, serveEnvironmentBody, setEnvironmentEffectsBody, type AppEnvironmentView } from '@substrat-run/contracts';
+import {
+  defineEnvironmentBody, serveEnvironmentBody, setEnvironmentEffectsBody, type AppEnvironmentView, type EnvironmentServeAcknowledgement,
+} from '@substrat-run/contracts';
 import { upstreamHandleIn, upstreamReferenceOf, withUpstreamReference } from '@substrat-run/contracts';
 import { mailInAddressAct, mailInStanding, type MailInAddress, type MailInAddressAct, type MailInStanding } from '@substrat-run/contracts';
 import { ENGINE_ENTITLEMENT_KEYS, bareSlug, declarableEntitlementKey, entitlementNamespaceRefusal, grantableEntitlements } from '@substrat-run/contracts';
@@ -235,6 +237,8 @@ import {
   isExportBreakUnjudged,
   isPrimaryScope,
   promoteReviewDigest,
+  assertPromoteReviewCurrent,
+  environmentCheckpointRefusal,
   rebindReviewDigest,
   assertRebindReviewCurrent,
   type ExpectedServing,
@@ -11769,6 +11773,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     versionId: string,
     /** The script a first serve starts (`environmentServingRefFor`); an environment that has one keeps it. */
     firstRef: string,
+    /** #3638: the checkpoints this serve acknowledges, in this environment alone. */
+    acknowledge?: EnvironmentServeAcknowledgement,
   ): Promise<{ ref: string; firstServe: boolean; tables?: number }> => {
     const { deployVertical, fetchVerticalModules, resolveVerticalRef } = options;
     if (!deployVertical || !fetchVerticalModules || !resolveVerticalRef) {
@@ -11787,7 +11793,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     }
     try {
       return await serveEnvironmentClaimed(c, { deployVertical, fetchVerticalModules, resolveVerticalRef },
-        tenantId, slug, name, scope.id, versionId, firstRef, claim);
+        tenantId, slug, name, scope.id, versionId, firstRef, claim, acknowledge);
     } finally {
       await admin.releaseEnvironmentServe(actor, input, claim).catch(() => undefined);
     }
@@ -11808,6 +11814,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     versionId: string,
     firstRef: string,
     claim: string,
+    acknowledge?: EnvironmentServeAcknowledgement,
   ): Promise<{ ref: string; firstServe: boolean; tables?: number }> => {
     const admin = c.var.admin;
     const actor = c.get('actor');
@@ -11825,6 +11832,31 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const version = await admin.getVersion(actor, versionId, slug);
     if (!version) throw new ControlPlaneError(404, `unknown version ${versionId} for vertical '${slug}'`);
     if (!version.deploymentRef) throw new ControlPlaneError(502, `version ${versionId} has no archive script to serve from`);
+    // #3638 (D-83): the two checkpoints, judged against what THIS environment serves (its own script's
+    // version, or before its first serve its preview's), under the lease and before anything is
+    // uploaded. The acknowledgement answers one review, read against that version (#2333), and only
+    // this serve's counts: a promote's, or another environment's, never reaches here. The record
+    // judges the same again in the write that moves the environment (`setEnvironmentServing`).
+    const servedId = prior?.versionId ?? scope.verticalVersionId ?? null;
+    const base = servedId !== null && servedId !== versionId ? await admin.getVersion(actor, servedId, slug) : undefined;
+    if (base) {
+      await assertPromoteReviewCurrent({
+        ack: acknowledge ?? {},
+        channel: `the environment '${name}'`,
+        baseId: base.id,
+        permissionsChange: base.permissionDigest !== version.permissionDigest,
+        migrationsChange: base.migrationDigest !== version.migrationDigest,
+        read: async () => {
+          const [baseRows, incomingRows] = await Promise.all([
+            admin.versionMigrations(actor, slug, base.id),
+            admin.versionMigrations(actor, slug, versionId),
+          ]);
+          return { base: { ...base, migrations: baseRows }, incoming: { ...version, migrations: incomingRows } };
+        },
+      });
+      const refusal = environmentCheckpointRefusal(name, base, version, acknowledge);
+      if (refusal) throw refusal;
+    }
     const archiveRef = version.deploymentRef;
     const manifestJson = await admin.versionManifest(actor, slug, versionId);
     if (!manifestJson) {
@@ -11885,7 +11917,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       versionId,
       doClasses: prior ? [...new Set([...prior.doClasses, ...doClasses])] : doClasses,
       migrationTag: prior ? (addedClasses ? nextMigrationTag(prior.migrationTag) : prior.migrationTag) : 'v1',
-    }, prior, claim).catch((e: unknown) => {
+    }, prior, claim, acknowledge).catch((e: unknown) => {
       throw migrated && prior && errorCodeOf(e) === 'precondition_failed' ? new EnvironmentServeBehindScript(slug, name) : e;
     });
     if (scope.servingRef === ref) {
@@ -14068,6 +14100,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       sample?: number; maxRows?: number; sampleOverCap?: number;
       /** #3530 step 4: serve the environment `tag` from a script of its own, starting one if it has none. */
       serveInPlace?: boolean;
+      /** #3638: what a serve into the environment `tag` acknowledges, in that environment alone. */
+      acknowledge?: EnvironmentServeAcknowledgement;
     },
   ): Promise<PreviewCopying | {
     scopeId: ScopeId;
@@ -14578,7 +14612,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       if (await readCopyJob(copyJobId('carry', existing.id))) {
         throw new ControlPlaneError(409, `a push to the environment '${opts.tag}' is still copying its data onto a version script: retry once it finishes`);
       }
-      const served = await serveEnvironmentInPlace(c, tenantId, slug, opts.tag, existing, opts.versionId, environmentRef);
+      const served = await serveEnvironmentInPlace(c, tenantId, slug, opts.tag, existing, opts.versionId, environmentRef, opts.acknowledge);
       await c.var.admin.setScopeExpiresAt(actor, tenantId, existing.id, null);
       const hostname = await bindPreviewHostname(c.var.admin, actor, baseHostname, tenantId, existing.id, opts.tag, surface);
       // A fresh script has an empty config store, and a served one keeps it: the login and the
@@ -15385,6 +15419,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     try {
       const out = await orchestratedPreview(c, tenantId, slug, source, {
         tag: name, versionId: parsed.data.versionId, ttlHours: null, serveInPlace: true,
+        ...(parsed.data.acknowledge ? { acknowledge: parsed.data.acknowledge } : {}),
       });
       // A preview still being forked answers its copy's progress, as its create does.
       if ('copying' in out) {

@@ -91,6 +91,7 @@ import {
   type ModuleManifest,
   createOrgInput,
   promotionAcknowledgement,
+  environmentServeAcknowledgement,
   bindAcknowledgement,
   bindHostnameInput,
   channelHistoryEntry,
@@ -11409,16 +11410,19 @@ export class SqliteScopeHost implements ScopeHost {
       releaseEnvironmentServe: async (_actor, input, claim) => {
         releaseEnvironmentServeIn(switchSqlOf(this.directory), input, claim);
       },
-      setEnvironmentServing: async (actor, input, next, expected, claim) =>
+      setEnvironmentServing: async (actor, input, next, expected, claim, acknowledge) =>
         this.directory.transaction(() => {
-          const out = setEnvironmentServingIn(switchSqlOf(this.directory), input, next, expected, claim);
+          // #3638: judged against what this environment serves, in the write that moves it.
+          const ack = acknowledge === undefined ? undefined : environmentServeAcknowledgement.parse(acknowledge);
+          const out = setEnvironmentServingIn(switchSqlOf(this.directory), input, next, expected, claim, ack);
           if (!out.moved) {
             throw substratError('precondition_failed',
               `the environment '${input.name}' of '${input.vertical}' serves another record than the one this serve was diffed from: read it again`);
           }
           this.recordAdmin(actor, 'setEnvironmentServing', { tenantId: input.tenantId, scopeId: out.scopeId, vertical: input.vertical },
             out.before ? { ref: out.before.ref, versionId: out.before.versionId } : null,
-            { vertical: input.vertical, scopeId: out.scopeId, ref: next.ref, versionId: next.versionId });
+            // #3638: the acknowledgement is recorded with this environment's serve, as a promote's is with prod's.
+            { vertical: input.vertical, scopeId: out.scopeId, ref: next.ref, versionId: next.versionId, ...(ack ? { acknowledged: ack } : {}) });
         })(),
       // #3530 step 6: an environment given connections of its own, and the rule every connection door asks.
       setEnvironmentEffects: async (actor, input, effects) =>

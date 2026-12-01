@@ -350,6 +350,7 @@ import type {
   TenantId,
   AppEnvironment,
   EnvironmentServing,
+  EnvironmentServeAcknowledgement,
   EnvironmentEffects,
   ConnectionReach,
   TenantStatus,
@@ -4726,16 +4727,18 @@ export class ControlPlaneDO extends DurableObject {
     expected: EnvironmentServing | null,
     audit: AdminEntryInput,
     claim?: string,
+    /** #3638: what this serve acknowledges in this environment, judged and recorded here. */
+    acknowledge?: EnvironmentServeAcknowledgement,
   ): boolean {
     let out: { moved: boolean; before: EnvironmentServing | null; scopeId: string | null } | undefined;
     this.writeAndAudit(() => {
-      out = setEnvironmentServingIn(this.kernelSql, input, next, expected, claim);
+      out = setEnvironmentServingIn(this.kernelSql, input, next, expected, claim, acknowledge);
       return out.moved;
     }, () => ({
       ...audit,
       scopeId: out!.scopeId,
       before: out!.before ? { ref: out!.before.ref, versionId: out!.before.versionId } : null,
-      after: { vertical: input.vertical, scopeId: out!.scopeId, ref: next.ref, versionId: next.versionId },
+      after: { vertical: input.vertical, scopeId: out!.scopeId, ref: next.ref, versionId: next.versionId, ...(acknowledge ? { acknowledged: acknowledge } : {}) },
     }));
     return out!.moved;
   }

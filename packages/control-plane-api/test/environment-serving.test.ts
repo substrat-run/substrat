@@ -67,12 +67,12 @@ describe('an environment serving from a script of its own (D-83, #3530 step 4)',
   ];
 
   const call = (path: string, init: RequestInit = {}) => app.request(path, { headers, ...init });
-  const push = async (version: string): Promise<{ id: string; verticalSlug: string }> => {
+  const push = async (version: string, migration = 'g1'): Promise<{ id: string; verticalSlug: string }> => {
     const fd = new FormData();
     fd.set('manifest', JSON.stringify(await heldManifest({
       version, entry: 'worker.js', compatibilityDate: '2025-01-01', doClasses: ['ScopeDO'],
       bindings: [{ type: 'durable_object_namespace', name: 'SCOPE', class_name: 'ScopeDO' }],
-      digests: { manifest: `m-${version}`, permission: 'p1', migration: 'g1' },
+      digests: { manifest: `m-${version}`, permission: 'p1', migration },
       registry: { permissions: [], roles: [], entityGrants: [] },
     })));
     fd.set('tenant', 'acme');
@@ -184,6 +184,47 @@ describe('an environment serving from a script of its own (D-83, #3530 step 4)',
     expect(await deleted.json()).toMatchObject({ removed: true, deleted: stage });
     expect(storeOf(ref).has(stage)).toBe(false);
     expect(await host.admin.getScopeRecord(staff, t, stage)).toBeUndefined();
+  });
+
+  it('refuses a serve that changes migrations against what the environment serves until it is acknowledged there (#3638)', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: { method?: string; body?: FormData }) => {
+      if (init?.method === 'PUT' && init.body instanceof FormData) puts.push({ script: url, meta: {} });
+      return new Response('{}', { status: 200 });
+    }));
+    const since = new Date(Date.now() - 1_000).toISOString();
+    const v1 = await push('2.0.0');
+    const slug = v1.verticalSlug;
+    const v2 = await push('2.1.0', 'g2');
+    const base = `/verticals/${encodeURIComponent(slug)}`;
+    const qa: ScopeId = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: t, scopeId: qa, vertical: slug, kind: 'preview', slug: previewScopeSlug(slug, 'qa') });
+    await host.admin.activateScope(staff, t, qa);
+    await host.admin.bindScopeVersion(staff, t, qa, v1.id);
+    storeOf(await archiveOf(slug, v1.id)).set(qa, rows('a'));
+    expect((await call(`${base}/environments`, { method: 'POST', body: JSON.stringify({ name: 'qa' }) })).status).toBe(201);
+    const serve = (acknowledge?: Record<string, unknown>) => app.request(`${base}/environments/qa/serve`, {
+      method: 'POST', headers: asBuilder(t), body: JSON.stringify({ versionId: v2.id, ...(acknowledge ? { acknowledge } : {}) }),
+    });
+
+    // Judged against v1, which the environment's preview serves before its first serve, and refused before any upload.
+    const pushed = puts.length;
+    const refused = await serve();
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toMatchObject({ reason: 'environment_checkpoint', environment: 'qa', base: v1.id, checkpoints: ['migrations'] });
+    // A bare flag answers no review (#2333), so it is refused too.
+    const unbound = await serve({ migrationChange: true });
+    expect(unbound.status).toBe(412);
+    expect(await unbound.json()).toMatchObject({ reason: 'promote_review_unbound' });
+    expect(puts.length).toBe(pushed);
+    expect((await host.admin.getScopeRecord(staff, t, qa))!.verticalVersionId).toBe(v1.id);
+
+    // The review read against the environment's own version is the one it answers.
+    const { review } = (await (await call(`${base}/versions/${v2.id}/migrations?base=${v1.id}`)).json()) as { review: unknown };
+    const served = await serve({ migrationChange: true, review });
+    expect(served.status, await served.clone().text()).toBe(200);
+    expect((await host.admin.getScopeRecord(staff, t, qa))!.verticalVersionId).toBe(v2.id);
+    const rows_ = (await host.admin.auditLog(staff, { action: ['setEnvironmentServing'], since })).filter((r) => r.scopeId === qa);
+    expect(rows_.map((r) => r.after)).toEqual([expect.objectContaining({ versionId: v2.id, acknowledged: { migrationChange: true, review } })]);
   });
 
   it('refuses a serve for a name that is no environment, before anything is uploaded', async () => {

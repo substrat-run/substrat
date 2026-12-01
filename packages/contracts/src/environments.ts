@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { scopeId, tenantId } from './ids.js';
+import { promotionAcknowledgement } from './registry.js';
 
 /**
  * An app's environments (D-83, #3530 step 3). Every app has a production environment, and it is
@@ -16,6 +17,11 @@ import { scopeId, tenantId } from './ids.js';
  * (#3530 step 6, `effects: 'own-connections'`): then it may make, bind and use connections owned by
  * its own scope, and never the tenant's, which are production's. Without that choice it is inert, as
  * every preview is, whatever it serves from.
+ *
+ * A serve into a named environment is judged by the two checkpoints against what THAT environment
+ * serves (#3638, D-83's third position): a permission or migration change is refused until it is
+ * acknowledged in that environment, and the acknowledgement is recorded with that environment's
+ * serve. One given in another environment, or production's on a promote, never counts for it.
  *
  * Not here yet (D-83 step 5): edges between two apps' environments.
  */
@@ -113,11 +119,34 @@ export const defineEnvironmentBody = z.object({ name: environmentName });
 export type DefineEnvironmentBody = z.infer<typeof defineEnvironmentBody>;
 
 /**
+ * What a serve into a named environment may acknowledge (#3638, D-83): the promote's two checkpoints,
+ * judged against the version the environment serves, and the review they were read in (#2333), whose
+ * base is that version. It is given per serve and recorded on that environment's serve, so it never
+ * reaches another environment or production, and a promote's never reaches an environment. Strict,
+ * so `exportBreak`, which is about edges an environment does not have, is refused rather than ignored.
+ */
+export const environmentServeAcknowledgement = promotionAcknowledgement
+  .pick({ permissionChange: true, migrationChange: true, review: true })
+  .strict();
+export type EnvironmentServeAcknowledgement = z.infer<typeof environmentServeAcknowledgement>;
+
+/**
+ * #3638: the `reason` on a serve refused by an environment's checkpoint (`conflict`). The problem
+ * document carries `environment`, `base` (the version it serves, which the review is read against)
+ * and `checkpoints` (`permissions`, `migrations`), so a client can read the review and answer it.
+ */
+export const ENVIRONMENT_CHECKPOINT_REASON = 'environment_checkpoint' as const;
+
+/**
  * `POST /verticals/:slug/environments/:name/serve` (#3530 step 4): serve `versionId` on the
  * environment's own script, in place. The first serve creates the script and moves the preview's
  * data onto it once; every later one moves only the version.
  */
-export const serveEnvironmentBody = z.object({ versionId: z.string().min(1) });
+export const serveEnvironmentBody = z.object({
+  versionId: z.string().min(1),
+  /** #3638: the checkpoints this serve acknowledges, in this environment and nowhere else. */
+  acknowledge: environmentServeAcknowledgement.optional(),
+});
 export type ServeEnvironmentBody = z.infer<typeof serveEnvironmentBody>;
 
 /**

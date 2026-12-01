@@ -1,7 +1,10 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { platformActorId, principalId, scopeId, tenantId, type PlatformActorId, type ScopeId, type TenantId } from '@substrat-run/contracts';
-import { previewScopeSlug, ulid, type ScopeHost } from '@substrat-run/kernel';
+import {
+  ENVIRONMENT_CHECKPOINT_REASON, platformActorId, principalId, scopeId, tenantId, type PlatformActorId, type ScopeId, type TenantId,
+} from '@substrat-run/contracts';
+import { previewScopeSlug, promoteReviewDigest, ulid, type ScopeHost } from '@substrat-run/kernel';
 import { fixtureVersion } from './fixture-version.js';
+import { heldVersion } from './held-migrations.js';
 
 /** D-83 (#3530 step 3): what the environments suite needs of an adapter. */
 export interface AppEnvironmentsFixture {
@@ -122,14 +125,15 @@ export function appEnvironmentsContractSuite(adapterName: string, makeFixture: (
       await host.admin.registerVertical(staff, { slug, name: slug, source: 'cli' });
       const version = async (outbound: string): Promise<string> => {
         const id = ulid();
-        await host.admin.publishVersion(staff, {
+        // #3638: both versions hold the same migrations, so the environment's serve has none to acknowledge.
+        await host.admin.publishVersion(staff, await heldVersion({
           id, verticalSlug: slug, version: fixtureVersion(id), manifestDigest: `m-${id}`, permissionDigest: 'p', migrationDigest: 'g',
           deploymentRef: `${slug}-${id.toLowerCase()}`,
           manifestJson: JSON.stringify({
             version: '1.0.0', entry: 'index.js', compatibilityDate: '2026-07-01', outbound: [outbound],
             registry: { permissions: [], roles: [], entityGrants: [] }, digests: { manifest: 'm', permission: 'p', migration: 'g' },
           }),
-        });
+        }));
         await host.admin.admitVersion(staff, id);
         return id;
       };
@@ -203,6 +207,76 @@ export function appEnvironmentsContractSuite(adapterName: string, makeFixture: (
       await host.deleteSnapshot(staff, t, stage);
       expect(await host.admin.removeEnvironment(staff, input)).toEqual({ removed: true });
       expect(await host.admin.resolveHostname(liveHost)).toEqual(liveBefore);
+    });
+
+    it('judges a serve into an environment against what that environment serves, and an acknowledgement counts there alone (#3638)', async () => {
+      const since = new Date(Date.now() - 1_000).toISOString();
+      const slug = `envchk-${ulid().toLowerCase().slice(-8)}`;
+      await host.admin.registerVertical(staff, { slug, name: slug, source: 'cli' });
+      const version = async (permissionDigest: string, migrationDigest: string): Promise<string> => {
+        const id = ulid();
+        await host.admin.publishVersion(staff, await heldVersion({
+          id, verticalSlug: slug, version: fixtureVersion(id), manifestDigest: `m-${id}`, permissionDigest, migrationDigest,
+          deploymentRef: `${slug}-${id.toLowerCase()}`,
+          manifestJson: JSON.stringify({
+            version: '1.0.0', entry: 'index.js', compatibilityDate: '2026-07-01',
+            registry: { permissions: [], roles: [], entityGrants: [] }, digests: { manifest: 'm', permission: permissionDigest, migration: migrationDigest },
+          }),
+        }));
+        await host.admin.admitVersion(staff, id);
+        return id;
+      };
+      const v1 = await version('p1', 'g1');
+      const v2 = await version('p2', 'g1'); // adds to the permission surface
+      const v3 = await version('p2', 'g2'); // and then a migration
+      const live = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: t, scopeId: live, vertical: slug, slug });
+      await host.admin.activateScope(staff, t, live);
+      await host.admin.bindScopeVersion(staff, t, live, v1);
+      const environment = async (name: string) => {
+        const s = scopeId.parse(ulid());
+        await host.provisionScope(staff, {
+          tenantId: t, scopeId: s, vertical: slug, kind: 'preview', slug: previewScopeSlug(slug, name),
+          forkedFrom: live, forkedAt: new Date().toISOString(),
+        });
+        await host.admin.activateScope(staff, t, s);
+        await host.admin.bindScopeVersion(staff, t, s, v1);
+        await host.admin.defineEnvironment(staff, { tenantId: t, vertical: slug, name });
+        return { input: { tenantId: t, vertical: slug, name }, ref: `${slug}_e${ulid().toLowerCase()}` };
+      };
+      const staging = await environment('staging');
+      const qa = await environment('qa');
+      const record = (ref: string, versionId: string) => ({ ref, versionId, doClasses: ['ScopeDO'], migrationTag: 'v1' });
+
+      // Production acknowledges the same change on its promote, which is judged against prod alone.
+      await host.admin.promoteVersion(staff, slug, 'prod', v1);
+      const reviewed = async (id: string) => ({
+        ...(await host.admin.getVersion(staff, id, slug))!, migrations: await host.admin.versionMigrations(staff, slug, id),
+      });
+      const digest = await promoteReviewDigest(await reviewed(v1), await reviewed(v2));
+      await host.admin.promoteVersion(staff, slug, 'prod', v2, { permissionChange: true, review: { base: v1, digest } });
+
+      // An environment acknowledges it for itself, against the version its preview serves (a first serve).
+      await host.admin.setEnvironmentServing(staff, qa.input, record(qa.ref, v2), null, undefined, { permissionChange: true });
+      // Neither production's acknowledgement nor qa's reaches staging, which serves v1.
+      await expect(host.admin.setEnvironmentServing(staff, staging.input, record(staging.ref, v2), null)).rejects.toMatchObject({
+        code: 'conflict',
+        extensions: { reason: ENVIRONMENT_CHECKPOINT_REASON, environment: 'staging', base: v1, checkpoints: ['permissions'] },
+      });
+      expect((await host.admin.listEnvironments(staff, t, slug)).find((e) => e.name === 'staging')?.serving).toBeNull();
+      // Judged against qa's own script now (v2): a migration is a new change, which a permission acknowledgement does not answer.
+      const qaServing = record(qa.ref, v2);
+      await expect(host.admin.setEnvironmentServing(staff, qa.input, record(qa.ref, v3), qaServing, undefined, { permissionChange: true }))
+        .rejects.toMatchObject({ code: 'conflict', extensions: { environment: 'qa', base: v2, checkpoints: ['migrations'] } });
+      await host.admin.setEnvironmentServing(staff, qa.input, record(qa.ref, v3), qaServing, undefined, { migrationChange: true });
+
+      // Each acknowledgement is recorded with its environment's serve.
+      const rows = (await host.admin.auditLog(staff, { action: ['setEnvironmentServing'], since })).filter((r) => r.vertical === slug);
+      expect(rows.map((r) => (r.after as { versionId: string; acknowledged?: unknown }))).toEqual(expect.arrayContaining([
+        expect.objectContaining({ versionId: v2, acknowledged: { permissionChange: true } }),
+        expect.objectContaining({ versionId: v3, acknowledged: { migrationChange: true } }),
+      ]));
+      expect(rows).toHaveLength(2);
     });
 
     it('reaches no connection from an environment until a person gives it its own, and then its own alone; production moves nothing (#3530 step 6)', async () => {

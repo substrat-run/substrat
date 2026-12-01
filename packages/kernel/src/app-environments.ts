@@ -26,16 +26,25 @@
  * and its own, the scope of an environment given connections of its own reaches its own alone, and
  * every other scope that is not an install reaches none. It never inherits production's.
  *
+ * **A serve into a named environment is judged by the two checkpoints against what it serves**
+ * (#3638, D-83's third position). The version it serves is its own script's, or before its first
+ * serve its preview's bound version (`environmentServedVersionIn`). A serve whose permission or
+ * migration digest differs from that version's is refused until it is acknowledged for this serve
+ * (`environmentCheckpointRefusal`), and the acknowledgement lands in this environment's serve
+ * record, so it never counts for another environment, and a promote's never counts here.
+ *
  * What is deliberately not here: edges and a broker per environment (D-83 step 5). A named
  * environment's scope is a preview, so everything but its own connections stays inert.
  */
 import {
+  ENVIRONMENT_CHECKPOINT_REASON,
   PRODUCTION_ENVIRONMENT,
   environmentName,
   substratError,
   type AppEnvironment,
   type ConnectionReach,
   type EnvironmentEffects,
+  type EnvironmentServeAcknowledgement,
   type EnvironmentServing,
   type ScopeId,
   type TenantId,
@@ -265,6 +274,71 @@ const rowServing = (sql: SwitchSql, input: DefineEnvironmentInput): EnvironmentS
   return row ? servingOfRow(row) : null;
 };
 
+/** One side of an environment's checkpoints (#3638): a version and its two pushed digests. */
+export interface CheckpointSide {
+  id: string;
+  permissionDigest: string;
+  migrationDigest: string;
+}
+
+/**
+ * The refusal of a serve into the named environment `name` that changes the permission surface or the
+ * migrations against `base`, the version the environment serves, and does not acknowledge it (#3638,
+ * D-83). Null when it may go on: nothing served yet (a first serve has nothing to diff, as a first
+ * promote has not), the same version again, the same digests, or each change acknowledged. Both
+ * checkpoints are named in one refusal, so one review answers them. `conflict`, as the promote's are;
+ * the problem document carries the environment and the base, which is what the review is read against.
+ */
+export function environmentCheckpointRefusal(
+  name: string,
+  base: CheckpointSide | null,
+  incoming: CheckpointSide,
+  acknowledge: EnvironmentServeAcknowledgement | undefined,
+): Error | null {
+  if (base === null || base.id === incoming.id) return null;
+  const unacknowledged: ('permissions' | 'migrations')[] = [];
+  if (base.permissionDigest !== incoming.permissionDigest && !acknowledge?.permissionChange) unacknowledged.push('permissions');
+  if (base.migrationDigest !== incoming.migrationDigest && !acknowledge?.migrationChange) unacknowledged.push('migrations');
+  if (unacknowledged.length === 0) return null;
+  const what = unacknowledged.map((c) =>
+    c === 'permissions'
+      ? `changes the permission surface (${base.permissionDigest} → ${incoming.permissionDigest})`
+      : `changes migrations (${base.migrationDigest} → ${incoming.migrationDigest})`,
+  );
+  return substratError(
+    'conflict',
+    `serving ${incoming.id} in the environment '${name}' ${what.join(' and ')} against the version it serves (${base.id}): ` +
+      'acknowledge it in this environment to serve. An acknowledgement given in another environment or on a promote to ' +
+      'production does not count here',
+    { reason: ENVIRONMENT_CHECKPOINT_REASON, environment: name, base: base.id, checkpoints: unacknowledged },
+  );
+}
+
+/** A version's two pushed digests from the directory, or null for a version it does not hold. */
+export function checkpointSideIn(sql: SwitchSql, versionId: string): CheckpointSide | null {
+  const row = sql.all('SELECT id, permission_digest, migration_digest FROM vertical_versions WHERE id = ?', versionId)[0] as
+    | { id: string; permission_digest: string; migration_digest: string }
+    | undefined;
+  return row ? { id: row.id, permissionDigest: row.permission_digest, migrationDigest: row.migration_digest } : null;
+}
+
+/**
+ * The version a named environment serves (#3638): what its own script runs, or before its first serve
+ * the version its preview is bound to. Null when it serves nothing: no such environment, or a preview
+ * that is gone or bound to no version.
+ */
+export function environmentServedVersionIn(sql: SwitchSql, input: DefineEnvironmentInput): string | null {
+  if (input.name === PRODUCTION_ENVIRONMENT || !isEnvironmentTag(sql, input.tenantId, input.vertical, input.name)) return null;
+  const serving = rowServing(sql, input);
+  if (serving) return serving.versionId;
+  const preview = previewOf(liveScopesOf(sql, input.tenantId, input.vertical), input.vertical, input.name);
+  if (!preview) return null;
+  const row = sql.all('SELECT vertical_version_id FROM scopes WHERE scope_id = ?', preview.scope_id)[0] as
+    | { vertical_version_id: string | null }
+    | undefined;
+  return row?.vertical_version_id ?? null;
+}
+
 /**
  * Record what an environment's own script now runs (#3530 step 4), written only after the upload
  * landed, in the caller's one directory transaction with its admin row. A compare-and-set on
@@ -273,6 +347,11 @@ const rowServing = (sql: SwitchSql, input: DefineEnvironmentInput): EnvironmentS
  * another record now. Refused: a name that is no environment (`not_found`); another script than the
  * one the environment already serves from (`conflict`, since the data lives there); a class set
  * that drops a class the script already has (`validation_failed`: a class's storage cannot go).
+ *
+ * #3638: refused too (`conflict`, `environmentCheckpointRefusal`) when `next` changes the permission
+ * surface or the migrations against the version the environment serves (`environmentServedVersionIn`)
+ * and `acknowledge` does not acknowledge it. The caller judges the same before it uploads anything;
+ * this is the record's own judgement, in the transaction that moves what the environment serves.
  */
 export function setEnvironmentServingIn(
   sql: SwitchSql,
@@ -281,6 +360,8 @@ export function setEnvironmentServingIn(
   expected: EnvironmentServing | null,
   /** The serve's claim (`claimEnvironmentServeIn`): the record lands only while it is still the one held. */
   claim?: string,
+  /** #3638: what this serve acknowledges, in this environment. */
+  acknowledge?: EnvironmentServeAcknowledgement,
 ): { moved: boolean; before: EnvironmentServing | null; scopeId: ScopeId | null } {
   const { tenantId, vertical, name } = input;
   assertEnvironment(sql, input);
@@ -289,6 +370,12 @@ export function setEnvironmentServingIn(
   const scopeId = (preview?.scope_id as ScopeId | undefined) ?? null;
   if (!sameServing(before, expected)) return { moved: false, before, scopeId };
   if (claim !== undefined && claimOf(sql, input)?.claim !== claim) return { moved: false, before, scopeId };
+  const served = environmentServedVersionIn(sql, input);
+  const incoming = checkpointSideIn(sql, next.versionId);
+  if (served !== null && incoming !== null) {
+    const refusal = environmentCheckpointRefusal(name, checkpointSideIn(sql, served), incoming, acknowledge);
+    if (refusal) throw refusal;
+  }
   if (before && before.ref !== next.ref) {
     throw substratError('conflict',
       `the environment '${name}' serves from the script '${before.ref}', where its data lives: it cannot move to '${next.ref}'`);

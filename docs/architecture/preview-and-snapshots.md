@@ -270,6 +270,22 @@ only with the data (an archived preview keeps its data, so it counts) (`environm
 script that holds it). The script stays in the namespace, empty, as every per-version script does:
 nothing deletes a script today.
 
+A serve onto an environment's own script is judged by the two checkpoints against what **that
+environment** serves (#3638, D-83): its own script's version, or, on its first serve, the version
+its preview is bound to. A serve whose permission digest or migration digest differs from that
+version's is refused (`409`, reason `environment_checkpoint`, naming the environment, the version it
+serves and the checkpoints unanswered) before anything is uploaded, until it is acknowledged for that
+serve: `substrat environment serve test --version <id> --ack-migrations --review <token>`, the token
+the refusal printed beside the diffs, read against the environment's version, so a person never
+acknowledges a diff they were not shown (#2333). The acknowledgement is recorded on the environment's
+`setEnvironmentServing` admin row and nowhere else, so one given in another environment, or on a
+promote to production, never counts here, and this one never counts for them. The directory judges
+it again in the write that moves what the environment serves, on both adapters. CI's `preview create
+--tag test` sends no acknowledgement, so once the environment serves from its own script, a push that
+changes either digest waits for a person to serve it. Production's promote is unchanged. A named
+environment that has never served from a script of its own is not judged: its pushes are a
+preview's carry onto each version's script, as before.
+
 A named environment causes no outside effects unless a person gives it connections of its own
 (#3530 step 6, D-83): `substrat environment effects test own-connections` (`PUT
 /verticals/:slug/environments/test/effects`, the app's owner only, audited as
