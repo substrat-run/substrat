@@ -17,6 +17,7 @@ import {
   paymentCheckoutsFor,
   scopeOwnable,
 } from '../src/connectors.js';
+import { ownConnectionKind } from '../src/worker.js';
 
 /**
  * The connector registry (#990).
@@ -188,6 +189,21 @@ describe('connector registry', () => {
     const woo = CONNECTORS.find((c) => c.provider === 'woocommerce')!;
     const dispatcher = woo.dispatch!({}, null as never);
     await expect(dispatcher(null as never, { type: 'shop.order-placed', payload: {} } as never)).resolves.toBeUndefined();
+  });
+
+  it("opens a first-party dispatch to an environment given connections of its own for WooCommerce alone, held to the scope's own (#3530 step 6)", async () => {
+    // A registration that dispatches only through the tenant's connection stays inert in every
+    // environment: only a scope-owned provider with an own-connection dispatch is admitted.
+    expect(CONNECTORS.filter((c) => c.ownDispatch).map((c) => c.provider)).toEqual(['woocommerce']);
+    for (const c of CONNECTORS.filter((c) => c.ownDispatch)) {
+      expect(c.dispatch).toBeDefined();
+      expect(c.scopeOwned).toBe(true);
+    }
+    expect(['connector:woocommerce', 'connector:scrive', 'connector:bolagsverket', 'connector:microsoft365', 'send-email'].filter(ownConnectionKind)).toEqual([
+      'connector:woocommerce',
+    ]);
+    const own = CONNECTORS.find((c) => c.provider === 'woocommerce')!.ownDispatch!({}, null as never);
+    await expect(own(null as never, { type: 'shop.order-placed', payload: {} } as never)).resolves.toBeUndefined();
   });
 
   it('a poll-only connector registers with no dispatch and no callback — by design, not omission', () => {

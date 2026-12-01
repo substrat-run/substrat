@@ -443,8 +443,15 @@ export function keyedSweeper(spec: KeyedConnectorSpec): ConnectorSweeper {
  *   its landing then fail for good.
  *
  * What the connector throws reaches the drain unchanged, so its status still decides terminality.
+ *
+ * `opts.own` (#3530 step 6) is the dispatch a named environment given connections of its own runs:
+ * it writes only through a connection the asking scope OWNS, opened by that owner, and refuses one of
+ * the tenant's (production's) even when a binding of it sits on the scope. A binding that claims the
+ * scope as its owner while the connection is not the scope's own opens the scope's own (`owner`), which
+ * is not the connection named (`expected`), so nothing is written. Without it, the dispatch is
+ * production's, unchanged.
  */
-export function keyedDispatch(spec: KeyedConnectorSpec, deps: { host: ScopeHost; fetch: FetchLike }): ConnectorHandler {
+export function keyedDispatch(spec: KeyedConnectorSpec, deps: { host: ScopeHost; fetch: FetchLike }, opts?: { own?: boolean }): ConnectorHandler {
   const routes = spec.dispatch;
   if (!routes) throw new Error(`${spec.provider} dispatches nothing`);
   const bindings = keyedBindings(spec.provider);
@@ -461,6 +468,12 @@ export function keyedDispatch(spec: KeyedConnectorSpec, deps: { host: ScopeHost;
     }
     if (binding.ownerScopeId && binding.ownerScopeId !== binding.scopeId) {
       throw new ConnectorRefusal(`connection ${connectionId} is scope ${binding.ownerScopeId}'s own, and writes for that scope alone`);
+    }
+    if (opts?.own && binding.ownerScopeId !== ctx.scopeId) {
+      throw new ConnectorRefusal(
+        `connection ${connectionId} is the tenant's, which is production's: a named environment writes only through ` +
+          `a connection of its own, so nothing was written for scope ${ctx.scopeId}`,
+      );
     }
     const granted = await host.connectionGrantsInScope(tenantIdSchema.parse(ctx.tenantId), scopeIdSchema.parse(ctx.scopeId));
     if (!granted.some((g) => g.connectionId === connectionId && g.permission === binding.permission)) {

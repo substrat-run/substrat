@@ -319,6 +319,13 @@ export interface ConnectorRegistration {
    * host already.
    */
   dispatch?(env: ConnectorEnv, host: ScopeHost): ConnectorHandler;
+  /**
+   * #3530 step 6: the dispatch a named environment given connections of its own runs, held to a
+   * connection its scope OWNS and refusing the tenant's (production's). Absent, this provider's routed
+   * event stays inert in every environment but production, because `dispatch` opens the tenant's.
+   * Only a `scopeOwned` provider can set it. WooCommerce does.
+   */
+  ownDispatch?(env: ConnectorEnv, host: ScopeHost): ConnectorHandler;
   /** The poll floor (#574): re-read the provider's truth and write it back. */
   sweep(env: ConnectorEnv): ConnectorSweeper;
   /**
@@ -793,6 +800,8 @@ const WOOCOMMERCE: ConnectorRegistration = {
   // #3136 write-back: a vertical emits a stock or an order-completion request, and the dispatch writes
   // it through the store connection bound to the asking scope, then lands the record as it now stands.
   dispatch: (env, host) => keyedDispatch(woocommerceSpec(env), { host, fetch: globalFetch }),
+  // #3530 step 6: the same write-back for a named environment's own shop, never production's.
+  ownDispatch: (env, host) => keyedDispatch(woocommerceSpec(env), { host, fetch: globalFetch }, { own: true }),
   sweep: (env) => keyedSweeper(woocommerceSpec(env)),
 };
 
