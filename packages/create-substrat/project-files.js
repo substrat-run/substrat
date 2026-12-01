@@ -57,12 +57,13 @@ export const TEMPLATE_NAME = 'bikeshop';
  * shipping one the project's first push is refused on.
  */
 export function permissionsMdFor(templateMd, name) {
-  const heading = `\n# Permission snapshot — ${TEMPLATE_NAME}\n`;
-  const at = templateMd.indexOf(heading);
-  if (at < 0 || templateMd.indexOf(heading, at + 1) >= 0) {
+  // The line, whatever ends it: a Windows checkout of this repository holds the template with CRLF,
+  // which the file keeps (`substrat surface --check` reads CRLF as LF).
+  const heading = new RegExp(`^# Permission snapshot — ${TEMPLATE_NAME}(?=\\r?$)`, 'gm');
+  if ((templateMd.match(heading) ?? []).length !== 1) {
     throw new Error(`the template's PERMISSIONS.md has no single "# Permission snapshot — ${TEMPLATE_NAME}" heading`);
   }
-  return `${templateMd.slice(0, at)}\n# Permission snapshot — ${name}\n${templateMd.slice(at + heading.length)}`;
+  return templateMd.replace(heading, () => `# Permission snapshot — ${name}`);
 }
 
 export const TSCONFIG = `${JSON.stringify(
