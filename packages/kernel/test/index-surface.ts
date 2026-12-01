@@ -331,6 +331,8 @@ export const INDEX_VALUE_EXPORTS = [
   'SHADOW_RETENTION_MS',
   'SHAPE_MARKER_INDEX_DDL',
   'SHAPE_MARKER_READS_PER_ROW',
+  // #2993 (K-64): the reason on a sibling refused beside a typed app's home scope, which the drain settles at once.
+  'SIBLING_OF_HOME_REASON',
   // #3313: the daily stale-scopes report, shared by both directories.
   'STALE_SCOPES_DDL',
   'STALE_SCOPES_LIMIT_DEFAULT',

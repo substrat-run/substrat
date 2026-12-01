@@ -3985,9 +3985,10 @@ export class ControlPlaneDO extends DurableObject {
        * #3625 (K-64): the host judged this provision an install (`claimsHome`): parentless, of type
        * `home`, primary, naming its app itself. Refused here, in the write's own unit, while the app has a
        * live home scope in the tenant, so two installs racing cannot both pass. Absent: not judged, as
-       * every write was before it.
+       * every write was before it. #2993: `'sibling'`, a sibling of an app that declares scope types
+       * (the host read the types), which claims the home as an install does and is refused in its own words.
        */
-      claimsHome?: boolean;
+      claimsHome?: boolean | 'sibling';
     },
     createdAt: string,
   ): boolean {
@@ -4052,7 +4053,8 @@ export class ControlPlaneDO extends DurableObject {
             `by ${slugOwner.scope_id} (slugs are unique within a tenant)`,
         );
       }
-      // #3625 (K-64): one home scope per (tenant, app, environment): a second install is refused.
+      // #3625 (K-64): one home scope per (tenant, app, environment): a second install is refused, and
+      // (#2993) a sibling of an app that declares scope types.
       if (record.claimsHome) {
         const secondHome = secondHomeRefusal(this.kernelSql, tenantId, scopeId, {
           vertical: record.vertical,
@@ -4060,7 +4062,7 @@ export class ControlPlaneDO extends DurableObject {
           parentScopeId,
           forkedFrom: record.forkedFrom,
           kind: record.kind,
-          install: true,
+          ...(record.claimsHome === 'sibling' ? { sibling: true, typed: true } : { install: true }),
         });
         if (secondHome) throw secondHome;
       }

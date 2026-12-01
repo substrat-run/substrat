@@ -60,9 +60,10 @@ export function homeScopeContractSuite(adapterName: string, makeFixture: () => P
       expect(await ids(t)).not.toContain(second);
       // A re-provision of the install itself is not a second one.
       await expect(host.provisionScope(staff, { tenantId: t, scopeId: installed, vertical: app, install: true })).resolves.toBeUndefined();
-      // Neither a sibling nor a copy nor a preview claims the home, even when it says it is an install.
+      // Neither a sibling nor a copy nor a preview claims the home, even when it says it is an install. A
+      // sibling of an app that declares no types stays an ordinary scope (#2993: D-83 leaves several installs open).
       const copyOf = { install: true, verticalSource: 'copy', forkedFrom: installed, forkedAt: new Date().toISOString() };
-      await scope(t, { verticalSource: 'copy' });
+      await scope(t, { verticalSource: 'copy', sibling: true });
       await scope(t, { kind: 'archive', ...copyOf });
       await scope(t, { kind: 'preview', slug: previewScopeSlug(app, 'pr-1'), ...copyOf });
       expect(await homeOf(t)).toBe(installed);

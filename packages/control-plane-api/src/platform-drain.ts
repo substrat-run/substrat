@@ -5,6 +5,7 @@ import {
   lifecycleRefusal,
   platformIntentFailureMessage,
   resolveScopeRecord,
+  SIBLING_OF_HOME_REASON,
   ulid,
   withheldOpsFailure,
   withheldStaffFailure,
@@ -839,16 +840,22 @@ async function provisionScopeBeside(
       verticalSource: 'copy',
       jurisdiction: parent.jurisdiction ?? undefined,
       ...siblingType,
-      ...(child ? { parentScopeId: input.parentScopeId } : {}),
+      // #2993 (K-64): a sibling, which the host refuses beside the home scope of an app that declares
+      // scope types (a new scope there is a child, through provision-child).
+      ...(child ? { parentScopeId: input.parentScopeId } : { sibling: true }),
     } as Parameters<ScopeHost['provisionScope']>[1]);
   } catch (e) {
     // The host judges a link before it writes, so its refusal is the request's answer: terminal, once
-    // the directory confirms nothing was written. Any other throw, a throw after the row exists, and
-    // any throw for a sibling, are classified as they always were.
+    // the directory confirms nothing was written. #2993: so is its refusal of a sibling beside a typed
+    // app's home scope, which no retry changes (`conflict`, nothing written). Any other throw, a throw
+    // after the row exists, and any other throw for a sibling, are classified as they always were.
     const code = errorCodeOf(e);
-    const refused = child && (code === 'validation_failed' || code === 'not_found' || code === 'conflict' || code === 'unavailable');
+    const refused = child
+      ? code === 'validation_failed' || code === 'not_found' || code === 'conflict' || code === 'unavailable'
+      : code === 'conflict' && (e as { extensions?: { reason?: unknown } }).extensions?.reason === SIBLING_OF_HOME_REASON;
     if (refused && !(await admin.getScopeRecord(actor, input.tenantId, input.scopeId))) {
-      return { ok: false, status: 422, error: e instanceof Error ? e.message : String(e), refusal: attributeFailure(e) };
+      // A sibling's refusal is a fact about the directory (the app's home scope), answered as the 409 it is.
+      return { ok: false, status: child ? 422 : 409, error: e instanceof Error ? e.message : String(e), refusal: attributeFailure(e) };
     }
     throw e;
   }
@@ -937,7 +944,7 @@ export function provisionSiblingHandler(deps: ProvisionSiblingDeps): PlatformReq
       });
       return r.ok
         ? { status: 'done', result: { scopeId } }
-        : { status: 'failed', result: { scopeId }, error: r.error };
+        : { status: 'failed', result: { scopeId }, error: r.error, ...(r.refusal ? { failure: r.refusal } : {}) };
     } catch (e) {
       // After the writes have begun, a throw is classified as it always was: a vertical's refusal
       // is transient, and anything else leaves the request pending. A refusal settled terminal here

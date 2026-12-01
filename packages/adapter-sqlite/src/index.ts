@@ -4205,8 +4205,12 @@ export class SqliteScopeHost implements ScopeHost {
         );
       }
       // #3625 (K-64): one home scope per (tenant, app, environment). A second install of the app is
-      // refused; a sibling, a copy, a preview and a child are not installs. No await separates this
-      // read from the INSERT below.
+      // refused; a copy, a preview and a child are not installs. #2993: nor is a sibling, except of an
+      // app that declares scope types, by this host's own declaration or (a module-less coordinator)
+      // by its deployed version's: there a sibling of type home is a second home, and a new scope is
+      // a child instead. No await separates this read from the INSERT below.
+      const typed = input.sibling === true && record.vertical !== null &&
+        (plan.declared || this.verticalScopeTypePlan(record.vertical).declared);
       const secondHome = secondHomeRefusal(switchSqlOf(this.directory), input.tenantId, input.scopeId, {
         vertical: record.vertical,
         type: scopeType,
@@ -4214,6 +4218,8 @@ export class SqliteScopeHost implements ScopeHost {
         forkedFrom: record.forkedFrom,
         kind: record.kind,
         install: input.install,
+        sibling: input.sibling,
+        typed,
       });
       if (secondHome) throw secondHome;
       this.directory
