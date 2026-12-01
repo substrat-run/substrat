@@ -985,8 +985,11 @@ interface ControlPlaneStub {
       scopeType?: string | null;
       /** #2995: the parent a provision-child names, fixed and judged again in the write's unit. */
       parentScopeId?: string;
-      /** #3625: an install, refused in the write's unit while the app has a home scope in the tenant. */
-      claimsHome?: boolean;
+      /**
+       * #3625: an install (`true`), refused in the write's unit while the app has a home scope in the
+       * tenant. #2993: `'sibling'`, a sibling of an app that declares scope types, refused the same way.
+       */
+      claimsHome?: boolean | 'sibling';
     },
     createdAt: string,
   ): Promise<boolean>;
@@ -5474,6 +5477,21 @@ export class CloudflareScopeHost implements ScopeHost {
       const parentless = parentlessScopeRefusal(scopeType, parentScopeId, record.forkedFrom, input.scopeId);
       if (parentless) throw parentless;
     }
+    // #2993 (K-64): a sibling of an app that declares scope types claims the home as an install does,
+    // judged by the directory in its own unit. Typed by this host's own declaration, or (a module-less
+    // coordinator) by the vertical's deployed version's, read only for a sibling.
+    const typedSibling = input.sibling === true && record.vertical !== null &&
+      (plan.declared || (await this.verticalScopeTypePlan(record.vertical)).declared);
+    const homeClaim = {
+      vertical: record.vertical,
+      type: scopeType,
+      parentScopeId,
+      forkedFrom: record.forkedFrom,
+      kind: record.kind,
+      install: input.install,
+      sibling: input.sibling,
+      typed: typedSibling,
+    };
     // Fail-closed tenant gate throws out of the awaited cp call BEFORE migrate
     // or audit, so a rejected provision creates nothing and writes no audit row.
     const created = await this.directory('provisionScope',
@@ -5489,16 +5507,9 @@ export class CloudflareScopeHost implements ScopeHost {
           ? { parentScopeId: input.parentScopeId }
           : recorded === undefined && parentScopeId !== null ? { parentScopeId } : {}),
         // #3625 (K-64): an install, which the directory refuses in its own unit while the app has a home
-        // scope in the tenant (`secondHomeRefusal`). Sent only when true, so a write without it is judged
-        // as before.
-        ...(claimsHome({
-          vertical: record.vertical,
-          type: scopeType,
-          parentScopeId,
-          forkedFrom: record.forkedFrom,
-          kind: record.kind,
-          install: input.install,
-        }) ? { claimsHome: true } : {}),
+        // scope in the tenant (`secondHomeRefusal`). Sent only when it claims, so a write without it is
+        // judged as before. #2993: `'sibling'` for a sibling of a typed app, refused in its own words.
+        ...(claimsHome(homeClaim) ? { claimsHome: input.install === true ? true : ('sibling' as const) } : {}),
       },
       new Date().toISOString(),
     );

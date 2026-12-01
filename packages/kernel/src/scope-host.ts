@@ -5353,6 +5353,16 @@ export interface ProvisionScopeInput {
    * the scopes platform code and suites make are untouched.
    */
   install?: boolean;
+  /**
+   * #2993 (K-64): this provision is a SIBLING another scope of the app asked for beside itself (the
+   * `provision-sibling` intent, the `POST /tenants/:tenantId/scopes` route), and so takes that scope's
+   * type with no parent. For an app that declares scope types, a sibling of type `home` is a second
+   * home scope by another door, and is refused (`conflict`) as a second install is, in the directory
+   * write's own unit (`secondHomeRefusal`): a new scope there is a child of the home scope
+   * (`provision-child`). An app that declares no types provisions its siblings as before, until D-83
+   * settles several installs.
+   */
+  sibling?: boolean;
   storageShape?: StorageShape;
   jurisdiction?: Jurisdiction;
   /**

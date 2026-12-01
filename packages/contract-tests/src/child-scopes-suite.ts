@@ -19,12 +19,13 @@
  *   children's bytes live elsewhere refuses the parent's reap until each child is reaped (the Durable
  *   Object host, whose caller reaps them first: `reapsChildren: false`);
  * - a scope of a type other than home is provisioned with a parent, unless it is a copy, and one that
- *   names none is a child of its app's home scope (#3625), refused where the tenant has none;
+ *   names none is a child of its app's home scope (#3625), refused where the tenant has none, and a
+ *   sibling beside that home scope is refused (#2993);
  * - a copy carries no link, and holds no children.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { platformActorId, principalId, scopeId, tenantId, type PrincipalId, type ScopeId, type TenantId } from '@substrat-run/contracts';
-import { ulid, type ChildScopeCaller, type ScopeHost, type ScopeStub } from '@substrat-run/kernel';
+import { SIBLING_OF_HOME_REASON, ulid, type ChildScopeCaller, type ScopeHost, type ScopeStub } from '@substrat-run/kernel';
 import type { ScopeHostFixture } from './scope-host-suite.js';
 import { SCOPE_TYPE_CLINIC_ROLE, SCOPE_TYPE_READ_NOTE, SCOPE_TYPE_RECORD_ROLE } from './scope-types-module.js';
 
@@ -137,6 +138,12 @@ export function childScopesContractSuite(
       await expect(
         host.provisionScope(staff, { tenantId: bare, scopeId: scopeId.parse(ulid()), vertical: VERTICAL, scopeType: 'home', install: true }),
       ).rejects.toMatchObject({ code: 'conflict' });
+      // #2993: so is a sibling of it, as provision-sibling asks for one: a typed app's new scope is a child.
+      const sibling = scopeId.parse(ulid());
+      await expect(
+        host.provisionScope(staff, { tenantId: bare, scopeId: sibling, vertical: VERTICAL, verticalSource: 'copy', sibling: true }),
+      ).rejects.toMatchObject({ code: 'conflict', extensions: { reason: SIBLING_OF_HOME_REASON } });
+      expect((await host.admin.listScopes(staff, { tenantId: bare })).map((x) => x.id)).not.toContain(sibling);
     });
 
     it.each<[string, () => { type: string; parent: ScopeId }, string]>([

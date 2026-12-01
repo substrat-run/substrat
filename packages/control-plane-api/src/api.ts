@@ -265,6 +265,7 @@ import {
   METER_DAYS_LIMIT_MAX,
   STALE_SCOPES_LIMIT_DEFAULT,
   STALE_SCOPES_LIMIT_MAX,
+  SIBLING_OF_HOME_REASON,
   releaseRolesAskScopes,
   releaseRoleSetRefusal,
   withheldOpsFailure,
@@ -4917,6 +4918,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           owner: input.owner,
         },
       );
+      // #2993 (K-64): the host's refusal of a sibling beside a typed app's home scope, a coded conflict.
+      if (!result.ok && result.refusal) return refuse(c, 'conflict', result.error, { reason: SIBLING_OF_HOME_REASON });
       if (!result.ok) return refuseStatus(c, result.status, result.error);
       return c.json(await c.var.admin.getScopeRecord(actor, tenantId, input.scopeId), 201);
     } catch (e) {

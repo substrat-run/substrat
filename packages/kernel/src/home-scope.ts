@@ -22,10 +22,17 @@
  * app for a tenant: the dashboard's, and a manager's `provision-tenant`) that is parentless, of type
  * `home` and primary is refused while the app has a live home scope in the tenant
  * (`secondHomeRefusal`), judged in the directory write's own unit. A provision that is no install is
- * not judged: a copy or a preview (never primary), a child (it has a parent), a sibling (one of the
- * ordinary scopes of the same type the paragraph above keeps working), and the host's own primitive,
- * which platform code and every suite use to make scopes. Refusing a sibling of a home scope too
- * waits on the owner's word on several installs (D-83).
+ * not judged: a copy or a preview (never primary), a child (it has a parent), and the host's own
+ * primitive, which platform code and every suite use to make scopes.
+ *
+ * **A sibling of the home scope is refused where the app declares scope types** (#2993):
+ * a provision a scope of the app asked for beside itself (`ProvisionScopeInput.sibling`:
+ * `provision-sibling`, the scopes route) takes its type and no parent, so beside a home scope it is
+ * a second one by another door. An app that declares types has the door K-64 gives a new scope
+ * instead, a child of the home scope (`provision-child`), so there it is refused as a second install
+ * is, in the same unit. An app that declares none has no child type to offer: its siblings stay the
+ * ordinary scopes the paragraph above keeps working (what a multi-scope app adds sites with), until
+ * the owner's word on several installs (D-83).
  *
  * **A typed child's parent defaults to the home scope** (`homeParentOf`): a new scope of a type
  * other than `home` that names no parent, and is no copy, is provisioned as a child of its app's home
@@ -84,6 +91,13 @@ export function homeScopeIn(
   return row ? (row.scope_id as ScopeId) : null;
 }
 
+/**
+ * #2993: the `conflict` reason on the refusal of a sibling beside a typed app's home scope, so a door
+ * that asked for the sibling (the `provision-sibling` drain) can tell it from any other conflict and
+ * settle it at once: no retry changes it.
+ */
+export const SIBLING_OF_HOME_REASON = 'sibling_of_home' as const;
+
 /** What a provision is, as far as the home rule reads it. */
 export interface HomeClaimFacts {
   readonly vertical: string | null;
@@ -94,16 +108,20 @@ export interface HomeClaimFacts {
   readonly kind: string;
   /** `ProvisionScopeInput.install`: the provision is a door installing the app for the tenant. */
   readonly install?: boolean;
+  /** `ProvisionScopeInput.sibling`: a scope of the app asked for this one beside itself (#2993). */
+  readonly sibling?: boolean;
+  /** The app declares scope types, by the host's own declaration or by its deployed version's. */
+  readonly typed?: boolean;
 }
 
 /**
- * Whether a NEW scope claims its app's home in production: an install that is parentless, of type
- * `home`, primary and of an app. A sibling, a copy, a preview, a child and a provision that does not
- * say it is an install do not.
+ * Whether a NEW scope claims its app's home in production: an install, or a sibling of an app that
+ * declares scope types (#2993), that is parentless, of type `home`, primary and of an app. A sibling
+ * of an untyped app, a copy, a preview, a child and a provision that says neither do not.
  */
 export function claimsHome(facts: HomeClaimFacts): boolean {
   return (
-    facts.install === true &&
+    (facts.install === true || (facts.sibling === true && facts.typed === true)) &&
     facts.vertical !== null &&
     facts.type === HOME_SCOPE_TYPE &&
     facts.parentScopeId === null &&
@@ -126,6 +144,14 @@ export function secondHomeRefusal(
   if (!claimsHome(facts)) return null;
   const home = productionHomeIn(sql, tenantId, facts.vertical!);
   if (home === null || home === scopeId) return null;
+  if (facts.install !== true) {
+    return substratError(
+      'conflict',
+      `tenant ${tenantId} has '${facts.vertical}' with home scope ${home}, and an app that declares scope types has one ` +
+        `home scope per tenant and environment: a new scope is a child of it (provision-child), not a sibling beside it`,
+      { reason: SIBLING_OF_HOME_REASON },
+    );
+  }
   return substratError(
     'conflict',
     `tenant ${tenantId} already has '${facts.vertical}': its home scope is ${home}, and an app has one home scope per ` +

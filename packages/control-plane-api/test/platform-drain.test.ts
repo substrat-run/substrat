@@ -1119,6 +1119,19 @@ describe('provisionChildHandler — provisions a child of the drained scope (#29
     expect(await host.admin.getScopeRecord(staff, t, child)).toMatchObject({ parentScopeId: parent, scopeType: 'record' });
     expect(captured).toMatchObject({ parentScopeId: parent, childOf: parent });
   });
+
+  it('settles a sibling beside the home scope of a typed app failed at once, creating nothing (#2993)', async () => {
+    const before = (await host.admin.listScopes(staff, { tenantId: t })).length;
+    const req = intent('provision-sibling', { payload: { slug: 'second-clinic', name: 'Second clinic', owner } });
+    const { client, settled } = fakeTransport([req]);
+    expect(await drainScopePlatformRequests(client, drainCtx(), handlers())).toMatchObject({ failed: 1, pending: 0 });
+    expect(settled[0]).toMatchObject({
+      status: 'failed',
+      lastError: expect.stringMatching(/a new scope is a child of it \(provision-child\)/),
+      failure: { origin: 'platform', code: 'conflict', permission: null },
+    });
+    expect(await host.admin.listScopes(staff, { tenantId: t })).toHaveLength(before);
+  });
 });
 
 describe('archiveScopeHandler — archives a sibling named in the intent', () => {

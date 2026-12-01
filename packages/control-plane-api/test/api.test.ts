@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { scopeNotHeldRefusal, ulid, webCryptoSecretBox } from '@substrat-run/kernel';
+import { scopeNotHeldRefusal, SIBLING_OF_HOME_REASON, ulid, webCryptoSecretBox } from '@substrat-run/kernel';
 import { PLATFORM_DELIVERY_BROKER_KEY, PLATFORM_SWEEP_HOST_KEY, assetHash, deployManifest, migrationDigestOf, connectionId, denialFilter, orgId, permissionKey, platformActorId, principalId, scopeId, tenantId, type EntitlementGrant, type ScopeId, type ScopeBackup, type ScopeDump, type ScopeDumpTable } from '@substrat-run/contracts';
 import { PROBLEM_CONTENT_TYPE, problemForStatus } from '@substrat-run/contracts';
 import { denialLogQuery } from '../src/api.js';
@@ -8479,6 +8479,33 @@ describe('control-plane API — add a sibling scope (M1)', () => {
       name: 'X',
     });
     expect(res.status).toBe(404);
+  });
+
+  it("refuses a sibling beside the home scope of an app that declares scope types, as a 409 naming the reason (#2993)", async () => {
+    const typedDir = mkdtempSync(join(tmpdir(), 'cp-sibling-typed-'));
+    // A typed surface with no module: `home` holds `record` children, so a new scope is one of those.
+    const typedHost = new SqliteScopeHost({
+      dir: typedDir,
+      permissions: { modules: [], scopeTypes: [{ name: 'home', modules: [], children: ['record'] }, { name: 'record', modules: [] }] },
+    });
+    try {
+      const typedApp = createControlPlaneApi({ host: typedHost, authenticate: UNSAFE_devPlatformActorAuth(), authenticateBuilder, verticals: { 'demo-vert': fakeVertical } });
+      await typedHost.admin.createTenant(staff, { id: acme, slug: 'acme-co', name: 'Acme' });
+      await typedHost.provisionScope(staff, { tenantId: acme, scopeId: parentScope, vertical: 'demo-vert' });
+      await typedHost.admin.activateScope(staff, acme, parentScope);
+      const sibling = scopeId.parse(ulid());
+      const res = await typedApp.request(`/tenants/${acme}/scopes`, {
+        method: 'POST',
+        headers: asBuilder,
+        body: JSON.stringify({ scopeId: sibling, parentScopeId: parentScope, owner, slug: 'second-site', name: 'Second Site' }),
+      });
+      expect(res.status).toBe(409);
+      expect(await res.json()).toMatchObject({ code: 'conflict', reason: SIBLING_OF_HOME_REASON });
+      expect(await typedHost.admin.getScopeRecord(staff, acme, sibling)).toBeUndefined();
+    } finally {
+      await typedHost.close();
+      rmSync(typedDir, { recursive: true, force: true });
+    }
   });
 });
 
