@@ -41,6 +41,20 @@ export interface EntryDeclaration {
 const withoutComments = (src: string): string => src.replace(/\/\*[\s\S]*?\*\/|(^|[^:])\/\/.*$/gm, '$1');
 
 /**
+ * The keys of an operation's `input: z.object({ … })`, read off its text; null when it declares
+ * none that way. Call arguments are dropped first, so `z.string().min(1, { message })` adds no key.
+ */
+function inputKeys(block: string): string[] | null {
+	const start = /\binput\s*:\s*z\.object\(\s*\{/.exec(block);
+	if (!start) return null;
+	let body = block.slice(start.index + start[0].length);
+	for (let prev = ''; prev !== body; ) [prev, body] = [body, body.replace(/\([^()]*\)/g, '()')];
+	const end = body.indexOf('}');
+	if (end === -1) return null;
+	return [...body.slice(0, end).matchAll(/(?:^|[,{\s])['"]?(\w+)['"]?\s*:/g)].map((m) => m[1]!);
+}
+
+/**
  * The declaration this build's files bear out, or null while they do not yet: no model, no
  * operation bag, no provision module, or no owner role in it. Read off the source text, as the
  * lay reads the model; `substrat entry` is what judges it, against the modules themselves.
@@ -54,8 +68,9 @@ export async function deriveEntryDeclaration(ws: Workspace, dir: string): Promis
 		/\bOWNER_ROLE_KEY\b\s*(?::\s*[\w.]+\s*)?=\s*['"]([^'"]+)['"]/.exec(provision)?.[1] ??
 		/\bROLES\b[^=]*=\s*\[[\s\S]*?\bkey\s*:\s*['"]([^'"]+)['"]/.exec(provision)?.[1];
 	if (operations.length === 0 || !ownerRole) return null;
-	// Only a join the door can run: one that takes the person's display name. `substrat entry`
-	// refuses one taking anything more, and says so.
+	// Only a join the door can run: one whose whole input is the person's display name, which is
+	// all the door sends (and all `substrat entry` admits). Any other join is left undeclared, and
+	// the hosted-join gate says what it must take.
 	const join = /['"]([a-z][a-z0-9-]*\/(?:join|sign-up))['"]\s*:/.exec(model);
 	const block = join ? model.slice(join.index, join.index + 800).split(/\n\s*['"][a-z][a-z0-9-]*\/[a-z0-9-]+['"]\s*:/)[0]! : '';
 	const has = async (file: string) => await ws.exists(`${dir}/${file}`);
@@ -64,7 +79,7 @@ export async function deriveEntryDeclaration(ws: Workspace, dir: string): Promis
 		model: 'spec/model.ts',
 		operations,
 		ownerRole,
-		...(join && /\bdisplayName\b/.test(block) ? { join: join[1]! } : {}),
+		...(join && inputKeys(block)?.join() === 'displayName' ? { join: join[1]! } : {}),
 		...((await has('src/world.ts')) ? { world: 'src/world.ts' } : {}),
 		attachments: true,
 		...((await has(ENTRY_ROUTES)) ? { routes: ENTRY_ROUTES } : {}),

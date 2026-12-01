@@ -74,4 +74,15 @@ describe('declareProjectEntry', () => {
 		expect(entry).not.toHaveProperty('join');
 		expect(entry).not.toHaveProperty('routes');
 	});
+
+	it('declares a join only when its whole input is { displayName }', async () => {
+		const joinWith = async (input: string) => {
+			const ws = await project({ 'spec/model.ts': MODEL.replace('z.object({ displayName: z.string() })', input), 'src/provision.ts': PROVISION });
+			await declareProjectEntry(ws, DIR);
+			return ((await entryOf(ws)) as { entry: { join?: string } }).entry.join;
+		};
+		expect(await joinWith("z.object({ displayName: z.string().min(1, { message: 'a name' }) })")).toBe('todo/join');
+		expect(await joinWith('z.object({ displayName: z.string(), teamName: z.string() })')).toBeUndefined();
+		expect(await joinWith('z.object({ teamName: z.string(), displayName: z.string().optional() })')).toBeUndefined();
+	});
 });
