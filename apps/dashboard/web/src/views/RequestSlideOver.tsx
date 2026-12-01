@@ -4,7 +4,7 @@ import { api, isApiError, type EffectsTree, type EmittedLifecycle, type HistoryE
 import { LogList } from '../components/LogList';
 import { callLogsWindow } from '../lib/history';
 import { shortId } from '../lib/format';
-import { REQUEST_WINDOW_MS, openRequestInUrl } from '../lib/request-url';
+import { REQUEST_WINDOW_MS, openRequestInUrl, openTraceInUrl } from '../lib/request-url';
 import { navigate, obsPath } from '../lib/router';
 import { DEV_MOCK } from '../lib/mock';
 import { mockRequestDetail } from '../lib/mock-request-detail';
@@ -223,6 +223,12 @@ export function RequestSlideOver({
           {r?.operation && (
             <Button variant="ghost" size="sm" onClick={() => navigate(obsPath({ app: scopeId, view: 'requests', op: r.operation! }))}>
               Similar requests
+            </Button>
+          )}
+          {/* #3628: every hop the request's trace has, across apps and through the broker. */}
+          {r?.traceId && (
+            <Button variant="ghost" size="sm" onClick={() => openTraceInUrl(r.traceId!, r.timestamp ?? atMs)}>
+              Follow its trace
             </Button>
           )}
           <IconButton label="Close" size="sm" onClick={onClose}>

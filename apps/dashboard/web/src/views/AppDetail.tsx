@@ -30,7 +30,8 @@ import { AppHeader } from './AppHeader';
 import { OwnerPanels } from './Verticals';
 import { EntityTimeline } from './EventHistory';
 import { RequestSlideOver } from './RequestSlideOver';
-import { closeRecordInUrl, closeRequestInUrl, useRecordInUrl, useRequestInUrl } from '../lib/request-url';
+import { TraceSlideOver } from './TraceSlideOver';
+import { closeRecordInUrl, closeRequestInUrl, closeTraceInUrl, useRecordInUrl, useRequestInUrl, useTraceInUrl } from '../lib/request-url';
 import { RecordPanel } from './RecordPanel';
 import { useTenantMetrics } from '../lib/use-tenant-metrics';
 import { useAppSchedules, type SchedulesState } from '../lib/use-app-schedules';
@@ -195,6 +196,8 @@ export function AppDetail({
   const openRequest = useRequestInUrl();
   // #1921: a record opened by its address — the ⌘K overlay's pasted id, or a shared link.
   const openRecord = useRecordInUrl();
+  // #3628: a trace followed from that request stacks over it.
+  const openTrace = useTraceInUrl();
 
   return (
     <Page style={{ gap: 16 }}>
@@ -218,6 +221,9 @@ export function AppDetail({
           onClose={closeRequestInUrl}
           teamApps={teamApps}
         />
+      )}
+      {openTrace && (
+        <TraceSlideOver key={openTrace.traceId} teamId={teamId} traceId={openTrace.traceId} atMs={openTrace.atMs} onClose={closeTraceInUrl} teamApps={teamApps} />
       )}
       <AppHeader
         teamId={teamId}

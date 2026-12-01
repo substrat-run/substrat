@@ -68,7 +68,15 @@ export interface RequestRecord extends AuthRecording {
   parentInvocationId?: string | null;
   /** #2192: the scope that parent's line is in — the calling app. Only ever read as one ULID. */
   parentScopeId?: string | null;
+  /**
+   * #3368/#3628: the W3C trace id the request ran under — what "Follow its trace" opens. Absent on a
+   * line from an app built before trace ids; only ever read as 32 lowercase hex.
+   */
+  traceId?: string | null;
 }
+
+/** #3628: a line's trace id, only as 32 lowercase hex — anything else is none. */
+export const traceIdOf = (v: unknown): string | null => (typeof v === 'string' && /^[0-9a-f]{32}$/.test(v) && !/^0+$/.test(v) ? v : null);
 
 /** #2192: a line's parent (or its scope), only as a ULID — anything else is none. */
 const parentOf = (v: unknown): string | null => (typeof v === 'string' && ulidTime(v) !== null ? v : null);
@@ -154,6 +162,7 @@ export function recordFromLogs(logs: LogLine[]): RequestRecord | null {
       outboundCallsDropped: num(source['outboundCallsDropped']) ?? 0,
       parentInvocationId: parentOf(source['parentInvocationId']),
       parentScopeId: parentOf(source['parentScopeId']),
+      traceId: traceIdOf(source['traceId']),
     };
   }
   return null;

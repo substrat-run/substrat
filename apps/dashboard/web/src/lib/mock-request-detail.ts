@@ -2,6 +2,7 @@ import type { CausedTransition, FollowUp } from './request-detail';
 import type { HistoryEntry, ObservabilityLogEvent, RequestRecord } from './api';
 import { mockRequestById } from './mock-requests';
 import { mockCallLogs, mockInvocationEvents } from './mock-timeline';
+import { mockTraceIdFor } from './mock-trace';
 
 /**
  * The request slide-over's preview (#1752 §7a) — one request of the Requests fixture, told
@@ -17,7 +18,9 @@ export interface MockRequestDetail {
 }
 
 export function mockRequestDetail(invocationId: string): MockRequestDetail {
-  const record = mockRequestById(invocationId);
+  const found = mockRequestById(invocationId);
+  // #3628: every stamped mock request ran under a trace, so "Follow its trace" has one to open.
+  const record = found && found.timestamp !== null ? { ...found, traceId: mockTraceIdFor(invocationId) } : found;
   // A call from the record-history fixtures (a transition card opens those): its events and
   // lines are there, and it predates per-request records, so it has no stamped line.
   if (!record || record.timestamp === null) {

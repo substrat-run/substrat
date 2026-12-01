@@ -239,5 +239,7 @@ export function mockRequests(where: Where, window: { from: number; to: number },
 
 /** One request of the fixture, by its call id — what the slide-over's preview opens (#1752 §7a). */
 export function mockRequestById(invocationId: string): RequestRecord | null {
-  return fixture().find((r) => r.invocationId === invocationId) ?? null;
+  // A consumer shares its request's id (#1901); the request's own row is the record, as `recordFromLogs` reads it.
+  const rows = fixture().filter((r) => r.invocationId === invocationId);
+  return rows.find((r) => (r.kind ?? 'request') === 'request') ?? rows[0] ?? null;
 }

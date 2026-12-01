@@ -1041,6 +1041,13 @@ export interface DashboardClient {
   getPromotionReview(input: { slug: string; versionId: string }): Promise<PromotionReviewRow>;
 
   /**
+   * One trace through every hop it has in this team's apps: the request, each app's operation, the calls between apps, the calls each made, the events they emitted and the broker's deliveries, in order, with no payload. `at` is the request's time, which the trace is read around. Each source says whether it was read, and a hop not received yet is listed as awaited
+   *
+   * `GET /traces/{traceId}` — `dashboard/get-trace`
+   */
+  getTrace(input: { traceId: string; at: string }): Promise<{ traceId: string; since: string; until: string; hops: ({ kind: string; at: string; app: string | null; scopeId: string | null; name: string | null; result: string; outcome: string | null; status: number | null; durationMs: number | null; invocationId: string | null; parentInvocationId: string | null })[]; awaiting: ({ kind: string; app: string | null; scopeId: string | null; invocationId: string | null; expected: number | null; received: number; reason: string })[]; sources: { logs: { state: string; detail: string | null }; lake: { state: string; detail: string | null }; broker: { state: string; detail: string | null } }; incomplete: boolean }>;
+
+  /**
    * One PR of a linked repo and its preview: what the Build preview page shows
    *
    * `GET /github/preview-request` — `dashboard/github-preview-request`
@@ -1884,6 +1891,8 @@ export function createClient(options: ClientOptions = {}): DashboardClient {
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/processes/note`, "GET", undefined, omit(input, ["scopeId"])),
     getPromotionReview: (input: Args) =>
       send(`/deployments/${encodeURIComponent(String(input.slug))}/promote-review`, "GET", undefined, omit(input, ["slug"])),
+    getTrace: (input: Args) =>
+      send(`/traces/${encodeURIComponent(String(input.traceId))}`, "GET", undefined, omit(input, ["traceId"])),
     githubPreviewRequest: (input: Args) =>
       send("/github/preview-request", "GET", undefined, input),
     githubRepoLink: (input: Args) =>

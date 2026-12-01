@@ -2,6 +2,7 @@ import type {
   AdminLogEntry,
   LakeEventsInput,
   LakeEventsPage,
+  TraceView,
   ConnectLink,
   ConnectLinkConsume,
   Connection,
@@ -2484,6 +2485,17 @@ export class TenantNarrowedControlPlane {
       if (e instanceof ControlPlaneError && e.status === 501) return null;
       throw e;
     }
+  }
+
+  /**
+   * #3628: one trace through every hop it has in this tenant, read around `at` (the request's
+   * time). `lake` asks for the events its calls emitted too, which the caller decides from the
+   * reader's own permission. The plane says which source it did not read, so there is no 501 here.
+   */
+  trace(input: { traceId: string; at: string; lake: boolean }): Promise<TraceView> {
+    const q = new URLSearchParams({ tenantId: this.tenantId, traceId: input.traceId, at: input.at });
+    if (input.lake) q.set('events', 'lake');
+    return this.call<TraceView>(`/observability/trace?${q.toString()}`);
   }
 
   /** A verdict on one of this tenant's findings: acknowledge, resolve, or reopen (#1748). */

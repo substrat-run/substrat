@@ -776,6 +776,35 @@ rollup (#3316) also reads each closed day the telemetry still holds whole (7 day
 
 If volume ever needs reducing, trim what our own code writes; never head-sample logs.
 
+**4.11 Following one trace (#3628).** Since #3368 every line the platform writes for a request
+carries the W3C trace id it ran under: the router's request line, each app's invocation line
+(a peer call's callee writes the caller's trace), and each broker point. The join the finding
+above ruled out — through Cloudflare's own trace — is not what this reads: each side stamps the
+id itself, so the join is an equality on a field both lines hold. `GET /observability/trace`
+(`trace-view.ts` in `@substrat-run/control-plane-api`) answers one trace's hops in one tenant, in
+order, with each hop's app, scope, outcome and duration and no payload, from three sources:
+
+- **Workers Logs**: the apps' invocation lines with the tenant and the trace ANDed on, from the
+  tenant's own scripts only (§4.5's trust boundary, #1877), and the router's request lines from the
+  router's scripts only. A line names its outbound and store calls; those are hops too.
+- **The lake** (`kernel.events`): the events of the invocations those lines name, through the
+  gateway (`queryLakeTraceEvents`: the tenant the first conjunct, a row of another tenant fails the
+  read whole), envelope only. Read only when asked (`events=lake`), which the dashboard asks for a
+  member holding `dashboard:read-event-lake`, never for a builder's credential; recorded in the
+  access log (K-24) before it answers.
+- **The broker's points** (#3474): from the Analytics Engine dataset named by
+  `BROKER_ANALYTICS_DATASET`, index and trace ANDed on. Unnamed today, as no upload binds the
+  dataset yet.
+
+The window is the request's time, from five minutes before to an hour after (a broker's retries).
+A tenant's credential reads its own tenant (`?tenantId=`, pinned); staff name any. **A gap is said,
+not drawn**: each source answers `read`, `not-configured`, `not-permitted` or `failed`, and a hop
+owed but not arrived is listed with its counts — the router reached an app whose line has not
+arrived, a call emitted more events than the lake holds yet, the broker took more messages than it
+has finished with. The dashboard opens it from a request in Logs ("Follow its trace"), as a panel
+stacked over the request, so it adds no tab. The hops themselves are not shipped to the lake, so a
+trace is followed for as long as Workers Logs keep its lines.
+
 ## 5. What each audience gets, in build order
 
 | # | View | Source | Cost |

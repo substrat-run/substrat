@@ -466,7 +466,9 @@ import { wireKeyDropSince, wireReadinessReport, WIRE_READINESS_LIMIT_DEFAULT, WI
 import { STORAGE_PAGE_DEFAULT, STORAGE_PAGE_MAX, readStoragePage } from './storage-meter.js';
 import { foldStaffPlatformCosts, foldTenantPlatformUsage, PLATFORM_USAGE_DAYS_MAX, type PlatformUsageInputs } from './platform-usage.js';
 import { usageDays, utcDaysBetween, type UsageDayModels, type UsageDayRequests, type UsageDayStorage } from './metered-usage-days.js';
-import { queryLakeEvents, teamWindowRefusal, type LakeQueryEngine } from './lake-gateway.js';
+import { LakeTenantMismatchError, queryLakeEvents, queryLakeTraceEvents, teamWindowRefusal, type LakeQueryEngine } from './lake-gateway.js';
+import { assembleTrace, invocationIdsOf, traceWindow, type BrokerTracePoint } from './trace-view.js';
+import { traceIdSchema, type LakeEvent, type TraceSource } from '@substrat-run/contracts';
 import { LakeQueryError } from './r2-sql-engine.js';
 import {
   isCustomHostname,
@@ -2034,6 +2036,8 @@ const TENANT_ROUTES: readonly { method: string; re: RegExp; pin: TenantPin }[] =
   { method: 'GET', re: /\/tenants\/[^/]+\/cross-vertical\/edges$/, pin: 'path' },
   // #1334: the team's own lake events. The handler adds the window rule for this credential.
   { method: 'GET', re: /\/tenants\/[^/]+\/lake\/events$/, pin: 'path' },
+  // #3628: one trace in the tenant's own apps — the tenant forced through `?tenantId=`.
+  { method: 'GET', re: /\/observability\/trace$/, pin: 'query' },
   // Findings (#1748): the tenant's inbox, its verdicts and its suppress rules. The dashboard
   // checks WHO inside the tenant may read or act (its findings permissions) before calling.
   { method: 'PUT', re: /\/tenants\/[^/]+\/findings\/[^/]+\/status$/, pin: 'path' },
@@ -2747,6 +2751,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     { method: 'GET', re: /\/observability\/tenant-metrics$/ },
     { method: 'GET', re: /\/observability\/tenant-metrics-series$/ },
     { method: 'GET', re: /\/observability\/tenant-logs$/ },
+    // #3628: one trace in MY tenant's apps. Tenant-keyed like the lines it reads; the lake's events
+    // stay out of a builder's answer, as `/lake/events` stays out of this list.
+    { method: 'GET', re: /\/observability\/trace$/ },
     { method: 'GET', re: /\/observability\/tenant-field-coverage$/ },
     // #1746: the same lines, counted and listed. Tenant-keyed, so no fleet-wide fallback.
     { method: 'GET', re: /\/observability\/tenant-request-volume$/ },
@@ -13126,6 +13133,103 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // says so beside it, as `/observability/logs` does (#2521).
     if (incomplete) c.header(LOGS_INCOMPLETE_HEADER, '1');
     return c.json(events);
+  });
+
+  // #3628: one trace, through every hop it has in one tenant (`trace-view.ts`). The tenant is
+  // the credential's own, or the one staff names; the trace id narrows within it and never
+  // widens it. `at` is the request's time, which the window is read around (`traceWindow`).
+  // Each source the read has is said in `sources`, so a store this plane lacks reads as such,
+  // never as a trace with nothing in it: the log lines need the tenant-grain reader, the events
+  // the lake's query engine AND `events=lake` (the dashboard asks for them only for a caller who
+  // may read the team's lake events), the deliveries the broker's dataset.
+  //
+  // K-24: a lake read is recorded before anything is returned, as `/lake/events` records its
+  // own; a read that never reached the lake records nothing.
+  app.get('/observability/trace', async (c) => {
+    const tenantId = confinedTenant(c.get('principal')) ?? c.req.query('tenantId');
+    if (!tenantId) throw new ControlPlaneError(400, 'tenantId is required');
+    const parsed = z
+      .object({
+        tenantId: tenantIdSchema,
+        traceId: traceIdSchema,
+        at: z.string().datetime({ offset: true }),
+        events: z.literal('lake').optional(),
+      })
+      .safeParse({ tenantId, traceId: c.req.query('traceId'), at: c.req.query('at'), events: c.req.query('events') || undefined });
+    if (!parsed.success) {
+      return refuse(c, 'validation_failed', 'invalid trace query', { errors: validationIssuesFrom(parsed.error) });
+    }
+    const input = parsed.data;
+    const now = Date.now();
+    const atMs = Date.parse(input.at);
+    if (atMs > now + 5 * 60_000) return refuse(c, 'validation_failed', 'at may not be more than 5 minutes in the future');
+    const window = traceWindow(atMs, now);
+    const failed = (e: unknown): TraceSource => ({ state: 'failed', detail: e instanceof Error ? e.message.slice(0, 200) : 'the read failed' });
+
+    let lines: unknown[] | null = null;
+    let linesIncomplete = false;
+    let logs: TraceSource = { state: 'not-configured', detail: 'tenant-grain logs are not configured on this control plane' };
+    if (options.observability?.traceLines) {
+      try {
+        const services = await appServices(c.var.admin, c.get('actor'), input.tenantId);
+        const read = await options.observability.traceLines({ tenantId: input.tenantId, traceId: input.traceId, services, ...window });
+        lines = read.events;
+        linesIncomplete = read.incomplete;
+        logs = { state: 'read', detail: null };
+      } catch (e) {
+        logs = failed(e);
+      }
+    }
+
+    let lakeEvents: LakeEvent[] | null = null;
+    let lake: TraceSource = !options.lakeQuery
+      ? { state: 'not-configured', detail: 'the lake is not queryable on this control plane' }
+      : input.events !== 'lake' || c.get('principal').kind === 'builder'
+        ? { state: 'not-permitted', detail: 'the lake\'s events were not asked for, or this credential may not read them' }
+        : lines === null
+          ? { state: 'failed', detail: 'the lake is read by the invocations the log lines name, and those were not read' }
+          : { state: 'read', detail: null };
+    if (lake.state === 'read' && lines !== null) {
+      const ids = invocationIdsOf(lines);
+      try {
+        const read = await queryLakeTraceEvents(options.lakeQuery!, input.tenantId, ids, window);
+        lakeEvents = read.events;
+        if (read.more) linesIncomplete = true;
+        if (ids.length > 0) {
+          await c.var.admin.recordDelegatedRead(c.get('actor'), {
+            method: 'lakeEvents',
+            tenantId: input.tenantId,
+            scopeId: null,
+            params: { source: 'trace', traceId: input.traceId, since: window.since, until: window.until },
+            resultCount: read.events.length,
+          });
+        }
+      } catch (e) {
+        if (e instanceof LakeTenantMismatchError) throw e;
+        lake = failed(e);
+      }
+    }
+
+    let brokerPoints: BrokerTracePoint[] | null = null;
+    let broker: TraceSource = { state: 'not-configured', detail: 'the delivery broker\'s points are not read by this control plane' };
+    if (options.observability?.brokerTrace) {
+      try {
+        brokerPoints = await options.observability.brokerTrace({ tenantId: input.tenantId, traceId: input.traceId, ...window });
+        broker = { state: 'read', detail: null };
+      } catch (e) {
+        broker = failed(e);
+      }
+    }
+
+    return c.json(assembleTrace({
+      traceId: input.traceId,
+      ...window,
+      lines,
+      linesIncomplete,
+      lakeEvents,
+      brokerPoints,
+      sources: { logs, lake, broker },
+    }));
   });
 
   // #1331: one app's sampled field reports, joined to the router's own request lines.
