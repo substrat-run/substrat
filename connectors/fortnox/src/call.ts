@@ -1,23 +1,33 @@
 import { connectorScriptCallRequest, type ConnectorCallResponse, type ConnectorScriptCallRequest } from '@substrat-run/contracts';
 import { ConnectorRefusal, isConnectorRefusal, type FetchLike } from '@substrat-run/kernel';
+import type { FortnoxConnectionDoor, FortnoxConnectionState, FortnoxOpened } from './connection.js';
 import { fortnoxConsentWrite } from './consent.js';
-import { probeFortnoxConnection, probeFortnoxSecret, type FortnoxPassOptions } from './index.js';
+import { fortnoxScopePollOf, probeFortnoxConnection, probeFortnoxSecret, sweepFortnoxLedger, type FortnoxPassOptions } from './index.js';
 
 /**
  * Fortnox over the one call contract (D-73: `connectorScriptCallRequest` → `connectorCallResponse`,
- * #3377), for the roles the control plane calls it through: `probe-candidate` and `probe`. A probe
- * is handed the credential and a `fetch`; for a stored connection the platform opens the company the
- * row is keyed on (#2316) and the scope that owns it (#3410), and records each call made through
- * that `fetch` as a use of the connection.
+ * #3377), for the roles the control plane calls it through: `probe-candidate`, `probe` and `sweep`.
+ * A probe is handed the credential and a `fetch`; for a stored connection the platform opens the
+ * company the row is keyed on (#2316) and the scope that owns it (#3410), and records each call made
+ * through that `fetch` as a use of the connection.
  *
  * A stored connection's probe answers one write of the connection's state when Fortnox named the
  * consent's scopes: what the consent covers, which a console reads back as "needs re-consent"
  * (#2422). The platform writes it once the probe answered.
  *
- * Fortnox has no dispatch: nothing in a scope asks it for anything. Its bindings, its sweep and a
- * poll of one scope are no role of the contract — a sweep lands page by page, reads what each
- * landing asks for, writes back through the vertical's operations and uploads invoice files, none
- * of which a hop carries — so each is handed one connection's door in process instead.
+ * A `sweep` is a poll of one scope on request (#2672): the binding the call carries, opened by the
+ * platform where that binding says the connection lives, polled under the deployment's
+ * configuration the call carries (`config`: the provider hosts and the consent it is held to, read
+ * by {@link fortnoxCallOptionsOf}). It lands page by page, reads what each landing asks for, writes
+ * back through the vertical's operations and uploads invoice files, none of which a hop carries, so
+ * it is served in process only: the caller hands in the connection's state (live: the poll's lease
+ * and cursors) and doors into its scopes and their attachments, and without them a sweep is
+ * refused. Its `result` is a `connectorSweepResult` (`landed`, `more`) with the poll's own answer
+ * beside it (`poll`).
+ *
+ * Fortnox has no dispatch: nothing in a scope asks it for anything. Its bindings and its sweep of
+ * every binding are no role of the contract (the sweep shares one budget and rate window across a
+ * connection's bindings), and each is handed one connection's door in process instead.
  *
  * The server is this package's own rather than the kernel's, because a connector compiles against
  * the oldest kernel its peer range admits (`lint:peer-floor`), and that kernel has none.
@@ -31,14 +41,35 @@ export const FORTNOX_SWEEP_TIMEOUT_MS = 30_000;
 export interface FortnoxCallDeps {
   /** The fetch Fortnox is called through; for a stored connection, the platform records each call made through it. */
   fetch: FetchLike;
-  /** The configuration for a call that carries none: host overrides and the consent the deployment asks for. */
+  /**
+   * The configuration for a call that carries none: host overrides and the consent the deployment
+   * asks for. A call's own `config` wins over it.
+   */
   options?: Omit<FortnoxPassOptions, 'sleep' | 'rateWindow'>;
+  /** In process only: the connection's state, read and written as a `sweep` runs. */
+  state?: FortnoxConnectionState;
+  /** In process only: a `sweep`'s door into a scope of the connection, as the connection. */
+  scope?: FortnoxOpened['scope'];
+  /** In process only: a `sweep`'s door into that scope's attachments, as the connection. */
+  attachments?: FortnoxOpened['attachments'];
   /** Throw what the connector threw instead of answering `ok: false`. */
   rethrow?: boolean;
 }
 
 const ERROR_MAX = 600;
 const message = (e: unknown): string => (e instanceof Error ? e.message : String(e)).slice(0, ERROR_MAX) || 'the connector call failed';
+
+/**
+ * The configuration a call carries, from the options a deployment holds: the host overrides, and
+ * the consent set joined by spaces. What {@link fortnoxCallOptionsOf} reads back.
+ */
+export function fortnoxCallConfig(options: { apiBase?: string; oauthBase?: string; consentScopes?: readonly string[] }): Record<string, string> {
+  return {
+    ...(options.apiBase ? { apiBase: options.apiBase } : {}),
+    ...(options.oauthBase ? { oauthBase: options.oauthBase } : {}),
+    ...(options.consentScopes && options.consentScopes.length > 0 ? { consentScopes: options.consentScopes.join(' ') } : {}),
+  };
+}
 
 /**
  * A call's `config`, read: `apiBase` and `oauthBase` override the provider hosts, and `consentScopes`
@@ -70,8 +101,8 @@ export async function runFortnoxCall(body: unknown, deps: FortnoxCallDeps): Prom
   }
   const req = parsed.data;
   if (req.provider !== 'fortnox') throw new Error(`this connector serves fortnox, not ${req.provider}`);
-  const served = ['probe-candidate', 'probe'];
-  if (!served.includes(req.role)) throw new Error(`${req.role} is not served by this connector; it serves ${served.join(', ')}`);
+  const served = ['probe-candidate', 'probe', ...(deps.state && deps.scope && deps.attachments ? ['sweep'] : [])];
+  if (!served.includes(req.role)) throw new Error(`${req.role} is not served by this connector here; it serves ${served.join(', ')}`);
   const options = 'config' in req && req.config !== undefined ? { ...deps.options, ...fortnoxCallOptionsOf(req.config) } : (deps.options ?? {});
 
   try {
@@ -94,5 +125,34 @@ async function runRole(req: ConnectorScriptCallRequest, options: NonNullable<For
     // A probe a person asked for is a fresh check, so it always rewrites what the console reads.
     return { ok: true, result, state: result.consent ? [fortnoxConsentWrite(result.consent)] : [], uses: [] };
   }
+  if (req.role === 'sweep') {
+    const swept = await sweepFortnoxLedger(sweepDoor(req, deps), { ...options, scopeId: req.binding.scopeId });
+    const poll = fortnoxScopePollOf(swept);
+    const landed = swept.synced.length + swept.invoices.reduce((n, i) => n + i.landed, 0);
+    // The poll wrote its lease and cursors through the state it was handed, as it ran: none in the answer.
+    return { ok: true, result: { landed, more: poll.pending, poll }, state: [], uses: [] };
+  }
   throw new ConnectorRefusal(`${req.role} is not served by the Fortnox connector`);
+}
+
+/**
+ * The door a `sweep` polls through: the connection the call carries, opened by the platform where
+ * the call's binding says it lives, with the doors handed in beside it. The pass opens it once more
+ * per binding it reads, from that binding's own record; a record naming another tenant, app or
+ * company than the call's connection is refused rather than read through it.
+ */
+function sweepDoor(req: Extract<ConnectorScriptCallRequest, { role: 'sweep' }>, deps: FortnoxCallDeps): FortnoxConnectionDoor {
+  const { secret, ...connection } = req.connection;
+  const opened: FortnoxOpened = { connection, secret, fetch: deps.fetch, state: deps.state!, scope: deps.scope!, attachments: deps.attachments! };
+  return {
+    connectionId: connection.id,
+    state: deps.state!,
+    open: async (at) => {
+      const account = at.externalAccountRef ?? null;
+      if (at.tenantId !== connection.tenantId || at.vertical !== connection.vertical || (account !== null && account !== connection.externalAccountRef)) {
+        throw new Error(`the binding of scope ${req.binding.scopeId} no longer names the connection this poll was opened for; poll again`);
+      }
+      return opened;
+    },
+  };
 }

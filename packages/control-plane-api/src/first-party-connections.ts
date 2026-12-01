@@ -1,4 +1,15 @@
-import { connectionId as connectionIdSchema, scopeId as scopeIdSchema, tenantId as tenantIdSchema, type ConnectionId, type DomainEvent, type PlatformActorId } from '@substrat-run/contracts';
+import {
+  connectionId as connectionIdSchema,
+  connectorScriptCallRequest,
+  scopeId as scopeIdSchema,
+  tenantId as tenantIdSchema,
+  verticalConnectorBinding,
+  type ConnectionId,
+  type ConnectorCallResponse,
+  type ConnectorScriptCallRequest,
+  type DomainEvent,
+  type PlatformActorId,
+} from '@substrat-run/contracts';
 import {
   ConnectorRefusal,
   INERT_SCOPE_REASON,
@@ -378,4 +389,84 @@ export async function sweepFirstPartyConnection<B extends FirstPartySweepBinding
   const answer = await connector.answer({ ...conn, bindings });
   const { landed, failed } = await landConnectionSweep(conn, bindings, answer.scopes);
   return { bindings, answer, landed, failed };
+}
+
+/** What a first-party connector's scoped `sweep`, served in this process, is handed beside the call: the doors no hop carries. */
+export interface FirstPartyScopeSweepIo {
+  /** The opened connection's egress: bounded, guarded, and each call recorded as a use of the connection. */
+  fetch: FetchLike;
+  /** The connection's state, live: what the sweep reads and writes as it runs (a lease, a cursor). */
+  state: FirstPartyConnectionState;
+  /** A scope of the connection's tenant and vertical, as the connection. */
+  scope(scopeId: string): Promise<ScopeStub>;
+  /** That scope's attachment surface, as the connection. */
+  attachments(scopeId: string): Promise<ScopeAttachments>;
+  /** In process the drain and the relay read a failure off the thrown error, so the connector throws it. */
+  rethrow: true;
+}
+
+/** Where one scope's binding says its connection lives, and what the call carries of it, as the connector reads its own record. */
+export interface FirstPartyScopeBinding {
+  binding: { operation: string; permission: string; boundAt: string };
+  at: { tenantId: string; vertical: string; externalAccountRef?: string | null; ownerScopeId?: string | null };
+}
+
+/**
+ * What {@link sweepFirstPartyScope} did: no binding for the scope, a binding whose connection could not
+ * be opened there (no call was made), or the connector's answer to the call.
+ */
+export type FirstPartyScopeSweep =
+  | { outcome: 'not-bound' }
+  | { outcome: 'unopened'; error: string }
+  | { outcome: 'answered'; response: ConnectorCallResponse };
+
+/**
+ * One scope's sweep of a first-party connection, as one call of the contract's `sweep` role (#3377): read
+ * the scope's binding (the connector's own record, through `binding`), open the connection where that
+ * binding says it lives (the door refuses any connection but this one), and call the connector once with
+ * the connection, the binding and the deployment's configuration (`config`), which the call carries
+ * rather than the connector being handed it beside the call. In process only: the call is also handed
+ * the doors no hop carries (the connection's live state, its scopes and their attachments).
+ *
+ * A call that answers `ok` has its state writes applied; its uses are not recorded again, since every
+ * provider call it made went through the recorded `fetch`. A binding the connector refuses to read
+ * (`binding` throws) is reported as `unopened`, as an open that failed is.
+ */
+export async function sweepFirstPartyScope(
+  host: ScopeHost,
+  id: string,
+  provider: string,
+  scopeId: string,
+  io: FirstPartyConnectionIo,
+  connector: {
+    binding(state: FirstPartyConnectionState): Promise<FirstPartyScopeBinding | null>;
+    /** The deployment's configuration, carried in the call. */
+    config: Record<string, string>;
+    serve(request: ConnectorScriptCallRequest, io: FirstPartyScopeSweepIo): Promise<ConnectorCallResponse>;
+  },
+): Promise<FirstPartyScopeSweep> {
+  const door = firstPartyConnectionDoor(host, id, provider, io);
+  let request: ConnectorScriptCallRequest;
+  let conn: FirstPartyConnection;
+  try {
+    const found = await connector.binding(door.state);
+    if (found === null) return { outcome: 'not-bound' };
+    const { operation, permission, boundAt } = found.binding;
+    const binding = verticalConnectorBinding.parse({ scopeId, operation, permission, options: {}, declared: {}, boundAt });
+    conn = await door.open(found.at);
+    // Parsed here, so a configuration past the contract's bounds is the platform's failure, before the connector runs.
+    request = connectorScriptCallRequest.parse({
+      role: 'sweep',
+      provider,
+      connection: { ...conn.connection, secret: conn.secret },
+      binding,
+      state: [],
+      ...(Object.keys(connector.config).length > 0 ? { config: connector.config } : {}),
+    });
+  } catch (e) {
+    return { outcome: 'unopened', error: e instanceof Error ? e.message : String(e) };
+  }
+  const response = await connector.serve(request, { fetch: conn.fetch, state: conn.state, scope: conn.scope, attachments: conn.attachments, rethrow: true });
+  if (response.ok) for (const { key, value } of response.state) await conn.state.put(key, value);
+  return { outcome: 'answered', response };
 }

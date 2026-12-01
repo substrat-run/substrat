@@ -233,13 +233,14 @@ export type ConnectorCallConnection = z.infer<typeof connectorCallConnection>;
 
 /**
  * The call, one shape per role, for a provider rule. Two instances exist and they differ only in
- * the rule and in what the probes and the dispatch may carry beside the credential: a vertical's
- * call (dotted provider, nothing else) and a first-party connector script's (plain slug, and the
- * deployment's configuration). One factory, so a role added to one is added to both.
+ * the rule and in what the probes, the sweep and the dispatch may carry beside the credential: a
+ * vertical's call (dotted provider, nothing else) and a first-party connector script's (plain slug,
+ * and the deployment's configuration). One factory, so a role added to one is added to both.
  */
-function connectorCallRequestOf<P extends z.ZodType<string, string>, C extends z.ZodRawShape, D extends z.ZodRawShape>(
+function connectorCallRequestOf<P extends z.ZodType<string, string>, C extends z.ZodRawShape, S extends z.ZodRawShape, D extends z.ZodRawShape>(
   provider: P,
   probeExtra: C,
+  sweepExtra: S,
   dispatchExtra: D,
 ) {
   const connection = connectorCallConnectionOf(provider);
@@ -263,6 +264,7 @@ function connectorCallRequestOf<P extends z.ZodType<string, string>, C extends z
           connection,
           binding: verticalConnectorBinding,
           state: connectorCallState,
+          ...sweepExtra,
         })
         .strict(),
       // #3376: the whole connection in one call. Connection-level, like a probe: the connector reads
@@ -304,7 +306,7 @@ function connectorCallRequestOf<P extends z.ZodType<string, string>, C extends z
 }
 
 /** The platform's call into a vertical's worker (§6.3), one per role. */
-export const connectorCallRequest = connectorCallRequestOf(verticalConnectorProvider, {}, {});
+export const connectorCallRequest = connectorCallRequestOf(verticalConnectorProvider, {}, {}, {});
 export type ConnectorCallRequest = z.infer<typeof connectorCallRequest>;
 
 /** Keys a connector script's per-call configuration may carry. */
@@ -327,13 +329,16 @@ export const connectorScriptConfig = z
  * run inside the control plane (docs/rfc/connector-scripts.md). The response is
  * `connectorCallResponse`, unchanged.
  *
- * `config` rides on the probes and, since #3377, on `dispatch`: the one scoped role a first-party
- * connector needs the deployment's configuration for (which provider environment a lookup reaches),
- * so a dispatch is answered from the call alone rather than from configuration handed beside it.
- * Optional on both, so a call that carries none parses as before.
+ * `config` rides on the probes and, since #3377, on the two scoped roles a first-party connector
+ * needs the deployment's configuration for, so each is answered from the call alone rather than from
+ * configuration handed beside it: `dispatch` (which provider environment a lookup reaches) and `sweep`
+ * (which provider hosts one scope's poll reads, and the consent it is held to). Optional on each, so
+ * a call that carries none parses as before. A vertical's call carries none: it has no deployment
+ * configuration of its own.
  */
 export const connectorScriptCallRequest = connectorCallRequestOf(
   firstPartyConnectorProvider,
+  { config: connectorScriptConfig.optional() },
   { config: connectorScriptConfig.optional() },
   { config: connectorScriptConfig.optional() },
 );

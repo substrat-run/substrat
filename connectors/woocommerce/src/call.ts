@@ -44,8 +44,8 @@ export interface WooCommerceCallDeps {
   /** The fetch the store is called through; the platform records each call made through it. */
   fetch: FetchLike;
   /**
-   * The configuration for a call that carries none: a sweep carries no `config`, and the control
-   * plane sends none on this connector's dispatch.
+   * The configuration for a call that carries none: the control plane sends no `config` on this
+   * connector's sweep or dispatch.
    */
   options?: WooCommerceCallOptions;
   /** The scope a scoped call lands in. Absent, a scoped role is refused. */

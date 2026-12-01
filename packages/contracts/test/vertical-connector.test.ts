@@ -236,7 +236,7 @@ describe('first-party connector scripts (docs/rfc/connector-scripts.md)', () => 
     expect(connectorScriptCallRequest.safeParse({ ...candidate, config: tooMany }).success).toBe(false);
   });
 
-  it('carries a per-call config on a dispatch too (#3377), and on no other scoped role', () => {
+  it('carries a per-call config on a dispatch too (#3377), and never on a bind', () => {
     const connection = { id: '01HZ0000000000000000000009', tenantId: '01HZ0000000000000000000000', vertical: 'todo', provider: 'bolagsverket', externalAccountRef: null, expiresAt: null, secret: {} };
     const event = {
       id: '01HZ000000000000000000000E',
@@ -262,6 +262,20 @@ describe('first-party connector scripts (docs/rfc/connector-scripts.md)', () => 
     const vertical = { ...bare, provider: 'acme.docbox', connection: { ...connection, provider: 'acme.docbox' } };
     expect(connectorCallRequest.safeParse(vertical).success).toBe(true);
     expect(connectorCallRequest.safeParse({ ...vertical, config: { environment: 'test' } }).success).toBe(false);
+  });
+
+  it('carries a per-call config on a first-party sweep (#3377), bounded as a dispatch is, and never on a vertical’s', () => {
+    const connection = { id: '01HZ0000000000000000000009', tenantId: '01HZ0000000000000000000000', vertical: 'books', provider: 'fortnox', externalAccountRef: '123456', expiresAt: null, secret: {} };
+    const binding = { scopeId: '01HZ0000000000000000000001', operation: 'ledger/record-period', permission: 'ledger:record', options: {}, declared: {}, boundAt: '2026-12-01T09:00:00.000Z' };
+    const sweep = { role: 'sweep', provider: 'fortnox', connection, binding, state: [], config: { apiBase: 'https://api.stub.example' } };
+    expect(connectorScriptCallRequest.parse(sweep)).toMatchObject({ role: 'sweep', config: { apiBase: 'https://api.stub.example' } });
+    const { config: _, ...bare } = sweep;
+    expect(connectorScriptCallRequest.safeParse(bare).success).toBe(true);
+    const tooMany = Object.fromEntries(Array.from({ length: 17 }, (_, i) => [`k${i}`, 'v']));
+    expect(connectorScriptCallRequest.safeParse({ ...sweep, config: tooMany }).success).toBe(false);
+    const vertical = { ...bare, provider: 'acme.docbox', connection: { ...connection, provider: 'acme.docbox' } };
+    expect(connectorCallRequest.safeParse(vertical).success).toBe(true);
+    expect(connectorCallRequest.safeParse({ ...vertical, config: {} }).success).toBe(false);
   });
 
   it('targets only a reserved script name, with at least one egress host', () => {

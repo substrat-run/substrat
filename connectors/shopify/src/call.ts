@@ -29,7 +29,7 @@ export type ShopifyScopeDoor = (connectionId: string, scopeId: string) => Promis
 export interface ShopifyCallDeps {
   /** The fetch the shop is called through; the platform records each call made through it. */
   fetch: FetchLike;
-  /** The configuration for a call that carries none (a sweep carries no `config`). */
+  /** The configuration for a call that carries none (the control plane sends no `config` on this connector's sweep). */
   options?: ShopifyCallOptions;
   /** The scope a sweep lands in. Absent, a sweep is refused. */
   scope?: ShopifyScopeDoor;

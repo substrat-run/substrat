@@ -4,8 +4,9 @@ Fortnox accounting for Substrat: reads a company's bookkeeping out of Fortnox as
 and sums it, and lands the result into a scope through the consuming vertical's own operation. A
 **connector** is host code, never module code, and never handed the host (#3377): each call is
 handed one connection (its credential, a `fetch` the platform records against it, its own state,
-doors into its scopes as the connection), and its probes are calls of the one connector call contract
-(`runFortnoxCall`).
+doors into its scopes as the connection). Its probes, and a poll of one scope on request (the
+contract's `sweep` role, carrying the deployment's configuration in the call: `fortnoxCallConfig`),
+are calls of the one connector call contract (`runFortnoxCall`).
 
 **Full documentation: https://substrat.net/connectors/fortnox**
 

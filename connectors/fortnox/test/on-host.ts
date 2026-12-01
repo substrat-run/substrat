@@ -11,7 +11,9 @@ import { connectionId as connectionIdSchema, scopeId as scopeIdSchema, tenantId 
 import { credentialBoundFetch, deadlineFetch, settleConnectionUse, type FetchLike, type ScopeHost } from '@substrat-run/kernel';
 import {
   bindFortnoxScope as bindWith,
+  fortnoxCallConfig,
   fortnoxCredentialHosts,
+  fortnoxScopeBinding,
   fortnoxConnectionActivity as activityOf,
   listFortnoxBindings as listIn,
   pollFortnoxScope as pollWith,
@@ -26,6 +28,7 @@ import {
   type FortnoxConnectionState,
   type FortnoxConnectorOptions,
   type FortnoxOpened,
+  type FortnoxScopePoll,
 } from '../src/index.js';
 
 export function stateOn(host: ScopeHost, id: string): FortnoxConnectionState {
@@ -125,6 +128,33 @@ export const sweepFortnoxLedger = (host: ScopeHost, id: string, options: Fortnox
 
 export const pollFortnoxScope = (host: ScopeHost, id: string, scopeId: string, options: FortnoxConnectorOptions) =>
   pollWith(doorOn(host, id, io(options)), scopeId, pass(options));
+
+/**
+ * A poll of one scope as the platform makes it (`sweepFirstPartyScope`, #3377): the scope's binding
+ * read, the connection opened where it says, and one contract `sweep` call carrying the deployment's
+ * configuration (`config`) and nothing beside it but the doors no hop carries. `null` when the scope
+ * has no binding. The suite's options reach the poll only through `config`.
+ */
+export async function pollFortnoxScopeOverContract(host: ScopeHost, id: string, scopeId: string, options: FortnoxConnectorOptions): Promise<FortnoxScopePoll | null> {
+  const door = doorOn(host, id, io(options));
+  const found = await fortnoxScopeBinding(id, door.state, scopeId);
+  if (found === null) return null;
+  const opened = await door.open(found.at);
+  const { secret, connection, fetch, state, scope, attachments } = opened;
+  const response = await runFortnoxCall(
+    {
+      role: 'sweep',
+      provider: 'fortnox',
+      connection: { ...connection, secret },
+      binding: { scopeId, operation: found.binding.operation, permission: found.binding.permission, options: {}, declared: {}, boundAt: found.binding.boundAt },
+      state: [],
+      config: fortnoxCallConfig(options),
+    },
+    { fetch, state, scope, attachments, rethrow: true },
+  );
+  if (!response.ok) throw new Error(response.error);
+  return (response.result as { poll: FortnoxScopePoll }).poll;
+}
 
 /** One binding's sync, opened where the binding says, as the sweep opens it. */
 async function openedFor(host: ScopeHost, id: string, binding: FortnoxBinding, options: FortnoxConnectorOptions) {
