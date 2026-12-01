@@ -1,5 +1,29 @@
 # @substrat-run/model-view
 
+## 0.8.0
+
+### Minor Changes
+
+- 53755f7: Rank scope-type changes for changesets and listed-app promotions. Adding a type is minor. Removing a type, narrowing what it admits, or changing it in a way the classifier cannot rank is major. Removing the sole declared `home` type restores the implicit `home` type and is minor.
+
+### Patch Changes
+
+- Updated dependencies [53a581f]
+- Updated dependencies [06cf84b]
+- Updated dependencies [69c325b]
+- Updated dependencies [f8dc58a]
+- Updated dependencies [cf0db46]
+- Updated dependencies [232fb4b]
+- Updated dependencies [fadc634]
+- Updated dependencies [06d2e26]
+- Updated dependencies [652bcd2]
+- Updated dependencies [0b9b689]
+- Updated dependencies [d7e511e]
+- Updated dependencies [7c1076e]
+- Updated dependencies [f4e617e]
+- Updated dependencies [7511bed]
+  - @substrat-run/contracts@0.219.0
+
 ## 0.7.1
 
 ### Patch Changes

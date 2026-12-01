@@ -1,5 +1,28 @@
 # @substrat-run/dashboard-web
 
+## 0.21.56
+
+### Patch Changes
+
+- f8dc58a: An erasure at the app a tenant's people come from reaches every app that takes its people from it (K-63). The control plane's subject erasure asks each dependent's door (`/internal/people/erase`, which `workerDoor({ people })` serves, and `devPeople().erase` locally) to remove the person's login and seat rows, the roles seated for them and their logins' links. The receipt's new `dependents` names each one and its outcome; one that does not answer is `outstanding`, kept by the platform and asked again by the scheduled pass until it answers, and never reported as erased before then.
+- Updated dependencies [53a581f]
+- Updated dependencies [06cf84b]
+- Updated dependencies [69c325b]
+- Updated dependencies [f8dc58a]
+- Updated dependencies [cf0db46]
+- Updated dependencies [232fb4b]
+- Updated dependencies [fadc634]
+- Updated dependencies [06d2e26]
+- Updated dependencies [652bcd2]
+- Updated dependencies [0b9b689]
+- Updated dependencies [d7e511e]
+- Updated dependencies [53755f7]
+- Updated dependencies [7c1076e]
+- Updated dependencies [f4e617e]
+- Updated dependencies [7511bed]
+  - @substrat-run/contracts@0.219.0
+  - @substrat-run/model-view@0.8.0
+
 ## 0.21.55
 
 ### Patch Changes

@@ -1,5 +1,58 @@
 # @substrat-run/control-plane
 
+## 0.19.24
+
+### Patch Changes
+
+- 4f793a4: The delivery broker's points reach a trace (#3628): the uploader binds the broker's Analytics Engine dataset on every pushed app (`brokerTelemetryDataset`), the control plane takes one setting, `BROKER_ANALYTICS_DATASET`, for both the binding and the trace read, and a trace reads broker points only from the tenant's own apps.
+- 06cf84b: D-81 for the first-party connectors (#3640): `credentialBoundFetch` can observe instead of refusing (`enforce: false`, `onViolation`), sending every request as it would be sent without it. The control plane holds every `fetch` it hands a first-party connector beside a connection's credential to that connector's declared hosts, observing by default and refusing for the providers named in `CREDENTIAL_BINDING_ENFORCE`. A connection's credential hosts are a read (`GET /tenants/:tenantId/connections/:id/credential-hosts`, `connectionCredentialHosts`) the console shows on an opened connection, and `GET /connectors/unbound-credentials` names the running versions whose vertical-defined connectors bind a secret to no host.
+- 69c325b: D-81: a connector's secret field names the hosts its value may be sent to (`sentTo`), and `substrat push` and the control plane refuse one that names none or a host outside `outbound`. The `fetch` a vertical-defined connector is handed refuses a request elsewhere that carries the value, redirects judged hop by hop (`credentialBoundFetch` in the kernel). Scrive, Fortnox and Planima export where their credentials may go (`scriveCredentialHosts`, `fortnoxCredentialHosts`, `planimaCredentialHosts`), and the control plane's registrations declare every first-party connector's.
+- f8dc58a: An erasure at the app a tenant's people come from reaches every app that takes its people from it (K-63). The control plane's subject erasure asks each dependent's door (`/internal/people/erase`, which `workerDoor({ people })` serves, and `devPeople().erase` locally) to remove the person's login and seat rows, the roles seated for them and their logins' links. The receipt's new `dependents` names each one and its outcome; one that does not answer is `outstanding`, kept by the platform and asked again by the scheduled pass until it answers, and never reported as erased before then.
+- a0bb1cc: K-68 (directory split), step 3e: a tenant whose last comparison verified, with the dual-write on, can be flipped so that it reads its role definitions from its own directory object and writes them there first, with the one directory written after it as the fallback. While a tenant is flipped, the directory refuses any other write of its role definitions, and the dual-write leaves those rows alone in the object. Flipping it back drains every write the object made first into the directory before reads return there. The flag is kept by the directory and recorded in the registry; staff read it at `GET /api/directory-split/cutover` and flip it at `POST /api/directory-split/cutover/:tenantId`. Off unless `DIRECTORY_CUTOVER` is `on`.
+- 7bea491: An earlier major of a listed app takes additive releases on its own script (K-65, #3539). The promote names the major (`earlierMajor`, `substrat promote --earlier-major <N>`), and the version's label must be in it. Every gate is judged against the version that major's script runs, in place of prod's: the ranking within the major, the strand gate and the scope types over the installs on that script, the review binding, both checkpoints and the export breaks. The release moves neither `prod` nor the newest major. The control plane uploads it onto that major's script in place, and records it on that major's entry alone, compare-and-set on what the release read. A release into an earlier major that does not name it is still refused with `earlier_major_release`, and its refusal now says how to name it.
+  Kernel: `HostAdmin.promoteVersion`'s `earlierMajor`, `setVerticalServing`'s `earlierMajor`, `earlierMajorReleaseTarget`, `releasedEarlierMajorJson`. Control-plane client: `promoteChannel`'s `earlierMajor`, `PromoteResult.earlierMajor`.
+- cf0db46: A delivery broker per (tenant, app, environment) (D-83, #3639). The scope of a named environment given connections of its own hands its messages off to that environment's broker, never production's, and every other preview or fork still hands off nothing. Production's broker keeps its name, `<tenant>/<app>`, and what it stores, with no step by anyone. Subject erasure reaches the environment's broker, and the dead-letter view, the delivery comparison, the shipped counts and the broker's telemetry name the environment, production when none is named.
+- fadc634: A named environment can be given connections of its own (D-83, #3530 step 6), a provider's sandbox for instance, as a choice its owner makes per environment: `substrat environment effects <name> own-connections` (`PUT /verticals/:slug/environments/:name/effects`). Its scope may then store, bind, poll and charge through connections it owns, and a vertical-defined connector's routed event goes through them. It never uses the tenant's connections, which are production's, and every other outside effect stays off. Without the choice, or once it is taken back with `… none`, the environment causes no outside effects, as every preview. Production's connections and doors do not change.
+- 06d2e26: The home scope (#3625, K-64): every (tenant, app, environment) has one, and `HostAdmin.homeScopeOf(tenant, app, environment?)` finds it without a scope id. Production's is the app's earliest live install in the tenant, so an existing install is its home scope with nothing to change; a named environment's is its own preview. An install (`install: true` on a provision, `POST /scopes` and the client, set by the dashboard's install and a manager's `provision-tenant`) is refused with `conflict` while the tenant already has the app's home scope. A new typed scope that names no parent is provisioned as a child of the home scope, and `provision-child` takes `parent: 'home'`. Nothing is moved into the home scope.
+- 6430df5: Child scopes on the hosted path (#2995, K-64): the Durable Object host and the hosted directory keep a scope's parent link, a deployed vertical's scope object holds its own (`childOf` on `/internal/provision`, answered back), `getChildScope` opens there, and the control plane drains `provision-child`. Archiving a parent archives its children in one directory unit. Every control-plane reap path reaps a parent's children first, and the hosted directory refuses a parent's reap until they are. A new scope of a type other than `home` is refused without a parent, a copy excepted. `listScopes` filters by `parentScopeId`.
+- b12899c: Let a tenant's alarm take a custom domain's issuance steps, behind `HOSTNAME_OWNER=tenant` (off by default). A bind or a verify that leaves a domain owed a step makes it due a minute on, the alarm polls it each quarter hour until it is active or failed, and the scheduled pass only hands over what it finds owed.
+- 0b9b689: A vertical asks for a connection bind or unbind, a connect link's revoke, and a mail-in address request, rotation or revoke by writing (#3374, K-58 step 6, decision (d)(1)): `requestConnectionBind`, `requestConnectionUnbind`, `requestConnectLinkRevoke` and `requestMailInAddressChange` in `@substrat-run/kernel` write a platform intent, the control plane's drain runs the relay's own core for the scope and the person the kernel stamped (`relayWriteIntentHandlers`), and the outcome comes back as a kernel-authored event (`connection.binding-applied`/`-refused`, `connect-link.revoked`/`.revoke-refused`, `mail-in.address-applied`/`-refused`). The mail-in address never enters the journal. The relay routes stay accepted until step 7; vertical-host's deprecation notes name the replacements.
+- f4e617e: A trace follows the lake's own links (#3628): beyond the events its calls emitted, the trace read follows `caused_by` through the tenant's lake, up to three rounds, so an event a consumer emitted in another of the tenant's apps is a hop even where no log line names it. An event hop carries its `eventId` and the `causedBy` it names, and the dashboard shows it under its cause. A trace older than Workers Logs keep its lines answers `expired` for the lines and the lake, instead of an empty trace.
+- 7511bed: A request can be followed through its trace (#3628): `GET /observability/trace` answers every hop one W3C trace id has in a tenant, in order, with each hop's app, scope, outcome and duration and no payload: the router's request, each app's operation, a call from one app into another, the calls each made, the events it emitted (from the lake) and the delivery broker's handoff and deliveries. Each source says whether it was read, and a hop not received yet is listed with how many arrived. In the dashboard, a request in Logs offers "Follow its trace".
+- Updated dependencies [53a581f]
+- Updated dependencies [4f793a4]
+- Updated dependencies [06cf84b]
+- Updated dependencies [69c325b]
+- Updated dependencies [fd35037]
+- Updated dependencies [f8dc58a]
+- Updated dependencies [b77e15d]
+- Updated dependencies [02720ce]
+- Updated dependencies [a0bb1cc]
+- Updated dependencies [7bea491]
+- Updated dependencies [cf0db46]
+- Updated dependencies [232fb4b]
+- Updated dependencies [fadc634]
+- Updated dependencies [06d2e26]
+- Updated dependencies [6430df5]
+- Updated dependencies [b12899c]
+- Updated dependencies [652bcd2]
+- Updated dependencies [0b9b689]
+- Updated dependencies [d7e511e]
+- Updated dependencies [c2f3be6]
+- Updated dependencies [7c1076e]
+- Updated dependencies [c2f3be6]
+- Updated dependencies [fdfac61]
+- Updated dependencies [f4e617e]
+- Updated dependencies [7511bed]
+  - @substrat-run/contracts@0.219.0
+  - @substrat-run/kernel@0.222.0
+  - @substrat-run/control-plane-api@0.222.0
+  - @substrat-run/vertical-host@0.222.0
+  - @substrat-run/connector-scrive@0.18.0
+  - @substrat-run/connector-fortnox@0.13.0
+  - @substrat-run/connector-planima@0.5.0
+  - @substrat-run/adapter-cloudflare@0.222.0
+
 ## 0.19.23
 
 ### Patch Changes

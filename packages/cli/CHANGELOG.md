@@ -1,5 +1,41 @@
 # @substrat-run/cli
 
+## 0.66.0
+
+### Minor Changes
+
+- 69c325b: D-81: a connector's secret field names the hosts its value may be sent to (`sentTo`), and `substrat push` and the control plane refuse one that names none or a host outside `outbound`. The `fetch` a vertical-defined connector is handed refuses a request elsewhere that carries the value, redirects judged hop by hop (`credentialBoundFetch` in the kernel). Scrive, Fortnox and Planima export where their credentials may go (`scriveCredentialHosts`, `fortnoxCredentialHosts`, `planimaCredentialHosts`), and the control plane's registrations declare every first-party connector's.
+- 7bea491: An earlier major of a listed app takes additive releases on its own script (K-65, #3539). The promote names the major (`earlierMajor`, `substrat promote --earlier-major <N>`), and the version's label must be in it. Every gate is judged against the version that major's script runs, in place of prod's: the ranking within the major, the strand gate and the scope types over the installs on that script, the review binding, both checkpoints and the export breaks. The release moves neither `prod` nor the newest major. The control plane uploads it onto that major's script in place, and records it on that major's entry alone, compare-and-set on what the release read. A release into an earlier major that does not name it is still refused with `earlier_major_release`, and its refusal now says how to name it.
+  Kernel: `HostAdmin.promoteVersion`'s `earlierMajor`, `setVerticalServing`'s `earlierMajor`, `earlierMajorReleaseTarget`, `releasedEarlierMajorJson`. Control-plane client: `promoteChannel`'s `earlierMajor`, `PromoteResult.earlierMajor`.
+- 232fb4b: A serve into a named environment is judged by the migration and permission checkpoints against the version that environment serves, not production's (D-83). A change to either is refused until it is acknowledged for that serve (`substrat environment serve <name> --version <id> --ack-permissions --ack-migrations --review <token>`), and the acknowledgement is recorded with that environment's serve alone: one given in another environment, or on a promote to production, never counts. A promote to production is unchanged.
+- fadc634: A named environment can be given connections of its own (D-83, #3530 step 6), a provider's sandbox for instance, as a choice its owner makes per environment: `substrat environment effects <name> own-connections` (`PUT /verticals/:slug/environments/:name/effects`). Its scope may then store, bind, poll and charge through connections it owns, and a vertical-defined connector's routed event goes through them. It never uses the tenant's connections, which are production's, and every other outside effect stays off. Without the choice, or once it is taken back with `… none`, the environment causes no outside effects, as every preview. Production's connections and doors do not change.
+- 652bcd2: A plugin that takes its people from another app declares it in `substrat.people` (its master and how long it keeps an answer). `substrat push` refuses a kept time above 300 seconds and a master that `substrat.calls` does not name, and the door clamps its wiring to 300 seconds, so no setting lengthens the revocation bound (K-63).
+- 2d5929c: The platform build refuses a release whose `model.json`, `openapi.json` or `PERMISSIONS.md` is not what its source emits, naming the file, its first differing line and the fix (D-76). `substrat surface [--check]` re-emits the three files, and `renderPermissionsMd` renders `PERMISSIONS.md` at the model-emit version a vertical pins.
+- 37a4033: The platform build refuses a release whose source declares a model, an API document or a permission surface and whose revision does not carry `model.json`, `openapi.json` or `PERMISSIONS.md`, and one that declares a permission surface and pins no `@substrat-run/model-emit` with a `PERMISSIONS.md` renderer, naming the file and the fix (D-76). A new scaffold carries `model.json` and `PERMISSIONS.md`, and a studio project pins the scaffold's model-emit.
+
+### Patch Changes
+
+- c2f3be6: `substrat serve` serves the static files a push uploads (`runtimeNeeds.assets`, or an authored `wrangler.jsonc`'s `assets`) from the project's own directory, routed as the upload routes them, so a vertical keeping a `wrangler.jsonc` with assets now starts at all.
+- Updated dependencies [53a581f]
+- Updated dependencies [06cf84b]
+- Updated dependencies [69c325b]
+- Updated dependencies [f8dc58a]
+- Updated dependencies [7bea491]
+- Updated dependencies [cf0db46]
+- Updated dependencies [232fb4b]
+- Updated dependencies [fadc634]
+- Updated dependencies [06d2e26]
+- Updated dependencies [652bcd2]
+- Updated dependencies [0b9b689]
+- Updated dependencies [d7e511e]
+- Updated dependencies [53755f7]
+- Updated dependencies [7c1076e]
+- Updated dependencies [f4e617e]
+- Updated dependencies [7511bed]
+  - @substrat-run/contracts@0.219.0
+  - @substrat-run/control-plane-client@0.12.0
+  - @substrat-run/model-view@0.8.0
+
 ## 0.65.0
 
 ### Minor Changes

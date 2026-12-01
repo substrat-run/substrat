@@ -1,5 +1,44 @@
 # @substrat-run/demo-ticket0
 
+## 1.2.0
+
+### Minor Changes
+
+- 232fb4b: A serve into a named environment is judged by the migration and permission checkpoints against the version that environment serves, not production's (D-83). A change to either is refused until it is acknowledged for that serve (`substrat environment serve <name> --version <id> --ack-permissions --ack-migrations --review <token>`), and the acknowledgement is recorded with that environment's serve alone: one given in another environment, or on a promote to production, never counts. A promote to production is unchanged.
+
+### Patch Changes
+
+- d7e511e: A scope runs its work due by event from its own alarm, with no scope sweeper in between (#3540). Once a pass has left that work to the alarm, the alarm runs it through the vertical's own host, the one `mountPlatformSurface` registers under the new `SCOPE_DUE_HOST_KEY`, so the host's door still holds the tenant, the lifecycle, the kill switch and the rewind hold. Until then, or when a bundle gives the scope no host, the alarm asks the sweeper, as before. The sweeper's pass stays the safety net. Behind the same switch as before (`SUBSTRAT_PURGE_DUE=event`), off by default.
+- Updated dependencies [53a581f]
+- Updated dependencies [06cf84b]
+- Updated dependencies [69c325b]
+- Updated dependencies [f8dc58a]
+- Updated dependencies [b77e15d]
+- Updated dependencies [02720ce]
+- Updated dependencies [a0bb1cc]
+- Updated dependencies [7bea491]
+- Updated dependencies [cf0db46]
+- Updated dependencies [232fb4b]
+- Updated dependencies [fadc634]
+- Updated dependencies [06d2e26]
+- Updated dependencies [6430df5]
+- Updated dependencies [b12899c]
+- Updated dependencies [652bcd2]
+- Updated dependencies [0b9b689]
+- Updated dependencies [d7e511e]
+- Updated dependencies [7c1076e]
+- Updated dependencies [c2f3be6]
+- Updated dependencies [fdfac61]
+- Updated dependencies [f4e617e]
+- Updated dependencies [7511bed]
+  - @substrat-run/contracts@0.219.0
+  - @substrat-run/kernel@0.222.0
+  - @substrat-run/vertical-host@0.222.0
+  - @substrat-run/adapter-sqlite@0.222.0
+  - @substrat-run/adapter-cloudflare@0.222.0
+  - @substrat-run/vertical-auth@0.40.0
+  - @substrat-run/dev-issuer@0.10.0
+
 ## 1.1.0
 
 ### Minor Changes

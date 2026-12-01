@@ -1,5 +1,55 @@
 # @substrat-run/builder
 
+## 0.15.0
+
+### Minor Changes
+
+- 8b5bf1e: A build runs on a generated worker entry: the host declares `substrat.entry` once the model and provision module exist, re-emits `src/worker.generated.ts` with `substrat entry` after every turn, and the new `entry` gate checks it.
+
+### Patch Changes
+
+- 2d5929c: The platform build refuses a release whose `model.json`, `openapi.json` or `PERMISSIONS.md` is not what its source emits, naming the file, its first differing line and the fix (D-76). `substrat surface [--check]` re-emits the three files, and `renderPermissionsMd` renders `PERMISSIONS.md` at the model-emit version a vertical pins.
+- 37a4033: The platform build refuses a release whose source declares a model, an API document or a permission surface and whose revision does not carry `model.json`, `openapi.json` or `PERMISSIONS.md`, and one that declares a permission surface and pins no `@substrat-run/model-emit` with a `PERMISSIONS.md` renderer, naming the file and the fix (D-76). A new scaffold carries `model.json` and `PERMISSIONS.md`, and a studio project pins the scaffold's model-emit.
+- Updated dependencies [53a581f]
+- Updated dependencies [4f793a4]
+- Updated dependencies [8b5bf1e]
+- Updated dependencies [06cf84b]
+- Updated dependencies [69c325b]
+- Updated dependencies [fd35037]
+- Updated dependencies [f8dc58a]
+- Updated dependencies [b77e15d]
+- Updated dependencies [02720ce]
+- Updated dependencies [a0bb1cc]
+- Updated dependencies [7bea491]
+- Updated dependencies [cf0db46]
+- Updated dependencies [232fb4b]
+- Updated dependencies [fadc634]
+- Updated dependencies [06d2e26]
+- Updated dependencies [6430df5]
+- Updated dependencies [b12899c]
+- Updated dependencies [652bcd2]
+- Updated dependencies [0b9b689]
+- Updated dependencies [d7e511e]
+- Updated dependencies [c2f3be6]
+- Updated dependencies [7c1076e]
+- Updated dependencies [2d5929c]
+- Updated dependencies [37a4033]
+- Updated dependencies [c2f3be6]
+- Updated dependencies [fdfac61]
+- Updated dependencies [f4e617e]
+- Updated dependencies [7511bed]
+  - @substrat-run/contracts@0.219.0
+  - @substrat-run/kernel@0.222.0
+  - @substrat-run/control-plane-api@0.222.0
+  - @substrat-run/builder-workspace@0.14.0
+  - @substrat-run/cli@0.66.0
+  - @substrat-run/adapter-cloudflare@0.222.0
+  - create-substrat@0.20.0
+  - @substrat-run/engine-assistant@0.2.0
+  - @substrat-run/engine-metering@0.7.0
+  - @substrat-run/model-providers@0.6.4
+  - @substrat-run/builder-generator@0.12.36
+
 ## 0.14.25
 
 ### Patch Changes
