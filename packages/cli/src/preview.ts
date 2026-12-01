@@ -15,6 +15,7 @@ import { ControlPlaneUsageError, type ControlPlaneBuilderClient } from '@substra
 import { parseJsonBody } from './http.js';
 import { planeFor } from './plane.js';
 import { failureMessage } from './problem.js';
+import { explainAgainst, idOf } from './promote.js';
 
 export interface PreviewCreated {
   scopeId: string;
@@ -478,15 +479,34 @@ export async function serveEnvironment(opts: {
   slug: string;
   name: string;
   versionId: string;
+  /** #3638: the checkpoints this serve acknowledges, in this environment alone, and the review they answer. */
+  acknowledge?: { permissionChange?: boolean; migrationChange?: boolean; review?: { base: string | null; digest: string } };
 }): Promise<{ scopeId: string; url: string; versionId: string; notes: string[] }> {
-  return request<{ scopeId: string; url: string; versionId: string; notes: string[] }>(
-    'environment serve failed',
-    previewPlane(opts),
-    `/verticals/${encodeURIComponent(opts.slug)}/environments/${encodeURIComponent(opts.name)}/serve`,
-    { method: 'POST', body: JSON.stringify({ versionId: opts.versionId }) },
-    // A serve repeated lands where the first did: the same script, the same version.
-    { retry: 'idempotent' },
-  );
+  try {
+    return await request<{ scopeId: string; url: string; versionId: string; notes: string[] }>(
+      'environment serve failed',
+      previewPlane(opts),
+      `/verticals/${encodeURIComponent(opts.slug)}/environments/${encodeURIComponent(opts.name)}/serve`,
+      { method: 'POST', body: JSON.stringify({ versionId: opts.versionId, ...(opts.acknowledge ? { acknowledge: opts.acknowledge } : {}) }) },
+      // A serve repeated lands where the first did: the same script, the same version.
+      { retry: 'idempotent' },
+    );
+  } catch (e) {
+    // #3638: a change the environment's checkpoints wait on, or a review that moved under the
+    // acknowledgement (#2333), is answered by the diffs against what THIS environment serves.
+    const message = e instanceof Error ? e.message : String(e);
+    const checkpoint = message.includes('acknowledge it in this environment');
+    if (!(e instanceof PreviewCallFailed) || (!checkpoint && !/\breview\b/.test(message))) throw e;
+    const env = (await listEnvironments(opts).catch(() => [])).find((x) => !x.production && x.name === opts.name);
+    const base = env?.serving?.versionId ?? env?.versionId ?? null;
+    const lines = base === null
+      ? ['(the version the environment serves could not be read, so there is nothing to diff against)']
+      : await explainAgainst(opts, base, {
+          permission: message.includes('changes the permission surface'),
+          migration: message.includes('changes migrations'),
+        }, `the environment '${opts.name}' serves ${idOf(base)}; serving ${idOf(opts.versionId)}.`);
+    throw new Error(`${message}\n\n${lines.join('\n')}`);
+  }
 }
 
 /**

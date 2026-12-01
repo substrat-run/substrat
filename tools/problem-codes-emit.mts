@@ -261,6 +261,9 @@ const MEMBERS: Readonly<Record<string, string>> = {
   retryAfter: 'Seconds to wait before retrying, the same value as the `Retry-After` header.',
   storeCode: "The scope store's own error code, when the refusal came from a store. It is the store's vocabulary, not this taxonomy's.",
   storeBody: `The scope store's own error body: only a refusal's (a \`4xx\`), and only up to ${STORE_BODY_MAX_BYTES} bytes of JSON.`,
+  environment: "On a serve an environment's checkpoints refused (`environment_checkpoint`): the named environment whose serve waits on an acknowledgement.",
+  base: 'On the same refusal: the version the environment serves, which the review its acknowledgement answers is read against.',
+  checkpoints: 'On the same refusal: which checkpoints are unanswered, `permissions`, `migrations` or both.',
 };
 
 // ── Hold the prose to the registry before anything is written ──────────────────────────────

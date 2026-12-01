@@ -114,6 +114,7 @@ import type {
   PeerBinding,
   AppEnvironment,
   EnvironmentServing,
+  EnvironmentServeAcknowledgement,
   EnvironmentEffects,
   ConnectionReach,
   PeerInstanceResolution,
@@ -3269,6 +3270,12 @@ export interface HostAdmin {
    * landed: compare-and-set on `expected` (the record the upload diffed from, null for the first
    * serve), refused with `precondition_failed` when the row moved since. `not_found` for a name that
    * is no environment; `conflict` for another script than the one it serves from. Audited.
+   *
+   * #3638 (D-83): refused (`conflict`, reason `environment_checkpoint`) when `next.versionId` changes
+   * the permission digest or the migration digest against the version the environment serves (its own
+   * script's, or before its first serve its preview's bound version) and `acknowledge` does not
+   * acknowledge that change. Only this argument counts: a promote's acknowledgement, or one given to
+   * another environment's serve, never does. The audit row records `acknowledged`, per environment.
    */
   setEnvironmentServing(
     actor: PlatformActorId,
@@ -3277,6 +3284,8 @@ export interface HostAdmin {
     expected: EnvironmentServing | null,
     /** The serve lease's claim: when given, the record lands only while that claim still holds it. */
     claim?: string,
+    /** #3638: the checkpoints this serve acknowledges, in this environment alone. */
+    acknowledge?: EnvironmentServeAcknowledgement,
   ): Promise<void>;
   /**
    * Take an environment's serve lease for `leaseMs` (#3530 step 4), so its serves run one at a time:

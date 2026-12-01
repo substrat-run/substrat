@@ -165,13 +165,33 @@ export async function explainRefusal(
   refused: { permission: boolean; migration: boolean },
 ): Promise<string[]> {
   const client = planeFor(opts.controlPlaneUrl, opts.header);
-  const get = <T>(read: () => Promise<T>): Promise<T> => viaPlane(read, readRefused);
+  let serving: string | undefined;
   try {
     const channels = await walkAll((page) => client.listChannels(opts.slug, page));
     // The channel's `versionId`, as the gate compares — not `servingVersionId`, which only
     // differs after a failed in-place serve (#1661 follows that one for reconcile).
-    const serving = channels.find((c) => c.channel === opts.channel)?.versionId;
-    if (!serving) return ['(nothing serves this channel yet, so there is nothing to diff against)'];
+    serving = channels.find((c) => c.channel === opts.channel)?.versionId;
+  } catch (e) {
+    return [`(the diffs could not be read: ${e instanceof Error ? e.message : String(e)})`];
+  }
+  if (!serving) return ['(nothing serves this channel yet, so there is nothing to diff against)'];
+  return explainAgainst(opts, serving, refused, `${opts.channel} serves ${idOf(serving)}; promoting ${idOf(opts.versionId)}.`);
+}
+
+/**
+ * The permission and migration diffs of `opts.versionId` over `serving`, as `explainRefusal` prints
+ * them, with the `--review` token the migrations read answered beside them. #3638: an environment's
+ * serve prints these against the version THAT environment serves, which is not prod's.
+ */
+export async function explainAgainst(
+  opts: { controlPlaneUrl: string; header: Record<string, string>; slug: string; versionId: string },
+  serving: string,
+  refused: { permission: boolean; migration: boolean },
+  heading: string,
+): Promise<string[]> {
+  const client = planeFor(opts.controlPlaneUrl, opts.header);
+  const get = <T>(read: () => Promise<T>): Promise<T> => viaPlane(read, readRefused);
+  try {
     const registry = (id: string) =>
       get(() => client.getVersionRegistry<PermissionRegistry>(opts.slug, id)).then((r) => r.registry);
     const [from, to, read] = await Promise.all([
@@ -183,7 +203,7 @@ export async function explainRefusal(
     // put together from separate reads: the two must describe the same review.
     const token = read.review ? reviewToken(read.review) : null;
     return [
-      `${opts.channel} serves ${idOf(serving)}; promoting ${idOf(opts.versionId)}.`,
+      heading,
       '',
       'permission changes:',
       ...formatRegistryDiff(from, to, refused.permission).map((l) => `  ${l}`),

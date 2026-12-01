@@ -26,6 +26,9 @@ The input is fine. The thing it addresses is in a state where this cannot happen
 ## What it carries
 
 - `reason`: A slug the refusing module owns, narrowing the code. The platform's own are snake_case, but the wire does not enforce a grammar, so compare it as an opaque string. Branch on it; never show it.
+- `environment`: On a serve an environment's checkpoints refused (`environment_checkpoint`): the named environment whose serve waits on an acknowledgement.
+- `base`: On the same refusal: the version the environment serves, which the review its acknowledgement answers is read against.
+- `checkpoints`: On the same refusal: which checkpoints are unanswered, `permissions`, `migrations` or both.
 
 Relayed from a scope store, it may also carry `storeCode` and `storeBody`. See [the body](/errors/#the-body) for the members any problem may carry.
 

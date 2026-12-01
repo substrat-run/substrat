@@ -149,7 +149,17 @@ export const PROBLEM_EXTENSIONS = {
   forbidden: z.object({ reason: z.string().min(1).optional(), ...storeCarry }),
   /** `reason` narrows a refusal one surface answers differently: `scope_unrecorded` (#113). */
   not_found: z.strictObject({ reason: z.string().min(1).optional(), ...storeCarry }),
-  conflict: z.object({ reason: z.string().min(1).optional(), ...storeCarry }),
+  conflict: z.object({
+    reason: z.string().min(1).optional(),
+    /**
+     * #3638: on an environment's checkpoint refusal (`environment_checkpoint`), the named environment,
+     * the version it serves (the base its review is read against) and which checkpoints are unanswered.
+     */
+    environment: z.string().min(1).optional(),
+    base: z.string().min(1).optional(),
+    checkpoints: z.array(z.enum(['permissions', 'migrations'])).optional(),
+    ...storeCarry,
+  }),
   validation_failed: z.object({
     errors: z.array(validationIssue).optional(),
     /**
@@ -271,6 +281,10 @@ export const problem = z.object({
   storeCode: z.string().min(1).max(64).optional(),
   /** The scope store's error body, as it sent it. */
   storeBody: z.unknown().optional(),
+  /** #3638: an environment's checkpoint refusal — the environment, the version it serves, the checkpoints unanswered. */
+  environment: z.string().min(1).optional(),
+  base: z.string().min(1).optional(),
+  checkpoints: z.array(z.enum(['permissions', 'migrations'])).optional(),
 });
 export type Problem = z.infer<typeof problem>;
 

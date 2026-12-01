@@ -513,6 +513,8 @@ export const INDEX_VALUE_EXPORTS = [
   'checkBecomeInput',
   'checkHeldOperationsOf',
   'checkedWithin',
+  // #3638: an environment's checkpoints, judged against what it serves, on both adapters.
+  'checkpointSideIn',
   // #2995: the child scope rules both adapters read: the door into a child, a link a provision writes, a direct request to a child, and the fixed parent.
   'childDoorRefusal',
   'childScopeRefusal',
@@ -632,6 +634,9 @@ export const INDEX_VALUE_EXPORTS = [
   'entityStateMigrations',
   'entityVersionOf',
   'entityVersionQuery',
+  // #3638: the refusal of an unacknowledged serve into an environment, and the version it is judged against.
+  'environmentCheckpointRefusal',
+  'environmentServedVersionIn',
   // D-83 (#3530 step 3): an app's environments, production first, never stored.
   'environmentsOf',
   'eraseSubjectFromModules',

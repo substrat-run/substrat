@@ -380,10 +380,14 @@ Usage:
                     [--delete-data]           with --delete-data, reap the preview first: the
                                               way to remove one serving from its own script
   substrat environment serve <name> --version <id> [--slug <s>]
+                    [--ack-permissions] [--ack-migrations] [--review <token>]
                                               serve a version on the environment's own script,
                                               in place: the first serve moves its data there
                                               once, later ones (and 'preview create --tag <name>')
-                                              move only the version
+                                              move only the version. A permission or migration
+                                              change against what the environment serves is
+                                              refused until acknowledged here; production's
+                                              acknowledgement does not count
   substrat environment effects <name> own-connections|none [--slug <s>]
                                               give the environment connections of its own (a
                                               provider's sandbox, say) or take that back. It never
@@ -1501,7 +1505,7 @@ async function cmdEnvironment(): Promise<void> {
     'usage: substrat environment ls [dir] [--slug <slug>]\n' +
     '       substrat environment add <name> [--slug <slug>]\n' +
     '       substrat environment rm <name> [--slug <slug>] [--delete-data]\n' +
-    '       substrat environment serve <name> --version <id> [--slug <slug>]\n' +
+    '       substrat environment serve <name> --version <id> [--ack-permissions] [--ack-migrations] [--review <token>] [--slug <slug>]\n' +
     '       substrat environment effects <name> own-connections|none [--slug <slug>]';
   const isList = sub === 'ls' || sub === 'list';
   const isAdd = sub === 'add' || sub === 'create';
@@ -1555,7 +1559,21 @@ async function cmdEnvironment(): Promise<void> {
       console.error(usage);
       process.exit(1);
     }
-    const r = await serveEnvironment({ controlPlaneUrl, header, slug, name, versionId });
+    // #3638: the two checkpoints, acknowledged in this environment, against the review a refusal printed.
+    const reviewFlag = flag('review');
+    const review = reviewFlag === undefined ? undefined : parseReviewToken(reviewFlag);
+    if (review === null) {
+      console.error('--review takes the token a refused serve printed (<base>:<digest>)');
+      process.exit(1);
+    }
+    const acknowledge = argv.includes('--ack-permissions') || argv.includes('--ack-migrations') || review
+      ? {
+          ...(argv.includes('--ack-permissions') ? { permissionChange: true } : {}),
+          ...(argv.includes('--ack-migrations') ? { migrationChange: true } : {}),
+          ...(review ? { review } : {}),
+        }
+      : undefined;
+    const r = await serveEnvironment({ controlPlaneUrl, header, slug, name, versionId, ...(acknowledge ? { acknowledge } : {}) });
     console.log(`✓ '${name}' serves ${r.versionId} at ${r.url}`);
     for (const note of r.notes) console.log(`  ${note}`);
     return;
