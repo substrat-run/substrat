@@ -343,7 +343,11 @@ branch. A revision build fetches the requested commit from the project's reposit
 Each release build gets a fresh Sandbox container. Git access finishes before project
 installation or build scripts execute. These run as an unprivileged user without platform
 credentials or write access to the image's toolchain. Installation uses a frozen lockfile;
-workspace dependencies build before the vertical's release assembly. The platform runs the
+workspace dependencies build before the vertical's release assembly. Before that assembly
+adds anything of the platform's, the build re-emits each of `model.json`, `openapi.json` and
+`PERMISSIONS.md` the revision carries from its own source and compares it with the committed
+blob; one that differs refuses the release with the file and its first differing line named
+(D-76, `substrat surface`). The platform runs the
 layer checks and assembles the same manifest, module and asset parts that the existing
 sandbox contract, admission and deployment path validate.
 
