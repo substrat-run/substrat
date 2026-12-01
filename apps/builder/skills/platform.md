@@ -18,17 +18,18 @@ calls (`engine-invites` is for joining an org, not for sharing one record). Some
 not joined yet gets an invitation row and an email in that same operation, and a consumer
 of the join event makes the share (`todo/invite`, `shareInvitedLists` in `todo` `src/module.ts`). A person's first grant on their
 own record is host code: the seed locally, and the worker's door when a hosted person first
-signs in, after the join the worker names (`workerDoor({ join })`). That is the normal path,
+signs in, after the join the entry declares (`substrat.entry.join`). That is the normal path,
 not a defect in the model.
 
 Someone who is not a member yet cannot sign in to anything: the door answers them 401 until a
 member invite names their verified address. So joining a team at a role goes through the door:
-the worker names the invite operations in `workerDoor({ invites })`, `src/server.ts` mounts the
+the door module names the invite operations (`src/door.ts`, `DOOR: EntryDoor = { invites }`,
+declared as `substrat.entry.door`), `src/server.ts` mounts the
 same with `members.mount(app, { login, scope: stub, invites })`, and the screen posts
 `{ email, roleKey }` to `/api/member-invites`. The door makes the account and its role, runs
 the vertical's `<ns>/invite-member`, and lets the person in when they sign in; a withdrawal
-posts to `/api/member-invites/<principal>/withdraw`. The template's `src/worker.ts` and
-`src/server.ts` show both. Locally, a person signs in through the dev issuer, which offers only
+posts to `/api/member-invites/<principal>/withdraw`. The template's `src/server.ts` shows the
+dev server's half. Locally, a person signs in through the dev issuer, which offers only
 the people in `src/personas.ts`; so the cast holds one person the seed does not link, who gets in
 the way anyone does hosted: by being invited. Mark that persona `invited: true` in `src/personas.ts`
 (`seatWorld` seats everyone else), and invite them at exactly the `email` their persona carries: the

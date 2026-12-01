@@ -39,13 +39,16 @@ the same file: the header names `bikeshop`, which `create-substrat` replaces wit
 name, as the CLI renders it from the package name. The gates that read the template's entry read
 it from the same declaration.
 
-**The builder studio is the exception, for now.** A build is laid down before its operations and
-roles are decided, and a generated entry names both, so a build keeps the template's previous,
-generic `src/worker.ts`, which mounts `mountApi` and fits any vertical. It lives in
-`apps/builder/project`, the builder's template reference serves it with a package.json and
-tsconfig that name it and hides the generated entry, and `template-sync` compiles it against the
-template in `packages/template-check/builder`, where the gates that judged the template's entry
-judge it too. Moving a build onto a generated entry is #3591.
+**A builder studio build declares its entry late.** A build is laid down before its operations
+and roles are decided, and a declaration names both, so the package.json it is laid with declares
+none. The host writes it once a turn leaves `spec/model.ts` and `src/provision.ts` (#3591): the
+operation bags the model exports, the role `OWNER_ROLE_KEY` names, the join when it takes
+`{ displayName }`, the world, `src/entry-routes.ts` (`POST /api/invoke`, which the lay writes) and
+`src/door.ts` when the build has one. From then on the declaration is the build's: the host re-emits
+the entry from it after every turn with the toolchain's `substrat entry`, rendered by the model-emit
+the project pins, and the builder's `entry` gate is `substrat entry --check`
+(`packages/builder-workspace/src/entry.ts`). A studio project laid before that keeps the
+`src/worker.ts` it was laid with, and the gates that read the declaration skip it.
 
 The gates that read an entry read the declared one: boundary-lint's R10 (which `substrat push` runs),
 `lint:invocation-log` and `lint:schedule-sweeper` follow `runtimeNeeds.entry`, and
@@ -290,6 +293,6 @@ the first version of the renderer emits it. The rest are follow-ups.
   and no platform entry, sending nothing but mail (above).
 - An outside vertical emits it with `substrat entry` (`--check` in its own CI), rendered by the
   model-emit it pins. The platform's build does not re-emit it (D-76, "Not built").
-- `substrat push` does not refuse a hand-written entry. Every vertical in this repository has
-  moved, but the builder studio still lays down a hand-written one, so the refusal (#3525) waits on
-  builds moving too (#3591).
+- `substrat push` does not refuse a hand-written entry. Every vertical in this repository and every
+  new builder studio build runs a generated one (#3591), so the refusal (#3525) is unblocked; a studio
+  project laid before #3591 still deploys the hand-written entry it was laid with.

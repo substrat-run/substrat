@@ -22,21 +22,18 @@ export const REFERENCE_DIRS = {
 } as const;
 
 /**
- * Where a build's project departs from a scaffold's (`apps/builder/project/README.md`): a build
- * keeps the template's previous, generic worker entry, `src/worker.ts`, because the scaffold's is
- * generated from operation bags and an owner role a build has not decided when it is laid down.
- * So the package.json deploys `src/worker.ts` and declares no `substrat.entry`, and the node
- * program leaves that file out instead of the generated one. It keeps the scaffold's
- * `@substrat-run/model-emit` pin all the same: that is the renderer the platform's build re-emits
- * the project's PERMISSIONS.md with, and a project pinning none is refused (D-76, #3623).
+ * Where a build's project departs from a scaffold's (`apps/builder/project/README.md`). Its worker
+ * entry is generated as a scaffold's is, but from a declaration the host writes once the build has
+ * decided what it names (`declareProjectEntry` in @substrat-run/builder-workspace, #3591), so the
+ * package.json a build is laid with declares no `substrat.entry` of the template's. And a build
+ * still runs a node dev server locally, `src/server.ts`, where a scaffold runs its entry with
+ * `substrat serve`: the gates that hold a build's local sign-in, join and mail read that file.
+ * It keeps the scaffold's `@substrat-run/model-emit` pin: that is what `substrat entry` renders the
+ * entry with, and what the platform's build re-emits the project's PERMISSIONS.md with (D-76, #3623).
  */
 export const BUILDER_PROJECT_DIR = 'apps/builder/project';
-/**
- * Served from `BUILDER_PROJECT_DIR` in place of the template's own. `src/server.ts` is the node dev
- * server a build runs locally: a scaffold runs its generated entry with `substrat serve` instead and
- * has none, which a build cannot do without a generated entry (#3591).
- */
-const FROM_BUILDER_PROJECT = new Set(['src/worker.ts', 'src/server.ts', 'tsconfig.worker.json']);
+/** Served from `BUILDER_PROJECT_DIR`, beside the template's own files. */
+const FROM_BUILDER_PROJECT = new Set(['src/server.ts']);
 
 /** What a build's package.json runs locally, in place of the scaffold's `substrat serve`. */
 export const BUILDER_DEV_SCRIPTS = {
@@ -49,27 +46,15 @@ const BUILDER_DEV_SERVERS = [
 	{ name: 'issuer', run: 'issuer', portEnv: 'ISSUER_PORT', portFrom: 'src/server.ts' },
 	{ name: 'api', run: 'server', portEnv: 'PORT', portFrom: 'src/server.ts' },
 ];
-/**
- * What a build never sees: the template's generated entry and the routes typed against it, and the
- * scaffold's instruction layer, whose workflow (re-emit the entry with `substrat entry`, never edit
- * a worker) is not a build's. A build's instructions are the builder's own skills. Restored when
- * builds move onto a generated entry (#3591).
- */
-export const HIDDEN_FROM_A_BUILD = {
-	files: ['src/worker.generated.ts', 'src/entry-routes.ts', 'AGENTS.md', 'CLAUDE.md'],
-	dirs: ['.substrat', '.claude', '.cursor', '.opencode'],
-} as const;
-const HIDDEN = new Set<string>(HIDDEN_FROM_A_BUILD.files);
-const HIDDEN_DIRS: readonly string[] = HIDDEN_FROM_A_BUILD.dirs;
 
 function builderPackageJson(): string {
 	const pkg = JSON.parse(packageJson('my-app')) as {
-		substrat: { entry?: unknown; runtimeNeeds: { entry: string }; devServers: Array<{ name: string }> };
+		substrat: { entry?: unknown; devServers: Array<{ name: string }> };
 		scripts: Record<string, string>;
 		dependencies: Record<string, string>;
 	};
+	// The template's names its own operation bags and owner role; a build's is declared once decided.
 	delete pkg.substrat.entry;
-	pkg.substrat.runtimeNeeds.entry = 'src/worker.ts';
 	// The node dev server, which a scaffold no longer has: its scripts, its ports and its one dependency.
 	Object.assign(pkg.scripts, BUILDER_DEV_SCRIPTS);
 	pkg.substrat.devServers = [...BUILDER_DEV_SERVERS, ...pkg.substrat.devServers.filter((s) => s.name !== 'issuer' && s.name !== 'api')];
@@ -77,9 +62,14 @@ function builderPackageJson(): string {
 	return `${JSON.stringify(pkg, null, 2)}\n`;
 }
 
+/**
+ * The scaffold's node program, less the build's door module too (`src/door.ts`, the door options
+ * `substrat.entry.door` names): it is typed against the generated entry, so it compiles with the
+ * worker, as the entry's routes module does.
+ */
 function builderTsconfig(): string {
 	const config = JSON.parse(TSCONFIG) as { exclude: string[] };
-	config.exclude = ['src/worker.ts'];
+	config.exclude = [...config.exclude, 'src/door.ts'];
 	return `${JSON.stringify(config, null, 2)}\n`;
 }
 
@@ -97,32 +87,24 @@ const PROJECT_FILES: Readonly<Record<string, string>> = {
 function withProjectFiles(ws: Workspace, project: Workspace): Workspace {
 	const norm = (path: string): string => path.replace(/^\.\//, '');
 	const generated = (path: string): string | undefined => PROJECT_FILES[norm(path)];
-	const hidden = (path: string): boolean => {
-		const p = norm(path).replace(/\/$/, '');
-		return HIDDEN.has(p) || HIDDEN_DIRS.some((d) => p === d || p.startsWith(`${d}/`));
-	};
 	const own = (path: string): boolean => FROM_BUILDER_PROJECT.has(norm(path));
 	return {
 		id: ws.id,
 		exec: (cmd, opts) => ws.exec(cmd, opts),
-		readFile: async (path) => {
-			if (hidden(path)) throw new Error(`${path} does not exist`);
-			return generated(path) ?? (own(path) ? project.readFile(norm(path)) : ws.readFile(path));
-		},
+		readFile: async (path) => generated(path) ?? (own(path) ? project.readFile(norm(path)) : ws.readFile(path)),
 		writeFile: (path, content) => ws.writeFile(path, content),
 		mkdir: (path, opts) => ws.mkdir(path, opts),
 		listFiles: async (path) => {
 			// `copy_reference` tells a file from a directory by whether listing it throws.
 			if (generated(path) !== undefined || own(path)) throw new Error(`${path} is a file`);
-			if (hidden(path)) throw new Error(`${path} does not exist`);
 			const dir = norm(path).replace(/\/$/, '');
 			const prefix = dir === '.' || dir === '' ? '' : `${dir}/`;
-			const entries = (await ws.listFiles(path)).filter((e) => !hidden(`${prefix}${e}`));
+			const entries = await ws.listFiles(path);
 			const added = [...FROM_BUILDER_PROJECT].filter((f) => f.startsWith(prefix) && !f.slice(prefix.length).includes('/'));
 			const extra = [...(prefix === '' ? Object.keys(PROJECT_FILES) : []), ...added.map((f) => f.slice(prefix.length))];
 			return [...entries, ...extra.filter((e) => !entries.includes(e))];
 		},
-		exists: async (path) => !hidden(path) && (generated(path) !== undefined || own(path) || ws.exists(path)),
+		exists: async (path) => generated(path) !== undefined || own(path) || ws.exists(path),
 		hasTool: (path) => ws.hasTool(path),
 		exposePort: (port) => ws.exposePort(port),
 		dispose: () => ws.dispose(),

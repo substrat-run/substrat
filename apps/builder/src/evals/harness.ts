@@ -608,7 +608,8 @@ export async function runEval(opts: RunEvalOptions): Promise<EvalResult> {
 				// What the lay settled for the model, named so a run shows the change ran.
 				const settled = [
 					(await projectWs.exists('src/routes.ts')) && 'routes',
-					/first sign-in joins them/.test(await projectWs.readFile('src/worker.ts').catch(() => '')) && 'join',
+					// The routes module the generated entry mounts; its join is declared after the scaffold pass (#3591).
+					(await projectWs.exists('src/entry-routes.ts')) && 'entry-routes',
 					/"sendsEmail": true/.test(await projectWs.readFile('package.json').catch(() => '')) && 'email',
 				].filter(Boolean);
 				emit({ type: 'tool-call', tool: 'lay_project', summary: `project files, app shell and install; settled: ${settled.join(', ') || 'nothing'}` });

@@ -427,9 +427,9 @@ export const READS = [
     paths: /^engines\/[^/]+\/src\/index\.ts$/,
     suite: 'packages/contracts/test/entitlement-namespace.test.ts',
   },
-  // The builder studio's generic worker entry, compiled against the template by template-check's
+  // The builder studio's node dev server, compiled against the template by template-check's
   // typecheck script (tools/template-sync.mjs materializes it into packages/template-check/builder,
-  // #3524). A file copy, like the template's own, and the builder is too heavy a build to declare.
+  // #3524, #3591). A file copy, like the template's own, and the builder is too heavy a build to declare.
   {
     reader: '@substrat-run/template-check',
     paths: /^apps\/builder\/project\//,

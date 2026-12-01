@@ -8,8 +8,18 @@
     "name": "Shared Lists",
     "sendsEmail": true,
     "permissions": "src/provision.ts",
+    "entry": {
+      "out": "src/worker.generated.ts",
+      "model": "spec/model.ts",
+      "operations": [
+        "operations"
+      ],
+      "ownerRole": "list-member",
+      "join": "lists/join",
+      "routes": "src/entry-routes.ts"
+    },
     "runtimeNeeds": {
-      "entry": "src/worker.ts",
+      "entry": "src/worker.generated.ts",
       "stores": [
         {
           "binding": "SCOPE",
@@ -50,21 +60,22 @@
   },
   "dependencies": {
     "@hono/node-server": "^1.13.0",
-    "@substrat-run/adapter-cloudflare": "^0.187.0",
-    "@substrat-run/adapter-sqlite": "^0.187.0",
-    "@substrat-run/attachment-extractors": "^0.2.48",
-    "@substrat-run/contracts": "^0.187.0",
-    "@substrat-run/engine-invoicing": "^0.11.71",
-    "@substrat-run/engine-workorder": "^0.13.12",
-    "@substrat-run/kernel": "^0.187.0",
-    "@substrat-run/vertical-host": "^0.187.0",
+    "@substrat-run/adapter-cloudflare": "^0.221.0",
+    "@substrat-run/adapter-sqlite": "^0.221.0",
+    "@substrat-run/attachment-extractors": "^0.2.82",
+    "@substrat-run/contracts": "^0.218.0",
+    "@substrat-run/engine-invoicing": "^0.12.0",
+    "@substrat-run/engine-workorder": "^0.14.0",
+    "@substrat-run/kernel": "^0.221.0",
+    "@substrat-run/vertical-host": "^0.221.0",
     "better-sqlite3": "^13.0.3",
     "hono": "^4.6.0"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261023.1",
-    "@substrat-run/boundary-lint": "^0.8.2",
-    "@substrat-run/dev-issuer": "^0.4.0",
+    "@substrat-run/boundary-lint": "^0.10.1",
+    "@substrat-run/dev-issuer": "^0.9.20",
+    "@substrat-run/model-emit": "^0.13.1",
     "@types/better-sqlite3": "^9.6.0",
     "@types/node": "^22.0.0",
     "@vitest/ui": "^5.0.0",
