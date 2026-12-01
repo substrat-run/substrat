@@ -23,7 +23,10 @@ export type TraceHop = Omit<ContractHop, 'at'> & { at: string };
  *   invocation line (#1746, #3368): the operation, a peer call's callee, async work, and the
  *   outbound and store calls the line names. Kept for days, a few seconds behind.
  * - **The lake** holds the events those invocations emitted (`kernel.events`, joined by
- *   `invocation_id`). Minutes behind: the drain's cadence plus the sink's file roll.
+ *   `invocation_id`), and the events those caused, round by round (`caused_by`): a consumer's
+ *   emission in its own scope or another app's, which no log line may name. Minutes behind: the
+ *   drain's cadence plus the sink's file roll. The lake keeps them for good; the lines that name
+ *   the invocations are kept `OBSERVABILITY_RETENTION_DAYS`, and a trace older than that says so.
  * - **The broker's Analytics Engine points** (#3474) hold its handoff, receipt and each delivery
  *   attempt, with the trace the message was committed under. Read only where the control plane
  *   is told the dataset.
@@ -66,6 +69,11 @@ export interface TraceReads {
   lakeEvents: readonly LakeEvent[] | null;
   brokerPoints: readonly BrokerTracePoint[] | null;
   sources: { logs: TraceSource; lake: TraceSource; broker: TraceSource };
+  /**
+   * The tenant's own apps by scope, where the caller listed them: the app of an event the lake
+   * reached through `caused_by`, in a scope no line of this trace named.
+   */
+  scopeApps?: ReadonlyMap<string, string>;
 }
 
 /** The order hops of one instant run in: the router before the app, the app before what it emitted. */
@@ -153,6 +161,7 @@ export function hopsFromLines(events: readonly unknown[]): { hops: TraceHop[]; o
         durationMs,
         invocationId: null,
         parentInvocationId: null,
+        causedBy: null,
       });
       continue;
     }
@@ -182,6 +191,7 @@ export function hopsFromLines(events: readonly unknown[]): { hops: TraceHop[]; o
       durationMs,
       invocationId,
       parentInvocationId: str(source['parentInvocationId']),
+      causedBy: null,
     });
     const eventCount = num(source['eventCount']);
     // An async line's emitted count is its own handler's; only a call's line owes the lake its events.
@@ -206,6 +216,7 @@ export function hopsFromLines(events: readonly unknown[]): { hops: TraceHop[]; o
         durationMs: num(c['durationMs']),
         invocationId,
         parentInvocationId: null,
+        causedBy: null,
       });
     }
     for (const call of Array.isArray(source['storeCalls']) ? source['storeCalls'] : []) {
@@ -225,6 +236,7 @@ export function hopsFromLines(events: readonly unknown[]): { hops: TraceHop[]; o
         durationMs: num(c['durationMs']),
         invocationId,
         parentInvocationId: null,
+        causedBy: null,
       });
     }
   }
@@ -244,7 +256,10 @@ export function invocationIdsOf(events: readonly unknown[]): string[] {
   return [...ids];
 }
 
-/** The lake's events as hops: the envelope only, named by type. */
+/**
+ * The lake's events as hops: the envelope only, named by type. An event reached through
+ * `caused_by` names the event it was emitted because of.
+ */
 export function hopsFromLakeEvents(events: readonly LakeEvent[], appOf: (scopeId: string) => string | null): TraceHop[] {
   const seen = new Set<string>();
   return events.flatMap((e) => {
@@ -263,6 +278,8 @@ export function hopsFromLakeEvents(events: readonly LakeEvent[], appOf: (scopeId
         durationMs: null,
         invocationId: e.invocationId,
         parentInvocationId: null,
+        eventId: e.id,
+        causedBy: e.causedBy,
       },
     ];
   });
@@ -273,7 +290,7 @@ const DELIVERY_RESULT: Record<string, TraceHop['result']> = { delivered: 'ok', s
 /** The broker's points as hops. A state report is not a step of any message, so it is no hop. */
 export function hopsFromBrokerPoints(points: readonly BrokerTracePoint[]): TraceHop[] {
   return points.flatMap((p): TraceHop[] => {
-    const base = { at: p.at, app: p.app, scopeId: p.scopeId, status: null, invocationId: null, parentInvocationId: null };
+    const base = { at: p.at, app: p.app, scopeId: p.scopeId, status: null, invocationId: null, parentInvocationId: null, causedBy: null };
     if (p.step === 'handoff' || p.step === 'receipt') {
       return [{
         ...base,
@@ -324,7 +341,9 @@ export function awaitingOf(input: {
   }
   if (input.lakeRead) {
     for (const o of input.owed) {
-      const received = input.hops.filter((h) => h.kind === 'event' && h.invocationId === o.invocationId).length;
+      // The call's own events: one a consumer emitted under the same invocation names its cause,
+      // and is not one of the events the line counted.
+      const received = input.hops.filter((h) => h.kind === 'event' && h.invocationId === o.invocationId && !h.causedBy).length;
       if (received >= o.events) continue;
       awaiting.push({
         kind: 'event', app: o.app, scopeId: o.scopeId, invocationId: o.invocationId, expected: o.events, received,
@@ -366,7 +385,7 @@ export function assembleTrace(reads: TraceReads): TraceView {
   for (const h of fromLines.hops) if (h.scopeId && h.app && !appByScope.has(h.scopeId)) appByScope.set(h.scopeId, h.app);
   const hops = [
     ...fromLines.hops,
-    ...(reads.lakeEvents ? hopsFromLakeEvents(reads.lakeEvents, (s) => appByScope.get(s) ?? null) : []),
+    ...(reads.lakeEvents ? hopsFromLakeEvents(reads.lakeEvents, (s) => appByScope.get(s) ?? reads.scopeApps?.get(s) ?? null) : []),
     ...(reads.brokerPoints ? hopsFromBrokerPoints(reads.brokerPoints) : []),
   ].sort((a, b) => Date.parse(a.at) - Date.parse(b.at) || KIND_RANK[a.kind] - KIND_RANK[b.kind]);
   const awaiting = awaitingOf({

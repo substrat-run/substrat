@@ -201,6 +201,7 @@ function HopRow({ row, teamApps }: { row: TraceRow; teamApps: readonly string[] 
           )}
           {hop.invocationId && (hop.kind === 'operation' || hop.kind === 'peer') ? <span style={{ color: 'var(--text-tertiary)' }}> · {shortId(hop.invocationId)}</span> : null}
         </div>
+        {row.causedBy && <div style={{ fontSize: 11.5, color: 'var(--text-tertiary)' }}>because of {row.causedBy}</div>}
       </div>
       <div style={{ position: 'relative', height: 10, background: 'var(--surface-inset)', borderRadius: 3 }} aria-hidden>
         <div style={{ position: 'absolute', top: 0, bottom: 0, left: `${row.leftPct}%`, width: `${row.widthPct}%`, minWidth: 3, borderRadius: 3, background: `var(--status-${tone}-fg)`, opacity: hop.kind === 'event' || hop.kind === 'handoff' ? 0.55 : 0.85 }} />

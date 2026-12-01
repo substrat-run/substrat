@@ -18,6 +18,11 @@ export interface TraceRow {
   widthPct: number;
   /** Indented under the call that made it: a request's own calls, a peer call under its caller. */
   depth: number;
+  /**
+   * For an event the lake says was emitted because of another (a consumer's emission): what the
+   * cause is called — its type when it is in this trace, or that it is not.
+   */
+  causedBy: string | null;
 }
 
 export interface TraceLayout {
@@ -55,6 +60,8 @@ export function traceLayout(view: TraceView): TraceLayout {
   const spanMs = Math.max(1, last - first);
   const apps: string[] = [];
   for (const h of view.hops) if (h.app && !apps.includes(h.app)) apps.push(h.app);
+  const eventName = new Map<string, string>();
+  for (const h of view.hops) if (h.eventId) eventName.set(h.eventId, h.name ?? 'an event');
   return {
     spanMs,
     apps,
@@ -62,7 +69,9 @@ export function traceLayout(view: TraceView): TraceLayout {
       const offsetMs = starts[i]! - first;
       const leftPct = Math.min(100 - MIN_BAR_PCT, (offsetMs / spanMs) * 100);
       const widthPct = Math.min(100 - leftPct, Math.max(MIN_BAR_PCT, ((hop.durationMs ?? 0) / spanMs) * 100));
-      return { hop, offsetMs, leftPct, widthPct, depth: DEPTH[hop.kind as KnownKind] ?? 1 };
+      const caused = hop.causedBy ? (eventName.get(hop.causedBy) ?? 'an event outside this trace') : null;
+      // A caused event sits under the event that caused it, a level below the events a call emitted.
+      return { hop, offsetMs, leftPct, widthPct, depth: (DEPTH[hop.kind as KnownKind] ?? 1) + (caused ? 1 : 0), causedBy: caused };
     }),
   };
 }
@@ -102,6 +111,12 @@ export function sourceLine(key: keyof TraceView['sources'], s: TraceSource): { n
       return { name, text: 'not shown: reading the team’s lake events needs the owner or admin role', tone: 'quiet' };
     case 'failed':
       return { name, text: `could not be read${s.detail ? ` (${s.detail})` : ''}`, tone: 'danger' };
+    case 'expired':
+      return {
+        name,
+        text: key === 'logs' ? 'no longer kept: request and app lines are kept for 7 days' : 'not read: the lake finds a trace’s events through its lines, and those are gone',
+        tone: 'quiet',
+      };
     default:
       return { name, text: s.detail ?? s.state, tone: 'quiet' };
   }

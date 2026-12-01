@@ -787,11 +787,19 @@ order, with each hop's app, scope, outcome and duration and no payload, from thr
 - **Workers Logs**: the apps' invocation lines with the tenant and the trace ANDed on, from the
   tenant's own scripts only (§4.5's trust boundary, #1877), and the router's request lines from the
   router's scripts only. A line names its outbound and store calls; those are hops too.
-- **The lake** (`kernel.events`): the events of the invocations those lines name, through the
-  gateway (`queryLakeTraceEvents`: the tenant the first conjunct, a row of another tenant fails the
-  read whole), envelope only. Read only when asked (`events=lake`), which the dashboard asks for a
-  member holding `dashboard:read-event-lake`, never for a builder's credential; recorded in the
-  access log (K-24) before it answers.
+- **The lake** (`kernel.events`): the events of the invocations those lines name, and then the
+  events those caused, through the gateway (`queryLakeTraceEvents`: the tenant the first conjunct
+  of every query, a row of another tenant fails the read whole), envelope only. The second half
+  follows the lake's own link, `caused_by` (#1237): a consumer's emission, in its own scope or
+  another of the tenant's apps, names the event that set it off, so a round reads the events whose
+  cause is one the last round found, up to three rounds, inside the same window and one budget of
+  500 events. That reaches a hop no log line names: a consumer whose line carried no trace, or has
+  not arrived. A chain the rounds or the budget cut says `incomplete`, never that it ended. Such an
+  event names its cause (`causedBy`, with the event's own `eventId`), and the dashboard puts it
+  under the event it names. Its app is the tenant's own scope's, never a name the row supplies.
+  Read only when asked (`events=lake`), which the dashboard asks for a member holding
+  `dashboard:read-event-lake`, never for a builder's credential; recorded in the access log
+  (K-24) before it answers, with how many events the causes reached.
 - **The broker's points** (#3474): from the Analytics Engine dataset named by the control plane's
   `BROKER_ANALYTICS_DATASET`, with the tenant (the index), the trace (blob 7) and the tenant's own
   apps (blob 1) ANDed on. The same setting is what the uploader binds on every pushed script as
@@ -813,12 +821,21 @@ order, with each hop's app, scope, outcome and duration and no payload, from thr
 
 The window is the request's time, from five minutes before to an hour after (a broker's retries).
 A tenant's credential reads its own tenant (`?tenantId=`, pinned); staff name any. **A gap is said,
-not drawn**: each source answers `read`, `not-configured`, `not-permitted` or `failed`, and a hop
+not drawn**: each source answers `read`, `not-configured`, `not-permitted`, `failed` or `expired`, and a hop
 owed but not arrived is listed with its counts — the router reached an app whose line has not
 arrived, a call emitted more events than the lake holds yet, the broker took more messages than it
 has finished with. The dashboard opens it from a request in Logs ("Follow its trace"), as a panel
-stacked over the request, so it adds no tab. The hops themselves are not shipped to the lake, so a
-trace is followed for as long as Workers Logs keep its lines.
+stacked over the request, so it adds no tab.
+
+**How long a trace can be followed.** The lake keeps the events and their causes for good, but it
+holds no trace id: what ties a trace to its invocations is the lines, which Workers Logs keep for
+`OBSERVABILITY_RETENTION_DAYS` (7). A trace whose window ended before that answers `expired` for
+the lines and for the lake, and reads neither; one whose window starts before it is read and says
+`incomplete`. Keeping the hops themselves in the lake needs a writer no lake path has today: a
+trace id on the outbox row would change the events stream's schema, which is a stream recreated
+in every environment; the directory's stream (K-70) takes any data set, but only the control
+plane's directory and the broker's counts write to it, and neither knows a trace; and the broker
+shipping its own deliveries is #3472.
 
 ## 5. What each audience gets, in build order
 

@@ -18,7 +18,7 @@ import {
   SERVICE_TOKEN_HEADER,
   UNSAFE_devPlatformActorAuth,
 } from '../src/index.js';
-import { compileLakeTraceEvents, queryLakeTraceEvents, LakeTenantMismatchError, type LakeQueryEngine } from '../src/lake-gateway.js';
+import { LAKE_TRACE_CAUSED_ROUNDS, compileLakeCausedEvents, compileLakeTraceEvents, queryLakeTraceEvents, LakeTenantMismatchError, type LakeQueryEngine } from '../src/lake-gateway.js';
 import { assembleTrace, traceWindow, type BrokerTracePoint, type TraceReads } from '../src/trace-view.js';
 import type { ObservabilityReader } from '../src/observability.js';
 import { createCfObservabilityReader } from '../src/cf-observability.js';
@@ -105,6 +105,24 @@ describe('assembleTrace (#3628)', () => {
     expect(view.awaiting).toMatchObject([{ kind: 'event', invocationId: call, expected: 2, received: 1 }]);
   });
 
+  it("places an event the lake reached through caused_by under its cause, in its own app, without counting it as the call's", () => {
+    const own = ulid(T0 + 300);
+    const caused = { ...lakeEvent(ulid(T0 + 900), ulid(T0 + 850), 0), id: ulid(T0 + 900), occurredAt: new Date(T0 + 900).toISOString() as never,
+      type: 'notes.reply-noted', scopeId: scopePeer, causedBy: own };
+    // Emitted under the call's own invocation by a consumer: not one of the two the line counted.
+    const sameCall = { ...caused, id: ulid(T0 + 901), invocationId: call, scopeId: scopeApp };
+    const other = scopeId.parse(ulid());
+    const view = assembleTrace(reads({
+      lakeEvents: [lakeEvent(own, call, 0), caused, sameCall, { ...caused, id: ulid(T0 + 902), scopeId: other }],
+      sources: { logs: read('read'), lake: read('read'), broker: read('not-configured') },
+      scopeApps: new Map([[other, 'crm']]),
+    }));
+    expect(view.hops.filter((h) => h.kind === 'event').map((h) => [h.app, h.eventId === own ? 'own' : h.causedBy === own ? 'caused' : '?'])).toEqual([
+      ['ticket0', 'own'], ['notes', 'caused'], ['ticket0', 'caused'], ['crm', 'caused'],
+    ]);
+    expect(view.awaiting).toMatchObject([{ kind: 'event', invocationId: call, expected: 2, received: 1 }]);
+  });
+
   it('says the app has not answered when only the router line is there', () => {
     const view = assembleTrace(reads({ lines: [LINES[0]] }));
     expect(view.awaiting).toMatchObject([{ kind: 'operation', scopeId: scopeApp, app: 'ticket0', received: 0 }]);
@@ -133,34 +151,58 @@ describe('the lake half (#3628)', () => {
   db.exec(`CREATE TABLE kernel.events (${SCHEMA.fields.map((f) => f.name).join(', ')})`);
   const asked: string[] = [];
   const engine: LakeQueryEngine = { async query(sql) { asked.push(sql); return db.prepare(sql).all() as Record<string, unknown>[]; } };
-  const insert = (tenant: string, id: string, invocation: string) => {
+  const insert = (tenant: string, id: string, invocation: string, causedBy: string | null = null, scope: string = scopeApp) => {
     const row: Record<string, unknown> = {
-      id, type: 'ticket0.reply-added', schema_version: 1, occurred_at: new Date(T0 + 300).toISOString(), tenant_id: tenant, scope_id: scopeApp,
+      id, type: causedBy ? 'notes.reply-noted' : 'ticket0.reply-added', schema_version: 1, occurred_at: new Date(T0 + 300).toISOString(), tenant_id: tenant, scope_id: scope,
       actor: JSON.stringify({ system: 'x' }), entity_type: 'ticket', entity_id: 't1', pii_class: 'personal', payload: '{"secret":"body"}',
-      operation: 'ticket0/reply', invocation_id: invocation, bytes: 1,
+      operation: causedBy ? null : 'ticket0/reply', invocation_id: invocation, caused_by: causedBy, bytes: 1,
     };
     const cols = Object.keys(row);
     db.prepare(`INSERT INTO kernel.events (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`).run(...cols.map((c) => row[c]));
   };
   const window = traceWindow(T0, T0 + 3_600_000);
   const e1 = ulid(T0 + 300);
+  // A consumer in another of A's apps, emitted because of e1, and one more level under it.
+  const consumed = ulid(T0 + 310);
+  const consumedAgain = ulid(T0 + 320);
   beforeAll(() => {
     insert(A, e1, call);
     insert(A, e1, call); // at-least-once: the same row twice
     insert(B, ulid(T0 + 301), call); // another tenant's row under the same invocation id
+    insert(A, consumed, ulid(T0 + 305), e1, scopePeer);
+    insert(A, consumedAgain, ulid(T0 + 315), consumed, scopePeer);
+    insert(B, ulid(T0 + 311), ulid(T0 + 306), e1); // another tenant's row naming the same cause
   });
   afterAll(() => db.close());
 
-  it("reads the tenant's own events for the trace's invocations, once each, no payload", async () => {
-    const { events, more } = await queryLakeTraceEvents(engine, A, [call], window);
-    expect(events.map((e) => e.id)).toEqual([e1]);
-    expect(more).toBe(false);
-    expect(asked.at(-1)).toMatch(new RegExp(`WHERE tenant_id = '${A}' AND invocation_id IN`));
-    expect(asked.at(-1)).not.toContain('payload');
+  it("reads the tenant's own events for the trace's invocations and what they caused, once each, no payload", async () => {
+    asked.length = 0;
+    const { events, more, caused } = await queryLakeTraceEvents(engine, A, [call], window);
+    expect(events.map((e) => [e.id, e.causedBy])).toEqual([[e1, null], [consumed, e1], [consumedAgain, consumed]]);
+    expect({ more, caused }).toEqual({ more: false, caused: 2 });
+    // The invocations, then a round per level of causes, and a last round that finds nothing.
+    expect(asked).toHaveLength(4);
+    expect(asked[0]).toMatch(new RegExp(`WHERE tenant_id = '${A}' AND invocation_id IN`));
+    expect(asked[1]).toMatch(new RegExp(`WHERE tenant_id = '${A}' AND caused_by IN \\('${e1}'\\)`));
+    for (const sql of asked) expect(sql).not.toContain('payload');
+  });
+
+  it('stops following causes after the last round, and says the lake may hold more', async () => {
+    // A chain one longer than the rounds: the invocation's event, then a cause per round, then one more.
+    const chain = [ulid(T0 + 400)];
+    insert(A, chain[0]!, peerCall);
+    for (let i = 0; i <= LAKE_TRACE_CAUSED_ROUNDS; i += 1) {
+      chain.push(ulid(T0 + 401 + i));
+      insert(A, chain[i + 1]!, ulid(T0 + 450 + i), chain[i]!, scopePeer);
+    }
+    const { events, more } = await queryLakeTraceEvents(engine, A, [peerCall], window);
+    expect(events.map((e) => e.id)).toEqual(chain.slice(0, LAKE_TRACE_CAUSED_ROUNDS + 1));
+    expect(more).toBe(true);
   });
 
   it('refuses a literal outside the lake alphabet, and fails whole when the engine crosses tenants', async () => {
     expect(() => compileLakeTraceEvents(A, ["x' OR '1'='1"], window)).toThrow(/lake alphabet/);
+    expect(() => compileLakeCausedEvents(A, ["x' OR '1'='1"], window)).toThrow(/lake alphabet/);
     const leaking: LakeQueryEngine = { async query() { return db.prepare(`SELECT * FROM kernel.events WHERE tenant_id = ?`).all(B) as Record<string, unknown>[]; } };
     await expect(queryLakeTraceEvents(leaking, A, [call], window)).rejects.toBeInstanceOf(LakeTenantMismatchError);
   });
@@ -259,6 +301,17 @@ describe('GET /observability/trace (#3628)', () => {
     const rows = await host.admin.accessLog(staff, { method: 'lakeEvents' });
     expect(rows.length).toBe(before + 1);
     expect(JSON.parse(rows.at(-1)!.params!)).toMatchObject({ source: 'trace', traceId: TRACE });
+  });
+
+  it('says a trace older than the logs keep is expired, for the lines and for the lake they seed, and reads neither', async () => {
+    const lineCount = lineReads.length;
+    const lakeCount = lakeAsked.length;
+    const old = new Date(Date.now() - 8 * 86_400_000).toISOString();
+    const res = await get(apiWith({ observability: reader, lakeQuery }), `tenantId=${A}&traceId=${TRACE}&at=${old}&events=lake`, asStaff);
+    expect(res.status).toBe(200);
+    expect(res.body!.sources).toMatchObject({ logs: { state: 'expired' }, lake: { state: 'expired' } });
+    expect(res.body!.hops).toEqual([]);
+    expect([lineReads.length, lakeAsked.length]).toEqual([lineCount, lakeCount]);
   });
 
   it("keeps the lake out of a builder's answer, even when asked", async () => {

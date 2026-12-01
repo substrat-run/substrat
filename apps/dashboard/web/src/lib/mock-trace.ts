@@ -47,8 +47,10 @@ export function mockTrace(traceId: string, atMs: number): TraceView {
     { ...base, kind: 'store', at: iso(t0 + 9), app, scopeId, name: 'ATTACHMENTS.put', result: 'ok', outcome: 'ok', durationMs: 14, invocationId },
     { ...base, kind: 'outbound', at: iso(t0 + 61), app, scopeId, name: 'POST peer.substrat.internal/notes/add', result: 'ok', outcome: '200', status: 200, durationMs: 48, invocationId },
     { ...base, kind: 'peer', at: iso(t0 + 66), app: 'notes', scopeId: peerScope, name: 'notes/add', result: 'ok', outcome: '200', status: 200, durationMs: 38, invocationId: peerCall, parentInvocationId: invocationId },
-    { ...base, kind: 'event', at: iso(t0 + 150), app, scopeId, name: 'ticket0.reply-added', result: 'ok', outcome: 'ticket', invocationId },
-    ...(pending ? [] : [{ ...base, kind: 'event' as const, at: iso(t0 + 152), app, scopeId, name: 'ticket0.ticket-answered', result: 'ok' as const, outcome: 'ticket', invocationId }]),
+    { ...base, kind: 'event', at: iso(t0 + 150), app, scopeId, name: 'ticket0.reply-added', result: 'ok', outcome: 'ticket', invocationId, eventId: '01JBX0000000000000000EVT01', causedBy: null },
+    ...(pending ? [] : [{ ...base, kind: 'event' as const, at: iso(t0 + 152), app, scopeId, name: 'ticket0.ticket-answered', result: 'ok' as const, outcome: 'ticket', invocationId, eventId: '01JBX0000000000000000EVT02', causedBy: null }]),
+    // A consumer in another of the team's apps, reached in the lake through `caused_by`.
+    ...(pending ? [] : [{ ...base, kind: 'event' as const, at: iso(t0 + 2_400), app: 'notes', scopeId: peerScope, name: 'notes.reply-noted', result: 'ok' as const, outcome: 'note', invocationId: '01JBX0000000000000000CONS1', eventId: '01JBX0000000000000000EVT03', causedBy: '01JBX0000000000000000EVT01' }]),
     { ...base, kind: 'handoff', at: iso(t0 + 205), app, scopeId, name: '1 intent to the broker', result: 'ok', outcome: 'acked', durationMs: 6 },
     { ...base, kind: 'handoff', at: iso(t0 + 211), app, scopeId, name: 'broker received', result: 'ok', outcome: 'stored', durationMs: 2 },
     { ...base, kind: 'delivery', at: iso(t0 + 1_240), app, scopeId, name: 'mail', result: 'warn', outcome: 'scheduled', durationMs: 412 },

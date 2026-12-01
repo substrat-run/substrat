@@ -46,7 +46,9 @@ export const TRACE_HOPS_MAX = 500;
  * - `peer`: a call from one app into another, as the called app's line records it.
  * - `consumer` / `schedule` / `connector`: async work that ran under the trace.
  * - `outbound` / `store`: a call the app's code made, as its line names it.
- * - `event`: an event the trace's operations emitted, as the lake holds it.
+ * - `event`: an event the trace's operations emitted, as the lake holds it, or one the lake says was
+ *   emitted because of such an event (`causedBy`): a consumer's emission, in its own scope or
+ *   another app's.
  * - `handoff` / `delivery`: the scope handing messages to its broker, and the broker delivering,
  *   retrying or giving up on one.
  */
@@ -86,6 +88,14 @@ export const traceHop = z.object({
   invocationId: z.string().nullable(),
   /** The invocation that started it, for a peer call. */
   parentInvocationId: z.string().nullable(),
+  /** For an event: its own id in the lake. Absent from a plane that predates it, and on other hops. */
+  eventId: z.string().nullable().optional(),
+  /**
+   * For an event: the event it was emitted because of, as the lake records it (`caused_by`), or
+   * null for one an operation emitted directly. Absent from a plane that predates it, and on every
+   * hop that is not an event.
+   */
+  causedBy: z.string().nullable().optional(),
 });
 export type TraceHop = z.infer<typeof traceHop>;
 
@@ -107,10 +117,12 @@ export type TraceAwaiting = z.infer<typeof traceAwaiting>;
  * Whether a source was read. `not-configured`: this platform has no such store (the lake's
  * query engine, the broker's dataset). `not-permitted`: the caller may not read it (a team's
  * lake events need `dashboard:read-event-lake`). `failed`: the store answered with an error, and
- * `detail` says which.
+ * `detail` says which. `expired`: the trace is older than the store keeps — Workers Logs keep
+ * `OBSERVABILITY_RETENTION_DAYS` — and so is the lake read, which is found through the
+ * invocations those lines name.
  */
 export const traceSource = z.object({
-  state: z.enum(['read', 'not-configured', 'not-permitted', 'failed']),
+  state: z.enum(['read', 'not-configured', 'not-permitted', 'failed', 'expired']),
   detail: z.string().nullable(),
 });
 export type TraceSource = z.infer<typeof traceSource>;
