@@ -284,3 +284,9 @@ stateDiagram-v2
   on every change to the model or to a permission.
 - 2026-10-18: PERMISSIONS.md re-emitted with its new Operations section, which names the key each
   operation declares it checks and what that check narrows to. No operation, key or role changed.
+- 2026-12-01: The shop runs on a generated worker entry (#3378). The modules, roles and portal shape
+  moved from `src/seed.ts` to `src/provision.ts`, which the entry imports, so `PERMISSIONS.md` names a
+  new source; no key, role or shape changed. The anonymous visitor is the `public` service account
+  the entry mints at provision, holding the `public` role as the seeded browse principal did. A new
+  sign-in no longer becomes a shopper with a customer of its own: the entry's door has no open
+  sign-up, so that path and the persona that showed it are gone until it does.
