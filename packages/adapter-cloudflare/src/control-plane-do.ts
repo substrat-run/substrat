@@ -982,6 +982,11 @@ export interface LifecycleTargetRow {
    * deployment may hand to the tenant's alarm.
    */
   retry_at: string | null;
+  /**
+   * K-69 (#3540): the deployment that acknowledged `delivered` (what `deployment` was when the
+   * receipt was written), or null when there is no receipt or it was written before this was kept.
+   */
+  receipt_deployment: string | null;
 }
 
 /**
@@ -1596,11 +1601,15 @@ const DIRECTORY_DDL = `
   -- #2016: tenant_recorded, whether that deployment answered that the scope holds a record of its
   -- tenant (1) or not (0); NULL is never asked. The heal keeps delivering to any served scope, a
   -- copy as much as a primary, until it answers 1.
+  -- K-69 (#3540): deployment, what served the scope when the delivery was read (lifecycleDeployment);
+  -- NULL for a receipt written before it was kept. A hold acknowledged at the deployment that still
+  -- serves the scope is held by its store; one acknowledged elsewhere may not be.
   CREATE TABLE IF NOT EXISTS scope_lifecycle_receipts (
     scope_id TEXT PRIMARY KEY,
     delivered TEXT NOT NULL,
     at TEXT NOT NULL,
-    tenant_recorded INTEGER
+    tenant_recorded INTEGER,
+    deployment TEXT
   );
   -- #2016: when the heal last asked a scope for its tenant record, whatever came of it. Kept apart
   -- from the receipt, which only an answer writes, so a scope whose deployment never answers still
@@ -2665,6 +2674,8 @@ export class ControlPlaneDO extends DurableObject {
     this.addColumn('tenants', 'deleting_at TEXT');
     // #2016: whether a scope's deployment holds a record of its tenant (see the table's DDL).
     this.addColumn('scope_lifecycle_receipts', 'tenant_recorded INTEGER');
+    // K-69 (#3540): the deployment that acknowledged the receipt (see the table's DDL).
+    this.addColumn('scope_lifecycle_receipts', 'deployment TEXT');
     // #412 provenance: the manager tenant that provisioned this one (NULL = direct staff).
     this.addColumn('tenants', 'provisioned_by_tenant TEXT REFERENCES tenants(tenant_id)');
     // §4.7 custom-hostname issuance: CF's hostname id + the DNS records to publish (JSON).
@@ -8100,16 +8111,19 @@ export class ControlPlaneDO extends DurableObject {
     // The unrecorded walk rotates on the ask, not the answer: never asked first, then the one asked
     // longest ago, so a scope that answers 0, or never answers at all, cannot starve the rest of a
     // bounded pass.
+    // K-69 (#3540): after the drift, a held scope acknowledged at a deployment that no longer serves
+    // it (or at one not recorded) before one whose store took its hold where it is still served, so a
+    // bounded pass reaches the holds that may have been lost first.
     const order = filter.unrecorded
       ? 'a.asked_at IS NOT NULL, a.asked_at, s.scope_id'
-      : `CASE WHEN ${drifted} THEN 0 ELSE 1 END, s.scope_id`;
+      : `CASE WHEN ${drifted} THEN 0 WHEN r.deployment IS NOT ${LIFECYCLE_DEPLOYMENT} THEN 1 ELSE 2 END, s.scope_id`;
     if (!filter.unrecorded) params.push(...driftParams);
     params.push(filter.limit ?? 1000);
     return this.sql
       .exec(
         `SELECT s.tenant_id, s.scope_id, s.status AS scope_status, t.status AS tenant_status, r.delivered,
                 ${epoch} AS epoch, COALESCE(rs.revision, 0) AS scope_rev, COALESCE(rt.revision, 0) AS tenant_rev,
-                ${LIFECYCLE_DEPLOYMENT} AS deployment, f.retry_at
+                ${LIFECYCLE_DEPLOYMENT} AS deployment, f.retry_at, r.deployment AS receipt_deployment
            FROM scopes s
            JOIN tenants t ON t.tenant_id = s.tenant_id
            LEFT JOIN verticals v ON v.slug = s.vertical
@@ -8173,16 +8187,18 @@ export class ControlPlaneDO extends DurableObject {
     }
   }
 
-  /** #1713: record what a scope's deployment acknowledged holding (`lifecycleReceipt`), and #2016:
-   *  whether it answered that the scope holds a record of its tenant. */
-  recordLifecycleReceipt(scopeId: string, delivered: string, at: string, tenantRecorded = false): void {
+  /** #1713: record what a scope's deployment acknowledged holding (`lifecycleReceipt`), #2016:
+   *  whether it answered that the scope holds a record of its tenant, and K-69 (#3540): which
+   *  deployment that was (`LifecycleTargetRow.deployment` as the delivery read it), null when unknown. */
+  recordLifecycleReceipt(scopeId: string, delivered: string, at: string, tenantRecorded = false, deployment: string | null = null): void {
     this.sql.exec(
-      `INSERT OR REPLACE INTO scope_lifecycle_receipts (scope_id, delivered, at, tenant_recorded)
-       SELECT ?, ?, ?, ? WHERE ${STILL_DELIVERED}`,
+      `INSERT OR REPLACE INTO scope_lifecycle_receipts (scope_id, delivered, at, tenant_recorded, deployment)
+       SELECT ?, ?, ?, ?, ? WHERE ${STILL_DELIVERED}`,
       scopeId,
       delivered,
       at,
       tenantRecorded ? 1 : 0,
+      deployment,
       scopeId,
     );
     this.sql.exec('DELETE FROM scope_lifecycle_failures WHERE scope_id = ?', scopeId);
