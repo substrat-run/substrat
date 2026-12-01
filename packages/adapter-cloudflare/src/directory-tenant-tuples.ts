@@ -29,6 +29,7 @@ import {
   type TenantDirectoryReader,
 } from '@substrat-run/kernel';
 import { readRole } from './directory-tenant-roles.js';
+import { createOrgIn, listOrgRows, readOrgRow, type OrgRow } from './directory-tenant-orgs.js';
 
 export const TENANT_TUPLES = '_substrat_tenant_tuples';
 export const MEMBERSHIP_FENCES = '_substrat_membership_fences';
@@ -223,19 +224,35 @@ export function applyMembershipIn(
 // -- step 3e: the units a cut-over tenant's object runs first -----------------
 
 /**
- * One unit of the family, as the directory hands it to a cut-over tenant's object (`tupleFirst`).
- * Whatever the directory alone holds is decided there first and handed in: whether an org exists
- * (`orgKnown`; an org is never removed from a live tenant, so the answer cannot go stale), the
- * system switches a `system:` grant is refused under (asked in the same exclusive step as the write).
+ * One unit of a cut-over family (tuples and fences, then orgs), as the directory hands it to a cut-over
+ * tenant's object (`tupleFirst`). Whatever the directory alone holds is decided there first and handed
+ * in: whether an org exists while orgs are still the directory's (`orgKnown`; an org is never removed
+ * from a live tenant, so the answer cannot go stale; null once orgs are the object's, which then reads
+ * its own), the system switches a `system:` grant is refused under (asked in the same exclusive step as
+ * the write).
  */
 export type TupleOp =
   | { kind: 'write'; subject: string; relation: string; object: string; expiresAt: string | null; audit: TupleAdminEntry | null }
   | { kind: 'assignRole'; principal: string; roleKey: string; reserved: string[]; audit: TupleAdminEntry }
-  | { kind: 'membership'; change: MembershipChange; row: TupleAdminEntry; orgRow: TupleAdminEntry | null; reserved: string[]; orgKnown: boolean }
-  | { kind: 'revokeAndFence'; principal: string; relation: string; object: string; row: TupleAdminEntry };
+  | { kind: 'membership'; change: MembershipChange; row: TupleAdminEntry; orgRow: TupleAdminEntry | null; reserved: string[]; orgKnown: boolean | null }
+  | { kind: 'revokeAndFence'; principal: string; relation: string; object: string; row: TupleAdminEntry }
+  // The third family: orgs, judged in the object.
+  | { kind: 'orgTuple'; orgId: string; subject: string; relation: string; object: string; expiresAt: string | null; audit: TupleAdminEntry }
+  | { kind: 'createOrg'; orgId: string; slug: string; name: string; createdAt: string; audit: TupleAdminEntry | null };
 
-/** What each op answers: `write` nothing, `assignRole` its refusal, `membership` its result, `revokeAndFence` whether it changed. */
-export type TupleOpResult = Record<string, never> | { refused?: string } | MembershipChangeResult | { changed: boolean };
+/**
+ * What each op answers: `write` nothing, `assignRole` its refusal, `membership` its result,
+ * `revokeAndFence` whether it changed, `orgTuple` nothing or an unknown org, `createOrg` whether it
+ * created or the slug's conflict (refusals cross the hop as data, so their code survives it).
+ */
+export type TupleOpResult =
+  | Record<string, never>
+  | { refused?: string }
+  | MembershipChangeResult
+  | { changed: boolean }
+  | { unknownOrg?: true }
+  | { created: boolean }
+  | { conflict: string };
 
 /** Run one op in the caller's transaction. */
 export function runTupleOp(store: TupleStore, tenantId: string, op: TupleOp): TupleOpResult {
@@ -251,6 +268,23 @@ export function runTupleOp(store: TupleStore, tenantId: string, op: TupleOp): Tu
       return applyMembershipIn(store, op.change, op.row, op.orgRow ?? undefined, op.reserved);
     case 'revokeAndFence':
       return { changed: revokeAndFenceIn(store, tenantId, op.principal, op.relation, op.object, op.row) };
+    case 'orgTuple':
+      if (!store.orgKnown(tenantId, op.orgId)) return { unknownOrg: true };
+      writeTenantTupleIn(store, tenantId, op.subject, op.relation, op.object, op.expiresAt);
+      store.admin(op.audit);
+      return {};
+    case 'createOrg': {
+      let created: boolean;
+      try {
+        created = createOrgIn(store, op.orgId, tenantId, op.slug, op.name, op.createdAt);
+      } catch (err) {
+        // Thrown before any write: answered as data, so the directory rethrows it with its code.
+        if ((err as { code?: unknown }).code === 'conflict') return { conflict: (err as Error).message };
+        throw err;
+      }
+      if (created && op.audit) store.admin(op.audit);
+      return { created };
+    }
   }
 }
 
@@ -259,9 +293,16 @@ export type TupleRead =
   | { kind: 'tuples'; subject: string; relationPrefix: string }
   | { kind: 'dump' }
   | { kind: 'members'; object: string; includeRevoked: boolean }
-  | { kind: 'held'; switchKind: SwitchKind; keys: string[]; now: string };
+  | { kind: 'held'; switchKind: SwitchKind; keys: string[]; now: string }
+  | { kind: 'org'; orgId: string }
+  | { kind: 'orgs' };
 
-export function runTupleRead(sql: SqlStorage, kernelSql: SwitchSql, tenantId: string, q: TupleRead): PermissionTupleRow[] | MemberTupleRow[] | string[] {
+export function runTupleRead(
+  sql: SqlStorage,
+  kernelSql: SwitchSql,
+  tenantId: string,
+  q: TupleRead,
+): PermissionTupleRow[] | MemberTupleRow[] | string[] | OrgRow | OrgRow[] | null {
   switch (q.kind) {
     case 'tuples':
       return tenantTupleRows(sql, tenantId, q.subject, q.relationPrefix);
@@ -271,5 +312,9 @@ export function runTupleRead(sql: SqlStorage, kernelSql: SwitchSql, tenantId: st
       return listMemberRows(sql, tenantId, q.object, q.includeRevoked);
     case 'held':
       return tenantHeldOf(kernelSql, q.switchKind, tenantId, q.keys, q.now);
+    case 'org':
+      return readOrgRow(sql, tenantId, q.orgId) ?? null;
+    case 'orgs':
+      return listOrgRows(sql, tenantId);
   }
 }
