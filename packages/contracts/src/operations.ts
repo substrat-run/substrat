@@ -2961,7 +2961,18 @@ function emittedPayloadSchema(caller: string, name: string, op: object): Record<
   } else {
     throw new Error(`${caller}: ${name} emits '${String(emits?.type)}' with a payload drawn from an output that is not an object`);
   }
-  const { $schema: _drop, ...schema } = z.toJSONSchema(picked, { io: 'output', target: 'draft-2020-12' }) as Record<
+  return eventPayloadJsonSchemaOf(picked);
+}
+
+/**
+ * One event payload's Zod schema as the JSON Schema the generated artifacts carry: draft 2020-12, the
+ * parsed (`output`) side, `$schema` dropped. `emittedPayloadSchema` converts an operation's `emits`
+ * with it, and the kernel's `declaredPayloadsOf` converts a payload a module states for an event it
+ * emits from code (`ModuleRegistration.emittedPayloads`, #3367) with it too, so every payload in
+ * `model.json` and `asyncapi.json` goes through this one conversion.
+ */
+export function eventPayloadJsonSchemaOf(payload: z.ZodType): Record<string, unknown> {
+  const { $schema: _drop, ...schema } = z.toJSONSchema(payload, { io: 'output', target: 'draft-2020-12' }) as Record<
     string,
     unknown
   >;

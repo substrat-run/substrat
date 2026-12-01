@@ -234,4 +234,28 @@ describe('the generated event contract (#3488)', () => {
     });
     expect(message('ghost.seen')['x-substrat-payload']).toEqual({ declared: false, reason: 'no registered module sends it' });
   });
+
+  it('carries the payload a module states for an event it emits from code, and refuses one it does not emit (#3367)', () => {
+    const manifest = {
+      id: '@test/team',
+      version: '1.0.0',
+      events: { emits: [{ type: 'team.left', schemaVersion: 1 }], consumes: [] },
+    } as unknown as ContractManifest;
+    const left = z.object({ principal: z.string().min(1), roleKey: z.string() });
+    const payloads = declaredPayloadsOf([{ manifest, emittedPayloads: [{ type: 'team.left', schemaVersion: 1, payload: left }] }]);
+    const doc = deliveryContractOf({ title: '@test/team', version: '1.0.0', modules: [manifest], payloads }) as {
+      channels: Record<string, { messages: Record<string, Record<string, unknown>> }>;
+    };
+    const message = doc.channels['team.left']!.messages['team.left.v1']!;
+    expect(message.payload).toEqual({
+      type: 'object',
+      properties: { principal: { type: 'string', minLength: 1 }, roleKey: { type: 'string' } },
+      required: ['principal', 'roleKey'],
+      additionalProperties: false,
+    });
+    expect(message).not.toHaveProperty('x-substrat-payload');
+    expect(() =>
+      declaredPayloadsOf([{ manifest, emittedPayloads: [{ type: 'team.left', schemaVersion: 2, payload: left }] }]),
+    ).toThrow(/@test\/team states a payload for 'team.left' v2, which its manifest does not emit/);
+  });
 });

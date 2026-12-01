@@ -9,7 +9,7 @@
  * | AsyncAPI | Declaration |
  * |---|---|
  * | a channel per event type, its message per `schemaVersion` | `events.emits`, `events.consumes` |
- * | a message's `payload` (#3651) | the `emits` of the operation declarations that send it, as `eventPayloadSchemasOf` converts them |
+ * | a message's `payload` (#3651) | the `emits` of the operation declarations that send it, as `eventPayloadSchemasOf` converts them, and a module's `emittedPayloads` for what it emits from code (#3367) |
  * | `send` operations, with `x-substrat-delivery` | the sender's half (`events.emits[].delivery`): key, time to live, repeat-safe |
  * | `receive` operations | `events.consumes`; one from another vertical (`from`) is relayed by the broker under the receiver's policy |
  * | `x-substrat-export` on a channel | `events.exports`: who outside the vertical may receive it, under which key |
@@ -22,14 +22,17 @@
  * the same conversion that puts an exported payload in `model.json`, so the two documents state one
  * payload one way. It is the draft 2020-12 output `model.json` carries, `$schema` dropped, embedded
  * as the message's schema. Two operations sending one (type, version) with different payloads give
- * a `oneOf` of the shapes. A message no operation declaration states — an engine emits from its
+ * a `oneOf` of the shapes. An event a module emits from code states its payload beside the
+ * operations instead (`ModuleRegistration.emittedPayloads`), converted the same way. A message
+ * neither states — an engine emits from its
  * in-scope functions, whose payloads are TypeScript types until D-29's per-type schemas exist, and
  * another vertical's event is described by its producer — carries `x-substrat-payload` saying so
  * instead of a payload, so an absent schema is a visible fact rather than a gap.
  *
  * Deterministic: every map is built in sorted order and nothing here reads a clock or an id.
  */
-import { eventPayloadSchemasOf, type ModuleManifest, type SenderDelivery } from '@substrat-run/contracts';
+import { eventPayloadJsonSchemaOf, eventPayloadSchemasOf, type ModuleManifest, type SenderDelivery } from '@substrat-run/contracts';
+import type { EmittedPayload } from './scope-host.js';
 import { BROKER_TIMING, DEFAULT_DELIVERY_POLICY } from './delivery-policy.js';
 import { operationDeclarationOf } from './module-operations.js';
 
@@ -51,24 +54,45 @@ function senderTerms(d: SenderDelivery | undefined): Record<string, unknown> {
 export type DeclaredPayloads = readonly { type: string; schemaVersion: number; payloads: readonly Record<string, unknown>[] }[];
 
 /**
- * The payloads the registered modules' operation declarations state (#3651): each module's bound
- * `operations`, read back to its declaration and converted by `eventPayloadSchemasOf`. A module bound
- * with `undeclaredOperations`, or with none, states none. Shapes several modules state for one
- * (type, version) are merged, each distinct shape once.
+ * The payloads the registered modules state (#3651): each module's bound `operations`, read back to
+ * its declaration and converted by `eventPayloadSchemasOf`, and the payloads it states for events it
+ * emits from code (`emittedPayloads`, #3367), converted by `eventPayloadJsonSchemaOf` — the one
+ * conversion behind both. A module bound with `undeclaredOperations`, or with none, and stating no
+ * `emittedPayloads`, states none. Shapes several modules state for one (type, version) are merged,
+ * each distinct shape once.
+ *
+ * An `emittedPayloads` entry its own manifest does not emit is refused: it would describe a message
+ * the module never sends, and the contract would carry it as though it did.
  */
-export function declaredPayloadsOf(registrations: readonly { operations?: unknown }[]): DeclaredPayloads {
+export function declaredPayloadsOf(
+  registrations: readonly {
+    manifest?: { id: string; events: { emits: readonly { type: string; schemaVersion: number }[] } };
+    operations?: unknown;
+    emittedPayloads?: readonly EmittedPayload[];
+  }[],
+): DeclaredPayloads {
   const merged = new Map<string, { type: string; schemaVersion: number; seen: Map<string, Record<string, unknown>> }>();
+  const state = (type: string, schemaVersion: number, payload: Record<string, unknown>) => {
+    const id = messageId(type, schemaVersion);
+    const entry = merged.get(id) ?? { type, schemaVersion, seen: new Map() };
+    const text = JSON.stringify(payload);
+    if (!entry.seen.has(text)) entry.seen.set(text, payload);
+    merged.set(id, entry);
+  };
   for (const r of registrations) {
     const declaration = operationDeclarationOf(r.operations);
-    if (declaration === undefined) continue;
-    for (const e of eventPayloadSchemasOf(declaration)) {
-      const id = messageId(e.type, e.schemaVersion);
-      const entry = merged.get(id) ?? { type: e.type, schemaVersion: e.schemaVersion, seen: new Map() };
-      for (const p of e.payloads) {
-        const text = JSON.stringify(p);
-        if (!entry.seen.has(text)) entry.seen.set(text, p);
+    if (declaration !== undefined) {
+      for (const e of eventPayloadSchemasOf(declaration)) for (const p of e.payloads) state(e.type, e.schemaVersion, p);
+    }
+    for (const e of r.emittedPayloads ?? []) {
+      const emitted = r.manifest?.events.emits.some((m) => m.type === e.type && m.schemaVersion === e.schemaVersion);
+      if (!emitted) {
+        throw new Error(
+          `declaredPayloadsOf: ${r.manifest?.id ?? 'a module'} states a payload for '${e.type}' v${e.schemaVersion}, ` +
+            'which its manifest does not emit — add it to `events.emits`, or drop the entry from `emittedPayloads`',
+        );
       }
-      merged.set(id, entry);
+      state(e.type, e.schemaVersion, eventPayloadJsonSchemaOf(e.payload));
     }
   }
   return [...merged.values()].map((e) => ({ type: e.type, schemaVersion: e.schemaVersion, payloads: [...e.seen.values()] }));

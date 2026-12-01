@@ -103,8 +103,12 @@ const memberAddRequested = z.object({
  * `member.remove-requested` v1 — what a vertical emits to take someone out: the role it
  * holds them at, and the org its invitation named. Fat (D-19), like the add. The executor
  * takes the role away; the org is the vertical's own vocabulary and is not touched.
+ *
+ * Exported as the event's stated payload (#3367): a vertical emitting the request names it in
+ * `ModuleRegistration.emittedPayloads`, so its generated AsyncAPI contract carries the shape this
+ * executor reads rather than a second copy of it.
  */
-const memberRemoveRequestedPayload = z.object({
+export const memberRemoveRequestedPayload = z.object({
   principal: principalId,
   orgId,
   tenantId: z.string(),

@@ -264,7 +264,10 @@ and is not resent), and `repeatSafe: false` says a second delivery is not harmle
 platform. Each vertical's `asyncapi.json` states them, re-emitted by `pnpm lint:asyncapi --check`,
 with each message's payload as JSON Schema: `eventPayloadSchemasOf(operations)` converts every
 operation's `emits` payload the way `exportedEventSchemasOf` converts an exported one for
-`model.json`, and a message no operation declares says so in `x-substrat-payload`.
+`model.json`. An event a module emits from code rather than through an operation's `emits` states
+its payload in `ModuleRegistration.emittedPayloads` (a Zod schema per type and version, converted by
+`eventPayloadJsonSchemaOf`, the same conversion), and a message neither states says so in
+`x-substrat-payload`.
 Field-by-field walkthrough in [Modules & the manifest](/concepts/modules).
 
 The platform's names for what an upload supplies beside the sweeper live here
