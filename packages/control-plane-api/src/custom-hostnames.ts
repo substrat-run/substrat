@@ -331,6 +331,11 @@ export interface ReconcileHostnamesResult {
   handedOver: number;
   /** Platform mints found off-`active` (issuance relics, #423) and flipped back. */
   healed: number;
+  /**
+   * K-69 (#3540): platform mints owed the heal, handed to their tenant's alarm instead of healed
+   * here (`handOverHeals`). Always 0 without it.
+   */
+  healsHandedOver: number;
   /** Rows unbound because their scope is archived/reaped — a hostname must not outlive its app. */
   orphaned: number;
   /** Per-hostname errors — one bad row never sinks the pass. */
@@ -449,6 +454,70 @@ export async function runHostnameIssuance(
 }
 
 /**
+ * Whether a row is owed the platform-mint heal (#423): a platform hostname rides the wildcard cert
+ * and is `active` from bind, so one found in any other status is a relic (a deployment whose
+ * PLATFORM_BASE_DOMAINS was unset gave it custom issuance) or a status written by hand. The one rule
+ * the pass and the tenant's alarm (K-69, #3540) both apply.
+ */
+export function platformHostnameHealOwed(
+  h: Pick<HostnameBinding, 'hostname' | 'status'>,
+  isCustom: (hostname: string) => boolean,
+): boolean {
+  return !isCustom(h.hostname) && h.status !== 'active';
+}
+
+export interface PlatformHostnameHealDeps {
+  admin: Pick<HostnameReconcileAdmin, 'setHostnameIssuance'>;
+  actor: PlatformActorId;
+  /** Releases a relic's Cloudflare object, best-effort. Absent, the object is left (a nuisance, not a hazard). */
+  provisioner?: Pick<CustomHostnameProvisioner, 'remove'>;
+}
+
+/**
+ * Heal one platform mint in place: release its Cloudflare object (best-effort: a leak is a nuisance,
+ * not a routing hazard), clear the issuance relics and flip it `active`. A throw from the write
+ * leaves the row as it was, for the caller to retry.
+ */
+export async function healPlatformHostname(
+  deps: PlatformHostnameHealDeps,
+  h: Pick<HostnameBinding, 'hostname' | 'customHostnameId'>,
+): Promise<void> {
+  if (h.customHostnameId && deps.provisioner) await deps.provisioner.remove(h.customHostnameId).catch(() => {});
+  await deps.admin.setHostnameIssuance(deps.actor, h.hostname, {
+    status: 'active',
+    note: null,
+    customHostnameId: null,
+    validationRecords: [],
+  });
+}
+
+/**
+ * K-69 (#3540): one run of a tenant's alarm for one platform mint's heal. Re-reads the row and its
+ * scope and judges them as the pass would, so a row armed for a heal that is no longer owed (already
+ * `active`, unbound, a custom domain after a base-domain change) does nothing. A row whose scope is
+ * dead is left to the pass's orphan unbind, as the pass leaves it. Always `done`: a heal is one
+ * write, and a throw is the caller's retry.
+ */
+export async function runPlatformHostnameHeal(
+  deps: PlatformHostnameHealDeps & {
+    admin: Pick<HostnameReconcileAdmin, 'setHostnameIssuance' | 'listHostnames'> & {
+      getScopeRecord(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId): Promise<{ status: ScopeStatus } | undefined>;
+    };
+    isCustom: (hostname: string) => boolean;
+  },
+  tenantId: TenantId,
+  hostname: string,
+): Promise<'done'> {
+  const rows = await deps.admin.listHostnames(deps.actor, { tenantId });
+  const h = rows.find((r) => r.hostname === hostname);
+  if (!h || !platformHostnameHealOwed(h, deps.isCustom)) return 'done';
+  const scope = await deps.admin.getScopeRecord(deps.actor, h.tenantId, h.scopeId);
+  if (!scope || DEAD_SCOPE_STATUSES.includes(scope.status)) return 'done';
+  await healPlatformHostname(deps, h);
+  return 'done';
+}
+
+/**
  * One reconcile pass over the hostname map (#305, §4.7). It opens with an ORPHAN pass:
  * any row — whatever its status — whose scope is archived/reaped is unbound (CF object
  * released first, same sequence as the manual DELETE /hostnames route). Deleting an app
@@ -465,7 +534,7 @@ export async function runHostnameIssuance(
  *     the row self-heals once the cause is fixed, instead of waiting on a human click.
  *
  * With `handOver` (K-69, #3540) the two steps are the tenant's alarm's, and this pass only hands
- * the rows owed one over.
+ * the rows owed one over. With `handOverHeals` the platform-mint heal is too, on its own switch.
  *
  * `isCustom` splits the rows: custom domains walk the issuance machinery above, while a
  * platform hostname (rides the wildcard, no CF object) found in ANY in-flight state is
@@ -490,8 +559,14 @@ export async function reconcilePendingHostnames(deps: {
    * unbind and the platform-mint heal still run here. A throw is one error of the pass.
    */
   handOver?: (rows: HostnameBinding[]) => Promise<void>;
+  /**
+   * K-69 (#3540): the tenant's alarm owns the platform-mint heal (#423), a switch of its own beside
+   * `handOver`. With it, this pass heals nothing: it hands every platform row owed a heal to
+   * `handOverHeals` (grouped by tenant there). A throw is one error of the pass.
+   */
+  handOverHeals?: (rows: HostnameBinding[]) => Promise<void>;
 }): Promise<ReconcileHostnamesResult> {
-  const out: ReconcileHostnamesResult = { polled: 0, activated: 0, failed: 0, created: 0, handedOver: 0, healed: 0, orphaned: 0, errors: [], unreadableScopes: [], unreadableScopesUnnamed: 0 };
+  const out: ReconcileHostnamesResult = { polled: 0, activated: 0, failed: 0, created: 0, handedOver: 0, healed: 0, healsHandedOver: 0, orphaned: 0, errors: [], unreadableScopes: [], unreadableScopesUnnamed: 0 };
 
   // A live fork is `active`; a preview's reap archives it only after unrouting it (#1704),
   // and its delete removes its rows, so this set never holds a live preview's hostname.
@@ -542,19 +617,27 @@ export async function reconcilePendingHostnames(deps: {
   // and publish-these-DNS records for the platform's own zone, and stranded `verifying`
   // while the router refused it. Heal in place: release the CF object (best-effort —
   // a leak is a nuisance, not a routing hazard), clear the relics, flip `active`.
-  for (const h of [...verifying, ...pending, ...failedRows]) {
-    if (deps.isCustom(h.hostname)) continue;
-    try {
-      if (h.customHostnameId) await deps.provisioner.remove(h.customHostnameId).catch(() => {});
-      await deps.admin.setHostnameIssuance(deps.actor, h.hostname, {
-        status: 'active',
-        note: null,
-        customHostnameId: null,
-        validationRecords: [],
-      });
-      out.healed++;
-    } catch (err) {
-      out.errors.push({ hostname: h.hostname, error: err instanceof Error ? err.message : String(err) });
+  // One rule, `platformHostnameHealOwed`, shared with the tenant's alarm (K-69, #3540).
+  const healOwed = [...verifying, ...pending, ...failedRows].filter((h) => platformHostnameHealOwed(h, deps.isCustom));
+  if (deps.handOverHeals) {
+    // K-69 (#3540): the tenant's alarm heals each. This pass only checks that every row owed a heal
+    // is held there, which also picks up relics from before the switch and a handoff a write lost.
+    if (healOwed.length) {
+      try {
+        await deps.handOverHeals(healOwed);
+        out.healsHandedOver = healOwed.length;
+      } catch (err) {
+        out.errors.push({ hostname: '*', error: `could not hand ${healOwed.length} platform hostname heal(s) to their tenant's alarm: ${err instanceof Error ? err.message : String(err)}` });
+      }
+    }
+  } else {
+    for (const h of healOwed) {
+      try {
+        await healPlatformHostname(deps, h);
+        out.healed++;
+      } catch (err) {
+        out.errors.push({ hostname: h.hostname, error: err instanceof Error ? err.message : String(err) });
+      }
     }
   }
 

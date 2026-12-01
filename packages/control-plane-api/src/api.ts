@@ -485,6 +485,7 @@ import { LakeQueryError } from './r2-sql-engine.js';
 import {
   hostnameIssuanceStep,
   isCustomHostname,
+  platformHostnameHealOwed,
   validateBindableHostname,
   type CustomHostnameProvisioner,
 } from './custom-hostnames.js';
@@ -1075,6 +1076,13 @@ export interface ControlPlaneApiOptions {
    * A throw is the host's, and is logged: the pass's check hands over any row it missed.
    */
   onHostnameIssuanceOwed?: (row: HostnameBinding) => Promise<void>;
+  /**
+   * K-69 (#3540): told about a platform hostname a status write left off `active` (the heal it is
+   * owed, #423), after its row is written, so the host can make the heal due on the tenant's alarm.
+   * Absent, the scheduled pass heals it. A throw is the host's, and is logged: the pass's check
+   * hands over any row it missed.
+   */
+  onPlatformHostnameHealOwed?: (row: HostnameBinding) => Promise<void>;
   /**
    * The platform's social relay (#1544, `social-relay.ts`): how an Auth Server install is given
    * its own client there. When present, a hostname of such an install becoming active
@@ -14026,6 +14034,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const row = (await c.var.admin.listHostnames(c.get('actor'), {})).find(
       (h) => h.hostname === name.toLowerCase(),
     );
+    // K-69 (#3540): a write that leaves a platform mint off `active` is the event that makes its heal
+    // due, on the tenant's alarm.
+    if (row && options.onPlatformHostnameHealOwed && platformHostnameHealOwed(row, custom)) {
+      await options.onPlatformHostnameHealOwed(row).catch((err: unknown) => {
+        console.error('platform hostname heal: could not make it due', { hostname: row.hostname, err });
+      });
+    }
     await relayAfterActivation(c, before, row);
     return c.json(row);
   });

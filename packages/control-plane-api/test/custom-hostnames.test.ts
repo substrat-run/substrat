@@ -11,6 +11,7 @@ import {
   extractRecords,
   reconcilePendingHostnames,
   runHostnameIssuance,
+  runPlatformHostnameHeal,
   HOSTNAME_ISSUANCE_FIRST_LOOK_MS,
   HOSTNAME_ISSUANCE_POLL_MS,
   type CustomHostnameProvisioner,
@@ -287,6 +288,85 @@ describe('reconcilePendingHostnames', () => {
     expect(await run(binding({ status: 'active' }), 'active')).toEqual({ next: 'done', activated: [], calls: 0 });
     expect(await run(undefined, 'active')).toEqual({ next: 'done', activated: [], calls: 0 });
     expect(await run(binding({}), 'active', 'archived')).toEqual({ next: 'done', activated: [], calls: 0 });
+  });
+
+  it("hands every platform mint owed a heal to its tenant alarm, apart from issuance (K-69, #3540)", async () => {
+    const owed = [
+      binding({ hostname: 'relic.substrat.run', customHostnameId: 'ch_relic' }),
+      binding({ hostname: 'stuck.substrat.run', status: 'pending', customHostnameId: null }),
+      binding({ hostname: 'set.substrat.run', status: 'failed', customHostnameId: null }),
+    ];
+    const unbound: string[] = [];
+    const written: string[] = [];
+    const admin = adminOver([
+      ...owed,
+      binding({ hostname: 'fine.substrat.run', status: 'active', customHostnameId: null }),
+      binding({ hostname: 'gone.substrat.run', scopeId: 's-dead' as HostnameBinding['scopeId'], status: 'pending', customHostnameId: null }),
+      binding({ hostname: 'legal.acme.com' }),
+    ], {
+      listScopes: async () => [{ id: 's-dead' as HostnameBinding['scopeId'] }],
+      unbindHostname: async (_a, h) => { unbound.push(h); },
+      setHostnameIssuance: async (_a, h) => { written.push(h); },
+    });
+    const provisioner = {
+      create: vi.fn(),
+      check: vi.fn(async () => ({ customHostnameId: 'ch_123', status: 'active' as const, note: null, records: [] })),
+      remove: vi.fn(async () => {}),
+    } as unknown as CustomHostnameProvisioner;
+    const handed: HostnameBinding[][] = [];
+
+    // Issuance left to the pass: only the heal is the tenants'.
+    const out = await reconcilePendingHostnames({
+      admin, actor: ACTOR, provisioner,
+      isCustom: (h) => !h.endsWith('.substrat.run'),
+      handOverHeals: async (rows) => { handed.push(rows); },
+    });
+    expect(handed).toEqual([owed]);
+    expect(out).toMatchObject({ healsHandedOver: 3, healed: 0, polled: 1, activated: 1, orphaned: 1, errors: [] });
+    expect(provisioner.remove).not.toHaveBeenCalled();
+    expect(unbound).toEqual(['gone.substrat.run']);
+    expect(written).toEqual(['legal.acme.com']);
+
+    // A handoff that throws is one error of the pass, and heals nothing in its place.
+    const failing = await reconcilePendingHostnames({
+      admin, actor: ACTOR, provisioner,
+      isCustom: (h) => !h.endsWith('.substrat.run'),
+      handOverHeals: async () => { throw new Error('object unreachable'); },
+    });
+    expect(failing).toMatchObject({ healsHandedOver: 0, healed: 0 });
+    expect(failing.errors).toEqual([{ hostname: '*', error: expect.stringContaining('object unreachable') }]);
+  });
+
+  it("decides each heal on the alarm from the row it re-reads (K-69, #3540)", async () => {
+    const run = async (row: HostnameBinding | undefined, scopeStatus: string | null = 'active') => {
+      const writes: { hostname: string; fields: Parameters<HostnameReconcileAdmin['setHostnameIssuance']>[2] }[] = [];
+      const removed: string[] = [];
+      const next = await runPlatformHostnameHeal({
+        admin: {
+          ...adminOver(row ? [row] : [], { setHostnameIssuance: async (_a, hostname, fields) => { writes.push({ hostname, fields }); } }),
+          getScopeRecord: async () => (scopeStatus ? { status: scopeStatus as 'active' } : undefined),
+        },
+        actor: ACTOR,
+        provisioner: { remove: async (id: string) => { removed.push(id); } },
+        isCustom: (h) => !h.endsWith('.substrat.run'),
+      }, 't1' as HostnameBinding['tenantId'], row?.hostname ?? 'gone.substrat.run');
+      return { next, writes, removed };
+    };
+    // Owed: the relic's Cloudflare object is released and the row flipped active, relics cleared.
+    expect(await run(binding({ hostname: 'relic.substrat.run', customHostnameId: 'ch_relic', validationRecords: [
+      { type: 'hostname', name: 'relic.substrat.run', value: 'cname.substrat.run', status: 'active' },
+    ] }))).toEqual({
+      next: 'done',
+      writes: [{ hostname: 'relic.substrat.run', fields: { status: 'active', note: null, customHostnameId: null, validationRecords: [] } }],
+      removed: ['ch_relic'],
+    });
+    // Owed nothing any more (active, unbound, a custom domain), or its app is gone or archived: nothing is written.
+    const none = { next: 'done', writes: [], removed: [] };
+    expect(await run(binding({ hostname: 'fine.substrat.run', status: 'active', customHostnameId: null }))).toEqual(none);
+    expect(await run(undefined)).toEqual(none);
+    expect(await run(binding({ status: 'pending', customHostnameId: null }))).toEqual(none);
+    expect(await run(binding({ hostname: 'stuck.substrat.run', status: 'pending', customHostnameId: null }), 'archived')).toEqual(none);
+    expect(await run(binding({ hostname: 'stuck.substrat.run', status: 'pending', customHostnameId: null }), null)).toEqual(none);
   });
 
   it('retries create for a failed row with no CF id (create never landed), not a failed row with one', async () => {

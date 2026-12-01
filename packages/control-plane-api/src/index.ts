@@ -345,6 +345,9 @@ export {
   hostnameIssuanceStep,
   stepHostnameIssuance,
   runHostnameIssuance,
+  platformHostnameHealOwed,
+  healPlatformHostname,
+  runPlatformHostnameHeal,
   HOSTNAME_ISSUANCE_FIRST_LOOK_MS,
   HOSTNAME_ISSUANCE_POLL_MS,
   isCustomHostname,
@@ -369,6 +372,7 @@ export type {
   CustomHostnameProvisionerOptions,
   CustomHostnameIssuance,
   HostnameIssuanceDeps,
+  PlatformHostnameHealDeps,
   ReconcileHostnamesResult,
 } from './custom-hostnames.js';
 export type {
