@@ -4,6 +4,8 @@ import { connectionId, connectionProvider } from './connections.js';
 import { connectionLandingOptions } from './connection-landing.js';
 import { domainEvent, eventType } from './events.js';
 import { credentialBinding } from './credential-binding.js';
+import { errorCode } from './errors.js';
+import { platformRequestFailureOrigin } from './platform-request.js';
 
 /**
  * Vertical-defined connectors (docs/architecture/vertical-connectors.md): the vocabulary a
@@ -330,10 +332,39 @@ const uses = z.array(connectionUseOutcome).max(CONNECTOR_CALL_MAX_USES);
 /**
  * The vertical's answer. On `ok: false` no state write is applied; `refused` says the connector
  * threw `ConnectorRefusal` (terminal) rather than failing in a way worth retrying.
+ *
+ * A failure may also say what the platform reads off a throw (#3377), so a connector that answers
+ * rather than throws loses nothing the drain decides from:
+ *
+ * - `status` — the HTTP status the failure carried: the provider's answer, or the problem
+ *   catalog's for one of ours. What decides a dispatch's terminality (a non-retryable 4xx).
+ * - `origin` — who refused (#841): `platform` before anything reached the provider, `provider`
+ *   when it answered and refused, `unknown` when the two could not be told apart.
+ * - `code` — the taxonomy code of a `platform` refusal, so it can be said precisely.
+ *
+ * All three are optional and absent on an answer written before they existed, which the platform
+ * reads as it always did: a failure with no status, attributed by no one.
  */
+export const connectorCallFailure = z
+  .object({
+    ok: z.literal(false),
+    refused: z.boolean(),
+    error: z.string().min(1).max(600),
+    uses,
+    status: z.number().int().min(100).max(599).optional(),
+    origin: platformRequestFailureOrigin.optional(),
+    code: errorCode.optional(),
+  })
+  .strict()
+  .refine((f) => f.code === undefined || f.origin === 'platform', {
+    path: ['code'],
+    message: "a taxonomy code is carried only by a failure whose origin is 'platform'",
+  });
+export type ConnectorCallFailure = z.infer<typeof connectorCallFailure>;
+
 export const connectorCallResponse = z.discriminatedUnion('ok', [
   z.object({ ok: z.literal(true), result: z.unknown(), state: connectorCallStateWrites, uses }).strict(),
-  z.object({ ok: z.literal(false), refused: z.boolean(), error: z.string().min(1).max(600), uses }).strict(),
+  connectorCallFailure,
 ]);
 export type ConnectorCallResponse = z.infer<typeof connectorCallResponse>;
 

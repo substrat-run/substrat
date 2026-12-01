@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { fetchLikeOf } from '@substrat-run/kernel';
+import { fetchLikeOf, PermissionDenied } from '@substrat-run/kernel';
 import { BOLAGSVERKET_LOOKUP_REQUESTED, declareBolagsverketConnector } from '../src/dispatch.js';
 import { runBolagsverketCall } from '../src/remote.js';
 import { ACTIVE, API_BASE, CREDENTIAL, TOKEN_URL, fakeFetch, type Reply } from './fixture.js';
@@ -18,7 +18,7 @@ const BINDING = { scopeId: SCOPE, operation: OPERATION, permission: 'organisatio
  * One lookup as the control plane makes it: a `dispatch` call over the contract, handed the opened
  * connection, the binding and a door into the event's scope, and nothing of the platform.
  */
-function world(api: Reply[], opts: { token?: Reply; binding?: typeof BINDING | null } = {}) {
+function world(api: Reply[], opts: { token?: Reply; binding?: typeof BINDING | null; land?: () => never } = {}) {
   const fake = fakeFetch(api, opts.token);
   const landed: { connectionId: string; scopeId: string; operation: string; input: unknown }[] = [];
   const run = (organisationNumber: string, type = BOLAGSVERKET_LOOKUP_REQUESTED) =>
@@ -47,9 +47,9 @@ function world(api: Reply[], opts: { token?: Reply; binding?: typeof BINDING | n
         fetch: fetchLikeOf(fake.fetch),
         config: { tokenUrl: TOKEN_URL, apiBase: API_BASE, environment: 'test' },
         now: () => NOW,
-        rethrow: true,
         scope: async (connectionId, scopeId) => ({
           invoke: async (operation, input) => {
+            opts.land?.();
             landed.push({ connectionId, scopeId, operation, input });
             return {};
           },
@@ -82,21 +82,38 @@ describe('the Bolagsverket lookup, dispatched over the call contract', () => {
     expect(JSON.stringify(landed)).not.toContain('811218');
   });
 
-  it('lands a refused client as refused, then fails with the provider status so the drain stops retrying', async () => {
+  // #3377: a failure is answered, carrying what the drain decides from, rather than thrown.
+  it("lands a refused client as refused, then fails with the provider's status and origin so the drain stops retrying", async () => {
     const { landed, run } = world([], { token: { status: 401, body: { error: 'invalid_client' } } });
-    await expect(run('5560000001')).rejects.toMatchObject({ code: 'refused', status: 401 });
+    const answer = await run('5560000001');
+    expect(answer).toMatchObject({ status: 200, body: { ok: false, refused: true, status: 401, origin: 'provider', error: expect.stringMatching(/token mint failed/) } });
+    expect(answer.body).not.toHaveProperty('code');
     expect(landed.map((l) => l.input)).toEqual([{ ...base, outcome: 'refused', result: null, reason: expect.any(String) }]);
   });
 
-  it('lands nothing on a rate limit and throws at once, leaving the back-off to the drain', async () => {
+  it('answers a landing the scope refused as the platform\'s refusal, with its taxonomy code', async () => {
+    const { run } = world([{ status: 200, body: ACTIVE }], {
+      land: () => {
+        throw new PermissionDenied('permission denied: organisation:record');
+      },
+    });
+    expect(await run('5560000001')).toMatchObject({
+      status: 200,
+      body: { ok: false, status: 403, origin: 'platform', code: 'permission_denied', error: 'permission denied: organisation:record' },
+    });
+  });
+
+  it('lands nothing on a rate limit and fails at once with the 429, leaving the back-off to the drain', async () => {
     const { landed, run } = world([{ status: 429, body: '', headers: { 'Retry-After': '30' } }]);
-    await expect(run('5560000001')).rejects.toMatchObject({ code: 'rate_limited' });
+    expect(await run('5560000001')).toMatchObject({ status: 200, body: { ok: false, status: 429 } });
     expect(landed).toEqual([]);
   });
 
-  it('throws before calling the provider when the scope has no landing bound', async () => {
+  it('fails before calling the provider when the scope has no landing bound, attributed to no one', async () => {
     const { fake, landed, run } = world([], { binding: null });
-    await expect(run('5560000001')).rejects.toThrow(/no Bolagsverket landing is bound/);
+    const answer = await run('5560000001');
+    expect(answer).toMatchObject({ status: 200, body: { ok: false, origin: 'unknown', error: expect.stringMatching(/no Bolagsverket landing is bound/) } });
+    expect(answer.body).not.toHaveProperty('status');
     expect(fake.calls).toEqual([]);
     expect(landed).toEqual([]);
   });

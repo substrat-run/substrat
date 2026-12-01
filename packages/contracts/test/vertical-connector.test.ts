@@ -10,6 +10,7 @@ import {
   connectionProvider,
   connectorConnectionSweepResult,
   connectorCallRequest,
+  connectorCallResponse,
   connectorCallTarget,
   connectorCallState,
   connectorScriptCallRequest,
@@ -240,5 +241,22 @@ describe('first-party connector scripts (docs/rfc/connector-scripts.md)', () => 
     expect(connectorScriptCallTarget.safeParse(target).success).toBe(true);
     expect(connectorScriptCallTarget.safeParse({ ...target, script: 'meridian-01hz' }).success).toBe(false);
     expect(connectorScriptCallTarget.safeParse({ ...target, hosts: [] }).success).toBe(false);
+  });
+});
+
+describe('a failed call answer (#3377)', () => {
+  const failed = { ok: false, refused: false, error: 'Bolagsverket organisation lookup failed: 403', uses: [] };
+
+  it('carries the status, origin and code the drain reads off a throw, all optional', () => {
+    expect(connectorCallResponse.safeParse(failed).success).toBe(true);
+    expect(connectorCallResponse.safeParse({ ...failed, status: 403, origin: 'provider' }).success).toBe(true);
+    expect(connectorCallResponse.safeParse({ ...failed, status: 403, origin: 'platform', code: 'permission_denied' }).success).toBe(true);
+    // A code says the platform refused, so beside any other origin it is a contradiction.
+    expect(connectorCallResponse.safeParse({ ...failed, origin: 'provider', code: 'permission_denied' }).success).toBe(false);
+    expect(connectorCallResponse.safeParse({ ...failed, code: 'permission_denied' }).success).toBe(false);
+    // Only an HTTP status, and only an origin and code the platform's own vocabularies name.
+    expect(connectorCallResponse.safeParse({ ...failed, status: 0 }).success).toBe(false);
+    expect(connectorCallResponse.safeParse({ ...failed, origin: 'tenant' }).success).toBe(false);
+    expect(connectorCallResponse.safeParse({ ...failed, origin: 'platform', code: 'refused' }).success).toBe(false);
   });
 });
