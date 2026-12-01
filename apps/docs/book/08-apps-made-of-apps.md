@@ -250,9 +250,12 @@ past its time. Inside the operation, the roles the door seated are ordinary role
 plugin's scope.
 
 **The revocation bound is a number.** A block or a role change in the first app reaches the
-plugin within the kept answer's lifetime, which is 300 seconds unless the door sets
-`people.ttlSeconds` otherwise. Nothing caps that setting: a longer one buys fewer calls and a
-slower revocation. No event delivery is involved, so no paused or skipped edge can lose a
+plugin within the kept answer's lifetime, which is 300 seconds unless the plugin asks for less.
+It can only ask for less. The plugin declares how long it keeps an answer in its `package.json`
+(`substrat.people.ttlSeconds`), and `substrat push` refuses anything above 300. The door keeps an
+answer for what its own wiring says, which repeats the declared value, and clamps that to the same
+ceiling. A shorter time buys a faster revocation with more
+calls. No event delivery is involved, so no paused or skipped edge can lose a
 block. And the last row of the table is the failure mode by design. With no fresh answer and
 no reachable master, nobody is admitted. An outage shorter than the TTL goes unnoticed; a
 longer one is a `503`, never a guess.

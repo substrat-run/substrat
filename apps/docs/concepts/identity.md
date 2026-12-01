@@ -407,12 +407,29 @@ it asks, then:
 - lets the person in as the **id the other app gave**, which becomes their principal here;
 - seats the roles your mapping turns the other app's role keys into, and removes the ones it no
   longer maps to;
-- keeps the answer for five minutes (`PEOPLE_TTL_SECONDS`).
+- keeps the answer for five minutes (`PEOPLE_TTL_SECONDS`), or less if the plugin asks for less.
 
 Within that time a request costs no call. After it the door asks again. So a person blocked in the
 other app, or whose roles changed there, is refused or re-seated in the plugin within five minutes,
 and that number is the bound to plan around. If the answer has expired and the other app cannot be
 reached, nobody is admitted.
+
+A plugin declares where its people come from in its `package.json`, and may shorten the time:
+
+```json
+"substrat": {
+  "calls": ["todo"],
+  "people": { "master": "todo", "ttlSeconds": 60 }
+}
+```
+
+`ttlSeconds` may be shorter than 300 and never longer: `substrat push` refuses a declaration above
+it, and refuses a `master` that `calls` does not name. The declaration is what the platform reads;
+the door does not read it at run time. The time an answer is actually kept is the door's own
+wiring (`people.ttlSeconds` on `workerDoor`, `ttlSeconds` on `devPeople`), so **give the wiring the
+value you declare**. Left out, the door keeps an answer 300 seconds. Whatever the wiring says is
+clamped to 300, and a copy kept under a longer setting before the cap is asked about again, so no
+setting lengthens the bound.
 
 | The other app answers | The plugin |
 |---|---|

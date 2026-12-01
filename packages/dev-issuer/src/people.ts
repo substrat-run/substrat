@@ -80,7 +80,7 @@ export interface DevPeopleOptions {
   resolve: (login: PersonResolveInput) => Promise<unknown>;
   /** The other app's role keys mapped onto this vertical's own. */
   roles: (masterRoles: readonly string[]) => readonly string[];
-  /** How long an answer is kept. Defaults to the door's own. */
+  /** How long an answer is kept. Defaults to the door's own 300 s, and is clamped to it (K-63). */
   ttlSeconds?: number;
   /** The door's clock. A test hands one in to move time; a dev server leaves it out. */
   now?: () => Date;

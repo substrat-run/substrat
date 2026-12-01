@@ -45,6 +45,9 @@
     "conformance": "test/conformance.ts",
     "calls": [
       "todo"
-    ]
+    ],
+    "people": {
+      "master": "todo"
+    }
   }
 }

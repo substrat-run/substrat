@@ -9,7 +9,7 @@
  *
  * The copy is LAZY. Nothing is synchronised ahead of time: the first request from a login this
  * scope has not seen asks the master who it is, by a peer call, and the answer is kept for
- * `ttlSeconds`. Within that time a request costs one read here and no call. After it the
+ * `ttlSeconds`, at most 300 (K-63). Within that time a request costs one read here and no call. After it the
  * master is asked again, so a person blocked there, or one whose roles changed, is refused or
  * re-seated here within `ttlSeconds` of the change. That number is the revocation bound.
  *
@@ -28,7 +28,9 @@
  * does yet (docs/rfc/dependent-people.md §5.2).
  */
 import {
+  PEOPLE_TTL_SECONDS,
   errorCodeOf,
+  keptPeopleSeconds,
   personResolveOutput,
   principalId,
   type PersonResolveInput,
@@ -40,8 +42,11 @@ import type { RegistrySql } from './site-registry.js';
 import type { IdentityStub } from './identity-do.js';
 import type { AuthSubject } from './provider.js';
 
-/** How long an answer from the master is kept: the bound on how late a block or a role change lands. */
-export const PEOPLE_TTL_SECONDS = 300;
+/**
+ * How long an answer from the master is kept: the bound on how late a block or a role change lands.
+ * The contract's own (K-63), re-exported where the door's callers have always found it.
+ */
+export { PEOPLE_TTL_SECONDS };
 
 /** Why a signed-in login is not let in. */
 export type PersonRefusal =
@@ -94,7 +99,10 @@ export interface PeopleDeps {
   seat(principal: PrincipalId, change: { add: string[]; remove: string[] }): Promise<void>;
   /** The door's clock, injected so a test moves time instead of waiting for it. */
   now(): Date;
-  /** Defaults to {@link PEOPLE_TTL_SECONDS}. */
+  /**
+   * How long an answer is kept. Defaults to {@link PEOPLE_TTL_SECONDS}, and is never more (K-63):
+   * a longer value is clamped to it, so no wiring lengthens the revocation bound.
+   */
   ttlSeconds?: number;
   /** Told when the master did not answer, or answered something that is not the contract. */
   onUnavailable?(error: unknown): void;
@@ -117,7 +125,11 @@ const answerOf = (copy: LoginCopy): PersonAnswer => {
 export async function admitPerson(deps: PeopleDeps, scopeId: string, login: PersonResolveInput): Promise<PersonAnswer> {
   const now = deps.now().getTime();
   const held = await deps.store.login(scopeId, login.sub);
-  if (held && Date.parse(held.expiresAt) > now) return answerOf(held);
+  // Fresh, and expiring within the bound from now (K-63). A copy this door writes always does; one
+  // that expires later was kept under a longer setting, before the cap, and is asked about again,
+  // so a change at the master lands within the bound whenever its copy was written.
+  const expires = held ? Date.parse(held.expiresAt) : Number.NaN;
+  if (held && expires > now && expires - now <= PEOPLE_TTL_SECONDS * 1000) return answerOf(held);
 
   let answer: PersonResolveOutput;
   let principal: PrincipalId | null;
@@ -147,7 +159,7 @@ export async function admitPerson(deps: PeopleDeps, scopeId: string, login: Pers
   const copy: LoginCopy = {
     principal,
     status,
-    expiresAt: new Date(now + (deps.ttlSeconds ?? PEOPLE_TTL_SECONDS) * 1000).toISOString(),
+    expiresAt: new Date(now + keptPeopleSeconds(deps.ttlSeconds) * 1000).toISOString(),
   };
   await deps.store.saveLogin(scopeId, login.sub, copy);
   return answerOf(copy);

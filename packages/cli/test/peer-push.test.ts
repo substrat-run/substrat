@@ -1,4 +1,5 @@
-import { expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
+import { push } from '../src/push.js';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
@@ -46,7 +47,7 @@ function pushed(
         const dir = ${JSON.stringify(dir)};
         try {
           const built = await push({ dir, slug: 'board', version: '1.0.0', controlPlaneUrl: 'https://cp.example/api', authHeader: {},
-            calls: readVerticalMeta(dir).calls, issuerScopes: readVerticalMeta(dir).issuerScopes, linted: { root: dir, gate: 'passed' } });
+            calls: readVerticalMeta(dir).calls, people: readVerticalMeta(dir).people, issuerScopes: readVerticalMeta(dir).issuerScopes, linted: { root: dir, gate: 'passed' } });
           console.log('MANIFEST:' + built.form.get('manifest'));
         } finally { if (bundleDir) rmSync(bundleDir, { recursive: true, force: true }); }
       `,
@@ -71,6 +72,8 @@ it.each([
   expect(result.manifests).toHaveLength(1);
   expect(result.manifests[0]).toMatchObject({ calls: calls ?? [] });
   expect(result.manifests[0]!.issuerScopes).toEqual(issuerScopes);
+  // An app that owns its people declares no `people`, and the manifest carries none (K-63).
+  expect(result.manifests[0]).not.toHaveProperty('people');
 });
 
 it('push refuses a sign-in scope among the declared issuer scopes, before upload (#3134)', () => {
@@ -98,4 +101,47 @@ it('push carries the delegations in the registry and on every module', () => {
     ['@acme/board', [{ actor: 'todo', permissions: ['board:read'], channels: ['peer'] }]],
     ['@acme/tags', []],
   ]);
+});
+
+// K-63: a dependency may shorten how long it keeps the master's answer and never lengthen it.
+it('push refuses a dependent that keeps the master\'s answer for 600 seconds, before upload', () => {
+  const refused = pushed({ calls: ['todo'], people: { master: 'todo', ttlSeconds: 600 } });
+  expect(refused.status).not.toBe(0);
+  expect(refused.stderr).toContain('substrat.people');
+  expect(refused.stderr).toContain('at most 300 seconds');
+  expect(refused.manifests).toEqual([]);
+});
+
+it('push refuses a master that substrat.calls does not name', () => {
+  const refused = pushed({ calls: [], people: { master: 'todo' } });
+  expect(refused.status).not.toBe(0);
+  expect(refused.stderr).toContain("takes its people from 'todo'");
+  expect(refused.manifests).toEqual([]);
+});
+
+it('push carries a dependent\'s shorter kept time', () => {
+  const dependent = pushed({ calls: ['todo'], people: { master: 'todo', ttlSeconds: 60 } });
+  expect(dependent.status, dependent.stderr).toBe(0);
+  expect(dependent.manifests[0]!.people).toEqual({ master: 'todo', ttlSeconds: 60 });
+});
+
+// `substrat push` uploads source and lets the platform build, so it never reaches the release
+// above: the declaration is judged on that path too, before anything is uploaded.
+afterEach(() => vi.unstubAllGlobals());
+it.each([
+  [{ master: 'todo', ttlSeconds: 600 }, ['todo'], 'at most 300 seconds'],
+  [{ master: 'todo' }, [], "takes its people from 'todo'"],
+])('substrat push refuses people %j with calls %j before uploading anything', async (people, calls, why) => {
+  const dir = mkdtempSync(join(tmpdir(), 'people-push-'));
+  const fetch = vi.fn();
+  vi.stubGlobal('fetch', fetch);
+  try {
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'board', type: 'module' }));
+    await expect(
+      push({ dir, slug: 'board', version: '1.0.0', controlPlaneUrl: 'https://cp.example/api', authHeader: {}, people, calls }),
+    ).rejects.toThrow(why);
+    expect(fetch).not.toHaveBeenCalled();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

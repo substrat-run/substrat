@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { verticalSlug } from './ids.js';
 
 /**
  * PEOPLE shared between two apps of one tenant: the person contract.
@@ -55,3 +56,46 @@ export const personResolveOutput = z.object({
     .nullable(),
 });
 export type PersonResolveOutput = z.infer<typeof personResolveOutput>;
+
+/**
+ * How long a dependent keeps the master's answer, at most (K-63): 300 seconds. It is also the
+ * revocation bound, so it is a ceiling and the default at once. A dependency may ask for less, at
+ * the cost of more calls to the master, and never for more: `substrat push` refuses a declaration
+ * above it, and the door clamps whatever its host wiring passes to it.
+ */
+export const PEOPLE_TTL_SECONDS = 300;
+
+/**
+ * The time a door keeps an answer for, given what its wiring asked for: the ask, never above
+ * {@link PEOPLE_TTL_SECONDS}. Nothing asked is the ceiling. A value that is not a number is
+ * the ceiling too, and one below zero is zero (ask the master every time): either way the bound
+ * holds, which is the only thing this decides.
+ */
+export function keptPeopleSeconds(requested: number | undefined): number {
+  if (requested === undefined || Number.isNaN(requested)) return PEOPLE_TTL_SECONDS;
+  return Math.min(Math.max(requested, 0), PEOPLE_TTL_SECONDS);
+}
+
+/**
+ * A dependent's declaration of where its people come from (K-63), package.json `substrat.people`,
+ * carried on the deploy manifest so `substrat push` and the control plane read it. `master` is the
+ * app it asks, which its `substrat.calls` must name, since asking is a peer call. `ttlSeconds` is
+ * how long it keeps an answer: at most {@link PEOPLE_TTL_SECONDS}, and absent means that.
+ *
+ * Target architecture: the one dependency of target §3 replaces this declaration, with `calls`
+ * and the rest; it is the declaration the person contract needs until then.
+ */
+export const peopleDeclaration = z
+  .object({
+    master: verticalSlug,
+    ttlSeconds: z
+      .number()
+      .int()
+      .nonnegative()
+      .max(PEOPLE_TTL_SECONDS, {
+        message: `an answer from the master is kept at most ${PEOPLE_TTL_SECONDS} seconds (K-63): a dependency may shorten it and never lengthen it`,
+      })
+      .optional(),
+  })
+  .strict();
+export type PeopleDeclaration = z.infer<typeof peopleDeclaration>;
