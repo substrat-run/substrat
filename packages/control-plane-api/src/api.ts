@@ -1480,6 +1480,10 @@ const promoteVersionBody = z.object({
   // K-65 (#3539 part 2): on the promote that releases a listed app's new major, the date the major
   // it supersedes stops being served. At least 90 days on (`majorEndRefusal`); omitted, 90 days.
   earlierMajorEndsAt: z.string().min(1).optional(),
+  // K-65 (#3539): release the version into this earlier major, on the script it is served from,
+  // instead of moving prod. Its label must be in that major; every gate is judged against the
+  // version that script runs.
+  earlierMajor: z.number().int().nonnegative().optional(),
 });
 
 const bindScopeVersionBody = z.object({
@@ -11690,13 +11694,19 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
    * until `earlierMajorEndsAt` (at least 90 days on), and every install on it stays there, running
    * what it ran, with its data. New installs are born on the new major's script. Within a major,
    * nothing changes: the upload replaces the major's script in place.
+   *
+   * K-65 (#3539): `earlierMajor` serves a release into that earlier major on ITS script instead, in
+   * place, as a release within the newest major replaces the newest one's: the migration base is the
+   * class set and tag that major's record holds, and the record that moves is that major's entry
+   * alone (`setVerticalServing`'s `earlierMajor`). The newest major's script and record are not
+   * touched, and nothing is superseded.
    */
   const serveVersionInPlace = async (
     admin: HostAdmin,
     actor: PlatformActorId,
     slug: string,
     versionId: string,
-    opts: { earlierMajorEndsAt?: string } = {},
+    opts: { earlierMajorEndsAt?: string; earlierMajor?: number } = {},
   ): Promise<void> => {
     if (!options.deployVertical || !options.fetchVerticalModules) return; // not configured: pre-#286 behavior
     const version = await admin.getVersion(actor, versionId, slug);
@@ -11717,15 +11727,25 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // serving record below all read this one set; the manifest's own `doClasses` would leave
     // the record a class short of the script, and the next serve re-declaring a live class.
     const serving = await admin.verticalServing(actor, slug);
+    // K-65 (#3539): a release into an earlier major has that major's record as its base and its script.
+    const target = opts.earlierMajor === undefined
+      ? null
+      : (await verticalOf(admin, actor, slug))?.earlierMajors?.find((m) => m.major === opts.earlierMajor) ?? null;
+    if (opts.earlierMajor !== undefined && !target) {
+      throw new ControlPlaneError(409, `major ${opts.earlierMajor} of '${slug}' is not an earlier major still served`);
+    }
+    const earlierBase = target
+      ? { ref: target.ref, versionId: target.versionId, doClasses: target.doClasses, migrationTag: target.migrationTag }
+      : null;
     // K-65 (#3539 part 2): a new major is a fresh script, so nothing of the current one's is its base.
-    const newMajor = await newMajorOf(admin, actor, slug, versionId, serving);
-    const prior = newMajor ? null : serving;
+    const newMajor = target ? null : await newMajorOf(admin, actor, slug, versionId, serving);
+    const prior = earlierBase ?? (newMajor ? null : serving);
     // A5 (#3471): the broker as the version recorded it, and kept on a serving script that already
     // has its class, so a backout to a version pushed before it never leaves a live class unexported.
     // The class only forwards: with no broker registered by the bundle, nothing calls it.
     const supplyBroker = manifest.platformBroker === true || (prior?.doClasses.includes(PLATFORM_BROKER_CLASS) ?? false);
     const doClasses = deployedDoClasses(manifest.doClasses, manifest.platformSweeper, supplyBroker);
-    const ref = newMajor ? majorServingRefFor(slug, newMajor.major) : (serving?.ref ?? stableDeploymentRefFor(slug));
+    const ref = earlierBase?.ref ?? (newMajor ? majorServingRefFor(slug, newMajor.major) : (serving?.ref ?? stableDeploymentRefFor(slug)));
     // #1923: the serving upload is the other door a script name is minted through.
     const collision = platformScriptCollision(slug) ?? (PLATFORM_SCRIPT_NAMES.has(ref) ? ref : null);
     if (collision) throw new ControlPlaneError(422, platformScriptRefusal(slug, collision));
@@ -11836,9 +11856,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           ? nextMigrationTag(prior.migrationTag)
           : prior.migrationTag
         : 'v1',
-    }, serving, newMajor
-      ? { supersede: supersedeMajor(newMajor.earlier, new Date().toISOString(), opts.earlierMajorEndsAt) }
-      : undefined,
+    }, earlierBase ?? serving, target
+      ? { earlierMajor: target.major }
+      : newMajor
+        ? { supersede: supersedeMajor(newMajor.earlier, new Date().toISOString(), opts.earlierMajorEndsAt) }
+        : undefined,
     ).catch((e: unknown) => {
       throw migrated && errorCodeOf(e) === 'precondition_failed' ? new ServeRecordBehindScript(slug) : e;
     });
@@ -12287,7 +12309,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         return refuse(c, 'forbidden', listedPromoteRefusal().message);
       }
     }
-    const { versionId, acknowledge, earlierMajorEndsAt } = promoteVersionBody.parse(await c.req.json());
+    const { versionId, acknowledge, earlierMajorEndsAt, earlierMajor } = promoteVersionBody.parse(await c.req.json());
+    // K-65 (#3539): an earlier major's release is prod's, and states no end: that is the new major's.
+    if (earlierMajor !== undefined && (channel !== 'prod' || earlierMajorEndsAt !== undefined)) {
+      return refuse(c, 'validation_failed', 'earlierMajor releases into an earlier major on prod, and states no earlierMajorEndsAt');
+    }
     // K-65 (#3539 part 2): an earlier major's end is stated on the promote that releases the next
     // major, and on no other, and is at least 90 days on. Judged before anything moves.
     if (earlierMajorEndsAt !== undefined) {
@@ -12319,7 +12345,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       const { visible, otherTenants } = narrowToCaller(breaks, confinedTenant(p));
       return { affected: visible, ...(otherTenants ? { otherTenants } : {}) };
     };
-    const exportBreaks = acknowledge?.exportBreak ? await breaksOf() : null;
+    // The listing is measured from what prod names; a release into an earlier major is judged by the
+    // host from that major's version, and answers with the host's counts alone.
+    const exportBreaks = acknowledge?.exportBreak && earlierMajor === undefined ? await breaksOf() : null;
     // #2446: the scopes whose reconcile this version's roles would hold, before anything moves. The
     // digest and export-break acknowledgements do not pass it: the way through is taking the seats
     // back, or a release that keeps the role as each scope stores it. It runs ahead of the host's
@@ -12347,9 +12375,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         unlistedOnly: p.kind === 'builder',
         // K-65 (#3539 part 2): this door serves a listed app's new major from a script of its own.
         servesMajors: Boolean(options.deployVertical && options.fetchVerticalModules),
+        // K-65 (#3539): and an earlier major's release on that major's own script.
+        ...(earlierMajor !== undefined ? { earlierMajor } : {}),
       });
     } catch (err) {
       if (!isExportBreakRefusal(err)) throw err;
+      if (earlierMajor !== undefined) return refuse(c, 'conflict', err.message);
       // The refusal stands whether or not the listing can be read. A listing that fails turns
       // into a note, never into a 500 that would hide that the promote was refused.
       // The listing is read across every tenant that installed the vertical, so what failed is
@@ -12380,6 +12411,18 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     let adopted: { refused: ExportBreak[]; refusal?: string } = { refused: [] };
     if (channel === 'prod') {
       try {
+        // K-65 (#3539): a release into an earlier major is served on its script, and that is all it
+        // does. No install is adopted or rebound (each one on that script runs it from the record),
+        // and the store backfill reads the newest major's declaration, so it is not run for it.
+        if (earlierMajor !== undefined) {
+          await serveVersionInPlace(c.var.admin, c.get('actor'), slug, versionId, { earlierMajor });
+          const promoted = (await c.var.admin.listChannels(c.get('actor'), slug)).find((ch) => ch.channel === channel);
+          return c.json({
+            ...promoted,
+            earlierMajor: { major: earlierMajor, versionId },
+            ...(roles.unread > 0 ? { roleStateUnread: { scopes: roles.unread, note: ROLE_STATE_UNREAD_NOTE } } : {}),
+          });
+        }
         await serveVersionInPlace(c.var.admin, c.get('actor'), slug, versionId, earlierMajorEndsAt ? { earlierMajorEndsAt } : {});
         // Adopt any still-legacy owned scope onto the serving script and advance every
         // owned scope's version — the rebind the host cascade delegated to us for a

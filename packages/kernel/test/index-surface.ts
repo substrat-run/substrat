@@ -628,6 +628,8 @@ export const INDEX_VALUE_EXPORTS = [
   // #2447: a dump's stored roles and seats, which a restore's role set is judged against.
   'dumpRoleState',
   'dumpRowsInsert',
+  // K-65 (#3539): an additive release into an earlier major, on its own script.
+  'earlierMajorReleaseTarget',
   'earlierMajorsOf',
   'effectiveOutcomes',
   'effectiveRoleGrantQuery',
@@ -1066,6 +1068,7 @@ export const INDEX_VALUE_EXPORTS = [
   'releaseRolesAskScopes',
   'releaseStoreDriverHoldIn',
   'releaseWithinMajorRefusal',
+  'releasedEarlierMajorJson',
   // D-83 (#3530 step 3): taking an environment's name off its preview.
   'removeEnvironmentIn',
   'repairDerivedObjects',

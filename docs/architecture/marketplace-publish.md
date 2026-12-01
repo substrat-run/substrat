@@ -216,8 +216,11 @@ install since (#1653).
   rules `substrat changeset` and `lint:changeset-bump` use. One ranked major, or one the classifier
   cannot rank, is refused unless it goes to a new major. The new major's first promote uploads it as
   a script of its own (`<stem>_m<major>`) and keeps the old script serving its installs, until the
-  end date stated on that promote (`earlierMajorEndsAt`), 90 days after it by default. A promote into
-  an earlier major than prod's is refused until an earlier major's own release is served.
+  end date stated on that promote (`earlierMajorEndsAt`), 90 days after it by default. A release
+  into an earlier major names it (`earlierMajor`, `substrat promote --earlier-major <N>`): it is
+  ranked and checkpointed against the version that major's script runs, uploaded onto that script in
+  place, and moves neither `prod` nor the newest major. A promote into an earlier major that does not
+  name it is refused, so rolling a new major back never turns into a release into the old one.
 - **Builders can roll back.** Re-pointing `prod` at an earlier, already-admitted version is the
   revert path for a bad release. It is a promote like any other, so it reaches every install on the
   major.
@@ -229,8 +232,8 @@ install since (#1653).
 classifier, the refusal of a breaking listed promote, a serving script per major, a major's end
 date, `adopt-serving` between majors of one app (`POST …/scopes/:scopeId/adopt-major`, by the
 installing tenant), and the notice to an install (`GET …/scopes/:scopeId/release-notice`, shown on
-the app's Deployments tab with the move beside it). **Not built:** an additive release into an
-earlier major.
+the app's Deployments tab with the move beside it), and an additive release into an earlier major,
+on its own script (`earlierMajor` on the promote).
 **Not decided:** what happens to an install still on an old major at its end date, and whether a
 release within a major that asks for more permissions waits for the installing tenant's approval.
 

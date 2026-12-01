@@ -346,7 +346,7 @@ import {
 } from '@substrat-run/contracts';
 import { normalizeHostname, toRouteTarget } from './route-resolver.js';
 import { prePromoteSnapshotExpiresAt } from '@substrat-run/kernel';
-import { breakingWithinMajorRefusal, earlierMajorsOf, releaseWithinMajorRefusal, type SupersedeMajor } from '@substrat-run/kernel';
+import { breakingWithinMajorRefusal, earlierMajorReleaseTarget, earlierMajorsOf, releaseWithinMajorRefusal, type SupersedeMajor } from '@substrat-run/kernel';
 import { classify as classifyRelease } from '@substrat-run/model-view/bump';
 import { ACCESS_SUMMARY_METHOD, AccessSummary, openAccessSummary } from '@substrat-run/kernel';
 import type {
@@ -1002,7 +1002,7 @@ interface ControlPlaneStub {
   /** #2178: `PROVISIONED_VERSIONS_SQL` — the versions the scopes a promote or a serve moves last reconciled. */
   provisionedVersionsOf(vertical: string, serving: ServingPointer | null, ownerTenant: string | null): Promise<InstallsReconciled[]>;
   /** #2993 part 4: the types other than `home` the vertical's unreaped scopes hold. */
-  scopeTypesHeldBy(vertical: string): Promise<string[]>;
+  scopeTypesHeldBy(vertical: string, servingRef?: string): Promise<string[]>;
   /** The getScope gate's refusal as data, null when access is allowed (#1718). */
   scopeAccessRefusal(
     tenantId: string,
@@ -1195,6 +1195,13 @@ interface ControlPlaneStub {
     expected?: ServedFrom,
     supersede?: SupersedeMajor,
   ): Promise<boolean>;
+  setEarlierMajorServing(
+    slug: string,
+    major: number,
+    s: { ref: string; versionId: string; doClasses: string[]; migrationTag: string },
+    expected: { versionId: string; doClasses: string[]; migrationTag: string },
+    audit: AdminEntry,
+  ): Promise<boolean>;
   readMigrationsExtracted(id: string): Promise<{ verticalSlug: string; digest: string | null } | undefined>;
   recordMigrationsExtracted(id: string, digest: string, audit: AdminEntry): Promise<void>;
   recordWireAuth(row: DeploymentWireAuth, audit: AdminEntry): Promise<boolean>;
@@ -1210,6 +1217,10 @@ interface ControlPlaneStub {
     from: string | null, history: ChannelHistoryRow, unlistedOnly: boolean, audit: AdminEntry,
     /** #3539: the K-65 refusal this promote earns if the vertical is listed, judged in the unit. */
     breakingWithinMajor?: string | null,
+  ): Promise<boolean>;
+  recordEarlierMajorPromote(
+    slug: string, major: number, from: string, versionId: string, unlistedOnly: boolean, audit: AdminEntry,
+    breakingWithinMajor: string | null,
   ): Promise<boolean>;
   listChannels(verticalSlug: string, page?: ListPage): Promise<ChannelRow[]>;
   insertChannelHistory(h: ChannelHistoryRow): Promise<void>;
@@ -9802,7 +9813,7 @@ export class CloudflareScopeHost implements ScopeHost {
         channel,
         versionId: string,
         acknowledge?: PromotionAcknowledgement,
-        options?: { unlistedOnly?: boolean; servesMajors?: boolean },
+        options?: { unlistedOnly?: boolean; servesMajors?: boolean; earlierMajor?: number },
       ) => {
         const incoming = await this.cp.readVersion(versionId);
         if (!incoming) throw substratError('not_found', `unknown version ${versionId}`);
@@ -9815,16 +9826,31 @@ export class CloudflareScopeHost implements ScopeHost {
             `version ${versionId} is ${incoming.admission}, not admitted — it cannot be promoted`,
           );
         }
-        const current = await this.cp.readChannel(verticalSlug, channel);
+        // K-65 (#3539): a release that names an earlier major goes to that major's own script, and
+        // every gate below is judged against the version that script runs, in place of the channel's.
+        const target = options?.earlierMajor === undefined
+          ? null
+          : await (async () => {
+              if (channel !== 'prod') throw substratError('validation_failed', 'an earlier major is released on prod alone');
+              return earlierMajorReleaseTarget({
+                vertical: verticalSlug,
+                earlierJson: (await this.cp.readVertical(verticalSlug))?.earlier_majors,
+                major: options.earlierMajor!,
+                head: { version: incoming.version, deploymentRef: incoming.deployment_ref },
+                servesMajors: options.servesMajors === true,
+              });
+            })();
+        const current = target ? { version_id: target.versionId } : await this.cp.readChannel(verticalSlug, channel);
         const outgoing = current ? await this.cp.readVersion(current.version_id) : undefined;
         const ack = promotionAcknowledgement.parse(acknowledge ?? {});
 
         // The owning tenant's live scopes a PRIVATE prod promote re-points — below for an embedded
         // vertical, after the in-place serve for a dispatch-backed one (#321) — read before
-        // anything moves so the #2178 gate can judge each one.
+        // anything moves so the #2178 gate can judge each one. A release into an earlier major
+        // re-points none: only the installs on that major's script run it.
         const owning = channel === 'prod' ? await this.cp.readVertical(verticalSlug) : undefined;
         const owned =
-          owning && owning.owner_tenant !== null && !owning.listed
+          !target && owning && owning.owner_tenant !== null && !owning.listed
             ? (await this.cp.listScopes({ tenantId: owning.owner_tenant, vertical: verticalSlug, status: ['active'] })).filter(isPrimaryScopeRow)
             : [];
 
@@ -9832,9 +9858,11 @@ export class CloudflareScopeHost implements ScopeHost {
         // moves something from: the channel's version, the version served in place (a prod promote
         // serves the incoming one next, and a failed serve leaves it behind the channel), and what each
         // re-pointed scope RUNS (`runningVersionOf`: on the serving script, the served version).
-        const served = channel === 'prod' && owning?.serving_ref && owning.serving_version_id
-          ? { ref: owning.serving_ref, versionId: owning.serving_version_id }
-          : null;
+        const served = target
+          ? { ref: target.ref, versionId: target.versionId }
+          : channel === 'prod' && owning?.serving_ref && owning.serving_version_id
+            ? { ref: owning.serving_ref, versionId: owning.serving_version_id }
+            : null;
         // And what each scope it moves last reconciled (`PROVISIONED_VERSIONS_SQL`).
         await this.assertNoStrandFrom(
           [
@@ -9868,7 +9896,12 @@ export class CloudflareScopeHost implements ScopeHost {
 
         // #2993 part 4: the incoming version declares every type the vertical's scopes hold. Ahead
         // of the acknowledgements, because none of them passes it.
-        assertScopeTypesKept(verticalSlug, await this.cp.scopeTypesHeldBy(verticalSlug), incoming.manifest_json);
+        // K-65 (#3539): a release into an earlier major reaches the scopes on its script alone.
+        assertScopeTypesKept(
+          verticalSlug,
+          await (target ? this.cp.scopeTypesHeldBy(verticalSlug, target.ref) : this.cp.scopeTypesHeldBy(verticalSlug)),
+          incoming.manifest_json,
+        );
 
         // #2333: the acknowledgements answer the review they were given against, or none at all.
         const reviewed = async (v: VersionRow): Promise<ReviewedVersion> => ({
@@ -9903,6 +9936,23 @@ export class CloudflareScopeHost implements ScopeHost {
             const breaks = await this.exportBreaksBetween(actor, verticalSlug, outgoing.manifest_json, incoming.manifest_json);
             if (breaks.length > 0) throw substratError('precondition_failed', exportBreakRefusal(breaks));
           }
+        }
+
+        // K-65 (#3539): a release into an earlier major moves no channel. Its admin row, the
+        // acknowledgement's evidence, lands only while that major's script still runs the version its
+        // gates were judged against, with the listing and the admission read in the DO's unit as a
+        // prod promote's are. The caller then serves it on the script and records that.
+        if (target) {
+          const judged = await this.directory('recordEarlierMajorPromote', verticalSlug, target.major, target.versionId, versionId,
+            options?.unlistedOnly === true, this.adminEntry(
+              actor,
+              'promoteVersion',
+              { tenantId: null, vertical: verticalSlug },
+              outgoing ? { versionId: outgoing.id, version: outgoing.version } : null,
+              { channel, versionId, version: incoming.version, earlierMajor: target.major, acknowledged: ack },
+            ), breakingWithinMajor);
+          if (!judged) throw promoteRaceRefusal(channel);
+          return;
         }
 
         const promotedAt = new Date().toISOString();
@@ -10134,6 +10184,35 @@ export class CloudflareScopeHost implements ScopeHost {
         const supersede = opts?.supersede;
         const r = await this.cp.readVertical(verticalSlug);
         if (!r) throw substratError('not_found', `unknown vertical '${verticalSlug}'`);
+        // K-65 (#3539): a release served on an earlier major's own script moves that major's entry alone.
+        if (opts?.earlierMajor !== undefined) {
+          const major = opts.earlierMajor;
+          if (supersede) throw substratError('validation_failed', 'a serve records a new major or a release into an earlier one, not both');
+          const entry = earlierMajorsOf(r.earlier_majors).find((m) => m.major === major);
+          if (!expected || !entry || entry.versionId !== expected.versionId) throw servingRaceRefusal(verticalSlug);
+          const incoming = await this.cp.readVersion(parsed.versionId);
+          if (!incoming || incoming.vertical_slug !== verticalSlug) {
+            throw substratError('not_found', `unknown version ${parsed.versionId} for vertical '${verticalSlug}'`);
+          }
+          // #2993 part 4 and #2178, as an in-place serve is judged, over the installs on that script.
+          assertScopeTypesKept(verticalSlug, await this.cp.scopeTypesHeldBy(verticalSlug, entry.ref), incoming.manifest_json);
+          await this.assertNoStrandFrom(
+            [entry.versionId],
+            incoming.id,
+            incoming,
+            await this.cp.provisionedVersionsOf(verticalSlug, { ref: entry.ref, versionId: entry.versionId }, null),
+          );
+          await this.directory('setEarlierMajorServing', verticalSlug, major, {
+            ref: parsed.ref, versionId: parsed.versionId, doClasses: parsed.doClasses, migrationTag: parsed.migrationTag,
+          }, { versionId: expected.versionId, doClasses: expected.doClasses, migrationTag: expected.migrationTag }, this.adminEntry(
+            actor,
+            'setVerticalServing',
+            { tenantId: null },
+            null,
+            { vertical: verticalSlug, ref: parsed.ref, versionId: parsed.versionId, earlierMajor: major },
+          ));
+          return;
+        }
         // #2577: the caller's upload diffed its DO-class migration from `expected`'s class set and tag.
         if (expected !== undefined && !migratesFrom(r, expected)) throw servingRaceRefusal(verticalSlug);
         // K-65 (#3539 part 2): a new major supersedes exactly the serving state the caller read.

@@ -200,19 +200,23 @@ export class ControlPlaneBuilderClient extends ControlPlaneTransport {
    * `earlierMajorEndsAt` (K-65): on the promote that releases a listed app's new major, the date
    * the major it supersedes stops being served, at least 90 days on. The control plane refuses it
    * on any other promote.
+   *
+   * `earlierMajor` (K-65, #3539): release the version into that earlier major of a listed app, on
+   * the script it is served from, instead of moving prod. The version's label must be in it.
    */
   promoteChannel(
     slug: string,
     channel: string,
     versionId: string,
     acknowledge?: PromoteAcknowledge,
-    opts?: { earlierMajorEndsAt?: string },
+    opts?: { earlierMajorEndsAt?: string; earlierMajor?: number },
   ): Promise<PromoteResult> {
     const path = `/verticals/${seg(slug)}/channels/${seg(channel)}/promote`;
     return this.read(path, this.write('POST', {
       versionId,
       ...(acknowledge ? { acknowledge } : {}),
       ...(opts?.earlierMajorEndsAt ? { earlierMajorEndsAt: opts.earlierMajorEndsAt } : {}),
+      ...(opts?.earlierMajor !== undefined ? { earlierMajor: opts.earlierMajor } : {}),
     }));
   }
 

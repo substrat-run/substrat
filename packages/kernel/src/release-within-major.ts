@@ -34,8 +34,11 @@
  *   - **A release into an earlier major** (a head whose major is lower than the base's) is refused
  *     with {@link EARLIER_MAJOR_RELEASE_REASON}. The channel names the newest major, so such a
  *     promote would put older code on the newest major's script, under installs whose data has
- *     moved past it. K-65 lets an earlier major take additive releases on its own script; that
- *     door is not built yet, and until it is, an earlier major keeps serving what it serves.
+ *     moved past it. K-65 lets an earlier major take additive releases on its own script, and that
+ *     release names the major it goes to (`earlierMajor`, {@link earlierMajorReleaseTarget}): it
+ *     never moves the channel, and is ranked against the version that major's script runs, by these
+ *     same rules. A promote that names no major is refused rather than read as one, so rolling a new
+ *     major back to the previous one never turns into a release into it.
  *   - **A rollback** is a promote like any other: an older version over the current one, ranked by
  *     the same rules. Rolling back what a release added removes it from the installs that already
  *     use it, which ranks major, and is refused within the major.
@@ -92,8 +95,11 @@ const NEW_MAJOR_UNSERVED = 'a new major of a listed app is not released until ea
  */
 export const EARLIER_MAJOR_RELEASE_REASON = 'earlier_major_release';
 
-/** The words only the earlier-major refusal carries, as {@link NEW_MAJOR_UNSERVED} is for its own. */
-const EARLIER_MAJOR_RELEASE = 'a release into an earlier major of a listed app is not served yet';
+/**
+ * The words every earlier-major refusal carries, as {@link NEW_MAJOR_UNSERVED} is for its own: a
+ * promote over the newest major, and a release that names an earlier major it cannot go to.
+ */
+const EARLIER_MAJOR_RELEASE = 'a release into an earlier major of a listed app goes only to a major still served on a script of its own';
 
 /** How many ranked-major changes a refusal names before it counts the rest. */
 const NAMED = 5;
@@ -154,11 +160,15 @@ export function releaseWithinMajorRefusal(input: {
     );
   }
   if (baseMajor !== null && headMajor !== null && headMajor < baseMajor) {
+    const door = servesMajors
+      ? ` To release it into major ${headMajor}, on that major's own script, name the major on the promote ` +
+        `(\`earlierMajor: ${headMajor}\`, \`substrat promote --earlier-major ${headMajor}\`).`
+      : '';
     return (
       `${subject} is refused: ${head.version} is in major ${headMajor}, earlier than major ${baseMajor} the channel ` +
       `serves, and ${EARLIER_MAJOR_RELEASE} (K-65, #3539). Promoted here it would put major ${headMajor}'s code on the ` +
-      `script major ${baseMajor} is served from, under installs whose data has moved past it. Major ${headMajor} keeps ` +
-      `serving what it serves. No acknowledgement passes this refusal.`
+      `script major ${baseMajor} is served from, under installs whose data has moved past it.${door} ` +
+      `No acknowledgement passes this refusal.`
     );
   }
   const baseArtifacts = releaseArtifactsOf(base.manifestJson);
@@ -331,6 +341,91 @@ export function supersededMajorsJson(input: {
     endsAt: supersede.endsAt,
   });
   return JSON.stringify([...earlier, entry]);
+}
+
+/**
+ * The earlier major a release that names `major` goes to (K-65, #3539): the entry of
+ * `verticals.earlier_majors` it is served from, whose version every gate of the promote is judged
+ * against in place of the channel's. Refused (`conflict`, {@link EARLIER_MAJOR_RELEASE_REASON}),
+ * before anything is ranked or moves:
+ *
+ *   - **where it cannot be served** on that major's script: a caller that does not serve in place
+ *     (`servesMajors`), or a version with no archive script to serve from;
+ *   - **a major that is not an earlier one still served**: the newest major is released by a promote
+ *     that names none, and a major the app never had, or no longer serves, has no script to go to;
+ *   - **a version in another major**, or one whose label is not semver: the label is the major.
+ *
+ * Nothing is judged at the major's end date, which K-65 does not decide: a release before or after
+ * it is admitted alike.
+ */
+export function earlierMajorReleaseTarget(input: {
+  readonly vertical: string;
+  readonly earlierJson: string | null | undefined;
+  readonly major: number;
+  readonly head: { readonly version: string; readonly deploymentRef: string | null };
+  readonly servesMajors?: boolean;
+}): EarlierMajor {
+  const { vertical, major, head } = input;
+  const refuse = (why: string) =>
+    substratError(
+      'conflict',
+      `releasing ${head.version} into major ${major} of '${vertical}' is refused: ${why}, and ${EARLIER_MAJOR_RELEASE} ` +
+        `(K-65, #3539). No acknowledgement passes this refusal.`,
+      { reason: EARLIER_MAJOR_RELEASE_REASON },
+    );
+  if (input.servesMajors !== true) throw refuse('this promote does not serve a major from a script of its own');
+  if (!head.deploymentRef) throw refuse(`version ${head.version} has no archive script to serve it from`);
+  const earlier = earlierMajorsOf(input.earlierJson);
+  const entry = earlier.find((m) => m.major === major);
+  if (!entry) {
+    const served = earlier.map((m) => m.major).join(', ');
+    throw refuse(
+      served
+        ? `major ${major} is not an earlier major '${vertical}' still serves (it serves ${served} beside the newest)`
+        : `'${vertical}' serves no earlier major: a release into its newest major names none`,
+    );
+  }
+  const headMajor = majorOf(head.version);
+  if (headMajor !== major) {
+    throw refuse(
+      headMajor === null
+        ? `the label '${head.version}' is not semver, so no major can be read from it`
+        : `${head.version} is in major ${headMajor}, not ${major}`,
+    );
+  }
+  return entry;
+}
+
+/**
+ * The `earlier_majors` column once a release into an earlier major has been served on its script
+ * (K-65, #3539): the entry for `major` names `next`'s version, class set and migration tag; its
+ * script, its supersede and its end are kept, and every other entry is untouched. Shared by both
+ * adapters, inside the unit that writes the row. A compare-and-set: refused (`precondition_failed`)
+ * when no entry is numbered `major`, when it runs another version, class set or tag than `expected`
+ * (the base the upload diffed its migration from), or when `next` names another script.
+ */
+export function releasedEarlierMajorJson(input: {
+  readonly vertical: string;
+  readonly earlierJson: string | null | undefined;
+  readonly major: number;
+  readonly expected: { readonly versionId: string; readonly doClasses: readonly string[]; readonly migrationTag: string };
+  readonly next: { readonly ref: string; readonly versionId: string; readonly doClasses: readonly string[]; readonly migrationTag: string };
+}): string {
+  const { vertical, major, expected, next } = input;
+  const refuse = (why: string) =>
+    substratError('precondition_failed', `the release into major ${major} of '${vertical}' cannot be recorded: ${why}`);
+  const earlier = earlierMajorsOf(input.earlierJson);
+  const at = earlier.findIndex((m) => m.major === major);
+  const entry = at < 0 ? undefined : earlier[at]!;
+  if (!entry) throw refuse(`major ${major} is not an earlier major it serves`);
+  if (next.ref !== entry.ref) throw refuse(`major ${major} is served from '${entry.ref}', not '${next.ref}'`);
+  const sameClasses = (a: readonly string[], b: readonly string[]) =>
+    a.length === b.length && [...a].sort().every((c, i) => c === [...b].sort()[i]);
+  if (entry.versionId !== expected.versionId || entry.migrationTag !== expected.migrationTag || !sameClasses(entry.doClasses, expected.doClasses)) {
+    throw refuse(`its script's record changed since the release read it (now version ${entry.versionId}); promote again`);
+  }
+  const released = earlierMajor.parse({ ...entry, versionId: next.versionId, doClasses: [...next.doClasses], migrationTag: next.migrationTag });
+  return JSON.stringify(earlier.map((m, i) => (i === at ? released : m)));
 }
 
 /**
