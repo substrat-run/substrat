@@ -169,13 +169,17 @@ export class InProcessDeliveryBroker implements DeliveryBroker {
     return answer;
   }
 
-  /** A5: the shadow comparison. Null when it records nothing or reads no witness. */
-  async deliveryComparison(opts: { cursor?: string; graceMs?: number } = {}): Promise<DeliveryComparison | null> {
+  /** A5: the shadow comparison. Null when it records nothing or reads no witness. #3684: `scopeId` and `since` narrow it. */
+  async deliveryComparison(
+    opts: { cursor?: string; graceMs?: number; scopeId?: string; since?: string } = {},
+  ): Promise<DeliveryComparison | null> {
     if (!this.recorder || !this.options.witness) return null;
     return compareDeliveries(this.recorder, this.options.witness, this.options.ids ?? { tenantId: '', app: '' }, {
       now: this.now(),
       ...(opts.cursor ? { cursor: opts.cursor } : {}),
       ...(opts.graceMs !== undefined ? { graceMs: opts.graceMs } : {}),
+      ...(opts.scopeId !== undefined ? { scopeId: opts.scopeId } : {}),
+      ...(opts.since !== undefined ? { since: opts.since } : {}),
     });
   }
 

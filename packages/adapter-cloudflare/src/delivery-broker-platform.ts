@@ -42,7 +42,7 @@ export interface PlatformBrokerEnv {
 
 /** The scope's half of A5, over RPC (`ScopeDO.deliveryWitness`, `ScopeDO.intentDeliveryState`). */
 export interface ScopeDeliveryRpc {
-  deliveryWitness(after: HandoffMarks, before: string, limit: number): Promise<DeliveryWitness[]>;
+  deliveryWitness(after: HandoffMarks, before: string, limit: number, since?: string): Promise<DeliveryWitness[]>;
   intentDeliveryState(id: string): Promise<IntentState>;
 }
 
@@ -87,7 +87,8 @@ export function definePlatformDeliveryBrokerDO<Env extends PlatformBrokerEnv = P
           ...(overrides.settleWaitsMs ? { settleWaitsMs: overrides.settleWaitsMs } : {}),
         }),
     },
-    witness: (env): WitnessReader => (scope, before, limit) => scopeOf(env, scope.scopeId).deliveryWitness(scope.start, before, limit),
+    witness: (env): WitnessReader => (scope, before, limit, since) =>
+      scopeOf(env, scope.scopeId).deliveryWitness(scope.start, before, limit, ...(since === undefined ? [] : [since])),
   });
 }
 

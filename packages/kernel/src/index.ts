@@ -841,6 +841,7 @@ export {
   COMPARISON_SCOPES,
   compareDeliveries,
   compareKind,
+  comparisonSince,
   DELIVERY_HANDOFF_ENV,
   DELIVERY_MODES,
   intentStateOf,
@@ -858,6 +859,7 @@ export {
   witnessQueries,
 } from './broker-shadow.js';
 export type {
+  ComparisonFilter,
   DeliveryComparison,
   DeliveryMode,
   DeliveryWitness,

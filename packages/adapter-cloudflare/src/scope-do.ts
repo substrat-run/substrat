@@ -4923,11 +4923,12 @@ export function defineScopeDO(
 
     /**
      * A5: the drain's witness for the shadow comparison — this scope's own messages past `after`,
-     * committed before `before`, with when the drain delivered each (`witnessQueries`). Reads only.
+     * committed before `before` (and, #3684, at or after `since`), with when the drain delivered
+     * each (`witnessQueries`). Reads only.
      */
-    async deliveryWitness(after: HandoffMarks, before: string, limit: number): Promise<DeliveryWitness[]> {
+    async deliveryWitness(after: HandoffMarks, before: string, limit: number, since?: string): Promise<DeliveryWitness[]> {
       await this.ensureMigrations();
-      return witnessQueries(after, before, Math.min(Math.max(1, limit), 1_000)).flatMap((q) =>
+      return witnessQueries(after, before, Math.min(Math.max(1, limit), 1_000), since).flatMap((q) =>
         witnessesOf(q.kind, this.sql.exec(q.sql, ...q.params).toArray() as Record<string, unknown>[]),
       );
     }

@@ -65,9 +65,10 @@ brokerShadowContractSuite('adapter-cloudflare', async () => {
           (r) => ({ scopeId: r.scope_id, body: r.body }),
         ),
       ),
-    comparison: (t) =>
+    comparison: (t, filter) =>
       (brokerOf(env.SHADOW_DELIVERY_BROKER, t) as unknown as { deliveryComparison(o: { graceMs: number }): Promise<never> }).deliveryComparison({
         graceMs: 0,
+        ...filter,
       }),
     cleanup: async () => {},
   };
