@@ -37,6 +37,7 @@ import {
 import { isPrimaryScope, runningVersionOf, ulid, type ConnectionBinder, type ConnectorSweeper, type ScopeHost, type ServingPointer } from '@substrat-run/kernel';
 import type { ConnectionScopeBinding } from '@substrat-run/control-plane-client';
 import type { ConnectionInspector } from './api.js';
+import { unboundSecretFields } from './credential-binding-reads.js';
 import type { PlatformRequestHandler } from './platform-drain.js';
 import type { ScopeSync } from './connection-binding-relay.js';
 
@@ -775,8 +776,21 @@ export function verticalConnectorInspector(
   deps: VerticalConnectorDeps,
   provider: string,
   context: { tenantId: TenantId; vertical: string; scopeId: ScopeId | null },
-): Required<Pick<ConnectionInspector, 'probe' | 'probeCandidate' | 'bindScope' | 'bindings' | 'unbindScope'>> {
+): Required<Pick<ConnectionInspector, 'probe' | 'probeCandidate' | 'bindScope' | 'bindings' | 'unbindScope' | 'credentialHosts'>> {
   return {
+    // D-81 (#3640): the running version's declaration, as every call is held to it. Always enforced:
+    // the `fetch` the vertical's connector is handed refuses. A field the version binds to no host
+    // (pushed before the binding) is named, and is not watched.
+    credentialHosts: async (_host, connection) => {
+      const resolved = await deps.resolve({ tenantId: connection.tenantId, vertical: connection.vertical, scopeId: null, provider: connection.provider });
+      if ('refused' in resolved) throw new Error(resolved.refused);
+      const fields = resolved.declaration.fields ?? [];
+      return {
+        enforced: true,
+        fields: fields.flatMap((f) => (f.secret && f.sentTo ? [{ field: f.key, ...f.sentTo }] : [])),
+        unbound: unboundSecretFields(resolved.declaration),
+      };
+    },
     // A probe that cannot run is an answer the verify route shows, never a 500.
     probe: async (host, connection) => {
       try {

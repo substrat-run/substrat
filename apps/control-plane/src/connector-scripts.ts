@@ -12,7 +12,7 @@ import {
   type ConnectorScriptCallRequest,
 } from '@substrat-run/contracts';
 import { globalFetch, type ConnectionContext, type ConnectorHandler, type FetchLike, type ScopeHost } from '@substrat-run/kernel';
-import { connectionStateOf, type DeliveryConnection } from '@substrat-run/control-plane-api';
+import { connectionStateOf, type CredentialGuard, type DeliveryConnection } from '@substrat-run/control-plane-api';
 import { contractBindingOf, type PlatformBindings } from './platform-bindings.js';
 
 /**
@@ -110,6 +110,12 @@ export interface ConnectorScriptSpec {
   config(): Record<string, string>;
   /** The hosts the script's egress admits for a call under {@link config}. */
   hosts(): string[];
+  /**
+   * D-81 (#3640): holds an in-process call's egress to the credential the call carries. A call to
+   * the connector's script carries the credential out of this process, and is held by the script's
+   * own egress instead.
+   */
+  readonly guard?: CredentialGuard;
   /**
    * #3377 (Microsoft 365): the prefix of the connection's state a stored connection's probe reads,
    * carried in the call's `state` as it stands when the probe starts. A probe writes none. Absent,
@@ -253,6 +259,17 @@ const candidateRequest = (spec: ConnectorScriptSpec, secret: Record<string, stri
   config: spec.config(),
 });
 
+/**
+ * The egress an in-process call is handed, held to the credential it carries. The connector's own
+ * use collector wraps it, so a refused call is answered as a failed use.
+ */
+function egressOf(spec: ConnectorScriptSpec, request: ConnectorScriptCallRequest): FetchLike {
+  if (!spec.guard) return globalFetch;
+  return request.role === 'probe-candidate'
+    ? spec.guard(globalFetch, { provider: spec.provider, connectionId: null, secret: request.secret })
+    : spec.guard(globalFetch, { provider: spec.provider, connectionId: request.connection.id, secret: request.connection.secret });
+}
+
 /** One probe served in this process, timed, as the script side is. Records nothing. */
 async function localCall(spec: ConnectorScriptSpec, request: ConnectorScriptCallRequest): Promise<Timed> {
   const started = Date.now();
@@ -264,7 +281,7 @@ async function localCall(spec: ConnectorScriptSpec, request: ConnectorScriptCall
   });
   let response: ConnectorCallResponse;
   try {
-    response = await spec.serve(request, { fetch: globalFetch });
+    response = await spec.serve(request, { fetch: egressOf(spec, request) });
   } catch (e) {
     return done(failure(`the ${spec.provider} connector refused the call: ${message(e)}`));
   }
@@ -280,7 +297,7 @@ async function localCall(spec: ConnectorScriptSpec, request: ConnectorScriptCall
  * connection the call was for.
  */
 async function inProcess(spec: ConnectorScriptSpec, request: ConnectorScriptCallRequest, record: (uses: ConnectionUseOutcomeWire[]) => Promise<void>): Promise<ConnectionProbe> {
-  const response = await spec.serve(request, { fetch: globalFetch, rethrow: true });
+  const response = await spec.serve(request, { fetch: egressOf(spec, request), rethrow: true });
   await record(response.uses);
   if (!response.ok) throw new Error(response.error);
   if (response.state.length > 0) throw new Error(`the ${spec.provider} connector wrote connector state, which a probe never does`);
@@ -441,7 +458,10 @@ export function placedDispatch(
         state: [],
       },
       {
-        fetch: conn.fetch,
+        // The drain's `fetch` records each call it makes; a refused one never reaches it, so the guard records it.
+        fetch: spec.guard
+          ? spec.guard(conn.fetch, { provider: spec.provider, connectionId: conn.id, secret, recordRefusal: (use) => ctx.admin.recordConnectionUse(conn.id, use) })
+          : conn.fetch,
         ...(deps.scope ? { scope: deps.scope } : {}),
         ...(deps.delivery
           ? {

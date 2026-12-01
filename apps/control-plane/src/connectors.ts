@@ -19,6 +19,8 @@ import {
   keyedDispatch,
   keyedInspection,
   keyedSweeper,
+  openKeyedConnection,
+  type CredentialGuard,
   type KeyedConnectorSpec,
 } from '@substrat-run/control-plane-api';
 import {
@@ -161,13 +163,14 @@ import {
 import { mailInInboundDeps, type MailInEnv } from './mail-in.js';
 import { placedDispatch, placedProbes, type ConnectorScriptEnv, type ConnectorScriptSpec } from './connector-scripts.js';
 import { platformBindings } from './platform-bindings.js';
+import { credentialGuard, enforcesCredentialBinding, type CredentialGuardEnv } from './credential-guard.js';
 
 /**
  * The env slice the connectors read — declared HERE rather than in `worker.ts`, so a
  * second connector's configuration arrives with the connector instead of in a second
  * file. `Env` extends this, which is what makes one entry below the whole edit.
  */
-export interface ConnectorEnv extends MailInEnv, ConnectorScriptEnv {
+export interface ConnectorEnv extends MailInEnv, ConnectorScriptEnv, CredentialGuardEnv {
   /**
    * Scrive API base for the platform-run connector pass (#574/#96) — the sweep, the
    * webhook ingress and the inspection reads (#605) all go through it.
@@ -425,6 +428,24 @@ function credentialBindingsOf(raw: Readonly<Record<string, { hosts: string[]; me
   return Object.fromEntries(Object.entries(raw).map(([key, binding]) => [key, credentialBinding.parse(binding)]));
 }
 
+/**
+ * D-81 (#3640): the guard every `fetch` handed to `provider`'s code beside a connection's credential
+ * goes through, read from the registration's own `credentialHosts` for this deployment and that
+ * credential. Observing unless `CREDENTIAL_BINDING_ENFORCE` names the provider (`credential-guard.ts`).
+ */
+function guardFor(env: ConnectorEnv, provider: string): CredentialGuard {
+  return credentialGuard(env, provider, (secret) => {
+    const registration = CONNECTORS.find((c) => c.provider === provider);
+    if (!registration) throw new Error(`no connector is registered for ${provider}`);
+    return registration.credentialHosts(env, secret);
+  });
+}
+
+/** A `fetch` for a credential no connection holds yet (a candidate being prepared), held to its binding. */
+function candidateFetch(env: ConnectorEnv, provider: string, secret: Readonly<Record<string, string>>, fetch: FetchLike = globalFetch): FetchLike {
+  return guardFor(env, provider)(fetch, { provider, connectionId: null, secret });
+}
+
 /** The same fields, each bound nowhere: for a deployment that configures no base to send them to. */
 function sentNowhere(raw: Readonly<Record<string, unknown>>): Record<string, { hosts: string[] }> {
   return Object.fromEntries(Object.keys(raw).map((key) => [key, { hosts: [] }]));
@@ -465,6 +486,7 @@ function scriveSpec(env: ConnectorEnv): ConnectorScriptSpec {
     },
     config: () => scriveCallConfig({ baseUrl: required(env.SCRIVE_BASE_URL, 'SCRIVE_BASE_URL') }),
     hosts: () => [new URL(required(env.SCRIVE_BASE_URL, 'SCRIVE_BASE_URL')).hostname],
+    guard: guardFor(env, 'scrive'),
   };
 }
 
@@ -485,7 +507,12 @@ const SCRIVE: ConnectorRegistration = {
       scriveConnectionActivity(
         {
           state: firstPartyConnectionDoor(h, row.id, 'scrive', { fetch: globalFetch }).state,
-          open: () => openFirstPartyConnection(h, { tenantId: row.tenantId, vertical: row.vertical, provider: 'scrive', connectionId: row.id }, { fetch: globalFetch, timeoutMs: 15_000 }),
+          open: () =>
+            openFirstPartyConnection(
+              h,
+              { tenantId: row.tenantId, vertical: row.vertical, provider: 'scrive', connectionId: row.id },
+              { fetch: globalFetch, timeoutMs: 15_000, guard: guardFor(env, 'scrive') },
+            ),
         },
         {
           baseUrl: required(env.SCRIVE_BASE_URL, 'SCRIVE_BASE_URL'),
@@ -494,7 +521,7 @@ const SCRIVE: ConnectorRegistration = {
         },
       ),
     credential: async (h, row) =>
-      scriveCredentialSummary((await openFirstPartyConnection(h, { tenantId: row.tenantId, vertical: row.vertical, provider: 'scrive', connectionId: row.id }, { fetch: globalFetch })).secret),
+      scriveCredentialSummary((await openFirstPartyConnection(h, { tenantId: row.tenantId, vertical: row.vertical, provider: 'scrive', connectionId: row.id }, { fetch: globalFetch, guard: guardFor(env, 'scrive') })).secret),
   }),
   dispatch: (env) => {
     const placed = placedDispatch(scriveSpec(env), { delivery: true, quietWithout: SCRIVE_WITHDRAWAL_EVENTS });
@@ -506,7 +533,7 @@ const SCRIVE: ConnectorRegistration = {
   },
   sweep: (env) => async (h, id, o) => {
     const baseUrl = required(env.SCRIVE_BASE_URL, 'SCRIVE_BASE_URL');
-    const result = await sweepScriveReconciliations(firstPartyConnectionDoor(h, id, 'scrive', { fetch: o.fetch }), { baseUrl });
+    const result = await sweepScriveReconciliations(firstPartyConnectionDoor(h, id, 'scrive', { fetch: o.fetch, guard: guardFor(env, 'scrive') }), { baseUrl });
     // #1927: a signature Scrive holds and the instance does not needs a person. The
     // ledger row carries it for the activity view; this puts it in the worker's logs
     // too. Ids only — the reasons name the parties.
@@ -528,7 +555,7 @@ const SCRIVE: ConnectorRegistration = {
       const baseUrl = required(env.SCRIVE_BASE_URL, 'SCRIVE_BASE_URL');
       let door: ReturnType<typeof firstPartyConnectionDoor>;
       try {
-        door = firstPartyConnectionDoor(host, ref.connectionId ?? '', 'scrive', { fetch: globalFetch });
+        door = firstPartyConnectionDoor(host, ref.connectionId ?? '', 'scrive', { fetch: globalFetch, guard: guardFor(env, 'scrive') });
       } catch {
         return { accepted: false, reason: 'malformed connection id' };
       }
@@ -580,12 +607,14 @@ const fortnoxOptions = (env: ConnectorEnv) => ({
  */
 const fortnoxSpec = (env: ConnectorEnv): KeyedConnectorSpec => ({
   provider: 'fortnox',
+  guard: guardFor(env, 'fortnox'),
   probeWrites: FORTNOX_PROBE_WRITES,
   serve: (request, io) => runFortnoxCall(request, { fetch: io.fetch, ...(io.rethrow ? { rethrow: true } : {}), options: fortnoxOptions(env) }),
 });
 
 /** One connection's door for a sweep or a poll: each provider call bounded and recorded against it. */
-const fortnoxDoor = (h: ScopeHost, id: string, fetch: FetchLike) => firstPartyConnectionDoor(h, id, 'fortnox', { fetch, timeoutMs: FORTNOX_SWEEP_TIMEOUT_MS });
+const fortnoxDoor = (env: ConnectorEnv, h: ScopeHost, id: string, fetch: FetchLike) =>
+  firstPartyConnectionDoor(h, id, 'fortnox', { fetch, timeoutMs: FORTNOX_SWEEP_TIMEOUT_MS, guard: guardFor(env, 'fortnox') });
 
 const FORTNOX: ConnectorRegistration = {
   provider: 'fortnox',
@@ -617,8 +646,8 @@ const FORTNOX: ConnectorRegistration = {
       probeCandidate: inspection.probeCandidate,
     };
   },
-  sweep: (env) => async (h, id, o) => sweepFortnoxLedger(fortnoxDoor(h, id, o.fetch), fortnoxOptions(env)),
-  syncScope: (env) => (h, row, scopeId) => pollFortnoxScope(fortnoxDoor(h, row.id, globalFetch), scopeId, fortnoxOptions(env)),
+  sweep: (env) => async (h, id, o) => sweepFortnoxLedger(fortnoxDoor(env, h, id, o.fetch), fortnoxOptions(env)),
+  syncScope: (env) => (h, row, scopeId) => pollFortnoxScope(fortnoxDoor(env, h, row.id, globalFetch), scopeId, fortnoxOptions(env)),
   consent: { startPath: '/api/integrations/fortnox/connect' },
 };
 
@@ -649,6 +678,7 @@ function planimaSpec(env: ConnectorEnv): ConnectorScriptSpec {
     },
     config: () => planimaCallConfig({ ...(env.PLANIMA_API_BASE ? { apiBase: env.PLANIMA_API_BASE } : {}) }),
     hosts: () => [new URL(env.PLANIMA_API_BASE ?? 'https://api.planima.se').hostname],
+    guard: guardFor(env, 'planima'),
   };
 }
 
@@ -659,7 +689,7 @@ function planimaSpec(env: ConnectorEnv): ConnectorScriptSpec {
  * all of its pages landed. In process: one large plan pages past what the wire carries in one answer.
  */
 async function sweepPlanima(env: ConnectorEnv, host: ScopeHost, id: Parameters<ConnectorSweeper>[1], fetch: FetchLike): Promise<PlanimaSweepResult> {
-  const swept = await sweepFirstPartyConnection(host, id, 'planima', { fetch }, {
+  const swept = await sweepFirstPartyConnection(host, id, 'planima', { fetch, guard: guardFor(env, 'planima') }, {
     bindings: listPlanimaBindings,
     answer: (ctx) => sweepPlanimaConnection(ctx, { ...(env.PLANIMA_API_BASE ? { apiBase: env.PLANIMA_API_BASE } : {}) }),
   });
@@ -687,7 +717,7 @@ const PLANIMA: ConnectorRegistration = {
     unbindScope: (h, row, scopeId) => unbindPlanimaScope(connectionBindingDoor(h, row.id).state, scopeId),
     activity: async (h, row) => planimaConnectionActivity(connectionBindingDoor(h, row.id).state),
     credential: async (h, row) =>
-      planimaCredentialSummary((await openFirstPartyConnection(h, { tenantId: row.tenantId, vertical: row.vertical, provider: 'planima', connectionId: row.id }, { fetch: globalFetch })).secret),
+      planimaCredentialSummary((await openFirstPartyConnection(h, { tenantId: row.tenantId, vertical: row.vertical, provider: 'planima', connectionId: row.id }, { fetch: globalFetch, guard: guardFor(env, 'planima') })).secret),
   }),
   sweep: (env) => async (h, id, o) => sweepPlanima(env, h, id, o.fetch),
 };
@@ -712,11 +742,12 @@ const PLANIMA: ConnectorRegistration = {
  * the platform's (`keyedSweeper`, `keyedDispatch`, `keyedInspection`, `keyedBindings`), at the keys and
  * in the shape the connector wrote them before, so no row moved.
  */
-const WOOCOMMERCE_SPEC: KeyedConnectorSpec = {
+const woocommerceSpec = (env: ConnectorEnv): KeyedConnectorSpec => ({
   provider: WOOCOMMERCE_PROVIDER,
+  guard: guardFor(env, WOOCOMMERCE_PROVIDER),
   serve: (request, io) => runWooCommerceCall(request, io),
   dispatch: { events: WOOCOMMERCE_DISPATCHED_EVENTS, connectionOf: woocommerceRequestedConnection },
-};
+});
 const WOOCOMMERCE_BINDINGS = keyedBindings(WOOCOMMERCE_PROVIDER);
 const asWooCommerce = (bindings: readonly unknown[]): WooCommerceBinding[] => bindings as WooCommerceBinding[];
 
@@ -733,8 +764,8 @@ const WOOCOMMERCE: ConnectorRegistration = {
   // #3201: a scope may connect its own shop, so a tenant's stores each receive only their own shop's
   // records. Every open names the owner: the binding records it, the inspector reads it off the row.
   scopeOwned: true,
-  inspector: () => {
-    const inspection = keyedInspection(WOOCOMMERCE_SPEC, { fetch: globalFetch });
+  inspector: (env) => {
+    const inspection = keyedInspection(woocommerceSpec(env), { fetch: globalFetch });
     return {
       // The key does not say which store it reads beyond the address it was pasted with, and the store
       // names itself: the connection is keyed on that, on every door a key comes in by.
@@ -751,7 +782,7 @@ const WOOCOMMERCE: ConnectorRegistration = {
       // (no account ref) is refused here, before the store, with nothing stored.
       prepareCandidate: async (candidate, previous) => {
         try {
-          return await prepareWooCommerceCandidate({ fetch: globalFetch })(candidate, previous);
+          return await prepareWooCommerceCandidate({ fetch: candidateFetch(env, WOOCOMMERCE_PROVIDER, candidate) })(candidate, previous);
         } catch (err) {
           if (err instanceof WooCommerceKeyRefusal) throw new ConnectionRelayError(err.message, err.status);
           throw err;
@@ -761,8 +792,8 @@ const WOOCOMMERCE: ConnectorRegistration = {
   },
   // #3136 write-back: a vertical emits a stock or an order-completion request, and the dispatch writes
   // it through the store connection bound to the asking scope, then lands the record as it now stands.
-  dispatch: (_env, host) => keyedDispatch(WOOCOMMERCE_SPEC, { host, fetch: globalFetch }),
-  sweep: () => keyedSweeper(WOOCOMMERCE_SPEC),
+  dispatch: (env, host) => keyedDispatch(woocommerceSpec(env), { host, fetch: globalFetch }),
+  sweep: (env) => keyedSweeper(woocommerceSpec(env)),
 };
 
 /**
@@ -783,11 +814,12 @@ const WOOCOMMERCE: ConnectorRegistration = {
  * written back only over the binding the pass read (`syncWrite: 'swap'`), so a scope unbound while a
  * pass ran stays unbound.
  */
-const SHOPIFY_SPEC: KeyedConnectorSpec = {
+const shopifySpec = (env: ConnectorEnv): KeyedConnectorSpec => ({
   provider: SHOPIFY_PROVIDER,
+  guard: guardFor(env, SHOPIFY_PROVIDER),
   serve: (request, io) => runShopifyCall(request, io),
   syncWrite: 'swap',
-};
+});
 const SHOPIFY_BINDINGS = keyedBindings(SHOPIFY_PROVIDER);
 const asShopify = (bindings: readonly unknown[]): ShopifyBinding[] => bindings as ShopifyBinding[];
 
@@ -799,8 +831,8 @@ const SHOPIFY: ConnectorRegistration = {
   sweepEveryMinutes: 15,
   accountOnBinding: true,
   scopeOwned: true,
-  inspector: () => {
-    const inspection = keyedInspection(SHOPIFY_SPEC, { fetch: globalFetch });
+  inspector: (env) => {
+    const inspection = keyedInspection(shopifySpec(env), { fetch: globalFetch });
     return {
       accountFromProbe: true,
       bindScope: (h, row, target) => SHOPIFY_BINDINGS.bind(h, row, target),
@@ -812,7 +844,7 @@ const SHOPIFY: ConnectorRegistration = {
       probeCandidate: inspection.probeCandidate,
       prepareCandidate: async (candidate, previous) => {
         try {
-          return await prepareShopifyCandidate({ fetch: globalFetch })(candidate, previous);
+          return await prepareShopifyCandidate({ fetch: candidateFetch(env, SHOPIFY_PROVIDER, candidate) })(candidate, previous);
         } catch (err) {
           if (err instanceof ShopifyKeyRefusal) throw new ConnectionRelayError(err.message, err.status);
           throw err;
@@ -820,7 +852,7 @@ const SHOPIFY: ConnectorRegistration = {
       },
     };
   },
-  sweep: () => keyedSweeper(SHOPIFY_SPEC),
+  sweep: (env) => keyedSweeper(shopifySpec(env)),
 };
 
 /**
@@ -854,6 +886,7 @@ function stripeOptions(env: ConnectorEnv): StripeConnectorOptions {
 
 const stripeSpec = (env: ConnectorEnv): KeyedConnectorSpec => ({
   provider: 'stripe',
+  guard: guardFor(env, 'stripe'),
   serve: (request, io) => runStripeCall(request, { ...io, options: env.STRIPE_API_BASE ? { apiBase: env.STRIPE_API_BASE } : {} }),
 });
 
@@ -883,7 +916,7 @@ const STRIPE: ConnectorRegistration = {
       // #3211 holds (no account ref) is refused here, before the store, with nothing stored.
       prepareCandidate: async (candidate, previous) => {
         try {
-          return await prepareStripeCandidate(stripeOptions(env))(candidate, previous);
+          return await prepareStripeCandidate({ ...stripeOptions(env), fetch: candidateFetch(env, 'stripe', candidate) })(candidate, previous);
         } catch (err) {
           if (err instanceof StripeKeyRefusal) throw new ConnectionRelayError(err.message, err.status);
           throw err;
@@ -892,11 +925,11 @@ const STRIPE: ConnectorRegistration = {
     };
   },
   sweep: (env) => async (h, id, o) =>
-    sweepStripe(firstPartyConnectionDoor(h, id, 'stripe', { fetch: o.fetch, timeoutMs: STRIPE_SWEEP_TIMEOUT_MS }), stripeOptions(env)),
+    sweepStripe(firstPartyConnectionDoor(h, id, 'stripe', { fetch: o.fetch, timeoutMs: STRIPE_SWEEP_TIMEOUT_MS, guard: guardFor(env, 'stripe') }), stripeOptions(env)),
   checkout: (env) => async (h, row, scopeId, request) => {
     try {
       // The connection the relay chose, opened by the account it is keyed on and refused if it is not this one.
-      const door = firstPartyConnectionDoor(h, row.id, 'stripe', { fetch: globalFetch, timeoutMs: STRIPE_CHECKOUT_TIMEOUT_MS });
+      const door = firstPartyConnectionDoor(h, row.id, 'stripe', { fetch: globalFetch, timeoutMs: STRIPE_CHECKOUT_TIMEOUT_MS, guard: guardFor(env, 'stripe') });
       const at = { tenantId: row.tenantId, vertical: row.vertical, externalAccountRef: row.externalAccountRef };
       return await createStripeCheckout({ connectionId: door.connectionId, state: door.state, open: () => door.open(at) }, scopeId, request, stripeOptions(env));
     } catch (err) {
@@ -911,7 +944,7 @@ const STRIPE: ConnectorRegistration = {
     handle: async (env, host, ref, request) => {
       let door: ReturnType<typeof firstPartyConnectionDoor>;
       try {
-        door = firstPartyConnectionDoor(host, ref.connectionId ?? '', 'stripe', { fetch: globalFetch, timeoutMs: STRIPE_CALLBACK_TIMEOUT_MS });
+        door = firstPartyConnectionDoor(host, ref.connectionId ?? '', 'stripe', { fetch: globalFetch, timeoutMs: STRIPE_CALLBACK_TIMEOUT_MS, guard: guardFor(env, 'stripe') });
       } catch {
         return { accepted: false, reason: 'malformed connection id' };
       }
@@ -969,6 +1002,7 @@ function bolagsverketSpec(env: ConnectorEnv): ConnectorScriptSpec {
     },
     config: () => bolagsverketCallConfig(config),
     hosts: () => bolagsverketEgressHosts(config),
+    guard: guardFor(env, BOLAGSVERKET_PROVIDER),
   };
 }
 
@@ -1052,12 +1086,17 @@ function microsoft365Spec(env: ConnectorEnv): ConnectorScriptSpec {
       new URL(env.MICROSOFT365_LOGIN_BASE ?? 'https://login.microsoftonline.com').hostname,
       new URL(env.MICROSOFT365_GRAPH_BASE ?? 'https://graph.microsoft.com').hostname,
     ],
+    guard: guardFor(env, MICROSOFT365_PROVIDER),
   };
 }
 
 /** The live connection a row names, opened as the connector is handed it: refused if it is not that one. */
-const openMicrosoft365 = (h: ScopeHost, row: { id: string; tenantId: string; vertical: string }, io: { fetch: FetchLike; timeoutMs?: number } = { fetch: globalFetch }) =>
-  openFirstPartyConnection(h, { tenantId: row.tenantId, vertical: row.vertical, provider: MICROSOFT365_PROVIDER, connectionId: row.id }, { timeoutMs: 15_000, ...io });
+const openMicrosoft365 = (env: ConnectorEnv, h: ScopeHost, row: { id: string; tenantId: string; vertical: string }) =>
+  openFirstPartyConnection(
+    h,
+    { tenantId: row.tenantId, vertical: row.vertical, provider: MICROSOFT365_PROVIDER, connectionId: row.id },
+    { fetch: globalFetch, timeoutMs: 15_000, guard: guardFor(env, MICROSOFT365_PROVIDER) },
+  );
 
 const MICROSOFT365: ConnectorRegistration = {
   provider: 'microsoft365',
@@ -1068,7 +1107,7 @@ const MICROSOFT365: ConnectorRegistration = {
     bindScope: (h, row, target) => {
       if (!target.folder) throw new Error('a Microsoft 365 binding names the channel folder');
       return bindMicrosoft365Scope(
-        { ...connectionBindingDoor(h, row.id), open: () => openMicrosoft365(h, row) },
+        { ...connectionBindingDoor(h, row.id), open: () => openMicrosoft365(env, h, row) },
         { ...target, folder: target.folder, connectionId: row.id },
         microsoft365Options(env),
       );
@@ -1076,20 +1115,22 @@ const MICROSOFT365: ConnectorRegistration = {
     bindings: (h, row) => listMicrosoft365Bindings(connectionBindingDoor(h, row.id).state),
     unbindScope: (h, row, scopeId) => unbindMicrosoft365Scope(connectionBindingDoor(h, row.id).state, scopeId),
     credential: async (h, row) => {
-      const conn = await openMicrosoft365(h, row);
+      const conn = await openMicrosoft365(env, h, row);
       return microsoft365CredentialSummary(conn.secret, conn.state);
     },
     // #3281: an owner's own pair the connector will not store (not their key's certificate, an
     // encrypted key, …) is a 422 in the connector's words, which never quote what was given.
     prepareCandidate: async (candidate, previous) => {
       try {
-        return await prepareMicrosoft365({ ...microsoft365Options(env), commonName: 'Substrat' })(candidate, previous);
+        // The sign-in here checks the candidate merged over what is stored, so the guard watches both.
+        const fetch = candidateFetch(env, MICROSOFT365_PROVIDER, { ...previous, ...candidate });
+        return await prepareMicrosoft365({ ...microsoft365Options(env), fetch, commonName: 'Substrat' })(candidate, previous);
       } catch (err) {
         if (err instanceof Microsoft365CertificateRefusal) throw new ConnectionRelayError(err.message, err.status);
         throw err;
       }
     },
-    certificate: async (h, row) => microsoft365Certificate((await openMicrosoft365(h, row)).secret),
+    certificate: async (h, row) => microsoft365Certificate((await openMicrosoft365(env, h, row)).secret),
   }),
   dispatch: (env) => {
     const placed = placedDispatch(microsoft365Spec(env), { delivery: true });
@@ -1101,12 +1142,16 @@ const MICROSOFT365: ConnectorRegistration = {
   },
   // Each request of a pass is bounded by SYNC_TIMEOUT_MS: a file at the size cap must download.
   sweep: (env) => async (h, id, o) =>
-    sweepMicrosoft365Files(firstPartyConnectionDoor(h, id, MICROSOFT365_PROVIDER, { fetch: o.fetch, timeoutMs: SYNC_TIMEOUT_MS }), microsoft365Options(env)),
+    sweepMicrosoft365Files(
+      firstPartyConnectionDoor(h, id, MICROSOFT365_PROVIDER, { fetch: o.fetch, timeoutMs: SYNC_TIMEOUT_MS, guard: guardFor(env, MICROSOFT365_PROVIDER) }),
+      microsoft365Options(env),
+    ),
   mail: (env) => {
     const mail = microsoft365Mail(microsoft365Options(env));
     return {
-      senders: async (h, connection) => mail.senders((await openMicrosoft365(h, connection)).secret),
-      send: async (h, connection, message) => mail.send(await openMicrosoft365(h, connection), message),
+      senders: async (h, connection) => mail.senders((await openMicrosoft365(env, h, connection)).secret),
+      // The send signs in and posts through the opened connection's egress, held to its binding there.
+      send: async (h, connection, message) => mail.send(await openMicrosoft365(env, h, connection), message),
     };
   },
 };
@@ -1153,8 +1198,32 @@ export const CONNECTORS: readonly ConnectorRegistration[] = [SCRIVE, FORTNOX, PL
  */
 export function connectionInspectorsFor(env: ConnectorEnv): Record<string, ConnectionInspector> {
   return Object.fromEntries(
-    CONNECTORS.map((c) => [c.provider, c.scopeOwned ? { ...c.inspector(env), scopeOwned: true as const } : c.inspector(env)]),
+    CONNECTORS.map((c) => {
+      const inspector: ConnectionInspector = { ...c.inspector(env), credentialHosts: credentialHostsOf(env, c) };
+      return [c.provider, c.scopeOwned ? { ...inspector, scopeOwned: true as const } : inspector];
+    }),
   );
+}
+
+/**
+ * D-81 (#3640): where a connection's credential may be sent, as the console shows it: the
+ * registration's `credentialHosts` for this deployment, read for the row's own credential (a store's
+ * binding names that store), opened as every call opens it, and whether this environment enforces it.
+ */
+function credentialHostsOf(env: ConnectorEnv, c: ConnectorRegistration): NonNullable<ConnectionInspector['credentialHosts']> {
+  return async (h, row) => {
+    const open = await openKeyedConnection(h.admin, c.provider, row.tenantId, row.vertical, {
+      account: row.externalAccountRef,
+      owner: row.ownerScopeId,
+      expected: connectionId.parse(row.id),
+    });
+    const secret = Object.fromEntries(Object.entries(open.secret as Record<string, unknown>).filter((e): e is [string, string] => typeof e[1] === 'string'));
+    return {
+      enforced: enforcesCredentialBinding(env, c.provider),
+      fields: Object.entries(c.credentialHosts(env, secret)).map(([field, binding]) => ({ field, ...binding })),
+      unbound: [],
+    };
+  };
 }
 
 /**

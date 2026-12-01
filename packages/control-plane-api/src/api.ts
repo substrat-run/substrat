@@ -38,8 +38,12 @@ import {
   connectionActivity,
   connectionActivitySource,
   connectionCredential,
+  connectionCredentialHosts,
   connectionCertificate,
+  unboundConnectorVersion,
   type ConnectionCertificate,
+  type ConnectionCredentialHosts,
+  type ManifestConnectors,
   connectionFilter,
   connectionHealthState,
   connectionProvider,
@@ -469,6 +473,7 @@ import {
   WIRE_WALK_RELEASE_MAX,
   type WireWalkPass,
 } from './wire-walk.js';
+import { unboundConnectorVersions } from './credential-binding-reads.js';
 import { wireKeyDropSince, wireReadinessReport, WIRE_READINESS_LIMIT_DEFAULT, WIRE_READINESS_LIMIT_MAX } from './wire-readiness.js';
 import { STORAGE_PAGE_DEFAULT, STORAGE_PAGE_MAX, readStoragePage } from './storage-meter.js';
 import { foldStaffPlatformCosts, foldTenantPlatformUsage, PLATFORM_USAGE_DAYS_MAX, type PlatformUsageInputs } from './platform-usage.js';
@@ -541,6 +546,11 @@ export interface ConnectionInspector {
    * identifiers. What comes back is never usable as a credential.
    */
   credential?: (host: ScopeHost, connection: Connection) => Promise<ConnectionCredential>;
+  /**
+   * D-81 (#3640): where this connection's credential may be sent, per secret field, and whether
+   * this environment enforces it. Read for the connection, since a binding may name its own store.
+   */
+  credentialHosts?: (host: ScopeHost, connection: Connection) => Promise<ConnectionCredentialHosts>;
   /**
    * Check a credential that is not stored yet — the connect-time gate (#605).
    *
@@ -983,6 +993,11 @@ export interface ControlPlaneApiOptions {
    * from (`VerticalConnectorDeclarationOf`). Absent, that route refuses a dotted provider.
    */
   verticalConnectorDeclaration?: VerticalConnectorDeclarationOf;
+  /**
+   * D-81 (#3640): the connectors a version's STORED manifest declares, for the read that names the
+   * running versions whose connectors bind a secret to no host. Absent, that read answers 501.
+   */
+  versionConnectors?: (vertical: string, versionId: string) => Promise<ManifestConnectors>;
   /**
    * #3365: told once a staff re-drive moved a delivery back into a scope's queue — a drain is what
    * runs it. Kept alive past the response like `onConnectionUpserted`.
@@ -4720,6 +4735,50 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       return refuseStatus(c, 501, `no credential view registered for provider '${row.provider}'`);
     }
     return c.json(connectionCredential.parse(await credential(c.var.host, row)));
+  });
+
+  /**
+   * Where the connection's credential may be sent (D-81, #3640): each secret field's hosts, as its
+   * connector declares them for this connection, and whether this environment refuses a request
+   * elsewhere or only logs it. The console's connection view reads it. Nothing in it is secret.
+   */
+  app.get('/tenants/:tenantId/connections/:id/credential-hosts', async (c) => {
+    const row = await inspectableConnection(c);
+    if (!row || (row.ownerScopeId !== null && inspectorOf(row)?.scopeOwned !== true && !isVerticalConnectorProvider(row.provider))) {
+      return refuse(c, 'not_found', 'unknown connection');
+    }
+    const read = inspectorOf(row)?.credentialHosts;
+    if (!read) return refuseStatus(c, 501, `no credential hosts registered for provider '${row.provider}'`);
+    try {
+      return c.json(connectionCredentialHosts.parse(await read(c.var.host, row)));
+    } catch (e) {
+      // A vertical whose running version no longer declares the connector, or a binding that does not read.
+      return refuseStatus(c, 409, `the credential hosts of connection ${row.id} cannot be read: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  });
+
+  /**
+   * The running versions whose vertical-defined connectors bind a secret field to no host (D-81,
+   * #3640): pushed before a push refused one, still running, and refused nothing. One page of the
+   * registry's verticals per call (`?cursor=<slug>`), each read for the versions that run: its
+   * serving script's, its earlier majors', and every channel's.
+   */
+  app.get('/connectors/unbound-credentials', async (c) => {
+    const versionConnectors = options.versionConnectors;
+    if (!versionConnectors) return refuseStatus(c, 501, 'this control plane reads no stored version manifests');
+    const actor = c.get('actor');
+    const page = pageParams(c);
+    const verticals = [...(await c.var.admin.listVerticals(actor))].sort((a, b) => (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0));
+    const slice = pageSlice(verticals, page, (v) => v.slug);
+    const entries = await unboundConnectorVersions(
+      {
+        serving: (vertical) => c.var.admin.verticalServing(actor, vertical),
+        channels: (vertical) => c.var.admin.listChannels(actor, vertical),
+        connectors: versionConnectors,
+      },
+      slice.entries.map((v) => v.slug),
+    );
+    return c.json({ entries: entries.map((e) => unboundConnectorVersion.parse(e)), nextCursor: slice.nextCursor });
   });
 
   /**

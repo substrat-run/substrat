@@ -5188,6 +5188,8 @@ export default {
         verticalConnectorInspector: (provider, context) =>
           verticalConnectorInspector(verticalConnectorDepsFor(env, hostFor(env), SERVICE_ACTOR), provider, context),
         verticalConnectorDeclaration: servingConnectorDeclaration(env, SERVICE_ACTOR),
+        // D-81 (#3640): the stored connectors of a running version, for the unbound-credentials read.
+        versionConnectors: (vertical, versionId) => apiHost.versionConnectors(vertical, versionId),
         // #3365: a credential just stored — drain what waited for it, rather than the next sweep.
         onConnectionUpserted: ({ tenantId: t, vertical }) => kickConnectionDrains(env, t, vertical),
         // #3365: a re-driven delivery is the scope's drain's to run now.

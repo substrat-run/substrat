@@ -30,6 +30,7 @@ import {
   drainScopePlatformRequests,
   relayConnectionUpsert,
   resolveVerticalConnectorTarget,
+  unboundConnectorVersions,
   UNSAFE_devPlatformActorAuth,
   verticalConnectorReadsOf,
   verticalConnectorBinder,
@@ -690,6 +691,24 @@ describe('vertical-defined connectors — the platform side', () => {
     });
   });
 
+  it("answers where a connection's credential may be sent from its running version, naming a secret field it binds to no host (D-81, #3640)", async () => {
+    declaration = declare({
+      fields: [
+        { key: 'user', label: 'User', secret: false },
+        { key: 'token', label: 'Token', secret: true, sentTo: { hosts: ['box.example'], methods: ['GET', 'POST'] } },
+        { key: 'legacy', label: 'Legacy key', secret: true },
+      ],
+    });
+    const api = createControlPlaneApi({
+      host,
+      authenticate: UNSAFE_devPlatformActorAuth(),
+      verticalConnectorInspector: (provider, context) => verticalConnectorInspector(deps(), provider, context),
+    });
+    const read = await api.request(`/tenants/${t}/connections/${row.id}/credential-hosts`, { headers: { [DEV_ACTOR_HEADER]: staff } });
+    expect(await read.json()).toEqual({ enforced: true, fields: [{ field: 'token', hosts: ['box.example'], methods: ['GET', 'POST'] }], unbound: ['legacy'] });
+    expect(calls).toEqual([]);
+  });
+
   it('routes a dotted provider’s inspection to the fallback, the record first, and 501s without either', async () => {
     const fallback: ConnectionInspector = {
       probe: async () => ({ ok: true, refused: false, accountRef: 'from-fallback', accountLabel: null, facts: [], error: null }),
@@ -732,6 +751,35 @@ describe('vertical-defined connectors — the platform side', () => {
  * Which version's declaration a call runs and which deployment it goes to (§6.3, §6.4), decided
  * from directory and registry records alone — the reads are plain values here.
  */
+describe('running versions with a credential bound to no host (D-81, #3640)', () => {
+  const field = (key: string, sentTo?: { hosts: string[] }) => ({ key, label: key, secret: true, ...(sentTo ? { sentTo } : {}) });
+  const declared = (provider: string, fields: ReturnType<typeof field>[]) =>
+    verticalConnectorDeclaration.parse({ provider, label: 'Box', description: '', fields, grants: [], events: [], sweeps: true, binds: false, dispatches: false });
+
+  it('names each version that runs, once with every place it runs, whose connector holds a secret naming no host, and one it cannot read', async () => {
+    const stored: Record<string, Awaited<ReturnType<Parameters<typeof unboundConnectorVersions>[0]['connectors']>>> = {
+      v1: { kind: 'connectors', rows: [declared('acme.box', [field('token'), field('pin', { hosts: [] })]), declared('acme.fax', [field('key', { hosts: ['fax.example'] })])] },
+      v2: { kind: 'connectors', rows: [declared('acme.box', [field('token', { hosts: ['box.example'] })])] },
+      v3: { kind: 'unreadable', reason: 'not json' },
+      v4: { kind: 'none' },
+    };
+    const read: string[] = [];
+    const entries = await unboundConnectorVersions(
+      {
+        serving: async (v) => (v === 'docs' ? { versionId: 'v2', earlier: [{ versionId: 'v1' }] } : null),
+        channels: async (v) => (v === 'docs' ? [{ channel: 'beta', versionId: 'v3' }, { channel: 'prod', versionId: 'v2' }, { channel: 'old', versionId: 'v1' }] : [{ channel: 'prod', versionId: 'v4' }]),
+        connectors: async (v, id) => (read.push(`${v}@${id}`), stored[id]!),
+      },
+      ['docs', 'plain'],
+    );
+    expect(entries).toEqual([
+      { vertical: 'docs', versionId: 'v1', runs: ['serving (earlier major)', 'old'], connectors: [{ provider: 'acme.box', fields: ['token'] }] },
+      { vertical: 'docs', versionId: 'v3', runs: ['beta'], connectors: [], unreadable: 'not json' },
+    ]);
+    expect(read).toEqual(['docs@v2', 'docs@v1', 'docs@v3', 'plain@v4']);
+  });
+});
+
 describe('resolveVerticalConnectorTarget', () => {
   const T = tenantId.parse(ulid());
   const S = scopeId.parse(ulid());

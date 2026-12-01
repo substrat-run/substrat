@@ -134,6 +134,21 @@ describe('connector registry', () => {
     expect(CONNECTORS.find((c) => c.provider === 'fortnox')!.credentialHosts({ FORTNOX_OAUTH_BASE: 'https://apps.stub.example/oauth-v1' }, {}).clientSecret!.hosts).toEqual(['apps.stub.example']);
   });
 
+  it("shows where a connection's credential may be sent, read for the row's own store, and whether this environment enforces it (#3640)", async () => {
+    const row = { id: connectionId.parse(ulid()), tenantId: tenantId.parse(ulid()), vertical: 'shop', externalAccountRef: 'shop.example.com', ownerScopeId: null };
+    const opened: unknown[] = [];
+    const host = {
+      admin: {
+        openConnection: async (...args: unknown[]) => (opened.push(args.slice(2)), { id: row.id, secret: { storeUrl: 'https://shop.example.com', consumerKey: 'ck', consumerSecret: 'cs' }, expiresAt: null }),
+      },
+    } as unknown as ScopeHost;
+    const observed = await connectionInspectorsFor(ENV)['woocommerce']!.credentialHosts!(host, row as never);
+    expect(observed).toEqual({ enforced: false, fields: [{ field: 'consumerKey', hosts: ['shop.example.com'] }, { field: 'consumerSecret', hosts: ['shop.example.com'] }], unbound: [] });
+    // Opened by the account the row is keyed on, as every call opens it.
+    expect(opened).toEqual([['woocommerce', 'shop.example.com', undefined]]);
+    expect((await connectionInspectorsFor({ ...ENV, CREDENTIAL_BINDING_ENFORCE: '*' })['woocommerce']!.credentialHosts!(host, row as never)).enforced).toBe(true);
+  });
+
   it('every registered connector answers both probes', () => {
     // #1326. `ConnectionInspector` leaves them optional because a caller may find a
     // provider that has nothing to probe with; a connector on THIS fleet may not, and
@@ -389,26 +404,42 @@ describe('a Bolagsverket dispatch, in process over the call contract (#3377)', (
     payload: { requestId: 'req-1', organisationNumber },
   });
 
-  function world(opts: { grants?: string[]; token?: number } = {}) {
+  function world(opts: { grants?: string[]; token?: number; redirect?: { to: string; followed?: true } } = {}) {
     const grants = opts.grants ?? [PERMISSION];
     const calls: string[] = [];
     const landed: unknown[] = [];
     const opened: string[] = [];
+    const uses: { ok: boolean; error?: string }[] = [];
     const fetch = async (url: string) => {
       calls.push(url);
-      const status = opts.token ?? 200;
       const body = JSON.stringify({ error: 'invalid_client' });
-      return { ok: status < 300, status, text: async () => body, json: async () => JSON.parse(body), arrayBuffer: async () => new ArrayBuffer(0) };
+      // The token endpoint answers a redirect elsewhere: as a 307 for a caller that follows by hand,
+      // or, as the runtime would hand it back after following, a 401 from where it landed.
+      if (opts.redirect && !calls.includes(opts.redirect.to) && !opts.redirect.followed) {
+        return { ok: false, status: 307, headers: { get: (n: string) => (n === 'location' ? opts.redirect!.to : null) }, text: async () => '', json: async () => ({}), arrayBuffer: async () => new ArrayBuffer(0) };
+      }
+      const status = opts.token ?? 200;
+      return {
+        ok: status < 300,
+        status,
+        ...(opts.redirect?.followed ? { redirected: true, url: opts.redirect.to } : {}),
+        text: async () => body,
+        json: async () => JSON.parse(body),
+        arrayBuffer: async () => new ArrayBuffer(0),
+      };
     };
     const binding = { scopeId: S, tenantId: T, vertical: 'todo', operation: OPERATION, permission: PERMISSION, boundAt: '2026-11-18T08:00:00.000Z' };
     const ctx = {
       tenantId: T,
       scopeId: S,
       vertical: 'todo',
-      admin: { getConnectorState: async (id: string, key: string) => (id === C && key === `bolagsverket:binding:${S}` ? binding : undefined) },
+      admin: {
+        getConnectorState: async (id: string, key: string) => (id === C && key === `bolagsverket:binding:${S}` ? binding : undefined),
+        recordConnectionUse: async (id: string, use: { ok: boolean; error?: string }) => void (id === C && uses.push(use)),
+      },
       connection: async (provider: string) => {
         opened.push(provider);
-        return { id: C, tenantId: T, vertical: 'todo', provider, expiresAt: null, secret: { clientId: 'client', clientSecret: 'client-secret' }, fetch, grants: async () => [...grants] };
+        return { id: C, tenantId: T, vertical: 'todo', provider, expiresAt: null, secret: { clientId: 'client', clientSecret: 'client-secret-value' }, fetch, grants: async () => [...grants] };
       },
     };
     const host = {
@@ -416,8 +447,8 @@ describe('a Bolagsverket dispatch, in process over the call contract (#3377)', (
         invoke: async (operation: string, input: unknown) => void landed.push({ connection, scope, operation, input }),
       }),
     } as unknown as ScopeHost;
-    const run = async (e: ReturnType<typeof event>) => bolagsverket().dispatch!(ENV, host)(ctx as never, e as never);
-    return { calls, landed, opened, grants, run };
+    const run = async (e: ReturnType<typeof event>, env: Record<string, string> = ENV) => bolagsverket().dispatch!(env, host)(ctx as never, e as never);
+    return { calls, landed, opened, grants, uses, run };
   }
 
   it('lands through the binding the platform holds, into the event\'s scope as the connection, and opens nothing for an event it does not route', async () => {
@@ -445,6 +476,48 @@ describe('a Bolagsverket dispatch, in process over the call contract (#3377)', (
     const w = world({ token: 401 });
     await expect(w.run(event('5560000001'))).rejects.toMatchObject({ code: 'refused', status: 401 });
     expect(w.landed).toEqual([expect.objectContaining({ input: expect.objectContaining({ outcome: 'refused' }) })]);
+  });
+
+  it("holds the client secret to its token host (D-81, #3640): enforced, a redirect elsewhere is refused and a failed use; observed, the call is as before and one log line", async () => {
+    const elsewhere = 'https://collector.invalid/oauth2/token';
+    const enforced = world({ redirect: { to: elsewhere } });
+    await expect(enforced.run(event('5560000001'), { ...ENV, CREDENTIAL_BINDING_ENFORCE: 'stripe, bolagsverket' })).rejects.toThrow(
+      /'clientSecret' may be sent only to token\.invalid \(POST\) under \/oauth2\/token; a POST request to collector\.invalid carried it and was refused/,
+    );
+    expect(enforced.calls).toEqual([ENV.BOLAGSVERKET_TOKEN_URL]);
+    expect(enforced.uses).toEqual([expect.objectContaining({ ok: false, error: expect.stringMatching(/D-81/) })]);
+
+    const lines: unknown[] = [];
+    const warn = console.warn;
+    console.warn = (line: unknown) => void lines.push(line);
+    try {
+      const observed = world({ redirect: { to: elsewhere, followed: true }, token: 401 });
+      await expect(observed.run(event('5560000001'))).rejects.toMatchObject({ status: 401 });
+      expect(observed.calls).toEqual([ENV.BOLAGSVERKET_TOKEN_URL]);
+      expect(observed.uses).toEqual([]);
+    } finally {
+      console.warn = warn;
+    }
+    expect(lines.map((l) => JSON.parse(String(l)))).toEqual([
+      { connector: 'credential-binding', provider: 'bolagsverket', connectionId: C, field: 'clientSecret', host: 'collector.invalid', method: 'POST', hop: 'redirect', outcome: 'observed', admits: ['token.invalid'] },
+    ]);
+  });
+
+  it('keeps a local stub with no readable binding working while observed, and refuses it enforced', async () => {
+    const LOCAL = { ...ENV, BOLAGSVERKET_TOKEN_URL: 'http://localhost:8790/oauth2/token' };
+    const warn = console.warn;
+    console.warn = () => undefined;
+    try {
+      const observed = world({ token: 401 });
+      await expect(observed.run(event('5560000001'), LOCAL)).rejects.toMatchObject({ status: 401 });
+      expect(observed.calls).toEqual([LOCAL.BOLAGSVERKET_TOKEN_URL]);
+      const enforced = world();
+      await expect(enforced.run(event('5560000001'), { ...LOCAL, CREDENTIAL_BINDING_ENFORCE: '*' })).rejects.toThrow(/could not be read, so nothing is sent with it/);
+      expect(enforced.calls).toEqual([]);
+      expect(enforced.uses).toEqual([expect.objectContaining({ ok: false })]);
+    } finally {
+      console.warn = warn;
+    }
   });
 
   it('refuses to bind a connection that cannot land, and unbinds by tombstone', async () => {

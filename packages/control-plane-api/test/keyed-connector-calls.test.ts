@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import {
   assertAllowed,
+  credentialBoundFetch,
   isConnectorRefusal,
   ulid,
   undeclaredOperations,
@@ -154,6 +155,34 @@ describe('keyed connector calls — which connection (#3219)', () => {
     await expect(inspection.probe(host, row(connB, 'a.example.com'))).rejects.toThrow(/Re-bind/);
     // Verifying is a use: each probe call was recorded against the connection.
     expect((await host.admin.listConnections(actor, { tenantId: t })).find((c) => c.id === connB)?.lastOkAt).not.toBeNull();
+  });
+});
+
+describe('keyed connector calls — the credential binding (D-81, #3640)', () => {
+  it("holds each call to the opened credential's binding beneath the use recorder: a refusal sends nothing and is a failed use", async () => {
+    const store = new WooCommerceMock({ storeUrl: 'https://a.example.com', consumerKey: 'ck_0123456789abcdef', consumerSecret: 'cs_0123456789abcdef' });
+    const conn = await connect(store, 'a.example.com');
+    const sent: string[] = [];
+    const egress = (async (input: string, init?: unknown) => (sent.push(input), store.fetch(input, init as never))) as unknown as FetchLike;
+    const seen: (string | null)[] = [];
+    // A binding naming another store than the one the key reads: every call carrying the key is refused.
+    const misbound: KeyedConnectorSpec = {
+      ...SPEC,
+      guard: (inner, at) => {
+        seen.push(at.connectionId);
+        const secret = Object.fromEntries(Object.entries(at.secret).filter((e): e is [string, string] => typeof e[1] === 'string'));
+        return credentialBoundFetch(inner, { provider: at.provider, secret, bindings: { consumerSecret: { hosts: ['b.example.com'] } } });
+      },
+    };
+    const inspection = keyedInspection(misbound, { fetch: egress });
+    // The connector answers a call that failed as an inconclusive verdict, in the refusal's words.
+    const refusal = { ok: false, error: expect.stringMatching(/'consumerSecret' may be sent only to b\.example\.com; a GET request to a\.example\.com .*refused before it was sent/) };
+    expect(await inspection.probe(host, row(conn, 'a.example.com'))).toMatchObject(refusal);
+    expect(await inspection.probeCandidate(store.secret)).toMatchObject(refusal);
+    // Each probe's first call, the store's REST index, carries no key and is sent as it always was.
+    expect(sent).toEqual(['https://a.example.com/wp-json/wc/v3', 'https://a.example.com/wp-json/wc/v3']);
+    expect(seen).toEqual([conn, null]);
+    expect((await host.admin.listConnections(actor, { tenantId: t })).find((c) => c.id === conn)).toMatchObject({ lastError: expect.stringMatching(/D-81/) });
   });
 });
 

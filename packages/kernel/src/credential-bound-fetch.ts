@@ -50,6 +50,25 @@ export class CredentialBindingRefusal extends ConnectorRefusal {
   }
 }
 
+/** A request carrying a bound value to somewhere its binding does not admit, refused or (observing) sent. */
+export interface CredentialBindingViolation {
+  provider: string;
+  field: string;
+  /** The host the request (or, observing, the redirect it was answered with) went to. Never the path: it may carry the value. */
+  host: string;
+  method: string;
+  binding: CredentialBinding;
+  /**
+   * `request`: the request as the connector wrote it, or a hop followed by hand. `redirect`
+   * (observing only): the runtime followed a redirect to `host`, and the value rode on the request
+   * that started it. The runtime may have dropped it on the way (an `Authorization` header to
+   * another origin, a body on a 303), so this is what enforcing would judge, not proof it was sent.
+   */
+  hop: 'request' | 'redirect';
+  /** Whether the request was refused (enforcing) or sent as it was (observing). */
+  refused: boolean;
+}
+
 export interface CredentialBoundFetchOptions {
   /** Named in a refusal. */
   provider: string;
@@ -57,6 +76,16 @@ export interface CredentialBoundFetchOptions {
   secret: Readonly<Record<string, string>>;
   /** Where each bound field may go. A field with no binding is not watched. */
   bindings: CredentialBindings;
+  /**
+   * Default `true`: a violation is refused before it is sent, and a redirect is followed by hand
+   * while a bound value rides. `false` OBSERVES instead, for a connector whose live calls have not
+   * been watched against its binding yet: every request is sent exactly as it would be without
+   * this fetch (the runtime follows its redirects), and each violation is only reported. Nothing
+   * an observing fetch does can fail a call.
+   */
+  enforce?: boolean;
+  /** Told of every violation, refused or observed, before the refusal is thrown. Never the value. */
+  onViolation?(violation: CredentialBindingViolation): void;
 }
 
 interface Watched {
@@ -182,6 +211,44 @@ export function credentialBoundFetch(fetch: FetchLike, options: CredentialBoundF
     watched.push({ key, binding, needles, needleBytes: needles.map((n) => encoder.encode(n)) });
   }
   if (watched.length === 0) return fetch;
+  const tell = (violation: CredentialBindingViolation): void => {
+    try {
+      options.onViolation?.(violation);
+    } catch {
+      // A report that fails must not decide the call.
+    }
+  };
+  const violations = (riding: readonly Watched[], url: string, method: string, hop: CredentialBindingViolation['hop'], refused: boolean): CredentialBindingViolation[] => {
+    const parsed = new URL(url);
+    const target = { hostname: parsed.hostname.toLowerCase(), method: method.toUpperCase(), pathname: parsed.pathname };
+    return riding
+      .filter((w) => !credentialBindingAdmits(w.binding, target))
+      .map((w) => ({ provider: options.provider, field: w.key, host: target.hostname, method: target.method, binding: w.binding, hop, refused }));
+  };
+
+  if (options.enforce === false) {
+    return async (input, init) => {
+      let riding: Watched[] = [];
+      try {
+        riding = carried(watched, input, init);
+        for (const v of violations(riding, input, init?.method ?? 'GET', 'request', false)) tell(v);
+      } catch {
+        // A URL that does not parse is the runtime's to refuse, as it would without this fetch.
+      }
+      const response = await fetch(input, init);
+      if (riding.length > 0) {
+        try {
+          const followed = response as { redirected?: unknown; url?: unknown };
+          if (followed.redirected === true && typeof followed.url === 'string' && followed.url !== '') {
+            for (const v of violations(riding, followed.url, init?.method ?? 'GET', 'redirect', false)) tell(v);
+          }
+        } catch {
+          // Nothing to observe.
+        }
+      }
+      return response;
+    };
+  }
 
   const judge = (url: string, init: ConnectorRequestInit | undefined): boolean => {
     const riding = carried(watched, url, init);
@@ -190,7 +257,10 @@ export function credentialBoundFetch(fetch: FetchLike, options: CredentialBoundF
     const parsed = new URL(url);
     const target = { hostname: parsed.hostname.toLowerCase(), method: (init?.method ?? 'GET').toUpperCase(), pathname: parsed.pathname };
     for (const w of riding) {
-      if (!credentialBindingAdmits(w.binding, target)) throw new CredentialBindingRefusal(options.provider, w.key, w.binding, target);
+      if (!credentialBindingAdmits(w.binding, target)) {
+        tell({ provider: options.provider, field: w.key, host: target.hostname, method: target.method, binding: w.binding, hop: 'request', refused: true });
+        throw new CredentialBindingRefusal(options.provider, w.key, w.binding, target);
+      }
     }
     return true;
   };
