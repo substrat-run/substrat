@@ -48,12 +48,18 @@ export interface EntryDeclaration {
   host?: string;
   /** The key the vertical's service accounts are recorded under, roles from `SERVICE_ROLES` (#3524). */
   services?: string;
+  /** A dependent's people (#3161): the master's resolve operation; master and ttl are `substrat.people`'s. */
+  people?: { resolve?: string };
+  /** A master's half (#3161): keep each session's refresh token, so a route can `door.peerAs`. */
+  refreshTokens?: boolean;
 }
 
 interface Pkg {
   substrat?: {
     name?: string;
     permissions?: string;
+    calls?: string[];
+    people?: { master?: string; ttlSeconds?: number };
     entry?: EntryDeclaration;
     runtimeNeeds?: { entry?: string };
   };
@@ -279,6 +285,42 @@ export async function emitEntry(dirArg: string, opts: { readonly check?: boolean
     }
   }
 
+  // The person contract (#3161, K-63). A dependent's master and ttl are the push's own
+  // `substrat.people`, so the entry and the deploy manifest read one declaration; the entry adds the
+  // master's resolve operation and the provision module's role map. A master keeps refresh tokens so
+  // its routes can call another app as the person, which only means something if it calls one.
+  const calls = s.calls ?? [];
+  let people: { master: string; resolve: string; ttlSeconds?: number } | undefined;
+  if (decl.people !== undefined) {
+    if (!decl.people || typeof decl.people.resolve !== 'string' || !decl.people.resolve) {
+      throw new CannotRun(`substrat.entry.people names the master's resolve operation: { "resolve": "<master>/resolve-person" }`);
+    }
+    const master = s.people?.master;
+    if (typeof master !== 'string') {
+      throw new CannotRun(
+        'substrat.entry.people takes its master from substrat.people, which declares none.\n' +
+          '  Remedy: declare substrat.people: { "master": "<slug>" }, the app this one takes its people from.',
+      );
+    }
+    if (!calls.includes(master)) throw new CannotRun(`substrat.people takes its people from '${master}', which substrat.calls does not name; asking it is a peer call`);
+    if (typeof provision.rolesFromMaster !== 'function') {
+      throw new CannotRun(`substrat.entry.people needs ${s.permissions} to export rolesFromMaster, the master's role keys mapped onto this vertical's own`);
+    }
+    const ttlSeconds = s.people!.ttlSeconds;
+    people = { master, resolve: decl.people.resolve, ...(ttlSeconds !== undefined ? { ttlSeconds } : {}) };
+  } else if (s.people !== undefined) {
+    throw new CannotRun(
+      "substrat.people takes this app's people from another app, but substrat.entry does not.\n" +
+        '  Remedy: declare substrat.entry.people: { "resolve": "<master>/resolve-person" }, so the entry lets people in as the master answers.',
+    );
+  }
+  if (decl.refreshTokens !== undefined) {
+    if (decl.refreshTokens !== true) throw new CannotRun('substrat.entry.refreshTokens is true or absent');
+    if (calls.length === 0) {
+      throw new CannotRun("substrat.entry.refreshTokens keeps a session's token so a route can call another app as the person, and substrat.calls names no app");
+    }
+  }
+
   let content: string;
   try {
     content = renderEntry({
@@ -296,6 +338,8 @@ export async function emitEntry(dirArg: string, opts: { readonly check?: boolean
       ...(door !== undefined ? { door } : {}),
       ...(host !== undefined ? { host } : {}),
       ...(decl.services !== undefined ? { services: decl.services } : {}),
+      ...(people !== undefined ? { people } : {}),
+      ...(decl.refreshTokens ? { refreshTokens: true } : {}),
     });
   } catch (err) {
     const isEmitError =
@@ -313,12 +357,19 @@ export async function emitEntry(dirArg: string, opts: { readonly check?: boolean
     ['door', door, "applies a vertical's own door options"],
     ['host', host, "configures the host a vertical declares"],
     ['services', decl.services, "mints a vertical's service accounts"],
+    ['people', people?.resolve, "takes a dependent's people from its master"],
   ] as const) {
     if (spec !== undefined && !content.includes(q(spec)) && !content.includes(`'${spec}'`)) {
       throw new CannotRun(
         `${MODEL_EMIT}${version ? ` ${version}` : ''} does not render substrat.entry.${field}.\n  Remedy: upgrade it to a release that ${does}.`,
       );
     }
+  }
+
+  if (decl.refreshTokens && !content.includes('refreshTokens')) {
+    throw new CannotRun(
+      `${MODEL_EMIT}${version ? ` ${version}` : ''} does not render substrat.entry.refreshTokens.\n  Remedy: upgrade it to a release that keeps a master's refresh tokens.`,
+    );
   }
 
   const artifact = join(dir, out);

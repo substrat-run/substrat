@@ -156,6 +156,57 @@ describe('substrat entry (#3525)', () => {
     expect(JSON.parse(readFileSync(join(root, 'src/worker.generated.ts'), 'utf8').split('\n')[1]!).services).toBe('desk:services');
   });
 
+  // The person contract (#3161): a dependent's people come from the master `substrat.people` names,
+  // with its resolve operation and the provision module's role map; a master keeps refresh tokens.
+  const declarePeople = (patch: (substrat: Record<string, any>) => void) => {
+    const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+    delete pkg.substrat.entry.join;
+    pkg.substrat.calls = ['todo'];
+    pkg.substrat.people = { master: 'todo', ttlSeconds: 30 };
+    pkg.substrat.entry.people = { resolve: 'todo/resolve-person' };
+    patch(pkg.substrat);
+    write(root, 'package.json', JSON.stringify(pkg));
+    write(root, 'src/provision.ts', `${readFileSync(join(root, 'src/provision.ts'), 'utf8')}export const rolesFromMaster = (r: readonly string[]) => (r.includes('member') ? ['member'] : []);\n`);
+    pinEmitter(root, '9.9.9', RENDER_CONFIG);
+  };
+
+  it("passes a dependent's master, ttl and resolve operation to the emitter, from substrat.people", async () => {
+    declarePeople(() => {});
+    await emitEntry(root);
+    expect(JSON.parse(readFileSync(join(root, 'src/worker.generated.ts'), 'utf8').split('\n')[1]!).people).toEqual({
+      master: 'todo',
+      resolve: 'todo/resolve-person',
+      ttlSeconds: 30,
+    });
+  });
+
+  it.each<[string, (s: Record<string, any>) => void, RegExp]>([
+    ['no substrat.people to take the master from', (s) => delete s.people, /takes its master from substrat\.people, which declares none/],
+    ['a master substrat.calls does not name', (s) => (s.calls = []), /from 'todo', which substrat\.calls does not name/],
+    ['substrat.people with no entry.people', (s) => delete s.entry.people, /but substrat\.entry does not/],
+    ['no resolve operation', (s) => (s.entry.people = {}), /names the master's resolve operation/],
+    ['refreshTokens with nothing to call', (s) => ((s.entry.refreshTokens = true), delete s.people, delete s.entry.people, (s.calls = [])), /substrat\.calls names no app/],
+  ])('people (#3161): refuses %s', async (_label, patch, refusal) => {
+    declarePeople(patch);
+    await expect(emitEntry(root)).rejects.toThrow(refusal);
+  });
+
+  it('refuses a dependent whose provision module exports no rolesFromMaster', async () => {
+    declarePeople(() => {});
+    write(root, 'src/provision.ts', readFileSync(join(root, 'src/provision.ts'), 'utf8').replace(/export const rolesFromMaster.*\n/, ''));
+    await expect(emitEntry(root)).rejects.toThrow(/export rolesFromMaster/);
+  });
+
+  it("passes a master's refreshTokens to the emitter", async () => {
+    declarePeople((s) => {
+      delete s.people;
+      delete s.entry.people;
+      s.entry.refreshTokens = true;
+    });
+    await emitEntry(root);
+    expect(JSON.parse(readFileSync(join(root, 'src/worker.generated.ts'), 'utf8').split('\n')[1]!).refreshTokens).toBe(true);
+  });
+
   // What push deploys with no runtimeNeeds is an authored wrangler.jsonc's `main` (#3524).
   it.each([
     ['src/worker.generated.ts', null],

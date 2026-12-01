@@ -34,7 +34,7 @@
  * path or machine in it (D-76: an emitter's output is part of its contract).
  */
 
-import { DEV_NODE_SCOPE_ID, DEV_NODE_TENANT_ID } from '@substrat-run/contracts';
+import { DEV_NODE_SCOPE_ID, DEV_NODE_TENANT_ID, PEOPLE_TTL_SECONDS } from '@substrat-run/contracts';
 
 /** Raised for anything the caller must fix. The CLI turns it into exit 2 and a remedy. */
 export class EntryEmitError extends Error {
@@ -105,6 +105,31 @@ export interface EntryConfig {
    * role at provision and hands routes a stub acting as each, and the host is told them all.
    */
   readonly services?: string;
+  /**
+   * Where this vertical's people come from (#3161, K-63): its master and the master's resolve
+   * operation (`identity.person@1`). `master` and `ttlSeconds` are the push's own `substrat.people`,
+   * so the entry and the deploy manifest read one declaration. The provision module exports
+   * `rolesFromMaster`, the master's role keys mapped onto this vertical's own, and the door caps a
+   * call the master makes for a person to the `delegations` the registered modules declare. A
+   * dependent owns no people: no `join`, and its door module may name no invites and no members.
+   */
+  readonly people?: EntryPeople;
+  /**
+   * Keep each session's refresh token in the tenant's identity directory (#3161), so a route can
+   * call another app as the signed-in person with `door.peerAs`: a master's half of the person
+   * contract.
+   */
+  readonly refreshTokens?: boolean;
+}
+
+/** A dependent's people, as `renderEntry` writes them into the door (#3161). */
+export interface EntryPeople {
+  /** The master's vertical slug, `substrat.people.master`. */
+  readonly master: string;
+  /** The master's resolve operation, e.g. `todo/resolve-person`. */
+  readonly resolve: string;
+  /** How long an answer is kept, `substrat.people.ttlSeconds`; absent is the door's ceiling. */
+  readonly ttlSeconds?: number;
 }
 
 /** The names the emitted module binds itself; an operations export may not take one. */
@@ -118,7 +143,11 @@ const RESERVED = new Set([
   'ENV_SPEC', 'OPERATIONS', 'nodeFor', 'hostFor', 'sweeper', 'door', 'stub', 'app',
   'mountRoutes', 'EntryRoutes', 'DOOR', 'EntryDoor', 'WorkerDoorDeps', 'grantDeclaredShape', 'DECLARED',
   'EntityRef', 'PrincipalId', 'PermissionsInput', 'substratError', 'configureHost', 'SERVICE_ROLES',
+  'rolesFromMaster',
 ]);
+
+const SLUG = /^[a-z][a-z0-9-]*$/;
+const OPERATION = /^[a-z][a-z0-9-]*(?:\/[a-z0-9][a-z0-9-]*)+$/;
 
 const IDENTIFIER = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
 const SPECIFIER = /^\.\.?\/[A-Za-z0-9_./-]+\.js$/;
@@ -142,6 +171,16 @@ export function renderEntry(config: EntryConfig): string {
   if (config.door !== undefined) specifier('door', config.door);
   if (config.host !== undefined) specifier('host', config.host);
   if (config.services !== undefined && !config.services.trim()) fail('services: name the key the service accounts are recorded under');
+  const people = config.people;
+  if (people !== undefined) {
+    if (!SLUG.test(people.master)) fail(`people: "${people.master}" is not a vertical slug`);
+    if (!OPERATION.test(people.resolve)) fail(`people: "${people.resolve}" is not an operation name (<namespace>/<name>)`);
+    const ttl = people.ttlSeconds;
+    if (ttl !== undefined && (!Number.isInteger(ttl) || ttl < 0 || ttl > PEOPLE_TTL_SECONDS)) {
+      fail(`people: ttlSeconds ${ttl} is not a whole number of seconds from 0 to ${PEOPLE_TTL_SECONDS} (K-63)`);
+    }
+    if (config.join !== undefined) fail('people: a vertical that takes its people from another app owns none, so it declares no join');
+  }
   const exportsEnv = config.routes !== undefined || config.door !== undefined;
 
   const seen = new Set<string>();
@@ -210,7 +249,9 @@ export function renderEntry(config: EntryConfig): string {
   line(
     `import { IdentityDO, workerDoor${config.door !== undefined ? ', type WorkerDoorDeps' : ''} } from '@substrat-run/vertical-host/worker-door';`,
   );
-  line(`import { MODULES, ROLES, ${config.services !== undefined ? 'SERVICE_ROLES, ' : ''}${config.envSpec ? 'envSpec, ' : ''}permissions } from ${lit(config.provision)};`);
+  line(
+    `import { MODULES, ROLES, ${config.services !== undefined ? 'SERVICE_ROLES, ' : ''}${people !== undefined ? 'rolesFromMaster, ' : ''}${config.envSpec ? 'envSpec, ' : ''}permissions } from ${lit(config.provision)};`,
+  );
   for (const imp of config.operations) line(`import { ${imp.names.join(', ')} } from ${lit(imp.from)};`);
   if (config.document !== undefined) line(`import { API_DOCUMENT } from ${lit(config.document)};`);
   if (config.world !== undefined) line(`import { WORLD } from ${lit(config.world)};`);
@@ -267,8 +308,13 @@ export function renderEntry(config: EntryConfig): string {
     line();
   }
   if (config.door !== undefined) {
+    // `people` and `refreshTokens` are the entry's to write from the declaration, never the module's.
+    // A dependent owns no people (#3161), so its module may name no invite and no member verb either:
+    // a compile error here, rather than `workerDoor` throwing as the worker starts.
+    const omitted = ['directory', 'nodeFor', 'hostFor', 'envSpec', 'join', 'world', 'attachments', 'services', 'people', 'refreshTokens'];
+    if (people !== undefined) omitted.push('invites', 'inviteLinks', 'members');
     line('/** What this vertical\'s door module adds (#3524): the door\'s options this entry does not write itself. */');
-    line("export type EntryDoor = Omit<WorkerDoorDeps<Env>, 'directory' | 'nodeFor' | 'hostFor' | 'envSpec' | 'join' | 'world' | 'attachments' | 'services'>;");
+    line(`export type EntryDoor = Omit<WorkerDoorDeps<Env>, ${omitted.map((k) => `'${k}'`).join(' | ')}>;`);
     line();
   }
   line('/** An address for an un-routed local request, never an identity. Only under ALLOW_DEV_NODE. */');
@@ -327,6 +373,21 @@ export function renderEntry(config: EntryConfig): string {
   if (config.world !== undefined) line('  world: WORLD,');
   if (config.attachments) line('  attachments: true,');
   if (config.services !== undefined) line(`  services: { roles: SERVICE_ROLES, record: ${lit(config.services)} },`);
+  if (people !== undefined) {
+    line('  // Its people are the master\'s (#3161): a person signed in here is let in as the master answers.');
+    line('  people: {');
+    line(`    master: ${lit(people.master)},`);
+    line(`    resolveOperation: ${lit(people.resolve)},`);
+    line('    roles: rolesFromMaster,');
+    if (people.ttlSeconds !== undefined) line(`    ttlSeconds: ${people.ttlSeconds},`);
+    line('    // What the master may do here for a person, as this version declares it: the token is capped to it.');
+    line('    delegations: MODULES.flatMap((m) => m.manifest.delegations ?? []),');
+    line('  },');
+  }
+  if (config.refreshTokens) {
+    line('  // Each session keeps its refresh token, so a route can call another app as the person (`door.peerAs`).');
+    line('  refreshTokens: true,');
+  }
   line('});');
   line();
   line('/** The caller\'s scope stub, flagged so a committed intent or export is drained in seconds. 401 if nobody. */');

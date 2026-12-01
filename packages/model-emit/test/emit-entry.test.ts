@@ -96,7 +96,9 @@ describe('renderEntry', () => {
     expect(out).toContain("import { IdentityDO, workerDoor, type WorkerDoorDeps } from '@substrat-run/vertical-host/worker-door';");
     expect(out).toContain("import { DOOR } from './door.js';");
     expect(out).toContain('export interface Env {');
-    expect(out).toContain("export type EntryDoor = Omit<WorkerDoorDeps<Env>, 'directory' | 'nodeFor' | 'hostFor' | 'envSpec' | 'join' | 'world' | 'attachments' | 'services'>;");
+    expect(out).toContain(
+      "export type EntryDoor = Omit<WorkerDoorDeps<Env>, 'directory' | 'nodeFor' | 'hostFor' | 'envSpec' | 'join' | 'world' | 'attachments' | 'services' | 'people' | 'refreshTokens'>;",
+    );
     // First in the literal: an option the entry writes after it wins, so the module adds and replaces nothing.
     expect(out).toContain('const door = workerDoor<Env>({\n  ...(DOOR satisfies EntryDoor),\n  directory: ');
   });
@@ -116,7 +118,41 @@ describe('renderEntry', () => {
     expect(out).toContain('    servicePrincipals: (tenantId, scopeId) => door.servicePrincipals(env, { tenantId, scopeId }),');
   });
 
+  it("takes a dependent's people from its master, capped to the delegations its modules declare (#3161)", () => {
+    expect(renderEntry(BASE)).not.toMatch(/people:|rolesFromMaster|refreshTokens/);
+    const out = renderEntry({ ...BASE, door: './door.js', people: { master: 'todo', resolve: 'todo/resolve-person', ttlSeconds: 30 } });
+    expect(out).toContain("import { MODULES, ROLES, rolesFromMaster, permissions } from './provision.js';");
+    expect(out).toContain(
+      [
+        '  people: {',
+        "    master: 'todo',",
+        "    resolveOperation: 'todo/resolve-person',",
+        '    roles: rolesFromMaster,',
+        '    ttlSeconds: 30,',
+        '    // What the master may do here for a person, as this version declares it: the token is capped to it.',
+        '    delegations: MODULES.flatMap((m) => m.manifest.delegations ?? []),',
+        '  },',
+        '});',
+      ].join('\n'),
+    );
+    // A dependent owns no people, so its door module can name no invite or member verb: a compile error.
+    expect(out).toContain("| 'people' | 'refreshTokens' | 'invites' | 'inviteLinks' | 'members'>;");
+    // No ttl declared is the door's ceiling, not a number written here.
+    expect(renderEntry({ ...BASE, people: { master: 'todo', resolve: 'todo/resolve-person' } })).not.toContain('ttlSeconds');
+  });
+
+  it("keeps a master's sessions' refresh tokens, so a route can call another app as the person (#3161)", () => {
+    const out = renderEntry({ ...BASE, refreshTokens: true });
+    expect(out).toContain('  refreshTokens: true,\n});');
+    expect(out).not.toContain('people:');
+  });
+
   it.each<[string, Partial<EntryConfig>, RegExp]>([
+    ['a join beside people', { join: 'notes/join', people: { master: 'todo', resolve: 'todo/resolve-person' } }, /owns none, so it declares no join/],
+    ['a master that is not a slug', { people: { master: 'Todo', resolve: 'todo/resolve-person' } }, /people: "Todo" is not a vertical slug/],
+    ['a resolve that is not an operation', { people: { master: 'todo', resolve: 'resolve-person' } }, /is not an operation name/],
+    ['a ttl above the K-63 ceiling', { people: { master: 'todo', resolve: 'todo/resolve-person', ttlSeconds: 301 } }, /ttlSeconds 301 .* 0 to 300/],
+    ['an operations bag named rolesFromMaster', { operations: [{ from: './a.js', names: ['rolesFromMaster'] }] }, /"rolesFromMaster" is a name/],
     ['a package specifier', { provision: '@acme/provision' }, /provision: .* relative import ending in \.js/],
     ['a .ts specifier', { world: './world.ts' }, /world: .* relative import/],
     ['a routes module outside the vertical', { routes: 'routes.js' }, /routes: .* relative import/],
