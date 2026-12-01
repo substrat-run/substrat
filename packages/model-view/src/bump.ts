@@ -1056,6 +1056,10 @@ export function parsePermissions(text: string): PermissionSnapshot {
     }
     for (const sub of unclaimed) snap.unread[`${heading} › ${sub.title}`] = sub.body.trim();
   }
+  if (snap.scopeTypeKeys && snap.registryUnreadable === undefined) {
+    const missing = Object.keys(snap.registry).filter((key) => !Object.hasOwn(snap.scopeTypeKeys!, key)).sort();
+    if (missing.length) snap.scopeTypesUnreadable = `Keys by scope type has no row for ${missing.join(', ')}`;
+  }
   return snap;
 }
 
@@ -1188,7 +1192,7 @@ export function classifyPermissions(baseText: string | null, headText: string | 
  * does not have cannot be shown to be new, and ranks major.
  */
 function classifyScopeTypes(b: PermissionSnapshot, h: PermissionSnapshot, baseText: string, push: Push): void {
-  if (b.scopeTypesText === h.scopeTypesText) return;
+  if (b.scopeTypesText === h.scopeTypesText && b.scopeTypesUnreadable === h.scopeTypesUnreadable) return;
   const flag = (path: string, detail: string) => push('minor', path, detail, true);
   const breaks = (path: string, detail: string) => push('major', path, detail, true);
   if (b.scopeTypesUnreadable !== undefined || h.scopeTypesUnreadable !== undefined) {
@@ -1219,6 +1223,12 @@ function classifyScopeTypes(b: PermissionSnapshot, h: PermissionSnapshot, baseTe
         breaks(`scope type ${HOME}`, `does not have store ${stores.join(', ')}, and whether every scope had it is not in this artifact — judged as breaking`);
       }
       if (!home.accepts.includes('direct')) breaks(`scope type ${HOME}`, 'is no longer reached directly — narrowing');
+      const assignments = h.scopeTypeKeys ?? {};
+      for (const key of Object.keys(b.registry).sort()) {
+        if (Object.hasOwn(h.registry, key) && !assignments[key]?.includes(HOME)) {
+          breaks(`key ${key}`, `no longer exists on scope type ${HOME} — narrowing`);
+        }
+      }
       flag(`scope type ${HOME}`, 'declared, where the one implicit type ran every module and role');
     }
     for (const [name, t] of Object.entries(h.scopeTypes).sort()) {

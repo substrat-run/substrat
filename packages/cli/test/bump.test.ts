@@ -1222,6 +1222,21 @@ describe('PERMISSIONS.md — scope types (#3649, K-64)', () => {
     expect(classifyPermissions(homeOnly, PERMS)).toMatchObject({ bump: 'minor', changes: [change('scope type home', 'minor', /no longer declared/)] });
   });
 
+  it('first-time declarations that move a surviving key out of home rank major', () => {
+    const adopted = typed([HOME, withRecord({ 3: '—' })], { ...KEYS, 'list:manage': '`record`' });
+    const moved = adopted.replace(/^(\| `list:manage` \|[^\n]*?)`@acme\/vertical`/m, '$1`@acme/record`');
+    const result = classifyPermissions(PERMS, moved);
+    expect(result.bump).toBe('major');
+    expect(result.changes).toContainEqual(change('key list:manage', 'major', /no longer exists on scope type home/));
+  });
+
+  it('ranks a missing assignment for a registered key as major', () => {
+    const incomplete = typed().replace('| `list:read` | `home`, `record` |\n', '');
+    expect(classifyPermissions(typed(), incomplete)).toMatchObject({
+      bump: 'major', changes: [change('scope types', 'major', /no row for list:read/)],
+    });
+  });
+
   it('a section this classifier cannot read is major when it changed, and nothing when it did not', () => {
     const odd = typed().replace('| through its parent |', '| by courier |');
     expect(parsePermissions(odd).scopeTypesUnreadable).toMatch(/by courier/);
