@@ -6854,8 +6854,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // provisioned before its connection existed, and the channel a connection made AFTER
     // provision rides. Minted on first ask, so this is also how a connection older than
     // the feature acquires a keypair without being reconnected.
+    // #3530 step 6: named for this scope, so an environment given connections of its own is handed
+    // its own connection's key in place of the tenant's (`sealingKeysForReach`); an install is unchanged.
     const connectionKeys = scope.vertical
-      ? await c.var.admin.connectionSealingKeys(tenantId, scope.vertical)
+      ? await c.var.admin.connectionSealingKeys(tenantId, scope.vertical, scopeId)
       : [];
     // #825: the BACKFILL seam for per-tenant stores. Minting lived only in the
     // tenant-creation lifecycle, so a tenant created before its vertical declared a

@@ -325,6 +325,7 @@ import {
   connectionBindersFor,
   paymentCheckoutsFor,
   scopeOwnable,
+  environmentOwnable,
   type ConnectorEnv,
 } from './connectors.js';
 import { verticalConnectorBinderFor, verticalConnectorDepsFor, type ConnectorCallsBinding } from './vertical-connectors.js';
@@ -3514,7 +3515,7 @@ export function drainContextOf(
  * #3530 step 6: the intent kinds a named environment given connections of its own may raise: a
  * vertical-defined connector's routed event, whose handler uses the scope's own connection and never
  * the tenant's, and whose `resolve` refuses any other; and a first-party connector's routed event when
- * its registration declares `ownDispatch` (WooCommerce), the dispatch held to the scope's own
+ * its registration declares `ownDispatch` (WooCommerce, Scrive), the dispatch held to the scope's own
  * connection. Every other first-party dispatch takes the tenant's connection, so it stays inert in
  * every environment but production.
  */
@@ -4930,10 +4931,12 @@ export default {
             accountFromProbe: (provider) => connectionInspectorsFor(c.env)[provider]?.accountFromProbe === true,
             // A vertical-defined provider's standing grants come from its serving declaration.
             declarationOf: servingConnectorDeclaration(c.env, CONNECTION_RELAY_ACTOR),
-            // #2732: what a scope's own connection is held to.
+            // #2732: what a scope's own connection is held to. #3530 step 6: and which providers an
+            // environment given connections of its own may hold its own of with no landing (Scrive).
             scopeOwned: {
               proven: caller.proven,
               scopeOwnable,
+              environmentOwnable,
               readLandings: (slug, versionId) => hostFor(c.env).versionConnectionLandings(slug, versionId),
             },
             // #3365: a credential just stored — drain what waited for it, rather than the next sweep.

@@ -301,7 +301,17 @@ the sweep polls it. A first-party connector's routed dispatch goes through it on
 provider's registration declares a dispatch held to the scope's own connection (`ownDispatch`, the
 drain handing it `connections: 'own'`). WooCommerce's write-back is the one that does: it writes
 only through a store connection the environment's scope owns and binds, and refuses a request that
-names the tenant's store, bound there or not, terminally and before the store is asked anything. It never reaches the tenant's connections, which are production's: a tenant
+names the tenant's store, bound there or not, terminally and before the store is asked anything. Scrive's
+signing requests are the other: a Scrive account is an environment's own alone (`environmentOwned`),
+which the upsert relay stores for the environment's scope with Scrive's standing grants on it and
+refuses an install's scope, since Scrive lands through those grants and keeps no binding. The scope
+seals its parties' addresses to its own account's key in place of the tenant's (`sealingKeysForReach`,
+on the pure host's `sealToConnection` and on every projection a hosted scope is handed), the dispatch
+opens that account alone (`ctx.connection(provider, { own: true })`), and the sweep and callback read
+signatures back through it into that scope while the choice stands. One with no Scrive account of its
+own seals to the tenant's key as before and its delivery waits, opening no other. On a hosted vertical
+the sweep reconciles installs alone, so an environment's scope is handed its own account's key by a
+reconcile of that scope (`substrat scope provision`). It never reaches the tenant's connections, which are production's: a tenant
 upsert, a tenant consent round and the choice among the tenant's connections are refused, a routed
 event with no own connection bound is settled refused instead of falling back to the tenant's, and
 a vertical-defined connector's call into the environment resolves only through a connection its
@@ -349,7 +359,7 @@ slots straight in, alongside `forked_from`, `forked_at`, and a read-only flag fo
   | The email relay, the connection relay, connect-url | Refused 403 at entry: nothing is sent, no credential is written or rotated, no consent URL is minted. A consent round's callback stores through the same connection relay, so it is refused at write time, however old the round. |
   | Recurring schedules and freshness checks | Never run: the sweep filters on `isPrimaryScope` (lineage alone used to let a clean-room preview through). A CP-less vertical's own sweeper never learns a non-primary scope, because its roster is filled only by `/internal/provision` and `/internal/reconcile`, which the platform calls for installs (a preview is materialized by a restore). |
   | Peer calls, cross-vertical producer kicks, the provision reconcile, serving and upgrades | Primary-only already, by the same predicate. |
-  | A named environment given connections of its own (#3530 step 6) | The one exception, made by a person per environment: the connection doors, the connector sweep, a vertical-defined connector's routed event and WooCommerce's routed write-back (the one first-party dispatch with `ownDispatch`) admit that environment's scope through connections its own scope owns, and never the tenant's (`connectionReachIn`). Every other door above still treats it as inert. |
+  | A named environment given connections of its own (#3530 step 6) | The one exception, made by a person per environment: the connection doors, the connector sweep, a vertical-defined connector's routed event, WooCommerce's routed write-back and Scrive's signing requests (the first-party dispatches with `ownDispatch`) admit that environment's scope through connections its own scope owns, and never the tenant's (`connectionReachIn`). Every other door above still treats it as inert. |
 
   Two intent kinds still land, because they **record** something that already happened rather
   than ask for something to happen. One is `model-usage`: inference on the platform's own model

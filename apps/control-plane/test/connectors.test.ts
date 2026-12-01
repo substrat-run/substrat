@@ -191,19 +191,27 @@ describe('connector registry', () => {
     await expect(dispatcher(null as never, { type: 'shop.order-placed', payload: {} } as never)).resolves.toBeUndefined();
   });
 
-  it("opens a first-party dispatch to an environment given connections of its own for WooCommerce alone, held to the scope's own (#3530 step 6)", async () => {
+  it("opens a first-party dispatch to an environment given connections of its own for WooCommerce and Scrive alone, held to the scope's own (#3530 step 6)", async () => {
     // A registration that dispatches only through the tenant's connection stays inert in every
-    // environment: only a scope-owned provider with an own-connection dispatch is admitted.
-    expect(CONNECTORS.filter((c) => c.ownDispatch).map((c) => c.provider)).toEqual(['woocommerce']);
+    // environment: only a provider whose connection a scope may own, with an own-connection dispatch, is admitted.
+    expect(CONNECTORS.filter((c) => c.ownDispatch).map((c) => c.provider)).toEqual(['scrive', 'woocommerce']);
     for (const c of CONNECTORS.filter((c) => c.ownDispatch)) {
       expect(c.dispatch).toBeDefined();
-      expect(c.scopeOwned).toBe(true);
+      expect(c.scopeOwned === true || c.environmentOwned === true).toBe(true);
     }
     expect(['connector:woocommerce', 'connector:scrive', 'connector:bolagsverket', 'connector:microsoft365', 'send-email'].filter(ownConnectionKind)).toEqual([
       'connector:woocommerce',
+      'connector:scrive',
     ]);
+    // Scrive's connection is an environment's own alone: no install's scope may hold one, so the
+    // install's relay and dispatch are what they were.
+    expect(scopeOwnable('scrive')).toBe(false);
+    expect(CONNECTORS.filter((c) => c.environmentOwned).map((c) => c.provider)).toEqual(['scrive']);
     const own = CONNECTORS.find((c) => c.provider === 'woocommerce')!.ownDispatch!({}, null as never);
     await expect(own(null as never, { type: 'shop.order-placed', payload: {} } as never)).resolves.toBeUndefined();
+    // Scrive's, like production's, refuses a delivery before anything is opened while no provider base is set.
+    const scrive = CONNECTORS.find((c) => c.provider === 'scrive')!.ownDispatch!({}, null as never);
+    await expect(scrive(null as never, { type: 'protocol.signatures-requested', payload: {} } as never)).rejects.toThrow('SCRIVE_BASE_URL is not set');
   });
 
   it('a poll-only connector registers with no dispatch and no callback — by design, not omission', () => {

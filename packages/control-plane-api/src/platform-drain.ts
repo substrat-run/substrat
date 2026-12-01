@@ -1940,7 +1940,7 @@ export function setEntitlementsHandler(deps: ManagedTenantDeps): PlatformRequest
       // drain-side reconcile must not leave a scope unable to seal to a connector it could
       // seal to a moment ago.
       const connectionKeys = scope.vertical
-        ? await admin.connectionSealingKeys(tenantId, scope.vertical)
+        ? await admin.connectionSealingKeys(tenantId, scope.vertical, scopeId)
         : [];
       // A refusal from the vertical is transient (`pending`), as is anything else thrown here.
       step = 'reconciling its instance';

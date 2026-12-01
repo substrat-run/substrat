@@ -424,15 +424,24 @@ export function placedProbes(env: ConnectorScriptEnv, spec: ConnectorScriptSpec)
  * door; `delivery` hands the call its live connection state and the delivery's doors
  * ({@link InProcessCall}); `quietWithout` names the event types the platform ignores, rather than
  * fails, for a tenant that holds no live connection (a withdrawal of something never sent).
+ *
+ * #3530 step 6: `own` is the dispatch a named environment given connections of its own runs. It opens
+ * the delivering scope's OWN connection (`ctx.connection(provider, { own: true })`) and never the
+ * tenant's, which is production's, and `quietWithout` then asks whether the scope holds one of its own.
  */
 export function placedDispatch(
   spec: ConnectorScriptSpec,
-  deps: { bindings?: PlatformBindings; scope?: ConnectorScopeDoor; delivery?: true; quietWithout?: readonly string[] },
+  deps: { bindings?: PlatformBindings; scope?: ConnectorScopeDoor; delivery?: true; quietWithout?: readonly string[]; own?: true },
 ): ConnectorHandler {
   return async (ctx, event) => {
     if (spec.events && !spec.events.includes(event.type)) return;
-    if (deps.quietWithout?.includes(event.type) && !(await ctx.admin.openConnection(ctx.tenantId, ctx.vertical, spec.provider))) return;
-    const conn = await ctx.connection(spec.provider);
+    if (deps.quietWithout?.includes(event.type)) {
+      const live = deps.own
+        ? await ctx.admin.openConnection(ctx.tenantId, ctx.vertical, spec.provider, undefined, scopeIdSchema.parse(ctx.scopeId))
+        : await ctx.admin.openConnection(ctx.tenantId, ctx.vertical, spec.provider);
+      if (!live) return;
+    }
+    const conn = deps.own ? await ctx.connection(spec.provider, { own: true }) : await ctx.connection(spec.provider);
     const stored = deps.bindings ? await deps.bindings.read(ctx.admin, conn.id, ctx.scopeId) : null;
     if (stored && !(await conn.grants()).includes(stored.permission as never)) {
       throw new Error(

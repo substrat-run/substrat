@@ -204,6 +204,13 @@ export async function relayConnectionUpsert(
       proven: boolean;
       scopeOwnable: (provider: string) => boolean;
       readLandings: ConnectionLandingOptionsInput['read'];
+      /**
+       * #3530 step 6: a provider whose connection the scope of a named environment given connections
+       * of its own may hold as its own although no scope of an install may: its connector lands
+       * through the connection's standing grants on that scope rather than through a binding, so no
+       * on-request landing is asked of the running version (Scrive). Absent, none is.
+       */
+      environmentOwnable?: (provider: string) => boolean;
     };
     /**
      * #3365: told once a credential is stored, created or rotated. A connector's routed deliveries
@@ -266,11 +273,17 @@ export async function relayConnectionUpsert(
     const held = options.scopeOwned;
     if (!held) throw new ConnectionRelayError("this deployment is not configured for a scope's own connections", 503);
     if (!held.proven) throw new ConnectionRelayError(PROVEN_CALLER_REFUSAL, 403);
-    if (!held.scopeOwnable(input.provider)) {
-      throw new ConnectionRelayError(`'${input.provider}' connections are the tenant's: its connector does not open a scope's own`, 409);
+    // #3530 step 6: an environment given connections of its own may hold one of a provider that lands
+    // through its standing grants (Scrive), which an install's scope may not: the grants below are
+    // made on the environment's scope alone.
+    const environmentOwned = reach === 'own' && held.environmentOwnable?.(input.provider) === true;
+    if (!environmentOwned) {
+      if (!held.scopeOwnable(input.provider)) {
+        throw new ConnectionRelayError(`'${input.provider}' connections are the tenant's: its connector does not open a scope's own`, 409);
+      }
+      const declared = await onRequestLandingFor(host.admin, actor, held.readLandings, rec, input.provider);
+      if ('refused' in declared) throw new ConnectionRelayError(declared.refused, 409);
     }
-    const declared = await onRequestLandingFor(host.admin, actor, held.readLandings, rec, input.provider);
-    if ('refused' in declared) throw new ConnectionRelayError(declared.refused, 409);
   }
 
   // A vertical-defined provider's standing grants are what its vertical's serving version declares,

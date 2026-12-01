@@ -8,7 +8,7 @@ import {
   type MailSender,
   type ScopeHost,
 } from '@substrat-run/kernel';
-import { connectionId, credentialBinding, isVerticalConnectorProvider, scopeId, tenantId, type CredentialBindings } from '@substrat-run/contracts';
+import { connectionId, credentialBinding, isVerticalConnectorProvider, platformActorId, scopeId, tenantId, type CredentialBindings } from '@substrat-run/contracts';
 import type { ConnectFlowSpec, ConnectionInspector, PaymentCheckout, ScopeSync } from '@substrat-run/control-plane-api';
 import {
   bindingChangeRefusal,
@@ -40,6 +40,7 @@ import {
 } from '@substrat-run/connector-scrive';
 import {
   connectionBindingDoor,
+  environmentOwnableConnectionDoor,
   firstPartyConnectionDoor,
   mintedConnectionDoor,
   openFirstPartyConnection,
@@ -323,7 +324,8 @@ export interface ConnectorRegistration {
    * #3530 step 6: the dispatch a named environment given connections of its own runs, held to a
    * connection its scope OWNS and refusing the tenant's (production's). Absent, this provider's routed
    * event stays inert in every environment but production, because `dispatch` opens the tenant's.
-   * Only a `scopeOwned` provider can set it. WooCommerce does.
+   * Only a provider whose connection a scope may own (`scopeOwned` or `environmentOwned`) can set it.
+   * WooCommerce and Scrive do.
    */
   ownDispatch?(env: ConnectorEnv, host: ScopeHost): ConnectorHandler;
   /** The poll floor (#574): re-read the provider's truth and write it back. */
@@ -361,6 +363,15 @@ export interface ConnectorRegistration {
    * and Fortnox (#3410).
    */
   readonly scopeOwned?: true;
+  /**
+   * #3530 step 6: the scope of a named environment given connections of its own may hold its own
+   * connection of this provider, which no install's scope may (it is not `scopeOwned`): the connector
+   * lands through the connection's standing grants on that scope and keeps no binding, so the relay
+   * asks no on-request landing of it. Its `ownDispatch` sends through that connection, its sweep and
+   * callback open it for the scope their records name, and a value the scope seals is sealed to it.
+   * Scrive sets it.
+   */
+  readonly environmentOwned?: true;
   /**
    * The webhook ingress, for a provider that calls back (#96). Absent is a complete
    * connector — push collapses the sweep's latency, it never replaces it.
@@ -498,6 +509,29 @@ function scriveSpec(env: ConnectorEnv): ConnectorScriptSpec {
 }
 
 /**
+ * Scrive's delivery, production's or (`own`, #3530 step 6) a named environment's through a connection
+ * its scope owns. A missing provider base refuses it before anything is opened, as it always did.
+ */
+function scriveDispatch(env: ConnectorEnv, opts?: { own: true }): ConnectorHandler {
+  const placed = placedDispatch(scriveSpec(env), { delivery: true, quietWithout: SCRIVE_WITHDRAWAL_EVENTS, ...(opts?.own ? { own: true as const } : {}) });
+  return async (ctx, event) => {
+    required(env.SCRIVE_BASE_URL, 'SCRIVE_BASE_URL');
+    await placed(ctx, event);
+  };
+}
+
+/** The reader of a scope's reach for Scrive's return path: a door's own read, never recorded as an access. */
+const SCRIVE_RETURN_ACTOR = platformActorId.parse('01JZ00000000000000000000SE');
+
+/**
+ * The door Scrive's sweep and callback open one connection through: the tenant's, as before, or (#3530
+ * step 6) the connection of the scope the ledger names, while that scope may still make effects.
+ */
+function scriveDoor(env: ConnectorEnv, host: ScopeHost, id: string, fetch: FetchLike) {
+  return environmentOwnableConnectionDoor(host, id, 'scrive', { fetch, guard: guardFor(env, 'scrive'), actor: SCRIVE_RETURN_ACTOR });
+}
+
+/**
  * The return path (the sweep and the callback) and the console reads are not roles the contract has:
  * Scrive lands where its own ledger says, through an operation and the attachment store, and reads
  * each landing's refusal. They are handed one connection's door instead, built here from the host
@@ -530,17 +564,13 @@ const SCRIVE: ConnectorRegistration = {
     credential: async (h, row) =>
       scriveCredentialSummary((await openFirstPartyConnection(h, { tenantId: row.tenantId, vertical: row.vertical, provider: 'scrive', connectionId: row.id }, { fetch: globalFetch, guard: guardFor(env, 'scrive') })).secret),
   }),
-  dispatch: (env) => {
-    const placed = placedDispatch(scriveSpec(env), { delivery: true, quietWithout: SCRIVE_WITHDRAWAL_EVENTS });
-    return async (ctx, event) => {
-      // A missing provider base refuses this delivery before anything is opened, as it always did.
-      required(env.SCRIVE_BASE_URL, 'SCRIVE_BASE_URL');
-      await placed(ctx, event);
-    };
-  },
+  environmentOwned: true,
+  dispatch: (env) => scriveDispatch(env),
+  // #3530 step 6: the same delivery for a named environment's scope, through its own Scrive account alone.
+  ownDispatch: (env) => scriveDispatch(env, { own: true }),
   sweep: (env) => async (h, id, o) => {
     const baseUrl = required(env.SCRIVE_BASE_URL, 'SCRIVE_BASE_URL');
-    const result = await sweepScriveReconciliations(firstPartyConnectionDoor(h, id, 'scrive', { fetch: o.fetch, guard: guardFor(env, 'scrive') }), { baseUrl });
+    const result = await sweepScriveReconciliations(scriveDoor(env, h, id, o.fetch), { baseUrl });
     // #1927: a signature Scrive holds and the instance does not needs a person. The
     // ledger row carries it for the activity view; this puts it in the worker's logs
     // too. Ids only — the reasons name the parties.
@@ -560,9 +590,9 @@ const SCRIVE: ConnectorRegistration = {
     route: SCRIVE_CALLBACK_ROUTE,
     handle: async (env, host, ref) => {
       const baseUrl = required(env.SCRIVE_BASE_URL, 'SCRIVE_BASE_URL');
-      let door: ReturnType<typeof firstPartyConnectionDoor>;
+      let door: ReturnType<typeof scriveDoor>;
       try {
-        door = firstPartyConnectionDoor(host, ref.connectionId ?? '', 'scrive', { fetch: globalFetch, guard: guardFor(env, 'scrive') });
+        door = scriveDoor(env, host, ref.connectionId ?? '', globalFetch);
       } catch {
         return { accepted: false, reason: 'malformed connection id' };
       }
@@ -1255,6 +1285,14 @@ function credentialHostsOf(env: ConnectorEnv, c: ConnectorRegistration): NonNull
  */
 export function scopeOwnable(provider: string): boolean {
   return isVerticalConnectorProvider(provider) || CONNECTORS.some((c) => c.provider === provider && c.scopeOwned);
+}
+
+/**
+ * #3530 step 6: whether the scope of a named environment given connections of its own may hold its own
+ * connection of `provider` although an install's may not (`environmentOwned`). Scrive.
+ */
+export function environmentOwnable(provider: string): boolean {
+  return CONNECTORS.some((c) => c.provider === provider && c.environmentOwned);
 }
 
 /** The `{ provider → sweeper }` shape `runPlatformSweep` takes. */

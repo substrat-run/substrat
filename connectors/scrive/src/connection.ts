@@ -62,11 +62,14 @@ export interface ScriveReturnContext extends ConnectionContext {
  * `open` takes where the connection's ledger says it lives, and the platform opens the connection
  * there only if it IS `connectionId`: a connection revoked and replaced under the same tenant and
  * vertical is another connection, and this door refuses it.
+ *
+ * `scopeId` is the scope the ledger says the document was sent from. A connection that scope owns
+ * (a named environment's own, #3530 step 6) is opened only for it; the platform decides which.
  */
 export interface ScriveConnectionDoor {
   readonly connectionId: string;
   readonly state: ConnectionContext['state'];
-  open(at: { tenantId: string; vertical: string }): Promise<ScriveReturnContext>;
+  open(at: { tenantId: string; vertical: string; scopeId?: string }): Promise<ScriveReturnContext>;
 }
 
 /**

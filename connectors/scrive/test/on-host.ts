@@ -6,11 +6,13 @@
  */
 import {
   deliveryConnectionOf,
+  environmentOwnableConnectionDoor,
   firstPartyConnectionDoor,
   openFirstPartyConnection,
   registerFirstPartyConnector,
 } from '@substrat-run/control-plane-api';
 import type { ConnectorHandler, ConnectorOptions, FetchLike, ScopeHost } from '@substrat-run/kernel';
+import type { PlatformActorId } from '@substrat-run/contracts';
 import {
   handleScriveCallback,
   probeScriveConnection,
@@ -38,9 +40,23 @@ export function registerScrive(host: ScopeHost, options: ScriveConnectorOptions 
   registerFirstPartyConnector(host, scriveRegistration(options));
 }
 
-/** A handler for `host.dispatchConnector`, handed the delivery's connection as the drain opens it. */
-export function onDelivery(handler: ScriveHandler): ConnectorHandler {
-  return async (ctx, event) => handler(await deliveryConnectionOf(ctx, 'scrive'), event);
+/**
+ * A handler for `host.dispatchConnector`, handed the delivery's connection as the drain opens it:
+ * the tenant's, or with `own` (#3530 step 6) the delivering scope's own.
+ */
+export function onDelivery(handler: ScriveHandler, options?: { own: true }): ConnectorHandler {
+  return async (ctx, event) => handler(await deliveryConnectionOf(ctx, 'scrive', options), event);
+}
+
+/** The control plane's Scrive return door (#3530 step 6): the tenant's connection, or the ledger's scope's own while it may make effects. */
+export function reconcileOwnableOn(
+  host: ScopeHost,
+  id: string,
+  instanceId: string,
+  options: { fetch: FetchLike; baseUrl: string; actor: PlatformActorId },
+) {
+  const { fetch, actor, ...rest } = options;
+  return reconcileScriveDispatch(environmentOwnableConnectionDoor(host, id, 'scrive', { fetch, actor }), instanceId, rest);
 }
 
 const door = (host: ScopeHost, id: string, fetch: FetchLike) => firstPartyConnectionDoor(host, id, 'scrive', { fetch });

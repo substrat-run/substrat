@@ -582,6 +582,7 @@ export {
   connectionStateOf,
   deliveryConnectionOf,
   firstPartyConnectionDoor,
+  environmentOwnableConnectionDoor,
   landConnectionSweep,
   openFirstPartyConnection,
   registerFirstPartyConnector,
