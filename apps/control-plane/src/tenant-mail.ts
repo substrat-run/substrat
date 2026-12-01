@@ -91,9 +91,13 @@ export async function resolveTenantSender(
   input: Pick<TenantMailInput, 'tenantId' | 'vertical' | 'from'>,
 ): Promise<{ connection: Connection; sender: MailSender }> {
   const wanted = input.from.toLowerCase();
+  // The tenant's connections alone: mail is an install's (the relay refuses every other scope), and a
+  // scope's own connection, a named environment's Microsoft 365 among them (#3530 step 6), is that
+  // scope's, never a sender for the tenant's mail.
   const live = await deps.host.admin.listConnections(deps.actor, {
     tenantId: input.tenantId,
     vertical: input.vertical,
+    ownerScopeId: null,
   });
   const covering: { connection: Connection; sender: MailSender }[] = [];
   // One connection that cannot answer (a secret that will not open, a provider that is down)

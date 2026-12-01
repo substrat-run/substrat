@@ -39,7 +39,11 @@ export interface Microsoft365Opened extends ConnectionContext {
 export interface Microsoft365ConnectionDoor {
   readonly connectionId: string;
   readonly state: ConnectionContext['state'];
-  open(at: { tenantId: string; vertical: string }): Promise<Microsoft365Opened>;
+  /**
+   * `scopeId`: the scope the binding is for, so a platform that lets a named environment's scope own
+   * its connection (#3530 step 6) can open that scope's own. The tenant's opens as before.
+   */
+  open(at: { tenantId: string; vertical: string; scopeId?: string }): Promise<Microsoft365Opened>;
 }
 
 /**

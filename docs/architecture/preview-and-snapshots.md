@@ -311,7 +311,15 @@ opens that account alone (`ctx.connection(provider, { own: true })`), and the sw
 signatures back through it into that scope while the choice stands. One with no Scrive account of its
 own seals to the tenant's key as before and its delivery waits, opening no other. On a hosted vertical
 the sweep reconciles installs alone, so an environment's scope is handed its own account's key by a
-reconcile of that scope (`substrat scope provision`). It never reaches the tenant's connections, which are production's: a tenant
+reconcile of that scope (`substrat scope provision`). Microsoft 365's channel-file writes are the third:
+a Microsoft 365 connection is likewise an environment's own alone (`environmentOwned`), stored for the
+environment's scope and refused an install's. The scope binds its own channel folder through the binding
+relay, under an on-request landing its running version declares (`placedBind` opens the scope's own
+connection, and a scope's own connection binds that scope alone); the dispatch opens that connection
+alone and writes into the folder its binding names; and the sweep reads that folder back into that
+scope through the same door Scrive's return path takes, while the choice stands. The tenant's mail is
+sent through the tenant's connections alone, so an environment's own Microsoft 365 is never a sender
+for it. It never reaches the tenant's connections, which are production's: a tenant
 upsert, a tenant consent round and the choice among the tenant's connections are refused, a routed
 event with no own connection bound is settled refused instead of falling back to the tenant's, and
 a vertical-defined connector's call into the environment resolves only through a connection its
@@ -359,7 +367,7 @@ slots straight in, alongside `forked_from`, `forked_at`, and a read-only flag fo
   | The email relay, the connection relay, connect-url | Refused 403 at entry: nothing is sent, no credential is written or rotated, no consent URL is minted. A consent round's callback stores through the same connection relay, so it is refused at write time, however old the round. |
   | Recurring schedules and freshness checks | Never run: the sweep filters on `isPrimaryScope` (lineage alone used to let a clean-room preview through). A CP-less vertical's own sweeper never learns a non-primary scope, because its roster is filled only by `/internal/provision` and `/internal/reconcile`, which the platform calls for installs (a preview is materialized by a restore). |
   | Peer calls, cross-vertical producer kicks, the provision reconcile, serving and upgrades | Primary-only already, by the same predicate. |
-  | A named environment given connections of its own (#3530 step 6) | The one exception, made by a person per environment: the connection doors, the connector sweep, a vertical-defined connector's routed event, WooCommerce's routed write-back and Scrive's signing requests (the first-party dispatches with `ownDispatch`) admit that environment's scope through connections its own scope owns, and never the tenant's (`connectionReachIn`). Every other door above still treats it as inert. |
+  | A named environment given connections of its own (#3530 step 6) | The one exception, made by a person per environment: the connection doors, the connector sweep, a vertical-defined connector's routed event, WooCommerce's routed write-back, Scrive's signing requests and Microsoft 365's channel-file writes (the first-party dispatches with `ownDispatch`) admit that environment's scope through connections its own scope owns, and never the tenant's (`connectionReachIn`). Every other door above still treats it as inert. |
 
   Two intent kinds still land, because they **record** something that already happened rather
   than ask for something to happen. One is `model-usage`: inference on the platform's own model

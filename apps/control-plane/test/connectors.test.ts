@@ -192,10 +192,10 @@ describe('connector registry', () => {
     await expect(dispatcher(null as never, { type: 'shop.order-placed', payload: {} } as never)).resolves.toBeUndefined();
   });
 
-  it("opens a first-party dispatch to an environment given connections of its own for WooCommerce and Scrive alone, held to the scope's own (#3530 step 6)", async () => {
+  it("opens a first-party dispatch to an environment given connections of its own for WooCommerce, Scrive and Microsoft 365 alone, held to the scope's own (#3530 step 6)", async () => {
     // A registration that dispatches only through the tenant's connection stays inert in every
     // environment: only a provider whose connection a scope may own, with an own-connection dispatch, is admitted.
-    expect(CONNECTORS.filter((c) => c.ownDispatch).map((c) => c.provider)).toEqual(['scrive', 'woocommerce']);
+    expect(CONNECTORS.filter((c) => c.ownDispatch).map((c) => c.provider)).toEqual(['scrive', 'woocommerce', 'microsoft365']);
     for (const c of CONNECTORS.filter((c) => c.ownDispatch)) {
       expect(c.dispatch).toBeDefined();
       expect(c.scopeOwned === true || c.environmentOwned === true).toBe(true);
@@ -203,16 +203,21 @@ describe('connector registry', () => {
     expect(['connector:woocommerce', 'connector:scrive', 'connector:bolagsverket', 'connector:microsoft365', 'send-email'].filter(ownConnectionKind)).toEqual([
       'connector:woocommerce',
       'connector:scrive',
+      'connector:microsoft365',
     ]);
-    // Scrive's connection is an environment's own alone: no install's scope may hold one, so the
-    // install's relay and dispatch are what they were.
+    // Scrive's and Microsoft 365's connections are an environment's own alone: no install's scope may
+    // hold one, so the install's relay and dispatch are what they were.
     expect(scopeOwnable('scrive')).toBe(false);
-    expect(CONNECTORS.filter((c) => c.environmentOwned).map((c) => c.provider)).toEqual(['scrive']);
+    expect(scopeOwnable('microsoft365')).toBe(false);
+    expect(CONNECTORS.filter((c) => c.environmentOwned).map((c) => c.provider)).toEqual(['scrive', 'microsoft365']);
     const own = CONNECTORS.find((c) => c.provider === 'woocommerce')!.ownDispatch!({}, null as never);
     await expect(own(null as never, { type: 'shop.order-placed', payload: {} } as never)).resolves.toBeUndefined();
     // Scrive's, like production's, refuses a delivery before anything is opened while no provider base is set.
     const scrive = CONNECTORS.find((c) => c.provider === 'scrive')!.ownDispatch!({}, null as never);
     await expect(scrive(null as never, { type: 'protocol.signatures-requested', payload: {} } as never)).rejects.toThrow('SCRIVE_BASE_URL is not set');
+    // Microsoft 365's, like production's, judges the write request before anything is opened.
+    const m365 = CONNECTORS.find((c) => c.provider === 'microsoft365')!.ownDispatch!({}, null as never);
+    await expect(m365(null as never, { type: 'microsoft365.channel-files-requested', payload: {} } as never)).rejects.toMatchObject({ name: 'ZodError' });
   });
 
   it('a poll-only connector registers with no dispatch and no callback — by design, not omission', () => {
