@@ -1363,6 +1363,25 @@ function narrowToCaller<T extends { tenantId: string }>(
   };
 }
 
+/**
+ * The promote answer's `storeBackfill` (#825), present only when the backfill has something to
+ * say, and narrowed to what the caller may see ({@link narrowToCaller}).
+ */
+function storeBackfillAnswer(
+  backfill: { minted: MintedStore[]; error?: string },
+  pin: string | null,
+): { storeBackfill?: { minted: MintedStore[]; otherTenants?: number; error?: string } } {
+  if (!backfill.minted.length && !backfill.error) return {};
+  const { visible, otherTenants } = narrowToCaller(backfill.minted, pin);
+  return {
+    storeBackfill: {
+      minted: visible,
+      ...(otherTenants ? { otherTenants } : {}),
+      ...(backfill.error ? { error: backfill.error } : {}),
+    },
+  };
+}
+
 // -- request schemas ---------------------------------------------------------
 // Parse, don't trust: every input crosses Zod at the boundary. The ids stay
 // CALLER-SUPPLIED rather than minted here, exactly as the contract has them —
@@ -12096,19 +12115,33 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
    * an ops-failure row, rides back in the promote response so the builder sees it at the
    * terminal, and the scope's own `/health` keeps reporting the gap until it closes —
    * `substrat scope provision` remains the per-scope retry.
+   *
+   * K-65 (#3539): a release into an earlier major (`earlierMajor`) mints what THAT major's
+   * version declares, for the tenants with an install on that major's script, and attaches
+   * the bindings there. An install on another major runs another version, which may not
+   * declare the store, so it is not minted one by this release.
    */
   const backfillFleetStores = async (
     c: Context<{ Variables: Vars }>,
     slug: string,
+    earlierMajor?: number,
   ): Promise<{ minted: MintedStore[]; error?: string }> => {
     const actor = c.get('actor');
     try {
+      // The script an earlier major is served from, read after its serve moved its entry.
+      const majorRef =
+        earlierMajor === undefined
+          ? null
+          : ((await verticalOf(c.var.admin, actor, slug))?.earlierMajors?.find((m) => m.major === earlierMajor)?.ref ?? null);
+      if (earlierMajor !== undefined && !majorRef) return { minted: [] };
       // Every tenant with an install that can still serve. Archived/reaped scopes are
       // excluded — minting a bucket for storage that is gone is pure waste.
-      const scopes = await c.var.admin.listScopes(actor, {
-        vertical: slug,
-        status: ['provisioning', 'active', 'suspended'],
-      });
+      const scopes = (
+        await c.var.admin.listScopes(actor, {
+          vertical: slug,
+          status: ['provisioning', 'active', 'suspended'],
+        })
+      ).filter((s) => majorRef === null || s.servingRef === majorRef);
       const tenantIds = [...new Set(scopes.map((s) => s.tenantId))];
       if (tenantIds.length === 0) return { minted: [] };
       const minted = await backfillDeclaredStores({
@@ -12117,6 +12150,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         slug,
         tenantIds,
         patchBindings: options.patchScriptBindings,
+        ...(earlierMajor !== undefined ? { earlierMajor } : {}),
       });
       if (minted.length) {
         console.log('stores.backfilled', { slug, count: minted.length });
@@ -12420,16 +12454,19 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     let adopted: { refused: ExportBreak[]; refusal?: string } = { refused: [] };
     if (channel === 'prod') {
       try {
-        // K-65 (#3539): a release into an earlier major is served on its script, and that is all it
-        // does. No install is adopted or rebound (each one on that script runs it from the record),
-        // and the store backfill reads the newest major's declaration, so it is not run for it.
+        // K-65 (#3539): a release into an earlier major is served on its script. No install is
+        // adopted or rebound (each one on that script runs it from the record). The store backfill
+        // reads that major's declaration, after the serve moved its entry, and mints for the
+        // installs on its script alone.
         if (earlierMajor !== undefined) {
           await serveVersionInPlace(c.var.admin, c.get('actor'), slug, versionId, { earlierMajor });
+          const majorBackfill = await backfillFleetStores(c, slug, earlierMajor);
           const promoted = (await c.var.admin.listChannels(c.get('actor'), slug)).find((ch) => ch.channel === channel);
           return c.json({
             ...promoted,
             earlierMajor: { major: earlierMajor, versionId },
             ...(roles.unread > 0 ? { roleStateUnread: { scopes: roles.unread, note: ROLE_STATE_UNREAD_NOTE } } : {}),
+            ...storeBackfillAnswer(majorBackfill, confinedTenant(c.get('principal'))),
           });
         }
         await serveVersionInPlace(c.var.admin, c.get('actor'), slug, versionId, earlierMajorEndsAt ? { earlierMajorEndsAt } : {});
@@ -12486,18 +12523,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         {
           ...(adopted.refused.length > 0 ? { exportBreaks: { affected: adopted.refused } } : {}),
           // Narrowed as the success answer's is: a builder never reads another tenant's id here.
-          ...(backfill.minted.length || backfill.error
-            ? (() => {
-                const { visible, otherTenants } = narrowToCaller(backfill.minted, confinedTenant(c.get('principal')));
-                return {
-                  storeBackfill: {
-                    minted: visible,
-                    ...(otherTenants ? { otherTenants } : {}),
-                    ...(backfill.error ? { error: backfill.error } : {}),
-                  },
-                };
-              })()
-            : {}),
+          ...storeBackfillAnswer(backfill, confinedTenant(c.get('principal'))),
         },
       );
     }
@@ -12515,22 +12541,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // report must not be the one place that hands them the tenant ids of everyone who
     // installed their vertical. The rest is a count, which tells them the fleet was covered
     // without naming who is in it.
-    const { visible, otherTenants } = narrowToCaller(backfill.minted, confinedTenant(c.get('principal')));
     return c.json({
       ...promoted,
       // What the acknowledged break reached, so a promoter who passed `exportBreak` reads it.
       ...(exportBreaks ? { exportBreaks } : {}),
       // #2446: scopes whose deployment predates the role-state read were moved unjudged, in counts.
       ...(roles.unread > 0 ? { roleStateUnread: { scopes: roles.unread, note: ROLE_STATE_UNREAD_NOTE } } : {}),
-      ...(backfill.minted.length || backfill.error
-        ? {
-            storeBackfill: {
-              minted: visible,
-              ...(otherTenants ? { otherTenants } : {}),
-              ...(backfill.error ? { error: backfill.error } : {}),
-            },
-          }
-        : {}),
+      ...storeBackfillAnswer(backfill, confinedTenant(c.get('principal'))),
     });
   });
 

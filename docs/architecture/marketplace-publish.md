@@ -219,7 +219,8 @@ install since (#1653).
   end date stated on that promote (`earlierMajorEndsAt`), 90 days after it by default. A release
   into an earlier major names it (`earlierMajor`, `substrat promote --earlier-major <N>`): it is
   ranked and checkpointed against the version that major's script runs, uploaded onto that script in
-  place, and moves neither `prod` nor the newest major. A promote into an earlier major that does not
+  place, and moves neither `prod` nor the newest major. A tenant store it newly declares is minted for
+  that major's installs alone. A promote into an earlier major that does not
   name it is refused, so rolling a new major back never turns into a release into the old one.
 - **Builders can roll back.** Re-pointing `prod` at an earlier, already-admitted version is the
   revert path for a bad release. It is a promote like any other, so it reaches every install on the
