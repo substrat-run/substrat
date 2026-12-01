@@ -1,5 +1,23 @@
 # @substrat-run/demo-todo
 
+## 1.0.36
+
+### Patch Changes
+
+- Updated dependencies [5d5f3ed]
+- Updated dependencies [289cd2f]
+- Updated dependencies [1aa89fd]
+- Updated dependencies [0092dbe]
+- Updated dependencies [1c6cc6c]
+- Updated dependencies [8735d23]
+- Updated dependencies [caee39f]
+- Updated dependencies [b04fb53]
+  - @substrat-run/contracts@0.220.0
+  - @substrat-run/kernel@0.223.0
+  - @substrat-run/adapter-sqlite@0.223.0
+  - @substrat-run/adapter-cloudflare@0.223.0
+  - @substrat-run/vertical-host@0.223.0
+
 ## 1.0.35
 
 ### Patch Changes

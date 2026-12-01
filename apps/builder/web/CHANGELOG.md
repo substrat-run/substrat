@@ -1,5 +1,11 @@
 # @substrat-run/builder-web
 
+## 0.5.23
+
+### Patch Changes
+
+- @substrat-run/model-view@0.8.1
+
 ## 0.5.22
 
 ### Patch Changes

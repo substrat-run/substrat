@@ -1,5 +1,12 @@
 # @substrat-run/connector-bolagsverket
 
+## 0.1.12
+
+### Patch Changes
+
+- 289cd2f: A connector call's failed answer (`connectorCallResponse`, `ok: false`) may carry the failure's HTTP `status`, its `origin` (who refused, #841) and, for the platform's own refusal, its taxonomy `code` — all optional, so an answer without them reads as before. `ConnectorCallFailed` in `@substrat-run/control-plane-api` rebuilds such an answer as the error the drain reads, and `attributeFailure` takes the origin it carries at its word. Bolagsverket answers its failures this way instead of having its throw handed back in process, and its dispatch settles as it did (#3377).
+- 1aa89fd: A first-party connector call's `dispatch` (`connectorScriptCallRequest`) may carry the deployment's configuration (`config`), as its probes do — optional, so a dispatch without it reads as before. The control plane sends Bolagsverket's environment on its dispatch, so a lookup is answered from the call alone rather than from configuration handed beside it (#3377).
+
 ## 0.1.11
 
 ### Patch Changes

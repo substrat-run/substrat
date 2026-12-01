@@ -1,5 +1,15 @@
 # @substrat-run/cli
 
+## 0.66.1
+
+### Patch Changes
+
+- b07f45e: `substrat serve` binds a local bucket for the scope's attachments, under the name the host reads them by, so a vertical that keeps files can upload, read and remove them locally instead of being refused.
+- Updated dependencies [5d5f3ed]
+- Updated dependencies [289cd2f]
+- Updated dependencies [1aa89fd]
+  - @substrat-run/contracts@0.220.0
+
 ## 0.66.0
 
 ### Minor Changes

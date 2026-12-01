@@ -1,5 +1,25 @@
 # @substrat-run/adapter-cloudflare
 
+## 0.223.0
+
+### Minor Changes
+
+- 0092dbe: A named environment given connections of its own (D-83, #3530 step 6) now sends Scrive's signing requests through a Scrive account of its own, and never the tenant's, which is production's. `ConnectorContext.connection(provider, { own: true })` opens the delivering scope's own connection alone, and `deliveryConnectionOf` and the control plane's Scrive dispatch take the same option. `HostAdmin.connectionSealingKeys` takes the scope the keys are for, and such an environment's scope seals to its own connection of a provider in place of the tenant's (`sealingKeysForReach`), on the pure host's `sealToConnection` and on every projection a hosted scope is handed. The upsert relay stores a Scrive account as the environment's scope's own (`scopeOwned.environmentOwnable`) and still refuses one for an install's scope. `environmentOwnableConnectionDoor` opens Scrive's sweep and callback through the scope the ledger names while it may make effects, and Scrive's door passes that scope (`open({ scopeId })`). An install's sealing, dispatch, sweep and callback do not change.
+- 1c6cc6c: A sibling beside the home scope of an app that declares scope types is refused (K-64, #2993). `ProvisionScopeInput.sibling` marks a scope another scope of the app asked for beside itself (`provision-sibling`, `POST /tenants/:tenantId/scopes`). For an app with declared types, by the host's own declaration or, on a module-less coordinator, its deployed version's, such a sibling is a second home scope, and both hosts refuse it in the directory write's own unit as they refuse a second install: `conflict` with reason `sibling_of_home` (`SIBLING_OF_HOME_REASON`). A new scope there is a child of the home scope (`provision-child`). The drain settles the refusal `failed` at once, and the scopes route answers it as a 409. An app that declares no types provisions its siblings as before.
+- 8735d23: Let a tenant's alarm retry a failed lifecycle delivery, behind `LIFECYCLE_OWNER=tenant` (off by default). A delivery that fails makes its retry due on the tenant's object, which delivers it again on the directory's back-off, and the scheduled pass's lifecycle heal only hands over the scopes it finds owed a retry. A host takes the owner as `lifecycleRetryOwner` and runs a retry with `retryLifecycle`.
+- caee39f: Let a tenant's alarm heal a platform hostname left off `active`, behind `HOSTNAME_HEAL_OWNER=tenant` (off by default, and apart from `HOSTNAME_OWNER`). A status write that leaves one off `active` makes the heal due on the tenant's object, and the scheduled pass's hostname reconcile only hands over the platform hostnames it finds owed one.
+
+### Patch Changes
+
+- b04fb53: A hosted connector delivery is routed into one platform intent, however many passes read it due (#3676).
+- Updated dependencies [5d5f3ed]
+- Updated dependencies [289cd2f]
+- Updated dependencies [1aa89fd]
+- Updated dependencies [0092dbe]
+- Updated dependencies [1c6cc6c]
+  - @substrat-run/contracts@0.220.0
+  - @substrat-run/kernel@0.223.0
+
 ## 0.222.0
 
 ### Minor Changes
