@@ -826,6 +826,8 @@ export const INDEX_VALUE_EXPORTS = [
   'markupRecordValues',
   'markupScheduleOf',
   'memberAddedAudit',
+  // #3367: the executor's parse of a removal, which a vertical states as the event's payload (`emittedPayloads`).
+  'memberRemoveRequestedPayload',
   'membershipEntity',
   'membershipFencesBackfillSql',
   'membershipFencesTableExists',
