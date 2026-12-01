@@ -72,7 +72,9 @@ import {
   type DefineRoleFirst,
   type OwedWrite,
   type RoleOutcome,
+  type TupleFirst,
 } from './directory-cutover.js';
+import { runTupleOp, runTupleRead, type TupleAdminEntry, type TupleOpResult, type TupleRead } from './directory-tenant-tuples.js';
 import { defineRoleRow, listRoleRows, readRole, type RoleFilterRows, type RoleRow } from './directory-tenant-roles.js';
 import type { RoleDefinition } from '@substrat-run/contracts';
 
@@ -296,7 +298,7 @@ export class TenantDirectoryDO extends DirectoryObjectBase {
       if ('refused' in outcome) return { outcome, seq: null };
       const change = rowChangeOf(this.sql, '_substrat_roles', mirrorKeyColumns(this.sql, '_substrat_roles'), [input.tenantId, input.role.key]);
       stampFirstWrite(this.sql, change, input.version, now);
-      const seq = recordOwedIn(this.sql, [change], input.audit ? { ...input.audit, before: outcome.before } : null, now);
+      const seq = recordOwedIn(this.sql, [change], input.audit ? [{ ...input.audit, before: outcome.before }] : [], now);
       return { outcome, seq };
     });
   }
@@ -311,6 +313,45 @@ export class TenantDirectoryDO extends DirectoryObjectBase {
     this.assertBound(owner, jurisdiction);
     if (owner !== tenantOwnerOf(tenantId)) throw new Error(`a role of ${tenantId} is not ${owner}'s`);
     return readRole(this.sql, tenantId, key);
+  }
+
+  /**
+   * The second family: one unit over the tenant's tuples and fences (`runTupleOp`), run here first as
+   * the directory would run it, in one transaction with each key's version stamp and the write's entry
+   * in the owed ledger. Its admin rows, and whatever the directory writes beside it (`carried`), ride
+   * the entry to the directory. A unit that wrote nothing (a refusal) records nothing.
+   */
+  tupleFirst(owner: string, jurisdiction: Jurisdiction, input: TupleFirst): { result: TupleOpResult; seq: number | null } {
+    return this.ctx.storage.transactionSync(() => {
+      this.assertBound(owner, jurisdiction);
+      if (owner !== tenantOwnerOf(input.tenantId)) throw new Error(`a tuple of ${input.tenantId} is not ${owner}'s`);
+      const touched = new Map<string, { table: string; key: readonly string[] }>();
+      const audits: TupleAdminEntry[] = [];
+      const result = runTupleOp(
+        {
+          sql: this.sql,
+          now: () => new Date().toISOString(),
+          admin: (entry) => audits.push(entry),
+          // The directory decides an org's existence until orgs are cut over (`TupleOp`).
+          orgKnown: () => input.op.kind === 'membership' && input.op.orgKnown,
+          touched: (table, key) => touched.set(JSON.stringify([table, ...key]), { table, key }),
+        },
+        input.tenantId,
+        input.op,
+      );
+      if (touched.size === 0) return { result, seq: null };
+      const now = new Date().toISOString();
+      const changes = [...touched.values()].map(({ table, key }) => rowChangeOf(this.sql, table, mirrorKeyColumns(this.sql, table), key));
+      for (const change of changes) stampFirstWrite(this.sql, change, input.version, now);
+      return { result, seq: recordOwedIn(this.sql, changes, audits, now, input.carried ?? []) };
+    });
+  }
+
+  /** The second family's reads (`runTupleRead`), answered from this object's rows. */
+  tupleRead(owner: string, jurisdiction: Jurisdiction, tenantId: string, q: TupleRead): unknown {
+    this.assertBound(owner, jurisdiction);
+    if (owner !== tenantOwnerOf(tenantId)) throw new Error(`a tuple read of ${tenantId} is not ${owner}'s`);
+    return runTupleRead(this.sql, this.kernelSql, tenantId, q);
   }
 
   /** Drop what the directory applied; answer what this object still owes it, in `seq` order. */
@@ -411,6 +452,8 @@ export function durableCutoverSender(env: unknown): CutoverSender | null {
     defineRoleFirst: async (owner, input) => stubOf(owner).defineRoleFirst(owner, 'global', input),
     listRoles: async (owner, filter) => stubOf(owner).listRolesFirst(owner, 'global', filter),
     getRole: async (owner, tenantId, key) => (await stubOf(owner).getRoleFirst(owner, 'global', tenantId, key)) as RoleDefinition | undefined,
+    tupleFirst: async (owner, input) => (await stubOf(owner).tupleFirst(owner, 'global', input)) as { result: TupleOpResult; seq: number | null },
+    tupleRead: async (owner, tenantId, q) => stubOf(owner).tupleRead(owner, 'global', tenantId, q),
     owedAfter: async (owner, appliedSeq) => stubOf(owner).owedAfter(owner, 'global', appliedSeq),
     parked: async (owner) => (await stubOf(owner).mirrorStatus()).parked,
     record: async (row) => registryStub(registry as DurableObjectNamespace<DirectoryRegistryDO>).recordTenantCutover(row),

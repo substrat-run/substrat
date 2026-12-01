@@ -4,12 +4,29 @@
  * writes them there FIRST; the one directory (`ControlPlaneDO`) is still written, after the object,
  * as the fallback. A tenant whose flag is off, or that never verified, runs exactly as before.
  *
- * **What moves.** `CUTOVER_TABLES`, the first family: the tenant's role definitions
- * (`_substrat_roles`): `defineRoleOrRefusal` (and the legacy `defineRole`) write them first in the
- * object, and `listRoles` (one tenant's) and `getRole` read them there. Everything else the tenant
- * owns is still read and decided in the directory and copied to the object by 3b's dual-write. A
- * family moves by adding its tables here, its reads and writes to the object, and its dispatch in
- * `ControlPlaneDO`; the triggers and the drop below then hold it without more code.
+ * **What moves.** `CUTOVER_TABLES`, family by family:
+ * - role definitions (`_substrat_roles`): `defineRoleOrRefusal` (and the legacy `defineRole`) write
+ *   them first in the object, and `listRoles` (one tenant's) and `getRole` read them there;
+ * - memberships and tenant-level grants (`_substrat_tenant_tuples`) with the removal fences beside them
+ *   (`_substrat_membership_fences`): every unit that writes them (`writeTenantTuple`, `assignTenantRole`,
+ *   `writeOrgTenantTuple`, `writeTenantSystemGrant`, `applyMembership`, `revokeAndFence`, a tenant-level
+ *   `grantConnectionInDirectory`) runs in the object first (`directory-tenant-tuples.ts`), and every
+ *   read of them (`tenantTuples`, `dumpTenantTuples`, `listMembers`, `tenantHeldOf`) is answered there.
+ * Everything else the tenant owns is still read and decided in the directory and copied to the object
+ * by 3b's dual-write. A family moves by adding its tables here, its reads and writes to the object, and
+ * its dispatch in `ControlPlaneDO`; the triggers and the drop below then hold it without more code.
+ *
+ * **A tenant's tables are frozen at its flip on** (the flag's `tables`; none recorded reads as role
+ * definitions alone, a flip from before the second family). The triggers, the `first` drop and the
+ * drain read the tenant's own list, so a deploy that adds a family never widens a tenant already on:
+ * a revocation still in the dual-write's outbox for it would otherwise be dropped as `first`.
+ *
+ * **What only the directory holds** is decided there and handed to the object's unit: whether an org
+ * exists (orgs are never removed from a live tenant, so the answer cannot go stale); the system switches
+ * a `system:` grant is refused under, and the connection a connection grant names, are read in the same
+ * exclusive step (`ControlPlaneDO.exclusive`, no other call into the directory between the read, the
+ * object's write and its fallback). A connection grant's record, still the directory's, is carried with
+ * the owed write (`CarriedWrite`) and written by the fallback in the same transaction as the tuple.
  *
  * **Off by default.** `DIRECTORY_CUTOVER` unset (or `off`) installs nothing and no tenant can be
  * flipped. `on` lets staff flip a tenant, one at a time (`cutOver`). Switching it back off flips no
@@ -64,10 +81,23 @@ import { MIRRORED_TABLES, mirrorOwnerRowsSql, quoteIdent, takeMirrorVersion, typ
 import { writeMirrorChange } from './directory-mirror-apply.js';
 import type { DirectoryVerify } from './directory-mirror-verify.js';
 import type { RoleFilterRows, RoleReservation, RoleRow } from './directory-tenant-roles.js';
+import type { TupleOp, TupleOpResult, TupleRead } from './directory-tenant-tuples.js';
 
-/** The tables a cut-over tenant's object writes first and serves (the first family: role definitions). */
-export const CUTOVER_TABLES: readonly string[] = ['_substrat_roles'];
+/**
+ * The tables a cut-over tenant's object writes first and serves, family by family, in the order they
+ * moved: role definitions (the first family), then the tenant's tuples and the removal fences beside
+ * them (memberships and tenant-level grants). A flip on freezes the list as it stands into the
+ * tenant's flag (`tables`), so a deploy that adds a family never widens a tenant already on: it gets
+ * the new family at its next flip on, after a flip off has drained it back.
+ */
+export const CUTOVER_TABLES: readonly string[] = ['_substrat_roles', '_substrat_tenant_tuples', '_substrat_membership_fences'];
 export const CUTOVER_TABLE_SET: ReadonlySet<string> = new Set(CUTOVER_TABLES);
+
+/** The tables of a flag flipped on before the flag recorded them (step 3e's first family). */
+const LEGACY_TABLES = '|_substrat_roles|';
+/** `tables` as stored: `|a|b|`, so a trigger asks `instr` for one name without a pattern. */
+const storedTables = (tables: readonly string[]): string => `|${tables.join('|')}|`;
+const tablesOfStored = (stored: string | null): string[] => (stored ?? LEGACY_TABLES).split('|').filter((t) => t !== '');
 
 export type CutoverState = 'on' | 'draining' | 'off';
 
@@ -87,12 +117,26 @@ export interface CutoverAdminEntry {
   [field: string]: unknown;
 }
 
+/**
+ * A write the directory still owns that rides a first write to it, applied by the drain in the same
+ * transaction as the write's rows: a tenant-level connection grant's record (`_substrat_connection_grants`,
+ * a connection's table, not cut over) beside the tuple the object wrote first.
+ */
+export type CarriedWrite = {
+  kind: 'connectionGrant';
+  row: { connectionId: string; tenantId: string; vertical: string; permission: string; scopeId: null; expiresAt: string | null; grantedBy: string; grantedAt: string };
+};
+
 /** One write the object made first, owed to the directory until it confirms. */
 export interface OwedWrite {
   seq: number;
   changes: MirrorChange[];
-  /** The write's admin row, its `before` read by the object; written by the directory with the rows. */
-  audit: CutoverAdminEntry | null;
+  /** The write's admin rows, each `before` read by the object; written by the directory with the rows. */
+  audits: CutoverAdminEntry[];
+  /** What the directory writes beside the rows, in the same transaction. */
+  carried: CarriedWrite[];
+  /** An object from the first family's build answers one admin row here, and no `audits`. */
+  audit?: CutoverAdminEntry | null;
 }
 
 export interface DefineRoleFirst {
@@ -107,11 +151,23 @@ export interface DefineRoleFirst {
 
 export type RoleOutcome = { before: RoleDefinition | null } | { refused: string };
 
+/** The second family: one unit of the tenant's tuples and fences, run in its object first. */
+export interface TupleFirst {
+  /** The directory version taken for this write (stamped on the keys it writes). */
+  version: number;
+  tenantId: string;
+  op: TupleOp;
+  /** What the directory writes beside the unit's rows when it applies them (`CarriedWrite`). */
+  carried?: CarriedWrite[];
+}
+
 /** How the directory reaches a tenant's object and the registry (`durableCutoverSender`). */
 export interface CutoverSender {
   defineRoleFirst(owner: string, input: DefineRoleFirst): Promise<{ outcome: RoleOutcome; seq: number | null }>;
   listRoles(owner: string, filter: RoleFilterRows): Promise<RoleRow[]>;
   getRole(owner: string, tenantId: string, key: string): Promise<RoleDefinition | undefined>;
+  tupleFirst(owner: string, input: TupleFirst): Promise<{ result: TupleOpResult; seq: number | null }>;
+  tupleRead(owner: string, tenantId: string, q: TupleRead): Promise<unknown>;
   /** Drop what the directory applied (`seq` ≤ `appliedSeq`); answer what it still owes, in `seq` order. */
   owedAfter(owner: string, appliedSeq: number): Promise<OwedWrite[]>;
   /** Changes the object holds parked (3b): a tenant with any is not flipped. */
@@ -144,13 +200,26 @@ export const CUTOVER_REGISTRY_DDL = [
    )`,
 ];
 
-/** In the first write's transaction: record it owed, and answer its `seq`. */
-export function recordOwedIn(sql: SqlStorage, changes: MirrorChange[], audit: CutoverAdminEntry | null, nowIso: string): number {
+/**
+ * In the first write's transaction: record it owed, and answer its `seq`. The `audit` column holds
+ * `{ audits, carried }`; a row the first family's build wrote holds one admin row there, or null.
+ */
+export function recordOwedIn(sql: SqlStorage, changes: MirrorChange[], audits: readonly CutoverAdminEntry[], nowIso: string, carried: readonly CarriedWrite[] = []): number {
   sql.exec(`INSERT INTO directory_mirror_owed_seq (id, seq) VALUES (1, 1) ON CONFLICT (id) DO UPDATE SET seq = seq + 1`);
   const seq = Number((sql.exec(`SELECT seq FROM directory_mirror_owed_seq WHERE id = 1`).one() as { seq: number }).seq);
-  sql.exec(`INSERT INTO directory_mirror_owed (seq, changes, audit, at) VALUES (?, ?, ?, ?)`, seq, JSON.stringify(changes), audit ? JSON.stringify(audit) : null, nowIso);
+  sql.exec(`INSERT INTO directory_mirror_owed (seq, changes, audit, at) VALUES (?, ?, ?, ?)`, seq, JSON.stringify(changes), JSON.stringify({ audits, carried }), nowIso);
   return seq;
 }
+
+function owedExtrasOf(stored: string | null): { audits: CutoverAdminEntry[]; carried: CarriedWrite[] } {
+  if (stored === null) return { audits: [], carried: [] };
+  const parsed = JSON.parse(stored) as { audits?: CutoverAdminEntry[]; carried?: CarriedWrite[] } & Partial<CutoverAdminEntry>;
+  if (Array.isArray(parsed.audits)) return { audits: parsed.audits, carried: parsed.carried ?? [] };
+  return { audits: [parsed as CutoverAdminEntry], carried: [] };
+}
+
+/** An owed write's admin rows, as either build of the object answers them. */
+export const owedAuditsOf = (w: OwedWrite): CutoverAdminEntry[] => w.audits ?? (w.audit ? [w.audit] : []);
 
 /** Owed writes one answer carries at most; the directory asks again until none is left. */
 export const OWED_PAGE = 50;
@@ -158,7 +227,7 @@ export const OWED_PAGE = 50;
 export function owedAfterIn(sql: SqlStorage, appliedSeq: number): OwedWrite[] {
   sql.exec(`DELETE FROM directory_mirror_owed WHERE seq <= ?`, appliedSeq);
   return (sql.exec(`SELECT seq, changes, audit FROM directory_mirror_owed ORDER BY seq LIMIT ?`, OWED_PAGE).toArray() as { seq: number; changes: string; audit: string | null }[]).map(
-    (r) => ({ seq: Number(r.seq), changes: JSON.parse(r.changes) as MirrorChange[], audit: r.audit === null ? null : (JSON.parse(r.audit) as CutoverAdminEntry) }),
+    (r) => ({ seq: Number(r.seq), changes: JSON.parse(r.changes) as MirrorChange[], ...owedExtrasOf(r.audit) }),
   );
 }
 
@@ -217,7 +286,8 @@ const DIRECTORY_DDL = [
      verified_at      TEXT,
      changed_at       TEXT NOT NULL,
      changed_by       TEXT NOT NULL,
-     recorded_version INTEGER
+     recorded_version INTEGER,
+     tables           TEXT
    )`,
   // A row only inside the fallback apply's transaction: the triggers let that one writer through.
   `CREATE TABLE IF NOT EXISTS ${APPLYING} (id INTEGER PRIMARY KEY CHECK (id = 1))`,
@@ -227,7 +297,9 @@ const triggerName = (verb: 'i' | 'u' | 'd', table: string): string => `dcutover_
 
 /** The refusing triggers of one cut-over table, spelled as `sqlite_master` keeps them. */
 export function cutoverTriggerSql(table: string): { name: string; sql: string }[] {
-  const live = (ref: string) => `${ref}."tenant_id" IN (SELECT tenant_id FROM ${FLAGS} WHERE state <> 'off')`;
+  // Only a tenant whose flip froze this table in (`tables`; NULL is the first family alone).
+  const live = (ref: string) =>
+    `${ref}."tenant_id" IN (SELECT tenant_id FROM ${FLAGS} WHERE state <> 'off' AND instr(COALESCE(tables, '${LEGACY_TABLES}'), '|${table}|') > 0)`;
   const body = `BEGIN SELECT RAISE(ABORT, 'directory cut-over (K-68 step 3e): this tenant''s ${table} is written in its own directory object first; flip it off first'); END`;
   const outside = `NOT EXISTS (SELECT 1 FROM ${APPLYING})`;
   const t = quoteIdent(table);
@@ -268,6 +340,8 @@ export interface CutoverRow {
   changedBy: string;
   /** The registry holds this row's flip (its `sinceVersion`). */
   recorded: boolean;
+  /** The tables the last flip on froze in. */
+  tables: string[];
 }
 
 interface FlagRow {
@@ -279,6 +353,7 @@ interface FlagRow {
   changed_at: string;
   changed_by: string;
   recorded_version: number | null;
+  tables: string | null;
 }
 
 const rowOf = (r: FlagRow): CutoverRow => ({
@@ -290,6 +365,7 @@ const rowOf = (r: FlagRow): CutoverRow => ({
   changedAt: r.changed_at,
   changedBy: r.changed_by,
   recorded: r.recorded_version !== null && Number(r.recorded_version) === Number(r.since_version),
+  tables: tablesOfStored(r.tables),
 });
 
 export interface CutoverStatus {
@@ -311,6 +387,8 @@ export interface DirectoryCutoverOptions {
   verify: DirectoryVerify | null;
   /** The directory's own admin-row write and its existence read, for the fallback apply. */
   recordAdmin: (entry: CutoverAdminEntry) => void;
+  /** A write the directory still owns that rode a first write (`CarriedWrite`), in the fallback apply's transaction. */
+  applyCarried: (write: CarriedWrite) => void;
   /** Arm the directory's alarm no later than `at`. */
   armRetry: (at: number) => Promise<void>;
   now?: () => number;
@@ -349,6 +427,9 @@ export class DirectoryCutover {
   /** Tables and triggers, in the caller's transaction; run on construction and after a restore. */
   install(): void {
     for (const stmt of DIRECTORY_DDL) this.sql.exec(stmt);
+    // A flag table from the first family's build has no `tables`: its rows read as that family alone.
+    const columns = this.sql.exec(`SELECT name FROM pragma_table_info('${FLAGS}')`).toArray() as { name: string }[];
+    if (!columns.some((c) => c.name === 'tables')) this.sql.exec(`ALTER TABLE ${FLAGS} ADD COLUMN tables TEXT`);
     // A crash between the marker's insert and its delete is impossible (one transaction), but a
     // restore copies nothing of it either way: the marker is never left standing.
     this.sql.exec(`DELETE FROM ${APPLYING}`);
@@ -362,19 +443,36 @@ export class DirectoryCutover {
     }
   }
 
+  /** The tables the tenant's last flip on froze in, whatever its state now. */
+  private frozenTablesOf(tenantId: string): string[] {
+    const r = this.sql.exec(`SELECT tables FROM ${FLAGS} WHERE tenant_id = ?`, tenantId).toArray()[0] as { tables: string | null } | undefined;
+    return tablesOfStored(r?.tables ?? null);
+  }
+
   private flag(tenantId: string): FlagRow | null {
     return (this.sql.exec(`SELECT * FROM ${FLAGS} WHERE tenant_id = ?`, tenantId).toArray()[0] as FlagRow | undefined) ?? null;
   }
 
-  /** The tenant reads and first-writes the cut-over tables in its object (on, or draining back). */
-  isCutOver(tenantId: string): boolean {
-    return this.sql.exec(`SELECT 1 FROM ${FLAGS} WHERE tenant_id = ? AND state <> 'off'`, tenantId).toArray().length > 0;
+  /** The tables the tenant reads and first-writes in its object (on, or draining back), or null when it is off. */
+  tablesOf(tenantId: string): readonly string[] | null {
+    const r = this.sql.exec(`SELECT tables FROM ${FLAGS} WHERE tenant_id = ? AND state <> 'off'`, tenantId).toArray()[0] as { tables: string | null } | undefined;
+    return r ? tablesOfStored(r.tables) : null;
   }
 
-  /** For the dual-write's batches and 3c's pages: an owner whose batch is flagged `first`. */
-  firstOf(owner: string): boolean {
-    if (owner === REGISTRY_OWNER || !owner.startsWith(tenantPrefix)) return false;
-    return this.isCutOver(owner.slice(tenantPrefix.length));
+  /** The tenant reads and first-writes `table` in its object: its flip on froze `table` in, and it is not off. */
+  cutOverFor(tenantId: string, table: string): boolean {
+    return this.tablesOf(tenantId)?.includes(table) ?? false;
+  }
+
+  /** The tenant reads and first-writes its role definitions in its object (the first family). */
+  isCutOver(tenantId: string): boolean {
+    return this.cutOverFor(tenantId, '_substrat_roles');
+  }
+
+  /** For the dual-write's batches and 3c's pages: the tables an owner's batch is flagged `first` for, or null. */
+  firstOf(owner: string): readonly string[] | null {
+    if (owner === REGISTRY_OWNER || !owner.startsWith(tenantPrefix)) return null;
+    return this.tablesOf(owner.slice(tenantPrefix.length));
   }
 
   /** Why `tenantId` may not be flipped on now, or null. Synchronous: run in the flip's transaction. */
@@ -428,11 +526,11 @@ export class DirectoryCutover {
         const version = takeMirrorVersion(this.sql);
         const [report] = this.options.verify!.owners({ owner });
         this.sql.exec(
-          `INSERT INTO directory_mirror_cutover (tenant_id, state, since_version, applied_seq, verified_at, changed_at, changed_by, recorded_version)
-             VALUES (?, 'on', ?, 0, ?, ?, ?, NULL)
+          `INSERT INTO directory_mirror_cutover (tenant_id, state, since_version, applied_seq, verified_at, changed_at, changed_by, recorded_version, tables)
+             VALUES (?, 'on', ?, 0, ?, ?, ?, NULL, ?)
            ON CONFLICT (tenant_id) DO UPDATE SET state = 'on', since_version = excluded.since_version, verified_at = excluded.verified_at,
-             changed_at = excluded.changed_at, changed_by = excluded.changed_by`,
-          tenantId, version, report?.checkedAt ?? null, this.iso(), actor,
+             changed_at = excluded.changed_at, changed_by = excluded.changed_by, tables = excluded.tables`,
+          tenantId, version, report?.checkedAt ?? null, this.iso(), actor, storedTables(CUTOVER_TABLES),
         );
       });
       await this.recordInRegistry(tenantId);
@@ -450,7 +548,7 @@ export class DirectoryCutover {
   }
 
   private offRow(tenantId: string): CutoverRow {
-    return { tenantId, state: 'off', sinceVersion: 0, appliedSeq: 0, verifiedAt: null, changedAt: '', changedBy: '', recorded: true };
+    return { tenantId, state: 'off', sinceVersion: 0, appliedSeq: 0, verifiedAt: null, changedAt: '', changedBy: '', recorded: true, tables: [] };
   }
 
   /** Drain, then complete the flip off when nothing is owed and no first write is running here. */
@@ -491,16 +589,19 @@ export class DirectoryCutover {
         const from = Number(this.flag(tenantId)?.applied_seq ?? 0);
         const fresh = owed.filter((w) => w.seq > from).sort((a, b) => a.seq - b.seq);
         if (fresh.length === 0) return;
+        // The tables the tenant's flip froze in: an owed change to any other is not the object's to make.
+        const tables = new Set(this.frozenTablesOf(tenantId));
         this.sql.exec(`INSERT OR IGNORE INTO directory_mirror_cutover_applying (id) VALUES (1)`);
         try {
           for (const w of fresh) {
             for (const change of w.changes) {
-              if (!CUTOVER_TABLE_SET.has(change.table)) throw new Error(`directory cutover: ${change.table} is not a cut-over table`);
+              if (!tables.has(change.table)) throw new Error(`directory cutover: ${change.table} is not a cut-over table of ${tenantId}`);
               writeMirrorChange(this.sql, change);
             }
+            for (const carried of w.carried ?? []) this.options.applyCarried(carried);
             // An admin row is written once: a replay after a lost acknowledgement finds it there.
-            if (w.audit && this.sql.exec(`SELECT 1 FROM _substrat_admin_log WHERE id = ?`, w.audit.id).toArray().length === 0) {
-              this.options.recordAdmin(w.audit);
+            for (const audit of owedAuditsOf(w)) {
+              if (this.sql.exec(`SELECT 1 FROM _substrat_admin_log WHERE id = ?`, audit.id).toArray().length === 0) this.options.recordAdmin(audit);
             }
           }
           this.sql.exec(`UPDATE ${FLAGS} SET applied_seq = ? WHERE tenant_id = ?`, fresh.at(-1)!.seq, tenantId);
@@ -548,6 +649,23 @@ export class DirectoryCutover {
 
   getRole(tenantId: string, key: string): Promise<RoleDefinition | undefined> {
     return this.options.sender.getRole(tenantOwnerOf(tenantId), tenantId, key);
+  }
+
+  // -- the second family: the tenant's tuples and removal fences -----------------
+
+  /**
+   * One unit of the family (`runTupleOp`), run first in the tenant's object, then its fallback. The
+   * caller has decided whatever only the directory holds; a unit that also reads what the directory
+   * writes (a system switch, a connection) is run inside `ControlPlaneDO`'s exclusive step.
+   */
+  async tupleWrite<R extends TupleOpResult>(tenantId: string, op: TupleOp, carried?: CarriedWrite[]): Promise<R> {
+    return this.firstWrite(tenantId, async (owner, version) =>
+      (await this.options.sender.tupleFirst(owner, { version, tenantId, op, ...(carried && carried.length > 0 ? { carried } : {}) })).result as R,
+    );
+  }
+
+  tupleRead<R>(tenantId: string, q: TupleRead): Promise<R> {
+    return this.options.sender.tupleRead(tenantOwnerOf(tenantId), tenantId, q) as Promise<R>;
   }
 
   // -- the registry's record, the alarm, status --------------------------------

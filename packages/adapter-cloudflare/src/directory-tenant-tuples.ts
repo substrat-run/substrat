@@ -1,0 +1,275 @@
+/**
+ * A tenant's tuples (`_substrat_tenant_tuples`: memberships, tenant-level role seats and grants) and
+ * the removal fences beside them (`_substrat_membership_fences`, #1184), as SQL over any store that
+ * holds the tables: the one directory (`ControlPlaneDO`) and, for a tenant whose directory reads are
+ * cut over (K-68 step 3e, `directory-cutover.ts`), the tenant's own `TenantDirectoryDO`. Both run these
+ * functions, so a membership change is bounded, a grant written and a revocation fenced the same way
+ * wherever it lands: the cut-over moves where the rows are read and first written, never what the
+ * code decides with them.
+ *
+ * Each unit is synchronous and runs inside the caller's transaction, so its reads and its writes are
+ * one unit wherever it runs. What differs between the two stores is `TupleStore`: where an admin row
+ * goes (the directory writes it; the object carries it to the directory with the write), whether the
+ * tenant holds an org (the directory's table until orgs are cut over), and which keys a unit wrote
+ * (the object records them owed).
+ */
+import {
+  MEMBERSHIP_FENCE_SINCE_SQL,
+  memberAddedAudit,
+  orgChangeBound,
+  RAISE_MEMBERSHIP_FENCE_SQL,
+  reservedRoleRefusal,
+  tenantCoverage,
+  tenantHeldOf,
+  type MembershipChange,
+  type MembershipChangeResult,
+  type PermissionTupleRow,
+  type SwitchKind,
+  type SwitchSql,
+  type TenantDirectoryReader,
+} from '@substrat-run/kernel';
+import { readRole } from './directory-tenant-roles.js';
+
+export const TENANT_TUPLES = '_substrat_tenant_tuples';
+export const MEMBERSHIP_FENCES = '_substrat_membership_fences';
+
+/** One org membership as `listMembers` reads it (#2047: with its expiry). */
+export interface MemberTupleRow {
+  subject: string;
+  revoked_at: string | null;
+  expires_at: string | null;
+}
+
+/** An admin row as a unit hands it on: the directory's `recordAdmin` input, opaque here. */
+export interface TupleAdminEntry {
+  id: string;
+  [field: string]: unknown;
+}
+
+export interface TupleStore {
+  sql: SqlStorage;
+  /** The unit's clock, ISO 8601. */
+  now(): string;
+  /** An admin row the unit writes with its rows. */
+  admin(entry: TupleAdminEntry): void;
+  /** Whether the tenant holds the org (orgs are never removed from a live tenant, only by its reap). */
+  orgKnown(tenantId: string, orgId: string): boolean;
+  /** A key the unit wrote (the object records it owed to the directory). */
+  touched?(table: string, key: readonly string[]): void;
+}
+
+// -- reads ------------------------------------------------------------------
+
+export function tenantTupleRows(sql: SqlStorage, tenantId: string, subject: string, relationPrefix: string): PermissionTupleRow[] {
+  return sql
+    .exec(
+      `SELECT subject, relation, object, expires_at, revoked_at FROM _substrat_tenant_tuples
+       WHERE tenant_id = ? AND subject = ? AND relation LIKE ?`,
+      tenantId,
+      subject,
+      `${relationPrefix}%`,
+    )
+    .toArray() as unknown as PermissionTupleRow[];
+}
+
+/** Every tenant-level tuple of the tenant, tombstones included (scope-local projection mirrors them). */
+export function dumpTenantTupleRows(sql: SqlStorage, tenantId: string): PermissionTupleRow[] {
+  return sql
+    .exec(`SELECT subject, relation, object, expires_at, revoked_at FROM _substrat_tenant_tuples WHERE tenant_id = ?`, tenantId)
+    .toArray() as unknown as PermissionTupleRow[];
+}
+
+/** Members of an org. Live only unless `includeRevoked` — revoked rows are evidence. */
+export function listMemberRows(sql: SqlStorage, tenantId: string, object: string, includeRevoked: boolean): MemberTupleRow[] {
+  return sql
+    .exec(
+      `SELECT subject, revoked_at, expires_at FROM _substrat_tenant_tuples
+       WHERE tenant_id = ? AND relation = 'member' AND object = ?
+       ${includeRevoked ? '' : 'AND revoked_at IS NULL'}
+       ORDER BY subject`,
+      tenantId,
+      object,
+    )
+    .toArray() as unknown as MemberTupleRow[];
+}
+
+/** The tenant-level reads a bound asks inside a unit (#1184), over `sql`. */
+export function tenantDirectoryReaderOver(sql: SqlStorage, now: () => string): TenantDirectoryReader {
+  return {
+    now,
+    tenantTuples: (tenantId, subject, prefix) => tenantTupleRows(sql, tenantId, subject, prefix),
+    getRole: (tenantId, key) => readRole(sql, tenantId, key),
+  };
+}
+
+// -- writes -----------------------------------------------------------------
+
+/** A tenant tuple, upserted (a re-grant un-tombstones it). */
+export function writeTenantTupleIn(store: TupleStore, tenantId: string, subject: string, relation: string, object: string, expiresAt: string | null): void {
+  store.sql.exec(
+    `INSERT OR REPLACE INTO _substrat_tenant_tuples
+       (tenant_id, subject, relation, object, expires_at)
+     VALUES (?, ?, ?, ?, ?)`,
+    tenantId,
+    subject,
+    relation,
+    object,
+    expiresAt,
+  );
+  store.touched?.(TENANT_TUPLES, [tenantId, subject, relation, object]);
+}
+
+/** Tombstone a tenant tuple by its exact (subject, relation, object). Whether a live row changed. */
+export function revokeTenantTupleIn(store: TupleStore, tenantId: string, subject: string, relation: string, object: string, at: string): boolean {
+  const changed =
+    store.sql.exec(
+      `UPDATE _substrat_tenant_tuples SET revoked_at = ?
+       WHERE tenant_id = ? AND subject = ? AND relation = ? AND object = ?
+         AND revoked_at IS NULL`,
+      at,
+      tenantId,
+      subject,
+      relation,
+      object,
+    ).rowsWritten > 0;
+  if (changed) store.touched?.(TENANT_TUPLES, [tenantId, subject, relation, object]);
+  return changed;
+}
+
+/**
+ * A tenant-level removal (#1184): the tombstone, the principal's removal fence (raised whether or
+ * not anything was held, so a removal of someone whose add is on its way still wins), and the admin
+ * row, written only when something changed. The time is minted here, in the unit.
+ */
+export function revokeAndFenceIn(store: TupleStore, tenantId: string, principal: string, relation: string, object: string, row: TupleAdminEntry): boolean {
+  const at = store.now();
+  const changed = revokeTenantTupleIn(store, tenantId, `principal:${principal}`, relation, object, at);
+  store.sql.exec(RAISE_MEMBERSHIP_FENCE_SQL, tenantId, principal, at);
+  store.touched?.(MEMBERSHIP_FENCES, [tenantId, principal]);
+  if (changed) store.admin({ ...row, at });
+  return changed;
+}
+
+/**
+ * `assignRole` at the tenant node (#2526): the role's reservation judged against the role as stored
+ * (`reserved`: a role mixing system-reserved keys with others is refused, #2430), then the tuple and
+ * its admin row. A refusal writes nothing. A role not defined here is not judged.
+ */
+export function assignTenantRoleIn(
+  store: TupleStore,
+  tenantId: string,
+  principal: string,
+  roleKey: string,
+  reserved: readonly string[],
+  audit: TupleAdminEntry,
+): { refused?: string } {
+  const role = reserved.length > 0 ? readRole(store.sql, tenantId, roleKey) : undefined;
+  const refused = role ? reservedRoleRefusal(role, new Set(reserved), 'platform') : null;
+  if (refused) return { refused };
+  writeTenantTupleIn(store, tenantId, `principal:${principal}`, `role:${roleKey}`, `tenant:${tenantId}`, null);
+  store.admin(audit);
+  return {};
+}
+
+/**
+ * A membership change as one unit (#1184, `HostAdmin.applyMembership`): an add's removal fence, the
+ * role (and its reservation, #2430), the bound (`boundedBy` covering every permission the role
+ * carries, against the tuples and the role as they stand now), the org when the change names one
+ * (#2047: bounded by `boundedBy`'s own live membership of it), then the writes and their admin rows.
+ */
+export function applyMembershipIn(
+  store: TupleStore,
+  change: MembershipChange,
+  row: TupleAdminEntry,
+  orgRow: TupleAdminEntry | undefined,
+  reserved: readonly string[],
+): MembershipChangeResult {
+  const { tenantId, principal, roleKey, boundedBy, orgId } = change;
+  const reader = tenantDirectoryReaderOver(store.sql, () => store.now());
+  if (change.op === 'add') {
+    const fence = store.sql.exec(MEMBERSHIP_FENCE_SINCE_SQL, tenantId, principal, change.unlessRemovedSince).toArray()[0] as
+      | { removed_at: string }
+      | undefined;
+    if (fence) return { applied: false, removedAt: fence.removed_at };
+  }
+  const role = readRole(store.sql, tenantId, roleKey);
+  if (!role) return { applied: false, unknownRole: roleKey };
+  const refused = change.op === 'add' ? reservedRoleRefusal(role, new Set(reserved), 'person') : null;
+  if (refused) return { applied: false, reserved: refused };
+  const bound = tenantCoverage(reader, tenantId, boundedBy, role.permissions);
+  if (!bound.covered) return { applied: false, missing: bound.missing };
+  const org = orgId ? { orgId, row: orgRow, ...orgChangeBound(reader, tenantId, { ...change, orgId }) } : undefined;
+  if (org) {
+    if (!org.row) throw new Error('applyMembership: an org change needs its audit row');
+    if (!store.orgKnown(tenantId, org.orgId)) return { applied: false, unknownOrg: org.orgId };
+    if (!org.bounded) return { applied: false, notMember: org.orgId };
+  }
+  if (change.op === 'remove') {
+    const roleTaken = revokeAndFenceIn(store, tenantId, principal, `role:${roleKey}`, `tenant:${tenantId}`, row);
+    const orgLeft =
+      !!org && revokeAndFenceIn(store, tenantId, principal, 'member', `org:${org.orgId}`, { ...org.row!, before: { principal, orgId: org.orgId } });
+    return { applied: true, changed: roleTaken || orgLeft };
+  }
+  const at = store.now();
+  writeTenantTupleIn(store, tenantId, `principal:${principal}`, `role:${roleKey}`, `tenant:${tenantId}`, null);
+  store.admin({ ...row, at });
+  if (org?.bounded) {
+    writeTenantTupleIn(store, tenantId, `principal:${principal}`, 'member', `org:${org.orgId}`, org.expiresAt);
+    store.admin({ ...org.row!, after: memberAddedAudit(principal, org.orgId, org.expiresAt), at });
+  }
+  return { applied: true };
+}
+
+// -- step 3e: the units a cut-over tenant's object runs first -----------------
+
+/**
+ * One unit of the family, as the directory hands it to a cut-over tenant's object (`tupleFirst`).
+ * Whatever the directory alone holds is decided there first and handed in: whether an org exists
+ * (`orgKnown`; an org is never removed from a live tenant, so the answer cannot go stale), the
+ * system switches a `system:` grant is refused under (asked in the same exclusive step as the write).
+ */
+export type TupleOp =
+  | { kind: 'write'; subject: string; relation: string; object: string; expiresAt: string | null; audit: TupleAdminEntry | null }
+  | { kind: 'assignRole'; principal: string; roleKey: string; reserved: string[]; audit: TupleAdminEntry }
+  | { kind: 'membership'; change: MembershipChange; row: TupleAdminEntry; orgRow: TupleAdminEntry | null; reserved: string[]; orgKnown: boolean }
+  | { kind: 'revokeAndFence'; principal: string; relation: string; object: string; row: TupleAdminEntry };
+
+/** What each op answers: `write` nothing, `assignRole` its refusal, `membership` its result, `revokeAndFence` whether it changed. */
+export type TupleOpResult = Record<string, never> | { refused?: string } | MembershipChangeResult | { changed: boolean };
+
+/** Run one op in the caller's transaction. */
+export function runTupleOp(store: TupleStore, tenantId: string, op: TupleOp): TupleOpResult {
+  switch (op.kind) {
+    case 'write':
+      writeTenantTupleIn(store, tenantId, op.subject, op.relation, op.object, op.expiresAt);
+      if (op.audit) store.admin(op.audit);
+      return {};
+    case 'assignRole':
+      return assignTenantRoleIn(store, tenantId, op.principal, op.roleKey, op.reserved, op.audit);
+    case 'membership':
+      if (op.change.tenantId !== tenantId) throw new Error(`a membership change of ${op.change.tenantId} is not ${tenantId}'s`);
+      return applyMembershipIn(store, op.change, op.row, op.orgRow ?? undefined, op.reserved);
+    case 'revokeAndFence':
+      return { changed: revokeAndFenceIn(store, tenantId, op.principal, op.relation, op.object, op.row) };
+  }
+}
+
+/** The family's reads, as the directory asks a cut-over tenant's object (`tupleRead`). */
+export type TupleRead =
+  | { kind: 'tuples'; subject: string; relationPrefix: string }
+  | { kind: 'dump' }
+  | { kind: 'members'; object: string; includeRevoked: boolean }
+  | { kind: 'held'; switchKind: SwitchKind; keys: string[]; now: string };
+
+export function runTupleRead(sql: SqlStorage, kernelSql: SwitchSql, tenantId: string, q: TupleRead): PermissionTupleRow[] | MemberTupleRow[] | string[] {
+  switch (q.kind) {
+    case 'tuples':
+      return tenantTupleRows(sql, tenantId, q.subject, q.relationPrefix);
+    case 'dump':
+      return dumpTenantTupleRows(sql, tenantId);
+    case 'members':
+      return listMemberRows(sql, tenantId, q.object, q.includeRevoked);
+    case 'held':
+      return tenantHeldOf(kernelSql, q.switchKind, tenantId, q.keys, q.now);
+  }
+}

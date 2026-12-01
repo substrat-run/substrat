@@ -52,6 +52,7 @@ import { REGISTRY_OWNER, tenantOwnerOf } from '@substrat-run/kernel';
 import {
   decodeMirrorRow,
   MIRROR_CLAIMS_DUE_TABLE,
+  firstFieldsOf,
   MIRRORED_TABLES,
   mirrorKeyColumns,
   mirrorKeySql,
@@ -220,8 +221,8 @@ export interface DirectoryBackfillOptions {
   quiet: () => boolean;
   /** The tables `DIRECTORY_BACKFILL` names; filled where the mirror copies them too. */
   tables: readonly string[];
-  /** K-68 step 3e: an owner cut over when its page was read; the page is sent flagged `first`. */
-  firstOf?: (owner: string) => boolean;
+  /** K-68 step 3e: an owner cut over when its page was read (its cut-over tables); the page is sent flagged `first`. */
+  firstOf?: (owner: string) => readonly string[] | null;
   limits?: Partial<BackfillLimits>;
   now?: () => number;
 }
@@ -485,7 +486,7 @@ export class DirectoryBackfill implements MirrorBackfillRunner {
         const { owner, waitUntil } = this.nextOwner(run);
         if (!owner) return { run, owner, waitUntil, page: null, error: null };
         try {
-          return { run, owner, waitUntil, page: this.readPage(run, owner, this.fillRow(owner)!), first: this.options.firstOf?.(owner) ?? false, error: null };
+          return { run, owner, waitUntil, page: this.readPage(run, owner, this.fillRow(owner)!), first: this.options.firstOf?.(owner) ?? null, error: null };
         } catch (err) {
           return { run, owner, waitUntil, page: null, error: err };
         }
@@ -507,7 +508,7 @@ export class DirectoryBackfill implements MirrorBackfillRunner {
       let claims = false;
       if (page.changes.length > 0) {
         try {
-          const applied = await sender.send(owner, { version: page.version, changes: page.changes, ...('first' in read && read.first ? { first: true as const } : {}) });
+          const applied = await sender.send(owner, { version: page.version, changes: page.changes, ...firstFieldsOf('first' in read ? read.first ?? null : null) });
           parked = applied.parked;
           claims = !!applied.claims && (applied.claims.crossings.length > 0 || applied.claims.releases.length > 0);
           out.rowsWrittenObjects += applied.rowsWritten;
@@ -611,7 +612,7 @@ export function directoryBackfillFor(env: unknown, mirror: DirectoryMirror | nul
   }
   const { sql, transaction, sender, quiet, now } = mirror.options;
   const backfill = new DirectoryBackfill({
-    sql, transaction, sender, quiet, tables, firstOf: (owner) => mirror.firstOf?.(owner) ?? false, ...(limits ? { limits } : {}), ...(now ? { now } : {}),
+    sql, transaction, sender, quiet, tables, firstOf: (owner) => mirror.firstOf?.(owner) ?? null, ...(limits ? { limits } : {}), ...(now ? { now } : {}),
   });
   transaction(() => {
     for (const stmt of BACKFILL_DDL) sql.exec(stmt);

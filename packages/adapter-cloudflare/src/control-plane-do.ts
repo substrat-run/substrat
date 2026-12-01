@@ -4,15 +4,8 @@ import {
   MEMBERSHIP_FENCES_DDL,
   MEMBERSHIP_FENCES_TABLE,
   membershipFencesTableExists,
-  MEMBERSHIP_FENCE_SINCE_SQL,
-  RAISE_MEMBERSHIP_FENCE_SQL,
-  memberAddedAudit,
-  orgChangeBound,
-  reservedRoleRefusal,
-  tenantCoverage,
   type MembershipChange,
   type MembershipChangeResult,
-  type TenantDirectoryReader,
   IMPERSONATION_COLUMNS,
   IMPERSONATION_DDL,
   impersonationByIdQuery,
@@ -319,7 +312,23 @@ import { directoryBackfillFor, type BackfillLimits, type BackfillOwner, type Bac
 import type { MirrorBackfillPass } from './directory-mirror.js';
 import { directoryVerifyFor, type DirectoryVerify, type VerifyLimits, type VerifyOwner, type VerifyStatus } from './directory-mirror-verify.js';
 // K-68 step 3e: a tenant's role definitions read from, and first written to, its own object (off by default).
-import { cutoverLive, directoryCutoverFor, type CutoverAdminEntry, type CutoverRow, type CutoverStatus, type DirectoryCutover } from './directory-cutover.js';
+import { cutoverLive, directoryCutoverFor, type CarriedWrite, type CutoverAdminEntry, type CutoverRow, type CutoverStatus, type DirectoryCutover } from './directory-cutover.js';
+// K-68 step 3e, the second family: a tenant's tuples and removal fences (directory-tenant-tuples.ts).
+import {
+  applyMembershipIn,
+  assignTenantRoleIn,
+  dumpTenantTupleRows,
+  listMemberRows,
+  revokeAndFenceIn,
+  revokeTenantTupleIn,
+  TENANT_TUPLES,
+  tenantTupleRows,
+  writeTenantTupleIn,
+  type MemberTupleRow,
+  type TupleAdminEntry,
+  type TupleStore,
+} from './directory-tenant-tuples.js';
+export type { MemberTupleRow } from './directory-tenant-tuples.js';
 import { durableCutoverSender } from './directory-objects.js';
 import { defineRoleRow, listRoleRows, readRole, type RoleRow } from './directory-tenant-roles.js';
 import type {
@@ -907,13 +916,6 @@ export interface DirectoryInventory {
 }
 
 /** The shape the coordinator hands `recordAdmin`; before/after are arbitrary JSON. */
-/** One org membership as `listMembers` reads it (#2047: with its expiry). */
-export interface MemberTupleRow {
-  subject: string;
-  revoked_at: string | null;
-  expires_at: string | null;
-}
-
 export interface AdminEntryInput {
   id: string;
   actor: string;
@@ -1985,6 +1987,7 @@ export class ControlPlaneDO extends DurableObject {
       mirror: this.directoryMirror,
       verify: this.directoryVerify,
       recordAdmin: (entry) => this.recordAdmin(entry as unknown as AdminEntryInput),
+      applyCarried: (write) => this.applyCarried(write),
       armRetry: async (at) => {
         const current = await ctx.storage.getAlarm();
         if (current === null || current > at) await ctx.storage.setAlarm(at);
@@ -4512,11 +4515,49 @@ export class ControlPlaneDO extends DurableObject {
   }
 
   // -- tenant-level tuples (checker rules 1, 2, 4) ----------------------------
+  // K-68 step 3e (the second family): a tenant whose flip froze its tuples in reads them from, and
+  // writes them first to, its own object (`directory-cutover.ts`). Every unit below runs the same code
+  // in either store (`directory-tenant-tuples.ts`); which one is asked in the method's first
+  // synchronous step, so the flag and the write that follows it are of the same moment.
+
+  /** Whether the tenant's tuples and removal fences are read from, and first written to, its own object. */
+  private tuplesCutOver(tenantId: string): boolean {
+    return this.directoryCutover?.cutOverFor(tenantId, TENANT_TUPLES) ?? false;
+  }
+
+  /** This directory as a `TupleStore`: its rows, its admin log, its orgs. */
+  private tupleStore(): TupleStore {
+    return {
+      sql: this.sql,
+      now: () => new Date().toISOString(),
+      admin: (entry) => this.recordAdmin(entry as unknown as AdminEntryInput),
+      orgKnown: (tenantId, orgId) => !!this.readOrg(tenantId, orgId),
+    };
+  }
+
+  /**
+   * Run `fn` with no other call into this object between its first step and its end. For a cut-over
+   * tenant's unit that reads what this directory still writes (a system switch, a connection) and
+   * writes first in the tenant's object: the read, the object's write and the fallback are then one
+   * step for every other call here, as the synchronous unit is for a tenant not cut over. A failure
+   * is answered after the step, never thrown inside it (a throw there resets the object).
+   */
+  private async exclusive<T>(fn: () => Promise<T>): Promise<T> {
+    const out = await this.ctx.blockConcurrencyWhile(async () => {
+      try {
+        return { value: await fn() };
+      } catch (error) {
+        return { error };
+      }
+    });
+    if ('error' in out) throw out.error;
+    return out.value;
+  }
 
   /**
    * A tenant tuple, upserted. With `audit` (#2526, `grant` at the tenant node, called through
    * `reply`), its admin row commits in the same transaction; without, as a coordinator from before
-   * #2526 calls it, and as this object's own units do, it is the bare write.
+   * #2526 calls it, it is the bare write.
    */
   writeTenantTuple(
     tenantId: string,
@@ -4525,18 +4566,14 @@ export class ControlPlaneDO extends DurableObject {
     object: string,
     expiresAt: string | null,
     audit?: AdminEntryInput,
-  ): void {
+  ): void | Promise<void> {
+    if (this.tuplesCutOver(tenantId)) {
+      return this.directoryCutover!.tupleWrite(tenantId, {
+        kind: 'write', subject, relation, object, expiresAt, audit: (audit as unknown as TupleAdminEntry | undefined) ?? null,
+      }).then(() => undefined);
+    }
     const write = () => {
-      this.sql.exec(
-        `INSERT OR REPLACE INTO _substrat_tenant_tuples
-           (tenant_id, subject, relation, object, expires_at)
-         VALUES (?, ?, ?, ?, ?)`,
-        tenantId,
-        subject,
-        relation,
-        object,
-        expiresAt,
-      );
+      writeTenantTupleIn(this.tupleStore(), tenantId, subject, relation, object, expiresAt);
       return true;
     };
     if (audit) this.writeAndAudit(write, audit);
@@ -4549,20 +4586,28 @@ export class ControlPlaneDO extends DurableObject {
    * refused, #2430), the tuple and its admin row, in one unit. A refusal is answered as data and
    * writes nothing. A role not defined here is not judged, as before.
    */
-  assignTenantRole(tenantId: string, principal: string, roleKey: string, reserved: readonly string[], audit: AdminEntryInput): { refused?: string } {
-    return this.ctx.storage.transactionSync(() => {
-      const role = reserved.length > 0 ? readRole(this.sql, tenantId, roleKey) : undefined;
-      const refused = role ? reservedRoleRefusal(role, new Set(reserved), 'platform') : null;
-      if (refused) return { refused };
-      this.writeTenantTuple(tenantId, `principal:${principal}`, `role:${roleKey}`, `tenant:${tenantId}`, null);
-      this.recordAdmin(audit);
-      return {};
-    });
+  assignTenantRole(
+    tenantId: string,
+    principal: string,
+    roleKey: string,
+    reserved: readonly string[],
+    audit: AdminEntryInput,
+  ): { refused?: string } | Promise<{ refused?: string }> {
+    if (this.tuplesCutOver(tenantId)) {
+      return this.directoryCutover!.tupleWrite(tenantId, {
+        kind: 'assignRole', principal, roleKey, reserved: [...reserved], audit: audit as unknown as TupleAdminEntry,
+      });
+    }
+    return this.ctx.storage.transactionSync(() =>
+      assignTenantRoleIn(this.tupleStore(), tenantId, principal, roleKey, reserved, audit as unknown as TupleAdminEntry),
+    );
   }
 
   /**
    * #2526: a tenant tuple that names an org — `grantToOrg` at the tenant node, and `addMember` —
-   * with its admin row, in one unit, refused `not_found` when the org is not in the tenant.
+   * with its admin row, in one unit, refused `not_found` when the org is not in the tenant. For a
+   * cut-over tenant the org is asked here first: an org is never removed from a live tenant, so the
+   * answer still holds when the object writes.
    */
   writeOrgTenantTuple(
     tenantId: string,
@@ -4572,10 +4617,16 @@ export class ControlPlaneDO extends DurableObject {
     object: string,
     expiresAt: string | null,
     audit: AdminEntryInput,
-  ): void {
+  ): void | Promise<void> {
+    if (this.tuplesCutOver(tenantId)) {
+      if (!this.readOrg(tenantId, orgId)) throw substratError('not_found', `unknown org ${orgId} in tenant ${tenantId}`);
+      return this.directoryCutover!.tupleWrite(tenantId, {
+        kind: 'write', subject, relation, object, expiresAt, audit: audit as unknown as TupleAdminEntry,
+      }).then(() => undefined);
+    }
     this.writeAndAudit(() => {
       if (!this.readOrg(tenantId, orgId)) throw substratError('not_found', `unknown org ${orgId} in tenant ${tenantId}`);
-      this.writeTenantTuple(tenantId, subject, relation, object, expiresAt);
+      writeTenantTupleIn(this.tupleStore(), tenantId, subject, relation, object, expiresAt);
       return true;
     }, audit);
   }
@@ -4583,8 +4634,10 @@ export class ControlPlaneDO extends DurableObject {
   /**
    * #1743: a tenant-level `system:<module>` grant, refused while the record holds the module
    * off on any scope (`scopesSwitchedOffFor`). Synchronous, so the read and the write are one
-   * DO unit. Answers the switched-off scopes; non-empty means nothing was written. With `audit`
-   * (#2526, through `reply`), the row commits with the tuple, and a refusal records none.
+   * DO unit; for a cut-over tenant, one exclusive step (`exclusive`), the switch read here and the
+   * grant written first in the object. Answers the switched-off scopes; non-empty means nothing was
+   * written. With `audit` (#2526, through `reply`), the row commits with the tuple, and a refusal
+   * records none.
    */
   writeTenantSystemGrant(
     tenantId: string,
@@ -4592,12 +4645,23 @@ export class ControlPlaneDO extends DurableObject {
     relation: string,
     expiresAt: string | null,
     audit?: AdminEntryInput,
-  ): string[] {
+  ): string[] | Promise<string[]> {
+    if (this.tuplesCutOver(tenantId)) {
+      return this.exclusive(async () => {
+        const off = scopesSwitchedOffFor(this.kernelSql, tenantId, moduleId);
+        if (off.length > 0) return off;
+        await this.directoryCutover!.tupleWrite(tenantId, {
+          kind: 'write', subject: `system:${moduleId}`, relation, object: `tenant:${tenantId}`, expiresAt,
+          audit: (audit as unknown as TupleAdminEntry | undefined) ?? null,
+        });
+        return [];
+      });
+    }
     let off: string[] = [];
     this.writeAndAudit(() => {
       off = scopesSwitchedOffFor(this.kernelSql, tenantId, moduleId);
       if (off.length > 0) return false;
-      this.writeTenantTuple(tenantId, `system:${moduleId}`, relation, `tenant:${tenantId}`, expiresAt);
+      writeTenantTupleIn(this.tupleStore(), tenantId, `system:${moduleId}`, relation, `tenant:${tenantId}`, expiresAt);
       return true;
     }, audit);
     return off;
@@ -6036,13 +6100,6 @@ export class ControlPlaneDO extends DurableObject {
       .toArray() as unknown as OrgRow[];
   }
 
-  /** The tenant-level reads, synchronous, for a bound asked inside one of this object's units (#1184). */
-  private readonly directoryReader: TenantDirectoryReader = {
-    now: () => new Date().toISOString(),
-    tenantTuples: (tenantId, subject, prefix) => this.tenantTuples(tenantId, subject, prefix),
-    getRole: (tenantId, key) => readRole(this.sql, tenantId, key),
-  };
-
   /**
    * A membership change as ONE DO unit (#1184) — `HostAdmin.applyMembership`. Synchronous, so
    * no other request into this object runs between its reads and its writes: an add's removal
@@ -6055,49 +6112,28 @@ export class ControlPlaneDO extends DurableObject {
    * The org row's `before`/`after` are written here, since only the unit knows the expiry.
    * `reserved` (#2430) is what the coordinator's modules reserve to a system principal: an add of
    * a role carrying one is a person conferring it, refused in the unit (`reservedRoleRefusal`).
+   * For a cut-over tenant (K-68 step 3e) the same unit runs in its object, whose tuples, fences and
+   * roles are the ones written first; whether the org exists is asked here, where orgs are kept.
    */
   applyMembership(
     change: MembershipChange,
     row: AdminEntryInput,
     orgRow?: AdminEntryInput,
     reserved: readonly string[] = [],
-  ): MembershipChangeResult {
-    const { tenantId, principal, roleKey, boundedBy, orgId } = change;
-    return this.ctx.storage.transactionSync((): MembershipChangeResult => {
-      if (change.op === 'add') {
-        const fence = this.sql.exec(MEMBERSHIP_FENCE_SINCE_SQL, tenantId, principal, change.unlessRemovedSince).toArray()[0] as
-          | { removed_at: string }
-          | undefined;
-        if (fence) return { applied: false, removedAt: fence.removed_at };
-      }
-      const role = readRole(this.sql, tenantId, roleKey);
-      if (!role) return { applied: false, unknownRole: roleKey };
-      const refused = change.op === 'add' ? reservedRoleRefusal(role, new Set(reserved), 'person') : null;
-      if (refused) return { applied: false, reserved: refused };
-      const bound = tenantCoverage(this.directoryReader, tenantId, boundedBy, role.permissions);
-      if (!bound.covered) return { applied: false, missing: bound.missing };
-      // #2047: the org, bounded by `boundedBy`'s own live membership of it.
-      const org = orgId ? { orgId, row: orgRow, ...orgChangeBound(this.directoryReader, tenantId, { ...change, orgId }) } : undefined;
-      if (org) {
-        if (!org.row) throw new Error('applyMembership: an org change needs its audit row');
-        if (!this.readOrg(tenantId, org.orgId)) return { applied: false, unknownOrg: org.orgId };
-        if (!org.bounded) return { applied: false, notMember: org.orgId };
-      }
-      if (change.op === 'remove') {
-        const roleTaken = this.revokeAndFenceIn(tenantId, principal, `role:${roleKey}`, `tenant:${tenantId}`, row);
-        const orgLeft =
-          !!org && this.revokeAndFenceIn(tenantId, principal, 'member', `org:${org.orgId}`, { ...org.row!, before: { principal, orgId: org.orgId } });
-        return { applied: true, changed: roleTaken || orgLeft };
-      }
-      const at = new Date().toISOString();
-      this.writeTenantTuple(tenantId, `principal:${principal}`, `role:${roleKey}`, `tenant:${tenantId}`, null);
-      this.recordAdmin({ ...row, at });
-      if (org?.bounded) {
-        this.writeTenantTuple(tenantId, `principal:${principal}`, 'member', `org:${org.orgId}`, org.expiresAt);
-        this.recordAdmin({ ...org.row!, after: memberAddedAudit(principal, org.orgId, org.expiresAt), at });
-      }
-      return { applied: true };
-    });
+  ): MembershipChangeResult | Promise<MembershipChangeResult> {
+    if (this.tuplesCutOver(change.tenantId)) {
+      return this.directoryCutover!.tupleWrite(change.tenantId, {
+        kind: 'membership',
+        change,
+        row: row as unknown as TupleAdminEntry,
+        orgRow: (orgRow as unknown as TupleAdminEntry | undefined) ?? null,
+        reserved: [...reserved],
+        orgKnown: !!change.orgId && !!this.readOrg(change.tenantId, change.orgId),
+      });
+    }
+    return this.ctx.storage.transactionSync(() =>
+      applyMembershipIn(this.tupleStore(), change, row as unknown as TupleAdminEntry, orgRow as unknown as TupleAdminEntry | undefined, reserved),
+    );
   }
 
   /**
@@ -6106,6 +6142,13 @@ export class ControlPlaneDO extends DurableObject {
    * K-21 writes only when something changed. The fence is raised either way: a removal of
    * someone whose add is still on its way takes nothing, and must still win. One method, so
    * no add can run between the revoke and the fence. Returns whether anything changed.
+   *
+   * The time is minted in the unit, never taken from `row.at`: the coordinator mints its row
+   * before an awaited RPC, and a queue delay in between would age the fence by however long the
+   * call waited, which an add's cutoff would read as a removal from before its window (Codex
+   * round 3). The fence is compared with an add's `occurredAt`, stamped by the ScopeDO's clock.
+   * Both are this platform's own NTP-disciplined time, sub-second apart, which is far inside
+   * `MEMBERSHIP_REMOVAL_SKEW_MS`.
    */
   revokeAndFence(
     tenantId: string,
@@ -6113,30 +6156,20 @@ export class ControlPlaneDO extends DurableObject {
     relation: string,
     object: string,
     row: AdminEntryInput,
-  ): boolean {
-    return this.ctx.storage.transactionSync(() => this.revokeAndFenceIn(tenantId, principal, relation, object, row));
-  }
-
-  /**
-   * `revokeAndFence`'s writes, for inside a transaction a caller already holds.
-   *
-   * The time is minted HERE, in the unit, never taken from `row.at`: the coordinator mints its
-   * row before an awaited RPC, and a queue delay in between would age the fence by however
-   * long the call waited, which an add's cutoff would read as a removal from before its window
-   * (Codex round 3). The fence is compared with an add's `occurredAt`, stamped by the ScopeDO's
-   * clock. Both are this platform's own NTP-disciplined time, sub-second apart, which is far
-   * inside `MEMBERSHIP_REMOVAL_SKEW_MS`.
-   */
-  private revokeAndFenceIn(tenantId: string, principal: string, relation: string, object: string, row: AdminEntryInput): boolean {
-    const at = new Date().toISOString();
-    const changed = this.revokeTenantTuple(tenantId, `principal:${principal}`, relation, object, at);
-    this.sql.exec(RAISE_MEMBERSHIP_FENCE_SQL, tenantId, principal, at);
-    if (changed) this.recordAdmin({ ...row, at });
-    return changed;
+  ): boolean | Promise<boolean> {
+    if (this.tuplesCutOver(tenantId)) {
+      return this.directoryCutover!.tupleWrite<{ changed: boolean }>(tenantId, {
+        kind: 'revokeAndFence', principal, relation, object, row: row as unknown as TupleAdminEntry,
+      }).then((r) => r.changed);
+    }
+    return this.ctx.storage.transactionSync(() =>
+      revokeAndFenceIn(this.tupleStore(), tenantId, principal, relation, object, row as unknown as TupleAdminEntry),
+    );
   }
 
   /** Tombstone any tenant tuple by its exact (subject, relation, object). Returns
-   *  whether a live row changed, so a repeat revoke is a silent no-op. */
+   *  whether a live row changed, so a repeat revoke is a silent no-op. A cut-over tenant's is
+   *  refused here (K-68 step 3e: its tuples are written in its object first). */
   revokeTenantTuple(
     tenantId: string,
     subject: string,
@@ -6144,29 +6177,7 @@ export class ControlPlaneDO extends DurableObject {
     object: string,
     at: string,
   ): boolean {
-    const before = this.sql
-      .exec(
-        `SELECT 1 FROM _substrat_tenant_tuples
-         WHERE tenant_id = ? AND subject = ? AND relation = ? AND object = ?
-           AND revoked_at IS NULL`,
-        tenantId,
-        subject,
-        relation,
-        object,
-      )
-      .toArray();
-    if (before.length === 0) return false;
-    this.sql.exec(
-      `UPDATE _substrat_tenant_tuples SET revoked_at = ?
-       WHERE tenant_id = ? AND subject = ? AND relation = ? AND object = ?
-         AND revoked_at IS NULL`,
-      at,
-      tenantId,
-      subject,
-      relation,
-      object,
-    );
-    return true;
+    return revokeTenantTupleIn(this.tupleStore(), tenantId, subject, relation, object, at);
   }
 
   /** Members of an org. Live only unless `includeRevoked` — revoked rows are evidence. */
@@ -6174,29 +6185,14 @@ export class ControlPlaneDO extends DurableObject {
     tenantId: string,
     object: string,
     includeRevoked: boolean,
-  ): MemberTupleRow[] {
-    return this.sql
-      .exec(
-        `SELECT subject, revoked_at, expires_at FROM _substrat_tenant_tuples
-         WHERE tenant_id = ? AND relation = 'member' AND object = ?
-         ${includeRevoked ? '' : 'AND revoked_at IS NULL'}
-         ORDER BY subject`,
-        tenantId,
-        object,
-      )
-      .toArray() as unknown as MemberTupleRow[];
+  ): MemberTupleRow[] | Promise<MemberTupleRow[]> {
+    if (this.tuplesCutOver(tenantId)) return this.directoryCutover!.tupleRead(tenantId, { kind: 'members', object, includeRevoked });
+    return listMemberRows(this.sql, tenantId, object, includeRevoked);
   }
 
-  tenantTuples(tenantId: string, subject: string, relationPrefix: string): TupleRow[] {
-    return this.sql
-      .exec(
-        `SELECT subject, relation, object, expires_at, revoked_at FROM _substrat_tenant_tuples
-         WHERE tenant_id = ? AND subject = ? AND relation LIKE ?`,
-        tenantId,
-        subject,
-        `${relationPrefix}%`,
-      )
-      .toArray() as unknown as TupleRow[];
+  tenantTuples(tenantId: string, subject: string, relationPrefix: string): TupleRow[] | Promise<TupleRow[]> {
+    if (this.tuplesCutOver(tenantId)) return this.directoryCutover!.tupleRead(tenantId, { kind: 'tuples', subject, relationPrefix });
+    return tenantTupleRows(this.sql, tenantId, subject, relationPrefix);
   }
 
   /**
@@ -6204,16 +6200,12 @@ export class ControlPlaneDO extends DurableObject {
    * (docs/architecture/scope-local-permissions.md). Includes tombstoned rows so the
    * projection mirrors the directory exactly and the checker's own `live()` filter
    * drops them identically. Not on the request hot path — this runs on the admin
-   * write path, projecting into a tenant's scopes.
+   * write path, projecting into a tenant's scopes. A cut-over tenant's are its object's, so a
+   * revocation it made first is projected even while its fallback is still owed here.
    */
-  dumpTenantTuples(tenantId: string): TupleRow[] {
-    return this.sql
-      .exec(
-        `SELECT subject, relation, object, expires_at, revoked_at FROM _substrat_tenant_tuples
-         WHERE tenant_id = ?`,
-        tenantId,
-      )
-      .toArray() as unknown as TupleRow[];
+  dumpTenantTuples(tenantId: string): TupleRow[] | Promise<TupleRow[]> {
+    if (this.tuplesCutOver(tenantId)) return this.directoryCutover!.tupleRead(tenantId, { kind: 'dump' });
+    return dumpTenantTupleRows(this.sql, tenantId);
   }
 
   // -- entitlements (control-plane.md §4.3) -----------------------------------
@@ -7019,7 +7011,8 @@ export class ControlPlaneDO extends DurableObject {
   grantConnectionInDirectory(
     row: { connectionId: string; tenantId: string; permission: string; scopeId: string | null; expiresAt: string | null; grantedBy: string; grantedAt: string },
     audit: AdminEntryInput,
-  ): { vertical: string } {
+  ): { vertical: string } | Promise<{ vertical: string }> {
+    if (!row.scopeId && this.tuplesCutOver(row.tenantId)) return this.grantConnectionFirst(row, audit);
     return this.ctx.storage.transactionSync(() => {
       const conn = this.readConnection(row.connectionId);
       if (!conn) throw new Error(`connection not found: ${row.connectionId}`);
@@ -7041,12 +7034,65 @@ export class ControlPlaneDO extends DurableObject {
       }
       this.recordConnectionGrant({ ...row, vertical: conn.vertical });
       if (!row.scopeId) {
-        this.writeTenantTuple(row.tenantId, `connection:${row.connectionId}`, `granted:${row.permission}`, `tenant:${row.tenantId}`, row.expiresAt);
+        writeTenantTupleIn(this.tupleStore(), row.tenantId, `connection:${row.connectionId}`, `granted:${row.permission}`, `tenant:${row.tenantId}`, row.expiresAt);
       }
       const after = (audit.after ?? {}) as Record<string, unknown>;
       this.recordAdmin({ ...audit, vertical: conn.vertical, after: { ...after, provider: conn.provider } });
       return { vertical: conn.vertical };
     });
+  }
+
+  /**
+   * K-68 step 3e: a tenant-level connection grant of a cut-over tenant, as one exclusive step
+   * (`exclusive`): the connection judged here as it stands, the tuple written first in the tenant's
+   * object, and the record (`_substrat_connection_grants`, still this directory's) carried with it to
+   * the fallback, which writes the record, the tuple and the admin row in one transaction. A revoke of
+   * the connection can then land only after the grant, as it could in the synchronous unit; if the
+   * fallback is applied later, `applyCarried` tombstones the record as that revoke's cascade would have.
+   */
+  private grantConnectionFirst(
+    row: { connectionId: string; tenantId: string; permission: string; scopeId: string | null; expiresAt: string | null; grantedBy: string; grantedAt: string },
+    audit: AdminEntryInput,
+  ): Promise<{ vertical: string }> {
+    return this.exclusive(async () => {
+      const conn = this.readConnection(row.connectionId);
+      if (!conn) throw new Error(`connection not found: ${row.connectionId}`);
+      if (conn.revoked_at) throw new Error(`connection ${row.connectionId} is revoked — grant nothing to it`);
+      if (conn.tenant_id !== row.tenantId) {
+        throw new Error(
+          `connection ${row.connectionId} belongs to tenant ${conn.tenant_id} and cannot be granted anything in ${row.tenantId}`,
+        );
+      }
+      const after = (audit.after ?? {}) as Record<string, unknown>;
+      await this.directoryCutover!.tupleWrite(
+        row.tenantId,
+        {
+          kind: 'write', subject: `connection:${row.connectionId}`, relation: `granted:${row.permission}`, object: `tenant:${row.tenantId}`,
+          expiresAt: row.expiresAt,
+          audit: { ...audit, vertical: conn.vertical, after: { ...after, provider: conn.provider } } as unknown as TupleAdminEntry,
+        },
+        [{ kind: 'connectionGrant', row: { ...row, scopeId: null, vertical: conn.vertical } }],
+      );
+      return { vertical: conn.vertical };
+    });
+  }
+
+  /**
+   * K-68 step 3e: a write the directory still owns that rode a first write (`CarriedWrite`), in the
+   * fallback's transaction. A connection revoked since the grant was judged tombstones the record at
+   * its revoke time (#592's cascade): the grant came first, and the revoke took it.
+   */
+  private applyCarried(write: CarriedWrite): void {
+    if (write.kind !== 'connectionGrant') throw new Error(`directory cutover: no carried write ${(write as { kind: string }).kind}`);
+    this.recordConnectionGrant(write.row);
+    const conn = this.readConnection(write.row.connectionId);
+    if (conn?.revoked_at) {
+      this.sql.exec(
+        `UPDATE _substrat_connection_grants SET revoked_at = ?
+          WHERE connection_id = ? AND permission = ? AND scope_id IS NULL AND revoked_at IS NULL`,
+        conn.revoked_at, write.row.connectionId, write.row.permission,
+      );
+    }
   }
 
   /**
@@ -7136,7 +7182,9 @@ export class ControlPlaneDO extends DurableObject {
    * for — what the switch passes the scope as `tenantHeld`, so a subject whose only authority
    * there is a tenant tuple is still switchable. Read here, where the tenant tuples live.
    */
-  tenantHeldOf(kind: SwitchKind, tenantId: string, keys: readonly string[], now: string): string[] {
+  tenantHeldOf(kind: SwitchKind, tenantId: string, keys: readonly string[], now: string): string[] | Promise<string[]> {
+    // K-68 step 3e: a cut-over tenant's grants are its object's.
+    if (this.tuplesCutOver(tenantId)) return this.directoryCutover!.tupleRead(tenantId, { kind: 'held', switchKind: kind, keys: [...keys], now });
     return tenantHeldOf(this.kernelSql, kind, tenantId, keys, now);
   }
 
