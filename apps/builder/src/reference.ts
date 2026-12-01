@@ -31,8 +31,24 @@ export const REFERENCE_DIRS = {
  * the project's PERMISSIONS.md with, and a project pinning none is refused (D-76, #3623).
  */
 export const BUILDER_PROJECT_DIR = 'apps/builder/project';
-/** Served from `BUILDER_PROJECT_DIR` in place of the template's own. */
-const FROM_BUILDER_PROJECT = new Set(['src/worker.ts', 'tsconfig.worker.json']);
+/**
+ * Served from `BUILDER_PROJECT_DIR` in place of the template's own. `src/server.ts` is the node dev
+ * server a build runs locally: a scaffold runs its generated entry with `substrat serve` instead and
+ * has none, which a build cannot do without a generated entry (#3591).
+ */
+const FROM_BUILDER_PROJECT = new Set(['src/worker.ts', 'src/server.ts', 'tsconfig.worker.json']);
+
+/** What a build's package.json runs locally, in place of the scaffold's `substrat serve`. */
+export const BUILDER_DEV_SCRIPTS = {
+	dev: 'concurrently -n issuer,api -c magenta,blue "pnpm run issuer" "tsx watch src/server.ts"',
+	server: 'tsx src/server.ts',
+} as const;
+
+/** Both ports a build's `src/server.ts` binds, as the scaffold's dev servers bound them before #3378. */
+const BUILDER_DEV_SERVERS = [
+	{ name: 'issuer', run: 'issuer', portEnv: 'ISSUER_PORT', portFrom: 'src/server.ts' },
+	{ name: 'api', run: 'server', portEnv: 'PORT', portFrom: 'src/server.ts' },
+];
 /**
  * What a build never sees: the template's generated entry and the routes typed against it, and the
  * scaffold's instruction layer, whose workflow (re-emit the entry with `substrat entry`, never edit
@@ -48,10 +64,16 @@ const HIDDEN_DIRS: readonly string[] = HIDDEN_FROM_A_BUILD.dirs;
 
 function builderPackageJson(): string {
 	const pkg = JSON.parse(packageJson('my-app')) as {
-		substrat: { entry?: unknown; runtimeNeeds: { entry: string } };
+		substrat: { entry?: unknown; runtimeNeeds: { entry: string }; devServers: Array<{ name: string }> };
+		scripts: Record<string, string>;
+		dependencies: Record<string, string>;
 	};
 	delete pkg.substrat.entry;
 	pkg.substrat.runtimeNeeds.entry = 'src/worker.ts';
+	// The node dev server, which a scaffold no longer has: its scripts, its ports and its one dependency.
+	Object.assign(pkg.scripts, BUILDER_DEV_SCRIPTS);
+	pkg.substrat.devServers = [...BUILDER_DEV_SERVERS, ...pkg.substrat.devServers.filter((s) => s.name !== 'issuer' && s.name !== 'api')];
+	pkg.dependencies['@hono/node-server'] = '^1.13.0';
 	return `${JSON.stringify(pkg, null, 2)}\n`;
 }
 

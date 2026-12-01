@@ -16,10 +16,14 @@ import { DEV_PROVIDER } from './personas.js';
 import { mountApi } from './routes.js';
 
 // ============================================================================
-// The DEV entrypoint. It owns exactly five things — a SQLite host on disk, the
+// The DEV entrypoint of a BUILD (`apps/builder/project/README.md`). A scaffold runs its generated
+// entry locally with `substrat serve` and has no node server; a build keeps this one, beside the
+// generic `src/worker.ts`, until builds move onto a generated entry (#3591).
+//
+// It owns exactly five things — a SQLite host on disk, the
 // relying-party login, where queued mail goes, where member invites are kept, and the port — and
 // then mounts `routes.ts`, the same
-// route table the worker (`src/worker.generated.ts`) mounts. There is no business logic here and no route
+// route table the worker (`src/worker.ts`) mounts. There is no business logic here and no route
 // here either: a route added to this file would exist in dev and 404 in
 // production, which is the one failure this split exists to prevent.
 //
@@ -65,8 +69,8 @@ await outbox.drain();
 // A person a member invite names gets in by the address the issuer verified, as they do hosted:
 // the first time they sign in, `login` finds the invite and links them to the invited account,
 // with its role. The invites are kept in `.data/members.sqlite`. A vertical whose people invite
-// each other mounts the routes below, naming the same operations its `DOOR` module names for the
-// worker's door (`substrat.entry.door`).
+// each other mounts the routes below, naming the same operations `src/worker.ts` names for its
+// door's `invites`.
 // The dev issuer signs in only the people in src/personas.ts. If your people invite each other, add
 // one persona and leave it out of `homes` in seed.ts, so nothing links it; invite it at the `email`
 // its persona carries, and it gets in as it would hosted. This shop has none, as it invites nobody.

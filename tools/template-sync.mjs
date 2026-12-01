@@ -123,6 +123,12 @@ export function syncTemplate() {
   });
   cpSync(join(BUILDER_PROJECT, 'src'), join(BUILDER_DIR, 'src'), { recursive: true });
   cpSync(join(BUILDER_PROJECT, 'tsconfig.worker.json'), join(BUILDER_DIR, 'tsconfig.worker.json'));
+  // The build's node program: its sources with the node dev server a scaffold no longer has
+  // (`src/server.ts`, #3378), less the worker entry, which the worker config compiles.
+  const node = JSON.parse(TSCONFIG);
+  node.include = ['src'];
+  node.exclude = [BUILDER_ENTRY];
+  writeFileSync(join(BUILDER_DIR, 'tsconfig.json'), `${JSON.stringify(node, null, 2)}\n`);
   assertSameTestRunner();
   assertSamePackageManager();
 

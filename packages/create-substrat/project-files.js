@@ -40,6 +40,7 @@ const BOUNDARY_LINT = '^0.10.1';
 const DEV_ISSUER = '^0.9.20';
 const ATTACHMENT_EXTRACTORS = '^0.2.82';
 const MODEL_EMIT = '^0.13.1';
+const CLI = '^0.65.0';
 
 /**
  * The name the template is written for. `create-substrat` replaces it with the project's where a
@@ -168,10 +169,13 @@ export function packageJson(name) {
         devServers: DEV_SERVERS,
       },
       scripts: {
-        // Two processes: the local OIDC issuer you sign in at, and the API.
-        dev: 'concurrently -n issuer,api -c magenta,blue "pnpm run issuer" "tsx watch src/server.ts"',
+        // Two processes: the local OIDC issuer you sign in at, and the generated entry
+        // (src/worker.generated.ts) run in workerd by `substrat serve`, as the platform runs it:
+        // one scope provisioned, the sample world (src/world.ts) seated, sign-in at that issuer,
+        // mail written to .data/outbox. `PORT` moves the API (8891), `ISSUER_PORT` the issuer (8879).
+        dev: 'concurrently -n issuer,api -c magenta,blue "pnpm run issuer" "pnpm run server"',
         issuer: 'substrat-dev-issuer --personas src/personas.ts',
-        server: 'tsx src/server.ts',
+        server: 'substrat serve',
         test: 'vitest run',
         // The live test dashboard: the `tests` entry of .claude/launch.json, opened at the
         // tokenised URL vitest prints. `--watch` is explicit, since vitest runs once and exits without a TTY.
@@ -189,11 +193,13 @@ export function packageJson(name) {
         '@substrat-run/engine-workorder': ENGINE_WORKORDER,
         '@substrat-run/engine-invoicing': ENGINE_INVOICING,
         hono: '^4.6.0',
-        '@hono/node-server': '^1.13.0',
         'better-sqlite3': '^13.0.3',
       },
       devDependencies: {
         '@substrat-run/boundary-lint': BOUNDARY_LINT,
+        // `substrat serve` (the `server` script), `substrat entry` and `substrat push`, at the
+        // version this template was released with.
+        '@substrat-run/cli': CLI,
         // What `substrat entry` renders src/worker.generated.ts with: the vertical's own
         // version, so the entry changes when this pin does and never with the CLI.
         '@substrat-run/model-emit': MODEL_EMIT,
