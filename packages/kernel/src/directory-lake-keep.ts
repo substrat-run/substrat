@@ -262,6 +262,7 @@ export const ACCESS_LOG_LAKE_KEEP: { readonly [M in AccessLogMethod]: LakeKeep }
   directoryLakeBackfill: FILTER,
   directoryLakeCapture: FILTER,
   directoryOutbox: FILTER,
+  dueDependentErasures: FILTER,
   entityHistory: FILTER,
   eventCause: FILTER,
   eventEffects: FILTER,

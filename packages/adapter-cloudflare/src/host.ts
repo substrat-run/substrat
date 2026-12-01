@@ -11337,7 +11337,11 @@ export class CloudflareScopeHost implements ScopeHost {
         await this.cp.recordDependentErasures(tenantId, subjectId, outcomes,
           this.adminEntry(actor, 'eraseAtDependents', { tenantId }, null, { subjectId, dependents: outcomes }));
       },
-      dueDependentErasures: async (_actor, now, limit) => this.cp.dueDependentErasures(now, limit),
+      dueDependentErasures: async (actor, now, limit) => {
+        const owed = await this.cp.dueDependentErasures(now, limit);
+        await this.recordAccess(actor, 'dueDependentErasures', { tenantId: null }, { now, limit }, owed.length);
+        return owed;
+      },
       holdDependentErasures: async (_actor, tenantId, subjectId, dependents) => {
         if (dependents.length > 0) await this.cp.holdDependentErasures(tenantId, subjectId, dependents);
       },

@@ -48,8 +48,12 @@ const source = `
         await people.saveLogin('scope-a', 'ada', copy('01JZ00000000000000000ADA00'));
         await people.saveLogin('scope-b', 'bjorn', copy(bjorn));
         await people.saveSeated('scope-a', bjorn, ['writer']);
+        const before = await people.isErased('scope-a', bjorn);
+        await people.markErased('scope-a', bjorn);
+        await people.markErased('scope-a', bjorn);
         const removed = await people.forget('scope-a', bjorn);
         return Response.json({
+          erased: [before, await people.isErased('scope-a', bjorn), await people.isErased('scope-b', bjorn)],
           removed,
           again: await people.forget('scope-a', bjorn),
           gone: [await people.login('scope-a', 'bjorn'), await people.login('scope-a', 'bjorn-work'), await people.seated('scope-a', bjorn)],
@@ -133,6 +137,7 @@ it("forgets a person the master erased in one scope, over the stub, and nothing 
   const response = await runtime.dispatchFetch('https://acme.example/forget');
   expect(response.status, await response.clone().text()).toBe(200);
   expect(await response.json()).toEqual({
+    erased: [false, true, false],
     removed: { logins: 2, seats: 1 },
     again: { logins: 0, seats: 0 },
     gone: [null, null, []],

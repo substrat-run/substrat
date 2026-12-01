@@ -273,3 +273,45 @@ describe('erasePerson', () => {
     expect(w.rows().seats).toHaveLength(1);
   });
 });
+
+// K-63 (#3624): an erased person stays erased, whatever order an admission and the erasure run in.
+describe('an erased person is not written back', () => {
+  const eraseDeps = (unbound: string[] = []) => ({ store: w.deps.store, seat: w.deps.seat, unbind: async (p: string) => void unbound.push(p) });
+
+  it('an admission that raced the erasure takes back what it wrote, roles included', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const unbound: string[] = [];
+    const deps = {
+      ...w.deps,
+      bind: async () => gate, // the admission pauses after reading the seat, before writing anything
+      unbind: async (p: string) => void unbound.push(p),
+    };
+    const admission = admitPerson(deps, SCOPE, login('bjorn'));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(await erasePerson(eraseDeps(unbound), SCOPE, BJORN as never)).toEqual({ logins: 0, seats: 0 });
+    release();
+
+    expect(await admission).toEqual({ admitted: false, reason: 'unknown' });
+    expect(w.rows()).toEqual({ logins: [], seats: [] });
+    expect(w.state.seats).toEqual([{ add: ['writer'], remove: [] }, { add: [], remove: ['writer'] }]);
+    expect(unbound).toEqual([BJORN, BJORN]);
+  });
+
+  it('a person erased here is refused at their next sign-in, and nothing is written for them', async () => {
+    await erasePerson(eraseDeps(), SCOPE, BJORN as never);
+    expect(await admitPerson(w.deps, SCOPE, login('bjorn'))).toEqual({ admitted: false, reason: 'unknown' });
+    expect(w.rows()).toEqual({ logins: [], seats: [] });
+    expect(w.state.bound).toEqual([]);
+  });
+
+  it('a login the master stops answering for keeps its principal, so the erasure still removes it', async () => {
+    await admitPerson(w.deps, SCOPE, login('bjorn'));
+    w.state.answer = { person: null };
+    w.later(PEOPLE_TTL_SECONDS);
+    expect(await admitPerson(w.deps, SCOPE, login('bjorn'))).toEqual({ admitted: false, reason: 'unknown' });
+
+    expect(await erasePerson(eraseDeps(), SCOPE, BJORN as never)).toEqual({ logins: 1, seats: 1 });
+    expect(w.rows()).toEqual({ logins: [], seats: [] });
+  });
+});

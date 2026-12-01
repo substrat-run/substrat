@@ -3608,7 +3608,12 @@ export default {
           admin: host.admin,
           actor: SWEEP_ACTOR,
           now: new Date().toISOString(),
-          erase: erasePersonAtScope({ admin: host.admin, actor: SWEEP_ACTOR, deploymentOf: resolveVerticalForScopeFor(env) }),
+          // The API's own ladder: static `VERTICAL_*` bindings, then the dispatch rungs, in its order.
+          erase: erasePersonAtScope({
+            admin: host.admin,
+            actor: SWEEP_ACTOR,
+            deploymentOf: async (scope) => (await scopeDeployment(scopeDeploymentLadderFor(env), SWEEP_ACTOR, scope))?.client,
+          }),
         });
         if (owed.erased + owed.outstanding > 0) console.log(JSON.stringify({ dependentErasures: owed }));
       } catch (err) {

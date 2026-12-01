@@ -1014,7 +1014,7 @@ export type AccessLogEntry = z.infer<typeof accessLogEntry>;
 export const ACCESS_LOG_METHODS = [
   'accessLog', 'auditLog', 'auditedOperations', 'bindingImpact', 'brokerDeadLetters',
   'deadLetters', 'directoryLakeBackfill', 'directoryLakeCapture', 'directoryOutbox',
-  'entityHistory', 'eventCause', 'eventEffects', 'exportDirectory', 'exportScope', 'facetEvents',
+  'dueDependentErasures', 'entityHistory', 'eventCause', 'eventEffects', 'exportDirectory', 'exportScope', 'facetEvents',
   'getConnectLink', 'getIdentityPool', 'getOrg', 'getScopeRecord', 'getStoreDriverRelease',
   'getTenant', 'getVersion', 'homeScopeOf', 'importState', 'invocationEvents', 'lakeDirectory', 'lakeEvents',
   'lifecycleFlow', 'listBlobStores', 'listCapabilities', 'listChannelHistory', 'listChannels',

@@ -1913,7 +1913,9 @@ export class VerticalClient {
    * before the route existed answers 404, which is not reached either.
    */
   async erasePerson(input: PersonErasureRequest): Promise<PersonErasure> {
-    return personErasure.parse(await this.postInternal<unknown>('/internal/people/erase', input, 'people-erase'));
+    // Bounded: a door that never answers is not reached (504), and stays owed, rather than stalling
+    // every dependent after it and the scheduled pass.
+    return personErasure.parse(await this.postInternal<unknown>('/internal/people/erase', input, 'people-erase', AUDITED_CALL_DEADLINE_MS));
   }
 
   /** Scope-side erasure in this exact script; no key is destroyed by this verb. */

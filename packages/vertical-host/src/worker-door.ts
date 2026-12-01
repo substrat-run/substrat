@@ -567,6 +567,8 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
       store: identityPeopleStore(directory),
       roles: master.roles,
       bind: (sub, principal) => directory.bindPersona(node.scopeId, sub, principal),
+      // K-63: what takes back an admission that raced an erasure of the same person.
+      unbind: async (principal) => void (await directory.unbindPrincipal(node.scopeId, principal)),
       // The master decided; seated as a PERSON's role, so a role holding a key reserved to a
       // system principal is refused here whatever the master's mapping says (#2447).
       seat: async (principal, { add, remove }) => {
@@ -1109,8 +1111,8 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
         ? {
             erasePerson: (env: E, node: DoorNode, principal: PrincipalId) => {
               const directory = deps.directory(env, node);
-              const { store, seat } = peopleDeps(env, node, directory, people);
-              return erasePerson({ store, seat, unbind: async (p) => void (await directory.unbindPrincipal(node.scopeId, p)) }, node.scopeId, principal);
+              const { store, seat, unbind } = peopleDeps(env, node, directory, people);
+              return erasePerson({ store, seat, unbind: unbind! }, node.scopeId, principal);
             },
           }
         : {}),

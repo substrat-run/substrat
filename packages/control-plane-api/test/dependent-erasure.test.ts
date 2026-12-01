@@ -7,6 +7,7 @@ import { retryOwedDependentErasures, ulid, webCryptoSecretBox } from '@substrat-
 import { dataSubjectId, platformActorId, scopeId, tenantId, type ScopeId, type SubjectShredReceipt } from '@substrat-run/contracts';
 import {
   createControlPlaneApi,
+  dependentsOf,
   DEV_ACTOR_HEADER,
   erasePersonAtScope,
   UNSAFE_devPlatformActorAuth,
@@ -159,5 +160,33 @@ describe('an erasure owed to a dependent survives a failure after the master era
       await host.close();
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('finding dependents never drops a scope it cannot place (K-63)', () => {
+  const staff = platformActorId.parse(ulid());
+  const t = tenantId.parse(ulid());
+  const master = { id: scopeId.parse(ulid()), tenantId: t, vertical: 'todo' };
+  const scope = (over: Record<string, unknown>) => ({ id: scopeId.parse(ulid()), tenantId: t, vertical: 'notes', status: 'active', ...over });
+  /** The serving pointer names `notes-new`; `declaring` are the versions whose manifest takes its people from Todo. */
+  const admin = (scopes: unknown[], declaring: readonly string[]) => ({
+    listScopes: async () => scopes,
+    verticalServing: async () => ({ ref: 'notes-new', versionId: 'v-new', doClasses: [], migrationTag: null }),
+    listVersions: async () => [{ id: 'v-old' }, { id: 'v-new' }],
+    versionManifest: async (_a: unknown, _s: string, id: string) =>
+      JSON.stringify(declaring.includes(id) ? { people: { master: 'todo' } } : {}),
+  }) as never;
+
+  it('a scope served by a script that names no version is a dependent when any version of its app declared Todo', async () => {
+    const stale = scope({ servingRef: 'notes-old', verticalVersionId: null });
+    expect(await dependentsOf(admin([stale], ['v-old']), staff, master)).toEqual([{ vertical: 'notes', scopeId: stale.id }]);
+  });
+
+  it('and is not one when no version of its app ever did', async () => {
+    expect(await dependentsOf(admin([scope({ servingRef: 'notes-old', verticalVersionId: null })], []), staff, master)).toEqual([]);
+  });
+
+  it('skips a scope never bound to a version: no door has run there', async () => {
+    expect(await dependentsOf(admin([scope({ servingRef: null, verticalVersionId: null })], ['v-old', 'v-new']), staff, master)).toEqual([]);
   });
 });

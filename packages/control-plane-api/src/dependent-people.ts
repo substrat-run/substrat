@@ -12,28 +12,58 @@ import type { DependentScope, HostAdmin } from '@substrat-run/kernel';
 import { runningVersionOf } from './platform-scope-stores.js';
 import type { VerticalClient } from './vertical-client.js';
 
+/** A page of versions read while judging a scope whose serving script names no version. */
+const VERSION_PAGE = 100;
+
 /**
- * The dependent scopes of `master`'s tenant. Throws when a scope's running version cannot be read,
- * since it may be a dependent: the caller reads this BEFORE erasing anything, so a refusal leaves
- * the erasure to be retried whole rather than reported without a dependent it missed.
+ * The dependent scopes of `master`'s tenant: each one whose running version declares
+ * `people.master` as `master`'s app. Read BEFORE anything is erased, so a directory read that fails
+ * refuses the erasure whole rather than leaving a dependent off it.
+ *
+ * A scope served by a script that resolves to no version may still run a door holding the person,
+ * so it is never skipped on that ground. It is judged by every version its app has pushed: if any
+ * declares `master`'s app as its master, the scope is a dependent (held as owed, and asked until it
+ * answers); if none does, no version of it could have kept that person. A scope never bound to a
+ * version has run no door, and holds no one's rows.
  */
 export async function dependentsOf(
-  admin: Pick<HostAdmin, 'listScopes' | 'verticalServing' | 'versionManifest'>,
+  admin: Pick<HostAdmin, 'listScopes' | 'verticalServing' | 'versionManifest' | 'listVersions'>,
   actor: PlatformActorId,
   master: Pick<Scope, 'id' | 'tenantId' | 'vertical'>,
 ): Promise<DependentScope[]> {
   if (!master.vertical) return [];
+  const masterApp = master.vertical;
   const manifests = new Map<string, Promise<string | null>>();
+  const manifestOf = (vertical: string, versionId: string) => {
+    const key = `${vertical}@${versionId}`;
+    if (!manifests.has(key)) manifests.set(key, admin.versionManifest(actor, vertical, versionId));
+    return manifests.get(key)!;
+  };
+  const declares = async (vertical: string, versionId: string) => peopleOfManifestJson(await manifestOf(vertical, versionId))?.master === masterApp;
+  const anyVersion = new Map<string, Promise<boolean>>();
+  const anyVersionDeclares = (vertical: string) => {
+    if (!anyVersion.has(vertical)) {
+      anyVersion.set(vertical, (async () => {
+        let cursor: string | undefined;
+        for (;;) {
+          const page = await admin.listVersions(actor, vertical, { limit: VERSION_PAGE, ...(cursor ? { cursor } : {}) });
+          for (const version of page) if (await declares(vertical, version.id)) return true;
+          if (page.length < VERSION_PAGE) return false;
+          cursor = page.at(-1)!.id;
+        }
+      })());
+    }
+    return anyVersion.get(vertical)!;
+  };
+
   const dependents: DependentScope[] = [];
   for (const scope of await admin.listScopes(actor, { tenantId: master.tenantId })) {
-    if (scope.id === master.id || !scope.vertical || scope.vertical === master.vertical || scope.status === 'reaped') continue;
+    if (scope.id === master.id || !scope.vertical || scope.vertical === masterApp || scope.status === 'reaped') continue;
     const { versionId } = await runningVersionOf(admin, actor, scope);
-    if (!versionId) continue;
-    const key: string = `${scope.vertical}@${versionId}`;
-    if (!manifests.has(key)) manifests.set(key, admin.versionManifest(actor, scope.vertical, versionId));
-    if (peopleOfManifestJson(await manifests.get(key)!)?.master === master.vertical) {
-      dependents.push({ vertical: scope.vertical, scopeId: scope.id });
-    }
+    const dependent = versionId
+      ? await declares(scope.vertical, versionId)
+      : Boolean(scope.servingRef) && (await anyVersionDeclares(scope.vertical));
+    if (dependent) dependents.push({ vertical: scope.vertical, scopeId: scope.id });
   }
   return dependents;
 }

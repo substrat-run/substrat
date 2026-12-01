@@ -13816,10 +13816,11 @@ export class SqliteScopeHost implements ScopeHost {
           this.recordAdmin(actor, 'eraseAtDependents', { tenantId }, null, { subjectId, dependents: outcomes }, now);
         })();
       },
-      dueDependentErasures: async (_actor, now, limit) => {
+      dueDependentErasures: async (actor, now, limit) => {
         const rows = this.directory.prepare(DEPENDENT_ERASURE_DUE_SQL).all(now, limit) as {
           tenant_id: string; subject_id: string; scope_id: string; vertical: string; attempts: number;
         }[];
+        this.recordAccess(actor, 'dueDependentErasures', { tenantId: null }, { now, limit }, rows.length);
         return rows.map((r) => ({
           tenantId: r.tenant_id as TenantId, subjectId: r.subject_id, scopeId: r.scope_id as ScopeId, vertical: r.vertical, attempts: r.attempts,
         }));

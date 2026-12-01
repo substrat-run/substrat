@@ -153,6 +153,7 @@ afterEach(() => {
 function directoryOf(refresh: { sub: string; refreshToken: string } | null = { sub: 'ada-sub', refreshToken: 'rt-1' }) {
   const logins = new Map<string, unknown>();
   const seated = new Map<string, string[]>();
+  const erased = new Set<string>();
   return {
     resolvePrincipal: vi.fn(async () => ada),
     openInviteFor: async () => null,
@@ -169,6 +170,8 @@ function directoryOf(refresh: { sub: string; refreshToken: string } | null = { s
       return { logins: subs.length, seats };
     }),
     unbindPrincipal: vi.fn(async () => ['ada-sub']),
+    markPersonErased: vi.fn(async (_s: string, p: string) => void erased.add(p)),
+    personErased: async (_s: string, p: string) => erased.has(p),
     sessionRefresh: vi.fn(async () => refresh),
     putSessionRefresh: vi.fn(async () => {}),
     deleteSessionRefresh: vi.fn(async () => {}),
@@ -288,6 +291,9 @@ describe('the master erased a person: the platform asks the dependent to remove 
     expect(host.revokeScopeRole).toHaveBeenCalledWith(node.scopeId, ada, 'editor');
     expect(directory.unbindPrincipal).toHaveBeenCalledWith(node.scopeId, ada);
     expect(directory.forgetPerson).toHaveBeenCalledWith(node.scopeId, ada);
+    expect(directory.markPersonErased).toHaveBeenCalledWith(node.scopeId, ada);
+    // Erased here: the next sign-in is refused, whatever the master says.
+    expect((await signIn(door)).status).toBe(403);
     expect(await door.platform.erasePerson!({}, node, ada)).toEqual({ logins: 0, seats: 0 });
   });
 

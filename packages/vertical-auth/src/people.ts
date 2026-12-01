@@ -91,6 +91,10 @@ export interface PeopleStore {
    * answer how many of each went. Safe to repeat: a second call removes nothing.
    */
   forget(scopeId: string, principal: string): Promise<PersonErasure>;
+  /** Record that the master erased this person here (K-63). Kept: it is what refuses a late write. */
+  markErased(scopeId: string, principal: string): Promise<void>;
+  /** Whether the master erased this person here. */
+  isErased(scopeId: string, principal: string): Promise<boolean>;
 }
 
 export interface PeopleDeps {
@@ -103,6 +107,11 @@ export interface PeopleDeps {
   bind(sub: string, principal: PrincipalId): Promise<void>;
   /** Assign and unassign this vertical's roles for the principal in this scope. Safe to repeat. */
   seat(principal: PrincipalId, change: { add: string[]; remove: string[] }): Promise<void>;
+  /**
+   * Remove every binding of a login to the principal in this scope. Used to take back an admission
+   * that raced an erasure (K-63); without it, such an admission throws rather than leave the person.
+   */
+  unbind?(principal: PrincipalId): Promise<void>;
   /** The door's clock, injected so a test moves time instead of waiting for it. */
   now(): Date;
   /**
@@ -127,6 +136,11 @@ const answerOf = (copy: LoginCopy): PersonAnswer => {
  * On a fresh answer the person's roles are brought to what the master now says, the login is
  * bound, and both are recorded, in that order: a failure part-way leaves the old record, so the
  * next request asks again and repeats steps that are safe to repeat.
+ *
+ * A person the master erased here (K-63) is refused and nothing is written for them. That is
+ * checked before the writes and again after them: an erasure that lands while this admission is
+ * writing is followed by the admission taking back what it wrote, roles included, so no erased
+ * person's login, binding or seat outlives either order.
  */
 export async function admitPerson(deps: PeopleDeps, scopeId: string, login: PersonResolveInput): Promise<PersonAnswer> {
   const now = deps.now().getTime();
@@ -148,6 +162,8 @@ export async function admitPerson(deps: PeopleDeps, scopeId: string, login: Pers
     return { admitted: false, reason: errorCodeOf(error) === 'conflict' ? 'master-conflict' : 'unavailable' };
   }
 
+  if (principal !== null && (await deps.store.isErased(scopeId, principal))) return { admitted: false, reason: 'unknown' };
+
   const status = answer.person?.status ?? 'unknown';
   if (principal !== null && answer.person) {
     // Only someone let in holds anything: a blocked or invited person is brought to no roles.
@@ -163,11 +179,19 @@ export async function admitPerson(deps: PeopleDeps, scopeId: string, login: Pers
   }
 
   const copy: LoginCopy = {
-    principal,
+    // A login the master now has nobody for keeps the principal it was last answered as, refused all
+    // the same (`answerOf` admits only `active`), so an erasure of that person still finds its `sub`.
+    principal: principal ?? (held?.principal ?? null),
     status,
     expiresAt: new Date(now + keptPeopleSeconds(deps.ttlSeconds) * 1000).toISOString(),
   };
   await deps.store.saveLogin(scopeId, login.sub, copy);
+  // An erasure that landed while this admission wrote: take back everything it wrote.
+  if (principal !== null && (await deps.store.isErased(scopeId, principal))) {
+    if (!deps.unbind) throw new Error('people: a person erased during their admission cannot be unbound by this door');
+    await removePerson({ store: deps.store, seat: deps.seat, unbind: deps.unbind }, scopeId, principal);
+    return { admitted: false, reason: 'unknown' };
+  }
   return answerOf(copy);
 }
 
@@ -180,12 +204,19 @@ export interface ErasePersonDeps {
 }
 
 /**
- * The master erased this person (K-63): take back the roles seated for them, unbind their logins,
- * and remove their login and seat rows, in that order. A failure part-way leaves the rows, so the
- * platform's retry finds the person and repeats steps that are safe to repeat. Answers what was
- * removed, for the erasure's receipt.
+ * The master erased this person (K-63): mark them erased here, then take back the roles seated for
+ * them, unbind their logins, and remove their login and seat rows, in that order. The mark comes
+ * first, so an admission writing at the same time either sees it before it writes or takes its
+ * writes back after (`admitPerson`). A failure part-way leaves the rows, so the platform's retry
+ * finds the person and repeats steps that are safe to repeat. Answers what was removed, for the
+ * erasure's receipt.
  */
 export async function erasePerson(deps: ErasePersonDeps, scopeId: string, principal: PrincipalId): Promise<PersonErasure> {
+  await deps.store.markErased(scopeId, principal);
+  return removePerson(deps, scopeId, principal);
+}
+
+async function removePerson(deps: ErasePersonDeps, scopeId: string, principal: PrincipalId): Promise<PersonErasure> {
   const seated = await deps.store.seated(scopeId, principal);
   if (seated.length > 0) await deps.seat(principal, { add: [], remove: seated });
   await deps.unbind(principal);
@@ -248,12 +279,14 @@ export async function admitDelegated(
   return { admitted: true, principal: answer.principal, scope: subject.delegation.scope, actor: subject.delegation.actor };
 }
 
-/** The two tables behind {@link sqlPeopleStore}. */
+/** The tables behind {@link sqlPeopleStore}. */
 export const PEOPLE_DDL: readonly string[] = [
   `CREATE TABLE IF NOT EXISTS person_login (scope_id TEXT NOT NULL, sub TEXT NOT NULL, principal TEXT,
     status TEXT NOT NULL, expires_at TEXT NOT NULL, PRIMARY KEY (scope_id, sub))`,
   `CREATE TABLE IF NOT EXISTS person_seat (scope_id TEXT NOT NULL, principal TEXT NOT NULL, roles TEXT NOT NULL,
     PRIMARY KEY (scope_id, principal))`,
+  // K-63: who the master erased here. Pseudonymous ids only, and kept, as a subject key's tombstone is.
+  `CREATE TABLE IF NOT EXISTS person_erased (scope_id TEXT NOT NULL, principal TEXT NOT NULL, PRIMARY KEY (scope_id, principal))`,
 ];
 
 /** A {@link PeopleStore} over the directory's own SQL seam. The caller runs {@link PEOPLE_DDL} first. */
@@ -300,12 +333,21 @@ export function sqlPeopleStore(sql: RegistrySql): PeopleStore {
       sql.exec('DELETE FROM person_seat WHERE scope_id = ? AND principal = ?', scopeId, principal);
       return removed;
     },
+    async markErased(scopeId, principal) {
+      sql.exec('INSERT INTO person_erased (scope_id, principal) VALUES (?, ?) ON CONFLICT DO NOTHING', scopeId, principal);
+    },
+    async isErased(scopeId, principal) {
+      return [...sql.exec('SELECT 1 AS erased FROM person_erased WHERE scope_id = ? AND principal = ?', scopeId, principal)].length > 0;
+    },
   };
 }
 
 /** A {@link PeopleStore} over the tenant's identity DO, for a hosted plugin. */
 export function identityPeopleStore(
-  directory: Pick<IdentityStub, 'personLogin' | 'savePersonLogin' | 'personSeated' | 'savePersonSeated' | 'forgetPerson'>,
+  directory: Pick<
+    IdentityStub,
+    'personLogin' | 'savePersonLogin' | 'personSeated' | 'savePersonSeated' | 'forgetPerson' | 'markPersonErased' | 'personErased'
+  >,
 ): PeopleStore {
   return {
     login: (scopeId, sub) => directory.personLogin(scopeId, sub),
@@ -313,5 +355,7 @@ export function identityPeopleStore(
     seated: (scopeId, principal) => directory.personSeated(scopeId, principal),
     saveSeated: (scopeId, principal, roles) => directory.savePersonSeated(scopeId, principal, roles),
     forget: (scopeId, principal) => directory.forgetPerson(scopeId, principal),
+    markErased: (scopeId, principal) => directory.markPersonErased(scopeId, principal),
+    isErased: (scopeId, principal) => directory.personErased(scopeId, principal),
   };
 }

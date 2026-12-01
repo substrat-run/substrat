@@ -135,6 +135,10 @@ export function devPeople(opts: DevPeopleOptions): DevPeople {
       for (const roleKey of remove) await opts.host.admin.unassignRole(opts.actor, { principalId, roleKey, node });
       for (const roleKey of add) await opts.host.admin.assignRole(opts.actor, { principalId, roleKey, node });
     },
+    // K-63: what takes back an admission that raced an erasure of the same person.
+    ...(opts.host.admin.unlinkIdentity
+      ? { unbind: (p: PrincipalId) => opts.host.admin.unlinkIdentity!(opts.actor, tenantId, p) }
+      : {}),
     now: opts.now ?? (() => new Date()),
     ...(opts.ttlSeconds === undefined ? {} : { ttlSeconds: opts.ttlSeconds }),
     onUnavailable: (error) =>
