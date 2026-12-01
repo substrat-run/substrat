@@ -1,5 +1,21 @@
 # @substrat-run/contract-tests
 
+## 0.223.0
+
+### Minor Changes
+
+- 1c6cc6c: A sibling beside the home scope of an app that declares scope types is refused (K-64, #2993). `ProvisionScopeInput.sibling` marks a scope another scope of the app asked for beside itself (`provision-sibling`, `POST /tenants/:tenantId/scopes`). For an app with declared types, by the host's own declaration or, on a module-less coordinator, its deployed version's, such a sibling is a second home scope, and both hosts refuse it in the directory write's own unit as they refuse a second install: `conflict` with reason `sibling_of_home` (`SIBLING_OF_HOME_REASON`). A new scope there is a child of the home scope (`provision-child`). The drain settles the refusal `failed` at once, and the scopes route answers it as a 409. An app that declares no types provisions its siblings as before.
+
+### Patch Changes
+
+- Updated dependencies [5d5f3ed]
+- Updated dependencies [289cd2f]
+- Updated dependencies [1aa89fd]
+- Updated dependencies [0092dbe]
+- Updated dependencies [1c6cc6c]
+  - @substrat-run/contracts@0.220.0
+  - @substrat-run/kernel@0.223.0
+
 ## 0.222.0
 
 ### Minor Changes

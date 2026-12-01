@@ -1,5 +1,27 @@
 # @substrat-run/dashboard
 
+## 0.49.41
+
+### Patch Changes
+
+- 5d5f3ed: A module states the payload of an event it emits from code in `ModuleRegistration.emittedPayloads` (a Zod schema per type and version), and its generated `asyncapi.json` carries it, converted by the new `eventPayloadJsonSchemaOf` — the conversion an operation's `emits` goes through. The kernel exports `memberRemoveRequestedPayload`, which the dashboard states for `member.remove-requested`.
+- Updated dependencies [b7d9e1c]
+- Updated dependencies [5d5f3ed]
+- Updated dependencies [289cd2f]
+- Updated dependencies [1aa89fd]
+- Updated dependencies [1c8d85c]
+- Updated dependencies [1cd4897]
+- Updated dependencies [0092dbe]
+- Updated dependencies [1c6cc6c]
+- Updated dependencies [8735d23]
+- Updated dependencies [caee39f]
+- Updated dependencies [b04fb53]
+  - @substrat-run/control-plane-api@0.223.0
+  - @substrat-run/contracts@0.220.0
+  - @substrat-run/kernel@0.223.0
+  - @substrat-run/adapter-cloudflare@0.223.0
+  - @substrat-run/vertical-host@0.223.0
+
 ## 0.49.40
 
 ### Patch Changes

@@ -1,5 +1,38 @@
 # @substrat-run/control-plane
 
+## 0.19.25
+
+### Patch Changes
+
+- b7d9e1c: The delivery broker's dataset setting is judged before either half takes it (#3628): `brokerDatasetReadiness` refuses a name that is not a dataset identifier or that another writer's dataset already uses, the control plane then neither binds nor reads it, and a trace's broker source says why. `pnpm lint:broker-dataset` holds `BROKER_ANALYTICS_DATASET` in `wrangler.jsonc` to the same rule in CI.
+- 289cd2f: A connector call's failed answer (`connectorCallResponse`, `ok: false`) may carry the failure's HTTP `status`, its `origin` (who refused, #841) and, for the platform's own refusal, its taxonomy `code` — all optional, so an answer without them reads as before. `ConnectorCallFailed` in `@substrat-run/control-plane-api` rebuilds such an answer as the error the drain reads, and `attributeFailure` takes the origin it carries at its word. Bolagsverket answers its failures this way instead of having its throw handed back in process, and its dispatch settles as it did (#3377).
+- 1aa89fd: A first-party connector call's `dispatch` (`connectorScriptCallRequest`) may carry the deployment's configuration (`config`), as its probes do — optional, so a dispatch without it reads as before. The control plane sends Bolagsverket's environment on its dispatch, so a lookup is answered from the call alone rather than from configuration handed beside it (#3377).
+- 1c8d85c: A release into an earlier major of a listed app now runs the promote's store backfill against that major (K-65, #3539). It reads the declaration of the version that major's script runs, mints a newly declared tenant store or bucket for the tenants installed on that script, attaches the bindings there, and reports it in the promote answer's `storeBackfill`. An install on another major is not minted a store its version does not declare. A scope's `/health` and its re-provision now judge an install by the major its script serves, so `substrat scope provision` mints a store that major declares, attaches it to that major's script and hands its handle to the reconcile. A promote on the newest major is unchanged.
+- 1cd4897: A named environment given connections of its own (D-83, #3530 step 6) now has WooCommerce's write-back sent through its own store connection: `connectorDispatchHandler` takes an `ownConnector`, the dispatch held to the drained scope's own connection, and `keyedDispatch` takes `{ own: true }`, which refuses a request naming the tenant's connection. A first-party provider without one stays inert in every environment, and a dispatch handler handed such an event regardless refuses it (`ENVIRONMENT_FIRST_PARTY_DISPATCH_REFUSAL`) rather than using the tenant's connection. An install's dispatch does not change.
+- 0092dbe: A named environment given connections of its own (D-83, #3530 step 6) now sends Scrive's signing requests through a Scrive account of its own, and never the tenant's, which is production's. `ConnectorContext.connection(provider, { own: true })` opens the delivering scope's own connection alone, and `deliveryConnectionOf` and the control plane's Scrive dispatch take the same option. `HostAdmin.connectionSealingKeys` takes the scope the keys are for, and such an environment's scope seals to its own connection of a provider in place of the tenant's (`sealingKeysForReach`), on the pure host's `sealToConnection` and on every projection a hosted scope is handed. The upsert relay stores a Scrive account as the environment's scope's own (`scopeOwned.environmentOwnable`) and still refuses one for an install's scope. `environmentOwnableConnectionDoor` opens Scrive's sweep and callback through the scope the ledger names while it may make effects, and Scrive's door passes that scope (`open({ scopeId })`). An install's sealing, dispatch, sweep and callback do not change.
+- 1c6cc6c: A sibling beside the home scope of an app that declares scope types is refused (K-64, #2993). `ProvisionScopeInput.sibling` marks a scope another scope of the app asked for beside itself (`provision-sibling`, `POST /tenants/:tenantId/scopes`). For an app with declared types, by the host's own declaration or, on a module-less coordinator, its deployed version's, such a sibling is a second home scope, and both hosts refuse it in the directory write's own unit as they refuse a second install: `conflict` with reason `sibling_of_home` (`SIBLING_OF_HOME_REASON`). A new scope there is a child of the home scope (`provision-child`). The drain settles the refusal `failed` at once, and the scopes route answers it as a 409. An app that declares no types provisions its siblings as before.
+- 8735d23: Let a tenant's alarm retry a failed lifecycle delivery, behind `LIFECYCLE_OWNER=tenant` (off by default). A delivery that fails makes its retry due on the tenant's object, which delivers it again on the directory's back-off, and the scheduled pass's lifecycle heal only hands over the scopes it finds owed a retry. A host takes the owner as `lifecycleRetryOwner` and runs a retry with `retryLifecycle`.
+- 46c93a4: Binding a Microsoft 365 channel folder goes over the one connector call contract: the folder lookup is a `bind` call the control plane makes in its own process (`runMicrosoft365Call`, served by the new `resolveMicrosoft365Folder`), answering the folder's drive and item id as the binding's options, with each use recorded as it settles. `bindMicrosoft365Scope`'s door now resolves the folder (`folder(path)`) instead of opening the connection. Bindings keep their key and shape, a re-bind keeps its cursor and clears refusals as before, and the refusals and their order are unchanged.
+- caee39f: Let a tenant's alarm heal a platform hostname left off `active`, behind `HOSTNAME_HEAL_OWNER=tenant` (off by default, and apart from `HOSTNAME_OWNER`). A status write that leaves one off `active` makes the heal due on the tenant's object, and the scheduled pass's hostname reconcile only hands over the platform hostnames it finds owed one.
+- Updated dependencies [b7d9e1c]
+- Updated dependencies [5d5f3ed]
+- Updated dependencies [289cd2f]
+- Updated dependencies [1aa89fd]
+- Updated dependencies [1c8d85c]
+- Updated dependencies [1cd4897]
+- Updated dependencies [0092dbe]
+- Updated dependencies [1c6cc6c]
+- Updated dependencies [8735d23]
+- Updated dependencies [46c93a4]
+- Updated dependencies [caee39f]
+- Updated dependencies [b04fb53]
+  - @substrat-run/control-plane-api@0.223.0
+  - @substrat-run/contracts@0.220.0
+  - @substrat-run/kernel@0.223.0
+  - @substrat-run/adapter-cloudflare@0.223.0
+  - @substrat-run/connector-microsoft365@0.2.0
+  - @substrat-run/vertical-host@0.223.0
+
 ## 0.19.24
 
 ### Patch Changes
