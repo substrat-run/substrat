@@ -102,10 +102,13 @@ One canary first, in the test environment:
    `--only control-plane` and deploy the control plane.
    The registry slug of a vertical a team owns carries the team: `canary:<team>/<slug>`, as the
    CLI prints it on push (`pushing <team>/<slug>@<version>`) and the readiness report names it
-   (`vertical`). The bare slug of `--slug` and of the vertical's `package.json` matches nothing
-   then, and the upload is silent about it: it gives no lists, writes no `wire-upload` line, and
-   the readiness report says `not-in-rollout`. Read the report after the first upload to confirm
-   the canary was given its lists.
+   (`vertical`). The bare slug of `--slug` and of the vertical's `package.json` is not that slug.
+   A bare value is compared exactly, so it may name a different vertical registered under the bare
+   name (an older registration, say), and that one is given the lists instead. Otherwise it
+   matches nothing, and the upload is silent about it: it gives no lists, writes no `wire-upload`
+   line, and the readiness report says `not-in-rollout`. Either way the vertical you meant stays
+   outside the canary. Take the value from the report's `vertical` for the scripts you mean, and
+   read the report after the first upload to confirm the canary was given its lists.
 2. Upload that vertical: push a version and promote it, so its version's script and its serving
    script are both uploaded with the lists.
 3. Check from the environment's Workers Logs: the entry's `substrat: 'wire'` lines for that
