@@ -220,6 +220,45 @@ describe('K-69 tenant due work', () => {
     }
   });
 
+  it("heals a platform hostname on its tenant's alarm, not the pass, apart from issuance (#3540)", async () => {
+    const { h, t, s } = await provision(false);
+    const name = `app-${t.toLowerCase()}.substrat.run`;
+    await h.admin.bindHostname(actor, { hostname: name, tenantId: t, scopeId: s, surface: 'app', region: null, canonical: true });
+    // The #423 relic: a mint given custom issuance while PLATFORM_BASE_DOMAINS was unset.
+    await h.admin.setHostnameIssuance(actor, name, {
+      status: 'verifying',
+      customHostnameId: 'ch_relic',
+      validationRecords: [{ type: 'hostname', name, value: 'cname.substrat.run', status: 'pending' }],
+    });
+    const released: string[] = [];
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (!url.startsWith('https://api.cloudflare.com/client/v4/zones/test-zone/custom_hostnames')) return realFetch(input, init);
+      if (url.endsWith('/ch_relic')) released.push(init?.method ?? 'GET');
+      return Response.json({ success: true, result: { id: 'ch_relic' }, errors: [] });
+    }) as typeof fetch;
+    const bindings = { HOSTNAME_HEAL_OWNER: 'tenant', CF_API_TOKEN: 'test-token', CF_SAAS_ZONE_ID: 'test-zone', PLATFORM_BASE_DOMAINS: 'substrat.run' };
+    const row = async () => (await h.admin.listHostnames(actor, { tenantId: t })).find((r) => r.hostname === name);
+    try {
+      const { handoffs, TENANT_DUE_WORK } = captureHandoffs();
+      await pass({ ...bindings, TENANT_DUE_WORK });
+      expect(released).toEqual([]);
+      expect(await row()).toMatchObject({ status: 'verifying', customHostnameId: 'ch_relic' });
+      const handed = handoffs.get(t) ?? [];
+      expect(handed).toEqual([expect.objectContaining({ kind: 'hostname-heal', unit: name })]);
+
+      await fire(t, handed.map((i) => ({ ...i, dueAt: Date.now() - 1 })), bindings);
+      expect(released).toEqual(['DELETE']);
+      expect(await row()).toMatchObject({ status: 'active', customHostnameId: null, validationRecords: [] });
+      await runInDurableObject(ownerOf(t), async (_instance, state) => {
+        expect(await state.storage.getAlarm()).toBeNull();
+      });
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+
   it('runs both phases from the pass with their switches unset', async () => {
     const preview = await provision(true);
     const copy = await provision(false);

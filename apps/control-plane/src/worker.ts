@@ -193,6 +193,7 @@ import {
   reconcileThenReassert,
   reconcilePendingHostnames,
   runHostnameIssuance,
+  runPlatformHostnameHeal,
   HOSTNAME_ISSUANCE_FIRST_LOOK_MS,
   HOSTNAME_ISSUANCE_POLL_MS,
   reconcileScopeSocialRelay,
@@ -943,6 +944,12 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * retried) from the scheduled pass to its tenant's alarm. Needs a CF-for-SaaS zone, as the pass does.
    */
   HOSTNAME_OWNER?: string;
+  /**
+   * K-69 (#3540): 'tenant' moves the platform-hostname heal (#423) from the scheduled pass's
+   * hostname reconcile to the tenant's alarm, apart from `HOSTNAME_OWNER`. Needs the same
+   * CF-for-SaaS zone the reconcile runs under, so the heal still releases a relic's Cloudflare object.
+   */
+  HOSTNAME_HEAL_OWNER?: string;
   /**
    * #1877: where closed blocks of log counts are kept — one object per deployed script.
    * Absent, every aggregate read counts its span live (and a long window can time out).
@@ -2839,6 +2846,7 @@ function tenantOwnsDueWork(env: Env, kind: TenantDueKind): boolean {
   if (!env.TENANT_DUE_WORK) return false;
   if (kind === 'copies') return env.SCOPE_COPY_OWNER === 'tenant' && !!env.DISPATCH && !!env.PLATFORM_SECRET;
   if (kind === 'hostname') return env.HOSTNAME_OWNER === 'tenant' && !!env.CF_API_TOKEN && !!env.CF_SAAS_ZONE_ID;
+  if (kind === 'hostname-heal') return env.HOSTNAME_HEAL_OWNER === 'tenant' && !!env.CF_API_TOKEN && !!env.CF_SAAS_ZONE_ID;
   return env.REAP_OWNER === 'tenant';
 }
 
@@ -2847,11 +2855,16 @@ function tenantOwnsDueWork(env: Env, kind: TenantDueKind): boolean {
  * the latest the step should run: a handoff never moves a row the object already holds later, and
  * the pass's check hands the old quarter hour, so it never moves a poll earlier than the pass did.
  */
-async function handOverHostnames(env: Env, rows: readonly HostnameBinding[], dueAt: number): Promise<void> {
+async function handOverHostnames(
+  env: Env,
+  rows: readonly HostnameBinding[],
+  dueAt: number,
+  kind: 'hostname' | 'hostname-heal' = 'hostname',
+): Promise<void> {
   const byTenant = new Map<string, TenantDueItem[]>();
   for (const row of rows) {
     const items = byTenant.get(row.tenantId) ?? [];
-    items.push({ kind: 'hostname', unit: row.hostname, dueAt });
+    items.push({ kind, unit: row.hostname, dueAt });
     byTenant.set(row.tenantId, items);
   }
   let failures = 0;
@@ -2860,7 +2873,7 @@ async function handOverHostnames(env: Env, rows: readonly HostnameBinding[], due
       await ensureTenantDueWork(env, tenant, items);
     } catch (err) {
       failures += 1;
-      console.error('hostname alarm check failed', { tenantId: tenant, err });
+      console.error('hostname alarm check failed', { tenantId: tenant, kind, err });
     }
   }
   if (failures) throw new Error(`could not arm hostname alarms for ${failures} tenants`);
@@ -2936,6 +2949,18 @@ export const TenantDueWorkDO = defineTenantDueWorkDO<Env>({
         provisioner,
         isCustom: (h) => isCustomHostname(h, bases),
         ...(onActivated ? { onActivated } : {}),
+      }, t, row.unit);
+    }
+    if (row.kind === 'hostname-heal') {
+      // The pass heals only under a CF-for-SaaS zone; so does the alarm, which `owned` already asks.
+      const provisioner = provisionHostnameFor(env);
+      if (!provisioner) return 'done';
+      const bases = platformBaseDomains(env);
+      return runPlatformHostnameHeal({
+        admin,
+        actor: SWEEP_ACTOR,
+        provisioner,
+        isCustom: (h) => isCustomHostname(h, bases),
       }, t, row.unit);
     }
     if (row.kind === 'copies') {
@@ -4242,6 +4267,11 @@ export default {
             ...(tenantOwnsDueWork(env, 'hostname')
               ? { handOver: (rows: HostnameBinding[]) => handOverHostnames(env, rows, Date.now() + HOSTNAME_ISSUANCE_POLL_MS) }
               : {}),
+            // K-69 (#3540): with the tenants' alarms owning the platform-mint heal, this pass only
+            // checks that handoff too, due at the quarter hour the pass would next have healed it.
+            ...(tenantOwnsDueWork(env, 'hostname-heal')
+              ? { handOverHeals: (rows: HostnameBinding[]) => handOverHostnames(env, rows, Date.now() + HOSTNAME_ISSUANCE_POLL_MS, 'hostname-heal') }
+              : {}),
           });
           if (
             hostnameReport.activated ||
@@ -4249,6 +4279,7 @@ export default {
             hostnameReport.created ||
             hostnameReport.handedOver ||
             hostnameReport.healed ||
+            hostnameReport.healsHandedOver ||
             hostnameReport.orphaned ||
             hostnameReport.errors.length ||
             hostnameReport.unreadableScopes.length
@@ -5461,6 +5492,11 @@ export default {
         // the tenant's alarm, a minute on. Off, the scheduled pass takes the step.
         ...(tenantOwnsDueWork(env, 'hostname')
           ? { onHostnameIssuanceOwed: (row: HostnameBinding) => handOverHostnames(env, [row], Date.now() + HOSTNAME_ISSUANCE_FIRST_LOOK_MS) }
+          : {}),
+        // K-69 (#3540): a status write that leaves a platform hostname off `active` makes its heal
+        // due on the tenant's alarm, at the quarter hour the pass would have healed it. Off, the pass heals it.
+        ...(tenantOwnsDueWork(env, 'hostname-heal')
+          ? { onPlatformHostnameHealOwed: (row: HostnameBinding) => handOverHostnames(env, [row], Date.now() + HOSTNAME_ISSUANCE_POLL_MS, 'hostname-heal') }
           : {}),
         // #1544 — an Auth Server install's client at the platform's social relay.
         socialRelay: socialRelayFor(env),

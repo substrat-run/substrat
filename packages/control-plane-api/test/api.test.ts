@@ -8237,6 +8237,8 @@ describe('control-plane API — custom-hostname issuance (#305)', () => {
   const removed: string[] = [];
   /** K-69 (#3540): the custom domains a request left owed an issuance step, as `hostname:status`. */
   const owed: string[] = [];
+  /** K-69 (#3540): the platform hostnames a status write left owed the heal, as `hostname:status`. */
+  const healOwed: string[] = [];
   const provisioner = {
     create: async (hostname: string) => ({
       customHostnameId: 'ch_' + hostname,
@@ -8262,6 +8264,7 @@ describe('control-plane API — custom-hostname issuance (#305)', () => {
       provisionHostname: provisioner as never,
       platformBaseDomains: ['substrat.run'],
       onHostnameIssuanceOwed: async (row) => { owed.push(`${row.hostname}:${row.status}`); },
+      onPlatformHostnameHealOwed: async (row) => { healOwed.push(`${row.hostname}:${row.status}`); },
     });
     await host.admin.createTenant(staff, { id: t1, slug: 'acme-co', name: 'Acme Co' });
     await host.provisionScope(staff, { tenantId: t1, scopeId: s1, vertical: 'demo-vert' });
@@ -8362,6 +8365,19 @@ describe('control-plane API — custom-hostname issuance (#305)', () => {
   it('unbinding a custom hostname releases the Cloudflare object', async () => {
     await json('/hostnames/legal.acme.com', 'DELETE');
     expect(removed).toContain('ch_legal.acme.com');
+  });
+
+  it('a status write that leaves a platform mint off active makes its heal due, and nothing else does (K-69, #3540)', async () => {
+    for (const hostname of ['heal-me.substrat.run', 'shop.acme.com']) {
+      expect((await json('/hostnames', 'POST', { hostname, tenantId: t1, scopeId: s1, surface: 'app', canonical: false })).status).toBe(201);
+    }
+    healOwed.length = 0;
+    expect((await json('/hostnames/heal-me.substrat.run/status', 'PATCH', { status: 'failed', note: 'set by hand' })).status).toBe(200);
+    expect(healOwed).toEqual(['heal-me.substrat.run:failed']);
+    // Back to active, or a custom domain set off active: no heal is owed.
+    expect((await json('/hostnames/heal-me.substrat.run/status', 'PATCH', { status: 'active' })).status).toBe(200);
+    expect((await json('/hostnames/shop.acme.com/status', 'PATCH', { status: 'failed' })).status).toBe(200);
+    expect(healOwed).toEqual(['heal-me.substrat.run:failed']);
   });
 });
 
