@@ -21,14 +21,18 @@ import { DurableObject } from 'cloudflare:workers';
  * recover a missed handoff and pick up rows that predate the switch.
  */
 
-/** What a due row is for. Run in this order within one alarm. */
-export type TenantDueKind = 'copies' | 'snapshot' | 'retention' | 'tenant';
-const KIND_ORDER: readonly TenantDueKind[] = ['copies', 'snapshot', 'retention', 'tenant'];
+/**
+ * What a due row is for. Run in this order within one alarm. `hostname` (#3540) is one custom
+ * domain's issuance step, its unit the hostname: before the reaps, so a scope reaped in the same
+ * alarm has had its last poll, and the run finds an unbound row and does nothing.
+ */
+export type TenantDueKind = 'copies' | 'hostname' | 'snapshot' | 'retention' | 'tenant';
+const KIND_ORDER: readonly TenantDueKind[] = ['copies', 'hostname', 'snapshot', 'retention', 'tenant'];
 
 /** One piece of due work as the pass hands it over. */
 export interface TenantDueItem {
   kind: TenantDueKind;
-  /** The scope a scope's reap is for; the tenant's id for a tenant's reap and its copy cleanup. */
+  /** The scope a scope's reap is for; the tenant's id for a tenant's reap and its copy cleanup; the hostname for its issuance. */
   unit: string;
   /** Epoch ms it is due. */
   dueAt: number;

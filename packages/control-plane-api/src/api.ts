@@ -483,10 +483,12 @@ import { assembleTrace, invocationIdsOf, traceWindow, type BrokerTracePoint } fr
 import { traceIdSchema, type LakeEvent, type TraceSource } from '@substrat-run/contracts';
 import { LakeQueryError } from './r2-sql-engine.js';
 import {
+  hostnameIssuanceStep,
   isCustomHostname,
   validateBindableHostname,
   type CustomHostnameProvisioner,
 } from './custom-hostnames.js';
+import type { HostnameBinding } from '@substrat-run/contracts';
 import {
   isSocialRelayVertical,
   reconcileScopeSocialRelay,
@@ -1066,6 +1068,13 @@ export interface ControlPlaneApiOptions {
    * self-host / dev shape, where there is no CF-for-SaaS zone).
    */
   provisionHostname?: CustomHostnameProvisioner;
+  /**
+   * K-69 (#3540): told about a custom domain a bind or a verify left owed an issuance step (a
+   * create that landed `verifying`, or one that never landed), after its row is written, so the
+   * host can make the step due on the tenant's alarm. Absent, the scheduled pass takes the step.
+   * A throw is the host's, and is logged: the pass's check hands over any row it missed.
+   */
+  onHostnameIssuanceOwed?: (row: HostnameBinding) => Promise<void>;
   /**
    * The platform's social relay (#1544, `social-relay.ts`): how an Auth Server install is given
    * its own client there. When present, a hostname of such an install becoming active
@@ -13810,6 +13819,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       return;
     }
     if (!options.provisionHostname) return; // no CF-for-SaaS zone here; stays pending
+    let after: HostnameBinding;
     try {
       const issuance = row.customHostnameId
         ? await options.provisionHostname.check(row.customHostnameId)
@@ -13821,6 +13831,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         customHostnameId: row.customHostnameId ? undefined : issuance.customHostnameId,
         validationRecords: issuance.records,
       });
+      after = { ...row, status: issuance.status, customHostnameId: row.customHostnameId ?? issuance.customHostnameId };
     } catch (err) {
       // Record the failure as a note but keep the row — the sweep re-attempts. Never
       // turn a transient CF error into a lost binding.
@@ -13828,6 +13839,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         status: 'failed',
         note: err instanceof Error ? err.message : String(err),
         validationRecords: row.validationRecords,
+      });
+      after = { ...row, status: 'failed' };
+    }
+    // K-69 (#3540): the request is the event that makes the next step due, on the tenant's alarm.
+    if (options.onHostnameIssuanceOwed && hostnameIssuanceStep(after, custom) !== null) {
+      await options.onHostnameIssuanceOwed(after).catch((err: unknown) => {
+        console.error('hostname issuance: could not make the next step due', { hostname: row.hostname, err });
       });
     }
   };

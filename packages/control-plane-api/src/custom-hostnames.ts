@@ -22,6 +22,7 @@ import type {
   PlatformActorId,
   ScopeId,
   ScopeStatus,
+  TenantId,
 } from '@substrat-run/contracts';
 import { UNREADABLE_SCOPE_ROWS_NAMED } from '@substrat-run/kernel';
 import { getRegistrableDomain, isPublicSuffix, normalizeHost } from '@substrat-run/psl';
@@ -285,7 +286,7 @@ export interface HostnameReconcileAdmin {
   /** Unfiltered = the whole map. Called adapter-side, where an omitted limit means everything. */
   listHostnames(
     actor: PlatformActorId,
-    filter?: { status?: HostnameStatus },
+    filter?: { status?: HostnameStatus; tenantId?: TenantId },
   ): Promise<HostnameBinding[]>;
   setHostnameIssuance(
     actor: PlatformActorId,
@@ -323,6 +324,11 @@ export interface ReconcileHostnamesResult {
   failed: number;
   /** Custom rows (`pending`, or `failed` with no CF id) for which a CF create was (re)attempted. */
   created: number;
+  /**
+   * K-69 (#3540): custom rows with an issuance step owed, handed to their tenant's alarm instead of
+   * stepped here (`handOver`). Always 0 without it.
+   */
+  handedOver: number;
   /** Platform mints found off-`active` (issuance relics, #423) and flipped back. */
   healed: number;
   /** Rows unbound because their scope is archived/reaped — a hostname must not outlive its app. */
@@ -344,6 +350,105 @@ export interface ReconcileHostnamesResult {
 const DEAD_SCOPE_STATUSES: ScopeStatus[] = ['archiving', 'archived', 'reaped'];
 
 /**
+ * The issuance step a row is owed (#305, §4.7), or null when it is owed none:
+ * - `poll`: a custom domain `verifying` with a CF id: ask Cloudflare where validation stands;
+ * - `create`: a custom domain `pending`, or `failed` with no CF id: a create that never landed,
+ *   asked again. `failed` WITH an id is a real validation verdict, re-checked only by an explicit verify.
+ *
+ * A platform mint is owed none: it rides the wildcard, and an off-`active` one is the heal's (#423).
+ * The one rule the pass and the tenant's alarm (K-69, #3540) both apply.
+ */
+export function hostnameIssuanceStep(
+  h: Pick<HostnameBinding, 'hostname' | 'status' | 'customHostnameId'>,
+  isCustom: (hostname: string) => boolean,
+): 'poll' | 'create' | null {
+  if (!isCustom(h.hostname)) return null;
+  if (h.status === 'verifying') return h.customHostnameId ? 'poll' : null;
+  if ((h.status === 'pending' || h.status === 'failed') && !h.customHostnameId) return 'create';
+  return null;
+}
+
+/** How soon a tenant's alarm first looks at a custom domain whose issuance a write left in flight (K-69, #3540). */
+export const HOSTNAME_ISSUANCE_FIRST_LOOK_MS = 60_000;
+
+/**
+ * How long a tenant's alarm waits between two looks at one domain still in flight: the quarter hour
+ * the pass polled every `verifying` row at, so moving the poll to the alarm changes no tenant's wait.
+ */
+export const HOSTNAME_ISSUANCE_POLL_MS = 15 * 60_000;
+
+export interface HostnameIssuanceDeps {
+  admin: Pick<HostnameReconcileAdmin, 'setHostnameIssuance'>;
+  actor: PlatformActorId;
+  provisioner: CustomHostnameProvisioner;
+  /** As `reconcilePendingHostnames`' `onActivated`: told after the row is written; its failure is swallowed. */
+  onActivated?: (row: { hostname: string; tenantId: string; scopeId: string; verticalSlug: string | null }) => Promise<void>;
+}
+
+/**
+ * Take one issuance step for one row and record what Cloudflare answered: the status the row now
+ * holds. A throw (Cloudflare, or the write) leaves the row as it was, for the caller to retry.
+ */
+export async function stepHostnameIssuance(
+  deps: HostnameIssuanceDeps,
+  h: HostnameBinding,
+  step: 'poll' | 'create',
+): Promise<HostnameStatus> {
+  let status: HostnameStatus;
+  if (step === 'poll') {
+    const r = await deps.provisioner.check(h.customHostnameId!);
+    await deps.admin.setHostnameIssuance(deps.actor, h.hostname, { status: r.status, note: r.note, validationRecords: r.records });
+    status = r.status;
+  } else {
+    const r = await deps.provisioner.create(h.hostname);
+    await deps.admin.setHostnameIssuance(deps.actor, h.hostname, {
+      status: r.status,
+      note: r.note,
+      customHostnameId: r.customHostnameId,
+      validationRecords: r.records,
+    });
+    status = r.status;
+  }
+  if (status === 'active' && deps.onActivated) await deps.onActivated(h).catch(() => {});
+  return status;
+}
+
+/**
+ * K-69 (#3540): one run of a tenant's alarm for one hostname. Re-reads the row and its scope and
+ * judges them as the pass would, so a row armed for work that is no longer owed (activated, unbound,
+ * rebound to a platform name, its app deleted) does nothing. Answers `done`, or when to look again:
+ * a domain still in flight is looked at every {@link HOSTNAME_ISSUANCE_POLL_MS}. A throw is the
+ * caller's retry. A row whose scope is dead is left to the pass's orphan half, which unbinds it.
+ */
+export async function runHostnameIssuance(
+  deps: HostnameIssuanceDeps & {
+    admin: Pick<HostnameReconcileAdmin, 'setHostnameIssuance' | 'listHostnames'> & {
+      getScopeRecord(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId): Promise<{ status: ScopeStatus } | undefined>;
+    };
+    isCustom: (hostname: string) => boolean;
+    now?: () => number;
+  },
+  tenantId: TenantId,
+  hostname: string,
+): Promise<'done' | { at: number }> {
+  const rows = await deps.admin.listHostnames(deps.actor, { tenantId });
+  const h = rows.find((r) => r.hostname === hostname);
+  if (!h) return 'done';
+  const step = hostnameIssuanceStep(h, deps.isCustom);
+  if (step === null) return 'done';
+  const scope = await deps.admin.getScopeRecord(deps.actor, h.tenantId, h.scopeId);
+  if (!scope || DEAD_SCOPE_STATUSES.includes(scope.status)) return 'done';
+  const status = await stepHostnameIssuance(deps, h, step);
+  const now = (deps.now ?? Date.now)();
+  // The row as it stands now decides whether more is owed: a create that landed is `verifying`
+  // with an id, and is first polled a minute later rather than a quarter hour.
+  // A poll that found `failed` is Cloudflare's verdict: nothing more is owed until an explicit verify.
+  if (status === 'active' || (step === 'poll' && status === 'failed')) return 'done';
+  if (step === 'create' && status === 'verifying') return { at: now + HOSTNAME_ISSUANCE_FIRST_LOOK_MS };
+  return { at: now + HOSTNAME_ISSUANCE_POLL_MS };
+}
+
+/**
  * One reconcile pass over the hostname map (#305, §4.7). It opens with an ORPHAN pass:
  * any row — whatever its status — whose scope is archived/reaped is unbound (CF object
  * released first, same sequence as the manual DELETE /hostnames route). Deleting an app
@@ -358,6 +463,9 @@ const DEAD_SCOPE_STATUSES: ScopeStatus[] = ['archiving', 'archived', 'reaped'];
  *     landed (the bind route failed transiently, ran before a provisioner was configured,
  *     or hit a misconfigured credential and was recorded `failed`). Retry the create so
  *     the row self-heals once the cause is fixed, instead of waiting on a human click.
+ *
+ * With `handOver` (K-69, #3540) the two steps are the tenant's alarm's, and this pass only hands
+ * the rows owed one over.
  *
  * `isCustom` splits the rows: custom domains walk the issuance machinery above, while a
  * platform hostname (rides the wildcard, no CF object) found in ANY in-flight state is
@@ -376,11 +484,14 @@ export async function reconcilePendingHostnames(deps: {
    * the callback's own business: it is caught here and never sinks the sweep.
    */
   onActivated?: (row: { hostname: string; tenantId: string; scopeId: string; verticalSlug: string | null }) => Promise<void>;
+  /**
+   * K-69 (#3540): the tenant's alarm owns the issuance steps. With it, this pass polls and creates
+   * nothing: it hands every row owed a step to `handOver` (grouped by tenant there), and the orphan
+   * unbind and the platform-mint heal still run here. A throw is one error of the pass.
+   */
+  handOver?: (rows: HostnameBinding[]) => Promise<void>;
 }): Promise<ReconcileHostnamesResult> {
-  const activated = async (h: { hostname: string; tenantId: string; scopeId: string; verticalSlug: string | null }) => {
-    if (deps.onActivated) await deps.onActivated(h).catch(() => {});
-  };
-  const out: ReconcileHostnamesResult = { polled: 0, activated: 0, failed: 0, created: 0, healed: 0, orphaned: 0, errors: [], unreadableScopes: [], unreadableScopesUnnamed: 0 };
+  const out: ReconcileHostnamesResult = { polled: 0, activated: 0, failed: 0, created: 0, handedOver: 0, healed: 0, orphaned: 0, errors: [], unreadableScopes: [], unreadableScopesUnnamed: 0 };
 
   // A live fork is `active`; a preview's reap archives it only after unrouting it (#1704),
   // and its delete removes its rows, so this set never holds a live preview's hostname.
@@ -447,43 +558,38 @@ export async function reconcilePendingHostnames(deps: {
     }
   }
 
-  for (const h of verifying) {
-    if (!deps.isCustom(h.hostname)) continue; // a platform mint — healed above, nothing to poll
-    if (!h.customHostnameId) continue; // nothing to poll — a create must land first
-    try {
-      out.polled++;
-      const r = await deps.provisioner.check(h.customHostnameId);
-      await deps.admin.setHostnameIssuance(deps.actor, h.hostname, {
-        status: r.status,
-        note: r.note,
-        validationRecords: r.records,
-      });
-      if (r.status === 'active') {
-        out.activated++;
-        await activated(h);
-      } else if (r.status === 'failed') out.failed++;
-    } catch (err) {
-      out.errors.push({ hostname: h.hostname, error: err instanceof Error ? err.message : String(err) });
-    }
+  // The issuance steps owed: a `verifying` custom domain polled, a create that never landed asked
+  // again. `failed` WITH an id stays terminal here: a real validation verdict, re-checked only by an
+  // explicit verify. One rule, `hostnameIssuanceStep`, shared with the tenant's alarm (K-69, #3540).
+  const owed: { h: HostnameBinding; step: 'poll' | 'create' }[] = [];
+  for (const h of [...verifying, ...pending, ...failedRows]) {
+    const step = hostnameIssuanceStep(h, deps.isCustom);
+    if (step) owed.push({ h, step });
   }
-
-  // `failed` rows WITHOUT a CF id are creates that never landed (e.g. a token without
-  // the custom-hostname permission) — retriable exactly like a stuck `pending`, so a
-  // fixed credential heals them on the next sweep. `failed` WITH an id stays terminal
-  // here: that is a real validation verdict, re-checked only by an explicit verify.
-  const failed = failedRows.filter((h) => !h.customHostnameId);
-  for (const h of [...pending, ...failed]) {
-    if (h.customHostnameId || !deps.isCustom(h.hostname)) continue; // already created, or a platform mint
+  if (deps.handOver) {
+    // K-69 (#3540): the tenant's alarm takes each step. This pass only checks that every row owed
+    // one is held there, which also picks up rows from before the switch and a handoff the write lost.
     try {
-      const r = await deps.provisioner.create(h.hostname);
-      await deps.admin.setHostnameIssuance(deps.actor, h.hostname, {
-        status: r.status,
-        note: r.note,
-        customHostnameId: r.customHostnameId,
-        validationRecords: r.records,
-      });
-      out.created++;
-      if (r.status === 'active') await activated(h);
+      await deps.handOver(owed.map((o) => o.h));
+      out.handedOver = owed.length;
+    } catch (err) {
+      out.errors.push({ hostname: '*', error: `could not hand ${owed.length} hostname(s) to their tenant's alarm: ${err instanceof Error ? err.message : String(err)}` });
+    }
+    return out;
+  }
+  const issuance: HostnameIssuanceDeps = {
+    admin: deps.admin,
+    actor: deps.actor,
+    provisioner: deps.provisioner,
+    ...(deps.onActivated ? { onActivated: deps.onActivated } : {}),
+  };
+  for (const { h, step } of owed) {
+    try {
+      if (step === 'poll') out.polled++;
+      const status = await stepHostnameIssuance(issuance, h, step);
+      if (step === 'create') out.created++;
+      if (status === 'active' && step === 'poll') out.activated++;
+      else if (status === 'failed' && step === 'poll') out.failed++;
     } catch (err) {
       out.errors.push({ hostname: h.hostname, error: err instanceof Error ? err.message : String(err) });
     }

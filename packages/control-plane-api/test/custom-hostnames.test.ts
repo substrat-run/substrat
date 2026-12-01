@@ -10,6 +10,9 @@ import {
   mapCfStatus,
   extractRecords,
   reconcilePendingHostnames,
+  runHostnameIssuance,
+  HOSTNAME_ISSUANCE_FIRST_LOOK_MS,
+  HOSTNAME_ISSUANCE_POLL_MS,
   type CustomHostnameProvisioner,
   type HostnameReconcileAdmin,
 } from '../src/custom-hostnames.js';
@@ -216,6 +219,74 @@ describe('reconcilePendingHostnames', () => {
     });
     expect(out.created).toBe(1);
     expect(created).toEqual(['legal.acme.com']); // the platform mint was skipped
+  });
+
+  it('hands every row owed an issuance step to its tenant alarm, and still orphans and heals (K-69, #3540)', async () => {
+    const owed = [
+      binding({ hostname: 'poll.acme.com' }),
+      binding({ hostname: 'create.acme.com', status: 'pending', customHostnameId: null }),
+      binding({ hostname: 'retry.acme.com', status: 'failed', customHostnameId: null }),
+    ];
+    const unbound: string[] = [];
+    const healed: string[] = [];
+    const admin = adminOver([
+      ...owed,
+      binding({ hostname: 'done.acme.com', status: 'active' }),
+      binding({ hostname: 'verdict.acme.com', status: 'failed', customHostnameId: 'ch_dead' }),
+      binding({ hostname: 'gone.acme.com', scopeId: 's-dead' as HostnameBinding['scopeId'] }),
+      binding({ hostname: 'acme-app.substrat.run', status: 'pending', customHostnameId: null }),
+    ], {
+      listScopes: async () => [{ id: 's-dead' as HostnameBinding['scopeId'] }],
+      unbindHostname: async (_a, h) => { unbound.push(h); },
+      setHostnameIssuance: async (_a, h) => { healed.push(h); },
+    });
+    const provisioner = { create: vi.fn(), check: vi.fn(), remove: vi.fn(async () => {}) } as unknown as CustomHostnameProvisioner;
+    const handed: HostnameBinding[][] = [];
+
+    const out = await reconcilePendingHostnames({
+      admin, actor: ACTOR, provisioner,
+      isCustom: (h) => !h.endsWith('.substrat.run'),
+      handOver: async (rows) => { handed.push(rows); },
+    });
+    expect(handed).toEqual([owed]);
+    expect(out).toMatchObject({ handedOver: 3, polled: 0, created: 0, orphaned: 1, healed: 1, errors: [] });
+    expect(provisioner.create).not.toHaveBeenCalled();
+    expect(provisioner.check).not.toHaveBeenCalled();
+    expect(unbound).toEqual(['gone.acme.com']);
+    expect(healed).toEqual(['acme-app.substrat.run']);
+  });
+
+  it("decides each alarm run from the row it re-reads (K-69, #3540)", async () => {
+    const NOW = 1_000_000;
+    const issuance = (status: 'active' | 'verifying' | 'failed') =>
+      ({ customHostnameId: 'ch_new', status, note: null, records: [] });
+    const run = async (row: HostnameBinding | undefined, answer: 'active' | 'verifying' | 'failed', scopeStatus = 'active') => {
+      const provisioner = {
+        create: vi.fn(async () => issuance(answer)),
+        check: vi.fn(async () => issuance(answer)),
+        remove: vi.fn(),
+      } as unknown as CustomHostnameProvisioner;
+      const activated: string[] = [];
+      const next = await runHostnameIssuance({
+        admin: {
+          ...adminOver(row ? [row] : []),
+          getScopeRecord: async () => ({ status: scopeStatus as 'active' }),
+        },
+        actor: ACTOR, provisioner, isCustom: (h) => !h.endsWith('.substrat.run'), now: () => NOW,
+        onActivated: async (h) => { activated.push(h.hostname); },
+      }, 't1' as HostnameBinding['tenantId'], 'legal.acme.com');
+      return { next, activated, calls: (provisioner.create as ReturnType<typeof vi.fn>).mock.calls.length + (provisioner.check as ReturnType<typeof vi.fn>).mock.calls.length };
+    };
+    // A create that lands is first polled a minute later; a poll still verifying waits the old quarter hour.
+    expect(await run(binding({ status: 'pending', customHostnameId: null }), 'verifying'))
+      .toEqual({ next: { at: NOW + HOSTNAME_ISSUANCE_FIRST_LOOK_MS }, activated: [], calls: 1 });
+    expect(await run(binding({}), 'verifying')).toEqual({ next: { at: NOW + HOSTNAME_ISSUANCE_POLL_MS }, activated: [], calls: 1 });
+    expect(await run(binding({}), 'active')).toEqual({ next: 'done', activated: ['legal.acme.com'], calls: 1 });
+    expect(await run(binding({}), 'failed')).toEqual({ next: 'done', activated: [], calls: 1 });
+    // Owed nothing any more, or its app is gone (the pass unbinds it): nothing is asked of Cloudflare.
+    expect(await run(binding({ status: 'active' }), 'active')).toEqual({ next: 'done', activated: [], calls: 0 });
+    expect(await run(undefined, 'active')).toEqual({ next: 'done', activated: [], calls: 0 });
+    expect(await run(binding({}), 'active', 'archived')).toEqual({ next: 'done', activated: [], calls: 0 });
   });
 
   it('retries create for a failed row with no CF id (create never landed), not a failed row with one', async () => {

@@ -342,6 +342,11 @@ export {
   mapCfStatus,
   extractRecords,
   reconcilePendingHostnames,
+  hostnameIssuanceStep,
+  stepHostnameIssuance,
+  runHostnameIssuance,
+  HOSTNAME_ISSUANCE_FIRST_LOOK_MS,
+  HOSTNAME_ISSUANCE_POLL_MS,
   isCustomHostname,
   validateBindableHostname,
 } from './custom-hostnames.js';
@@ -363,6 +368,7 @@ export type {
   CustomHostnameProvisioner,
   CustomHostnameProvisionerOptions,
   CustomHostnameIssuance,
+  HostnameIssuanceDeps,
   ReconcileHostnamesResult,
 } from './custom-hostnames.js';
 export type {
