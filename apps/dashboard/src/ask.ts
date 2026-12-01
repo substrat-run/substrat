@@ -178,6 +178,7 @@ export const ASK_UNEXPOSED: Readonly<Record<string, string>> = {
   'dashboard/get-trace': 'a trace read scans the shared lake for an owner or admin, as the lake read does; not an assistant tool',
   'dashboard/app-peers': 'app peer disclosure was not an assistant tool before this route moved',
   'dashboard/app-edges': 'app event edges were not an assistant tool before this route moved',
+  'dashboard/list-app-environments': 'environment choices are for the app switcher',
   'dashboard/app-scopes': 'app scope choices were not an assistant tool before this route moved',
   'dashboard/list-app-bookmarks': 'app rewind points were not an assistant tool before this route moved',
   'dashboard/list-app-migrations': 'app schema history was not an assistant tool before this route moved',

@@ -210,6 +210,15 @@ describe('tenant tokens', () => {
       rmSync(dir, { recursive: true, force: true });
     });
 
+    it('lets a tenant read environments only for its own vertical', async () => {
+      const path = '/verticals/acme%2Fapp/environments';
+      const own = await app.request(path, { headers: asA });
+      expect(own.status).toBe(200);
+      expect(await own.json()).toEqual([expect.objectContaining({ name: 'prod', production: true, tenantId: tA })]);
+      expect((await app.request(path, { headers: asB })).status).toBe(403);
+      expect((await app.request(path, { method: 'POST', headers: asA })).status).toBe(403);
+    });
+
     it('lets a tenant toggle its own email sender, refusing foreign and unknown verticals', async () => {
       const own = '/verticals/acme%2Fapp/email-sender';
       for (const granted of [true, false]) {
