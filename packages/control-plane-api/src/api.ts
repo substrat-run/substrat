@@ -13194,12 +13194,17 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const window = traceWindow(atMs, now);
     const failed = (e: unknown): TraceSource => ({ state: 'failed', detail: e instanceof Error ? e.message.slice(0, 200) : 'the read failed' });
 
+    // The tenant's apps, once: the scripts its log lines are read from, and the apps its broker
+    // points may name (#1877's trust boundary, for both).
+    let scopesRead: ReturnType<HostAdmin['listScopes']> | undefined;
+    const tenantScopes = () => (scopesRead ??= c.var.admin.listScopes(c.get('actor'), { tenantId: input.tenantId }));
+
     let lines: unknown[] | null = null;
     let linesIncomplete = false;
     let logs: TraceSource = { state: 'not-configured', detail: 'tenant-grain logs are not configured on this control plane' };
     if (options.observability?.traceLines) {
       try {
-        const services = await appServices(c.var.admin, c.get('actor'), input.tenantId);
+        const services = scriptFamiliesOfScopes(await tenantScopes(), {});
         const read = await options.observability.traceLines({ tenantId: input.tenantId, traceId: input.traceId, services, ...window });
         lines = read.events;
         linesIncomplete = read.incomplete;
@@ -13242,7 +13247,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     let broker: TraceSource = { state: 'not-configured', detail: 'the delivery broker\'s points are not read by this control plane' };
     if (options.observability?.brokerTrace) {
       try {
-        brokerPoints = await options.observability.brokerTrace({ tenantId: input.tenantId, traceId: input.traceId, ...window });
+        const apps = [...new Set((await tenantScopes()).flatMap((s) => (s.vertical ? [s.vertical] : [])))];
+        brokerPoints = await options.observability.brokerTrace({ tenantId: input.tenantId, traceId: input.traceId, apps, ...window });
         broker = { state: 'read', detail: null };
       } catch (e) {
         broker = failed(e);

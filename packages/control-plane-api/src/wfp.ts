@@ -1,5 +1,5 @@
 import { assetHash, PLATFORM_WORKER_FIRST_PREFIXES } from '@substrat-run/contracts';
-import { PURGE_DUE_BINDING, PURGE_DUE_BY_EVENT, SCOPE_WORK_BINDING } from '@substrat-run/kernel';
+import { BROKER_TELEMETRY_BINDING, PURGE_DUE_BINDING, PURGE_DUE_BY_EVENT, SCOPE_WORK_BINDING } from '@substrat-run/kernel';
 import { DeployUploadError, nextMigrationTag } from './deploy.js';
 import { withPlatformEntry } from './platform-entry.js';
 import { CONNECT_STATE_KEY_NAME } from './connect-state.js';
@@ -82,6 +82,13 @@ export interface WfpUploaderOptions {
    * test counts stay out of prod's.
    */
   scopeWorkDataset?: string;
+  /**
+   * #3628: the Analytics Engine dataset the delivery broker and the scopes handing off to it write
+   * their points into (#3474), bound as `SUBSTRAT_BROKER_TELEMETRY`; a trace read takes each
+   * delivery from it. The control plane passes the dataset it reads, so the two cannot name
+   * different ones. Undefined binds nothing, and the broker runs unobserved. Per environment.
+   */
+  brokerTelemetryDataset?: string;
   /**
    * #3540: `event` binds `SUBSTRAT_PURGE_DUE` on every pushed script, so its scopes' purge schedules
    * are due by their trashed rows and run from each scope's alarm, its sweeper's pass only re-arming
@@ -282,6 +289,10 @@ export function createWfpUploader(opts: WfpUploaderOptions): DeployVerticalFn {
       // the platform work this exists to tell apart.
       ...(opts.scopeWorkDataset
         ? [{ type: 'analytics_engine', name: SCOPE_WORK_BINDING, dataset: opts.scopeWorkDataset }]
+        : []),
+      // #3628: on every script too: the broker runs in each, a version's own included.
+      ...(opts.brokerTelemetryDataset
+        ? [{ type: 'analytics_engine', name: BROKER_TELEMETRY_BINDING, dataset: opts.brokerTelemetryDataset }]
         : []),
       ...(opts.purgeDue === PURGE_DUE_BY_EVENT ? [{ type: 'plain_text', name: PURGE_DUE_BINDING, text: PURGE_DUE_BY_EVENT }] : []),
     ];

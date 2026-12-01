@@ -23,7 +23,7 @@ afterEach(() => vi.unstubAllGlobals());
 
 async function metadataOf(
   injectSecrets: Record<string, string | undefined>,
-  extra: { bundle?: VerticalBundle; scopeWorkDataset?: string; purgeDue?: 'event' } = {},
+  extra: { bundle?: VerticalBundle; scopeWorkDataset?: string; brokerTelemetryDataset?: string; purgeDue?: 'event' } = {},
 ): Promise<Record<string, unknown>> {
   let body: FormData | undefined;
   vi.stubGlobal(
@@ -39,6 +39,7 @@ async function metadataOf(
     apiToken: 'tok',
     injectSecrets,
     ...(extra.scopeWorkDataset !== undefined ? { scopeWorkDataset: extra.scopeWorkDataset } : {}),
+    ...(extra.brokerTelemetryDataset !== undefined ? { brokerTelemetryDataset: extra.brokerTelemetryDataset } : {}),
     ...(extra.purgeDue !== undefined ? { purgeDue: extra.purgeDue } : {}),
   });
   await upload('callout-01k', extra.bundle ?? bundle);
@@ -122,6 +123,15 @@ describe('createWfpUploader — version identity (#1242)', () => {
       ((await metadataOf({}, { scopeWorkDataset }))['bindings'] as { type: string }[]).filter((b) => b.type === 'analytics_engine');
     expect(await datasets('substrat_scope_work_test')).toEqual([
       { type: 'analytics_engine', name: 'SUBSTRAT_SCOPE_WORK', dataset: 'substrat_scope_work_test' },
+    ]);
+    expect(await datasets()).toEqual([]);
+  });
+
+  it("binds the broker's dataset only when the platform names one (#3628)", async () => {
+    const datasets = async (brokerTelemetryDataset?: string) =>
+      ((await metadataOf({}, { brokerTelemetryDataset }))['bindings'] as { type: string }[]).filter((b) => b.type === 'analytics_engine');
+    expect(await datasets('substrat_broker_test')).toEqual([
+      { type: 'analytics_engine', name: 'SUBSTRAT_BROKER_TELEMETRY', dataset: 'substrat_broker_test' },
     ]);
     expect(await datasets()).toEqual([]);
   });

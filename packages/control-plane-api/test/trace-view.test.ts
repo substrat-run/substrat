@@ -206,6 +206,9 @@ describe('GET /observability/trace (#3628)', () => {
     dir = mkdtempSync(join(tmpdir(), 'cp-trace-'));
     host = new SqliteScopeHost({ dir });
     for (const [tenant, slug] of [[A, 'acme'], [B, 'tenant-b']] as const) await host.admin.createTenant(staff, { id: tenant, slug, name: slug });
+    // Each tenant runs one app: A the one the trace is in, B another a broker point may claim.
+    await host.provisionScope(staff, { tenantId: A, scopeId: scopeApp, vertical: 'ticket0' });
+    await host.provisionScope(staff, { tenantId: B, scopeId: scopePeer, vertical: 'shop' });
     asTenant = { [SERVICE_TOKEN_HEADER]: await mintTenantToken(TENANT_SECRET, { tenantId: A, principal: principalId.parse(ulid()) }) };
   });
   afterAll(async () => {
@@ -230,6 +233,20 @@ describe('GET /observability/trace (#3628)', () => {
     const unasked = await get(app, `tenantId=${A}&traceId=${TRACE}&at=${at()}`, asStaff);
     expect(unasked.body!.sources.lake.state).toBe('not-permitted');
     expect(lakeAsked).toEqual([]);
+  });
+
+  it("asks the broker for the trace's points from the tenant's own apps only", async () => {
+    const asked: Array<{ tenantId: string; apps: readonly string[] }> = [];
+    const withBroker = {
+      ...reader,
+      async brokerTrace(input: { tenantId: string; apps: readonly string[] }) {
+        asked.push(input);
+        return [];
+      },
+    } as unknown as ObservabilityReader;
+    const res = await get(apiWith({ observability: withBroker }), `tenantId=${A}&traceId=${TRACE}&at=${at()}`, asTenant);
+    expect(res.body!.sources.broker.state).toBe('read');
+    expect(asked).toEqual([expect.objectContaining({ tenantId: A, apps: ['ticket0'] })]);
   });
 
   it('reads the lake when asked, and records the read before answering', async () => {
@@ -283,7 +300,7 @@ describe('the Cloudflare reader (#3628)', () => {
     expect(routerServices).toEqual([...ROUTER_SCRIPT_NAMES]);
   });
 
-  it('reads the broker only when its dataset is named, by the tenant index and the trace blob', async () => {
+  it("reads the broker only when its dataset is named, by the tenant index, the trace blob and the tenant's apps", async () => {
     expect(createCfObservabilityReader({ accountId: 'acct', apiToken: 'tok' }).brokerTrace).toBeUndefined();
     const sqls: string[] = [];
     vi.stubGlobal('fetch', vi.fn(async (_url: unknown, init: { body?: string }) => {
@@ -291,8 +308,13 @@ describe('the Cloudflare reader (#3628)', () => {
       return Response.json({ data: [{ timestamp: '2026-11-30 09:00:09', app: 'ticket0', step: 'delivery', outcome: 'delivered', scope_id: scopeApp, receiver: 'platform', channel: 'intent', message_id: 'm1', messages: 1, duration_ms: 22, attempts: 2 }] });
     }));
     const reader = createCfObservabilityReader({ accountId: 'acct', apiToken: 'tok', brokerTelemetryDataset: 'substrat_broker_test' });
-    const points = await reader.brokerTrace!({ tenantId: A, traceId: TRACE, ...window });
+    // An app no literal can carry is left out, and the tenant's other apps are still read.
+    const points = await reader.brokerTrace!({ tenantId: A, traceId: TRACE, apps: ['ticket0', 'x'.repeat(129), 'notes'], ...window });
     expect(sqls[0]).toContain(`index1 = '${A}' AND blob7 = '${TRACE}'`);
+    // A point is believed only from an app the tenant runs; with none, nothing is asked.
+    expect(sqls[0]).toContain(`blob1 IN ('ticket0', 'notes')`);
+    expect(await reader.brokerTrace!({ tenantId: A, traceId: TRACE, apps: [], ...window })).toEqual([]);
+    expect(sqls.length).toBe(1);
     expect(points).toEqual([{ at: '2026-11-30T09:00:09.000Z', app: 'ticket0', step: 'delivery', outcome: 'delivered', scopeId: scopeApp, receiver: 'platform', channel: 'intent', messageId: 'm1', messages: 1, durationMs: 22, attempts: 2 }]);
   });
 });
