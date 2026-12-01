@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import type {
+  ConnectionCredentialHosts,
   ConnectionHealthEntry,
   ConnectionHealthPage,
   ConnectionHealthState,
   Tenant,
   TenantId,
+  UnboundConnectorVersion,
 } from '@substrat-run/contracts';
 import { Badge, Button, Card, Input, Select, Stat, Table, Tag } from '../components';
 import type { Api } from '../lib/api';
@@ -51,6 +53,114 @@ function ago(at: string, now: string): string {
   if (s < 5400) return `${Math.round(s / 60)}m ago`;
   if (s < 129_600) return `${Math.round(s / 3600)}h ago`;
   return `${Math.round(s / 86_400)}d ago`;
+}
+
+const mono = { fontFamily: 'var(--font-mono)' } as const;
+
+/**
+ * D-81 (#3640): where the connection's credential may be sent, read when its row is opened. The
+ * connector's declaration, nothing secret: per field, the hosts (and methods and paths), and whether
+ * this environment refuses a request elsewhere or only logs it.
+ */
+function CredentialHosts({ api, entry }: { api: Api; entry: ConnectionHealthEntry }) {
+  const [hosts, setHosts] = useState<ConnectionCredentialHosts>();
+  const [error, setError] = useState<string>();
+  useEffect(() => {
+    let live = true;
+    api.connectionCredentialHosts(entry.tenantId, entry.id).then(
+      (h) => live && setHosts(h),
+      (e: unknown) => live && setError((e as Error).message),
+    );
+    return () => {
+      live = false;
+    };
+  }, [api, entry.tenantId, entry.id]);
+  if (error) return <span style={{ color: 'var(--text-tertiary)' }}>Credential hosts could not be read: {error}</span>;
+  if (!hosts) return <span style={{ color: 'var(--text-placeholder)' }}>Reading where the credential may be sent…</span>;
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+      <span style={{ display: 'inline-flex', gap: 8, alignItems: 'center', color: 'var(--text-tertiary)' }}>
+        Credential sent only to
+        {hosts.enforced ? <Badge status="success">enforced</Badge> : <Badge status="warning">observed, not refused</Badge>}
+      </span>
+      {hosts.fields.length === 0 && hosts.unbound.length === 0 && <span style={{ color: 'var(--text-tertiary)' }}>No secret field.</span>}
+      {hosts.fields.map((f) => (
+        <span key={f.field} style={mono}>
+          {f.field} → {f.hosts.length > 0 ? f.hosts.join(', ') : 'nowhere (used where it is held)'}
+          {f.methods ? ` · ${f.methods.join(', ')}` : ''}
+          {f.paths ? ` · ${f.paths.join(', ')}` : ''}
+        </span>
+      ))}
+      {hosts.unbound.map((key) => (
+        <span key={key} style={{ ...mono, color: 'var(--status-warning-fg)' }}>
+          {key} → no host declared: its version was pushed before the binding, and the value is not watched
+        </span>
+      ))}
+    </div>
+  );
+}
+
+/**
+ * D-81 (#3640): running versions whose vertical-defined connectors bind a secret to no host. Read a
+ * page of verticals at a time; nothing is refused for them, so this is who to ask to push again.
+ */
+function UnboundVersions({ api }: { api: Api }) {
+  const [entries, setEntries] = useState<UnboundConnectorVersion[]>([]);
+  const [cursor, setCursor] = useState<string | null | undefined>(undefined);
+  const [error, setError] = useState<string>();
+  const [loading, setLoading] = useState(false);
+  const inFlight = useRef(false);
+  const read = async (from?: string) =>
+    runExclusive(inFlight, async () => {
+      setLoading(true);
+      try {
+        const page = await api.listUnboundConnectorVersions({ limit: 50, ...(from ? { cursor: from } : {}) });
+        setEntries((prev) => (from ? [...prev, ...page.entries] : page.entries));
+        setCursor(page.nextCursor);
+        setError(undefined);
+      } catch (e) {
+        setError((e as Error).message);
+      } finally {
+        setLoading(false);
+      }
+    });
+  useEffect(() => {
+    void read();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [api]);
+  if (cursor === undefined && !error) return null;
+  return (
+    <Card padding={0} footer="Vertical-defined connectors whose secret field names no host it may be sent to, in a version that runs (serving, an earlier major, or a channel). Pushed before a push refused one; nothing is refused for them yet.">
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 6, padding: '12px 16px', fontSize: 12.5 }}>
+        <span style={{ color: 'var(--text-tertiary)' }}>Credentials bound to no host</span>
+        {error && <span style={{ color: 'var(--status-danger-fg)' }}>{error}</span>}
+        {!error && entries.length === 0 && !cursor && <span style={{ color: 'var(--text-tertiary)' }}>None: every running connector version binds its secrets.</span>}
+        {entries.map((e) => (
+          <span key={`${e.vertical}@${e.versionId}`} style={{ display: 'inline-flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+            <Tag mono>{e.vertical}</Tag>
+            <span style={{ ...mono, color: 'var(--text-tertiary)' }}>{e.versionId}</span>
+            <span style={{ color: 'var(--text-tertiary)' }}>{e.runs.join(', ')}</span>
+            {e.unreadable ? (
+              <span style={{ color: 'var(--status-danger-fg)' }}>connectors unreadable: {e.unreadable}</span>
+            ) : (
+              e.connectors.map((c) => (
+                <span key={c.provider} style={{ ...mono, color: 'var(--status-warning-fg)' }}>
+                  {c.provider}: {c.fields.join(', ')}
+                </span>
+              ))
+            )}
+          </span>
+        ))}
+        {cursor && (
+          <div>
+            <Button variant="ghost" size="sm" loading={loading} onClick={() => void read(cursor)}>
+              Read more verticals
+            </Button>
+          </div>
+        )}
+      </div>
+    </Card>
+  );
 }
 
 /**
@@ -155,7 +265,8 @@ export function ConnectionsHealth({ api, tenants }: ConnectionsHealthProps) {
           Every tenant's provider connections and how their last calls went. <em>Stale</em> means the last
           success is older than {staleDays ?? '…'} days, which a connection that only a monthly job uses will
           read as even when it is fine. <em>Never used</em> is a stored credential with no outcome yet, and
-          is not the same as healthy. Credentials are never shown here.
+          is not the same as healthy. Credentials are never shown here; where each may be sent is, on the
+          opened row.
         </p>
       </div>
 
@@ -194,6 +305,8 @@ export function ConnectionsHealth({ api, tenants }: ConnectionsHealthProps) {
           </div>
         </Card>
       )}
+
+      <UnboundVersions api={api} />
 
       {/* #1691: the trend behind the last-line column below. Follows the provider filter;
           the tenant and status filters narrow connections, not calls, so it ignores them. */}
@@ -263,6 +376,7 @@ export function ConnectionsHealth({ api, tenants }: ConnectionsHealthProps) {
                 {e.lastOkAt && <span>last success {stamp(e.lastOkAt)}</span>}
                 {e.lastErrorAt && <span>last error {stamp(e.lastErrorAt)}</span>}
               </div>
+              <CredentialHosts api={api} entry={e} />
             </div>
           )}
           emptyText={error ? 'Could not load connections.' : 'No connections match.'}

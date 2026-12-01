@@ -13,7 +13,7 @@ import {
   type ScopeHost,
   type ScopeStub,
 } from '@substrat-run/kernel';
-import { openKeyedConnection, recordingFetch } from './keyed-connector-calls.js';
+import { openKeyedConnection, recordingFetch, type CredentialGuard } from './keyed-connector-calls.js';
 
 /**
  * One connection's worth of a host, for a first-party connector (#3377).
@@ -80,6 +80,11 @@ export interface FirstPartyConnectionIo {
   fetch: FetchLike;
   /** Bound on each provider call. Default 30 s, the drain's. */
   timeoutMs?: number;
+  /**
+   * D-81 (#3640): holds the opened connection's egress to its credential's binding, beneath the use
+   * recorder, so a refused call is recorded as a failed use. Absent, the egress is handed on as it was.
+   */
+  guard?: CredentialGuard;
 }
 
 /**
@@ -97,7 +102,8 @@ export async function openFirstPartyConnection(host: ScopeHost, at: FirstPartyCo
     ...(at.connectionId !== undefined ? { expected: connectionIdSchema.parse(at.connectionId) } : {}),
   });
   const id = open.id;
-  const bounded = deadlineFetch(io.fetch, io.timeoutMs ?? 30_000);
+  const deadline = deadlineFetch(io.fetch, io.timeoutMs ?? 30_000);
+  const bounded = io.guard ? io.guard(deadline, { provider: at.provider, connectionId: id, secret: open.secret }) : deadline;
   return {
     connection: {
       id,

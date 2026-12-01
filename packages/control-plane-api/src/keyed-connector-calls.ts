@@ -19,6 +19,7 @@ import {
   ConnectorRefusal,
   settleConnectionUse,
   type ConnectionContext,
+  type ConnectionUseOutcome,
   type ConnectorHandler,
   type ConnectorSweeper,
   type FetchLike,
@@ -89,8 +90,33 @@ export interface KeyedCallIo {
   rethrow?: boolean;
 }
 
+/**
+ * D-81 (#3640): where a connection's credential meets the egress it is handed with, the platform
+ * holds that egress to the binding the connector declares. A guard wraps one `fetch` for one opened
+ * credential; the control plane builds it from its registration's `credentialHosts` and decides
+ * whether it refuses or only observes. A host that passes none (a node self-host) hands the egress
+ * on as it was.
+ */
+export interface CredentialGuardAt {
+  provider: string;
+  /** The connection the credential is, or `null` for a candidate not stored yet. */
+  connectionId: string | null;
+  /** The opened credential. A value that is not a string is not watched. */
+  secret: Readonly<Record<string, unknown>>;
+  /**
+   * Set only where the guard wraps a `fetch` that ALREADY records each call against the connection
+   * (the drain's `ctx.connection`), or one nothing records: a refused call never reaches that
+   * recorder, so the guard records the refusal itself. Where the guard sits beneath the recorder,
+   * the recorder sees the refusal as a failed call, and this is left unset.
+   */
+  recordRefusal?(use: ConnectionUseOutcome): Promise<void>;
+}
+export type CredentialGuard = (fetch: FetchLike, at: CredentialGuardAt) => FetchLike;
+
 export interface KeyedConnectorSpec {
   readonly provider: string;
+  /** D-81: holds each call's egress to the opened credential's binding, beneath the use recorder. */
+  readonly guard?: CredentialGuard;
   /** Serve one call in this process. A call it refuses throws; a call that ran answers the contract. */
   serve(request: ConnectorScriptCallRequest, io: KeyedCallIo): Promise<ConnectorCallResponse>;
   /**
@@ -221,6 +247,11 @@ export async function openKeyedConnection(admin: HostAdmin, provider: string, te
     );
   }
   return open;
+}
+
+/** `fetch`, held to `open`'s credential by the spec's guard when it has one. */
+function guardedFor(spec: Pick<KeyedConnectorSpec, 'provider' | 'guard'>, fetch: FetchLike, connectionId: string | null, secret: Readonly<Record<string, unknown>>): FetchLike {
+  return spec.guard ? spec.guard(fetch, { provider: spec.provider, connectionId, secret }) : fetch;
 }
 
 /** A `fetch` that records every call against the connection as it is made: its health (§3.7). */
@@ -375,7 +406,7 @@ export function keyedSweeper(spec: KeyedConnectorSpec): ConnectorSweeper {
             state: [],
           },
           {
-            fetch: recordingFetch(host.admin, spec.provider, connectionId, opts.fetch),
+            fetch: recordingFetch(host.admin, spec.provider, connectionId, guardedFor(spec, opts.fetch, connectionId, open.secret)),
             scope: (id, scope) => host.getConnectorScope(connectionIdSchema.parse(id), scopeIdSchema.parse(scope)),
             state: keyedScopeState(host.admin, spec.provider, connectionId, binding, spec.syncWrite),
             rethrow: true,
@@ -454,7 +485,7 @@ export function keyedDispatch(spec: KeyedConnectorSpec, deps: { host: ScopeHost;
         state: [],
       },
       {
-        fetch: recordingFetch(host.admin, spec.provider, connectionId, deps.fetch),
+        fetch: recordingFetch(host.admin, spec.provider, connectionId, guardedFor(spec, deps.fetch, connectionId, open.secret)),
         scope: (id, scope) => host.getConnectorScope(connectionIdSchema.parse(id), scopeIdSchema.parse(scope)),
         rethrow: true,
       },
@@ -486,14 +517,14 @@ export function keyedInspection(spec: KeyedConnectorSpec, deps: { fetch: FetchLi
       const open = await openRow(host, row);
       const response = await spec.serve(
         { role: 'probe', provider: spec.provider, connection: callConnection(spec.provider, open, row.externalAccountRef), state: [] },
-        { fetch: recordingFetch(host.admin, spec.provider, open.id, deps.fetch), rethrow: true },
+        { fetch: recordingFetch(host.admin, spec.provider, open.id, guardedFor(spec, deps.fetch, open.id, open.secret)), rethrow: true },
       );
       for (const { key, value } of written(response)) await host.admin.putConnectorState(open.id, key, value);
       return probeOf(response);
     },
     /** A credential not stored yet: no connection exists, so nothing is recorded. */
     probeCandidate: async (secret: Record<string, string>): Promise<ConnectionProbe> =>
-      probeOf(await spec.serve({ role: 'probe-candidate', provider: spec.provider, secret }, { fetch: deps.fetch, rethrow: true })),
+      probeOf(await spec.serve({ role: 'probe-candidate', provider: spec.provider, secret }, { fetch: guardedFor(spec, deps.fetch, null, secret), rethrow: true })),
     /** The row's opened credential, for the connector's own summary of it. */
     secret: async (host: ScopeHost, row: KeyedConnectionRow): Promise<Readonly<Record<string, unknown>>> => (await openRow(host, row)).secret as Record<string, unknown>,
   };

@@ -540,6 +540,8 @@ export {
   recordingFetch,
 } from './keyed-connector-calls.js';
 export type {
+  CredentialGuard,
+  CredentialGuardAt,
   KeyedBindTarget,
   KeyedBinding,
   KeyedBindings,
@@ -558,6 +560,9 @@ export { builderSandboxObjectsService, type BuilderSandboxObjectsService } from 
 // #3379: the platform's half of a vertical-defined connector, for a local run.
 export { devConnectorPlatform, DEV_CONNECTOR_DEPLOYMENT } from './dev-connectors.js';
 export type { DevConnectorNode, DevConnectorPlatform, DevConnectorPlatformOptions, DevConnectorSweep } from './dev-connectors.js';
+
+// D-81 (#3640): the running versions whose connectors bind a secret to no host.
+export { unboundConnectorVersions, unboundSecretFields, type UnboundConnectorReads } from './credential-binding-reads.js';
 
 // #3377: one connection's worth of a host, for a first-party connector (Scrive, Planima).
 export {

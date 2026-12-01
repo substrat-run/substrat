@@ -11,6 +11,8 @@ import type {
   BuilderTurnsQuery,
   ChannelName,
   ConnectionHealthPage,
+  ConnectionCredentialHosts,
+  UnboundConnectorVersion,
   ConnectionHealthState,
   CapabilityFilter,
   CapabilityId,
@@ -697,6 +699,13 @@ export class ControlPlaneStaffClient extends ControlPlaneTransport {
   // derived health, refresh-expiry warning, and connector dead letters per provider.
   listConnectionHealth = (q: ConnectionHealthQuery = {}): Promise<ConnectionHealthPage> =>
     this.call(`/connections/health${query({ ...q })}`);
+  // D-81 (#3640): where one connection's credential may be sent, and whether that is enforced.
+  connectionCredentialHosts = (tenantId: string, connectionId: string): Promise<ConnectionCredentialHosts> =>
+    this.call(`/tenants/${seg(tenantId)}/connections/${seg(connectionId)}/credential-hosts`);
+  // D-81 (#3640): running versions whose vertical-defined connectors bind a secret to no host.
+  // One page of the registry's verticals per call; `nextCursor` is a vertical slug.
+  listUnboundConnectorVersions = (page: PageQuery = {}): Promise<Page<UnboundConnectorVersion>> =>
+    this.call(`/connectors/unbound-credentials${query({ ...page })}`);
   // Connector calls per provider over a window (#1691) — the trend behind the health
   // line. 501s where the control plane names no connector-call dataset.
   connectorCalls = (q: { hours: number; provider?: string }): Promise<{ hours: number; buckets: ConnectorCallsBucket[] }> =>

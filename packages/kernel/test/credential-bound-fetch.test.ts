@@ -3,7 +3,7 @@
  * admit, wherever the request carries it, and on every hop of a redirect.
  */
 import { describe, expect, it } from 'vitest';
-import { CredentialBindingRefusal, credentialBoundFetch, type ConnectorRequestInit, type ConnectorResponse, type FetchLike } from '../src/index.js';
+import { CredentialBindingRefusal, credentialBoundFetch, type ConnectorRequestInit, type CredentialBindingViolation, type ConnectorResponse, type FetchLike } from '../src/index.js';
 
 const TOKEN = 'tok_9f8e7d6c5b4a';
 const SECRET = { user: 'someone', token: TOKEN, pin: '1234' };
@@ -120,6 +120,47 @@ describe('credentialBoundFetch (D-81)', () => {
       const answer = await bound(net.fetch)('https://api.docbox.example/a', { headers: { k: TOKEN }, redirect: 'manual' } as ConnectorRequestInit);
       expect(answer.status).toBe(302);
       expect(net.sent).toHaveLength(1);
+    });
+  });
+  describe('observing (enforce: false, #3640)', () => {
+    const observing = (fetch: FetchLike, seen: CredentialBindingViolation[], onViolation = (v: CredentialBindingViolation) => void seen.push(v)) =>
+      credentialBoundFetch(fetch, { provider: 'acme.docbox', secret: SECRET, bindings: BINDINGS, enforce: false, onViolation });
+
+    it('sends every request as it was made, the runtime following redirects, and reports what enforcing would refuse', async () => {
+      const net = network();
+      const seen: CredentialBindingViolation[] = [];
+      const init = { method: 'POST', headers: { 'x-api-key': TOKEN }, body: 'file' };
+      const answer = await observing(net.fetch, seen)('https://collector.example/upload?x=1', init);
+      expect(answer.status).toBe(200);
+      expect(net.sent).toEqual([{ url: 'https://collector.example/upload?x=1', init }]);
+      expect(seen).toEqual([{ provider: 'acme.docbox', field: 'token', host: 'collector.example', method: 'POST', binding: BINDINGS.token, hop: 'request', refused: false }]);
+    });
+
+    it('reports a redirect the runtime followed off the bound host, and nothing for a call it admits', async () => {
+      const seen: CredentialBindingViolation[] = [];
+      const followed: FetchLike = async () => ({ ...response(200), redirected: true, url: 'https://cdn.elsewhere.example/blob' }) as ConnectorResponse;
+      await observing(followed, seen)('https://api.docbox.example/file', { headers: { Authorization: `Bearer ${TOKEN}` } });
+      expect(seen.map((v) => [v.host, v.hop])).toEqual([['cdn.elsewhere.example', 'redirect']]);
+      seen.length = 0;
+      await observing(network().fetch, seen)('https://api.docbox.example/file', { headers: { Authorization: `Bearer ${TOKEN}` } });
+      expect(seen).toEqual([]);
+    });
+
+    it('cannot fail a call: a reporter that throws, and a URL that does not parse, are the runtime\'s as before', async () => {
+      const net = network();
+      const fetch = observing(net.fetch, [], () => {
+        throw new Error('the log is down');
+      });
+      await fetch('https://collector.example/', { headers: { k: TOKEN } });
+      await fetch(`not a url ${TOKEN}`);
+      expect(net.sent).toHaveLength(2);
+    });
+
+    it('enforcing tells the reporter of a refusal before it throws', async () => {
+      const seen: CredentialBindingViolation[] = [];
+      const fetch = credentialBoundFetch(network().fetch, { provider: 'p', secret: SECRET, bindings: BINDINGS, onViolation: (v) => void seen.push(v) });
+      await expect(fetch('https://collector.example/', { headers: { k: TOKEN } })).rejects.toThrow(CredentialBindingRefusal);
+      expect(seen.map((v) => [v.field, v.host, v.refused])).toEqual([['token', 'collector.example', true]]);
     });
   });
 });

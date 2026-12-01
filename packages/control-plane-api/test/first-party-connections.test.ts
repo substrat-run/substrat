@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ulid, type ScopeHost } from '@substrat-run/kernel';
+import { credentialBoundFetch, ulid, type ScopeHost } from '@substrat-run/kernel';
 import { firstPartyConnectionDoor, landConnectionSweep } from '../src/first-party-connections.js';
 
 /**
@@ -38,6 +38,27 @@ describe('a first-party connection door', () => {
     await conn.attachments(scope);
     expect(calls).toEqual([`get ${id} k`, `use ${id} true`, `scope ${id} ${scope}`, `attachments ${id} ${scope}`]);
     expect(conn.connection).toMatchObject({ id, tenantId, vertical: 'meridian', provider: 'scrive' });
+  });
+
+  it("holds the opened egress to the credential's binding beneath the use recorder, so a refusal is a failed use (D-81, #3640)", async () => {
+    const id = ulid();
+    const { h, calls } = host(id);
+    const sent: string[] = [];
+    const egress = async (url: string) => (sent.push(url), { ok: true, status: 200, text: async () => '', json: async () => ({}), arrayBuffer: async () => new ArrayBuffer(0) });
+    const guarded: { connectionId: string | null; secret: unknown }[] = [];
+    const conn = await firstPartyConnectionDoor(h, id, 'scrive', {
+      fetch: egress,
+      guard: (fetch, at) => {
+        guarded.push({ connectionId: at.connectionId, secret: at.secret });
+        return credentialBoundFetch(fetch, { provider: at.provider, secret: { token: 'tok_0123456789' }, bindings: { token: { hosts: ['provider.test'] } } });
+      },
+    }).open(at);
+    await conn.fetch('https://provider.test/', { headers: { authorization: 'tok_0123456789' } });
+    await expect(conn.fetch('https://elsewhere.test/', { headers: { authorization: 'tok_0123456789' } })).rejects.toMatchObject({ name: 'CredentialBindingRefusal' });
+    await expect(conn.unrecordedFetch('https://elsewhere.test/', { headers: { authorization: 'tok_0123456789' } })).rejects.toMatchObject({ name: 'CredentialBindingRefusal' });
+    expect(sent).toEqual(['https://provider.test/']);
+    expect(calls).toEqual([`use ${id} true`, `use ${id} false`]);
+    expect(guarded).toEqual([{ connectionId: id, secret: { token: 't' } }]);
   });
 
   it('refuses to open any connection but its own, and an id that is none', async () => {

@@ -129,6 +129,8 @@ const WIRE: Record<string, [(c: C) => Promise<unknown>, string, string, unknown?
   listSystemSwitches: [(c) => c.listSystemSwitches({ position: 'all' }), 'GET', '/system-switches?position=all'],
   listConnectionHealth: [(c) => c.listConnectionHealth({ q: 'a b' }), 'GET', '/connections/health?q=a+b'],
   connectorCalls: [(c) => c.connectorCalls({ hours: 24, provider: 'scrive' }), 'GET', '/connections/calls?hours=24&provider=scrive'],
+  connectionCredentialHosts: [(c) => c.connectionCredentialHosts('t1', 'c 1'), 'GET', '/tenants/t1/connections/c%201/credential-hosts'],
+  listUnboundConnectorVersions: [(c) => c.listUnboundConnectorVersions({ cursor: 'docs', limit: 20 }), 'GET', '/connectors/unbound-credentials?cursor=docs&limit=20'],
   listIssues: [(c) => c.listIssues({ status: 'open' as never }), 'GET', '/issues?status=open'],
   setIssueStatus: [(c) => c.setIssueStatus('fp\u001fx', 'resolved' as never), 'PUT', '/issues/status', { fingerprint: 'fp\u001fx', status: 'resolved' }],
   listVerticals: [(c) => c.listVerticals(), 'GET', '/verticals'],

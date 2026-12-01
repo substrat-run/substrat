@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { instant, scopeId, tenantId } from './ids.js';
+import { credentialBinding } from './credential-binding.js';
 
 /**
  * The integrations hub's connection store (#101, design/connections.md §3).
@@ -459,6 +460,42 @@ export type ConnectionCredentialField = z.infer<typeof connectionCredentialField
 
 export const connectionCredential = z.object({ fields: z.array(connectionCredentialField).max(16) });
 export type ConnectionCredential = z.infer<typeof connectionCredential>;
+
+/**
+ * D-81 (#3640): where a connection's credential may be sent — per secret field, the hosts (and
+ * methods and path prefixes) its connector declares — and whether this environment refuses a
+ * request elsewhere or only logs it. Nothing here is secret: it is the connector's declaration,
+ * read for this connection (a WooCommerce or Shopify binding names the connection's own store).
+ */
+export const connectionCredentialHosts = z.object({
+  /** `true`: a request carrying a value elsewhere is refused. `false`: it is sent, and logged (`credential-binding`). */
+  enforced: z.boolean(),
+  /** Each bound field. `hosts: []` is a value sent nowhere (a key that signs locally). */
+  fields: z.array(credentialBinding.extend({ field: z.string().min(1).max(64) })).max(16),
+  /**
+   * Secret fields that name no host: a vertical-defined connector's version pushed before D-81.
+   * Not watched, so a value of one may go anywhere the version's `outbound` admits.
+   */
+  unbound: z.array(z.string().min(1).max(64)).max(16),
+});
+export type ConnectionCredentialHosts = z.infer<typeof connectionCredentialHosts>;
+
+/**
+ * D-81 (#3640): a running version whose vertical-defined connectors hold a secret field with no
+ * `sentTo`, pushed before a push refused one. It keeps running, and nothing is refused for it; this
+ * names it, so its owner can be asked to push again.
+ */
+export const unboundConnectorVersion = z.object({
+  vertical: z.string().min(1),
+  versionId: z.string().min(1),
+  /** Where it runs: `serving`, `serving (earlier major)`, or a channel's name. */
+  runs: z.array(z.string().min(1)).max(32),
+  /** Each connector with a secret field that names no host, and those fields. */
+  connectors: z.array(z.object({ provider: z.string().min(1), fields: z.array(z.string().min(1).max(64)).max(32) })).max(32),
+  /** Set when the version's stored connectors cannot be read; `connectors` is then empty. */
+  unreadable: z.string().optional(),
+});
+export type UnboundConnectorVersion = z.infer<typeof unboundConnectorVersion>;
 
 /**
  * The PUBLIC certificate a connection authenticates with, for a provider where the platform
