@@ -68,9 +68,11 @@ export interface MirrorTarget {
   /** A tenant object: the registry's claims its rows make are recorded here (`directory-mirror-claims.ts`). */
   claims?: { kernelSql: SwitchSql; owner: string };
   /**
-   * K-68 step 3e: the tables this object writes FIRST while its tenant is cut over
-   * (`directory-cutover.ts`). A batch flagged `first` was read while the directory was only their
-   * fallback, so its changes to them are dropped (counted `stale`) rather than applied.
+   * K-68 step 3e: the tables this object can write FIRST while its tenant is cut over
+   * (`directory-cutover.ts`). A batch flagged `first` was read while the directory was only the
+   * fallback of the tables it names (`firstTables`; role definitions alone when it names none, as a
+   * directory from before the second family sends it), so its changes to those of them this object
+   * knows are dropped (counted `stale`) rather than applied. Its changes to any other table apply.
    */
   firstTables?: ReadonlySet<string>;
 }
@@ -171,13 +173,17 @@ function applyOne(target: MirrorTarget, change: MirrorChange, version: number): 
   }
 }
 
+/** What a batch flagged `first` with no `firstTables` names: the first family, as step 3e shipped it. */
+export const LEGACY_FIRST_TABLES: readonly string[] = ['_substrat_roles'];
+
 /** Apply a batch in order, then retry parked changes if anything applied. */
 export function applyMirrorBatch(target: MirrorTarget, batch: MirrorBatch): MirrorApplyResult {
   if (!Number.isSafeInteger(batch.version) || batch.version < 1) throw new Error(`directory mirror: not a version: ${batch.version}`);
   const out: MirrorApplyResult = { applied: 0, stale: 0, parked: 0, healed: 0, rowsWritten: 0 };
   const parkedNow = new Set<string>();
+  const dropped = batch.first ? new Set(batch.firstTables ?? LEGACY_FIRST_TABLES) : null;
   for (const change of batch.changes) {
-    if (batch.first && target.firstTables?.has(change.table)) {
+    if (dropped?.has(change.table) && target.firstTables?.has(change.table)) {
       out.stale += 1;
       continue;
     }

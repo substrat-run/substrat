@@ -24,13 +24,14 @@ const auditOf = (tenantId: string, key: string) => ({
 });
 const role = (key: string, permissions: string[]) => roleDefinition.parse({ key, permissions, source: 'vertical' });
 
-/** A world with one role per tenant, backfilled, compared, and the dual-write drained. */
-async function verified(): Promise<{ directory: Directory; world: World }> {
+/** A world with one role per tenant (and whatever `more` writes), backfilled, compared, and the dual-write drained. */
+async function verified(more?: (sql: SqlStorage, w: World) => void): Promise<{ directory: Directory; world: World }> {
   const directory = directoryOf();
   const world = await runInDurableObject(directory, (_i, state) => {
     const sql = state.storage.sql;
     const w = seed(sql);
     insertOf(sql, '_substrat_roles', { tenant_id: w.t, role_key: 'viewer', permissions: '["tickets:read"]', source: 'vertical', holder: 'person' });
+    more?.(sql, w);
     sql.exec(`DELETE FROM directory_mirror_outbox`);
     return w;
   });
@@ -177,5 +178,218 @@ describe('directory cut-over (K-68 step 3e)', () => {
     const admin = await runInDurableObject(directory, (_i, state) => state.storage.sql.exec(`SELECT id FROM _substrat_admin_log WHERE id = ?`, audit.id).toArray());
     expect(admin).toHaveLength(1);
     expect(await tenantObject(world.t).owedAfter(`tenant:${world.t}`, 'global', 1)).toEqual([]);
+  });
+});
+
+// -- the second family: memberships, tenant-level grants and removal fences --------------------------
+
+const tuplesIn = (stub: DurableObjectStub, tenantId: string) =>
+  runInDurableObject(stub, (_i, state) =>
+    state.storage.sql
+      .exec(`SELECT subject, relation, object, expires_at, revoked_at FROM _substrat_tenant_tuples WHERE tenant_id = ? ORDER BY subject, relation, object`, tenantId)
+      .toArray(),
+  );
+const fencesIn = (stub: DurableObjectStub, tenantId: string) =>
+  runInDurableObject(stub, (_i, state) =>
+    state.storage.sql.exec(`SELECT principal, removed_at FROM _substrat_membership_fences WHERE tenant_id = ? ORDER BY principal`, tenantId).toArray(),
+  );
+const adminIds = (directory: Directory, ids: string[]) =>
+  runInDurableObject(directory, (_i, state) =>
+    (state.storage.sql.exec(`SELECT id FROM _substrat_admin_log WHERE id IN (SELECT value FROM json_each(?)) ORDER BY id`, JSON.stringify(ids)).toArray() as { id: string }[]).map((r) => r.id),
+  );
+const entry = (tenantId: string, action: string) => ({
+  id: ulid(), actor: 'staff:test', action, tenantId, scopeId: null, vertical: null, before: null, after: null, at: NOW,
+});
+/** As the fallback apply writes a cut-over table: past the triggers, for planting a drift. */
+const asFallback = (directory: Directory, fn: (sql: SqlStorage) => void) =>
+  runInDurableObject(directory, (_i, state) => {
+    const sql = state.storage.sql;
+    sql.exec(`INSERT INTO directory_mirror_cutover_applying (id) VALUES (1)`);
+    try {
+      fn(sql);
+    } finally {
+      sql.exec(`DELETE FROM directory_mirror_cutover_applying`);
+    }
+  });
+
+/** An owner seated with a role covering `viewer`, so a membership change can be bounded by them. */
+const withOwner = (sql: SqlStorage, w: World): void => {
+  insertOf(sql, '_substrat_roles', { tenant_id: w.t, role_key: 'owner', permissions: '["tickets:read","tickets:write"]', source: 'vertical', holder: 'person' });
+  sql.exec(
+    `INSERT INTO _substrat_tenant_tuples (tenant_id, subject, relation, object) VALUES (?, 'principal:p-owner', 'role:owner', ?)`,
+    w.t, `tenant:${w.t}`,
+  );
+  sql.exec(
+    `INSERT INTO _substrat_tenant_tuples (tenant_id, subject, relation, object) VALUES (?, 'principal:p-owner', 'member', ?)`,
+    w.t, `org:${w.orgs[0]}`,
+  );
+};
+
+describe('directory cut-over, memberships and grants (K-68 step 3e)', () => {
+  it('a verified tenant writes its memberships, grants and removals first to its own object, reads them there, and flipping it off returns it to the directory with no difference', async () => {
+    const { directory, world } = await verified(withOwner);
+    const t = world.t;
+    expect(await flip(directory, t, 'on')).toMatchObject({ state: 'on', tables: ['_substrat_roles', '_substrat_tenant_tuples', '_substrat_membership_fences'] });
+
+    // A grant, a membership with its org, and a removal: each decided and written in the object first.
+    const grant = entry(t, 'grant');
+    await directory.writeTenantTuple(t, 'principal:p-a', 'granted:tickets:read', `tenant:${t}`, null, grant);
+    expect(await directory.writeTenantSystemGrant(t, 'mod-z', 'granted:tickets:read', null)).toEqual([]);
+    const join = { role: entry(t, 'addMember'), org: entry(t, 'joinOrg') };
+    expect(
+      await directory.applyMembership(
+        { op: 'add', tenantId: t, principal: 'p-b', roleKey: 'viewer', boundedBy: 'p-owner', orgId: world.orgs[0], unlessRemovedSince: '2000-01-01T00:00:00.000Z' } as never,
+        join.role as never, join.org as never,
+      ),
+    ).toEqual({ applied: true });
+    const removal = entry(t, 'unassignRole');
+    expect(await directory.revokeAndFence(t, 'p-b', 'role:viewer', `tenant:${t}`, removal as never)).toBe(true);
+    // The fence the object raised is what a late add of the same person meets.
+    expect(
+      await directory.applyMembership(
+        { op: 'add', tenantId: t, principal: 'p-b', roleKey: 'viewer', boundedBy: 'p-owner', unlessRemovedSince: '2000-01-01T00:00:00.000Z' } as never,
+        entry(t, 'addMember') as never,
+      ),
+    ).toMatchObject({ applied: false, removedAt: expect.any(String) });
+    // A bound the object judges: someone holding nothing cannot confer viewer.
+    expect(
+      await directory.applyMembership(
+        { op: 'add', tenantId: t, principal: 'p-c', roleKey: 'viewer', boundedBy: 'p-nobody', unlessRemovedSince: '2000-01-01T00:00:00.000Z' } as never,
+        entry(t, 'addMember') as never,
+      ),
+    ).toEqual({ applied: false, missing: ['tickets:read'] });
+
+    const inObject = await tuplesIn(tenantObject(t), t);
+    expect(inObject.filter((r) => r['subject'] === 'principal:p-b')).toEqual([
+      { subject: 'principal:p-b', relation: 'member', object: `org:${world.orgs[0]}`, expires_at: null, revoked_at: null },
+      { subject: 'principal:p-b', relation: 'role:viewer', object: `tenant:${t}`, expires_at: null, revoked_at: expect.any(String) },
+    ]);
+    // The fallback: the directory holds the same rows, the fence, and every admin row once.
+    expect(await tuplesIn(directory, t)).toEqual(inObject);
+    expect(await fencesIn(directory, t)).toEqual(await fencesIn(tenantObject(t), t));
+    expect(await adminIds(directory, [grant.id, join.role.id, join.org.id, removal.id])).toEqual([grant.id, join.role.id, join.org.id, removal.id].sort());
+
+    // The reads are the object's: a revocation planted away in the directory's copy is not what they answer.
+    await asFallback(directory, (sql) => {
+      sql.exec(`UPDATE _substrat_tenant_tuples SET revoked_at = NULL WHERE tenant_id = ? AND subject = 'principal:p-b'`, t);
+      sql.exec(`UPDATE _substrat_tenant_tuples SET revoked_at = ? WHERE tenant_id = ? AND subject = 'system:mod-z'`, NOW, t);
+    });
+    const revoked = (rows: { relation: string; revoked_at: string | null }[]) => rows.find((r) => r.relation === 'role:viewer')!.revoked_at;
+    expect(revoked(await directory.tenantTuples(t, 'principal:p-b', 'role:'))).not.toBeNull();
+    expect(revoked((await directory.dumpTenantTuples(t)).filter((r) => r.subject === 'principal:p-b'))).not.toBeNull();
+    expect(await directory.tenantHeldOf('system', t, ['mod-z', 'mod-none'], NOW)).toEqual(['mod-z']);
+    expect((await directory.listMembers(t, `org:${world.orgs[0]}`, false)).map((r) => r.subject)).toEqual(['principal:p-b', 'principal:p-owner']);
+    // The dual-write's copy of that drift is flagged `first` and dropped: the object keeps its revocation.
+    await directory.settleDirectoryMirror();
+    expect(revoked((await tuplesIn(tenantObject(t), t)).filter((r) => r['subject'] === 'principal:p-b') as never)).not.toBeNull();
+    await asFallback(directory, (sql) =>
+      {
+        sql.exec(`UPDATE _substrat_tenant_tuples SET revoked_at = ? WHERE tenant_id = ? AND subject = 'principal:p-b' AND relation = 'role:viewer'`, revoked(inObject as never), t);
+        sql.exec(`UPDATE _substrat_tenant_tuples SET revoked_at = NULL WHERE tenant_id = ? AND subject = 'system:mod-z'`, t);
+      },
+    );
+
+    // Any other directory path that would write the tenant's tuples or fences first is refused.
+    await expect(runInDurableObject(directory, (_i, state) => state.storage.sql.exec(`DELETE FROM _substrat_membership_fences WHERE tenant_id = ?`, t))).rejects.toThrow(/directory cut-over/);
+    await expect(
+      runInDurableObject(directory, (_i, state) => state.storage.sql.exec(`UPDATE _substrat_tenant_tuples SET revoked_at = NULL WHERE tenant_id = ?`, t)),
+    ).rejects.toThrow(/directory cut-over/);
+
+    // Still verified while on, and off returns the tenant to a directory that answers what the object did.
+    await directory.settleDirectoryMirror();
+    await compareAgain(directory);
+    expect(await verdictOf(directory, t)).toMatchObject({ verified: true, differs: 0, missing: 0, extra: 0 });
+    const fromObject = await directory.dumpTenantTuples(t);
+    expect(await flip(directory, t, 'off')).toMatchObject({ state: 'off', recorded: true });
+    expect(await directory.dumpTenantTuples(t)).toEqual(fromObject);
+    await compareAgain(directory);
+    expect(await verdictOf(directory, t)).toMatchObject({ verified: true, differs: 0, missing: 0, extra: 0 });
+  });
+
+  it('a revocation the object made whose fallback never landed is served at once, in flight for the comparison, and drained before reads return', async () => {
+    const { directory, world } = await verified(withOwner);
+    const t = world.t;
+    const on = await flip(directory, t, 'on');
+    // The object committed the removal; the directory never heard back (an eviction between the two).
+    const row = entry(t, 'unassignRole');
+    const answer = await tenantObject(t).tupleFirst(`tenant:${t}`, 'global', {
+      version: on.sinceVersion + 1, tenantId: t, op: { kind: 'revokeAndFence', principal: 'p-owner', relation: 'role:owner', object: `tenant:${t}`, row },
+    });
+    expect(answer).toMatchObject({ result: { changed: true }, seq: 1 });
+    // Projection and checks read the object: the revocation is not stale anywhere a scope would learn it from.
+    const owner = (await directory.dumpTenantTuples(t)).find((r) => r.subject === 'principal:p-owner' && r.relation === 'role:owner')!;
+    expect(owner.revoked_at).not.toBeNull();
+    const compared = await tenantObject(t).compareMirror(`tenant:${t}`, 'global', { table: '_substrat_tenant_tuples', after: null, upTo: null, rows: [] });
+    expect(compared.parked).toContain(JSON.stringify([t, 'principal:p-owner', 'role:owner', `tenant:${t}`]));
+    // Off drains it, with its fence and admin row, before the directory serves the tenant again.
+    expect(await flip(directory, t, 'off')).toMatchObject({ state: 'off', appliedSeq: 1 });
+    expect((await tuplesIn(directory, t)).find((r) => r['relation'] === 'role:owner')).toMatchObject({ revoked_at: owner.revoked_at });
+    expect(await fencesIn(directory, t)).toEqual([{ principal: 'p-owner', removed_at: owner.revoked_at }]);
+    expect(await adminIds(directory, [row.id])).toEqual([row.id]);
+  });
+
+  it('a tenant flipped before the second family keeps its tuples in the directory, and the dual-write still copies them', async () => {
+    const { directory, world } = await verified(withOwner);
+    const t = world.t;
+    await flip(directory, t, 'on');
+    // As step 3e's first family recorded a flip: no tables, which reads as role definitions alone.
+    await runInDurableObject(directory, (_i, state) => state.storage.sql.exec(`UPDATE directory_mirror_cutover SET tables = NULL WHERE tenant_id = ?`, t));
+    expect((await directory.directoryCutoverStatus({ tenantId: t })) as unknown).toMatchObject({ tenants: [{ state: 'on', tables: ['_substrat_roles'] }] });
+    // A grant is the directory's, first (the object owes nothing for it), and the object gets it from the dual-write.
+    await directory.writeTenantTuple(t, 'principal:p-a', 'granted:tickets:read', `tenant:${t}`, null, entry(t, 'grant'));
+    expect(await tenantObject(t).owedAfter(`tenant:${t}`, 'global', 0)).toEqual([]);
+    // So is a revocation still in the dual-write's outbox when a deploy adds the family: its batch is
+    // flagged `first` for the roles alone, and the object applies it rather than dropping it.
+    await runInDurableObject(directory, (_i, state) =>
+      state.storage.sql.exec(`UPDATE _substrat_tenant_tuples SET revoked_at = ? WHERE tenant_id = ? AND subject = 'principal:p-owner' AND relation = 'role:owner'`, NOW, t),
+    );
+    await directory.settleDirectoryMirror();
+    const inObject = await tuplesIn(tenantObject(t), t);
+    expect(inObject.map((r) => r['subject'])).toContain('principal:p-a');
+    expect(inObject.find((r) => r['relation'] === 'role:owner')).toMatchObject({ revoked_at: NOW });
+    // Its roles stay cut over: a directory write of them is still refused.
+    await expect(runInDurableObject(directory, (_i, state) => state.storage.sql.exec(`DELETE FROM _substrat_roles WHERE tenant_id = ?`, t))).rejects.toThrow(/directory cut-over/);
+  });
+
+  it('a system grant is refused while its module is switched off, and a connection grant carries its record, tombstoned if the connection was revoked before it landed', async () => {
+    const { directory, world } = await verified(withOwner);
+    const t = world.t;
+    const on = await flip(directory, t, 'on');
+    // Switched off on a scope: nothing is written, in the object or the directory.
+    await runInDurableObject(directory, (_i, state) =>
+      insertOf(state.storage.sql, '_substrat_system_switches', { tenant_id: t, scope_id: world.scope, module_id: 'mod-x', position: 'off' }),
+    );
+    expect(await directory.writeTenantSystemGrant(t, 'mod-x', 'granted:tickets:read', null, entry(t, 'grantToSystem') as never)).toEqual([world.scope]);
+    expect((await tuplesIn(tenantObject(t), t)).map((r) => r['subject'])).not.toContain('system:mod-x');
+    expect(await directory.writeTenantSystemGrant(t, 'mod-y', 'granted:tickets:read', null, entry(t, 'grantToSystem') as never)).toEqual([]);
+    expect((await tuplesIn(directory, t)).map((r) => r['subject'])).toContain('system:mod-y');
+
+    // A tenant-level connection grant: the tuple first in the object, the record and admin row with its fallback.
+    const grant = entry(t, 'grantToConnection');
+    await directory.grantConnectionInDirectory(
+      { connectionId: world.connection, tenantId: t, permission: 'tickets:read', scopeId: null, expiresAt: null, grantedBy: 'staff:test', grantedAt: NOW },
+      grant as never,
+    );
+    const records = () =>
+      runInDurableObject(directory, (_i, state) =>
+        state.storage.sql.exec(`SELECT permission, revoked_at FROM _substrat_connection_grants WHERE connection_id = ? ORDER BY permission`, world.connection).toArray(),
+      );
+    expect(await records()).toEqual([{ permission: 'tickets:read', revoked_at: null }]);
+    expect((await tuplesIn(tenantObject(t), t)).map((r) => r['subject'])).toContain(`connection:${world.connection}`);
+    expect(await adminIds(directory, [grant.id])).toEqual([grant.id]);
+
+    // One whose fallback never landed, then the connection revoked: the record lands tombstoned at the revoke.
+    await tenantObject(t).tupleFirst(`tenant:${t}`, 'global', {
+      version: on.sinceVersion + 100, tenantId: t,
+      op: { kind: 'write', subject: `connection:${world.connection}`, relation: 'granted:tickets:write', object: `tenant:${t}`, expiresAt: null, audit: null },
+      carried: [{ kind: 'connectionGrant', row: { connectionId: world.connection, tenantId: t, vertical: 'v', permission: 'tickets:write', scopeId: null, expiresAt: null, grantedBy: 'staff:test', grantedAt: NOW } }],
+    });
+    const revokedAt = '2026-11-30T00:00:00.000Z';
+    expect(await directory.revokeConnection(world.connection, revokedAt)).toBe(true);
+    await flip(directory, t, 'off');
+    expect(await records()).toEqual([
+      { permission: 'tickets:read', revoked_at: revokedAt },
+      { permission: 'tickets:write', revoked_at: revokedAt },
+    ]);
   });
 });
