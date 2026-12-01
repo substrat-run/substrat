@@ -7,6 +7,7 @@
 "@substrat-run/control-plane-api": minor
 "@substrat-run/vertical-host": minor
 "@substrat-run/control-plane": patch
+"@substrat-run/dashboard": patch
 "@substrat-run/docs": patch
 ---
 
