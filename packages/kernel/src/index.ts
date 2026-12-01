@@ -1107,6 +1107,7 @@ export {
   ENVIRONMENT_SCRIPT_JOIN_SQL,
   environmentCheckpointRefusal,
   environmentOfPreviewSlug,
+  environmentOfScopeIn,
   environmentServedVersionIn,
   environmentsOf,
   previewScopeSlug,

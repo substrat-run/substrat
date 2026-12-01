@@ -644,6 +644,8 @@ export const INDEX_VALUE_EXPORTS = [
   'environmentCheckpointRefusal',
   // #3639: the environment a preview's scope slug names, previewScopeSlug's inverse.
   'environmentOfPreviewSlug',
+  // #3639: the environment a scope belongs to whatever its effects, what erasure finds its broker by.
+  'environmentOfScopeIn',
   'environmentServedVersionIn',
   // D-83 (#3530 step 3): an app's environments, production first, never stored.
   'environmentsOf',

@@ -2632,7 +2632,16 @@ export class VerticalClient {
   async deliveryComparison(tenantId: TenantId, cursor?: string, environment?: string): Promise<unknown> {
     // #3639: a named environment's broker; production's names none, as before.
     const q = new URLSearchParams({ tenantId, ...(cursor ? { cursor } : {}), ...(environment ? { environment } : {}) });
-    return this.getInternal<unknown>(`${DELIVERY_COMPARISON_PATH}?${q}`);
+    const answer = await this.getInternal<unknown>(`${DELIVERY_COMPARISON_PATH}?${q}`);
+    // A named environment's answer must say it is that environment's: a deployment from before #3639
+    // ignores the parameter and answers production's comparison, which is never shown as another's.
+    if (environment && (answer as { environment?: unknown } | null)?.environment !== environment) {
+      throw new ControlPlaneError(
+        501,
+        `this deployment's delivery broker did not answer for environment ${environment} (#3639) — redeploy it`,
+      );
+    }
+    return answer;
   }
 
   /** One `/internal/<route>?scopeId=` size read; a 200 without a non-negative integer throws. */

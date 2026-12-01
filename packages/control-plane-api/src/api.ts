@@ -7391,15 +7391,17 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   });
 
   // #3639 (D-83): the environment whose broker a view through `scope` reads: a named environment's,
-  // through the scope that environment resolves to, else production's (undefined), as before. The
-  // directory's record decides (`listEnvironments`), never the scope's slug alone, so a plain preview
-  // that happens to share the shape reads what it read before.
+  // through a preview of the app whose slug names that environment, else production's (undefined),
+  // as before. The directory's record decides (`listEnvironments`), never the slug alone, so a plain
+  // preview that happens to share the shape reads what it read before. It does not ask whether the
+  // scope is live: an archived environment's preview keeps its broker and its dead letters, and its
+  // `scopeIds` leaves it out, so that would read production's for it.
   const brokerEnvironmentOf = async (admin: HostAdmin, actor: PlatformActorId, scope: Scope): Promise<string | undefined> => {
-    if (isPrimaryScope(scope) || !scope.vertical) return undefined;
+    if (isPrimaryScope(scope) || scope.kind !== 'preview' || !scope.vertical) return undefined;
     const name = environmentOfPreviewSlug(scope.vertical, scope.slug);
     if (name === null) return undefined;
     const envs = await admin.listEnvironments(actor, scope.tenantId, scope.vertical);
-    return envs.some((e) => !e.production && e.name === name && e.scopeIds.includes(scope.id)) ? name : undefined;
+    return envs.some((e) => !e.production && e.name === name) ? name : undefined;
   };
 
   // #3474 (K-74): the app's delivery-broker dead letter, through one of its instances. The broker is

@@ -503,6 +503,25 @@ export function deliveryEnvironmentIn(sql: SwitchSql, tenantId: TenantId | strin
 }
 
 /**
+ * The environment a scope belongs to, whatever it may do now (#3639): production for an install, a
+ * named environment's name for a preview whose slug names one of the app's environments (archived,
+ * expiring or given no effects alike), null for any other scope. It is what a scope's broker is found
+ * by after the fact, by subject erasure for one: unlike `deliveryEnvironmentIn` it does not follow the
+ * environment's effects, so a broker that took messages stays reachable once its environment is taken
+ * back to none, and the answer is read from the directory, never from what a process remembers.
+ */
+export function environmentOfScopeIn(sql: SwitchSql, tenantId: TenantId | string, scopeId: ScopeId | string): string | null {
+  const row = sql.all('SELECT tenant_id, vertical, kind, slug, forked_from FROM scopes WHERE scope_id = ?', scopeId)[0] as unknown as
+    | { tenant_id: string; vertical: string | null; kind: string | null; slug: string | null; forked_from: string | null }
+    | undefined;
+  if (!row || row.tenant_id !== tenantId) return null;
+  if (isPrimaryScopeRow(row)) return PRODUCTION_ENVIRONMENT;
+  if (row.kind !== 'preview' || !row.vertical) return null;
+  const name = environmentOfPreviewSlug(row.vertical, row.slug);
+  return name !== null && isEnvironmentTag(sql, tenantId, row.vertical, name) ? name : null;
+}
+
+/**
  * `deliveryEnvironmentIn`'s rule over a scope record and the directory's `connectionReach` for it, for
  * a caller that holds those rather than the directory (the control plane's wake answer, #3639): an
  * active install is production's, an active scope whose reach is `own` its environment's, every other

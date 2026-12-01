@@ -655,6 +655,7 @@ import {
   setEnvironmentEffectsIn,
   connectionReachIn,
   deliveryEnvironmentIn,
+  environmentOfScopeIn,
   SWITCH_OWED_DDL,
   DEPENDENT_ERASURES_DDL,
   DEPENDENT_ERASURE_DUE_SQL,
@@ -9090,14 +9091,15 @@ export class SqliteScopeHost implements ScopeHost {
   }
 
   /**
-   * #3639: the broker a scope's messages went to: the environment it last handed off to, else the one
-   * the directory decides now, else production's (a scope that never handed off holds nothing in any).
-   * Only with `deliveryBroker` given.
+   * #3639: the broker a scope's messages went to: the environment the directory says the scope belongs
+   * to (`environmentOfScopeIn`, which does not follow its effects, so it outlives a restart and an
+   * environment taken back to none), else the one this host last handed off to, else production's (a
+   * scope that never handed off holds nothing in any). Only with `deliveryBroker` given.
    */
   private brokerOfScope(tenantId: TenantId, scopeId: ScopeId): DeliveryBroker {
     const environment =
+      environmentOfScopeIn(switchSqlOf(this.directory), tenantId, scopeId) ??
       this.handoffEnvironments.get(`${tenantId}/${scopeId}`) ??
-      deliveryEnvironmentIn(switchSqlOf(this.directory), tenantId, scopeId) ??
       PRODUCTION_ENVIRONMENT;
     return this.deliveryBroker!({ tenantId, scopeId, environment });
   }

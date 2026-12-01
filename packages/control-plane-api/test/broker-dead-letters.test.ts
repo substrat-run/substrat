@@ -12,7 +12,7 @@ import {
   DEV_ACTOR_HEADER,
   SERVICE_TOKEN_HEADER,
   UNSAFE_devPlatformActorAuth,
-  type VerticalClient,
+  VerticalClient,
 } from '../src/index.js';
 
 /**
@@ -177,6 +177,14 @@ describe('/tenants/:tenantId/scopes/:scopeId/broker/dead-letters (#3474)', () =>
     expect(audit.map((r) => r.after)).toEqual([{ environment: 'staging', messageId: entry.messageId, moved: 1 }]);
     const reads = (await host.admin.accessLog(staff, { method: 'brokerDeadLetters' })).filter((r) => r.scopeId === staging);
     expect(reads.map((r) => JSON.parse(r.params ?? 'null'))).toEqual([{ content: true }, { content: true, environment: 'staging' }]);
+
+    // Archived, the preview keeps its data and its broker, and the environment keeps its name: still that broker's.
+    await host.admin.archiveScope(staff, A, staging);
+    asked.length = 0;
+    expect(await (await app.request(`/tenants/${A}/scopes/${staging}/broker/dead-letters`, { headers: asTenant })).json()).toMatchObject({
+      environment: 'staging',
+    });
+    expect(asked).toEqual([{ content: true, environment: 'staging' }]);
   });
 
   it('answers 404 when the app runs no broker, and moves and records nothing', async () => {
@@ -189,5 +197,20 @@ describe('/tenants/:tenantId/scopes/:scopeId/broker/dead-letters (#3474)', () =>
     } finally {
       broker = true;
     }
+  });
+});
+
+describe('VerticalClient.deliveryComparison for a named environment (#3639)', () => {
+  const answering = (body: unknown) =>
+    new VerticalClient({ fetch: (async () => Response.json(body)) as unknown as typeof fetch, platformSecret: 'secret' });
+  const T = tenantId.parse(ulid());
+
+  it("refuses an answer that does not say it is the environment's, and takes production's as before", async () => {
+    // A deployment from before #3639 ignores `environment` and answers production's comparison.
+    await expect(answering({ tenantId: T, app: 'shop' }).deliveryComparison(T, undefined, 'staging')).rejects.toMatchObject({ status: 501 });
+    expect(await answering({ tenantId: T, app: 'shop', environment: 'staging' }).deliveryComparison(T, undefined, 'staging')).toMatchObject({
+      environment: 'staging',
+    });
+    expect(await answering({ tenantId: T, app: 'shop' }).deliveryComparison(T)).toEqual({ tenantId: T, app: 'shop' });
   });
 });
