@@ -747,8 +747,8 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   DELIVERY_BROKER_SHADOW?: string;
   /**
-   * A5: the tenants for whom the broker is the real path for intents; implies shadow. Unset or
-   * `off` (the default): none. Taking a tenant out is the lever back to the drain.
+   * A5: intents use the broker for listed tenants or exact `<tenant id>:<registry app slug>`
+   * pairs; live implies shadow. Unset or `off` (the default): none.
    */
   DELIVERY_BROKER_LIVE?: string;
   /**
@@ -3406,9 +3406,10 @@ export function deliveryOfScope(
   rec: Scope | null | undefined,
   reach?: ConnectionReach,
 ): { mode: DeliveryBrokerMode; environment?: string } {
+  if (!rec) return { mode: 'off' };
   const environment = deliveryEnvironmentOf(rec, reach);
   if (environment === null) return { mode: 'off' };
-  const mode = deliveryBrokerSwitchesOf(env).modeFor(rec!.tenantId);
+  const mode = deliveryBrokerSwitchesOf(env).modeFor(rec.tenantId, rec.vertical);
   return mode === 'off' || environment === PRODUCTION_ENVIRONMENT ? { mode } : { mode, environment };
 }
 
@@ -4749,7 +4750,7 @@ export default {
         broker,
         ...(delivery.environment ? { brokerEnvironment: delivery.environment } : {}),
       };
-      // A broker asks for the drain only while its tenant is live: otherwise it is the drain's again.
+      // A broker asks for the drain only while its app is live for this tenant: otherwise it is the drain's again.
       if (kick.broker && broker !== 'live') return c.json({ ...report, wake, broker: 'declined' });
       if (intentScopes) {
         const [routed, named] = intentScopes;

@@ -2,7 +2,7 @@ import { SELF, env, runDurableObjectAlarm, runInDurableObject } from 'cloudflare
 import { beforeAll, describe, expect, it } from 'vitest';
 import { CloudflareScopeHost, kickCoalescerName } from '@substrat-run/adapter-cloudflare';
 import { DEV_ACTOR_HEADER } from '@substrat-run/control-plane-api';
-import { platformActorId, principalId, tenantId, type Scope } from '@substrat-run/contracts';
+import { platformActorId, principalId, scopeId as scopeIdSchema, tenantId, type Scope } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { mintSession, type OidcEnv } from '@substrat-run/oidc-rp';
 import { d1StaffRoster, listStaff } from '../src/staff-roster.js';
@@ -467,6 +467,35 @@ describe('router kick — /internal/drain-scope', () => {
       const driven = await (await kickRoute({ PLATFORM_DRAIN_KICK: spy.ns, DELIVERY_BROKER_LIVE: t }, intentsKick(producers[0]!, { broker: true }))).json();
       expect(driven).toMatchObject({ drain: 'ran' });
       expect(spy.asked).toHaveLength(1);
+    });
+
+    it('separates the Drive live wake and broker kick from Auth Server drain on the same tenant', async () => {
+      const drive = 't-5ra4yxscep/drive-vertical';
+      const issuer = 'substrat-9yjbbn/auth-server';
+      const host = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE });
+      const provision = async (vertical: string) => {
+        const scopeId = scopeIdSchema.parse(ulid());
+        await host.provisionScope(staff, { tenantId: t, scopeId, vertical });
+        await host.admin.activateScope(staff, t, scopeId);
+        return scopeId;
+      };
+      const driveScope = await provision(drive);
+      const issuerScope = await provision(issuer);
+      const spy = spyNamespace();
+      const shadow = { DELIVERY_BROKER_SHADOW: t, PLATFORM_DRAIN_KICK: spy.ns };
+      const live = { ...shadow, DELIVERY_BROKER_LIVE: `${t}:${drive}` };
+      const kick = async (over: Record<string, unknown>, scopeId: string, broker = false) =>
+        (await kickRoute(over, { tenantId: t, scopeId, platformRequests: true, broker })).json();
+
+      expect(await kick(live, driveScope, true)).toMatchObject({
+        drain: 'ran', wake: { platformRequests: 'scope', broker: 'live' },
+      });
+      expect(await kick(live, issuerScope, true)).toMatchObject({ broker: 'declined', drained: 0 });
+      expect(await kick(live, issuerScope)).toMatchObject({ drain: 'ran', wake: { broker: 'shadow' } });
+      expect(await kick(shadow, driveScope, true)).toMatchObject({ broker: 'declined', drained: 0 });
+      expect(await kick(shadow, driveScope)).toMatchObject({ drain: 'ran', wake: { broker: 'shadow' } });
+      expect(await kick(shadow, issuerScope)).toMatchObject({ drain: 'ran', wake: { broker: 'shadow' } });
+      expect(spy.asked).toHaveLength(4);
     });
 
     it('a coalescer that is unavailable loses the kick quietly: 200, and the sweep is the backstop', async () => {
