@@ -1,5 +1,15 @@
 # @substrat-run/demo-bike-shop
 
+## 0.4.7
+
+### Patch Changes
+
+- Updated dependencies [2234c6e]
+  - @substrat-run/kernel@0.228.0
+  - @substrat-run/adapter-sqlite@0.228.0
+  - @substrat-run/adapter-cloudflare@0.228.0
+  - @substrat-run/vertical-host@0.228.0
+
 ## 0.4.6
 
 ### Patch Changes
