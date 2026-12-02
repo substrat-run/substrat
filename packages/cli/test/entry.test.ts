@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { emitEntry } from '../src/entry.js';
+import { assertGeneratedEntryCurrent, emitEntry } from '../src/entry.js';
 import { CannotRun } from '../src/changeset.js';
 
 /**
@@ -233,5 +233,36 @@ describe('substrat entry (#3525)', () => {
   it.each(['todo', 'meridian', 'ticket0'])("agrees with lint:entry on demos/%s's checked-in entry", async (demo) => {
     const dir = resolve(dirname(fileURLToPath(import.meta.url)), `../../../demos/${demo}`);
     expect(await emitEntry(dir, { check: true })).toMatchObject({ code: 0, status: 'clean' });
+  });
+});
+
+describe('the generated-entry preflight of substrat push and substrat serve (#3525)', () => {
+  it('judges nothing when the project declares no substrat.entry, a hand-written entry included', async () => {
+    const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+    delete pkg.substrat.entry;
+    pkg.substrat.runtimeNeeds.entry = 'src/worker.ts';
+    write(root, 'package.json', JSON.stringify(pkg));
+    write(root, 'src/worker.ts', 'export default {};\n');
+    // No model-emit is pinned either: a hand-written entry needs none.
+    expect(await assertGeneratedEntryCurrent(root, 'push')).toBeUndefined();
+  });
+
+  it('passes a current entry, and refuses a missing or drifted one naming substrat entry', async () => {
+    pinEmitter(root, '9.9.9', RENDER_CONFIG);
+    await expect(assertGeneratedEntryCurrent(root, 'serve')).rejects.toThrow(
+      /substrat serve refused[^]*src\/worker\.generated\.ts does not exist[^]*run `substrat entry`/,
+    );
+    await emitEntry(root);
+    expect(await assertGeneratedEntryCurrent(root, 'push')).toMatch(/matches its declarations \(rendered by @substrat-run\/model-emit 9\.9\.9\)/);
+    const file = join(root, 'src/worker.generated.ts');
+    writeFileSync(file, `${readFileSync(file, 'utf8')}// a hand edit\n`);
+    await expect(assertGeneratedEntryCurrent(root, 'push')).rejects.toThrow(
+      /substrat push refused[^]*differs from what @substrat-run\/model-emit 9\.9\.9 renders[^]*run `substrat entry`, commit the diff, then `substrat push` again/,
+    );
+  });
+
+  it('refuses a declared entry nobody can re-emit: no model-emit pinned', async () => {
+    write(root, 'src/worker.generated.ts', '// emitted once\n');
+    await expect(assertGeneratedEntryCurrent(root, 'push')).rejects.toThrow(/substrat push refused[^]*add it as a devDependency/);
   });
 });

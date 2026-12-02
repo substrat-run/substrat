@@ -76,7 +76,7 @@ import { writeCiWorkflow, detectDefaultBranch, nextStepsMessage } from './init.j
 import { writeModelView } from './model.js';
 import { CannotRun, changesetCommand } from './changeset.js';
 import { syncConceptFile } from './concept.js';
-import { emitEntry, formatEntryResult } from './entry.js';
+import { assertGeneratedEntryCurrent, emitEntry, formatEntryResult } from './entry.js';
 import { checkSurface, formatSurfaceReport, formatSurfaceWrite, writeSurface } from './surface.js';
 import { planCommand } from './plan.js';
 import { dev } from './dev.js';
@@ -613,6 +613,10 @@ async function cmdPush(): Promise<void> {
   // redirected into. Every other push logs them exactly where it always did.
   const jsonCheck = argv.includes('--check') && argv.includes('--json');
   const linted = assertLayerRules(dir, argv.includes('--skip-lint'), jsonCheck ? console.error : console.log);
+  // A declared generated entry (substrat.entry) is held to its declarations before anything is
+  // built or uploaded (#3525, D-76), on `--check` too. A project declaring none is not judged.
+  const entryNote = await assertGeneratedEntryCurrent(dir, 'push');
+  if (entryNote) (jsonCheck ? console.error : console.log)(entryNote);
 
   const meta = readVerticalMeta(dir);
   // The slug the push deploys as; `--check` judges the declared surface for the same one.
