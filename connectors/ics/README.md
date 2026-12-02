@@ -7,9 +7,12 @@ into a scope through the consuming app's own operation, in the provider-neutral 
 
 Full documentation: **[substrat.net/connectors/ics](https://substrat.net/connectors/ics)**.
 
-> **Not yet registered with the control plane**, so no connection can be made with it yet. The
-> package is complete and tested against fixtures (`test/fixtures/`, Google-, Outlook- and
-> iCloud-shaped feeds); no test calls a real feed.
+> **Registered with the control plane, not yet verified against a live feed.** The dashboard's
+> door saves an address, and the control plane probes and sweeps it (`apps/control-plane/src/connectors.ts`).
+> The package is tested against fixtures (`test/fixtures/`, Google-, Outlook- and iCloud-shaped
+> feeds), and the whole flow, from the door through the pass to a reset address, runs through the
+> registration on a synthetic feed (`apps/control-plane/test/ics-connection.test.ts`). No test
+> calls a real feed.
 
 ## What it is
 
