@@ -189,7 +189,10 @@ export function listedReleaseContractSuite(adapterName: string, makeFixture: () 
           ref: second.ref, versionId: two, earlier: [{ ref: first.ref, versionId: additive }],
         });
         const listed = (await host.admin.listVerticals(staff)).find((v) => v.slug === slug);
-        expect(listed?.earlierMajors).toEqual([expect.objectContaining({ major: 1, ref: first.ref, versionId: additive, doClasses: ['ScopeDO', 'Extra'], migrationTag: 'v2', endsAt: '2027-03-01T00:00:00.000Z' })]);
+        expect(listed?.earlierMajors).toEqual([expect.objectContaining({ major: 1, ref: first.ref, versionId: additive, doClasses: ['ScopeDO', 'Extra'], migrationTag: 'v2', endsAt: '2027-03-01T00:00:00.000Z',
+          // K-65: the release, which the notice to each install on major 1 names as its update.
+          released: { fromVersionId: one, at: expect.any(String) },
+        })]);
         expect(await host.admin.resolveHostname(hostname)).toMatchObject({ deploymentRef: first.ref, outboundHosts: ['api.one-b.example'] });
         // The record is a compare-and-set on what the release read.
         await expect(host.admin.setVerticalServing(staff, slug, released, first, { earlierMajor: 1 }))

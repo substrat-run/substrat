@@ -164,7 +164,7 @@ describe('adopt-serving between majors, and the notice to an install (K-65, #353
       vertical: slug,
       running: { versionId: v110, version: '1.1.0', major: 1 },
       // Same migration digest: a code-only update, which already runs for the install.
-      update: { from: { versionId: v100, version: '1.0.0' }, to: { versionId: v110, version: '1.1.0' }, badge: 'code-only' },
+      update: { from: { versionId: v100, version: '1.0.0' }, to: { versionId: v110, version: '1.1.0' }, badge: 'code-only', at: null },
       newerMajor: { versionId: v200, version: '2.0.0', major: 2, endsAt: '2099-01-01T00:00:00.000Z' },
     });
   });
@@ -274,5 +274,46 @@ describe('adopt-serving between majors, and the notice to an install (K-65, #353
     expect(await scope(s)).toMatchObject({ servingRef: stemB });
     expect(await forksOf(s)).toEqual([]);
     expect(storeOf(stemB).get(s)).toEqual(rows('b'));
+  });
+
+  // K-65: each install is told about the update within its major after its pointer caught up, from
+  // `prod`'s history on the newest major and from the earlier major's own record of its release.
+  it('tells an install about the release that landed within the major its script serves, badged and dated', async () => {
+    const shelfC = 'shelf-c';
+    const stemC = stableDeploymentRefFor(shelfC);
+    await host.admin.registerVertical(staff, { slug: shelfC, name: 'Shelf C', source: 'cli', ownerTenant: other, listed: true });
+    const c100 = await publish(shelfC, '1.0.0', [MIGRATION_1]);
+    const c110 = await publish(shelfC, '1.1.0', [MIGRATION_1]);
+    const c111 = await publish(shelfC, '1.1.1', [MIGRATION_1, MIGRATION_2]);
+    const c200 = await publish(shelfC, '2.0.0', [MIGRATION_1, MIGRATION_2]);
+    const serve = (versionId: string, was: string | null) => host.admin.setVerticalServing(
+      staff, shelfC, { ref: stemC, versionId, doClasses: ['ScopeDO'], migrationTag: 'v1' },
+      was ? { ref: stemC, versionId: was, doClasses: ['ScopeDO'], migrationTag: 'v1' } : null,
+    );
+    await host.admin.promoteVersion(staff, shelfC, 'prod', c100);
+    await serve(c100, null);
+    const s = await install(shelfC, stemC, c100, rows('c'));
+    // A promote within major 1, the scope's pointer caught up with it as the promote moves it.
+    await host.admin.promoteVersion(staff, shelfC, 'prod', c110);
+    await serve(c110, c100);
+    await host.admin.bindScopeVersion(staff, installer, s, c110);
+    const [moved] = await host.admin.listChannelHistory(staff, shelfC, 'prod', { limit: 1 });
+    expect((await notice(s, asInstaller)).update).toEqual({
+      from: { versionId: c100, version: '1.0.0' }, to: { versionId: c110, version: '1.1.0' }, badge: 'code-only', at: moved!.at,
+    });
+
+    // Major 2 supersedes it; a release into major 1 lands on its own script and is told the same way.
+    await releaseMajor(shelfC, majorServingRefFor(shelfC, 2), c200, 1);
+    expect((await notice(s)).update).toBeNull();
+    await host.admin.setVerticalServing(
+      staff, shelfC, { ref: stemC, versionId: c111, doClasses: ['ScopeDO'], migrationTag: 'v1' },
+      { ref: stemC, versionId: c110, doClasses: ['ScopeDO'], migrationTag: 'v1' }, { earlierMajor: 1 },
+    );
+    await host.admin.bindScopeVersion(staff, installer, s, c111);
+    expect(await notice(s, asInstaller)).toMatchObject({
+      running: { versionId: c111, major: 1 },
+      update: { from: { versionId: c110 }, to: { versionId: c111 }, badge: 'schema-change', at: expect.any(String) },
+      newerMajor: { versionId: c200, major: 2 },
+    });
   });
 });

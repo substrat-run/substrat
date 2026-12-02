@@ -202,13 +202,24 @@ describe('a release into an earlier major (K-65, #3539)', () => {
   });
 
   const record = (expected: { versionId: string; doClasses: string[]; migrationTag: string }, next = { ref: 'acme', versionId: 'v1b', doClasses: ['ScopeDO', 'Extra'], migrationTag: 'v2' }) =>
-    releasedEarlierMajorJson({ vertical: 'acme', earlierJson, major: 1, expected, next });
+    releasedEarlierMajorJson({ vertical: 'acme', earlierJson, major: 1, expected, next, at: AT });
+  const AT = '2026-12-01T10:00:00.000Z';
 
-  it('moves that major\'s version, class set and tag, keeping its script, its end and every other major', () => {
+  it('moves that major\'s version, class set and tag and records the release, keeping its script, its end and every other major', () => {
     expect(JSON.parse(record({ versionId: 'v1', doClasses: ['ScopeDO'], migrationTag: 'v1' }))).toEqual([
-      { ...one, versionId: 'v1b', doClasses: ['ScopeDO', 'Extra'], migrationTag: 'v2' },
+      { ...one, versionId: 'v1b', doClasses: ['ScopeDO', 'Extra'], migrationTag: 'v2', released: { fromVersionId: 'v1', at: AT } },
       two,
     ]);
+  });
+
+  it('keeps the release it had when the serve names the version the script already runs', () => {
+    const had = { ...one, released: { fromVersionId: 'v0', at: '2026-11-20T00:00:00.000Z' } };
+    const json = releasedEarlierMajorJson({
+      vertical: 'acme', earlierJson: JSON.stringify([had, two]), major: 1, at: AT,
+      expected: { versionId: 'v1', doClasses: ['ScopeDO'], migrationTag: 'v1' },
+      next: { ref: 'acme', versionId: 'v1', doClasses: ['ScopeDO', 'Extra'], migrationTag: 'v2' },
+    });
+    expect(JSON.parse(json)[0].released).toEqual(had.released);
   });
 
   it.each([
@@ -222,7 +233,7 @@ describe('a release into an earlier major (K-65, #3539)', () => {
 
   it('refuses a record for a major it does not serve', () => {
     expect(() => releasedEarlierMajorJson({
-      vertical: 'acme', earlierJson: null, major: 1,
+      vertical: 'acme', earlierJson: null, major: 1, at: '2026-12-01T10:00:00.000Z',
       expected: { versionId: 'v1', doClasses: [], migrationTag: 'v1' },
       next: { ref: 'acme', versionId: 'v1b', doClasses: [], migrationTag: 'v1' },
     })).toThrow(expect.objectContaining({ code: 'precondition_failed' }));

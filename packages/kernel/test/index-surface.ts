@@ -1074,6 +1074,7 @@ export const INDEX_VALUE_EXPORTS = [
   // K-68 (directory split), step 3a: a claim release or tombstone, run by the Cloudflare registry object.
   'releaseClaimIn',
   'releaseEnvironmentServeIn',
+  'releaseNoticeVersionIds',
   'releaseRoleSetRefusal',
   'releaseRolesAskScopes',
   'releaseStoreDriverHoldIn',

@@ -978,11 +978,11 @@ export interface DashboardClient {
   getAppReleaseComparison(input: { scopeId: string }): Promise<{ running: { versionId: string; version: string | null; requests: number | null; errors: number | null; cpuTimeP50: number | null; cpuTimeP99: number | null } | null; update: { versionId: string; version: string | null; requests: number | null; errors: number | null; cpuTimeP50: number | null; cpuTimeP99: number | null } | null; metricsAvailable: boolean; owned: boolean }>;
 
   /**
-   * What this app runs, an update applied within its major with its badge, and a newer major it may move to
+   * What this app runs, the update it was given within its major with its badge and date, and a newer major it may move to
    *
    * `GET /apps/{scopeId}/release-notice` — `dashboard/get-app-release-notice`
    */
-  getAppReleaseNotice(input: { scopeId: string }): Promise<{ running: { versionId: string; version: string; major: number | null } | null; update: { from: { versionId: string; version: string }; to: { versionId: string; version: string }; badge: string } | null; newerMajor: { versionId: string; version: string; major: number | null; endsAt: string } | null }>;
+  getAppReleaseNotice(input: { scopeId: string }): Promise<{ running: { versionId: string; version: string; major: number | null } | null; update: { from: { versionId: string; version: string }; to: { versionId: string; version: string }; badge: string; at?: string | null } | null; newerMajor: { versionId: string; version: string; major: number | null; endsAt: string } | null }>;
 
   /**
    * Schedule and freshness health for the version this app runs

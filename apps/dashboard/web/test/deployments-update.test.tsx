@@ -3,6 +3,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api, type AppDeployments, type AppRow } from '../src/lib/api';
 import { MOCK_APP_DEPLOYMENTS } from '../src/lib/mock-deployments';
+import { shortDate } from '../src/lib/format';
 import { updatePlacement } from '../src/lib/release-ledger';
 import { Deployments } from '../src/views/AppDetail';
 import { buttons } from './wa';
@@ -90,6 +91,20 @@ describe('Deployments tab — the Update action', () => {
     await render({ ...MOCK_APP_DEPLOYMENTS, versions: MOCK_APP_DEPLOYMENTS.versions.filter((v) => v.id !== V400) }, false);
     expect(buttons(container).filter((b) => b.textContent === 'Move to major 2')).toHaveLength(0);
     expect(container.textContent).toContain('This app stays where it is until you move it');
+  });
+
+  it('(f) within its major (K-65): the update that landed is told, badged and dated, with nothing to approve', async () => {
+    client.getAppReleaseNotice.mockResolvedValue({
+      running: { versionId: V400, version: '1.1.0', major: 1 },
+      update: { from: { versionId: V300, version: '1.0.0' }, to: { versionId: V400, version: '1.1.0' }, badge: 'schema-change', at: '2026-11-20T09:00:00.000Z' },
+      newerMajor: null,
+    });
+    await render({ ...MOCK_APP_DEPLOYMENTS, boundVersionId: V400 });
+    const told = [...container.querySelectorAll('div')].find((d) => d.firstElementChild?.textContent === 'Updated')!;
+    expect(told.textContent).toContain('1.0.0→1.1.0');
+    expect(told.textContent).toContain('schema change');
+    expect(told.textContent).toContain(`within major 1 on ${shortDate('2026-11-20T09:00:00.000Z')}`);
+    expect(buttons(told)).toHaveLength(0);
   });
 
   it('(a) update with prod loaded: one button, in the comparison header', async () => {

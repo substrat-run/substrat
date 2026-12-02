@@ -5542,7 +5542,9 @@ export class ControlPlaneDO extends DurableObject {
       if (!r) throw substratError('not_found', `unknown vertical '${slug}'`);
       const held = earlierMajorsOf(r.earlier_majors).find((m) => m.major === major);
       before = held ? { ref: held.ref, versionId: held.versionId } : null;
-      const earlier = releasedEarlierMajorJson({ vertical: slug, earlierJson: r.earlier_majors, major, expected, next: s });
+      const earlier = releasedEarlierMajorJson({
+        vertical: slug, earlierJson: r.earlier_majors, major, expected, next: s, at: new Date().toISOString(),
+      });
       this.sql.exec('UPDATE verticals SET earlier_majors = ? WHERE slug = ?', earlier, slug);
       return true;
     }, () => ({ ...audit, before }));
