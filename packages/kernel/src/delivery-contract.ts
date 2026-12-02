@@ -62,22 +62,25 @@ export type DeclaredPayloads = readonly { type: string; schemaVersion: number; p
  * each distinct shape once.
  *
  * An `emittedPayloads` entry its own manifest does not emit is refused: it would describe a message
- * the module never sends, and the contract would carry it as though it did.
+ * the module never sends, and the contract would carry it as though it did. Received payloads
+ * are checked against consumes and are used only when there is no declared sender payload.
  */
 export function declaredPayloadsOf(
   registrations: readonly {
-    manifest?: { id: string; events: { emits: readonly { type: string; schemaVersion: number }[] } };
+    manifest?: { id: string; events: { emits: readonly { type: string; schemaVersion: number }[]; consumes?: readonly { type: string; schemaVersion: number }[] } };
     operations?: unknown;
     emittedPayloads?: readonly EmittedPayload[];
+    receivedPayloads?: readonly EmittedPayload[];
   }[],
 ): DeclaredPayloads {
   const merged = new Map<string, { type: string; schemaVersion: number; seen: Map<string, Record<string, unknown>> }>();
-  const state = (type: string, schemaVersion: number, payload: Record<string, unknown>) => {
+  const received: typeof merged = new Map();
+  const state = (type: string, schemaVersion: number, payload: Record<string, unknown>, target = merged) => {
     const id = messageId(type, schemaVersion);
-    const entry = merged.get(id) ?? { type, schemaVersion, seen: new Map() };
+    const entry = target.get(id) ?? { type, schemaVersion, seen: new Map() };
     const text = JSON.stringify(payload);
     if (!entry.seen.has(text)) entry.seen.set(text, payload);
-    merged.set(id, entry);
+    target.set(id, entry);
   };
   for (const r of registrations) {
     const declaration = operationDeclarationOf(r.operations);
@@ -94,7 +97,14 @@ export function declaredPayloadsOf(
       }
       state(e.type, e.schemaVersion, eventPayloadJsonSchemaOf(e.payload));
     }
+    for (const e of r.receivedPayloads ?? []) {
+      if (!r.manifest?.events.consumes?.some((m) => m.type === e.type && m.schemaVersion === e.schemaVersion)) {
+        throw new Error(`declaredPayloadsOf: ${r.manifest?.id ?? 'a module'} states a received payload for '${e.type}' v${e.schemaVersion} without declaring it in events.consumes`);
+      }
+      state(e.type, e.schemaVersion, eventPayloadJsonSchemaOf(e.payload, 'input'), received);
+    }
   }
+  for (const [id, entry] of received) if (!merged.has(id)) merged.set(id, entry);
   return [...merged.values()].map((e) => ({ type: e.type, schemaVersion: e.schemaVersion, payloads: [...e.seen.values()] }));
 }
 

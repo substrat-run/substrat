@@ -1951,6 +1951,8 @@ export interface ModuleRegistration<C extends readonly EventContract[] = []> {
    * refuses an entry the manifest does not emit.
    */
   emittedPayloads?: readonly EmittedPayload[];
+  /** Schemas for consumed messages whose sender does not declare a payload in this app's contract. */
+  receivedPayloads?: readonly EmittedPayload[];
 }
 
 /** The payload a module states for one event it emits from code (`ModuleRegistration.emittedPayloads`). */

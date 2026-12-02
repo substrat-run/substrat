@@ -810,6 +810,11 @@ export const invoicingModule: ModuleRegistration = {
   migrations: invoicingMigrations,
   // Each emitted event's payload schema (#3367), for the generated asyncapi.json; the host never reads it.
   emittedPayloads: invoicingEmittedPayloads,
+  receivedPayloads: [
+    { type: 'workorder.completed', schemaVersion: 1, payload: completedPayload },
+    { type: 'commerce.order-placed', schemaVersion: 1, payload: commercePlacedPayload },
+    { type: 'timesheet.period-closed', schemaVersion: 1, payload: timesheetClosedPayload },
+  ],
   ...operationsFor(invoicingOperations)(OPERATIONS),
   consumers: {
     'workorder.completed': onWorkOrderCompleted,

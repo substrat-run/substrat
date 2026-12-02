@@ -70,7 +70,7 @@ if (verticals.length === 0) cannot('no package under demos/ or apps/ declares su
 const drifted: string[] = [];
 for (const v of verticals) {
   const mod = (await import(pathToFileURL(join(v.dir, v.entry)).href)) as {
-    permissions?: { modules?: readonly { manifest: ContractManifest; operations?: unknown; emittedPayloads?: readonly EmittedPayload[] }[] };
+    permissions?: { modules?: readonly { manifest: ContractManifest; operations?: unknown; emittedPayloads?: readonly EmittedPayload[]; receivedPayloads?: readonly EmittedPayload[] }[] };
   };
   const registered = mod.permissions?.modules;
   if (!Array.isArray(registered)) {

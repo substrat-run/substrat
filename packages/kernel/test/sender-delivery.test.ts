@@ -258,4 +258,24 @@ describe('the generated event contract (#3488)', () => {
       declaredPayloadsOf([{ manifest, emittedPayloads: [{ type: 'team.left', schemaVersion: 2, payload: left }] }]),
     ).toThrow(/@test\/team states a payload for 'team.left' v2, which its manifest does not emit/);
   });
+  it('uses the consumer payload when no sender schema is declared, and prefers the sender schema when available', () => {
+    const event = { type: 'team.left', schemaVersion: 1 };
+    const received = z.object({ principal: z.string() });
+    const emitted = received.extend({ reason: z.string() });
+    const consumer = {
+      manifest: { id: '@test/consumer', events: { emits: [], consumes: [event] } },
+      receivedPayloads: [{ ...event, payload: received }],
+    };
+    const sender = {
+      manifest: { id: '@test/sender', events: { emits: [event] } },
+      emittedPayloads: [{ ...event, payload: emitted }],
+    };
+    const fallback = declaredPayloadsOf([consumer])[0]?.payloads[0];
+    expect(fallback).toMatchObject({ required: ['principal'] });
+    expect(fallback).not.toHaveProperty('additionalProperties');
+    expect(declaredPayloadsOf([consumer, sender])[0]?.payloads).toMatchObject([{ required: ['principal', 'reason'] }]);
+    expect(() => declaredPayloadsOf([{ ...consumer, receivedPayloads: [{ ...event, schemaVersion: 2, payload: received }] }]))
+      .toThrow(/without declaring it in events.consumes/);
+  });
+
 });

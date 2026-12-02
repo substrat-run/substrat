@@ -50,6 +50,7 @@ import {
   inList,
   isSubstratError,
   MAX_PENDING_PLATFORM_REQUESTS,
+  emailOutcomePayload,
   type EmailOutcomeType,
   type EntityRef,
   type Page,
@@ -1149,6 +1150,7 @@ export const notificationsModule: ModuleRegistration = {
   // Each emitted event's payload schema (#3367), for the generated asyncapi.json; the host never reads it.
   // Not exported: a consumer parses with its own schema, never the producer's.
   emittedPayloads: notificationsEmittedPayloads,
+  receivedPayloads: Object.keys(EMAIL_OUTCOMES).map((type) => ({ type, schemaVersion: 1, payload: emailOutcomePayload })),
   consumers: Object.fromEntries(
     Object.entries(EMAIL_OUTCOMES).map(([type, status]) => [type, settleConsumer(status)]),
   ),
