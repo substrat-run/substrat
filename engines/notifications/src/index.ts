@@ -108,7 +108,7 @@ export {
   type NotificationsRecipientUpdatedPayload,
   type NotificationsTopicRecordedPayload,
 } from './events.js';
-import { emitNotificationsEvent, notificationsEmitDeclarations } from './events.js';
+import { emitNotificationsEvent, notificationsEmitDeclarations, notificationsEmittedPayloads } from './events.js';
 export { type NotificationTemplate } from './render.js';
 import { digestOf, render, type RenderedMessage } from './render.js';
 import { columnsOf, returns } from './seam.js';
@@ -1146,6 +1146,9 @@ function settleConsumer(status: (typeof EMAIL_OUTCOMES)[EmailOutcomeType]): Cons
 export const notificationsModule: ModuleRegistration = {
   manifest: notificationsManifest,
   migrations: notificationsMigrations,
+  // Each emitted event's payload schema (#3367), for the generated asyncapi.json; the host never reads it.
+  // Not exported: a consumer parses with its own schema, never the producer's.
+  emittedPayloads: notificationsEmittedPayloads,
   consumers: Object.fromEntries(
     Object.entries(EMAIL_OUTCOMES).map(([type, status]) => [type, settleConsumer(status)]),
   ),

@@ -52,7 +52,9 @@ import { invitesOperations } from './operations.js';
  * The event contract (#696) — what a VERTICAL imports so that consuming this
  * engine by event is checked rather than guessed. `events.ts` says what these
  * are and what they are not: types only, vertical-facing only, and why no
- * payload here names a person.
+ * payload here names a person. The payload schemas the module states for the
+ * generated contract (`invitesEmittedPayloads`, #3367) are deliberately NOT
+ * exported: a consumer parses with its own schema, never the producer's.
  */
 export {
   type InvitesEvents,
@@ -62,7 +64,7 @@ export {
   type InvitesRevokedPayload,
   type MemberAddRequestedPayload,
 } from './events.js';
-import { emitInvitesEvent, invitesEmitDeclarations } from './events.js';
+import { emitInvitesEvent, invitesEmitDeclarations, invitesEmittedPayloads } from './events.js';
 import { columnsOf, returns } from './seam.js';
 import { z } from 'zod';
 import {
@@ -509,6 +511,8 @@ const revokeOp: OperationHandler<{ invitationId: string }, void> = async (ctx, i
 export const invitesModule: ModuleRegistration = {
   manifest: invitesManifest,
   migrations: invitesMigrations,
+  // Each emitted event's payload schema (#3367), for the generated asyncapi.json; the host never reads it.
+  emittedPayloads: invitesEmittedPayloads,
   ...operationsFor(invitesOperations)({
     'invites/send': sendOp,
     'invites/accept': acceptOp,

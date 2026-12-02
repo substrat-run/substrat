@@ -14,9 +14,33 @@
           "name": "metering.meter-configured",
           "contentType": "application/json",
           "x-substrat-schema-version": 1,
-          "x-substrat-payload": {
-            "declared": false,
-            "reason": "sent by @substrat-run/engine-metering, and no operation declaration states its payload"
+          "payload": {
+            "type": "object",
+            "properties": {
+              "key": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "counter",
+                  "gauge"
+                ]
+              },
+              "unit": {
+                "type": "string"
+              },
+              "active": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "key",
+              "kind",
+              "unit",
+              "active"
+            ],
+            "additionalProperties": false
           }
         }
       }
@@ -28,9 +52,64 @@
           "name": "metering.period-closed",
           "contentType": "application/json",
           "x-substrat-schema-version": 1,
-          "x-substrat-payload": {
-            "declared": false,
-            "reason": "sent by @substrat-run/engine-metering, and no operation declaration states its payload"
+          "payload": {
+            "type": "object",
+            "properties": {
+              "periodId": {
+                "type": "string"
+              },
+              "from": {
+                "type": "string",
+                "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,3})?Z$"
+              },
+              "to": {
+                "type": "string",
+                "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,3})?Z$"
+              },
+              "lines": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "meterKey": {
+                      "type": "string"
+                    },
+                    "kind": {
+                      "type": "string",
+                      "enum": [
+                        "counter",
+                        "gauge"
+                      ]
+                    },
+                    "unit": {
+                      "type": "string"
+                    },
+                    "qty": {
+                      "type": "string",
+                      "pattern": "^-?\\d+(\\.\\d{1,6})?$"
+                    },
+                    "entryCount": {
+                      "type": "number"
+                    }
+                  },
+                  "required": [
+                    "meterKey",
+                    "kind",
+                    "unit",
+                    "qty",
+                    "entryCount"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            },
+            "required": [
+              "periodId",
+              "from",
+              "to",
+              "lines"
+            ],
+            "additionalProperties": false
           }
         }
       }
@@ -42,9 +121,73 @@
           "name": "metering.usage-recorded",
           "contentType": "application/json",
           "x-substrat-schema-version": 1,
-          "x-substrat-payload": {
-            "declared": false,
-            "reason": "sent by @substrat-run/engine-metering, and no operation declaration states its payload"
+          "payload": {
+            "type": "object",
+            "properties": {
+              "entryId": {
+                "type": "string"
+              },
+              "meterKey": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "counter",
+                  "gauge"
+                ]
+              },
+              "unit": {
+                "type": "string"
+              },
+              "qty": {
+                "type": "string",
+                "pattern": "^-?\\d+(\\.\\d{1,6})?$"
+              },
+              "subject": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "entityType": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "entityId": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    },
+                    "required": [
+                      "entityType",
+                      "entityId"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "occurredAt": {
+                "type": "string",
+                "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,3})?Z$"
+              },
+              "dedupeKey": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "entryId",
+              "meterKey",
+              "kind",
+              "unit",
+              "qty",
+              "subject",
+              "occurredAt",
+              "dedupeKey"
+            ],
+            "additionalProperties": false
           }
         }
       }
