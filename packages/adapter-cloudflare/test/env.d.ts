@@ -114,6 +114,7 @@ declare namespace Cloudflare {
     REAL_RELAY_RECEIVER_BROKER: DurableObjectNamespace;
     /** #3471 (A5): the platform's broker wiring and its scopes; the supplied forwarding class and its scopes. */
     SHADOW_BROKER_SCOPE: DurableObjectNamespace;
+    SHADOW_WAKE_SCOPE: DurableObjectNamespace;
     SHADOW_DELIVERY_BROKER: DurableObjectNamespace;
     SUPPLIED_BROKER_SCOPE: DurableObjectNamespace;
     SUPPLIED_DELIVERY_BROKER: DurableObjectNamespace;

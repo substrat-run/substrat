@@ -66,6 +66,8 @@ const SHARED_SCOPES = [
   'SET_CHECK_SCOPE',
   // #3471 (A5): scopes that hand off by mode, to the platform's broker wiring and to the supplied class (broker-shadow.test.ts).
   'SHADOW_BROKER_SCOPE',
+  // #3704: scopes whose version the test moves, handing off to that same broker (broker-shadow.test.ts) — the worker's own directory.
+  'SHADOW_WAKE_SCOPE',
   'SPINE_DROP_SCOPE',
   'SPINE_PARENT_SCOPE',
   'SPINE_SHADOW_SCOPE',

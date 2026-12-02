@@ -22,7 +22,7 @@
  * running (step 5 keeps it until the count has been watched through several promotes).
  */
 import { MAX_PENDING_PLATFORM_REQUESTS, PROVISION_RECONCILE_KIND, platformRequestId } from '@substrat-run/contracts';
-import { CONNECTOR_DISPATCH_REQUESTED_BY, IS_COPY_SQL, ulid } from '@substrat-run/kernel';
+import { CONNECTOR_DISPATCH_REQUESTED_BY, IS_COPY_SQL } from '@substrat-run/kernel';
 
 /** The `_substrat_meta` key holding the version this scope last asked a reconcile for. */
 export const RECONCILE_ASKED_KEY = 'reconcile_asked_for';
@@ -58,12 +58,18 @@ export interface WakeSql {
  * Synchronous on purpose, and called with no `await` between the reads and the writes, so the
  * check, the intent and the key land in one of the object's implicit transactions and two
  * requests racing to wake the scope cannot both ask (the object runs one at a time).
+ *
+ * `mintId` is the scope's own intent mint. #3704 hands the ask to the delivery broker on its own,
+ * which moves the broker's mark to the ask's id, and a handoff reads only ids above the mark. An id
+ * from any other mint can sort above an intent the scope mints in the same millisecond, which
+ * would then never be handed off.
  */
 export function reconcileOnWake(
   sql: WakeSql,
   version: string | null | undefined,
   upgrade: boolean,
   now: string,
+  mintId: () => string,
 ): ReconcileOnWake {
   if (!version) return 'no-version';
   const asked = (sql.exec(`SELECT value FROM _substrat_meta WHERE key = ?`, RECONCILE_ASKED_KEY).toArray()[0] as
@@ -101,7 +107,7 @@ export function reconcileOnWake(
     `INSERT INTO _substrat_platform_requests
        (id, kind, payload, requested_by, impersonation, status, attempts, requested_at)
      VALUES (?, ?, ?, ?, NULL, 'pending', 0, ?)`,
-    platformRequestId.parse(ulid()),
+    platformRequestId.parse(mintId()),
     PROVISION_RECONCILE_KIND,
     JSON.stringify({ wokeOn: version }),
     RECONCILE_ON_WAKE_REQUESTED_BY,

@@ -132,6 +132,8 @@
       { "name": "SHADOW_DELIVERY_BROKER", "class_name": "ShadowDeliveryBrokerDO" },
       { "name": "SUPPLIED_BROKER_SCOPE", "class_name": "SuppliedBrokerScopeDO" },
       { "name": "SUPPLIED_DELIVERY_BROKER", "class_name": "SuppliedDeliveryBrokerDO" },
+      // #3704: scopes whose version the test moves, handing off to the shadow broker above.
+      { "name": "SHADOW_WAKE_SCOPE", "class_name": "ShadowWakeScopeDO" },
       // #2209: the scope-store door's same-script counter. The cross-script binding is the spike's.
       { "name": "SUBSTRAT_STORE_GRAPH", "class_name": "ScopeStoreCounterDO" },
       // #1686: vertical-auth's real identity directory, for the owner claim link suite — the
@@ -305,6 +307,10 @@
     {
       "tag": "v38",
       "new_sqlite_classes": ["ScopeTypesScopeDO"]
+    },
+    {
+      "tag": "v39",
+      "new_sqlite_classes": ["ShadowWakeScopeDO"]
     }
   ],
   // #3395: the routing read model's namespace, seen by RoutesControlPlaneDO alone (as `ROUTES`).
