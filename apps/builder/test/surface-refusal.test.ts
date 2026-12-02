@@ -29,6 +29,10 @@ describe('a surface refusal', () => {
 		const runner = read('build-runner.ts');
 		expect(runner.indexOf('checkSurface(dir, committedRevision(dir))')).toBeGreaterThan(runner.indexOf("'run', 'build'"));
 		expect(runner.indexOf('process.exit(SURFACE_REFUSED_EXIT)')).toBeLessThan(runner.indexOf('await buildRelease('));
+		// A declared worker entry is judged the same way and refuses through the same hand-over (#3525).
+		const entry = runner.indexOf('await entryVerdict(dir, committedRevision(dir))');
+		expect(entry).toBeGreaterThan(runner.indexOf("'run', 'build'"));
+		expect(entry).toBeLessThan(runner.indexOf('process.exit(SURFACE_REFUSED_EXIT)'));
 		const agent = read('agent.ts');
 		expect(agent).toContain('throw (await surfaceRefusalIn((path) => checkedExec(sb, `cat ${shellQuote(path)}`))) ?? failed;');
 		expect(agent.indexOf('if (error instanceof SurfaceRefused) return refuse(422, `platform build refused the release: ${detail}`);'))

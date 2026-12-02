@@ -1,5 +1,23 @@
 # @substrat-run/control-plane
 
+## 0.19.30
+
+### Patch Changes
+
+- 8803a2e: A repository connected with the dashboard's one-click CI setup becomes the vertical's project repository when the vertical has none, with the branch and directory it was set up with, so a pinned revision build fetches from it (#2953). The control plane reads and sets it at `/tenants/:tenantId/verticals/:slug/repository`, held to the tenant's own verticals; an existing project is kept as it is, and the setup says which repository it builds from.
+- f35dee5: The connector call contract has an `activity` role: a console's read of one connection that asks the provider, connection-level like a probe, carrying the console's `source` and `live` switches and answering `connectionActivity` (#3377). Scrive's archive read and its live join are now such calls: `runScriveCall` serves `activity` in process, with the ledger handed beside the call, and reads through the connection the call carries (`ScriveInspection.connection` replaces `open()`). The ledger alone is still read with nothing opened. A vertical-defined connector refuses an `activity` call. What the console shows is unchanged.
+- Updated dependencies [daa7b33]
+- Updated dependencies [9fb1665]
+- Updated dependencies [8803a2e]
+- Updated dependencies [7d29b73]
+- Updated dependencies [f35dee5]
+  - @substrat-run/control-plane-api@0.227.0
+  - @substrat-run/contracts@0.224.0
+  - @substrat-run/kernel@0.227.0
+  - @substrat-run/vertical-host@0.227.0
+  - @substrat-run/connector-scrive@0.19.0
+  - @substrat-run/adapter-cloudflare@0.227.0
+
 ## 0.19.29
 
 ### Patch Changes

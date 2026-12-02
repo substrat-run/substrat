@@ -1,5 +1,16 @@
 # @substrat-run/dev-issuer
 
+## 0.10.5
+
+### Patch Changes
+
+- Updated dependencies [9fb1665]
+- Updated dependencies [8803a2e]
+- Updated dependencies [7d29b73]
+- Updated dependencies [f35dee5]
+  - @substrat-run/contracts@0.224.0
+  - @substrat-run/vertical-auth@0.41.0
+
 ## 0.10.4
 
 ### Patch Changes

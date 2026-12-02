@@ -6028,9 +6028,36 @@ export interface ScopeHost {
    * request now running — binding, operation, outcome, duration, never the input —
    * with nothing passed by the vertical (RFC §6). `onStoreCall`, when passed, is
    * heard instead. A call made where no request is current is not logged.
+   *
+   * #2995: this is a direct request, so a child whose type accepts `parent` only refuses it
+   * (`forbidden`), as `getScope` does. Its store is reached through `getChildScopeStore`.
    */
   getScopeStore(
     principal: PrincipalId,
+    tenantId: TenantId,
+    scopeId: ScopeId,
+    binding: string,
+    options?: ScopeStoreStubOptions,
+  ): Promise<StoreStub>;
+
+  /**
+   * The store half of the child door (#2995, K-64): a stub for one of a CHILD's stores, minted for
+   * host code of its parent, beside `getChildScope`. K-64's store rule holds unchanged: host code
+   * first invokes an operation in the child through `getChildScope`, which checks the person's own
+   * key in the child and mints the proof there; this door then spends that proof on the child's own
+   * queue before it calls the store. A store call to a sibling (#2407) is not allowed: reach follows
+   * the parent link.
+   *
+   * It checks what `getChildScope` checks, before anything else: the caller's scope is the child's own
+   * parent in the same tenant (`not_found` otherwise), the child's type accepts `parent`, the parent
+   * is active, and the child's lifecycle gates. Then it is `getScopeStore`'s door, with the proof
+   * redeemed as `caller.actor`'s person. It grants nothing: a proof minted by anyone else, or in any
+   * other scope, is refused as it is at the direct door.
+   *
+   * OPTIONAL, like `getChildScope`: a caller feature-detects it.
+   */
+  getChildScopeStore?(
+    caller: ChildScopeCaller,
     tenantId: TenantId,
     scopeId: ScopeId,
     binding: string,
