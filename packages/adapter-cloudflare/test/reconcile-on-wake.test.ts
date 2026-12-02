@@ -16,7 +16,7 @@ import { markCopyOrigin, ulid, UNSAFE_allowAllChecker } from '@substrat-run/kern
 import { CloudflareScopeHost } from './test-host.js';
 import { warmControlPlane } from './do-warmup.js';
 import { WAKE_VERSION, WAKE_VERSION_CONTROL_PLANE_URL } from './worker.js';
-import { RECONCILE_ASKED_KEY, RECONCILE_ON_WAKE_REQUESTED_BY } from '../src/reconcile-on-wake.js';
+import { RECONCILE_ASKED_KEY, RECONCILE_ASKS_PER_VERSION, RECONCILE_ON_WAKE_REQUESTED_BY } from '../src/reconcile-on-wake.js';
 import { SCOPE_WAKE_INTENTS_DELAY_MS, SCOPE_WAKE_KEY, type ScopeWakeState, type WakeKick } from '../src/scope-wake.js';
 
 const setVersion = (v: string | undefined) => {
@@ -154,6 +154,44 @@ describe('the on-wake provision reconcile, the scope’s half (K-69)', () => {
     await wake(s);
     expect((await asks(s)).map((a) => JSON.parse(a.payload).wokeOn)).toEqual(['01JWAKEP2000000000000000AA']);
     expect(await asked(s)).toBe('01JWAKEP3000000000000000AA');
+  });
+
+  it('asks again only when its last ask gave up or was answered for another version, at most three times a version', async () => {
+    const { s } = await install('01JWAKER1000000000000000AA');
+    const v2 = '01JWAKER2000000000000000AA';
+    setVersion(v2);
+    await wake(s);
+    /** Settle the scope's latest ask as the drain would have, then wake it on the same version. */
+    const answer = async (status: 'done' | 'failed', result: object | null) => {
+      await runInDurableObject(object(s), (_i, state) => {
+        state.storage.sql.exec(
+          `UPDATE _substrat_platform_requests SET status = ?, result = ?
+            WHERE id = (SELECT id FROM _substrat_platform_requests WHERE kind = ? ORDER BY id DESC LIMIT 1)`,
+          status,
+          result === null ? null : JSON.stringify(result),
+          PROVISION_RECONCILE_KIND,
+        );
+      });
+      await wake(s);
+      return (await asks(s)).length;
+    };
+    // A drain between the promote's upload and its serving pointer: the directory still named v1.
+    expect(await answer('done', { outcome: 'up-to-date', versionId: '01JWAKER1000000000000000AA' })).toBe(2);
+    // Answers that cover what the scope runs, or say the on-wake path is not the one that reconciles it.
+    expect(await answer('done', { outcome: 'reconciled', versionId: v2 })).toBe(2);
+    expect(await answer('done', { outcome: 'up-to-date', versionId: v2 })).toBe(2);
+    expect(await answer('done', { outcome: 'unsupported', versionId: v2 })).toBe(2);
+    expect(await answer('done', { outcome: 'switched-off' })).toBe(2);
+    expect(await answer('done', { outcome: 'not-an-install', reason: 'the scope is suspended' })).toBe(2);
+    // An ask the drain gave up on: asked again, until the version has had its three.
+    expect(RECONCILE_ASKS_PER_VERSION).toBe(3);
+    expect(await answer('failed', null)).toBe(3);
+    expect(await answer('failed', null)).toBe(3);
+    expect((await asks(s)).map((a) => JSON.parse(a.payload).wokeOn)).toEqual([v2, v2, v2]);
+    // The next promote is a new version, with asks of its own.
+    setVersion('01JWAKER3000000000000000AA');
+    await wake(s);
+    expect(await asks(s)).toHaveLength(4);
   });
 
   it('a migration that fails on the wake answers the request with its failure and asks nothing; the wake that applies it asks once', async () => {

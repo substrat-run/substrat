@@ -59,6 +59,7 @@ describe('audit activity derivations (#1825)', () => {
     expect(actorOf('alex.ek@acme.com').initials).toBe('AE');
     expect(actorOf('service:control-plane')).toMatchObject({ kind: 'job', name: 'Substrat' });
     expect(actorOf('01JZ00000000000000000000SW')).toMatchObject({ kind: 'job', name: 'Scheduled sweep' });
+    expect(actorOf('01JZ00000000000000000000RW')).toMatchObject({ kind: 'job', name: 'Update after a release' });
     expect(actorOf('01JZ000000000000000000DASH')).toMatchObject({ kind: 'job', name: 'Dashboard' });
     // Any other id could be staff or a one-off provisioning id; it is filed under neither.
     expect(actorOf('01J2Q8Z3V9K4W7X2M5N6P7STF1')).toMatchObject({ kind: 'unknown', name: 'Actor 01J2…STF1' });
