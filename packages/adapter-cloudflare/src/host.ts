@@ -6598,10 +6598,36 @@ export class CloudflareScopeHost implements ScopeHost {
     scopeId: ScopeId,
     options?: PersonScopeOptions,
   ): Promise<ScopeStub> {
+    const parsedDelegation = parseScopeDelegation(options?.delegation);
+    await this.childDoor(caller, tenantId, scopeId, 'getChildScope');
+    return this.personDoor(caller.actor.principal, tenantId, scopeId, options, parsedDelegation);
+  }
+
+  /**
+   * `ScopeHost.getChildScopeStore` (#2995, K-64): a child's store, for host code of its parent. The
+   * link, the child's type, the parent's state and the child's lifecycle are judged as `getChildScope`
+   * judges them; then the store door, spending a proof minted in the child as the caller's person.
+   */
+  async getChildScopeStore(
+    caller: ChildScopeCaller,
+    tenantId: TenantId,
+    scopeId: ScopeId,
+    binding: string,
+    options?: ScopeStoreStubOptions,
+  ): Promise<StoreStub> {
+    await this.childDoor(caller, tenantId, scopeId, 'getChildScopeStore');
+    return this.storeDoor(caller.actor.principal, tenantId, scopeId, binding, options);
+  }
+
+  /**
+   * #2995: what both child doors judge before anything runs: a person acts, the caller is the child's
+   * own parent in the tenant, the child's type accepts `parent`, the parent is active (`childDoorRefusal`),
+   * and the child is live. Read from the directory, or on a CP-less host from the two scopes' own storage.
+   */
+  private async childDoor(caller: ChildScopeCaller, tenantId: TenantId, scopeId: ScopeId, door: string): Promise<void> {
     if (caller?.actor?.kind !== 'person') {
       throw substratError('validation_failed', 'a call into a child acts for a person: the app acting as itself is not built (#2995)');
     }
-    const parsedDelegation = parseScopeDelegation(options?.delegation);
     let child: { tenantId: string; type: string; parentScopeId: string | null } | undefined;
     let parent: { tenantId: string; status: string } | undefined;
     if (this.cpLess) {
@@ -6619,8 +6645,7 @@ export class CloudflareScopeHost implements ScopeHost {
     }
     const refusal = childDoorRefusal(this.scopeTypePlan, tenantId, caller.parentScopeId, scopeId, child, parent);
     if (refusal) throw refusal;
-    await this.assertLive(tenantId, scopeId, 'getChildScope');
-    return this.personDoor(caller.actor.principal, tenantId, scopeId, options, parsedDelegation);
+    await this.assertLive(tenantId, scopeId, door);
   }
 
   /** #2995: a scope's type and parent as the directory records them. */
@@ -6651,6 +6676,24 @@ export class CloudflareScopeHost implements ScopeHost {
   }
 
   async getScopeStore(
+    principal: PrincipalId,
+    tenantId: TenantId,
+    scopeId: ScopeId,
+    binding: string,
+    options?: ScopeStoreStubOptions,
+  ): Promise<StoreStub> {
+    // #2995: a direct request, so a child whose type accepts its parent only refuses it, as `getScope`
+    // does. Its store is reached through `getChildScopeStore`.
+    if (this.scopeTypePlan.declared) {
+      const link: ScopeLinkHeld = this.cpLess ? await this.scopeStub(scopeId).admission(tenantId) : await this.directoryLinkOf(tenantId, scopeId);
+      const direct = directAccessRefusal(this.scopeTypePlan, link.type ?? HOME_SCOPE_TYPE, link.parent ?? null, scopeId);
+      if (direct) throw direct;
+    }
+    return this.storeDoor(principal, tenantId, scopeId, binding, options);
+  }
+
+  /** The store door past the reach check: the transport, the binding, and the proof spent on the scope's queue. */
+  private async storeDoor(
     principal: PrincipalId,
     tenantId: TenantId,
     scopeId: ScopeId,

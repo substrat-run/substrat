@@ -1,10 +1,12 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { assertGeneratedEntryCurrent, emitEntry } from '../src/entry.js';
+import { assertGeneratedEntryCurrent, emitEntry, entryVerdict } from '../src/entry.js';
 import { CannotRun } from '../src/changeset.js';
+import { committedRevision, workingTree } from '../src/surface.js';
 
 /**
  * `substrat entry` (#3525): the generated entry, emitted for a vertical outside this repository by
@@ -245,6 +247,8 @@ describe('the generated-entry preflight of substrat push and substrat serve (#35
     write(root, 'src/worker.ts', 'export default {};\n');
     // No model-emit is pinned either: a hand-written entry needs none.
     expect(await assertGeneratedEntryCurrent(root, 'push')).toBeUndefined();
+    // Nor does the platform build judge it: a hand-written entry is still a release it builds.
+    expect(await entryVerdict(root, workingTree(root))).toBeUndefined();
   });
 
   it('passes a current entry, and refuses a missing or drifted one naming substrat entry', async () => {
@@ -264,5 +268,52 @@ describe('the generated-entry preflight of substrat push and substrat serve (#35
   it('refuses a declared entry nobody can re-emit: no model-emit pinned', async () => {
     write(root, 'src/worker.generated.ts', '// emitted once\n');
     await expect(assertGeneratedEntryCurrent(root, 'push')).rejects.toThrow(/substrat push refused[^]*add it as a devDependency/);
+  });
+});
+
+const git = (dir: string, ...args: string[]) =>
+  execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'core.hooksPath=/dev/null', ...args], { cwd: dir, stdio: 'ignore' });
+
+describe("the platform build's check of a declared entry (#3525, D-76)", () => {
+  it('holds the committed entry to what the pinned model-emit renders: missing and stale are refused, by name and line', async () => {
+    pinEmitter(root, '9.9.9', RENDER_CONFIG);
+    write(root, '.gitignore', 'node_modules\n');
+    await emitEntry(root);
+    const out = 'src/worker.generated.ts';
+    const file = readFileSync(join(root, out), 'utf8');
+    git(root, 'init', '-q');
+    git(root, 'add', '-A', ':!src/worker.generated.ts');
+    git(root, 'commit', '-qm', 'no entry');
+
+    // The working tree holds a current entry; the revision holds none, and the revision is judged.
+    const missing = await entryVerdict(root, committedRevision(root));
+    expect(missing?.refusal).toBe(
+      "the release's worker entry is not what its declarations render (D-76). src/worker.generated.ts is not in the revision, " +
+        'and package.json substrat.entry declares it: a missing file is a difference. Fix: in the vertical\'s directory run ' +
+        '`substrat entry`, which re-emits src/worker.generated.ts from substrat.entry with the @substrat-run/model-emit the ' +
+        'vertical pins. Commit the result and push again.',
+    );
+
+    git(root, 'add', out);
+    git(root, 'commit', '-qm', 'entry');
+    expect(await entryVerdict(root, committedRevision(root))).toEqual({
+      line: 'entry (D-76): held\n  ✓ src/worker.generated.ts matches its declarations (rendered by @substrat-run/model-emit 9.9.9)',
+      refusal: null,
+    });
+
+    // A hand edit committed, and a current file written beside it afterwards: the commit is what ships.
+    writeFileSync(join(root, out), `${file}// a hand edit\n`);
+    git(root, 'commit', '-qam', 'hand edit');
+    writeFileSync(join(root, out), file);
+    const stale = await entryVerdict(root, committedRevision(root));
+    expect(stale?.refusal).toMatch(
+      /^the release's worker entry is not what its declarations render \(D-76\)\. src\/worker\.generated\.ts is not what @substrat-run\/model-emit 9\.9\.9 renders from substrat\.entry, first at line 3: the revision has "\/\/ a hand edit" where re-emitting gives nothing\. Fix: [^]*`substrat entry`/,
+    );
+  });
+
+  it('refuses a declared entry nobody can re-emit, naming why: no model-emit pinned', async () => {
+    write(root, 'src/worker.generated.ts', '// emitted once\n');
+    const verdict = await entryVerdict(root, workingTree(root));
+    expect(verdict?.refusal).toMatch(/^the release's worker entry cannot be re-emitted from its declarations \(D-76\): [^]*add it as a devDependency[^]*`substrat entry --check`/);
   });
 });

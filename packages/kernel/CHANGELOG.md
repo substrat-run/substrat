@@ -1,5 +1,21 @@
 # @substrat-run/kernel
 
+## 0.228.0
+
+### Minor Changes
+
+- 2234c6e: A child scope's store is reached through its parent's door (#2995, K-64): `getChildScopeStore` judges the parent link as `getChildScope` does, then spends a proof the same person minted in the child. The direct `getScopeStore` now refuses a child reached through its parent only on the Durable Object host too, as the pure host already did, and `childScopesContractSuite` holds both on both hosts.
+
+## 0.227.0
+
+### Patch Changes
+
+- 9fb1665: Include declared receiver payload schemas in AsyncAPI when the app has no declared sender payload. Invoicing uses its existing input parsers and notifications uses the platform's email-outcome schema.
+- Updated dependencies [9fb1665]
+- Updated dependencies [8803a2e]
+- Updated dependencies [f35dee5]
+  - @substrat-run/contracts@0.224.0
+
 ## 0.226.0
 
 ### Patch Changes

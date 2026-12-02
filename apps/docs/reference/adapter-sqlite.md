@@ -100,7 +100,7 @@ and links, connections and their sealed secrets, subject keys, impersonation ses
 Beyond `getScope`, the host implements the admin-side contract the platform drives:
 
 - **lifecycle** — `provisionScope`, `migrateScope`, `migrationFrontier`, `close`
-- **child scopes** — `getChildScope` ([above](#scope-types-and-child-scopes))
+- **child scopes** — `getChildScope`, `getChildScopeStore` ([above](#scope-types-and-child-scopes))
 - **copies** — `snapshotScope`, `importScope`, `restoreScope`, `deleteSnapshot`
   ([snapshots & test copies](/concepts/snapshots))
 - **stores** — `provisionTenantStore`, `openTenantStore`, `provisionBlobStore`
@@ -128,7 +128,9 @@ A child scope is provisioned with `parentScopeId`, which only the `provision-chi
 intent sets. The host refuses a parent in another tenant or app, one that is not active, a copy,
 a child of a child, and a type the parent's type does not declare as a child. Host code reaches a
 child through `getChildScope`, as a person whose own grants in the child are checked. A child
-whose type accepts `parent` only refuses a direct `getScope`.
+whose type accepts `parent` only refuses a direct `getScope` and a direct `getScopeStore`. Its
+store is reached through `getChildScopeStore`, which judges the link as `getChildScope` does and
+then spends a proof the same person minted in the child, as every store call does.
 
 As a platform directory with no modules of a vertical's own, the host judges a provision of that
 vertical's typed scope by the types its deployed version declares (the serving version, else

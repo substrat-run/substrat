@@ -23,7 +23,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const CHECK = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const REPO = resolve(CHECK, '../..');
@@ -140,6 +140,40 @@ describe('an app outside the repository, on the tooling it pins (#3525)', () => 
       expect(existsSync(join(app, '.data', 'serve'))).toBe(false);
     } finally {
       writeFileSync(file, current);
+    }
+  }, CLI_RUNS_MS);
+
+  // The platform build's half (D-76): the build runner imports the CLI it carries and judges the
+  // committed revision. Here it is the CLI the app links, called in this process as the runner calls
+  // it, the entry rendered by the model-emit the app pins. Each judgement bundles the app's modules.
+  it("is judged by the platform build's check: the committed entry, by the app's own model-emit", async () => {
+    const cliDist = (f: string) => pathToFileURL(join(app, 'node_modules/@substrat-run/cli/dist', f)).href;
+    const { entryVerdict } = (await import(cliDist('entry.js'))) as typeof import('@substrat-run/cli/dist/entry.js');
+    const { committedRevision } = (await import(cliDist('surface.js'))) as typeof import('@substrat-run/cli/dist/surface.js');
+    const git = (...args: string[]) => {
+      const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'core.hooksPath=/dev/null', ...args], { cwd: app, encoding: 'utf8' });
+      expect(r.status, r.stderr).toBe(0);
+    };
+    const file = join(app, ENTRY);
+    const current = readFileSync(file, 'utf8');
+    git('init', '-q');
+    git('add', '-A');
+    git('commit', '-qm', 'scaffold');
+    try {
+      expect(await entryVerdict(app, committedRevision(app))).toEqual({
+        line: `entry (D-76): held\n  ✓ ${ENTRY} matches its declarations (rendered by @substrat-run/model-emit ${pinnedModelEmit})`,
+        refusal: null,
+      });
+      writeFileSync(file, `${current}// a hand edit\n`);
+      git('commit', '-qam', 'a hand edit');
+      // The current file written back after the revision, as a build step might: the revision is what ships.
+      writeFileSync(file, current);
+      const refusal = (await entryVerdict(app, committedRevision(app)))?.refusal;
+      expect(refusal).toContain(`${ENTRY} is not what @substrat-run/model-emit ${pinnedModelEmit} renders from substrat.entry, first at line `);
+      expect(refusal).toContain('the revision has "// a hand edit"');
+    } finally {
+      writeFileSync(file, current);
+      rmSync(join(app, '.git'), { recursive: true, force: true });
     }
   }, CLI_RUNS_MS);
 

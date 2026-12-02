@@ -169,8 +169,10 @@ a declaration the modules do not bear out, such as an `ownerRole` no role define
 
 `substrat push` (and `push --check`) and `substrat serve` make the same check before they build
 anything, so a project that declares `substrat.entry` cannot ship or serve an entry that is
-missing or behind its declarations: they stop and tell you to run `substrat entry`. A project that
-declares no `substrat.entry` keeps its own hand-written entry, and neither command judges it.
+missing or behind its declarations: they stop and tell you to run `substrat entry`. The platform's
+build makes it again on the revision it builds, with the model-emit your project pins, and refuses
+the release the same way. A project that declares no `substrat.entry` keeps its own hand-written
+entry, and none of them judges it.
 
 ### `surface`
 

@@ -260,6 +260,7 @@ export {
   SCOPE_TYPE_PERMISSIONS,
   SCOPE_TYPE_RECORD_MODULE_ID,
   SCOPE_TYPE_RECORD_ROLE,
+  SCOPE_TYPE_STORE,
   scopeTypeClinicMod,
   scopeTypeRecordMod,
 } from './scope-types-module.js';
