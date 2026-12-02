@@ -10,9 +10,9 @@ import {
   type Instant,
 } from '@substrat-run/contracts';
 import type { ConnectionContext, ConnectorOptions, FetchLike, OpenedAttachmentStream } from '@substrat-run/kernel';
-import { connectorUploadBody, deadlineFetch } from '@substrat-run/kernel';
+import { ConnectorRefusal, connectorUploadBody, deadlineFetch } from '@substrat-run/kernel';
 import { ScriveApi, ScriveApiError, ScriveFileTooLargeError, SCRIVE_TESTBED, scriveSecret, type ScriveApiConnection, type ScriveDocument, type ScriveParty } from './api.js';
-import type { ScriveConnectionDoor, ScriveDeliveryContext, ScriveInspection } from './connection.js';
+import type { ScriveDeliveryContext, ScriveInspection, ScriveReturnContext, ScriveReturnDoor, ScriveReturnTarget } from './connection.js';
 import { renderPdf, representableInWinAnsi } from './pdf.js';
 
 // Web-standard everywhere this runs (Node, Workers); declared locally so the
@@ -29,14 +29,15 @@ export { ScriveMock, type ScriveMockOptions } from './mock.js';
 export { renderPdf } from './pdf.js';
 export type {
   ScriveAttachmentDoor,
-  ScriveConnectionDoor,
   ScriveDeliveryContext,
   ScriveInspection,
   ScriveReturnContext,
+  ScriveReturnDoor,
+  ScriveReturnTarget,
   ScriveScopeDoor,
 } from './connection.js';
 export type { ScriveApiConnection } from './api.js';
-export { runScriveCall, scriveCallConfig, type ScriveCallAnswer, type ScriveCallDelivery, type ScriveCallDeps } from './call.js';
+export { runScriveCall, scriveCallConfig, type ScriveCallAnswer, type ScriveCallDelivery, type ScriveCallDeps, type ScriveCallLanding, scriveReturnCalls } from './call.js';
 
 /**
  * The Scrive connector — the OUTBOUND half of external signing.
@@ -1194,12 +1195,40 @@ export interface ScriveReconcileResult {
  * re-poll of a half-signed set records only what is newly done, and re-polling a
  * fully-signed set records nothing.
  *
- * Handed one connection's door (#3377), never the host: its ledger, and an opener the platform
- * holds to this connection id. The opened connection's `fetch` is the platform's, bounded and
- * recorded against this connection; its scope and attachment doors act as this connection.
+ * Handed one connection's door (#3377), never the host and never an opener: its ledger, and the
+ * platform's `reconcile` call. The platform opens the connection where the row says and calls this
+ * connector's `reconcile` role ({@link reconcileScriveRecord}) with the credential in the call and the
+ * row's one scope's doors beside it, so every request to Scrive goes through the call's recorded
+ * `fetch`.
  */
-export async function reconcileScriveDispatch(
-  door: ScriveConnectionDoor,
+export async function reconcileScriveDispatch(door: ScriveReturnDoor, instanceId: string): Promise<ScriveReconcileResult> {
+  const state = (await door.state.get(dispatchKey(instanceId))) as ScriveDispatchState | undefined;
+  if (!state) {
+    throw new Error(
+      `no scrive dispatch recorded for instance ${instanceId} on connection ${door.connectionId} — ` +
+        `nothing to reconcile`,
+    );
+  }
+  return door.reconcile(returnTargetOf(state));
+}
+
+/** Where a ledger row lands: what the platform opens a `reconcile` call for. */
+const returnTargetOf = (state: ScriveDispatchState): ScriveReturnTarget => ({
+  record: state.instanceId,
+  tenantId: state.tenantId,
+  vertical: state.vertical,
+  scopeId: state.scopeId,
+});
+
+/**
+ * One `reconcile` call (#3377): the body of the return path, run inside the call with the connection the
+ * platform opened and the doors of the one scope it was opened for. Served by {@link runScriveCall}.
+ *
+ * Refuses a row that is gone, or that names another scope than the call's, before Scrive is asked: the
+ * call was opened for where the row said, and a row that moved since is the next call's to read.
+ */
+export async function reconcileScriveRecord(
+  ctx: ScriveReturnContext,
   instanceId: string,
   options: {
     baseUrl: string;
@@ -1212,24 +1241,28 @@ export async function reconcileScriveDispatch(
   },
 ): Promise<ScriveReconcileResult> {
   const key = dispatchKey(instanceId);
-  const state = (await door.state.get(key)) as ScriveDispatchState | undefined;
+  const state = (await ctx.state.get(key)) as ScriveDispatchState | undefined;
   if (!state) {
-    throw new Error(
-      `no scrive dispatch recorded for instance ${instanceId} on connection ${door.connectionId} — ` +
+    throw new ConnectorRefusal(
+      `no scrive dispatch recorded for instance ${instanceId} on connection ${ctx.connection.id} — ` +
         `nothing to reconcile`,
+    );
+  }
+  if (state.scopeId !== ctx.scopeId) {
+    throw new ConnectorRefusal(
+      `the scrive dispatch of instance ${instanceId} was sent from scope ${state.scopeId}, and this call was opened for scope ${ctx.scopeId}`,
     );
   }
 
   // Read the provider's truth. A callback would only be a hint to do exactly
   // this; the fact is `documents/{id}/get`.
-  const conn = await door.open({ tenantId: state.tenantId, vertical: state.vertical, scopeId: state.scopeId });
-  const api = new ScriveApi(conn, options.baseUrl);
+  const api = new ScriveApi(ctx, options.baseUrl);
   const doc = await api.get(state.documentId);
 
-  // The connection acting as itself (#97). Refuses a scope in another tenant or
-  // running another vertical by construction, and every write below is gated on
-  // the connection's own `protocol:record-signature` grant.
-  const scope = await conn.scope(state.scopeId);
+  // The connection acting as itself (#97), in the one scope this call was opened for. Refuses a
+  // scope in another tenant or running another vertical by construction, and every write below is
+  // gated on the connection's own `protocol:record-signature` grant.
+  const scope = await ctx.scope();
 
   const recorded: { requestId: string; signedAt: string }[] = [];
   const skipped: { requestId: string; reason: string }[] = [];
@@ -1399,7 +1432,7 @@ export async function reconcileScriveDispatch(
     sealedHeld = undefined;
     try {
       const bytes = await api.getMainFile(state.documentId);
-      const attachments = await conn.attachments(state.scopeId);
+      const attachments = await ctx.attachments();
       const record = await attachments.upload({
         entity: { entityType: 'protocol', entityId: state.instanceId },
         filename: `signed-${state.documentId}.pdf`,
@@ -1444,12 +1477,12 @@ export async function reconcileScriveDispatch(
   // provider was being read. Its mark is kept rather than written over, and a row that has since
   // moved on to a newer request set is not this reconcile's to write.
   const latest = changed
-    ? ((await door.state.get(key)) as ScriveDispatchState | undefined)
+    ? ((await ctx.state.get(key)) as ScriveDispatchState | undefined)
     : undefined;
   if (changed && (!latest || latest.documentId === state.documentId)) {
     const withdrawn = state.withdrawn ?? latest?.withdrawn;
     const { needsAttention: _previous, sealedHeld: _held, withdrawn: _withdrawn, ...rest } = state;
-    await door.state.put(key, {
+    await ctx.state.put(key, {
       ...rest,
       ...(withdrawn ? { withdrawn } : {}),
       parties,
@@ -1897,12 +1930,12 @@ export interface ScriveSweepResult {
  *
  * Not a `sweep` or `sweep-connection` call of the contract: those land a binding's answer
  * through its one operation, and this lands where its own ledger says, through two doors
- * (an operation and the attachment store), reading each landing's refusal as it goes.
+ * (an operation and the attachment store), reading each landing's refusal as it goes. Each
+ * outstanding row is one call of the contract's `reconcile` role instead (#3377), which the
+ * door makes: a row whose connection cannot be opened, or whose call fails, is a `failed`
+ * entry, and the sweep goes on.
  */
-export async function sweepScriveReconciliations(
-  door: ScriveConnectionDoor,
-  options: { baseUrl: string },
-): Promise<ScriveSweepResult> {
+export async function sweepScriveReconciliations(door: ScriveReturnDoor): Promise<ScriveSweepResult> {
   const entries = await door.state.list(DISPATCH_PREFIX);
   const result: ScriveSweepResult = {
     found: entries.length,
@@ -1925,7 +1958,7 @@ export async function sweepScriveReconciliations(
       continue;
     }
     try {
-      const r = await reconcileScriveDispatch(door, state.instanceId, options);
+      const r = await door.reconcile(returnTargetOf(state));
       result.polled += 1;
       (r.complete ? result.completed : result.outstanding).push(state.instanceId);
       for (const a of r.needsAttention) result.needsAttention.push({ instanceId: state.instanceId, ...a });
@@ -1998,12 +2031,11 @@ export type ScriveCallbackOutcome =
  *
  * Handed the door of the connection the URL names (#3377). The platform resolves that id
  * (a malformed one never reaches here); the ledger is read through the door, and nothing
- * is opened until the token matched.
+ * is opened until the token matched. The reconcile is then the door's `reconcile` call.
  */
 export async function handleScriveCallback(
-  door: ScriveConnectionDoor,
+  door: ScriveReturnDoor,
   ref: Pick<ScriveCallbackRef, 'instanceId' | 'token'>,
-  options: { baseUrl: string },
 ): Promise<ScriveCallbackOutcome> {
   let state: ScriveDispatchState | undefined;
   try {
@@ -2018,7 +2050,7 @@ export async function handleScriveCallback(
     return { accepted: false, reason: 'token mismatch' };
   }
 
-  const result = await reconcileScriveDispatch(door, ref.instanceId, options);
+  const result = await door.reconcile(returnTargetOf(state));
   return { accepted: true, result };
 }
 export { scriveCredentialHosts } from './credential-hosts.js';

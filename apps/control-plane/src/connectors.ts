@@ -35,13 +35,17 @@ import {
   scriveConnectionActivity,
   scriveCredentialSummary,
   scriveCredentialHosts,
+  scriveReturnCalls,
   sweepScriveReconciliations,
   type ScriveConnectorOptions,
+  type ScriveReconcileResult,
+  type ScriveReturnDoor,
 } from '@substrat-run/connector-scrive';
 import {
   connectionBindingDoor,
   environmentOwnableConnectionDoor,
   firstPartyConnectionDoor,
+  firstPartyReturnDoor,
   mintedConnectionDoor,
   openFirstPartyConnection,
   sweepFirstPartyConnection,
@@ -533,19 +537,24 @@ function scriveDispatch(env: ConnectorEnv, opts?: { own: true }): ConnectorHandl
 const SCRIVE_RETURN_ACTOR = platformActorId.parse('01JZ00000000000000000000SE');
 
 /**
- * The door Scrive's sweep and callback open one connection through: the tenant's, as before, or (#3530
- * step 6) the connection of the scope the ledger names, while that scope may still make effects.
+ * Scrive's return path (the sweep and the callback, #3377): one call of the contract's `reconcile` role per
+ * dispatch ledger row, in this process. The connection is opened where the row says: the tenant's, as
+ * before, or (#3530 step 6) the connection of the scope the row names, while that scope may still make
+ * effects; a connection that cannot be opened there is refused before Scrive is asked. The call carries
+ * the credential, the row, its scope and the provider base, and is handed the ledger live and doors into
+ * that one scope beside it. The connector is handed no opener and no host.
  */
-function scriveDoor(env: ConnectorEnv, host: ScopeHost, id: string, fetch: FetchLike) {
-  return environmentOwnableConnectionDoor(host, id, 'scrive', { fetch, guard: guardFor(env, 'scrive'), actor: SCRIVE_RETURN_ACTOR });
+function scriveDoor(env: ConnectorEnv, host: ScopeHost, id: string, fetch: FetchLike): ScriveReturnDoor {
+  return firstPartyReturnDoor<ScriveReconcileResult>(
+    environmentOwnableConnectionDoor(host, id, 'scrive', { fetch, guard: guardFor(env, 'scrive'), actor: SCRIVE_RETURN_ACTOR }),
+    'scrive',
+    scriveReturnCalls({ baseUrl: () => required(env.SCRIVE_BASE_URL, 'SCRIVE_BASE_URL') }),
+  );
 }
 
 /**
- * The return path (the sweep and the callback) is not a role the contract has: Scrive lands where its
- * own ledger says, through an operation and the attachment store, and reads each landing's refusal. It
- * is handed one connection's door instead, built here from the host and bound to the connection id, so
- * the connector is still never handed the host. A console read that asks Scrive is the contract's
- * `activity` call (#3377).
+ * Every Scrive call that reaches the provider is a call of the one contract, in this process (#3377): the
+ * probes, the dispatch, a console read that asks Scrive (`activity`) and the return path (`reconcile`).
  */
 const SCRIVE: ConnectorRegistration = {
   provider: 'scrive',
@@ -571,8 +580,8 @@ const SCRIVE: ConnectorRegistration = {
   // #3530 step 6: the same delivery for a named environment's scope, through its own Scrive account alone.
   ownDispatch: (env) => scriveDispatch(env, { own: true }),
   sweep: (env) => async (h, id, o) => {
-    const baseUrl = required(env.SCRIVE_BASE_URL, 'SCRIVE_BASE_URL');
-    const result = await sweepScriveReconciliations(scriveDoor(env, h, id, o.fetch), { baseUrl });
+    required(env.SCRIVE_BASE_URL, 'SCRIVE_BASE_URL');
+    const result = await sweepScriveReconciliations(scriveDoor(env, h, id, o.fetch));
     // #1927: a signature Scrive holds and the instance does not needs a person. The
     // ledger row carries it for the activity view; this puts it in the worker's logs
     // too. Ids only — the reasons name the parties.
@@ -591,14 +600,14 @@ const SCRIVE: ConnectorRegistration = {
   callback: {
     route: SCRIVE_CALLBACK_ROUTE,
     handle: async (env, host, ref) => {
-      const baseUrl = required(env.SCRIVE_BASE_URL, 'SCRIVE_BASE_URL');
-      let door: ReturnType<typeof scriveDoor>;
+      required(env.SCRIVE_BASE_URL, 'SCRIVE_BASE_URL');
+      let door: ScriveReturnDoor;
       try {
         door = scriveDoor(env, host, ref.connectionId ?? '', globalFetch);
       } catch {
         return { accepted: false, reason: 'malformed connection id' };
       }
-      const outcome = await handleScriveCallback(door, { instanceId: ref.instanceId ?? '', token: ref.token ?? '' }, { baseUrl });
+      const outcome = await handleScriveCallback(door, { instanceId: ref.instanceId ?? '', token: ref.token ?? '' });
       if (!outcome.accepted) return { accepted: false, reason: outcome.reason };
       const { recorded, complete, documentStatus } = outcome.result;
       return {
