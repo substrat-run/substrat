@@ -1168,6 +1168,7 @@ interface ControlPlaneStub {
     admission: string; admissionNote: string | null; manifestJson: string | null;
     originJson: string | null;
     migrations: DeclaredMigration[] | null;
+    bundleDigest?: string | null;
     createdAt: string;
   }, audit: AdminEntry): Promise<void>;
   verticalScopeStores(slug: string): Promise<VerticalScopeStore[]>;
@@ -8465,6 +8466,7 @@ export class CloudflareScopeHost implements ScopeHost {
         origin: r.origin_json ? JSON.parse(r.origin_json) : null,
         outbound,
         calls,
+        bundleDigest: r.bundle_digest ?? null,
         createdAt: r.created_at,
       });
 

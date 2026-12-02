@@ -99,6 +99,7 @@ import {
   hostnameBinding,
   publishVersionInput,
   AUTO_ADMISSION_NOTE,
+  admittedBundleAudit,
   routeTarget,
   ROUTE_SCOPE_HOSTNAMES_MAX,
   registerVerticalInput,
@@ -2118,6 +2119,8 @@ interface VersionRow {
   manifest_json: string | null;
   /** Push provenance (`versionOrigin` JSON) — null for a pre-tracking push. */
   origin_json: string | null;
+  /** #3612: the sha256 the control plane took of the module bytes; null before it took one. */
+  bundle_digest?: string | null;
   created_at: string;
 }
 
@@ -3152,6 +3155,8 @@ export class SqliteScopeHost implements ScopeHost {
         migration_digest_derived INTEGER,
         -- #2351: the digest of the migrations read from the version's bundle. NULL = never read.
         migrations_extracted TEXT,
+        -- #3612: the sha256 the control plane took of the module bytes it stored. NULL = pushed before.
+        bundle_digest     TEXT,
         created_at        TEXT NOT NULL,
         UNIQUE (vertical_slug, version)
       );
@@ -3695,6 +3700,7 @@ export class SqliteScopeHost implements ScopeHost {
       this.ensureColumn(this.directory, 'vertical_versions', 'migrations_split', 'migrations_split INTEGER');
       this.ensureColumn(this.directory, 'vertical_versions', 'migration_digest_derived', 'migration_digest_derived INTEGER');
       this.ensureColumn(this.directory, 'vertical_versions', 'migrations_extracted', 'migrations_extracted TEXT');
+      this.ensureColumn(this.directory, 'vertical_versions', 'bundle_digest', 'bundle_digest TEXT');
     }
     this.applyDirectorySchema();
     // #2322: a migration's declared moves and discards, on a table created before they were carried.
@@ -10121,6 +10127,7 @@ export class SqliteScopeHost implements ScopeHost {
         origin: r.origin_json ? JSON.parse(r.origin_json) : null,
         outbound: outboundOfManifestJson(r.manifest_json),
         calls: callsOfManifestJson(r.manifest_json),
+        bundleDigest: r.bundle_digest ?? null,
         createdAt: r.created_at,
       });
     // #2339: a version stored before the server derived migration digests is derived on its
@@ -10136,9 +10143,9 @@ export class SqliteScopeHost implements ScopeHost {
       return r ? mapVersion(r) : undefined;
     };
     /** A version's admission, read synchronously so a transaction can judge it (#2528). */
-    const versionAdmission = (id: string): { admission: string; admission_note: string | null } => {
-      const v = this.directory.prepare('SELECT admission, admission_note FROM vertical_versions WHERE id = ?')
-        .get(id) as { admission: string; admission_note: string | null } | undefined;
+    const versionAdmission = (id: string): { admission: string; admission_note: string | null; bundle_digest: string | null } => {
+      const v = this.directory.prepare('SELECT admission, admission_note, bundle_digest FROM vertical_versions WHERE id = ?')
+        .get(id) as { admission: string; admission_note: string | null; bundle_digest: string | null } | undefined;
       if (!v) throw substratError('not_found', `unknown version ${id}`);
       return v;
     };
@@ -11854,8 +11861,8 @@ export class SqliteScopeHost implements ScopeHost {
               `INSERT INTO vertical_versions
                  (id, vertical_slug, version, manifest_digest, permission_digest,
                   migration_digest, deployment_ref, admission, admission_note, manifest_json,
-                  origin_json, migration_count, migrations_split, migration_digest_derived, created_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, ?)`,
+                  origin_json, migration_count, migrations_split, migration_digest_derived, bundle_digest, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, ?, ?)`,
             )
             .run(
               audited.id,
@@ -11870,6 +11877,7 @@ export class SqliteScopeHost implements ScopeHost {
               split.manifestJson,
               origin ? JSON.stringify(origin) : null,
               split.migrations?.length ?? null,
+              audited.bundleDigest ?? null,
               new Date().toISOString(),
             );
           writeVersionMigrations(switchSqlOf(this.directory), audited.id, split.migrations);
@@ -12024,13 +12032,13 @@ export class SqliteScopeHost implements ScopeHost {
             // Idempotent — except an AUTO-admitted version, which this upgrades to a
             // manual vouch by clearing the note (what the publish seam requires).
             if (v.admission_note !== AUTO_ADMISSION_NOTE) return false;
-            row = { before: { admission: v.admission, note: v.admission_note }, after: { admission: 'admitted', note: null } };
+            row = { before: { admission: v.admission, note: v.admission_note }, after: { admission: 'admitted', note: null, ...admittedBundleAudit(versionId, v.bundle_digest) } };
             return this.directory.prepare('UPDATE vertical_versions SET admission_note = NULL WHERE id = ?').run(versionId).changes > 0;
           }
           if (v.admission === 'rejected') {
             throw substratError('conflict', `version ${versionId} was rejected — publish a new one`);
           }
-          row = { before: { admission: v.admission }, after: { admission: 'admitted' } };
+          row = { before: { admission: v.admission }, after: { admission: 'admitted', ...admittedBundleAudit(versionId, v.bundle_digest) } };
           return this.directory.prepare("UPDATE vertical_versions SET admission = 'admitted' WHERE id = ?").run(versionId).changes > 0;
         }, () => this.recordAdmin(actor, 'admitVersion', { tenantId: null }, row.before, row.after));
       },

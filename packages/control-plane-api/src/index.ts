@@ -257,6 +257,13 @@ export {
   type ExtractMigrationsFn,
   type MigrationLoader,
 } from './migration-extract.js';
+// #3612: a listed release is admitted on the bytes the control plane stores.
+export {
+  BUNDLE_NOT_ADMITTED_REASON,
+  bundleAdmissionOutcome,
+  bundleDigestOf,
+  type BundleAdmissionOutcome,
+} from './bundle-digest.js';
 export { createWfpUploader, createWfpModulesFetcher, createWfpBindingsPatcher } from './wfp.js';
 export { AE_DATASET_NAME, brokerDatasetReadiness, controlPlaneDatasetsTaken, type BrokerDatasetReadiness } from './broker-dataset.js';
 export { createWfpWireSettingsApi, type WireSettingsApi } from './wire-settings.js';

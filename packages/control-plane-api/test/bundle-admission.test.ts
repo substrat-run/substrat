@@ -1,0 +1,183 @@
+import { createControlPlaneApi } from './setup/build-fixtures.js';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
+import { platformActorId, tenantId, type VerticalVersion } from '@substrat-run/contracts';
+import { ulid } from '@substrat-run/kernel';
+import {
+  BUNDLE_NOT_ADMITTED_REASON,
+  bundleDigestOf,
+  DEV_ACTOR_HEADER,
+  PLATFORM_ENTRY_MODULE,
+  UNSAFE_devPlatformActorAuth,
+  type VerticalBundle,
+} from '../src/index.js';
+
+/**
+ * #3612 (plugin-listing.md §4): a listed release is admitted on the bytes the control plane stores.
+ * Through the real deploy, admit, promote and listing routes over the pure host, with the runtime's
+ * archive read-back faked. Two doors over one host: the switch off (the default) and `enforce`.
+ */
+const enc = (s: string) => new TextEncoder().encode(s);
+const SOURCE = 'export default { fetch() { return new Response("ok") } }';
+const module = (name: string, source: string, contentType = 'application/javascript+module') =>
+  ({ name, content: enc(source), contentType });
+
+describe('a release admitted on the bytes the control plane stores (#3612)', () => {
+  let dir: string;
+  let host: SqliteScopeHost;
+  let off: ReturnType<typeof createControlPlaneApi>;
+  let on: ReturnType<typeof createControlPlaneApi>;
+  const staff = platformActorId.parse(ulid());
+  const auth = { [DEV_ACTOR_HEADER]: staff };
+  const json = { ...auth, 'content-type': 'application/json' };
+  const deployVertical = vi.fn(async (_ref: string, _bundle: VerticalBundle) => {});
+  /** What the runtime gives back from a version's archive script. */
+  let readBack: VerticalBundle['modules'] = [];
+
+  beforeAll(() => {
+    dir = mkdtempSync(join(tmpdir(), 'cp-bundle-admission-'));
+    host = new SqliteScopeHost({ dir });
+    const common = {
+      host,
+      authenticate: UNSAFE_devPlatformActorAuth(),
+      deployVertical,
+      fetchVerticalModules: async () => readBack,
+    };
+    off = createControlPlaneApi(common);
+    on = createControlPlaneApi({ ...common, bundleAdmission: 'enforce' });
+  });
+  afterAll(async () => {
+    await host.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  /** A staff push pinned to a workspace: the app is that tenant's, private until listed. */
+  const push = async (workspace: string, version: string): Promise<VerticalVersion> => {
+    const fd = new FormData();
+    fd.set('manifest', JSON.stringify({
+      version,
+      entry: 'worker.js',
+      compatibilityDate: '2025-01-01',
+      doClasses: ['ScopeDO'],
+      bindings: [{ type: 'durable_object_namespace', name: 'SCOPE', class_name: 'ScopeDO' }],
+      digests: { manifest: 'reported-by-the-push', permission: 'p1', migration: 'g1' },
+      registry: { permissions: [], roles: [], entityGrants: [] },
+    }));
+    fd.set('tenant', workspace);
+    fd.set('worker.js', new Blob([SOURCE], { type: 'application/javascript+module' }), 'worker.js');
+    const res = await off.request('/verticals/crm/deploy', { method: 'POST', headers: auth, body: fd });
+    expect(res.status, await res.clone().text()).toBe(201);
+    return (await res.json()) as VerticalVersion;
+  };
+  /** A tenant's app, pushed once and admitted by its owner (D-36); listed by staff when asked. */
+  const tenantApp = async (listed: boolean) => {
+    const workspace = `ws-${ulid().toLowerCase()}`;
+    await host.admin.createTenant(staff, { id: tenantId.parse(ulid()), slug: workspace, name: workspace });
+    const first = await push(workspace, '0.1.0');
+    if (listed) await host.admin.setVerticalListed(staff, first.verticalSlug, true);
+    return { workspace, slug: first.verticalSlug, first };
+  };
+  const promote = (app: typeof on, slug: string, versionId: string) =>
+    app.request(`/verticals/${encodeURIComponent(slug)}/channels/prod/promote`, {
+      method: 'POST', headers: json, body: JSON.stringify({ versionId }),
+    });
+  const admit = (app: typeof on, slug: string, versionId: string) =>
+    app.request(`/verticals/${encodeURIComponent(slug)}/versions/${versionId}/admit`, { method: 'POST', headers: auth });
+  const prodOf = async (slug: string) =>
+    (await host.admin.listChannels(staff, slug)).find((ch) => ch.channel === 'prod')?.versionId ?? null;
+
+  it('the digest is the module bytes alone: platform modules, part order and content types do not move it, one byte does', async () => {
+    const own = [module('worker.js', SOURCE), module('lib/util.js', 'export const x = 1;')];
+    const base = await bundleDigestOf(own);
+    expect(base).toMatch(/^[0-9a-f]{64}$/);
+    // What the runtime gives back: its own order, its own content types, and the uploader's modules.
+    expect(await bundleDigestOf([
+      module(PLATFORM_ENTRY_MODULE, 'export default {}'),
+      module('lib/util.js', 'export const x = 1;', 'application/javascript'),
+      module('worker.js', SOURCE, 'text/javascript'),
+    ])).toBe(base);
+    expect(await bundleDigestOf([module('worker.js', `${SOURCE} `), own[1]!])).not.toBe(base);
+    // A byte moved across the boundary between a name and its content is another bundle.
+    expect(await bundleDigestOf([module('worker.j', `s${SOURCE}`), own[1]!])).not.toBe(base);
+  });
+
+  it('a push stores the digest of the bytes received, beside the one it reported; staff admission records it with who', async () => {
+    const { workspace, slug } = await tenantApp(true);
+    const v = await push(workspace, '0.2.0');
+    expect(v.bundleDigest).toBe(await bundleDigestOf([module('worker.js', SOURCE)]));
+    expect(v.manifestDigest).toBe('reported-by-the-push');
+    expect(v.admission).toBe('pending');
+
+    // The admission is of a version of the app its path names: another app's path admits nothing.
+    const other = await tenantApp(true);
+    const elsewhere = await admit(off, other.slug, v.id);
+    expect(elsewhere.status).toBe(404);
+    expect((await host.admin.getVersion(staff, v.id, slug))?.admission).toBe('pending');
+
+    const res = await admit(off, slug, v.id);
+    expect(res.status, await res.clone().text()).toBe(200);
+    const [line] = (await host.admin.auditLog(staff, { action: 'admitVersion' })).filter(
+      (e) => (e.after as { versionId?: string } | null)?.versionId === v.id,
+    );
+    expect(line).toMatchObject({ actor: staff, after: { admission: 'admitted', versionId: v.id, bundleDigest: v.bundleDigest } });
+  });
+
+  it.each([
+    ['off: served, and recorded as an operational failure', () => off, 200, 1],
+    ['enforce: refused before anything is uploaded', () => on, 502, 0],
+  ] as const)('an upload whose bytes read back are not the stored ones, switch %s', async (_what, app, status, uploads) => {
+    // Any app's: bytes that are not the stored ones are never right, listed or not.
+    const { slug, first } = await tenantApp(false);
+    readBack = [module(PLATFORM_ENTRY_MODULE, 'export default {}'), module('worker.js', `${SOURCE}// changed`)];
+    deployVertical.mockClear();
+    const res = await promote(app(), slug, first.id);
+    expect(res.status, await res.clone().text()).toBe(status);
+    expect(deployVertical).toHaveBeenCalledTimes(uploads);
+    // The failure row is written in flight, beside the answer.
+    await vi.waitFor(async () => {
+      const failures = await host.admin.listOpsFailures(staff, { vertical: slug, operation: 'deploy.bundle-admission' });
+      expect(failures).toHaveLength(1);
+    });
+  });
+
+  it('enforce: a listed app’s version pushed before the digest is refused at admission, promote and listing; off admits it as before', async () => {
+    const { slug, first } = await tenantApp(true);
+    // Pushed before the control plane took a digest: the same row, with none.
+    const early = ulid();
+    await host.admin.publishVersion(staff, {
+      id: early,
+      verticalSlug: slug,
+      version: `0.0.${early.toLowerCase()}`,
+      manifestDigest: 'm0',
+      permissionDigest: 'p1',
+      migrationDigest: 'g1',
+      deploymentRef: first.deploymentRef,
+      manifestJson: await host.admin.versionManifest(staff, slug, first.id),
+    });
+    readBack = [module('worker.js', SOURCE)];
+
+    const refused = await admit(on, slug, early);
+    expect(refused.status).toBe(409);
+    expect(((await refused.json()) as { reason?: string }).reason).toBe(BUNDLE_NOT_ADMITTED_REASON);
+    expect((await admit(off, slug, early)).status).toBe(200);
+
+    deployVertical.mockClear();
+    const held = await promote(on, slug, early);
+    expect(held.status).toBe(409);
+    expect(await prodOf(slug)).toBeNull();
+    expect(deployVertical).not.toHaveBeenCalled();
+    expect((await promote(off, slug, early)).status).toBe(200);
+
+    await host.admin.setVerticalListed(staff, slug, false);
+    const listing = (app: typeof on) =>
+      app.request(`/verticals/${encodeURIComponent(slug)}/listing`, { method: 'POST', headers: json, body: JSON.stringify({ listed: true }) });
+    const unlisted = await listing(on);
+    expect(unlisted.status).toBe(409);
+    expect(((await unlisted.json()) as { reason?: string }).reason).toBe(BUNDLE_NOT_ADMITTED_REASON);
+    expect((await host.admin.listVerticals(staff)).find((v) => v.slug === slug)?.listed).toBe(false);
+    expect((await listing(off)).status).toBe(200);
+  });
+});

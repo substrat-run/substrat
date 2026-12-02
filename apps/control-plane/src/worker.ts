@@ -1139,6 +1139,12 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   OBSERVABILITY_VOLUME_ROLLUP?: string;
   /**
+   * #3612: `enforce` holds a listed release to the bytes the control plane stored at its push
+   * (`bundleAdmission` in control-plane-api). Unset, every push still records the digest and every
+   * upload from an archive script logs what it found, and nothing is refused on this account.
+   */
+  BUNDLE_ADMISSION?: string;
+  /**
    * The environment's DEFAULT head sampling rate (0–1) for Workers traces on a vertical's serving
    * script (#858, #3358). An app's owner can ask for more (`setVerticalTraceSampling`), never for
    * less, so this is a floor: TEST sets `1` and traces everything, production sets nothing and
@@ -5550,6 +5556,7 @@ export default {
         storeReleases: storeReleasesFor(env),
         humanStaffActor: humanStaffActorFor(env),
         fetchVerticalModules: fetchVerticalModulesFor(env),
+        ...(env.BUNDLE_ADMISSION === 'enforce' ? { bundleAdmission: 'enforce' as const } : {}),
         ...(env.MIGRATION_LOADER ? { extractMigrations: loaderMigrationExtractor(env.MIGRATION_LOADER) } : {}),
         fetchVerticalAsset: fetchVerticalAssetFor(env),
         patchScriptBindings: patchScriptBindingsFor(env),
