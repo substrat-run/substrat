@@ -589,6 +589,45 @@ Named so the review is about a bounded thing:
   Tock is not it. The name is a clock and this bullet exists because of that: the
   interval is what ticks over, not the data.
 
+## 11. Counting for dynamic ad insertion — the first slice (#3712)
+
+A podcast vertical that stitches ads into episodes needs downloads and ad impressions it can
+invoice against. Its edge writes two records: a **DECISION** (which creative went into which
+slot of one stitched file, for one listener, with that file's layout) and a **DELIVERY** (one
+stitched response: the range served, the bytes actually sent, the status). The rule that
+turns them into counts is `src/measurement.ts`, and it is **pure**: records in, counted facts
+out, no storage, no clock. Nothing in section 10 moves for it. The records do not come from
+object storage yet, no run starts on its own, and no operation calls it.
+
+What it decides:
+
+- **Tock joins the two records, on (UTC day, combo, listener key).** The producer does not
+  pre-join. The listener key is pseudonymised upstream per day, so a cross-day join could not
+  succeed anyway. A delivery with no decision on its day is reported, never matched by
+  guesswork. Two decisions for one join key that disagree on the layout are reported too,
+  and neither is chosen.
+- **Coverage is the union of what was sent.** Per (listener key, combo, UTC day), after
+  dropping bot user-agent families and statuses that carry no audio (anything but 200 and
+  206). A delivery covers from its range's start for the bytes actually sent, so a dropped
+  connection counts what it delivered and nothing more. Ranges are inclusive, as HTTP writes
+  them.
+- **A download** is coverage without a gap from the producer-declared content start through
+  `downloadSeconds` of audio at the file's byte rate, or through the end of a shorter file.
+  **An ad impression** is coverage without a gap of a slot from its first byte through
+  `impressionPercent` of its length, rounded up to a whole byte. Each is counted at most once
+  per (listener key, episode, UTC day), however many stitched files carried it.
+- **The rule's provenance uses the existing rule-state kinds.** `ruleStatesOf` hashes the bot
+  list (case-folded, sorted, de-duplicated) as a `bot_list` row and the thresholds plus the
+  rule's fixed semantics as a `threshold` row. Those are rows `count-run` already accepts, so
+  a changed threshold is a new run with its own hash, and storage does not change. A
+  `coverage` kind of its own would mean rebuilding `tock_rule_states` for its CHECK, which is
+  left to the slice that counts these records in a run.
+
+Still open, and not decided here: whether this becomes an engine the podcast vertical
+composes, the second store the records arrive through, runs that start themselves
+(provisional intraday runs included), the producer-held salt's lifecycle, reading the counts
+back, and erasure by subscriber.
+
 ## Review questions
 
 1. **Section 4's raw-row line.** A viewer sees the counts and never the rows, because the
@@ -795,3 +834,5 @@ _No lifecycle is declared: nothing here moves through stages._
   on every change to the model or to a permission.
 - 2026-10-18: PERMISSIONS.md re-emitted with its new Operations section, which names the key each
   operation declares it checks and what that check narrows to. No operation, key or role changed.
+- 2026-12-02: Section 11 added: the ad-insertion counting rule as a pure function over
+  DECISION and DELIVERY records (#3712). No model, operation, permission or migration changed.
