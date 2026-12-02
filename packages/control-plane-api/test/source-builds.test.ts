@@ -197,6 +197,38 @@ describe('platform source releases', () => {
     expect(deploy).not.toHaveBeenCalled();
   });
 
+  it('publishes an accepted build\'s release through the deploy path once, meters it once, and answers a repeat with that version (#2951)', async () => {
+    const window = { tenantId: tenant, since: '2000-01-01T00:00:00Z', until: '2100-01-01T00:00:00Z', limit: 10 };
+    const asStaff = { [DEV_ACTOR_HEADER]: staff };
+    // The body the builder hands over: the release, its build result, and what the build was accepted for.
+    const handOver = async (opts: { buildId?: string; headers?: Record<string, string>; tenant?: string } = {}) => {
+      const { form, ...result } = await build(tenant, 'acme/demo', { version: '1.0.0', revision } as never);
+      form.set('buildResult', JSON.stringify(result));
+      form.set('tenant', opts.tenant ?? tenant);
+      form.set('requestedVersion', '1.0.0');
+      return app.request(`/verticals/${encodeURIComponent('acme/demo')}/builds/${opts.buildId ?? 'build-1'}/release`, { method: 'POST', headers: opts.headers ?? asStaff, body: form });
+    };
+
+    const first = await handOver();
+    expect(first.status, await first.clone().text()).toBe(201);
+    const published = await first.json();
+    expect(published).toMatchObject({ verticalSlug: 'acme/demo', version: '1.0.0', admission: 'admitted', revision, projectId: 'project-1' });
+    expect(deploy).toHaveBeenCalledOnce();
+    expect(JSON.parse((await host.admin.versionManifest(staff, 'acme/demo', published.id))!).build.id).toBe('build-1');
+
+    // The builder repeats a hand-over whose answer it lost: the same version, no second upload or bill.
+    const again = await handOver();
+    expect(again.status).toBe(200);
+    expect(await again.json()).toMatchObject({ id: published.id, admission: 'admitted', replayed: true });
+    expect(deploy).toHaveBeenCalledOnce();
+    expect(await host.admin.listTenantBuildUsage(staff, window)).toEqual([{ vertical: 'acme/demo', builds: 1, ms: 90_000 }]);
+
+    expect((await handOver({ headers: { 'x-service-token': builderHeaders['x-service-token']! } })).status).toBe(403);
+    expect((await handOver({ buildId: 'another-build' })).status).toBe(400);
+    expect((await handOver({ tenant: 'nobody' })).status).toBe(404);
+    expect(deploy).toHaveBeenCalledOnce();
+  });
+
   it('sends an accepted build to the builder once, and holds its answer to the contract (#2951)', async () => {
     const sent: Array<{ url: string; tenant: string | null; body: unknown }> = [];
     const answering = (response: () => Response) => sourceBuildService({

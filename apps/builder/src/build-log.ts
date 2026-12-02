@@ -13,6 +13,7 @@
  * and never what they printed.
  */
 import type { SandboxLike } from '@substrat-run/builder-workspace/edge';
+import type { SourceBuildPublished } from '@substrat-run/contracts';
 import { CommandFailedError, diagnosedResponse, sourceBuildFailure } from './problem.js';
 
 /** ULID, Web-Crypto only — same wire shape as kernel `ulid()`. */
@@ -80,6 +81,8 @@ export interface BuildRecord {
 	detail?: string;
 	/** What the runtime threw when the agent never answered (`interruptionOf`). */
 	interruption?: string;
+	/** An accepted build's release, once the control plane published it (accepted-builds.ts). */
+	published?: SourceBuildPublished;
 }
 
 const tail = (s: string, n: number): string => (s.length > n ? `…${s.slice(-n)}` : s);
