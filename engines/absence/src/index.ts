@@ -60,7 +60,10 @@ export * from './schemas.js';
  * The event contract (#696) — what a VERTICAL imports so that consuming this
  * engine by event is checked rather than guessed. `events.ts` says what these
  * are and what they are not: types only, vertical-facing only, and why
- * `absence.cancelled` and `absence.expired` form a completion group.
+ * `absence.cancelled` and `absence.expired` form a completion group. The payload
+ * schemas the module states for the generated contract (`absenceEmittedPayloads`,
+ * #3367) are deliberately NOT exported: a consumer parses with its own schema,
+ * never the producer's.
  */
 export {
   type AbsenceEvents,
@@ -75,7 +78,7 @@ export {
   type AbsenceCancelledPayload,
   type AbsenceExpiredPayload,
 } from './events.js';
-import { emitAbsenceEvent, absenceEmitDeclarations } from './events.js';
+import { emitAbsenceEvent, absenceEmitDeclarations, absenceEmittedPayloads } from './events.js';
 import { absenceOperations } from './operations.js';
 import { leaveTypeRow } from './entities.js';
 import { columnsOf, returns } from './seam.js';
@@ -1038,6 +1041,8 @@ const listEntriesOp: OperationHandler<
 export const absenceModule: ModuleRegistration = {
   manifest: absenceManifest,
   migrations: absenceMigrations,
+  // Each emitted event's payload schema (#3367), for the generated asyncapi.json; the host never reads it.
+  emittedPayloads: absenceEmittedPayloads,
   ...operationsFor(absenceOperations)({
     'absence/configure-leave-type': configureLeaveTypeOp,
     'absence/list-leave-types': listLeaveTypesOp,

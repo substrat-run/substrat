@@ -162,9 +162,89 @@
           "name": "notifications.delivery-recorded",
           "contentType": "application/json",
           "x-substrat-schema-version": 1,
-          "x-substrat-payload": {
-            "declared": false,
-            "reason": "sent by @substrat-run/engine-notifications, and no operation declaration states its payload"
+          "payload": {
+            "type": "object",
+            "properties": {
+              "deliveryId": {
+                "type": "string"
+              },
+              "topic": {
+                "type": "string"
+              },
+              "principal": {
+                "type": "string"
+              },
+              "channel": {
+                "type": "string"
+              },
+              "status": {
+                "type": "string",
+                "enum": [
+                  "requested",
+                  "skipped"
+                ]
+              },
+              "reason": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "request": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "dedupeKey": {
+                "type": "string"
+              },
+              "about": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "entityType": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "entityId": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    },
+                    "required": [
+                      "entityType",
+                      "entityId"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "deliveryId",
+              "topic",
+              "principal",
+              "channel",
+              "status",
+              "reason",
+              "request",
+              "dedupeKey",
+              "about"
+            ],
+            "additionalProperties": false
           }
         }
       }
@@ -176,9 +256,53 @@
           "name": "notifications.delivery-settled",
           "contentType": "application/json",
           "x-substrat-schema-version": 1,
-          "x-substrat-payload": {
-            "declared": false,
-            "reason": "sent by @substrat-run/engine-notifications, and no operation declaration states its payload"
+          "payload": {
+            "type": "object",
+            "properties": {
+              "deliveryId": {
+                "type": "string"
+              },
+              "topic": {
+                "type": "string"
+              },
+              "principal": {
+                "type": "string"
+              },
+              "channel": {
+                "type": "string"
+              },
+              "status": {
+                "type": "string",
+                "enum": [
+                  "sent",
+                  "refused",
+                  "dead_lettered"
+                ]
+              },
+              "code": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "request": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "deliveryId",
+              "topic",
+              "principal",
+              "channel",
+              "status",
+              "code",
+              "request"
+            ],
+            "additionalProperties": false
           }
         }
       }
@@ -190,9 +314,44 @@
           "name": "notifications.digest-failed",
           "contentType": "application/json",
           "x-substrat-schema-version": 1,
-          "x-substrat-payload": {
-            "declared": false,
-            "reason": "sent by @substrat-run/engine-notifications, and no operation declaration states its payload"
+          "payload": {
+            "type": "object",
+            "properties": {
+              "principal": {
+                "type": "string"
+              },
+              "channel": {
+                "type": "string"
+              },
+              "cadence": {
+                "type": "string",
+                "enum": [
+                  "daily-digest"
+                ]
+              },
+              "items": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "code": {
+                "type": "string"
+              },
+              "retryAt": {
+                "type": "string",
+                "format": "date-time",
+                "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z))$"
+              }
+            },
+            "required": [
+              "principal",
+              "channel",
+              "cadence",
+              "items",
+              "code",
+              "retryAt"
+            ],
+            "additionalProperties": false
           }
         }
       }
@@ -204,9 +363,34 @@
           "name": "notifications.digest-quarantined",
           "contentType": "application/json",
           "x-substrat-schema-version": 1,
-          "x-substrat-payload": {
-            "declared": false,
-            "reason": "sent by @substrat-run/engine-notifications, and no operation declaration states its payload"
+          "payload": {
+            "type": "object",
+            "properties": {
+              "principal": {
+                "type": "string"
+              },
+              "channel": {
+                "type": "string"
+              },
+              "occasions": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "unidentified": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "principal",
+              "channel",
+              "occasions",
+              "unidentified"
+            ],
+            "additionalProperties": false
           }
         }
       }
@@ -218,9 +402,28 @@
           "name": "notifications.digest-released",
           "contentType": "application/json",
           "x-substrat-schema-version": 1,
-          "x-substrat-payload": {
-            "declared": false,
-            "reason": "sent by @substrat-run/engine-notifications, and no operation declaration states its payload"
+          "payload": {
+            "type": "object",
+            "properties": {
+              "principal": {
+                "type": "string"
+              },
+              "channel": {
+                "type": "string"
+              },
+              "occasions": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "principal",
+              "channel",
+              "occasions"
+            ],
+            "additionalProperties": false
           }
         }
       }
@@ -232,9 +435,116 @@
           "name": "notifications.digest-sent",
           "contentType": "application/json",
           "x-substrat-schema-version": 1,
-          "x-substrat-payload": {
-            "declared": false,
-            "reason": "sent by @substrat-run/engine-notifications, and no operation declaration states its payload"
+          "payload": {
+            "type": "object",
+            "properties": {
+              "deliveryId": {
+                "type": "string"
+              },
+              "principal": {
+                "type": "string"
+              },
+              "channel": {
+                "type": "string"
+              },
+              "cadence": {
+                "type": "string",
+                "enum": [
+                  "daily-digest"
+                ]
+              },
+              "status": {
+                "type": "string",
+                "enum": [
+                  "requested",
+                  "skipped"
+                ]
+              },
+              "reason": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "request": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "items": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "deliveryId": {
+                      "type": "string"
+                    },
+                    "topic": {
+                      "type": "string"
+                    },
+                    "dedupeKey": {
+                      "type": "string"
+                    },
+                    "about": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "entityType": {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            "entityId": {
+                              "type": "string",
+                              "minLength": 1
+                            }
+                          },
+                          "required": [
+                            "entityType",
+                            "entityId"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "queuedAt": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "deliveryId",
+                    "topic",
+                    "dedupeKey",
+                    "about",
+                    "queuedAt"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            },
+            "required": [
+              "deliveryId",
+              "principal",
+              "channel",
+              "cadence",
+              "status",
+              "reason",
+              "request",
+              "items"
+            ],
+            "additionalProperties": false
           }
         }
       }
@@ -246,9 +556,28 @@
           "name": "notifications.digest-withdrawn",
           "contentType": "application/json",
           "x-substrat-schema-version": 1,
-          "x-substrat-payload": {
-            "declared": false,
-            "reason": "sent by @substrat-run/engine-notifications, and no operation declaration states its payload"
+          "payload": {
+            "type": "object",
+            "properties": {
+              "principal": {
+                "type": "string"
+              },
+              "channel": {
+                "type": "string"
+              },
+              "occasions": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "principal",
+              "channel",
+              "occasions"
+            ],
+            "additionalProperties": false
           }
         }
       }
@@ -260,9 +589,43 @@
           "name": "notifications.preference-set",
           "contentType": "application/json",
           "x-substrat-schema-version": 1,
-          "x-substrat-payload": {
-            "declared": false,
-            "reason": "sent by @substrat-run/engine-notifications, and no operation declaration states its payload"
+          "payload": {
+            "type": "object",
+            "properties": {
+              "principal": {
+                "type": "string"
+              },
+              "topic": {
+                "type": "string",
+                "minLength": 1
+              },
+              "channel": {
+                "type": "string"
+              },
+              "enabled": {
+                "type": "boolean"
+              },
+              "cadence": {
+                "type": "string",
+                "enum": [
+                  "immediate",
+                  "daily-digest"
+                ]
+              },
+              "withdrawn": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "principal",
+              "topic",
+              "channel",
+              "enabled"
+            ],
+            "additionalProperties": false
           }
         }
       }
@@ -274,9 +637,21 @@
           "name": "notifications.recipient-updated",
           "contentType": "application/json",
           "x-substrat-schema-version": 1,
-          "x-substrat-payload": {
-            "declared": false,
-            "reason": "sent by @substrat-run/engine-notifications, and no operation declaration states its payload"
+          "payload": {
+            "type": "object",
+            "properties": {
+              "principal": {
+                "type": "string"
+              },
+              "hasAddress": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "principal",
+              "hasAddress"
+            ],
+            "additionalProperties": false
           }
         }
       }
@@ -288,9 +663,25 @@
           "name": "notifications.topic-recorded",
           "contentType": "application/json",
           "x-substrat-schema-version": 1,
-          "x-substrat-payload": {
-            "declared": false,
-            "reason": "sent by @substrat-run/engine-notifications, and no operation declaration states its payload"
+          "payload": {
+            "type": "object",
+            "properties": {
+              "topic": {
+                "type": "string"
+              },
+              "description": {
+                "type": "string"
+              },
+              "required": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "topic",
+              "description",
+              "required"
+            ],
+            "additionalProperties": false
           }
         }
       }
@@ -302,9 +693,96 @@
           "name": "protocol.content-bound",
           "contentType": "application/json",
           "x-substrat-schema-version": 1,
-          "x-substrat-payload": {
-            "declared": false,
-            "reason": "sent by @substrat-run/engine-protocol, and no operation declaration states its payload"
+          "payload": {
+            "type": "object",
+            "properties": {
+              "instanceId": {
+                "type": "string"
+              },
+              "templateKey": {
+                "type": "string"
+              },
+              "templateVersion": {
+                "type": "number"
+              },
+              "documentType": {
+                "type": "string",
+                "minLength": 1
+              },
+              "contentRef": {
+                "type": "object",
+                "properties": {
+                  "entityType": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "entityId": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "required": [
+                  "entityType",
+                  "entityId"
+                ],
+                "additionalProperties": false
+              },
+              "boundHash": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "documentAttachmentId": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "documentSha256": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "entity": {
+                "type": "object",
+                "properties": {
+                  "entityType": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "entityId": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "required": [
+                  "entityType",
+                  "entityId"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "instanceId",
+              "templateKey",
+              "templateVersion",
+              "documentType",
+              "contentRef",
+              "boundHash",
+              "documentAttachmentId",
+              "documentSha256",
+              "entity"
+            ],
+            "additionalProperties": false
           }
         }
       }
@@ -316,9 +794,292 @@
           "name": "protocol.countersigned",
           "contentType": "application/json",
           "x-substrat-schema-version": 1,
-          "x-substrat-payload": {
-            "declared": false,
-            "reason": "sent by @substrat-run/engine-protocol, and no operation declaration states its payload"
+          "payload": {
+            "type": "object",
+            "properties": {
+              "instanceId": {
+                "type": "string"
+              },
+              "templateKey": {
+                "type": "string"
+              },
+              "templateVersion": {
+                "type": "number"
+              },
+              "entity": {
+                "type": "object",
+                "properties": {
+                  "entityType": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "entityId": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "required": [
+                  "entityType",
+                  "entityId"
+                ],
+                "additionalProperties": false
+              },
+              "method": {
+                "type": "string"
+              },
+              "contentHash": {
+                "type": "string"
+              },
+              "contentRef": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "entityType": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "entityId": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    },
+                    "required": [
+                      "entityType",
+                      "entityId"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "boundHash": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "documentAttachmentId": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "responses": {
+                "type": "object",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "additionalProperties": {}
+              },
+              "signatory": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "const": "principal"
+                      },
+                      "ref": {
+                        "type": "string",
+                        "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$"
+                      },
+                      "label": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "ref"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "const": "external"
+                      },
+                      "ref": {
+                        "type": "string",
+                        "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$"
+                      },
+                      "label": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "ref"
+                    ],
+                    "additionalProperties": false
+                  }
+                ]
+              },
+              "evidenceRef": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "signedAt": {
+                "type": "string"
+              },
+              "complete": {
+                "type": "boolean"
+              },
+              "signatories": {
+                "type": "array",
+                "items": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "const": "principal"
+                        },
+                        "ref": {
+                          "type": "string",
+                          "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$"
+                        },
+                        "label": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "ref"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "const": "external"
+                        },
+                        "ref": {
+                          "type": "string",
+                          "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$"
+                        },
+                        "label": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "ref"
+                      ],
+                      "additionalProperties": false
+                    }
+                  ]
+                }
+              },
+              "signedBy": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "countersignedBy": {
+                "type": "string"
+              },
+              "countersignatory": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "const": "principal"
+                      },
+                      "ref": {
+                        "type": "string",
+                        "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$"
+                      },
+                      "label": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "ref"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "const": "external"
+                      },
+                      "ref": {
+                        "type": "string",
+                        "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$"
+                      },
+                      "label": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "ref"
+                    ],
+                    "additionalProperties": false
+                  }
+                ]
+              }
+            },
+            "required": [
+              "instanceId",
+              "templateKey",
+              "templateVersion",
+              "entity",
+              "method",
+              "contentHash",
+              "contentRef",
+              "boundHash",
+              "documentAttachmentId",
+              "responses",
+              "signatory",
+              "evidenceRef",
+              "signedAt",
+              "complete",
+              "signatories",
+              "signedBy",
+              "countersignedBy",
+              "countersignatory"
+            ],
+            "additionalProperties": false
           }
         }
       }
@@ -330,9 +1091,61 @@
           "name": "protocol.instantiated",
           "contentType": "application/json",
           "x-substrat-schema-version": 1,
-          "x-substrat-payload": {
-            "declared": false,
-            "reason": "sent by @substrat-run/engine-protocol, and no operation declaration states its payload"
+          "payload": {
+            "type": "object",
+            "properties": {
+              "instanceId": {
+                "type": "string"
+              },
+              "templateKey": {
+                "type": "string"
+              },
+              "templateVersion": {
+                "type": "number"
+              },
+              "title": {
+                "type": "string"
+              },
+              "contentKind": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "const": "checklist"
+                  },
+                  {
+                    "type": "string",
+                    "const": "document"
+                  }
+                ]
+              },
+              "entity": {
+                "type": "object",
+                "properties": {
+                  "entityType": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "entityId": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "required": [
+                  "entityType",
+                  "entityId"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "instanceId",
+              "templateKey",
+              "templateVersion",
+              "title",
+              "contentKind",
+              "entity"
+            ],
+            "additionalProperties": false
           }
         }
       }
@@ -344,9 +1157,56 @@
           "name": "protocol.response-recorded",
           "contentType": "application/json",
           "x-substrat-schema-version": 1,
-          "x-substrat-payload": {
-            "declared": false,
-            "reason": "sent by @substrat-run/engine-protocol, and no operation declaration states its payload"
+          "payload": {
+            "type": "object",
+            "properties": {
+              "instanceId": {
+                "type": "string"
+              },
+              "responseId": {
+                "type": "string"
+              },
+              "itemKey": {
+                "type": "string",
+                "minLength": 1
+              },
+              "value": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "string"
+                  }
+                ]
+              },
+              "entity": {
+                "type": "object",
+                "properties": {
+                  "entityType": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "entityId": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "required": [
+                  "entityType",
+                  "entityId"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "instanceId",
+              "responseId",
+              "itemKey",
+              "value",
+              "entity"
+            ],
+            "additionalProperties": false
           }
         }
       }
@@ -358,9 +1218,61 @@
           "name": "protocol.signature-declined",
           "contentType": "application/json",
           "x-substrat-schema-version": 1,
-          "x-substrat-payload": {
-            "declared": false,
-            "reason": "sent by @substrat-run/engine-protocol, and no operation declaration states its payload"
+          "payload": {
+            "type": "object",
+            "properties": {
+              "instanceId": {
+                "type": "string"
+              },
+              "requestId": {
+                "type": "string"
+              },
+              "templateKey": {
+                "type": "string"
+              },
+              "entity": {
+                "type": "object",
+                "properties": {
+                  "entityType": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "entityId": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "required": [
+                  "entityType",
+                  "entityId"
+                ],
+                "additionalProperties": false
+              },
+              "partyLabel": {
+                "type": "string"
+              },
+              "outcome": {
+                "type": "string",
+                "enum": [
+                  "declined",
+                  "expired"
+                ]
+              },
+              "reason": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "instanceId",
+              "requestId",
+              "templateKey",
+              "entity",
+              "partyLabel",
+              "outcome",
+              "reason"
+            ],
+            "additionalProperties": false
           }
         }
       }
@@ -372,9 +1284,51 @@
           "name": "protocol.signatures-cancelled",
           "contentType": "application/json",
           "x-substrat-schema-version": 1,
-          "x-substrat-payload": {
-            "declared": false,
-            "reason": "sent by @substrat-run/engine-protocol, and no operation declaration states its payload"
+          "payload": {
+            "type": "object",
+            "properties": {
+              "instanceId": {
+                "type": "string"
+              },
+              "templateKey": {
+                "type": "string"
+              },
+              "entity": {
+                "type": "object",
+                "properties": {
+                  "entityType": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "entityId": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "required": [
+                  "entityType",
+                  "entityId"
+                ],
+                "additionalProperties": false
+              },
+              "cancelled": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "reason": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "instanceId",
+              "templateKey",
+              "entity",
+              "cancelled",
+              "reason"
+            ],
+            "additionalProperties": false
           }
         }
       }
@@ -386,9 +1340,185 @@
           "name": "protocol.signatures-requested",
           "contentType": "application/json",
           "x-substrat-schema-version": 1,
-          "x-substrat-payload": {
-            "declared": false,
-            "reason": "sent by @substrat-run/engine-protocol, and no operation declaration states its payload"
+          "payload": {
+            "type": "object",
+            "properties": {
+              "instanceId": {
+                "type": "string"
+              },
+              "templateKey": {
+                "type": "string"
+              },
+              "templateVersion": {
+                "type": "number"
+              },
+              "title": {
+                "type": "string"
+              },
+              "entity": {
+                "type": "object",
+                "properties": {
+                  "entityType": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "entityId": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "required": [
+                  "entityType",
+                  "entityId"
+                ],
+                "additionalProperties": false
+              },
+              "method": {
+                "type": "string",
+                "minLength": 1
+              },
+              "contentHash": {
+                "type": "string"
+              },
+              "contentRef": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "entityType": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "entityId": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    },
+                    "required": [
+                      "entityType",
+                      "entityId"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "boundHash": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "documentAttachmentId": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "parties": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "label": {
+                      "type": "string"
+                    },
+                    "kind": {
+                      "type": "string",
+                      "enum": [
+                        "principal",
+                        "external"
+                      ]
+                    },
+                    "ref": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "signatureKind": {
+                      "type": "string",
+                      "enum": [
+                        "primary",
+                        "counter"
+                      ]
+                    },
+                    "authLevel": {
+                      "type": "string",
+                      "enum": [
+                        "basic",
+                        "strong"
+                      ]
+                    },
+                    "contact": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "keyId": {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            "ciphertext": {
+                              "type": "string",
+                              "minLength": 1
+                            }
+                          },
+                          "required": [
+                            "keyId",
+                            "ciphertext"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "requestId",
+                    "label",
+                    "kind",
+                    "ref",
+                    "signatureKind",
+                    "authLevel",
+                    "contact"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            },
+            "required": [
+              "instanceId",
+              "templateKey",
+              "templateVersion",
+              "entity",
+              "method",
+              "contentHash",
+              "contentRef",
+              "boundHash",
+              "documentAttachmentId",
+              "parties"
+            ],
+            "additionalProperties": false
           }
         }
       }
@@ -400,9 +1530,232 @@
           "name": "protocol.signed",
           "contentType": "application/json",
           "x-substrat-schema-version": 1,
-          "x-substrat-payload": {
-            "declared": false,
-            "reason": "sent by @substrat-run/engine-protocol, and no operation declaration states its payload"
+          "payload": {
+            "type": "object",
+            "properties": {
+              "instanceId": {
+                "type": "string"
+              },
+              "templateKey": {
+                "type": "string"
+              },
+              "templateVersion": {
+                "type": "number"
+              },
+              "entity": {
+                "type": "object",
+                "properties": {
+                  "entityType": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "entityId": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "required": [
+                  "entityType",
+                  "entityId"
+                ],
+                "additionalProperties": false
+              },
+              "method": {
+                "type": "string"
+              },
+              "contentHash": {
+                "type": "string"
+              },
+              "contentRef": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "entityType": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "entityId": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    },
+                    "required": [
+                      "entityType",
+                      "entityId"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "boundHash": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "documentAttachmentId": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "responses": {
+                "type": "object",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "additionalProperties": {}
+              },
+              "signatory": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "const": "principal"
+                      },
+                      "ref": {
+                        "type": "string",
+                        "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$"
+                      },
+                      "label": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "ref"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "const": "external"
+                      },
+                      "ref": {
+                        "type": "string",
+                        "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$"
+                      },
+                      "label": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "ref"
+                    ],
+                    "additionalProperties": false
+                  }
+                ]
+              },
+              "evidenceRef": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "signedAt": {
+                "type": "string"
+              },
+              "complete": {
+                "type": "boolean"
+              },
+              "signatories": {
+                "type": "array",
+                "items": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "const": "principal"
+                        },
+                        "ref": {
+                          "type": "string",
+                          "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$"
+                        },
+                        "label": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "ref"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "const": "external"
+                        },
+                        "ref": {
+                          "type": "string",
+                          "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$"
+                        },
+                        "label": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "ref"
+                      ],
+                      "additionalProperties": false
+                    }
+                  ]
+                }
+              },
+              "signedBy": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "instanceId",
+              "templateKey",
+              "templateVersion",
+              "entity",
+              "method",
+              "contentHash",
+              "contentRef",
+              "boundHash",
+              "documentAttachmentId",
+              "responses",
+              "signatory",
+              "evidenceRef",
+              "signedAt",
+              "complete",
+              "signatories",
+              "signedBy"
+            ],
+            "additionalProperties": false
           }
         }
       }
@@ -414,9 +1767,51 @@
           "name": "protocol.voided",
           "contentType": "application/json",
           "x-substrat-schema-version": 1,
-          "x-substrat-payload": {
-            "declared": false,
-            "reason": "sent by @substrat-run/engine-protocol, and no operation declaration states its payload"
+          "payload": {
+            "type": "object",
+            "properties": {
+              "instanceId": {
+                "type": "string"
+              },
+              "entity": {
+                "type": "object",
+                "properties": {
+                  "entityType": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "entityId": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "required": [
+                  "entityType",
+                  "entityId"
+                ],
+                "additionalProperties": false
+              },
+              "previousStatus": {
+                "type": "string",
+                "enum": [
+                  "open",
+                  "pending_signature",
+                  "signed",
+                  "voided"
+                ]
+              },
+              "reason": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "instanceId",
+              "entity",
+              "previousStatus",
+              "reason"
+            ],
+            "additionalProperties": false
           }
         }
       }

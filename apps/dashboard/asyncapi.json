@@ -14,9 +14,29 @@
           "name": "invites.accepted",
           "contentType": "application/json",
           "x-substrat-schema-version": 1,
-          "x-substrat-payload": {
-            "declared": false,
-            "reason": "sent by @substrat-run/engine-invites, and no operation declaration states its payload"
+          "payload": {
+            "type": "object",
+            "properties": {
+              "invitationId": {
+                "type": "string"
+              },
+              "orgId": {
+                "type": "string"
+              },
+              "roleKey": {
+                "type": "string"
+              },
+              "principal": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "invitationId",
+              "orgId",
+              "roleKey",
+              "principal"
+            ],
+            "additionalProperties": false
           }
         }
       }
@@ -28,9 +48,18 @@
           "name": "invites.revoked",
           "contentType": "application/json",
           "x-substrat-schema-version": 1,
-          "x-substrat-payload": {
-            "declared": false,
-            "reason": "sent by @substrat-run/engine-invites, and no operation declaration states its payload"
+          "payload": {
+            "type": "object",
+            "properties": {
+              "invitationId": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "invitationId"
+            ],
+            "additionalProperties": false
           }
         }
       }
@@ -42,9 +71,31 @@
           "name": "invites.sent",
           "contentType": "application/json",
           "x-substrat-schema-version": 1,
-          "x-substrat-payload": {
-            "declared": false,
-            "reason": "sent by @substrat-run/engine-invites, and no operation declaration states its payload"
+          "payload": {
+            "type": "object",
+            "properties": {
+              "invitationId": {
+                "type": "string"
+              },
+              "orgId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "roleKey": {
+                "type": "string",
+                "minLength": 1
+              },
+              "expiresAt": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "invitationId",
+              "orgId",
+              "roleKey",
+              "expiresAt"
+            ],
+            "additionalProperties": false
           }
         }
       }
@@ -56,9 +107,33 @@
           "name": "member.add-requested",
           "contentType": "application/json",
           "x-substrat-schema-version": 1,
-          "x-substrat-payload": {
-            "declared": false,
-            "reason": "sent by @substrat-run/engine-invites, and no operation declaration states its payload"
+          "payload": {
+            "type": "object",
+            "properties": {
+              "principal": {
+                "type": "string"
+              },
+              "orgId": {
+                "type": "string"
+              },
+              "tenantId": {
+                "type": "string"
+              },
+              "roleKey": {
+                "type": "string"
+              },
+              "invitationId": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "principal",
+              "orgId",
+              "tenantId",
+              "roleKey",
+              "invitationId"
+            ],
+            "additionalProperties": false
           }
         }
       }

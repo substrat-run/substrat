@@ -191,6 +191,7 @@ import {
   type ProtocolCountersignedPayload,
   type ProtocolSignedPayload,
   protocolEmitDeclarations,
+  protocolEmittedPayloads,
 } from './events.js';
 /**
  * The declared operation surface (#738) — what a vertical binds to its own URLs
@@ -2173,6 +2174,9 @@ const listForEntityOp: OperationHandler<
 export const protocolModule: ModuleRegistration = {
   manifest: protocolManifest,
   migrations: protocolMigrations,
+  // Each emitted event's payload schema (#3367), for the generated asyncapi.json; the host never reads it.
+  // Not exported: a consumer parses with its own schema, never the producer's.
+  emittedPayloads: protocolEmittedPayloads,
   // The engine CONTRIBUTES the predicate; a vertical manifest WIRES it (K-17).
   // The engine never declares a guard of its own: what is mandatory when is
   // vertical policy, and the engine cannot know another module's operations.

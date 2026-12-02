@@ -27,6 +27,9 @@
  * boundary. `emitProtocolEvent` is not erased — it is a real call that forwards
  * to `ctx.emit`, adding only the `schemaVersion` it stamps from
  * `protocolEventVersions` (#1597); nothing else about the emitted event differs.
+ * The payload schemas (`protocolEventPayloads`, #3367) are declarative too: the
+ * module states them in `emittedPayloads` so the generated `asyncapi.json`
+ * carries each payload as JSON Schema, and nothing parses an emission with them.
  *
  * ## VERTICAL-FACING ONLY
  *
@@ -41,10 +44,31 @@
  * Additive, like every other engine surface: a new event type may appear, an
  * existing payload field does not change shape without a `schemaVersion` bump.
  */
-import type { DomainEventInput, EntityRef } from '@substrat-run/contracts';
-import type { OperationContext } from '@substrat-run/kernel';
+import {
+  attachmentRecord,
+  entityRef,
+  sealedCell,
+  z,
+  type DomainEventInput,
+  type EntityRef,
+} from '@substrat-run/contracts';
+import type { EmittedPayload, OperationContext } from '@substrat-run/kernel';
 
-import type { Signatory } from './inputs.js';
+import { protocolInstanceRow } from './entities.js';
+import {
+  bindDocumentInput,
+  cancelSignatureRequestsInput,
+  checklistContent,
+  declineSignatureInput,
+  documentContent,
+  fillProtocolInput,
+  instantiateProtocolInput,
+  requestSignaturesInput,
+  signatory,
+  type Signatory,
+} from './inputs.js';
+import { protocolOperations } from './operations.js';
+import { protocolResponseRow, protocolSignatureRequestRow, protocolSignatureRow, protocolTemplateRow } from './schemas.js';
 
 /**
  * The entity an instance binds to, as it rides every payload here.
@@ -307,3 +331,150 @@ export function emitProtocolEvent<K extends ProtocolEventType>(
 ): void {
   ctx.emit({ ...event, schemaVersion: protocolEventVersions[event.type] });
 }
+
+/**
+ * Each event's payload as a Zod schema (#3367), for `protocolModule.emittedPayloads` and through
+ * it the generated `asyncapi.json`, which until now said every `protocol.*` message was
+ * undeclared.
+ *
+ * Every field is the parser that already holds the value it carries, never a restatement: an
+ * instance's id, template, status, bound hash and document are the stored `protocolInstanceRow`'s,
+ * a template's key, version and title `protocolTemplateRow`'s, a response, a signature and a
+ * request party the stored rows' they are read back from, a value that came in is the input
+ * schema's that parsed it (`fillProtocolInput`, `bindDocumentInput`, `requestSignaturesInput`,
+ * the decline, cancel and void inputs), a signatory is `signatory`, a party's sealed contact is
+ * contracts' `sealedCell`, and a rendered document's hash is `attachmentRecord`'s. The vertical
+ * entity a protocol is about, and the content a document binds, are `entityRef`s.
+ *
+ * `protocol.signatures-cancelled`'s `cancelled` is a count no schema held before; it is a
+ * non-negative integer. A signature's `complete` is a boolean, and its `responses` the frozen
+ * answers keyed by item, carried as they were recorded.
+ *
+ * Held to the payload types above at compile time by `payloadSchemasFor` (both directions, every
+ * type), and to what is emitted by `test/emitted-payloads.test.ts`, which parses the outbox.
+ */
+const instance = protocolInstanceRow.shape;
+const request = protocolSignatureRequestRow.shape;
+const signature = protocolSignatureRow.shape;
+
+const signatureBase = z.object({
+  instanceId: instance.id,
+  templateKey: instance.template_key,
+  templateVersion: instance.template_version,
+  entity: entityRef,
+  method: signature.method,
+  contentHash: signature.content_hash,
+  contentRef: entityRef.nullable(),
+  boundHash: instance.bound_hash,
+  documentAttachmentId: instance.document_attachment_id,
+  responses: z.record(z.string(), z.unknown()),
+  signatory,
+  evidenceRef: signature.evidence_ref,
+  signedAt: signature.signed_at,
+  complete: z.boolean(),
+  signatories: z.array(signatory),
+});
+
+export const protocolEventPayloads = payloadSchemasFor<ProtocolEvents['events']>()({
+  'protocol.instantiated': z.object({
+    instanceId: instance.id,
+    templateKey: protocolTemplateRow.shape.key,
+    templateVersion: protocolTemplateRow.shape.version,
+    title: protocolTemplateRow.shape.title,
+    contentKind: z.union([checklistContent.shape.kind, documentContent.shape.kind]),
+    entity: instantiateProtocolInput.shape.entity,
+  }),
+  'protocol.response-recorded': z.object({
+    instanceId: instance.id,
+    responseId: protocolResponseRow.shape.id,
+    itemKey: fillProtocolInput.shape.itemKey,
+    value: fillProtocolInput.shape.value,
+    entity: entityRef,
+  }),
+  'protocol.content-bound': z.object({
+    instanceId: instance.id,
+    templateKey: instance.template_key,
+    templateVersion: instance.template_version,
+    documentType: documentContent.shape.documentType,
+    contentRef: bindDocumentInput.shape.contentRef,
+    boundHash: bindDocumentInput.shape.contentHash,
+    documentAttachmentId: instance.document_attachment_id,
+    documentSha256: attachmentRecord.shape.sha256.nullable(),
+    entity: entityRef,
+  }),
+  'protocol.signatures-requested': z.object({
+    instanceId: instance.id,
+    templateKey: instance.template_key,
+    templateVersion: instance.template_version,
+    // The request's own title, or the template's when it named none.
+    title: protocolTemplateRow.shape.title.optional(),
+    entity: entityRef,
+    method: requestSignaturesInput.shape.method,
+    contentHash: request.content_hash,
+    contentRef: entityRef.nullable(),
+    boundHash: instance.bound_hash,
+    documentAttachmentId: instance.document_attachment_id,
+    parties: z.array(
+      z.object({
+        requestId: request.id,
+        label: request.party_label,
+        kind: request.party_kind,
+        ref: request.party_ref,
+        signatureKind: request.signature_kind,
+        // Resolved at request time: a party that named no level reads `basic`.
+        authLevel: request.auth_level.unwrap(),
+        contact: sealedCell.nullable(),
+      }),
+    ),
+  }),
+  'protocol.signature-declined': z.object({
+    instanceId: instance.id,
+    requestId: request.id,
+    templateKey: instance.template_key,
+    entity: entityRef,
+    partyLabel: request.party_label,
+    // The status the decline resolved the request to.
+    outcome: request.status.extract(['declined', 'expired']),
+    reason: declineSignatureInput.shape.reason,
+  }),
+  'protocol.signatures-cancelled': z.object({
+    instanceId: instance.id,
+    templateKey: instance.template_key,
+    entity: entityRef,
+    cancelled: z.number().int().nonnegative(),
+    reason: cancelSignatureRequestsInput.shape.reason,
+  }),
+  'protocol.signed': signatureBase.extend({ signedBy: signature.signed_by }),
+  'protocol.countersigned': signatureBase.extend({
+    signedBy: signature.signed_by.nullable(),
+    countersignedBy: signature.signed_by,
+    countersignatory: signatory,
+  }),
+  'protocol.voided': z.object({
+    instanceId: instance.id,
+    entity: entityRef,
+    previousStatus: instance.status,
+    reason: protocolOperations['protocol/void'].input.shape.reason,
+  }),
+});
+
+/** `true` when `A` and `B` are assignable to each other. */
+type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
+
+/**
+ * Identity at run time. At compile time it takes one schema per key of the payload map `M`, and
+ * refuses an entry whose parsed output is not exactly that key's payload type — assignable both
+ * ways, so a field the schema adds, drops or makes optional against the type is a compile error
+ * rather than a published contract that disagrees with what is emitted. Every engine that states
+ * its payloads carries the same helper: engines share code only through the kernel and contracts.
+ */
+function payloadSchemasFor<M>() {
+  return <S extends { [K in keyof M]: z.ZodType<M[K]> }>(
+    schemas: S & { [K in keyof M]: Same<z.output<S[K]>, M[K]> extends true ? unknown : 'output differs from the payload type' },
+  ): S => schemas;
+}
+
+/** `ModuleRegistration.emittedPayloads` for `protocolModule`: one entry per type it emits, at its version. */
+export const protocolEmittedPayloads: readonly EmittedPayload[] = (
+  Object.keys(protocolEventVersions) as ProtocolEventType[]
+).map((type) => ({ type, schemaVersion: protocolEventVersions[type], payload: protocolEventPayloads[type] }));

@@ -91,7 +91,9 @@ import { meteringOperations } from './operations.js';
  * The event contract (#696) — what a VERTICAL imports so that consuming this
  * engine by event is checked rather than guessed. `events.ts` says what these
  * are and what they are not: types only, vertical-facing only, and why a close
- * is the payload that most needs typing.
+ * is the payload that most needs typing. The payload schemas the module states
+ * for the generated contract (`meteringEmittedPayloads`, #3367) are deliberately
+ * NOT exported: a consumer parses with its own schema, never the producer's.
  */
 export {
   type MeteringEvents,
@@ -101,7 +103,7 @@ export {
   type MeteringPeriodLine,
   type MeteringPeriodClosedPayload,
 } from './events.js';
-import { emitMeteringEvent, meteringEmitDeclarations } from './events.js';
+import { emitMeteringEvent, meteringEmitDeclarations, meteringEmittedPayloads } from './events.js';
 // The value formats, shared with the declared surface above so a caller cannot be
 // told a value is acceptable and then have the handler refuse it.
 import { isoInstant, isoInstantIn, nonNegDecimal, signedDecimal } from './formats.js';
@@ -865,6 +867,8 @@ const periodLinesOp: OperationHandler<{ periodId: string } & ListPage, Page<Peri
 export const meteringModule: ModuleRegistration = {
   manifest: meteringManifest,
   migrations: meteringMigrations,
+  // Each emitted event's payload schema (#3367), for the generated asyncapi.json; the host never reads it.
+  emittedPayloads: meteringEmittedPayloads,
   ...operationsFor(meteringOperations)({
     'metering/configure-meter': configureMeterOp,
     'metering/list-meters': listMetersOp,

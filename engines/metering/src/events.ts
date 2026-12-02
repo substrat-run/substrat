@@ -9,10 +9,13 @@
  * vertical prices them and feeds invoicing — so the consumer is a billing path
  * by construction.
  *
- * TYPES, plus one stamp. The runtime contract is still the fat payload and **the
- * consumer's own Zod parse** (kernel `EventContract`,
+ * TYPES, plus one stamp, plus each payload's schema. The runtime contract is still the fat
+ * payload and **the consumer's own Zod parse** (kernel `EventContract`,
  * `packages/kernel/src/scope-host.ts`); `emitMeteringEvent` forwards to `ctx.emit`, adding only the
- * `schemaVersion` it stamps from `meteringEventVersions` (#1597).
+ * `schemaVersion` it stamps from `meteringEventVersions` (#1597). The payload schemas
+ * (`meteringEventPayloads`, #3367) are declarative: the module states them in `emittedPayloads`
+ * so the generated `asyncapi.json` carries each payload as JSON Schema, and nothing parses an
+ * emission with them.
  *
  * VERTICAL-FACING ONLY. A sibling engine consuming one of these must NOT import
  * it — R1 (star topology) forbids the import, and the defensive parse is what
@@ -27,8 +30,11 @@
  * Additive, like every other engine surface: a new event type may appear, an
  * existing payload field does not change shape without a `schemaVersion` bump.
  */
-import type { DomainEventInput, EntityRef } from '@substrat-run/contracts';
-import type { OperationContext } from '@substrat-run/kernel';
+import { z, type DomainEventInput, type EntityRef } from '@substrat-run/contracts';
+import type { EmittedPayload, OperationContext } from '@substrat-run/kernel';
+
+import { isoInstantIn } from './formats.js';
+import { meter, meteringPeriod, periodLine, usageEntry } from './operations.js';
 
 /** A meter was declared, or its declaration changed. */
 export interface MeteringMeterConfiguredPayload {
@@ -141,3 +147,63 @@ export function emitMeteringEvent<K extends MeteringEventType>(
 ): void {
   ctx.emit({ ...event, schemaVersion: meteringEventVersions[event.type] });
 }
+
+/**
+ * Each event's payload as a Zod schema (#3367), for `meteringModule.emittedPayloads` and through
+ * it the generated `asyncapi.json`, which until now said every `metering.*` message was
+ * undeclared.
+ *
+ * Every field is the parser that already holds the value it carries, never a restatement: a
+ * meter's key, kind, unit and state are the published `meter`'s, an entry's id, quantity,
+ * subject and dedupe key are `usageEntry`'s, and a close's lines are `periodLine`s. An instant
+ * is `isoInstantIn`, the validating half of the parser that normalises it before it is stored:
+ * the half the declared operation inputs use, since a transform has no JSON Schema.
+ *
+ * Held to the payload types above at compile time by `payloadSchemasFor` (both directions, every
+ * type), and to what is emitted by `test/emitted-payloads.test.ts`, which parses the outbox.
+ */
+export const meteringEventPayloads = payloadSchemasFor<MeteringEvents['events']>()({
+  'metering.meter-configured': z.object({
+    key: meter.shape.key,
+    kind: meter.shape.kind,
+    unit: meter.shape.unit,
+    active: meter.shape.active,
+  }),
+  'metering.usage-recorded': z.object({
+    entryId: usageEntry.shape.id,
+    meterKey: usageEntry.shape.meterKey,
+    kind: meter.shape.kind,
+    unit: meter.shape.unit,
+    qty: usageEntry.shape.qty,
+    subject: usageEntry.shape.subject,
+    occurredAt: isoInstantIn,
+    dedupeKey: usageEntry.shape.dedupeKey,
+  }),
+  'metering.period-closed': z.object({
+    periodId: meteringPeriod.shape.id,
+    from: isoInstantIn,
+    to: isoInstantIn,
+    lines: z.array(periodLine),
+  }),
+});
+
+/** `true` when `A` and `B` are assignable to each other. */
+type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
+
+/**
+ * Identity at run time. At compile time it takes one schema per key of the payload map `M`, and
+ * refuses an entry whose parsed output is not exactly that key's payload type — assignable both
+ * ways, so a field the schema adds, drops or makes optional against the type is a compile error
+ * rather than a published contract that disagrees with what is emitted. Every engine that states
+ * its payloads carries the same helper: engines share code only through the kernel and contracts.
+ */
+function payloadSchemasFor<M>() {
+  return <S extends { [K in keyof M]: z.ZodType<M[K]> }>(
+    schemas: S & { [K in keyof M]: Same<z.output<S[K]>, M[K]> extends true ? unknown : 'output differs from the payload type' },
+  ): S => schemas;
+}
+
+/** `ModuleRegistration.emittedPayloads` for `meteringModule`: one entry per type it emits, at its version. */
+export const meteringEmittedPayloads: readonly EmittedPayload[] = (
+  Object.keys(meteringEventVersions) as MeteringEventType[]
+).map((type) => ({ type, schemaVersion: meteringEventVersions[type], payload: meteringEventPayloads[type] }));

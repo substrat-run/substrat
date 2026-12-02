@@ -2,10 +2,12 @@
  * engine-notifications' event contract — what a VERTICAL imports so that reading this
  * engine's outcomes by event is checked rather than guessed.
  *
- * Types plus one stamp, the same shape as every other engine's `events.ts`: the runtime
- * contract is the fat payload and the consumer's own Zod parse; `emitNotificationsEvent`
- * forwards to `ctx.emit`, adding only the `schemaVersion` from
- * `notificationsEventVersions` (#1597).
+ * Types plus one stamp, plus each payload's schema, the same shape as every other engine's
+ * `events.ts`: the runtime contract is the fat payload and the consumer's own Zod parse;
+ * `emitNotificationsEvent` forwards to `ctx.emit`, adding only the `schemaVersion` from
+ * `notificationsEventVersions` (#1597). The payload schemas (`notificationsEventPayloads`,
+ * #3367) are declarative: the module states them in `emittedPayloads` so the generated
+ * `asyncapi.json` carries each payload as JSON Schema, and nothing parses an emission with them.
  *
  * **No address appears.** Each payload but `topic-recorded`'s names a principal (pseudonymous, and the event's
  * `subjectId`) and never where their mail goes: the address is erasable and lives only on
@@ -15,8 +17,11 @@
  * Additive, like every other engine surface: a new event type may appear, an existing
  * payload field does not change shape without a `schemaVersion` bump.
  */
-import type { DomainEventInput, EntityRef } from '@substrat-run/contracts';
-import type { OperationContext } from '@substrat-run/kernel';
+import { entityRef, z, type DomainEventInput, type EntityRef } from '@substrat-run/contracts';
+import type { EmittedPayload, OperationContext } from '@substrat-run/kernel';
+
+import { deliveryRow, digestCadence, digestItemRow } from './entities.js';
+import { notificationCadence, notificationsOperations, topicPreference } from './operations.js';
 
 /**
  * What `notify` did for one (occasion, topic, person, channel).
@@ -229,3 +234,132 @@ export function emitNotificationsEvent<K extends NotificationsEventType>(
 ): void {
   ctx.emit({ ...event, schemaVersion: notificationsEventVersions[event.type] });
 }
+
+/**
+ * Each event's payload as a Zod schema (#3367), for `notificationsModule.emittedPayloads` and
+ * through it the generated `asyncapi.json`, which until now said every `notifications.*` message
+ * was undeclared.
+ *
+ * Every field is the parser that already holds the value it carries, never a restatement: a
+ * delivery's id, topic, principal, channel, status, reason and dedupe key are the stored
+ * `deliveryRow`'s (its status narrowed to the values each event reports), a held occasion's are
+ * `digestItemRow`'s, a topic's declaration and a switch are the published `topicPreference`'s, a
+ * cadence is `notificationCadence`/`digestCadence`, and what a delivery is about is an
+ * `entityRef`. The channel is the row's text, as the payload types publish it, not the
+ * `notificationChannel` enum today's only value comes from. No schema here carries an address,
+ * as no payload does.
+ *
+ * Four values no schema held before: `hasAddress`, a boolean; the counts `items` and
+ * `unidentified`, non-negative integers; and `retryAt`, an ISO date-time. A failed digest's
+ * `code` is the platform's error code as text.
+ *
+ * Held to the payload types above at compile time by `payloadSchemasFor` (both directions, every
+ * type), and to what is emitted by `test/emitted-payloads.test.ts`, which parses the outbox.
+ */
+const delivery = deliveryRow.shape;
+const about = entityRef.nullable();
+const count = z.number().int().nonnegative();
+
+export const notificationsEventPayloads = payloadSchemasFor<NotificationsEvents['events']>()({
+  'notifications.delivery-recorded': z.object({
+    deliveryId: delivery.id,
+    topic: delivery.topic,
+    principal: delivery.principal,
+    channel: delivery.channel,
+    status: delivery.status.extract(['requested', 'skipped']),
+    reason: delivery.reason,
+    request: delivery.request_id,
+    dedupeKey: delivery.dedupe_key,
+    about,
+  }),
+  'notifications.delivery-settled': z.object({
+    deliveryId: delivery.id,
+    topic: delivery.topic,
+    principal: delivery.principal,
+    channel: delivery.channel,
+    status: delivery.status.extract(['sent', 'refused', 'dead_lettered']),
+    code: z.string().nullable(),
+    // A settled delivery was a requested one, so it names its send intent.
+    request: delivery.request_id.unwrap(),
+  }),
+  'notifications.preference-set': z.object({
+    principal: delivery.principal,
+    topic: notificationsOperations['notifications/set-my-preference'].input.shape.topic,
+    channel: delivery.channel,
+    enabled: topicPreference.shape.enabled,
+    cadence: notificationCadence.optional(),
+    withdrawn: z.array(delivery.id).optional(),
+  }),
+  'notifications.recipient-updated': z.object({
+    principal: delivery.principal,
+    hasAddress: z.boolean(),
+  }),
+  'notifications.topic-recorded': z.object({
+    topic: topicPreference.shape.topic,
+    description: topicPreference.shape.description,
+    required: topicPreference.shape.required,
+  }),
+  'notifications.digest-sent': z.object({
+    deliveryId: delivery.id,
+    principal: delivery.principal,
+    channel: delivery.channel,
+    cadence: digestCadence,
+    status: delivery.status.extract(['requested', 'skipped']),
+    reason: delivery.reason,
+    request: delivery.request_id,
+    items: z.array(
+      z.object({
+        deliveryId: digestItemRow.shape.id,
+        topic: digestItemRow.shape.topic,
+        dedupeKey: digestItemRow.shape.dedupe_key,
+        about,
+        queuedAt: digestItemRow.shape.queued_at,
+      }),
+    ),
+  }),
+  'notifications.digest-failed': z.object({
+    principal: delivery.principal,
+    channel: delivery.channel,
+    cadence: digestCadence,
+    items: count,
+    code: z.string(),
+    retryAt: z.iso.datetime(),
+  }),
+  'notifications.digest-quarantined': z.object({
+    principal: delivery.principal,
+    channel: delivery.channel,
+    occasions: z.array(delivery.id),
+    unidentified: count,
+  }),
+  'notifications.digest-released': z.object({
+    principal: delivery.principal,
+    channel: delivery.channel,
+    occasions: z.array(delivery.id),
+  }),
+  'notifications.digest-withdrawn': z.object({
+    principal: delivery.principal,
+    channel: delivery.channel,
+    occasions: z.array(delivery.id),
+  }),
+});
+
+/** `true` when `A` and `B` are assignable to each other. */
+type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
+
+/**
+ * Identity at run time. At compile time it takes one schema per key of the payload map `M`, and
+ * refuses an entry whose parsed output is not exactly that key's payload type — assignable both
+ * ways, so a field the schema adds, drops or makes optional against the type is a compile error
+ * rather than a published contract that disagrees with what is emitted. Every engine that states
+ * its payloads carries the same helper: engines share code only through the kernel and contracts.
+ */
+function payloadSchemasFor<M>() {
+  return <S extends { [K in keyof M]: z.ZodType<M[K]> }>(
+    schemas: S & { [K in keyof M]: Same<z.output<S[K]>, M[K]> extends true ? unknown : 'output differs from the payload type' },
+  ): S => schemas;
+}
+
+/** `ModuleRegistration.emittedPayloads` for `notificationsModule`: one entry per type it emits, at its version. */
+export const notificationsEmittedPayloads: readonly EmittedPayload[] = (
+  Object.keys(notificationsEventVersions) as NotificationsEventType[]
+).map((type) => ({ type, schemaVersion: notificationsEventVersions[type], payload: notificationsEventPayloads[type] }));

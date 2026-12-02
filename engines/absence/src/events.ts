@@ -2,10 +2,13 @@
  * engine-absence' event contract (#696) — what a VERTICAL imports so that
  * consuming this engine by event is checked rather than guessed.
  *
- * TYPES, plus one stamp. The runtime contract is still the fat payload and **the
- * consumer's own Zod parse** (kernel `EventContract`,
+ * TYPES, plus one stamp, plus each payload's schema. The runtime contract is still the fat
+ * payload and **the consumer's own Zod parse** (kernel `EventContract`,
  * `packages/kernel/src/scope-host.ts`); `emitAbsenceEvent` forwards to `ctx.emit`, adding only the
- * `schemaVersion` it stamps from `absenceEventVersions` (#1597).
+ * `schemaVersion` it stamps from `absenceEventVersions` (#1597). The payload schemas
+ * (`absenceEventPayloads`, #3367) are declarative: the module states them in `emittedPayloads`
+ * so the generated `asyncapi.json` carries each payload as JSON Schema, and nothing parses an
+ * emission with them.
  *
  * VERTICAL-FACING ONLY. A sibling engine consuming one of these must NOT import
  * it — R1 (star topology) forbids the import, and the defensive parse is what
@@ -33,8 +36,21 @@
  * Additive, like every other engine surface: a new event type may appear, an
  * existing payload field does not change shape without a `schemaVersion` bump.
  */
-import type { DomainEventInput, EntityRef } from '@substrat-run/contracts';
-import type { OperationContext } from '@substrat-run/kernel';
+import { entityRef, z, type DomainEventInput, type EntityRef } from '@substrat-run/contracts';
+import type { EmittedPayload, OperationContext } from '@substrat-run/kernel';
+
+import {
+  absenceEntry,
+  absenceRequest,
+  configureLeaveTypeInput,
+  entryKind,
+  isoDate,
+  leaveType,
+  posDecimal,
+  requestAbsenceInput,
+  requestStatus,
+  signedDecimal,
+} from './schemas.js';
 
 /**
  * Who the absence is for, as it rides every payload here.
@@ -219,3 +235,95 @@ export function emitAbsenceEvent<K extends AbsenceEventType>(
 ): void {
   ctx.emit({ ...event, schemaVersion: absenceEventVersions[event.type] });
 }
+
+/**
+ * Each event's payload as a Zod schema (#3367), for `absenceModule.emittedPayloads` and through
+ * it the generated `asyncapi.json`, which until now said every `absence.*` message was undeclared.
+ *
+ * Every field is the parser that already holds the value it carries, never a restatement: ids are
+ * the published `absenceEntry`/`absenceRequest` schemas', a value that came in is the input
+ * schema's that parsed it (`configureLeaveTypeInput`, `requestAbsenceInput`), dates are
+ * `isoDate`, a ledger delta and a floor are `signedDecimal` and a request's days `posDecimal`,
+ * the parsers the in-scope functions apply before writing them. The subject is an `entityRef`:
+ * the vertical's own noun, never the erasure key, which rides the envelope.
+ *
+ * Held to the payload types above at compile time by `payloadSchemasFor` (both directions, every
+ * type), and to what is emitted by `test/emitted-payloads.test.ts`, which parses the outbox.
+ */
+const decidedCommon = {
+  requestId: absenceRequest.shape.id,
+  subject: entityRef,
+  leaveTypeKey: requestAbsenceInput.shape.leaveTypeKey,
+};
+
+export const absenceEventPayloads = payloadSchemasFor<AbsenceEvents['events']>()({
+  'absence.leave-type-configured': z.object({
+    key: configureLeaveTypeInput.shape.key,
+    // The stored floor: what `configureLeaveTypeInput` parsed, or its default `0`.
+    floor: signedDecimal,
+    active: leaveType.shape.active,
+  }),
+  'absence.entry-recorded': z.object({
+    entryId: absenceEntry.shape.id,
+    subject: entityRef,
+    leaveTypeKey: absenceEntry.shape.leaveTypeKey,
+    entryKind,
+    // A booking is the request's days negated, a reversal that booking negated back.
+    delta: signedDecimal,
+    effectiveDate: isoDate,
+    requestId: absenceEntry.shape.requestId,
+  }),
+  'absence.requested': z.object({
+    requestId: absenceRequest.shape.id,
+    subject: entityRef,
+    leaveTypeKey: requestAbsenceInput.shape.leaveTypeKey,
+    startDate: isoDate,
+    endDate: isoDate,
+    days: requestAbsenceInput.shape.days,
+  }),
+  'absence.decided': z.discriminatedUnion('decision', [
+    z.object({
+      ...decidedCommon,
+      decision: z.literal('approved'),
+      bookingId: absenceEntry.shape.id,
+      days: posDecimal,
+      startDate: isoDate,
+      endDate: isoDate,
+    }),
+    z.object({ ...decidedCommon, decision: z.literal('rejected'), bookingId: z.null() }),
+  ]),
+  'absence.cancelled': z.object({
+    requestId: absenceRequest.shape.id,
+    subject: entityRef,
+    leaveTypeKey: requestAbsenceInput.shape.leaveTypeKey,
+    // Only a pending or an approved request can be cancelled.
+    priorStatus: requestStatus.extract(['requested', 'approved']),
+    reversalId: absenceEntry.shape.id.nullable(),
+  }),
+  'absence.expired': z.object({
+    requestId: absenceRequest.shape.id,
+    subject: entityRef,
+    startDate: isoDate,
+  }),
+});
+
+/** `true` when `A` and `B` are assignable to each other. */
+type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
+
+/**
+ * Identity at run time. At compile time it takes one schema per key of the payload map `M`, and
+ * refuses an entry whose parsed output is not exactly that key's payload type — assignable both
+ * ways, so a field the schema adds, drops or makes optional against the type is a compile error
+ * rather than a published contract that disagrees with what is emitted. Every engine that states
+ * its payloads carries the same helper: engines share code only through the kernel and contracts.
+ */
+function payloadSchemasFor<M>() {
+  return <S extends { [K in keyof M]: z.ZodType<M[K]> }>(
+    schemas: S & { [K in keyof M]: Same<z.output<S[K]>, M[K]> extends true ? unknown : 'output differs from the payload type' },
+  ): S => schemas;
+}
+
+/** `ModuleRegistration.emittedPayloads` for `absenceModule`: one entry per type it emits, at its version. */
+export const absenceEmittedPayloads: readonly EmittedPayload[] = (
+  Object.keys(absenceEventVersions) as AbsenceEventType[]
+).map((type) => ({ type, schemaVersion: absenceEventVersions[type], payload: absenceEventPayloads[type] }));
