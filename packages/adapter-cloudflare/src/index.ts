@@ -76,6 +76,20 @@ export {
   type TenantDueKind,
   type TenantDueWorkDo,
 } from './tenant-due-work-do.js';
+// K-69's safety net (#3540): which tenants' due-work objects are overdue, read from one index.
+export {
+  defineTenantDueIndexDO,
+  TENANT_DUE_INDEX_LAG_CAP,
+  TENANT_DUE_INDEX_NAME,
+  TENANT_DUE_INDEX_OVERDUE_MS,
+  TENANT_DUE_INDEX_PAGE,
+  type TenantDueIndexDo,
+  type TenantDueLag,
+  type TenantDueNote,
+  type TenantDueOverdue,
+  type TenantDueOverduePage,
+  type TenantDueOverdueQuery,
+} from './tenant-due-index-do.js';
 export type { PlatformSweeperDoConfig, PlatformSweepOutcome } from './platform-sweeper-do.js';
 // #2450 step 2: one object per background scope copy, stepped by alarm.
 export { defineCopyJobDO, type CopyJobDo, type CopyJobDoConfig, type CopyJobDoRecord, type CopyJobStep } from './copy-job-do.js';

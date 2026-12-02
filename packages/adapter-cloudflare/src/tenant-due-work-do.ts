@@ -1,4 +1,5 @@
 import { DurableObject } from 'cloudflare:workers';
+import type { TenantDueIndexDo } from './tenant-due-index-do.js';
 
 /**
  * K-69 (no scheduled walk over tenants), #3650: a tenant's reaps and copy cleanup run from the alarm
@@ -111,11 +112,23 @@ export interface TenantDueWorkConfig<Env> {
   /** Default {@link tenantDueBackoffMs}. */
   backoffMs?(attempts: number): number;
   onError?(err: unknown, env: Env, row: TenantDueRow): void;
+  /**
+   * K-69's safety net (#3540, `tenant-due-index-do.ts`): where this object notes its earliest due row
+   * after every arm, and `null` after it clears. Absent, or answering undefined, notes nothing, which is
+   * how a deployment that binds no index runs. A note that fails is reported through `onIndexError`
+   * (or logged) and never thrown: the index is a hint, and the alarm, the rows and the pass's handoff
+   * stand without it.
+   */
+  index?(env: Env): Pick<TenantDueIndexDo, 'note'> | undefined;
+  onIndexError?(err: unknown, env: Env, tenantId: string): void;
 }
 
 const TENANT_KEY = 'tenant';
 const ROW_PREFIX = 'row:';
 const rowKey = (kind: TenantDueKind, unit: string) => `${ROW_PREFIX}${kind}:${unit}`;
+
+/** What an arm left: the earliest row's time, or null once nothing is held. */
+type Armed = { earliestAt: number | null };
 
 export function defineTenantDueWorkDO<Env>(
   config: TenantDueWorkConfig<Env>,
@@ -123,13 +136,16 @@ export function defineTenantDueWorkDO<Env>(
   const overdueAfterMs = config.overdueAfterMs ?? TENANT_DUE_OVERDUE_MS;
   const rowsPerAlarm = config.rowsPerAlarm ?? TENANT_DUE_ROWS_PER_ALARM;
   const backoffMs = config.backoffMs ?? tenantDueBackoffMs;
+  /** Ties within one millisecond of one object: notes it sends in one turn keep their order. */
+  let seq = 0;
   return class TenantDueWorkDO extends DurableObject<Env> {
     /**
      * The pass's check: hold a row for each item, and arm the alarm for the earliest. Never runs a
      * row itself, so the pass is never held by a tenant's reap.
      */
     async ensure(tenantId: string, items: readonly TenantDueItem[]): Promise<TenantDueCheck> {
-      return this.ctx.blockConcurrencyWhile(async () => {
+      let armed: Armed | undefined;
+      const check = await this.ctx.blockConcurrencyWhile(async () => {
         const stored = await this.ctx.storage.get<string>(TENANT_KEY);
         if (stored !== undefined && stored !== tenantId) {
           throw new Error(`this object holds the due work of tenant ${stored}, not ${tenantId}`);
@@ -158,9 +174,11 @@ export function defineTenantDueWorkDO<Env>(
           if (nextAt < now - overdueAfterMs) check.overdue += 1;
           else check.held += 1;
         }
-        await this.#arm(now, check.overdue > 0);
+        armed = await this.#arm(now, check.overdue > 0);
         return check;
       });
+      if (armed) await this.#note(tenantId, armed);
+      return check;
     }
 
     async alarm(): Promise<void> {
@@ -205,7 +223,21 @@ export function defineTenantDueWorkDO<Env>(
           }
         });
       }
-      await this.ctx.blockConcurrencyWhile(() => this.#arm(Date.now(), true));
+      const armed = await this.ctx.blockConcurrencyWhile(() => this.#arm(Date.now(), true));
+      await this.#note(tenantId, armed);
+    }
+
+    /** Note what an arm left in the index, after the arm's block, so the RPC never holds this object. */
+    async #note(tenantId: string, armed: Armed): Promise<void> {
+      const index = config.index?.(this.env);
+      if (!index) return;
+      seq = (seq + 1) % 1_000;
+      try {
+        await index.note(tenantId, Date.now() * 1_000 + seq, armed.earliestAt);
+      } catch (err) {
+        if (config.onIndexError) config.onIndexError(err, this.env, tenantId);
+        else console.error('tenant due work: the index note failed; the alarm and the pass still hold the work', { tenantId, err });
+      }
     }
 
     async #armRecovery(now: number): Promise<void> {
@@ -221,15 +253,19 @@ export function defineTenantDueWorkDO<Env>(
     }
 
     /** Arm for the earliest row, or clear when none is left. `reset` re-arms an alarm that is stuck in the past. */
-    async #arm(now: number, reset: boolean): Promise<void> {
+    async #arm(now: number, reset: boolean): Promise<Armed> {
       const rows = await this.#rows();
       if (rows.length === 0) {
         await this.#clear();
-        return;
+        return { earliestAt: null };
       }
-      const earliest = Math.max(Math.min(...rows.map((r) => r.nextAt)), now + MIN_GAP_MS);
+      // The index is told when the earliest row is due, not when the alarm fires: a row overdue by an
+      // hour is overdue whatever the alarm says.
+      const due = Math.min(...rows.map((r) => r.nextAt));
+      const earliest = Math.max(due, now + MIN_GAP_MS);
       const current = await this.ctx.storage.getAlarm();
       if (current === null || current > earliest || reset) await this.ctx.storage.setAlarm(earliest);
+      return { earliestAt: due };
     }
 
     async #clear(): Promise<void> {

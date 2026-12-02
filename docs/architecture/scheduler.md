@@ -211,6 +211,19 @@ connection, `apps/control-plane/src/connection-sweep.ts`).
 The pass still walks the connections in this phase. Replacing the walk with the safety net's query
 over a due index (rfc/tenant-scale.md §7.4) is the follow-up, once `started` has been watched.
 
+**The tenant due index (#3540), the safety net's first half.** A tenant's due-work object (reaps,
+copy cleanup, hostname steps, lifecycle retries) can note its earliest due row, after every arm, in
+one index object per environment (`defineTenantDueIndexDO`, adapter-cloudflare), and `null` once it
+holds nothing. The index keeps one row per tenant, ordered by that time, so the tenants whose earliest
+row is more than an hour gone are the head of one index range: `overdue` reads it a bounded page at a
+time (100), and `lag` counts it (up to 1 000) with the oldest wait. A note carries a stamp read from
+the object's clock: a note older than the row's is dropped, so notes arriving out of order leave the
+later one standing; a clear keeps its stamp, so a late arm cannot bring the tenant back; and a reset
+object's next note is newer than any it sent. A note that fails is logged and never thrown, so the
+object's alarm and rows, and the pass's handoff check, stand without the index. Nothing binds it yet,
+and nothing acts on the selection: the hourly nudger that would, and retiring the pass's check, are
+the next steps.
+
 ### 3.3 The CP-less vertical's own timer (#461) — landed
 
 A **CP-less dispatch vertical** (scope-local-permissions.md §8 stage 3 — what `substrat push`
