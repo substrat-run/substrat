@@ -1,5 +1,11 @@
 # @substrat-run/control-plane
 
+## 0.19.27
+
+### Patch Changes
+
+- 6f98d9a: The iCal connector is registered (#3562): an app's tenant can connect a Google, Outlook or iCloud calendar from its secret iCal address, through a door in the dashboard. Test connection names the calendar and counts its events, a bound scope is polled every 30 minutes, and the address is sent only to its own host, never shown again once saved, and named in no answer, record or log line.
+
 ## 0.19.26
 
 ### Patch Changes
