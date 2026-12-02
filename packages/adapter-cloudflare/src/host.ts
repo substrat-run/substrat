@@ -647,6 +647,7 @@ import {
   reservedGrantRefusal,
   reservedRoleRefusal,
   reservedRoleSetRefusal,
+  loadedFromScopeNote,
   reservedShapeRefusal,
   SEAT_HOLDING_SCOPE_STATUSES,
   dumpRoleRefusal,
@@ -4805,7 +4806,12 @@ export class CloudflareScopeHost implements ScopeHost {
     if (out.refused === 'kept') throw substratError('conflict', KEPT_COPY_REFUSAL);
     if (out.refused === 'tenant') throw substratError('conflict', out.message);
     // #2531: the repair's role set, refused on the seats the load wrote; the whole load rolled back.
-    if (out.refused === 'roles') throw substratError('conflict', `the vertical's roles cannot be defined here: ${out.message}`);
+    if (out.refused === 'roles') {
+      // #3721: the seats judged in the unit are the ones the dump brought; a copy of another scope's
+      // data says which scope holds them, so the seat is not looked for in the scope being loaded.
+      const from = loadedFromScopeNote(scopeId, opts?.sourceScopeId);
+      throw substratError('conflict', `the vertical's roles cannot be defined here: ${out.message}${from ? `.${from}` : ''}`);
+    }
     if (out.refused === 'lapsed') throw substratError('precondition_failed', COPY_RESTORE_FENCE_LAPSED);
     // A retry of a load that already committed (its answer was lost on the way back) is
     // refused by the marker that load itself moved. The store holding THIS request's stamp

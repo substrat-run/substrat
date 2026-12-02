@@ -52,6 +52,7 @@ import {
   type PersonScopeOptions,
   brokerName,
   comparisonSince,
+  loadedFromScopeNote,
 } from '@substrat-run/kernel';
 import type { DelegatedRefusal } from '@substrat-run/vertical-auth/people';
 import { assertPlatformCall, PlatformCallError } from '@substrat-run/contracts/wire-auth';
@@ -1705,7 +1706,13 @@ export function mountPlatformSurface<Env extends object>(
     // #2447: the role set the repair below defines, judged before the dump is imported, against the
     // dump's own roles and seats, which are what the scope will store.
     const roleRefusal = (await host.roleSetRefusalLocal?.(body.scopeId, deps.roles, { tenantId: body.tenantId, tables: body.tables })) ?? null;
-    if (roleRefusal) throw new HTTPException(409, { message: `scope ${body.scopeId}: the vertical's roles cannot be defined here: ${roleRefusal}. Nothing was restored.` });
+    // #3721: judged against the dump's seats, so a dump captured from another scope (a preview's fork)
+    // names that scope as the one holding them.
+    if (roleRefusal) {
+      throw new HTTPException(409, {
+        message: `scope ${body.scopeId}: the vertical's roles cannot be defined here: ${roleRefusal}.${loadedFromScopeNote(body.scopeId, body.sourceScopeId)} Nothing was restored.`,
+      });
+    }
     const result = await host.restoreScopeLocal(body.scopeId, body.tables, {
       switchedOff: body.switchedOff,
       tenantHeld: body.tenantHeld,

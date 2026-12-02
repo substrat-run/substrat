@@ -1337,7 +1337,8 @@ function roleStateAnswer(
 ): { status: 409 | 502; message: string; extra: Record<string, unknown> } | null {
   if (roles.refused.length > 0) {
     const { visible, otherTenants } = narrowToCaller(roles.refused, pin);
-    const why = visible[0] ? `: ${visible[0].refusal}` : ', none of them yours';
+    // #3721: the sentence shown is one scope's, so it says which: the seat it speaks of is held there.
+    const why = visible[0] ? `. In scope ${visible[0].scopeId}: ${visible[0].refusal}` : ', none of them yours';
     return {
       status: 409,
       message:
