@@ -305,12 +305,25 @@ relayed as egress relays it. Locally the depth is read from the trace each dispa
 than from a dispatch parameter, a fetch from inside a Durable Object passes the hook where hosted it
 fails at the socket, and any other fetch leaves unchanged, as it did from `wrangler dev`.
 
+Served with peers, each app signs in at the issuer as a client of its own, named by its slug
+(`localClientIds` in `packages/cli/src/serve.ts`), and is told its issuer is shared
+(`substrat:auth:shared-issuer`), as the dashboard tells an app on a team auth-server (#1683): a
+presented bearer must then be the app's own token, so one minted for another served app is
+anonymous here, and the door of the person contract knows its own client, which it needs to admit a
+call made for a person at all. A project served alone keeps the one client it always had,
+`substrat-local`, and its bearer path as it was. The person contract tells apps apart by their
+clients: a dependent admits a call made for a person only with a token whose actor is the client its
+master answers `PEER_CLIENT_OPERATION` with and whose audience is its own, and the issuer's peer
+exchange refuses an actor naming itself as the host. Under one shared client the master's own id token would carry the
+dependent's audience and no exchange could be made. The slug is what a pair's node harness already
+signs each app in as, so a dev issuer's `--delegations`, keyed by client id, holds for both.
+
 `demos/notes` still has no worker entry and starts its pair as its own node server. Every request it
 answers is a call to Todo for a person (the person contract). The entry declares that now (`people`
 for the dependent, `refreshTokens` for the master, whose routes call with `door.peerAs`), but Notes
-has not moved to it: a local run signs every app in as one OIDC client (`substrat-local`), where the
-person contract tells two apps apart by their clients, so the pair cannot run under `substrat serve`
-yet.
+has not moved to it yet. What held it, a local run signing every app in as one OIDC client, is gone:
+`substrat serve --peer` gives each app a client of its own (above). The move itself, Notes' entry and
+the world it seats beside Todo's, is the next change.
 
 ## What a hand-written entry does today
 

@@ -19,7 +19,8 @@
  *   3. **Seat the sample world** (`/internal/seed-world`): the `WORLD` the entry names, its
  *      personas and their records, built once, on the first run.
  *   4. **Point its sign-in at a local issuer** (`/internal/configure`, `substrat:auth`): the
- *      vertical's dev issuer, a real OpenID provider. The login is the hosted round-trip.
+ *      vertical's dev issuer, a real OpenID provider. The login is the hosted round-trip. Beside
+ *      it, whether that issuer is shared (`substrat:auth:shared-issuer`): only with peers.
  *   5. **Drain its mail** into `<data>/outbox` as `.eml` files, settled as the platform's drain
  *      settles a sent mail. Hosted, a response carrying the kick header has the router drain at
  *      once; here a small proxy in front of wrangler reads the same header, plus a slow sweep.
@@ -35,7 +36,11 @@
  * local egress (`serve-peers.ts`): a call to the reserved peer address is carried to the target's
  * `/internal/vertical-invoke` as the router carries it, the caller named by this process, never by
  * the request, and held to its declared `substrat.calls` and the chain depth. The target's own door
- * then decides what runs. A peer given a port is served there too, for its screens.
+ * then decides what runs. A peer given a port is served there too, for its screens. Served with
+ * peers, each app signs in at the issuer as a client of its own, named by its slug, and is told the
+ * issuer is shared (as on a team auth-server), so the person contract can tell them apart and a
+ * bearer minted for one is refused by another (`localClientIds`); a project served alone keeps
+ * `substrat-local` and the bearer path it always had.
  *
  * Not here, and said so: the platform entry the uploader puts in front of a pushed bundle (its stamp
  * and envelope check), a router assertion (the entry runs with `ALLOW_DEV_NODE`), more than one scope
@@ -57,6 +62,7 @@ import {
   PLATFORM_SECRET_HEADER,
   SEED_WORLD_PATH,
   SEND_EMAIL_KIND,
+  SHARED_ISSUER_CONFIG_KEY,
   outboxMailFileName,
   outboxMailOf,
   outboxMailSettlement,
@@ -95,6 +101,27 @@ export const READY_TIMEOUT_MS = 90_000;
 
 /** The delivered-config key a vertical reads its identity choice from (vertical-auth's `AUTH_CONFIG_KEY`). */
 const AUTH_CONFIG_KEY = 'substrat:auth';
+
+/** The OIDC client a project served alone signs in as. */
+export const LOCAL_CLIENT_ID = 'substrat-local';
+
+/**
+ * The OIDC client each served app signs in as at the local issuer, by slug (#3378).
+ *
+ * Alone, a project signs in as {@link LOCAL_CLIENT_ID}, as it always has. Served with peers, each
+ * app is a client of its own, named by its slug, and is told its issuer is shared, as the dashboard
+ * tells an app on a team auth-server (#1683), so a presented bearer must be its own token. The person
+ * contract tells apps apart by their clients: a dependent admits a call made for a person only with a token whose actor is the
+ * master's client (asked of the master, `PEER_CLIENT_OPERATION`) and whose audience is its own, and
+ * the issuer's peer exchange refuses an actor naming itself as the host. Under one shared client the
+ * master's own id token would carry the dependent's audience, and no exchange could be made at all.
+ * The slug is the client id the node harness of a pair already signs each app in as, so a dev
+ * issuer's `--delegations`, keyed by client id, holds for both. Hosted, the platform registers a
+ * client per installed app; nothing here stands in for that registry beyond the name.
+ */
+export function localClientIds(slugs: readonly string[]): Map<string, string> {
+  return new Map(slugs.map((slug) => [slug, slugs.length === 1 ? LOCAL_CLIENT_ID : slug]));
+}
 
 export interface ServeOptions {
   dir?: string;
@@ -244,7 +271,15 @@ export function localPlatform(deps: LocalPlatformDeps) {
      * null when the entry names no world (its `/internal/seed-world` answers 501), which leaves
      * a scope nobody is seated in: sign in, and the owner claim or an invite decides who you are.
      */
-    async bootstrap(input: { owner: PrincipalId; fresh: boolean; issuer: string; clientId: string; clientSecret: string }): Promise<SeededPersona[] | null> {
+    async bootstrap(input: {
+      owner: PrincipalId;
+      fresh: boolean;
+      issuer: string;
+      clientId: string;
+      clientSecret: string;
+      /** The issuer signs other served apps in too: their bearers are not this app's (#1683). */
+      sharedIssuer: boolean;
+    }): Promise<SeededPersona[] | null> {
       await call('POST', '/internal/provision', { ...LOCAL_NODE, owner: input.owner });
       await call('POST', '/internal/mark-copy', { scopeId: LOCAL_NODE.scopeId, lineage: { kind: 'preview', forkedFrom: null } });
       let personas: SeededPersona[] | null = null;
@@ -254,7 +289,12 @@ export function localPlatform(deps: LocalPlatformDeps) {
         if (!(e instanceof LocalPlatformError) || e.status !== 501) throw e;
       }
       const auth = { mode: 'oidc', issuer: input.issuer, clientId: input.clientId, clientSecret: input.clientSecret };
-      await call('POST', '/internal/configure', { ...LOCAL_NODE, entries: [{ key: AUTH_CONFIG_KEY, value: JSON.stringify(auth) }] });
+      // Beside it, whether the issuer is shared, as the dashboard delivers it for a team auth-server
+      // (`sharedIssuerEntry`): `"true"` holds a presented bearer to this app's own client and lets the
+      // person contract's door know its own client; `""` leaves the bearer path as it always was.
+      // Always delivered, so a data directory a peered run left is not left holding the marker.
+      const shared = { key: SHARED_ISSUER_CONFIG_KEY, value: input.sharedIssuer ? 'true' : '' };
+      await call('POST', '/internal/configure', { ...LOCAL_NODE, entries: [{ key: AUTH_CONFIG_KEY, value: JSON.stringify(auth) }, shared] });
       return personas;
     },
 
@@ -452,6 +492,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     // Wrangler builds with the project's own bins on PATH, as a push does.
     process.env.PATH = wranglerEnv(project).PATH;
     const startWorker = await loadWrangler(project);
+    const clients = localClientIds(served.map((s) => s.slug));
     const lines: string[] = [];
     for (const s of served) {
       const configFile = join(s.local, 'wrangler.json');
@@ -476,7 +517,8 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
       const stateFile = join(s.local, 'state.json');
       const { state, fresh } = loadState(stateFile);
       const platform = localPlatform({ origin: `http://127.0.0.1:${s.innerPort}`, secret: s.secret, outboxDir: s.outboxDir });
-      const personas = await platform.bootstrap({ owner: state.owner, fresh, issuer, clientId: 'substrat-local', clientSecret: localSecret() });
+      const clientId = clients.get(s.slug)!;
+      const personas = await platform.bootstrap({ owner: state.owner, fresh, issuer, clientId, clientSecret: localSecret(), sharedIssuer: served.length > 1 });
       writeFileSync(stateFile, `${JSON.stringify(state, null, 2)}\n`);
       // One drain at a time: a kick that lands while one runs is answered by one more after it.
       let draining: Promise<unknown> = Promise.resolve();
@@ -496,7 +538,9 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
         });
       }
       lines.push(
-        `${s.slug}: ${s.publicPort !== undefined ? `entry on :${s.publicPort}` : 'peer calls only'}, in workerd — ` +
+        `${s.slug}: ${s.publicPort !== undefined ? `entry on :${s.publicPort}` : 'peer calls only'}, in workerd` +
+          (served.length > 1 ? `, signing in as client '${clientId}'` : '') +
+          ' — ' +
           (personas ? `${fresh ? 'seated' : 'kept'} ${personas.length} persona(s): ${personas.map((p) => p.name).join(', ')}` : 'no sample world declared: nobody is seated'),
       );
     }

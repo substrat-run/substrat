@@ -7,8 +7,8 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DEV_NODE_SCOPE_ID, DEV_NODE_TENANT_ID, EMAIL_SENT, PLATFORM_SECRET_HEADER, principalId } from '@substrat-run/contracts';
-import { LocalPlatformError, localConfigFor, localPlatform, localUlid } from '../src/serve.js';
+import { DEV_NODE_SCOPE_ID, DEV_NODE_TENANT_ID, EMAIL_SENT, PLATFORM_SECRET_HEADER, SHARED_ISSUER_CONFIG_KEY, principalId } from '@substrat-run/contracts';
+import { LOCAL_CLIENT_ID, LocalPlatformError, localClientIds, localConfigFor, localPlatform, localUlid } from '../src/serve.js';
 
 const dirs: string[] = [];
 const scratch = () => {
@@ -49,7 +49,7 @@ function fakeEntry(answers: Record<string, { status: number; body: unknown }> = 
   return { calls, fetch };
 }
 
-const AUTH = { owner: principalId.parse(localUlid()), issuer: 'http://localhost:8879', clientId: 'substrat-local', clientSecret: 's' };
+const AUTH = { owner: principalId.parse(localUlid()), issuer: 'http://localhost:8879', clientId: LOCAL_CLIENT_ID, clientSecret: 's', sharedIssuer: false };
 
 describe('localConfigFor', () => {
   it("is the push's derived config, run from the data directory, with a dev node and this run's secret", () => {
@@ -126,9 +126,24 @@ describe('localPlatform.bootstrap', () => {
     expect(entry.calls[1]!.body).toEqual({ scopeId: DEV_NODE_SCOPE_ID, lineage: { kind: 'preview', forkedFrom: null } });
     expect(entry.calls[2]!.body).toEqual({ ...NODE, build: true });
     const configured = entry.calls[3]!.body as { entries: { key: string; value: string }[] };
-    expect(configured.entries).toHaveLength(1);
+    expect(configured.entries).toHaveLength(2);
     expect(configured.entries[0]!.key).toBe('substrat:auth');
     expect(JSON.parse(configured.entries[0]!.value)).toEqual({ mode: 'oidc', issuer: AUTH.issuer, clientId: AUTH.clientId, clientSecret: AUTH.clientSecret });
+    // Alone, the issuer is not marked shared, so the bearer path is what it always was.
+    expect(configured.entries[1]).toEqual({ key: SHARED_ISSUER_CONFIG_KEY, value: '' });
+  });
+
+  it('marks the issuer shared for an app served with peers, so its bearer path takes its own tokens only', async () => {
+    const entry = fakeEntry({ '/internal/seed-world': { status: 501, body: { detail: 'no world' } } });
+    await localPlatform({ origin: 'http://entry', secret: SECRET, outboxDir: scratch(), fetch: entry.fetch }).bootstrap({
+      ...AUTH,
+      clientId: 'notes',
+      sharedIssuer: true,
+      fresh: false,
+    });
+    const configured = entry.calls.at(-1)!.body as { entries: { key: string; value: string }[] };
+    expect(JSON.parse(configured.entries[0]!.value)).toMatchObject({ clientId: 'notes' });
+    expect(configured.entries[1]).toEqual({ key: SHARED_ISSUER_CONFIG_KEY, value: 'true' });
   });
 
   it('signs in at the issuer with nobody seated when the entry names no world, and stops on any other refusal', async () => {
@@ -142,6 +157,17 @@ describe('localPlatform.bootstrap', () => {
     await expect(failing).rejects.toBeInstanceOf(LocalPlatformError);
     await expect(failing).rejects.toThrow('/internal/provision answered 403: not a platform call');
     expect(refused.calls).toHaveLength(1);
+  });
+});
+
+describe('localClientIds', () => {
+  it('keeps the one local client for a project served alone, and gives each app its slug once peers are served', () => {
+    expect([...localClientIds(['todo'])]).toEqual([['todo', LOCAL_CLIENT_ID]]);
+    // Distinct, so a dependent can tell its master's token from its own (the person contract).
+    expect([...localClientIds(['todo', 'notes'])]).toEqual([
+      ['todo', 'todo'],
+      ['notes', 'notes'],
+    ]);
   });
 });
 
