@@ -5017,15 +5017,20 @@ export class ControlPlaneDO extends DurableObject {
    * `publish` (#3395, K-72) is the router's read-model miss: a dispatchable answer is queued for
    * publishing unless it is published already. A directory that predates it ignores the argument.
    * The answer is the same either way.
+   *
+   * `environments` (D-83, #3530 step 5) is a router that dispatches a named environment's pair as a
+   * scope that is no install: only it is answered with the pair (`readPeerCallTarget`).
    */
   peerCallTarget(
     tenantId: string,
     callerScopeId: string,
     callerVertical: string,
     vertical: string,
-    opts?: { publish?: boolean },
+    opts?: { publish?: boolean; environments?: boolean },
   ): PeerCallTargetRow {
-    const read = readPeerCallTarget(this.sql, tenantId, callerScopeId, callerVertical, vertical);
+    const read = readPeerCallTarget(this.sql, tenantId, callerScopeId, callerVertical, vertical, {
+      environments: opts?.environments === true,
+    });
     if (opts?.publish === true && this.routePublisher) {
       // Optional, as `readRoute`'s: a fill that cannot be queued must not fail a read that succeeded.
       // This method's own return starts the flush (`kickRouteReadModelAfterEveryCall`).

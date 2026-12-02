@@ -169,7 +169,7 @@ it('a named environment\'s call reaches its own pair, on that environment\'s scr
   const scratch = await preview(desk, 'scratch', deskProd);
 
   const dir = env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName('control-plane')) as unknown as DurableObjectStub<ControlPlaneDO>;
-  const read = (caller: ReturnType<typeof id>) => dir.peerCallTarget(tenant, caller, desk, crm);
+  const read = (caller: ReturnType<typeof id>) => dir.peerCallTarget(tenant, caller, desk, crm, { environments: true });
   const key = (caller: ReturnType<typeof id>) => ({ tenantId: tenant, callerScopeId: caller, callerVertical: desk, vertical: crm });
   const source = { target: { serving_ref: null, version_ref: 'x' }, pinned: false };
 
@@ -186,6 +186,10 @@ it('a named environment\'s call reaches its own pair, on that environment\'s scr
   // Answered by the directory alone: the read model's per-app serving entry holds production's policy.
   expect(peerCallEntryOf(key(deskStaging), { row: staging, source })).toBeNull();
   await expect(host.admin.resolvePeerInstance(tenant, deskStaging, crm)).resolves.toMatchObject({ instance: { scopeId: crmStaging } });
+  // A router that does not ask for the pair is refused it, as every preview is: it would dispatch it as an install.
+  expect((await dir.peerCallTarget(tenant, deskStaging, desk, crm)).caller).toEqual({
+    state: 'not-primary', status: 'active', tenantSlug: `peer-${tenant.toLowerCase()}`,
+  });
 
   // An environment with no pair reaches nothing; a preview no environment names is refused as before.
   expect(await read(deskQa)).toMatchObject({ caller: { state: 'ok', environment: 'qa' }, outcome: 'not-installed', target: null });

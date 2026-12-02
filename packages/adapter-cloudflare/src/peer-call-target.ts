@@ -91,6 +91,13 @@ export function readPeerCallTarget(
   callerScopeId: string,
   callerVertical: string,
   vertical: string,
+  /**
+   * D-83 (#3530 step 5): answer a named environment's caller with its pair. Only a router that
+   * dispatches such a pair as a scope that is no install asks for it; without it, an environment's
+   * caller is `not-primary`, as every preview's is, so a router from before cannot dispatch a pair as
+   * an install whichever is deployed first.
+   */
+  opts?: { environments?: boolean },
 ): { row: PeerCallTargetRow; source: PeerCallTargetSource } {
   const caller = sql
     .exec(
@@ -147,7 +154,7 @@ export function readPeerCallTarget(
   // D-83 (#3530 step 5): a caller that is not an install is answered per environment, by the kernel's
   // rule both adapters' `resolvePeerInstance` apply: a named environment's scope reaches the same
   // environment of the target app or nothing, and never production's install.
-  const knownCaller = caller !== undefined && caller.tenant_id === tenantId;
+  const knownCaller = opts?.environments === true && caller !== undefined && caller.tenant_id === tenantId;
   const perEnvironment = knownCaller && !isPrimaryScopeRow(caller)
     ? environmentPeerResolutionIn(readSql(sql), tenant, callerScopeId, vertical)
     : null;

@@ -318,7 +318,7 @@ interface PeerCallReader {
     callerScopeId: string,
     callerVertical: string,
     vertical: string,
-    opts?: { publish?: boolean },
+    opts?: { publish?: boolean; environments?: boolean },
   ): Promise<PeerCallTargetRowLike>;
 }
 
@@ -445,9 +445,12 @@ export function createPeerCallResolver(
   // Per call, never held: a stub belongs to the request that created it (see above).
   const directory = (publish: boolean) => (k: PeerCallKey): Promise<PeerCallTargetRowLike> => {
     const cp = controlPlane.get(controlPlane.idFromName('control-plane')) as unknown as PeerCallReader;
-    return publish
-      ? cp.peerCallTarget(k.tenantId, k.callerScopeId, k.callerVertical, k.vertical, { publish: true })
-      : cp.peerCallTarget(k.tenantId, k.callerScopeId, k.callerVertical, k.vertical);
+    // `environments`: this resolver dispatches a named environment's pair as no install (D-83), so
+    // it asks for the pair. A directory that predates it ignores the argument and refuses the caller.
+    return cp.peerCallTarget(k.tenantId, k.callerScopeId, k.callerVertical, k.vertical, {
+      ...(publish ? { publish: true } : {}),
+      environments: true,
+    });
   };
   const read = peerCallRead(directory, readModel);
   return async (caller, target) => {
