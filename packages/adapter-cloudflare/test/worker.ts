@@ -803,6 +803,26 @@ export class ShadowBrokerScopeDO extends BrokerScopeBase {
 }
 
 /**
+ * #3704: scopes handing off to the same broker whose version a test moves, as `WAKE_VERSION` does
+ * for reconcile-on-wake.test.ts, so a promote's on-wake reconcile ask meets a tenant in shadow. Over
+ * a module with migrations: a scope that has applied none reads every wake as its provision, and
+ * asks for nothing.
+ */
+export const SHADOW_WAKE_VERSION = Symbol.for('substrat.test.shadow-wake-version');
+const ShadowWakeBase = defineScopeDO([listMod], {});
+export class ShadowWakeScopeDO extends ShadowWakeBase {
+  constructor(ctx: DurableObjectState, env: ScopeDoEnv & { SHADOW_DELIVERY_BROKER: DurableObjectNamespace }) {
+    super(
+      ctx,
+      Object.defineProperty({ ...env, SUBSTRAT_DELIVERY_BROKER: env.SHADOW_DELIVERY_BROKER, SUBSTRAT_VERTICAL: DELIVERY_BROKER_APP }, 'SUBSTRAT_VERSION_ID', {
+        enumerable: true,
+        get: () => (globalThis as Record<symbol, string | undefined>)[SHADOW_WAKE_VERSION],
+      }),
+    );
+  }
+}
+
+/**
  * #3471 (A5): the class the uploader supplies, forwarding to the broker this bundle's `defineScopeDO`
  * registered. Its control plane is an origin the suite answers itself (`fetch` is spied on), so
  * the live receiver's real ask is what a test sees.

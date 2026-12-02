@@ -8045,10 +8045,33 @@ export function defineScopeDO(
       try {
         const tenant = tenantIdOf.safeParse(this.provisionedFor() ?? this.soleRoleTenant());
         const scope = scopeIdOf.safeParse(this.ctx.id.name);
-        if (!tenant.success || !scope.success) return;
-        await this.noteScopeWake(tenant.data, scope.data);
+        if (tenant.success && scope.success) await this.noteScopeWake(tenant.data, scope.data);
       } catch (err) {
         console.error('reconcile-on-wake: scope wake not armed; the router flag and the pass remain', err);
+      }
+      await this.handOffReconcileAsk();
+    }
+
+    /**
+     * #3704: the ask has no commit's handoff to carry it to the delivery broker, for the same reason
+     * it has no commit's kick. A scope that commits nothing after the wake would leave it past the
+     * broker's marks until its next commit, and in shadow the comparison counted it as delivered by
+     * the drain alone. So it is handed off here, as a commit's messages are.
+     *
+     * The ids are the ones the handoff state was kept under when the tenant's mode went on, as the
+     * alarm's retry reads them (`retryHandoff`), not the receipt guess above: a scope with no handoff
+     * state has no mode on, and nothing to hand off. Never throws. The handoff reads storage and SQL
+     * only, never the migration pass this runs at the end of.
+     */
+    private async handOffReconcileAsk(): Promise<void> {
+      try {
+        const state = (await this.ctx.storage.get<HandoffState>(DELIVERY_HANDOFF_KEY)) ?? null;
+        const tenant = tenantIdOf.safeParse(state?.tenantId);
+        const scope = scopeIdOf.safeParse(state?.scopeId);
+        if (!tenant.success || !scope.success) return;
+        await this.handOffCommitted(tenant.data, scope.data);
+      } catch (err) {
+        console.error('reconcile-on-wake: the ask was not handed off; the next commit or the alarm hands it off', err);
       }
     }
 

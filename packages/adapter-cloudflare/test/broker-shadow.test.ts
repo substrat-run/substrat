@@ -7,8 +7,8 @@
  */
 import { env, runInDurableObject } from 'cloudflare:test';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { PLATFORM_DELIVERY_BROKER_KEY, platformActorId, principalId, scopeId, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
-import { brokerShadowContractSuite, type DriveHandler } from '@substrat-run/contract-tests';
+import { PLATFORM_DELIVERY_BROKER_KEY, PROVISION_RECONCILE_KIND, platformActorId, principalId, scopeId, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
+import { brokerShadowContractSuite, listMod, type DriveHandler } from '@substrat-run/contract-tests';
 import {
   BrokerStore,
   brokerName,
@@ -24,7 +24,7 @@ import {
 } from '@substrat-run/kernel';
 import { kickControlPlane } from '../src/scope-wake.js';
 import { CloudflareScopeHost } from './test-host.js';
-import { brokerShadowTest, DELIVERY_BROKER_APP, SUPPLIED_CONTROL_PLANE_URL, type ShadowDeliveryBrokerDO, type SuppliedDeliveryBrokerDO } from './worker.js';
+import { brokerShadowTest, DELIVERY_BROKER_APP, SHADOW_WAKE_VERSION, SUPPLIED_CONTROL_PLANE_URL, type ShadowDeliveryBrokerDO, type SuppliedDeliveryBrokerDO } from './worker.js';
 
 declare const __PROBE_BROKER_SHADOW__: boolean;
 
@@ -136,6 +136,42 @@ describe('the supplied broker class (A5)', () => {
     } finally {
       slot[key] = registered;
     }
+  });
+});
+
+describe('the on-wake provision reconcile in shadow (#3704)', () => {
+  const staff = platformActorId.parse(ulid());
+  const host = new CloudflareScopeHost({ scope: env.SHADOW_WAKE_SCOPE, controlPlane: env.CONTROL_PLANE });
+  host.registerModule(listMod);
+  const setVersion = (v: string | undefined) => {
+    (globalThis as Record<symbol, string | undefined>)[SHADOW_WAKE_VERSION] = v;
+  };
+  afterEach(() => setVersion(undefined));
+
+  it('a scope that wakes on a new version and commits nothing hands its reconcile ask to the broker', async () => {
+    setVersion('01JSHADOWV1000000000000000');
+    const t = tenantId.parse(ulid());
+    const s = scopeId.parse(ulid());
+    await host.admin.createTenant(staff, { id: t, slug: `reconcile-${t.slice(-6).toLowerCase()}`, name: 'Reconcile' });
+    await host.admin.grantEntitlement(staff, t, 'list');
+    await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: 'list-vertical' });
+    await host.admin.activateScope(staff, t, s);
+    const scope = env.SHADOW_WAKE_SCOPE.get(env.SHADOW_WAKE_SCOPE.idFromName(s));
+    await scopeOf(env.SHADOW_WAKE_SCOPE, s).applyDeliveryMode(t, s, 'shadow');
+
+    // The promote, then a wake by no invoke: the migration pass writes the ask, and nothing commits.
+    setVersion('01JSHADOWV2000000000000000');
+    await (scope as unknown as { retryMigrations(): Promise<number | null> }).retryMigrations();
+    const asked = await runInDurableObject(scope, (_i, state) =>
+      (state.storage.sql.exec(`SELECT id FROM _substrat_platform_requests WHERE kind = ?`, PROVISION_RECONCILE_KIND).toArray() as {
+        id: string;
+      }[]).map((r) => r.id),
+    );
+    expect(asked).toHaveLength(1);
+
+    const broker = brokerOf(env.SHADOW_DELIVERY_BROKER, t);
+    await runInDurableObject(broker, (i) => (i as unknown as ShadowDeliveryBrokerDO).drive());
+    expect(await recordedIn(broker)).toEqual(asked);
   });
 });
 
