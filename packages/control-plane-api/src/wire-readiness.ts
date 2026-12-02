@@ -5,6 +5,8 @@
  * - **`signed-only`**: what blocks moving an environment's down-channel from `dual` to `signed-only`.
  * - **key drop**: what blocks dropping a public key from an issuer's list.
  * - **credential withdrawal**: what blocks withdrawing the shared credential (step 7).
+ * - **version 2**: what blocks the signers sending `substrat-wire/2` (K-66, #3373): a script whose
+ *   entry verifies version 1 only refuses a version 2 envelope as malformed.
  *
  * It is **advisory**: it informs the person who flips a setting or drops a key, and nothing in the
  * tooling enforces it yet (follow-on 7). It is **read-only** by construction: it reads the registry,
@@ -41,7 +43,7 @@ export const WIRE_READINESS_ADVISORY =
 export const WIRE_READINESS_AS_OF =
   'the answer is as of each record’s recorded time, not live: run the confirming pass immediately before any flip or drop, and run the report after it';
 
-export type WireGate = 'signed-only' | 'key-drop' | 'credential-withdrawal';
+export type WireGate = 'signed-only' | 'key-drop' | 'credential-withdrawal' | 'version-2';
 
 /** One thing that blocks a gate. */
 export interface WireBlocker {
@@ -104,6 +106,13 @@ export interface WireReadinessReport {
     readonly signedOnly: readonly WireBlocker[];
     readonly keyDrop?: readonly WireBlocker[];
     readonly credentialWithdrawal: readonly WireBlocker[];
+    /**
+     * What blocks the signers sending version 2 (K-66, #3373): every script whose record says its
+     * entry verifies version 1 only, every script whose record is unknown or not confirmed, and an
+     * unknown confirming walk. A script uploaded without the entry verifies nothing and is not listed.
+     * Advisory like the rest: the switch is a code change to the signers, which nothing here makes.
+     */
+    readonly version2: readonly WireBlocker[];
   };
 }
 
@@ -133,6 +142,7 @@ export const WIRE_READINESS_REASONS = {
   listWouldEmpty: 'the key is the only one its issuer lists',
   stillTrusted: 'it still trusts the key',
   lacksKeyInUse: 'it does not carry every key its issuer lists now',
+  versionOneOnly: 'its entry verifies version 1 only, and refuses a version 2 envelope as malformed: push it again, or walk the fleet',
 } as const;
 
 const R = WIRE_READINESS_REASONS;
@@ -231,6 +241,8 @@ export async function wireReadinessReport(
     { kind: 'standing', reason: R.nonceStore },
   ];
   const drop: WireBlocker[] | undefined = input.keyDrop ? [] : undefined;
+  /** What blocks version 2: only what the records say about each entry, and whether they are current. */
+  const version2: WireBlocker[] = [];
   const settingsBlocker: WireBlocker | null = refused ? { kind: 'settings', reason: `the control plane’s wire settings are refused (${refused.withheld}): ${refused.reason}` } : null;
   if (settingsBlocker) {
     signedOnly.push(settingsBlocker);
@@ -243,6 +255,7 @@ export async function wireReadinessReport(
     const blocker: WireBlocker = { kind: 'confirmation', reason: `${R.confirmationUnknown}: ${confirmation.reason}` };
     signedOnly.push(blocker);
     drop?.push(blocker);
+    version2.push(blocker);
   }
   const keyDrop = input.keyDrop;
   if (keyDrop && drop) {
@@ -273,6 +286,7 @@ export async function wireReadinessReport(
       const blocker = named(unknown ?? R.noRecord);
       signedOnly.push(blocker);
       drop?.push(blocker);
+      version2.push(blocker);
       return { ...base, status: 'unknown', ...(stored ? { state: stored.record.state } : {}), confirmed: null };
     }
     const record = stored.record;
@@ -281,6 +295,7 @@ export async function wireReadinessReport(
     // RFC §7's first test for the withdrawal: step 6 is complete for it. Unknown is never read as none.
     if (record.upCalls === undefined) upCallBlockers.push(named(R.upCallsUnknown));
     else if (record.upCalls.length > 0) upCallBlockers.push(named(`${R.upCalls} (${record.upCalls.join(', ')})`));
+    if (record.envelope === 1) version2.push(named(R.versionOneOnly));
     if (record.envelope === null) {
       signedOnly.push(named(R.noEntry));
     } else if (record.withheld !== null) {
@@ -295,6 +310,7 @@ export async function wireReadinessReport(
     if (confirmed === false) {
       signedOnly.push(named(R.unconfirmed));
       drop?.push(named(R.unconfirmed));
+      version2.push(named(R.unconfirmed));
     }
     if (keyDrop && drop) {
       const trusted = keyDrop.issuer === 'router' ? record.routerKids : record.platformKids;
@@ -326,6 +342,6 @@ export async function wireReadinessReport(
     confirmation,
     ...(keyDrop ? { keyDrop: { issuer: keyDrop.issuer, since: keyDrop.since } } : {}),
     scripts,
-    blockers: { signedOnly, ...(drop ? { keyDrop: drop } : {}), credentialWithdrawal: withdrawal },
+    blockers: { signedOnly, ...(drop ? { keyDrop: drop } : {}), credentialWithdrawal: withdrawal, version2 },
   };
 }
