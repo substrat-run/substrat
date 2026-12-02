@@ -201,9 +201,13 @@ it:
 - `mountOperations(app, ops, resolveStub, { docs: { modules } })` serves the event document,
   built by the kernel's `deliveryContractOf` over `declaredPayloadsOf(modules)` — the
   functions `tools/asyncapi-emit.mts` writes the checked-in `asyncapi.json` with (K-74,
-  #3488). The served document differs from the checked-in one only in its `info.title`,
-  which names the HTTP document beside it ("Todo events") rather than the package, because a
-  running worker knows the one and not the other. It is built on the first request and kept.
+  #3488). Its `info.title` and `info.version` both come from the HTTP document beside it
+  rather than from the package and its manifest, because a running worker knows the one and
+  not the other. Where the two versions agree, as todo's do, the served document differs from
+  the checked-in one only in its title ("Todo events"). A vertical that declares no `document`
+  is served the derived HTTP document's defaults, `API` and `"0"`, so its event contract
+  differs in its version too: shop's is served as `"0"` and checked in as `"0.0.1"`. It is
+  built on the first request and kept.
 - The generated entry (`docs/architecture/generated-entry.md`) passes `permissions.modules`,
   the modules its host registers. A vertical on a generated entry gets the events section
   from the platform's own build — `substrat serve` locally, the pushed worker hosted — with
