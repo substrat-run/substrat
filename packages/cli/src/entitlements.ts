@@ -47,6 +47,46 @@ export function planOf(flags: { plan?: string; expires?: string; quota?: string 
   return Object.keys(plan).length > 0 ? plan : undefined;
 }
 
+/**
+ * What a grant or revoke changes, and what it does not yet (#3721). The tenant's list moves at once,
+ * but a running install reads the keys projected into its own scope, and those move at the scope's
+ * next reconcile. Printed after every grant and revoke, so the author is not left reading "tenant
+ * does not hold" from a scope whose tenant now holds it.
+ */
+export const ENTITLEMENT_CHANGE_REACH =
+  "The workspace's list is changed. A running install reads the keys projected into its own scope,\n" +
+  'which follow at its next reconcile. To apply it now, run `substrat scope provision <scopeId>` for\n' +
+  'each install, and check with `substrat scope status <scopeId>`.';
+
+/**
+ * The `entitlements` lines of `substrat scope status` (#3721): the keys the scope's gate reads next
+ * to the workspace's, with what is granted and not yet projected (or projected and since revoked)
+ * named, and the command that converges them. `projected` is the scope's own answer; `held` the
+ * workspace's live keys, or `undefined` when the list could not be read.
+ */
+export function formatScopeEntitlements(
+  projection: { enforced: boolean; projected: readonly string[] },
+  held: readonly string[] | undefined,
+): string[] {
+  const list = (keys: readonly string[]) => (keys.length ? keys.join(', ') : '(none)');
+  if (!projection.enforced) {
+    return ['entitlements  not enforced in this scope (it trusts the workspace\'s list)'];
+  }
+  const lines = [`entitlements  ${list(projection.projected)} (projected)`];
+  if (held === undefined) return lines;
+  lines.push(`              ${list(held)} (workspace)`);
+  const missing = held.filter((k) => !projection.projected.includes(k));
+  const stale = projection.projected.filter((k) => !held.includes(k));
+  if (missing.length || stale.length) {
+    const parts = [
+      ...(missing.length ? [`granted but not projected: ${missing.join(', ')}`] : []),
+      ...(stale.length ? [`projected but no longer granted: ${stale.join(', ')}`] : []),
+    ];
+    lines.push(`              ⚠ ${parts.join('; ')} — run \`substrat scope provision\` to apply`);
+  }
+  return lines;
+}
+
 /** The aligned table the three subcommands print: key, plan, quota, expiry. */
 export function formatEntitlements(rows: readonly EntitlementGrant[]): string {
   if (rows.length === 0) return '(no entitlements)';

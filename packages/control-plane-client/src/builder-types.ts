@@ -187,6 +187,9 @@ export interface ScopeHealthRecord {
   roleCount: number | null;
   roleProjectionEmpty: boolean;
   missingStores?: { binding: string; kind: string }[];
+  /** #3721: the keys projected into the scope, which its gate reads, and whether that gate is
+   *  strict. Absent when the scope holds no projection or the plane predates the field. */
+  entitlements?: { enforced: boolean; projected: string[] };
 }
 
 /** What a move's refusal may ask the caller to acknowledge (#1756). */

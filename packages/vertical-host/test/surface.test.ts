@@ -1606,13 +1606,15 @@ describe('mountPlatformSurface — flavored routes and their hooks', () => {
       // No retirement or bound-shape report: the platform's receipt reads it as not finished.
       expect(answer).not.toHaveProperty('retirementsLeftOpen');
       expect(answer).not.toHaveProperty('boundShapeTypes');
-      // The seat carries the grants and the carry, and none of the projection.
+      // The seat carries the grants, the carry and the entitlements (#3721), and none of the rest
+      // of the projection: no identity links, sealing keys or entity-grant shapes.
       expect(seen).toEqual([
         {
           tenantId: TENANT,
           scopeId: SCOPE,
           connectionGrants: [{ connectionId: 'conn-1', permission: 'x:read' }],
           switchedOffPeers: ['acme/board-room'],
+          entitlements: [],
         },
       ]);
       expect(host.calls).not.toContain('provisionScopeLocal');

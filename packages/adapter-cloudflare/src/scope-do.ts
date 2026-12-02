@@ -845,6 +845,8 @@ type UnitJudgement = { judge: RoleJudge; loaded?: boolean };
 
 /** A role row as `applyProjection` writes it. */
 type ProjectedRoleRow = { role_key: string; permissions: string; source: string; holder?: 'person' | 'system' | null };
+/** One projected entitlement as `_substrat_entitlements` holds it (#304). */
+export type ProjectedEntitlementRow = { entitlement_key: string; expires_at: string | null; quota: number | null; plan: string | null };
 
 /**
  * #2555: the directory's current permission state for one scope, as a fan-out projects it
@@ -3410,6 +3412,15 @@ export function defineScopeDO(
       tenantId: TenantId,
       tuples: { subject: string; relation: string; object: string; expires_at: string | null }[],
       switchOff?: RecordedOffCarry & { scopeId: string; at: string },
+      /**
+       * #3721: the tenant's entitlements as the platform gathered them for this reconcile. Written
+       * in the same unit, full replace, and ONLY where the scope already enforces entitlements
+       * (`entitlements_enforced`): there a grant made after provision otherwise never arrives,
+       * because the coordinator's fan-out is off and this is the only reconcile an ownerless
+       * vertical gets. A scope still trusting upstream is left as it is, so this seat never
+       * switches enforcement on. Absent ⇒ untouched, as before.
+       */
+      entitlements?: ProjectedEntitlementRow[],
     ): Promise<{ switchedOff: SwitchedOff[] } | { refused: 'tenant' }> {
       return this.queue.enqueue(async () => {
         // Read before the unit, as `projectInUnit` reads it.
@@ -3417,10 +3428,28 @@ export function defineScopeDO(
         return this.revision.transactionSync(() => {
           if (reaped || !this.seatsTenant(tenantId)) return { refused: 'tenant' as const };
           const switchedOff = this.seatIn(tuples, switchOff);
+          if (entitlements !== undefined && this.entitlementsEnforced()) this.replaceEntitlementsIn(tenantId, entitlements);
           this.sql.exec(`INSERT OR IGNORE INTO _substrat_meta (key, value) VALUES (?, ?)`, PROVISIONED_FOR_KEY, tenantId);
           return { switchedOff };
         });
       });
+    }
+
+    /** The tenant's projected entitlements, fully replaced, in the caller's unit. */
+    private replaceEntitlementsIn(tenantId: string, entitlements: readonly ProjectedEntitlementRow[]): void {
+      this.sql.exec(`DELETE FROM _substrat_entitlements WHERE tenant_id = ?`, tenantId);
+      for (const e of entitlements) {
+        this.sql.exec(
+          `INSERT OR REPLACE INTO _substrat_entitlements
+             (tenant_id, entitlement_key, expires_at, quota, plan)
+           VALUES (?, ?, ?, ?, ?)`,
+          tenantId,
+          e.entitlement_key,
+          e.expires_at,
+          e.quota,
+          e.plan,
+        );
+      }
     }
 
     /** The seat and the recorded-off positions, in the caller's unit. */
@@ -12018,19 +12047,7 @@ export function defineScopeDO(
         );
       }
       if (entitlements !== undefined) {
-        this.sql.exec(`DELETE FROM _substrat_entitlements WHERE tenant_id = ?`, tenantId);
-        for (const e of entitlements) {
-          this.sql.exec(
-            `INSERT OR REPLACE INTO _substrat_entitlements
-               (tenant_id, entitlement_key, expires_at, quota, plan)
-             VALUES (?, ?, ?, ?, ?)`,
-            tenantId,
-            e.entitlement_key,
-            e.expires_at,
-            e.quota,
-            e.plan,
-          );
-        }
+        this.replaceEntitlementsIn(tenantId, entitlements);
         // #304: once a scope has been projected WITH entitlements even once, its gate
         // switches from trust-upstream to strict fail-closed (a missing/expired key
         // denies). Left unset, a scope provisioned before #304 keeps trusting upstream

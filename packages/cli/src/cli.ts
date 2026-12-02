@@ -92,7 +92,7 @@ import {
   formatHostnames,
   formatDnsRecords,
 } from './hostnames.js';
-import { formatEntitlements, grantEntitlement, listEntitlements, planOf, revokeEntitlement } from './entitlements.js';
+import { ENTITLEMENT_CHANGE_REACH, formatEntitlements, grantEntitlement, listEntitlements, planOf, revokeEntitlement } from './entitlements.js';
 
 const argv = process.argv.slice(2);
 
@@ -1274,6 +1274,7 @@ async function cmdEntitlements(): Promise<void> {
         ? await grantEntitlement(target, key!, planOf({ plan: flag('plan'), expires: flag('expires'), quota: flag('quota') }))
         : await revokeEntitlement(target, key!);
   console.log(formatEntitlements(rows));
+  if (sub !== 'list') console.log(`\n${ENTITLEMENT_CHANGE_REACH}`);
 }
 
 /**

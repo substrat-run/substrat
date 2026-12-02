@@ -873,6 +873,11 @@ control plane's, and a refusal is printed as it words it: a workspace credential
 a vertical it can install declares and no plan fields (`--plan`, `--quota`, `--expires` are staff),
 and `revoke` is staff-only. A key containing a slash (a legacy `t-…/name` grant) is passed as written.
 
+A grant or revoke changes the workspace's list at once, but a running install reads the keys
+projected into its own scope, and those follow at the scope's next reconcile. To apply a change now,
+run `substrat scope provision <scopeId>` for each install; `substrat scope status <scopeId>` lists
+the scope's projected keys next to the workspace's and names any that differ.
+
 ### `publish` / `unpublish`
 
 ```bash

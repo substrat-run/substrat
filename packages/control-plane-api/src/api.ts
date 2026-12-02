@@ -6810,6 +6810,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           earlierMajor: await earlierMajorOfScope(c.var.admin, c.get('actor'), scope),
         })
       : [];
+    // #3721: what the scope's own entitlement gate reads — the keys projected into it, and whether
+    // the gate is strict. A grant reaches a scope only at its next projection, so the tenant's list
+    // and this one can differ, and `substrat scope status` shows the gap. `null` when the scope holds
+    // no projection table (an older host, or a scope this deployment does not hold).
+    const entitlements =
+      notHeld || !tables.some((t) => t.name === '_substrat_entitlements')
+        ? null
+        : await scopeEntitlementsOf(c, tenantId, scopeId, scope);
     return c.json({
       scopeId,
       status: scope.status,
@@ -6817,8 +6825,43 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       roleCount,
       roleProjectionEmpty,
       missingStores,
+      ...(entitlements ? { entitlements } : {}),
     });
   });
+
+  /** The scope's projected entitlement keys and whether its gate is strict (#304), read as the Data view reads a table. */
+  const scopeEntitlementsOf = async (
+    c: Parameters<typeof delegatedRead>[0],
+    tenantId: TenantId,
+    scopeId: ScopeId,
+    scope: Parameters<typeof delegatedRead>[3],
+  ): Promise<{ enforced: boolean; projected: string[] }> => {
+    const read = (table: string) => {
+      const input = readScopeTableInput.parse({ table, limit: 200 }); // the page ceiling: a tenant holds a handful of keys
+      return delegatedRead(
+        c, tenantId, scopeId, scope, 'readScopeTable', input,
+        {
+          viaVertical: (v) => v.readScopeTable(scopeId, input),
+          colocated: () => c.var.admin.readScopeTable(c.get('actor'), tenantId, scopeId, input),
+        },
+        (r) => r.rows.length,
+      );
+    };
+    const column = (page: { columns: string[]; rows: unknown[][] }, name: string) => {
+      const i = page.columns.indexOf(name);
+      return i < 0 ? [] : page.rows.map((row) => row[i]);
+    };
+    const [held, meta] = await Promise.all([read('_substrat_entitlements'), read('_substrat_meta')]);
+    const tenants = column(held, 'tenant_id');
+    const projected = column(held, 'entitlement_key')
+      .filter((key, i) => tenants.length === 0 || tenants[i] === tenantId)
+      .map(String)
+      .sort();
+    const keys = column(meta, 'key');
+    const values = column(meta, 'value');
+    const enforced = keys.some((k, i) => k === 'entitlements_enforced' && values[i] === '1');
+    return { enforced, projected };
+  };
 
   /**
    * **A scope's platform-intent journal** (#618) — what the vertical asked the platform to do,

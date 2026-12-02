@@ -32,6 +32,8 @@ import { basename, join } from 'node:path';
 import { fetchWhoami } from './whoami.js';
 import { ControlPlaneError, type DumpTable, type ExportBreakAck, type PromoteReviewBinding, type PulledDump } from '@substrat-run/control-plane-client';
 import { planeFor, refusalBody, viaPlane } from './plane.js';
+import { formatScopeEntitlements } from './entitlements.js';
+import type { EntitlementGrant } from '@substrat-run/contracts';
 import { orderTablesByForeignKeys } from './dump-order.js';
 import { exportBreakListing, formatMigrationDiff, idOf, reviewToken, type ExportBreaks } from './promote.js';
 
@@ -398,6 +400,14 @@ export async function scopeStatus(opts: {
   console.log(`created   ${record.createdAt}`);
   if (health) {
     console.log(`roles     ${health.roleCount ?? 'off-DO'}${health.roleProjectionEmpty ? '  ⚠ EMPTY on an active scope — run `substrat scope provision`' : ''}`);
+  }
+  // #3721: a grant reaches the scope only at its next projection, so the workspace's keys and the
+  // ones the scope's gate reads can differ. The workspace's list is best-effort, like health.
+  if (health?.entitlements) {
+    const live = (grants: EntitlementGrant[]) =>
+      grants.filter((g) => !g.expiresAt || Date.parse(g.expiresAt) > Date.now()).map((g) => g.entitlementKey).sort();
+    const held = await client.listEntitlements(opts.tenantId).then(live, () => undefined);
+    for (const line of formatScopeEntitlements(health.entitlements, held)) console.log(line);
   }
   // #825: a store this vertical DECLARES that the tenant was never minted. Silent until
   // the code touches it — the tenant passed the minting gate before the need was declared

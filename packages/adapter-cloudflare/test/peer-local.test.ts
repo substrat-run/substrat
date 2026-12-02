@@ -145,7 +145,7 @@ describe('the peer door on a CP-less deployment (#1706)', () => {
  * first sweep after a release runs on every install of a vertical that keeps no owner of record,
  * so each thing it must NOT do is a test that fails the day it starts doing it: the scope's
  * projection (roles, entitlements, identity links, sealing keys, tenant tuples, the enforcement
- * flags) is left byte for byte, and no tuple already there is revoked or changed. Only the
+ * flags) is left byte for byte when no entitlements are delivered (#3721 refreshes those alone), and no tuple already there is revoked or changed. Only the
  * version's declared seats are added.
  */
 describe('#2263 — the ownerless reconcile seats the declarations and nothing else', () => {
@@ -248,6 +248,28 @@ describe('#2263 — the ownerless reconcile seats the declarations and nothing e
     // Idempotent: the second run changes nothing at all.
     await hostFor().seatScopeLocal({ tenantId: t, scopeId: s, connectionGrants: grants });
     expect(await snapshot(s)).toEqual(after);
+  });
+
+  /**
+   * #3721: a key granted after provision reaches an ownerless vertical's scope only through this
+   * reconcile. It refreshes the entitlements of a scope that already enforces them, and never
+   * switches enforcement on in one still trusting upstream (the twin).
+   */
+  it('refreshes the entitlements of an enforcing scope, and leaves a scope trusting upstream as it was', async () => {
+    const grant = (entitlementKey: string) => ({ entitlementKey, expiresAt: null, quota: null, plan: null, grantedAt: null, grantedBy: null });
+    const entitlementsOf = (s: string) =>
+      runInDurableObject(env.SCOPE.get(env.SCOPE.idFromName(s)), (_instance, state) => ({
+        keys: state.storage.sql.exec('SELECT entitlement_key FROM _substrat_entitlements ORDER BY entitlement_key').toArray().map((r) => r.entitlement_key),
+        enforced: state.storage.sql.exec(`SELECT value FROM _substrat_meta WHERE key = 'entitlements_enforced'`).toArray().length > 0,
+      }));
+    const enforcing = await provision(false); // projected with `peer`, so strict
+    await hostFor().seatScopeLocal({ tenantId: t, scopeId: enforcing, entitlements: [grant('peer'), grant('peer-renamed')] });
+    expect(await entitlementsOf(enforcing)).toEqual({ keys: ['peer', 'peer-renamed'], enforced: true });
+
+    const trusting = scopeId.parse(ulid());
+    await hostFor(false).provisionScopeLocal({ tenantId: t, scopeId: trusting, owner, roles, ownerRoleKey: 'office-admin' });
+    await hostFor().seatScopeLocal({ tenantId: t, scopeId: trusting, entitlements: [grant('peer')] });
+    expect(await entitlementsOf(trusting)).toEqual({ keys: [], enforced: false });
   });
 
   it('a peer switched off stays off, and a recorded-off carry is re-applied in the same unit', async () => {

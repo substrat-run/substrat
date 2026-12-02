@@ -322,7 +322,8 @@ export interface VerticalScopeHost {
   /**
    * #2263: the ownerless reconcile — seat what this deployment's code declares (schedule grants,
    * peer keys, the delivered connection grants) and re-apply the recorded-off positions in the
-   * same unit, and nothing else: no owner seat, no projection, no entity-grant shapes. Only a scope
+   * same unit, and nothing else: no owner seat, no projection but a refresh of the entitlements
+   * of a scope that already enforces them (#3721), no entity-grant shapes. Only a scope
    * already provisioned for `tenantId`. Optional: a host built before it leaves `/internal/reconcile`
    * answering 501 for a vertical that keeps no owner of record, as it always did.
    */
@@ -335,6 +336,9 @@ export interface VerticalScopeHost {
     switchedOffPeers?: string[];
     tenantHeldPeers?: string[];
     switchFences?: Record<string, string>;
+    /** #3721: the tenant's entitlements, refreshed only where the scope already enforces them.
+     *  A host built before it ignores the field and leaves them as they were. */
+    entitlements?: EntitlementGrant[];
   }): Promise<void | { switchedOff?: SwitchedOff[]; skippedConnectionGrants?: { connectionId: string; permission: string }[] }>;
   /** `opts.switchedOff` (#1742): as on `provisionScopeLocal`, applied in the restore's own event.
    *  `opts.sourceScopeId` (#1869): the scope the dump was captured from, whose grants move, and
@@ -937,7 +941,8 @@ const reconcileBody = z.object({
   /**
    * #2263: the caller accepts the OWNERLESS reconcile when the vertical keeps no owner of record
    * (no `resolveOwner` at all): the declared tuples seated, the recorded-off positions
-   * re-applied, and nothing else (`seatScopeLocal`). Answered with `owner: null` and no
+   * re-applied, the entitlements refreshed where the scope already enforces them (#3721), and
+   * nothing else (`seatScopeLocal`). Answered with `owner: null` and no
    * retirement or bound-shape report, which the platform's receipt reads as not finished. A caller
    * that needs the projection itself (an entitlements delivery) omits it and keeps the 501. A
    * vertical that keeps an owner of record and finds none for the scope answers 409 either way.
@@ -3161,6 +3166,8 @@ export function mountPlatformSurface<Env extends object>(
           switchedOffPeers: body.switchedOffPeers,
           tenantHeldPeers: body.tenantHeldPeers,
           switchFences: body.switchFences,
+          // #3721: a key granted after provision reaches the scope here, or nowhere.
+          ...(body.entitlements ? { entitlements: body.entitlements } : {}),
         });
         await platformSweeperOf(c.env)?.noteScope(body.tenantId, body.scopeId);
         return c.json({
