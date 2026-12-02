@@ -1126,6 +1126,8 @@ export {
   environmentCheckpointRefusal,
   environmentOfPreviewSlug,
   environmentOfScopeIn,
+  environmentPeerResolutionIn,
+  namedEnvironmentScopeIn,
   environmentPreviewOfScopeIn,
   environmentServedVersionIn,
   environmentsOf,

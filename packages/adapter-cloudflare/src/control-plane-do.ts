@@ -130,6 +130,7 @@ import {
   claimEnvironmentServeIn,
   defineEnvironmentIn,
   ENVIRONMENT_SCRIPT_JOIN_SQL,
+  environmentPeerResolutionIn,
   environmentsOf,
   HOME_SCOPE_TYPE,
   homeScopeIn,
@@ -4835,8 +4836,11 @@ export class ControlPlaneDO extends DurableObject {
 
   /** Binding is read at call execution, so a queued invoke follows the current explicit choice. */
   resolvePeerInstance(tenantId: string, callerScopeId: string, vertical: string): PeerInstanceResolution {
-    const binding = this.peerBinding(tenantId, callerScopeId, vertical);
     const tenant = this.peerTenant(tenantId);
+    // D-83 (#3530 step 5): a caller that is not an install is answered per environment.
+    const perEnvironment = environmentPeerResolutionIn(this.kernelSql, tenant, callerScopeId, vertical);
+    if (perEnvironment) return perEnvironment;
+    const binding = this.peerBinding(tenantId, callerScopeId, vertical);
     return resolvePeerInstanceFrom(this.peerCandidates(tenant, vertical), tenant, vertical, (binding?.target_scope_id as ScopeId | undefined) ?? null, binding?.invalidated === 1);
   }
 

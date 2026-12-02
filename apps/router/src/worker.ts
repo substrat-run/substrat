@@ -53,6 +53,7 @@ import {
   peerCallRequest,
   peerCallResponse,
   peerCaller,
+  previewCallerMessage,
   type PeerCaller,
   relayAnswer,
   relayEnvelope,
@@ -952,9 +953,11 @@ export async function handlePeerCall(
     calls: decision.calls,
     stores: null,
     depth: decision.depth,
-    // A peer call only ever dispatches to a primary instance — the resolver refuses any
-    // other target (`resolveVerticalInstanceFrom`), so this is a fact about the decision.
-    primary: true,
+    // Production's call only ever dispatches to a primary instance — the resolver refuses any
+    // other target (`resolveVerticalInstanceFrom`). A named environment's call dispatches to the
+    // same environment of the target (D-83, #3530 step 5), which is not an install: no outbound
+    // effects (#2005), and no hostname of its own to write to, as for a preview.
+    primary: decision.environment === null,
   };
   const target = env.DISPATCH.get(decision.deploymentRef, {}, { outbound: { OUTBOUND_POLICY: policy } });
   const parent = parentRequestIdOf(
@@ -1122,6 +1125,10 @@ export async function handleBrokerRelay(
     if (decision.code === 'unavailable') return { ok: false, status: 503, message: decision.message };
     return refusedRelay(decision.message);
   }
+  // D-83 (#3530 step 5) pairs a named environment's synchronous peer call alone. A relay between two
+  // environments' brokers is not built, so an environment's scope is refused here as every scope that
+  // is not an install was before: its broker relays to no other app.
+  if (decision.environment !== null) return refusedRelay(previewCallerMessage(caller.vertical));
   if (!env.DISPATCH) return { ok: false, status: 503, message: 'this router cannot dispatch broker relays' };
   const envelope = relayEnvelope.parse({
     tenantId: decision.tenantId,

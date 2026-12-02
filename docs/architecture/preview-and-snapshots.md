@@ -341,11 +341,33 @@ that scope. It never reaches the tenant's connections, which are production's: a
 upsert, a tenant consent round and the choice among the tenant's connections are refused, a routed
 event with no own connection bound is settled refused instead of falling back to the tenant's, and
 a vertical-defined connector's call into the environment resolves only through a connection its
-scope owns. Everything else stays inert: mail, peer calls, a first-party connector's routed
+scope owns. Everything else stays inert: mail, a peer call to anything but the environment's
+pair (below), a first-party connector's routed
 dispatch wired without its own-connection half (the drain settles its event refused), schedules,
 the egress of the app's own code, and the other intents. Taking the choice back (`… effects test none`), taking the name off or archiving the
 preview makes it inert again at once: its connections stay, bound, and no door and no sweep reaches
 them. A fork or a snapshot of the environment is another scope, and reaches none.
+
+An edge between two apps is bound per environment (#3530 step 5, D-83's second position), and the
+one edge built so far is the synchronous peer call (#1706). A peer call from the scope of a named
+environment is answered by the scope of the **same** environment of the target app: `staging` of
+one app calls `staging` of the other, `qa` calls `qa`, and production's install calls production's
+install as before. The rule is the kernel's (`environmentPeerResolutionIn`), applied by both
+adapters' `resolvePeerInstance` and by the hosted directory's `peerCallTarget`, which the router's
+peer entrypoint reads. The pair is the active, pinned preview that environment's name resolves to
+(`namedEnvironmentScopeIn`); it needs no connections of its own, because the call stays inside the
+platform. The router dispatches it as a scope that is no install (`primary: false`), so whatever the
+pair does in turn causes no outside effects, on its environment's own script under the version that
+script runs, never production's policy. Nothing but production calls production: a target app with
+no environment of that name answers nothing (`404`, naming the environment and the command that
+gives the call a pair), and production's install is never answered in its place. "Answered from
+recorded calls" (one-model §7.10) is not built. A preview no environment names, a fork, a snapshot,
+and an environment's scope that is suspended, archived or expiring still call nothing. Not built
+either: a pairing between two environments of different names, the queued leg of a peer call
+(`peer-invoke`, which the drain settles inert for every scope that is not an install), the relay
+between two environments' brokers (refused as before), and cross-app events. An environment's answer
+is read from the directory on every call and is never published to the routing read model (K-72),
+whose per-app serving entry holds production's policy.
 
 > **Target architecture — the target names these rows.** A sticky tag in a CI file becomes an
 > environment of the app, with production as the one every app has

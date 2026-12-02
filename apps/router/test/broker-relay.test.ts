@@ -21,6 +21,8 @@ const SECRET = 'platform-shhh';
 interface DirectoryShape {
   callerState?: 'ok' | 'unknown' | 'not-primary' | 'inactive';
   outcome?: 'resolved' | 'not-installed' | 'ambiguous' | 'bound-unavailable';
+  /** D-83 (#3530 step 5): the named environment the caller is the scope of. */
+  environment?: string;
 }
 
 /** A control-plane namespace answering `peerCallTarget`, recording what it was asked. */
@@ -33,7 +35,7 @@ function directory(shape: DirectoryShape = {}) {
       peerCallTarget: async (tenantId: string, callerScopeId: string, callerVertical: string, vertical: string) => {
         asked.push({ tenantId, callerScopeId, callerVertical, vertical });
         return {
-          caller: { state: shape.callerState ?? 'ok', status: 'active' },
+          caller: { state: shape.callerState ?? 'ok', status: 'active', ...(shape.environment ? { environment: shape.environment } : {}) },
           outcome,
           count: 0,
           target:
@@ -134,6 +136,13 @@ describe('the broker relay (K-74, #3469)', () => {
       expect(out).toMatchObject({ ok: true, answer: { outcome: 'refused', reason: 'forbidden' } });
       expect(d.seen()).toHaveLength(0);
     }
+  });
+
+  it('refuses a named environment\'s scope though its peer call has a pair: a relay between environments is not built (D-83)', async () => {
+    const d = dispatch();
+    const out = await relay({ CONTROL_PLANE: directory({ environment: 'staging' }), DISPATCH: d as never }, caller(), handoff());
+    expect(out).toMatchObject({ ok: true, answer: { outcome: 'refused', reason: 'forbidden', message: expect.stringContaining('preview') } });
+    expect(d.seen()).toHaveLength(0);
   });
 
   it('holds a request to the outgoing calls the caller declared, and an event not', async () => {

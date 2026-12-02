@@ -645,6 +645,7 @@ import {
   claimEnvironmentServeIn,
   defineEnvironmentIn,
   ENVIRONMENT_SCRIPT_JOIN_SQL,
+  environmentPeerResolutionIn,
   environmentsOf,
   homeParentOf,
   homeScopeIn,
@@ -11544,10 +11545,13 @@ export class SqliteScopeHost implements ScopeHost {
         return resolveVerticalInstanceFrom(this.peerCandidates(tenant, vertical), tenant, vertical);
       },
       resolvePeerInstance: async (tenantId: TenantId, callerScopeId: ScopeId, vertical: string) => {
+        // D-83 (#3530 step 5): a caller that is not an install is answered per environment.
+        const tenant = this.peerTenant(tenantId);
+        const perEnvironment = environmentPeerResolutionIn(switchSqlOf(this.directory), tenant, callerScopeId, vertical);
+        if (perEnvironment) return perEnvironment;
         const binding = this.directory.prepare(
           'SELECT target_scope_id, invalidated FROM peer_bindings WHERE tenant_id = ? AND caller_scope_id = ? AND vertical = ?',
         ).get(tenantId, callerScopeId, vertical) as { target_scope_id: string; invalidated: number } | undefined;
-        const tenant = this.peerTenant(tenantId);
         return resolvePeerInstanceFrom(this.peerCandidates(tenant, vertical), tenant, vertical, (binding?.target_scope_id as ScopeId | undefined) ?? null, binding?.invalidated === 1);
       },
       peerBinding: async (actor: PlatformActorId, tenantId: TenantId, callerScopeId: ScopeId, vertical: string) => {

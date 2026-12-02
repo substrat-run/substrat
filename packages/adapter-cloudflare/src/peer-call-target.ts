@@ -1,10 +1,14 @@
 import {
+  ENVIRONMENT_SCRIPT_JOIN_SQL,
+  environmentPeerResolutionIn,
+  environmentPreviewOfScopeIn,
   isPrimaryScopeRow,
   peerVerticalSpellings,
   resolvePeerInstanceFrom,
   samePeerVertical,
   SCRIPT_SERVING_VERSION_SQL,
   type PeerTenant,
+  type SwitchSql,
 } from '@substrat-run/kernel';
 import type { ScopeId, ScopeStatus, TenantId } from '@substrat-run/contracts';
 
@@ -34,8 +38,12 @@ export type PeerCallerState = 'ok' | 'unknown' | 'not-primary' | 'inactive';
 
 /** What `peerCallTarget` answers: the caller's standing, and the resolved target (or why not). */
 export interface PeerCallTargetRow {
-  /** `tenantSlug`: the directory's slug for the caller's tenant (#2252), for the target's door. */
-  caller: { state: PeerCallerState; status: string | null; tenantSlug: string | null };
+  /**
+   * `tenantSlug`: the directory's slug for the caller's tenant (#2252), for the target's door.
+   * `environment` (D-83, #3530 step 5): the named environment the caller is the scope of, absent for
+   * an install. Present, the target is that environment's pair of the target app, or nothing.
+   */
+  caller: { state: PeerCallerState; status: string | null; tenantSlug: string | null; environment?: string };
   outcome: 'resolved' | 'not-installed' | 'ambiguous' | 'bound-unavailable';
   /** How many live instances, when `ambiguous`. Zero otherwise. */
   count: number;
@@ -53,6 +61,14 @@ export interface PeerCallTargetSource {
   /** The caller or the resolved target is jurisdiction-pinned, or holds a region-pinned hostname. */
   pinned: boolean;
 }
+
+/** The kernel's two-method handle over the directory's storage, for its environment rules. This read never writes. */
+const readSql = (sql: SqlStorage): SwitchSql => ({
+  all: (q, ...params) => sql.exec(q, ...params).toArray() as Record<string, unknown>[],
+  run: () => {
+    throw new Error('readPeerCallTarget is a read');
+  },
+});
 
 /** A jurisdiction that pins storage, which KV cannot honour (K-36). `global` pins nothing. */
 const isPinned = (jurisdiction: string | null): boolean => jurisdiction !== null && jurisdiction !== 'global';
@@ -105,10 +121,12 @@ export function readPeerCallTarget(
     .exec(
       `SELECT s.scope_id, s.tenant_id, s.vertical, s.status, s.kind, s.forked_from,
               COALESCE(s.serving_ref, vv.deployment_ref) AS deployment_ref,
-              CASE WHEN s.serving_ref IS NOT NULL
+              -- #3530 step 4, as READ_ROUTE_SQL: a scope on its environment's own script (\`ae\`) runs
+              -- the version it is bound to, so its policy is that version's, never production's.
+              CASE WHEN s.serving_ref IS NOT NULL AND ae.serving_ref IS NULL
                    THEN json_extract(sv.manifest_json, '$.outbound')
                    ELSE json_extract(vv.manifest_json, '$.outbound') END AS outbound_json,
-              CASE WHEN s.serving_ref IS NOT NULL
+              CASE WHEN s.serving_ref IS NOT NULL AND ae.serving_ref IS NULL
                    THEN json_extract(sv.manifest_json, '$.calls')
                    ELSE json_extract(vv.manifest_json, '$.calls') END AS calls_json,
               s.serving_ref, vv.deployment_ref AS version_ref, s.jurisdiction,
@@ -118,6 +136,7 @@ export function readPeerCallTarget(
          LEFT JOIN verticals vr ON vr.slug = s.vertical
          -- K-65 (#3539 part 2): the version the scope's script runs, an earlier major's included.
          LEFT JOIN vertical_versions sv ON sv.id = ${SCRIPT_SERVING_VERSION_SQL}
+         ${ENVIRONMENT_SCRIPT_JOIN_SQL}
         WHERE s.tenant_id = ? AND s.vertical IN (SELECT value FROM json_each(?))`,
       tenantId,
       JSON.stringify(peerVerticalSpellings(vertical, tenant.slug)),
@@ -125,7 +144,19 @@ export function readPeerCallTarget(
     .toArray() as unknown as Array<
       PeerCandidateRow & { serving_ref: string | null; version_ref: string | null; jurisdiction: string | null; has_pinned_hostname: number }
     >;
-  const resolution = resolvePeerInstanceFrom(
+  // D-83 (#3530 step 5): a caller that is not an install is answered per environment, by the kernel's
+  // rule both adapters' `resolvePeerInstance` apply: a named environment's scope reaches the same
+  // environment of the target app or nothing, and never production's install.
+  const knownCaller = caller !== undefined && caller.tenant_id === tenantId;
+  const perEnvironment = knownCaller && !isPrimaryScopeRow(caller)
+    ? environmentPeerResolutionIn(readSql(sql), tenant, callerScopeId, vertical)
+    : null;
+  // The environment the caller is the scope of, whatever its status: a suspended one is refused as
+  // inactive below, not as a preview.
+  const callerEnvironment = knownCaller && !isPrimaryScopeRow(caller)
+    ? (environmentPreviewOfScopeIn(readSql(sql), tenantId, callerScopeId)?.name ?? null)
+    : null;
+  const resolution = perEnvironment ?? resolvePeerInstanceFrom(
     candidates.map((r) => ({
       id: r.scope_id as ScopeId,
       tenantId: r.tenant_id as TenantId,
@@ -147,7 +178,7 @@ export function readPeerCallTarget(
   // target, and the router must not carry a second copy of "what is primary".
   const callerState: PeerCallerState = !caller || caller.tenant_id !== tenantId || !samePeerVertical(caller.vertical, callerVertical, tenant.slug)
     ? 'unknown'
-    : !isPrimaryScopeRow(caller)
+    : !isPrimaryScopeRow(caller) && callerEnvironment === null
       ? 'not-primary'
       : caller.status !== 'active' || caller.tenant_status !== 'active'
         ? 'inactive'
@@ -172,6 +203,7 @@ export function readPeerCallTarget(
         status: caller?.tenant_status !== 'active' ? `tenant ${caller?.tenant_status ?? 'unknown'}` : caller.status,
         // The directory's own, for the tenant this call was authenticated in.
         tenantSlug: tenant.slug,
+        ...(callerEnvironment !== null ? { environment: callerEnvironment } : {}),
       },
       outcome: resolution.outcome,
       count: resolution.outcome === 'ambiguous' ? resolution.count : 0,

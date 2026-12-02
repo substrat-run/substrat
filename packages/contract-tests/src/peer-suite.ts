@@ -35,7 +35,7 @@ import {
   type TenantId,
   type VerticalCaller,
 } from '@substrat-run/contracts';
-import { ulid, type ScopeHost } from '@substrat-run/kernel';
+import { previewScopeSlug, ulid, type ScopeHost } from '@substrat-run/kernel';
 import type { ScopeHostFixture } from './scope-host-suite.js';
 import { expectAnswered, expectSettledUnknown, withEmptyOutcomeError, withRefusedOutcome, type AdminRowFault } from './switch-audit-fault.js';
 import { PEER_BARE, PEER_CALLER, PEER_LISTENER, peerMod } from './modules.js';
@@ -754,6 +754,70 @@ export function verticalResolutionContractSuite(
         await expect(host.admin.resolvePeerInstance(p, caller, bare('board'))).resolves.toMatchObject({
           outcome: 'resolved', instance: { scopeId: pinned },
         });
+      });
+    });
+
+    // D-83's second position (#3530 step 5): an edge between two apps is bound per environment.
+    // Production calls production; a named environment calls the same environment of the other app,
+    // or nothing. Two apps, each with an install and the named environments `staging` and `qa`.
+    describe('an edge per environment (D-83)', () => {
+      const e = tenantId.parse(ulid());
+      const app = (name: string) => `env-${e.slice(-8).toLowerCase()}/${name}`;
+      const [desk, crm] = [app('desk'), app('crm')];
+      const id = () => scopeId.parse(ulid());
+      const live = async (vertical: string, extra: Record<string, unknown> = {}): Promise<ScopeId> => {
+        const s = id();
+        await host.provisionScope(staff, { tenantId: e, scopeId: s, vertical, ...extra });
+        await host.admin.activateScope(staff, e, s);
+        return s;
+      };
+      /** A tagged, pinned preview, as `preview create --tag <tag> --ttl none` leaves one. */
+      const preview = (vertical: string, tag: string, install: ScopeId) =>
+        live(vertical, { kind: 'preview', slug: previewScopeSlug(vertical, tag), forkedFrom: install, forkedAt: new Date().toISOString() });
+      const environment = async (vertical: string, name: string, install: ScopeId): Promise<ScopeId> => {
+        const s = await preview(vertical, name, install);
+        await host.admin.defineEnvironment(staff, { tenantId: e, vertical, name });
+        return s;
+      };
+      const resolve = (caller: ScopeId) => host.admin.resolvePeerInstance(e, caller, crm);
+      const resolved = (scope: ScopeId) => ({ outcome: 'resolved', instance: { tenantId: e, scopeId: scope, vertical: crm } });
+      const notInstalled = { outcome: 'not-installed', tenantId: e, vertical: crm };
+      const ends = {} as Record<'deskProd' | 'crmProd' | 'deskStaging' | 'crmStaging' | 'deskQa' | 'crmQa', ScopeId>;
+
+      beforeAll(async () => {
+        await host.admin.createTenant(staff, { id: e, slug: `env-${e.slice(-10).toLowerCase()}`, name: 'Edges' });
+        ends.deskProd = await live(desk);
+        ends.crmProd = await live(crm);
+        for (const name of ['staging', 'qa'] as const) {
+          const key = name === 'staging' ? 'Staging' : 'Qa';
+          ends[`desk${key}`] = await environment(desk, name, ends.deskProd);
+          ends[`crm${key}`] = await environment(crm, name, ends.crmProd);
+        }
+      });
+
+      it('production calls production, and each named environment calls its own pair', async () => {
+        await expect(resolve(ends.deskProd)).resolves.toEqual(resolved(ends.crmProd));
+        await expect(resolve(ends.deskStaging)).resolves.toEqual(resolved(ends.crmStaging));
+        await expect(resolve(ends.deskQa)).resolves.toEqual(resolved(ends.crmQa));
+      });
+
+      it('an environment with no pair is answered by nothing: never production, never a preview no environment names', async () => {
+        // `crm` has a preview tagged `demo`, but no environment of that name.
+        await preview(crm, 'demo', ends.crmProd);
+        await expect(resolve(await environment(desk, 'demo', ends.deskProd))).resolves.toEqual(notInstalled);
+        // A preview that is no environment calls nothing, though production would answer an install.
+        await expect(resolve(await preview(desk, 'scratch', ends.deskProd))).resolves.toEqual(notInstalled);
+      });
+
+      it('a pair that is not live answers nothing, and the pair comes back with it', async () => {
+        await host.admin.suspendScope(staff, e, ends.crmQa);
+        await expect(resolve(ends.deskQa)).resolves.toEqual(notInstalled);
+        await host.admin.unsuspendScope(staff, e, ends.crmQa);
+        await expect(resolve(ends.deskQa)).resolves.toEqual(resolved(ends.crmQa));
+        // Taking the name off the target's preview unpairs it; the preview stays and is not called.
+        await host.admin.removeEnvironment(staff, { tenantId: e, vertical: crm, name: 'qa' });
+        await expect(resolve(ends.deskQa)).resolves.toEqual(notInstalled);
+        await expect(resolve(ends.deskProd)).resolves.toEqual(resolved(ends.crmProd));
       });
     });
   });

@@ -445,6 +445,9 @@ export function peerCallEntryOf(
   const { row, source } = read;
   const t = row.target;
   if (source.pinned || row.caller.state !== 'ok' || row.outcome !== 'resolved') return null;
+  // D-83 (#3530 step 5): an environment's call is answered by the directory alone. Its target runs on
+  // its environment's own script, under a policy the read model's per-app serving entry does not hold.
+  if (row.caller.environment !== undefined) return null;
   if (!t || !source.target || t.vertical === null || !t.deployment_ref) return null;
   // The router refuses a self-call (#2252), so it is no dispatch to publish.
   if (t.scope_id === key.callerScopeId) return null;
