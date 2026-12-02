@@ -14,15 +14,13 @@
  *   connection.
  * - `headers.ts` — the header block and what the receiving MX said about the sender.
  * - `inbound.ts` — accept, deliver, sweep.
+ * - `call.ts` — the probes over the one call contract (D-73), served in the control plane's process.
+ * - `probe.ts` — **Test connection** for an address, and the refusal of every pasted credential.
  * - `store.ts` — where an accepted message waits.
  *
  * What lands in the scope, and how a vertical declares it, is `mailInChange` in
  * `@substrat-run/contracts`.
  */
-import type { ConnectionProbe } from '@substrat-run/contracts';
-import type { ConnectionContext } from '@substrat-run/kernel';
-import { messageEntries, readBinding, readStats } from './address.js';
-
 export type { MailInAddressBook, MailInConnection, MailInMint, MailInRecipients, MailInState } from './connection.js';
 
 export {
@@ -72,43 +70,7 @@ export type { MailInStore, R2LikeBucket } from './store.js';
  */
 export const MAIL_IN_CONNECTION_GRANTS: readonly string[] = [];
 
-/**
- * **Test connection** for an address: there is no provider to ask, so the answer is what the
- * platform knows — the address is live and bound, and what it has received.
- */
-export async function probeMailInConnection(state: ConnectionContext['state']): Promise<ConnectionProbe> {
-  const binding = await readBinding(state);
-  if (!binding) {
-    return { ok: false, refused: true, accountRef: null, accountLabel: null, facts: [], error: 'this connection holds no mail-in address' };
-  }
-  const [stats, entries] = await Promise.all([readStats(state), messageEntries(state)]);
-  return {
-    ok: true,
-    refused: false,
-    accountRef: binding.address.split('@')[0]!,
-    accountLabel: binding.address,
-    facts: [
-      { label: 'Delivers to', value: binding.operation },
-      { label: 'Senders', value: binding.allowlist.length ? binding.allowlist.join(', ').slice(0, 400) : 'anyone mail authentication passes' },
-      { label: 'Received', value: String(stats.received) },
-      { label: 'Delivered', value: String(stats.delivered) },
-      { label: 'Waiting', value: String(entries.filter((e) => e.entry.status === 'pending').length) },
-      { label: 'Dead-lettered', value: String(stats.deadLettered) },
-      { label: 'Refused', value: String(stats.rejected) },
-    ],
-    error: null,
-  };
-}
-
-/** A mail-in address is minted by the platform, never pasted: every candidate is refused. */
-export async function probeMailInSecret(): Promise<ConnectionProbe> {
-  return {
-    ok: false,
-    refused: true,
-    accountRef: null,
-    accountLabel: null,
-    facts: [],
-    error: 'a mail-in address is minted by the platform — request one for the scope instead of pasting a credential',
-  };
-}
+export { probeMailInConnection, probeMailInSecret } from './probe.js';
+export { runMailInCall } from './call.js';
+export type { MailInCallAnswer, MailInCallIo } from './call.js';
 export { MAIL_IN_CREDENTIAL_HOSTS } from './credential-hosts.js';
