@@ -869,8 +869,10 @@ the lines and for the lake, and reads neither; one whose window starts before it
 `incomplete`. Keeping the hops themselves in the lake needs a writer no lake path has today: a
 trace id on the outbox row would change the events stream's schema, which is a stream recreated
 in every environment; the directory's stream (K-70) takes any data set, but only the control
-plane's directory and the broker's counts write to it, and neither knows a trace; and the broker
-shipping its own deliveries is #3472.
+plane's directory and the broker's counts write to it, and neither knows a trace. The broker's own
+delivery events (retries, pauses, dead letters) have a stream that carries each one's trace id
+(#3472, `scripts/lake/broker-delivery-stream-schema.generated.json`), but a broker records them only
+where the app's script binds `SUBSTRAT_BROKER_DELIVERY_LAKE`, and none does yet.
 
 ## 5. What each audience gets, in build order
 

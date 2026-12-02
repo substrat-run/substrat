@@ -68,4 +68,26 @@ export const LAKES = {
   sql: (l) => LAKES.events.sql(l),
   idVar: 'CF_PIPELINE_DIRECTORY_STREAM_ID',
  },
+ // #3472: the delivery broker's own delivery events — each retry, slow-down, dead letter and what
+ // became of it, and a receiver's pause — shipped by each app's broker (packages/kernel/src/
+ // broker-delivery-events.ts) through a stream bound on the app's script as
+ // SUBSTRAT_BROKER_DELIVERY_LAKE. Its own stream because a stream has one schema; same bucket,
+ // namespace, format and roll settings as the other two. Declared, not provisioned: nothing binds it
+ // (the control plane's deploy overlay does not name it, so env-provision never creates it), and
+ // `--lake delivery` is a person's step when the rollout binds the stream.
+ delivery: {
+  bucket: 'substrat-lake',
+  namespace: 'kernel',
+  table: 'broker_deliveries',
+  stream: 'substrat_broker_delivery_stream',
+  sink: 'substrat_broker_delivery_sink',
+  pipeline: 'substrat_broker_delivery',
+  // GENERATED from the broker's delivery-event table by tools/lake-schema-emit.mjs (`pnpm lint:lake-schema`).
+  schemaFile: 'scripts/lake/broker-delivery-stream-schema.generated.json',
+  compression: 'zstd',
+  rollSizeMb: 100,
+  rollIntervalSeconds: 300,
+  sql: (l) => LAKES.events.sql(l),
+  idVar: 'CF_PIPELINE_BROKER_DELIVERY_STREAM_ID',
+ },
 };

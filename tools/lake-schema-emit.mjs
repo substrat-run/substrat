@@ -27,12 +27,21 @@
  * (`packages/kernel/src/directory-lake.ts`). Each stream is the table below plus its own
  * STREAM_TYPE / NOT_SHIPPED / SINK_COMPUTED, held by the same closed-list checks.
  *
- *   node tools/lake-schema-emit.mjs           # (re)write both files
- *   node tools/lake-schema-emit.mjs --check   # CI: fail if either file is not what this emits
+ * #3472 adds a third, the delivery broker's own delivery events (retries, pauses, dead letters):
+ * `scripts/lake/broker-delivery-stream-schema.generated.json`, derived from `broker_delivery_events`
+ * as the kernel's `migrateBrokerStore` builds it. That table is not spine and lives in no adapter's
+ * DDL block: it is a step of `BROKER_SCHEMA` (`packages/kernel/src/broker-schema.ts`), which both
+ * adapters' brokers run. So this runs those steps themselves, from the kernel's build, and reads the
+ * table back. **That stream needs `pnpm build` first**, as `lint:permissions` does; CI's checks job
+ * builds before it runs this.
+ *
+ *   node tools/lake-schema-emit.mjs           # (re)write every file
+ *   node tools/lake-schema-emit.mjs --check   # CI: fail if any file is not what this emits
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { DatabaseSync } from 'node:sqlite';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { directoryTableColumns, scopeTableColumns } from './spine-ddl-drift.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -125,6 +134,70 @@ const DIRECTORY_STREAM_TYPE = {
  */
 const DIRECTORY_NULLABLE = { seq: 'a backfilled row is shipped without queueing, so it has no seq' };
 
+/**
+ * #3472: the broker's delivery events as stream fields. Ids, enumerated steps and outcomes, and
+ * numbers: never content (`packages/kernel/src/broker-delivery-events.ts`).
+ */
+const BROKER_DELIVERY_STREAM_TYPE = {
+  seq: 'int64',
+  at: 'timestamp',
+  tenant_id: 'string',
+  scope_id: 'string',
+  channel: 'string',
+  receiver: 'string',
+  message_id: 'string',
+  trace_id: 'string',
+  step: 'string',
+  outcome: 'string',
+  attempts: 'int64',
+  status: 'int64',
+  wait_ms: 'int64',
+};
+
+/**
+ * What the broker adds as it ships, which no row stores: the app and environment are the broker's
+ * own name (one object per tenant, app and environment), and `bytes` is the row's size, as above.
+ * A row's key in the lake is (tenant_id, app, environment, seq).
+ */
+const BROKER_DELIVERY_SINK_COMPUTED = [
+  { name: 'app', type: 'string', required: true },
+  // Null for production's broker, as every other broker record leaves it.
+  { name: 'environment', type: 'string', required: false },
+  ...OUTBOX_SINK_COMPUTED,
+];
+
+/**
+ * A broker table's columns, as the kernel's own `migrateBrokerStore` builds them, from its build.
+ * The module has no runtime imports, so it loads alone.
+ */
+async function brokerTableColumns(table) {
+  const built = path.join(ROOT, 'packages/kernel/dist/broker-schema.js');
+  if (!fs.existsSync(built)) {
+    console.error(`✗ ${path.relative(ROOT, built)} is missing: the broker's stream schema is read from the kernel's build. Run \`pnpm build\` first.`);
+    process.exit(1);
+  }
+  const { migrateBrokerStore } = await import(pathToFileURL(built).href);
+  const db = new DatabaseSync(':memory:');
+  migrateBrokerStore({
+    run: (q, ...p) => void db.prepare(q).run(...p),
+    all: (q, ...p) => db.prepare(q).all(...p),
+    transaction: (fn) => {
+      db.exec('BEGIN');
+      try {
+        const out = fn();
+        db.exec('COMMIT');
+        return out;
+      } catch (err) {
+        db.exec('ROLLBACK');
+        throw err;
+      }
+    },
+  });
+  const cols = db.prepare(`SELECT name, type, "notnull", pk FROM pragma_table_info(?)`).all(table);
+  if (cols.length === 0) throw new Error(`the kernel's broker schema builds no table named ${table}`);
+  return cols;
+}
+
 const STREAMS = [
   {
     out: 'scripts/lake/outbox-stream-schema.generated.json',
@@ -145,13 +218,22 @@ const STREAMS = [
     sinkComputed: OUTBOX_SINK_COMPUTED,
     nullable: DIRECTORY_NULLABLE,
   },
+  {
+    out: 'scripts/lake/broker-delivery-stream-schema.generated.json',
+    table: 'broker_delivery_events',
+    columns: brokerTableColumns,
+    streamType: BROKER_DELIVERY_STREAM_TYPE,
+    notShipped: new Set(),
+    sinkComputed: BROKER_DELIVERY_SINK_COMPUTED,
+    nullable: {},
+  },
 ];
 
 /** A stream type's SQL storage class, so the table above cannot mis-declare a column. */
 const STORAGE_OF = { string: 'TEXT', json: 'TEXT', timestamp: 'TEXT', int64: 'INTEGER' };
 
-function emit({ table: TABLE, columns: columnsOf, streamType: STREAM_TYPE, notShipped: NOT_SHIPPED, sinkComputed: SINK_COMPUTED, nullable }) {
-  const columns = columnsOf(TABLE);
+async function emit({ table: TABLE, columns: columnsOf, streamType: STREAM_TYPE, notShipped: NOT_SHIPPED, sinkComputed: SINK_COMPUTED, nullable }) {
+  const columns = await columnsOf(TABLE);
   const problems = [];
   const fields = [];
   for (const col of columns) {
@@ -195,7 +277,7 @@ function emit({ table: TABLE, columns: columnsOf, streamType: STREAM_TYPE, notSh
 let drift = false;
 for (const stream of STREAMS) {
   const { out: OUT, table: TABLE } = stream;
-  const next = emit(stream);
+  const next = await emit(stream);
   const file = path.join(ROOT, OUT);
   const current = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null;
   if (CHECK) {

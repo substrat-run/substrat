@@ -1,0 +1,85 @@
+{
+  "fields": [
+    {
+      "name": "seq",
+      "type": "int64",
+      "required": true
+    },
+    {
+      "name": "at",
+      "type": "timestamp",
+      "required": true,
+      "unit": "millisecond"
+    },
+    {
+      "name": "tenant_id",
+      "type": "string",
+      "required": true
+    },
+    {
+      "name": "scope_id",
+      "type": "string",
+      "required": true
+    },
+    {
+      "name": "channel",
+      "type": "string",
+      "required": true
+    },
+    {
+      "name": "receiver",
+      "type": "string",
+      "required": true
+    },
+    {
+      "name": "message_id",
+      "type": "string",
+      "required": true
+    },
+    {
+      "name": "trace_id",
+      "type": "string",
+      "required": false
+    },
+    {
+      "name": "step",
+      "type": "string",
+      "required": true
+    },
+    {
+      "name": "outcome",
+      "type": "string",
+      "required": true
+    },
+    {
+      "name": "attempts",
+      "type": "int64",
+      "required": true
+    },
+    {
+      "name": "status",
+      "type": "int64",
+      "required": false
+    },
+    {
+      "name": "wait_ms",
+      "type": "int64",
+      "required": false
+    },
+    {
+      "name": "app",
+      "type": "string",
+      "required": true
+    },
+    {
+      "name": "environment",
+      "type": "string",
+      "required": false
+    },
+    {
+      "name": "bytes",
+      "type": "int64",
+      "required": true
+    }
+  ]
+}
