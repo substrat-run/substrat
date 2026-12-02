@@ -1313,6 +1313,43 @@ function withholdIfPredatesRule(input: EventFacetInput, answer: EventFacetResult
   };
 }
 
+/**
+ * #3721: the promote's refusal for a release that renames the key its installs grant, or null when
+ * no tenant it moves is stranded. A confined caller is shown its own tenant's grant by id and every
+ * other tenant as a count; staff are shown each tenant's.
+ */
+export function entitlementRenameAnswer(
+  rename: { dropped: string[]; added: string[]; stranded: { tenantId: string; missing: string[] }[] },
+  pin: string | null,
+): { message: string; extra: Record<string, unknown> } | null {
+  if (rename.stranded.length === 0) return null;
+  const { visible, otherTenants } = narrowToCaller(rename.stranded, pin);
+  const grants = visible.flatMap(({ tenantId, missing }) =>
+    missing.map((key) => `substrat entitlements grant ${key} --tenant ${tenantId}`),
+  );
+  const others = otherTenants
+    ? ` ${otherTenants} other workspace(s) are stranded too; their own operators, or staff, grant the key there.`
+    : '';
+  return {
+    message:
+      `promotion refused: this version renames the entitlement its installs grant (${rename.dropped.join(', ')} → ` +
+      `${rename.added.join(', ')}), and ${rename.stranded.length} workspace(s) it would move hold only the old key, so ` +
+      'every operation of their installs would answer not_found after the promote. Nothing was promoted. ' +
+      (grants.length ? `Grant the new key first: ${grants.join('; ')}.` : '') +
+      others +
+      ' Then run `substrat scope provision <scopeId>` for each install, or promote with --ack-entitlement-change ' +
+      '(`acknowledge.entitlementChange`) to move them anyway.',
+    extra: {
+      entitlementRename: {
+        dropped: rename.dropped,
+        added: rename.added,
+        affected: visible,
+        ...(otherTenants ? { otherTenants } : {}),
+      },
+    },
+  };
+}
+
 /** #2446: the most scopes one promote reads the role state of (`roleStateScopeCap`). */
 export const ROLE_STATE_SCOPE_CAP = 500;
 /** #2446: how many of those reads are in flight at once. */
@@ -12332,6 +12369,83 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
    * promote with nothing moved. Nothing here is phrased for a caller: the route narrows every answer
    * to the scopes the caller may see, and what a deployment said reaches only the log and staff.
    */
+  /**
+   * The live primary scopes a prod promote of `versionId` moves onto it (#2446): every one of the
+   * vertical already on its serving script, and, for a private vertical, every one the owning tenant
+   * runs. None for a new major's first serve, which moves no install (K-65, #3539 part 2), and none
+   * on an earlier major's script. Sorted by (tenant, scope). The caller decides whether a promote
+   * moves anything here at all (an in-place serve).
+   */
+  const scopesPromoteMoves = async (c: ReqCtx, slug: string, versionId: string) => {
+    const actor = c.get('actor');
+    const v = await verticalOf(c.var.admin, actor, slug);
+    const owner = v && v.ownerTenant !== null && !v.listed ? v.ownerTenant : null;
+    if (await newMajorOf(c.var.admin, actor, slug, versionId)) return [];
+    const earlier = new Set((v?.earlierMajors ?? []).map((m) => m.ref));
+    return (await c.var.admin.listScopes(actor, { vertical: slug, status: ['active', 'suspended'] }))
+      .filter((s) => !s.forkedFrom && s.kind !== 'preview' &&
+        ((!!s.servingRef && !earlier.has(s.servingRef)) || (s.tenantId === owner && s.status === 'active')))
+      .sort((a, b) => (a.tenantId === b.tenantId ? a.id.localeCompare(b.id) : a.tenantId.localeCompare(b.tenantId)));
+  };
+
+  /**
+   * #3721: the tenants a prod promote of `versionId` would strand because the release RENAMES the
+   * key an install grants. An install grants the version's declared `entitlements`, or its slug when
+   * it declares none, and its operations gate on those keys. A release that drops a key and adds
+   * another leaves every tenant provisioned under the old one answering `not_found` for every
+   * operation, the public ones included, until someone grants the new key: nothing migrates it.
+   *
+   * Judged only on a rename (a key dropped AND one added), since an added key alone may gate a new
+   * module a tenant was never meant to hold. Then each tenant with an install this promote moves is
+   * read, and is stranded when it holds a dropped key and lacks an added one. Paid only by a release
+   * whose keys differ from the running version's, and at most `roleStateScopeCap` tenants.
+   */
+  const entitlementRenameStrandsOf = async (
+    c: ReqCtx,
+    slug: string,
+    versionId: string,
+  ): Promise<{ dropped: string[]; added: string[]; stranded: { tenantId: TenantId; missing: string[] }[] }> => {
+    const none = { dropped: [], added: [], stranded: [] };
+    if (!options.deployVertical || !options.fetchVerticalModules) return none; // no in-place serve moves anything
+    const actor = c.get('actor');
+    const prod = (await c.var.admin.listChannels(actor, slug)).find((ch) => ch.channel === 'prod');
+    if (!prod?.versionId || prod.versionId === versionId) return none; // a first promote moves no install
+    const keysOf = async (id: string) => {
+      const json = await c.var.admin.versionManifest(actor, slug, id);
+      const declared = json ? storedDeployManifest.parse(JSON.parse(json)).entitlements : undefined;
+      return declared?.length ? declared : [bareSlug(slug)]; // a vertical declaring none gates on its bare slug
+    };
+    const [before, after] = await Promise.all([keysOf(prod.versionId), keysOf(versionId)]);
+    const dropped = before.filter((k) => !after.includes(k));
+    const added = after.filter((k) => !before.includes(k));
+    if (dropped.length === 0 || added.length === 0) return none;
+    const tenants = [...new Set((await scopesPromoteMoves(c, slug, versionId)).map((s) => s.tenantId))];
+    const cap = options.roleStateScopeCap ?? ROLE_STATE_SCOPE_CAP;
+    if (tenants.length > cap) {
+      throw new ControlPlaneError(
+        503,
+        `this version renames the entitlement its installs grant (${dropped.join(', ')} → ${added.join(', ')}), so a ` +
+          `promote reads the entitlements of every tenant it moves, and it would move ${tenants.length}, more than the ` +
+          `${cap} one promote reads. Nothing was promoted. Raise the control plane's \`roleStateScopeCap\`, or promote ` +
+          'with `acknowledge.entitlementChange`, which skips the read and is recorded in the promote\'s audit row',
+      );
+    }
+    const stranded: { tenantId: TenantId; missing: string[] }[] = [];
+    for (let i = 0; i < tenants.length; i += ROLE_STATE_CONCURRENCY) {
+      const batch = tenants.slice(i, i + ROLE_STATE_CONCURRENCY);
+      const held = await Promise.all(
+        batch.map(async (t) => new Set((await c.var.admin.listEntitlements(actor, t)).map((g) => g.entitlementKey))),
+      );
+      batch.forEach((tenantId, j) => {
+        const keys = held[j]!;
+        if (!dropped.some((k) => keys.has(k))) return; // never provisioned under the old key
+        const missing = added.filter((k) => !keys.has(k));
+        if (missing.length) stranded.push({ tenantId, missing });
+      });
+    }
+    return { dropped, added, stranded };
+  };
+
   const releaseRoleRefusalsOf = async (
     c: ReqCtx,
     slug: string,
@@ -12345,16 +12459,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const manifestJson = await c.var.admin.versionManifest(actor, slug, versionId);
     const registry = manifestJson ? storedDeployManifest.parse(JSON.parse(manifestJson)).registry : undefined;
     if (!registry || !releaseRolesAskScopes(registry)) return none;
-    const v = await verticalOf(c.var.admin, actor, slug);
-    const owner = v && v.ownerTenant !== null && !v.listed ? v.ownerTenant : null;
-    // K-65 (#3539 part 2): a new major's first serve moves no install (they stay on the earlier
-    // major's script), and no promote moves an install on an earlier major's script.
-    if (await newMajorOf(c.var.admin, actor, slug, versionId)) return none;
-    const earlier = new Set((v?.earlierMajors ?? []).map((m) => m.ref));
-    const moved = (await c.var.admin.listScopes(actor, { vertical: slug, status: ['active', 'suspended'] }))
-      .filter((s) => !s.forkedFrom && s.kind !== 'preview' &&
-        ((!!s.servingRef && !earlier.has(s.servingRef)) || (s.tenantId === owner && s.status === 'active')))
-      .sort((a, b) => (a.tenantId === b.tenantId ? a.id.localeCompare(b.id) : a.tenantId.localeCompare(b.tenantId)));
+    const moved = await scopesPromoteMoves(c, slug, versionId);
     const cap = options.roleStateScopeCap ?? ROLE_STATE_SCOPE_CAP;
     if (moved.length > cap) {
       throw new ControlPlaneError(
@@ -12546,6 +12651,15 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       : await releaseRoleRefusalsOf(c, slug, versionId);
     const answer = roleStateAnswer(roles, confinedTenant(p));
     if (answer) return refuseStatus(c, answer.status, answer.message, answer.extra);
+    // #3721: a release that renames the key its installs grant strands every tenant provisioned under
+    // the old one: each operation answers not_found until the new key is granted. Refused before
+    // anything moves, naming the grants that clear it; `entitlementChange` promotes anyway (a builder
+    // cannot grant another tenant's key), and is recorded with the promote's acknowledgements.
+    if (earlierMajor === undefined && !acknowledge?.entitlementChange) {
+      const rename = await entitlementRenameStrandsOf(c, slug, versionId);
+      const refusal = entitlementRenameAnswer(rename, confinedTenant(p));
+      if (refusal) return refuseStatus(c, 409, refusal.message, refusal.extra);
+    }
     // #2351: a version whose bundle was never read is read now, before anything moves.
     const bundleRefusal = await bundleMigrationsRefusal(c.var.admin, c.get('actor'), slug, versionId);
     if (bundleRefusal) return refuseStatus(c, 422, bundleRefusal);

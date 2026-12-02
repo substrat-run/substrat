@@ -106,6 +106,8 @@ export interface PromoteAcknowledge {
   permissionChange?: boolean;
   migrationChange?: boolean;
   exportBreak?: boolean;
+  /** #3721: move installs whose tenant holds only an entitlement key this release renames. */
+  entitlementChange?: boolean;
   /**
    * #2333: the review these acknowledgements answer, as the migrations read returned it beside the
    * diff that was shown (`getVersionMigrations` → `review`). The control plane refuses one that no

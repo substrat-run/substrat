@@ -514,6 +514,13 @@ export const promotionAcknowledgement = z.object({
    */
   roleStateUnjudged: z.boolean().optional(),
   /**
+   * #3721: the release renames the entitlement key its installs grant, and some tenant it moves holds
+   * only the old one, so their operations answer `not_found` until the new key is granted. The
+   * promote's refusal names the grants that clear it; this moves the installs anyway, for a builder
+   * who cannot grant another tenant's key. Recorded with the promote's other acknowledgements.
+   */
+  entitlementChange: z.boolean().optional(),
+  /**
    * #2333: the review these acknowledgements were given against. A promote review is computed
    * from the version being promoted over the channel's CURRENT version, and a concurrent promote
    * between showing it and acknowledging it changes that base — so a bare flag would acknowledge

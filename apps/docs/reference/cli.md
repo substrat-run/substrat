@@ -725,6 +725,14 @@ stale and the current diffs are printed with a new token. An acknowledgement of 
 permission or migration digest without a token is refused; CLI 0.45.0 or later supplies the token. See
 [An acknowledgement answers one review](/guide/deploying#acknowledgement-answers-one-review).
 
+A release that changes which entitlement key its installs grant (a key dropped and another added,
+as when a declaration moves to the vertical's own slug) is refused while a workspace it would move
+holds only the old key. After such a promote every operation of that workspace's installs would
+answer `not_found`. The refusal prints the `substrat entitlements grant <key> --tenant <id>` that
+clears each of your workspaces, and counts the others. Grant the key, promote again, then run
+`substrat scope provision <scopeId>` for each install. `--ack-entitlement-change` promotes anyway,
+for a workspace whose key you cannot grant yourself.
+
 For a non-production environment — test, canary, a PR preview — you do **not** promote a second
 channel; you run the version against a scope with data. See [`preview`](#preview),
 [`scope bind`](#scope-bind), and the [Environments & previews](/guide/environments-and-previews)

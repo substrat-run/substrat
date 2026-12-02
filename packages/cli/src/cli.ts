@@ -248,6 +248,7 @@ Usage:
                                                control plane's
   substrat promote  <slug> --version <versionId>
                     [--ack-permissions] [--ack-migrations] [--ack-export-break]  (prod is the only channel)
+                    [--ack-entitlement-change]
                     [--review <token>]           the review the acks answer, as the refusal printed it
                     [--earlier-major-ends <date>] releasing a listed app's new major: when the
                                                  major it supersedes stops being served (at
@@ -868,7 +869,7 @@ async function cmdPromote(): Promise<void> {
   const version = flag('version');
   if (!slug || slug.startsWith('--') || !version) {
     console.error(
-      'usage: substrat promote <slug> --version <versionId> [--ack-permissions] [--ack-migrations] [--ack-export-break] [--review <token>] [--earlier-major-ends <date>] [--earlier-major <N>]',
+      'usage: substrat promote <slug> --version <versionId> [--ack-permissions] [--ack-migrations] [--ack-export-break] [--ack-entitlement-change] [--review <token>] [--earlier-major-ends <date>] [--earlier-major <N>]',
     );
     process.exit(1);
   }
@@ -882,11 +883,14 @@ async function cmdPromote(): Promise<void> {
   const { controlPlaneUrl, header, as } = resolveAuth({ cp: flag('cp'), token: flag('token'), tenant: flag('tenant') });
   console.log(`authenticating with ${as}`);
   const acknowledge =
-    argv.includes('--ack-permissions') || argv.includes('--ack-migrations') || argv.includes('--ack-export-break')
+    argv.includes('--ack-permissions') || argv.includes('--ack-migrations') || argv.includes('--ack-export-break') ||
+    argv.includes('--ack-entitlement-change')
       ? {
           ...(argv.includes('--ack-permissions') ? { permissionChange: true } : {}),
           ...(argv.includes('--ack-migrations') ? { migrationChange: true } : {}),
           ...(argv.includes('--ack-export-break') ? { exportBreak: true } : {}),
+          // #3721: move installs whose tenant holds only a renamed entitlement key anyway.
+          ...(argv.includes('--ack-entitlement-change') ? { entitlementChange: true } : {}),
           ...(review ? { review } : {}),
         }
       : review
