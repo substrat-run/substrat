@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { scopeStoreObjectName, type ScopeDumpTable } from '@substrat-run/contracts';
+import { storeDumpPages } from '@substrat-run/kernel';
 import { platformScopeStoresFor, type PlatformScopeStores } from '../../src/platform-scope-stores.js';
 
 const vector = JSON.parse(
@@ -39,9 +40,10 @@ export interface StoreCallSeen {
 /**
  * A store driver behind the real dispatch, keeping the D-69 contract: chains of pages under one
  * revision, stages held aside, a commit that replaces, a commit asked again answering the same count.
- * `pageRows` is how many rows it cuts a page at, as a driver may cut smaller than it is asked.
+ * `pageRows` is how many rows it cuts a page at, as a driver may cut smaller than it is asked;
+ * `pageRows: 'asked'` cuts at the `maxBytes` each read asks for, with the kernel's own cutter.
  */
-export function fakeStoreDriver(opts: { pageRows?: number } = {}) {
+export function fakeStoreDriver(opts: { pageRows?: number | 'asked' } = {}) {
   const pageRows = opts.pageRows ?? 10;
   const objects = new Map<string, StoreObject>();
   const calls: StoreCallSeen[] = [];
@@ -60,8 +62,12 @@ export function fakeStoreDriver(opts: { pageRows?: number } = {}) {
     return object;
   };
 
-  const exportPage = (object: StoreObject, cursor: string | null): Response => {
+  const exportPage = (object: StoreObject, cursor: string | null, maxBytes: number): Response => {
     const start = cursor === null ? 0 : Number(cursor);
+    if (pageRows === 'asked') {
+      const pages = storeDumpPages(object.tables, maxBytes);
+      return Response.json({ result: { tables: pages[start], next: start + 1 < pages.length ? String(start + 1) : null, revision: `r${object.revision}` } });
+    }
     const page: ScopeDumpTable[] = [];
     let at = 0;
     let taken = 0;
@@ -84,7 +90,7 @@ export function fakeStoreDriver(opts: { pageRows?: number } = {}) {
       case 'substrat.size':
         return Response.json({ result: { bytes: JSON.stringify(object.tables).length } });
       case 'substrat.export-page':
-        return exportPage(object, input.cursor as string | null);
+        return exportPage(object, input.cursor as string | null, input.maxBytes as number);
       case 'substrat.stage-page': {
         const { stageId, seq, tables } = input as { stageId: string; seq: number; tables: ScopeDumpTable[] };
         if (object.committed?.id === stageId) return storeError(409, 'stage_refused');
@@ -169,6 +175,15 @@ export function fakeStoreDriver(opts: { pageRows?: number } = {}) {
       const filled = Array.from({ length: rows }, (_, i) => [`n${i}`, 'x']);
       object.tables = [...object.tables.filter((t) => t.name !== table), { name: table, ddl: `graph ${table}`, columns: ['id', 'pad'], rows: filled }];
       object.revision += 1;
+    },
+    /** Replace the named object's tables with `tables`, moving its revision. */
+    load(name: string, tables: readonly ScopeDumpTable[]): void {
+      const object = objectOf(name);
+      object.tables = tables.map((t) => ({ ...t, rows: t.rows.map((row) => [...row]) }));
+      object.revision += 1;
+    },
+    tablesOf(name: string): ScopeDumpTable[] {
+      return objectOf(name).tables;
     },
     /** A write nothing else notices: the revision moves. */
     write(name: string): void {
