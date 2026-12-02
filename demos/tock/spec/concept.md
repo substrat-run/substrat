@@ -628,6 +628,44 @@ composes, the second store the records arrive through, runs that start themselve
 (provisional intraday runs included), the producer-held salt's lifecycle, reading the counts
 back, and erasure by subscriber.
 
+## 12. Reading a day of those records from object storage — the second slice (#3712)
+
+The producer's edge writes its DECISION and DELIVERY records as hourly NDJSON batches to its
+own bucket, under `<tenantId>/logs/<yyyy>/<mm>/<dd>/<hh>/<batch>.ndjson`. `src/measurement-source.ts`
+reads **one closed UTC day** of them and hands the records to section 11's rule unchanged. It
+is host code, beside `src/ingest.ts`, because module code has no bucket. It takes the bucket
+as an argument (a Workers `R2Bucket` fits the interface as it is), and nothing calls it yet:
+no route, no binding, no schedule. Section 10's "files arriving on their own" still holds.
+
+What it decides:
+
+- **Authorized means the tenant's own day.** A key is read only if it is a batch in the
+  named tenant's log layout for the named day. Every key is checked where it is used, listed
+  or replayed, so another tenant's object, a `..` segment or an hour that is not one is
+  refused before anything is fetched. The tenant must be the one the router asserts, never
+  one from a request body. An object under the day's prefix that does not have the layout's
+  shape stops the day too, rather than being skipped: a day is counted for an invoice, and
+  skipping an object the reader does not understand would under-count without a word.
+- **Bounded means the whole day or a refusal.** Objects, bytes per object, bytes in total
+  and records each have a limit. The defaults fit one Worker's memory. A day over any limit is
+  refused, never counted in part. Sizes are judged from the listing before a byte is
+  fetched, and again on what arrived. A day larger than the limits is where the row store
+  outside the workspace database begins, and that store is still open.
+- **Provenance is key and content hash.** Each object read is named by its key and the
+  `sha256:` of its bytes, the same form an uploaded file's `content_hash` takes. The day's
+  whole input gets one `inputHash` over those pairs. Re-reading a recorded set reads exactly
+  those keys, so a batch that arrived later does not change a recorded count. It refuses
+  a missing object or a changed hash, and echoes neither digest. The rule's own provenance
+  is section 11's `ruleStatesOf`, returned beside it.
+- **Records keep their day.** A record whose UTC day is not the day being read is reported
+  (`outsideDay`) and left out, as are lines that are not a record by the published schemas
+  (`malformed`, with the first line numbers). A batch written twice adds nothing, because
+  the rule unions byte ranges and keeps one decision per join key.
+
+Still open: everything section 11 lists except where the records come from. That includes
+storing the provenance on a run (which needs a run kind that is not a delivered file), runs
+that start themselves, and rows outside the workspace database.
+
 ## Review questions
 
 1. **Section 4's raw-row line.** A viewer sees the counts and never the rows, because the
@@ -836,3 +874,6 @@ _No lifecycle is declared: nothing here moves through stages._
   operation declares it checks and what that check narrows to. No operation, key or role changed.
 - 2026-12-02: Section 11 added: the ad-insertion counting rule as a pure function over
   DECISION and DELIVERY records (#3712). No model, operation, permission or migration changed.
+- 2026-12-02: Section 12 added: one UTC day of those records read from a tenant's bucket,
+  bounded, by key and content hash, as host code nothing calls yet (#3712). No model,
+  operation, permission, migration or binding changed.
