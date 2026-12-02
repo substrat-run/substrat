@@ -27,8 +27,9 @@ function setup(over: Partial<Env> = {}, answer: () => unknown = () => granted())
   const asked: unknown[][] = [];
   const points: unknown[] = [];
   const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const routed = vi.fn(async () => new Response('routed'));
   const env: Env = {
-    ROUTER: { fetch: vi.fn(async () => new Response('routed')) } as unknown as Fetcher,
+    ROUTER: { fetch: routed } as unknown as Fetcher,
     PLATFORM_BASE_DOMAINS: 'substrat.run',
     PLATFORM_CP_URL: 'https://console.substrat.net',
     OUTBOUND_POLICY: policy,
@@ -38,7 +39,7 @@ function setup(over: Partial<Env> = {}, answer: () => unknown = () => granted())
     ...over,
   };
   const verdicts = () => points.map((p) => (p as { blobs: string[] }).blobs[1]);
-  return { env, sent, internet, asked, verdicts, warn };
+  return { env, sent, internet, routed, asked, verdicts, warn };
 }
 
 const call = (url: string, env: Env, init: RequestInit = {}) =>
@@ -109,7 +110,7 @@ describe('credential injection in the fence', () => {
     expect(res.status).toBe(status);
     expect(res.headers.get('x-substrat-egress')).toBe('refused');
     expect(s.internet).not.toHaveBeenCalled();
-    expect((s.env.ROUTER.fetch as ReturnType<typeof vi.fn>).mock.calls).toEqual([]);
+    expect(s.routed).not.toHaveBeenCalled();
     expect(s.asked.length > 0).toBe(resolved);
     expect(await res.text()).not.toContain(SECRET);
     expect(JSON.stringify(s.warn.mock.calls)).not.toContain(SECRET);
