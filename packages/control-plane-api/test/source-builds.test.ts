@@ -172,6 +172,49 @@ describe('platform source releases', () => {
     expect((await read('b1', builderHeaders)).status).toBe(403);
   });
 
+  it('accepts a pinned revision for staff alone, answers its id at once, and builds nothing while it waits (#2951)', async () => {
+    const accept = vi.fn<NonNullable<SourceBuildService['accept']>>(async () => ({ buildId: 'b1' }));
+    app = createControlPlaneApi({
+      host, authenticate: UNSAFE_devPlatformActorAuth(), authenticateBuilder: pushTokenBuilderAuth(secret),
+      sourceBuilds: { build, projects, record, changes, accept }, deployVertical: deploy,
+    });
+    const asStaff = { [DEV_ACTOR_HEADER]: staff, 'content-type': 'application/json' };
+    const submit = (body: unknown, headers: Record<string, string> = asStaff) =>
+      app.request('/verticals/demo/builds', { method: 'POST', headers, body: JSON.stringify(body) });
+
+    const accepted = await submit({ version: '1.0.0', revision, tenant: 'acme' });
+    expect(accepted.status, await accepted.clone().text()).toBe(202);
+    expect(await accepted.json()).toEqual({ buildId: 'b1', tenantId: tenant, slug: 'acme/demo', record: `/builder-builds/${tenant}/b1` });
+    expect(accept).toHaveBeenCalledWith(tenant, 'acme/demo', expect.objectContaining({ revision, version: '1.0.0' }));
+
+    const snapshot = { files: [{ path: 'package.json', base64: 'e30=' }] };
+    expect((await submit({ version: '1.0.0', snapshot, tenant: 'acme' })).status).toBe(400);
+    expect((await submit({ version: '1.0.0', revision })).status).toBe(400);
+    expect((await submit({ version: '1.0.0', revision, tenant: 'nobody' })).status).toBe(404);
+    expect((await submit({ version: '1.0.0', revision, tenant: 'acme' }, builderHeaders)).status).toBe(403);
+    expect(accept).toHaveBeenCalledOnce();
+    expect(build).not.toHaveBeenCalled();
+    expect(deploy).not.toHaveBeenCalled();
+  });
+
+  it('sends an accepted build to the builder once, and holds its answer to the contract (#2951)', async () => {
+    const sent: Array<{ url: string; tenant: string | null; body: unknown }> = [];
+    const answering = (response: () => Response) => sourceBuildService({
+      async fetch(request) {
+        sent.push({ url: request.url, tenant: request.headers.get('x-substrat-tenant'), body: await request.json() });
+        return response();
+      },
+    }, 'token');
+    const input = { version: '1.0.0', revision, allowFork: false, allowUnservedUi: false, allowUnsweptSchedules: false, requireDataLossCheck: false };
+    await expect(answering(() => Response.json({ buildId: 'b1' }, { status: 202 })).accept!(tenant, 'acme/demo', input)).resolves.toEqual({ buildId: 'b1' });
+    expect(sent).toEqual([{ url: 'https://builder/internal/builds', tenant, body: { slug: 'acme/demo', request: input } }]);
+    await expect(answering(() => Response.json({ detail: 'an accepted build pins a revision' }, { status: 400 })).accept!(tenant, 'acme/demo', input)).rejects.toThrow(/pins a revision/);
+    // A builder from before #2951 has no such route; one that answers 200 did not accept anything.
+    await expect(answering(() => new Response(null, { status: 404 })).accept!(tenant, 'acme/demo', input)).rejects.toMatchObject({ status: 404 });
+    await expect(answering(() => Response.json({ buildId: 'b1' })).accept!(tenant, 'acme/demo', input)).rejects.toMatchObject({ status: 502 });
+    await expect(answering(() => Response.json({}, { status: 202 })).accept!(tenant, 'acme/demo', input)).rejects.toThrow(/shape this control plane does not know/);
+  });
+
   it('holds what the builder answers for a record to the contract (#2931)', async () => {
     const answer = (response: Response) => sourceBuildService({ fetch: async () => response }, 'token').record(tenant, 'a/b');
     await expect(answer(Response.json({ outcome: 'lost' }))).rejects.toThrow(/shape this control plane does not know/);

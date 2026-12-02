@@ -89,6 +89,13 @@ export const sourceBuildResult = z.object({
   usage: z.object({ buildId: z.string().min(1), ms: z.number().int().nonnegative() }).optional(),
 });
 
+/**
+ * The builder's answer to a build it accepted without a waiting client (#2951): the id its record
+ * is read by. The build then runs by itself to an outcome on that record.
+ */
+export const sourceBuildAccepted = z.object({ buildId: z.string().min(1) });
+export type SourceBuildAccepted = z.infer<typeof sourceBuildAccepted>;
+
 export interface ProjectRecord {
   id: string;
   slug: string;
@@ -146,6 +153,12 @@ export interface SourceBuildService {
    */
   toolchain?(): Promise<SourceBuilderToolchain | null>;
   build(tenantId: string, slug: string, request: SourceBuildRequest): Promise<BuiltSource>;
+  /**
+   * Accepts a build of a pinned revision and answers at once; the build runs to an outcome on its
+   * record (`record`) with nobody waiting (#2951). Its release is not yet kept or published.
+   * Optional: a service from before it has none.
+   */
+  accept?(tenantId: string, slug: string, request: SourceBuildRequest): Promise<SourceBuildAccepted>;
   projects(tenantId: string, request: Request): Promise<Response>;
   /** Null when the tenant's builder holds no record of that build. */
   record(tenantId: string, buildId: string): Promise<SourceBuildRecord | null>;

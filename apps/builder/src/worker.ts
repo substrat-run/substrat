@@ -208,11 +208,17 @@ app.all('/internal/*', async (c) => {
 	const changesRead = c.req.method === 'GET' && path === '/internal/changes';
 	// The team's Sandbox objects, for the cost rollup's container backfill (#3316).
 	const sandboxObjectsRead = c.req.method === 'GET' && path === '/internal/sandbox-objects';
-	if (path !== '/internal/build' && path !== '/internal/projects' && !changesRead && !buildRead && !sandboxObjectsRead) return refuse(404, 'not found');
+	// A build accepted without a waiting client (#2951): the agent answers once it is stored.
+	const acceptBuild = c.req.method === 'POST' && path === '/internal/builds';
+	if (path !== '/internal/build' && path !== '/internal/projects' && !changesRead && !buildRead && !sandboxObjectsRead && !acceptBuild) return refuse(404, 'not found');
 	const url = new URL(c.req.url);
 	if (path === '/internal/projects') url.pathname = '/api/projects';
 	const request = new Request(url, c.req.raw);
 	const agent = c.env.BUILDER_AGENT.get(c.env.BUILDER_AGENT.idFromName(tenant));
+	if (acceptBuild) {
+		request.headers.set(BUILD_ID_HEADER, ulid());
+		return agent.fetch(request);
+	}
 	if (path !== '/internal/build') return agent.fetch(request);
 	// A build is named here, so a build the agent never answers for still has an id the
 	// caller can quote and the agent's stored record can be found by (build-log.ts).

@@ -1,4 +1,4 @@
-import { hostedChanges, sourceBuilderToolchain, sourceBuildRecord, sourceBuildResult, type BuiltSource, type SourceBuildService } from '@substrat-run/contracts';
+import { hostedChanges, sourceBuildAccepted, sourceBuilderToolchain, sourceBuildRecord, sourceBuildResult, type BuiltSource, type SourceBuildService } from '@substrat-run/contracts';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 
 /**
@@ -60,6 +60,18 @@ export function sourceBuildService(service: { fetch(request: Request): Promise<R
         method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ slug, request: input }),
       });
       return release(tenantId, sent, input.revision);
+    },
+    async accept(tenantId, slug, input) {
+      const response = await request(tenantId, 'builds', {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ slug, request: input }),
+      });
+      if (response.status !== 202) {
+        const problem = await response.json().catch(() => null) as { detail?: string } | null;
+        throw new ControlPlaneError(response.status >= 500 || response.ok ? 502 : response.status, problem?.detail ?? 'the build service did not accept the build');
+      }
+      const accepted = sourceBuildAccepted.safeParse(await response.json().catch(() => null));
+      if (!accepted.success) throw new ControlPlaneError(502, 'the build service answered an accepted build in a shape this control plane does not know');
+      return accepted.data;
     },
     async record(tenantId, buildId) {
       const response = await request(tenantId, `builds/${encodeURIComponent(buildId)}`);
