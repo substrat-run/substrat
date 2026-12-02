@@ -32,7 +32,7 @@ import { effectVerdict, registerDashboardMembership } from './membership.js';
 import { globalFetch, ulid, type ExecutorOutcome, type ScopeStub, webCryptoSecretBox, SecretBoxUnconfiguredError, type ScopeHost, type SecretBox } from '@substrat-run/kernel';
 import { CATALOG, ensureCatalog, availableCatalog, oidcIssuerProviderSlugs } from './catalog.js';
 import { issuerRefusal } from '@substrat-run/oidc-rp/discovery';
-import { emailRefusalMessage, identifyEmail, mountOidcRoutes, signVisitorIdentity, verifySession, SESSION_COOKIE, type EmailIdentityEnv, type OidcEnv, type SessionUser } from '@substrat-run/oidc-rp';
+import { emailRefusalMessage, emailRefusalOf, identifyEmail, mountOidcRoutes, signVisitorIdentity, verifySession, SESSION_COOKIE, type EmailIdentityEnv, type OidcEnv, type SessionUser } from '@substrat-run/oidc-rp';
 import { accountRoutes, appEnvironmentRow, dashboardRoutes, fieldReadsView, inviteRole, platformUsageOut, publicRoutes, type appEvent, type domainRow, type explanationView, type installAppInput, type memberRow } from './routes.js';
 import { answered, mountRoutes } from '@substrat-run/vertical-host';
 import { dashboardRequestId, withRequestIdOf } from './request-id.js';
@@ -4395,6 +4395,17 @@ async function setAppAuthIn({ c, host, node }: TeamContext, appScopeId: string, 
 // The app lifecycle writes — install, remove, retry, resume (#2170) — are declared routes
 // under `/api/teams/:teamId` (`routes.ts`); each is a function of the team the path names.
 
+/**
+ * The address an install reserves the new app's owner seat for (#3723): the caller's own, and only
+ * when their issuer verified it. Stricter than `identifyEmail` on purpose: the deployment-wide
+ * opt-out for unverified addresses does not reach this, because whoever later verifies the address
+ * at the app's issuer takes the seat. Undefined means the install opens today's first-sign-in window.
+ */
+async function installerAddress(c: Context<{ Bindings: Env }>): Promise<string | undefined> {
+  const user = await verifySession(c.env, getCookie(c, SESSION_COOKIE));
+  return user?.email && emailRefusalOf(user) === null ? user.email : undefined;
+}
+
 /** Create an app — provisioned into the team's tenant, authorized in-scope. */
 async function installAppIn({ c, host, node }: TeamContext, body: z.infer<typeof installAppInput>): Promise<DashboardAppRow> {
   // Provision on the shared control plane through the tenant-narrowed seam, so the app
@@ -4445,6 +4456,7 @@ async function installAppIn({ c, host, node }: TeamContext, body: z.infer<typeof
     ...(appAuth ? { appAuth, teamIssuers: installIssuers } : {}),
     ...(appConfig.length > 0 ? { appConfig } : {}),
     modelKeys: envSpec.filter((s) => s.kind === 'model').map((s) => s.key),
+    ownerEmail: await installerAddress(c),
   });
 }
 
@@ -4502,6 +4514,7 @@ async function retryAppIn({ c, host, node }: TeamContext, failedScopeId: string)
     tenantName: team?.name ?? 'Workspace',
     // The fresh scope remembers the vertical's model keys as an install's does (#1054).
     modelKeys: envSpec.filter((s) => s.kind === 'model').map((s) => s.key),
+    ownerEmail: await installerAddress(c),
   });
 }
 
@@ -4534,6 +4547,7 @@ async function resumeAppIn({ c, host, node }: TeamContext, appScopeId: string): 
     teamHandle: team?.name ? slugify(team.name) : undefined,
     controlPlane: cp,
     tenantName: team?.name ?? 'Workspace',
+    ownerEmail: await installerAddress(c),
   });
 }
 

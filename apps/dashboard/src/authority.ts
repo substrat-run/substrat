@@ -528,11 +528,14 @@ export class TenantNarrowedControlPlane {
    * body is RETURNED, not dropped (#426): `result` carries the vertical's non-secret
    * first-run facts (client id, migrations applied, …), which the install persists on
    * the app row — before this, the body's one chance to be seen ended right here.
+   *
+   * `ownerEmail` (#3723) asks the vertical to reserve the owner seat for that address. A vertical
+   * that did answers `ownerAddressReserved: true`; one that cannot refuses with 501.
    */
   provisionInstance(
     verticalSlug: string,
-    input: { scopeId: ScopeId; owner: PrincipalId; slug: string; name: string; config?: Record<string, string> },
-  ): Promise<{ result?: Record<string, string> } | undefined> {
+    input: { scopeId: ScopeId; owner: PrincipalId; slug: string; name: string; config?: Record<string, string>; ownerEmail?: string },
+  ): Promise<{ result?: Record<string, string>; ownerAddressReserved?: true } | undefined> {
     return this.post(`/verticals/${encodeURIComponent(verticalSlug)}/instances`, { tenantId: this.tenantId, ...input });
   }
 
