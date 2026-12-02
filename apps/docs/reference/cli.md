@@ -410,6 +410,8 @@ substrat serve                    # the declared entry on :8891, signing in at l
 substrat serve --port 8878        # or PORT=8878
 substrat serve --issuer http://localhost:9000   # or OIDC_ISSUER, or ISSUER_PORT
 substrat serve --peer ../crm=8892 # serve another app beside it, and carry peer calls between them
+substrat serve --tenant acme-co   # model calls for this workspace instead
+substrat serve --no-models        # leave model access out
 ```
 
 It runs the worker entry your project declares (`substrat.runtimeNeeds.entry`, the generated
@@ -448,6 +450,25 @@ to sign in whom the sample world did not seat takes it. Values the worker reads 
 (a provider credential) go in `.data/serve/.dev.vars`, which wrangler reads beside the config
 `serve` writes there.
 
+**Workers AI without a Cloudflare token.** Hosted, a version that declares `"usesModels": true`
+is bound the platform's Workers AI as `env.AI`. A served worker has no such binding, so `serve`
+gives it the relay [`dev`](#dev) runs: before the worker starts, the CLI asks the control plane for
+model access for the same workspace `dev` would pick (`--tenant`, else `SUBSTRAT_TENANT`, else the
+project's pinned `substrat.tenant`, else your login's default), and puts the relay's
+`CLOUDFLARE_AI_BASE_URL` and `CLOUDFLARE_AI_API_TOKEN` in the worker's vars. A model host that
+passes `aiBinding` only when `env.AI` is there then takes the `cloudflare` row over HTTP. The worker
+holds the loopback address and a key good at that relay for this run only, never a Cloudflare
+credential, your login session or the model token. Usage lands where `dev`'s does: that
+workspace's model usage ledger, version `substrat-dev`. Each app you serve with `--peer` that
+declares `usesModels` gets a relay of its own.
+
+Model access is skipped, with one line saying why, when the project does not declare
+`usesModels`, you passed `--no-models`, the deploy config's `vars` or `.data/serve/.dev.vars` already
+set `CLOUDFLARE_AI_BASE_URL` or `CLOUDFLARE_AI_API_TOKEN` (a key you brought keeps working), or for
+the reasons `dev` gives: not signed in, a service token, or a workspace you do not belong to. Your
+shell's environment and the project's `.env` never reach a served worker, so a key there neither
+reaches it nor stops the relay. In every case the worker still starts, without models if it has none.
+
 **Peer calls.** `--peer <dir>` serves another app's entry beside yours, on a scope of its own kept
 under your `.data/serve/peers/<slug>`, and `--peer <dir>=<port>` serves its screens on that port
 too. Repeat it for more apps. A call your app makes to another with `peerClient` then reaches it as
@@ -461,7 +482,7 @@ What it does not do: it runs one scope per app, with no router assertion (the en
 `ALLOW_DEV_NODE`) and without the platform entry a push puts in front of the bundle. It sends
 nothing but mail and peer calls, any other request your worker makes leaves as it is (your
 `substrat.outbound` is not enforced), and as a clean room the scope runs no connector deliveries. `substrat dev`'s
-request traces and model access reach a node process; the worker does not read them.
+request traces reach a node process; the worker does not read them.
 
 ### `recording scrub`
 
