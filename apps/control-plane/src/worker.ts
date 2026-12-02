@@ -3563,8 +3563,8 @@ export function drainContextOf(
  * #3530 step 6: the intent kinds a named environment given connections of its own may raise: a
  * vertical-defined connector's routed event, whose handler uses the scope's own connection and never
  * the tenant's, and whose `resolve` refuses any other; and a first-party connector's routed event when
- * its registration declares `ownDispatch` (WooCommerce, Scrive), the dispatch held to the scope's own
- * connection. Every other first-party dispatch takes the tenant's connection, so it stays inert in
+ * its registration declares `ownDispatch` (WooCommerce, Scrive, Microsoft 365, Bolagsverket), the
+ * dispatch held to the scope's own connection. Every other first-party dispatch takes the tenant's connection, so it stays inert in
  * every environment but production.
  */
 const OWN_DISPATCH_PROVIDERS: ReadonlySet<string> = new Set(CONNECTORS.filter((c) => c.ownDispatch).map((c) => c.provider));
