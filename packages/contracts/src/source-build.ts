@@ -164,10 +164,12 @@ export interface SourceBuildService {
   toolchain?(): Promise<SourceBuilderToolchain | null>;
   build(tenantId: string, slug: string, request: SourceBuildRequest): Promise<BuiltSource>;
   /**
-   * Accepts a build of a pinned revision and answers at once; the build runs to an outcome on its
-   * record (`record`) with nobody waiting (#2951). Once built, the builder keeps the release and
-   * hands it to the control plane, which publishes it as a deploy does and meters its minutes.
-   * Optional: a service from before it has none.
+   * Accepts a build of a pinned revision or a submitted snapshot and answers at once; the build runs
+   * to an outcome on its record (`record`) with nobody waiting (#2951). A snapshot is kept by the
+   * builder before it answers, so every start, a restart after a reset included, builds the same
+   * tree. Once built, the builder keeps the release and hands it to the control plane, which
+   * publishes it as a deploy does and meters its minutes. Optional: a service from before it has
+   * none, and one from before snapshots were accepted refuses a snapshot with a 400.
    */
   accept?(tenantId: string, slug: string, request: SourceBuildRequest): Promise<SourceBuildAccepted>;
   projects(tenantId: string, request: Request): Promise<Response>;

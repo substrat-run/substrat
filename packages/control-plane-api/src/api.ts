@@ -16119,24 +16119,29 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   });
 
   // -- accepted source builds (#2951): a build that runs with nobody waiting -----
-  // A pinned revision, accepted and answered with the id its record above is read by. Once built,
-  // the builder hands its release to the route below, which publishes and meters it as the deploy
-  // route does. Staff only until something a tenant drives starts one: the deploy route answering
-  // at once when its client asks, or an event (#2955).
+  // A pinned revision or a submitted snapshot, accepted and answered with the id its record above is
+  // read by. The builder keeps a snapshot before it answers, so the caller is not needed again, a
+  // restart after a reset included. Once built, the builder hands its release to the route below,
+  // which publishes and meters it as the deploy route does. This is the opt-in beside the deploy
+  // route, which still builds while its caller waits. Staff only until something a tenant drives
+  // starts one: the deploy route answering at once when its client asks, or an event (#2955).
   app.post('/verticals/:slug/builds', async (c) => {
     if (!staffCaller(c)) return refuse(c, 'forbidden', 'forbidden');
     if (!options.sourceBuilds?.accept) return refuseStatus(c, 501, 'accepted source builds are not configured');
-    const input = sourceBuildRequest.parse(await c.req.json());
-    if (!input.revision) return refuse(c, 'validation_failed', 'an accepted build pins a revision; submitted source is built through the deploy route');
-    if (!input.tenant) return refuse(c, 'validation_failed', 'tenant is required');
-    const tenant = (await c.var.admin.listTenants(c.get('actor'))).find((t) => t.id === input.tenant || t.slug === input.tenant);
+    // A snapshot can be tens of MB: read past Hono's body cache, as the deploy route does.
+    let input: SourceBuildRequest | undefined = sourceBuildRequest.parse(JSON.parse(await c.req.raw.text()));
+    const pin = input.tenant;
+    if (!pin) return refuse(c, 'validation_failed', 'tenant is required');
+    const tenant = (await c.var.admin.listTenants(c.get('actor'))).find((t) => t.id === pin || t.slug === pin);
     if (!tenant) return refuse(c, 'not_found', 'unknown workspace');
     const bare = c.req.param('slug');
     const slug = bare.startsWith(`${tenant.slug}/`) || await ownerOf(c.var.admin, c.get('actor'), bare) === tenant.id ? bare : `${tenant.slug}/${bare}`;
     verticalSlug.parse(slug);
     const owner = await ownerOf(c.var.admin, c.get('actor'), slug);
     if (owner !== undefined && owner !== tenant.id) return refuse(c, 'forbidden', 'forbidden');
-    const { buildId } = await options.sourceBuilds.accept(tenant.id, slug, input);
+    const accepting = options.sourceBuilds.accept(tenant.id, slug, input);
+    input = undefined;
+    const { buildId } = await accepting;
     return c.json({ buildId, tenantId: tenant.id, slug, record: `/builder-builds/${encodeURIComponent(tenant.id)}/${encodeURIComponent(buildId)}` }, 202);
   });
 
