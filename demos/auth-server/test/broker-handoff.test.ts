@@ -7,6 +7,7 @@ import type { SqlExec } from '../src/introspect.js';
 import { IntentEmailTransport } from '../src/email-intent.js';
 import { settlePlatformRequest } from '../src/platform-requests.js';
 import {
+  armedHandoff,
   deliveryModeAfter,
   handOffJournal,
   journalMarks,
@@ -131,6 +132,25 @@ describe('the issuer journal beside the broker, in shadow (#3695)', () => {
     expect(calls.filter((c) => c.messages.some((m) => m.id === id))).toHaveLength(2);
     expect([...held.keys()]).toEqual([id]);
     expect(box.state).toEqual({ marks: { intent: id } });
+  });
+
+  it("a request inside a failed handoff's back-off leaves it to the alarm, except the window's start, which keeps the deadline", async () => {
+    const step = HANDOFF_RETRY_MS[0]!;
+    const backOff = { marks: {}, retries: 2, due: clock + 60_000 };
+    expect(armedHandoff(backOff, { start: {} }, clock)).toEqual({ due: backOff.due, runNow: false });
+    expect(armedHandoff(backOff, { start: {}, startPending: true }, clock)).toEqual({ due: backOff.due, runNow: true });
+    // Its deadline passed, or no failure behind it: the first step, keeping an earlier retry.
+    expect(armedHandoff(backOff, { start: {} }, backOff.due)).toEqual({ due: backOff.due, runNow: true });
+    expect(armedHandoff(null, { start: {} }, clock)).toEqual({ due: clock + step, runNow: true });
+
+    // The window's start runs inside the back-off and fails again: the stored deadline is not pulled in.
+    const { storage, box } = memoryStorage({ start: {}, startPending: true });
+    box.state = backOff;
+    const { broker, failOnce } = fakeBroker();
+    failOnce();
+    expect(await handOffJournal(sql, IDS, broker, storage, () => clock)).toBe('failed');
+    expect(box.armed[0]).toBe(backOff.due);
+    expect(box.state).toEqual({ marks: {}, retries: 3, due: clock + retryAfter(HANDOFF_RETRY_MS, 3) });
   });
 
   it('a live tenant is handed off in shadow, and off hands off nothing and drops a waiting retry', async () => {

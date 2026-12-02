@@ -193,7 +193,10 @@ export async function handOffJournal(
     // Never below the window's start: what was written while the mode was off is not handed off.
     if ((mode.start.intent ?? '') > (marks.intent ?? '')) marks = { ...marks, intent: mode.start.intent! };
     // Durable before the first send: an object reset while the call is out leaves the alarm a retry.
-    const pending: IssuerHandoffState = { marks, ...(stored?.retries ? { retries: stored.retries } : {}), due: now() + HANDOFF_RETRY_MS[0]! };
+    // A later back-off deadline already stored stays: a run inside it (the window's start) does not
+    // shorten it.
+    const due = Math.max(stored?.due ?? 0, now() + HANDOFF_RETRY_MS[0]!);
+    const pending: IssuerHandoffState = { marks, ...(stored?.retries ? { retries: stored.retries } : {}), due };
     await storage.putState(pending);
     await storage.armBy(pending.due!);
     let startPending = mode.startPending === true;
@@ -242,6 +245,27 @@ async function startAcknowledged(storage: HandoffStorage, sent: IssuerDeliveryMo
   if (!fresh?.startPending || fresh.start.intent !== sent.start.intent) return;
   const { startPending: _done, ...rest } = fresh;
   await storage.putMode(rest);
+}
+
+/**
+ * What a request that may owe the broker a handoff (a mail written, the mode told) does: when the
+ * retry is armed for, and whether a handoff runs now. A failed handoff's back-off holds: until its
+ * `due`, only the alarm hands off, so neither drain reads nor written mail call a broker that just
+ * failed, and the deadline is never pulled in. The one exception is the window's start, which runs
+ * at once while `startPending` is set, so the comparison window opens when shadow goes on.
+ * Otherwise a retry is armed on the back-off's first step, keeping an earlier one, and the
+ * handoff runs now.
+ */
+export function armedHandoff(
+  state: IssuerHandoffState | null,
+  mode: IssuerDeliveryMode,
+  now: number,
+): { due: number; runNow: boolean } {
+  if ((state?.retries ?? 0) > 0 && state?.due !== undefined && state.due > now) {
+    return { due: state.due, runNow: mode.startPending === true };
+  }
+  const first = now + HANDOFF_RETRY_MS[0]!;
+  return { due: state?.due !== undefined && state.due < first ? state.due : first, runNow: true };
 }
 
 /** Is a retry due at `now`? */

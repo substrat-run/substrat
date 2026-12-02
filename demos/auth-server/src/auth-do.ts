@@ -46,6 +46,7 @@ import { pendingPlatformRequests, platformRequestHistory, settlePlatformRequest,
 import {
   DELIVERY_HANDOFF_KEY,
   DELIVERY_MODE_KEY,
+  armedHandoff,
   deliveryModeAfter,
   handOffJournal,
   handoffDue,
@@ -57,7 +58,7 @@ import {
   type IssuerHandoffState,
   type ToldDeliveryMode,
 } from './broker-handoff.js';
-import { HANDOFF_RETRY_MS, brokerName, type DeliveryWitness, type HandoffMarks } from '@substrat-run/kernel';
+import { brokerName, type DeliveryWitness, type HandoffMarks } from '@substrat-run/kernel';
 import { transportFor, senderFor, emailBrandOf } from './email.js';
 import { ISSUER_LOCALE, issuerLocale } from './locale-wire.js';
 import { AUTH_SERVER_ENV } from './manifest.js';
@@ -492,15 +493,18 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
 
   /**
    * #3695: while the mode is on, store a retry before anything else, so a handoff lost with the
-   * object still runs from the alarm, and start one now in the background. Never fails its caller.
+   * object still runs from the alarm, and start one now in the background, unless a failed one's
+   * back-off is still running (`armedHandoff`). Never fails its caller.
    */
   private async armHandoff(): Promise<void> {
     const storage = this.handoffStorage();
-    if (!(await storage.getMode())) return;
-    const state = (await storage.getState()) ?? {};
-    const due = Date.now() + HANDOFF_RETRY_MS[0]!;
-    if (state.due === undefined || state.due > due) await storage.putState({ ...state, due });
-    await this.armAlarmBy(state.due !== undefined && state.due < due ? state.due : due);
+    const mode = await storage.getMode();
+    if (!mode) return;
+    const state = await storage.getState();
+    const { due, runNow } = armedHandoff(state, mode, Date.now());
+    if (state?.due !== due) await storage.putState({ ...state, due });
+    await this.armAlarmBy(due);
+    if (!runNow) return;
     this.ctx.waitUntil(
       this.handOffNow()
         .then(() => this.rearmAlarm())
