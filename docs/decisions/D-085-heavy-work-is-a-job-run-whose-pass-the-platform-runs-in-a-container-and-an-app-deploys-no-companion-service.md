@@ -56,9 +56,11 @@ layer by the platform's build. The digest is recorded on the version and kept wh
 version names it. An image built by the tenant's own CI is not accepted. Building a Dockerfile the
 app supplies is a later step, also in the platform's build.
 
-**A pass is metered per tenant, and priced as the platform's cost with its markup.** The container
-object records each pass (instance type, start, end, exit, egress bytes per host) when it ends; that
-record drives what the tenant sees, quotas and limits. Each container is started with the labels the
+**A pass is metered per tenant, and priced as the platform's cost with its markup.** Each pass has a
+record in its scope (instance type, start, end, exit, egress bytes per host), opened under the lease
+before the container starts, stamped at each renewal and closed when the pass ends; a takeover closes
+a vanished pass's record at its last stamp before it opens its own. That record drives what the
+tenant sees, quotas and limits. Each container is started with the labels the
 cost rollup reads (`containerLabels`, #3316), so Cloudflare's own container usage is attributed to
 the scope's tenant, which for a listed app is the installing tenant. The invoice is that cost under
 the markup schedule the rollup is priced from.

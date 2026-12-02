@@ -22,10 +22,12 @@ read is one more declaration in the same place, for an app's worker and for a jo
 not name, and only this kind of request:
 
 - **`GET` or `HEAD`, with no body.**
-- **No credential, ever.** The exit drops `authorization`, `proxy-authorization` and `cookie` from
-  the request and `set-cookie` from the response. No credential binding (D-81) may name a public read,
-  and a request carrying a bound credential's value is refused, as D-81's tripwire refuses one sent to
-  the wrong host.
+- **No credential the platform holds or a header carries.** The exit drops `authorization`,
+  `proxy-authorization` and `cookie` from the request and `set-cookie` from the response. No credential
+  binding (D-81) may name a public read, and a request carrying a bound credential's value anywhere is
+  refused, as D-81's tripwire refuses one sent to the wrong host. A secret the app's own code writes
+  into a URL or another header is not something the exit can recognise, and it is not blocked; the
+  platform guarantees only that a public read never carries what the platform holds for the tenant.
 - **A public host, by name.** An IP literal, `localhost`, a single-label name and a host the platform
   itself serves are refused. A request to a platform host is refused rather than looped through the
   router as D-46 loops a declared one: a public read never reaches the platform with a tenant's
@@ -52,9 +54,11 @@ document. Naming that shape, instead of loosening the allowlist, keeps every oth
 put it.
 
 **The danger of open egress is in what a request carries and where it lands, so the rule bounds
-exactly those.** Without a body or a credential, a request cannot write to a remote API or act as the
-tenant anywhere. Without IP literals, internal names or platform hosts, it cannot reach the
-platform's own surface with a tenant's context. The caps and the budget bound cost and abuse. The
+exactly those.** Without a body, and without the credentials the platform holds, a request cannot
+act as the tenant anywhere. It can still cause an effect: a public endpoint may change state on an
+unauthenticated GET, and the exit cannot tell. That risk is the same one any browser fetching the
+address would carry, and the meter records each one by host. Without IP literals, internal names or
+platform hosts, it cannot reach the platform's own surface with a tenant's context. The caps and the budget bound cost and abuse. The
 meter makes the rest visible to the tenant who pays for it.
 
 **One rule for the worker and the container.** If containers had their own open egress, the platform

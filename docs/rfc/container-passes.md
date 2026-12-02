@@ -211,16 +211,22 @@ rollout cannot pair new code with an old image. One platform-wide container scri
 
 Two sources, each with its job:
 
-- **The pass record.** When a pass ends, the container object writes one usage row: tenant, app,
-  scope, run, job, instance type, start, end, exit, and the egress verdicts' bytes per host. It exists
-  at once, outlives Cloudflare's 31 days, and leaves the object for the usage ledger (K-70). It drives
+- **The pass record.** The row is opened in the scope, under the lease, before the container starts:
+  tenant, app, scope, run, job, lease owner, instance type and start. Each lease renewal stamps it,
+  egress verdicts add their bytes per host, and the pass's end closes it with the end and the exit.
+  A container object that vanishes leaves its row open. The drive that takes the run over closes it
+  first, in the same transaction as the takeover, at the last renewal stamp and with the exit
+  `lost`, so the vanished pass is counted up to the last moment it was known to run, and the new pass
+  opens a row of its own. A closed row leaves the scope for the usage ledger (K-70), and outlives
+  Cloudflare's 31 days. It drives
   what the tenant sees per job, the quotas and the limits. It knows memory and disk exactly (they are
   billed as provisioned for the time the container runs) and estimates CPU, which Cloudflare bills
   as active CPU only it can measure.
 - **Cloudflare's container usage.** Each container is started with `containerLabels(tenant, app)` plus
   the scope, so the existing #3316 rollup attributes it `container` to the scope's tenant, the
   installing tenant for a listed app. That is the cost the tenant is invoiced on, under the markup
-  schedule the rollup is priced from at read.
+  schedule the rollup is priced from at read. It also bounds the pass record: a vanished container
+  that ran past its last renewal stamp is billed by the rollup, whatever the record undercounts.
 
 The container object's own Durable Object cost is small and per object id; until the directory
 records pass object ids it stays `unmapped` like a sweeper's.
@@ -257,9 +263,11 @@ container runtime.
 ## 6. The public read (D-86)
 
 The import reads an address only the user knows, so it needs egress no allowlist can name. D-86 adds a
-**public read** to the version's egress declaration: `GET` or `HEAD` without a body, no credential ever
-(the exit drops `authorization`, `proxy-authorization`, `cookie` and `set-cookie`, and no credential
-binding may name it), a public host by name only (no IP literal, internal name or platform host,
+**public read** to the version's egress declaration: `GET` or `HEAD` without a body, no credential the
+platform holds or a header carries (the exit drops `authorization`, `proxy-authorization`, `cookie` and
+`set-cookie`, no credential binding may name it, and a bound credential's value anywhere is refused; a
+secret the app's own code puts in a URL is not recognised, and the record says so), a public host by
+name only (no IP literal, internal name or platform host,
 redirects judged hop by hop), a response cap the version declares under the platform's, a daily budget
 of requests and bytes per `(tenant, app)`, and every verdict metered as `public-read` with host and
 bytes, shown to the tenant.
