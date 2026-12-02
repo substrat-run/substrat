@@ -982,8 +982,9 @@ export class BrokerStore {
           `FROM broker_deliveries d JOIN broker_messages m ON m.id = d.message_id WHERE d.state = 'dead' AND d.dead_at <= ?`,
           now - this.timing.deadLetterRetentionMs,
         );
-        pruneBrokerDeliveryEvents(this.sql, now);
       }
+      // Bounded whether or not this broker records: one whose delivery lake was unbound keeps no rows forever.
+      pruneBrokerDeliveryEvents(this.sql, now);
       this.sql.run(
         "UPDATE broker_deliveries SET state = 'expired', settled_at = dead_at WHERE state = 'dead' AND dead_at <= ?",
         now - this.timing.deadLetterRetentionMs,

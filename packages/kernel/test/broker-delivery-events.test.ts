@@ -198,5 +198,8 @@ describe("the broker's delivery events for the lake (#3472)", () => {
     expect(sql.all('SELECT step, outcome, message_id FROM broker_delivery_events')).toEqual([
       { step: 'dead-letter', outcome: 'expired', message_id: b!.id },
     ]);
+    // The lake unbound: the broker records nothing more, and what it had left goes at the same bound.
+    store(sql, false).prune(NOW + 12 + 2 * BROKER_DELIVERY_EVENT_MAX_MS);
+    expect(sql.all('SELECT seq FROM broker_delivery_events')).toEqual([]);
   });
 });
