@@ -43,6 +43,21 @@ import type { EmailTransport } from '@substrat-run/adapter-email';
 import { IntentEmailTransport } from './email-intent.js';
 import { emailTransportFor } from './email-provider.js';
 import { pendingPlatformRequests, platformRequestHistory, settlePlatformRequest, type IssuerSettle } from './platform-requests.js';
+import {
+  DELIVERY_HANDOFF_KEY,
+  DELIVERY_MODE_KEY,
+  deliveryModeAfter,
+  handOffJournal,
+  handoffDue,
+  journalMarks,
+  journalWitness,
+  type HandoffStorage,
+  type IssuerBroker,
+  type IssuerDeliveryMode,
+  type IssuerHandoffState,
+  type ToldDeliveryMode,
+} from './broker-handoff.js';
+import { HANDOFF_RETRY_MS, brokerName, type DeliveryWitness, type HandoffMarks } from '@substrat-run/kernel';
 import { transportFor, senderFor, emailBrandOf } from './email.js';
 import { ISSUER_LOCALE, issuerLocale } from './locale-wire.js';
 import { AUTH_SERVER_ENV } from './manifest.js';
@@ -146,6 +161,11 @@ export interface AuthServerDoEnv {
    *  (`bankid-transport-hop.ts`), or stays configured-but-unoffered if this install has no
    *  relay client. */
   BANKID?: { fetch(input: string, init?: RequestInit): Promise<Response> };
+  /** K-74 (#3695): the app's delivery broker, which the uploader supplies to a hosted issuer whose
+   *  bundle registers one (`worker.ts`). Absent standalone, and the journal hands off nothing. */
+  SUBSTRAT_DELIVERY_BROKER?: { idFromName(name: string): unknown; get(id: unknown): unknown };
+  /** The app's name in its broker's (`brokerName`), as a kernel scope reads it. */
+  SUBSTRAT_VERTICAL?: string;
 }
 
 export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
@@ -392,10 +412,100 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
     return meta.tenantId === tenantId && meta.scopeId === scopeId;
   }
 
-  async listPlatformRequests(tenantId: string, scopeId: string): Promise<unknown[] | null> {
+  async listPlatformRequests(
+    tenantId: string,
+    scopeId: string,
+    /** #3695: the delivery mode the drain told on this read; absent from a control plane from before. */
+    broker?: { mode: ToldDeliveryMode; environment?: string },
+  ): Promise<unknown[] | null> {
     const owns = this.ownsScope(tenantId, scopeId);
     if (owns === false) return null;
-    return owns === null ? [] : pendingPlatformRequests(this.ctx.storage.sql);
+    if (owns === null) return [];
+    // Never in the way of the drain's read: a mode that cannot be stored is told again next pass.
+    if (broker) await this.learnDeliveryMode(broker.mode, broker.environment).catch((error: unknown) => log.error('delivery mode: not stored', { error }));
+    return pendingPlatformRequests(this.ctx.storage.sql);
+  }
+
+  /**
+   * #3695: the delivery mode the platform told this issuer, kept in storage KV. Going on starts the
+   * comparison window at the journal's newest row; while on, a handoff runs now, so the window's
+   * start and anything a lost handoff left reach the broker without waiting for the next mail.
+   */
+  private async learnDeliveryMode(told: ToldDeliveryMode, environment?: string): Promise<void> {
+    const storage = this.handoffStorage();
+    const prior = await storage.getMode();
+    const next = deliveryModeAfter(prior, told, environment, () => journalMarks(this.ctx.storage.sql));
+    if (next !== prior) await storage.putMode(next);
+    if (next) await this.armHandoff();
+  }
+
+  /**
+   * #3695: the drain's half of the shadow comparison, which the app's broker asks this issuer for
+   * (`worker.ts`): the journal's rows past `after`, and when the drain settled each. Ids and times.
+   */
+  async deliveryWitness(after: HandoffMarks, before: string, limit: number, since?: string): Promise<DeliveryWitness[]> {
+    if (!this.instanceMeta()) return [];
+    return journalWitness(this.ctx.storage.sql, after, before, limit, since);
+  }
+
+  /** #3695: the mode and the handoff's state, in this object's storage KV; the retry armed on its alarm. */
+  private handoffStorage(): HandoffStorage {
+    const kv = this.ctx.storage;
+    return {
+      getMode: async () => (await kv.get<IssuerDeliveryMode>(DELIVERY_MODE_KEY)) ?? null,
+      putMode: async (mode) => {
+        if (mode) await kv.put(DELIVERY_MODE_KEY, mode);
+        else await kv.delete(DELIVERY_MODE_KEY);
+      },
+      getState: async () => (await kv.get<IssuerHandoffState>(DELIVERY_HANDOFF_KEY)) ?? null,
+      putState: async (state) => kv.put(DELIVERY_HANDOFF_KEY, state),
+      armBy: (at) => this.armAlarmBy(at),
+    };
+  }
+
+  /** #3695: the app's broker for this issuer's tenant (and environment), or null when none is bound. */
+  private deliveryBroker(tenantId: string, environment?: string): IssuerBroker | null {
+    const ns = this.env.SUBSTRAT_DELIVERY_BROKER;
+    if (!ns) return null;
+    return ns.get(ns.idFromName(brokerName(tenantId, this.env.SUBSTRAT_VERTICAL ?? 'vertical', environment))) as IssuerBroker;
+  }
+
+  /** One handoff at a time on this object: a second ask waits for the first and runs after it. */
+  private handoffChain: Promise<unknown> = Promise.resolve();
+
+  private handOffNow(): Promise<unknown> {
+    const run = async () => {
+      const meta = this.instanceMeta();
+      if (!meta) return;
+      const mode = await this.handoffStorage().getMode();
+      await handOffJournal(
+        this.ctx.storage.sql,
+        { tenantId: meta.tenantId, scopeId: meta.scopeId },
+        this.deliveryBroker(meta.tenantId, mode?.environment),
+        this.handoffStorage(),
+        Date.now,
+      );
+    };
+    this.handoffChain = this.handoffChain.then(run, run);
+    return this.handoffChain;
+  }
+
+  /**
+   * #3695: while the mode is on, store a retry before anything else, so a handoff lost with the
+   * object still runs from the alarm, and start one now in the background. Never fails its caller.
+   */
+  private async armHandoff(): Promise<void> {
+    const storage = this.handoffStorage();
+    if (!(await storage.getMode())) return;
+    const state = (await storage.getState()) ?? {};
+    const due = Date.now() + HANDOFF_RETRY_MS[0]!;
+    if (state.due === undefined || state.due > due) await storage.putState({ ...state, due });
+    await this.armAlarmBy(state.due !== undefined && state.due < due ? state.due : due);
+    this.ctx.waitUntil(
+      this.handOffNow()
+        .then(() => this.rearmAlarm())
+        .catch((error: unknown) => log.error('delivery handoff failed', { error })),
+    );
   }
 
   async listPlatformRequestHistory(
@@ -702,9 +812,43 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
     this.pruneAlarmAt = at;
   }
 
-  /** The prune's run: bounded batches, the counts logged, then re-armed for what is next. */
+  /**
+   * #3695: make sure the alarm fires by `at`, for a handoff's retry. The alarm is shared with the
+   * prune: an earlier one is kept, and the prune's own time stays in `pruneAlarmAt`, so the prune
+   * does not run on an alarm that was the handoff's.
+   */
+  private async armAlarmBy(at: number): Promise<void> {
+    const current = await this.ctx.storage.getAlarm();
+    if (current !== null && current <= at) return;
+    await this.ctx.storage.setAlarm(at);
+  }
+
+  /**
+   * #3695: after a handoff, the alarm is what is next: the prune's own time, or a retry still
+   * waiting, whichever is first. A prune time this object has not read is left as it stands.
+   */
+  private async rearmAlarm(): Promise<void> {
+    const due = (await this.handoffStorage().getState())?.due;
+    const prune = this.pruneAlarmAt;
+    const next = [due, typeof prune === 'number' ? prune : undefined].filter((v): v is number => v !== undefined);
+    if (next.length) await this.ctx.storage.setAlarm(Math.min(...next));
+    else if (prune === null) await this.ctx.storage.deleteAlarm();
+  }
+
+  /**
+   * The alarm: a handoff retry that is due, then the prune. The prune keeps its own time when the
+   * alarm was a due retry's and the prune's time is still ahead; any other alarm runs it.
+   */
   override async alarm(): Promise<void> {
     const now = Date.now();
+    const retry = handoffDue(await this.handoffStorage().getState(), now);
+    if (retry) await this.handOffNow().catch((error: unknown) => log.error('delivery handoff retry failed', { error }));
+    if (!(retry && this.pruneAlarmAt != null && this.pruneAlarmAt > now)) await this.prunePass(now);
+    await this.rearmAlarm();
+  }
+
+  /** The prune's run: bounded batches, the counts logged, then re-armed for what is next. */
+  private async prunePass(now: number): Promise<void> {
     const settings = pruneSettingsOf(this.effectiveCfg());
     if (settings.mode === 'off') {
       this.pruneAlarmAt = null;
@@ -870,6 +1014,8 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
     const transport = this.transport();
     const response = await this.serve(request, transport);
     if (!(transport instanceof IntentEmailTransport) || !transport.written) return response;
+    // #3695: in shadow, the new row is handed to the app's broker too: metadata only, never the mail.
+    await this.armHandoff().catch((error: unknown) => log.error('delivery handoff: arming failed', { error }));
     // #3374: this request wrote mail for the platform to send. The response asks the router for a
     // drain of this scope now (`PLATFORM_REQUEST_HEADER`, as a kernel scope's response does); the
     // router strips the flag before the browser sees it. Lost, the pass sends it within 15 minutes.

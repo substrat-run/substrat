@@ -11,6 +11,12 @@
  * too. `build` is left out on purpose (the SPA — nothing here requests a static file); the
  * worker still imports the inlined-SPA module, so it is generated here — the same idempotent
  * script `pretypecheck` runs, an empty map when no app is built.
+ *
+ * And it runs as the platform UPLOADS it (#3695): `tools/workerd-as-uploaded.mjs` applies the push
+ * route's decisions to that config, so the main module is the platform's entry, and the delivery
+ * broker the uploader supplies (`SUBSTRAT_DELIVERY_BROKER`, forwarding to the one `worker.ts`
+ * registers) is bound as it is in production. Built output (the CLI and control-plane-api `dist`):
+ * run `pnpm build` first.
  */
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -18,13 +24,15 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cloudflareTest } from '@cloudflare/vitest-plugin';
 import { resolveWranglerConfig } from '@substrat-run/cli/dist/push.js';
+import { asUploaded } from '../../tools/workerd-as-uploaded.mjs';
 import { defineConfig } from 'vitest/config';
 import { workerdTestTimeout } from '../../tools/vitest/timeout-policy.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 execFileSync(process.execPath, [join(here, 'scripts/gen-assets.mjs')], { stdio: 'ignore' });
 
-const { build: _build, assets: _assets, ...derived } = resolveWranglerConfig(here).cfg;
+const { build: _build, assets: _assets, ...declared } = resolveWranglerConfig(here).cfg;
+const derived = await asUploaded(here, { ...declared, main: resolve(here, String(declared.main)) });
 const config = join(here, 'node_modules/.cache/workerd-test/wrangler.json');
 mkdirSync(dirname(config), { recursive: true });
 writeFileSync(
@@ -34,7 +42,7 @@ writeFileSync(
     main: resolve(here, String(derived.main)),
     // The two shared secrets the platform and the router present. Test values; a real
     // deploy has its own injected.
-    vars: { PLATFORM_SECRET: 'test-platform-secret', ROUTER_SECRET: 'test-router-secret' },
+    vars: { ...derived.vars, PLATFORM_SECRET: 'test-platform-secret', ROUTER_SECRET: 'test-router-secret' },
   }),
 );
 

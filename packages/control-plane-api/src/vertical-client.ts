@@ -1123,9 +1123,21 @@ export class VerticalClient {
    * the intent rows live in the vertical's own scope DO, in the vertical's deployment (K-31), not
    * the control plane's. The platform executes each with its own authority, then `settlePlatformRequest`
    * journals the outcome back in the vertical.
+   *
+   * #3695: `broker` is the scope's delivery mode, told to a deployment that learns it on this read
+   * (the auth-server's journal, which has no scope wake). A kernel scope ignores the parameters.
    */
-  async listPlatformRequests(tenantId: TenantId, scopeId: ScopeId): Promise<PlatformRequestEntry[]> {
-    const q = new URLSearchParams({ tenantId, scopeId });
+  async listPlatformRequests(
+    tenantId: TenantId,
+    scopeId: ScopeId,
+    broker?: { mode: 'off' | 'shadow' | 'live'; environment?: string },
+  ): Promise<PlatformRequestEntry[]> {
+    const q = new URLSearchParams({
+      tenantId,
+      scopeId,
+      ...(broker ? { broker: broker.mode } : {}),
+      ...(broker?.environment ? { brokerEnvironment: broker.environment } : {}),
+    });
     return this.getInternal<PlatformRequestEntry[]>(`/internal/platform-requests?${q}`);
   }
 

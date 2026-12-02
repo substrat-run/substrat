@@ -4,7 +4,9 @@
  *
  * Since #1902 a vertical that declares schedules and exports no sweeper is given one at
  * upload: the control plane's `withPlatformEntry` adds the platform's entry module, the
- * sweeper module it re-exports from, the `SWEEPER` binding and the class's migration. A suite
+ * sweeper module it re-exports from, the `SWEEPER` binding and the class's migration — and,
+ * since A5 (#3471, #3695), the delivery broker's forwarding class and its binding when the bundle
+ * registers a broker (`platformBrokerDecision`). A suite
  * that ran `src/worker.ts` as its main module would run a worker with no timer at all, which
  * is not what production runs. So this takes the producers themselves — the CLI's
  * `deriveDeclaredSurface` and `sweeperClassesOf` (what the push declares), control-plane-api's
@@ -21,10 +23,11 @@
  * import of the vertical's TypeScript would never resolve.
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
+import { builtinModules } from 'node:module';
 import { join, relative, resolve } from 'node:path';
 import { build } from 'esbuild';
 import { deriveDeclaredSurface, sweeperClassesOf } from '../packages/cli/dist/push.js';
-import { platformSweeperDecision, withPlatformEntry } from '../packages/control-plane-api/dist/platform-entry.js';
+import { platformBrokerDecision, platformSweeperDecision, withPlatformEntry } from '../packages/control-plane-api/dist/platform-entry.js';
 import { withStoreEntry } from '../packages/control-plane-api/dist/store-entry.js';
 
 /**
@@ -52,11 +55,16 @@ const memo = new Map();
  * (#1646) — so the decision is made over a real build rather than an empty stand-in, and a
  * registration a minifier dropped would refuse here first. Memoized per entry.
  *
+ * A worker with `nodejs_compat` (`nodeCompat`) reaches node's builtins by their bare names too
+ * (`crypto`), and wrangler's build leaves those as imports for the runtime, as it does `node:*`.
+ *
  * @param {string} main  the entry's absolute path
+ * @param {{ nodeCompat?: boolean }} [options]
  * @returns {Promise<Uint8Array>}
  */
-export function bundledEntry(main) {
-  let found = bundles.get(main);
+export function bundledEntry(main, options = {}) {
+  const key = `${main}${options.nodeCompat ? '#node' : ''}`;
+  let found = bundles.get(key);
   if (!found) {
     found = build({
       entryPoints: [main],
@@ -67,11 +75,11 @@ export function bundledEntry(main) {
       target: 'es2022',
       conditions: ['workerd', 'worker', 'browser'],
       mainFields: ['module', 'main'],
-      external: ['cloudflare:*', 'node:*'],
+      external: ['cloudflare:*', 'node:*', ...(options.nodeCompat ? builtinModules : [])],
       write: false,
       logLevel: 'silent',
     }).then((r) => r.outputFiles[0].contents);
-    bundles.set(main, found);
+    bundles.set(key, found);
   }
   return found;
 }
@@ -92,17 +100,21 @@ export async function asUploaded(dir, derived) {
   // The vertical's entry, named by its path from where the platform's modules are written —
   // the uploader names it by its path from the script root, and the entry imports it so.
   const entry = relative(cacheDir, main).split('\\').join('/');
-  const modules = [{ name: entry, content: await bundledEntry(main), contentType: 'application/javascript+module' }];
+  const nodeCompat = (derived.compatibility_flags ?? []).includes('nodejs_compat');
+  const modules = [{ name: entry, content: await bundledEntry(main, { nodeCompat }), contentType: 'application/javascript+module' }];
   const bindings = doBindings.map((b) => ({ type: 'durable_object_namespace', name: b.name, class_name: b.class_name }));
   // The decision the control plane makes once, at push, from the same declaration.
   const decision = platformSweeperDecision({ schedules, bindings, ...(sweeperClasses ? { sweeperClasses } : {}) }, { entry, modules });
   if ('refuse' in decision) throw new Error(`the control plane would refuse this push: ${decision.refuse}`);
+  // A5: the broker as the push route decides it, from the same minified bytes.
+  const broker = platformBrokerDecision({ bindings }, { entry, modules });
   const uploaded = withPlatformEntry({
     entry,
     modules,
     doClasses: migrations.flatMap((m) => m.new_sqlite_classes ?? []),
     bindings,
     supplySweeper: decision.supply,
+    supplyBroker: broker.supply,
     // #2245: the uploader may add `nodejs_als`, which the entry's AsyncLocalStorage needs.
     compatibilityFlags: derived.compatibility_flags ?? [],
   });

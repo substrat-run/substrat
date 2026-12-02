@@ -20,6 +20,11 @@
  */
 import app from './routes.js';
 import { AuthServerDO } from './auth-do.js';
+import { registerIssuerDeliveryBroker } from './delivery-broker.js';
+
+// K-74 (#3695): the broker the platform supplies to this deployment forwards to this one, which
+// records the issuer's journal in shadow and never sends anything (`delivery-broker.ts`).
+registerIssuerDeliveryBroker();
 
 export { AuthServerDO };
 export default app;

@@ -107,7 +107,12 @@ export type AuthServerStub = {
    * The platform's drain over the issuer's intent journal (#3374, `platform-requests.ts`). Each
    * answers `null` for a `(tenant, scope)` that is not the instance provisioned here.
    */
-  listPlatformRequests(tenantId: string, scopeId: string): Promise<unknown[] | null>;
+  /** #3695: `broker` is the delivery mode the drain told on the read; the issuer keeps it. */
+  listPlatformRequests(
+    tenantId: string,
+    scopeId: string,
+    broker?: { mode: import('./broker-handoff.js').ToldDeliveryMode; environment?: string },
+  ): Promise<unknown[] | null>;
   listPlatformRequestHistory(
     tenantId: string,
     scopeId: string,

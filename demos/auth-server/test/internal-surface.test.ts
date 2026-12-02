@@ -32,6 +32,7 @@ function fakeAuth() {
   const introspected: Array<{ doName: string; verb: string }> = [];
   const exported: string[] = [];
   const destroyed: string[] = [];
+  const told: unknown[] = [];
   const touched: string[] = [];
   /** The paths the worker forwarded to the DO's `fetch` (the `/__*` control surface). */
   const forwarded: string[] = [];
@@ -125,7 +126,7 @@ function fakeAuth() {
           heal.recorded.push(result);
         },
         // The drain's verbs are driven against the real issuer object (`test/workerd/platform-requests.test.ts`).
-        listPlatformRequests: async () => [],
+        listPlatformRequests: async (_t, _s, broker) => (told.push(broker), []),
         listPlatformRequestHistory: async () => [],
         settlePlatformRequest: async () => true,
       };
@@ -133,6 +134,7 @@ function fakeAuth() {
   };
   return {
     namespace,
+    told,
     provisioned,
     configured,
     reconciled,
@@ -194,6 +196,7 @@ it.each([
   ['DELETE', '/internal/machine-client', () => ({ tenantId: ulid(), scopeId: ulid(), appScopeId: ulid() })],
   ['POST', '/internal/managed-client', () => ({ tenantId: ulid(), scopeId: ulid(), appTenantId: ulid(), appScopeId: ulid(), hostname: 'acme.test', clientName: 'Acme' })],
   ['DELETE', '/internal/managed-client', () => ({ tenantId: ulid(), scopeId: ulid(), appTenantId: ulid(), appScopeId: ulid() })],
+  ['GET', `/internal/delivery-comparison?tenantId=${ulid()}`, undefined],
 ] as const)('%s %s refuses a call without the platform secret before touching any DO', async (method, path, body) => {
   const res = await app.request(path, {
     method,
@@ -520,6 +523,41 @@ describe('/internal/managed-client (#3261 — a managed tenant’s sign-in clien
     const { appTenantId: _dropped, ...noTenant } = address();
     expect((await call('DELETE', noTenant)).status).toBe(400);
     expect(auth.touched).toEqual([]);
+  });
+});
+
+describe('the journal beside the delivery broker (#3695)', () => {
+  const platformGet = (path: string, over: Partial<Env> = {}) =>
+    app.request(path, { headers: { 'x-substrat-platform': PLATFORM_SECRET } }, { ...env, ...over });
+
+  it("passes the drain's told mode to the issuer, and a value it does not know as none", async () => {
+    const [t, s] = [ulid(), ulid()];
+    for (const q of ['&broker=shadow&brokerEnvironment=staging', '&broker=bogus', '']) {
+      expect((await platformGet(`/internal/platform-requests?tenantId=${t}&scopeId=${s}${q}`)).status).toBe(200);
+    }
+    expect(auth.told).toEqual([{ mode: 'shadow', environment: 'staging' }, undefined, undefined]);
+  });
+
+  it("asks the tenant's broker for the comparison, narrowed as asked, and refuses what it cannot answer", async () => {
+    const t = ulid();
+    const asked: { name: string; opts: unknown }[] = [];
+    const SUBSTRAT_DELIVERY_BROKER = {
+      idFromName: (name: string) => name,
+      get: (name: unknown) => ({
+        deliveryComparison: async (opts: unknown) => (asked.push({ name: String(name), opts }), { tenantId: t, filter: opts }),
+      }),
+    };
+    const scope = ulid();
+    const ok = await platformGet(`/internal/delivery-comparison?tenantId=${t}&scopeId=${scope}&since=2026-12-01T00:00:00Z`, { SUBSTRAT_DELIVERY_BROKER });
+    expect(ok.status).toBe(200);
+    expect(asked).toEqual([{ name: `${t}/vertical`, opts: { scopeId: scope, since: '2026-12-01T00:00:00.000Z' } }]);
+    const refused = await Promise.all([
+      platformGet(`/internal/delivery-comparison?tenantId=${t}`),
+      platformGet(`/internal/delivery-comparison?tenantId=${t}&since=yesterday`, { SUBSTRAT_DELIVERY_BROKER }),
+      platformGet(`/internal/delivery-comparison?tenantId=${t}&scopeId=${scope}&cursor=x`, { SUBSTRAT_DELIVERY_BROKER }),
+    ]);
+    expect(refused.map((r) => r.status)).toEqual([404, 400, 400]);
+    expect(asked).toHaveLength(1);
   });
 });
 

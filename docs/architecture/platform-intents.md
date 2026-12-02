@@ -331,6 +331,16 @@ kernel table's columns and rules. The Auth Server is the one that does (`demos/a
   request wrote a row, so the router asks for a drain as it does for a kernel scope. A row written
   outside a router-served request (the bootstrap administrator's verification mail, at provision)
   waits for the pass.
+- **Beside the delivery broker, in shadow (#3695).** The drain's pending read tells the issuer its
+  tenant's broker mode (`?broker=`, `deliveryOfScope`), since it has no scope wake to be told on; a
+  kernel scope ignores the parameter. While the mode is on, each row the issuer writes is handed to
+  the app's broker after the request, carrying its id, kind and time and nothing else: the address,
+  the subject and the link or code stay in the journal for the drain that sends them. The handoff
+  stores its retry before it calls, runs it from the issuer's alarm on the kernel's back-off, and is
+  idempotent by id at the broker. The deployment's broker (`demos/auth-server/src/delivery-broker.ts`)
+  records only: it has no live receiver, so the drain is the one path that sends the issuer's mail
+  whatever the switch says. Its comparison witness is the journal's own outcome (`settled_at`), and
+  the deployment answers the staff comparison at `/internal/delivery-comparison` as vertical-host does.
 
 ### 3f. The relay writes — asked for by writing (#3374, decision (d)(1))
 

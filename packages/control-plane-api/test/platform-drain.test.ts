@@ -2397,3 +2397,22 @@ describe('drainScopePlatformRequests — a non-primary scope is inert (#2005)', 
     expect(settled[0]!.lastError).toMatch(/could not be decoded/);
   });
 });
+
+describe('drainScopePlatformRequests — the pending read names the delivery mode (#3695)', () => {
+  it("tells the deployment its scope's mode and environment on the read, and names none when the context has none", async () => {
+    const urls: string[] = [];
+    const client = new VerticalClient({
+      fetch: (async (input: RequestInfo | URL) => {
+        urls.push(String(input));
+        return Response.json([]);
+      }) as typeof fetch,
+      platformSecret: 'secret',
+    });
+    const ctx = { tenantId: tenantId.parse(ulid()), scopeId: scopeId.parse(ulid()), vertical: 'auth-server', versionId: null, scope: INSTALL, lifecycle: LIVE } as never;
+    await drainScopePlatformRequests(client, { ...(ctx as object), broker: { mode: 'shadow', environment: 'staging' } } as never, {});
+    await drainScopePlatformRequests(client, ctx, {});
+    const [told, silent] = urls.map((u) => new URL(u, 'http://vertical').searchParams);
+    expect([told!.get('broker'), told!.get('brokerEnvironment')]).toEqual(['shadow', 'staging']);
+    expect([silent!.has('broker'), silent!.has('brokerEnvironment')]).toEqual([false, false]);
+  });
+});
