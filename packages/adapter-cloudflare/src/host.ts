@@ -2165,6 +2165,8 @@ interface ScopeStubRpc {
     tenantId: TenantId,
     tuples: { subject: string; relation: string; object: string; expires_at: string | null }[],
     switchOff?: RecordedOffCarry & { scopeId: string; at: string },
+    /** #3721: refreshed in the same unit, only where the scope already enforces entitlements. */
+    entitlements?: { entitlement_key: string; expires_at: string | null; quota: number | null; plan: string | null }[],
   ): Promise<{ switchedOff: SwitchedOff[] } | { refused: 'tenant' }>;
   /** Tombstone a scope tuple by exact (subject, relation, object). Idempotent. */
   revokeTuple(subject: string, relation: string, object: string, at: string): Promise<boolean>;
@@ -14353,6 +14355,12 @@ export class CloudflareScopeHost implements ScopeHost {
    * and a switched-off subject gets nothing. It can therefore only add what the running code
    * declares, and never takes anything away but a recorded OFF.
    *
+   * The one projection it carries is the tenant's entitlements (#3721), and only into a scope that
+   * already enforces them: without it a key granted after provision never reached an ownerless
+   * vertical's scope, since this is the only reconcile such a vertical gets and the coordinator's
+   * fan-out is off. A scope still trusting upstream is left as it is, so enforcement is never
+   * switched on here.
+   *
    * Only a scope that serves `tenantId` is seated (K-3): this never provisions a scope, and never
    * writes into another tenant's. Like a full reconcile, it records the platform's tenant on a scope
    * that holds no receipt yet (`seatsTenant`, #2035), so a push converges an ownerless vertical's
@@ -14369,6 +14377,8 @@ export class CloudflareScopeHost implements ScopeHost {
     switchedOffPeers?: readonly string[];
     tenantHeldPeers?: readonly string[];
     switchFences?: Readonly<Record<string, string>>;
+    /** #3721: the tenant's entitlements as the platform gathered them. Absent ⇒ untouched. */
+    entitlements?: EntitlementGrant[];
   }): Promise<{ switchedOff?: SwitchedOff[]; skippedConnectionGrants?: SkippedConnectionGrant[] }> {
     const stub = this.scopeStub(input.scopeId);
     if (!(await stub.seatsTenant(input.tenantId))) throw unknownScopeForTenant(input.tenantId, input.scopeId);
@@ -14380,6 +14390,12 @@ export class CloudflareScopeHost implements ScopeHost {
       // #2993 part 3: the type the scope holds; this seat never names one.
       this.declaredSeatsLocal(input.scopeId, connections.seat, await this.scopeTypeAt(input.scopeId)),
       carry ? { scopeId: input.scopeId, at: new Date().toISOString(), ...carry } : undefined,
+      input.entitlements?.map((e) => ({
+        entitlement_key: e.entitlementKey,
+        expires_at: e.expiresAt,
+        quota: e.quota,
+        plan: e.plan,
+      })),
     );
     // Reaped or recorded for another tenant since the check: K-3's refusal, naming no other tenant.
     if ('refused' in seated) throw unknownScopeForTenant(input.tenantId, input.scopeId);
