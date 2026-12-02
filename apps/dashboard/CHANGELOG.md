@@ -1,5 +1,31 @@
 # @substrat-run/dashboard
 
+## 0.49.42
+
+### Patch Changes
+
+- c860c25: An install of a listed app is told about the update it was given within the major its script serves, with K-33's badge and the date it landed, after its version pointer has caught up too (K-65, #3539). A release into an earlier major records the version it replaced and when (`released` on its `earlier_majors` entry); the newest major's update is the `prod` move onto what its script runs. `GET …/scopes/:scopeId/release-notice` answers `update.at`, the kernel exports `releaseNoticeVersionIds`, and the dashboard's notice names the date. No update from another major, none from before the install was created, and nothing for the installer to approve.
+- fde5b4a: `signInSetupOf` takes an optional `issuerRefusal` rule, so an issuer the running app refuses reads as sign-in not configured; the dashboard passes the app's own rule and no longer calls an app's sign-in builtin when its settings did not load.
+- Updated dependencies [1bbc33e]
+- Updated dependencies [72ae27c]
+- Updated dependencies [95aebd0]
+- Updated dependencies [b6b62e1]
+- Updated dependencies [5b5400d]
+- Updated dependencies [b38a31b]
+- Updated dependencies [a7b79c7]
+- Updated dependencies [0710de6]
+- Updated dependencies [5a30349]
+- Updated dependencies [fd5398e]
+- Updated dependencies [c860c25]
+- Updated dependencies [5c87f3b]
+- Updated dependencies [fde5b4a]
+  - @substrat-run/contracts@0.221.0
+  - @substrat-run/control-plane-api@0.224.0
+  - @substrat-run/kernel@0.224.0
+  - @substrat-run/vertical-host@0.224.0
+  - @substrat-run/adapter-cloudflare@0.224.0
+  - @substrat-run/connector-fortnox@0.14.0
+
 ## 0.49.41
 
 ### Patch Changes

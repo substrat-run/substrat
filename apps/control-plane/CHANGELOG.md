@@ -1,5 +1,37 @@
 # @substrat-run/control-plane
 
+## 0.19.26
+
+### Patch Changes
+
+- 1bbc33e: An accepted source build's release is now published (#2951). The builder keeps the release once it has built and hands it to the control plane, which publishes it through the same checks, upload and admission as `POST /verticals/:slug/deploy` and meters the build's minutes. A hand-over that gets no answer is tried again from the kept release, five times at most, without building again, and a repeat is answered with the version the first one published. The build record names the version and its admission in a new optional `published` field (`sourceBuildPublished`). `substrat push` is unchanged.
+- 72ae27c: A source build of a pinned revision can run without a client holding the request (#2951). The builder accepts it, answers its id at once, and runs it from its agent's alarm through to an outcome on the build record it already keeps; a reset of the agent starts it again (three starts at most), and a build that waited out its vertical's queue is queued again rather than failed. `SourceBuildService.accept` is the control plane's side, and staff accept one with `POST /verticals/:slug/builds`. An accepted build's release is not yet kept or published, and `substrat push` is unchanged.
+- 99493a2: A named environment given connections of its own (D-83, #3530 step 6) now looks organisation numbers up in Bolagsverket through a Bolagsverket connection of its own, and never the tenant's, which is production's. The upsert relay stores such a connection for the environment's scope alone (`environmentOwned`); the scope binds it through the binding relay, and a scope's own connection binds that scope alone; and the dispatch (`ownDispatch`) opens that connection alone and lands the answer through it into that scope. An install's lookup does not change.
+- 04df0cf: A named environment given connections of its own (D-83, #3530 step 6) now writes Microsoft 365 channel files through a Microsoft 365 connection of its own, and never the tenant's, which is production's. The upsert relay stores such a connection for the environment's scope alone (`environmentOwned`); the scope binds its own folder through the binding relay; the dispatch (`ownDispatch`) opens that connection alone; and the sweep reads the folder back into that scope while the choice stands. The tenant's mail is resolved among the tenant's connections alone. An install's write, bind, sweep and mail do not change.
+- b38a31b: A first-party connector's `sweep` call may carry the deployment's configuration (`config`), as its probes and its dispatch already may (#3377). Fortnox's poll of one scope on request is now one such call: `runFortnoxCall` serves `sweep` in process, reading its provider hosts and consent set from the call's `config` (`fortnoxCallConfig` builds it), and `sweepFirstPartyScope` opens the connection where the scope's binding says and makes the call. What a poll answers is unchanged.
+- a7b79c7: The Auth Server's mail journal is compared with its delivery broker in shadow (#3695): the drain's pending read tells a deployment its broker mode (`listPlatformRequests` takes it), the issuer hands each new mail intent to its broker with ids and times only, and its deployment answers the staff comparison at `/internal/delivery-comparison`. `@substrat-run/adapter-cloudflare/delivery-broker` exports the broker class on its own, for a deployment that runs no scope object.
+- 0710de6: Stop re-delivering a lifecycle hold that a scope's deployment has already acknowledged on every scheduled pass, behind `LIFECYCLE_OWNER=tenant` (off by default). A lifecycle receipt now records the deployment that acknowledged it. The heal delivers nothing to an acknowledged hold whose scope is still served there, and hands one whose scope has moved since (or whose receipt names no deployment) to its `lifecycleRetryOwner`, where `retryLifecycle` delivers it to the deployment that serves the scope now. A hold not acknowledged yet, and tenant-record asks, stay in the heal.
+- 5a30349: Let a tenant's alarm make a scope's first lifecycle delivery after a directory restore, behind `LIFECYCLE_OWNER=tenant` (off by default). The scheduled pass's lifecycle heal hands each live scope that has acknowledged nothing in the restored epoch to its `lifecycleRetryOwner` instead of delivering it, and `retryLifecycle` delivers it; one that fails is retried on the directory's back-off from then. Holds and tenant-record asks stay in the heal.
+- Updated dependencies [1bbc33e]
+- Updated dependencies [72ae27c]
+- Updated dependencies [95aebd0]
+- Updated dependencies [b6b62e1]
+- Updated dependencies [5b5400d]
+- Updated dependencies [b38a31b]
+- Updated dependencies [a7b79c7]
+- Updated dependencies [0710de6]
+- Updated dependencies [5a30349]
+- Updated dependencies [fd5398e]
+- Updated dependencies [c860c25]
+- Updated dependencies [5c87f3b]
+- Updated dependencies [fde5b4a]
+  - @substrat-run/contracts@0.221.0
+  - @substrat-run/control-plane-api@0.224.0
+  - @substrat-run/kernel@0.224.0
+  - @substrat-run/vertical-host@0.224.0
+  - @substrat-run/adapter-cloudflare@0.224.0
+  - @substrat-run/connector-fortnox@0.14.0
+
 ## 0.19.25
 
 ### Patch Changes

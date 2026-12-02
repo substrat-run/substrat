@@ -1,5 +1,32 @@
 # @substrat-run/adapter-cloudflare
 
+## 0.224.0
+
+### Minor Changes
+
+- b6b62e1: The staff broker shadow comparison takes an optional `scopeId` and a lower commit-time bound `since`, applied on both sides before their limits and named back in the answer's `filter`; a deployment that answers without the filters it was asked for is refused (501) rather than shown as filtered (#3684).
+- a7b79c7: The Auth Server's mail journal is compared with its delivery broker in shadow (#3695): the drain's pending read tells a deployment its broker mode (`listPlatformRequests` takes it), the issuer hands each new mail intent to its broker with ids and times only, and its deployment answers the staff comparison at `/internal/delivery-comparison`. `@substrat-run/adapter-cloudflare/delivery-broker` exports the broker class on its own, for a deployment that runs no scope object.
+- 0710de6: Stop re-delivering a lifecycle hold that a scope's deployment has already acknowledged on every scheduled pass, behind `LIFECYCLE_OWNER=tenant` (off by default). A lifecycle receipt now records the deployment that acknowledged it. The heal delivers nothing to an acknowledged hold whose scope is still served there, and hands one whose scope has moved since (or whose receipt names no deployment) to its `lifecycleRetryOwner`, where `retryLifecycle` delivers it to the deployment that serves the scope now. A hold not acknowledged yet, and tenant-record asks, stay in the heal.
+- 5a30349: Let a tenant's alarm make a scope's first lifecycle delivery after a directory restore, behind `LIFECYCLE_OWNER=tenant` (off by default). The scheduled pass's lifecycle heal hands each live scope that has acknowledged nothing in the restored epoch to its `lifecycleRetryOwner` instead of delivering it, and `retryLifecycle` delivers it; one that fails is retried on the directory's back-off from then. Holds and tenant-record asks stay in the heal.
+- c860c25: An install of a listed app is told about the update it was given within the major its script serves, with K-33's badge and the date it landed, after its version pointer has caught up too (K-65, #3539). A release into an earlier major records the version it replaced and when (`released` on its `earlier_majors` entry); the newest major's update is the `prod` move onto what its script runs. `GET …/scopes/:scopeId/release-notice` answers `update.at`, the kernel exports `releaseNoticeVersionIds`, and the dashboard's notice names the date. No update from another major, none from before the install was created, and nothing for the installer to approve.
+- 5c87f3b: The router asserts the client's coarse geo to the vertical (#3708): `x-substrat-geo-country` (ISO 3166-1 alpha-2), `x-substrat-geo-region` (ISO 3166-2) and `x-substrat-geo-continent`, read from `request.cf`, which a dispatched worker cannot read. Contracts gains `routedGeo`, `routedGeoHeaders` and `routedGeoFromHeaders`; adapter-cloudflare gains `cloudflareRoutedGeo`; vertical-host gains `readRoutedGeo`, trusted on `readRoutedNode`'s terms. No city, coordinates, postal code or network.
+
+### Patch Changes
+
+- fd5398e: A scope whose tenant is in shadow or live mode now hands the delivery broker its on-wake `provision-reconcile` ask right away. Before, the ask waited for the scope's next commit. In shadow, the comparison counted it as delivered by the drain alone until then (#3704).
+- Updated dependencies [1bbc33e]
+- Updated dependencies [72ae27c]
+- Updated dependencies [95aebd0]
+- Updated dependencies [b6b62e1]
+- Updated dependencies [5b5400d]
+- Updated dependencies [b38a31b]
+- Updated dependencies [a7b79c7]
+- Updated dependencies [c860c25]
+- Updated dependencies [5c87f3b]
+- Updated dependencies [fde5b4a]
+  - @substrat-run/contracts@0.221.0
+  - @substrat-run/kernel@0.224.0
+
 ## 0.223.0
 
 ### Minor Changes

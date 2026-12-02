@@ -1,5 +1,31 @@
 # @substrat-run/demo-bike-shop
 
+## 0.4.3
+
+### Patch Changes
+
+- Updated dependencies [1bbc33e]
+- Updated dependencies [72ae27c]
+- Updated dependencies [95aebd0]
+- Updated dependencies [b6b62e1]
+- Updated dependencies [5b5400d]
+- Updated dependencies [44128d8]
+- Updated dependencies [b38a31b]
+- Updated dependencies [a7b79c7]
+- Updated dependencies [0710de6]
+- Updated dependencies [5a30349]
+- Updated dependencies [fd5398e]
+- Updated dependencies [c860c25]
+- Updated dependencies [5c87f3b]
+- Updated dependencies [fde5b4a]
+  - @substrat-run/contracts@0.221.0
+  - @substrat-run/kernel@0.224.0
+  - @substrat-run/vertical-host@0.224.0
+  - @substrat-run/adapter-sqlite@0.224.0
+  - @substrat-run/adapter-cloudflare@0.224.0
+  - @substrat-run/engine-workorder@0.15.0
+  - @substrat-run/engine-invoicing@0.13.0
+
 ## 0.4.2
 
 ### Patch Changes

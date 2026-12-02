@@ -1,5 +1,23 @@
 # @substrat-run/vertical-auth
 
+## 0.40.2
+
+### Patch Changes
+
+- 4eeb64d: An install whose sign-in is still the app's default `oidc` with no issuer answers 503 (no sign-in configured) instead of 500; an `oidc` chosen for the instance with no issuer still answers 500.
+- Updated dependencies [1bbc33e]
+- Updated dependencies [72ae27c]
+- Updated dependencies [95aebd0]
+- Updated dependencies [b6b62e1]
+- Updated dependencies [5b5400d]
+- Updated dependencies [b38a31b]
+- Updated dependencies [a7b79c7]
+- Updated dependencies [c860c25]
+- Updated dependencies [5c87f3b]
+- Updated dependencies [fde5b4a]
+  - @substrat-run/contracts@0.221.0
+  - @substrat-run/kernel@0.224.0
+
 ## 0.40.1
 
 ### Patch Changes

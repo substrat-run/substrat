@@ -1,5 +1,23 @@
 # @substrat-run/model-emit
 
+## 0.15.0
+
+### Minor Changes
+
+- 95aebd0: An app's `/api/docs` shows its event contract beside its HTTP API (#3691). `mountOperations(…, { docs: { modules } })` serves the AsyncAPI 3 document of what those modules send and receive at `/api/asyncapi.json`, behind the same sign-in as `/api/openapi.json`, and the page offers both as one Scalar reference with a switch between **HTTP API** and **Events**: channels, send and receive operations, and each message's payload schema. The kernel exports `deliveryContractOf` and `declaredPayloadsOf`, the functions the checked-in `asyncapi.json` is written with, so the served document is the same contract. The generated entry passes the modules its host registers, so an app on one gets the events section with no route or Scalar setup of its own; the scaffold's entry is re-emitted with it. An app with no event contract renders its HTTP reference alone, as before.
+- 3e05673: The generated entry declares the person contract: `substrat.entry.people` takes a dependent's people from its master, and `substrat.entry.refreshTokens` lets a master's routes call another app as the signed-in person with `door.peerAs`.
+
+### Patch Changes
+
+- Updated dependencies [1bbc33e]
+- Updated dependencies [72ae27c]
+- Updated dependencies [5b5400d]
+- Updated dependencies [b38a31b]
+- Updated dependencies [c860c25]
+- Updated dependencies [5c87f3b]
+- Updated dependencies [fde5b4a]
+  - @substrat-run/contracts@0.221.0
+
 ## 0.14.1
 
 ### Patch Changes
