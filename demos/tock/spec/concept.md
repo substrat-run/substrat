@@ -666,6 +666,58 @@ Still open: everything section 11 lists except where the records come from. That
 storing the provenance on a run (which needs a run kind that is not a delivered file), runs
 that start themselves, and rows outside the workspace database.
 
+## 13. Final and provisional counts of a day — the third slice (#3712)
+
+A day of those records is now counted on a schedule's terms and recorded with its provenance.
+There are two kinds of count, and they are kept in two tables that never mix:
+
+- **Final.** A closed UTC day, counted once it has ended and a settle period has passed
+  (default two hours), because the producer's edge keeps writing late batches after
+  midnight. This is the number an invoice is made from. `tock_final_measurements` holds at
+  most one per day and rule, and that is a uniqueness rule in the table, not a check in a
+  handler, so two schedulers racing for one day cannot both write. The same input recorded
+  again answers the stored row and writes nothing, which lets a schedule retry a day whose
+  answer it lost. A different input for a day already final is refused as a `conflict`: a
+  final is frozen, and a late batch must not move an invoiced number without a word.
+- **Provisional.** Today, counted every hour by default, for pacing: the ad server paces
+  flights against impressions delivered so far. `tock_provisional_measurements` keeps every
+  read that saw something new, keyed by its input, so the same objects read again add no row.
+  None is recorded for a day that already has its final under the same rule. Being a
+  separate table, a report over finals cannot pick up a provisional by forgetting a filter,
+  and a provisional cannot become final by having a column flipped.
+
+A rule is named by `ruleHashOf`: a hash over its states' kinds and content hashes, without
+their identifiers. A rule renamed without changing what it counts is the same rule, and a
+changed threshold or bot list is a different rule with finals of its own. That is the start
+of section 11's "several profiles side by side". Choosing which profile paces, and labelling
+reports by profile, are not built.
+
+Neither record is a `run`. A run is a delivered file taken through profile, map and count,
+and these are days read by key and content hash and counted by section 11's rule in one go.
+The provenance (each object's key and hash, the day's `inputHash`, the rule's states) is
+stored on the row as JSON, because `tock_rule_states` hangs off a run.
+
+Who decides what is due: `src/measurement-schedule.ts`, host code. `dueRuns` is pure: from a
+clock and what the scope holds, it returns the closed days in the look-back window (default
+seven) that have no final, and today if its newest provisional is an hour old.
+`runDueMeasurements` reads each due day through section 12's reader and records it through
+`tock/record-final-measurement` or `tock/record-provisional-measurement`. Neither operation has
+an HTTP route, for `profile-run`'s reason: the host reads the bucket and invokes them, and a
+browser cannot. Both check `run:manage`, and the two list reads check `report:read`. A day the
+reader refuses is reported and nothing is recorded for it, so a final stays due and is tried
+again on the next call. A closed day with no objects is final at zero, named by its input
+like any other.
+
+Nothing calls `runDueMeasurements` yet: no cron, no alarm, no binding. Whatever does will run
+it for one scope, with the tenant the router asserts and that tenant's bucket, and as a
+principal holding `run:manage`. A timer that walks every tenant is what the platform is
+removing, and this adds none.
+
+Still open: the trigger itself; the counts per flight, creative and episode that pacing and
+reports read (this records totals and findings); corrections, which a changed input for a
+final day will be; reading a recorded final back from its objects to check it; and rows
+outside the workspace database.
+
 ## Review questions
 
 1. **Section 4's raw-row line.** A viewer sees the counts and never the rows, because the
@@ -709,15 +761,15 @@ that start themselves, and rows outside the workspace database.
 
 ```mermaid
 erDiagram
-    e12 ||--o{ e3 : has
-    e9 ||--o{ e4 : has
-    e12 ||--o{ e5 : has
-    e9 ||--o{ e7 : has
-    e9 ||--o{ e8 : has
-    e12 ||--o{ e9 : has
-    e12 ||--o{ e11 : has
-    e9 ||--o{ e13 : has
-    e12 ||--o{ e14 : has
+    e14 ||--o{ e4 : has
+    e11 ||--o{ e5 : has
+    e14 ||--o{ e6 : has
+    e11 ||--o{ e9 : has
+    e11 ||--o{ e10 : has
+    e14 ||--o{ e11 : has
+    e14 ||--o{ e13 : has
+    e11 ||--o{ e15 : has
+    e14 ||--o{ e16 : has
     e1["field_history"] {
         string day PK
         string field PK
@@ -726,14 +778,27 @@ erDiagram
         number n
         string source_key PK
     }
-    e2["label"] {
+    e2["final_measurement"] {
+        string day
+        number downloads
+        string findings_json
+        string id PK
+        number impressions
+        string input_hash
+        string objects_json
+        string recorded_at
+        string recorded_by
+        string rule_hash
+        string rules_json
+    }
+    e3["label"] {
         string captured_at
         string dim PK
         string label
         string run_id PK
         string value PK
     }
-    e3["mapping"] {
+    e4["mapping"] {
         string created_at
         string created_by
         string id PK
@@ -743,7 +808,7 @@ erDiagram
         string variant_key
         number version
     }
-    e4["observation"] {
+    e5["observation"] {
         number declared
         number distinct_estimate
         string field
@@ -754,7 +819,7 @@ erDiagram
         string run_id
         string variant_key
     }
-    e5["output_schema"] {
+    e6["output_schema"] {
         string created_at
         string created_by
         string fields_json
@@ -763,7 +828,20 @@ erDiagram
         string source_key
         number version
     }
-    e6["rollup"] {
+    e7["provisional_measurement"] {
+        string day
+        number downloads
+        string findings_json
+        string id PK
+        number impressions
+        string input_hash
+        string objects_json
+        string recorded_at
+        string recorded_by
+        string rule_hash
+        string rules_json
+    }
+    e8["rollup"] {
         string dim1 PK
         string dim2 PK
         string dim_set PK
@@ -776,7 +854,7 @@ erDiagram
         string source_key PK
         string unit
     }
-    e7["row"] {
+    e9["row"] {
         string dims_json
         string id PK
         string metrics_json
@@ -785,7 +863,7 @@ erDiagram
         string subject_key
         string variant_key
     }
-    e8["rule_state"] {
+    e10["rule_state"] {
         string captured_at
         string content_hash
         string id PK
@@ -793,7 +871,7 @@ erDiagram
         string rule_kind
         string run_id
     }
-    e9["run"] {
+    e11["run"] {
         number byte_size
         string content_hash
         string count_state_json
@@ -815,14 +893,14 @@ erDiagram
         string subject_field
         string time_field
     }
-    e10["salt"] {
+    e12["salt"] {
         string created_at
         string day PK
         string destroyed_at
         string salt_id
         string secret
     }
-    e11["schema"] {
+    e13["schema"] {
         string created_at
         string created_by
         string fields_json
@@ -831,14 +909,14 @@ erDiagram
         string variant_key
         number version
     }
-    e12["source"] {
+    e14["source"] {
         string created_at
         string discriminators
         string expected_cadence
         string key PK
         string title
     }
-    e13["source_file"] {
+    e15["source_file"] {
         number byte_size
         string content_hash
         string purge_after
@@ -846,7 +924,7 @@ erDiagram
         string storage_key
         string stored_at
     }
-    e14["variant"] {
+    e16["variant"] {
         string created_at
         string id PK
         string key
@@ -877,3 +955,8 @@ _No lifecycle is declared: nothing here moves through stages._
 - 2026-12-02: Section 12 added: one UTC day of those records read from a tenant's bucket,
   bounded, by key and content hash, as host code nothing calls yet (#3712). No model,
   operation, permission, migration or binding changed.
+- 2026-12-02: Section 13 added: final counts of closed UTC days, once per day and rule, and
+  provisional intraday counts in a table of their own (#3712). Two entities
+  (`final_measurement`, `provisional_measurement`, migration 0009), two record operations
+  without a route on `run:manage`, and two list reads on `report:read`. No permission key or
+  role changed.

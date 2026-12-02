@@ -19,3 +19,4 @@ once it is on the base branch: add a new migration instead.
 | @substrat-run/demo-tock | 0006 | `e1a3613da31f233eb035c1233a7d147ade05c4f3afba497593fde15dbe42f751` |
 | @substrat-run/demo-tock | 0007 | `2bc11c71baa7f5a3c56993043b06cca911bfc22b3cb3b91082042fc7e5bbddd2` |
 | @substrat-run/demo-tock | 0008 | `7fbe2e011bf963d4f018f9e9265b5a56b80e69acf0a925adc1f69e2104758d05` |
+| @substrat-run/demo-tock | 0009 | `e6fbcd4cb32923c51ad01e6e98d1c583c6c2ef7b4c94db6afa0a6c7e62439144` |

@@ -7,6 +7,64 @@
   },
   "defaultContentType": "application/json",
   "channels": {
+    "tock.final-measurement-recorded": {
+      "address": "tock.final-measurement-recorded",
+      "messages": {
+        "tock.final-measurement-recorded.v1": {
+          "name": "tock.final-measurement-recorded",
+          "contentType": "application/json",
+          "x-substrat-schema-version": 1,
+          "payload": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "day": {
+                "type": "string"
+              },
+              "rule_hash": {
+                "type": "string"
+              },
+              "input_hash": {
+                "type": "string"
+              },
+              "objects_json": {
+                "type": "string"
+              },
+              "rules_json": {
+                "type": "string"
+              },
+              "downloads": {
+                "type": "number"
+              },
+              "impressions": {
+                "type": "number"
+              },
+              "findings_json": {
+                "type": "string"
+              },
+              "recorded_at": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "day",
+              "rule_hash",
+              "input_hash",
+              "objects_json",
+              "rules_json",
+              "downloads",
+              "impressions",
+              "findings_json",
+              "recorded_at"
+            ],
+            "additionalProperties": false
+          }
+        }
+      }
+    },
     "tock.mapping-saved": {
       "address": "tock.mapping-saved",
       "messages": {
@@ -65,6 +123,64 @@
               "source_key",
               "key",
               "version"
+            ],
+            "additionalProperties": false
+          }
+        }
+      }
+    },
+    "tock.provisional-measurement-recorded": {
+      "address": "tock.provisional-measurement-recorded",
+      "messages": {
+        "tock.provisional-measurement-recorded.v1": {
+          "name": "tock.provisional-measurement-recorded",
+          "contentType": "application/json",
+          "x-substrat-schema-version": 1,
+          "payload": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "day": {
+                "type": "string"
+              },
+              "rule_hash": {
+                "type": "string"
+              },
+              "input_hash": {
+                "type": "string"
+              },
+              "objects_json": {
+                "type": "string"
+              },
+              "rules_json": {
+                "type": "string"
+              },
+              "downloads": {
+                "type": "number"
+              },
+              "impressions": {
+                "type": "number"
+              },
+              "findings_json": {
+                "type": "string"
+              },
+              "recorded_at": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "day",
+              "rule_hash",
+              "input_hash",
+              "objects_json",
+              "rules_json",
+              "downloads",
+              "impressions",
+              "findings_json",
+              "recorded_at"
             ],
             "additionalProperties": false
           }
@@ -420,6 +536,23 @@
     }
   },
   "operations": {
+    "substrat-run.demo-tock.send.tock.final-measurement-recorded": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/tock.final-measurement-recorded"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/tock.final-measurement-recorded/messages/tock.final-measurement-recorded.v1"
+        }
+      ],
+      "x-substrat-module": "@substrat-run/demo-tock",
+      "x-substrat-delivery": {
+        "key": null,
+        "ttlMinutes": null,
+        "repeatSafe": true
+      }
+    },
     "substrat-run.demo-tock.send.tock.mapping-saved": {
       "action": "send",
       "channel": {
@@ -445,6 +578,23 @@
       "messages": [
         {
           "$ref": "#/channels/tock.output-schema-saved/messages/tock.output-schema-saved.v1"
+        }
+      ],
+      "x-substrat-module": "@substrat-run/demo-tock",
+      "x-substrat-delivery": {
+        "key": null,
+        "ttlMinutes": null,
+        "repeatSafe": true
+      }
+    },
+    "substrat-run.demo-tock.send.tock.provisional-measurement-recorded": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/tock.provisional-measurement-recorded"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/tock.provisional-measurement-recorded/messages/tock.provisional-measurement-recorded.v1"
         }
       ],
       "x-substrat-module": "@substrat-run/demo-tock",

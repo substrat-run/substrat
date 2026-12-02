@@ -377,3 +377,19 @@ export async function ruleStatesOf(rule: CoverageRule): Promise<RuleState[]> {
     { kind: 'threshold', identifier: rule.identifier, contentHash: await sha256(JSON.stringify(thresholds)) },
   ];
 }
+
+/**
+ * One name for a whole rule: `sha256:` over its states' kinds and content hashes, sorted by
+ * kind. The identifiers are left out on purpose. They say which rule was MEANT, and a rule
+ * renamed without changing what it counts is still the same rule; a changed threshold or bot
+ * list changes a content hash, and so the name.
+ *
+ * This is what a final count is unique on beside its day (`tock_final_measurements`), and
+ * the host computes the same name to ask which days are already final. Throws on two states
+ * of one kind, which would make the name depend on which of them came first.
+ */
+export async function ruleHashOf(states: readonly Pick<RuleState, 'kind' | 'contentHash'>[]): Promise<string> {
+  const sorted = [...states].sort((a, b) => byText(a.kind, b.kind));
+  if (new Set(sorted.map((s) => s.kind)).size !== sorted.length) throw new Error('a rule names one kind twice');
+  return `sha256:${await sha256(JSON.stringify(sorted.map((s) => [s.kind, s.contentHash])))}`;
+}

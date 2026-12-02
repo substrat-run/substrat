@@ -329,4 +329,39 @@ export const tockMigrations: SqlMigration[] = [
       ALTER TABLE tock_runs ADD COLUMN count_state_json TEXT;
     `,
   },
+  {
+    // add-tock_final_measurements-and-1-more
+    version: '0009',
+    sql: `
+      CREATE TABLE tock_final_measurements (
+        id TEXT PRIMARY KEY NOT NULL,
+        day TEXT NOT NULL,
+        rule_hash TEXT NOT NULL,
+        input_hash TEXT NOT NULL,
+        objects_json TEXT NOT NULL,
+        rules_json TEXT NOT NULL,
+        downloads INTEGER NOT NULL,
+        impressions INTEGER NOT NULL,
+        findings_json TEXT NOT NULL,
+        recorded_at TEXT NOT NULL,
+        recorded_by TEXT NOT NULL,
+        UNIQUE (day, rule_hash)
+      );
+
+      CREATE TABLE tock_provisional_measurements (
+        id TEXT PRIMARY KEY NOT NULL,
+        day TEXT NOT NULL,
+        rule_hash TEXT NOT NULL,
+        input_hash TEXT NOT NULL,
+        objects_json TEXT NOT NULL,
+        rules_json TEXT NOT NULL,
+        downloads INTEGER NOT NULL,
+        impressions INTEGER NOT NULL,
+        findings_json TEXT NOT NULL,
+        recorded_at TEXT NOT NULL,
+        recorded_by TEXT NOT NULL,
+        UNIQUE (day, rule_hash, input_hash)
+      );
+    `,
+  },
 ];

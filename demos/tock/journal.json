@@ -39,6 +39,11 @@
       "version": "0008",
       "slug": "add-tock_runs-counted_through-and-1-more",
       "sql": "ALTER TABLE tock_runs ADD COLUMN counted_through TEXT;\n\nALTER TABLE tock_runs ADD COLUMN count_state_json TEXT;"
+    },
+    {
+      "version": "0009",
+      "slug": "add-tock_final_measurements-and-1-more",
+      "sql": "CREATE TABLE tock_final_measurements (\n  id TEXT PRIMARY KEY NOT NULL,\n  day TEXT NOT NULL,\n  rule_hash TEXT NOT NULL,\n  input_hash TEXT NOT NULL,\n  objects_json TEXT NOT NULL,\n  rules_json TEXT NOT NULL,\n  downloads INTEGER NOT NULL,\n  impressions INTEGER NOT NULL,\n  findings_json TEXT NOT NULL,\n  recorded_at TEXT NOT NULL,\n  recorded_by TEXT NOT NULL,\n  UNIQUE (day, rule_hash)\n);\n\nCREATE TABLE tock_provisional_measurements (\n  id TEXT PRIMARY KEY NOT NULL,\n  day TEXT NOT NULL,\n  rule_hash TEXT NOT NULL,\n  input_hash TEXT NOT NULL,\n  objects_json TEXT NOT NULL,\n  rules_json TEXT NOT NULL,\n  downloads INTEGER NOT NULL,\n  impressions INTEGER NOT NULL,\n  findings_json TEXT NOT NULL,\n  recorded_at TEXT NOT NULL,\n  recorded_by TEXT NOT NULL,\n  UNIQUE (day, rule_hash, input_hash)\n);"
     }
   ]
 }

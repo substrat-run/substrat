@@ -227,6 +227,36 @@ export interface Label {
   captured_at: string;
 }
 
+/** `tock_final_measurements` — declared in spec/model.ts. */
+export interface FinalMeasurement {
+  id: string;
+  day: string;
+  rule_hash: string;
+  input_hash: string;
+  objects_json: string;
+  rules_json: string;
+  downloads: number;
+  impressions: number;
+  findings_json: string;
+  recorded_at: string;
+  recorded_by: string;
+}
+
+/** `tock_provisional_measurements` — declared in spec/model.ts. */
+export interface ProvisionalMeasurement {
+  id: string;
+  day: string;
+  rule_hash: string;
+  input_hash: string;
+  objects_json: string;
+  rules_json: string;
+  downloads: number;
+  impressions: number;
+  findings_json: string;
+  recorded_at: string;
+  recorded_by: string;
+}
+
 /** Every operation this vertical binds to HTTP, one method each. */
 export interface TockClient {
   /**
@@ -279,6 +309,16 @@ export interface TockClient {
   getRun(input: { runId: string }): Promise<Run>;
 
   /**
+   * Final ad-insertion counts, one per closed day and rule
+   *
+   * `GET /measurements/final` — `tock/list-final-measurements`
+   *
+   * Paged: walk it with `follow(page.next)` until `next` is `null`.
+   * Sorted by `day` unless `sort` names another declared column.
+   */
+  listFinalMeasurements(input: { day?: string; ruleHash?: string; limit?: number; order?: "asc" | "desc"; sort?: "day" | "recorded_at" }): Promise<Paged<FinalMeasurement>>;
+
+  /**
    * How each kind becomes an output shape
    *
    * `GET /sources/{sourceKey}/mappings` — `tock/list-mappings`
@@ -307,6 +347,16 @@ export interface TockClient {
    * Sorted by `key` unless `sort` names another declared column.
    */
   listOutputSchemas(input: { sourceKey: string; limit?: number; order?: "asc" | "desc"; sort?: "key" | "version" }): Promise<Paged<OutputSchema>>;
+
+  /**
+   * Intraday ad-insertion counts, kept apart from the finals
+   *
+   * `GET /measurements/provisional` — `tock/list-provisional-measurements`
+   *
+   * Paged: walk it with `follow(page.next)` until `next` is `null`.
+   * Sorted by `recorded_at` unless `sort` names another declared column.
+   */
+  listProvisionalMeasurements(input: { day?: string; ruleHash?: string; limit?: number; order?: "asc" | "desc"; sort?: "recorded_at" | "day" }): Promise<Paged<ProvisionalMeasurement>>;
 
   /**
    * The mapped rows of one run
@@ -532,12 +582,16 @@ export function createClient(options: ClientOptions = {}): TockClient {
       send(`/sources/${encodeURIComponent(String(input.sourceKey))}/fields`, "GET", undefined, omit(input, ["sourceKey"])),
     getRun: (input: Args) =>
       send(`/runs/${encodeURIComponent(String(input.runId))}`, "GET", undefined, omit(input, ["runId"])),
+    listFinalMeasurements: (input: Args) =>
+      page("/measurements/final", "GET", undefined, input),
     listMappings: (input: Args) =>
       page(`/sources/${encodeURIComponent(String(input.sourceKey))}/mappings`, "GET", undefined, omit(input, ["sourceKey"])),
     listObservations: (input: Args) =>
       page(`/runs/${encodeURIComponent(String(input.runId))}/observations`, "GET", undefined, omit(input, ["runId"])),
     listOutputSchemas: (input: Args) =>
       page(`/sources/${encodeURIComponent(String(input.sourceKey))}/outputs`, "GET", undefined, omit(input, ["sourceKey"])),
+    listProvisionalMeasurements: (input: Args) =>
+      page("/measurements/provisional", "GET", undefined, input),
     listRows: (input: Args) =>
       page(`/runs/${encodeURIComponent(String(input.runId))}/rows`, "GET", undefined, omit(input, ["runId"])),
     listRuns: (input: Args) =>
