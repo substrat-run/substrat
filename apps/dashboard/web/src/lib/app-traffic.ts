@@ -1,4 +1,5 @@
 import type { TenantMetricsRow, TrafficBucket, TrafficSeries } from './api';
+import { shortBytes } from './usage-days';
 
 /**
  * The pure half of the app page's "Traffic by status" card (#1767): the window a series
@@ -144,6 +145,13 @@ export interface SurfaceRow {
   name: string;
   sub: string | null;
   requests: string;
+  /**
+   * #3709: the bytes served for the requests whose size the router knew; "—" when it knew none,
+   * or the plane does not say. Never a guess at the rest: `servedNote` says how many are left out.
+   */
+  served: string;
+  /** "N of unknown size" when some requests had no size the router could read; else null. */
+  servedNote: string | null;
   errors: string;
   rate: string;
   /** The error rate at or above 1 % — drawn red, beside its number. */
@@ -174,6 +182,7 @@ export function surfaceRows(
         name: bound?.label ?? r.surface ?? '—',
         sub: bound ? (bound.label ? `${r.surface} · ${bound.hostname}` : bound.hostname) : null,
         requests: r.requests.toLocaleString('en-US'),
+        ...served(r),
         errors: r.errors.toLocaleString('en-US'),
         rate: rate === null ? '—' : `${(rate * 100).toFixed(2)}%`,
         rateHigh: rate !== null && rate >= 0.01,
@@ -182,4 +191,17 @@ export function surfaceRows(
         p95Slow: r.requests > 0 && r.durationP95 > 400,
       };
     });
+}
+
+/**
+ * The served cell (#3709). Bytes are known only for the requests the router could size, so the
+ * cell shows those and says how many it could not; requests routed before the router measured
+ * sizes are in neither count, and the cell says nothing about them rather than calling them 0.
+ */
+function served(r: TenantMetricsRow): Pick<SurfaceRow, 'served' | 'servedNote'> {
+  const sized = r.sizedRequests ?? 0;
+  const unsized = Math.round(r.unsizedRequests ?? 0);
+  const note = unsized > 0 ? `${unsized.toLocaleString('en-US')} of unknown size` : null;
+  if (r.responseBytes === undefined || sized === 0) return { served: '—', servedNote: note };
+  return { served: shortBytes(Math.round(r.responseBytes)), servedNote: note };
 }

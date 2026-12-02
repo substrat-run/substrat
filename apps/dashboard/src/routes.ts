@@ -703,6 +703,9 @@ const observabilityLogEvent = z.object({
 export const tenantMetricsRow = z.object({
   scopeId: z.string(), vertical: z.string().nullable(), surface: z.string().nullable(),
   requests: z.number(), errors: z.number(), durationP50: z.number(), durationP95: z.number(),
+  // #3709: the bytes served for the requests whose size the router knew, and the counts either
+  // side of that line. Optional: a plane that predates them answers without.
+  responseBytes: z.number().optional(), sizedRequests: z.number().optional(), unsizedRequests: z.number().optional(),
 });
 const tenantMetricsBucket = z.object({
   scopeId: z.string(), start: z.string(), bucketMinutes: z.number(), requests: z.number(), errors: z.number(),

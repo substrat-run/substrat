@@ -2423,7 +2423,29 @@ export const ROUTER_REQUEST_POINT = {
   processStates: 'blob12',
   durationMs: 'double1',
   status: 'double2',
+  /**
+   * #3709: the bytes of the response body the router handed back, when it knew them without
+   * reading the body (`RESPONSE_SIZE.known`); 0 otherwise. Read it only where `responseSize`
+   * says `known`: a 0 here also stands for a size nobody measured.
+   */
+  responseBytes: 'double3',
+  /** #3709: how `responseBytes` was decided — one of `RESPONSE_SIZE`'s codes. */
+  responseSize: 'double4',
 } as const;
+
+/**
+ * #3709: the codes `ROUTER_REQUEST_POINT.responseSize` holds.
+ *
+ * `unrecorded` is 0 because Analytics Engine reads a double a datapoint never wrote as 0, so
+ * every point from before the router measured sizes reads as `unrecorded` and none of them is
+ * counted as known or unknown. `known` is a size read from the response's headers or its shape
+ * (a `Content-Length`, the span of a 206's `Content-Range`, or 0 for a response that carries
+ * no body). `unknown` is a body the router passed on without a length it could read — a stream
+ * with no `Content-Length`, a WebSocket upgrade, or a dispatch that threw — which the router
+ * does not count by reading the stream.
+ */
+export const RESPONSE_SIZE = { unrecorded: 0, known: 1, unknown: 2 } as const;
+export type ResponseSizeCode = (typeof RESPONSE_SIZE)[keyof typeof RESPONSE_SIZE];
 
 /**
  * One day of one scope's requests through the router (#2501), kept for billing.

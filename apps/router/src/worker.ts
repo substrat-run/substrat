@@ -66,6 +66,7 @@ import {
   evaluateRateLimits,
   parseRateLimits,
   PROBLEM_CONTENT_TYPE,
+  RESPONSE_SIZE,
   problemForStatus,
   RATE_LIMIT_POLICY_HEADER,
   type RateLimiter,
@@ -76,6 +77,7 @@ import {
 } from '@substrat-run/contracts';
 import { wireEndpoint, wireSignerOf, type WireSignResult } from '@substrat-run/contracts/wire-signing';
 import { fieldCoverageSampled, fieldCoverageSampleRate, mintDispatchId } from './field-coverage-sample.js';
+import { responseSizeOf, type ResponseSize } from './response-size.js';
 
 export interface Env {
   /**
@@ -460,7 +462,8 @@ function withHeaders(response: Response, change: { set?: Record<string, string>;
  * takes them from there, and this worker's test holds what is written here to it — so
  * it only ever grows, never reorders:
  * index [tenantId]; blobs [vertical, scope, surface, statusClass, rayId,
- * operation, problemCode, principalKind, level, entityTypes, route, processStates]; doubles [durationMs, status].
+ * operation, problemCode, principalKind, level, entityTypes, route, processStates]; doubles [durationMs, status,
+ * responseBytes, responseSize].
  *
  * Blobs 6–9 are #1904's, and are what the request histogram and facets read. The first three
  * are the vertical's own record, handed back on `INVOCATION_RECORD_HEADER` (empty when the
@@ -469,6 +472,10 @@ function withHeaders(response: Response, change: { set?: Record<string, string>;
  * the vertical said nothing. The index stays the tenant the router resolved. Blob 10 is #2762's
  * `entity` facet, blob 11 its `path` facet (the route that answered) and blob 12 its `state` facet
  * (the lifecycle moves the request made, by type and state), all from the same header.
+ *
+ * Doubles 3–4 are #3709's: the response body's size when the router knew it without reading the
+ * body, and a code saying whether it did (`RESPONSE_SIZE`). A datapoint written before them reads
+ * both as 0, which the code names `unrecorded`, so the history keeps meaning what it meant.
  */
 function record(
   env: Env,
@@ -488,6 +495,8 @@ function record(
     wire?: WireSignOutcome;
     /** #3368: the trace the request was dispatched under, shared with the vertical's line. */
     traceId?: string;
+    /** #3709: the size of the response the router handed back, or that it does not know it. */
+    size: ResponseSize;
   },
 ): void {
   const statusClass = `${Math.floor(m.status / 100)}xx`;
@@ -509,7 +518,7 @@ function record(
         route ?? '',
         processStates ?? '',
       ],
-      doubles: [m.durationMs, m.status],
+      doubles: [m.durationMs, m.status, m.size.code === RESPONSE_SIZE.known ? m.size.bytes : 0, m.size.code],
     });
   } catch {
     // Metering must never fail a request.
@@ -525,6 +534,8 @@ function record(
       rayId: m.rayId,
       status: m.status,
       durationMs: m.durationMs,
+      // #3709: the same size on the line, absent when the router did not know it.
+      ...(m.size.code === RESPONSE_SIZE.known ? { responseBytes: m.size.bytes } : {}),
       // #1923: the provenance a field-coverage report is joined to — only this line, written
       // by the router, says which tenant and app a dispatch id was minted for.
       ...(m.fieldCoverageId ? { [FIELD_COVERAGE_ID_FIELD]: m.fieldCoverageId } : {}),
@@ -639,7 +650,7 @@ async function enforceRateLimits(
     instance: new URL(request.url).pathname,
   });
   if (unavailable) console.error(JSON.stringify({ router: 'rate-limit-unavailable', ...at, ...unavailable }));
-  if (refusal) return { refused: new Response(JSON.stringify(refusal.body), refusal) };
+  if (refusal) return { refused: sizedJson(refusal.body, refusal) };
   return { policyHeader };
 }
 
@@ -652,10 +663,17 @@ function answerProblem(status: number, detail: string): Response {
   // The 404 is the taxonomy's `not_found`, as a vertical's scope gate answers it, so a request that
   // raced the directory reads the same from either side; the rest have no code and say so.
   const body = status === 404 ? toProblem(substratError('not_found', detail)) : problemForStatus(status, detail);
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { 'content-type': PROBLEM_CONTENT_TYPE },
-  });
+  return sizedJson(body, { status, headers: { 'content-type': PROBLEM_CONTENT_TYPE } });
+}
+
+/**
+ * A JSON body the router answers itself, with its `Content-Length` written out (#3709). workerd
+ * does not put a length it computed on a response's headers, so without this a refusal the router
+ * built byte by byte would be metered as a size it does not know.
+ */
+function sizedJson(body: unknown, init: { status: number; headers?: Readonly<Record<string, string>> }): Response {
+  const bytes = new TextEncoder().encode(JSON.stringify(body));
+  return new Response(bytes, { status: init.status, headers: { ...init.headers, 'content-length': String(bytes.byteLength) } });
 }
 
 async function dispatch(
@@ -762,6 +780,8 @@ export default {
     let status = 500;
     let threw = true;
     let invocation = decodeInvocationRecord(null);
+    // #3709: measured from the response that leaves, below; a dispatch that throws has none.
+    let size: ResponseSize = responseSizeOf(request, null);
     // #1923: whether this request is in the field-coverage sample, drawn once, so a retry is
     // the same request in or out of it. Its id rides the assertion and this router's line.
     const fieldCoverageRate = fieldCoverageSampleRate(env.FIELD_COVERAGE_SAMPLE_RATE);
@@ -780,6 +800,7 @@ export default {
         status = limit.refused.status;
         threw = false;
         invocation = { ...invocation, problemCode: 'rate_limited' };
+        size = responseSizeOf(request, limit.refused);
         return limit.refused;
       }
       let response = await dispatch(env, request, target, hostname, fieldCoverageId, signing, trace);
@@ -818,6 +839,7 @@ export default {
       if (ctx && (flags.platformRequests || flags.exports)) {
         ctx.waitUntil(kickDrain(env, target, flags, scopeIdSchema.safeParse(intentFlag).data));
       }
+      size = responseSizeOf(request, response);
       return response;
     } finally {
       record(env, target, {
@@ -831,6 +853,7 @@ export default {
         fieldCoverageRate,
         wire: signing.outcome,
         traceId: trace.traceId,
+        size,
       });
     }
   },

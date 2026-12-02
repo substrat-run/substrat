@@ -456,7 +456,7 @@ function Placeholder({ children, danger }: { children: ReactNode; danger?: boole
   );
 }
 
-const COLUMNS = 'minmax(0,1fr) 110px 90px 90px 80px 80px';
+const COLUMNS = 'minmax(0,1fr) 110px 120px 90px 90px 80px 80px';
 
 /**
  * Requests, errors and latency by the surface that answered, over the chart's window.
@@ -484,6 +484,7 @@ function SurfaceTable({
       >
         <span>Surface</span>
         <span style={{ textAlign: 'right' }}>Requests</span>
+        <span style={{ textAlign: 'right' }}>Served</span>
         <span style={{ textAlign: 'right' }}>Errors</span>
         <span style={{ textAlign: 'right' }}>Error rate</span>
         <span style={{ textAlign: 'right' }}>p50</span>
@@ -511,6 +512,10 @@ function SurfaceTable({
               {r.sub && <span style={{ fontSize: 11.5, color: 'var(--text-tertiary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{r.sub}</span>}
             </span>
             <span data-label="Requests" style={num}>{r.requests}</span>
+            <span data-label="Served" style={{ ...num, display: 'flex', flexDirection: 'column', alignItems: 'flex-end' }}>
+              <span>{r.served}</span>
+              {r.servedNote && <span style={{ fontSize: 11, color: 'var(--text-tertiary)', fontFamily: 'var(--font-sans)' }}>{r.servedNote}</span>}
+            </span>
             <span data-label="Errors" style={num}>{r.errors}</span>
             <span data-label="Error rate" style={{ ...num, color: r.rateHigh ? 'var(--status-danger-fg)' : 'var(--text-primary)' }}>{r.rate}</span>
             <span data-label="p50" style={{ ...num, color: 'var(--text-secondary)' }}>{r.p50}</span>

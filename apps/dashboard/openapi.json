@@ -2715,6 +2715,15 @@
                       },
                       "durationP95": {
                         "type": "number"
+                      },
+                      "responseBytes": {
+                        "type": "number"
+                      },
+                      "sizedRequests": {
+                        "type": "number"
+                      },
+                      "unsizedRequests": {
+                        "type": "number"
                       }
                     },
                     "required": [

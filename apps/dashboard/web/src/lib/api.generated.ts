@@ -514,6 +514,9 @@ export interface TenantMetricsRow {
   errors: number;
   durationP50: number;
   durationP95: number;
+  responseBytes?: number;
+  sizedRequests?: number;
+  unsizedRequests?: number;
 }
 
 /** `trafficSeries` — a published schema, not a stored row. */
