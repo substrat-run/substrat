@@ -107,6 +107,7 @@ export type { FortnoxBindingDoor, FortnoxConnectionDoor, FortnoxConnectionState,
 export {
   FORTNOX_PROBE_TIMEOUT_MS,
   FORTNOX_SWEEP_TIMEOUT_MS,
+  fortnoxCallConfig,
   fortnoxCallOptionsOf,
   runFortnoxCall,
   type FortnoxCallDeps,
@@ -131,9 +132,10 @@ export {
  *
  * Every function here is handed one connection's worth of the platform ({@link FortnoxOpened},
  * {@link FortnoxConnectionDoor}, {@link FortnoxBindingDoor}, or its state), never a `ScopeHost`
- * or a `HostAdmin`. The probes are calls of the one connector call contract
- * ({@link runFortnoxCall}); the bindings, the sweep and a poll on request are no role of it and
- * are handed the connection's door, which the platform builds.
+ * or a `HostAdmin`. The probes and a poll of one scope on request are calls of the one connector
+ * call contract ({@link runFortnoxCall}); a poll is its `sweep` role, carrying the deployment's
+ * configuration. The bindings and the sweep are no role of it and are handed the connection's
+ * door, which the platform builds.
  *
  * ## Where the data lands, and why the connector does not decide
  *
@@ -1934,7 +1936,11 @@ export async function pollFortnoxScope(
   scopeId: string,
   options: FortnoxPassOptions,
 ): Promise<FortnoxScopePoll> {
-  const r = await sweepFortnoxLedger(door, { ...options, scopeId });
+  return fortnoxScopePollOf(await sweepFortnoxLedger(door, { ...options, scopeId }));
+}
+
+/** What a pass narrowed to one scope did, as {@link pollFortnoxScope} answers it. */
+export function fortnoxScopePollOf(r: FortnoxSweepResult): FortnoxScopePoll {
   const pending = r.invoices.some((i) => i.pending);
   if (r.failed.length > 0) {
     const said = r.failed.flatMap((f) => (f.said ? [f.said] : []));
@@ -1944,6 +1950,27 @@ export async function pollFortnoxScope(
   if (r.busy.length > 0) return { outcome: 'in-progress', pending: false, errors: [] };
   const landed = r.synced.length > 0 || r.invoices.some((i) => i.landed > 0 || i.files > 0 || i.held > 0 || i.written > 0);
   return { outcome: landed ? 'landed' : 'unchanged', pending, errors: [] };
+}
+
+/**
+ * Where one scope's binding opens this connection, for a platform that opens it before a poll of
+ * that scope (a contract `sweep` call, #3377): the binding, and the tenant, vertical, company
+ * (#2316) and owner (#3410) it records. `null` when the scope has no binding on this connection.
+ * Throws for a binding that names another scope's own connection, as the pass refuses it.
+ */
+export async function fortnoxScopeBinding(
+  connectionId: string,
+  state: Pick<FortnoxConnectionState, 'get'>,
+  scopeId: string,
+): Promise<{ binding: FortnoxBinding; at: { tenantId: string; vertical: string; externalAccountRef: string | null; ownerScopeId: string | null } } | null> {
+  const value = await state.get(bindingKey(scopeId));
+  // A tombstoned binding (`unbindFortnoxScope`) is no binding.
+  if (value === null || value === undefined || typeof value !== 'object') return null;
+  const binding = value as FortnoxBinding;
+  return {
+    binding,
+    at: { tenantId: binding.tenantId, vertical: binding.vertical, externalAccountRef: binding.externalAccountRef ?? null, ownerScopeId: ownerOf(connectionId, binding) },
+  };
 }
 
 /**

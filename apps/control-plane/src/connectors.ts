@@ -45,6 +45,7 @@ import {
   mintedConnectionDoor,
   openFirstPartyConnection,
   sweepFirstPartyConnection,
+  sweepFirstPartyScope,
 } from '@substrat-run/control-plane-api';
 import {
   bindFortnoxScope,
@@ -57,9 +58,11 @@ import {
   fortnoxConnectionActivity,
   fortnoxCredentialSummary,
   fortnoxCredentialHosts,
-  pollFortnoxScope,
+  fortnoxCallConfig,
+  fortnoxScopeBinding,
   runFortnoxCall,
   sweepFortnoxLedger,
+  type FortnoxScopePoll,
 } from '@substrat-run/connector-fortnox';
 import {
   bindPlanimaScope,
@@ -641,8 +644,9 @@ const fortnoxOptions = (env: ConnectorEnv) => ({
  * Fortnox over the one call contract (D-73, #3377): its probes are `runFortnoxCall` calls in this
  * process, opened by the company the row is keyed on and the scope that owns it (`keyedInspection`).
  * A stored connection's probe answers what the consent covers as a write of the connection's state,
- * which the platform makes (`probeWrites`). The bindings, the sweep and a poll on request are no role
- * of the contract, and each is handed one connection's door; none is handed a `HostAdmin`.
+ * which the platform makes (`probeWrites`). A poll of one scope on request is a `sweep` call carrying
+ * the deployment's configuration ({@link pollFortnox}). The bindings and the sweep of every binding are
+ * no role of the contract, and each is handed one connection's door; none is handed a `HostAdmin`.
  */
 const fortnoxSpec = (env: ConnectorEnv): KeyedConnectorSpec => ({
   provider: 'fortnox',
@@ -654,6 +658,33 @@ const fortnoxSpec = (env: ConnectorEnv): KeyedConnectorSpec => ({
 /** One connection's door for a sweep or a poll: each provider call bounded and recorded against it. */
 const fortnoxDoor = (env: ConnectorEnv, h: ScopeHost, id: string, fetch: FetchLike) =>
   firstPartyConnectionDoor(h, id, 'fortnox', { fetch, timeoutMs: FORTNOX_SWEEP_TIMEOUT_MS, guard: guardFor(env, 'fortnox') });
+
+/**
+ * A poll of one scope on request (#2672), over the contract (D-73, #3377): one `sweep` call, opened
+ * where the scope's binding says the connection lives, carrying the binding and this deployment's
+ * configuration (the provider hosts and the consent set), and handed the connection's live state and
+ * doors into its scopes beside it, in this process. Nothing is passed beside the call that the call
+ * could carry. A binding whose connection cannot be opened there answers `failed`, as the poll did.
+ */
+async function pollFortnox(env: ConnectorEnv, h: ScopeHost, connectionId: string, scopeId: string): Promise<FortnoxScopePoll> {
+  const swept = await sweepFirstPartyScope(
+    h,
+    connectionId,
+    'fortnox',
+    scopeId,
+    { fetch: globalFetch, timeoutMs: FORTNOX_SWEEP_TIMEOUT_MS, guard: guardFor(env, 'fortnox') },
+    {
+      binding: (state) => fortnoxScopeBinding(connectionId, state, scopeId),
+      config: fortnoxCallConfig(fortnoxOptions(env)),
+      serve: (request, io) => runFortnoxCall(request, io),
+    },
+  );
+  if (swept.outcome === 'not-bound') return { outcome: 'not-bound', pending: false, errors: [] };
+  if (swept.outcome === 'unopened') return { outcome: 'failed', pending: false, errors: [swept.error] };
+  // In process the connector throws rather than answer a failure; an `ok: false` is still a failure.
+  if (!swept.response.ok) throw new Error(swept.response.error);
+  return (swept.response.result as { poll: FortnoxScopePoll }).poll;
+}
 
 const FORTNOX: ConnectorRegistration = {
   provider: 'fortnox',
@@ -686,7 +717,7 @@ const FORTNOX: ConnectorRegistration = {
     };
   },
   sweep: (env) => async (h, id, o) => sweepFortnoxLedger(fortnoxDoor(env, h, id, o.fetch), fortnoxOptions(env)),
-  syncScope: (env) => (h, row, scopeId) => pollFortnoxScope(fortnoxDoor(env, h, row.id, globalFetch), scopeId, fortnoxOptions(env)),
+  syncScope: (env) => (h, row, scopeId) => pollFortnox(env, h, row.id, scopeId),
   consent: { startPath: '/api/integrations/fortnox/connect' },
 };
 

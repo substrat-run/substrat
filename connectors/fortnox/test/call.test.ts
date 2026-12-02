@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { FortnoxMock, readFortnoxConsent, runFortnoxCall } from '../src/index.js';
+import { FortnoxMock, fortnoxCallConfig, fortnoxCallOptionsOf, readFortnoxConsent, runFortnoxCall } from '../src/index.js';
 
 /**
  * Fortnox over the one call contract (#3377): what each probe answers as the connection's state, and
@@ -39,10 +39,16 @@ describe('fortnox over the call contract', () => {
     }
   });
 
+  it('carries a deployment’s options as a call’s config and reads them back unchanged', () => {
+    const options = { apiBase: 'https://api.stub.example/3', oauthBase: 'https://apps.stub.example/oauth-v1', consentScopes: ['bookkeeping', 'companyinformation'] };
+    expect(fortnoxCallOptionsOf(fortnoxCallConfig(options))).toEqual(options);
+    expect(fortnoxCallConfig({})).toEqual({});
+  });
+
   it.each([
     ['a malformed call', { role: 'probe', provider: 'fortnox' }, /not a connector call/],
     ['another provider', { role: 'probe-candidate', provider: 'planima', secret }, /serves fortnox, not planima/],
-    ['a role it does not serve', { role: 'sweep', provider: 'fortnox', connection, binding: { scopeId: '01JTESTSC0PE00000000000000', operation: 'x/y', permission: 'x:y', options: {}, declared: {}, boundAt: '2026-11-30T00:00:00.000Z' }, state: [] }, /sweep is not served/],
+    ['a sweep without the doors only a caller in process hands in', { role: 'sweep', provider: 'fortnox', connection, binding: { scopeId: '01JTESTSC0PE00000000000000', operation: 'x/y', permission: 'x:y', options: {}, declared: {}, boundAt: '2026-11-30T00:00:00.000Z' }, state: [] }, /sweep is not served/],
   ])('refuses %s as the platform’s failure, before Fortnox is called', async (_, request, error) => {
     const fortnox = new FortnoxMock();
     await expect(runFortnoxCall(request, deps(fortnox))).rejects.toThrow(error);

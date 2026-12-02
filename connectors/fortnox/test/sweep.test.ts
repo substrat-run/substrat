@@ -37,6 +37,7 @@ import {
   fortnoxConnectionActivity,
   listFortnoxBindings,
   pollFortnoxScope,
+  pollFortnoxScopeOverContract,
   probeFortnoxConnection,
   sweepFortnoxLedger,
   syncFortnoxScope,
@@ -308,6 +309,19 @@ describe('fortnox connector — inbound sync', () => {
     expect([first, again]).toEqual([{ outcome: 'landed', pending: false, errors: [] }, { outcome: 'unchanged', pending: false, errors: [] }]);
     expect([landed.length, invoicesLanded.length]).toEqual([1, 0]);
     expect(fortnox.calls.some((c) => c.includes('supplierinvoices'))).toBe(false);
+  });
+
+  it('polls one scope as a contract sweep, its hosts carried in the call’s config and nowhere else (#3377)', async () => {
+    await bind();
+    const { period: _, ...config } = options();
+
+    const first = await pollFortnoxScopeOverContract(host, connId, s, config);
+    const again = await pollFortnoxScopeOverContract(host, connId, s, config);
+
+    // The stub hosts reached the poll only through `config`: the real ones are refused by the credential guard.
+    expect([first, again]).toEqual([{ outcome: 'landed', pending: false, errors: [] }, { outcome: 'unchanged', pending: false, errors: [] }]);
+    expect([fortnox.mints.length, landed.length]).toEqual([2, 1]);
+    expect(await pollFortnoxScopeOverContract(host, connId, scopeId.parse(ulid()), config)).toBeNull();
   });
 
   it('skips a binding another poll holds, in a pass and on request, and takes over a lease that expired (#2672)', async () => {

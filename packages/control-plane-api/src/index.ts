@@ -576,7 +576,7 @@ export type { DevConnectorNode, DevConnectorPlatform, DevConnectorPlatformOption
 // D-81 (#3640): the running versions whose connectors bind a secret to no host.
 export { unboundConnectorVersions, unboundSecretFields, type UnboundConnectorReads } from './credential-binding-reads.js';
 
-// #3377: one connection's worth of a host, for a first-party connector (Scrive, Planima).
+// #3377: one connection's worth of a host, for a first-party connector (Scrive, Planima, Fortnox's poll of one scope).
 export {
   connectionBindingDoor,
   connectionStateOf,
@@ -587,6 +587,7 @@ export {
   openFirstPartyConnection,
   registerFirstPartyConnector,
   sweepFirstPartyConnection,
+  sweepFirstPartyScope,
   type ConnectionSweepScopeAnswer,
   type DeliveryConnection,
   type FirstPartyConnection,
@@ -594,6 +595,9 @@ export {
   type FirstPartyConnectionIo,
   type FirstPartyConnectionState,
   type FirstPartyConnectorRegistration,
+  type FirstPartyScopeBinding,
+  type FirstPartyScopeSweep,
+  type FirstPartyScopeSweepIo,
   type FirstPartySweepBinding,
 } from './first-party-connections.js';
 export {
