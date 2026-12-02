@@ -9176,10 +9176,20 @@ export class SqliteScopeHost implements ScopeHost {
     });
   }
 
-  /** A5: the drain's witness for the shadow comparison: this scope's own messages past `after` (`witnessQueries`). */
-  async deliveryWitness(tenantId: TenantId, scopeId: ScopeId, after: HandoffMarks, before: string, limit: number): Promise<DeliveryWitness[]> {
+  /**
+   * A5: the drain's witness for the shadow comparison: this scope's own messages past `after`
+   * (`witnessQueries`), and (#3684) none committed before `since`.
+   */
+  async deliveryWitness(
+    tenantId: TenantId,
+    scopeId: ScopeId,
+    after: HandoffMarks,
+    before: string,
+    limit: number,
+    since?: string,
+  ): Promise<DeliveryWitness[]> {
     const rt = await this.openActiveScope(tenantId, scopeId);
-    return witnessQueries(after, before, limit).flatMap((q) => witnessesOf(q.kind, rt.db.prepare(q.sql).all(...q.params) as Record<string, unknown>[]));
+    return witnessQueries(after, before, limit, since).flatMap((q) => witnessesOf(q.kind, rt.db.prepare(q.sql).all(...q.params) as Record<string, unknown>[]));
   }
 
   /** A5: an intent's state, for a broker's live receiver. */

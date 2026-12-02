@@ -65,8 +65,8 @@ export interface BrokerShadowFixture {
   recorded(tenant: TenantId, environment?: string): Promise<readonly string[]>;
   /** #3639: each message the tenant's broker of `environment` stores (production's when none): its scope and body. */
   stored(tenant: TenantId, environment?: string): Promise<readonly { scopeId: string; body: string }[]>;
-  /** The tenant's comparison, with no grace: everything committed is compared. */
-  comparison(tenant: TenantId): Promise<DeliveryComparison | null>;
+  /** The tenant's comparison, with no grace: everything committed is compared. #3684: `filter` narrows it. */
+  comparison(tenant: TenantId, filter?: { scopeId?: string; since?: string }): Promise<DeliveryComparison | null>;
   cleanup(): Promise<void>;
 }
 
@@ -232,6 +232,43 @@ export function brokerShadowContractSuite(adapterName: string, makeFixture: () =
       expect(out!.intent.latencyMs.drain?.n).toBe(1);
       expect(out!.intent.latencyMs.broker?.n).toBe(2);
       expect(settled < waiting).toBe(true);
+    });
+
+    it('compares one scope’s new batch alone, read from that scope’s own rows, and names the filter (#3684)', async () => {
+      const { t, s } = await fresh();
+      const s2 = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: t, scopeId: s2, vertical: 'broker-vertical' });
+      await host.admin.activateScope(staff, t, s2);
+      await fixture.applyMode(t, s, 'shadow');
+      await fixture.applyMode(t, s2, 'shadow');
+      // An earlier batch, which the drain delivered: outside the window it would read as both.
+      const earlier = await raise(t, s);
+      await raise(t, s2);
+      await drain(t, s);
+      // A commit time is the scope's clock to the millisecond: one tick between the batches.
+      await new Promise((r) => setTimeout(r, 5));
+      const batch = await raise(t, s);
+      await raise(t, s2);
+      await fixture.deliverDue(t);
+      const since = (await host.listPlatformRequests(t, s)).find((r) => !isUndecodablePlatformRequest(r) && r.id === batch)!.requestedAt!;
+
+      const one = await fixture.comparison(t, { scopeId: s, since });
+      expect(one).toMatchObject({ scopes: 1, unread: [], nextCursor: null, filter: { scopeId: s, since } });
+      expect(one!.intent).toMatchObject({ compared: 1, both: 0, drainOnly: 0, brokerOnly: 1, brokerOnlyIds: [batch] });
+      expect(one!.intent.latencyMs.drain).toBeNull();
+      expect(earlier < batch).toBe(true);
+      // The other scope, unbounded: its own two intents, nothing of the first scope's.
+      const other = await fixture.comparison(t, { scopeId: s2 });
+      expect(other).toMatchObject({ scopes: 1, filter: { scopeId: s2 } });
+      expect(other!.intent).toMatchObject({ compared: 2, brokerOnly: 2 });
+      expect(other!.intent.brokerOnlyIds).not.toContain(batch);
+      // A scope this broker holds no window for compares nothing, and says which it was asked.
+      const unknown = scopeId.parse(ulid());
+      expect(await fixture.comparison(t, { scopeId: unknown })).toMatchObject({ scopes: 0, unread: [], filter: { scopeId: unknown } });
+      // Unfiltered, the answer is what it was: every scope, every intent, no filter named.
+      const all = await fixture.comparison(t);
+      expect(all).not.toHaveProperty('filter');
+      expect(all!.intent.compared).toBe(4);
     });
 
     describe('a broker per environment (D-83, #3639)', () => {

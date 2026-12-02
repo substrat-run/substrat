@@ -35,6 +35,13 @@
  * path to make that possible. The window starts at each scope's handoff start (the marks it was
  * seeded at when the mode went on, `ShadowRecorder.start`) and ends `graceMs` ago: a message
  * younger than that is in flight on one side or both, and is counted apart.
+ *
+ * **Two filters narrow it, for a controlled trial (#3684)**: one scope (`scopeId`), and a lower
+ * bound on commit time (`since`), so a new batch's percentiles are not moved by what came before
+ * it. Both are applied in the reads on both sides, before their limits, so a filtered page counts
+ * only what the filter admits. The answer says which it applied (`filter`): a broker from before
+ * the filters ignores them and says nothing, and a reader refuses that answer rather than show an
+ * unfiltered comparison under a filtered label.
  */
 import type { BrokerMessage, BrokerMessageKind, BrokerSql, DeliveryReceiver, HandoffMarks } from './delivery-broker.js';
 import { DeliveryFailure } from './delivery-policy.js';
@@ -180,8 +187,26 @@ export class ShadowRecorder {
     return [...byScope.values()];
   }
 
-  /** One scope's records inside its window: ids past its start, committed before `before`, at most `limit` per kind. */
-  records(scope: ShadowScope, before: string, limit: number): ShadowRecord[] {
+  /** One scope's window, or null when this broker holds none for it (#3684). */
+  scope(scopeId: string): ShadowScope | null {
+    const rows = this.sql.all<{ tenant_id: string; scope_id: string; kind: BrokerMessageKind; start_after: string; started_at: number }>(
+      'SELECT tenant_id, scope_id, kind, start_after, started_at FROM broker_shadow_starts WHERE scope_id = ? ORDER BY kind',
+      scopeId,
+    );
+    let out: ShadowScope | null = null;
+    for (const r of rows) {
+      out ??= { tenantId: r.tenant_id, scopeId: r.scope_id, start: {}, startedAt: r.started_at };
+      if (r.start_after) out.start[r.kind] = r.start_after;
+      out.startedAt = Math.max(out.startedAt, r.started_at);
+    }
+    return out;
+  }
+
+  /**
+   * One scope's records inside its window: ids past its start, committed before `before` (and, #3684,
+   * at or after `since`), at most `limit` per kind.
+   */
+  records(scope: ShadowScope, before: string, limit: number, since?: string): ShadowRecord[] {
     return (['event', 'intent'] as const).flatMap((kind) =>
       this.sql
         .all<{
@@ -190,13 +215,14 @@ export class ShadowRecorder {
         }>(
           `SELECT message_id, kind, tenant_id, scope_id, type, committed_at, received_at, recorded_at
              FROM broker_shadow_records
-            WHERE tenant_id = ? AND scope_id = ? AND kind = ? AND message_id > ? AND committed_at < ?
+            WHERE tenant_id = ? AND scope_id = ? AND kind = ? AND message_id > ? AND committed_at < ?${since === undefined ? '' : ' AND committed_at >= ?'}
             ORDER BY message_id LIMIT ?`,
           scope.tenantId,
           scope.scopeId,
           kind,
           scope.start[kind] ?? '',
           before,
+          ...(since === undefined ? [] : [since]),
           limit,
         )
         .map((r) => ({
@@ -239,27 +265,30 @@ export interface DeliveryWitness {
 }
 
 /**
- * The scope's half of the comparison: its own messages past `after`, committed before `before`,
- * with what the drain did with each. Two reads by primary key range, both `emittedHere`, as the
- * handoff's own reads are, so the two sides count the same rows.
+ * The scope's half of the comparison: its own messages past `after`, committed before `before` (and,
+ * #3684, at or after `since`), with what the drain did with each. Two reads by primary key range,
+ * both `emittedHere`, as the handoff's own reads are, so the two sides count the same rows.
  */
 export function witnessQueries(
   after: HandoffMarks,
   before: string,
   limit: number,
+  since?: string,
 ): { kind: BrokerMessageKind; sql: string; params: unknown[] }[] {
+  const from = (column: string) => (since === undefined ? '' : ` AND ${column} >= ?`);
+  const lower = since === undefined ? [] : [since];
   return [
     {
       kind: 'event',
       sql: `SELECT id, occurred_at AS committed_at, drained_at AS delivered_at FROM _substrat_outbox
-             WHERE id > ? AND occurred_at < ? AND ${emittedHere()} ORDER BY id LIMIT ?`,
-      params: [after.event ?? '', before, limit],
+             WHERE id > ? AND occurred_at < ?${from('occurred_at')} AND ${emittedHere()} ORDER BY id LIMIT ?`,
+      params: [after.event ?? '', before, ...lower, limit],
     },
     {
       kind: 'intent',
       sql: `SELECT id, requested_at AS committed_at, CASE WHEN status = 'pending' THEN NULL ELSE settled_at END AS delivered_at
-              FROM _substrat_platform_requests WHERE id > ? AND requested_at < ? AND ${emittedHere()} ORDER BY id LIMIT ?`,
-      params: [after.intent ?? '', before, limit],
+              FROM _substrat_platform_requests WHERE id > ? AND requested_at < ?${from('requested_at')} AND ${emittedHere()} ORDER BY id LIMIT ?`,
+      params: [after.intent ?? '', before, ...lower, limit],
     },
   ];
 }
@@ -375,8 +404,33 @@ export interface DeliveryComparison {
   truncated: boolean;
   /** Where the next page of scopes starts, or null. */
   nextCursor: string | null;
+  /**
+   * #3684: the filters this comparison applied, present only when one was asked for. A reader that
+   * asked for a filter refuses an answer that does not name it here: a broker from before the
+   * filters ignores them and compares everything.
+   */
+  filter?: ComparisonFilter;
   event: KindComparison;
   intent: KindComparison;
+}
+
+/** #3684: what a comparison is narrowed to. `since` is an instant, as `toISOString` writes it. */
+export interface ComparisonFilter {
+  /** One scope of the broker's (tenant, app, environment): the others are not read. */
+  scopeId?: string;
+  /** The lower bound on a message's commit time, inclusive; the grace still bounds it above. */
+  since?: string;
+}
+
+/**
+ * A commit-time bound as the comparison compares it: the instant `toISOString` writes, which is
+ * how every commit time it reads is stored, so a text comparison orders them. Null when `value` is
+ * not an ISO 8601 date-time with a zone.
+ */
+export function comparisonSince(value: string): string | null {
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/.test(value)) return null;
+  const ms = Date.parse(value);
+  return Number.isNaN(ms) ? null : new Date(ms).toISOString();
 }
 
 /** How many messages of each kind one scope contributes to one read. */
@@ -385,23 +439,45 @@ export const COMPARISON_PER_SCOPE = 1_000;
 /** How many scopes one comparison read covers; `nextCursor` names the rest. */
 export const COMPARISON_SCOPES = 50;
 
-/** One scope's witness, however the broker reaches its scope. */
-export type WitnessReader = (scope: ShadowScope, before: string, limit: number) => Promise<DeliveryWitness[]>;
+/**
+ * One scope's witness, however the broker reaches its scope. `since` (#3684) is a lower bound on
+ * commit time the read applies before its limit, as `witnessQueries` does.
+ */
+export type WitnessReader = (scope: ShadowScope, before: string, limit: number, since?: string) => Promise<DeliveryWitness[]>;
 
 /**
  * The comparison, both adapters' brokers: each scope with a window, its records against its
  * witness. A scope whose witness throws is named in `unread`, never counted as all broker-only.
+ *
+ * #3684: `scopeId` compares that one scope alone (none when this broker holds no window for it), and
+ * takes no `cursor`; `since` leaves out what was committed before it, on both sides, before either
+ * side's limit. Both are named back in `filter`.
  */
 export async function compareDeliveries(
   recorder: ShadowRecorder,
   witness: WitnessReader,
   ids: { tenantId: string; app: string; environment?: string },
-  opts: { now: number; graceMs?: number; cursor?: string; scopes?: number; perScope?: number },
+  opts: { now: number; graceMs?: number; cursor?: string; scopes?: number; perScope?: number; scopeId?: string; since?: string },
 ): Promise<DeliveryComparison> {
   const before = new Date(opts.now - (opts.graceMs ?? SHADOW_GRACE_MS)).toISOString();
   const limit = opts.perScope ?? COMPARISON_PER_SCOPE;
   const pageSize = opts.scopes ?? COMPARISON_SCOPES;
-  const scopes = recorder.scopes(pageSize + 1, opts.cursor);
+  if (opts.scopeId !== undefined && opts.cursor !== undefined) throw new TypeError('a comparison of one scope takes no cursor');
+  let since: string | undefined;
+  if (opts.since !== undefined) {
+    const at = comparisonSince(opts.since);
+    if (at === null) throw new TypeError(`'${opts.since}' is not an ISO 8601 instant`);
+    since = at;
+  }
+  const filter: ComparisonFilter | undefined =
+    opts.scopeId !== undefined || since !== undefined
+      ? { ...(opts.scopeId !== undefined ? { scopeId: opts.scopeId } : {}), ...(since !== undefined ? { since } : {}) }
+      : undefined;
+  let scopes: ShadowScope[];
+  if (opts.scopeId !== undefined) {
+    const one = recorder.scope(opts.scopeId);
+    scopes = one ? [one] : [];
+  } else scopes = recorder.scopes(pageSize + 1, opts.cursor);
   const page = scopes.slice(0, pageSize);
   const records: ShadowRecord[] = [];
   const witnesses: DeliveryWitness[] = [];
@@ -410,12 +486,12 @@ export async function compareDeliveries(
   for (const scope of page) {
     let seen: DeliveryWitness[];
     try {
-      seen = await witness(scope, before, limit);
+      seen = await witness(scope, before, limit, since);
     } catch (err) {
       unread.push({ scopeId: scope.scopeId, error: err instanceof Error ? err.message : String(err) });
       continue;
     }
-    const mine = recorder.records(scope, before, limit);
+    const mine = recorder.records(scope, before, limit, since);
     for (const kind of ['event', 'intent'] as const) {
       let w = seen.filter((x) => x.kind === kind);
       let r = mine.filter((x) => x.kind === kind);
@@ -429,6 +505,9 @@ export async function compareDeliveries(
         w = w.filter((x) => x.id <= through);
         r = r.filter((x) => x.id <= through);
       }
+      // The reads applied `since` before their limits; a witness that answered anything older is
+      // still never counted under a filter that excludes it.
+      if (since !== undefined) w = w.filter((x) => x.committedAt >= since);
       witnesses.push(...w);
       records.push(...r);
     }
@@ -443,6 +522,7 @@ export async function compareDeliveries(
     unread,
     truncated,
     nextCursor: scopes.length > pageSize ? page.at(-1)!.scopeId : null,
+    ...(filter ? { filter } : {}),
     event: compareKind(records.filter((r) => r.kind === 'event'), witnesses.filter((w) => w.kind === 'event')),
     intent: compareKind(records.filter((r) => r.kind === 'intent'), witnesses.filter((w) => w.kind === 'intent')),
   };

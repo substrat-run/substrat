@@ -8,6 +8,7 @@ import { describe, expect, it } from 'vitest';
 import {
   compareDeliveries,
   compareKind,
+  comparisonSince,
   LIVE_RECEIVER,
   liveIntentReceiver,
   receiversFor,
@@ -15,6 +16,7 @@ import {
   ShadowRecorder,
   type DeliveryWitness,
   type ShadowRecord,
+  type ShadowScope,
 } from '../src/broker-shadow.js';
 import { BrokerStore, messagesOf, runDeliveryPass, type BrokerMessage, type BrokerSql, type DeliveryReceiver } from '../src/delivery-broker.js';
 import { DeliveryFailure } from '../src/delivery-policy.js';
@@ -215,6 +217,103 @@ describe('the comparison', () => {
     await b.pass();
     const out = await compareDeliveries(b.recorder, async () => [], { tenantId: T, app: 'todo' }, { now: NOW + 60_000 });
     expect(out.intent.compared).toBe(0);
+  });
+});
+
+describe('the comparison of one scope and batch window (#3684)', () => {
+  const LATER = '2026-11-28T10:10:00.000Z';
+  const now = Date.parse(LATER) + 60 * 60_000;
+  const intentAt = (at: string, scope = S, id = ulid()): BrokerMessage =>
+    messagesOf('intent', [{ id, kind: 'send-email', payload: '{}', requested_at: at }], { tenantId: T, scopeId: scope })[0]!;
+
+  /**
+   * Two scopes, each with two intents committed at AT and three at LATER, all recorded at `now`;
+   * the drain delivered every one a second after its commit. The witness reads as a scope's do:
+   * `since` and `before` applied, then the limit. Every read is logged.
+   */
+  const trial = async () => {
+    const { sql } = open();
+    const b = shadowBroker(sql, { clock: () => now });
+    const committed = new Map<string, string>();
+    const of: Record<string, BrokerMessage[]> = {};
+    for (const scope of [S, 'scope-b']) {
+      b.recorder.start(T, scope, {}, NOW);
+      of[scope] = [AT, AT, LATER, LATER, LATER].map((at) => intentAt(at, scope));
+      for (const m of of[scope]!) committed.set(m.id, m.committedAt);
+      b.store.accept(of[scope]!, NOW, { mode: 'shadow' });
+    }
+    await b.pass();
+    const reads: { scopeId: string; since?: string }[] = [];
+    const read = async (scope: ShadowScope, before: string, limit: number, since?: string): Promise<DeliveryWitness[]> => {
+      reads.push({ scopeId: scope.scopeId, ...(since === undefined ? {} : { since }) });
+      return of[scope.scopeId]!
+        .filter((m) => m.committedAt < before && (since === undefined || m.committedAt >= since))
+        .sort((x, y) => (x.id < y.id ? -1 : 1))
+        .slice(0, limit)
+        .map((m) => ({ id: m.id, kind: 'intent', committedAt: m.committedAt, deliveredAt: new Date(Date.parse(m.committedAt) + 1_000).toISOString() }));
+    };
+    return { b, of, read, reads };
+  };
+  const ids = { tenantId: T, app: 'todo' };
+
+  it('compares one scope and its new batch alone, before either side’s limit, and says so', async () => {
+    const { b, of, read, reads } = await trial();
+    const batch = of[S]!.slice(2).map((m) => m.id);
+    const out = await compareDeliveries(b.recorder, read, ids, { now, scopeId: S, since: '2026-11-28T11:10:00+01:00', perScope: 3 });
+    // The other scope is not read at all, and the bound reaches the witness as an instant.
+    expect(reads).toEqual([{ scopeId: S, since: LATER }]);
+    expect(out).toMatchObject({ scopes: 1, unread: [], nextCursor: null, filter: { scopeId: S, since: LATER } });
+    // A limit of three holds the whole batch: the earlier intents never took a place in either read.
+    expect(out.intent).toMatchObject({ compared: 3, both: 3, brokerOnly: 0, drainOnly: 0 });
+    expect(out.truncated).toBe(true);
+    expect([...batch].sort()).toEqual(batch);
+    // Percentiles of the batch alone: every one was recorded `now`, ten minutes nearer its commit than the earlier two.
+    expect(out.intent.latencyMs.broker).toEqual({ n: 3, p50: now - Date.parse(LATER), p95: now - Date.parse(LATER), max: now - Date.parse(LATER) });
+    expect(out.intent.latencyMs.drain).toEqual({ n: 3, p50: 1_000, p95: 1_000, max: 1_000 });
+  });
+
+  it('pages over scopes with the bound on every page, and keeps the unfiltered answer as it was', async () => {
+    const { b, read, reads } = await trial();
+    const first = await compareDeliveries(b.recorder, read, ids, { now, since: LATER, scopes: 1 });
+    expect(first).toMatchObject({ scopes: 1, nextCursor: S, filter: { since: LATER } });
+    expect(first.intent.compared).toBe(3);
+    const second = await compareDeliveries(b.recorder, read, ids, { now, since: LATER, scopes: 1, cursor: first.nextCursor! });
+    expect(second).toMatchObject({ scopes: 1, nextCursor: null, filter: { since: LATER } });
+    expect(second.intent.compared).toBe(3);
+    expect(reads).toEqual([{ scopeId: S, since: LATER }, { scopeId: 'scope-b', since: LATER }]);
+
+    const all = await compareDeliveries(b.recorder, read, ids, { now });
+    expect(all).not.toHaveProperty('filter');
+    expect(all.intent.compared).toBe(10);
+  });
+
+  it('compares nothing for a scope it holds no window for, and names one whose witness failed', async () => {
+    const { b, read } = await trial();
+    const none = await compareDeliveries(b.recorder, read, ids, { now, scopeId: 'scope-unknown' });
+    expect(none).toMatchObject({ scopes: 0, unread: [], truncated: false, nextCursor: null, filter: { scopeId: 'scope-unknown' } });
+    expect(none.intent.compared).toBe(0);
+    expect(none.event.compared).toBe(0);
+
+    const failing = async () => {
+      throw new Error('scope unreachable');
+    };
+    const unread = await compareDeliveries(b.recorder, failing, ids, { now, scopeId: S, since: LATER });
+    expect(unread).toMatchObject({ scopes: 0, unread: [{ scopeId: S, error: 'scope unreachable' }], filter: { scopeId: S, since: LATER } });
+    expect(unread.intent.compared).toBe(0);
+  });
+
+  it('never counts a witness the bound excludes, and refuses a cursor with a scope or a bound that is no instant', async () => {
+    const { b, of } = await trial();
+    // A witness that ignored the bound: what it answered from before it is not counted.
+    const ignoring = async (scope: ShadowScope) =>
+      of[scope.scopeId]!.map((m) => ({ id: m.id, kind: 'intent' as const, committedAt: m.committedAt, deliveredAt: LATER }));
+    const out = await compareDeliveries(b.recorder, ignoring, ids, { now, scopeId: S, since: LATER });
+    expect(out.intent).toMatchObject({ compared: 3, both: 3, drainOnly: 0 });
+
+    await expect(compareDeliveries(b.recorder, ignoring, ids, { now, scopeId: S, cursor: S })).rejects.toThrow(/no cursor/);
+    await expect(compareDeliveries(b.recorder, ignoring, ids, { now, since: 'yesterday' })).rejects.toThrow(/ISO 8601/);
+    expect([comparisonSince('2026-11-28'), comparisonSince('2026-11-28T10:00:00'), comparisonSince('2026-13-40T10:00:00Z')]).toEqual([null, null, null]);
+    expect(comparisonSince('2026-11-28T10:00Z')).toBe('2026-11-28T10:00:00.000Z');
   });
 });
 

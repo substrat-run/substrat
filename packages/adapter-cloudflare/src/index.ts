@@ -88,6 +88,7 @@ export {
   type DeliveryBrokerRelayRpc,
   type DeliveryBrokerRpc,
   type DeliveryBrokerSubscription,
+  type DeliveryComparisonOptions,
 } from './delivery-broker-do.js';
 export { DELIVERY_HANDOFF_KEY, DELIVERY_MODE_KEY, type DeliveryModeState, type HandoffState } from './delivery-handoff.js';
 // A5 (#3471): the broker the platform supplies to a pushed vertical, and what it reads.

@@ -35,8 +35,8 @@ brokerShadowContractSuite('adapter-sqlite', async () => {
             sleep: async () => {},
           }),
         },
-        witness: (scope, before, limit) =>
-          host.deliveryWitness(tenantId.parse(scope.tenantId), scopeId.parse(scope.scopeId), scope.start, before, limit),
+        witness: (scope, before, limit, since) =>
+          host.deliveryWitness(tenantId.parse(scope.tenantId), scopeId.parse(scope.scopeId), scope.start, before, limit, since),
         ids: { tenantId: tenant, app: 'broker-vertical', ...(environment ? { environment } : {}) },
       });
       brokers.set(name, b);
@@ -79,7 +79,7 @@ brokerShadowContractSuite('adapter-sqlite', async () => {
         db.close();
       }
     },
-    comparison: (t) => brokerOf(t).deliveryComparison({ graceMs: 0 }),
+    comparison: (t, filter) => brokerOf(t).deliveryComparison({ graceMs: 0, ...filter }),
     cleanup: async () => {
       await host.close();
       for (const b of brokers.values()) b.close();

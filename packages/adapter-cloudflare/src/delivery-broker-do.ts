@@ -123,6 +123,15 @@ export interface DeliveryBrokerOptions<Env> {
 }
 
 /** The broker as a scope reaches it over RPC. */
+/** What the staff comparison is asked: a page, the grace, and (#3684) one scope and a commit-time bound. */
+export interface DeliveryComparisonOptions {
+  cursor?: string;
+  graceMs?: number;
+  scopeId?: string;
+  /** An ISO 8601 instant: nothing committed before it is compared. */
+  since?: string;
+}
+
 export interface DeliveryBrokerRpc {
   /** `options` (A5): the mode they were handed off under, and the scope's comparison start. */
   handOff(messages: BrokerMessage[], options?: HandOffOptions): Promise<HandOffAnswer>;
@@ -131,8 +140,11 @@ export interface DeliveryBrokerRpc {
   state(): Promise<BrokerStateReport | null>;
   /** #3484: a subject's erasure, from the erasing scope's `redactSubject`. */
   eraseSubject(target: BrokerErasureTarget): Promise<BrokerErasure>;
-  /** A5 (#3471): the shadow comparison, for staff. Null when this broker records nothing. */
-  deliveryComparison(opts?: { cursor?: string; graceMs?: number }): Promise<DeliveryComparison | null>;
+  /**
+   * A5 (#3471): the shadow comparison, for staff. Null when this broker records nothing. #3684:
+   * `scopeId` and `since` narrow it, and the answer names them in `filter`.
+   */
+  deliveryComparison(opts?: DeliveryComparisonOptions): Promise<DeliveryComparison | null>;
   /** #3474: the exact counts on or after `since` (a UTC day), for staff and billing reads. */
   counts(since?: string): Promise<BrokerCountDay[]>;
 }
@@ -257,12 +269,14 @@ export function defineDeliveryBrokerDO<Env = unknown>(options: DeliveryBrokerOpt
       return answer;
     }
 
-    async deliveryComparison(opts: { cursor?: string; graceMs?: number } = {}): Promise<DeliveryComparison | null> {
+    async deliveryComparison(opts: DeliveryComparisonOptions = {}): Promise<DeliveryComparison | null> {
       if (!this.recorder || !this.witness) return null;
       return compareDeliveries(this.recorder, this.witness, brokerIdsOf(this.ctx.id.name), {
         now: now(),
         ...(opts.cursor ? { cursor: opts.cursor } : {}),
         ...(opts.graceMs !== undefined ? { graceMs: Math.max(0, opts.graceMs) } : {}),
+        ...(opts.scopeId !== undefined ? { scopeId: opts.scopeId } : {}),
+        ...(opts.since !== undefined ? { since: opts.since } : {}),
       });
     }
 

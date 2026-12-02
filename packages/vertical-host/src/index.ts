@@ -51,6 +51,7 @@ import {
   type ScopeStub,
   type PersonScopeOptions,
   brokerName,
+  comparisonSince,
 } from '@substrat-run/kernel';
 import type { DelegatedRefusal } from '@substrat-run/vertical-auth/people';
 import { assertPlatformCall, PlatformCallError } from '@substrat-run/contracts/wire-auth';
@@ -2187,19 +2188,37 @@ export function mountPlatformSurface<Env extends object>(
   // against what the broker recorded, with latency — read from the broker the upload binds as
   // `SUBSTRAT_DELIVERY_BROKER`. Ids, types and times only. 404 with no broker bound; 501 when the
   // broker records nothing (one from before A5). #3639: `environment` names a named environment's
-  // broker; absent, production's.
+  // broker; absent, production's. #3684: `scopeId` compares one scope, with no cursor, and `since`
+  // leaves out what was committed before it. A broker from before #3684 ignores both, so an answer
+  // that does not name what it was asked for is refused (501), never passed on as filtered.
   app.get(DELIVERY_COMPARISON_PATH, async (c) => {
     const tenant = tenantIdOf.parse(c.req.query('tenantId'));
     const cursor = c.req.query('cursor') || undefined;
     const named = c.req.query('environment');
     const environment = named ? environmentName.parse(named) : undefined;
+    const scopeAsked = c.req.query('scopeId') || undefined;
+    const scope = scopeAsked === undefined ? undefined : scopeIdOf.parse(scopeAsked);
+    const sinceAsked = c.req.query('since') || undefined;
+    const since = sinceAsked === undefined ? undefined : comparisonSince(sinceAsked);
+    if (since === null) return refuseStatus(c, 400, `since must be an ISO 8601 instant with a zone, not '${sinceAsked}'`);
+    if (scope !== undefined && cursor !== undefined) return refuseStatus(c, 400, 'a comparison of one scope takes no cursor');
     const env = c.env as Record<string, unknown>;
     const ns = env[PLATFORM_BROKER_BINDING] as { idFromName(n: string): unknown; get(id: unknown): unknown } | undefined;
     if (!ns || typeof ns.idFromName !== 'function') return refuseStatus(c, 404, 'this deployment runs no delivery broker (K-74)');
     const app = typeof env.SUBSTRAT_VERTICAL === 'string' ? env.SUBSTRAT_VERTICAL : 'vertical';
-    const broker = ns.get(ns.idFromName(brokerName(tenant, app, environment))) as { deliveryComparison?(o: { cursor?: string }): Promise<unknown> };
-    const out = await broker.deliveryComparison?.(cursor ? { cursor } : {});
+    const broker = ns.get(ns.idFromName(brokerName(tenant, app, environment))) as {
+      deliveryComparison?(o: { cursor?: string; scopeId?: string; since?: string }): Promise<unknown>;
+    };
+    const out = await broker.deliveryComparison?.({
+      ...(cursor ? { cursor } : {}),
+      ...(scope !== undefined ? { scopeId: scope } : {}),
+      ...(since !== undefined ? { since } : {}),
+    });
     if (out == null) return refuseStatus(c, 501, "this deployment's delivery broker records nothing to compare (#3471). Redeploy it");
+    const filter = (out as { filter?: { scopeId?: unknown; since?: unknown } }).filter;
+    if ((scope !== undefined && filter?.scopeId !== scope) || (since !== undefined && filter?.since !== since)) {
+      return refuseStatus(c, 501, "this deployment's delivery broker cannot narrow the comparison to a scope or a commit time (#3684). Redeploy it");
+    }
     return c.json(out);
   });
 

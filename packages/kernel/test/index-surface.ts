@@ -545,6 +545,8 @@ export const INDEX_VALUE_EXPORTS = [
   'compareDeliveries',
   // #3471 (A5): one kind of the comparison, recorder against drain.
   'compareKind',
+  // #3684: a comparison's commit-time bound, as both sides store commit times.
+  'comparisonSince',
   'condemnLicensedOrphanAttachments',
   'condemnOrphanAttachments',
   // K-68 (directory split), step 3a: the registry confirm, run by the Cloudflare registry object.
