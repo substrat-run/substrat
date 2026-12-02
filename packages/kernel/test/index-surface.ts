@@ -652,12 +652,16 @@ export const INDEX_VALUE_EXPORTS = [
   'entityStateMigrations',
   'entityVersionOf',
   'entityVersionQuery',
+  // #3638: a bind of an environment's preview, judged in the bind's own write before its first own-script serve.
+  'environmentBindRefusalIn',
   // #3638: the refusal of an unacknowledged serve into an environment, and the version it is judged against.
   'environmentCheckpointRefusal',
   // #3639: the environment a preview's scope slug names, previewScopeSlug's inverse.
   'environmentOfPreviewSlug',
   // #3639: the environment a scope belongs to whatever its effects, what erasure finds its broker by.
   'environmentOfScopeIn',
+  // #3638: the named environment a scope is the preview of, or null.
+  'environmentPreviewOfScopeIn',
   'environmentServedVersionIn',
   // D-83 (#3530 step 3): an app's environments, production first, never stored.
   'environmentsOf',

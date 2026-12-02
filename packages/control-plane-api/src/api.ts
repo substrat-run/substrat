@@ -1,4 +1,5 @@
 import { addDecimal, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, sourceBuildResult, RESPOND_ASYNC, type SourceDeployAccepted, type SourceDeployProgress, type SourceBuildRequest, type SourceBuildService, type RepositoryAssociationResult, type BuiltSource, type VerticalChange, type VerticalChanges } from '@substrat-run/contracts';
+import type { VerticalVersion } from '@substrat-run/contracts';
 import type { BuilderTurnsService } from './builder-turns.js';
 import type { BuilderSandboxObjectsService } from './builder-sandbox-objects.js';
 import { SourceBuildInterrupted } from './source-builds.js';
@@ -206,7 +207,7 @@ import type {
   TenantId,
 } from '@substrat-run/contracts';
 import {
-  defineEnvironmentBody, serveEnvironmentBody, setEnvironmentEffectsBody, type AppEnvironmentView, type EnvironmentServeAcknowledgement,
+  defineEnvironmentBody, serveEnvironmentBody, setEnvironmentEffectsBody, environmentServeAcknowledgement, type AppEnvironmentView, type EnvironmentServeAcknowledgement,
 } from '@substrat-run/contracts';
 import { upstreamHandleIn, upstreamReferenceOf, withUpstreamReference } from '@substrat-run/contracts';
 import { mailInAddressAct, mailInStanding, type MailInAddress, type MailInAddressAct, type MailInStanding } from '@substrat-run/contracts';
@@ -1796,6 +1797,10 @@ const createPreviewBody = z.object({
   // #3232: with `maxRows`, a fork over the cap copies a sample of this many rows per table instead of
   // being refused, and is refused only when that sample is over the cap too.
   sampleOverCap: scopeDumpSample.shape.rows.optional(),
+  // #3638 (D-83): when `tag` names one of the app's environments, the checkpoints this push
+  // acknowledges in that environment alone, and the review they answer, read against the version the
+  // environment serves. Refused for any other tag: an ordinary preview has no checkpoints.
+  acknowledge: environmentServeAcknowledgement.optional(),
 });
 
 const listRolesQuery = z.object({
@@ -6454,6 +6459,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     carried: Carried | null,
     opts: {
       acknowledge?: BindAcknowledgement;
+      /** #3638: what the bind acknowledges when the scope is a named environment's preview. */
+      environmentAcknowledge?: EnvironmentServeAcknowledgement;
       snapshot?: boolean;
       clearServingRef?: boolean;
       /** The same carry again, from a fresh export (#1722 r12): what step 0 runs when the source
@@ -6509,6 +6516,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       await c.var.admin
         .bindScopeVersion(actor, scope.tenantId, scope.id, versionId, {
           acknowledge: opts.acknowledge,
+          ...(opts.environmentAcknowledge ? { environmentAcknowledge: opts.environmentAcknowledge } : {}),
           ...(opts.snapshot ? { snapshot: true } : {}),
           expectedVersionId: scope.verticalVersionId ?? null,
           ...(carried ? { expectedErasureEpoch: carried.erasureEpoch } : {}),
@@ -12097,6 +12105,46 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   };
 
   /**
+   * #3638 (D-83): the two checkpoints of a serve into the named environment `name`, judged against
+   * `servedId`, the version it serves now: its own script's, or before its first serve its preview's
+   * bound version, which every push to it is carried from. Refused (`conflict`, reason
+   * `environment_checkpoint`) while the permission or migration digest moves unacknowledged. The
+   * acknowledgement answers one review, read against that version (#2333), and only this serve's
+   * counts: a promote's, or another environment's, never reaches here. Nothing to judge for a first
+   * bind or the version it already serves. The directory judges the same again in the write that moves
+   * what the environment serves (`setEnvironmentServing`, or the preview's bind).
+   */
+  const judgeEnvironmentCheckpoints = async (
+    c: ReqCtx,
+    slug: string,
+    name: string,
+    servedId: string | null,
+    version: VerticalVersion,
+    acknowledge: EnvironmentServeAcknowledgement | undefined,
+  ): Promise<void> => {
+    const admin = c.var.admin;
+    const actor = c.get('actor');
+    const base = servedId !== null && servedId !== version.id ? await admin.getVersion(actor, servedId, slug) : undefined;
+    if (!base) return;
+    await assertPromoteReviewCurrent({
+      ack: acknowledge ?? {},
+      channel: `the environment '${name}'`,
+      baseId: base.id,
+      permissionsChange: base.permissionDigest !== version.permissionDigest,
+      migrationsChange: base.migrationDigest !== version.migrationDigest,
+      read: async () => {
+        const [baseRows, incomingRows] = await Promise.all([
+          admin.versionMigrations(actor, slug, base.id),
+          admin.versionMigrations(actor, slug, version.id),
+        ]);
+        return { base: { ...base, migrations: baseRows }, incoming: { ...version, migrations: incomingRows } };
+      },
+    });
+    const refusal = environmentCheckpointRefusal(name, base, version, acknowledge);
+    if (refusal) throw refusal;
+  };
+
+  /**
    * Serve `versionId` on a named environment's own script, in place (D-83, #3530 step 4), and move
    * the environment's preview scope onto it. The preview-create reuse path calls this in place of the
    * carry, once the environment has a script or the caller asked for one (`environment serve`).
@@ -12193,26 +12241,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // uploaded. The acknowledgement answers one review, read against that version (#2333), and only
     // this serve's counts: a promote's, or another environment's, never reaches here. The record
     // judges the same again in the write that moves the environment (`setEnvironmentServing`).
-    const servedId = prior?.versionId ?? scope.verticalVersionId ?? null;
-    const base = servedId !== null && servedId !== versionId ? await admin.getVersion(actor, servedId, slug) : undefined;
-    if (base) {
-      await assertPromoteReviewCurrent({
-        ack: acknowledge ?? {},
-        channel: `the environment '${name}'`,
-        baseId: base.id,
-        permissionsChange: base.permissionDigest !== version.permissionDigest,
-        migrationsChange: base.migrationDigest !== version.migrationDigest,
-        read: async () => {
-          const [baseRows, incomingRows] = await Promise.all([
-            admin.versionMigrations(actor, slug, base.id),
-            admin.versionMigrations(actor, slug, versionId),
-          ]);
-          return { base: { ...base, migrations: baseRows }, incoming: { ...version, migrations: incomingRows } };
-        },
-      });
-      const refusal = environmentCheckpointRefusal(name, base, version, acknowledge);
-      if (refusal) throw refusal;
-    }
+    await judgeEnvironmentCheckpoints(c, slug, name, prior?.versionId ?? scope.verticalVersionId ?? null, version, acknowledge);
     const archiveRef = version.deploymentRef;
     const manifestJson = await admin.versionManifest(actor, slug, versionId);
     if (!manifestJson) {
@@ -14866,6 +14895,16 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         throw new ControlPlaneError(409, `the preview of the environment '${opts.tag}' is ${existing?.status ?? 'missing'}, not active: wait for its create to finish, then serve it again`);
       }
     }
+    // #3638 (D-83): a named environment that has never served from a script of its own is served by its
+    // preview's carry: each push copies its data onto the version's script and binds it there (or, with
+    // `refresh`, forks it afresh). That push is judged by the two checkpoints against what the
+    // environment serves, its preview's bound version, before any copy starts, as a serve onto its own
+    // script is (`judgeEnvironmentCheckpoints`). The carry's bind is judged again in the directory's
+    // write (`environmentBindRefusalIn`), with the same acknowledgement.
+    if (environment && environmentRef === null && existing?.verticalVersionId && existing.verticalVersionId !== opts.versionId) {
+      const version = incoming ?? (await c.var.admin.getVersion(actor, opts.versionId, slug));
+      if (version) await judgeEnvironmentCheckpoints(c, slug, opts.tag, existing.verticalVersionId, version, opts.acknowledge);
+    }
 
     // Both the source and pushed versions must opt in to carrying an ordinary setting. A
     // missing or invalid source declaration allows none. The parent deployment reads only
@@ -15355,6 +15394,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         const scope = carryScope;
         await bindAfterCarry(c, scope, opts.versionId, carried, {
           clearServingRef: true,
+          ...(opts.acknowledge ? { environmentAcknowledge: opts.acknowledge } : {}),
           recarry: () => carryOntoVersion(c, scope, opts.versionId, { dropServingRef: true }),
         });
       } catch (e) {
@@ -15756,6 +15796,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         return refuse(c, 'conflict', `preview '${body.tag}' is the environment '${body.tag}', which stays pinned: create it with no --ttl, or take the name off first (substrat environment rm ${body.tag})`);
       }
       ttlHours = null;
+    } else if (body.acknowledge) {
+      // #3638: only a named environment has checkpoints; an acknowledgement for any other tag answers nothing.
+      return refuse(c, 'validation_failed', `preview '${body.tag}' is no environment, so it has no checkpoints to acknowledge`);
     }
     try {
       const denied = await createRefusal(c, tenantId, slug, body.tag, source);

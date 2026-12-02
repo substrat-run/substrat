@@ -227,6 +227,44 @@ describe('an environment serving from a script of its own (D-83, #3530 step 4)',
     expect(rows_.map((r) => r.after)).toEqual([expect.objectContaining({ versionId: v2.id, acknowledged: { migrationChange: true, review } })]);
   });
 
+  it('judges a push carried onto an environment that has no script of its own against its preview\'s version, before any copy (#3638)', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 200 })));
+    const since = new Date(Date.now() - 1_000).toISOString();
+    const v1 = await push('3.0.0');
+    const slug = v1.verticalSlug;
+    const v2 = await push('3.1.0', 'g3');
+    const base = `/verticals/${encodeURIComponent(slug)}`;
+    const uat: ScopeId = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: t, scopeId: uat, vertical: slug, kind: 'preview', slug: previewScopeSlug(slug, 'uat') });
+    await host.admin.activateScope(staff, t, uat);
+    await host.admin.bindScopeVersion(staff, t, uat, v1.id);
+    storeOf(await archiveOf(slug, v1.id)).set(uat, rows('a'));
+    expect((await call(`${base}/environments`, { method: 'POST', body: JSON.stringify({ name: 'uat' }) })).status).toBe(201);
+    const create = (tag: string, acknowledge?: Record<string, unknown>) => call(`${base}/previews`, {
+      // `empty`: this fixture has no install to fork, and a push onto an existing preview reads it not.
+      method: 'POST', body: JSON.stringify({ tag, versionId: v2.id, empty: true, ...(acknowledge ? { acknowledge } : {}) }),
+    });
+
+    // Refused against v1, the version its preview serves, before its data is copied onto v2's script.
+    const refused = await create('uat');
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toMatchObject({ reason: 'environment_checkpoint', environment: 'uat', base: v1.id, checkpoints: ['migrations'] });
+    expect(storeOf(await archiveOf(slug, v2.id)).has(uat)).toBe(false);
+    expect((await host.admin.getScopeRecord(staff, t, uat))!.verticalVersionId).toBe(v1.id);
+    // An ordinary preview has no checkpoints, so an acknowledgement for one answers nothing.
+    expect((await create('pr-9', { migrationChange: true })).status).toBe(400);
+
+    // The review read against the preview's version is the one it answers; the push is then carried as before.
+    const { review } = (await (await call(`${base}/versions/${v2.id}/migrations?base=${v1.id}`)).json()) as { review: unknown };
+    const carried = await create('uat', { migrationChange: true, review });
+    expect(carried.status, await carried.clone().text()).toBe(200);
+    expect((await host.admin.getScopeRecord(staff, t, uat))!.verticalVersionId).toBe(v2.id);
+    expect(storeOf(await archiveOf(slug, v2.id)).get(uat)).toEqual(rows('a'));
+    expect(((await (await call(`${base}/environments`)).json()) as AppEnvironmentView[]).find((e) => e.name === 'uat')?.serving).toBeNull();
+    const bound = (await host.admin.auditLog(staff, { action: ['bindScopeVersion'], since })).filter((r) => r.scopeId === uat && (r.after as { versionId?: string }).versionId === v2.id);
+    expect(bound.map((r) => r.after)).toEqual([expect.objectContaining({ versionId: v2.id, acknowledged: { migrationChange: true, review } })]);
+  });
+
   it('refuses a serve for a name that is no environment, before anything is uploaded', async () => {
     const pushed = puts.length;
     const res = await call('/verticals/desk/environments/nowhere/serve', { method: 'POST', body: JSON.stringify({ versionId: ulid() }) });
