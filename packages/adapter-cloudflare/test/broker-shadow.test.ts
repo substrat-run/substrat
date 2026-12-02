@@ -158,6 +158,10 @@ describe('the on-wake provision reconcile in shadow (#3704)', () => {
     await host.admin.activateScope(staff, t, s);
     const scope = env.SHADOW_WAKE_SCOPE.get(env.SHADOW_WAKE_SCOPE.idFromName(s));
     await scopeOf(env.SHADOW_WAKE_SCOPE, s).applyDeliveryMode(t, s, 'shadow');
+    // The scope's intent mint, a minute ahead. Handed off alone, the ask moves the broker's mark to
+    // its id, so it must come from this mint: an id from any other sorts below this floor, and a later
+    // intent from this mint could sort below the mark and never be handed off.
+    const floor = await runInDurableObject(scope, (i) => (i as unknown as { mintIntentId(now?: number): string }).mintIntentId(Date.now() + 60_000));
 
     // The promote, then a wake by no invoke: the migration pass writes the ask, and nothing commits.
     setVersion('01JSHADOWV2000000000000000');
@@ -168,6 +172,7 @@ describe('the on-wake provision reconcile in shadow (#3704)', () => {
       }[]).map((r) => r.id),
     );
     expect(asked).toHaveLength(1);
+    expect(asked[0]! > floor).toBe(true);
 
     const broker = brokerOf(env.SHADOW_DELIVERY_BROKER, t);
     await runInDurableObject(broker, (i) => (i as unknown as ShadowDeliveryBrokerDO).drive());

@@ -8014,7 +8014,7 @@ export function defineScopeDO(
      */
     private askReconcileOnWake(upgrade: boolean): boolean {
       try {
-        const asked = reconcileOnWake(this.sql, this.env.SUBSTRAT_VERSION_ID, upgrade, new Date().toISOString());
+        const asked = reconcileOnWake(this.sql, this.env.SUBSTRAT_VERSION_ID, upgrade, new Date().toISOString(), this.mintIntentId);
         if (asked !== 'requested') return false;
         this.reconcileAskUnsignalled = true;
         return true;
