@@ -40,8 +40,12 @@ const HTML = `<!doctype html>
 (async () => {
   const status = document.getElementById('status');
   const read = (path) => fetch(path, { credentials: 'same-origin', headers: { Accept: 'application/json' } });
+  // The event contract is optional: started beside the HTTP document, never waited on before it,
+  // and given a bounded time (its body included). None, refused, unreadable or late leaves the
+  // HTTP reference as the whole page.
+  const eventsLoad = read('./asyncapi.json').then((r) => (r.ok ? r.json() : null)).catch(() => null);
   try {
-    const [response, events] = await Promise.all([read('./openapi.json'), read('./asyncapi.json').catch(() => null)]);
+    const response = await read('./openapi.json');
     if (response.status === 401) {
       status.textContent = 'Sign in to the app, then reload this reference. ';
       const link = document.createElement('a'); link.href = '/'; link.textContent = 'Open app'; status.append(link);
@@ -53,9 +57,10 @@ const HTML = `<!doctype html>
       throw new Error('The app did not return an OpenAPI specification.');
     });
     if (!content || !content.openapi || !content.paths) throw new Error('The app did not return an OpenAPI specification.');
-    // The event contract is offered beside the HTTP reference when the app has one; anything else
-    // (none, refused, unreadable) leaves the HTTP reference as the whole page.
-    const contract = events && events.ok ? await events.json().catch(() => null) : null;
+    let timer;
+    const late = new Promise((resolve) => { timer = setTimeout(() => resolve(null), 5000); });
+    const contract = await Promise.race([eventsLoad, late]);
+    clearTimeout(timer);
     const hasEvents = Boolean(contract && contract.asyncapi && contract.channels && Object.keys(contract.channels).length > 0);
     if (!window.Scalar) throw new Error('The API reference renderer could not load. Reload to try again.');
     Scalar.createApiReference('#app', hasEvents
@@ -126,15 +131,36 @@ export function mountApiDocs(app: Hono<any, any, any>, mount: ApiDocsMount): voi
   const events = mount.events;
   const eventsPath = `${mount.base}/asyncapi.json`;
   if (events !== undefined && !registered(app, eventsPath)) {
+    // A route the app registered at the document's path first is the HTTP document the page shows,
+    // so the event contract is named from that one, read through the app as the page reads it.
+    const ownDocument = registered(app, documentPath);
     let contract: { value: Record<string, unknown> | undefined } | undefined;
     app.get(eventsPath, async (c) => {
       await admit(c);
-      contract ??= { value: events(documentOf()) };
+      contract ??= { value: events((ownDocument ? await servedDocument(app, c, documentPath) : undefined) ?? documentOf()) };
       if (contract.value === undefined) {
         throw new HTTPException(404, { message: 'this app sends and receives no events' });
       }
       return c.json(contract.value);
     });
+  }
+}
+
+/** The HTTP document an app's own route serves, as the caller would read it, or `undefined`. */
+async function servedDocument(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  app: Hono<any, any, any>,
+  c: Context,
+  documentPath: string,
+): Promise<Record<string, unknown> | undefined> {
+  try {
+    const url = new URL(servedPathOf(app, documentPath), c.req.url);
+    const response = await app.request(url, { headers: c.req.raw.headers }, c.env);
+    if (!response.ok) return undefined;
+    const body = (await response.json()) as unknown;
+    return body && typeof body === 'object' ? (body as Record<string, unknown>) : undefined;
+  } catch {
+    return undefined;
   }
 }
 

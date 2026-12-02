@@ -14,18 +14,25 @@ function appWithDocs() {
 }
 
 /** The page's script, run against a fetch that answers each document path as given (404 if not). */
-async function browser(statusCode: number, content: unknown, events?: { status: number; content: unknown }) {
+async function browser(statusCode: number, content: unknown, events?: { status: number; content: unknown } | 'hangs') {
   const html = await (await appWithDocs().request('/api/docs')).text();
   const status = { textContent: '', append: vi.fn(), remove: vi.fn() };
   const answer = (code: number, body: unknown) => ({ status: code, ok: code === 200, json: async () => body });
   const fetch = vi.fn(async (path: string) =>
-    path === './openapi.json' ? answer(statusCode, content) : events ? answer(events.status, events.content) : answer(404, {}),
+    path === './openapi.json'
+      ? answer(statusCode, content)
+      : events === 'hangs'
+        ? new Promise(() => {})
+        : events ? answer(events.status, events.content) : answer(404, {}),
   );
+  // The page's bound on the event contract: no real wait. A hanging contract times out at once;
+  // otherwise the timer never fires, so a contract that answers is always the one raced.
+  const setTimeout = (fire: () => void) => { if (events === 'hangs') fire(); return 0; };
   const createApiReference = vi.fn();
   const document = { getElementById: () => status, createElement: () => ({ href: '', textContent: '' }) };
   const script = html.match(/<script>([\s\S]*?)<\/script>/)?.[1];
   expect(script).toBeDefined();
-  await runInNewContext(script!, { document, fetch, window: { Scalar: true }, Scalar: { createApiReference }, Error });
+  await runInNewContext(script!, { document, fetch, setTimeout, clearTimeout: () => {}, window: { Scalar: true }, Scalar: { createApiReference }, Error });
   return { status, fetch, createApiReference };
 }
 
@@ -71,6 +78,7 @@ describe('automatic API reference', () => {
     ['refused', { status: 403, content: {} }],
     ['not a contract', { status: 200, content: { openapi: '3.1.0' } }],
     ['without channels', { status: 200, content: { asyncapi: '3.0.0', channels: {} } }],
+    ['never answered', 'hangs' as const],
   ])('renders the HTTP reference alone when the event contract is %s', async (_, events) => {
     const spec = { openapi: '3.1.0', paths: {} };
     const b = await browser(200, spec, events);
@@ -165,6 +173,15 @@ describe('automatic API reference', () => {
     const none = new Hono();
     mountOperations(none, {}, signedIn, { mcp: false });
     expect(none.routes.some((r) => r.path === '/api/asyncapi.json')).toBe(false);
+  });
+
+  it("names the event contract from the HTTP document the app's own route serves", async () => {
+    const app = new Hono();
+    app.get('/api/openapi.json', (c) => c.json({ openapi: '3.1.0', info: { title: 'Own', version: '1' }, paths: {} }));
+    const shop = { manifest: { id: moduleId.parse('shop'), version: '9.9.9', events: { emits: [{ type: 'shop.sold', schemaVersion: 1 }], consumes: [] } } };
+    mountOperations(app, {}, async () => ({}) as ScopeStub, { mcp: false, docs: { modules: [shop] } });
+    const contract = (await (await app.request('/api/asyncapi.json')).json()) as { info: { title: string; version: string } };
+    expect(contract.info).toMatchObject({ title: 'Own events', version: '1' });
   });
 
   it('preserves an existing app reference and supports opting out', async () => {
