@@ -5,7 +5,7 @@ import { api, teamApi, isApiError, type FieldCoverageView, type AppRow, type App
 import { delegationNote, diffRegistries, grantShapeHolderNotes, hasRegistryChange, RESERVED_KEY_MARK, reservationNote, roleHolderNote, scopeTypeNote } from '../lib/registry-diff';
 import { timelineTargets, type TimelineTarget } from '../lib/history';
 import { readOwnerSeat } from '../lib/owner-seat';
-import { signInSetupFromViews } from '../lib/sign-in-setup';
+import { identitySummary, signInSetupFromViews } from '../lib/sign-in-setup';
 import { verticalMeta, APP_TABS, MOCK_SIGN_IN_ENV, MOCK_SCOPE_TABLES, MOCK_SCOPE_TABLE_PAGES, MOCK_APP_ENV, MOCK_APP_SCOPES } from '../lib/demo';
 import { MOCK_TIMELINE_TARGETS } from '../lib/mock-timeline';
 import { DEV_MOCK, MOCK_INSTALLED_APP_SCOPE, MOCK_APP_ENVIRONMENTS, MOCK_APP_HOSTNAMES, MOCK_APP_MODEL, MOCK_APP_PERMISSIONS, MOCK_DEPLOYMENTS, MOCK_SNAPSHOTS } from '../lib/mock';
@@ -4005,10 +4005,17 @@ function IdentityCard({ teamId, app, authServers }: { teamId: string; app: AppRo
   if (!view) return <div style={{ ...card, padding: 20, fontSize: 13, color: 'var(--text-tertiary)' }}>Loading identity settings…</div>;
 
   const setup = env ? signInSetupFromViews(env, view.auth) : null;
-  // An app whose vertical has no sign-in of its own has no "builtin" to fall back to.
-  const noOwnSignIn = setup !== null && setup.state !== 'not-applicable';
+  const summary = identitySummary(view.auth, setup);
+  // An app whose vertical has no sign-in of its own has no "builtin" to fall back to, and one
+  // whose settings did not load is not called builtin either.
+  const builtinLabel =
+    setup === null
+      ? 'No issuer — the app’s own sign-in, if it has one'
+      : setup.state === 'not-applicable'
+        ? 'Builtin — the app handles sign-in itself'
+        : 'None — this app has no sign-in of its own';
   const options = [
-    { value: 'builtin', label: noOwnSignIn ? 'None — this app has no sign-in of its own' : 'Builtin — the app handles sign-in itself' },
+    { value: 'builtin', label: builtinLabel },
     { value: 'external', label: 'External OIDC issuer' },
     ...authServers.filter((a) => a.app_scope_id !== app.app_scope_id).map((a) => ({ value: a.app_scope_id, label: `Auth Server — ${a.name}` })),
   ];
@@ -4047,11 +4054,13 @@ function IdentityCard({ teamId, app, authServers }: { teamId: string; app: AppRo
   return (
     <div style={{ ...card, padding: 20, display: 'flex', flexDirection: 'column', gap: 14 }}>
       <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-primary)' }}>Identity</div>
-      {(view.auth || !noOwnSignIn || setup?.state === 'configured') && <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', lineHeight: 1.5 }}>
-        {view.auth ? (
+      {summary !== 'unconfigured' && <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', lineHeight: 1.5 }}>
+        {summary === 'issuer' && view.auth ? (
           <>Users sign in via <span style={{ fontFamily: 'var(--font-mono)' }}>{view.auth.issuer}</span> (client <span style={{ fontFamily: 'var(--font-mono)' }}>{view.auth.clientId}</span>{view.auth.hasClientSecret ? ', secret set' : ''}).</>
-        ) : setup?.state === 'configured' ? (
+        ) : summary === 'environment' ? (
           <>No issuer is wired here — users sign in at the issuer set under Environment.</>
+        ) : summary === 'unknown' ? (
+          <>No issuer is wired here. Whether this app can sign anyone in without one is not known yet: its Environment settings have not loaded.</>
         ) : (
           <>No issuer is wired — the app’s builtin sign-in is in use.</>
         )}

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { resolveScopedEnvSpec, signInSetupOf, type EnvVarSpec } from '@substrat-run/contracts';
+import { issuerRefusal } from '@substrat-run/oidc-rp/discovery';
 import {
   AUTH_CONFIG_KEY,
   AuthConfigError,
@@ -228,6 +229,10 @@ describe('signInSetupOf agrees with selectAuthProvider', () => {
     ['an issuer set in Settings → Environment', { OIDC_ISSUER: 'https://auth.example.com' }],
     ['the provider switched off', { AUTH_PROVIDER: 'none', OIDC_ISSUER: 'https://auth.example.com' }],
     ['a choice with no client', { [AUTH_CONFIG_KEY]: JSON.stringify({ mode: 'oidc', issuer: 'https://auth.example.com' }) }],
+    // The issuer rule is the app's own (`issuerRefusal`), handed to the judgement by its caller.
+    ['an Identity issuer the app refuses (plain http)', { [AUTH_CONFIG_KEY]: JSON.stringify({ mode: 'oidc', issuer: 'http://auth.example.com', clientId: 'c' }) }],
+    ['an Environment issuer the app refuses (plain http)', { OIDC_ISSUER: 'http://auth.example.com' }],
+    ['a loopback dev issuer, which the app accepts', { OIDC_ISSUER: 'http://localhost:8879' }],
   ];
   it.each(rows)('%s', (_why, delivered) => {
     const identity = parseAuthChoice(delivered[AUTH_CONFIG_KEY]);
@@ -239,7 +244,7 @@ describe('signInSetupOf agrees with selectAuthProvider', () => {
       expect(err).toBeInstanceOf(AuthConfigError);
       selects = false;
     }
-    expect(signInSetupOf({ envSpec: ENV_SPEC, delivered, identity }).state).toBe(selects ? 'configured' : 'unconfigured');
+    expect(signInSetupOf({ envSpec: ENV_SPEC, delivered, identity, issuerRefusal }).state).toBe(selects ? 'configured' : 'unconfigured');
   });
 
   it('judges nothing for a vertical whose sign-in is not this package\'s', () => {
