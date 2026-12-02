@@ -64,6 +64,9 @@ import {
   issuerScopes as issuerScopesSchema,
   peopleDeclaration,
   type PeopleDeclaration,
+  RESPOND_ASYNC,
+  sourceDeployAccepted,
+  sourceDeployProgress,
 } from '@substrat-run/contracts';
 import {
   lint,
@@ -1691,6 +1694,12 @@ export interface PushOptions {
    */
   requireDataLossCheck?: boolean;
   /**
+   * Ask the platform to accept the build and answer at once, then follow it to its version (#2951)
+   * — the CLI's --async-build. The push prints what it prints waiting; a platform that cannot
+   * accept one builds while the push waits, as it always has.
+   */
+  asyncBuild?: boolean;
+  /**
    * The receipt from a check the caller already ran on THIS directory (#955) — the CLI's
    * pre-flight, which gates before the registry round-trip so a violation never costs a
    * network call first. Anything else, including a receipt for another directory, lints.
@@ -2000,7 +2009,7 @@ export function checkedPeopleDeclaration(people: unknown, calls: readonly unknow
   return declared.data;
 }
 
-export async function push(opts: PushOptions): Promise<{ id: string; admission: string; deploymentRef: string; verticalSlug: string; warnings?: string[]; dataLoss: DataLossCheck }> {
+export async function push(opts: PushOptions): Promise<PushedRelease> {
   // The build runs on the platform, which judges the manifest by its own registry (#2813). Judge
   // the declared scope stores by that registry first, here, so a refusal costs no upload; a tree
   // declaring none asks the plane nothing.
@@ -2329,20 +2338,31 @@ export const BUILDER_BUSY_BACKOFF_MS = [15_000, 30_000, 60_000, 120_000, 120_000
 const builderBusy = (status: number, body: string): boolean =>
   status === 409 && /\boperation already in progress\b/.test(body);
 
+/** What a push answers with: the version a deploy published, as the deploy route answers it. */
+export type PushedRelease = { id: string; admission: string; deploymentRef: string; verticalSlug: string; warnings?: string[]; dataLoss: DataLossCheck };
+
+/** Whether a push asked for an accepted build: --async-build, or SUBSTRAT_ASYNC_BUILD=1/true/yes. */
+export function asyncBuildAsked(argv: readonly string[], env: NodeJS.ProcessEnv = process.env): boolean {
+  return argv.includes('--async-build') || /^(1|true|yes)$/i.test((env.SUBSTRAT_ASYNC_BUILD ?? '').trim());
+}
+
 /** Submit persisted source input; the platform returns the release after building it. */
 export async function uploadSource(
-  opts: { controlPlaneUrl: string; authHeader: Record<string, string>; slug: string },
+  opts: { controlPlaneUrl: string; authHeader: Record<string, string>; slug: string; asyncBuild?: boolean },
   input: SourceBuildRequest,
-): Promise<{ id: string; admission: string; deploymentRef: string; verticalSlug: string; warnings?: string[]; dataLoss: DataLossCheck }> {
+): Promise<PushedRelease> {
   const plane = planeFor(opts.controlPlaneUrl, opts.authHeader, { advisory: true });
   const path = `/verticals/${encodeURIComponent(opts.slug)}/deploy`;
   const url = plane.urlFor(path);
   console.log(`submitting source → ${url}`);
   // Serialised once: the snapshot can be tens of MB, and a retry sends the same bytes.
   const sent = JSON.stringify(input);
+  // #2951: asked for, the platform accepts the build and answers 202 at once; a platform that cannot
+  // ignores the preference and answers once it has built, so the rest of this reads either answer.
+  const headers = { 'content-type': 'application/json', ...(opts.asyncBuild ? { prefer: RESPOND_ASYNC } : {}) };
   const attempts = 1 + BUILDER_BUSY_BACKOFF_MS.length;
   for (let attempt = 1; ; attempt++) {
-    const res = await plane.request(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: sent });
+    const res = await plane.request(path, { method: 'POST', headers, body: sent });
     const body = await res.text();
     if (!res.ok && attempt < attempts && builderBusy(res.status, body)) {
       const wait = BUILDER_BUSY_BACKOFF_MS[attempt - 1]!;
@@ -2351,7 +2371,72 @@ export async function uploadSource(
       continue;
     }
     if (!res.ok) throw new Error(failureMessage('platform build failed', res.status, body));
+    if (opts.asyncBuild && res.status === 202) return followAcceptedBuild(plane, parseJsonBody(body, url), url);
     return parseJsonBody(body, url);
+  }
+}
+
+/**
+ * The waits before each read of an accepted build's progress (#2951), the last repeating: quick at
+ * first, since a build that is refused at once is refused in seconds, then every 15 s.
+ */
+export const ACCEPTED_BUILD_POLL_MS = [2_000, 5_000, 10_000, 15_000] as const;
+/**
+ * How long a push follows an accepted build. The builder gives a build up two hours after
+ * accepting it, waiting for its vertical included, and hands a built release over after that.
+ */
+export const ACCEPTED_BUILD_FOLLOW_MS = 150 * 60_000;
+/** Reads in a row that may fail (the network, a 5xx, a 429) before a push stops following. */
+export const ACCEPTED_BUILD_READ_FAILURES = 10;
+
+/** What an accepted build's release reports for its data-loss check when the builder that built it kept none. */
+const UNREPORTED_DATA_LOSS: DataLossCheck = { status: 'skipped', why: 'the platform did not report it for this build' };
+
+/**
+ * Follow a build the deploy route accepted to the version it published, reading its progress
+ * route, and answer what the deploy route would have answered had the push waited. A failed build
+ * throws with the sentence a waited-for deploy would have refused with.
+ */
+async function followAcceptedBuild(plane: ReturnType<typeof planeFor>, raw: unknown, url: string): Promise<PushedRelease> {
+  const accepted = sourceDeployAccepted.safeParse(raw);
+  if (!accepted.success) throw new Error(`the platform accepted the build but answered in a shape this CLI does not know (${url})`);
+  const { buildId, status } = accepted.data;
+  console.log(`build ${buildId} accepted; following it until it is published`);
+  const started = Date.now();
+  let seen: string = 'building';
+  let failures = 0;
+  for (let read = 0; ; read++) {
+    await new Promise((resolve) => setTimeout(resolve, ACCEPTED_BUILD_POLL_MS[Math.min(read, ACCEPTED_BUILD_POLL_MS.length - 1)]));
+    if (Date.now() - started > ACCEPTED_BUILD_FOLLOW_MS) {
+      throw new Error(
+        `build ${buildId} was not published within ${ACCEPTED_BUILD_FOLLOW_MS / 60_000} minutes of being accepted; ` +
+          'the platform may still finish it — `substrat versions` lists what it published',
+      );
+    }
+    let res: Response;
+    try {
+      res = await plane.request(status);
+    } catch (e) {
+      if (++failures >= ACCEPTED_BUILD_READ_FAILURES) throw e;
+      continue;
+    }
+    const body = await res.text();
+    if (res.status >= 500 || res.status === 429) {
+      if (++failures >= ACCEPTED_BUILD_READ_FAILURES) throw new Error(failureMessage(`reading build ${buildId} failed`, res.status, body));
+      continue;
+    }
+    if (!res.ok) throw new Error(failureMessage(`reading build ${buildId} failed`, res.status, body));
+    failures = 0;
+    const progress = sourceDeployProgress.safeParse(parseJsonBody(body, plane.urlFor(status)));
+    if (!progress.success) throw new Error(`the platform answered build ${buildId}'s progress in a shape this CLI does not know`);
+    const now = progress.data;
+    if (now.state === 'failed') throw new Error(`platform build failed: ${now.detail}`);
+    if (now.state === 'published') {
+      const { release } = now;
+      return { ...release, dataLoss: release.dataLoss ?? UNREPORTED_DATA_LOSS } as PushedRelease;
+    }
+    if (now.state === 'publishing' && seen !== 'publishing') console.log(`build ${buildId} built; publishing its release`);
+    seen = now.state;
   }
 }
 

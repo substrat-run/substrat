@@ -8,7 +8,7 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
-import { abandonedRecord, ACCEPTED_PREFIX, AcceptedBuilds, handedOverRecord, type AcceptedBuild, type AcceptedBuildsOptions, type AcceptedRunOutcome, type AcceptedStorage, type DeliveryOutcome } from '../src/accepted-builds.js';
+import { abandonedRecord, ACCEPTED_PREFIX, AcceptedBuilds, handedOverRecord, publishedOf, type AcceptedBuild, type AcceptedBuildsOptions, type AcceptedRunOutcome, type AcceptedStorage, type DeliveryOutcome } from '../src/accepted-builds.js';
 import type { BuildRecord } from '../src/build-log.js';
 
 const revision = 'a'.repeat(40);
@@ -282,6 +282,17 @@ describe('the record of an accepted build given up', () => {
 		expect(handedOverRecord(kept, build, { refused: 'entry module is not among the uploaded files' })).toEqual({
 			...kept, outcome: 'failed', detail: 'the control plane refused the release: entry module is not among the uploaded files (build b1)',
 		});
+	});
+
+	it('keeps what a push prints from the hand-over\'s answer, and never retries over it (#2951)', () => {
+		const dataLoss = { status: 'passed', authored: 2 };
+		expect(publishedOf({ id: 'v1', admission: 'admitted', dataLoss, warnings: ['surface gone'], revision: 'r' }))
+			.toEqual({ versionId: 'v1', admission: 'admitted', dataLoss, warnings: ['surface gone'] });
+		// A replayed hand-over carries no warnings; a shape the record cannot hold is left out, not retried.
+		expect(publishedOf({ id: 'v1', admission: 'pending', dataLoss: { status: 'odd' }, warnings: 'x' })).toEqual({ versionId: 'v1', admission: 'pending' });
+		expect(publishedOf({ id: 'v1', admission: 'admitted', warnings: [] })).toEqual({ versionId: 'v1', admission: 'admitted' });
+		expect(publishedOf({ admission: 'admitted' })).toBeNull();
+		expect(publishedOf(null)).toBeNull();
 	});
 });
 

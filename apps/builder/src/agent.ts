@@ -44,7 +44,7 @@ import {
 	type Workspace,
 } from '@substrat-run/builder-workspace/edge';
 import { beforeDeadline, BUILD_LIFETIME_MS, BuildQueue, BuildWaitExpired, busyDetail, busyRefusal, commandBudget, type Occupant } from './build-queue.js';
-import { abandonedRecord, AcceptedBuilds, ACCEPTED_ATTEMPTS, handedOverRecord, type AbandonReason, type AcceptedBuild, type DeliveryOutcome } from './accepted-builds.js';
+import { abandonedRecord, AcceptedBuilds, ACCEPTED_ATTEMPTS, handedOverRecord, publishedOf, type AbandonReason, type AcceptedBuild, type DeliveryOutcome } from './accepted-builds.js';
 import { dropRelease, keepRelease, keptRelease } from './kept-release.js';
 import { dropSource, keepSource, SourceNotKept, stageKeptSource } from './kept-source.js';
 import { BUILD_ID_HEADER, BuildLog, buildIdFrom, errorDetail, failureDetail, interruptedRecord, interruptionOf, invalidFields, orBuildFailure, RECORD_INDEX, RECORD_PREFIX, retained, ulid, type BuildRecord } from './build-log.js';
@@ -88,7 +88,7 @@ import { restoreWork, snapshotDue, workIn } from './progress.js';
 import { digestOf, readRecord, TurnRecord, type TurnOutcome } from './record.js';
 import { underProject, withinProject } from './project-path.js';
 import { projectStorageKeys, withoutProject } from './project-removal.js';
-import { containerLabels, sourceBuildPublished, sourceBuildRequest, projectRepository, type SourceBuildRequest, type ProjectRepository } from '@substrat-run/contracts';
+import { containerLabels, sourceBuildRequest, projectRepository, type SourceBuildRequest, type ProjectRepository } from '@substrat-run/contracts';
 import { collectRelease, RELEASE_DIR } from './release-files.js';
 import { surfaceRefusalIn, SurfaceRefused } from './surface-refusal.js';
 import { assertPnpmLockfile, checkedExec, checkoutBranch, checkoutRepository, mergeIntoBase, remoteTip, repositoryAccess, saveRepository, shellQuote, writeSandboxFile } from './repositories.js';
@@ -605,9 +605,9 @@ export class BuilderAgent extends DurableObject<Env> {
 		const answer = await response.json().catch(() => null) as { id?: unknown; admission?: unknown; detail?: unknown } | null;
 		const detail = typeof answer?.detail === 'string' ? answer.detail : `the control plane answered ${response.status}`;
 		if (response.ok) {
-			const published = sourceBuildPublished.safeParse({ versionId: answer?.id, admission: answer?.admission });
-			if (!published.success) return { retry: 'the control plane answered the hand-over in a shape this builder does not know' };
-			return settle(handedOverRecord(kept, build, { published: published.data }));
+			const published = publishedOf(answer);
+			if (!published) return { retry: 'the control plane answered the hand-over in a shape this builder does not know' };
+			return settle(handedOverRecord(kept, build, { published }));
 		}
 		if (response.status >= 400 && response.status < 500 && response.status !== 409 && response.status !== 429) {
 			return settle(handedOverRecord(kept, build, { refused: detail }));

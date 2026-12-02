@@ -50,6 +50,7 @@ import {
   formatDeclaredModel,
   formatPermissionSurface,
   readDeclaredModel,
+  asyncBuildAsked,
 } from './push.js';
 import { printVersions } from './versions.js';
 import { checkOutboundDeclared } from './outbound-scan.js';
@@ -220,6 +221,11 @@ Usage:
                                                --require-data-loss-check (or
                                                SUBSTRAT_REQUIRE_DATA_LOSS_CHECK=1/true/yes)
                                                makes it a refusal
+                                               --async-build (or SUBSTRAT_ASYNC_BUILD=1)
+                                               has the platform accept the build and
+                                               answer at once; the push follows it to
+                                               the version and prints the same. A
+                                               platform that cannot builds while it waits
                                                A host the code names as a literal that
                                                package.json substrat.outbound does not
                                                declare is warned about with the line to add
@@ -375,8 +381,8 @@ Usage:
                                               rows (estimated first); --sample-over-cap <n>
                                               copies that sample instead of being refused.
                                               Takes push's own overrides too: --skip-lint,
-                                              --allow-unserved-ui, --allow-unswept-schedules
-                                              and --require-data-loss-check
+                                              --allow-unserved-ui, --allow-unswept-schedules,
+                                              --require-data-loss-check and --async-build
   substrat preview delete --tag <tag> [--slug <s>]  reap a preview (idempotent)
   substrat preview ls [--slug <s>]            list a vertical's active previews
   substrat environment ls [--slug <s>]        list the app's environments: production, which
@@ -740,6 +746,8 @@ async function cmdPush(): Promise<void> {
     storeDrivers,
     // A data-loss replay (#2321) that was skipped or incomplete is a loud warning; this makes it a refusal.
     requireDataLossCheck: dataLossCheckRequired(argv),
+    // The platform accepts the build and the push follows it, rather than holding the request (#2951).
+    asyncBuild: asyncBuildAsked(argv),
     envSpec: meta.envSpec,
     ownerGrants: meta.ownerGrants,
     entitlements: meta.entitlements,
@@ -1443,6 +1451,8 @@ async function cmdPreview(): Promise<void> {
       allowUnsweptSchedules: argv.includes('--allow-unswept-schedules'),
       // …and the same data-loss replay (#2321), which a preview's migrations meet too.
       requireDataLossCheck: dataLossCheckRequired(argv),
+      // …and may follow an accepted build as a push does (#2951).
+      asyncBuild: asyncBuildAsked(argv),
       linted,
       preparedWorker,
       envSpec: meta.envSpec,

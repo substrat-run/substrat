@@ -611,6 +611,69 @@ describe('the source submission', () => {
     }
   });
 
+  describe('an accepted build (#2951)', () => {
+    const asked = { ...target, asyncBuild: true };
+    const status = '/verticals/acme%2Fcrm/deploy/b1';
+    const accepted = () => json({ buildId: 'b1', slug: 'acme/crm', status }, 202, { 'preference-applied': 'respond-async' });
+    const release = { id: 'v1', verticalSlug: 'acme/crm', version: '1.0.0', admission: 'admitted', deploymentRef: 'r', dataLoss: { status: 'passed', authored: 2 }, warnings: ['w'] };
+    /** Runs the submission to its end under fake timers, so no poll waits for real. */
+    async function settled<T>(run: () => Promise<T>): Promise<T | unknown> {
+      vi.useFakeTimers();
+      try {
+        const result = run().catch((e: unknown) => e);
+        await vi.runAllTimersAsync();
+        return await result;
+      } finally {
+        vi.useRealTimers();
+      }
+    }
+
+    it('asks only when told to, and follows the build to the version a waited-for deploy answers', async () => {
+      plane(
+        accepted(),
+        json({ state: 'building', buildId: 'b1' }),
+        json({ state: 'publishing', buildId: 'b1' }),
+        json({ state: 'publishing', buildId: 'b1' }),
+        json({ state: 'published', buildId: 'b1', release }),
+      );
+      await expect(settled(() => uploadSource(asked, source()))).resolves.toEqual(release);
+      expect(seen[0]).toMatchObject({ method: 'POST', headers: { ...HEADER, ...JSON_TYPE, prefer: 'respond-async' } });
+      expect(seen.slice(1).map((r) => [r.method, r.url])).toEqual(Array(4).fill(['GET', `${CP}${status}`]));
+      expect(out).toEqual([
+        `submitting source → ${CP}/verticals/acme%2Fcrm/deploy`,
+        'build b1 accepted; following it until it is published',
+        'build b1 built; publishing its release',
+      ]);
+
+      // Not asked: no preference, and a 202 is never read as one.
+      plane(json({ id: 'v1', admission: 'admitted', deploymentRef: 'r', verticalSlug: 'acme/crm' }));
+      await uploadSource(target, source());
+      expect(seen[0]!.headers).not.toHaveProperty('prefer');
+    });
+
+    it('reads a platform that builds while it waits as it always has', async () => {
+      plane(json({ id: 'v1', admission: 'admitted', deploymentRef: 'r', verticalSlug: 'acme/crm', dataLoss: { status: 'passed', authored: 0 } }, 201));
+      await expect(uploadSource(asked, source())).resolves.toMatchObject({ id: 'v1' });
+      expect(seen).toHaveLength(1);
+    });
+
+    it('fails with the build\'s own sentence, and names a build the platform does not hold', async () => {
+      plane(accepted(), json({ state: 'failed', buildId: 'b1', detail: 'install failed (build b1)' }));
+      expect(String(await settled(() => uploadSource(asked, source())))).toBe('Error: platform build failed: install failed (build b1)');
+      plane(accepted(), problem(404, 'no such build', 'not_found'));
+      expect(String(await settled(() => uploadSource(asked, source())))).toMatch(/reading build b1 failed \(404 not_found\): no such build/);
+    });
+
+    it('reads past a network failure or a 5xx, and stops after ten in a row', async () => {
+      plane(accepted(), new TypeError('fetch failed'), problem(503, 'busy', 'unavailable'), json({ state: 'published', buildId: 'b1', release: { ...release, dataLoss: undefined } }));
+      // A builder that kept no data-loss check is reported as such, never as passed.
+      await expect(settled(() => uploadSource(asked, source()))).resolves.toMatchObject({ id: 'v1', dataLoss: { status: 'skipped' } });
+      plane(accepted(), problem(502, 'down', 'upstream'));
+      expect(String(await settled(() => uploadSource(asked, source())))).toMatch(/reading build b1 failed \(502/);
+      expect(seen).toHaveLength(11);
+    });
+  });
+
   it('a network failure is the error fetch threw; a web page names the likely fix', async () => {
     const boom = new TypeError('fetch failed');
     plane(boom);

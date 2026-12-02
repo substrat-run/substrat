@@ -37,7 +37,8 @@
  * The storage, the run and the clock are passed in, so the rules above are tested in node; the
  * agent wires them to its Durable Object storage and to `#build`.
  */
-import type { SourceBuildPublished, SourceBuildRequest } from '@substrat-run/contracts';
+import { sourceBuildPublished, sourceDataLossCheck, type SourceBuildPublished, type SourceBuildRequest } from '@substrat-run/contracts';
+import { z } from 'zod';
 import type { BuildRecord } from './build-log.js';
 import { interruptedRecord } from './build-log.js';
 
@@ -285,4 +286,24 @@ export function handedOverRecord(kept: BuildRecord | undefined, build: AcceptedB
 		: { ...base, outcome: 'failed', detail: `the control plane refused the release: ${answer.refused} (build ${build.buildId})` };
 	console.log('source.build.log', JSON.stringify(record));
 	return record;
+}
+
+/**
+ * The version the control plane's answer to a hand-over names, or null when the answer is in a
+ * shape this builder does not know. The data-loss check and the warnings a waited-for deploy's
+ * answer carries are kept beside it, so a push following the build prints what it would have
+ * printed waiting (#2951); each only when it is in the shape the record holds, since neither is
+ * ever a reason to hand the release over again.
+ */
+export function publishedOf(answer: unknown): SourceBuildPublished | null {
+	const a = (answer ?? {}) as { id?: unknown; admission?: unknown; dataLoss?: unknown; warnings?: unknown };
+	const published = sourceBuildPublished.safeParse({ versionId: a.id, admission: a.admission });
+	if (!published.success) return null;
+	const dataLoss = sourceDataLossCheck.safeParse(a.dataLoss);
+	const warnings = z.array(z.string()).safeParse(a.warnings);
+	return {
+		...published.data,
+		...(dataLoss.success ? { dataLoss: dataLoss.data } : {}),
+		...(warnings.success && warnings.data.length ? { warnings: warnings.data } : {}),
+	};
 }
