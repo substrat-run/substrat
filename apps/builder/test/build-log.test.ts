@@ -184,10 +184,11 @@ describe('the hosted build uses it', () => {
 		const caught = worker.slice(worker.indexOf('const interruption = interruptionOf(error);'));
 		expect(caught).toContain('c.env.BUILDER_AGENT.get(c.env.BUILDER_AGENT.idFromName(tenant))');
 		expect(caught).toContain("'https://builder/internal/build-interrupted'");
-		expect(worker).toContain("if (path !== '/internal/build' && path !== '/internal/projects' && !changesRead && !buildRead && !sandboxObjectsRead && !acceptBuild) return refuse(404, 'not found');");
+		expect(worker).toContain("if (path !== '/internal/build' && path !== '/internal/projects' && !changesRead && !buildRead && !sandboxObjectsRead && !acceptBuild && !projectRepository) return refuse(404, 'not found');");
 		// The others the gate lets through each name exactly one method and path, not the interrupted route.
 		expect(worker).toContain("const sandboxObjectsRead = c.req.method === 'GET' && path === '/internal/sandbox-objects';");
 		expect(worker).toContain("const acceptBuild = c.req.method === 'POST' && path === '/internal/builds';");
+		expect(worker).toContain("const projectRepository = (c.req.method === 'GET' || c.req.method === 'PUT') && path === '/internal/project-repository';");
 		expect(worker).toContain("if (buildRead && !isBuildId(buildRead[1]!)) return refuse(400, 'invalid build id');");
 	});
 });

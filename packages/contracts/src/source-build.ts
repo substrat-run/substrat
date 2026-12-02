@@ -63,6 +63,43 @@ export const projectRepository = z.discriminatedUnion('kind', [
 ]);
 export type ProjectRepository = z.infer<typeof projectRepository>;
 
+/**
+ * A connected GitHub repository named as a vertical's project repository (#2953): the dashboard's
+ * CI setup sends the branch and package directory it set the workflow up with, so the project a
+ * pinned revision build fetches from is the repository the tenant connected.
+ */
+export const repositoryAssociation = z.object({
+  owner: z.string().regex(/^[\w-]+$/),
+  repo: z.string().regex(/^[\w.-]+$/),
+  branch: z.string().min(1).max(200),
+  directory: sourcePath.or(z.literal('.')).default('.'),
+}).strict();
+export type RepositoryAssociation = z.infer<typeof repositoryAssociation>;
+
+/**
+ * Which repository a vertical's project builds from. `none`: the vertical has no project yet, and a
+ * submitted source's first build would create a hosted one. `github`: the team's own repository.
+ * `artifacts`: a hosted repository, which a connected GitHub repository does not replace.
+ */
+export const projectRepositoryStatus = z.discriminatedUnion('state', [
+  z.object({ state: z.literal('none') }),
+  z.object({ state: z.literal('github'), projectId: z.string().min(1), owner: z.string(), repo: z.string(), branch: z.string(), directory: z.string() }),
+  z.object({ state: z.literal('artifacts'), projectId: z.string().min(1), branch: z.string() }),
+]);
+export type ProjectRepositoryStatus = z.infer<typeof projectRepositoryStatus>;
+
+/**
+ * What an association did. `created`: the vertical had no project, and now has a `github` one.
+ * `unchanged`: its project already builds from that repository, branch and directory. `refused`:
+ * its project builds from another repository, which is kept as it is; `reason` names it.
+ */
+export const repositoryAssociationResult = z.object({
+  outcome: z.enum(['created', 'unchanged', 'refused']),
+  status: projectRepositoryStatus,
+  reason: z.string().optional(),
+});
+export type RepositoryAssociationResult = z.infer<typeof repositoryAssociationResult>;
+
 export const sourceBuildRequest = z.object({
   version: z.string().min(1).max(100),
   name: z.string().min(1).max(200).optional(),
@@ -236,4 +273,10 @@ export interface SourceBuildService {
   record(tenantId: string, buildId: string): Promise<SourceBuildRecord | null>;
   /** The tenant's studio project for `slug` and its open chat branches; `repository: null` when it keeps none. */
   changes(tenantId: string, slug: string): Promise<HostedChanges>;
+  /**
+   * Which repository the tenant's project for `slug` builds from (#2953), and, given an
+   * association, the `github` project created for it when there was none. An existing project is
+   * never re-pointed. Optional: a control plane given a service without it answers 501.
+   */
+  repository?(tenantId: string, slug: string, association?: RepositoryAssociation): Promise<RepositoryAssociationResult>;
 }

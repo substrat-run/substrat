@@ -1,4 +1,4 @@
-import { addDecimal, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, sourceBuildResult, RESPOND_ASYNC, type SourceDeployAccepted, type SourceDeployProgress, type SourceBuildRequest, type SourceBuildService, type BuiltSource, type VerticalChange, type VerticalChanges } from '@substrat-run/contracts';
+import { addDecimal, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, sourceBuildResult, RESPOND_ASYNC, type SourceDeployAccepted, type SourceDeployProgress, type SourceBuildRequest, type SourceBuildService, type RepositoryAssociationResult, type BuiltSource, type VerticalChange, type VerticalChanges } from '@substrat-run/contracts';
 import type { BuilderTurnsService } from './builder-turns.js';
 import type { BuilderSandboxObjectsService } from './builder-sandbox-objects.js';
 import { SourceBuildInterrupted } from './source-builds.js';
@@ -105,6 +105,7 @@ import {
   createOrgInput,
   roleKey as roleKeySchema,
   peerSwitch,
+  repositoryAssociation,
   verticalSlug,
   scopeText,
   systemSwitch,
@@ -2156,6 +2157,10 @@ const TENANT_ROUTES: readonly { method: string; re: RegExp; pin: TenantPin }[] =
   // grant (`tenantGrantableEntitlement`): the pin alone would let it grant itself any.
   { method: 'PUT', re: /\/tenants\/[^/]+\/entitlements\/[^/]+$/, pin: 'path' },
   { method: 'GET', re: /\/tenants\/[^/]+\/cross-vertical\/edges$/, pin: 'path' },
+  // #2953: a vertical's project repository, and the CI setup naming the connected one as it. The
+  // handler also holds the vertical to the path's tenant: owned by it, or unregistered under its slug.
+  { method: 'GET', re: /\/tenants\/[^/]+\/verticals\/[^/]+\/repository$/, pin: 'path' },
+  { method: 'PUT', re: /\/tenants\/[^/]+\/verticals\/[^/]+\/repository$/, pin: 'path' },
   // #1334: the team's own lake events. The handler adds the window rule for this credential.
   { method: 'GET', re: /\/tenants\/[^/]+\/lake\/events$/, pin: 'path' },
   // #3628: one trace in the tenant's own apps — the tenant forced through `?tenantId=`.
@@ -12831,6 +12836,49 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     return options.sourceBuilds.projects(tenant, new Request('https://source/projects', {
       method: c.req.method, ...(body ? { headers: { 'content-type': 'application/json' }, body } : {}),
     }));
+  });
+
+  // A vertical's project repository (#2953): which repository its project builds from, and, on a PUT,
+  // the connected GitHub repository named as it by the dashboard's CI setup, so the first push finds
+  // a `github` project rather than creating a hosted one. The tenant is the path's, which a tenant
+  // credential is pinned to; the vertical is that tenant's when the registry says it owns it, or,
+  // unregistered, when its slug is under the tenant's own. The builder then checks the repository
+  // is readable through the tenant's GitHub connection before it creates anything, and never
+  // re-points a project that exists. Not on BUILDER_ROUTES: the CLI has no use for it.
+  const repositoryOf = async (
+    c: Context<{ Variables: Vars }>,
+  ): Promise<{ tenantId: TenantId; slug: string; repository: NonNullable<SourceBuildService['repository']> } | Response> => {
+    if (c.get('principal').kind === 'builder') return refuse(c, 'forbidden', 'forbidden');
+    const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
+    const team = (await c.var.admin.listTenants(c.get('actor'))).find((t) => t.id === tenantId);
+    if (!team) return refuse(c, 'not_found', 'unknown workspace');
+    const slug = verticalSlug.parse(c.req.param('slug'));
+    const owner = await ownerOf(c.var.admin, c.get('actor'), slug);
+    if (owner === undefined ? !slug.startsWith(`${team.slug}/`) : owner !== tenantId) {
+      return refuse(c, 'forbidden', `'${slug}' is not this team's vertical`);
+    }
+    const repository = options.sourceBuilds?.repository?.bind(options.sourceBuilds);
+    if (!repository) return refuseStatus(c, 501, 'source builds are not configured');
+    return { tenantId, slug, repository };
+  };
+  const repositoryAnswer = async (c: Context<{ Variables: Vars }>, read: () => Promise<RepositoryAssociationResult>) => {
+    try {
+      return c.json(await read());
+    } catch (e) {
+      if (e instanceof ControlPlaneError) return refuseStatus(c, e.status, e.message);
+      throw e;
+    }
+  };
+  app.get('/tenants/:tenantId/verticals/:slug/repository', async (c) => {
+    const gate = await repositoryOf(c);
+    if (gate instanceof Response) return gate;
+    return repositoryAnswer(c, () => gate.repository(gate.tenantId, gate.slug));
+  });
+  app.put('/tenants/:tenantId/verticals/:slug/repository', async (c) => {
+    const gate = await repositoryOf(c);
+    if (gate instanceof Response) return gate;
+    const association = repositoryAssociation.parse(await c.req.json());
+    return repositoryAnswer(c, () => gate.repository(gate.tenantId, gate.slug, association));
   });
 
   // What the source builder builds with (#3503): the CLI and contracts versions its deploy bundled.

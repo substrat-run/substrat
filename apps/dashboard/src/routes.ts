@@ -2221,7 +2221,17 @@ export const dashboardRoutes = defineRoutes({
     }),
     // `ok: false` is an installation approved before the App's write permissions: re-approve, or set it up by hand.
     output: z.union([
-      z.object({ ok: z.literal(true), workflowPath: z.string(), workflowUpdated: z.boolean(), branch: z.string(), vertical: z.string(), previews: previewMode }),
+      z.object({
+        ok: z.literal(true), workflowPath: z.string(), workflowUpdated: z.boolean(), branch: z.string(), vertical: z.string(), previews: previewMode,
+        /**
+         * #2953: what became of the vertical's project repository. `created`: the vertical had no
+         * project and now builds from this repository; `unchanged`: it already did; `refused`: it
+         * builds from another one, kept as it is; `unavailable`: it could not be asked, and a re-run
+         * asks again. Never a reason to fail the setup: the workflow and its credential are written.
+         * A `string`, not an enum (#2401): all but `unavailable` are the plane's, which ships separately.
+         */
+        project: z.object({ outcome: z.string(), reason: z.string().optional() }),
+      }),
       z.object({ ok: z.literal(false), needsPermissions: z.literal(true) }),
     ]),
     http: { method: 'POST', path: '/github/setup-ci' },

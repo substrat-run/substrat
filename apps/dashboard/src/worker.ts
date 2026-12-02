@@ -6691,6 +6691,19 @@ async function setupGithubCiIn(
   // setup refreshes it. Repos wired before this existed link on their next re-run.
   // The mode is stored only beside a committed workflow, so the two never disagree.
   await link.setLink({ tenantId: node.tenantId, slug, repo: body.repo, previews, path: path ?? null });
+  // #2953: the connected repository becomes the vertical's project repository, with the branch and
+  // directory the workflow was set up with, so the first push builds from it rather than creating a
+  // hosted one. Asked after the link, and never a reason to fail the setup: the workflow, its
+  // credential and the link are written, and the answer says what became of the project.
+  const [owner, repo] = body.repo.split('/') as [string, string];
+  const project = await cp
+    .associateRepository(`${tenantSlug}/${slug}`, { owner, repo, branch: body.branch, directory: path ?? '.' })
+    .then((r) => ({ outcome: r.outcome, ...(r.reason ? { reason: r.reason } : {}) }))
+    .catch((e: unknown) => {
+      const reason = e instanceof Error ? e.message : String(e);
+      console.error(JSON.stringify({ event: 'dashboard.setup-github-ci.project-unavailable', tenantId: node.tenantId, slug, detail: reason }));
+      return { outcome: 'unavailable' as const, reason };
+    });
   return {
     ok: true as const,
     workflowPath,
@@ -6699,6 +6712,7 @@ async function setupGithubCiIn(
     previews,
     // What the pushed versions will be registered under (builder-plane.md §5).
     vertical: `${tenantSlug}/${slug}`,
+    project,
   };
 }
 

@@ -1185,6 +1185,35 @@ function GitImportCard({ teamId, git, error, onPick, onSelectAccount }: { teamId
 }
 
 /**
+ * What one-click setup did to the vertical's project repository (#2953). The outcome is the
+ * plane's word, so one this view does not know is shown by its reason, like a refusal.
+ */
+type SetupProject = { outcome: string; reason?: string };
+
+/**
+ * One sentence on the project a release builds from. A refused or unavailable one names its
+ * reason: the workflow still deploys, but a release the platform builds itself reads the project.
+ */
+function ProjectRepositoryLine({ project, repo, vertical }: { project: SetupProject; repo: string; vertical: string }) {
+  const mono = { fontFamily: 'var(--font-mono)' } as const;
+  if (project.outcome === 'created' || project.outcome === 'unchanged') {
+    return (
+      <span>
+        <span style={mono}>{vertical}</span> {project.outcome === 'created' ? 'now builds' : 'builds'} from{' '}
+        <span style={mono}>{repo}</span>: the platform builds each release from one of its commits.
+      </span>
+    );
+  }
+  return (
+    <span>
+      <span style={mono}>{repo}</span>{' '}
+      {project.outcome === 'unavailable' ? 'could not be made the project repository, and re-running setup tries again: ' : 'was not made the project repository: '}
+      {(project.reason ?? 'no reason was given').replace(/\.$/, '')}.
+    </span>
+  );
+}
+
+/**
  * Deploy-from-GitHub (customer CI, one-click). A repo can't be provisioned directly —
  * building arbitrary repo code server-side is the model-A gap (self-serve-deploy.md) —
  * so the shipping path is CI: pick a branch and Set up deployment mints a tenant-scoped
@@ -1201,7 +1230,7 @@ function RepoDeploy({ teamId, repo, onBack, onDone }: { teamId: string; repo: { 
   const [path, setPath] = useState('');
   const packageDir = path.trim().replace(/^\.\//, '').replace(/\/+$/, '') || undefined;
   const [busy, setBusy] = useState(false);
-  const [done, setDone] = useState<{ workflowPath: string; workflowUpdated: boolean; vertical: string; previews: PreviewMode } | null>(null);
+  const [done, setDone] = useState<{ workflowPath: string; workflowUpdated: boolean; vertical: string; previews: PreviewMode; project: SetupProject } | null>(null);
   const [needsPermissions, setNeedsPermissions] = useState(false);
   const [error, setError] = useState<string>();
   const [manual, setManual] = useState(false);
@@ -1292,6 +1321,7 @@ function RepoDeploy({ teamId, repo, onBack, onDone }: { teamId: string; repo: { 
               <span style={{ fontFamily: 'var(--font-mono)' }}>{branch}</span> is the deploy. Roll back any time from the
               go-live history above.
             </span>
+            <ProjectRepositoryLine project={done.project} repo={repo.fullName} vertical={done.vertical} />
             <span>
               {done.previews === 'every-pr' ? (
                 <>Every pull request gets a preview, and every push to it updates the preview.</>
