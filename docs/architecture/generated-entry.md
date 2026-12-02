@@ -397,8 +397,11 @@ the first version of the renderer emits it. The rest are follow-ups.
   so Meridian's contract is not issued locally.
 - An outside vertical emits it with `substrat entry` (`--check` in its own CI), rendered by the
   model-emit it pins, and `substrat push` and `substrat serve` refuse a declared entry that is
-  missing or stale before they build anything (#3525). The platform's build does not re-emit it
-  (D-76, "Not built"), so a push that skips the CLI is held by nothing but the app's own CI.
+  missing or stale before they build anything (#3525). The platform's build re-emits it too, by the
+  model-emit the project pins, and refuses a release whose committed entry is missing, stale or
+  cannot be rendered from its declarations (D-76, `entryVerdict` beside `checkSurface`), so a push
+  from an older CLI or a studio **Build release** is held the same way. Only a project that
+  declares `substrat.entry` is judged.
 - `substrat push` does not refuse a hand-written entry. Every vertical in this repository and every
   new builder studio build runs a generated one (#3591), so the refusal (#3525) is unblocked; a studio
   project laid before #3591 still deploys the hand-written entry it was laid with.
