@@ -1,5 +1,26 @@
 # @substrat-run/builder
 
+## 0.15.3
+
+### Patch Changes
+
+- 1641e0e: An accepted source build can now be of submitted source, not only a pinned revision (#2951). `POST /verticals/:slug/builds` (staff) takes a snapshot, and the builder keeps it in its agent's storage before it answers, so every start of the build, a restart after a reset included, stages the same tree, and the release is published as an accepted revision's is. The snapshot is dropped once the build has built, failed or been given up. `POST /verticals/:slug/deploy` and `substrat push` are unchanged.
+- Updated dependencies [1641e0e]
+- Updated dependencies [dc649c5]
+- Updated dependencies [14f9ebf]
+- Updated dependencies [1b5e68b]
+- Updated dependencies [4679062]
+  - @substrat-run/contracts@0.222.0
+  - @substrat-run/control-plane-api@0.225.0
+  - @substrat-run/engine-metering@0.8.0
+  - @substrat-run/kernel@0.225.0
+  - @substrat-run/adapter-cloudflare@0.225.0
+  - @substrat-run/engine-assistant@0.2.0
+  - @substrat-run/builder-workspace@0.14.3
+  - @substrat-run/cli@0.67.1
+  - @substrat-run/model-providers@0.6.7
+  - @substrat-run/builder-generator@0.12.39
+
 ## 0.15.2
 
 ### Patch Changes

@@ -1,5 +1,17 @@
 # @substrat-run/kernel
 
+## 0.225.0
+
+### Minor Changes
+
+- 1b5e68b: A role refused because a seat stored before holders were recorded (#2480) blocks it now says why the platform will not decide that seat's holder, and offers only the remedies that fit. A restore, including a preview's fork, names the scope its data came from as the one holding the seat, and a promote's refusal names the scope it quotes (#3721).
+
+### Patch Changes
+
+- Updated dependencies [1641e0e]
+- Updated dependencies [4679062]
+  - @substrat-run/contracts@0.222.0
+
 ## 0.224.0
 
 ### Minor Changes

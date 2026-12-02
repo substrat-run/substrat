@@ -1,5 +1,25 @@
 # @substrat-run/dashboard
 
+## 0.49.44
+
+### Patch Changes
+
+- 14f9ebf: An app installed from the dashboard reserves its owner seat for the installer's verified address, so their first sign-in claims it however long after install it comes; a vertical that cannot reserve keeps the first-sign-in window.
+- 4679062: The router records the size of each response it serves when it can tell without reading the body (a `Content-Length`, a range answer's `Content-Range` span, or 0 for a response with no body), and counts the rest as unknown. `ROUTER_REQUEST_POINT` gains `responseBytes` and `responseSize`, with the codes in `RESPONSE_SIZE`; datapoints written before read as unrecorded. The tenant metrics read returns `responseBytes`, `sizedRequests` and `unsizedRequests`, and an app's traffic table in the dashboard shows the bytes served beside its requests, with the count of unknown size beneath.
+- Updated dependencies [1641e0e]
+- Updated dependencies [dc649c5]
+- Updated dependencies [14f9ebf]
+- Updated dependencies [1b5e68b]
+- Updated dependencies [2a1ff59]
+- Updated dependencies [4679062]
+  - @substrat-run/contracts@0.222.0
+  - @substrat-run/control-plane-api@0.225.0
+  - @substrat-run/engine-invites@0.11.0
+  - @substrat-run/engine-protocol@0.16.0
+  - @substrat-run/kernel@0.225.0
+  - @substrat-run/vertical-host@0.225.0
+  - @substrat-run/adapter-cloudflare@0.225.0
+
 ## 0.49.43
 
 ### Patch Changes
