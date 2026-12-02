@@ -231,6 +231,16 @@ export function RequestSlideOver({
               Follow its trace
             </Button>
           )}
+          {/* A line without a trace id says so, rather than the button just not being there. */}
+          {r && !r.traceId && (
+            <span
+              data-testid="no-trace"
+              title="This request’s line carries no trace id, so it cannot be followed across apps. An app built on a vertical-host older than trace ids writes none."
+              style={{ fontSize: 12, color: 'var(--text-tertiary)', whiteSpace: 'nowrap' }}
+            >
+              Not traced
+            </span>
+          )}
           <IconButton label="Close" size="sm" onClick={onClose}>
             ✕
           </IconButton>

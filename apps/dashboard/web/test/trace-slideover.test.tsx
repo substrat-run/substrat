@@ -6,7 +6,7 @@ import { RequestSlideOver } from '../src/views/RequestSlideOver';
 import { api, type InvocationEvents, type TraceView } from '../src/lib/api';
 import { traceInUrl } from '../src/lib/request-url';
 import { recordFromLogs } from '../src/lib/request-detail';
-import { sourceLine, traceLayout } from '../src/lib/trace';
+import { sourceLine, traceCoverage, traceLayout } from '../src/lib/trace';
 
 /**
  * #3628: a request's trace, followed through every hop it has — opened from the request panel,
@@ -68,6 +68,30 @@ describe('TraceSlideOver', () => {
     expect(new URLSearchParams(window.location.search).get('reqScope')).toBe('APP1');
   });
 
+  it('says an expired trace cannot be followed, and what each unread source leaves off, rather than "no hop"', async () => {
+    vi.spyOn(api, 'trace').mockResolvedValue({
+      ...VIEW,
+      hops: [],
+      awaiting: [],
+      sources: {
+        logs: { state: 'expired', detail: null },
+        lake: { state: 'expired', detail: null },
+        broker: { state: 'not-configured', detail: 'the delivery broker\'s dataset setting is refused on this control plane: the dataset is already written by the router' },
+      },
+    });
+    await act(async () => root.render(<TraceSlideOver teamId="team-a" traceId={TRACE} atMs={T0} onClose={vi.fn()} />));
+    await act(async () => new Promise((r) => setTimeout(r, 0)));
+    const text = container.textContent ?? '';
+    expect(text).toContain('older than the 7 days request and app lines are kept, so its hops can no longer be followed');
+    expect(text).not.toContain('No hop of this trace was found');
+    expect(text).toContain('No source could be read');
+    expect([...container.querySelectorAll('[data-source]')].map((e) => [e.getAttribute('data-source'), e.getAttribute('data-state')])).toEqual([
+      ['logs', 'unread'], ['lake', 'unread'], ['broker', 'unread'],
+    ]);
+    expect(text).toContain('Not on the list: the broker’s hand-offs and deliveries.');
+    expect(text).toContain('The delivery broker\'s dataset setting is refused on this control plane: the dataset is already written by the router.');
+  });
+
   it('offers "Follow its trace" on a request whose line carries a trace id', async () => {
     const END = Date.now();
     vi.spyOn(api, 'appTenantLogs').mockResolvedValue([{
@@ -82,6 +106,20 @@ describe('TraceSlideOver', () => {
     expect(button).toBeTruthy();
     act(() => button.click());
     expect(traceInUrl(window.location.search)).toEqual({ traceId: TRACE, atMs: END });
+  });
+
+  it('says a request whose line carries no trace id is not traced', async () => {
+    const END = Date.now();
+    vi.spyOn(api, 'appTenantLogs').mockResolvedValue([{
+      timestamp: END, level: 'log', message: null, service: 'acme', outcome: 'ok', trigger: null, invocation: 'fetch', entrypoint: null, requestId: null,
+      invocationId: 'CALL1', cpuTimeMs: null, wallTimeMs: null,
+      raw: { timestamp: END, source: { substrat: 'invocation', invocationId: 'CALL1', status: 200, durationMs: 50, entities: [], eventTypes: [] } },
+    }]);
+    vi.spyOn(api, 'appInvocationEvents').mockResolvedValue({ events: [], truncated: false } as InvocationEvents);
+    await act(async () => root.render(<RequestSlideOver teamId="team-a" scopeId="APP1" invocationId="CALL1" atMs={END} onClose={vi.fn()} />));
+    await act(async () => new Promise((r) => setTimeout(r, 0)));
+    expect(container.querySelector('[data-testid="no-trace"]')?.textContent).toBe('Not traced');
+    expect(container.textContent).not.toContain('Follow its trace');
   });
 });
 
@@ -114,5 +152,27 @@ describe('trace helpers', () => {
     const { rows } = traceLayout(view);
     expect(rows.map((r) => [r.depth, r.causedBy])).toEqual([[2, null], [3, 'ticket0.reply-added'], [3, 'an event outside this trace']]);
     expect(sourceLine('logs', { state: 'expired', detail: null })).toMatchObject({ tone: 'quiet', text: expect.stringContaining('7 days') });
+  });
+
+  it('says which sources were read, what the rest leave off the list, and why a list may be partial', () => {
+    const NOW = T0 + 60_000;
+    const mixed = traceCoverage(VIEW, NOW);
+    expect(mixed.summary).toBe('Read from 2 of 3 sources: the events are not on this list.');
+    expect(mixed.sources.map((s) => [s.key, s.read])).toEqual([['logs', true], ['lake', false], ['broker', true]]);
+    expect(mixed.incompleteText).toBeNull();
+    expect(traceCoverage({ ...VIEW, hops: [] }, NOW).emptyText).toBe(
+      'No hop of this trace was found between 2026-11-30 08:55:00 and 2026-11-30 10:00:00 UTC in request and app lines and broker deliveries. The events could not be looked for.',
+    );
+    // A not-configured source carries the plane's reason as a sentence; a failure's is in its text.
+    const refused = traceCoverage({ ...VIEW, sources: { ...VIEW.sources, broker: { state: 'not-configured', detail: 'the dataset is already written by the router' }, lake: { state: 'failed', detail: 'timed out' } } }, NOW);
+    expect(refused.sources.map((s) => [s.text, s.detail])).toEqual([
+      ['read', null],
+      ['could not be read (timed out)', null],
+      ['not recorded on this platform yet', 'The dataset is already written by the router.'],
+    ]);
+    // A window opening past the lines' retention says its first hops may be gone, over the generic cut.
+    const old = traceCoverage({ ...VIEW, incomplete: true }, Date.parse(VIEW.since) + 7 * 86_400_000 + 1);
+    expect(old.incompleteText).toContain('older than the 7 days request and app lines are kept');
+    expect(traceCoverage({ ...VIEW, incomplete: true }, NOW).incompleteText).toContain('more than one read takes');
   });
 });

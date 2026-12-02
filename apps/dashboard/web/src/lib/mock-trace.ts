@@ -6,10 +6,16 @@ import { mockRequestById } from './mock-requests';
  * would tell it — the router, the app's operation and its calls, a call into another app, the
  * events the lake holds, and the broker handing a mail off and delivering it. Preview-only.
  *
- * Three shapes, chosen by the trace id, so each state can be seen: a trace whose every hop has
- * arrived; one still arriving (an event the lake has not received yet, and a mail the broker is
- * retrying); and one on a platform with no lake engine and no broker dataset, where only the lines
- * are read and the panel says so.
+ * Shapes, chosen by the trace id's last hex digit, so each state of every source can be seen (open
+ * `?trace=<31 hex><digit>&traceAt=<epoch ms>` to pick one):
+ *
+ * - `0 4 8 c`: every hop has arrived, from all three sources.
+ * - `1 5 9 d`: still arriving: an event the lake has not received yet, a mail the broker is retrying.
+ * - `3 7 b f`: a platform with no lake engine and no broker dataset; only the lines are read.
+ * - `2`: older than the lines are kept: the lines and the lake say `expired`, and nothing is listed.
+ * - `6`: the lake's read failed, and the broker's dataset setting was refused, with its reason.
+ * - `a`: a team member who may not read the lake's events.
+ * - `e`: a window that opens before the lines' retention, so its first hops may be gone.
  */
 
 const invocationByTrace = new Map<string, string>();
@@ -36,7 +42,7 @@ export function mockTrace(traceId: string, atMs: number): TraceView {
   const t0 = end - (record?.durationMs ?? 182) - 9;
   const n = parseInt(traceId.slice(-1), 16);
   const bare = n % 4 === 3;
-  const pending = !bare && n % 2 === 1;
+  const pending = n % 4 === 1;
   const iso = (ms: number) => new Date(ms).toISOString();
   const peerScope = '01J2Q8Z3V9K4W7X2M5N6P7NOTE';
   const peerCall = '01JBX0000000000000000PEER1';
@@ -57,25 +63,54 @@ export function mockTrace(traceId: string, atMs: number): TraceView {
     ...(pending ? [] : [{ ...base, kind: 'delivery' as const, at: iso(t0 + 31_500), app, scopeId, name: 'mail', result: 'ok' as const, outcome: 'delivered (attempt 2)', durationMs: 236 }]),
   ];
   const read = { state: 'read' as const, detail: null };
-  if (bare) {
+  const window = { traceId, since: iso(atMs - 5 * 60_000), until: iso(atMs + 60 * 60_000) };
+  const lines = hops.filter((h) => h.kind !== 'event' && h.kind !== 'handoff' && h.kind !== 'delivery');
+  const notConfigured = {
+    lake: { state: 'not-configured' as const, detail: 'the lake is not queryable on this control plane' },
+    broker: { state: 'not-configured' as const, detail: 'the delivery broker\'s points are not read by this control plane' },
+  };
+  if (bare) return { ...window, hops: lines, awaiting: [], sources: { logs: read, ...notConfigured }, incomplete: false };
+  if (n === 2) {
     return {
-      traceId,
-      since: iso(atMs - 5 * 60_000),
-      until: iso(atMs + 60 * 60_000),
-      hops: hops.filter((h) => h.kind !== 'event' && h.kind !== 'handoff' && h.kind !== 'delivery'),
+      ...window,
+      hops: [],
       awaiting: [],
       sources: {
-        logs: read,
-        lake: { state: 'not-configured', detail: 'the lake is not queryable on this control plane' },
-        broker: { state: 'not-configured', detail: 'the delivery broker\'s points are not read by this control plane' },
+        logs: { state: 'expired', detail: 'Workers Logs keep lines for 7 days, and this trace is older' },
+        lake: { state: 'expired', detail: 'the lake keeps the events, but finds them through the invocations the log lines name, and those lines are gone' },
+        broker: notConfigured.broker,
       },
       incomplete: false,
     };
   }
+  if (n === 6) {
+    return {
+      ...window,
+      hops: lines,
+      awaiting: [],
+      sources: {
+        logs: read,
+        lake: { state: 'failed', detail: 'the lake query timed out' },
+        broker: { state: 'not-configured', detail: 'the delivery broker\'s dataset setting is refused on this control plane: the dataset is already written by the router' },
+      },
+      incomplete: false,
+    };
+  }
+  if (n === 10) {
+    return {
+      ...window,
+      hops: hops.filter((h) => h.kind !== 'event'),
+      awaiting: [],
+      sources: { logs: read, lake: { state: 'not-permitted', detail: 'the lake\'s events were not asked for, or this credential may not read them' }, broker: read },
+      incomplete: false,
+    };
+  }
+  if (n === 14) {
+    // The plane opens the window a little before the request; here that reaches past the lines' retention.
+    return { ...window, since: iso(Date.now() - 7 * 86_400_000 - 60_000), hops: hops.filter((h) => h.kind !== 'request'), awaiting: [], sources: { logs: read, lake: read, broker: read }, incomplete: true };
+  }
   return {
-    traceId,
-    since: iso(atMs - 5 * 60_000),
-    until: iso(atMs + 60 * 60_000),
+    ...window,
     hops,
     awaiting: pending
       ? [
