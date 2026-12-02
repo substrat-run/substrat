@@ -1,0 +1,6 @@
+{"kind":"DELIVERY","occurredAt":"2026-12-01T08:00:09.000Z","listenerKey":"lk-a","rangeStart":100001,"rangeEnd":260000,"bytesSent":160000,"uaFamily":"Podcatcher","combo":"ep-114.v2+c1","status":206,"uaHash":"ua-1"}
+
+{"kind":"DELIVERY","occurredAt":"2026-12-01T08:20:00.000Z","listenerKey":"lk-a","rangeStart":500000,"rangeEnd":559999,"bytesSent":60000,"uaFamily":"CrawlerBot","combo":"ep-114.v2+c1","status":206,"uaHash":"ua-1"}
+{"kind":"DELIVERY","combo":
+{"kind":"PLAYBACK","occurredAt":"2026-12-01T08:21:00.000Z"}
+{"kind":"DELIVERY","occurredAt":"2026-11-30T23:59:59.000Z","listenerKey":"lk-a","rangeStart":0,"rangeEnd":999999,"bytesSent":1000000,"uaFamily":"Podcatcher","combo":"ep-114.v2+c1","status":206,"uaHash":"ua-1"}
