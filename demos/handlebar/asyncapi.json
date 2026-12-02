@@ -41,8 +41,7 @@
                 "required": [
                   "entityType",
                   "entityId"
-                ],
-                "additionalProperties": false
+                ]
               },
               "paymentMethod": {
                 "type": "string",
@@ -84,8 +83,7 @@
                       "required": [
                         "amount",
                         "currency"
-                      ],
-                      "additionalProperties": false
+                      ]
                     },
                     "lineTotal": {
                       "type": "object",
@@ -102,8 +100,7 @@
                       "required": [
                         "amount",
                         "currency"
-                      ],
-                      "additionalProperties": false
+                      ]
                     }
                   },
                   "required": [
@@ -113,8 +110,7 @@
                     "unit",
                     "unitPrice",
                     "lineTotal"
-                  ],
-                  "additionalProperties": false
+                  ]
                 }
               },
               "total": {
@@ -132,8 +128,7 @@
                 "required": [
                   "amount",
                   "currency"
-                ],
-                "additionalProperties": false
+                ]
               }
             },
             "required": [
@@ -143,8 +138,7 @@
               "paymentMethod",
               "billable",
               "total"
-            ],
-            "additionalProperties": false
+            ]
           }
         }
       }
@@ -180,8 +174,7 @@
                     "required": [
                       "entityType",
                       "entityId"
-                    ],
-                    "additionalProperties": false
+                    ]
                   },
                   {
                     "type": "null"
@@ -280,8 +273,7 @@
                     "required": [
                       "entityType",
                       "entityId"
-                    ],
-                    "additionalProperties": false
+                    ]
                   },
                   {
                     "type": "null"
@@ -380,8 +372,7 @@
                     "required": [
                       "entityType",
                       "entityId"
-                    ],
-                    "additionalProperties": false
+                    ]
                   },
                   {
                     "type": "null"
@@ -2231,8 +2222,7 @@
                 "required": [
                   "entityType",
                   "entityId"
-                ],
-                "additionalProperties": false
+                ]
               },
               "period": {
                 "type": "string",
@@ -2274,8 +2264,7 @@
                       "required": [
                         "amount",
                         "currency"
-                      ],
-                      "additionalProperties": false
+                      ]
                     },
                     "lineTotal": {
                       "type": "object",
@@ -2292,8 +2281,7 @@
                       "required": [
                         "amount",
                         "currency"
-                      ],
-                      "additionalProperties": false
+                      ]
                     }
                   },
                   "required": [
@@ -2303,8 +2291,7 @@
                     "unit",
                     "unitPrice",
                     "lineTotal"
-                  ],
-                  "additionalProperties": false
+                  ]
                 }
               },
               "total": {
@@ -2322,8 +2309,7 @@
                 "required": [
                   "amount",
                   "currency"
-                ],
-                "additionalProperties": false
+                ]
               }
             },
             "required": [
@@ -2332,8 +2318,7 @@
               "period",
               "billable",
               "total"
-            ],
-            "additionalProperties": false
+            ]
           }
         }
       }
