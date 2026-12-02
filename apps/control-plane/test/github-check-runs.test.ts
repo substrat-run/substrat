@@ -103,6 +103,27 @@ describe('a build’s check runs on GitHub', () => {
     expect(refusedWrite.seen.filter((s) => s.method === 'POST' && s.path.endsWith('/check-runs'))).toHaveLength(1);
   });
 
+  it('a token GitHub failed to mint, or rate-limited, is a 502 the builder tries again, never needs-permission', async () => {
+    for (const answer of [
+      new Response('{}', { status: 502 }),
+      new Response('{"message":"You have exceeded a secondary rate limit"}', { status: 403 }),
+      new Response('{}', { status: 403, headers: { 'retry-after': '60' } }),
+    ]) {
+      const { cfg } = await fakeGithub((_m, path) => (path.endsWith('/access_tokens') ? answer : undefined));
+      await expect(writeGithubCheckRuns(cfg, input([build]))).rejects.toMatchObject({ status: 502 });
+    }
+    // A key that does not sign never reaches GitHub, and is not a refusal either.
+    const { cfg } = await fakeGithub(() => undefined);
+    await expect(writeGithubCheckRuns({ ...cfg, privateKeyPem: 'not a key' }, input([build]))).rejects.toMatchObject({ status: 502 });
+  });
+
+  it('a write refused by GitHub’s secondary rate limit is a 502, not needs-permission', async () => {
+    const { cfg } = await fakeGithub((m, path) => (m === 'POST' && path.endsWith('/check-runs')
+      ? new Response('{"message":"You have exceeded a secondary rate limit"}', { status: 403 })
+      : github(true)(m, path)));
+    await expect(writeGithubCheckRuns(cfg, input([build]))).rejects.toMatchObject({ status: 502 });
+  });
+
   it('any other GitHub failure is a 502 the builder tries again', async () => {
     const { cfg } = await fakeGithub((m, path) => (m === 'POST' && path.endsWith('/check-runs') ? new Response('{}', { status: 500 }) : github(true)(m, path)));
     await expect(writeGithubCheckRuns(cfg, input([build]))).rejects.toMatchObject({ status: 502 });

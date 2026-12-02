@@ -5,7 +5,9 @@
  *
  * - **One token, for that repository, with `checks: write` and nothing else that writes.** An
  *   installation approved before the App asked for checks refuses a token naming them; that is
- *   `needs-permission`, which the tenant fixes by re-approving the App and a retry does not.
+ *   `needs-permission`, which the tenant fixes by re-approving the App and a retry does not. Only
+ *   GitHub's refusal is that (`REFUSED`, and not a rate limit): a 5xx, a rate limit, a network error
+ *   or a key that does not sign is a 502, which the builder sends again.
  * - **An upsert by external id.** Each report names `<buildId>:<stage>`. The commit's runs of that
  *   name are read first and one carrying the id is updated, so a report repeated after a lost
  *   answer never adds a second run.
@@ -13,13 +15,19 @@
  *   printed. On a public repository anyone can read a check, so it becomes `output.text` only when
  *   GitHub says the repository is private; a summary is the platform's own sentence either way.
  */
-import { ControlPlaneError, gh, installationToken, type ControlPlaneApiOptions, type GithubConfig } from '@substrat-run/control-plane-api';
+import { ControlPlaneError, gh, GithubAppError, installationToken, rateLimited, type ControlPlaneApiOptions, type GithubConfig } from '@substrat-run/control-plane-api';
 import { CHECK_RUN_TEXT_MAX, checkRunName, type GithubCheckRunReport } from '@substrat-run/contracts';
 
 type Write = NonNullable<ControlPlaneApiOptions['githubCheckRuns']>;
 
 /** What writing check runs needs, and nothing else that writes. */
 export const CHECKS_WRITE = { metadata: 'read', checks: 'write' } as const;
+
+/**
+ * What GitHub answers when it declines a token: 422 for a permission or repository the
+ * installation does not grant, 403 or 404 for one suspended or removed.
+ */
+const REFUSED = new Set([403, 404, 422]);
 
 /** The most runs of one name on one commit read when looking for a report's earlier run. */
 const PAGE = 100;
@@ -47,9 +55,15 @@ export function checkRunBody(report: GithubCheckRunReport, headSha: string, isPr
 
 export async function writeGithubCheckRuns(cfg: GithubConfig, input: Parameters<Write>[0]): ReturnType<Write> {
   const repository = `${input.owner}/${input.repo}`;
-  const token = await installationToken(cfg, input.installationId, { name: input.repo, write: true, permissions: CHECKS_WRITE }).catch(() => null);
-  if (token === null) {
-    return { outcome: 'needs-permission', detail: `the GitHub connection cannot write checks to ${repository}: grant the App that repository and approve its Checks write permission` };
+  let token: string;
+  try {
+    token = await installationToken(cfg, input.installationId, { name: input.repo, write: true, permissions: CHECKS_WRITE });
+  } catch (error) {
+    if (error instanceof GithubAppError && REFUSED.has(error.status) && !error.rateLimited) {
+      return { outcome: 'needs-permission', detail: `the GitHub connection cannot write checks to ${repository}: grant the App that repository and approve its Checks write permission` };
+    }
+    const why = error instanceof GithubAppError ? `GitHub answered ${error.status}${error.rateLimited ? ', rate limited' : ''}` : 'no answer from GitHub';
+    throw new ControlPlaneError(502, `a token to write checks to ${repository} could not be minted (${why})`);
   }
   const base = `/repos/${encodeURIComponent(input.owner)}/${encodeURIComponent(input.repo)}`;
   const call = (path: string, init?: RequestInit) => gh(cfg, `${base}${path}`, `token ${token}`, init);
@@ -69,7 +83,11 @@ export async function writeGithubCheckRuns(cfg: GithubConfig, input: Parameters<
     const written = earlier
       ? await call(`/check-runs/${earlier.id}`, { method: 'PATCH', headers: json, body: JSON.stringify({ ...body, head_sha: undefined }) })
       : await call('/check-runs', { method: 'POST', headers: json, body: JSON.stringify(body) });
-    if (written.status === 403) {
+    if (written.status === 403 || written.status === 429) {
+      // A 403 is also GitHub's secondary rate limit: that one is tried again, not given up.
+      if (rateLimited(written, await written.clone().text().catch(() => ''))) {
+        throw new ControlPlaneError(502, `GitHub rate-limited writing the ${name} check of ${repository}`);
+      }
       return { outcome: 'needs-permission', detail: `GitHub refused writing checks to ${repository}: approve the App's Checks write permission` };
     }
     if (!written.ok) throw new ControlPlaneError(502, `GitHub answered ${written.status} writing the ${name} check of ${repository}`);
