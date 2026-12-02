@@ -202,7 +202,10 @@ export const JOB_RUN_DDL = `
     -- with too little of the lease left). NULL = none; cleared by BEGIN, written only by
     -- JOB_RUN_MISS_SQL. Not attempts: no handler ran. At JOB_ADMISSION_MISS_MAX the run
     -- fails, its lease too short for where it runs.
-    admission_misses INTEGER
+    admission_misses INTEGER,
+    -- D-85: the definition version of the declared job this run started under. NULL = a run of a
+    -- job no module declares (host code, the kernel's own), or one started before the column.
+    definition_version INTEGER
   );
   -- The drive's read: WHERE status = 'running' AND (next_attempt_at IS NULL OR <= ?)
   -- ORDER BY id. Leading with status makes the live runs a seekable range over a
@@ -419,6 +422,11 @@ export interface JobRun extends JobRunKey {
    */
   admissionMisses: number;
   /**
+   * D-85: the definition version of the declared job this run belongs to, or null for a run of a job
+   * no module declares (host code, the kernel's own) and for one started before the field.
+   */
+  definitionVersion: number | null;
+  /**
    * Why this row could not be read whole, or null — which is the ordinary case and
    * what every run written by this driver carries.
    *
@@ -521,6 +529,12 @@ export function admissionBackoffMs(misses: number): number {
 
 /** #2042 r3: the start of `last_error` on a run failed for missing its admission `JOB_ADMISSION_MISS_MAX` times. */
 export const JOB_LEASE_TOO_SHORT_NOTE = 'lease too short for this environment';
+
+/**
+ * D-85: why a run of a declared job failed without a pass: the host driving it registers no handler
+ * for the job its module declares, so nothing here can run it.
+ */
+export const JOB_NOT_PLACED_NOTE = 'no handler is registered for this declared job on the host that drives it';
 
 /** #2034: `last_error` of a run whose expired lease a later claim took over. */
 export const JOB_LEASE_EXPIRED_NOTE =
@@ -700,6 +714,8 @@ export interface JobRunRow {
   readonly lease_began_at?: string | null;
   /** #2042 r3: consecutive claims that did not begin. Optional for the same reason. */
   readonly admission_misses?: number | null;
+  /** D-85: the declared job's definition version. Optional for the same reason. */
+  readonly definition_version?: number | null;
 }
 
 /**
@@ -925,7 +941,7 @@ function describe(value: unknown): string {
  * itself on resume, and the common shape of a step done for its effect is to return
  * nothing at all — which this would refuse.
  */
-function assertQueueSafe(value: unknown, root: string): void {
+export function assertQueueSafe(value: unknown, root: string): void {
   const open = new Set<object>();
   const reject = (path: string, what: string): never => {
     throw substratError(
@@ -1014,6 +1030,7 @@ export function jobRunOf(row: JobRunRow): JobRun {
     endedAt: row.ended_at,
     leaseOwner: row.lease_owner ?? null,
     admissionMisses: row.admission_misses ?? 0,
+    definitionVersion: row.definition_version ?? null,
     decodeError,
   };
 }
@@ -1428,6 +1445,12 @@ export async function runDueJobRuns(options: {
   store: JobRunStore;
   /** job name → its handler and policy, as `registerJob` recorded them. */
   handlerFor: (run: Pick<JobRunRow, 'module_id' | 'job'>) => JobRegistration | undefined;
+  /**
+   * D-85: whether a module this host registers declares the run's job. Such a run with no handler is
+   * this deployment's and cannot be run by it, so it is FAILED with `JOB_NOT_PLACED_NOTE` rather
+   * than stepped over: a run always ends on its record, and a scope does not wake for it forever.
+   */
+  declared?: (run: Pick<JobRunRow, 'module_id' | 'job'>) => boolean;
   now: () => string;
   openScope: (run: JobRunRow, pass: object) => Promise<ScopeStub>;
   /** #3443: the run's module's file surface, for one pass (`runJobPass`). */
@@ -1463,12 +1486,14 @@ export async function runDueJobRuns(options: {
   // registration was removed — is stepped over and NOT failed: failing it would destroy
   // a resumable run because the wrong process happened to look at it.
   const picked: JobDueKey[] = [];
+  const unplaced: JobDueKey[] = [];
   const seen = new Set<string>();
   for (const key of await options.store.dueKeys(options.now(), JOB_DRIVE_SCAN_MAX)) {
-    if (picked.length >= want) break;
+    if (picked.length + unplaced.length >= want) break;
     if (seen.has(key.id)) continue;
     seen.add(key.id);
     if (options.handlerFor(key)) picked.push(key);
+    else if (options.declared?.(key)) unplaced.push(key);
   }
 
   /** Tally one pass's outcome; a deferral's error is the door's, and never on the record. */
@@ -1543,6 +1568,22 @@ export async function runDueJobRuns(options: {
     }
     return null;
   };
+
+  // D-85: a declared job with nothing to run it, failed under a lease of its own so a drive holding it
+  // is never overwritten. Its attempts are left as they were: no pass ran.
+  for (const key of unplaced) {
+    const owner = ulid();
+    const won = await options.store.claim(key.id, owner, JOB_LEASE_MS);
+    if (!won) continue;
+    report.attempted += 1;
+    const settled = await settle(options.store, won.run, owner, options.now(), {
+      status: 'failed',
+      attempts: won.run.attempts,
+      lastError: JOB_NOT_PLACED_NOTE,
+      nextAttemptAt: null,
+    });
+    count(key.id, settled ? { status: 'failed', error: JOB_NOT_PLACED_NOTE } : { status: 'superseded' });
+  }
 
   for (const key of picked) {
     const registered = options.handlerFor(key)!;

@@ -10,8 +10,8 @@
 import { env, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { moduleId, permissionKey, principalId, scopeId, SCOPE_DUE_HOST_KEY, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
-import { ulid } from '@substrat-run/kernel';
-import { DUE_MODULE_ID, purgeDueByEventContractSuite, scheduleDueByEventContractSuite, TBOX_PURGE_DAYS, TRASH_MODULE_ID } from '@substrat-run/contract-tests';
+import { JOB_NOT_PLACED_NOTE, ulid, type JobStarted } from '@substrat-run/kernel';
+import { DUE_MODULE_ID, JOB_START_MODULE_ID, jobStartMod, purgeDueByEventContractSuite, scheduleDueByEventContractSuite, TBOX_PURGE_DAYS, TRASH_MODULE_ID } from '@substrat-run/contract-tests';
 import { PURGE_ALARM_KEY, type PurgeAlarmState } from '../src/scope-do.js';
 import { SCOPE_SWEEPER_NAME, type ScopeSweeperDo } from '../src/scope-sweeper-do.js';
 import { purgeDueHost } from './worker.js';
@@ -19,7 +19,7 @@ import { warmDurableObject } from './do-warmup.js';
 
 const MODULE = moduleId.parse(TRASH_MODULE_ID);
 const DUE_MODULE = moduleId.parse(DUE_MODULE_ID);
-const KEYS = ['box:read', 'box:write', 'box:archive', 'box:trash', 'box:delete', 'due:write', 'due:read'].map((k) => permissionKey.parse(k));
+const KEYS = ['box:read', 'box:write', 'box:archive', 'box:trash', 'box:delete', 'due:write', 'due:read', 'js:start'].map((k) => permissionKey.parse(k));
 const DAY = 86_400_000;
 const host = purgeDueHost(env.PURGE_DUE_SCOPE);
 const sweeper = () => env.PURGE_DUE_SWEEPER.get(env.PURGE_DUE_SWEEPER.idFromName(SCOPE_SWEEPER_NAME)) as unknown as ScopeSweeperDo;
@@ -365,5 +365,44 @@ describe('a scope runs its due work from its own alarm, without the sweeper (#35
     } finally {
       register((e) => purgeDueHost(e.PURGE_DUE_SCOPE));
     }
+  });
+});
+
+/**
+ * D-85 (#3752): a run started by `ctx.jobs.start` is driven from its scope's own alarm, never from a
+ * pass over scopes (K-69). The commit arms the alarm for it; the alarm runs it through the vertical's
+ * own host, which registers the job's handler, and a declared job with no handler fails on its record.
+ */
+describe('a run started from an operation is driven by its scope’s alarm (D-85)', () => {
+  const slot = globalThis as unknown as Record<symbol, unknown>;
+  const KEY = Symbol.for(SCOPE_DUE_HOST_KEY);
+  beforeAll(() => {
+    slot[KEY] = (e: typeof env) => {
+      const h = purgeDueHost(e.PURGE_DUE_SCOPE);
+      h.registerModule(jobStartMod);
+      h.registerJob(moduleId.parse(JOB_START_MODULE_ID), 'js-encode', () => ({ done: true }));
+      return h;
+    };
+  });
+  afterAll(() => {
+    delete slot[KEY];
+  });
+
+  it('a start arms the alarm, which runs the declared run and fails the one nothing handles', async () => {
+    const { scope } = await freshScope(false);
+    // The pass that says the alarm takes the scope's due work, as a sweeper carrying #3540 does.
+    await duePass(tenant, scope);
+    await holdDue(tenant, scope);
+    expect(await alarmAt(scope)).toBeNull();
+    const stub = await host.getScope(owner, tenant, scope);
+    const encode = (await stub.invoke('js/start', { job: 'js-encode', payload: { episodeId: 'ep-1' } })) as JobStarted;
+    const orphan = (await stub.invoke('js/start', { job: 'js-orphan', payload: {} })) as JobStarted;
+    expect(await alarmAt(scope)).not.toBeNull();
+    expect(await fireDue(scope)).toBe(true);
+    const runs = new Map((await host.jobRuns(tenant, scope)).map((r) => [r.id, r]));
+    expect(runs.get(encode.runId)).toMatchObject({ status: 'done', definitionVersion: 2 });
+    expect(runs.get(orphan.runId)).toMatchObject({ status: 'failed', lastError: JOB_NOT_PLACED_NOTE });
+    // Nothing left due, and nothing for a declared job armed again.
+    expect(await alarmAt(scope)).toBeNull();
   });
 });

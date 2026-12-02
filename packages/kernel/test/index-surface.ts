@@ -197,6 +197,8 @@ export const INDEX_VALUE_EXPORTS = [
   'JOB_LEASE_MIN_MS',
   'JOB_LEASE_MS',
   'JOB_LEASE_TOO_SHORT_NOTE',
+  // D-85 (#3752): declared jobs and ctx.jobs.start; both adapters build the verb, arm the alarm and fail an unplaced run.
+  'JOB_NOT_PLACED_NOTE',
   'JOB_RUN_BEGIN_SQL',
   'JOB_RUN_CLAIM_SQL',
   'JOB_RUN_DDL',
@@ -584,6 +586,7 @@ export const INDEX_VALUE_EXPORTS = [
   'createEntityEdgeVerbs',
   'createEntityStateVerbs',
   'createFindingRule',
+  'createJobVerbs',
   'createSubjectKeys',
   'createTrashedReads',
   'createTupleEvaluator',
@@ -600,6 +603,7 @@ export const INDEX_VALUE_EXPORTS = [
   // #3221: the landing a running version declares, read as the pass reads it, for the door choosing an install's connection.
   // #3434: see assertSameAttachmentGate.
   'decideAttachmentRemove',
+  'declaredJobsOf',
   'declaredLandingFor',
   // #3691: the payloads a vertical's modules state, for the event contract its /api/docs serves (vertical-host).
   'declaredPayloadsOf',
@@ -783,6 +787,7 @@ export const INDEX_VALUE_EXPORTS = [
   'isWireNonceWrite',
   'isWriteStatement',
   'issueExemplarOwner',
+  'jobRunDueAt',
   'jobRunListLimit',
   'jobRunOf',
   'kernelJobFor',

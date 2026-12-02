@@ -1,0 +1,99 @@
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import {
+  errorCodeOf,
+  platformActorId,
+  principalId,
+  scopeId,
+  tenantId,
+  type PrincipalId,
+  type ScopeId,
+} from '@substrat-run/contracts';
+import { JOB_NOT_PLACED_NOTE, ulid, type JobStarted, type ScopeHost } from '@substrat-run/kernel';
+import type { ScopeHostFixture } from './scope-host-suite.js';
+import { JOB_START_KEY, JOB_START_MODULE_ID, jobStartMod } from './job-start-module.js';
+
+/**
+ * `ctx.jobs.start` (D-85, #3752), against both adapters: a declared job's run is started or joined
+ * inside the calling operation's transaction, checked against the job's declared key as the caller,
+ * and recorded with the job's definition version. A declared job no handler runs fails on its record.
+ *
+ * A scope per test, as in `jobRunContractSuite`: `runDueJobs` drives a whole scope.
+ */
+export function jobStartContractSuite(adapterName: string, makeFixture: () => Promise<ScopeHostFixture>): void {
+  describe(`ctx.jobs.start (D-85): ${adapterName}`, () => {
+    let fixture: ScopeHostFixture;
+    let host: ScopeHost;
+    const t = tenantId.parse(ulid());
+    const staff = platformActorId.parse(ulid());
+    const starter: PrincipalId = principalId.parse(ulid());
+    const stranger: PrincipalId = principalId.parse(ulid());
+
+    const newScope = async (): Promise<ScopeId> => {
+      const s = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: 'job-start-vertical' });
+      await host.admin.activateScope(staff, t, s);
+      await host.admin.grant(staff, { principalId: starter, permission: JOB_START_KEY, node: { tenantId: t, scopeId: s }, grantedBy: starter });
+      return s;
+    };
+    const start = async (s: ScopeId, input: Record<string, unknown>, as: PrincipalId = starter) =>
+      (await (await host.getScope(as, t, s)).invoke('js/start', input)) as JobStarted;
+    const refusal = async (s: ScopeId, input: Record<string, unknown>, as: PrincipalId = starter) => {
+      try {
+        await start(s, input, as);
+      } catch (err) {
+        return { code: errorCodeOf(err), message: String((err as Error).message) };
+      }
+      throw new Error('the start was not refused');
+    };
+
+    beforeAll(async () => {
+      fixture = await makeFixture();
+      host = fixture.host;
+      host.registerModule(jobStartMod);
+      host.registerJob(JOB_START_MODULE_ID as never, 'js-encode', () => ({ done: true }));
+      await host.admin.createTenant(staff, { id: t, slug: 'job-start', name: 'Job start' });
+      await host.admin.grantEntitlement(staff, t, 'job-start');
+    });
+
+    afterAll(async () => {
+      await fixture.cleanup();
+    });
+
+    it('starts a run in the operation, joins it on a second start, and rolls it back with a failed operation', async () => {
+      const s = await newScope();
+      const first = await start(s, { job: 'js-encode', instance: 'ep-1', payload: { episodeId: 'ep-1' } });
+      expect(first).toEqual({ runId: expect.any(String), joined: false, version: 2 });
+      expect(await start(s, { job: 'js-encode', instance: 'ep-1', payload: { episodeId: 'ep-1' } })).toEqual({ ...first, joined: true });
+
+      await expect(start(s, { job: 'js-encode', instance: 'ep-2', payload: { episodeId: 'ep-2' }, fail: true })).rejects.toThrow(
+        /failed after its start/,
+      );
+      const runs = await host.jobRuns(t, s);
+      expect(runs.map((r) => ({ id: r.id, instance: r.instance, payload: r.payload, version: r.definitionVersion, status: r.status }))).toEqual([
+        { id: first.runId, instance: 'ep-1', payload: { episodeId: 'ep-1' }, version: 2, status: 'running' },
+      ]);
+    });
+
+    it('refuses a caller without the key, a payload its schema rejects and an undeclared job, writing nothing', async () => {
+      const s = await newScope();
+      expect(await refusal(s, { job: 'js-encode', payload: { episodeId: 'ep-1' } }, stranger)).toMatchObject({ code: 'permission_denied' });
+      expect(await refusal(s, { job: 'js-encode', payload: { episodeId: 7 } })).toMatchObject({
+        code: 'validation_failed',
+        message: expect.stringMatching(/episodeId/),
+      });
+      expect(await refusal(s, { job: 'js-unknown' })).toMatchObject({ code: 'validation_failed', message: expect.stringMatching(/not a job/) });
+      expect(await host.jobRuns(t, s)).toEqual([]);
+    });
+
+    it('drives a declared run with a handler to done, and fails one with none on its record', async () => {
+      const s = await newScope();
+      const encode = await start(s, { job: 'js-encode', payload: { episodeId: 'ep-1' } });
+      const orphan = await start(s, { job: 'js-orphan', payload: {} });
+      const report = await host.runDueJobs(t, s);
+      expect(report).toMatchObject({ completed: 1, failed: 1 });
+      const runs = new Map((await host.jobRuns(t, s)).map((r) => [r.id, r]));
+      expect(runs.get(encode.runId)).toMatchObject({ status: 'done' });
+      expect(runs.get(orphan.runId)).toMatchObject({ status: 'failed', lastError: JOB_NOT_PLACED_NOTE, attempts: 0 });
+    });
+  });
+}

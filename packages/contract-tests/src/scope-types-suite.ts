@@ -13,6 +13,7 @@ import type { ScopeHostFixture } from './scope-host-suite.js';
 import {
   SCOPE_TYPE_CLINIC_MODULE_ID,
   SCOPE_TYPE_CLINIC_ROLE,
+  SCOPE_TYPE_RECORD_JOB,
   SCOPE_TYPE_RECORD_MODULE_ID,
   SCOPE_TYPE_RECORD_ROLE,
 } from './scope-types-module.js';
@@ -88,6 +89,15 @@ export function scopeTypesContractSuite(adapterName: string, makeFixture: () => 
       await expect(record.invoke('scope-type/note', { id: 'n1' })).resolves.toEqual({ id: 'n1' });
       await expect(home.invoke('scope-type/note', { id: 'n2' })).rejects.toMatchObject({ code: 'not_found' });
       await expect(record.invoke('scope-type/book', { id: 'b2' })).rejects.toMatchObject({ code: 'not_found' });
+    });
+
+    it("refuses a start of another type's job as no job there, before its key is asked (D-85)", async () => {
+      const home = await state.open(state.home);
+      await expect(home.invoke('scope-type/start-job', { job: SCOPE_TYPE_RECORD_JOB })).rejects.toMatchObject({
+        code: 'validation_failed',
+        message: expect.stringMatching(/is not a job/),
+      });
+      expect(await state.host.jobRuns(state.t, state.home)).toEqual([]);
     });
 
     it('fixes the type at provisioning: a re-provision may restate it or name none, never another', async () => {

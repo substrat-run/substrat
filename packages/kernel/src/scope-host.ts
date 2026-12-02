@@ -236,6 +236,7 @@ import type { TelemetryPruneReport } from './retention.js';
 import type { LiveReadSurface } from './live-read.js';
 import type { CapabilityVerbs } from './capability.js';
 import type { AttachmentVerbs } from './upload-link.js';
+import type { JobDeclarations, JobVerbs } from './job-start.js';
 import type { AuditedOperationRef, AuditedOperationRow } from './audit-outcome.js';
 import { substratError, type EntityStateName, type z } from '@substrat-run/contracts';
 import type { BuildUsageInput, TenantBuildUsageFilter, TenantBuildUsageRow } from './build-usage.js';
@@ -884,6 +885,13 @@ export interface OperationContext {
    * See {@link AttachmentVerbs}.
    */
   readonly attachments: AttachmentVerbs;
+  /**
+   * D-85 (#3752): start or join a run of a declared job (`ModuleRegistration.jobs`) in this
+   * operation's transaction, checked against the job's start key as the caller. The run commits
+   * with the operation, and is driven by the host's job driver; a Durable Object scope arms its
+   * own alarm for it.
+   */
+  readonly jobs: JobVerbs;
   /**
    * Run `fn` as a SUB-TRANSACTION of this operation (#770,
    * docs/architecture/sub-transactions.md) — the boundary that makes catching an
@@ -1953,6 +1961,14 @@ export interface ModuleRegistration<C extends readonly EventContract[] = []> {
   emittedPayloads?: readonly EmittedPayload[];
   /** Schemas for consumed messages whose sender does not declare a payload in this app's contract. */
   receivedPayloads?: readonly EmittedPayload[];
+  /**
+   * D-85 (#3752): the jobs this module declares, each with its definition version, the key that
+   * starts a run and the payload schema, started from an operation with `ctx.jobs.start`. A job name
+   * is unique across the host's modules, and its start key must be one this manifest declares; the
+   * host refuses the registration otherwise (`declaredJobsOf`). Where a pass runs is not declared
+   * here: today a handler the host registers with `registerJob` under the same module and name.
+   */
+  jobs?: JobDeclarations;
 }
 
 /** The payload a module states for one event it emits from code (`ModuleRegistration.emittedPayloads`). */

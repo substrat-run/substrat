@@ -1,0 +1,234 @@
+/**
+ * A job a module declares, and the verb that starts it from an operation (D-85, #3752).
+ *
+ * #1577's job runs had one door in: `host.startJobRun`, host code, with no actor and no transaction
+ * of the caller's. That suits the kernel's own attachment text run and nothing an app does, because
+ * the work an app asks for (an import, an encode) is asked for by a person, in an operation, and must
+ * exist exactly when the data that asked for it commits. So a module now DECLARES its jobs, with the
+ * key that starts each and the schema of its payload, and an operation starts or joins a run with
+ * `ctx.jobs.start` inside its own transaction:
+ *
+ * - **checked** against the job's declared key, as the caller, so the run counts as one of the
+ *   operation's checks and a caller without the key is refused before anything is written;
+ * - **parsed** by the declared payload schema, then held to the queue-safety rule `startJobRun`
+ *   applies;
+ * - **coalesced** with a live run of the same `(module, job, instance)`, in one statement, the way the
+ *   attachment upload starts its text run: a second start joins the run in flight;
+ * - **written through the spine seam**, so the row commits or rolls back with the operation, and
+ *   held to the minted-secret tripwire first, as every other spine write is.
+ *
+ * A job is startable only in a scope whose type runs its module: the host hands the verb the jobs
+ * of that scope's modules, so another type's job is not a job there (`job_not_declared`).
+ *
+ * The run records the job's **definition version** (D-85): a release that changes the payload, cursor
+ * or result shape bumps it, and a run belongs to the version it started in.
+ *
+ * Who drives the run is the host's, unchanged: a pass under a lease, by `runDueJobs`. On a Durable
+ * Object scope the run's due time is part of what the scope's own alarm arms for (`jobRunDueAt`), so
+ * a declared job's run is driven from the scope's wake (K-69), not from a pass over scopes.
+ *
+ * Where a pass runs is not declared here. Today it is a handler the host registers
+ * (`registerJob`, host code); the container placement of D-85 comes later.
+ */
+import {
+  substratError,
+  type CheckSubject,
+  type Decision,
+  type Instant,
+  type ModuleId,
+  type PermissionKey,
+  type z,
+} from '@substrat-run/contracts';
+import { assertNoSecret } from './capability.js';
+import { assertQueueSafe } from './job-run.js';
+import { assertAllowed } from './permission-checker.js';
+import type { ScopedSql } from './scope-host.js';
+
+/** One job, as a module declares it in `ModuleRegistration.jobs`. */
+export interface JobDeclaration {
+  /**
+   * The definition version (D-85): a positive integer, bumped when the payload, cursor or result
+   * changes shape. Every run records the version it started in.
+   */
+  readonly version: number;
+  /** What it takes to start a run: a key the module's manifest declares, checked as the caller. */
+  readonly start: { readonly permission: PermissionKey };
+  /** The payload a run is started with: ids and configuration, parsed before anything is written. */
+  readonly payload: z.ZodType;
+}
+
+/** A module's jobs, keyed by name. A name is unique across every module a host registers. */
+export type JobDeclarations = Readonly<Record<string, JobDeclaration>>;
+
+/** A declared job, with the module that declared it: the first third of its coalescing key. */
+export interface DeclaredJob {
+  readonly moduleId: ModuleId;
+  readonly name: string;
+  readonly declaration: JobDeclaration;
+}
+
+/** What `ctx.jobs.start` is handed besides the job's name. */
+export interface JobStartInput {
+  /** What is being walked: a source id, an episode id. Default `'default'`, one run per scope. */
+  instance?: string;
+  payload?: unknown;
+}
+
+/** What `ctx.jobs.start` answers. */
+export interface JobStarted {
+  /** The live run: the one this call started, or the one it joined. */
+  runId: string;
+  /** True when a run for the same `(module, job, instance)` was already live and this call joined it. */
+  joined: boolean;
+  /** The definition version the live run belongs to, which a joined run may have started under. */
+  version: number;
+}
+
+/** `ctx.jobs`. */
+export interface JobVerbs {
+  /**
+   * Start a run of a declared job, or join the live one for the same instance, inside this
+   * operation's transaction: it commits with the operation or not at all.
+   */
+  start(job: string, input?: JobStartInput): Promise<JobStarted>;
+}
+
+const JOB_NAME = /^[a-z][a-z0-9-]{0,63}$/;
+const MAX_INSTANCE_LENGTH = 200;
+
+/**
+ * Every job the registered modules declare, keyed by name — what a host keeps beside its operations.
+ * Throws on what would make a start ambiguous or unanswerable: a name two modules declare, a name
+ * that is not a slug, a version that is not a positive integer, and a start key the declaring module's
+ * manifest does not declare (a key nobody declared is a key no role holds and no diff shows).
+ */
+export function declaredJobsOf(
+  modules: Iterable<{ manifest: { id: string; permissions: readonly { key: string }[] }; jobs?: JobDeclarations }>,
+): Map<string, DeclaredJob> {
+  const out = new Map<string, DeclaredJob>();
+  for (const mod of modules) {
+    const moduleId = mod.manifest.id as ModuleId;
+    const keys = new Set(mod.manifest.permissions.map((p) => p.key));
+    for (const [name, declaration] of Object.entries(mod.jobs ?? {})) {
+      const where = `module '${moduleId}' declares job '${name}'`;
+      if (!JOB_NAME.test(name)) throw new Error(`${where}: a job name is a lowercase slug (${JOB_NAME.source})`);
+      const prior = out.get(name);
+      if (prior) throw new Error(`${where}, which module '${prior.moduleId}' already declares: a job name is unique on a host`);
+      if (!Number.isInteger(declaration.version) || declaration.version < 1) {
+        throw new Error(`${where} with version ${String(declaration.version)}: a definition version is a positive integer`);
+      }
+      if (!keys.has(declaration.start.permission)) {
+        throw new Error(`${where} started by '${declaration.start.permission}', which its manifest does not declare`);
+      }
+      out.set(name, { moduleId, name, declaration });
+    }
+  }
+  return out;
+}
+
+export interface JobVerbDeps {
+  /** RAW spine access inside the operation's own transaction. */
+  sql: ScopedSql;
+  /** The declared jobs (`declaredJobsOf`). */
+  jobs: ReadonlyMap<string, DeclaredJob>;
+  /** The operation's OWN check, so the start is one of its authorizations. */
+  check: (permission: PermissionKey) => Promise<Decision>;
+  now: Instant;
+  mintId: () => string;
+  assertWrites: (verb: string) => void;
+  /** Who is calling. A consumer's system actor's checks allow everything, so it may not start a run. */
+  subject: CheckSubject;
+  /**
+   * The secrets this operation has minted (#1672): a run's record is persisted and read back by a
+   * pass, so it may not carry one, the same tripwire `ctx.emit` and `ctx.sql` apply.
+   */
+  minted: readonly string[];
+}
+
+const VERB = 'ctx.jobs.start';
+
+export function createJobVerbs(deps: JobVerbDeps): JobVerbs {
+  return {
+    async start(job, input = {}) {
+      deps.assertWrites(VERB);
+      const declared = deps.jobs.get(job);
+      if (!declared) {
+        throw substratError('validation_failed', `${VERB}: '${job}' is not a job a module this host registers declares`, {
+          reason: 'job_not_declared',
+        });
+      }
+      if (deps.subject.kind !== 'principal') {
+        throw substratError(
+          'forbidden',
+          `${VERB}: only an operation's caller may start a run — a ${deps.subject.kind} actor's checks allow everything, ` +
+            'so the declared key would be vacuous',
+          { reason: 'job_start_not_principal' },
+        );
+      }
+      const instance = input.instance ?? 'default';
+      if (typeof instance !== 'string' || instance.length === 0 || instance.length > MAX_INSTANCE_LENGTH) {
+        throw substratError('validation_failed', `${VERB}: instance is a non-empty string of at most ${MAX_INSTANCE_LENGTH} characters`, {
+          reason: 'job_instance_invalid',
+        });
+      }
+      assertAllowed(await deps.check(declared.declaration.start.permission));
+      const parsed = declared.declaration.payload.safeParse(input.payload);
+      if (!parsed.success) {
+        throw substratError('validation_failed', `${VERB}: '${job}' payload — ${parsed.error.issues.map((i) => `${i.path.join('.') || '(root)'}: ${i.message}`).join('; ')}`, {
+          reason: 'job_payload_invalid',
+        });
+      }
+      const payload = parsed.data ?? null;
+      assertQueueSafe(payload, 'payload');
+      assertNoSecret(`${VERB}: '${job}'`, { instance, payload }, deps.minted);
+      const runId = deps.mintId();
+      const { moduleId } = declared;
+      const { version } = declared.declaration;
+      // One statement, so a concurrent start cannot insert a second live run: the coalescing rule
+      // `startJobRun` keeps, as the attachment text run writes it (`attachment-text.ts`).
+      deps.sql.exec(
+        `INSERT INTO _substrat_job_runs
+           (id, module_id, job, instance, payload, subject_id, status, cursor, counters, attempts,
+            last_error, started_at, updated_at, next_attempt_at, ended_at, definition_version)
+         SELECT ?, ?, ?, ?, ?, NULL, 'running', NULL, '{}', 0, NULL, ?, ?, NULL, NULL, ?
+          WHERE NOT EXISTS (
+            SELECT 1 FROM _substrat_job_runs
+             WHERE module_id = ? AND job = ? AND instance = ? AND status = 'running'
+          )`,
+        [runId, moduleId, job, instance, JSON.stringify(payload), deps.now, deps.now, version, moduleId, job, instance],
+      );
+      const [live] = deps.sql.query<{ id: string; definition_version: number | null }>(
+        `SELECT id, definition_version FROM _substrat_job_runs
+          WHERE module_id = ? AND job = ? AND instance = ? AND status = 'running'
+          ORDER BY id DESC LIMIT 1`,
+        [moduleId, job, instance],
+      );
+      if (!live) throw new Error(`${VERB}: no live run for '${job}' after the start`);
+      // A run started by host code before this field existed has none; it reads as the oldest.
+      return { runId: live.id, joined: live.id !== runId, version: live.definition_version ?? 1 };
+    },
+  };
+}
+
+/**
+ * When the scope's earliest declared run is due, in epoch milliseconds, or null when none is: what a
+ * Durable Object scope arms its one alarm for beside its due schedules (K-69). A run held by a pass is
+ * due at its lease's expiry, which is when a takeover may claim it; one waiting out a backoff, at the
+ * backoff's end. Only declared jobs count: a run of a job no registered module declares is host
+ * code's, driven by whoever registered it.
+ */
+export function jobRunDueAt(sql: ScopedSql, jobs: ReadonlyMap<string, DeclaredJob>): number | null {
+  if (jobs.size === 0) return null;
+  const rows = sql.query<{ module_id: string; job: string; due: string }>(
+    `SELECT module_id, job, MIN(COALESCE(next_attempt_at, started_at)) AS due
+       FROM _substrat_job_runs WHERE status = 'running' GROUP BY module_id, job`,
+  );
+  let earliest: number | null = null;
+  for (const row of rows) {
+    const declared = jobs.get(row.job);
+    if (!declared || declared.moduleId !== row.module_id) continue;
+    const due = Date.parse(row.due);
+    if (Number.isFinite(due) && (earliest === null || due < earliest)) earliest = due;
+  }
+  return earliest;
+}

@@ -467,6 +467,12 @@ import {
   readScheduleDue,
   scheduleDueAt,
   type DueSchedule,
+  createJobVerbs,
+  declaredJobsOf,
+  jobRunDueAt,
+  JOB_DEFER_MS,
+  type DeclaredJob,
+  type JobDeclarations,
   heldPurgePass,
   purgeDueAt,
   readPurgeLap,
@@ -1929,6 +1935,9 @@ export function defineScopeDO(
      * may name, and the operations whose every run clears their date in its own transaction.
      */
     private readonly dueSchedules = new Map<string, DueSchedule>();
+    /** D-85: the modules that declare jobs, and every declared job by name (`declaredJobsOf`). */
+    private readonly jobDeclarers: { manifest: ModuleRegistration['manifest']; jobs: JobDeclarations }[] = [];
+    private declaredJobs: ReadonlyMap<string, DeclaredJob> = new Map();
     /**
      * #3540: true while this scope's alarm is waiting on its sweeper's purge run. The purges that
      * run meanwhile commit through `settleCommitted`, and must not arm the alarm the handler is about
@@ -2165,6 +2174,10 @@ export function defineScopeDO(
         manifest.entityStates,
         manifest.schedules,
       );
+      // D-85: refused before anything else is recorded (a name taken, an undeclared key).
+      const jobs = declaredJobsOf([...this.jobDeclarers, { manifest, jobs: registration.jobs }]);
+      if (registration.jobs) this.jobDeclarers.push({ manifest, jobs: registration.jobs });
+      this.declaredJobs = jobs;
       this.purgeOnlyKeys.set(manifest.id, purgeOnlyKeysOf(manifest.schedules ?? []));
       for (const [operation, due] of dueByEventSchedulesOf(manifest.schedules)) this.dueSchedules.set(operation, due);
       for (const schedule of manifest.schedules ?? []) {
@@ -4504,7 +4517,7 @@ export function defineScopeDO(
      * `due: 'event'` schedule among the registered modules.
      */
     private dueAlarmApplies(): boolean {
-      return this.dueByEventSwitched() && (this.purgeSchedules.size > 0 || this.dueSchedules.size > 0);
+      return this.dueByEventSwitched() && (this.purgeSchedules.size > 0 || this.dueSchedules.size > 0 || this.declaredJobs.size > 0);
     }
 
     /** #3540: when this scope's purges are next due, read from its own rows (`purgeDueAt`). */
@@ -4521,7 +4534,11 @@ export function defineScopeDO(
     private dueAtNow(now: number, schedules: boolean): number | null {
       const purges = this.purgeDueByEvent() ? this.purgeDueAtNow(now) : null;
       const events = schedules && this.dueSchedules.size > 0 ? scheduleDueAt(doSpineSql(this.sql), this.dueSchedules.values()) : null;
-      return purges === null ? events : events === null ? purges : Math.min(purges, events);
+      // D-85: a declared job's live runs, on the same condition as the schedules: the due work the
+      // alarm runs (`runScopeDueWork`) drives them only once a pass has said its sweeper takes it.
+      const jobs = schedules ? jobRunDueAt(doSpineSql(this.sql), this.declaredJobs) : null;
+      const due = [purges, events, jobs].filter((at): at is number => at !== null);
+      return due.length === 0 ? null : Math.min(...due);
     }
 
     /**
@@ -4678,6 +4695,9 @@ export function defineScopeDO(
           return;
         }
         const minutes = [...this.purgeSchedules.values(), ...(schedules ? this.dueSchedules.values() : [])].map((p) => p.everyMinutes);
+        // D-85: while a job run is due, a failed or held ask waits a job's deferral, not a schedule's
+        // cadence, and a scope whose only due work is its runs does not wait forever.
+        if (schedules && jobRunDueAt(doSpineSql(this.sql), this.declaredJobs) !== null) minutes.push(JOB_DEFER_MS / 60_000);
         const cadence = after + Math.min(...minutes) * 60_000;
         if ('held' in answer) {
           // Not re-armed, and no commit re-arms it within the cadence: a held scope does not ask on
@@ -4692,7 +4712,8 @@ export function defineScopeDO(
         } else {
           const sql = doSpineSql(this.sql);
           const open = [...this.purgeSchedules.keys()].some((op) => readPurgeLap(sql, op).after !== null);
-          floor = open ? after : after + PURGE_ALARM_MIN_GAP_MS;
+          // D-85: a job pass that left its run going (`progressed`) is an open lap too.
+          floor = open || answer.progressed === true ? after : after + PURGE_ALARM_MIN_GAP_MS;
         }
         await this.ctx.storage.put(PURGE_ALARM_KEY, keep(floor));
         await this.armAlarmBy(Math.max(next, floor));
@@ -9754,6 +9775,8 @@ export function defineScopeDO(
         'ALTER TABLE _substrat_job_runs ADD COLUMN lease_began_at TEXT',
         // #2042 r3: consecutive admission misses. NULL = none, right for every run already there.
         'ALTER TABLE _substrat_job_runs ADD COLUMN admission_misses INTEGER',
+        // D-85: the declared job's definition version. NULL = a run of an undeclared job, or one before it.
+        'ALTER TABLE _substrat_job_runs ADD COLUMN definition_version INTEGER',
         // Executor retry state (#100). The defaults read as "terminal", which is
         // right for every row already there: each is a completed delivery or a
         // consumer dead-letter.
@@ -11717,6 +11740,19 @@ export function defineScopeDO(
         }),
         // Upload links: mint / revoke / list, written once in the kernel — the same four things
         // `capabilities` is handed, and the same consumer-is-system-actor rule.
+        // D-85: start or join a declared job's run, in this transaction, checked as the caller. The
+        // commit's `notePurgeDue` then arms the scope's alarm for it (`jobRunDueAt`).
+        jobs: createJobVerbs({
+          sql: doSpineSql(sql),
+          // #2993: only the jobs of the modules this scope's type runs; the drive keeps the whole map.
+          jobs: scopeTypePlan.declared ? new Map([...this.declaredJobs].filter(([, j]) => this.runs(j.moduleId))) : this.declaredJobs,
+          check: (permission) => runCheck(permission),
+          now: at,
+          mintId: ulid,
+          assertWrites: (verb) => assertImpersonationWrites(impersonation, verb),
+          subject: systemActor ? { kind: 'system', id: systemActor.system as ModuleId } : subject,
+          minted,
+        }),
         attachments: createAttachmentVerbs({
           sql: doSpineSql(sql),
           subject: systemActor ? { kind: 'system', id: systemActor.system as ModuleId } : subject,

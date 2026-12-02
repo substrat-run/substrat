@@ -986,6 +986,10 @@ import {
   jobRunOf,
   runDueJobRuns,
   startJobRun,
+  createJobVerbs,
+  declaredJobsOf,
+  type DeclaredJob,
+  type JobDeclarations,
   type JobDriveReport,
   type JobDueKey,
   type JobHandler,
@@ -2785,6 +2789,9 @@ export class SqliteScopeHost implements ScopeHost {
    * may name, and the operations whose every run clears their date in its own transaction.
    */
   private readonly dueSchedules = new Map<string, DueSchedule>();
+  /** D-85: the modules that declare jobs, and every declared job by name (`declaredJobsOf`). */
+  private readonly jobDeclarers: { manifest: ModuleManifest; jobs: JobDeclarations }[] = [];
+  private declaredJobs: ReadonlyMap<string, DeclaredJob> = new Map();
   private readonly versionId: string | null;
   /** K-74: the broker each scope hands off to, or null (off). */
   private readonly deliveryBroker: ((ids: { tenantId: TenantId; scopeId: ScopeId; environment: string }) => DeliveryBroker) | null;
@@ -3905,6 +3912,8 @@ export class SqliteScopeHost implements ScopeHost {
     // #2068: refused here, before anything is recorded, when the module claims an erasure it
     // cannot deliver (a hook with no reach declared, a `custom` entity with no hook).
     const erasure = moduleErasurePlan(registration);
+    // D-85: the module's jobs, refused before anything is recorded (a name taken, an undeclared key).
+    const jobs = declaredJobsOf([...this.jobDeclarers, { manifest, jobs: registration.jobs }]);
     const migrations = registration.migrations ?? [];
     const seen = new Set<string>();
     for (const m of migrations) {
@@ -4019,6 +4028,8 @@ export class SqliteScopeHost implements ScopeHost {
       purgeOnlyKeys: purgeOnlyKeysOf(manifest.schedules ?? []),
     });
     for (const [operation, schedule] of dueByEventSchedulesOf(manifest.schedules)) this.dueSchedules.set(operation, schedule);
+    if (registration.jobs) this.jobDeclarers.push({ manifest, jobs: registration.jobs });
+    this.declaredJobs = jobs;
     noteReservedKeys(this.reservedKeys, manifest);
     noteDeclaredKeys(this.declaredKeys, manifest);
     if (erasure) this.erasurePlans.push(erasure);
@@ -8836,6 +8847,8 @@ export class SqliteScopeHost implements ScopeHost {
     return runDueJobRuns({
       store: this.jobStore(rt),
       handlerFor: (run) => kernelJobFor(run, kernelJobs) ?? this.jobs.get(`${run.module_id}/${run.job}`),
+      // D-85: a declared job's run with no handler here fails on its record instead of waiting forever.
+      declared: (run) => this.declaredJobs.get(run.job)?.moduleId === run.module_id,
       now: this.clock,
       openScope: (run) => this.getSystemScope(run.module_id as ModuleId, tenantId, scopeId),
       // #3443: the run's module's files, through the same gate `getSystemAttachments` opens.
@@ -16924,6 +16937,20 @@ export class SqliteScopeHost implements ScopeHost {
       }),
       // Upload links: mint / revoke / list, written once in the kernel — the same four things
       // `capabilities` is handed, and the same consumer-is-system-actor rule.
+      // D-85: start or join a declared job's run, in this transaction, checked as the caller.
+      jobs: createJobVerbs({
+        sql: spineSql(rt.db),
+        // #2993: only the jobs of the modules this scope's type runs; the drive keeps the whole map.
+        jobs: this.scopeTypePlan.declared
+          ? new Map([...this.declaredJobs].filter(([, j]) => this.runsOn(rt.scopeId, j.moduleId)))
+          : this.declaredJobs,
+        check: (permission) => runCheck(permission),
+        now: at,
+        mintId: ulid,
+        assertWrites: (verb) => assertImpersonationWrites(impersonation, verb),
+        subject: overrideActor ? { kind: 'system', id: overrideActor.system as ModuleId } : subject,
+        minted,
+      }),
       attachments: createAttachmentVerbs({
         sql: spineSql(rt.db),
         subject: overrideActor ? { kind: 'system', id: overrideActor.system as ModuleId } : subject,
@@ -17497,6 +17524,8 @@ export class SqliteScopeHost implements ScopeHost {
     this.ensureColumn(db, '_substrat_job_runs', 'lease_began_at', 'lease_began_at TEXT');
     // #2042 r3: consecutive admission misses. NULL = none, right for every run already there.
     this.ensureColumn(db, '_substrat_job_runs', 'admission_misses', 'admission_misses INTEGER');
+    // D-85: the declared job's definition version. NULL = a run of an undeclared job, or one before it.
+    this.ensureColumn(db, '_substrat_job_runs', 'definition_version', 'definition_version INTEGER');
     // #2009: the copy classification on a scope DB built before it (NULL reads as a copy; see
     // `COPY_ORIGIN_DDL`).
     this.ensureColumn(db, '_substrat_copy_origin', 'is_copy', 'is_copy INTEGER');
