@@ -329,6 +329,52 @@ describe('platform source releases', () => {
     await expect(answering(() => Response.json({ detail: 'the submitted source is too large to keep' }, { status: 413 })).accept!(tenant, 'acme/demo', submitted)).rejects.toMatchObject({ status: 413, message: expect.stringMatching(/too large to keep/) });
   });
 
+  it('keeps what stopped an accept for staff: a dropped connection, and the runtime text a builder sends beside its sentence (#2931)', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const input = { version: '1.0.0', revision, allowFork: false, allowUnservedUi: false, allowUnsweptSchedules: false, requireDataLossCheck: false };
+    const dropped = sourceBuildService({ fetch: async () => { throw new Error('Network connection lost.'); } }, 'token');
+    await expect(dropped.accept!(tenant, 'acme/demo', input)).rejects.toMatchObject({
+      status: 502, message: 'the build service connection failed before it answered', diagnostic: 'Network connection lost.',
+    });
+    const sentence = 'the build service stopped before it said whether it accepted the build (build b1)';
+    const stopped = (status: number) => sourceBuildService({ fetch: async () => Response.json({ detail: sentence, diagnostic: 'Error: SQLITE_FULL' }, { status }) }, 'token');
+    // Any 5xx is the control plane's 502, as an accept's failure always was.
+    await expect(stopped(500).accept!(tenant, 'acme/demo', input)).rejects.toMatchObject({ status: 502, message: sentence, diagnostic: 'Error: SQLITE_FULL' });
+    log.mockRestore();
+  });
+
+  it.each([
+    ['the staff route', 'build.accept', 'interrupted'],
+    ['a deploy whose client asked for an answer at once', 'deploy.build', 'accept-interrupted'],
+  ])('files what stopped an accept through %s for staff alone, and answers the sentence (#2931)', async (_route, operation, stage) => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const sentence = 'the build service stopped before it said whether it accepted the build (build b1)';
+    const service = sourceBuildService({
+      fetch: async () => Response.json({ detail: sentence, diagnostic: 'Error: Network connection lost. [retryable]' }, { status: 502 }),
+    }, 'token');
+    app = createControlPlaneApi({
+      host, authenticate: UNSAFE_devPlatformActorAuth(), authenticateBuilder: pushTokenBuilderAuth(secret),
+      sourceBuilds: service, deployVertical: deploy,
+    });
+    const response = operation === 'build.accept'
+      ? await app.request('/verticals/demo/builds', { method: 'POST', headers: { [DEV_ACTOR_HEADER]: staff, 'content-type': 'application/json' }, body: JSON.stringify({ version: '1.0.0', revision, tenant: 'acme' }) })
+      : await push({ version: '1.0.0', revision }, { ...builderHeaders, prefer: 'respond-async' });
+    expect(response.status).toBe(502);
+    const answer = await response.text();
+    expect(answer).toContain(sentence);
+    expect(answer).not.toContain('Network connection lost');
+
+    const rows = (await host.admin.listOpsFailures(staff, {})).filter((r) => r.operation === operation);
+    expect(rows).toHaveLength(2);
+    const tenantRow = rows.find((r) => r.tenantId === tenant)!;
+    const staffRow = rows.find((r) => r.tenantId === null)!;
+    expect(tenantRow).toMatchObject({ message: sentence, stage, vertical: 'acme/demo', status: 502 });
+    expect(tenantRow.message).not.toContain('Network connection lost');
+    expect(staffRow.message).toContain('Network connection lost. [retryable]');
+    expect(staffRow.reference).toBe(tenantRow.reference);
+    log.mockRestore();
+  });
+
   it('holds what the builder answers for a record to the contract (#2931)', async () => {
     const answer = (response: Response) => sourceBuildService({ fetch: async () => response }, 'token').record(tenant, 'a/b');
     await expect(answer(Response.json({ outcome: 'lost' }))).rejects.toThrow(/shape this control plane does not know/);

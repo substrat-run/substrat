@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 import type { SandboxLike } from '@substrat-run/builder-workspace/edge';
 import { CommandFailedError, interruptedResponse, SourceBuildError } from '../src/problem.js';
-import { BuildLog, buildIdFrom, errorDetail, failureDetail, INTERRUPTION_MAX, interruptedRecord, interruptionOf, invalidFields, isBuildId, fitted, orBuildFailure, OUTPUT_TAIL, RECORD_MAX, RECORDS_KEPT, retained, ulid, type BuildRecord } from '../src/build-log.js';
+import { acceptInterrupted, BuildLog, buildIdFrom, errorDetail, failureDetail, INTERRUPTION_MAX, interruptedRecord, interruptionOf, invalidFields, isBuildId, fitted, orBuildFailure, OUTPUT_TAIL, RECORD_MAX, RECORDS_KEPT, retained, ulid, type BuildRecord } from '../src/build-log.js';
 
 const ID = '01M6M2KNCVEV3AFPHTAMYRMC1X';
 
@@ -155,6 +155,19 @@ describe('a build the agent never answered for (#2931)', () => {
 		expect(await response.json()).toMatchObject({ detail: 'the build service stopped', diagnostic: 'Error: Network connection lost.' });
 	});
 
+	it('answers an accept that stopped with a sentence that claims neither outcome, the runtime text beside it (#2931)', async () => {
+		const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+		const lost = Object.assign(new Error('Network connection lost.'), { retryable: true });
+		const response = acceptInterrupted(502, ID, lost);
+		expect(response.status).toBe(502);
+		const body = await response.json() as { detail: string; diagnostic: string };
+		expect(body).toMatchObject({ detail: `the build service stopped before it said whether it accepted the build (build ${ID})`, diagnostic: 'Error: Network connection lost. [retryable]' });
+		expect(body.detail).not.toContain('Network connection lost');
+		expect(log).toHaveBeenCalledWith('source.build.accept.interrupted', { buildId: ID, interruption: 'Error: Network connection lost. [retryable]' }, lost);
+		expect(acceptInterrupted(500, ID, new Error('SQLITE_FULL')).status).toBe(500);
+		log.mockRestore();
+	});
+
 	it('reads a build id out of a path only when it is shaped like one', () => {
 		expect(isBuildId(ID)).toBe(true);
 		expect(isBuildId('../source-registry')).toBe(false);
@@ -177,6 +190,18 @@ describe('the hosted build uses it', () => {
 		const worker = read('worker.ts');
 		expect(worker).toContain('request.headers.set(BUILD_ID_HEADER, buildId);');
 		expect(worker).toMatch(/catch \(error\) \{[\s\S]*?source\.build\.interrupted[\s\S]*?interruptedResponse\(`platform build failed: the build service stopped before it answered \(build \$\{buildId\}\)[^`]*`, interruption\)/);
+	});
+
+	it('an accept the agent never answered, or could not store, answers through acceptInterrupted and marks no record (#2931)', () => {
+		const worker = read('worker.ts');
+		const accept = worker.slice(worker.indexOf('if (acceptBuild) {'), worker.indexOf("if (path !== '/internal/build') return agent.fetch(request);"));
+		expect(accept).toMatch(/try \{\s*return await agent\.fetch\(request\);\s*\} catch \(error\) \{[\s\S]*?return acceptInterrupted\(502, acceptId, error\);/);
+		// A stored build is its alarm's to start again: an `interrupted` mark here would race it.
+		expect(accept).not.toContain('build-interrupted');
+		const agent = read('agent.ts');
+		const route = agent.slice(agent.indexOf("if (url.pathname === '/internal/builds' && req.method === 'POST') {"), agent.indexOf("if (url.pathname === '/internal/build-interrupted'"));
+		expect(route).toContain('return acceptInterrupted(500, buildId, error);');
+		expect(route).toContain('if (error instanceof SourceNotKept) return refuse(413, sourceBuildFailure(error));');
 	});
 
 	it('the worker marks the record on a new stub, and keeps that route to itself', () => {
