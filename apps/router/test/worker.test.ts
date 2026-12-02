@@ -620,7 +620,7 @@ describe('router', () => {
 
       expect(points).toHaveLength(1);
       expect(points[0]!.indexes).toEqual([T]);
-      expect(points[0]!.blobs).toEqual(['fsm', S, 'app', '2xx', '8f2ab-ARN', '', '', '', 'info', '', '', '']);
+      expect(points[0]!.blobs).toEqual(['fsm', S, 'app', '2xx', '8f2ab-ARN', '', '', '', 'info', '', '', '', 'off', 'directory']);
       const [durationMs, status] = points[0]!.doubles!;
       expect(status).toBe(200);
       expect(durationMs).toBeGreaterThanOrEqual(0);
@@ -634,6 +634,8 @@ describe('router', () => {
         hostname: 'acme.example.com',
         rayId: '8f2ab-ARN',
         status: 200,
+        routeMode: 'off',
+        routeSource: 'directory',
       });
     } finally {
       logSpy.mockRestore();
@@ -679,6 +681,9 @@ describe('router', () => {
         entityTypes: 'repair,visit',
         route: 'POST /api/repairs/:id',
         processStates: 'repair:closed,visit:done',
+        // #3707: no ROUTE_READ_MODEL, so the directory answered, read in `off`.
+        routeMode: 'off',
+        routeSource: 'directory',
         durationMs: expect.any(Number),
         status: 200,
         // 'ok' with no Content-Length: a size the router does not know, written as 0 beside its code.
@@ -760,7 +765,7 @@ describe('router', () => {
       // The index is still the tenant the ROUTER resolved; the level is the router's, and a
       // problem code on a 200 files it as a warning.
       expect(points[0]!.indexes).toEqual([T]);
-      expect(points[0]!.blobs!.slice(5)).toEqual(['repairs/close', 'conflict', 'user', 'warn', '', '', '']);
+      expect(points[0]!.blobs!.slice(5)).toEqual(['repairs/close', 'conflict', 'user', 'warn', '', '', '', 'off', 'directory']);
     } finally {
       logSpy.mockRestore();
     }

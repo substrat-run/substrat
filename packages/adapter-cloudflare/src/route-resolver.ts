@@ -16,6 +16,7 @@ import {
   type PeerCallKey,
   type RouteKvReader,
   type RouteMemoryCache,
+  type RouteReadSource,
 } from './route-read-model.js';
 
 export {
@@ -33,6 +34,7 @@ export {
   type RefusedRouteEntry,
   type RouteEntry,
   type RouteKvReader,
+  type RouteReadSource,
   type ServingPolicyEntry,
 } from './route-read-model.js';
 
@@ -203,6 +205,19 @@ export type RouteReadModelMode = 'off' | 'compare' | 'on';
 export const routeReadModelModeOf = (raw: string | undefined): RouteReadModelMode =>
   raw === 'on' || raw === 'compare' ? raw : 'off';
 
+/**
+ * How one request's route was read (#3707): the mode the router ran in, and where the answer came
+ * from. The router records it on its request line and datapoint, so the mode a deployment runs is
+ * read from its traffic rather than from a secret nobody can read back.
+ */
+export interface RouteResolution {
+  mode: RouteReadModelMode;
+  source: RouteReadSource;
+}
+
+/** The resolution of a resolver that reads the directory alone: `off`, whatever the flag asked for. */
+export const DIRECTORY_RESOLUTION: RouteResolution = { mode: 'off', source: 'directory' };
+
 /** One comparison's outcome, as `compare` logs it. A match is not logged, only counted by absence. */
 export interface RouteReadModelComparison {
   hostname: string;
@@ -221,6 +236,11 @@ export interface ReadModelResolverOptions {
   waitUntil?: (promise: Promise<unknown>) => void;
   /** `compare`'s report of a disagreement. Defaults to one JSON log line. */
   report?: (comparison: RouteReadModelComparison) => void;
+  /**
+   * #3707: told how each call was answered, before it returns. `compare` always says `directory`,
+   * since that is what it serves; its read-model half is `report`'s. Never throws into a request.
+   */
+  observe?: (resolution: RouteResolution) => void;
   now?: () => number;
 }
 
@@ -238,15 +258,27 @@ export function createReadModelRouteResolver(opts: ReadModelResolverOptions): Ro
     return publish ? cp.readRoute(hostname, { publish: true }) : cp.readRoute(hostname);
   };
   const base = { kv: opts.kv, cache: opts.cache, ...(opts.now ? { now: opts.now } : {}) };
+  const observe = (resolution: RouteResolution): void => {
+    try {
+      opts.observe?.(resolution);
+    } catch {
+      // Telemetry must never fail a request.
+    }
+  };
   if (opts.mode === 'on') {
     const read = readModelRouteRead({ ...base, directory: directory(true) });
-    return async (hostname) => toRouteTarget((await read(normalizeHostname(hostname))).row);
+    return async (hostname) => {
+      const { row, source } = await read(normalizeHostname(hostname));
+      observe({ mode: 'on', source });
+      return toRouteTarget(row);
+    };
   }
   const fromModel = readModelRouteReader(base);
   const report = opts.report ?? logComparison;
   return async (hostname) => {
     const normalized = normalizeHostname(hostname);
     const served = toRouteTarget(await directory(false)(normalized));
+    observe({ mode: 'compare', source: 'directory' });
     const compare = (async () => {
       let modelled: RouteRowLike | undefined | 'miss';
       try {

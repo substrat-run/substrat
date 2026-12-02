@@ -346,7 +346,14 @@ export class RouteMemoryCache {
   }
 }
 
-/** Where a resolution came from, for the comparison mode's log and the tests. */
+/**
+ * Where a resolution came from (#3707), as the router's request line and datapoint record it:
+ * - `memory`: this isolate answered alone — a remembered directory answer, or the route's KV
+ *   entries (and its vertical's serving policy) already in memory. No KV read, no directory.
+ * - `kv`: at least one entry was read from Workers KV, and the directory was not asked.
+ * - `directory`: the control plane's directory answered, because the read model missed, KV
+ *   failed, or the read model is not read at all (`off`, and `compare`, which serves the directory).
+ */
 export type RouteReadSource = 'memory' | 'kv' | 'directory';
 
 export interface ReadModelRouteReaderOptions {
@@ -367,31 +374,44 @@ export type DirectoryRouteRead = (hostname: string) => Promise<RouteRowLike | un
  * so the comparison mode can call it beside the directory's read without doubling it.
  */
 export function readModelRouteReader(opts: ReadModelRouteReaderOptions) {
+  const read = modelRouteRead(opts);
+  return async (hostname: string): Promise<RouteRowLike | undefined | 'miss'> => (await read(hostname)).row;
+}
+
+/**
+ * `readModelRouteReader`, also saying whether any entry was read from KV rather than memory, so
+ * `readModelRouteRead` can tell an isolate's own answer from one KV gave it (#3707).
+ */
+function modelRouteRead(opts: ReadModelRouteReaderOptions) {
   const now = opts.now ?? Date.now;
   const ttl = opts.memoryTtlMs ?? ROUTE_MEMORY_TTL_MS;
   const cacheTtl = opts.kvCacheTtlSeconds ?? ROUTE_KV_CACHE_TTL_S;
 
-  const entry = async (key: string): Promise<unknown> => {
-    const at = now();
-    const hit = opts.cache.get(key, at);
-    if (hit) return hit.value;
-    const value = (await opts.kv.get(key, { type: 'json', cacheTtl })) ?? null;
-    // Only a found entry is kept: a KV miss is answered by the directory, which is kept below.
-    if (value !== null) opts.cache.set(key, value, at + ttl);
-    return value;
-  };
-
-  return async (hostname: string): Promise<RouteRowLike | undefined | 'miss'> => {
-    const route = await entry(routeKvKey(hostname));
-    if (isRefusedRouteEntry(route)) return undefined;
-    if (!isRouteEntry(route)) return 'miss';
-    let serving: ServingPolicyEntry | undefined;
-    if (route.dispatch.kind === 'serving' && route.dispatch.vertical !== null) {
-      const policy = await entry(servingPolicyKvKey(route.dispatch.vertical));
-      if (!isServingPolicyEntry(policy)) return 'miss';
-      serving = policy;
-    }
-    return assembleRouteRow(route, serving) ?? 'miss';
+  return async (hostname: string): Promise<{ row: RouteRowLike | undefined | 'miss'; fromKv: boolean }> => {
+    let fromKv = false;
+    const entry = async (key: string): Promise<unknown> => {
+      const at = now();
+      const hit = opts.cache.get(key, at);
+      if (hit) return hit.value;
+      fromKv = true;
+      const value = (await opts.kv.get(key, { type: 'json', cacheTtl })) ?? null;
+      // Only a found entry is kept: a KV miss is answered by the directory, which is kept below.
+      if (value !== null) opts.cache.set(key, value, at + ttl);
+      return value;
+    };
+    const row = await (async (): Promise<RouteRowLike | undefined | 'miss'> => {
+      const route = await entry(routeKvKey(hostname));
+      if (isRefusedRouteEntry(route)) return undefined;
+      if (!isRouteEntry(route)) return 'miss';
+      let serving: ServingPolicyEntry | undefined;
+      if (route.dispatch.kind === 'serving' && route.dispatch.vertical !== null) {
+        const policy = await entry(servingPolicyKvKey(route.dispatch.vertical));
+        if (!isServingPolicyEntry(policy)) return 'miss';
+        serving = policy;
+      }
+      return assembleRouteRow(route, serving) ?? 'miss';
+    })();
+    return { row, fromKv };
   };
 }
 
@@ -404,19 +424,19 @@ export function readModelRouteRead(
   opts: ReadModelRouteReaderOptions & { directory: DirectoryRouteRead },
 ): (hostname: string) => Promise<{ row: RouteRowLike | undefined; source: RouteReadSource }> {
   const now = opts.now ?? Date.now;
-  const fromModel = readModelRouteReader(opts);
+  const fromModel = modelRouteRead(opts);
   const answerKey = (hostname: string) => `answer:${hostname}`;
   return async (hostname) => {
     const remembered = opts.cache.get(answerKey(hostname), now());
     if (remembered) return { row: (remembered.value as RouteRowLike | null) ?? undefined, source: 'memory' };
-    let modelled: RouteRowLike | undefined | 'miss';
+    let modelled: { row: RouteRowLike | undefined | 'miss'; fromKv: boolean };
     try {
       modelled = await fromModel(hostname);
     } catch {
       // KV unavailable is a slower request, never a refused one.
-      modelled = 'miss';
+      modelled = { row: 'miss', fromKv: true };
     }
-    if (modelled !== 'miss') return { row: modelled, source: 'kv' };
+    if (modelled.row !== 'miss') return { row: modelled.row, source: modelled.fromKv ? 'kv' : 'memory' };
     const row = await opts.directory(hostname);
     const at = now();
     opts.cache.set(
