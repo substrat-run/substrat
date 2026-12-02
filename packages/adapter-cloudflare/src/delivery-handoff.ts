@@ -119,6 +119,11 @@ export interface DeliveryModeState {
    * (`wake.brokerEnvironment`), whose broker it hands off to. Absent: production's.
    */
   environment?: string;
+  /**
+   * A6 (#3472): the control plane said the lake is the broker's for this scope (`wake.brokerLake`),
+   * so its events handed off live are also owed the lake receiver. Only ever beside `live`.
+   */
+  lake?: true;
 }
 
 /**
@@ -132,14 +137,17 @@ export function deliveryModeAfter(
   seed: () => HandoffMarks,
   /** #3639: the named environment the answer named, or undefined for production. */
   environment?: string,
+  /** A6 (#3472): the answer said the lake is the broker's (`wake.brokerLake`). Kept only beside live. */
+  lake?: boolean,
 ): { next: DeliveryModeState | null; seeded: HandoffMarks | null } {
   if (mode === 'off') return { next: null, seeded: null };
   const env = environment ? { environment } : {};
+  const owned = mode === 'live' && lake === true ? { lake: true as const } : {};
   if (prior) {
-    if (prior.mode === mode && prior.environment === environment) return { next: prior, seeded: null };
-    const { environment: _was, ...rest } = prior;
-    return { next: { ...rest, mode, ...env }, seeded: null };
+    if (prior.mode === mode && prior.environment === environment && prior.lake === owned.lake) return { next: prior, seeded: null };
+    const { environment: _was, lake: _had, ...rest } = prior;
+    return { next: { ...rest, mode, ...env, ...owned }, seeded: null };
   }
   const start = seed();
-  return { next: { mode, start, startPending: true, ...env }, seeded: start };
+  return { next: { mode, start, startPending: true, ...env, ...owned }, seeded: start };
 }

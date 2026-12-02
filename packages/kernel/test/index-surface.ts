@@ -208,6 +208,8 @@ export const INDEX_VALUE_EXPORTS = [
   'JOB_STEP_RECORD_SQL',
   'KEPT_COPY_REFUSAL',
   'KEPT_DIVERGENT_KEY',
+  // A6 (#3472): the lake's subscription on the delivery broker, which both adapters' brokers register.
+  'LAKE_RECEIVER',
   'LEGACY_SCOPE_ROWS_BACKFILL',
   // #3471 (A5): the real receiver's subscription name.
   'LIVE_RECEIVER',
@@ -666,6 +668,9 @@ export const INDEX_VALUE_EXPORTS = [
   // D-83 (#3530 step 3): an app's environments, production first, never stored.
   'environmentsOf',
   'eraseSubjectFromModules',
+  // A6 (#3472): one event's lake stamp, the read both adapters' scopes answer the lake receiver with.
+  'eventLakeStateOf',
+  'eventLakeStateQuery',
   // K-61 phase 3: a member invite's link exchanged by id, for the door admitting a verified address — both adapters run it.
   'exchangeBecomeLinkById',
   'exchangeCapability',
@@ -784,6 +789,8 @@ export const INDEX_VALUE_EXPORTS = [
   // #2498: a sized stream as the runtime's fetch and R2 take it; the R2 store and the vertical client use it.
   'knownLengthInit',
   'knownLengthStream',
+  // A6 (#3472): the lake receiver both adapters' brokers deliver to.
+  'lakeEventReceiver',
   // #3235: what a connector's tenant may read about their app refusing a landing call; connectors call it.
   'landingRefusalSaid',
   'legacyStoreDriverConflict',

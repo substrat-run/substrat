@@ -878,6 +878,14 @@ export type {
   UnreadScope,
   WitnessReader,
 } from './broker-shadow.js';
+// A6 (#3472): the lake as one subscriber of the broker.
+export {
+  eventLakeStateOf,
+  eventLakeStateQuery,
+  LAKE_RECEIVER,
+  lakeEventReceiver,
+} from './broker-lake-receiver.js';
+export type { EventLakeState, LakeEventReceiverDeps, LakeShipAnswer } from './broker-lake-receiver.js';
 // #3474: the broker's exact counts per day, and their shape in the lake.
 export { BROKER_COUNT_OUTCOMES, BROKER_COUNT_SHIP_MS, BROKER_LAKE_BINDING, brokerLakeRows } from './broker-counts.js';
 export type { BrokerCountDay, BrokerCountOutcome, BrokerLakeRow, BrokerLakeSink } from './broker-counts.js';
