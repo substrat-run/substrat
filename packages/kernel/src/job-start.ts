@@ -14,7 +14,11 @@
  *   applies;
  * - **coalesced** with a live run of the same `(module, job, instance)`, in one statement, the way the
  *   attachment upload starts its text run: a second start joins the run in flight;
- * - **written through the spine seam**, so the row commits or rolls back with the operation.
+ * - **written through the spine seam**, so the row commits or rolls back with the operation, and
+ *   held to the minted-secret tripwire first, as every other spine write is.
+ *
+ * A job is startable only in a scope whose type runs its module: the host hands the verb the jobs
+ * of that scope's modules, so another type's job is not a job there (`job_not_declared`).
  *
  * The run records the job's **definition version** (D-85): a release that changes the payload, cursor
  * or result shape bumps it, and a run belongs to the version it started in.
@@ -35,6 +39,7 @@ import {
   type PermissionKey,
   type z,
 } from '@substrat-run/contracts';
+import { assertNoSecret } from './capability.js';
 import { assertQueueSafe } from './job-run.js';
 import { assertAllowed } from './permission-checker.js';
 import type { ScopedSql } from './scope-host.js';
@@ -133,6 +138,11 @@ export interface JobVerbDeps {
   assertWrites: (verb: string) => void;
   /** Who is calling. A consumer's system actor's checks allow everything, so it may not start a run. */
   subject: CheckSubject;
+  /**
+   * The secrets this operation has minted (#1672): a run's record is persisted and read back by a
+   * pass, so it may not carry one, the same tripwire `ctx.emit` and `ctx.sql` apply.
+   */
+  minted: readonly string[];
 }
 
 const VERB = 'ctx.jobs.start';
@@ -170,6 +180,7 @@ export function createJobVerbs(deps: JobVerbDeps): JobVerbs {
       }
       const payload = parsed.data ?? null;
       assertQueueSafe(payload, 'payload');
+      assertNoSecret(`${VERB}: '${job}'`, { instance, payload }, deps.minted);
       const runId = deps.mintId();
       const { moduleId } = declared;
       const { version } = declared.declaration;

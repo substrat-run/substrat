@@ -11729,12 +11729,14 @@ export function defineScopeDO(
         // commit's `notePurgeDue` then arms the scope's alarm for it (`jobRunDueAt`).
         jobs: createJobVerbs({
           sql: doSpineSql(sql),
-          jobs: this.declaredJobs,
+          // #2993: only the jobs of the modules this scope's type runs; the drive keeps the whole map.
+          jobs: scopeTypePlan.declared ? new Map([...this.declaredJobs].filter(([, j]) => this.runs(j.moduleId))) : this.declaredJobs,
           check: (permission) => runCheck(permission),
           now: at,
           mintId: ulid,
           assertWrites: (verb) => assertImpersonationWrites(impersonation, verb),
           subject: systemActor ? { kind: 'system', id: systemActor.system as ModuleId } : subject,
+          minted,
         }),
         attachments: createAttachmentVerbs({
           sql: doSpineSql(sql),

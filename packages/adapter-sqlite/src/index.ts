@@ -16900,12 +16900,16 @@ export class SqliteScopeHost implements ScopeHost {
       // D-85: start or join a declared job's run, in this transaction, checked as the caller.
       jobs: createJobVerbs({
         sql: spineSql(rt.db),
-        jobs: this.declaredJobs,
+        // #2993: only the jobs of the modules this scope's type runs; the drive keeps the whole map.
+        jobs: this.scopeTypePlan.declared
+          ? new Map([...this.declaredJobs].filter(([, j]) => this.runsOn(rt.scopeId, j.moduleId)))
+          : this.declaredJobs,
         check: (permission) => runCheck(permission),
         now: at,
         mintId: ulid,
         assertWrites: (verb) => assertImpersonationWrites(impersonation, verb),
         subject: overrideActor ? { kind: 'system', id: overrideActor.system as ModuleId } : subject,
+        minted,
       }),
       attachments: createAttachmentVerbs({
         sql: spineSql(rt.db),

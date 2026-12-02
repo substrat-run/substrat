@@ -17,8 +17,15 @@
  * Exported as a surface, not built inside the suite, because a Durable Object's module set and
  * permissions are fixed at code time: its harness defines the class over these same values.
  */
-import { moduleManifest, permissionKey } from '@substrat-run/contracts';
-import { assertAllowed, type DeclaredPermissions, type ModuleRegistration, type OperationContext, type OperationHandler } from '@substrat-run/kernel';
+import { moduleManifest, permissionKey, z } from '@substrat-run/contracts';
+import {
+  assertAllowed,
+  type DeclaredPermissions,
+  type JobDeclarations,
+  type ModuleRegistration,
+  type OperationContext,
+  type OperationHandler,
+} from '@substrat-run/kernel';
 import { testOperations } from './test-operations.js';
 
 export const SCOPE_TYPE_CLINIC_MODULE_ID = '@test/scope-type-clinic';
@@ -33,7 +40,9 @@ const moduleOf = (
   table: string,
   operations: Record<string, Write | ((ctx: OperationContext, input: { id: string }) => Promise<{ id: string }>)>,
   permissions: { key: string; description: string }[] = [],
+  jobs?: JobDeclarations,
 ): ModuleRegistration => ({
+  ...(jobs ? { jobs } : {}),
   manifest: moduleManifest.parse({
     id,
     version: '1.0.0',
@@ -53,7 +62,13 @@ export const scopeTypeClinicMod = moduleOf(SCOPE_TYPE_CLINIC_MODULE_ID, 'scope-t
     ctx.sql.exec('INSERT INTO st_booking (id) VALUES (?)', [input.id]);
     return { id: input.id };
   },
+  // D-85: starts a job by name, so a home scope can ask for the record module's job.
+  'scope-type/start-job': (async (ctx: OperationContext, input: { job: string }) =>
+    ctx.jobs.start(input.job, { payload: {} })) as unknown as Write,
 });
+
+/** D-85: a job the record module declares, which only a scope of a type running that module may start. */
+export const SCOPE_TYPE_RECORD_JOB = 'st-record-sync';
 
 /** #2995: the key `scope-type/read-note` checks, declared by the record module. */
 export const SCOPE_TYPE_READ_NOTE = permissionKey.parse('scope-type:read-note');
@@ -76,6 +91,7 @@ export const scopeTypeRecordMod = moduleOf(
       ctx.storeProof(input.binding, input.operation)) as unknown as Write,
   },
   [{ key: SCOPE_TYPE_READ_NOTE, description: 'read a note on a record' }],
+  { [SCOPE_TYPE_RECORD_JOB]: { version: 1, start: { permission: SCOPE_TYPE_READ_NOTE }, payload: z.object({}) } },
 );
 
 /** The two modules, in the order a host registers them. */
