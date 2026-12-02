@@ -13832,7 +13832,7 @@
     "/api/teams/{teamId}/apps/{scopeId}/release-notice": {
       "get": {
         "operationId": "dashboard-get-app-release-notice",
-        "summary": "What this app runs, an update applied within its major with its badge, and a newer major it may move to",
+        "summary": "What this app runs, the update it was given within its major with its badge and date, and a newer major it may move to",
         "parameters": [
           {
             "name": "teamId",
@@ -13933,6 +13933,16 @@
                             },
                             "badge": {
                               "type": "string"
+                            },
+                            "at": {
+                              "anyOf": [
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
                             }
                           },
                           "required": [
