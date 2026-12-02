@@ -476,6 +476,9 @@ importers:
       '@substrat-run/model-view':
         specifier: workspace:^
         version: link:../../../packages/model-view
+      '@substrat-run/oidc-rp':
+        specifier: workspace:^
+        version: link:../../../packages/oidc-rp
       '@substrat-run/ui':
         specifier: workspace:^
         version: link:../../../packages/ui

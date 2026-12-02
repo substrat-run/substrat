@@ -31,6 +31,7 @@ import { defineScopeDO, defineScopeSweeperDO, ControlPlaneDO, CloudflareScopeHos
 import { effectVerdict, registerDashboardMembership } from './membership.js';
 import { globalFetch, ulid, type ExecutorOutcome, type ScopeStub, webCryptoSecretBox, SecretBoxUnconfiguredError, type ScopeHost, type SecretBox } from '@substrat-run/kernel';
 import { CATALOG, ensureCatalog, availableCatalog, oidcIssuerProviderSlugs } from './catalog.js';
+import { issuerRefusal } from '@substrat-run/oidc-rp/discovery';
 import { emailRefusalMessage, identifyEmail, mountOidcRoutes, signVisitorIdentity, verifySession, SESSION_COOKIE, type EmailIdentityEnv, type OidcEnv, type SessionUser } from '@substrat-run/oidc-rp';
 import { accountRoutes, appEnvironmentRow, dashboardRoutes, fieldReadsView, inviteRole, platformUsageOut, publicRoutes, type appEvent, type domainRow, type explanationView, type installAppInput, type memberRow } from './routes.js';
 import { answered, mountRoutes } from '@substrat-run/vertical-host';
@@ -2309,6 +2310,8 @@ async function fleetHealthIn({ c, host, node }: TeamContext) {
  * That ladder reads the vertical's LATEST registration, not the app's running version: no
  * plane route answers a version's `envSpec` yet. An app pinned to an older version is judged
  * by the newer declaration, as its Env tab already is; a version-scoped read would fix both.
+ * An issuer the running app would refuse is judged by the app's own rule (`issuerRefusal`), so
+ * an `OIDC_ISSUER` typed as plain http reads as unmet, as the app's 503 does.
  * A read that fails judges nothing for that app: an unmet setting is a claim, never a guess.
  */
 async function signInSetupsFor(
@@ -2345,7 +2348,7 @@ async function signInSetupsFor(
         ]);
         // A secret setting's value is never read back; its presence is what counts.
         const delivered = Object.fromEntries(values.flatMap((v) => (v.value ? [[v.key, v.value]] : v.hasValue ? [[v.key, SECRET_SETTING_PRESENT]] : [])));
-        const judged = signInSetupOf({ envSpec, delivered, identity: auth });
+        const judged = signInSetupOf({ envSpec, delivered, identity: auth, issuerRefusal });
         if (judged.state === 'unconfigured') out.set(a.app_scope_id, { setting: 'sign-in', reason: judged.reason, remedy: judged.remedy });
       } catch {
         // Unread is not unmet.

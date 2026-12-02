@@ -447,8 +447,14 @@ export const SIGN_IN_SETUP_REMEDY =
  *
  * `delivered` is the install's per-scope config as its author stores it. The deployment's own
  * bindings are not read: for a hosted vertical they carry only the declared defaults, which
- * `resolveScopedEnvSpec` already applies. An issuer the running app refuses (not https) still
- * reads `configured` here; that refusal is the app's, and it answers it with a 503 of its own.
+ * `resolveScopedEnvSpec` already applies.
+ *
+ * `issuerRefusal` is the running app's own issuer rule (`issuerRefusal` in
+ * `@substrat-run/oidc-rp/discovery`), passed in so this package takes no dependency on it. With
+ * it, an issuer the app would refuse (not https, or not a valid issuer identifier) reads
+ * `unconfigured`: the app answers every sign-in with a 503 there, exactly as with no issuer.
+ * Without it, such an issuer reads `configured`, as before. A secret `OIDC_ISSUER` arrives as
+ * {@link SECRET_SETTING_PRESENT}, whose value cannot be judged, so it is never refused here.
  */
 export function signInSetupOf(input: {
   /** The declared settings; only each key and its default are read. */
@@ -456,10 +462,22 @@ export function signInSetupOf(input: {
   delivered: Record<string, string | undefined>;
   /** The delivered `substrat:auth` choice, or null when none is. */
   identity: { issuer?: string | undefined; clientId?: string | undefined } | null;
+  /** Why the running app would refuse `issuer`, or null when it would accept it. */
+  issuerRefusal?: (issuer: string) => string | null;
 }): SignInSetup {
   if (!input.envSpec.some((s) => s.key === SIGN_IN_PROVIDER_SETTING)) return { state: 'not-applicable' };
+  const refused = (issuer: string): SignInSetup | null => {
+    const why = issuer === SECRET_SETTING_PRESENT ? null : (input.issuerRefusal?.(issuer) ?? null);
+    return why === null
+      ? null
+      : {
+          state: 'unconfigured',
+          reason: `Sign-in is not configured: the app refuses its issuer ${issuer} (${why}), so every sign-in fails.`,
+          remedy: SIGN_IN_SETUP_REMEDY,
+        };
+  };
   if (input.identity) {
-    if (input.identity.issuer && input.identity.clientId) return { state: 'configured' };
+    if (input.identity.issuer && input.identity.clientId) return refused(input.identity.issuer) ?? { state: 'configured' };
     return {
       state: 'unconfigured',
       reason: 'Sign-in is not configured: the identity choice names no issuer or no client.',
@@ -469,7 +487,8 @@ export function signInSetupOf(input: {
   // `resolveScopedEnvSpec`'s precedence over an empty environment: a delivered value, else the default.
   const setting = (key: string): string | undefined =>
     input.delivered[key] || input.envSpec.find((s) => s.key === key)?.default || undefined;
-  if (setting(SIGN_IN_PROVIDER_SETTING) === 'oidc' && setting('OIDC_ISSUER')) return { state: 'configured' };
+  const issuer = setting('OIDC_ISSUER');
+  if (setting(SIGN_IN_PROVIDER_SETTING) === 'oidc' && issuer) return refused(issuer) ?? { state: 'configured' };
   return {
     state: 'unconfigured',
     reason: 'Sign-in is not configured: no issuer is chosen, and this app has no sign-in of its own, so every sign-in fails.',
