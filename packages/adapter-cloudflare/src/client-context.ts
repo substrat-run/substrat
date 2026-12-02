@@ -26,7 +26,7 @@
  * the workers-types shape has changed between majors, and a structural read that
  * tolerates a missing field survives that where a typed one would not compile.
  */
-import { clientContextOf, EMPTY_GEO, type ClientContext, type ClientGeo } from '@substrat-run/contracts';
+import { clientContextOf, EMPTY_GEO, routedGeo, type ClientContext, type ClientGeo, type RoutedGeo } from '@substrat-run/contracts';
 
 /** What a Worker's `Request` carries beyond the standard: the edge's own facts. */
 export interface CloudflareRequestLike {
@@ -64,4 +64,16 @@ export function cloudflareGeo(cf: unknown): ClientGeo {
 /** The whole `ClientContext` for a request that came through Cloudflare's edge. */
 export function cloudflareClientContext(request: CloudflareRequestLike): ClientContext {
   return clientContextOf(request.headers, cloudflareGeo(request.cf));
+}
+
+/**
+ * The coarse geo the router asserts to a vertical (#3708), from `request.cf`: the country, the
+ * ISO 3166-2 region (`regionCode` joined to the country, never the region's name) and the
+ * continent, as codes. A dispatched worker cannot read `cf`, so this is how its geo reaches one.
+ * No city, timezone, coordinates or postal code: see `routedGeo` in contracts.
+ */
+export function cloudflareRoutedGeo(cf: unknown): RoutedGeo {
+  if (!cf || typeof cf !== 'object') return routedGeo(null);
+  const o = cf as Record<string, unknown>;
+  return routedGeo({ country: o.country, region: o.regionCode, continent: o.continent });
 }

@@ -3724,6 +3724,7 @@ export * from './live.js';
 // re-exported here for the verticals that check it, beside the kick flags they raise.
 export * from './invocation-log.js';
 export * from './routed-node.js';
+export { readRoutedGeo } from './routed-geo.js';
 export * from './rate-limit.js';
 export { assertPlatformCall, PlatformCallError } from '@substrat-run/contracts/wire-auth';
 export * from './kick-flags.js';

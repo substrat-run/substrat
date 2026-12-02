@@ -25,6 +25,8 @@ import {
   type PeerReadModelOptions,
   type RouteResolver,
 } from '@substrat-run/adapter-cloudflare/routing';
+// #3708: the one read of `request.cf`, through its own subpath, which carries nothing but contracts.
+import { cloudflareRoutedGeo } from '@substrat-run/adapter-cloudflare/client-context';
 import {
   BROKER_RELAY_PATH,
   CONNECTOR_CALL_PATH,
@@ -43,6 +45,7 @@ import {
   FIELD_COVERAGE_HEADER,
   FIELD_COVERAGE_ID_FIELD,
   INVOCATION_RECORD_HEADER,
+  routedGeoHeaders,
   invocationLevelOf,
   NO_APPLICATION_DETAIL,
   peerCallRequest,
@@ -310,6 +313,13 @@ function assertNode(
   // #1923: this request is in the field-coverage sample, and the value is its dispatch id. Under
   // the stripped prefix like the rest, so the only copy a vertical ever sees is this one.
   if (fieldCoverageId) headers.set(FIELD_COVERAGE_HEADER, fieldCoverageId);
+  // #3708: where the client is, coarse (country, ISO 3166-2 region, continent), from the edge's own
+  // `request.cf`, which a dispatched worker cannot read. Under the stripped prefix like the rest, so
+  // a request with no `cf` (or one the edge could not place) reaches the vertical with no geo at all,
+  // never with the caller's.
+  for (const [name, value] of Object.entries(routedGeoHeaders(cloudflareRoutedGeo((request as { cf?: unknown }).cf)))) {
+    headers.set(name, value);
+  }
   // #3368: the trace this router continued or started, under its own span. A caller's
   // `tracestate` goes along only beside the trace it belongs to: a new trace drops it.
   if (trace) {

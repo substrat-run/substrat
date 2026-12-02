@@ -56,6 +56,34 @@ toggle makes (1) false with nothing in the code noticing, and the consequence is
 read. The router also **strips every inbound `x-substrat-*` header** (by prefix) before setting its
 own, so a client cannot forge a node.
 
+## Client geo
+
+A pushed vertical runs untrusted and cannot read `request.cf`, so the router tells it where a
+request comes from, coarsely, beside the node:
+
+| Header | Value |
+|---|---|
+| `x-substrat-geo-country` | ISO 3166-1 alpha-2 (`SE`). Cloudflare's `T1` (Tor) and `XX` (unknown) are not sent. |
+| `x-substrat-geo-region` | ISO 3166-2 (`SE-AB`, `US-TX`), only beside a country. |
+| `x-substrat-geo-continent` | `AF`, `AN`, `AS`, `EU`, `NA`, `OC` or `SA`. |
+
+A value the edge did not know is a header not sent. Nothing finer is asserted: no city,
+coordinates, postal code or network. They sit under the stripped prefix, so a caller's own copy
+never reaches the vertical, with or without edge data. A vertical reads them with
+`readRoutedGeo(headers, { expectedSecret })` from `@substrat-run/vertical-host`, which trusts them
+on the same terms as `readRoutedNode` and answers `null` fields otherwise. It is the edge's estimate
+of a network address: a VPN moves it.
+
+Locally there is no router. `readRoutedGeo` does not read `ALLOW_DEV_NODE` itself: the host passes
+it, as `readRoutedGeo(headers, { expectedSecret, allowUnsigned: env.ALLOW_DEV_NODE === 'true' })`,
+the same option `readRoutedNode` takes. With it, the headers are read as the request sends them, so
+a test or a dev request sets the ones `routedGeoHeaders` (contracts) writes for a given geo, the
+same ones the router writes.
+
+The route envelope (wire signing) does not sign these headers, and the platform entry lists them
+nowhere as unsigned, so a deployment admitted by the envelope alone (`signed-only`) does not see
+them. Every state that runs today serves the router's headers as sent.
+
 ## Status
 
 The hostname → node resolution, the trust boundary, and dispatch are built. Hostname

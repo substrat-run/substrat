@@ -42,6 +42,10 @@ pnpm add @substrat-run/adapter-cloudflare
   [`ClientContext`](/reference/contracts) — the shape a vertical takes as operation input
   on every runtime, so a desk can show "Safari 17 on iOS · Stockholm" without knowing
   which host it is on.
+- **`cloudflareRoutedGeo(cf)`** (also on the `@substrat-run/adapter-cloudflare/client-context`
+  subpath) — the coarse geo the [router](/platform/router) asserts to a vertical: country, ISO
+  3166-2 region (`regionCode` joined to the country) and continent, as codes, through contracts'
+  `routedGeo`.
 - **`definePlatformSweeperDO`** — the alarm-driven Durable Object that runs the platform's
   scheduled maintenance. A singleton (`PLATFORM_SWEEPER_NAME`) whose `alarm()` runs one
   `runPlatformSweep` pass — reaping expired previews, an archived scope's DO storage, and

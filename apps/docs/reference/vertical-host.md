@@ -932,6 +932,10 @@ It lived in the kernel until #1978; nothing in it needs a kernel guarantee.
   the router contract: read the `(tenant, scope, surface)` the router asserted over its service
   binding. A request with **no** assertion is legitimate — that is a standalone deploy — so it
   answers `null`; a present but unsigned, incomplete or malformed one throws.
+- **`readRoutedGeo(headers, options)`** — the client's country, ISO 3166-2 region and continent
+  the [router](/platform/router) asserted (#3708), trusted on `readRoutedNode`'s terms and with its
+  options, and empty otherwise. It never throws. With `allowUnsigned` (a local run) it reads the
+  headers as sent, so a test sets them with contracts' `routedGeoHeaders`.
 - **`invocationLog(options)`**, **`withInvocationLog(worker, options)`**, **`invocationStampOf`**
   — one structured log line per invocation, stamped with the tenant and scope the router
   asserted: the two dimensions Cloudflare cannot record, because observability is keyed on the

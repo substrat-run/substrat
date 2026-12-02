@@ -1138,3 +1138,28 @@ describe('field-coverage sampling (#1923)', () => {
     }
   });
 });
+
+describe('client geo (#3708)', () => {
+  const env = (fsm: ReturnType<typeof spyVertical>) =>
+    ({ ROUTER_SECRET: SECRET, CONTROL_PLANE: directory({ 'acme.example.com': row() }), VERTICAL_FSM: fsm.binding }) as unknown as Env;
+  /** A request as the edge hands it over, `cf` attached the way workerd attaches it. */
+  const fromEdge = (cf: unknown, headers: Record<string, string> = {}) => Object.assign(get('https://acme.example.com/', headers), { cf });
+  const FORGED = { 'x-substrat-geo-country': 'US', 'X-Substrat-Geo-Region': 'US-CA', 'x-substrat-geo-continent': 'NA', 'x-substrat-geo-asn': '15169' };
+  const geoOf = (req: Request) => Object.fromEntries([...req.headers].filter(([name]) => name.startsWith('x-substrat-geo-')));
+
+  it("asserts the edge's country, ISO 3166-2 region and continent in place of a caller's, and nothing finer", async () => {
+    const fsm = spyVertical();
+    const cf = { country: 'SE', regionCode: 'AB', region: 'Stockholm County', city: 'Stockholm', continent: 'EU', postalCode: '111 20', latitude: '59.33', asn: 1257 };
+    await worker.fetch(fromEdge(cf, FORGED), env(fsm));
+    expect(geoOf(fsm.seen())).toEqual({ 'x-substrat-geo-country': 'SE', 'x-substrat-geo-region': 'SE-AB', 'x-substrat-geo-continent': 'EU' });
+  });
+
+  it.each([
+    ['no edge metadata at all', undefined],
+    ['metadata the edge could not place', { country: 'XX', regionCode: 'AB', continent: 'T1' }],
+  ])("strips a caller's geo and asserts none with %s", async (_why, cf) => {
+    const fsm = spyVertical();
+    await worker.fetch(fromEdge(cf, FORGED), env(fsm));
+    expect(geoOf(fsm.seen())).toEqual({});
+  });
+});

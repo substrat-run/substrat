@@ -136,7 +136,7 @@ export {
 } from './route-read-model-publisher.js';
 export type { RouteResolver } from './route-resolver.js';
 export type { ControlPlaneReader, DoCheckerDeps } from './checker.js';
-export { cloudflareClientContext, cloudflareGeo } from './client-context.js';
+export { cloudflareClientContext, cloudflareGeo, cloudflareRoutedGeo } from './client-context.js';
 export type { CloudflareRequestLike } from './client-context.js';
 // #1978: moved here from the kernel — the hosted connector-call recorder.
 export {
