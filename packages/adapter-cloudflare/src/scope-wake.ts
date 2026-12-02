@@ -273,11 +273,13 @@ function settled(state: ScopeWakeState, now: number): ScopeWakeState | null {
 export async function kickControlPlane(
   platform: { controlPlaneUrl: string; secret: string },
   body: WakeKick,
+  signal?: AbortSignal,
 ): Promise<WakeAnswer | null> {
   const res = await fetch(new URL('/internal/drain-scope', platform.controlPlaneUrl), {
     method: 'POST',
     headers: { 'content-type': 'application/json', [PLATFORM_SECRET_HEADER]: platform.secret },
     body: JSON.stringify(body),
+    ...(signal ? { signal } : {}),
   });
   if (!res.ok) {
     await res.body?.cancel();

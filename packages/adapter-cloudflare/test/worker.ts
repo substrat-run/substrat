@@ -840,7 +840,13 @@ export class SuppliedDeliveryBrokerDO extends SubstratDeliveryBrokerDO {
 }
 export class SuppliedBrokerScopeDO extends BrokerScopeBase {
   constructor(ctx: DurableObjectState, env: ScopeDoEnv & { SUPPLIED_DELIVERY_BROKER: DurableObjectNamespace }) {
-    super(ctx, { ...env, SUBSTRAT_DELIVERY_BROKER: env.SUPPLIED_DELIVERY_BROKER, SUBSTRAT_VERTICAL: DELIVERY_BROKER_APP });
+    super(ctx, {
+      ...env,
+      SUBSTRAT_DELIVERY_BROKER: env.SUPPLIED_DELIVERY_BROKER,
+      SUBSTRAT_VERTICAL: DELIVERY_BROKER_APP,
+      CONTROL_PLANE_URL: SUPPLIED_CONTROL_PLANE_URL,
+      PLATFORM_SECRET: 'supplied-broker-secret',
+    });
   }
 }
 
