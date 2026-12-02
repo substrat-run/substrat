@@ -20,6 +20,7 @@ import {
   type ReconcileParityReading,
   type ReconcileProgressReading,
   type Scope,
+  type TenantId,
 } from '@substrat-run/contracts';
 import { PLATFORM_SWEEP_ACTOR, RECONCILE_ON_WAKE_ACTOR } from './provision-reconcile-intent.js';
 
@@ -47,7 +48,7 @@ async function readInstalls(admin: Pick<HostAdmin, 'listScopes' | 'verticalServi
   return { scopes, servingVersionId: state?.versionId ?? null, serving };
 }
 
-/** One admin-log page of receipts, and how many pages one parity reading reads at most. */
+/** One admin-log page of receipts, and how many pages' worth of rows one parity reading reads at most, across its tenants. */
 export const PARITY_RECEIPT_PAGE = 1_000;
 export const PARITY_RECEIPT_PAGES = 10;
 
@@ -63,8 +64,9 @@ const pathOf = (actor: string): Path => (actor === RECONCILE_ON_WAKE_ACTOR ? 'on
  * earlier version is never counted as work done for the one its scope runs now.
  *
  * The receipts are read from the directory, which keeps the admin log whole (its lake projection
- * leaves `after`, and so the version, out: #3481), newest first, at most
- * `PARITY_RECEIPT_PAGE × PARITY_RECEIPT_PAGES` rows; past that the reading says `truncated`.
+ * leaves `after`, and so the version, out: #3481), one installing tenant at a time and newest first,
+ * at most `PARITY_RECEIPT_PAGE × PARITY_RECEIPT_PAGES` rows in all; past that the reading says
+ * `truncated`. Only those tenants' rows count against it, so a busy vertical elsewhere spends none.
  */
 export async function readReconcileParity(
   admin: Pick<HostAdmin, 'listScopes' | 'verticalServing' | 'auditLog'>,
@@ -82,33 +84,47 @@ export async function readReconcileParity(
   const installs = new Map<string, Scope>(scopes.filter((s) => s.vertical === vertical && s.status === 'active' && isPrimaryScope(s)).map((s) => [s.id, s]));
 
   // The latest receipt each install has for each version in the window: the first one met, newest first.
+  // Read per tenant (`auditLog`'s `tenantId`, served by its own index), since a receipt's row names
+  // its tenant and scope but not its vertical: a read over the whole log would spend the budget on
+  // every other vertical's receipts in the same window. The budget is one total across tenants.
   const latest = new Map<string, Map<string, Path>>();
+  const tenants = [...new Set([...installs.values()].map((s) => s.tenantId))].sort();
+  let budget = pageSize * pages;
   let read = 0;
   let truncated = false;
-  let cursor: string | undefined;
-  for (let page = 0; ; page += 1) {
-    if (page === pages) {
-      truncated = true;
-      break;
-    }
-    const entries: AdminLogEntry[] = await admin.auditLog(actor, {
+  const page = (tenantId: TenantId, limit: number, cursor: string | undefined): Promise<AdminLogEntry[]> =>
+    admin.auditLog(actor, {
+      tenantId,
       action: 'markScopeProvisioned',
       since,
       ...(until !== null ? { until } : {}),
       order: 'desc',
-      limit: pageSize,
+      limit,
       ...(cursor !== undefined ? { cursor } : {}),
     });
-    read += entries.length;
-    for (const e of entries) {
-      const versionId = (e.after as { versionId?: unknown } | null)?.versionId;
-      if (e.scopeId === null || !installs.has(e.scopeId) || typeof versionId !== 'string') continue;
-      const byVersion = latest.get(versionId) ?? new Map<string, Path>();
-      if (!byVersion.has(e.scopeId)) byVersion.set(e.scopeId, pathOf(e.actor));
-      latest.set(versionId, byVersion);
+  for (const tenantId of tenants) {
+    let cursor: string | undefined;
+    for (;;) {
+      if (budget === 0) {
+        // Spent: one row more says whether this tenant has a receipt left out; a later tenant is probed the same way.
+        truncated = (await page(tenantId, 1, cursor)).length > 0;
+        break;
+      }
+      const limit = Math.min(pageSize, budget);
+      const entries = await page(tenantId, limit, cursor);
+      read += entries.length;
+      budget -= entries.length;
+      for (const e of entries) {
+        const versionId = (e.after as { versionId?: unknown } | null)?.versionId;
+        if (e.scopeId === null || !installs.has(e.scopeId) || typeof versionId !== 'string') continue;
+        const byVersion = latest.get(versionId) ?? new Map<string, Path>();
+        if (!byVersion.has(e.scopeId)) byVersion.set(e.scopeId, pathOf(e.actor));
+        latest.set(versionId, byVersion);
+      }
+      if (entries.length < limit) break;
+      cursor = entries.at(-1)!.id;
     }
-    if (entries.length < pageSize) break;
-    cursor = entries.at(-1)!.id;
+    if (truncated) break;
   }
 
   const zero = () => ({ onWake: 0, pass: 0, other: 0 });

@@ -48,10 +48,10 @@ describe('GET /verticals/:slug/reconcile-parity (K-69)', () => {
     await host.admin.bindScopeVersion(staff, T, id, version);
     s[name] = id;
   };
-  const publish = async (version: string) => {
+  const publish = async (version: string, slug = SLUG) => {
     const id = ulid();
     await host.admin.publishVersion(staff, {
-      id, verticalSlug: SLUG, version, manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g', deploymentRef: `${SLUG}-${id.toLowerCase()}`,
+      id, verticalSlug: slug, version, manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g', deploymentRef: `${slug}-${id.toLowerCase()}`,
     });
     return id;
   };
@@ -135,10 +135,24 @@ describe('GET /verticals/:slug/reconcile-parity (K-69)', () => {
     expect(then.until).toBe(until);
   });
 
-  it('says it is truncated when the window holds more receipts than its page cap reads', async () => {
-    const inWindow = (await host.admin.auditLog(staff, { action: 'markScopeProvisioned', since })).length;
+  it('says it is truncated past its row cap, which another tenant\'s busy vertical in the same window does not spend', async () => {
+    // Another tenant installs another vertical, and its promote writes more receipts in the window
+    // than the whole cap below. A receipt's row names no vertical, so only a per-tenant read keeps them out.
+    const other = tenantId.parse(ulid());
+    await host.admin.createTenant(staff, { id: other, slug: 'busy-co', name: 'Busy Co' });
+    await host.admin.registerVertical(staff, { slug: 'busy', name: 'Busy', source: 'cli', ownerTenant: other });
+    const busyVersion = await publish('1.0.0', 'busy');
+    const busy = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: other, scopeId: busy, vertical: 'busy' });
+    await host.admin.activateScope(staff, other, busy);
+    await host.admin.bindScopeVersion(staff, other, busy, busyVersion);
+    for (let i = 0; i < 8; i += 1) await host.admin.markScopeProvisioned(PLATFORM_SWEEP_ACTOR, other, busy, busyVersion, DONE);
+
+    const inWindow = (await host.admin.auditLog(staff, { tenantId: T, action: 'markScopeProvisioned', since })).length;
     expect(await readReconcileParity(host.admin, staff, SLUG, { since }, { page: 2, pages: 2 })).toMatchObject({ receiptsRead: 4, truncated: true });
-    expect(await readReconcileParity(host.admin, staff, SLUG, { since }, { page: 2, pages: inWindow })).toMatchObject({ receiptsRead: inWindow, truncated: false });
+    const whole = await readReconcileParity(host.admin, staff, SLUG, { since }, { page: inWindow, pages: 1 });
+    expect(whole).toMatchObject({ receiptsRead: inWindow, truncated: false });
+    expect(whole.versions.find((r) => r.versionId === v1)).toMatchObject({ receipts: { onWake: 1, pass: 1 } });
   });
 
   it('is staff-only, and refuses a reading with no window', async () => {

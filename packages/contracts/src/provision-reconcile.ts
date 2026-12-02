@@ -125,7 +125,11 @@ export const reconcileParityReading = z.object({
       pending: z.object({ total: count, receipt: count, followUp: count }),
       /** Installs with a receipt naming this version in the window, by the path that wrote their latest one. */
       receipts: byPath,
-      /** The settled installs by the path of their latest receipt for this version in the window; `before` had none in it. */
+      /**
+       * The settled installs by the path of their latest receipt for this version in the window. `before`:
+       * no receipt for this version was found in the window read — settled before `since`, after
+       * `until` (the scope rows are read as they stand), or past a `truncated` read's cap.
+       */
       settledBy: byPath.extend({ before: count }),
     }),
   ),
@@ -133,9 +137,9 @@ export const reconcileParityReading = z.object({
   unknown: count,
   /** Previews and forks: not installs, never reconciled. */
   copies: count,
-  /** Receipt rows read from the admin log, newest first. */
+  /** Receipt rows read from the admin log: every receipt in the window of each tenant with an install, newest first. */
   receiptsRead: count,
-  /** True when the reading stopped at its page cap: older receipts in the window may be left out, so narrow `since`. */
+  /** True when the reading stopped at its row cap, counted over its installing tenants' receipts only: older receipts in the window may be left out, so narrow `since`. */
   truncated: z.boolean(),
   /** The whole vertical's count: no install of any version is behind. */
   complete: z.boolean(),
