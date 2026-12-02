@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { versionOrigin } from './registry.js';
+import { admissionStatus, versionOrigin } from './registry.js';
 import type { HostedChanges } from './changes.js';
 
 export const SOURCE_BYTES_MAX = 48 * 1024 * 1024;
@@ -96,6 +96,14 @@ export const sourceBuildResult = z.object({
 export const sourceBuildAccepted = z.object({ buildId: z.string().min(1) });
 export type SourceBuildAccepted = z.infer<typeof sourceBuildAccepted>;
 
+/**
+ * The version an accepted build's release became, as the control plane answered the builder's
+ * hand-over (#2951): its id, and its admission when published. A private vertical's version admits
+ * itself; any other waits for the admit checkpoint, as a waited-for push's does.
+ */
+export const sourceBuildPublished = z.object({ versionId: z.string().min(1), admission: admissionStatus });
+export type SourceBuildPublished = z.infer<typeof sourceBuildPublished>;
+
 export interface ProjectRecord {
   id: string;
   slug: string;
@@ -131,6 +139,8 @@ export const sourceBuildRecord = z.object({
   })),
   detail: z.string().optional(),
   interruption: z.string().optional(),
+  /** An accepted build's release, once the control plane published it. Absent on a waited-for build. */
+  published: sourceBuildPublished.optional(),
 });
 export type SourceBuildRecord = z.infer<typeof sourceBuildRecord>;
 
@@ -155,7 +165,8 @@ export interface SourceBuildService {
   build(tenantId: string, slug: string, request: SourceBuildRequest): Promise<BuiltSource>;
   /**
    * Accepts a build of a pinned revision and answers at once; the build runs to an outcome on its
-   * record (`record`) with nobody waiting (#2951). Its release is not yet kept or published.
+   * record (`record`) with nobody waiting (#2951). Once built, the builder keeps the release and
+   * hands it to the control plane, which publishes it as a deploy does and meters its minutes.
    * Optional: a service from before it has none.
    */
   accept?(tenantId: string, slug: string, request: SourceBuildRequest): Promise<SourceBuildAccepted>;

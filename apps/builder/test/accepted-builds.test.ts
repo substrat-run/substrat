@@ -8,7 +8,7 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
-import { abandonedRecord, ACCEPTED_PREFIX, AcceptedBuilds, type AcceptedBuild, type AcceptedBuildsOptions, type AcceptedRunOutcome, type AcceptedStorage } from '../src/accepted-builds.js';
+import { abandonedRecord, ACCEPTED_PREFIX, AcceptedBuilds, handedOverRecord, type AcceptedBuild, type AcceptedBuildsOptions, type AcceptedRunOutcome, type AcceptedStorage, type DeliveryOutcome } from '../src/accepted-builds.js';
 import type { BuildRecord } from '../src/build-log.js';
 
 const revision = 'a'.repeat(40);
@@ -44,9 +44,10 @@ describe('a build accepted without a waiting client', () => {
 		const storage = memory();
 		const runs = held();
 		const abandon = vi.fn<AcceptedBuildsOptions['abandon']>(async () => {});
+		const deliver = vi.fn<AcceptedBuildsOptions['deliver']>(async () => 'finished');
 		let now = 1_000;
-		const isolate = () => new AcceptedBuilds(storage, { run: runs.run, abandon, heartbeatMs: 30, now: () => now, ...opts });
-		return { storage, runs, abandon, isolate, advance: (ms: number) => { now += ms; } };
+		const isolate = () => new AcceptedBuilds(storage, { run: runs.run, deliver, abandon, heartbeatMs: 30, now: () => now, ...opts });
+		return { storage, runs, deliver, abandon, isolate, advance: (ms: number) => { now += ms; } };
 	}
 
 	it('is stored and alarmed before anything runs, then runs once and is forgotten when it finishes', async () => {
@@ -117,8 +118,56 @@ describe('a build accepted without a waiting client', () => {
 		expect(stored(storage)).toMatchObject({ attempts: 1 });
 		await builds.tick();
 		expect(runs.starts.map((s) => s.build.attempts)).toEqual([1, 2]);
-		expect(log).toHaveBeenCalledWith('source.build.accepted.run_threw', { buildId: 'b1', attempt: 1 }, expect.any(Error));
+		expect(log).toHaveBeenCalledWith('source.build.accepted.run_threw', { buildId: 'b1', attempt: 1, stage: 'build' }, expect.any(Error));
 		log.mockRestore();
+	});
+
+	it('hands a built release over at once, and again from the kept release until it is taken, never building twice', async () => {
+		const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+		const answers: Array<DeliveryOutcome | Error> = [{ retry: 'the control plane answered 503' }, new Error('reset mid-call'), 'finished'];
+		const { storage, runs, deliver, isolate } = setup();
+		deliver.mockImplementation(async () => {
+			const answer = answers.shift()!;
+			if (answer instanceof Error) throw answer;
+			return answer;
+		});
+		await isolate().accept({ buildId: 'b1', tenant: 't1', slug: 'acme/crm', request });
+		const first = isolate();
+		await first.tick();
+		runs.starts[0]!.end('built');
+		await settle();
+		expect(deliver).toHaveBeenCalledTimes(1);
+		expect(stored(storage)).toMatchObject({ stage: 'deliver', deliveries: 1, attempts: 1, lastDelivery: 'the control plane answered 503' });
+
+		// A reset: the next isolate hands the kept release over again rather than building it.
+		await isolate().tick();
+		await settle();
+		expect(stored(storage)).toMatchObject({ stage: 'deliver', deliveries: 2 });
+		await isolate().tick();
+		await settle();
+		expect(deliver.mock.calls.map(([b]) => b.deliveries)).toEqual([1, 2, 3]);
+		expect(runs.starts).toHaveLength(1);
+		expect(stored(storage)).toBeUndefined();
+		expect(log).toHaveBeenCalledWith('source.build.accepted.run_threw', { buildId: 'b1', attempt: 1, stage: 'deliver' }, expect.any(Error));
+		log.mockRestore();
+	});
+
+	it('ends undelivered once its hand-overs run out, however long ago it was accepted', async () => {
+		const { storage, runs, deliver, abandon, isolate, advance } = setup({ deliveries: 2, expiryMs: 10 });
+		deliver.mockResolvedValue({ retry: 'the control plane answered 502' });
+		const builds = isolate();
+		await builds.accept({ buildId: 'b1', tenant: 't1', slug: 'acme/crm', request });
+		await builds.tick();
+		runs.starts[0]!.end('built');
+		await settle();
+		advance(1_000);
+		await builds.tick();
+		await settle();
+		expect(abandon).not.toHaveBeenCalled();
+		await builds.tick();
+		expect(abandon).toHaveBeenCalledWith(expect.objectContaining({ buildId: 'b1', deliveries: 2, lastDelivery: 'the control plane answered 502' }), 'undelivered');
+		expect(deliver).toHaveBeenCalledTimes(2);
+		expect(stored(storage)).toBeUndefined();
 	});
 
 	it('pins a revision: submitted source is built while its caller waits', async () => {
@@ -137,6 +186,18 @@ describe('the record of an accepted build given up', () => {
 		expect(abandonedRecord(kept, build, 'expired', 60_000)).toMatchObject({ outcome: 'failed', steps: kept.steps, detail: expect.stringContaining('1 minutes after it was accepted') });
 		const ended = { ...kept, outcome: 'built' as const };
 		expect(abandonedRecord(ended, build, 'interrupted')).toEqual(ended);
+		expect(abandonedRecord(kept, { ...build, deliveries: 5, lastDelivery: 'the control plane answered 503' }, 'undelivered')).toMatchObject({
+			outcome: 'failed', steps: kept.steps,
+			detail: 'the build finished, but the control plane did not take its release in 5 tries, so it was not published (build b1): the control plane answered 503',
+		});
+	});
+
+	it('ends with the control plane\'s answer to the hand-over: the version it published, or its refusal', () => {
+		vi.spyOn(console, 'log').mockImplementationOnce(() => {}).mockImplementationOnce(() => {});
+		expect(handedOverRecord(kept, build, { published: { versionId: 'v1', admission: 'admitted' } })).toEqual({ ...kept, outcome: 'built', published: { versionId: 'v1', admission: 'admitted' } });
+		expect(handedOverRecord(kept, build, { refused: 'entry module is not among the uploaded files' })).toEqual({
+			...kept, outcome: 'failed', detail: 'the control plane refused the release: entry module is not among the uploaded files (build b1)',
+		});
 	});
 });
 
@@ -147,5 +208,12 @@ describe('the agent runs accepted builds from its alarm', () => {
 		expect(agent).toMatch(/if \(error instanceof BuildWaitExpired && accepted\?\.requeueOnWait\) throw error;/);
 		expect(agent).toMatch(/if \(error instanceof BuildWaitExpired\) return 'requeue';/);
 		expect(agent).toMatch(/override async alarm\(\): Promise<void> \{\s*await this\.#accepted\.tick\(\);/);
+	});
+
+	it('keeps a built release and leaves the record building until the control plane answers', () => {
+		expect(agent).toMatch(/if \(!release\.ok\) return 'finished';\s*await keepRelease\(this\.ctx\.storage, build\.buildId, release\);\s*return 'built';/);
+		expect(agent).toMatch(/if \(accepted\) \{[\s\S]*?await log\.begin\('hand the release to the control plane'\);\s*\} else \{\s*await log\.finish\('built'\);/);
+		// A given-up build drops what it kept.
+		expect(agent).toMatch(/async #abandonAccepted\(build: AcceptedBuild, reason: AbandonReason\): Promise<void> \{\s*await dropRelease\(this\.ctx\.storage, build\.buildId\);/);
 	});
 });

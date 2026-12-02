@@ -17,6 +17,12 @@
  * - A build that waited out its vertical's queue is not failed, as a waited-for build is (that
  *   caller retries the 409): it stays stored, the wait does not count as an attempt, and the next
  *   alarm queues it again, until `ACCEPTED_EXPIRY_MS` after it was accepted.
+ * - A build that built keeps its release (kept-release.ts) and moves to its second stage: the
+ *   release is handed to the control plane, which publishes it as the deploy route does and meters
+ *   its minutes. A hand-over the control plane did not answer is tried again by the next alarm
+ *   from the kept release, never by building again, `ACCEPTED_DELIVERIES` times at most. The
+ *   control plane answers a repeat with the version the first one published, so a hand-over whose
+ *   answer was lost to a reset is safe to repeat.
  *
  * Why not Cloudflare Workflows: a step's durability is only worth having if the work between two
  * steps survives, and a build's work lives in its container, which a reset loses. A Workflow step
@@ -28,7 +34,7 @@
  * The storage, the run and the clock are passed in, so the rules above are tested in node; the
  * agent wires them to its Durable Object storage and to `#build`.
  */
-import type { SourceBuildRequest } from '@substrat-run/contracts';
+import type { SourceBuildPublished, SourceBuildRequest } from '@substrat-run/contracts';
 import type { BuildRecord } from './build-log.js';
 import { interruptedRecord } from './build-log.js';
 
@@ -40,6 +46,8 @@ export const ACCEPTED_ATTEMPTS = 3;
 export const ACCEPTED_HEARTBEAT_MS = 30_000;
 /** How long after acceptance a build may still be started, queue waits included. */
 export const ACCEPTED_EXPIRY_MS = 2 * 60 * 60_000;
+/** Hand-overs of a kept release, the first included, before the build ends without being published. */
+export const ACCEPTED_DELIVERIES = 5;
 
 export interface AcceptedBuild {
 	buildId: string;
@@ -55,13 +63,26 @@ export interface AcceptedBuild {
 	acceptedAt: number;
 	/** Starts so far, the running one included. */
 	attempts: number;
+	/** `deliver` once the build has built and kept its release: from then on only the hand-over runs. */
+	stage?: 'build' | 'deliver';
+	/** Hand-overs of the kept release so far, the running one included. */
+	deliveries?: number;
+	/** Why the last hand-over was not taken, for the record a build given up keeps. */
+	lastDelivery?: string;
 }
 
-/** What a run of an accepted build came to. `requeue`: it waited out its vertical's queue. */
-export type AcceptedRunOutcome = 'finished' | 'requeue';
+/**
+ * What a run of an accepted build came to. `finished`: it ended with an outcome on its record (a
+ * failed build). `requeue`: it waited out its vertical's queue. `built`: it built and kept its
+ * release, which is to be handed over.
+ */
+export type AcceptedRunOutcome = 'finished' | 'requeue' | 'built';
+
+/** What a hand-over came to: `finished` with the control plane's answer recorded, or to be tried again, and why. */
+export type DeliveryOutcome = 'finished' | { retry: string };
 
 /** Why an accepted build was given up without an outcome of its own. */
-export type AbandonReason = 'interrupted' | 'expired';
+export type AbandonReason = 'interrupted' | 'expired' | 'undelivered';
 
 /** The slice of Durable Object storage this needs. */
 export interface AcceptedStorage {
@@ -75,9 +96,15 @@ export interface AcceptedStorage {
 export interface AcceptedBuildsOptions {
 	/** Runs one start of the build. `build.attempts` above 1 means an earlier start was lost to a reset. */
 	run(build: AcceptedBuild): Promise<AcceptedRunOutcome>;
+	/**
+	 * Hands the kept release to the control plane once and records its answer. A throw is tried
+	 * again, as `{ retry }` is: the release stays kept until a hand-over is `finished`.
+	 */
+	deliver(build: AcceptedBuild): Promise<DeliveryOutcome>;
 	/** Records a build given up without an outcome of its own (`abandonedRecord`). */
 	abandon(build: AcceptedBuild, reason: AbandonReason): Promise<void>;
 	attempts?: number;
+	deliveries?: number;
 	heartbeatMs?: number;
 	expiryMs?: number;
 	now?: () => number;
@@ -87,12 +114,14 @@ export class AcceptedBuilds {
 	/** The builds this isolate is running. A reset empties it, which is how the alarm tells. */
 	readonly #running = new Set<string>();
 	readonly #attempts: number;
+	readonly #deliveries: number;
 	readonly #heartbeatMs: number;
 	readonly #expiryMs: number;
 	readonly #now: () => number;
 
 	constructor(private readonly storage: AcceptedStorage, private readonly opts: AcceptedBuildsOptions) {
 		this.#attempts = opts.attempts ?? ACCEPTED_ATTEMPTS;
+		this.#deliveries = opts.deliveries ?? ACCEPTED_DELIVERIES;
 		this.#heartbeatMs = opts.heartbeatMs ?? ACCEPTED_HEARTBEAT_MS;
 		this.#expiryMs = opts.expiryMs ?? ACCEPTED_EXPIRY_MS;
 		this.#now = opts.now ?? Date.now;
@@ -112,6 +141,18 @@ export class AcceptedBuilds {
 		let left = 0;
 		for (const build of stored.values()) {
 			if (this.#running.has(build.buildId)) {
+				left++;
+				continue;
+			}
+			if (build.stage === 'deliver') {
+				// Built and kept: the hand-over has its own count, and no expiry, since the build is done.
+				if ((build.deliveries ?? 0) >= this.#deliveries) {
+					await this.#giveUp(build, 'undelivered');
+					continue;
+				}
+				const handing = { ...build, deliveries: (build.deliveries ?? 0) + 1 };
+				await this.storage.put(`${ACCEPTED_PREFIX}${build.buildId}`, handing);
+				this.#start(handing);
 				left++;
 				continue;
 			}
@@ -136,15 +177,25 @@ export class AcceptedBuilds {
 		this.#running.add(build.buildId);
 		const key = `${ACCEPTED_PREFIX}${build.buildId}`;
 		void (async () => {
+			let current = build;
 			try {
-				const outcome = await this.opts.run(build);
-				if (outcome === 'finished') await this.storage.delete(key);
-				// A queue wait is not a lost start: the next alarm queues the build again.
-				else await this.storage.put(key, { ...build, attempts: build.attempts - 1 });
+				if (current.stage !== 'deliver') {
+					const outcome = await this.opts.run(current);
+					if (outcome === 'finished') return void (await this.storage.delete(key));
+					// A queue wait is not a lost start: the next alarm queues the build again.
+					if (outcome === 'requeue') return void (await this.storage.put(key, { ...current, attempts: current.attempts - 1 }));
+					// Built, and its release kept: from here a retry hands it over again, never builds again.
+					current = { ...current, stage: 'deliver', deliveries: 1 };
+					await this.storage.put(key, current);
+				}
+				const delivered = await this.opts.deliver(current);
+				if (delivered === 'finished') await this.storage.delete(key);
+				else await this.storage.put(key, { ...current, lastDelivery: delivered.retry });
 			} catch (error) {
 				// The run records its own failures, so a throw that gets out is the agent's, not the
-				// build's. The build stays stored, and the next alarm starts it again as an attempt.
-				console.error('source.build.accepted.run_threw', { buildId: build.buildId, attempt: build.attempts }, error);
+				// build's. The build stays stored, and the next alarm starts it again: as an attempt
+				// while it builds, as a hand-over once its release is kept.
+				console.error('source.build.accepted.run_threw', { buildId: build.buildId, attempt: current.attempts, stage: current.stage ?? 'build' }, error);
 			} finally {
 				this.#running.delete(build.buildId);
 			}
@@ -162,6 +213,13 @@ export class AcceptedBuilds {
 
 /** The record of an accepted build given up without an outcome of its own. */
 export function abandonedRecord(kept: BuildRecord | undefined, build: AcceptedBuild, reason: AbandonReason, expiryMs = ACCEPTED_EXPIRY_MS): BuildRecord {
+	if (reason === 'undelivered') {
+		return {
+			...(kept ?? { buildId: build.buildId, slug: build.slug, steps: [] }),
+			outcome: 'failed',
+			detail: `the build finished, but the control plane did not take its release in ${build.deliveries ?? 0} tries, so it was not published (build ${build.buildId})${build.lastDelivery ? `: ${build.lastDelivery}` : ''}`,
+		};
+	}
 	if (reason === 'interrupted') {
 		const sentence = `the build stopped before it finished, ${build.attempts} times; it was not started again`;
 		// A record that already ended is the truer account, and is kept as it is.
@@ -172,4 +230,18 @@ export function abandonedRecord(kept: BuildRecord | undefined, build: AcceptedBu
 		outcome: 'failed',
 		detail: `the build had not finished ${expiryMs / 60_000} minutes after it was accepted, waiting for its vertical included, and was not started again (build ${build.buildId})`,
 	};
+}
+
+/**
+ * The record of an accepted build once the control plane answered its hand-over: `built` and naming
+ * the version it published, or `failed` with the control plane's own sentence when it refused the
+ * release. One `source.build.log` line, as a waited-for build writes when it ends.
+ */
+export function handedOverRecord(kept: BuildRecord | undefined, build: AcceptedBuild, answer: { published: SourceBuildPublished } | { refused: string }): BuildRecord {
+	const base = kept ?? { buildId: build.buildId, slug: build.slug, steps: [] };
+	const record: BuildRecord = 'published' in answer
+		? { ...base, outcome: 'built', published: answer.published }
+		: { ...base, outcome: 'failed', detail: `the control plane refused the release: ${answer.refused} (build ${build.buildId})` };
+	console.log('source.build.log', JSON.stringify(record));
+	return record;
 }

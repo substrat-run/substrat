@@ -1,4 +1,4 @@
-import { addDecimal, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, type SourceBuildRequest, type SourceBuildService, type BuiltSource, type VerticalChange, type VerticalChanges } from '@substrat-run/contracts';
+import { addDecimal, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, sourceBuildResult, type SourceBuildRequest, type SourceBuildService, type BuiltSource, type VerticalChange, type VerticalChanges } from '@substrat-run/contracts';
 import type { BuilderTurnsService } from './builder-turns.js';
 import type { BuilderSandboxObjectsService } from './builder-sandbox-objects.js';
 import { SourceBuildInterrupted } from './source-builds.js';
@@ -12686,79 +12686,38 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     return c.json(await options.githubRepositoryAccess(input.tenantId, input.owner, input.repo, installationId, input.scope));
   });
 
-  app.post('/verticals/:slug/deploy', async (c) => {
-    if (!options.deployVertical) {
-      return refuseStatus(c, 501, 'deploy is not configured on this control plane');
+  /**
+   * A built release, from its manifest to a published version: the half of a deploy after the build.
+   * The deploy route runs it while its caller waits; an accepted build's release reaches it from the
+   * builder once built (#2951, `POST /verticals/:slug/builds/:buildId/release`). Both answer the
+   * same checks, upload, registration and admission, so a release is judged the same whichever way
+   * it was built. `bare` is the slug as the route was asked it, resolved here against the caller and
+   * the form's `tenant` pin.
+   */
+  /**
+   * The version of `slug` labelled `label` that build `buildId` published, if one did: how a
+   * repeated hand-over of an accepted build's release is told from a new one (#2951). A label is
+   * unique per vertical, so at most one version carries it; the newest twenty are read, as a repeat
+   * arrives within the build's two hours. One past them is published again and refused by the label,
+   * which is still not a second version.
+   */
+  const versionPublishedBy = async (c: Context<{ Variables: Vars }>, slug: string, label: string, buildId: string) => {
+    const candidate = (await c.var.admin.listVersions(c.get('actor'), slug, { limit: 20, order: 'desc' })).find((v) => v.version === label);
+    if (!candidate) return undefined;
+    const stored = await c.var.admin.versionManifest(c.get('actor'), slug, candidate.id);
+    try {
+      return stored && (JSON.parse(stored) as { build?: { id?: unknown } }).build?.id === buildId ? candidate : undefined;
+    } catch {
+      return undefined;
     }
+  };
+
+  const publishRelease = async (
+    c: Context<{ Variables: Vars }>,
+    form: FormData,
+    { bare, built, requestedVersion }: { bare: string; built?: BuiltSource; requestedVersion?: string },
+  ): Promise<Response> => {
     const p = c.get('principal');
-    let built: BuiltSource | undefined;
-    let requestedVersion: string | undefined;
-    let form: FormData;
-    if (options.sourceBuilds) {
-      if (!c.req.header('content-type')?.startsWith('application/json')) {
-        return refuseStatus(c, 415, 'submit source JSON; client-built module uploads are no longer accepted');
-      }
-      // The snapshot can be tens of MB, and a build runs for minutes. An async frame keeps a
-      // local alive across every later await, used or not, so the request is read past Hono's
-      // body cache and `input` is dropped once handed over: only its scalars outlive the build.
-      let input: SourceBuildRequest | undefined = sourceBuildRequest.parse(JSON.parse(await c.req.raw.text()));
-      const { tenant: pin, allowFork } = input;
-      const bare = c.req.param('slug');
-      let sourceSlug = bare;
-      let sourceTenant: string | null = null;
-      if (p.kind === 'builder') {
-        if (pin && pin !== p.tenantId && pin !== p.tenantSlug) {
-          return refuse(c, 'forbidden', `push is pinned to workspace '${pin}' but this session acts for '${p.tenantSlug}'`);
-        }
-        sourceTenant = p.tenantId;
-        sourceSlug = effectiveSlug(p, bare);
-      } else if (pin) {
-        const tenant = (await c.var.admin.listTenants(c.get('actor'))).find((t) => t.id === pin || t.slug === pin);
-        if (!tenant) return refuse(c, 'not_found', 'unknown workspace');
-        sourceTenant = tenant.id;
-        sourceSlug = bare.startsWith(`${tenant.slug}/`) || await ownerOf(c.var.admin, c.get('actor'), bare) === tenant.id ? bare : `${tenant.slug}/${bare}`;
-      }
-      const owner = await ownerOf(c.var.admin, c.get('actor'), sourceSlug);
-      if (sourceTenant && owner !== undefined && owner !== sourceTenant) return refuse(c, 'forbidden', 'forbidden');
-      sourceTenant ??= owner ?? null;
-      verticalSlug.parse(sourceSlug);
-      if (platformScriptCollision(sourceSlug)) return refuseStatus(c, 422, 'reserved platform script name');
-      requestedVersion = input.version;
-      const building = options.sourceBuilds.build(sourceTenant ?? 'platform', sourceSlug, input);
-      input = undefined;
-      try {
-        built = await building;
-      } catch (e) {
-        // #2931: the runtime's own text is the only record of why, and it is unreviewed, so it goes
-        // on staff's row under the request id the caller was shown. onError answers the throw.
-        if (e instanceof SourceBuildInterrupted) {
-          recordWithheld(
-            {
-              actor: c.get('actor'), operation: 'deploy.build', stage: 'interrupted', vertical: sourceSlug,
-              tenantId: sourceTenant as TenantId | null, scopeId: null, status: e.status, reference: referenceOf(c),
-            },
-            e.diagnostic, e.message, e,
-          );
-        }
-        throw e;
-      }
-      // A metering failure never fails the deploy: the release is built and the caller wants it.
-      if (built.usage && sourceTenant) {
-        try {
-          await c.var.admin.recordBuildUsage({ ...built.usage, tenantId: sourceTenant as TenantId, vertical: sourceSlug, at: new Date().toISOString() });
-        } catch (e) {
-          console.error('source-build.usage-unrecorded', { buildId: built.usage.buildId }, e);
-        }
-      }
-      form = built.form;
-      // Addressing is the authenticated caller's, never a field emitted by project code.
-      form.delete('tenant');
-      if (pin) form.set('tenant', pin);
-      form.delete('allowFork');
-      if (allowFork) form.set('allowFork', '1');
-    } else {
-      return refuseStatus(c, 501, 'platform source builds are not configured');
-    }
     const raw = form.get('manifest');
     if (typeof raw !== 'string') return refuse(c, 'validation_failed', 'missing manifest part');
     const parsed: unknown = JSON.parse(raw);
@@ -12820,7 +12779,6 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
 
     // Resolve the registry id + owner this push acts on. Checked BEFORE the upload so a
     // refused push never leaves an orphaned namespace script.
-    const bare = c.req.param('slug');
     let slug: string;
     let ownerTenant: TenantId | null;
     if (p.kind === 'builder') {
@@ -13027,6 +12985,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // the publish run under the store push's shared hold (#2816): a rollout that starts before the
     // version records its stores is refused, and one after walks this vertical.
     const deployVertical = options.deployVertical;
+    if (!deployVertical) return refuseStatus(c, 501, 'deploy is not configured on this control plane');
     const pushed = await ensureScopeStoresOf(c.var.admin, c.get('actor'), 'deploy', slug, manifest.scopeStores, async () => ownerTenant ?? null, async (renew) => {
       let wire: WireUpload;
       try {
@@ -13183,6 +13142,82 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     }
     const version = await c.var.admin.getVersion(c.get('actor'), id, slug);
     return c.json({ ...version, ...(built ? { projectId: built.projectId, revision: built.revision, dataLoss: built.dataLoss } : {}), ...(warnings.length ? { warnings } : {}) }, 201);
+  };
+
+  app.post('/verticals/:slug/deploy', async (c) => {
+    if (!options.deployVertical) {
+      return refuseStatus(c, 501, 'deploy is not configured on this control plane');
+    }
+    const p = c.get('principal');
+    let built: BuiltSource | undefined;
+    let requestedVersion: string | undefined;
+    let form: FormData;
+    if (options.sourceBuilds) {
+      if (!c.req.header('content-type')?.startsWith('application/json')) {
+        return refuseStatus(c, 415, 'submit source JSON; client-built module uploads are no longer accepted');
+      }
+      // The snapshot can be tens of MB, and a build runs for minutes. An async frame keeps a
+      // local alive across every later await, used or not, so the request is read past Hono's
+      // body cache and `input` is dropped once handed over: only its scalars outlive the build.
+      let input: SourceBuildRequest | undefined = sourceBuildRequest.parse(JSON.parse(await c.req.raw.text()));
+      const { tenant: pin, allowFork } = input;
+      const bare = c.req.param('slug');
+      let sourceSlug = bare;
+      let sourceTenant: string | null = null;
+      if (p.kind === 'builder') {
+        if (pin && pin !== p.tenantId && pin !== p.tenantSlug) {
+          return refuse(c, 'forbidden', `push is pinned to workspace '${pin}' but this session acts for '${p.tenantSlug}'`);
+        }
+        sourceTenant = p.tenantId;
+        sourceSlug = effectiveSlug(p, bare);
+      } else if (pin) {
+        const tenant = (await c.var.admin.listTenants(c.get('actor'))).find((t) => t.id === pin || t.slug === pin);
+        if (!tenant) return refuse(c, 'not_found', 'unknown workspace');
+        sourceTenant = tenant.id;
+        sourceSlug = bare.startsWith(`${tenant.slug}/`) || await ownerOf(c.var.admin, c.get('actor'), bare) === tenant.id ? bare : `${tenant.slug}/${bare}`;
+      }
+      const owner = await ownerOf(c.var.admin, c.get('actor'), sourceSlug);
+      if (sourceTenant && owner !== undefined && owner !== sourceTenant) return refuse(c, 'forbidden', 'forbidden');
+      sourceTenant ??= owner ?? null;
+      verticalSlug.parse(sourceSlug);
+      if (platformScriptCollision(sourceSlug)) return refuseStatus(c, 422, 'reserved platform script name');
+      requestedVersion = input.version;
+      const building = options.sourceBuilds.build(sourceTenant ?? 'platform', sourceSlug, input);
+      input = undefined;
+      try {
+        built = await building;
+      } catch (e) {
+        // #2931: the runtime's own text is the only record of why, and it is unreviewed, so it goes
+        // on staff's row under the request id the caller was shown. onError answers the throw.
+        if (e instanceof SourceBuildInterrupted) {
+          recordWithheld(
+            {
+              actor: c.get('actor'), operation: 'deploy.build', stage: 'interrupted', vertical: sourceSlug,
+              tenantId: sourceTenant as TenantId | null, scopeId: null, status: e.status, reference: referenceOf(c),
+            },
+            e.diagnostic, e.message, e,
+          );
+        }
+        throw e;
+      }
+      // A metering failure never fails the deploy: the release is built and the caller wants it.
+      if (built.usage && sourceTenant) {
+        try {
+          await c.var.admin.recordBuildUsage({ ...built.usage, tenantId: sourceTenant as TenantId, vertical: sourceSlug, at: new Date().toISOString() });
+        } catch (e) {
+          console.error('source-build.usage-unrecorded', { buildId: built.usage.buildId }, e);
+        }
+      }
+      form = built.form;
+      // Addressing is the authenticated caller's, never a field emitted by project code.
+      form.delete('tenant');
+      if (pin) form.set('tenant', pin);
+      form.delete('allowFork');
+      if (allowFork) form.set('allowFork', '1');
+    } else {
+      return refuseStatus(c, 501, 'platform source builds are not configured');
+    }
+    return publishRelease(c, form, { bare: c.req.param('slug'), built, requestedVersion });
   });
 
   // -- where this platform runs (ops ergonomics) -----------------------------
@@ -16084,9 +16119,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   });
 
   // -- accepted source builds (#2951): a build that runs with nobody waiting -----
-  // A pinned revision, accepted and answered with the id its record above is read by. Staff only
-  // while an accepted build's release is neither kept, published nor metered: a tenant's own
-  // build goes through the deploy route, which does all three while its caller waits.
+  // A pinned revision, accepted and answered with the id its record above is read by. Once built,
+  // the builder hands its release to the route below, which publishes and meters it as the deploy
+  // route does. Staff only until something a tenant drives starts one: the deploy route answering
+  // at once when its client asks, or an event (#2955).
   app.post('/verticals/:slug/builds', async (c) => {
     if (!staffCaller(c)) return refuse(c, 'forbidden', 'forbidden');
     if (!options.sourceBuilds?.accept) return refuseStatus(c, 501, 'accepted source builds are not configured');
@@ -16102,6 +16138,67 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if (owner !== undefined && owner !== tenant.id) return refuse(c, 'forbidden', 'forbidden');
     const { buildId } = await options.sourceBuilds.accept(tenant.id, slug, input);
     return c.json({ buildId, tenantId: tenant.id, slug, record: `/builder-builds/${encodeURIComponent(tenant.id)}/${encodeURIComponent(buildId)}` }, 202);
+  });
+
+  // An accepted build's release, handed over by the builder once built (#2951). The builder's own
+  // call, on the platform's service token: the build was accepted above for this tenant and slug,
+  // and the form carries them back, with the release the deploy route would have received from a
+  // waited-for build. From here it is that route's half after the build (`publishRelease`): the same
+  // checks, upload, registration and admission. The minutes are metered first, as the deploy route
+  // meters a release before judging it: the build ran, whatever admission makes of it.
+  //
+  // The builder repeats the hand-over until it has an answer, so a repeat is the expected case,
+  // not an error: `recordBuildUsage` writes once per build id, and a release this build already
+  // published is answered with that version (200, `replayed`) instead of a second upload.
+  app.post('/verticals/:slug/builds/:buildId/release', async (c) => {
+    if (!staffCaller(c)) return refuse(c, 'forbidden', 'forbidden');
+    if (!options.deployVertical) return refuseStatus(c, 501, 'deploy is not configured on this control plane');
+    const slug = c.req.param('slug');
+    const buildId = c.req.param('buildId');
+    verticalSlug.parse(slug);
+    let form: FormData;
+    try {
+      form = await c.req.raw.formData();
+    } catch {
+      return refuse(c, 'validation_failed', 'expected the release as multipart form data');
+    }
+    const tenantId = form.get('tenant');
+    if (typeof tenantId !== 'string' || !tenantId) return refuse(c, 'validation_failed', 'tenant is required');
+    if (!(await c.var.admin.getTenant(c.get('actor'), tenantId as TenantId))) return refuse(c, 'not_found', 'unknown workspace');
+    const resultPart = form.get('buildResult');
+    let decoded: unknown = null;
+    try { decoded = typeof resultPart === 'string' ? JSON.parse(resultPart) : null; } catch { /* refused below */ }
+    const result = sourceBuildResult.safeParse(decoded);
+    if (!result.success) return refuse(c, 'validation_failed', 'the release carries no valid build result');
+    form.delete('buildResult');
+    const requested = form.get('requestedVersion');
+    form.delete('requestedVersion');
+    const rawManifest = form.get('manifest');
+    let builtBy: unknown;
+    let label: unknown;
+    try {
+      const parsed = typeof rawManifest === 'string' ? JSON.parse(rawManifest) as { build?: { id?: unknown }; version?: unknown } : null;
+      builtBy = parsed?.build?.id;
+      label = parsed?.version;
+    } catch { /* refused below */ }
+    // The manifest names the build that made it (D-66), and only that build may hand it over.
+    if (builtBy !== buildId || (result.data.usage && result.data.usage.buildId !== buildId)) {
+      return refuse(c, 'validation_failed', `the release was not built by build ${buildId}`);
+    }
+    if (result.data.usage) {
+      // A metering failure never refuses the release, as on the deploy route.
+      try {
+        await c.var.admin.recordBuildUsage({ ...result.data.usage, tenantId: tenantId as TenantId, vertical: slug, at: new Date().toISOString() });
+      } catch (e) {
+        console.error('source-build.usage-unrecorded', { buildId }, e);
+      }
+    }
+    const built: BuiltSource = { form, ...result.data };
+    const replayed = typeof label === 'string' ? await versionPublishedBy(c, slug, label, buildId) : undefined;
+    if (replayed) {
+      return c.json({ ...replayed, projectId: built.projectId, revision: built.revision, dataLoss: built.dataLoss, replayed: true }, 200);
+    }
+    return publishRelease(c, form, { bare: slug, built, ...(typeof requested === 'string' && requested ? { requestedVersion: requested } : {}) });
   });
 
   // -- sweep runs (#1232): the durable record of what a sweep pass touched -------

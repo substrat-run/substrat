@@ -44,7 +44,8 @@ import {
 	type Workspace,
 } from '@substrat-run/builder-workspace/edge';
 import { beforeDeadline, BUILD_LIFETIME_MS, BuildQueue, BuildWaitExpired, busyDetail, busyRefusal, commandBudget, type Occupant } from './build-queue.js';
-import { abandonedRecord, AcceptedBuilds, ACCEPTED_ATTEMPTS, type AbandonReason, type AcceptedBuild } from './accepted-builds.js';
+import { abandonedRecord, AcceptedBuilds, ACCEPTED_ATTEMPTS, handedOverRecord, type AbandonReason, type AcceptedBuild, type DeliveryOutcome } from './accepted-builds.js';
+import { dropRelease, keepRelease, keptRelease } from './kept-release.js';
 import { BUILD_ID_HEADER, BuildLog, buildIdFrom, errorDetail, failureDetail, interruptedRecord, interruptionOf, invalidFields, orBuildFailure, RECORD_INDEX, RECORD_PREFIX, retained, ulid, type BuildRecord } from './build-log.js';
 import { editToolFor, resolveAutoSpec, samplingFor } from './model-pairs.js';
 import {
@@ -86,7 +87,7 @@ import { restoreWork, snapshotDue, workIn } from './progress.js';
 import { digestOf, readRecord, TurnRecord, type TurnOutcome } from './record.js';
 import { underProject, withinProject } from './project-path.js';
 import { projectStorageKeys, withoutProject } from './project-removal.js';
-import { containerLabels, sourceBuildRequest, projectRepository, type SourceBuildRequest, type ProjectRepository } from '@substrat-run/contracts';
+import { containerLabels, sourceBuildPublished, sourceBuildRequest, projectRepository, type SourceBuildRequest, type ProjectRepository } from '@substrat-run/contracts';
 import { collectRelease, RELEASE_DIR } from './release-files.js';
 import { surfaceRefusalIn, SurfaceRefused } from './surface-refusal.js';
 import { assertPnpmLockfile, checkedExec, checkoutBranch, checkoutRepository, mergeIntoBase, remoteTip, repositoryAccess, saveRepository, shellQuote, writeSandboxFile } from './repositories.js';
@@ -185,13 +186,17 @@ export class BuilderAgent extends DurableObject<Env> {
 			// The object is named by its tenant, so a request that set it set the same value.
 			this.#tenant ||= build.tenant;
 			try {
-				await this.#build(build.slug, build.request, build.buildId, { attempt: build.attempts, requeueOnWait: true });
-				return 'finished';
+				const release = await this.#build(build.slug, build.request, build.buildId, { attempt: build.attempts, requeueOnWait: true });
+				// A failed build has recorded its own outcome; a built one keeps its release to hand over.
+				if (!release.ok) return 'finished';
+				await keepRelease(this.ctx.storage, build.buildId, release);
+				return 'built';
 			} catch (error) {
 				if (error instanceof BuildWaitExpired) return 'requeue';
 				throw error;
 			}
 		},
+		deliver: (build) => this.#deliverAccepted(build),
 		abandon: (build, reason) => this.#abandonAccepted(build, reason),
 	});
 	/** The running turn's kill switch (POST /api/abort) — null while idle. */
@@ -501,7 +506,18 @@ export class BuilderAgent extends DurableObject<Env> {
 				form.set('manifest', JSON.stringify(manifest));
 				form.set('buildResult', JSON.stringify({ projectId: entry.id, revision, dataLoss, usage: { buildId, ms: Date.now() - startedWork } }));
 				await this.ctx.storage.put(`build:${buildId}`, { projectId: entry.id, revision, state: 'built', completedAt: new Date().toISOString() });
-				await log.finish('built');
+				if (accepted) {
+					// What an accepted build hands the control plane besides the release: where it is
+					// for, and what its request asked, as a deploy's caller would have sent them.
+					form.set('tenant', this.#tenant);
+					form.set('requestedVersion', request.version);
+					form.delete('allowFork');
+					if (request.allowFork) form.set('allowFork', '1');
+					// Its outcome is the control plane's answer, so the record stays `building` until then.
+					await log.begin('hand the release to the control plane');
+				} else {
+					await log.finish('built');
+				}
 				return new Response(form);
 			});
 		} catch (error) {
@@ -535,8 +551,58 @@ export class BuilderAgent extends DurableObject<Env> {
 		}
 	}
 
+	/**
+	 * Hands an accepted build's kept release to the control plane, which publishes it through the
+	 * deploy path's checks and admission and meters its minutes (#2951). A 2xx is the version it
+	 * became, a repeat included (the control plane answers it with the version the first published);
+	 * a 4xx is a refusal, recorded with the control plane's sentence. Anything else is tried again by
+	 * the next alarm from the same kept release, so nothing is built twice. A 409 is tried again too:
+	 * a store hold or a hand-over racing its own repeat answers one, and a refusal that stays a 409
+	 * ends in the record after `ACCEPTED_DELIVERIES` tries, with its sentence.
+	 */
+	async #deliverAccepted(build: AcceptedBuild): Promise<DeliveryOutcome> {
+		this.#tenant ||= build.tenant;
+		const key = `${RECORD_PREFIX}${build.buildId}`;
+		const kept = await this.ctx.storage.get<BuildRecord>(key);
+		const settle = async (record: BuildRecord): Promise<'finished'> => {
+			await this.#keepBuildRecord(build.buildId);
+			await this.ctx.storage.put(key, record);
+			await dropRelease(this.ctx.storage, build.buildId);
+			return 'finished';
+		};
+		// A hand-over answered before a reset lost the stage's end: the record already says so.
+		if (kept?.published) return settle(kept);
+		const release = await keptRelease(this.ctx.storage, build.buildId);
+		if (!release) return settle(handedOverRecord(kept, build, { refused: 'the built release was not kept whole, so there is nothing to publish' }));
+		const path = `https://control-plane/api/verticals/${encodeURIComponent(build.slug)}/builds/${encodeURIComponent(build.buildId)}/release`;
+		let response: Response;
+		try {
+			response = await this.env.CONTROL_PLANE_SVC.fetch(path, {
+				method: 'POST',
+				headers: { 'content-type': release.contentType, 'x-service-token': this.env.CP_SERVICE_TOKEN ?? '' },
+				body: release.body,
+			});
+		} catch (error) {
+			console.error('source.build.accepted.handover_failed', { buildId: build.buildId, delivery: build.deliveries }, error);
+			return { retry: `the control plane could not be reached (${interruptionOf(error)})` };
+		}
+		const answer = await response.json().catch(() => null) as { id?: unknown; admission?: unknown; detail?: unknown } | null;
+		const detail = typeof answer?.detail === 'string' ? answer.detail : `the control plane answered ${response.status}`;
+		if (response.ok) {
+			const published = sourceBuildPublished.safeParse({ versionId: answer?.id, admission: answer?.admission });
+			if (!published.success) return { retry: 'the control plane answered the hand-over in a shape this builder does not know' };
+			return settle(handedOverRecord(kept, build, { published: published.data }));
+		}
+		if (response.status >= 400 && response.status < 500 && response.status !== 409 && response.status !== 429) {
+			return settle(handedOverRecord(kept, build, { refused: detail }));
+		}
+		console.error('source.build.accepted.handover_refused', { buildId: build.buildId, delivery: build.deliveries, status: response.status, detail });
+		return { retry: detail };
+	}
+
 	/** Records an accepted build given up without an outcome of its own (accepted-builds.ts). */
 	async #abandonAccepted(build: AcceptedBuild, reason: AbandonReason): Promise<void> {
+		await dropRelease(this.ctx.storage, build.buildId);
 		const key = `${RECORD_PREFIX}${build.buildId}`;
 		const record = abandonedRecord(await this.ctx.storage.get<BuildRecord>(key), build, reason);
 		console.error('source.build.accepted.abandoned', { buildId: build.buildId, reason, attempts: build.attempts });
