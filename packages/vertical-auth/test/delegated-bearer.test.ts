@@ -121,6 +121,8 @@ describe('a delegated token is admitted only where the host opted in', () => {
     const subject = await resolveAt(opted, await delegated());
     expect(subject?.sub).toBe('user-1');
     expect(subject?.delegation).toEqual({ actor: ACTOR, scope: ['tickets:read', 'orders:read'] });
+    // #3705: the client a policy is looked up for is the actor, the token's authorized party.
+    expect(subject?.client).toBe(ACTOR);
   });
 
   it('refuses it without the option — on the team issuer, an external one and a deployment default', async () => {

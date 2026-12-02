@@ -193,3 +193,33 @@ describe('a bearer says when it expires (#938)', () => {
     expect(subject?.expiresAt).toBe(new Date(exp * 1000).toISOString());
   });
 });
+
+describe('a bearer names the MCP client it was issued to (#3705)', () => {
+  const clientAt = async (cfg: OidcRpConfig, t: string, url = `${APP_A}/api/mcp`, channel: { resource: string } | null = null) =>
+    (await oidcRpAuthProvider(cfg).resolve(bearer(t), url, { delegated: channel }))?.client;
+
+  it("is the authorized party of an access token for this app's MCP resource, and absent on its own id_token", async () => {
+    expect(await clientAt(teamA, await token({ aud: [RESOURCE_A, USERINFO], azp: 'mcp-client', client_id: 'mcp-client' }))).toBe('mcp-client');
+    expect(await clientAt(teamA, await token({ aud: RESOURCE_A, client_id: 'mcp-client' }))).toBe('mcp-client');
+    // Admitted, but not an MCP access token: our own id_token, and one issued to our client for userinfo.
+    expect(await clientAt(teamA, await token({ aud: 'desk-a' }))).toBeUndefined();
+    expect(await clientAt(teamA, await token({ aud: USERINFO, azp: 'desk-a' }))).toBeUndefined();
+  });
+
+  it('is absent when azp and client_id disagree, since nothing says which client holds the token', async () => {
+    const t = await token({ aud: RESOURCE_A, azp: 'mcp-client', client_id: 'other-client' });
+    expect((await oidcRpAuthProvider(teamA).resolve(bearer(t), `${APP_A}/api/mcp`))?.sub).toBe('user-1');
+    expect(await clientAt(teamA, t)).toBeUndefined();
+  });
+
+  it("names the client of a token for the channel's resource on this origin, the code endpoint's included, and of no other", async () => {
+    const code = `${RESOURCE_A}/code`;
+    // An install whose delivered audience is the code endpoint's resource: jose admits by `aud`.
+    const external: OidcRpConfig = { ...base, clientId: 'crm-web', audience: code };
+    const t = await token({ aud: code, azp: 'mcp-client' });
+    expect(await clientAt(external, t, code, { resource: code })).toBe('mcp-client');
+    // No channel, or a channel on another origin, names no resource here.
+    expect(await clientAt(external, t, code, null)).toBeUndefined();
+    expect(await clientAt(external, t, `${APP_B}/api/mcp/code`, { resource: code })).toBeUndefined();
+  });
+});

@@ -43,6 +43,19 @@ export interface AuthSubject {
    */
   delegation?: { actor: string; scope: string[] };
   /**
+   * The MCP client this credential was issued to (#3705, `docs/rfc/mcp-code-mode.md` §6): the
+   * bearer's authorized party (`azp`, else `client_id`), present only when the bearer was admitted
+   * as an access token for an MCP endpoint of this app — its `aud` names one of this origin's MCP
+   * resources, or the channel the request is served through (`ResolveOptions.delegated`). For a
+   * delegated token it is the actor, which the exchange made the authorized party.
+   *
+   * Absent on a cookie session, on this app's own `id_token`, on a peer call, and on a token whose
+   * `azp` and `client_id` disagree. An MCP mount reads it to hold a request to the deployment's
+   * policy for that client (`mcpScopeOptions` in `@substrat-run/vertical-host`). It identifies; it
+   * grants nothing.
+   */
+  client?: string;
+  /**
    * The session's id, present only on a COOKIE session that keeps a refresh token server-side
    * (`OidcRpConfig.refreshStore`, #3161): the key a master app hands `delegatedToken` to call a
    * plugin as this person. Absent on a bearer, on a session minted before the store was set, and

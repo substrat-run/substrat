@@ -117,6 +117,12 @@ interface McpInvocation {
   fieldCoverage: boolean;
   /** #3459: what this request's tool results have used of the image byte limit. */
   imageBudget: ImageBudget;
+  /**
+   * #3705: the deployment's policy for this request's MCP client, on the code-mode endpoint when
+   * it is given one (`MountMcpOptions.code.clientPolicy`). Absent: no client ceiling. Read once per
+   * request, after `resolveStub` (which is where a vertical hands the client over).
+   */
+  clientPolicy?: McpClientPolicy;
 }
 
 /**
@@ -498,7 +504,47 @@ export interface MountMcpOptions {
     readonly path?: string;
     /** The resource identifier. Defaults to the endpoint's own absolute URL (`mcpResourceOf`). */
     readonly resource?: string;
+    /**
+     * The deployment's policy per MCP client (#3705, RFC §6), **none unless given**. A third ceiling
+     * beside the delegated scope and what the person holds: `search` shows a read only when all
+     * three admit it, decided before anything is ranked. Configuration, not code: a function is
+     * resolved per request, so a hosted install reads its own delivered configuration, and one that
+     * answers `null` or `undefined` puts no client ceiling on that request.
+     *
+     * The client is the one `mcpScopeOptions(c, subject)` hands over (`AuthSubject.client`). It
+     * fails closed: a bearer naming a client none was handed over for, and a function that throws,
+     * are shown nothing. `/api/mcp` is not held to it.
+     */
+    readonly clientPolicy?:
+      | McpClientPolicies
+      | ((c: Context) => McpClientPolicies | null | undefined | Promise<McpClientPolicies | null | undefined>);
   };
+}
+
+/**
+ * What one MCP client may reach on the code-mode endpoint (#3705, RFC §6). A ceiling, never a
+ * grant: what the person holds and the delegated scope still apply on top of it.
+ */
+export interface McpClientPolicy {
+  /**
+   * The reads this client may find: `'all'`, or a list of permission keys (`desk:read`) and
+   * operation names (`desk/list-tickets`). A read is admitted when its leading key or its name is
+   * listed; one that declares no single key is admitted only by name. Writes are not on the
+   * code-mode endpoint yet, so a policy says nothing about them.
+   */
+  readonly read: 'all' | readonly string[];
+}
+
+/** A deployment's client policies (#3705, RFC §6), keyed by the client id the token names. */
+export interface McpClientPolicies {
+  /** Per client id. A key is matched exactly, and only as an own property. */
+  readonly clients: Readonly<Record<string, McpClientPolicy>>;
+  /**
+   * A client `clients` does not list, and a request no client is named for (a cookie session).
+   * Defaults to `{ read: 'all' }`, the RFC's recommendation for its open question Q4: all reads.
+   * `{ read: [] }` shows an unlisted client nothing.
+   */
+  readonly unlisted?: McpClientPolicy;
 }
 
 // ── JSON-RPC ─────────────────────────────────────────────────────────────────
@@ -632,12 +678,77 @@ export function setMcpDelegation(c: Context, delegation: McpDelegation | undefin
  */
 export function mcpScopeOptions(
   c: Context,
-  subject: { readonly delegation?: McpDelegation | undefined } | null | undefined,
+  subject: { readonly delegation?: McpDelegation | undefined; readonly client?: string | undefined } | null | undefined,
 ): Pick<PersonScopeOptions, 'delegation'> {
+  setMcpClient(c, subject?.client);
   const delegation = subject?.delegation;
   if (!delegation) return {};
   setMcpDelegation(c, delegation);
   return { delegation: { actor: delegation.actor, scope: [...delegation.scope] } };
+}
+
+/** The per-request store key `setMcpClient` parks a client id under. */
+export const MCP_CLIENT_KEY = 'substratMcpClient';
+
+/**
+ * Hand the MCP mount the client this request's bearer was issued to (#3705): `AuthSubject.client`.
+ * `mcpScopeOptions` does it with the delegation, and is the one to call. `undefined` sets nothing.
+ * Only the code-mode endpoint's client policy reads it, and a bearer naming a client that never
+ * reaches this is shown nothing there, so forgetting it fails closed.
+ */
+export function setMcpClient(c: Context, client: string | undefined): void {
+  if (typeof client !== 'string') return;
+  (c as unknown as { set(key: string, value: string): void }).set(MCP_CLIENT_KEY, client);
+}
+
+/** The policy that admits nothing: what a request gets when its client cannot be known. */
+const NO_READS: McpClientPolicy = { read: [] };
+
+/**
+ * The policy this request's client is held to on the code-mode endpoint, or `undefined` for none
+ * (#3705). Read after `resolveStub`, where the client is handed over.
+ *
+ * The client is the handed-over one. When none was, but the bearer names an authorized party
+ * (`azp` or `client_id`, read without the signature, like `carriesAct`), the host verified a token
+ * from a client it did not hand over, so which policy applies is unknown and the answer is
+ * `NO_READS`. That read can only narrow. With no bearer party at all (a cookie session) the
+ * request is `unlisted`'s.
+ */
+async function clientPolicyOf(
+  c: Context,
+  option: NonNullable<NonNullable<MountMcpOptions['code']>['clientPolicy']>,
+): Promise<McpClientPolicy | undefined> {
+  let policies: McpClientPolicies | null | undefined;
+  try {
+    policies = typeof option === 'function' ? await option(c) : option;
+  } catch (err) {
+    console.error(JSON.stringify({ host: 'mcp-client-policy-failed', code: errorCodeOf(err) ?? (err instanceof Error ? err.name : typeof err) }));
+    return NO_READS;
+  }
+  if (policies === null || policies === undefined) return undefined;
+  const handed = (c as { get?: (k: string) => unknown }).get?.(MCP_CLIENT_KEY);
+  if (typeof handed !== 'string') {
+    const claims = bearerClaims(c.req.header('authorization'));
+    if (claims && (claims['azp'] !== undefined || claims['client_id'] !== undefined)) {
+      console.error(JSON.stringify({ host: 'mcp-client-unhanded' }));
+      return NO_READS;
+    }
+  }
+  const clients = policies.clients ?? {};
+  if (typeof handed === 'string' && Object.hasOwn(clients, handed)) return clients[handed];
+  return policies.unlisted ?? { read: 'all' };
+}
+
+/**
+ * Whether `policy` admits `tool` (#3705). `'all'` admits every read; a list admits a read whose
+ * leading key or operation name it names. Anything else (a malformed delivered policy) admits
+ * nothing.
+ */
+function clientAdmits(policy: McpClientPolicy, tool: McpTool): boolean {
+  const read = (policy as { read?: unknown } | null)?.read;
+  if (read === 'all') return true;
+  if (!Array.isArray(read)) return false;
+  return read.includes(tool.operation) || (tool.permission !== undefined && read.includes(tool.permission));
 }
 
 /**
@@ -1012,8 +1123,8 @@ export function mountMcp(
    *
    * A write is not indexed at all. The RFC exposes writes on this endpoint only where a deployment
    * opts them in, and that is a later step, so today `search` can only ever point at a read. What
-   * the caller sees is decided by `visibleTools` before anything is ranked, failing closed (see
-   * there), so neither the ranking nor the count in the answer can say anything about an operation
+   * the caller sees is decided before anything is ranked: the client policy, if the deployment set
+   * one (`clientAdmits`), then `visibleTools`, failing closed (see there), so neither the ranking nor the count in the answer can say anything about an operation
    * the caller could not call. Built when mounted, so a request pays for ranking alone.
    */
   const codeHandler = (): McpHandler => {
@@ -1022,7 +1133,7 @@ export function mountMcp(
     const answers = new Map(
       reads.map((t) => [t.name, answerSchemaOf(operations[t.operation] as McpDecl)] as const),
     );
-    const search: typeof call = async (id, params, stub, _invocation, ceiling) => {
+    const search: typeof call = async (id, params, stub, invocation, ceiling) => {
       const name = params?.['name'];
       if (name !== MCP_SEARCH_TOOL.name) return rpcError(id, -32602, `Unknown tool: ${typeof name === 'string' ? name : '(none)'}`);
       const raw = params?.['arguments'];
@@ -1038,7 +1149,12 @@ export function mountMcp(
       if (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > MCP_SEARCH_LIMIT_MAX) {
         return rpcResult(id, toolError(`Invalid "limit": expected a whole number from 1 to ${MCP_SEARCH_LIMIT_MAX}. Above the maximum is refused, not capped.`));
       }
-      const visible = await visibleTools(reads, stub, ceiling, 'keyless');
+      // Three ceilings, intersected before anything is ranked: the client's policy (#3705), the
+      // delegated scope and what the person holds (`visibleTools`). The policy goes first, so a
+      // client it admits nothing for costs no read of the person's keys.
+      const policy = invocation.clientPolicy;
+      const admitted = policy === undefined ? reads : reads.filter((t) => clientAdmits(policy, t));
+      const visible = admitted.length === 0 ? [] : await visibleTools(admitted, stub, ceiling, 'keyless');
       const ranked = index.rank(query, new Set(visible.map((t) => t.name)));
       const results = ranked.slice(0, limit).map((t) => searchMatchOf(t, answers.get(t.name)));
       // `total` is the count among what this caller may see, so a model knows whether to ask for more.
@@ -1076,7 +1192,13 @@ export function mountMcp(
    * record are the same code for both. `root` also serves the pre-path-insertion document, which
    * only `/api/mcp` answers.
    */
-  const serve = (path: string, resource: string | undefined, handle: McpHandler, root: boolean): void => {
+  const serve = (
+    path: string,
+    resource: string | undefined,
+    handle: McpHandler,
+    root: boolean,
+    clientPolicy?: NonNullable<MountMcpOptions['code']>['clientPolicy'],
+  ): void => {
     const wellKnown = wellKnownOf(path);
     /**
      * This endpoint's resource identifier, as a client reached it. It is ONE computation for
@@ -1221,6 +1343,11 @@ export function mountMcp(
           fieldCoverage: fieldCoverageArmed(c.req.raw),
           imageBudget: { used: 0 },
         };
+        // #3705: only the code-mode endpoint is given one, so `/api/mcp` never reads a policy.
+        if (clientPolicy !== undefined) {
+          const policy = await clientPolicyOf(c, clientPolicy);
+          if (policy !== undefined) invocation.clientPolicy = policy;
+        }
         if (invocation.record && stub.subjectKind !== undefined) invocation.record.principalKind = stub.subjectKind;
         // #1824: after `resolveStub`, which is where a vertical hands its delegation over.
         const ceiling = ceilingOf(c);
@@ -1289,7 +1416,7 @@ export function mountMcp(
   };
 
   serve(path, pr.resource, handle, true);
-  if (codePath !== undefined && options.code) serve(codePath, options.code.resource, codeHandler(), false);
+  if (codePath !== undefined && options.code) serve(codePath, options.code.resource, codeHandler(), false, options.code.clientPolicy);
 
   return { path, tools: tools.length, ...(codePath === undefined ? {} : { codePath }) };
 }
