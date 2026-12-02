@@ -184,6 +184,24 @@ describe('the outbox', () => {
 		expect(pending(storage)).toBeUndefined();
 	});
 
+	it('a start that runs out of tries gives up the start only, and the end is still sent', async () => {
+		const records = new Map([['B1', record()]]);
+		let down = true;
+		const { r, sent, storage } = reporter(records, async () => { if (down) throw new Error('control plane deploying'); return reported; });
+		await r.queue('B1', target);
+		expect([await r.flush(), await r.flush(), await r.flush()]).toEqual([true, true, false]);
+		// The entry waits for the record to end, with fresh tries, and is not sent meanwhile.
+		expect(pending(storage)).toMatchObject({ tries: 0, delivered: 'building' });
+		await r.flush();
+		expect(sent).toHaveLength(3);
+
+		down = false;
+		records.set('B1', record({ outcome: 'built' }));
+		await r.flush();
+		expect(sent.at(-1)!.runs[0]).toMatchObject({ status: 'completed', conclusion: 'success' });
+		expect(pending(storage)).toBeUndefined();
+	});
+
 	it('a repeat after a lost answer sends the same external ids, which the control plane upserts', async () => {
 		const records = new Map([['B1', record({ outcome: 'built', steps: withChecks(check('test', 0)) })]]);
 		let lose = true;

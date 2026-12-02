@@ -151,7 +151,7 @@ export function checkRunReports(record: BuildRecord, now: Date): GithubCheckRunR
 
 /** Storage key of one build's pending report. */
 export const CHECK_RUNS_PREFIX = 'check-runs:';
-/** Sends of one state, the first included, before it is given up. */
+/** Sends of one state, the first included, before that state is given up: a start that runs out still leaves the end its own tries. */
 export const CHECK_RUN_TRIES = 5;
 /** How long after it was queued a report is still sent: past an accepted build's own two hours. */
 export const CHECK_RUN_EXPIRY_MS = 3 * 60 * 60_000;
@@ -238,7 +238,12 @@ export class CheckRunReporter {
 						continue;
 					}
 					const tries = pending.tries + 1;
-					if (tries >= this.#tries) {
+					if (tries >= this.#tries && record.outcome === 'building') {
+						// Only the start is given up: the entry waits for the record to end, whose state
+						// gets tries of its own. The expiry still bounds it.
+						console.error('source.build.checks.start_given_up', { buildId: pending.buildId, tries, cause: interruptionOf(error) });
+						await this.storage.put(key, { ...pending, tries: 0, delivered: 'building' });
+					} else if (tries >= this.#tries) {
 						console.error('source.build.checks.given_up', { buildId: pending.buildId, tries, cause: interruptionOf(error) });
 						await this.storage.delete(key);
 					} else {
