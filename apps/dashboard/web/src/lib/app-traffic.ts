@@ -150,8 +150,13 @@ export interface SurfaceRow {
    * or the plane does not say. Never a guess at the rest: `servedNote` says how many are left out.
    */
   served: string;
-  /** "N of unknown size" when some requests had no size the router could read; else null. */
-  servedNote: string | null;
+  /**
+   * How much of the traffic `served` covers, one line each: the known-size share of the requests
+   * the router measured ("30 of 40 sized (75%)"), and the requests routed before it measured
+   * sizes at all ("12 before sizing"), which are in neither count. Empty when the plane does not
+   * carry the size.
+   */
+  servedNotes: string[];
   errors: string;
   rate: string;
   /** The error rate at or above 1 % — drawn red, beside its number. */
@@ -194,14 +199,64 @@ export function surfaceRows(
 }
 
 /**
- * The served cell (#3709). Bytes are known only for the requests the router could size, so the
- * cell shows those and says how many it could not; requests routed before the router measured
- * sizes are in neither count, and the cell says nothing about them rather than calling them 0.
+ * #3709: how much of a row's traffic the served bytes cover, from the three counts the read
+ * already returns. `measured` is the requests the router judged — sized or not — and `share` is
+ * sized over measured. A request routed before the router measured sizes (`unmeasured`, what
+ * `requests` holds beyond the two) is history the router never judged: it is left out of the
+ * share, not read as a request of unknown size. Null when the plane carries no size at all.
  */
-function served(r: TenantMetricsRow): Pick<SurfaceRow, 'served' | 'servedNote'> {
-  const sized = r.sizedRequests ?? 0;
+export interface SizeCoverage {
+  sized: number;
+  unsized: number;
+  measured: number;
+  unmeasured: number;
+  /** sized / measured, 0..1; null when nothing was measured. */
+  share: number | null;
+}
+
+export function sizeCoverage(r: TenantMetricsRow): SizeCoverage | null {
+  if (r.sizedRequests === undefined && r.unsizedRequests === undefined) return null;
+  const sized = Math.round(r.sizedRequests ?? 0);
   const unsized = Math.round(r.unsizedRequests ?? 0);
-  const note = unsized > 0 ? `${unsized.toLocaleString('en-US')} of unknown size` : null;
-  if (r.responseBytes === undefined || sized === 0) return { served: '—', servedNote: note };
-  return { served: shortBytes(Math.round(r.responseBytes)), servedNote: note };
+  const measured = sized + unsized;
+  return {
+    sized,
+    unsized,
+    measured,
+    unmeasured: Math.max(0, Math.round(r.requests) - measured),
+    share: measured === 0 ? null : sized / measured,
+  };
+}
+
+/**
+ * A share as a whole percent, rounded toward the side it is on: never "100%" while one request
+ * went unsized, never "0%" while one was sized.
+ */
+function percent(share: number): string {
+  if (share > 0 && share < 0.01) return '<1%';
+  if (share < 1 && share > 0.99) return '99%';
+  return `${Math.round(share * 100)}%`;
+}
+
+/**
+ * The served cell (#3709). Bytes are known only for the requests the router could size, so the
+ * cell shows those and, beneath, the share of the measured requests they cover; requests routed
+ * before the router measured sizes are named on their own line and counted in neither.
+ */
+function served(r: TenantMetricsRow): Pick<SurfaceRow, 'served' | 'servedNotes'> {
+  const c = sizeCoverage(r);
+  if (r.responseBytes === undefined || c === null) return { served: '—', servedNotes: [] };
+  const n = (v: number) => v.toLocaleString('en-US');
+  const notes: string[] = [];
+  if (c.share !== null) {
+    notes.push(
+      c.unsized === 0
+        ? `all ${n(c.measured)} sized`
+        : c.sized === 0
+          ? `none of ${n(c.measured)} sized`
+          : `${n(c.sized)} of ${n(c.measured)} sized (${percent(c.share)})`,
+    );
+  }
+  if (c.unmeasured > 0) notes.push(`${n(c.unmeasured)} before sizing`);
+  return { served: c.sized === 0 ? '—' : shortBytes(Math.round(r.responseBytes)), servedNotes: notes };
 }

@@ -7,7 +7,7 @@ import { Pulse } from '../src/views/Pulse';
 import { api, teamApi, type TrafficSeries } from '../src/lib/api';
 import { ApiError as GeneratedApiError } from '../src/lib/api.generated';
 import { useTenantMetrics } from '../src/lib/use-tenant-metrics';
-import { classTotals, rangeLabel, resolveClockRange, seriesWindow, surfaceRows } from '../src/lib/app-traffic';
+import { classTotals, rangeLabel, resolveClockRange, seriesWindow, sizeCoverage, surfaceRows } from '../src/lib/app-traffic';
 import { applyOverlayPrefs, OVERLAY_PREFS_KEY, parseOverlayPrefs, resetOverlayPrefs } from '../src/lib/overlay-prefs';
 import { buttons, type } from './wa';
 
@@ -122,12 +122,33 @@ describe('app traffic derivations (#1767)', () => {
       ],
       [],
     );
-    expect(rows.map((r) => [r.name, r.served, r.servedNote])).toEqual([
-      ['media', '157.29 MB', '10 of unknown size'],
-      ['api', '4.2 kB', null],
-      ['app', '—', '4 of unknown size'],
-      ['old', '—', null],
+    expect(rows.map((r) => [r.name, r.served, r.servedNotes])).toEqual([
+      ['media', '157.29 MB', ['30 of 40 sized (75%)']],
+      ['api', '4.2 kB', ['all 20 sized']],
+      ['app', '—', ['none of 4 sized', '6 before sizing']],
+      ['old', '—', []],
     ]);
+  });
+
+  it('reads coverage over the measured requests only, never the history routed before sizing (#3709)', () => {
+    const base = { scopeId: 's', vertical: null, surface: 'media', errors: 0, durationP50: 1, durationP95: 1, responseBytes: 1_000 };
+    // A window across the deploy that started measuring: 50 points from before it read as
+    // unrecorded, and must neither count as unknown nor pull the share down.
+    expect(sizeCoverage({ ...base, requests: 150, sizedRequests: 90, unsizedRequests: 10 })).toEqual({
+      sized: 90, unsized: 10, measured: 100, unmeasured: 50, share: 0.9,
+    });
+    // Only history in the window: nothing measured, so no share at all rather than 0 %.
+    expect(sizeCoverage({ ...base, requests: 7, sizedRequests: 0, unsizedRequests: 0 })).toMatchObject({ measured: 0, unmeasured: 7, share: null });
+    // A plane that does not carry the size has no coverage to report.
+    expect(sizeCoverage({ ...base, requests: 7 })).toBeNull();
+
+    const notes = (sized: number, unsized: number, requests = sized + unsized) =>
+      surfaceRows([{ ...base, requests, sizedRequests: sized, unsizedRequests: unsized }], [])[0]?.servedNotes;
+    expect(notes(90, 10, 150)).toEqual(['90 of 100 sized (90%)', '50 before sizing']);
+    expect(notes(0, 0, 7)).toEqual(['7 before sizing']);
+    // One unsized request in a thousand is not 100 %, and one sized is not 0 %.
+    expect(notes(999, 1)).toEqual(['999 of 1,000 sized (99%)']);
+    expect(notes(1, 999)).toEqual(['1 of 1,000 sized (<1%)']);
   });
 
   it('reads unreadable prefs as all on, and filters each kind by its own switch', () => {

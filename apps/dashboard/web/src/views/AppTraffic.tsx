@@ -514,7 +514,9 @@ function SurfaceTable({
             <span data-label="Requests" style={num}>{r.requests}</span>
             <span data-label="Served" style={{ ...num, display: 'flex', flexDirection: 'column', alignItems: 'flex-end' }}>
               <span>{r.served}</span>
-              {r.servedNote && <span style={{ fontSize: 11, color: 'var(--text-tertiary)', fontFamily: 'var(--font-sans)' }}>{r.servedNote}</span>}
+              {r.servedNotes.map((note) => (
+                <span key={note} style={{ fontSize: 11, color: 'var(--text-tertiary)', fontFamily: 'var(--font-sans)' }}>{note}</span>
+              ))}
             </span>
             <span data-label="Errors" style={num}>{r.errors}</span>
             <span data-label="Error rate" style={{ ...num, color: r.rateHigh ? 'var(--status-danger-fg)' : 'var(--text-primary)' }}>{r.rate}</span>
