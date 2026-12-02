@@ -930,10 +930,13 @@ const SHOPIFY: ConnectorRegistration = {
  * vertical's own operation. Read-only and poll-only: no dispatch, no callback, no consent round. The
  * credential is one field, the address, pasted into the dashboard's door.
  *
- * **The address is the credential.** It is bound to its own host, by `GET`, at its own path
- * (`icsCredentialHosts`, D-81), so every `fetch` the connector is handed goes through this deployment's
+ * **The address is the credential.** It is bound to its own host, by `GET` (`icsCredentialHosts`,
+ * D-81), and the binding names no path, since the token is in the path and a binding is shown, logged
+ * and worded into a refusal. Every `fetch` the connector is handed goes through this deployment's
  * guard for it; no probe, sweep outcome, error or console read the connector answers carries it; and
- * the console's credential read names the host alone (`icsCredentialSummary`).
+ * the console's credential read names the host alone (`icsCredentialSummary`). The whole flow (saved
+ * through the dashboard's door, tested, swept, revalidated, reset and reconnected) runs through this
+ * registration on a synthetic feed in `test/ics-connection.test.ts`.
  *
  * On Shopify's platform half (D-73, #3377): its code is handed one opened connection per call, in
  * this process, and never the platform; its record of a scope's sweep is written back only over the

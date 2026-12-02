@@ -6,8 +6,10 @@ and iCloud all publish such an address, so this is the cheapest way to bring a c
 OAuth, no app review by Google or Microsoft, and it works for a plain Gmail account.
 
 ::: warning Not yet verified against a live feed
-The connector is registered with the platform and the dashboard offers its door, but it has been
-tested only against synthetic feeds shaped like Google's, Outlook's and iCloud's, never a live one.
+The connector is registered with the platform and the dashboard offers its door. The whole flow
+below, from pasting the address to reconnecting after a reset, has been run through the platform's
+own code, but only against synthetic feeds shaped like Google's, Outlook's and iCloud's, never a
+live one.
 :::
 
 ## At a glance
@@ -16,7 +18,7 @@ tested only against synthetic feeds shaped like Google's, Outlook's and iCloud's
 |---|---|
 | **Provider** | Any iCalendar feed: Google Calendar, Outlook, iCloud |
 | **Category** | Calendars |
-| **Status** | **Registered, not yet verified against a live feed** — poll-only, read-only |
+| **Status** | **Registered, flow verified on synthetic feeds, not yet against a live one** — poll-only, read-only |
 | **Package** | `@substrat-run/connector-ics` — private until its first release |
 | **Credential** | The secret address itself, one field (`url`) |
 | **Consumes** | *nothing* — this connector answers no event |
@@ -71,6 +73,43 @@ turned off.
 
 iCloud calls it public: anyone with the link can read it. Turning **Public Calendar** off revokes
 it, and turning it on again makes a new link.
+
+## Connecting a calendar, step by step
+
+What a person does and what they see. The platform runs this whole flow, through its own routes
+and its own connector pass, on a synthetic feed.
+
+1. **Paste the address.** In the dashboard, open the app's **Integrations**, pick **Calendar (iCal
+   address)**, and paste the address into **Secret address in iCal format**. Before anything is
+   stored, the platform fetches the feed once:
+   - an address that answers with a calendar is saved, and the answer names the calendar
+     (`Team calendar`), never the address;
+   - a reset or mistyped address (the service answers `404`) is refused with *the calendar address
+     answered 404*, and nothing is stored;
+   - an address the platform will not call (a private network name, an IP address, a port) is
+     refused before anything is sent.
+2. **Test connection** fetches the feed again and shows the calendar's name, the service, and how
+   many events it holds. The stored address is shown as `https://calendar.google.com/••••••••`
+   from then on, and the connection's allowed host as `calendar.google.com`, `GET` only.
+3. **The first pass.** On the platform's next pass (it runs every 15 minutes), it gives the app the permission its
+   version declares for iCal (`calendar:record`) on each install, binds the calendar there, and lands
+   every event through the app's operation. The binding then reads as caught up, with nothing
+   stalled or skipped.
+4. **Later passes.** A pass sooner than 30 minutes after the last does nothing. A due pass on an
+   unchanged calendar is one request the service answers `304`, and nothing lands. After a change,
+   only what changed lands: an edited event as an `upsert`, a new one as an `upsert`, a deleted one
+   as `removed`.
+5. **The address is reset.** The next pass fails, and the app's **Failures** view says *the calendar
+   address answered 404: it was reset, removed or is not a secret address — copy the secret address
+   in iCal format again and reconnect*, with a reference. **Test connection** reports the same
+   refusal (*answered 404*).
+   Nothing lands and nothing is removed.
+6. **Reconnect.** Paste the new address into the same door. It replaces the old one on the same
+   connection, and the binding stays. The next pass reads the new address and lands only what
+   changed while it was failing.
+
+At no step does the address appear in an answer, the console, a stored record of the pass, a
+landed event, the sweep ledger, a failure row or a log line.
 
 ## What a connection checks
 
