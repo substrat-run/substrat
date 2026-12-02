@@ -1555,9 +1555,9 @@ scopeTypesContractSuite('adapter-sqlite', async () => {
 });
 // #2995: the parent link, the door into a child, and a lifecycle that follows the link. The real
 // checker, not the allow-all one above: the suite holds that a role at the parent grants nothing in a child.
-childScopesContractSuite('adapter-sqlite', async () => {
+childScopesContractSuite('adapter-sqlite', async (scopeStores) => {
   const dir = mkdtempSync(join(tmpdir(), 'substrat-child-scopes-'));
-  const host = new SqliteScopeHost({ dir, permissions: SCOPE_TYPE_PERMISSIONS });
+  const host = new SqliteScopeHost({ dir, scopeStores, permissions: SCOPE_TYPE_PERMISSIONS });
   for (const mod of SCOPE_TYPE_MODULES) host.registerModule(mod);
   return {
     host,

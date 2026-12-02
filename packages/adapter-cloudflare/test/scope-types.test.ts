@@ -32,17 +32,18 @@ scopeTypesContractSuite('adapter-cloudflare', async () => {
   return { host, cleanup: async () => host.close() };
 });
 
-// #2995: the parent link in the directory, the door into a child, and a lifecycle that follows the link.
+// #2995: the parent link in the directory, the doors into a child and its store, and a lifecycle that follows the link.
 // The real checker: the suite holds that a role at the parent grants nothing in a child. The caller
 // reaps a parent's children first (`reapChildrenFirst` above the seam), so the host refuses until then.
 childScopesContractSuite(
   'adapter-cloudflare',
-  async () => {
+  async (scopeStores) => {
     const host = new CloudflareScopeHost({
       scope: env.SCOPE_TYPES_SCOPE,
       controlPlane: env.CONTROL_PLANE,
       secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)),
       permissions: SCOPE_TYPE_PERMISSIONS,
+      scopeStores,
     });
     for (const mod of SCOPE_TYPE_MODULES) host.registerModule(mod);
     return { host, cleanup: async () => host.close() };
