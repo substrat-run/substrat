@@ -763,6 +763,7 @@ export {
   reservedRoleSetRefusedRole,
   loadedRoleSetRefusedRole,
   inUnitRoleRefusal,
+  loadedFromScopeNote,
   reservedShapeRefusal,
   SCOPE_SEATED_ROLES_SQL,
   SEAT_HOLDING_SCOPE_STATUSES,

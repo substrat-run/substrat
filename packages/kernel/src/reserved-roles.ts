@@ -163,14 +163,7 @@ function definitionRefusal(
     // A row stored before the holder was recorded (#2480) is no exception: an upgrade admitted beside
     // a person's seat would leave a system-held row a later definition widens unjudged by its seats.
     if (stored?.holder !== 'system' && seated) {
-      return {
-        reason: 'seated',
-        refusal:
-          `role '${role.key}' is held by a principal (${storedAs(stored)}), so it cannot be declared holder: 'system': what kind ` +
-          `of principal holds a seat is not recorded, so the seat may be a person\'s. Take that seat back first, wherever it is ` +
-          `held (a scope, or the tenant; a host principal\'s seat can be given again after), keep the role defined across ` +
-          `releases, or define the system-held role under a new key (K-55)`,
-      };
+      return { reason: 'seated', refusal: seatedRefusal(role.key, stored) };
     }
     const personsKeys = new Map<string, string>();
     for (const r of others) if (r.holder !== 'system') for (const p of r.permissions) if (!personsKeys.has(p)) personsKeys.set(p, r.key);
@@ -206,6 +199,49 @@ function definitionRefusal(
       `role '${role.key}' is a person's role and would hold ${held.join(', ')}, reserved to a system principal: take the key ` +
       `out, or declare a role made only of reserved keys holder: 'system' (K-55)`,
   };
+}
+
+/**
+ * The seated-key refusal: a system-held definition of a key someone holds a seat in, with no
+ * system-held definition stored. Its wording follows the stored row, and only its wording does: the
+ * rule refuses all three alike.
+ *
+ * #3721: a row stored before holders were recorded (#2480) says why that is a refusal and not a
+ * guess. Its seats were made under a definition that named no holder, so a vertical's host principal
+ * seated by its own provision hook and a person are recorded the same way. The platform does not
+ * tell them apart or relabel either. The way through is to take the seat back, or a new key; keeping
+ * the role defined across releases is the remedy for a dropped system-held role (#2531), which this
+ * row is not, so it is not offered here.
+ */
+function seatedRefusal(key: string, stored: RoleShape | undefined): string {
+  const head = `role '${key}' is held by a principal (${storedAs(stored)}), so it cannot be declared holder: 'system'`;
+  const takeBack = `Take that seat back first, wherever it is held (a scope, or the tenant; a host principal's seat can be given again after)`;
+  if (stored && stored.holder === undefined) {
+    return (
+      `${head}: its seats were made while the role recorded no holder, so a host principal the vertical seats itself and a ` +
+      `person are stored alike, and the platform does not decide which one holds a seat or relabel it. ${takeBack}, ` +
+      `or define the system-held role under a new key and leave this one granting nothing (K-55)`
+    );
+  }
+  return (
+    `${head}: what kind of principal holds a seat is not recorded, so the seat may be a person's. ${takeBack}, keep the ` +
+    `role defined across releases, or define the system-held role under a new key (K-55)`
+  );
+}
+
+/**
+ * #3721: the sentence a restore's role refusal ends with when the data it loads into `scopeId` was
+ * captured from another scope (`sourceScopeId`, a preview's fork among them), or '' when it was not.
+ * The roles and seats such a refusal was judged against are the dump's, so a seat it speaks of is
+ * held in the source scope, and that is where it is taken back; the scope being loaded holds none
+ * of it yet. Read-only: it names the two scopes, and no principal.
+ */
+export function loadedFromScopeNote(scopeId: string, sourceScopeId: string | undefined): string {
+  if (!sourceScopeId || sourceScopeId === scopeId) return '';
+  return (
+    ` The roles and seats it was judged against are those of scope ${sourceScopeId}, whose data this restore would load ` +
+    `into scope ${scopeId}: a seat it speaks of is held in scope ${sourceScopeId}, not in scope ${scopeId}.`
+  );
 }
 
 /** How the seated-key refusal names the stored row of the key, so it says only what is true of it. */

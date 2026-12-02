@@ -196,6 +196,22 @@ describe('a restore judges the role set its repair defines before it imports any
     }
   });
 
+  it('names the scope the dump was captured from as the one holding the seats it was judged on (#3721)', async () => {
+    const SOURCE = '01JZ0000000000000000SCP002';
+    const refusing = fakeHost({ roleSetRefusalLocal: async () => "role 'feeder' is held by a principal (stored with no holder, from before holders were recorded (#2480))" });
+    const res = await post(refusing, '/internal/restore', { tenantId: TENANT, scopeId: SCOPE, sourceScopeId: SOURCE, tables: [] });
+    expect(res.status).toBe(409);
+    expect(((await res.json()) as { error: string }).error).toBe(
+      `scope ${SCOPE}: the vertical's roles cannot be defined here: role 'feeder' is held by a principal (stored with no holder, ` +
+        `from before holders were recorded (#2480)). The roles and seats it was judged against are those of scope ${SOURCE}, ` +
+        `whose data this restore would load into scope ${SCOPE}: a seat it speaks of is held in scope ${SOURCE}, not in scope ` +
+        `${SCOPE}. Nothing was restored.`,
+    );
+    // Twin: a restore of the scope's own data names no other scope.
+    const own = await post(refusing, '/internal/restore', { tenantId: TENANT, scopeId: SCOPE, sourceScopeId: SCOPE, tables: [] });
+    expect(((await own.json()) as { error: string }).error).toMatch(/\(#2480\)\)\. Nothing was restored\.$/);
+  });
+
   it('hands the whole restore’s dump to the pre-check, so it is judged against the dump’s roles and seats (round 2)', async () => {
     const seen: unknown[] = [];
     const host = fakeHost({

@@ -160,7 +160,7 @@ describe('a promote judges its roles against the scopes it moves (#2446)', () =>
     expect(res.status).toBe(409);
     const said = (await res.json()) as { error: string; roleRefusals: { affected: { scopeId: string; refusal: string }[] } };
     expect(said.error).toMatch(/^promotion refused: this version's roles cannot be defined in 1 of the scopes it would move/);
-    expect(said.error).toMatch(/role 'runner' is held by a principal \(stored as a person's role\), so it cannot be declared holder: 'system'/);
+    expect(said.error).toContain(`there. In scope ${sc}: role 'runner' is held by a principal (stored as a person's role), so it cannot be declared holder: 'system'`);
     expect(said.error).toMatch(/Nothing was promoted$/);
     expect(said.roleRefusals.affected.map((a) => a.scopeId)).toEqual([sc]);
     expect(reads).toEqual([sc]);
@@ -169,6 +169,13 @@ describe('a promote judges its roles against the scopes it moves (#2446)', () =>
     expect(await prodOf(slug)).toBeUndefined();
     expect(await servedOf(slug)).toBeUndefined();
     expect((await host.admin.getScopeRecord(staff, t, sc))?.servingRef ?? null).toBeNull();
+
+    // #3721: a row stored before holders were recorded (#2480) is refused alike, and says why.
+    answers.set(sc, { roles: [{ key: 'runner', permissions: ['a:run'] }], seated: ['runner'] });
+    const legacy = (await (await promote(slug, v2.id)).json()) as { error: string };
+    expect(legacy.error).toContain(`In scope ${sc}: role 'runner' is held by a principal (stored with no holder, from before holders were recorded (#2480))`);
+    expect(legacy.error).toMatch(/a host principal the vertical seats itself and a person are stored alike/);
+    expect(deploys).toEqual([]);
 
     // Twin: the seat taken back, the same promote serves and adopts.
     answers.set(sc, { ...seatedPerson, seated: [] });
@@ -256,7 +263,8 @@ describe('a promote judges its roles against the scopes it moves (#2446)', () =>
     let text = await res.text();
     clean(text);
     let said = JSON.parse(text) as { error: string; roleRefusals: { affected: { scopeId: string }[]; otherTenants?: number } };
-    expect(said.error).toMatch(/^promotion refused: this version's roles cannot be defined in 2 of the scopes it would move, so their reconcile would be refused there: role 'runner'/);
+    expect(said.error).toMatch(/^promotion refused: this version's roles cannot be defined in 2 of the scopes it would move, so their reconcile would be refused there\. In scope [0-9A-Z]{26}: role 'runner'/);
+    expect(said.error).toContain(`In scope ${sc}: `);
     expect(said.roleRefusals.affected.map((a) => a.scopeId)).toEqual([sc]);
     expect(said.roleRefusals.otherTenants).toBe(1);
 

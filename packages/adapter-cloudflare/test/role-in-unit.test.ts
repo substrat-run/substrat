@@ -244,6 +244,8 @@ describe('a CP-less restore judges and projects its role repair in the load’s 
     const refused = await failure(local.restoreScopeLocal(dest, await local.exportScopeLocal(source), opts(tenant, source, [member, stafferSystem])));
     expect(errorCodeOf(refused)).toBe('conflict');
     expect(refused?.message).toMatch(SENTENCE);
+    // #3721: the seats judged are the source's, and the refusal says so.
+    expect(refused?.message).toContain(`a seat it speaks of is held in scope ${source}, not in scope ${dest}.`);
     expect(await snapshot(dest)).toEqual(before);
     expect((await snapshot(dest)).notes).toEqual([{ id: 'dest-own' }]);
   });
@@ -269,6 +271,7 @@ describe('a CP-less restore judges and projects its role repair in the load’s 
     const refused = await failure(local.restoreStagedScopeLocal(dest, stageId, opts(tenant, source, [member, stafferSystem])));
     expect(errorCodeOf(refused)).toBe('conflict');
     expect(refused?.message).toMatch(SENTENCE);
+    expect(refused?.message).toContain(`are those of scope ${source}, whose data this restore would load into scope ${dest}`);
     expect(await snapshot(dest)).toEqual(before);
     // The stage is kept: the same commit, with the role a person's, still loads from it.
     const out = await local.restoreStagedScopeLocal(dest, stageId, opts(tenant, source, [member, staffer]));

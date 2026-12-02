@@ -145,7 +145,15 @@ Roles a host defines and seats itself are held to the same rule:
   refused on every pass until you take that seat back, reconcile, and seat it again. A restore of
   such a dump is refused (409, nothing restored), and since a seat inside a dump cannot be taken
   back first, the only way is a new role key. No vertical in this repository uses a system-held
-  role.
+  role. A row like this was never a system-held role at all if the vertical's roles predate
+  `holder`: a role its own provision hook seats a host principal in is stored exactly like a
+  person's, and the platform does not tell the two apart. The refusal says so, and offers taking
+  the seat back or a new key.
+- **The refusal names the scope that holds the seat** (#3721). A preview is a copy of an install's
+  data, so a preview create is judged against the install's seats, and its refusal names the
+  install's scope as well as the preview's: the seat is held in the install, and taking it back
+  there lets the next preview through. A promote's refusal names the scope its quoted sentence
+  came from.
 - **Nothing is revoked.** A refused definition or seat writes nothing, so a seat that already
   holds a key reserved after it was seated keeps working. A directory fan-out of a stored
   definition is projected as it is and not judged again, since dropping the role there would
