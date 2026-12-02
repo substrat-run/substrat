@@ -246,6 +246,7 @@ import {
   sweepRunsHandler,
   provisionReconcileHandler,
   reconcileOnWakeEnabled,
+  RECONCILE_ON_WAKE_ACTOR,
   connectorDispatchHandler,
   sendEmailHandler,
   type ManagedTenantDeps,
@@ -3717,7 +3718,8 @@ async function drainOneScope(
       // is behind, with the batched phase's own rule, reach and receipt.
       [PROVISION_RECONCILE_KIND]: provisionReconcileHandler({
         admin: host.admin,
-        actor: SWEEP_ACTOR,
+        // Its own actor, so the admin log tells a receipt from the scope's ask from the pass's.
+        actor: RECONCILE_ON_WAKE_ACTOR,
         enabled: reconcileOnWakeEnabled(env.PROVISION_RECONCILE_ON_WAKE),
         reconcile: (tenant, scope, target) => reconcileOneScope(env, tenant, scope, target),
       }),

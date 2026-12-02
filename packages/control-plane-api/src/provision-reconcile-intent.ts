@@ -18,11 +18,21 @@
  * intent gave up is still reached.
  */
 import { isPrimaryScope, provisionReconcileTarget, runningVersionOf, type HostAdmin, type ReconcileOutcome, type ServingPointer } from '@substrat-run/kernel';
-import type { PlatformActorId, ProvisionReconcileResult, ScopeId, TenantId } from '@substrat-run/contracts';
+import { platformActorId, type PlatformActorId, type ProvisionReconcileResult, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import type { PlatformRequestHandler } from './platform-drain.js';
+
+/**
+ * The actor the on-wake handler reads the directory and writes its receipt as. Distinct from the
+ * sweep's, as the connection relay's is, so the admin log says which path reconciled an install:
+ * a `markScopeProvisioned` row under this id came from the scope's own ask, one under the sweep's
+ * from the batched pass. That is the read-only evidence the batched pass is retired on (K-69):
+ * `GET /admin-log?action=markScopeProvisioned&actor=<this id>`, beside the progress count.
+ */
+export const RECONCILE_ON_WAKE_ACTOR: PlatformActorId = platformActorId.parse('01JZ00000000000000000000RW');
 
 export interface ProvisionReconcileIntentDeps {
   admin: Pick<HostAdmin, 'getScopeRecord' | 'verticalServing' | 'markScopeProvisioned'>;
+  /** `RECONCILE_ON_WAKE_ACTOR` in the control plane, so the receipt's admin-log row names this path. */
   actor: PlatformActorId;
   /**
    * Reach the scope's deployment and run its reconcile against `target`, the version it runs. Throws
