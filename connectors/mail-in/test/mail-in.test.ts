@@ -39,6 +39,7 @@ import {
   mintLocalPart,
   probeMailInConnection,
   readBinding,
+  runMailInCall,
   requestMailInAddress,
   revokeMailInAddress,
   rotateMailInAddress,
@@ -309,6 +310,32 @@ describe('the address', () => {
     expect(await mailInAddressOf(w.book(), w.s)).toBeNull();
     expect(await w.send(a.address, mail({ to: a.address, messageId: '<later@supplier.example>' }))).toMatchObject({ accepted: false, smtp: SMTP_REFUSALS.unknown });
     expect(await revokeMailInAddress(w.book(), w.deps, { scopeId: w.s })).toBe(false);
+  });
+});
+
+describe('over the call contract (#3377)', () => {
+  it('serves both probes, reading the address it is handed, and refuses every other call', async () => {
+    const w = await world();
+    const a = await w.request();
+    const state = w.door(a.connectionId).state;
+    const connection = { id: a.connectionId, tenantId: w.t, vertical: 'docs', provider: MAIL_IN_PROVIDER, externalAccountRef: 'x', expiresAt: null, secret: { address: a.address } };
+    const probe = { role: 'probe', provider: MAIL_IN_PROVIDER, connection, state: [], config: {} };
+    expect(await runMailInCall(probe, { state })).toEqual({ status: 200, body: { ok: true, result: await probeMailInConnection(state), state: [], uses: [] } });
+    expect(await runMailInCall({ role: 'probe-candidate', provider: MAIL_IN_PROVIDER, secret: { address: 'pasted' } })).toMatchObject({
+      status: 200,
+      body: { ok: true, result: { ok: false, refused: true }, uses: [] },
+    });
+    // Refused as the platform's failure: a probe handed no state, another provider, a role it does not serve, no call at all.
+    expect(await runMailInCall(probe)).toMatchObject({ status: 400, body: { error: expect.stringContaining('handed none') } });
+    expect(await runMailInCall({ ...probe, provider: 'planima', connection: { ...connection, provider: 'planima' } }, { state })).toMatchObject({
+      status: 400,
+      body: { error: expect.stringContaining('not planima') },
+    });
+    expect(await runMailInCall({ role: 'bind', provider: MAIL_IN_PROVIDER, connection, scopeId: w.s, options: {} }, { state })).toMatchObject({
+      status: 400,
+      body: { error: expect.stringContaining('bind is not served') },
+    });
+    expect(await runMailInCall({ role: 'nope' })).toMatchObject({ status: 400, body: { error: expect.stringContaining('not a connector call') } });
   });
 });
 

@@ -166,11 +166,9 @@ import {
 import {
   MAIL_IN_CONNECTION_GRANTS,
   MAIL_IN_CREDENTIAL_HOSTS,
-  probeMailInConnection,
-  probeMailInSecret,
   sweepMailIn,
 } from '@substrat-run/connector-mail-in';
-import { mailInInboundDeps, type MailInEnv } from './mail-in.js';
+import { mailInInboundDeps, mailInProbes, type MailInEnv } from './mail-in.js';
 import { placedBind, placedDispatch, placedProbes, type ConnectorScriptEnv, type ConnectorScriptSpec } from './connector-scripts.js';
 import { platformBindings } from './platform-bindings.js';
 import { credentialGuard, enforcesCredentialBinding, type CredentialGuardEnv } from './credential-guard.js';
@@ -1361,11 +1359,9 @@ const MAIL_IN: ConnectorRegistration = {
   grants: MAIL_IN_CONNECTION_GRANTS,
   credentialHosts: () => credentialBindingsOf(MAIL_IN_CREDENTIAL_HOSTS),
   minted: true,
-  // #3377: each address is handed its own connection's door, never the host.
-  inspector: () => ({
-    probe: async (h, row) => probeMailInConnection(mintedConnectionDoor(h, row.id).state),
-    probeCandidate: async () => probeMailInSecret(),
-  }),
+  // #3377: the probes are contract calls in this process, each handed the one address's state; the
+  // sweep is no role of the contract and is handed that address's door. Never the host.
+  inspector: () => mailInProbes(),
   sweep: (env) => async (h, id) => sweepMailIn(mintedConnectionDoor(h, id), mailInInboundDeps(env)),
 };
 

@@ -6,6 +6,7 @@ import { BINDING_KEY, MESSAGE_PREFIX, SMTP_REFUSALS, addressOf, mintLocalPart, t
 import { ulid, webCryptoSecretBox } from '@substrat-run/kernel';
 import worker, { RelayGateway } from '../src/worker.js';
 import { mailInTenantDoor } from '../src/mail-in.js';
+import { connectionInspectorsFor } from '../src/connectors.js';
 import { warmControlPlane } from './do-warmup.js';
 
 /**
@@ -140,6 +141,20 @@ describe('inbound mail on the control plane', () => {
     await host.admin.putConnectorState(other, BINDING_KEY, { address: addressOf(local, env.MAIL_IN_DOMAIN!), scopeId: s, tenantId: t, vertical, operation: 'a/b', permission: 'a:b', allowlist: [], createdAt: new Date().toISOString(), createdBy: 'p' });
     await host.admin.revokeConnection(staff, other);
     expect((await deliver(addressOf(local, env.MAIL_IN_DOMAIN!), raw('rv'))).rejected).toBe(SMTP_REFUSALS.unknown);
+  });
+
+  it('probes each address over the call contract, opening the one it is handed among several live (#3377)', async () => {
+    const host = hostFor();
+    const inspector = connectionInspectorsFor(testEnv())[MAIL_IN_PROVIDER]!;
+    const local = mintLocalPart(vertical);
+    const second = connectionId.parse(ulid());
+    await host.admin.createConnection(staff, { id: second, tenantId: t, vertical, provider: MAIL_IN_PROVIDER, label: 'x', externalAccountRef: local, secret: { address: 'x' } });
+    const rows = await host.admin.listConnections(staff, { tenantId: t, provider: MAIL_IN_PROVIDER });
+    const row = (id: string) => rows.find((r) => r.id === id)!;
+    // The address with a binding answers itself; the one without answers that it holds none.
+    expect(await inspector.probe!(host, row(conn))).toMatchObject({ ok: true, accountRef: address.split('@')[0], accountLabel: address });
+    expect(await inspector.probe!(host, row(second))).toMatchObject({ ok: false, refused: true, error: 'this connection holds no mail-in address' });
+    expect(await inspector.probeCandidate!({ address: 'pasted' })).toMatchObject({ ok: false, refused: true });
   });
 
   it("acts on the tenant door through the host it is handed, so the admin log names the person (#977)", async () => {

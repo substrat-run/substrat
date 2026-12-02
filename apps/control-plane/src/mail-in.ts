@@ -1,6 +1,11 @@
 import {
   MAIL_IN_PROVIDER,
+  instant,
   platformActorId,
+  tenantId as tenantIdSchema,
+  type Connection,
+  type ConnectionProbe,
+  type ConnectorScriptCallRequest,
   type ScopeId,
   type TenantId,
 } from '@substrat-run/contracts';
@@ -12,7 +17,9 @@ import {
   requestMailInAddress,
   revokeMailInAddress,
   rotateMailInAddress,
+  runMailInCall,
   type MailInAddressDeps,
+  type MailInCallIo,
   type MailInInboundDeps,
   type MailInLandingOf,
   type MailInStore,
@@ -185,4 +192,57 @@ export async function handleInboundEmail(
       (err) => console.error('mail-in: delivery threw', { connectionId, messageId, error: err instanceof Error ? err.message : String(err) }),
     ),
   );
+}
+
+/**
+ * Mail-in's probes over the one call contract (D-73, #3377), served in this process. An address is
+ * one of many connections in its tenant and vertical, so a stored address's probe opens the row it is
+ * handed, by its minted tag, and refuses any other; the connector is handed that address's state
+ * beside the call. A candidate is refused by the connector, whatever it holds.
+ */
+export function mailInProbes(): {
+  probe(host: ScopeHost, row: Connection): Promise<ConnectionProbe>;
+  probeCandidate(secret: Record<string, string>): Promise<ConnectionProbe>;
+} {
+  return {
+    probe: async (host, row) => {
+      const tag = row.externalAccountRef;
+      if (!tag) throw new Error(`mail-in connection ${row.id} carries no minted tag`);
+      const open = await host.admin.openConnection(tenantIdSchema.parse(row.tenantId), row.vertical, MAIL_IN_PROVIDER, tag);
+      if (!open || open.id !== row.id) throw new Error(`mail-in connection ${row.id} is not the live address for its tag`);
+      const secret: Record<string, string> = {};
+      for (const [key, value] of Object.entries(open.secret as Record<string, unknown>)) {
+        if (typeof value !== 'string') throw new Error(`mail-in connection ${row.id} holds a non-string value under '${key}'`);
+        secret[key] = value;
+      }
+      const request: ConnectorScriptCallRequest = {
+        role: 'probe',
+        provider: MAIL_IN_PROVIDER,
+        connection: {
+          id: open.id,
+          tenantId: row.tenantId,
+          vertical: row.vertical,
+          provider: MAIL_IN_PROVIDER,
+          externalAccountRef: tag,
+          expiresAt: open.expiresAt === null ? null : instant.parse(open.expiresAt),
+          secret,
+        },
+        state: [],
+        config: {},
+      };
+      return servedMailInProbe(request, { state: mintedConnectionDoor(host, open.id).state });
+    },
+    probeCandidate: async (secret) => servedMailInProbe({ role: 'probe-candidate', provider: MAIL_IN_PROVIDER, secret, config: {} }),
+  };
+}
+
+/** One probe served in this process: a call the connector refuses, or an answer that is not a probe's, throws as the platform's fault. */
+async function servedMailInProbe(request: ConnectorScriptCallRequest, io: MailInCallIo = {}): Promise<ConnectionProbe> {
+  const answer = await runMailInCall(request, io);
+  if (answer.status !== 200) throw new Error(`the mail-in connector refused the call: ${answer.body.error}`);
+  const response = answer.body;
+  if (!response.ok) throw new Error(`the mail-in connector failed the call: ${response.error}`);
+  if (response.state.length > 0) throw new Error('the mail-in connector wrote connector state, which a probe never does');
+  // Handed on unparsed, as an in-process probe always was: the routes parse it.
+  return response.result as ConnectionProbe;
 }
