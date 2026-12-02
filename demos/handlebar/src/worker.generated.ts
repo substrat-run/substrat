@@ -170,7 +170,7 @@ door.mount(app);
 app.onError((err, c) => problemResponse(c, err));
 // The vertical's own routes: behind the door, ahead of the declared operations and the catch-alls.
 mountRoutes(app, { door, stub, nodeFor, grantDeclaredShape });
-mountOperations(app, { ...handlebarOperations, ...handlebarWorkorderRoutes, ...handlebarProtocolRoutes, ...handlebarInvoicingRoutes, ...handlebarNotificationsRoutes }, stub);
+mountOperations(app, { ...handlebarOperations, ...handlebarWorkorderRoutes, ...handlebarProtocolRoutes, ...handlebarInvoicingRoutes, ...handlebarNotificationsRoutes }, stub, { docs: { modules: permissions.modules } });
 
 mountPlatformSurface<Env>(app, {
   platformSecret: (env) => env.PLATFORM_SECRET,

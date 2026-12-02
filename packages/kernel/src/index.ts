@@ -823,6 +823,9 @@ export type {
 export type { BrokerErasure, BrokerErasureTarget } from './broker-erasure.js';
 export { BROKER_TIMING, DeliveryFailure } from './delivery-policy.js';
 export type { BrokerTiming, DeliveryPolicy, DeliveryPolicyInput, FailureClass } from './delivery-policy.js';
+// #3691: the event contract, built at run time too, for the reference a vertical's `/api/docs` serves.
+export { declaredPayloadsOf, deliveryContractOf } from './delivery-contract.js';
+export type { ContractManifest, DeclaredPayloads } from './delivery-contract.js';
 // #3474: what a delivery broker reports — a point per step, and its state on change.
 export {
   BROKER_DATA_POINT_LAYOUT,

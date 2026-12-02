@@ -97,8 +97,10 @@ platform's version. The generated entry is the vertical's, at the version it pin
 - `ownerRole`: the role the owner seat takes. It must be one of the provision module's `ROLES`.
 - `join` (optional): the operation a person's first arrival runs, with `{ displayName }`.
 - `world` (optional): the module exporting `WORLD`, the sample a seeded preview holds.
-- `document` (optional): the module exporting `API_DOCUMENT`, served at `/openapi.json` and
-  rendered at `/api/docs`.
+- `document` (optional): the module exporting `API_DOCUMENT`, served at `/api/openapi.json` and
+  rendered at `/api/docs`. With or without it, the entry hands the reference the modules its
+  host registers (`permissions.modules`), so `/api/docs` offers the vertical's event contract
+  beside the HTTP one, served at `/api/asyncapi.json` (#3691, `api-surface.md` §6).
 - `attachments` (optional, `true`): the door serves and removes files at `/api/attachments/:id`.
 - `routes` (optional): the module exporting `mountRoutes`, the vertical's HTTP routes of its own
   (below).

@@ -599,12 +599,16 @@ export const INDEX_VALUE_EXPORTS = [
   // #3434: see assertSameAttachmentGate.
   'decideAttachmentRemove',
   'declaredLandingFor',
+  // #3691: the payloads a vertical's modules state, for the event contract its /api/docs serves (vertical-host).
+  'declaredPayloadsOf',
   // D-83 (#3530 step 3): naming a pinned preview an environment, in the directory's transaction.
   'defineEnvironmentIn',
   'delegatedRevokeSql',
   'delegationCeilingOf',
   // #3176: the record a delegated call leaves on the outbox and the denial log.
   'delegationStampOf',
+  // #3691: a vertical's AsyncAPI 3 event contract, built at run time for the reference its /api/docs serves (vertical-host).
+  'deliveryContractOf',
   // #3639 (D-83): the environment whose broker a scope hands off to, or none: connectionReachIn's rule.
   'deliveryEnvironmentIn',
   // #3639: the same rule over a scope record and its connection reach, for the control plane's wake answer.

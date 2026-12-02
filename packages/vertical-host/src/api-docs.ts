@@ -1,5 +1,5 @@
 /**
- * The reference and the document it renders are platform plumbing; the auth stays with the app.
+ * The reference and the documents it renders are platform plumbing; the auth stays with the app.
  *
  * The page used to read the app's own `/openapi.json`, and only an app that wrote that route had
  * one. The scaffold and every app the builder generated wrote none, so their `/api/docs` explained
@@ -12,9 +12,17 @@
  * the mount was handed: the catalog the REST routes and the MCP tools are rendered from, so the
  * three cannot describe different surfaces. It is read through the app's own `resolveStub`, the
  * same door every route takes, because the document enumerates the surface.
+ *
+ * The event contract (#3691) sits beside it at `${base}/asyncapi.json`, behind the same door: the
+ * AsyncAPI 3 document the kernel's `deliveryContractOf` builds from the registered modules, the
+ * function `tools/asyncapi-emit.mts` writes a vertical's checked-in `asyncapi.json` with. The page
+ * offers the two as one Scalar reference with a document switch. An app whose modules send and
+ * receive nothing, or a mount handed no modules, has no event document (a 404 there), and the page
+ * renders the HTTP reference alone, as it did before.
  */
 import type { Context, Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
+import { declaredPayloadsOf, deliveryContractOf, type ContractManifest } from '@substrat-run/kernel';
 import { carriesAct, servedPathOf } from './mcp-guard.js';
 import { DOCS_RENDERER } from './docs-renderer.generated.js';
 
@@ -31,8 +39,13 @@ const HTML = `<!doctype html>
 <script>
 (async () => {
   const status = document.getElementById('status');
+  const read = (path) => fetch(path, { credentials: 'same-origin', headers: { Accept: 'application/json' } });
+  // The event contract is optional: started beside the HTTP document, never waited on before it,
+  // and given a bounded time (its body included). None, refused, unreadable or late leaves the
+  // HTTP reference as the whole page.
+  const eventsLoad = read('./asyncapi.json').then((r) => (r.ok ? r.json() : null)).catch(() => null);
   try {
-    const response = await fetch('./openapi.json', { credentials: 'same-origin', headers: { Accept: 'application/json' } });
+    const response = await read('./openapi.json');
     if (response.status === 401) {
       status.textContent = 'Sign in to the app, then reload this reference. ';
       const link = document.createElement('a'); link.href = '/'; link.textContent = 'Open app'; status.append(link);
@@ -44,8 +57,21 @@ const HTML = `<!doctype html>
       throw new Error('The app did not return an OpenAPI specification.');
     });
     if (!content || !content.openapi || !content.paths) throw new Error('The app did not return an OpenAPI specification.');
+    let timer;
+    const late = new Promise((resolve) => { timer = setTimeout(() => resolve(null), 5000); });
+    const contract = await Promise.race([eventsLoad, late]);
+    clearTimeout(timer);
+    const hasEvents = Boolean(contract && contract.asyncapi && contract.channels && Object.keys(contract.channels).length > 0);
     if (!window.Scalar) throw new Error('The API reference renderer could not load. Reload to try again.');
-    Scalar.createApiReference('#app', { content, hideClientButton: true });
+    Scalar.createApiReference('#app', hasEvents
+      ? {
+          sources: [
+            { title: 'HTTP API', slug: 'http', content, default: true },
+            { title: 'Events', slug: 'events', content: contract },
+          ],
+          hideClientButton: true,
+        }
+      : { content, hideClientButton: true });
     status.remove();
   } catch (error) {
     status.textContent = error instanceof Error ? error.message : 'Unable to load the API specification.';
@@ -61,6 +87,12 @@ export interface ApiDocsMount {
   readonly document: () => Record<string, unknown>;
   /** The app's own door: throws (a 401, for nobody signed in) when the caller may not read it. */
   readonly authenticate: (c: Context) => Promise<unknown>;
+  /**
+   * The event contract, served at `${base}/asyncapi.json` behind the same door, given the HTTP
+   * document it is offered beside. Called on the first request that reaches it, and kept;
+   * `undefined` (the app sends and receives nothing) answers 404. Absent, no route is mounted.
+   */
+  readonly events?: (document: Record<string, unknown>) => Record<string, unknown> | undefined;
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -80,17 +112,79 @@ export function mountApiDocs(app: Hono<any, any, any>, mount: ApiDocsMount): voi
       'X-Content-Type-Options': 'nosniff',
     }));
   }
+  let built: Record<string, unknown> | undefined;
+  const documentOf = () => (built ??= mount.document());
+  /** Like every operation route: a delegated token is for the MCP endpoint only (#1824). */
+  const admit = async (c: Context) => {
+    if (carriesAct(c.req.header('authorization'))) {
+      throw new HTTPException(401, { message: 'a delegated token is accepted only at the MCP endpoint' });
+    }
+    await mount.authenticate(c);
+  };
   const documentPath = `${mount.base}/openapi.json`;
   if (!registered(app, documentPath)) {
-    let built: Record<string, unknown> | undefined;
     app.get(documentPath, async (c) => {
-      // Like every operation route: a delegated token is for the MCP endpoint only (#1824).
-      if (carriesAct(c.req.header('authorization'))) {
-        throw new HTTPException(401, { message: 'a delegated token is accepted only at the MCP endpoint' });
-      }
-      await mount.authenticate(c);
-      built ??= mount.document();
-      return c.json(built);
+      await admit(c);
+      return c.json(documentOf());
     });
   }
+  const events = mount.events;
+  const eventsPath = `${mount.base}/asyncapi.json`;
+  if (events !== undefined && !registered(app, eventsPath)) {
+    // A route the app registered at the document's path first is the HTTP document the page shows,
+    // so the event contract is named from that one, read through the app as the page reads it.
+    const ownDocument = registered(app, documentPath);
+    let contract: { value: Record<string, unknown> | undefined } | undefined;
+    app.get(eventsPath, async (c) => {
+      await admit(c);
+      contract ??= { value: events((ownDocument ? await servedDocument(app, c, documentPath) : undefined) ?? documentOf()) };
+      if (contract.value === undefined) {
+        throw new HTTPException(404, { message: 'this app sends and receives no events' });
+      }
+      return c.json(contract.value);
+    });
+  }
+}
+
+/** The HTTP document an app's own route serves, as the caller would read it, or `undefined`. */
+async function servedDocument(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  app: Hono<any, any, any>,
+  c: Context,
+  documentPath: string,
+): Promise<Record<string, unknown> | undefined> {
+  try {
+    const url = new URL(servedPathOf(app, documentPath), c.req.url);
+    const response = await app.request(url, { headers: c.req.raw.headers }, c.env);
+    if (!response.ok) return undefined;
+    const body = (await response.json()) as unknown;
+    return body && typeof body === 'object' ? (body as Record<string, unknown>) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** A registered module, as much of it as the event contract reads. */
+export type EventContractModule = Parameters<typeof declaredPayloadsOf>[0][number] & { readonly manifest: ContractManifest };
+
+/**
+ * The event contract a vertical's reference offers (#3691): `deliveryContractOf` over the modules
+ * the host registers, with the payloads their declarations state — the document
+ * `tools/asyncapi-emit.mts` checks in as `asyncapi.json`, named here for the HTTP document beside it
+ * (its title and version) rather than the package, which a running worker does not know.
+ * `undefined` when no module sends or receives an event.
+ */
+export function eventContractOf(
+  modules: readonly EventContractModule[],
+  document: Record<string, unknown>,
+): Record<string, unknown> | undefined {
+  const manifests = modules.map((m) => m.manifest);
+  if (!manifests.some((m) => m.events.emits.length > 0 || m.events.consumes.length > 0)) return undefined;
+  const info = (document['info'] ?? {}) as { title?: unknown; version?: unknown };
+  return deliveryContractOf({
+    title: typeof info.title === 'string' && info.title ? info.title : 'API',
+    version: typeof info.version === 'string' && info.version ? info.version : '0',
+    modules: manifests,
+    payloads: declaredPayloadsOf(modules),
+  });
 }

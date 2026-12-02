@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { runInNewContext } from 'node:vm';
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
 import { HTTPException } from 'hono/http-exception';
-import { z } from '@substrat-run/contracts';
+import { moduleId, z } from '@substrat-run/contracts';
 import type { ScopeStub } from '@substrat-run/kernel';
 import { mountOperations } from '../src/operations-routes.js';
 
@@ -13,15 +13,26 @@ function appWithDocs() {
   return app;
 }
 
-async function browser(statusCode: number, content: unknown) {
+/** The page's script, run against a fetch that answers each document path as given (404 if not). */
+async function browser(statusCode: number, content: unknown, events?: { status: number; content: unknown } | 'hangs') {
   const html = await (await appWithDocs().request('/api/docs')).text();
   const status = { textContent: '', append: vi.fn(), remove: vi.fn() };
-  const fetch = vi.fn(async () => ({ status: statusCode, ok: statusCode === 200, json: async () => content }));
+  const answer = (code: number, body: unknown) => ({ status: code, ok: code === 200, json: async () => body });
+  const fetch = vi.fn(async (path: string) =>
+    path === './openapi.json'
+      ? answer(statusCode, content)
+      : events === 'hangs'
+        ? new Promise(() => {})
+        : events ? answer(events.status, events.content) : answer(404, {}),
+  );
+  // The page's bound on the event contract: no real wait. A hanging contract times out at once;
+  // otherwise the timer never fires, so a contract that answers is always the one raced.
+  const setTimeout = (fire: () => void) => { if (events === 'hangs') fire(); return 0; };
   const createApiReference = vi.fn();
   const document = { getElementById: () => status, createElement: () => ({ href: '', textContent: '' }) };
   const script = html.match(/<script>([\s\S]*?)<\/script>/)?.[1];
   expect(script).toBeDefined();
-  await runInNewContext(script!, { document, fetch, window: { Scalar: true }, Scalar: { createApiReference }, Error });
+  await runInNewContext(script!, { document, fetch, setTimeout, clearTimeout: () => {}, window: { Scalar: true }, Scalar: { createApiReference }, Error });
   return { status, fetch, createApiReference };
 }
 
@@ -44,8 +55,34 @@ describe('automatic API reference', () => {
     const b = await browser(200, spec);
     // Beside the page, under the API prefix a dev proxy and a hosted worker-first route both carry.
     expect(b.fetch).toHaveBeenCalledWith('./openapi.json', { credentials: 'same-origin', headers: { Accept: 'application/json' } });
+    expect(b.fetch).toHaveBeenCalledWith('./asyncapi.json', { credentials: 'same-origin', headers: { Accept: 'application/json' } });
+    // No event contract (a 404): the HTTP reference is the whole page, as before #3691.
     expect(b.createApiReference).toHaveBeenCalledWith('#app', { content: spec, hideClientButton: true });
     expect(b.status.remove).toHaveBeenCalled();
+  });
+
+  it('offers the event contract beside the HTTP reference as one reference with a switch', async () => {
+    const spec = { openapi: '3.1.0', paths: {} };
+    const contract = { asyncapi: '3.0.0', channels: { 'shop.bike-registered': {} } };
+    const b = await browser(200, spec, { status: 200, content: contract });
+    expect(b.createApiReference).toHaveBeenCalledWith('#app', {
+      sources: [
+        { title: 'HTTP API', slug: 'http', content: spec, default: true },
+        { title: 'Events', slug: 'events', content: contract },
+      ],
+      hideClientButton: true,
+    });
+  });
+
+  it.each([
+    ['refused', { status: 403, content: {} }],
+    ['not a contract', { status: 200, content: { openapi: '3.1.0' } }],
+    ['without channels', { status: 200, content: { asyncapi: '3.0.0', channels: {} } }],
+    ['never answered', 'hangs' as const],
+  ])('renders the HTTP reference alone when the event contract is %s', async (_, events) => {
+    const spec = { openapi: '3.1.0', paths: {} };
+    const b = await browser(200, spec, events);
+    expect(b.createApiReference).toHaveBeenCalledWith('#app', { content: spec, hideClientButton: true });
   });
 
   it.each([401, 403, 404, 500])('shows a useful message when the spec responds %i', async (code) => {
@@ -95,6 +132,56 @@ describe('automatic API reference', () => {
     expect(document.info).toEqual({ title: 'Bike shop', version: '1.2.0' });
     expect(Object.keys(document.paths)).toEqual(['/api/bikes/{bikeId}']);
     expect(document.paths['/api/bikes/{bikeId}']?.['get']?.summary).toBe('Read one bike.');
+  });
+
+  it('serves the event contract of the modules it is handed, through the same door', async () => {
+    const operations = { 'shop/get-bike': { summary: 'Read one bike.', input: z.object({ bikeId: z.string() }), http: { method: 'GET', path: '/bikes/{bikeId}' } } };
+    const shop = {
+      manifest: {
+        id: moduleId.parse('shop'), version: '1.2.0',
+        events: { emits: [{ type: 'shop.bike-registered', schemaVersion: 1 }], consumes: [{ type: 'shop.order-paid', schemaVersion: 1 }] },
+      },
+      emittedPayloads: [{ type: 'shop.bike-registered', schemaVersion: 1, payload: z.object({ bikeId: z.string(), label: z.string() }) }],
+    };
+    const signedIn = async (c: Context) => {
+      if (c.req.header('cookie') !== 'sb_session=yes') throw new HTTPException(401, { message: 'unauthorized' });
+      return {} as ScopeStub;
+    };
+    const app = new Hono();
+    mountOperations(app, operations, signedIn, { mcp: false, docs: { info: { title: 'Bike shop', version: '1.2.0' }, modules: [shop] } });
+
+    expect((await app.request('/api/asyncapi.json')).status).toBe(401);
+    const act = `Bearer x.${btoa(JSON.stringify({ act: { sub: 'agent' } }))}.y`;
+    expect((await app.request('/api/asyncapi.json', { headers: { cookie: 'sb_session=yes', authorization: act } })).status).toBe(401);
+    const response = await app.request('/api/asyncapi.json', { headers: { cookie: 'sb_session=yes' } });
+    expect(response.status).toBe(200);
+    const contract = (await response.json()) as {
+      asyncapi: string; info: { title: string; version: string };
+      channels: Record<string, { messages: Record<string, { payload?: { properties?: Record<string, unknown> } }> }>;
+      operations: Record<string, { action: string }>;
+    };
+    expect(contract.asyncapi).toBe('3.0.0');
+    // Named for the HTTP document it is offered beside.
+    expect(contract.info).toMatchObject({ title: 'Bike shop events', version: '1.2.0' });
+    expect(Object.keys(contract.channels['shop.bike-registered']!.messages['shop.bike-registered.v1']!.payload!.properties!)).toEqual(['bikeId', 'label']);
+    expect(Object.values(contract.operations).map((o) => o.action).sort()).toEqual(['receive', 'send']);
+
+    // Modules that send and receive nothing have no contract; a mount handed none has no route.
+    const quiet = new Hono();
+    mountOperations(quiet, {}, signedIn, { mcp: false, docs: { modules: [{ manifest: { id: moduleId.parse('q'), version: '1', events: { emits: [], consumes: [] } } }] } });
+    expect((await quiet.request('/api/asyncapi.json', { headers: { cookie: 'sb_session=yes' } })).status).toBe(404);
+    const none = new Hono();
+    mountOperations(none, {}, signedIn, { mcp: false });
+    expect(none.routes.some((r) => r.path === '/api/asyncapi.json')).toBe(false);
+  });
+
+  it("names the event contract from the HTTP document the app's own route serves", async () => {
+    const app = new Hono();
+    app.get('/api/openapi.json', (c) => c.json({ openapi: '3.1.0', info: { title: 'Own', version: '1' }, paths: {} }));
+    const shop = { manifest: { id: moduleId.parse('shop'), version: '9.9.9', events: { emits: [{ type: 'shop.sold', schemaVersion: 1 }], consumes: [] } } };
+    mountOperations(app, {}, async () => ({}) as ScopeStub, { mcp: false, docs: { modules: [shop] } });
+    const contract = (await (await app.request('/api/asyncapi.json')).json()) as { info: { title: string; version: string } };
+    expect(contract.info).toMatchObject({ title: 'Own events', version: '1' });
   });
 
   it('preserves an existing app reference and supports opting out', async () => {
