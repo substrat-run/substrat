@@ -7,10 +7,11 @@ import { card, Eyebrow, MonoTag, Pill } from '../components/ui';
  * What an installed app is told about its vertical's releases (K-65, #3539 part 3), under "Running"
  * on its Deployments tab. Two things, each shown only when there is something to say:
  *
- * - An update the publisher released within the app's major, which already runs for it: an app
- *   follows its publisher within a major, so this tells the team rather than offering a choice.
- *   K-33's badge says whether its migrations ran (`schema change`, with a rewind point kept before
- *   them) or only its code changed.
+ * - The update the publisher last released within the app's major, which already runs for it, and
+ *   when it landed: an app follows its publisher within a major, so this tells the team rather than
+ *   offering a choice. K-33's badge says whether its migrations ran (`schema change`, with a rewind
+ *   point kept before them) or only its code changed. Nothing here asks the team to approve it:
+ *   whether a release asking for new permissions waits for the installer is not decided (K-65).
  * - A newer major, which may change what the app does in ways its own major does not. The app stays
  *   where it is until the team moves it; the button is that move, and the date is when its own major
  *   stops being served (what happens then is not decided, so the card does not say).
@@ -43,8 +44,9 @@ export function ReleaseNoticeCard({
             {update.badge === 'schema-change' ? 'schema change' : update.badge === 'code-only' ? 'code only' : update.badge}
           </Pill>
           <span style={text}>
-            Released by the app’s publisher{ownMajor != null ? <> within major {ownMajor}</> : null}, and already running: an app
-            follows its publisher within a major.
+            Released by the app’s publisher{ownMajor != null ? <> within major {ownMajor}</> : null}
+            {update.at ? <> on {shortDate(update.at)}</> : null}, and already running: an app follows its publisher within a
+            major.
             {update.badge === 'schema-change' ? ' A rewind point was kept before its migrations ran.' : ''}
           </span>
         </div>

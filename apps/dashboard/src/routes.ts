@@ -886,15 +886,17 @@ export const appDeploymentsView = deploymentRow.extend({
 const noticeVersion = z.object({ versionId: z.string(), version: z.string() });
 
 /**
- * What an install is told (K-65, #3539 part 3), derived by the plane on each read: what it runs, an
- * update applied within its major that its version has not caught up with (K-33's badge), and a
+ * What an install is told (K-65, #3539 part 3), derived by the plane on each read: what it runs, the
+ * update it was given within the major its script serves (K-33's badge, and when it landed), and a
  * newer major it moves to only by the team's choice, with the date its own major ends. Each is null
  * when there is nothing to say; all three are null on a plane that predates the read.
  */
 export const appReleaseNoticeView = z.object({
   running: noticeVersion.extend({ major: z.number().nullable() }).nullable(),
-  // The plane's badge (`code-only` / `schema-change` today), open as #2401's skew rule has it.
-  update: z.object({ from: noticeVersion, to: noticeVersion, badge: z.string() }).nullable(),
+  // The plane's badge (`code-only` / `schema-change` today), open as #2401's skew rule has it. `at`
+  // is when the update landed: null when only the app's version pointer says it moved, absent from
+  // a plane that predates it.
+  update: z.object({ from: noticeVersion, to: noticeVersion, badge: z.string(), at: z.string().nullish() }).nullable(),
   newerMajor: noticeVersion.extend({ major: z.number().nullable(), endsAt: z.string() }).nullable(),
 });
 
@@ -1417,7 +1419,7 @@ export const dashboardRoutes = defineRoutes({
   },
   // K-65 (#3539 part 3): what an install is told about its app's releases, and its move to a newer major.
   'dashboard/get-app-release-notice': {
-    summary: 'What this app runs, an update applied within its major with its badge, and a newer major it may move to',
+    summary: 'What this app runs, the update it was given within its major with its badge and date, and a newer major it may move to',
     input: z.object({ scopeId: z.string().min(1) }),
     output: appReleaseNoticeView,
     http: { method: 'GET', path: '/apps/{scopeId}/release-notice' },

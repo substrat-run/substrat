@@ -49,6 +49,11 @@ export type VerticalOwnersReading = z.infer<typeof verticalOwnersReading>;
  * `endsAt` is at least 90 days after `supersededAt`, the moment the next major was first served
  * (K-65), later when the publisher stated so. What happens to an install still on it at that date
  * is not decided (K-65, "Not decided here").
+ *
+ * `released` is the last release served into this major on its own script: the version the script
+ * ran before it, and when it landed. It is what the notice to an install on this major names as its
+ * update, with K-33's badge (K-65). Absent until a release lands into the major after it was
+ * superseded, and on an entry written before the field was recorded.
  */
 export const earlierMajor = z.object({
   major: z.number().int().nonnegative(),
@@ -58,6 +63,7 @@ export const earlierMajor = z.object({
   migrationTag: z.string().min(1),
   supersededAt: instant,
   endsAt: instant,
+  released: z.object({ fromVersionId: z.string().min(1), at: instant }).optional(),
 });
 export type EarlierMajor = z.infer<typeof earlierMajor>;
 /** The `verticals.earlier_majors` column's shape: oldest first. */

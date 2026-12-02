@@ -403,6 +403,10 @@ export function earlierMajorReleaseTarget(input: {
  * adapters, inside the unit that writes the row. A compare-and-set: refused (`precondition_failed`)
  * when no entry is numbered `major`, when it runs another version, class set or tag than `expected`
  * (the base the upload diffed its migration from), or when `next` names another script.
+ *
+ * The entry also records the release (`released`): the version the script ran before it and `at`,
+ * the instant it landed, which the notice to each install on the major names as its update (K-65).
+ * A serve of the version the script already runs moves nothing, so it keeps the release it had.
  */
 export function releasedEarlierMajorJson(input: {
   readonly vertical: string;
@@ -410,6 +414,8 @@ export function releasedEarlierMajorJson(input: {
   readonly major: number;
   readonly expected: { readonly versionId: string; readonly doClasses: readonly string[]; readonly migrationTag: string };
   readonly next: { readonly ref: string; readonly versionId: string; readonly doClasses: readonly string[]; readonly migrationTag: string };
+  /** When the release landed: the host's clock, read in the unit that writes the row. */
+  readonly at: string;
 }): string {
   const { vertical, major, expected, next } = input;
   const refuse = (why: string) =>
@@ -424,7 +430,13 @@ export function releasedEarlierMajorJson(input: {
   if (entry.versionId !== expected.versionId || entry.migrationTag !== expected.migrationTag || !sameClasses(entry.doClasses, expected.doClasses)) {
     throw refuse(`its script's record changed since the release read it (now version ${entry.versionId}); promote again`);
   }
-  const released = earlierMajor.parse({ ...entry, versionId: next.versionId, doClasses: [...next.doClasses], migrationTag: next.migrationTag });
+  const released = earlierMajor.parse({
+    ...entry,
+    versionId: next.versionId,
+    doClasses: [...next.doClasses],
+    migrationTag: next.migrationTag,
+    ...(next.versionId !== entry.versionId ? { released: { fromVersionId: entry.versionId, at: input.at } } : {}),
+  });
   return JSON.stringify(earlier.map((m, i) => (i === at ? released : m)));
 }
 

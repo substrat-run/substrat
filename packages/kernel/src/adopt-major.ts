@@ -175,15 +175,21 @@ export interface InstallReleaseNotice {
   /** What the install runs, and its major (`null` when the label is not semver). Null when nothing can be named. */
   readonly running: (NoticeVersion & { readonly major: number | null }) | null;
   /**
-   * A release within the install's major that already runs for it, and that its version pointer has
-   * not caught up with: the install follows its publisher within a major, so the update was applied,
-   * and this is it being told. `badge` is K-33's: `schema-change` when the two versions' migration
-   * digests differ, else `code-only`. Null when the pointer names what runs, or another major.
+   * The update the install was given within the major its script serves (K-65): an install follows
+   * its publisher within a major, so the update already runs for it, and this is it being told.
+   * `from` is the version it ran before, `to` what it runs. `badge` is K-33's: `schema-change` when
+   * the two versions' migration digests differ, else `code-only`. `at` is when the release landed
+   * on the install's script, `null` when only the scope's own version pointer says it moved.
+   *
+   * Null when no release into the install's major has landed since the install was created, when
+   * the version before it is in another major (a new major's first serve is not an update to the
+   * installs born on it), and when a version it names could not be read.
    */
   readonly update: {
     readonly from: NoticeVersion;
     readonly to: NoticeVersion;
     readonly badge: 'code-only' | 'schema-change';
+    readonly at: string | null;
   } | null;
   /**
    * A newer major, served beside the install's own, that the install moves to only by its tenant's
@@ -199,14 +205,66 @@ export interface NoticeVersionFacts {
   readonly migrationDigest: string;
 }
 
+/** One move of the vertical's `prod` channel, as `listChannelHistory` answers it. */
+export interface NoticeChannelMove {
+  readonly versionId: string;
+  readonly fromVersionId: string | null;
+  readonly at: string;
+}
+
+/** The scope the notice is for, as the directory records it. */
+export interface NoticeScope {
+  readonly verticalVersionId?: string | null | undefined;
+  readonly servingRef?: string | null | undefined;
+  /** When the install was created: a release that landed before it was not an update to it. */
+  readonly createdAt?: string | null | undefined;
+}
+
+/** The release that last landed on the install's script, before its major and the install's age are judged. */
+function lastReleaseOf(
+  on: ScriptMajor | null,
+  history: readonly NoticeChannelMove[],
+): { readonly fromVersionId: string; readonly at: string } | null {
+  if (on?.kind === 'earlier') return on.entry.released ?? null;
+  if (on?.kind === 'current') {
+    // The newest major's script runs what `prod` was last served as; the move that put it there.
+    const move = history.find((h) => h.versionId === on.versionId);
+    return move?.fromVersionId && move.fromVersionId !== move.versionId ? { fromVersionId: move.fromVersionId, at: move.at } : null;
+  }
+  return null;
+}
+
+/**
+ * Every version id the notice for one install may name, so the caller reads exactly those and no
+ * more: the scope's pointer, what its script runs, the version before the last release onto that
+ * script, and the newest major's.
+ */
+export function releaseNoticeVersionIds(input: {
+  readonly scope: NoticeScope;
+  readonly served: MajorsServed;
+  readonly history?: readonly NoticeChannelMove[];
+}): string[] {
+  const on = scriptMajorOf(input.scope.servingRef, input.served);
+  const ids = [
+    input.scope.verticalVersionId,
+    on?.versionId,
+    lastReleaseOf(on, input.history ?? [])?.fromVersionId,
+    input.served.current?.versionId,
+  ];
+  return [...new Set(ids.filter((id): id is string => Boolean(id)))];
+}
+
 /**
  * The notice for one install. `versions` holds the facts of every version named here that the
  * reader could find; a version it could not find is left out of the notice rather than guessed.
+ * `history` is the vertical's `prod` channel moves, newest first; a page of the newest is enough,
+ * since only the move onto what the newest major's script runs is read.
  */
 export function installReleaseNoticeOf(input: {
-  readonly scope: { readonly verticalVersionId?: string | null | undefined; readonly servingRef?: string | null | undefined };
+  readonly scope: NoticeScope;
   readonly served: MajorsServed;
   readonly versions: ReadonlyMap<string, NoticeVersionFacts>;
+  readonly history?: readonly NoticeChannelMove[];
 }): InstallReleaseNotice {
   const { scope, served, versions } = input;
   const on = scriptMajorOf(scope.servingRef, served);
@@ -216,16 +274,24 @@ export function installReleaseNoticeOf(input: {
     ? { versionId: runningId, version: runningFacts.version, major: majorOf(runningFacts.version) }
     : null;
 
-  let update: InstallReleaseNotice['update'] = null;
-  const boundId = scope.verticalVersionId ?? null;
-  const boundFacts = boundId ? versions.get(boundId) : undefined;
-  if (running && runningFacts && boundId && boundFacts && boundId !== running.versionId
-    && majorOf(boundFacts.version) === running.major) {
-    update = {
-      from: { versionId: boundId, version: boundFacts.version },
+  const updateFrom = (fromId: string, at: string | null): InstallReleaseNotice['update'] => {
+    const fromFacts = versions.get(fromId);
+    if (!running || !runningFacts || !fromFacts || fromId === running.versionId) return null;
+    if (majorOf(fromFacts.version) !== running.major) return null;
+    return {
+      from: { versionId: fromId, version: fromFacts.version },
       to: { versionId: running.versionId, version: running.version },
-      badge: boundFacts.migrationDigest === runningFacts.migrationDigest ? 'code-only' : 'schema-change',
+      badge: fromFacts.migrationDigest === runningFacts.migrationDigest ? 'code-only' : 'schema-change',
+      at,
     };
+  };
+
+  // The scope's pointer has not caught up with what its script runs: it ran the pointer's version.
+  let update = scope.verticalVersionId ? updateFrom(scope.verticalVersionId, null) : null;
+  if (!update) {
+    const last = lastReleaseOf(on, input.history ?? []);
+    const bornBefore = !scope.createdAt || !last || Date.parse(scope.createdAt) < Date.parse(last.at);
+    if (last && bornBefore) update = updateFrom(last.fromVersionId, last.at);
   }
 
   let newerMajor: InstallReleaseNotice['newerMajor'] = null;

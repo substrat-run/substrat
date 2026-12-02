@@ -4,6 +4,7 @@ import {
   crossMajorBindRefusal,
   installReleaseNoticeOf,
   majorMigrationsRefusal,
+  releaseNoticeVersionIds,
   scriptMajorOf,
   type MajorsServed,
 } from '../src/index.js';
@@ -91,7 +92,7 @@ describe('installReleaseNoticeOf', () => {
   it('tells an install on an earlier major what was applied within it, badged, and that a newer major is there', () => {
     expect(notice('app', 'v100')).toEqual({
       running: { versionId: 'v110', version: '1.1.0', major: 1 },
-      update: { from: { versionId: 'v100', version: '1.0.0' }, to: { versionId: 'v110', version: '1.1.0' }, badge: 'schema-change' },
+      update: { from: { versionId: 'v100', version: '1.0.0' }, to: { versionId: 'v110', version: '1.1.0' }, badge: 'schema-change', at: null },
       newerMajor: { versionId: 'v200', version: '2.0.0', major: 2, endsAt: '2027-02-01T00:00:00.000Z' },
     });
     expect(notice('app', 'v105')?.update?.badge).toBe('schema-change');
@@ -107,5 +108,50 @@ describe('installReleaseNoticeOf', () => {
     expect(notice('app_m2', 'v110').update).toBeNull();
     expect(notice('app', 'v100', new Map()).running).toBeNull();
     expect(notice('app', 'v100', new Map()).newerMajor).toBeNull();
+  });
+
+  // K-65: the update already reached the install, its pointer included, and it is still told.
+  describe('the release that landed on the install\'s script, once its pointer caught up', () => {
+    const facts = new Map(versions)
+      .set('v201', { version: '2.0.1', migrationDigest: 'g3' })
+      .set('v210', { version: '2.1.0', migrationDigest: 'g4' });
+    const on2: MajorsServed = { current: { ref: 'app_m2', versionId: 'v210', version: '2.1.0' }, earlier: served.earlier };
+    const history = [
+      { versionId: 'v210', fromVersionId: 'v200', at: '2026-11-20T00:00:00.000Z' },
+      { versionId: 'v200', fromVersionId: 'v110', at: '2026-11-01T00:00:00.000Z' },
+    ];
+    const read = (scope: { servingRef: string; verticalVersionId: string; createdAt?: string }, s = on2, h = history) =>
+      installReleaseNoticeOf({ scope, served: s, versions: facts, history: h }).update;
+
+    it('names the newest major\'s last move from prod\'s history, badged and dated', () => {
+      expect(read({ servingRef: 'app_m2', verticalVersionId: 'v210', createdAt: '2026-11-02T00:00:00.000Z' })).toEqual({
+        from: { versionId: 'v200', version: '2.0.0' }, to: { versionId: 'v210', version: '2.1.0' },
+        badge: 'schema-change', at: '2026-11-20T00:00:00.000Z',
+      });
+    });
+
+    it('names an earlier major\'s last release from its own entry', () => {
+      const s: MajorsServed = {
+        current: served.current,
+        earlier: [earlierMajor.parse({ ...earlier(1, 'app', 'v110'), released: { fromVersionId: 'v105', at: '2026-11-25T00:00:00.000Z' } })],
+      };
+      expect(read({ servingRef: 'app', verticalVersionId: 'v110' }, s, [])).toEqual({
+        from: { versionId: 'v105', version: '1.0.5' }, to: { versionId: 'v110', version: '1.1.0' },
+        badge: 'schema-change', at: '2026-11-25T00:00:00.000Z',
+      });
+      expect(read({ servingRef: 'app', verticalVersionId: 'v110' }, served, [])).toBeNull();
+    });
+
+    it.each([
+      ['a new major\'s first serve, to the installs born on it', { servingRef: 'app_m2', verticalVersionId: 'v200' }, served],
+      ['a release that landed before the install was created', { servingRef: 'app_m2', verticalVersionId: 'v210', createdAt: '2026-11-21T00:00:00.000Z' }, on2],
+    ])('names no update for %s', (_why, scope, s) => {
+      expect(read(scope, s)).toBeNull();
+    });
+
+    it('reads the versions the notice may name, and no more', () => {
+      expect(releaseNoticeVersionIds({ scope: { servingRef: 'app_m2', verticalVersionId: 'v210' }, served: on2, history }).sort())
+        .toEqual(['v200', 'v210']);
+    });
   });
 });

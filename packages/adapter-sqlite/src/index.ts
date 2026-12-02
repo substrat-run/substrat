@@ -12530,7 +12530,9 @@ export class SqliteScopeHost implements ScopeHost {
               .get(verticalSlug) as { earlier_majors: string | null } | undefined;
             const held = earlierMajorsOf(now?.earlier_majors).find((m) => m.major === major);
             was = held ? { ref: held.ref, versionId: held.versionId } : null;
-            const earlier = releasedEarlierMajorJson({ vertical: verticalSlug, earlierJson: now?.earlier_majors, major, expected, next: parsed });
+            const earlier = releasedEarlierMajorJson({
+              vertical: verticalSlug, earlierJson: now?.earlier_majors, major, expected, next: parsed, at: this.clock(),
+            });
             this.directory.prepare('UPDATE verticals SET earlier_majors = ? WHERE slug = ?').run(earlier, verticalSlug);
             return true;
           }, () => this.recordAdmin(

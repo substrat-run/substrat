@@ -235,6 +235,7 @@ import {
   installReleaseNoticeOf,
   MAJOR_MIGRATIONS_DIVERGE_REASON,
   majorMigrationsRefusal,
+  releaseNoticeVersionIds,
   scriptMajorOf,
   type MajorsServed,
   type NoticeVersionFacts,
@@ -10036,9 +10037,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     }
   });
 
-  // K-65 (#3539 part 3): what an install is told about its app's releases — an update within its
-  // major that already runs for it, with K-33's badge, and a newer major it may move to. Derived from
-  // the directory on each read (`installReleaseNoticeOf`), never stored. Same reach as the move.
+  /** How many of the newest `prod` moves the notice reads for the one onto what the newest major runs. */
+  const RELEASE_NOTICE_HISTORY = 10;
+
+  // K-65 (#3539 part 3): what an install is told about its app's releases — the update within the
+  // major its script serves that already runs for it, with K-33's badge and when it landed, and a
+  // newer major it may move to. Derived from the directory on each read (`installReleaseNoticeOf`),
+  // never stored per install. Same reach as the move.
   app.get('/tenants/:tenantId/scopes/:scopeId/release-notice', async (c) => {
     const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
     const scopeId = scopeIdSchema.parse(c.req.param('scopeId'));
@@ -10049,16 +10054,17 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if (!scope.vertical) return c.json(none);
     const slug = scope.vertical;
     const served = await majorsServedOf(c, slug);
-    const ids = new Set(
-      [scope.verticalVersionId, scriptMajorOf(scope.servingRef, served)?.versionId, served.current?.versionId]
-        .filter((id): id is string => Boolean(id)),
-    );
+    // The update within the newest major is the `prod` move onto what its script runs, which is
+    // among the newest few; an earlier major's is on its own entry, so its installs read no history.
+    const history = scriptMajorOf(scope.servingRef, served)?.kind === 'current'
+      ? await c.var.admin.listChannelHistory(actor, slug, 'prod', { limit: RELEASE_NOTICE_HISTORY })
+      : [];
     const versions = new Map<string, NoticeVersionFacts>();
-    await Promise.all([...ids].map(async (id) => {
+    await Promise.all(releaseNoticeVersionIds({ scope, served, history }).map(async (id) => {
       const v = await c.var.admin.getVersion(actor, id, slug);
       if (v) versions.set(id, { version: v.version, migrationDigest: v.migrationDigest });
     }));
-    return c.json({ vertical: slug, ...installReleaseNoticeOf({ scope, served, versions }) });
+    return c.json({ vertical: slug, ...installReleaseNoticeOf({ scope, served, versions, history }) });
   });
 
   // Backfill EVERY still-legacy active scope of a vertical in one call — the vertical-wide
