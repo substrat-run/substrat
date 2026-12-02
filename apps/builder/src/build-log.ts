@@ -88,8 +88,12 @@ export class BuildLog {
 	readonly record: BuildRecord;
 	#keepOutput = false;
 
-	constructor(buildId: string, slug: string, private readonly persist: (record: BuildRecord) => Promise<void>, private readonly clock = () => new Date()) {
-		this.record = { buildId, slug, outcome: 'building', steps: [] };
+	/**
+	 * `prior` is the record an earlier start of the same build left (accepted-builds.ts): its
+	 * steps are kept, so a restarted build still shows how far the lost start got.
+	 */
+	constructor(buildId: string, slug: string, private readonly persist: (record: BuildRecord) => Promise<void>, private readonly clock = () => new Date(), prior?: BuildRecord) {
+		this.record = { buildId, slug, outcome: 'building', steps: prior ? structuredClone(prior.steps) : [] };
 	}
 
 	/** The step the build has reached, or none before the first. */

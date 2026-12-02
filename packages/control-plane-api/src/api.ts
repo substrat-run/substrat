@@ -16061,6 +16061,27 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     return record ? c.json(record) : refuse(c, 'not_found', 'no such build');
   });
 
+  // -- accepted source builds (#2951): a build that runs with nobody waiting -----
+  // A pinned revision, accepted and answered with the id its record above is read by. Staff only
+  // while an accepted build's release is neither kept, published nor metered: a tenant's own
+  // build goes through the deploy route, which does all three while its caller waits.
+  app.post('/verticals/:slug/builds', async (c) => {
+    if (!staffCaller(c)) return refuse(c, 'forbidden', 'forbidden');
+    if (!options.sourceBuilds?.accept) return refuseStatus(c, 501, 'accepted source builds are not configured');
+    const input = sourceBuildRequest.parse(await c.req.json());
+    if (!input.revision) return refuse(c, 'validation_failed', 'an accepted build pins a revision; submitted source is built through the deploy route');
+    if (!input.tenant) return refuse(c, 'validation_failed', 'tenant is required');
+    const tenant = (await c.var.admin.listTenants(c.get('actor'))).find((t) => t.id === input.tenant || t.slug === input.tenant);
+    if (!tenant) return refuse(c, 'not_found', 'unknown workspace');
+    const bare = c.req.param('slug');
+    const slug = bare.startsWith(`${tenant.slug}/`) || await ownerOf(c.var.admin, c.get('actor'), bare) === tenant.id ? bare : `${tenant.slug}/${bare}`;
+    verticalSlug.parse(slug);
+    const owner = await ownerOf(c.var.admin, c.get('actor'), slug);
+    if (owner !== undefined && owner !== tenant.id) return refuse(c, 'forbidden', 'forbidden');
+    const { buildId } = await options.sourceBuilds.accept(tenant.id, slug, input);
+    return c.json({ buildId, tenantId: tenant.id, slug, record: `/builder-builds/${encodeURIComponent(tenant.id)}/${encodeURIComponent(buildId)}` }, 202);
+  });
+
   // -- sweep runs (#1232): the durable record of what a sweep pass touched -------
   // Staff read fleet-wide (the console's later view); a builder's tenant is forced
   // from the principal, the /ops-failures posture exactly.

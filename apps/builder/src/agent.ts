@@ -44,6 +44,7 @@ import {
 	type Workspace,
 } from '@substrat-run/builder-workspace/edge';
 import { beforeDeadline, BUILD_LIFETIME_MS, BuildQueue, BuildWaitExpired, busyDetail, busyRefusal, commandBudget, type Occupant } from './build-queue.js';
+import { abandonedRecord, AcceptedBuilds, ACCEPTED_ATTEMPTS, type AbandonReason, type AcceptedBuild } from './accepted-builds.js';
 import { BUILD_ID_HEADER, BuildLog, buildIdFrom, errorDetail, failureDetail, interruptedRecord, interruptionOf, invalidFields, orBuildFailure, RECORD_INDEX, RECORD_PREFIX, retained, ulid, type BuildRecord } from './build-log.js';
 import { editToolFor, resolveAutoSpec, samplingFor } from './model-pairs.js';
 import {
@@ -178,6 +179,21 @@ export class BuilderAgent extends DurableObject<Env> {
 	/** The vertical the running studio operation works on, once it knows — a build of it waits. */
 	#studioSlug: string | null = null;
 	#builds = new BuildQueue();
+	/** Builds accepted without a waiting client, run from the alarm (#2951, accepted-builds.ts). */
+	#accepted = new AcceptedBuilds(this.ctx.storage, {
+		run: async (build) => {
+			// The object is named by its tenant, so a request that set it set the same value.
+			this.#tenant ||= build.tenant;
+			try {
+				await this.#build(build.slug, build.request, build.buildId, { attempt: build.attempts, requeueOnWait: true });
+				return 'finished';
+			} catch (error) {
+				if (error instanceof BuildWaitExpired) return 'requeue';
+				throw error;
+			}
+		},
+		abandon: (build, reason) => this.#abandonAccepted(build, reason),
+	});
 	/** The running turn's kill switch (POST /api/abort) — null while idle. */
 	#abort: AbortController | null = null;
 	#skills: Map<string, string> | null = null;
@@ -377,18 +393,26 @@ export class BuilderAgent extends DurableObject<Env> {
 	 * operation on its project (#2795) — never behind the rest of the workspace. A submitted
 	 * snapshot is written to the build's sandbox before the wait, not held through it.
 	 */
-	async #build(slug: string, request: SourceBuildRequest, buildId: string): Promise<Response> {
+	async #build(slug: string, request: SourceBuildRequest, buildId: string, accepted?: { attempt: number; requeueOnWait: true }): Promise<Response> {
 		/** Where a submitted snapshot builds from; undefined for a pinned revision. */
 		const submittedDirectory = request.snapshot?.directory;
 		// The build's whole life fits inside the container's rollout grace period (#3259).
 		const deadline = Date.now() + BUILD_LIFETIME_MS;
 		const raw = getSandbox(this.env.Sandbox, `build:${buildId}`, { labels: containerLabels(this.#tenant, slug) });
-		const log = new BuildLog(buildId, slug, (record) => this.ctx.storage.put(`${RECORD_PREFIX}${buildId}`, record));
+		// An accepted build keeps the steps its earlier starts reached (accepted-builds.ts).
+		const prior = accepted ? await this.ctx.storage.get<BuildRecord>(`${RECORD_PREFIX}${buildId}`) : undefined;
+		const log = new BuildLog(buildId, slug, (record) => this.ctx.storage.put(`${RECORD_PREFIX}${buildId}`, record), undefined, prior);
 		const sb = log.sandbox(sandboxLike(raw, deadline));
 		let entry: ProjectEntry | undefined;
 		let revision: string | undefined;
 		try {
 			await this.#keepBuildRecord(buildId);
+			if (accepted && accepted.attempt > 1) {
+				// The start before this one was lost to a reset, and its container may still be up
+				// with half a build in it: this start begins in a new one, under the same name.
+				await log.begin(`start again after the build stopped (attempt ${accepted.attempt} of ${ACCEPTED_ATTEMPTS})`);
+				await raw.destroy().catch(() => undefined);
+			}
 			if (request.snapshot) {
 				await log.begin('stage submitted source');
 				// stage-source reads the tree from the sandbox's disk, so it goes there before the
@@ -483,6 +507,9 @@ export class BuilderAgent extends DurableObject<Env> {
 		} catch (error) {
 			// A command's failure already carries its own output; any other failure gets the tail.
 			// Who held the vertical, read before any await: the studio operation may end meanwhile.
+			// An accepted build has no caller to retry the refusal: the alarm queues it again, and its
+			// record stays `building` meanwhile.
+			if (error instanceof BuildWaitExpired && accepted?.requeueOnWait) throw error;
 			const occupant = error instanceof BuildWaitExpired ? error.occupant ?? this.#occupant : null;
 			const now = Date.now();
 			const detail = errorDetail(log, error instanceof BuildWaitExpired ? busyDetail(occupant, now) : sourceBuildFailure(error), error);
@@ -506,6 +533,20 @@ export class BuilderAgent extends DurableObject<Env> {
 		} finally {
 			await raw.destroy().catch(() => undefined);
 		}
+	}
+
+	/** Records an accepted build given up without an outcome of its own (accepted-builds.ts). */
+	async #abandonAccepted(build: AcceptedBuild, reason: AbandonReason): Promise<void> {
+		const key = `${RECORD_PREFIX}${build.buildId}`;
+		const record = abandonedRecord(await this.ctx.storage.get<BuildRecord>(key), build, reason);
+		console.error('source.build.accepted.abandoned', { buildId: build.buildId, reason, attempts: build.attempts });
+		await this.#keepBuildRecord(build.buildId);
+		await this.ctx.storage.put(key, record);
+		await this.ctx.storage.put(`build:${build.buildId}`, { state: 'failed', detail: record.detail ?? record.interruption, completedAt: new Date().toISOString() });
+	}
+
+	override async alarm(): Promise<void> {
+		await this.#accepted.tick();
 	}
 
 	/** Adds `buildId` to the kept build records and deletes those that fall out (build-log.ts). */
@@ -880,6 +921,20 @@ export class BuilderAgent extends DurableObject<Env> {
 				if (!parsed.success) return refuse(400, `invalid build request (${invalidFields(parsed.error.issues).join(', ')})`);
 				return await this.#build(slug, parsed.data, buildId);
 			});
+		}
+		// A build accepted without a waiting client (#2951): answered with its id once it is stored,
+		// then run from the alarm through to an outcome on its record (accepted-builds.ts).
+		if (url.pathname === '/internal/builds' && req.method === 'POST') {
+			const buildId = buildIdFrom(req.headers.get(BUILD_ID_HEADER));
+			const { slug, request } = await req.json() as { slug: string; request: unknown };
+			const parsed = sourceBuildRequest.safeParse(request);
+			if (!parsed.success) return refuse(400, `invalid build request (${invalidFields(parsed.error.issues).join(', ')})`);
+			if (!parsed.data.revision) return refuse(400, 'an accepted build pins a revision; submitted source is built while its caller waits');
+			await this.#keepBuildRecord(buildId);
+			const record: BuildRecord = { buildId, slug, outcome: 'building', steps: [{ step: 'accepted', startedAt: new Date().toISOString(), commands: [] }] };
+			await this.ctx.storage.put(`${RECORD_PREFIX}${buildId}`, record);
+			await this.#accepted.accept({ buildId, tenant: this.#tenant, slug, request: parsed.data });
+			return json(202, { buildId });
 		}
 		// The worker's own call, on a new stub, after the one running the build threw: no route
 		// outside this object reaches it.
