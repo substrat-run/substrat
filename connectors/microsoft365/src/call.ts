@@ -30,7 +30,8 @@ import { probeMicrosoft365Connection, probeMicrosoft365Secret } from './index.js
  *   certificate's check goes through the unrecorded `fetch`, because "not uploaded yet" is the
  *   expected state of a rotation, not a failure of the connection.
  * - `bind`: a channel folder's drive path (`options.folder`), resolved in the connection's site to its
- *   drive and item id, answered as the binding's options (`resolveMicrosoft365Folder`). It writes
+ *   drive and item id, answered as the binding's options (`resolveMicrosoft365Folder`), against the
+ *   hosts the call's `config` names (#3377). It writes
  *   nothing: the platform's bind door records the binding at its key. Each Graph call is a use, and
  *   the sign-in one use, by the attempt that decided it. In process the caller hands `recordUse`, and
  *   each use is recorded as it settles, so a bind that is refused keeps the uses it made; without it
