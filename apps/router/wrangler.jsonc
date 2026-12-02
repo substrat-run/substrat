@@ -25,7 +25,9 @@
 // like the sample rate above, so it changes without a code deploy and no deploy resets it:
 //   wrangler secret put ROUTE_READ_MODEL        # `compare`, then `on`; `wrangler secret delete` is off
 // Turn it on only after the control plane publishes to the ROUTES namespace below and the
-// backfill has run (scripts/route-read-model-backfill.mjs).
+// backfill has run (scripts/route-read-model-backfill.mjs). A secret cannot be read back: the
+// mode that runs is on every request line and datapoint (`routeMode`, `routeSource`, #3707),
+// and docs/architecture/control-plane.md §4.7 has the query that reads it.
 //
 // Optional (#3395 follow-up): how peer-call answers are read, on the same three values and off
 // unless set. Its own secret, so turning routes on never moves peer calls:

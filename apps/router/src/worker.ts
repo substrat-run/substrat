@@ -20,9 +20,11 @@ import {
   createPeerCallResolver,
   createReadModelRouteResolver,
   createRouteResolver,
+  DIRECTORY_RESOLUTION,
   RouteMemoryCache,
   routeReadModelModeOf,
   type PeerReadModelOptions,
+  type RouteResolution,
   type RouteResolver,
 } from '@substrat-run/adapter-cloudflare/routing';
 // #3708: the one read of `request.cf`, through its own subpath, which carries nothing but contracts.
@@ -95,6 +97,8 @@ export interface Env {
    * How routes are read (#3395): `off` (absent, or anything else) reads the directory on every
    * request; `compare` serves from the directory and logs where the read model disagrees; `on`
    * reads memory → KV → the directory. A deployment var, so it changes without a code deploy.
+   * Being a secret, its value cannot be read back: every request line and datapoint records the
+   * mode that ran and what answered (`routeMode`, `routeSource`, #3707), which is how it is read.
    */
   ROUTE_READ_MODEL?: string;
   /**
@@ -413,14 +417,28 @@ const isReplayable = (request: Request): boolean => request.body === null;
  * Constructing a closure over a namespace binding costs nothing. Caching anything
  * derived from one costs a production outage that only appears on the SECOND request.
  */
-const resolverFor = (env: Env, ctx?: ExecutionContext): RouteResolver => {
+const resolverFor = (
+  env: Env,
+  ctx: ExecutionContext | undefined,
+  /** #3707: told how the route was read, for this request's line and datapoint. */
+  observe: (resolution: RouteResolution) => void,
+): RouteResolver => {
   const mode = routeReadModelModeOf(env.ROUTE_READ_MODEL);
-  if (mode === 'off' || !env.ROUTES) return createRouteResolver(env.CONTROL_PLANE);
+  // Unbound, the read model cannot be read whatever the flag says: recorded as `off`, since it is.
+  if (mode === 'off' || !env.ROUTES) {
+    const resolve = createRouteResolver(env.CONTROL_PLANE);
+    return async (hostname) => {
+      const target = await resolve(hostname);
+      observe(DIRECTORY_RESOLUTION);
+      return target;
+    };
+  }
   return createReadModelRouteResolver({
     controlPlane: env.CONTROL_PLANE,
     kv: env.ROUTES,
     cache: routeMemory,
     mode,
+    observe,
     ...(ctx ? { waitUntil: (p: Promise<unknown>) => ctx.waitUntil(p) } : {}),
   });
 };
@@ -469,7 +487,8 @@ function withHeaders(response: Response, change: { set?: Record<string, string>;
  * takes them from there, and this worker's test holds what is written here to it — so
  * it only ever grows, never reorders:
  * index [tenantId]; blobs [vertical, scope, surface, statusClass, rayId,
- * operation, problemCode, principalKind, level, entityTypes, route, processStates]; doubles [durationMs, status,
+ * operation, problemCode, principalKind, level, entityTypes, route, processStates, routeMode, routeSource];
+ * doubles [durationMs, status,
  * responseBytes, responseSize].
  *
  * Blobs 6–9 are #1904's, and are what the request histogram and facets read. The first three
@@ -479,6 +498,8 @@ function withHeaders(response: Response, change: { set?: Record<string, string>;
  * the vertical said nothing. The index stays the tenant the router resolved. Blob 10 is #2762's
  * `entity` facet, blob 11 its `path` facet (the route that answered) and blob 12 its `state` facet
  * (the lifecycle moves the request made, by type and state), all from the same header.
+ * Blobs 13–14 are #3707's: the mode the route was read in and what answered it (memory, KV or the
+ * directory), so a datapoint shows whether the read model is serving.
  *
  * Doubles 3–4 are #3709's: the response body's size when the router knew it without reading the
  * body, and a code saying whether it did (`RESPONSE_SIZE`). A datapoint written before them reads
@@ -504,6 +525,8 @@ function record(
     traceId?: string;
     /** #3709: the size of the response the router handed back, or that it does not know it. */
     size: ResponseSize;
+    /** #3707: the mode the route was read in, and what answered it. */
+    resolution?: RouteResolution;
   },
 ): void {
   const statusClass = `${Math.floor(m.status / 100)}xx`;
@@ -524,6 +547,8 @@ function record(
         entityTypes ?? '',
         route ?? '',
         processStates ?? '',
+        m.resolution?.mode ?? '',
+        m.resolution?.source ?? '',
       ],
       doubles: [m.durationMs, m.status, m.size.code === RESPONSE_SIZE.known ? m.size.bytes : 0, m.size.code],
     });
@@ -550,6 +575,8 @@ function record(
       // The signer's count (RFC wire-signing §8), per deployment and tenant, only while it signs.
       ...(m.wire ? { wire: m.wire } : {}),
       ...(m.traceId ? { traceId: m.traceId } : {}),
+      // #3707: how the route was read — the one place the running ROUTE_READ_MODEL is visible.
+      ...(m.resolution ? { routeMode: m.resolution.mode, routeSource: m.resolution.source } : {}),
     }),
   );
 }
@@ -769,7 +796,8 @@ export default {
 
     const hostname = new URL(request.url).hostname;
 
-    const target = await resolverFor(env, ctx)(hostname);
+    let resolution: RouteResolution | undefined;
+    const target = await resolverFor(env, ctx, (r) => (resolution = r))(hostname);
     if (!target) {
       // Unknown, non-active lifecycle, still validating, or failed — all the same from outside. Which of
       // those it is belongs in the console, not in a response to an anonymous caller.
@@ -859,6 +887,7 @@ export default {
         wire: signing.outcome,
         traceId: trace.traceId,
         size,
+        resolution,
       });
     }
   },

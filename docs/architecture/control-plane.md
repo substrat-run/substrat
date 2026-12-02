@@ -1169,6 +1169,38 @@ minutes, and possibly longer if KV propagates late. A scope whose lifecycle deli
 never written to KV (K-36); the router keeps reading it from the directory. The router's flag
 `ROUTE_READ_MODEL` (`off` / `compare` / `on`) decides whether it reads the read model at all.
 
+The flag is a Worker secret, so the value a deployment runs cannot be read from its
+configuration or read back from Cloudflare ([#3707](https://github.com/substrat-run/substrat/issues/3707)).
+What establishes it is the router's own traffic. Every request the router routes writes a line
+(`router: 'request'`) carrying
+`routeMode` (the mode that ran: `off` also when the `ROUTES` namespace is unbound, whatever the
+flag says) and `routeSource` (what answered: `memory` for this isolate alone, from read-model
+entries it already held or a directory answer it remembered, `kv` when an entry
+came from Workers KV, `directory` when the control plane answered, which in `on` means a miss or a
+KV failure). The router's datapoint carries the same two values as `ROUTER_REQUEST_POINT.routeMode`
+and `routeSource`, so one query over the `substrat_router` dataset gives the split across the
+fleet:
+
+```sql
+SELECT blob13 AS mode, blob14 AS source, SUM(_sample_interval) AS requests
+FROM substrat_router
+WHERE timestamp > NOW() - INTERVAL '1' HOUR
+GROUP BY mode, source
+```
+
+`on` is established by `routeMode = 'on'` on current traffic, and serving from the edge by most
+of it answering from `memory` or `kv`. A share of `directory` that stays high under `on` is
+the read model not answering, which has two causes the datapoint does not tell apart, since the
+router falls back to the directory for both: KV reads failing (check Workers KV's own status and
+the `ROUTES` namespace's read errors first, since a complete read model shows the same split
+while KV is down), or KV holding no entry for the hostname (then the publisher or the backfill
+needs looking at). Neither is a reason to change the flag. A
+hostname that resolves to nothing is answered 404 and writes neither a line nor a datapoint, so
+the query counts routed requests only. A datapoint from a router built before these fields reads
+both as `''`. The `compare` mode's own
+disagreement lines (`router: 'route-read-model'`) are written only for a disagreement, so their
+absence says nothing about the mode.
+
 ### 4.8 Tenant delete lifecycle ([#36](https://github.com/substrat-run/substrat/issues/36))
 
 The tenant analogue of the §4.4 scope reap. Before this, `deleting` was a dead status —

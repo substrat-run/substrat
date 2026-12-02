@@ -2421,6 +2421,16 @@ export const ROUTER_REQUEST_POINT = {
   route: 'blob11',
   /** #2762: `joinProcessStates`' value from the record header; `''` before it, or for none. */
   processStates: 'blob12',
+  /**
+   * #3707: how the router read the route — `off`, `compare` or `on` (`ROUTE_READ_MODEL`, and `off`
+   * when the read model is not bound). `''` before it.
+   */
+  routeMode: 'blob13',
+  /**
+   * #3707: what answered the route — `memory` (this isolate), `kv` (the edge read model) or
+   * `directory` (the control plane). `''` before it.
+   */
+  routeSource: 'blob14',
   durationMs: 'double1',
   status: 'double2',
   /**

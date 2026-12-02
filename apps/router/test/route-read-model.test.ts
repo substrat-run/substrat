@@ -7,6 +7,7 @@ import {
   routeKvKey,
   type RouteEntry,
 } from '@substrat-run/adapter-cloudflare/routing';
+import { ROUTER_REQUEST_POINT } from '@substrat-run/contracts';
 import worker, { type Env } from '../src/worker.js';
 
 /**
@@ -156,6 +157,51 @@ describe('#3395: the router reads routes from the read model', () => {
         ...base, CONTROL_PLANE: directory({ [onHost]: entry(onHost) }), ROUTES: offRoutes, ROUTE_READ_MODEL: 'yes',
       } as unknown as Env);
       expect(offRoutes.get).not.toHaveBeenCalled();
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it('every request line and datapoint records the mode that ran and what answered (#3707)', async () => {
+    const vertical = { fetch: vi.fn(async () => new Response('ok')) } as unknown as Fetcher;
+    const points: Array<{ blobs?: string[] }> = [];
+    const base = { ROUTER_SECRET: 'shhh', VERTICAL_FSM: vertical, ANALYTICS: { writeDataPoint: (p: { blobs?: string[] }) => points.push(p) } };
+    const blob = (ordinal: string) => Number(ordinal.slice('blob'.length)) - 1;
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const recorded = async (host: string, env: Record<string, unknown>) => {
+      log.mockClear();
+      points.length = 0;
+      const res = await worker.fetch(new Request(`https://${host}/`), { ...base, ...env } as unknown as Env, {
+        waitUntil: () => {}, passThroughOnException: () => {},
+      } as unknown as ExecutionContext);
+      expect(res.status).toBe(200);
+      const line = log.mock.calls.map(([l]) => JSON.parse(String(l))).find((l) => l.router === 'request');
+      const p = points[0]!.blobs!;
+      // The datapoint says what the line says.
+      expect([p[blob(ROUTER_REQUEST_POINT.routeMode)], p[blob(ROUTER_REQUEST_POINT.routeSource)]]).toEqual([line.routeMode, line.routeSource]);
+      return `${line.routeMode}/${line.routeSource}`;
+    };
+    try {
+      // `on`: KV, then this isolate's memory; a hostname KV does not hold, the directory.
+      const host = 'path.example.com';
+      const on = { CONTROL_PLANE: directory({}), ROUTES: kv({ [routeKvKey(host)]: entry(host) }), ROUTE_READ_MODEL: 'on' };
+      expect(await recorded(host, on)).toBe('on/kv');
+      expect(await recorded(host, on)).toBe('on/memory');
+      const missed = 'missed.example.com';
+      expect(await recorded(missed, { ...on, CONTROL_PLANE: directory({ [missed]: entry(missed) }) })).toBe('on/directory');
+
+      // KV failing is the directory's answer, never a refusal.
+      const failing = 'kv-down.example.com';
+      const down = { get: vi.fn(async () => { throw new Error('KV unavailable'); }) };
+      expect(await recorded(failing, { ...on, CONTROL_PLANE: directory({ [failing]: entry(failing) }), ROUTES: down })).toBe('on/directory');
+
+      // `compare` serves the directory; anything unrecognised, or `on` with no namespace bound, is `off`.
+      const other = 'other.example.com';
+      const dir = () => directory({ [other]: entry(other) });
+      const routes = kv({ [routeKvKey(other)]: entry(other) });
+      expect(await recorded(other, { CONTROL_PLANE: dir(), ROUTES: routes, ROUTE_READ_MODEL: 'compare' })).toBe('compare/directory');
+      expect(await recorded(other, { CONTROL_PLANE: dir(), ROUTES: routes, ROUTE_READ_MODEL: 'yes' })).toBe('off/directory');
+      expect(await recorded(other, { CONTROL_PLANE: dir(), ROUTE_READ_MODEL: 'on' })).toBe('off/directory');
     } finally {
       log.mockRestore();
     }
