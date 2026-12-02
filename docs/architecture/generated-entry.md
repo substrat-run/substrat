@@ -110,13 +110,32 @@ platform's version. The generated entry is the vertical's, at the version it pin
 - `services` (optional): the key the vertical's service accounts are recorded under in the tenant's
   identity directory, one per role the provision module exports as `SERVICE_ROLES` (below). Fixed
   for the life of the vertical: a new key mints a second set and leaves the first holding its keys.
+- `people` (optional): `{ "resolve": "<master>/resolve-person" }`, for a vertical that takes its
+  people from another app of the tenant, its master (#3161, `docs/rfc/dependent-people.md`). The
+  master and how long an answer is kept are the push's own `substrat.people` (`master`,
+  `ttlSeconds`), so the entry and the deploy manifest read one declaration; this names only the
+  master's resolve operation (`identity.person@1`). The entry hands the door `people`: a person
+  signed in here is let in as the master answers, with the roles `rolesFromMaster` maps theirs to,
+  and a call the master makes as a person is capped to the `delegations` the registered modules
+  declare (`MODULES.flatMap((m) => m.manifest.delegations ?? [])`), so a narrowing lands with the
+  version that declares it. A dependent owns no people: it declares no `join`, and its `door`
+  module can name no `invites`, `inviteLinks` or `members` (a compile error, below).
+- `refreshTokens` (optional, `true`): the master's half. Each session keeps its refresh token in the
+  tenant's identity directory, and sign-in asks for `offline_access`, so a route of the vertical's
+  own can call another app as the signed-in person with `door.peerAs(c, vertical, operation,
+  input)`. What that app lets the person do there is its own door's to decide: its declared
+  `delegations` for this app on the `peer` channel, capped again by the token's scope.
 
 The provision module is the one `substrat.permissions` names. It must export `MODULES`, `ROLES` and
 `permissions`, and may export `envSpec`; with `services` it must export `SERVICE_ROLES`, roles it
-defines, none of them the owner's. The tool loads it and the model, and refuses a declaration
+defines, none of them the owner's; with `people` it must export `rolesFromMaster`, a function from the
+master's role keys to this vertical's own (a key it does not name maps to nothing). The tool loads it and the model, and refuses a declaration
 that does not match them: an owner role no role defines, a join operation that is not declared or
 whose input is not `{ displayName }`, a `world`, `document` or `routes` module without the export, a `door` module exporting no `DOOR` object, a `host` module exporting no `configureHost` function, a
-`services` record with no `SERVICE_ROLES` or naming a role no role defines.
+`services` record with no `SERVICE_ROLES` or naming a role no role defines, `people` without a
+`substrat.people` to take the master from, a master `substrat.calls` does not name, or no
+`rolesFromMaster`, a `substrat.people` the entry does not take its people from, and `refreshTokens`
+in an app whose `substrat.calls` names nothing to call.
 
 ## Routes of a vertical's own
 
@@ -232,8 +251,10 @@ A routes module reaches what the door holds through the door itself, never the h
   withdraws bounded by the caller it names, for a vertical whose invite flow is its own (ticket0's,
   over `harness/invites.ts`).
 
-`EntryDoor` is `WorkerDoorDeps` without the options the entry writes (`services` among them), so the compiler refuses a
-module that names one of those. Like a routes module, it imports a type from the entry, so it
+`EntryDoor` is `WorkerDoorDeps` without the options the entry writes (`services`, `people` and
+`refreshTokens` among them), so the compiler refuses a module that names one of those. With `people`
+it also drops `invites`, `inviteLinks` and `members`, so a dependent's module that names one fails to
+compile rather than the door refusing it as the worker starts. Like a routes module, it imports a type from the entry, so it
 compiles with the entry and not in the node program.
 
 ## Running it locally
@@ -283,10 +304,11 @@ than from a dispatch parameter, a fetch from inside a Durable Object passes the 
 fails at the socket, and any other fetch leaves unchanged, as it did from `wrangler dev`.
 
 `demos/notes` still has no worker entry and starts its pair as its own node server. Every request it
-answers is a call to Todo for a person (the person contract), and the generated entry cannot declare
-that yet: a dependent's `people`, a master's `refreshTokens` and `peerAs` are `workerDoor` options
-the renderer does not emit. A local run also signs every app in as one OIDC client
-(`substrat-local`), where the person contract tells two apps apart by their clients.
+answers is a call to Todo for a person (the person contract). The entry declares that now (`people`
+for the dependent, `refreshTokens` for the master, whose routes call with `door.peerAs`), but Notes
+has not moved to it: a local run signs every app in as one OIDC client (`substrat-local`), where the
+person contract tells two apps apart by their clients, so the pair cannot run under `substrat serve`
+yet.
 
 ## What a hand-written entry does today
 
@@ -322,7 +344,7 @@ the first version of the renderer emits it. The rest are follow-ups.
 | A person given a declared bootstrap shape when a record links them (meridian's employee, `EMPLOYEE_SELF`) | meridian | with `routes`: `grantDeclaredShape` |
 | Background work kept alive with `executionCtx.waitUntil` | ticket0 | with `routes`: a route's own `c.executionCtx.waitUntil` (ticket0's assistant turn and its reply-mail sweep) |
 | Live reads: `/api/live`, and a feed of the vertical's own (ticket0's portal and widget feeds) | ticket0 | with `routes`, over `door.liveReads` and `door.caller` or `door.service` |
-| The person contract: a dependent's `people`, a master's `refreshTokens` and `peerAs` | notes and todo locally; none hosted | no: `workerDoor` takes them, the renderer does not declare them yet. The transport they ride is local too (`substrat serve --peer`, #3378) |
+| The person contract: a dependent's `people`, a master's `refreshTokens` and `peerAs` | notes and todo locally; none hosted | yes, with `people` (master and ttl from `substrat.people`, roles from `rolesFromMaster`, delegations from the modules) and `refreshTokens`, whose routes call with `door.peerAs`. No vertical declares them yet: Notes waits on a client per app locally (#3378) |
 | A different kind of worker altogether: the issuer's own Durable Object | auth-server | out of scope: not a vertical on this shape |
 
 ## What the generated entry does not do yet

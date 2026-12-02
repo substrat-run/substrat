@@ -29,6 +29,7 @@ export {
   EntryEmitError,
   type EntryConfig,
   type EntryOperationsImport,
+  type EntryPeople,
 } from './emit-entry.js';
 export {
   emitXState,

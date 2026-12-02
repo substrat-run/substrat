@@ -69,12 +69,16 @@ interface EntryDeclaration {
   door?: string;
   host?: string;
   services?: string;
+  people?: { resolve?: string };
+  refreshTokens?: boolean;
 }
 
 interface Pkg {
   substrat?: {
     name?: string;
     permissions?: string;
+    calls?: string[];
+    people?: { master?: string; ttlSeconds?: number };
     entry?: EntryDeclaration;
     runtimeNeeds?: { entry?: string };
   };
@@ -264,6 +268,42 @@ for (const { rel, dir, outDir, name, pkg, decl } of opted) {
     if ((services as string[]).includes(decl.ownerRole!)) cannot(`${rel}: SERVICE_ROLES names the owner's role '${decl.ownerRole}'; a service account is never a person`);
   }
 
+  // The person contract (#3161, K-63). A dependent's master and ttl are the push's own
+  // `substrat.people`, so the entry and the deploy manifest read one declaration; the entry adds the
+  // master's resolve operation and the provision module's role map. A master keeps refresh tokens so
+  // its routes can call another app as the person, which only means something if it calls one.
+  const calls = s.calls ?? [];
+  let people: { master: string; resolve: string; ttlSeconds?: number } | undefined;
+  if (decl.people !== undefined) {
+    if (!decl.people || typeof decl.people.resolve !== 'string' || !decl.people.resolve) {
+      cannot(`${rel}: substrat.entry.people names the master's resolve operation: { "resolve": "<master>/resolve-person" }`);
+    }
+    const master = s.people?.master;
+    if (typeof master !== 'string') {
+      cannot(
+        `${rel}: substrat.entry.people takes its master from substrat.people, which declares none.\n` +
+          '  Remedy: declare substrat.people: { "master": "<slug>" }, the app this one takes its people from.',
+      );
+    }
+    if (!calls.includes(master)) cannot(`${rel}: substrat.people takes its people from '${master}', which substrat.calls does not name; asking it is a peer call`);
+    if (typeof provision.rolesFromMaster !== 'function') {
+      cannot(`${rel}: substrat.entry.people needs ${s.permissions} to export rolesFromMaster, the master's role keys mapped onto this vertical's own`);
+    }
+    const ttlSeconds = s.people!.ttlSeconds;
+    people = { master, resolve: decl.people.resolve, ...(ttlSeconds !== undefined ? { ttlSeconds } : {}) };
+  } else if (s.people !== undefined) {
+    cannot(
+      `${rel}: substrat.people takes this app's people from another app, but substrat.entry does not.\n` +
+        '  Remedy: declare substrat.entry.people: { "resolve": "<master>/resolve-person" }, so the entry lets people in as the master answers.',
+    );
+  }
+  if (decl.refreshTokens !== undefined) {
+    if (decl.refreshTokens !== true) cannot(`${rel}: substrat.entry.refreshTokens is true or absent`);
+    if (calls.length === 0) {
+      cannot(`${rel}: substrat.entry.refreshTokens keeps a session's token so a route can call another app as the person, and substrat.calls names no app`);
+    }
+  }
+
   let content: string;
   try {
     content = renderEntry({
@@ -281,6 +321,8 @@ for (const { rel, dir, outDir, name, pkg, decl } of opted) {
       ...(decl.door !== undefined ? { door: specifierFor(out, decl.door) } : {}),
       ...(decl.host !== undefined ? { host: specifierFor(out, decl.host) } : {}),
       ...(decl.services !== undefined ? { services: decl.services } : {}),
+      ...(people !== undefined ? { people } : {}),
+      ...(decl.refreshTokens ? { refreshTokens: true } : {}),
     });
   } catch (err) {
     if (err instanceof EntryEmitError) cannot(`${rel}: ${err.message}`);
