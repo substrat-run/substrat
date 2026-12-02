@@ -25,6 +25,7 @@ import {
   tenantId,
   type CommerceChange,
   type ConnectionId,
+  type ConnectorScriptCallRequest,
   type DomainEvent,
   type ScopeId,
   type TenantId,
@@ -203,6 +204,39 @@ describe('keyed connector calls — what a probe writes (#3377)', () => {
 
     await expect(keyedInspection(answering('woocommerce:binding:x'), { fetch }).probe(host, row(conn, 'a.example.com'))).rejects.toThrow(/may not write/);
     expect(await host.admin.getConnectorState(conn, 'woocommerce:binding:x')).toBeUndefined();
+  });
+});
+
+describe('keyed connector calls — a bind over the contract (#3377)', () => {
+  /** A connector that answers every bind with `options`, and keeps each call it was made. */
+  const binding = (options: Record<string, unknown>) => {
+    const calls: ConnectorScriptCallRequest[] = [];
+    const spec: KeyedConnectorSpec = {
+      provider: 'woocommerce',
+      serve: async (request) => (calls.push(request), { ok: true, result: { options }, state: [], uses: [] }),
+    };
+    return { calls, inspection: keyedInspection(spec, { fetch }) };
+  };
+
+  it('refuses a missing key before the connector is called, then binds through it at the provider key, opened by the account', async () => {
+    const conn = await connect(shopA, 'a.example.com');
+    const { calls, inspection } = binding({});
+    await expect(inspection.bind(host, row(conn, 'a.example.com'), target(a))).rejects.toThrow(/does not hold 'commerce:record'/);
+    expect(calls).toEqual([]);
+
+    await host.admin.grantToConnection(actor, { connectionId: conn, permission: RECORD, node: { tenantId: t, scopeId: a }, grantedBy: actor });
+    const bound = await inspection.bind(host, row(conn, 'a.example.com'), target(a));
+    expect(calls).toEqual([
+      expect.objectContaining({ role: 'bind', scopeId: a, options: {}, connection: expect.objectContaining({ id: conn, externalAccountRef: 'a.example.com', secret: shopA.secret }) }),
+    ]);
+    expect(bound).toMatchObject({ ...target(a), externalAccountRef: 'a.example.com' });
+    expect(await bindings.read(host.admin, conn, a)).toEqual(bound);
+  });
+
+  it('refuses a connector that answers options a keyed binding does not keep, keeping nothing', async () => {
+    const conn = await connect(shopA, 'a.example.com', { grantOn: [a] });
+    await expect(binding({ folder: 'x' }).inspection.bind(host, row(conn, 'a.example.com'), target(a))).rejects.toThrow(/does not keep/);
+    expect(await bindings.read(host.admin, conn, a)).toBeNull();
   });
 });
 

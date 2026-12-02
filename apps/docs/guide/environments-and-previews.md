@@ -162,6 +162,24 @@ For a fork, `preview create` includes this settings line:
   Settings: only non-secret Env tab settings explicitly declared for preview carryover are delivered; other settings use the deployment's defaults.
 ```
 
+### Connections, and what a preview may cause outside
+
+A fork never carries production's **connections** (a Stripe key, a Microsoft 365 tenant, a Fortnox
+company), and it never uses them. A preview causes no outside effects: no mail sent, no payment
+opened, no write-back to a provider, no message handed to another app.
+
+A **named environment** (a pinned preview your app keeps as, say, `test`) can be given connections
+**of its own**, such as a provider's sandbox account. The app's owner makes that choice per environment:
+
+```bash
+substrat environment effects test own-connections   # its scope may make, bind and use connections it owns
+substrat environment effects test none              # inert again
+```
+
+With its own connections, the environment reaches only the connections its own scope owns, never the
+tenant's or production's. Its messages go through a broker of its own, not production's. Every other
+scope stays inert: a fork, a snapshot, any other preview, and an environment nobody has given connections.
+
 ### Copying less than all of prod
 
 A fork copies every row of prod, and each row copied is several rows written into the preview (it

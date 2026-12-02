@@ -43,6 +43,16 @@ function holdSessionOpens(world: World, mock: StripeMock, count = Infinity) {
 
 const posts = (mock: StripeMock) => mock.requests.filter((r) => r.startsWith('POST'));
 
+describe('stripe connector — binding a scope over the contract (#3377)', () => {
+  it('refuses a binding that carries options, keeping nothing and calling Stripe for nothing', async () => {
+    const mock = new StripeMock();
+    w = await world(mock);
+    await expect(w.bind({ window: 30 })).rejects.toThrow(/a Stripe binding takes no options; it was given window/);
+    expect(await w.host.admin.getConnectorState(w.connId, `stripe:binding:${w.scopeId}`)).toBeUndefined();
+    expect(mock.requests).toEqual([]);
+  });
+});
+
 describe('stripe connector — opening a checkout', () => {
   it('refuses a scope the connection is not bound to, before calling Stripe', async () => {
     const mock = new StripeMock();
