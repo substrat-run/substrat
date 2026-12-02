@@ -1,5 +1,6 @@
 import type { ConnectionContext, ConnectorUploadInput, OpenedAttachmentStream, SealedSecret } from '@substrat-run/kernel';
 import type { ScriveApiConnection } from './api.js';
+import type { ScriveReconcileResult } from './index.js';
 
 /**
  * What the Scrive connector is handed: one connection's worth of the platform per call, and
@@ -46,30 +47,43 @@ export interface ScriveAttachmentDoor {
 }
 
 /**
- * The return path (a reconcile, the sweep, a callback): the connection, and doors into the scopes
- * of ITS tenant and vertical. The platform binds both doors to this connection, so a scope the
- * connection may not reach is refused there, whatever id the ledger names.
+ * Inside one `reconcile` call (#3377): the connection the platform opened for it, and doors into the ONE
+ * scope the call names, which is where the reconciled record says its document was sent from. The
+ * platform binds both doors to this connection and that scope, so nothing a ledger row says can reach
+ * another.
  */
 export interface ScriveReturnContext extends ConnectionContext {
-  scope(scopeId: string): Promise<ScriveScopeDoor>;
-  attachments(scopeId: string): Promise<ScriveAttachmentDoor>;
+  /** The scope the call was opened for. */
+  readonly scopeId: string;
+  scope(): Promise<ScriveScopeDoor>;
+  attachments(): Promise<ScriveAttachmentDoor>;
+}
+
+/** Where one dispatch ledger row lands, as the connector reads it: what a `reconcile` call is opened for. */
+export interface ScriveReturnTarget {
+  /** The signing instance: the row's key, the call's `record`. */
+  record: string;
+  tenantId: string;
+  vertical: string;
+  /** The scope the document was sent from, and the one the call lands in. */
+  scopeId: string;
 }
 
 /**
- * A call that starts from a connection id rather than an opened connection: the sweep, and a
- * callback, which must read the ledger to verify its token before anything is opened.
+ * The return path (the sweep, a callback, an explicit reconcile), which starts from a connection id
+ * rather than an opened connection: the connection's ledger, which reads without opening anything, and
+ * `reconcile`, which is the platform's call of the contract's `reconcile` role for one row (#3377).
  *
- * `open` takes where the connection's ledger says it lives, and the platform opens the connection
- * there only if it IS `connectionId`: a connection revoked and replaced under the same tenant and
- * vertical is another connection, and this door refuses it.
- *
- * `scopeId` is the scope the ledger says the document was sent from. A connection that scope owns
- * (a named environment's own, #3530 step 6) is opened only for it; the platform decides which.
+ * There is no opener. The platform opens the connection where the target says, and only if it IS
+ * `connectionId`: a connection revoked and replaced under the same tenant and vertical is another
+ * connection, and is refused. A connection the target's scope owns (a named environment's own, #3530
+ * step 6) is opened only for that scope and only while it may make effects; the platform decides which.
+ * A connection that cannot be opened is refused before Scrive is asked anything.
  */
-export interface ScriveConnectionDoor {
+export interface ScriveReturnDoor {
   readonly connectionId: string;
   readonly state: ConnectionContext['state'];
-  open(at: { tenantId: string; vertical: string; scopeId?: string }): Promise<ScriveReturnContext>;
+  reconcile(target: ScriveReturnTarget): Promise<ScriveReconcileResult>;
 }
 
 /**

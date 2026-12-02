@@ -47,6 +47,7 @@ describe('scrive over the call contract', () => {
     ['another provider', { role: 'probe-candidate', provider: 'fortnox', secret: SECRET, config: { baseUrl: BASE } }, /serves scrive, not fortnox/],
     ['a dispatch handed no live ledger or delivery doors', dispatch, /dispatch is not served by the scrive connector here/],
     ['an activity read handed no live ledger', { ...activity, source: 'provider' }, /activity is not served by the scrive connector here/],
+    ['a reconcile handed no live ledger or scope doors', { role: 'reconcile', provider: 'scrive', connection: dispatch.connection, scopeId: dispatch.scopeId, record: 'inst-1', state: [], config: { baseUrl: BASE } }, /reconcile is not served by the scrive connector here/],
     ['a probe that names no provider base', { role: 'probe-candidate', provider: 'scrive', secret: SECRET }, /names its provider base/],
   ])('refuses %s as the platform\'s failure, calling nothing', async (_, body, error) => {
     const answer = await runScriveCall(body, {
@@ -72,5 +73,32 @@ describe('scrive over the call contract', () => {
       status: 200,
       body: { ok: true, result: { source: 'provider', live: true, entries: [{ facts: expect.arrayContaining([{ label: 'Sent from', value: 'elsewhere in this Scrive account' }]) }] }, state: [], uses: [{ ok: true, status: 200 }] },
     });
+  });
+
+  it('refuses a reconcile of a row the ledger lacks, or of one sent from another scope than the call’s, before Scrive is asked', async () => {
+    const sentFrom = ulid();
+    const row = { instanceId: 'inst-1', scopeId: sentFrom, documentId: 'doc-1', parties: [] };
+    const ledger = { get: async (key: string) => (key === 'scrive:dispatch:inst-1' ? row : undefined), put: async () => {}, list: async () => [] };
+    const landing = {
+      scope: async () => {
+        throw new Error('no landing is expected');
+      },
+      attachments: async () => {
+        throw new Error('no landing is expected');
+      },
+    };
+    const call = (record: string, scopeId: string) =>
+      runScriveCall(
+        { role: 'reconcile', provider: 'scrive', connection: dispatch.connection, scopeId, record, state: [], config: { baseUrl: BASE } },
+        {
+          fetch: async () => {
+            throw new Error('no provider call is expected');
+          },
+          state: ledger,
+          landing,
+        },
+      );
+    expect(await call('inst-1', ulid())).toEqual({ status: 200, body: { ok: false, refused: true, error: expect.stringMatching(`was sent from scope ${sentFrom}`), uses: [] } });
+    expect(await call('inst-2', sentFrom)).toEqual({ status: 200, body: { ok: false, refused: true, error: expect.stringMatching(/no scrive dispatch recorded for instance inst-2/), uses: [] } });
   });
 });

@@ -5,8 +5,8 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import type { Page } from '@substrat-run/contracts';
 import { platformActorId, type ScopeId } from '@substrat-run/contracts';
 import { runPlatformSweep, ulid } from '@substrat-run/kernel';
-import { SCRIVE_TESTBED, ScriveMock, sweepScriveReconciliations } from '@substrat-run/connector-scrive';
-import { firstPartyConnectionDoor } from '@substrat-run/control-plane-api';
+import { SCRIVE_TESTBED, ScriveMock, scriveReturnCalls, sweepScriveReconciliations, type ScriveReconcileResult } from '@substrat-run/connector-scrive';
+import { firstPartyConnectionDoor, firstPartyReturnDoor } from '@substrat-run/control-plane-api';
 import type { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import type { ProtocolSummary } from '@substrat-run/engine-protocol';
 import { buildDemoHost, seedDemo, type DemoWorld, type ScriveCredential } from '../src/index.js';
@@ -66,7 +66,11 @@ describe('Meridian — Scrive signature loop (Gate 1)', () => {
       actor: platformActorId.parse(ulid()),
       fetch: mock.fetch,
       sweepers: {
-        scrive: (h, id, o) => sweepScriveReconciliations(firstPartyConnectionDoor(h, id, 'scrive', { fetch: o.fetch }), { baseUrl: BASE }),
+        // Each row reconciled is one `reconcile` call of the contract, as the control plane makes it (#3377).
+        scrive: (h, id, o) =>
+          sweepScriveReconciliations(
+            firstPartyReturnDoor<ScriveReconcileResult>(firstPartyConnectionDoor(h, id, 'scrive', { fetch: o.fetch }), 'scrive', scriveReturnCalls({ baseUrl: BASE })),
+          ),
       },
     });
 
