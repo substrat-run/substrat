@@ -181,7 +181,8 @@ Usage:
                                                .data/outbox. --port defaults to $PORT, else 8891;
                                                --issuer to $OIDC_ISSUER, else localhost:$ISSUER_PORT (8879);
                                                --peer serves another vertical beside it, and carries
-                                               peer calls between them as the platform does
+                                               peer calls between them as the platform does; with
+                                               peers, each signs in as the OIDC client named by its slug
   substrat recording scrub <in> <out> [--secret-env <NAME>]…
                                                a recording fit to leave .data/: credentials, e-mail
                                                addresses and files removed; read it before you commit it
