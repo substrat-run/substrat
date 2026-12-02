@@ -2865,10 +2865,10 @@ function tenantOwnsDueWork(env: Env, kind: TenantDueKind): boolean {
 }
 
 /**
- * K-69 (#3540): a failed lifecycle delivery's retry, or a first delivery after a restore, made due
- * on its tenant's alarm. Grouped by tenant; a tenant whose object cannot be reached throws after the
- * rest are handed over, and the host logs it: the scope is still owed what it was (a failure row, or
- * no receipt in this epoch), and the next pass's heal hands it over again.
+ * K-69 (#3540): a failed lifecycle delivery's retry, a first delivery after a restore, or a hold's
+ * delivery to the deployment a scope moved to, made due on its tenant's alarm. Grouped by tenant; a tenant whose object cannot be reached throws after the
+ * rest are handed over, and the host logs it: the scope is still owed what it was (a failure row, no
+ * receipt in this epoch, or a receipt from another deployment), and the next pass's heal hands it over again.
  */
 function lifecycleRetryOwnerFor(env: Env): LifecycleRetryOwner {
   return {
@@ -2995,8 +2995,8 @@ export const TenantDueWorkDO = defineTenantDueWorkDO<Env>({
       }, t, row.unit);
     }
     if (row.kind === 'lifecycle') {
-      // One retry of the scope's failed delivery, or its first after a restore; the directory's
-      // back-off says when the next is.
+      // One retry of the scope's failed delivery, its first after a restore, or a hold's delivery to
+      // the deployment that serves it now; the directory's back-off says when the next is.
       const next = await host.retryLifecycle(SWEEP_ACTOR, t, scopeId.parse(row.unit));
       return next === null ? 'done' : { at: next };
     }
@@ -4144,8 +4144,10 @@ export default {
       // #1713 — the lifecycle heal: re-deliver to every hosted scope whose deployment did not
       // acknowledge the directory's lifecycle, and to every scope held now. Each failed delivery is
       // already an ops-failure row (so it reaches the digest below); the tail says a pass had any.
-      // K-69 (#3540): with LIFECYCLE_OWNER=tenant a scope owed a retry, or its first delivery after
-      // a restore, is handed to its tenant's alarm instead of delivered, and the tail says so too.
+      // K-69 (#3540): with LIFECYCLE_OWNER=tenant a scope owed a retry, its first delivery after a
+      // restore, or a hold its deployment acknowledged before the scope moved, is handed to its
+      // tenant's alarm instead of delivered, and the tail says so too. A hold acknowledged where the
+      // scope is still served is not delivered again.
       const lifecycle = await host.healLifecycles(SWEEP_ACTOR);
       if (lifecycle.failed > 0 || (lifecycle.handedOver ?? 0) > 0) console.log('lifecycle-heal', lifecycle);
       // Log whenever the pass DID something — reaps, errors, or any platform-intent

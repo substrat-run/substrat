@@ -27,8 +27,8 @@ import { DurableObject } from 'cloudflare:workers';
  * alarm has had its last poll, and the run finds an unbound row and does nothing. `hostname-heal`
  * (#3540) is one platform hostname's heal back to `active` (#423), its unit the hostname, a kind of
  * its own so a deployment can hand it to the tenants apart from issuance. `lifecycle` (#3540) is the
- * retry of one scope's failed lifecycle delivery (#1713, #3119), or its first delivery after a
- * directory restore, its unit the scope: before the reaps, which drop a reaped scope's delivery
+ * retry of one scope's failed lifecycle delivery (#1713, #3119), its first delivery after a
+ * directory restore, or a hold it acknowledged at a deployment that no longer serves it, its unit the scope: before the reaps, which drop a reaped scope's delivery
  * bookkeeping, so the run then finds nothing owed.
  */
 export type TenantDueKind = 'copies' | 'hostname' | 'hostname-heal' | 'lifecycle' | 'snapshot' | 'retention' | 'tenant';

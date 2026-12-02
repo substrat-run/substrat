@@ -231,6 +231,7 @@ export const DIRECTORY_COLUMNS_ADDED: readonly (readonly [table: string, column:
   ...SCOPE_COLUMNS.map((c) => ['scopes', c] as const),
   ['tenants', 'deleting_at TEXT'],
   ['scope_lifecycle_receipts', 'tenant_recorded INTEGER'],
+  ['scope_lifecycle_receipts', 'deployment TEXT'],
   ['tenants', 'provisioned_by_tenant TEXT REFERENCES tenants(tenant_id)'],
   ['hostnames', 'custom_hostname_id TEXT'],
   ['hostnames', 'validation_records TEXT'],
