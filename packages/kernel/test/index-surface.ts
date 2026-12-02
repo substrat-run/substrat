@@ -814,6 +814,9 @@ export const INDEX_VALUE_EXPORTS = [
   'loadDirectoryDump',
   // #2450: a staged load drops a copy's capability rows by table name, never holding them as an array.
   'loadDropsRowsOf',
+  // #3721: the sentence a restore's role refusal ends with when its data came from another scope,
+  // shared by vertical-host's restore route and adapter-cloudflare's load so both name it alike.
+  'loadedFromScopeNote',
   // #2555: the directory's role set a load projects, judged against the state it has just loaded.
   'loadedRoleSetRefusedRole',
   // K-65 (#3539 part 2): an earlier major's end date, and the refusal of a stated one too soon.
