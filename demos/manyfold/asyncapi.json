@@ -14,9 +14,21 @@
           "name": "content.approved",
           "contentType": "application/json",
           "x-substrat-schema-version": 1,
-          "x-substrat-payload": {
-            "declared": false,
-            "reason": "sent by @substrat-run/demo-manyfold, and no operation declaration states its payload"
+          "payload": {
+            "type": "object",
+            "properties": {
+              "entryId": {
+                "type": "string"
+              },
+              "typeKey": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "entryId",
+              "typeKey"
+            ],
+            "additionalProperties": false
           }
         }
       }
@@ -28,9 +40,21 @@
           "name": "content.archived",
           "contentType": "application/json",
           "x-substrat-schema-version": 1,
-          "x-substrat-payload": {
-            "declared": false,
-            "reason": "sent by @substrat-run/demo-manyfold, and no operation declaration states its payload"
+          "payload": {
+            "type": "object",
+            "properties": {
+              "entryId": {
+                "type": "string"
+              },
+              "typeKey": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "entryId",
+              "typeKey"
+            ],
+            "additionalProperties": false
           }
         }
       }
@@ -42,9 +66,44 @@
           "name": "content.published",
           "contentType": "application/json",
           "x-substrat-schema-version": 1,
-          "x-substrat-payload": {
-            "declared": false,
-            "reason": "sent by @substrat-run/demo-manyfold, and no operation declaration states its payload"
+          "payload": {
+            "type": "object",
+            "properties": {
+              "entryId": {
+                "type": "string"
+              },
+              "typeKey": {
+                "type": "string"
+              },
+              "slug": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "revNo": {
+                "type": "number"
+              },
+              "hash": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "entryId",
+              "typeKey",
+              "slug",
+              "revNo",
+              "hash",
+              "title"
+            ],
+            "additionalProperties": false
           }
         }
       }
@@ -56,9 +115,26 @@
           "name": "content.rejected",
           "contentType": "application/json",
           "x-substrat-schema-version": 1,
-          "x-substrat-payload": {
-            "declared": false,
-            "reason": "sent by @substrat-run/demo-manyfold, and no operation declaration states its payload"
+          "payload": {
+            "type": "object",
+            "properties": {
+              "entryId": {
+                "type": "string"
+              },
+              "typeKey": {
+                "type": "string"
+              },
+              "note": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "entryId",
+              "typeKey",
+              "note"
+            ],
+            "additionalProperties": false
           }
         }
       }
@@ -70,9 +146,21 @@
           "name": "content.submitted",
           "contentType": "application/json",
           "x-substrat-schema-version": 1,
-          "x-substrat-payload": {
-            "declared": false,
-            "reason": "sent by @substrat-run/demo-manyfold, and no operation declaration states its payload"
+          "payload": {
+            "type": "object",
+            "properties": {
+              "entryId": {
+                "type": "string"
+              },
+              "typeKey": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "entryId",
+              "typeKey"
+            ],
+            "additionalProperties": false
           }
         }
       }
@@ -84,9 +172,21 @@
           "name": "content.unpublished",
           "contentType": "application/json",
           "x-substrat-schema-version": 1,
-          "x-substrat-payload": {
-            "declared": false,
-            "reason": "sent by @substrat-run/demo-manyfold, and no operation declaration states its payload"
+          "payload": {
+            "type": "object",
+            "properties": {
+              "entryId": {
+                "type": "string"
+              },
+              "typeKey": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "entryId",
+              "typeKey"
+            ],
+            "additionalProperties": false
           }
         }
       }

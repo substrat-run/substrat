@@ -79,7 +79,7 @@ export const MANYFOLD_PERMISSIONS = [
 const entry = manyfoldEntities['manyfold-entry'].fields;
 
 /** What a list row carries — enough to render a table, never the body. */
-const entryListItem = z.object({
+export const entryListItem = z.object({
   id: z.string(),
   type_key: z.string(),
   status: entry.shape.status,
@@ -114,7 +114,7 @@ const contentTypeDef = z.object({
 });
 
 /** Published, frozen content with its references resolved — the delivery read. */
-const deliveryPayload = z.object({
+export const deliveryPayload = z.object({
   type: z.string(),
   slug: z.string().nullable(),
   hash: z.string(),
