@@ -57,7 +57,7 @@ import {
   type FailureClass,
 } from './delivery-policy.js';
 import { emittedHere } from './scope-copy.js';
-import { receiversFor, type HandOffOptions } from './broker-shadow.js';
+import { receiversFor, storedHandoffMode, type HandOffOptions } from './broker-shadow.js';
 
 /** What a scope hands off: an event it emitted, or a platform intent it raised. */
 export type BrokerMessageKind = 'event' | 'intent';
@@ -545,6 +545,8 @@ export class BrokerStore {
    * receivers it was first owed, whatever mode it is handed off under again.
    */
   accept(messages: readonly BrokerMessage[], now: number, options: HandOffOptions = {}): HandOffAnswer {
+    // A6 (#3472): `live` with `lake` is stored as its own mode, so the lake is owed only what was handed off with it.
+    const mode = storedHandoffMode(options);
     return this.sql.transaction(() => {
       // #3484: an erased subject's content is refused before it is stored, however late the handoff.
       for (const m of screenErasedSubjects(this.sql, messages)) {
@@ -555,12 +557,12 @@ export class BrokerStore {
                (id, kind, tenant_id, scope_id, type, body, committed_at, received_at, ordering_key, handoff_mode, trace_id, invocation_id,
                 expires_at, repeat_safe)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-            m.id, m.kind, m.tenantId, m.scopeId, m.type, m.body, m.committedAt, now, m.key ?? null, options.mode ?? null,
+            m.id, m.kind, m.tenantId, m.scopeId, m.type, m.body, m.committedAt, now, m.key ?? null, mode,
             m.traceId ?? null, m.invocationId ?? null,
             typeof m.expiresAt === 'number' && Number.isFinite(m.expiresAt) ? m.expiresAt : null,
             m.repeatSafe === undefined ? null : m.repeatSafe ? 1 : 0,
           );
-          this.owe(m.id, m.key ?? null, now, receiversFor(options.mode, m.kind));
+          this.owe(m.id, m.key ?? null, now, receiversFor(mode, m.kind));
           addBrokerCounts(this.sql, [{ tenantId: m.tenantId, scopeId: m.scopeId, channel: m.kind, receiver: '', outcome: 'received', n: 1 }], now);
         }
         this.sql.run(

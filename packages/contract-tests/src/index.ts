@@ -49,6 +49,8 @@ export { emittedReportContractSuite } from './emitted-suite.js';
 export { deliveryBrokerContractSuite, type DeliveryBrokerFixture } from './delivery-broker-suite.js';
 // #3471 (A5): the broker in shadow beside the drain, and the switch to it and back.
 export { brokerShadowContractSuite, type BrokerShadowFixture, type DriveHandler } from './broker-shadow-suite.js';
+// A6 (#3472): the lake as one subscriber of the broker.
+export { brokerLakeContractSuite, type BrokerLakeFixture, type LakeShipAsk, type LakeShipHandler } from './broker-lake-suite.js';
 export {
   deliveryPolicyContractSuite,
   POLICY_SUITE_SUBSCRIPTIONS,

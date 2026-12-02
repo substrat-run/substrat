@@ -23,6 +23,10 @@
  * attempt, and its state (depth, oldest age, paused receivers, dead letters) whenever that moves
  * (`BrokerTelemetry`, `broker-telemetry.ts`). `state()` answers the same report to a staff read.
  *
+ * A6 (#3472): with `lakeEvents`, an event handed off live with the lake on is also owed the lake
+ * receiver (`LAKE_RECEIVER`), which asks the platform to ship its scope's events and holds the
+ * delivery until the scope has stamped the event shipped (the kernel's `lakeEventReceiver`).
+ *
  * A5 (#3471): with `shadow`, the broker records every message it is owed under `SHADOW_RECEIVER`
  * (ids, types and times, never a body) and answers `deliveryComparison` from those records and
  * each scope's own witness (`witness`); with `live`, intents handed off live are also owed to that
@@ -47,6 +51,7 @@ import {
   BrokerRelay,
   BrokerStore,
   compareDeliveries,
+  LAKE_RECEIVER,
   LIVE_RECEIVER,
   SHADOW_RECEIVER,
   ShadowRecorder,
@@ -115,6 +120,12 @@ export interface DeliveryBrokerOptions<Env> {
   live?: { receiver: (env: Env) => DeliveryReceiver; policy?: DeliveryPolicyInput };
   /** A5: how the comparison reads a scope's own witness of what the drain did. Without it, nothing is compared. */
   witness?: (env: Env) => WitnessReader;
+  /**
+   * A6 (#3472): the lake receiver (`LAKE_RECEIVER`), owed each event handed off live with the lake on
+   * (`HandOffOptions.lake`), and its policy. Omitted: no event is ever owed the lake here, so a scope
+   * whose broker has none leaves the lake to the drain.
+   */
+  lakeEvents?: { receiver: (env: Env) => DeliveryReceiver; policy?: DeliveryPolicyInput };
   /**
    * #3474: where the exact counts are shipped. Omitted, the `SUBSTRAT_BROKER_LAKE` Pipelines binding
    * when the script binds one; null, nowhere. A test passes a recorder.
@@ -212,6 +223,9 @@ export function defineDeliveryBrokerDO<Env = unknown>(options: DeliveryBrokerOpt
         ...(this.recorder ? [{ name: SHADOW_RECEIVER, receiver: this.recorder.receiver(now) }] : []),
         ...(options.live
           ? [{ name: LIVE_RECEIVER, receiver: options.live.receiver(env), ...(options.live.policy ? { policy: options.live.policy } : {}) }]
+          : []),
+        ...(options.lakeEvents
+          ? [{ name: LAKE_RECEIVER, receiver: options.lakeEvents.receiver(env), ...(options.lakeEvents.policy ? { policy: options.lakeEvents.policy } : {}) }]
           : []),
         ...(this.relay ? [{ name: RELAY_SUBSCRIPTION, receiver: this.relay.receiver(), ...(relayPolicy ? { policy: relayPolicy } : {}) }] : []),
       ];

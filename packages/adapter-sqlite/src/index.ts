@@ -1115,6 +1115,9 @@ import {
 import {
   intentStateOf,
   intentStateQuery,
+  eventLakeStateOf,
+  eventLakeStateQuery,
+  type EventLakeState,
   witnessesOf,
   witnessQueries,
   type DeliveryMode,
@@ -2791,7 +2794,8 @@ export class SqliteScopeHost implements ScopeHost {
   private readonly handoffEnvironments = new Map<string, string>();
   /** A5: `deliveryHandoff`, and each scope's mode with its window start (in memory, as the marks are). */
   private readonly deliveryHandoff: 'always' | 'by-mode';
-  private readonly deliveryModes = new Map<string, { mode: 'shadow' | 'live'; start: HandoffMarks; startPending: boolean }>();
+  /** A5: each scope's delivery mode; `lake` (A6, #3472) when the lake is its broker's, only beside live. */
+  private readonly deliveryModes = new Map<string, { mode: 'shadow' | 'live'; start: HandoffMarks; startPending: boolean; lake?: boolean }>();
   private readonly migrationsDigest: string | undefined;
   /** #1746: where `ctx.log` lines go — the console unless a caller (a test) says otherwise. */
   private readonly logSink: ModuleLogSink;
@@ -9063,7 +9067,12 @@ export class SqliteScopeHost implements ScopeHost {
     if (environment === null) return;
     this.handoffEnvironments.set(key, environment);
     const options: HandOffOptions = mode
-      ? { mode: mode.mode, ...(mode.startPending ? { start: { ...ids, after: mode.start } } : {}) }
+      ? {
+          mode: mode.mode,
+          // A6 (#3472): the lake is the broker's, so each event is also owed the lake receiver.
+          ...(mode.mode === 'live' && mode.lake ? { lake: true } : {}),
+          ...(mode.startPending ? { start: { ...ids, after: mode.start } } : {}),
+        }
       : {};
     /** #3474: the round now with the broker, so a throw reports what it tried. */
     let inFlight: { sent: BrokerMessage[]; startedAt: number } | null = null;
@@ -9147,9 +9156,16 @@ export class SqliteScopeHost implements ScopeHost {
    * is handed off, and a new comparison window starts there. Off stops the handoff. Only under
    * `deliveryHandoff: 'by-mode'` does it decide what is handed off; it is recorded either way.
    */
-  async applyDeliveryMode(tenantId: TenantId, scopeId: ScopeId, mode: DeliveryMode): Promise<void> {
+  async applyDeliveryMode(
+    tenantId: TenantId,
+    scopeId: ScopeId,
+    mode: DeliveryMode,
+    /** A6 (#3472): the lake is the broker's for this scope (`DELIVERY_BROKER_LAKE`); kept only beside live. */
+    lake?: boolean,
+  ): Promise<void> {
     const key = `${tenantId}/${scopeId}`;
     const rt = await this.openActiveScope(tenantId, scopeId);
+    const owned = mode === 'live' && lake === true;
     await rt.actor.enqueue(async () => {
       const prior = this.deliveryModes.get(key);
       if (mode === 'off') {
@@ -9158,6 +9174,7 @@ export class SqliteScopeHost implements ScopeHost {
       }
       if (prior) {
         prior.mode = mode;
+        prior.lake = owned;
         return;
       }
       const newest = (sql: string) => (rt.db.prepare(sql).get() as { id: string } | undefined)?.id;
@@ -9171,7 +9188,7 @@ export class SqliteScopeHost implements ScopeHost {
         ...((known.event ?? '') > (seed.event ?? '') ? { event: known.event } : seed.event ? { event: seed.event } : {}),
         ...((known.intent ?? '') > (seed.intent ?? '') ? { intent: known.intent } : seed.intent ? { intent: seed.intent } : {}),
       });
-      this.deliveryModes.set(key, { mode, start: seed, startPending: true });
+      this.deliveryModes.set(key, { mode, start: seed, startPending: true, lake: owned });
       await this.handOffCommitted(rt);
     });
   }
@@ -9197,6 +9214,13 @@ export class SqliteScopeHost implements ScopeHost {
     const rt = await this.openActiveScope(tenantId, scopeId);
     const q = intentStateQuery(id);
     return intentStateOf(rt.db.prepare(q.sql).all(...q.params) as { status?: unknown }[]);
+  }
+
+  /** A6 (#3472): whether one event is in the lake yet, for a broker's lake receiver. */
+  async eventLakeState(tenantId: TenantId, scopeId: ScopeId, id: string): Promise<EventLakeState> {
+    const rt = await this.openActiveScope(tenantId, scopeId);
+    const q = eventLakeStateQuery(id);
+    return eventLakeStateOf(rt.db.prepare(q.sql).all(...q.params) as { drained_at?: unknown }[]);
   }
 
   /**
