@@ -1,5 +1,7 @@
 import {
+  CONNECTOR_CONNECTION_SWEEP_MAX_BINDINGS,
   connectionId as connectionIdSchema,
+  connectorCallStateWrites,
   connectorScriptCallRequest,
   scopeId as scopeIdSchema,
   tenantId as tenantIdSchema,
@@ -9,6 +11,7 @@ import {
   type ConnectorScriptCallRequest,
   type DomainEvent,
   type PlatformActorId,
+  z,
 } from '@substrat-run/contracts';
 import {
   ConnectorRefusal,
@@ -351,45 +354,134 @@ export async function landConnectionSweep(
   return { landed, failed };
 }
 
-/** A binding as a first-party connection sweep reads it: where it lands, and in which tenant and vertical. */
-export interface FirstPartySweepBinding {
-  scopeId: string;
-  operation: string;
-  tenantId: string;
-  vertical: string;
+/**
+ * One binding of a first-party connection, as the connector reads it off its own records for a
+ * `sweep-connection` call (#3377), so the platform never learns the connector's keys: the binding as the
+ * contract carries it, where the connection lives (`at`), and the state entries the call carries for it
+ * (Planima: the binding's own row, which holds its cursor).
+ */
+export interface FirstPartyConnectionBinding {
+  binding: { scopeId: string; operation: string; permission: string; options: Record<string, unknown>; declared: Record<string, unknown>; boundAt: string };
+  at: { tenantId: string; vertical: string };
+  state: readonly { key: string; value: unknown }[];
+}
+
+/** What a first-party `sweep-connection` call, served in this process, is handed beside it: its egress, and nothing else. */
+export interface FirstPartyConnectionSweepIo {
+  /** The opened connection's egress: bounded, guarded, and each call recorded as a use of the connection. */
+  fetch: FetchLike;
 }
 
 /**
- * One sweep of a first-party connection, in the `sweep-connection` role's shape (#3376, #3377): read
- * its bindings from its state, open the connection once (the bindings say where it lives, and the
- * door refuses any connection but this one), hand the connector the connection and every binding,
- * and land what it answers. Nothing is opened for a connection with no bindings. A connection that
- * cannot be opened fails every binding, which the pass records per scope, as it did when each scope
- * opened it.
+ * A `sweep-connection` call's result as this process reads it: the role's shape, held to the bindings a
+ * call carries but not to the wire's cap on landings in one answer (one large plan pages past it, and in
+ * process nothing crosses a hop), and loose at the top, so the connector's own report rides beside it.
  */
-export async function sweepFirstPartyConnection<B extends FirstPartySweepBinding, A extends { scopes: readonly ConnectionSweepScopeAnswer[] }>(
+const inProcessConnectionSweepResult = z.looseObject({
+  scopes: z
+    .array(z.object({ scopeId: scopeIdSchema, land: z.array(z.unknown()), state: connectorCallStateWrites.default([]) }).strict())
+    .max(CONNECTOR_CONNECTION_SWEEP_MAX_BINDINGS)
+    .refine((scopes) => new Set(scopes.map((s) => s.scopeId)).size === scopes.length, { message: 'a sweep-connection result names a scope once' }),
+  more: z.boolean(),
+});
+
+/** A stored credential as a call carries it: every value a string, or the call is not made. */
+function callSecretOf(id: string, secret: Readonly<Record<string, unknown>>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [key, value] of Object.entries(secret)) {
+    if (typeof value !== 'string') throw new Error(`the stored credential of connection ${id} holds a non-string value under '${key}'`);
+    out[key] = value;
+  }
+  return out;
+}
+
+/**
+ * One sweep of a first-party connection, as calls of the contract's `sweep-connection` role (#3376,
+ * #3377): read its bindings through the connector (its own records), open the connection once where they
+ * say it lives (the door refuses any connection but this one), and call the connector with the
+ * connection, its credential, the bindings, the state they carry and the deployment's configuration
+ * (`config`), at most {@link CONNECTOR_CONNECTION_SWEEP_MAX_BINDINGS} bindings to a call. In process only:
+ * the call is handed nothing beside it but the recorded egress. Each answer is landed as a vertical
+ * connector's is: each scope's inputs in order through its binding's operation, as the connection, then
+ * that scope's state writes.
+ *
+ * Nothing is opened for a connection with no bindings. A connection that cannot be opened fails every
+ * binding before any call is made; a call that cannot be made, that throws, that answers `ok: false` or
+ * whose result does not read as the role's fails every binding it carried, landing none of them. Each
+ * answer's `result` is the connector's own past the role's shape and is handed back unparsed.
+ */
+export async function sweepFirstPartyConnection<R extends { scopes: readonly unknown[] } = { scopes: readonly unknown[]; more: boolean }>(
   host: ScopeHost,
   id: string,
   provider: string,
   io: FirstPartyConnectionIo,
   connector: {
-    bindings(state: ConnectionContext['state']): Promise<B[]>;
-    answer(ctx: FirstPartyConnection & { bindings: B[] }): Promise<A>;
+    bindings(state: FirstPartyConnectionState): Promise<readonly FirstPartyConnectionBinding[]>;
+    /** The deployment's configuration, carried in each call. */
+    config: Record<string, string>;
+    serve(request: ConnectorScriptCallRequest, io: FirstPartyConnectionSweepIo): Promise<ConnectorCallResponse>;
   },
-): Promise<{ bindings: B[]; answer: A | null; landed: string[]; failed: { scopeId: string; error: string }[] }> {
+): Promise<{ found: number; results: R[]; landed: string[]; failed: { scopeId: string; error: string }[] }> {
   const door = firstPartyConnectionDoor(host, id, provider, io);
   const bindings = await connector.bindings(door.state);
-  if (bindings.length === 0) return { bindings, answer: null, landed: [], failed: [] };
+  const results: R[] = [];
+  const landed: string[] = [];
+  const failed: { scopeId: string; error: string }[] = [];
+  const failAll = (carried: readonly FirstPartyConnectionBinding[], error: string) => {
+    for (const b of carried) failed.push({ scopeId: b.binding.scopeId, error });
+  };
+  if (bindings.length === 0) return { found: 0, results, landed, failed };
   let conn: FirstPartyConnection;
+  let secret: Record<string, string>;
   try {
-    conn = await door.open(bindings[0]!);
+    conn = await door.open(bindings[0]!.at);
+    secret = callSecretOf(id, conn.secret);
   } catch (e) {
-    const error = e instanceof Error ? e.message : String(e);
-    return { bindings, answer: null, landed: [], failed: bindings.map((b) => ({ scopeId: b.scopeId, error })) };
+    failAll(bindings, e instanceof Error ? e.message : String(e));
+    return { found: bindings.length, results, landed, failed };
   }
-  const answer = await connector.answer({ ...conn, bindings });
-  const { landed, failed } = await landConnectionSweep(conn, bindings, answer.scopes);
-  return { bindings, answer, landed, failed };
+  for (let i = 0; i < bindings.length; i += CONNECTOR_CONNECTION_SWEEP_MAX_BINDINGS) {
+    const carried = bindings.slice(i, i + CONNECTOR_CONNECTION_SWEEP_MAX_BINDINGS);
+    let request: ConnectorScriptCallRequest;
+    try {
+      // Parsed here, so a binding, a state or a configuration past the contract's bounds is the platform's failure, before the connector runs.
+      request = connectorScriptCallRequest.parse({
+        role: 'sweep-connection',
+        provider,
+        connection: { ...conn.connection, secret },
+        bindings: carried.map((b) => b.binding),
+        state: carried.flatMap((b) => b.state),
+        ...(Object.keys(connector.config).length > 0 ? { config: connector.config } : {}),
+      });
+    } catch (e) {
+      failAll(carried, `the sweep-connection call could not be made: ${e instanceof Error ? e.message : String(e)}`);
+      continue;
+    }
+    let response: ConnectorCallResponse;
+    try {
+      response = await connector.serve(request, { fetch: conn.fetch });
+    } catch (e) {
+      failAll(carried, e instanceof Error ? e.message : String(e));
+      continue;
+    }
+    if (!response.ok) {
+      failAll(carried, response.error);
+      continue;
+    }
+    const result = inProcessConnectionSweepResult.safeParse(response.result);
+    if (!result.success) {
+      failAll(carried, `the ${provider} connector answered a sweep-connection result that does not read as one`);
+      continue;
+    }
+    // Uses are not recorded from the answer: every provider call went through the recorded `fetch`.
+    for (const { key, value } of response.state) await conn.state.put(key, value ?? null);
+    const answers = result.data.scopes.map((s) => ({ scopeId: s.scopeId, land: s.land, state: Object.fromEntries(s.state.map((w) => [w.key, w.value ?? null])) }));
+    const done = await landConnectionSweep(conn, carried.map((b) => b.binding), answers);
+    landed.push(...done.landed);
+    failed.push(...done.failed);
+    results.push(response.result as R);
+  }
+  return { found: bindings.length, results, landed, failed };
 }
 
 /** What a first-party connector's scoped `sweep`, served in this process, is handed beside the call: the doors no hop carries. */
@@ -526,11 +618,7 @@ export function firstPartyReturnDoor<R = unknown>(
       const scope = scopeIdSchema.parse(scopeId);
       const config = connector.config();
       const conn = await door.open({ tenantId, vertical, scopeId: scope });
-      const secret: Record<string, string> = {};
-      for (const [key, value] of Object.entries(conn.secret as Record<string, unknown>)) {
-        if (typeof value !== 'string') throw new Error(`the stored credential of connection ${door.connectionId} holds a non-string value under '${key}'`);
-        secret[key] = value;
-      }
+      const secret = callSecretOf(door.connectionId, conn.secret);
       // Parsed here, so a record or a configuration past the contract's bounds is the platform's failure, before the connector runs.
       const request = connectorScriptCallRequest.parse({
         role: 'reconcile',

@@ -24,7 +24,7 @@ Full documentation: **[substrat.net/connectors/planima](https://substrat.net/con
 ## Using it
 
 ```ts
-import { bindPlanimaScope, listPlanimaBindings, sweepPlanimaConnection } from '@substrat-run/connector-planima';
+import { bindPlanimaScope, planimaCallConfig, planimaConnectionBindings, runPlanimaCall } from '@substrat-run/connector-planima';
 import { connectionBindingDoor, sweepFirstPartyConnection } from '@substrat-run/control-plane-api';
 import { globalFetch } from '@substrat-run/kernel';
 
@@ -40,12 +40,18 @@ await bindPlanimaScope(connectionBindingDoor(host, connectionId), {
   horizonYears: 10,
 });
 
-// On a timer, from the platform sweeper: the connector reads every binding's plan in one call and
-// answers what each scope lands (the `sweep-connection` role's shape); the platform lands it through
-// each binding's operation and writes each scope's cursor only once all of its pages landed.
+// On a timer, from the platform sweeper: one `sweep-connection` call of the contract per connection,
+// carrying every binding, the rows that hold their cursors and the provider host in its `config`.
+// The connector reads every binding's plan and answers what each scope lands; the platform lands it
+// through each binding's operation and writes each scope's cursor only once all of its pages landed.
 await sweepFirstPartyConnection(host, connectionId, 'planima', { fetch: globalFetch }, {
-  bindings: listPlanimaBindings,
-  answer: (ctx) => sweepPlanimaConnection(ctx, {}),
+  bindings: planimaConnectionBindings,
+  config: planimaCallConfig({}), // { apiBase } to override the provider host
+  serve: async (request, io) => {
+    const answer = await runPlanimaCall(request, io);
+    if (answer.status !== 200) throw new Error(answer.body.error);
+    return answer.body;
+  },
 });
 ```
 

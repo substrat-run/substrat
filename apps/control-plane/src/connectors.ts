@@ -77,8 +77,9 @@ import {
   planimaConnectionActivity,
   planimaCredentialSummary,
   planimaCredentialHosts,
+  planimaConnectionBindings,
   runPlanimaCall,
-  sweepPlanimaConnection,
+  type PlanimaConnectionSweepResult,
   type PlanimaSweepResult,
 } from '@substrat-run/connector-planima';
 import {
@@ -740,41 +741,50 @@ const FORTNOX: ConnectorRegistration = {
  * else's buildings. `probePlanimaSecret` reads `/organizations` and names them back, so
  * the person pasting sees whose plan they just connected.
  */
+/** One Planima call of the contract, served in this process: a call the connector refuses to serve is the platform's failure. */
+async function servePlanima(request: unknown, io: { fetch: FetchLike; rethrow?: boolean }) {
+  const answer = await runPlanimaCall(request, io);
+  if (answer.status !== 200) throw new Error(answer.body.error);
+  return answer.body;
+}
+
+/** The deployment's configuration a Planima call carries: the provider host, when it is overridden. */
+const planimaConfig = (env: ConnectorEnv) => planimaCallConfig(env.PLANIMA_API_BASE ? { apiBase: env.PLANIMA_API_BASE } : {});
+
 /**
- * Planima over the one call contract (D-73, #3377): its probes are `runPlanimaCall` calls in this
- * process. It has no dispatch and no script.
+ * Planima over the one call contract (D-73, #3377): its probes and its sweep are `runPlanimaCall`
+ * calls in this process. It has no dispatch and no script.
  */
 function planimaSpec(env: ConnectorEnv): ConnectorScriptSpec {
   return {
     provider: 'planima',
-    serve: async (request, io) => {
-      const answer = await runPlanimaCall(request, io);
-      if (answer.status !== 200) throw new Error(answer.body.error);
-      return answer.body;
-    },
-    config: () => planimaCallConfig({ ...(env.PLANIMA_API_BASE ? { apiBase: env.PLANIMA_API_BASE } : {}) }),
+    serve: servePlanima,
+    config: () => planimaConfig(env),
     hosts: () => [new URL(env.PLANIMA_API_BASE ?? 'https://api.planima.se').hostname],
     guard: guardFor(env, 'planima'),
   };
 }
 
 /**
- * The sweep, in the `sweep-connection` role's shape (#3376): one call to the connector for the
- * whole connection, with every binding, which answers what each scope lands; the platform lands it
- * through each binding's operation as the connection, and writes each scope's cursor only after
- * all of its pages landed. In process: one large plan pages past what the wire carries in one answer.
+ * The sweep, as calls of the contract's `sweep-connection` role (#3376, #3377): one call for the
+ * whole connection (up to 100 bindings), carrying every binding, the rows that hold their cursors
+ * and the provider host in its `config`, which answers what each scope lands; the platform lands it
+ * through each binding's operation as the connection, and writes each scope's cursor only after all
+ * of its pages landed. In process: one large plan pages past what the wire carries in one answer.
  */
 async function sweepPlanima(env: ConnectorEnv, host: ScopeHost, id: Parameters<ConnectorSweeper>[1], fetch: FetchLike): Promise<PlanimaSweepResult> {
-  const swept = await sweepFirstPartyConnection(host, id, 'planima', { fetch, guard: guardFor(env, 'planima') }, {
-    bindings: listPlanimaBindings,
-    answer: (ctx) => sweepPlanimaConnection(ctx, { ...(env.PLANIMA_API_BASE ? { apiBase: env.PLANIMA_API_BASE } : {}) }),
+  const swept = await sweepFirstPartyConnection<PlanimaConnectionSweepResult>(host, id, 'planima', { fetch, guard: guardFor(env, 'planima') }, {
+    bindings: planimaConnectionBindings,
+    config: planimaConfig(env),
+    serve: servePlanima,
   });
   const landed = new Set(swept.landed);
+  const reports = swept.results.map((r) => r.report);
   return {
-    found: swept.bindings.length,
-    synced: (swept.answer?.scopes ?? []).filter((s) => landed.has(s.scopeId)).map((s) => s.sync),
-    unchanged: swept.answer?.unchanged.length ?? 0,
-    failed: [...(swept.answer?.failed ?? []), ...swept.failed],
+    found: swept.found,
+    synced: reports.flatMap((r) => r.changed).filter((s) => landed.has(s.scopeId)),
+    unchanged: reports.reduce((n, r) => n + r.unchanged.length, 0),
+    failed: [...reports.flatMap((r) => r.failed), ...swept.failed],
   };
 }
 
