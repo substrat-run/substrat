@@ -190,8 +190,11 @@ narrowed by `blob2` (scope) and `blob1` (vertical), grouped by scope and surface
 counts it sums the known response bytes and counts the requests whose size was known and
 unknown (`responseBytes`, `sizedRequests`, `unsizedRequests`, #3709), each read only where the
 size code says so; what `requests` holds beyond the two was routed before sizes were measured.
-The dashboard shows the bytes in the app's surface table as **Served**, with the unknown count
-beneath. Counts
+The dashboard shows the bytes in the app's surface table as **Served**, and beneath them the
+coverage it derives from the same three counts: the known-size share of the requests the router
+measured ("30 of 40 sized (75%)"), and, on a line of its own, the requests routed before sizes
+were measured ("12 before sizing"). Those are history the router never judged, so they are left
+out of the share rather than read as unknown, and no datapoint is reinterpreted. Counts
 are **`sum(_sample_interval)`, never `count()`** — Analytics Engine head-samples under
 load and reports each surviving row's weight, so `count()` undercounts a busy tenant by
 the sampling factor, silently and in the flattering direction. Quantiles are
