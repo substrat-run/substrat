@@ -402,6 +402,8 @@ describe('a run started from an operation is driven by its scope’s alarm (D-85
     const runs = new Map((await host.jobRuns(tenant, scope)).map((r) => [r.id, r]));
     expect(runs.get(encode.runId)).toMatchObject({ status: 'done', definitionVersion: 2 });
     expect(runs.get(orphan.runId)).toMatchObject({ status: 'failed', lastError: JOB_NOT_PLACED_NOTE });
+    // Each end reached the module's consumer from inside the alarm's own drive.
+    expect(((await stub.invoke('js/ended', {})) as { status: string }[]).map((r) => r.status)).toEqual(['done', 'failed']);
     // Nothing left due, and nothing for a declared job armed again.
     expect(await alarmAt(scope)).toBeNull();
   });

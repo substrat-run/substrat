@@ -31,16 +31,25 @@
  * (`registerJob`, host code); the container placement of D-85 comes later.
  */
 import {
+  domainEvent,
+  eventId,
+  JOB_RUN_ENDED,
+  JOB_RUN_ENTITY_TYPE,
+  jobRunEndedPayload,
   substratError,
   type CheckSubject,
   type Decision,
   type Instant,
   type ModuleId,
   type PermissionKey,
+  type ScopeId,
+  type TenantId,
   type z,
 } from '@substrat-run/contracts';
 import { assertNoSecret } from './capability.js';
-import { assertQueueSafe } from './job-run.js';
+import type { OutcomeEventStamp } from './email-intent.js';
+import { assertQueueSafe, type JobRunRow } from './job-run.js';
+import { KERNEL_ACTOR, kernelOutboxInsertSql } from './kernel-outbox.js';
 import { assertAllowed } from './permission-checker.js';
 import type { ScopedSql } from './scope-host.js';
 
@@ -232,3 +241,64 @@ export function jobRunDueAt(sql: ScopedSql, jobs: ReadonlyMap<string, DeclaredJo
   }
   return earliest;
 }
+
+/** The scope a job store writes for: what a `job.run-ended` event is stamped with. */
+export interface JobRunScope {
+  readonly tenantId: TenantId;
+  readonly scopeId: ScopeId;
+}
+
+/**
+ * The outbox write that announces a declared run's end (D-85, `job.run-ended`), or null when there is
+ * none to write: the run is still `running`, or it is not a declared job's (no definition version —
+ * the kernel's own text run, a host's `startJobRun`).
+ *
+ * An adapter calls it with the row as its terminal write left it, INSIDE that write's transaction,
+ * and only when that write is the one that ended the run. Every write that ends a run is a
+ * compare-and-set on `status = 'running'` (`JOB_RUN_PATCH_SQL`, `JOB_RUN_MISS_SETTLE_SQL`), so a run
+ * ends once, and is announced once, with its outcome or not at all.
+ */
+export function jobRunEndedOutbox(
+  run: JobRunRow,
+  stamp: OutcomeEventStamp,
+): { sql: string; params: (string | number | null)[] } | null {
+  if ((run.status !== 'done' && run.status !== 'failed') || run.definition_version == null) return null;
+  const endedAt = run.ended_at ?? stamp.now;
+  const payload = jobRunEndedPayload.parse({
+    runId: run.id,
+    module: run.module_id,
+    job: run.job,
+    instance: run.instance,
+    status: run.status,
+    definitionVersion: run.definition_version,
+    counters: countersOf(run.counters),
+    lastError: run.status === 'failed' ? run.last_error : null,
+    startedAt: run.started_at,
+    endedAt,
+  });
+  const event = domainEvent.parse({
+    id: eventId.parse(stamp.mintEventId(Date.parse(stamp.now))),
+    type: JOB_RUN_ENDED,
+    schemaVersion: 1,
+    occurredAt: endedAt,
+    tenantId: stamp.tenantId,
+    scopeId: stamp.scopeId,
+    actor: KERNEL_ACTOR,
+    entity: { entityType: JOB_RUN_ENTITY_TYPE, entityId: run.id },
+    piiClass: 'none',
+    payload,
+  });
+  return kernelOutboxInsertSql(event, stamp.version);
+}
+
+/** A run's counters as its record holds them: JSON numbers, or none when the column does not read. */
+function countersOf(raw: string): Record<string, number> {
+  try {
+    const v: unknown = JSON.parse(raw);
+    if (typeof v !== 'object' || v === null || Array.isArray(v)) return {};
+    return Object.fromEntries(Object.entries(v).filter((e): e is [string, number] => typeof e[1] === 'number'));
+  } catch {
+    return {};
+  }
+}
+

@@ -528,6 +528,7 @@ import {
   type JobRunClaim,
   type JobRunFilter,
   type JobRunPatch,
+  type JobRunScope,
   type JobRunRow,
   type JobRunStore,
   type JobStepRow,
@@ -2108,9 +2109,10 @@ interface ScopeStubRpc {
   jobRunList(filter: JobRunFilter): Promise<JobRunRow[]>;
   jobRunClaim(id: string, owner: string, leaseMs: number): Promise<JobRunClaim | null>;
   jobRunBegin(id: string, owner: string, marginMs: number): Promise<boolean>;
-  jobRunMiss(id: string, owner: string, note: string): Promise<{ misses: number; failed: boolean } | null>;
-  jobRunPatch(id: string, patch: JobRunPatch, owner?: string): Promise<boolean>;
-  jobCommitPass(id: string, patch: JobRunPatch, owner?: string): Promise<boolean>;
+  /** D-85: `scope` stamps a declared run's `job.run-ended` event; a store from before sends none. */
+  jobRunMiss(id: string, owner: string, note: string, scope?: JobRunScope): Promise<{ misses: number; failed: boolean } | null>;
+  jobRunPatch(id: string, patch: JobRunPatch, owner?: string, scope?: JobRunScope): Promise<boolean>;
+  jobCommitPass(id: string, patch: JobRunPatch, owner?: string, scope?: JobRunScope): Promise<boolean>;
   jobStepBegin(runId: string, step: string, owner: string, leaseMs: number): Promise<{ held: boolean; row: JobStepRow | null }>;
   jobStepRecord(
     runId: string,
@@ -4244,17 +4246,19 @@ export class CloudflareScopeHost implements ScopeHost {
    * write at the end would be cheaper and would lose exactly the work an eviction
    * mid-pass is supposed to keep — and a DO is evicted and revived constantly.
    */
-  private jobStore(scopeId: ScopeId): JobRunStore {
+  private jobStore(tenantId: TenantId, scopeId: ScopeId): JobRunStore {
     const stub = this.scopeStub(scopeId);
+    // D-85: what the DO stamps a declared run's `job.run-ended` event with.
+    const scope: JobRunScope = { tenantId, scopeId };
     return {
       startOrJoin: (key, row) => stub.jobRunStartOrJoin(key.moduleId, key.job, key.instance, row),
       dueKeys: (now, max) => stub.jobRunsDueKeys(now, max),
       claim: (id, owner, leaseMs) => stub.jobRunClaim(id, owner, leaseMs),
       begin: (id, owner, marginMs) => stub.jobRunBegin(id, owner, marginMs),
-      miss: (id, owner, note) => stub.jobRunMiss(id, owner, note),
+      miss: (id, owner, note) => stub.jobRunMiss(id, owner, note, scope),
       list: (filter) => stub.jobRunList(filter),
-      patch: (id, patch, owner) => stub.jobRunPatch(id, patch, owner),
-      commitPass: (id, patch, owner) => stub.jobCommitPass(id, patch, owner),
+      patch: (id, patch, owner) => stub.jobRunPatch(id, patch, owner, scope),
+      commitPass: (id, patch, owner) => stub.jobCommitPass(id, patch, owner, scope),
       beginStep: (runId, name, owner, leaseMs) => stub.jobStepBegin(runId, name, owner, leaseMs),
       recordStep: (runId, name, result, attempts, lastError, at, owner, leaseMs) =>
         stub.jobStepRecord(runId, name, result, attempts, lastError, at, owner, leaseMs),
@@ -4291,7 +4295,7 @@ export class CloudflareScopeHost implements ScopeHost {
     await this.assertLive(tenantId, scopeId, 'startJobRun');
     await this.migrateAndRecord(scopeId);
     return jobRunOf(
-      await startJobRun(this.jobStore(scopeId), input, ulid, () => new Date().toISOString()),
+      await startJobRun(this.jobStore(tenantId, scopeId), input, ulid, () => new Date().toISOString()),
     );
   }
 
@@ -4334,7 +4338,7 @@ export class CloudflareScopeHost implements ScopeHost {
       return door;
     };
     return runDueJobRuns({
-      store: this.jobStore(scopeId),
+      store: this.jobStore(tenantId, scopeId),
       handlerFor: (run) => kernelJobFor(run, kernelJobs) ?? this.jobs.get(`${run.module_id}/${run.job}`),
       // D-85: a declared job's run with no handler here fails on its record instead of waiting forever.
       declared: (run) => this.declaredJobs.get(run.job)?.moduleId === run.module_id,
@@ -4352,7 +4356,7 @@ export class CloudflareScopeHost implements ScopeHost {
   async jobRuns(tenantId: TenantId, scopeId: ScopeId, filter?: JobRunFilter): Promise<JobRun[]> {
     await this.validateScopeAccess(tenantId, scopeId, 'jobRuns');
     await this.migrateAndRecord(scopeId);
-    return (await this.jobStore(scopeId).list(filter ?? {})).map(jobRunOf);
+    return (await this.jobStore(tenantId, scopeId).list(filter ?? {})).map(jobRunOf);
   }
 
   async dispatchConnector(

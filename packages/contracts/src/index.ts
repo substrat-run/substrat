@@ -129,6 +129,7 @@ export * from './dev-node.js';
 export * from './connect-intent.js';
 export * from './relay-intents.js';
 export * from './entity-state.js';
+export * from './job-run.js';
 export * from './entity-stamps.js';
 export * from './subject-erasure.js';
 export * from './subject-access.js';

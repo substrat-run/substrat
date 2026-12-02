@@ -1282,8 +1282,8 @@ export type {
   StartJobRunInput,
 } from './job-run.js';
 // D-85 (#3752): jobs a module declares, and the verb an operation starts one with.
-export { createJobVerbs, declaredJobsOf, jobRunDueAt } from './job-start.js';
-export type { DeclaredJob, JobDeclaration, JobDeclarations, JobStartInput, JobStarted, JobVerbs } from './job-start.js';
+export { createJobVerbs, declaredJobsOf, jobRunDueAt, jobRunEndedOutbox } from './job-start.js';
+export type { DeclaredJob, JobDeclaration, JobDeclarations, JobRunScope, JobStartInput, JobStarted, JobVerbs } from './job-start.js';
 export {
   runPlatformSweep,
   // #3324: the connector sweep on its own, for a caller that runs it after every other phase.

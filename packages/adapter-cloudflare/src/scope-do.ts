@@ -327,6 +327,7 @@ import {
   type EntityVersionRow,
   type JobRunFilter,
   type JobRunPatch,
+  type JobRunScope,
   type JobRunClaim,
   type JobRunRow,
   type JobDueKey,
@@ -470,6 +471,7 @@ import {
   createJobVerbs,
   declaredJobsOf,
   jobRunDueAt,
+  jobRunEndedOutbox,
   JOB_DEFER_MS,
   type DeclaredJob,
   type JobDeclarations,
@@ -7892,11 +7894,50 @@ export function defineScopeDO(
      * partial update that wrote three of the four would leave a run carrying the
      * last failure's error beside the new cursor, which reads as broken forever.
      */
-    async jobRunPatch(id: string, patch: JobRunPatch, owner?: string): Promise<boolean> {
+    async jobRunPatch(id: string, patch: JobRunPatch, owner?: string, scope?: JobRunScope): Promise<boolean> {
       // A compare-and-set on `running` (#1632) and on the pass's lease (#2034) — see
-      // `JOB_RUN_PATCH_SQL`. `owner` is LAST and optional: a coordinator from before leases
+      // `JOB_RUN_PATCH_SQL`. `owner` is optional: a coordinator from before leases
       // sends none, and patches the unleased rows it drives.
-      return this.sql.exec(JOB_RUN_PATCH_SQL, ...this.jobPatchArgs(id, patch, owner)).rowsWritten > 0;
+      return this.withJobRunEnd(scope, (announce) => {
+        if (this.sql.exec(JOB_RUN_PATCH_SQL, ...this.jobPatchArgs(id, patch, owner)).rowsWritten === 0) return false;
+        if (patch.status !== 'running') announce(id);
+        return true;
+      });
+    }
+
+    /**
+     * D-85: run `write` in ONE transaction, handing it `announce`, which writes a declared run's
+     * `job.run-ended` event (`jobRunEndedOutbox`) beside the write that ended it. After the commit,
+     * an announced end reaches this scope's consumers, as a settle's outcome event does. `scope` is
+     * what the event is stamped with; a coordinator from before this change sends none, and its
+     * writes announce nothing.
+     */
+    private async withJobRunEnd<T>(scope: JobRunScope | undefined, write: (announce: (id: string) => void) => T): Promise<T> {
+      const liveSince = scope ? this.liveHighWaterMark() : null;
+      let ended = false;
+      const out = this.revision.transactionSync(() =>
+        write((id) => {
+          if (!scope) return;
+          const run = this.sql.exec('SELECT * FROM _substrat_job_runs WHERE id = ?', id).toArray()[0] as unknown as JobRunRow | undefined;
+          const st =
+            run &&
+            jobRunEndedOutbox(run, {
+              tenantId: scope.tenantId,
+              scopeId: scope.scopeId,
+              now: new Date().toISOString(),
+              mintEventId: (ms) => this.mintEventId(ms),
+              version: this.env.SUBSTRAT_VERSION_ID ?? null,
+            });
+          if (!st) return;
+          this.sql.exec(st.sql, ...st.params);
+          ended = true;
+        }),
+      );
+      if (ended && scope) {
+        // #1525: null — a pass's end is the platform's write, not a vertical caller's.
+        await this.queue.enqueue(() => this.settleCommitted(scope.tenantId, scope.scopeId, liveSince, null));
+      }
+      return out;
     }
 
     private jobPatchArgs(id: string, patch: JobRunPatch, owner: string | undefined) {
@@ -7932,15 +7973,23 @@ export function defineScopeDO(
      * `JOB_RUN_MISS_SETTLE_SQL` (the backoff or failure that count calls for) in ONE transaction,
      * by this object's clock. Null = the claim no longer held the run, or had begun.
      */
-    async jobRunMiss(id: string, owner: string, note: string): Promise<{ misses: number; failed: boolean } | null> {
-      return this.revision.transactionSync(() => {
+    async jobRunMiss(
+      id: string,
+      owner: string,
+      note: string,
+      scope?: JobRunScope,
+    ): Promise<{ misses: number; failed: boolean } | null> {
+      return this.withJobRunEnd(scope, (announce) => {
         const at = new Date(Date.now()).toISOString();
         const counted = this.sql.exec(JOB_RUN_MISS_SQL, at, id, owner).toArray()[0] as
           | { admission_misses: number }
           | undefined;
         if (!counted) return null;
         const o = admissionMissOutcome(counted.admission_misses, at, note);
-        this.sql.exec(JOB_RUN_MISS_SETTLE_SQL, o.status, o.nextAttemptAt, o.endedAt, o.lastError, id, counted.admission_misses);
+        const settled =
+          this.sql.exec(JOB_RUN_MISS_SETTLE_SQL, o.status, o.nextAttemptAt, o.endedAt, o.lastError, id, counted.admission_misses)
+            .rowsWritten > 0;
+        if (settled && o.status === 'failed') announce(id);
         return { misses: counted.admission_misses, failed: o.status === 'failed' };
       });
     }
@@ -8030,15 +8079,16 @@ export function defineScopeDO(
      * results, not to the cursor) then skips work it never did. The kernel's
      * `runJobPass` carries the full argument.
      */
-    async jobCommitPass(id: string, patch: JobRunPatch, owner?: string): Promise<boolean> {
+    async jobCommitPass(id: string, patch: JobRunPatch, owner?: string, scope?: JobRunScope): Promise<boolean> {
       // `transactionSync` with both statements inline — NOT `await
       // this.jobRunPatch(...)` then the delete. The await is an output-gate
       // boundary, which is precisely the gap this method exists to close.
-      return this.revision.transactionSync(() => {
+      return this.withJobRunEnd(scope, (announce) => {
         // #2034: the ledger goes only with a patch that applied — a stale holder's commit must
         // not empty the ledger of the pass that took the run over.
         if (this.sql.exec(JOB_RUN_PATCH_SQL, ...this.jobPatchArgs(id, patch, owner)).rowsWritten === 0) return false;
         this.sql.exec('DELETE FROM _substrat_job_steps WHERE run_id = ?', id);
+        if (patch.status !== 'running') announce(id);
         return true;
       });
     }
