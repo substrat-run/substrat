@@ -1,5 +1,23 @@
 # @substrat-run/control-plane
 
+## 0.19.28
+
+### Patch Changes
+
+- 1641e0e: An accepted source build can now be of submitted source, not only a pinned revision (#2951). `POST /verticals/:slug/builds` (staff) takes a snapshot, and the builder keeps it in its agent's storage before it answers, so every start of the build, a restart after a reset included, stages the same tree, and the release is published as an accepted revision's is. The snapshot is dropped once the build has built, failed or been given up. `POST /verticals/:slug/deploy` and `substrat push` are unchanged.
+- 39f6b19: Allow delivery broker live rollout for one app at a time with an exact `<tenant id>:<registry app slug>` entry in `DELIVERY_BROKER_LIVE`. Removing the pair restores the ordinary drain for that app, while other apps keep their mode and existing tenant-wide entries continue to work.
+- 14f9ebf: An app installed from the dashboard reserves its owner seat for the installer's verified address, so their first sign-in claims it however long after install it comes; a vertical that cannot reserve keeps the first-sign-in window.
+- Updated dependencies [1641e0e]
+- Updated dependencies [14f9ebf]
+- Updated dependencies [1b5e68b]
+- Updated dependencies [2a1ff59]
+- Updated dependencies [4679062]
+  - @substrat-run/contracts@0.222.0
+  - @substrat-run/control-plane-api@0.225.0
+  - @substrat-run/kernel@0.225.0
+  - @substrat-run/vertical-host@0.225.0
+  - @substrat-run/adapter-cloudflare@0.225.0
+
 ## 0.19.27
 
 ### Patch Changes

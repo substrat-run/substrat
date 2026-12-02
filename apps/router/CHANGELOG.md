@@ -1,5 +1,16 @@
 # @substrat-run/router
 
+## 0.7.1
+
+### Patch Changes
+
+- 4679062: The router records the size of each response it serves when it can tell without reading the body (a `Content-Length`, a range answer's `Content-Range` span, or 0 for a response with no body), and counts the rest as unknown. `ROUTER_REQUEST_POINT` gains `responseBytes` and `responseSize`, with the codes in `RESPONSE_SIZE`; datapoints written before read as unrecorded. The tenant metrics read returns `responseBytes`, `sizedRequests` and `unsizedRequests`, and an app's traffic table in the dashboard shows the bytes served beside its requests, with the count of unknown size beneath.
+- Updated dependencies [1641e0e]
+- Updated dependencies [1b5e68b]
+- Updated dependencies [4679062]
+  - @substrat-run/contracts@0.222.0
+  - @substrat-run/adapter-cloudflare@0.225.0
+
 ## 0.7.0
 
 ### Minor Changes

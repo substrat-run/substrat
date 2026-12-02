@@ -1,5 +1,20 @@
 # @substrat-run/vertical-host
 
+## 0.225.0
+
+### Minor Changes
+
+- 2a1ff59: An opt-in MCP code-mode endpoint, `/api/mcp/code` (#3705): `mountOperations(…, { mcp: { code: {} } })` mounts it beside `/api/mcp`, which is unchanged. It lists one read-only tool, `search`, which finds the app's reads the caller could call. Each match carries the tool id `/api/mcp` takes, a summary and compact TypeScript signatures, and an answer holds at most 25 matches. It is its own protected resource, and it is off unless asked for.
+
+### Patch Changes
+
+- 1b5e68b: A role refused because a seat stored before holders were recorded (#2480) blocks it now says why the platform will not decide that seat's holder, and offers only the remedies that fit. A restore, including a preview's fork, names the scope its data came from as the one holding the seat, and a promote's refusal names the scope it quotes (#3721).
+- Updated dependencies [1641e0e]
+- Updated dependencies [1b5e68b]
+- Updated dependencies [4679062]
+  - @substrat-run/contracts@0.222.0
+  - @substrat-run/kernel@0.225.0
+
 ## 0.224.0
 
 ### Minor Changes
