@@ -20,6 +20,13 @@ Two distinct acts, deliberately not fused:
   machine by `substrat push --check`, which builds the worker locally and runs the same check.
 - A **promotion** points a **channel** at a version and makes scopes run it. This is the deploy.
 
+By default `substrat push` holds its request open while the platform builds, and retries for about
+eight minutes when the workspace's builder is busy. With `--async-build`, or
+`SUBSTRAT_ASYNC_BUILD` set to `1`, `true` or `yes`, the platform accepts the build and answers at
+once. The build then runs and is published without the push holding anything open, and the push
+follows it until it is published, printing the same result. A platform that cannot accept builds
+this way builds while the push waits, as before.
+
 The split exists because "here is a new build" and "run this build against real data" are
 different decisions with different blast radii. A push is cheap and reversible — it just adds a
 version to the registry. A promotion changes what a live tenant sees.

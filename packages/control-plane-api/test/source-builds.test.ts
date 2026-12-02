@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { migrationDigestOf, platformActorId, tenantId, type SourceBuildService } from '@substrat-run/contracts';
+import { migrationDigestOf, platformActorId, tenantId, type SourceBuildRecord, type SourceBuildService } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { createControlPlaneApi, DEV_ACTOR_HEADER, mintPushToken, pushActorFor, pushTokenBuilderAuth, sourceBuildService, UNSAFE_devPlatformActorAuth } from '../src/index.js';
 
@@ -202,6 +202,75 @@ describe('platform source releases', () => {
     expect(accept).toHaveBeenCalledTimes(2);
     expect(build).not.toHaveBeenCalled();
     expect(deploy).not.toHaveBeenCalled();
+  });
+
+  it('accepts a deploy at once when its client asks, and builds while it waits when it cannot (#2951)', async () => {
+    const asked = { ...builderHeaders, prefer: 'respond-async, wait=5' };
+    // Nothing to accept with: the preference is ignored and the deploy answers as it always has.
+    const ignored = await push({ version: '1.0.0', revision }, asked);
+    expect(ignored.status, await ignored.clone().text()).toBe(201);
+    expect(ignored.headers.get('preference-applied')).toBeNull();
+
+    const accept = vi.fn<NonNullable<SourceBuildService['accept']>>(async () => ({ buildId: 'b1' }));
+    app = createControlPlaneApi({
+      host, authenticate: UNSAFE_devPlatformActorAuth(), authenticateBuilder: pushTokenBuilderAuth(secret),
+      sourceBuilds: { build, projects, record, changes, accept }, deployVertical: deploy,
+    });
+    build.mockClear(); deploy.mockClear();
+    const accepted = await push({ version: '1.0.1', revision }, asked);
+    expect(accepted.status, await accepted.clone().text()).toBe(202);
+    expect(accepted.headers.get('preference-applied')).toBe('respond-async');
+    expect(await accepted.json()).toEqual({ buildId: 'b1', slug: 'acme/demo', status: '/verticals/acme%2Fdemo/deploy/b1' });
+    expect(accept).toHaveBeenCalledWith(tenant, 'acme/demo', expect.objectContaining({ revision, version: '1.0.1' }));
+    // A pin is judged before anything is accepted, as it is before a build.
+    expect((await push({ version: '1.0.2', revision, tenant: 'other' }, asked)).status).toBe(403);
+    // Staff acting for a workspace are told where to read it with the workspace named.
+    const staffAccepted = await push({ version: '1.0.2', revision, tenant: 'acme' }, { [DEV_ACTOR_HEADER]: staff, 'content-type': 'application/json', prefer: 'respond-async' });
+    expect(await staffAccepted.json()).toMatchObject({ status: `/verticals/acme%2Fdemo/deploy/b1?tenantId=${tenant}` });
+    expect(accept).toHaveBeenCalledTimes(2);
+    expect(build).not.toHaveBeenCalled();
+    expect(deploy).not.toHaveBeenCalled();
+    // Asked for nothing, it still builds while its caller waits.
+    expect((await push({ version: '1.0.3', revision })).status).toBe(201);
+  });
+
+  it('follows an accepted deploy for the tenant that pushed it, as a waited-for deploy would have answered (#2951)', async () => {
+    const published = await (await push({ version: '1.0.0', revision })).json() as { id: string; deploymentRef: string };
+    const base = { slug: 'acme/demo', steps: [{ step: 'install', startedAt: 't', commands: [{ command: 'pnpm i', exitCode: 1, ms: 1, output: 'secret-ish' }] }] };
+    const records: Record<string, SourceBuildRecord> = {
+      queued: { buildId: 'queued', ...base, outcome: 'building' },
+      handing: { buildId: 'handing', ...base, outcome: 'built' },
+      done: { buildId: 'done', ...base, outcome: 'built', published: { versionId: published.id, admission: 'admitted', dataLoss: { status: 'passed', authored: 0 }, warnings: ['surface gone'] } },
+      broke: { buildId: 'broke', ...base, outcome: 'failed', detail: 'platform build failed: install (build broke)' },
+      lost: { buildId: 'lost', ...base, outcome: 'interrupted', interruption: 'Error: runtime words' },
+      other: { buildId: 'other', ...base, slug: 'acme/elsewhere', outcome: 'building' },
+    };
+    record.mockImplementation(async (_tenant, id) => records[id] ?? null);
+    const follow = async (id: string, headers: Record<string, string> = builderHeaders, query = '') => {
+      const response = await app.request(`/verticals/demo/deploy/${id}${query}`, { headers });
+      return { status: response.status, body: await response.json() as Record<string, unknown> };
+    };
+
+    expect(await follow('queued')).toEqual({ status: 200, body: { state: 'building', buildId: 'queued' } });
+    expect(await follow('handing')).toEqual({ status: 200, body: { state: 'publishing', buildId: 'handing' } });
+    const done = await follow('done');
+    expect(done.body).toMatchObject({
+      state: 'published', buildId: 'done',
+      release: { id: published.id, verticalSlug: 'acme/demo', version: '1.0.0', admission: 'admitted', deploymentRef: published.deploymentRef, dataLoss: { status: 'passed', authored: 0 }, warnings: ['surface gone'] },
+    });
+    expect(await follow('broke')).toEqual({ status: 200, body: { state: 'failed', buildId: 'broke', detail: 'platform build failed: install (build broke)' } });
+    // Neither a step's output nor the runtime's own words leave the record.
+    const lost = await follow('lost');
+    expect(lost.body).toEqual({ state: 'failed', buildId: 'lost', detail: 'the build stopped before it finished and was not started again (build lost)' });
+    expect(JSON.stringify([done, lost])).not.toMatch(/secret-ish|runtime words/);
+    expect(record).toHaveBeenCalledWith(tenant, 'queued');
+    // Another vertical's build, or none, reads as no build.
+    expect((await follow('other')).status).toBe(404);
+    expect((await follow('missing')).status).toBe(404);
+    // Staff name the workspace; nobody else reads it.
+    const asStaff = { [DEV_ACTOR_HEADER]: staff };
+    expect((await follow('queued', asStaff)).status).toBe(400);
+    expect(await app.request(`/verticals/${encodeURIComponent('acme/demo')}/deploy/queued?tenantId=${tenant}`, { headers: asStaff }).then((r) => r.json())).toEqual({ state: 'building', buildId: 'queued' });
   });
 
   it('publishes an accepted build\'s release through the deploy path once, meters it once, and answers a repeat with that version (#2951)', async () => {

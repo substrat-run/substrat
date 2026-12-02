@@ -1,4 +1,4 @@
-import { addDecimal, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, sourceBuildResult, type SourceBuildRequest, type SourceBuildService, type BuiltSource, type VerticalChange, type VerticalChanges } from '@substrat-run/contracts';
+import { addDecimal, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, sourceBuildResult, RESPOND_ASYNC, type SourceDeployAccepted, type SourceDeployProgress, type SourceBuildRequest, type SourceBuildService, type BuiltSource, type VerticalChange, type VerticalChanges } from '@substrat-run/contracts';
 import type { BuilderTurnsService } from './builder-turns.js';
 import type { BuilderSandboxObjectsService } from './builder-sandbox-objects.js';
 import { SourceBuildInterrupted } from './source-builds.js';
@@ -400,6 +400,11 @@ function refuseStatus(
   carried?: Readonly<Record<string, unknown>>,
 ): Response {
   return problem(c, relayed(status, detail), carried);
+}
+
+/** Whether a `Prefer` header (RFC 7240) asks for `token`: comma-separated preferences, each maybe with parameters. */
+function preferenceAsked(header: string | undefined, token: string): boolean {
+  return (header ?? '').split(',').some((p) => p.split(';')[0]!.split('=')[0]!.trim().toLowerCase() === token);
 }
 import {
   backfillDeclaredStores,
@@ -2765,6 +2770,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     { method: 'GET', re: /\/projects$/ },
     { method: 'POST', re: /\/projects$/ },
     { method: 'POST', re: /\/verticals\/[^/]+\/deploy$/ },
+    // Where a deploy the route above accepted has got to (#2951). Its tenant is the builder's own.
+    { method: 'GET', re: /\/verticals\/[^/]+\/deploy\/[^/]+$/ },
     // A builder REQUESTS publication of a vertical it owns (marketplace-publish.md §5); the
     // `listing` flip stays staff-only. Ownership is checked in the handler.
     { method: 'POST', re: /\/verticals\/[^/]+\/publish-request$/ },
@@ -13188,6 +13195,21 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       verticalSlug.parse(sourceSlug);
       if (platformScriptCollision(sourceSlug)) return refuseStatus(c, 422, 'reserved platform script name');
       requestedVersion = input.version;
+      // #2951: a client that asks for it (`Prefer: respond-async`) has the build accepted and is
+      // answered at once, then follows it at the progress route below; the builder publishes the
+      // release through `publishRelease` once built, as it does a staff-accepted build's. Everything
+      // above, the pin and ownership checks, has been judged for the caller by then. A preference is
+      // the server's to ignore (RFC 7240), so a builder that cannot accept, or a push acting for no
+      // workspace (an accepted build is kept by its tenant's builder), builds while its caller waits.
+      if (options.sourceBuilds.accept && sourceTenant && preferenceAsked(c.req.header('prefer'), RESPOND_ASYNC)) {
+        const accepting = options.sourceBuilds.accept(sourceTenant, sourceSlug, input);
+        input = undefined;
+        const { buildId } = await accepting;
+        const status = `/verticals/${encodeURIComponent(sourceSlug)}/deploy/${encodeURIComponent(buildId)}` +
+          (p.kind === 'builder' ? '' : `?tenantId=${encodeURIComponent(sourceTenant)}`);
+        c.header('Preference-Applied', RESPOND_ASYNC);
+        return c.json({ buildId, slug: sourceSlug, status } satisfies SourceDeployAccepted, 202);
+      }
       const building = options.sourceBuilds.build(sourceTenant ?? 'platform', sourceSlug, input);
       input = undefined;
       try {
@@ -16124,13 +16146,57 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     return record ? c.json(record) : refuse(c, 'not_found', 'no such build');
   });
 
+  // -- following an accepted deploy (#2951) ------------------------------------
+  // Where a build the deploy route accepted has got to, for the client that pushed it. Not the
+  // build's record above, which carries what the build printed and is staff's: the answer a
+  // waited-for deploy would have given, once there is one. The tenant is the builder's own, never
+  // asked; staff name it, as the 202 they were answered does. A build of another vertical reads as
+  // none, and so does one another tenant's builder keeps, since only the named tenant's is asked.
+  app.get('/verticals/:slug/deploy/:buildId', async (c) => {
+    if (!options.sourceBuilds) return refuseStatus(c, 501, 'source builds are not configured');
+    const p = c.get('principal');
+    const buildId = c.req.param('buildId');
+    let tenantId: string;
+    let slug: string;
+    if (p.kind === 'builder') {
+      tenantId = p.tenantId;
+      slug = effectiveSlug(p, c.req.param('slug'));
+    } else if (staffCaller(c)) {
+      const named = c.req.query('tenantId');
+      if (!named) return refuse(c, 'validation_failed', 'tenantId is required');
+      tenantId = named;
+      slug = c.req.param('slug');
+    } else {
+      return refuse(c, 'forbidden', 'forbidden');
+    }
+    const record = await options.sourceBuilds.record(tenantId, buildId);
+    if (!record || (record.slug !== null && record.slug !== slug)) return refuse(c, 'not_found', 'no such build');
+    let progress: SourceDeployProgress;
+    if (record.outcome === 'building') {
+      progress = { state: 'building', buildId };
+    } else if (record.outcome === 'built' && !record.published) {
+      progress = { state: 'publishing', buildId };
+    } else if (record.outcome === 'built' && record.published) {
+      const { versionId, dataLoss, warnings } = record.published;
+      const version = await c.var.admin.getVersion(c.get('actor'), versionId, record.slug ?? slug);
+      progress = version
+        ? { state: 'published', buildId, release: { ...version, ...(dataLoss ? { dataLoss } : {}), ...(warnings?.length ? { warnings } : {}) } }
+        : { state: 'failed', buildId, detail: `the build published version ${versionId}, which the registry no longer holds (build ${buildId})` };
+    } else if (record.outcome === 'failed') {
+      progress = { state: 'failed', buildId, detail: record.detail ?? `the build failed (build ${buildId})` };
+    } else {
+      // The record's own account of an interruption may be the runtime's text, which is staff's.
+      progress = { state: 'failed', buildId, detail: `the build stopped before it finished and was not started again (build ${buildId})` };
+    }
+    return c.json(progress);
+  });
+
   // -- accepted source builds (#2951): a build that runs with nobody waiting -----
   // A pinned revision or a submitted snapshot, accepted and answered with the id its record above is
   // read by. The builder keeps a snapshot before it answers, so the caller is not needed again, a
   // restart after a reset included. Once built, the builder hands its release to the route below,
-  // which publishes and meters it as the deploy route does. This is the opt-in beside the deploy
-  // route, which still builds while its caller waits. Staff only until something a tenant drives
-  // starts one: the deploy route answering at once when its client asks, or an event (#2955).
+  // which publishes and meters it as the deploy route does. Staff only: what a tenant drives reaches
+  // the same acceptance through the deploy route, when its client asks for an answer at once.
   app.post('/verticals/:slug/builds', async (c) => {
     if (!staffCaller(c)) return refuse(c, 'forbidden', 'forbidden');
     if (!options.sourceBuilds?.accept) return refuseStatus(c, 501, 'accepted source builds are not configured');

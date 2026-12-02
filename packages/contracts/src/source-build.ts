@@ -77,14 +77,17 @@ export const sourceBuildRequest = z.object({
 }).strict().refine((v) => Boolean(v.snapshot) !== Boolean(v.revision), 'supply exactly one of snapshot or revision');
 export type SourceBuildRequest = z.infer<typeof sourceBuildRequest>;
 
+/** What a build's data-loss replay (#2321) came to, as a release reports it. */
+export const sourceDataLossCheck = z.discriminatedUnion('status', [
+  z.object({ status: z.literal('passed'), authored: z.number().int().nonnegative() }),
+  z.object({ status: z.literal('skipped'), why: z.string() }),
+  z.object({ status: z.literal('incomplete'), authored: z.number().int().nonnegative(), notReplayed: z.number().int().nonnegative(), key: z.string(), message: z.string() }),
+]);
+
 export const sourceBuildResult = z.object({
   projectId: z.string().min(1),
   revision: z.string().regex(/^[0-9a-f]{40}$/),
-  dataLoss: z.discriminatedUnion('status', [
-    z.object({ status: z.literal('passed'), authored: z.number().int().nonnegative() }),
-    z.object({ status: z.literal('skipped'), why: z.string() }),
-    z.object({ status: z.literal('incomplete'), authored: z.number().int().nonnegative(), notReplayed: z.number().int().nonnegative(), key: z.string(), message: z.string() }),
-  ]),
+  dataLoss: sourceDataLossCheck,
   /** What the build's meter records (#2946): the time it worked, queue left out. A builder older than this sends none. */
   usage: z.object({ buildId: z.string().min(1), ms: z.number().int().nonnegative() }).optional(),
 });
@@ -101,8 +104,64 @@ export type SourceBuildAccepted = z.infer<typeof sourceBuildAccepted>;
  * hand-over (#2951): its id, and its admission when published. A private vertical's version admits
  * itself; any other waits for the admit checkpoint, as a waited-for push's does.
  */
-export const sourceBuildPublished = z.object({ versionId: z.string().min(1), admission: admissionStatus });
+export const sourceBuildPublished = z.object({
+  versionId: z.string().min(1),
+  admission: admissionStatus,
+  /**
+   * What the release's data-loss replay came to, and the deploy's advisory warnings, as the
+   * control plane answered them: what `substrat push` prints after a waited-for deploy, kept so a
+   * push following an accepted build prints the same. Absent from a builder older than that.
+   */
+  dataLoss: sourceDataLossCheck.optional(),
+  warnings: z.array(z.string()).optional(),
+});
 export type SourceBuildPublished = z.infer<typeof sourceBuildPublished>;
+
+/**
+ * The `Prefer` token a deploy client sends to have `POST /verticals/:slug/deploy` accept the build
+ * and answer at once (RFC 7240), instead of answering once it has built and published. A control
+ * plane that cannot accept one ignores it and answers as it always has, which is what keeps a
+ * client asking for it working against an older one; it says it honoured it in `Preference-Applied`.
+ */
+export const RESPOND_ASYNC = 'respond-async';
+
+/**
+ * The deploy route's 202 when it accepted the build (#2951): the build's id, the registry id it
+ * deploys as, and `status`, the path (from the API root) its progress is read at.
+ */
+export const sourceDeployAccepted = z.object({
+  buildId: z.string().min(1),
+  slug: z.string().min(1),
+  status: z.string().min(1),
+});
+export type SourceDeployAccepted = z.infer<typeof sourceDeployAccepted>;
+
+/**
+ * Where an accepted deploy has got to, as `GET /verticals/:slug/deploy/:buildId` answers it: what a
+ * client following the build reads, never the build's own record, whose output is staff's.
+ * `publishing` is a build that built and whose release is being handed to the control plane;
+ * `published` carries the version as a waited-for deploy answers it; `failed` carries the sentence a
+ * waited-for deploy would have refused with.
+ */
+export const sourceDeployProgress = z.discriminatedUnion('state', [
+  z.object({ state: z.literal('building'), buildId: z.string().min(1) }),
+  z.object({ state: z.literal('publishing'), buildId: z.string().min(1) }),
+  z.object({
+    state: z.literal('published'),
+    buildId: z.string().min(1),
+    release: z.object({
+      id: z.string().min(1),
+      verticalSlug: z.string().min(1),
+      version: z.string().min(1),
+      admission: admissionStatus,
+      deploymentRef: z.string().nullable(),
+      dataLoss: sourceDataLossCheck.optional(),
+      warnings: z.array(z.string()).optional(),
+    }).passthrough(),
+  }),
+  z.object({ state: z.literal('failed'), buildId: z.string().min(1), detail: z.string().min(1) }),
+]);
+export type SourceDeployProgress = z.infer<typeof sourceDeployProgress>;
 
 export interface ProjectRecord {
   id: string;
