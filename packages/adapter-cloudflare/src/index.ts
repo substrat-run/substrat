@@ -27,7 +27,25 @@ export type {
   LifecycleRetryItem,
   LifecycleRetryOwner,
 } from './host.js';
-export { defineScopeDO } from './scope-do.js';
+export { defineScopeDO, defineScopeFacet } from './scope-do.js';
+// Track B (#3466): the scope supervisor and its facet, switched — no deployed script exports them.
+export {
+  defineScopeSupervisorDO,
+  facetEntrySource,
+  DEFAULT_PREARM_MS,
+  type ScopeFacetCode,
+  type ScopeSupervisorEnv,
+  type ScopeSupervisorOptions,
+} from './scope-supervisor-do.js';
+export {
+  assertNotSupervised,
+  holdsScopeData,
+  servedBySupervisor,
+  ScopeFacetFenced,
+  ScopeSupervisedFenced,
+  LIVE_RESUME_HEADER,
+  SUPERVISOR_MARKER_TABLE,
+} from './scope-facets.js';
 export { ControlPlaneDO } from './control-plane-do.js';
 export type { DirectoryInventory } from './control-plane-do.js';
 // K-68 (directory split), step 3a: the registry and the per-tenant directory object, empty of traffic.

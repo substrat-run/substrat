@@ -1,0 +1,542 @@
+/**
+ * Track B (broker RFC §6, #3466): the scope supervisor — the one class a script executes for its
+ * scopes when scopes run as facets. Platform code only. Switched: nothing on `main` exports it as a
+ * deployed script's scope class, so every scope still runs `defineScopeDO` as its own object.
+ *
+ * One object per scope, as today, in two layers (`docs/architecture/scope-facets.md`):
+ *
+ * - **This supervisor** receives every call, holds the alarm and the live-read sockets, and keeps a
+ *   table of its own (`SUPERVISOR_MARKER_TABLE`) in the object's storage.
+ * - **The facet** holds the kernel, the app's modules and the scope's data. Its code arrives inert
+ *   (`ScopeSupervisorOptions.code`, the `defineScopeFacet` class bundled as text), is loaded through
+ *   the Worker Loader with `globalOutbound: null` and an empty env, and runs as the facet `scope`
+ *   with a SQLite database of its own the supervisor never reads.
+ *
+ * **The isolate id** is `(release, tenant, app)` (RFC §6.3): two tenants never share one. A scope
+ * is not provisioned for a tenant until its first provision has run in the facet, so until the
+ * facet reports its tenant the id names this object instead (`unbound-<object id>`), which shares
+ * an isolate with nobody. The first idle moment after the tenant is known, the facet is restarted
+ * under the tenant's id; its storage stays, as the spikes showed it does across a restart.
+ *
+ * **The alarm** (`spikes/scope-facet-wakeups`): a facet cannot set one, and the supervisor's lives
+ * in another database than the facet's rows, so no single commit holds both. What holds instead:
+ * before ANY call into the facet, the supervisor arms its alarm no later than `prearmMs` from now
+ * and waits for `storage.sync()`, so a row the facet commits can never be left without a wake,
+ * whatever resets after it. After the call it moves the alarm to what the facet asked for, but only
+ * once no other call is in flight, since each in-flight call's commit is protected by that same
+ * pre-arm. A call that throws leaves a wake `prearmMs` out. The alarm handler arms again first,
+ * then forwards the alarm, so a drain that fails is retried by this alarm, not by the runtime's cap.
+ *
+ * **The sockets** (`spikes/scope-facet-wakeups` §3): accepted here, hibernatable, each carrying its
+ * subscription and a cursor — the last outbox event its walk has passed. After every call and on
+ * every alarm the facet decides what each socket is owed since its cursor and the supervisor sends
+ * it. A socket survives a facet restart (a rollout), and a revived supervisor rebuilds its roster
+ * from `getWebSockets()`. A reset closes every socket (1006); the client opens a new one naming the
+ * last event it heard (`LIVE_RESUME_HEADER`), and the walk resumes from there. A committed change
+ * is never skipped for a socket; it may be pushed twice.
+ */
+import { DurableObject, RpcTarget } from 'cloudflare:workers';
+import {
+  isUpgradeRequest,
+  readSubscription,
+  LIVE_CLOSE,
+  LIVE_SOCKETS_PER_PRINCIPAL,
+  LIVE_SUBSCRIBE_PATH,
+  type LiveSubscription,
+} from './live-reads.js';
+import { defineScopeDO } from './scope-do.js';
+import {
+  holdsScopeData,
+  scopeRpcMethods,
+  servedBySupervisor,
+  ScopeFacetFenced,
+  LIVE_RESUME_HEADER,
+  SUPERVISOR_MARKER_TABLE,
+  type LiveAdmission,
+  type LiveAdmitRequest,
+  type LiveCatchUp,
+  type LiveSocketsHandle,
+  type SupervisedLiveSocket,
+  type SupervisedReply,
+} from './scope-facets.js';
+
+/** What the inert scope bundle is: modules as text, and the export `defineScopeFacet` produced. */
+export interface ScopeFacetCode {
+  /** The module the bundle's facet class is exported from. */
+  readonly mainModule: string;
+  /** Every module of the bundle, as source text. */
+  readonly modules: Readonly<Record<string, string>>;
+  /** The export naming the `defineScopeFacet` class. Default `ScopeFacet`. */
+  readonly className?: string;
+  readonly compatibilityDate: string;
+  readonly compatibilityFlags?: readonly string[];
+}
+
+/** The bindings a supervisor reads. The facet gets none of them. */
+export interface ScopeSupervisorEnv {
+  /** The Worker Loader the facet's code is loaded through (`worker_loaders` in the upload). */
+  SCOPE_LOADER: WorkerLoader;
+  /** The release this script serves (#1242): the first part of the isolate id. */
+  SUBSTRAT_VERSION_ID?: string;
+  /** The app's slug: the last part of the isolate id. */
+  SUBSTRAT_VERTICAL?: string;
+}
+
+export interface ScopeSupervisorOptions {
+  /** The facet's code, or how to read it from the env (a Text module, a var). */
+  readonly code: ScopeFacetCode | ((env: ScopeSupervisorEnv) => ScopeFacetCode);
+  /** The app's slug when the env names none. */
+  readonly app: string;
+  /**
+   * How far ahead the alarm is armed before each call into the facet: the longest a committed row
+   * can wait for its wake when the object resets between the commit and the supervisor reading the
+   * facet's own wake back. Default `DEFAULT_PREARM_MS`.
+   */
+  readonly prearmMs?: number;
+  /** Limits the Worker Loader applies to the facet's isolate (`cpuMs` bounds one call's CPU). */
+  readonly limits?: { readonly cpuMs?: number; readonly subRequests?: number };
+  /**
+   * Methods beyond the scope class's own surface to forward: for a bundle whose facet class adds
+   * one (a test fixture's probe). Never read from the bundle.
+   */
+  readonly forward?: readonly string[];
+}
+
+/** See `ScopeSupervisorOptions.prearmMs`. */
+export const DEFAULT_PREARM_MS = 30_000;
+
+/** How many catch-up passes one trigger runs before it leaves the rest to an alarm armed now. */
+const LIVE_CATCHUP_PASSES = 8;
+
+/** The facet's name inside this object. One facet: the scope. */
+const FACET = 'scope';
+
+/** The generated module the supervisor puts in front of the bundle, so the env stays empty. */
+const FACET_ENTRY_MODULE = 'substrat-scope-facet.js';
+
+/** The marker table's keys. */
+const KEY_SERVED_SINCE = 'served_since';
+const KEY_TENANT = 'tenant';
+const KEY_WANT_AT = 'want_at';
+
+/** An event id as the outbox mints it (a ULID): what a resume header may name. */
+const EVENT_ID = /^[0-9A-HJKMNP-TV-Z]{26}$/;
+
+/**
+ * The module the facet is loaded through: the bundle's class, constructed with the release and the
+ * app as constants compiled into code. The Worker Loader's env stays `{}`, so no binding and no
+ * secret reaches the facet, and a per-scope value never rides the loader's cache by id (the env
+ * trap in `spikes/scope-no-network`). Exported for the test that reads it.
+ */
+export function facetEntrySource(mainModule: string, className: string, constants: Record<string, string>): string {
+  return [
+    `import * as bundle from ${JSON.stringify(`./${mainModule}`)};`,
+    `const constants = Object.freeze(${JSON.stringify(constants)});`,
+    `const Facet = bundle[${JSON.stringify(className)}];`,
+    `if (typeof Facet !== 'function') throw new Error(${JSON.stringify(`scope bundle: no export '${className}'`)});`,
+    `export class ScopeFacet extends Facet {`,
+    `  constructor(ctx, env) { super(ctx, { ...constants }); }`,
+    `}`,
+  ].join('\n');
+}
+
+/** The stub the supervisor holds for its facet: the doors `defineScopeFacet` adds. */
+interface FacetStub {
+  supervisedCall(method: string, args: unknown[]): Promise<SupervisedReply>;
+  liveCatchUp(sockets: SupervisedLiveSocket[], handle: LiveSocketsHandle): Promise<LiveCatchUp>;
+  fetch(request: Request): Promise<Response>;
+}
+
+/** The facet sends and closes through this, on the supervisor's own sockets, by tag. */
+class LiveSockets extends RpcTarget implements LiveSocketsHandle {
+  readonly #ctx: DurableObjectState;
+  constructor(ctx: DurableObjectState) {
+    super();
+    this.#ctx = ctx;
+  }
+  liveSend(sid: string, frame: string): void {
+    for (const ws of this.#ctx.getWebSockets(sid)) {
+      try {
+        ws.send(frame);
+      } catch {
+        // Gone between the decision and the send: the runtime delivers its close.
+      }
+    }
+  }
+  liveClose(sid: string, code: number, reason: string): void {
+    for (const ws of this.#ctx.getWebSockets(sid)) {
+      try {
+        ws.close(code, reason);
+      } catch {
+        // Already closed.
+      }
+    }
+  }
+}
+
+/** A held socket, read back from its attachment. */
+interface HeldSocket {
+  readonly ws: WebSocket;
+  readonly sid: string;
+  readonly cursor: string;
+  readonly attachment: Record<string, unknown>;
+  readonly subscription: LiveSubscription;
+}
+
+const FORWARD: unique symbol = Symbol('scope supervisor forward');
+
+export function defineScopeSupervisorDO(
+  options: ScopeSupervisorOptions,
+): new (ctx: DurableObjectState, env: ScopeSupervisorEnv) => DurableObject<ScopeSupervisorEnv> {
+  const prearmMs = options.prearmMs ?? DEFAULT_PREARM_MS;
+  if (!(prearmMs > 0)) throw new Error('scope supervisor: prearmMs must be positive');
+  // The platform's own class, with no module: its surface is the scope's RPC surface, whatever any
+  // bundle adds. No app code is read to decide what is forwarded.
+  const forwarded = new Set([...scopeRpcMethods(defineScopeDO([], {}).prototype), ...(options.forward ?? [])]);
+
+  class ScopeSupervisor extends DurableObject<ScopeSupervisorEnv> {
+    /** Calls into the facet that have armed and not yet settled: the pre-arm is theirs while > 0. */
+    #inflight = 0;
+    /** Why this object refuses every call (the forward fence), or null. */
+    readonly #fenced: string | null;
+    /** The isolate id the running facet was started under, or null before the first start. */
+    #loaded: string | null = null;
+    /** One catch-up pass at a time, in order. */
+    #live: Promise<void> = Promise.resolve();
+    readonly #sockets: LiveSockets;
+
+    constructor(ctx: DurableObjectState, env: ScopeSupervisorEnv) {
+      super(ctx, env);
+      ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong'));
+      this.#sockets = new LiveSockets(ctx);
+      const storage = ctx.storage;
+      // The forward fence: an object that held a scope's rows before it was supervised stays as it
+      // is. Facet mode is for new scopes; moving one is parked (RFC §6.6). Nothing is written.
+      if (!servedBySupervisor(storage) && holdsScopeData(storage)) {
+        this.#fenced =
+          'ScopeFacetFenced: this scope holds data in its own object storage (it ran before scopes ' +
+          'became facets). The scope supervisor serves new scopes only, and moving a scope into a ' +
+          'facet is not built: serve this script with the scope class as an object';
+        return;
+      }
+      this.#fenced = null;
+      // The rollback fence's marker, before any call can reach the facet (`assertNotSupervised`).
+      storage.sql.exec(`CREATE TABLE IF NOT EXISTS ${SUPERVISOR_MARKER_TABLE} (key TEXT PRIMARY KEY, value TEXT NOT NULL)`);
+      storage.sql.exec(
+        `INSERT OR IGNORE INTO ${SUPERVISOR_MARKER_TABLE} (key, value) VALUES (?, ?)`,
+        KEY_SERVED_SINCE,
+        new Date().toISOString(),
+      );
+    }
+
+    // -- the supervisor's own table ---------------------------------------------------------
+
+    #read(key: string): string | null {
+      const row = this.ctx.storage.sql
+        .exec(`SELECT value FROM ${SUPERVISOR_MARKER_TABLE} WHERE key = ?`, key)
+        .toArray()[0] as { value: string } | undefined;
+      return row?.value ?? null;
+    }
+
+    #write(key: string, value: string | null): void {
+      if (value === null) this.ctx.storage.sql.exec(`DELETE FROM ${SUPERVISOR_MARKER_TABLE} WHERE key = ?`, key);
+      else this.ctx.storage.sql.exec(`INSERT OR REPLACE INTO ${SUPERVISOR_MARKER_TABLE} (key, value) VALUES (?, ?)`, key, value);
+    }
+
+    /** The earliest wake the facet asked for that has not come due, durable across resets. */
+    #wantAt(): number | null {
+      const v = this.#read(KEY_WANT_AT);
+      return v === null ? null : Number(v);
+    }
+
+    #want(at: number): void {
+      const current = this.#wantAt();
+      if (current === null || at < current) this.#write(KEY_WANT_AT, String(at));
+    }
+
+    // -- the facet --------------------------------------------------------------------------
+
+    #refuseIfFenced(): void {
+      if (this.#fenced !== null) throw new ScopeFacetFenced(this.#fenced);
+    }
+
+    #release(): string {
+      return this.env.SUBSTRAT_VERSION_ID ?? 'unversioned';
+    }
+
+    #app(): string {
+      return this.env.SUBSTRAT_VERTICAL ?? options.app;
+    }
+
+    /** `(release, tenant, app)`, or this object alone until the facet has reported its tenant. */
+    #isolateId(): string {
+      const tenant = this.#read(KEY_TENANT);
+      return `${this.#release()}:${tenant ?? `unbound-${this.ctx.id.toString()}`}:${this.#app()}`;
+    }
+
+    #facet(): FacetStub {
+      const id = this.#isolateId();
+      // A new id (a tenant now known, a release this instance had not loaded) restarts the facet,
+      // but only when no other call is inside it: aborting would fail calls already running.
+      if (this.#loaded !== null && this.#loaded !== id && this.#inflight <= 1) {
+        this.ctx.facets.abort(FACET, new Error(`scope supervisor: restarting the facet under ${id}`));
+        this.#loaded = null;
+      }
+      const stub = this.ctx.facets.get(FACET, () => {
+        const worker = this.env.SCOPE_LOADER.get(id, () => this.#code());
+        this.#loaded = id;
+        return { class: worker.getDurableObjectClass('ScopeFacet') };
+      });
+      return stub as unknown as FacetStub;
+    }
+
+    #code(): WorkerLoaderWorkerCode {
+      const code = typeof options.code === 'function' ? options.code(this.env) : options.code;
+      const constants: Record<string, string> = { SUBSTRAT_VERTICAL: this.#app() };
+      if (this.env.SUBSTRAT_VERSION_ID !== undefined) constants.SUBSTRAT_VERSION_ID = this.env.SUBSTRAT_VERSION_ID;
+      if (FACET_ENTRY_MODULE in code.modules) throw new Error(`scope bundle: '${FACET_ENTRY_MODULE}' is the supervisor's`);
+      return {
+        compatibilityDate: code.compatibilityDate,
+        ...(code.compatibilityFlags ? { compatibilityFlags: [...code.compatibilityFlags] } : {}),
+        mainModule: FACET_ENTRY_MODULE,
+        modules: {
+          ...code.modules,
+          [FACET_ENTRY_MODULE]: facetEntrySource(code.mainModule, code.className ?? 'ScopeFacet', constants),
+        },
+        env: {},
+        globalOutbound: null,
+        ...(options.limits ? { limits: { ...options.limits } } : {}),
+      };
+    }
+
+    // -- the alarm --------------------------------------------------------------------------
+
+    /** Arm no later than `prearmMs` from now, and wait until that is durable. */
+    async #preArm(): Promise<void> {
+      const at = Date.now() + prearmMs;
+      const current = await this.ctx.storage.getAlarm();
+      if (current === null || current > at) await this.ctx.storage.setAlarm(at);
+      await this.ctx.storage.sync();
+    }
+
+    /**
+     * Move the alarm to what is wanted: the facet's earliest wake and the earliest session end among
+     * the sockets. While a call is in flight the pre-arm stays, earlier if something wants earlier.
+     */
+    async #settleAlarm(): Promise<void> {
+      let target = this.#wantAt();
+      for (const held of this.#held()) {
+        const ends = held.subscription.expiresAt === undefined ? null : Date.parse(held.subscription.expiresAt);
+        if (ends !== null && (target === null || ends < target)) target = ends;
+      }
+      const current = await this.ctx.storage.getAlarm();
+      if (this.#inflight > 0) {
+        if (target !== null && (current === null || target < current)) await this.ctx.storage.setAlarm(target);
+        return;
+      }
+      if (target === null) {
+        if (current !== null) await this.ctx.storage.deleteAlarm();
+      } else if (current !== target) {
+        await this.ctx.storage.setAlarm(target);
+      }
+    }
+
+    /** What a settled call tells the supervisor: its tenant, its wake, or that it failed. */
+    #note(reply: SupervisedReply | undefined): void {
+      if (reply === undefined) {
+        // Failed: whatever it committed before it threw is woken for within `prearmMs`, and the
+        // facet's alarm users re-arm from the store when it fires.
+        this.#want(Date.now() + prearmMs);
+        return;
+      }
+      if (reply.tenant !== null && this.#read(KEY_TENANT) === null) this.#write(KEY_TENANT, reply.tenant);
+      if (reply.wakeAt !== null) this.#want(reply.wakeAt);
+    }
+
+    /** One call into the facet, under the pre-arm. */
+    async [FORWARD](method: string, args: unknown[]): Promise<unknown> {
+      this.#refuseIfFenced();
+      if (method !== 'liveAdmit' && !forwarded.has(method)) throw new Error(`scope supervisor: '${method}' is not forwarded`);
+      this.#inflight += 1;
+      let reply: SupervisedReply | undefined;
+      try {
+        await this.#preArm();
+        reply = await this.#facet().supervisedCall(method, args);
+        return reply.value;
+      } finally {
+        this.#inflight -= 1;
+        try {
+          this.#note(reply);
+          await this.#settleAlarm();
+        } catch (err) {
+          // The pre-arm stands, so a failure here costs an early alarm, never a lost one.
+          console.error('substrat: scope supervisor could not settle its alarm', err);
+        }
+        await this.#catchUp();
+      }
+    }
+
+    async alarm(): Promise<void> {
+      if (this.#fenced !== null) return;
+      this.#inflight += 1;
+      let reply: SupervisedReply | undefined;
+      try {
+        // Arm again first, so this wake's own work is covered whatever happens below.
+        await this.#preArm();
+        const want = this.#wantAt();
+        if (want !== null && want <= Date.now()) this.#write(KEY_WANT_AT, null);
+        this.#closeEnded();
+        reply = await this.#facet().supervisedCall('alarm', []);
+      } catch (err) {
+        console.error('substrat: scope facet alarm failed; armed again', err);
+      } finally {
+        this.#inflight -= 1;
+        try {
+          this.#note(reply);
+          await this.#settleAlarm();
+        } catch (err) {
+          console.error('substrat: scope supervisor could not settle its alarm', err);
+        }
+        await this.#catchUp();
+      }
+    }
+
+    // -- live reads -------------------------------------------------------------------------
+
+    /** Every socket with a usable attachment, as the roster a revived supervisor rebuilds. */
+    #held(): HeldSocket[] {
+      const held: HeldSocket[] = [];
+      for (const ws of this.ctx.getWebSockets()) {
+        let attachment: unknown;
+        try {
+          attachment = ws.deserializeAttachment();
+        } catch {
+          continue;
+        }
+        const subscription = readSubscription(attachment);
+        const a = attachment as { sid?: unknown; cursor?: unknown } | null;
+        if (!subscription || typeof a?.sid !== 'string' || typeof a.cursor !== 'string') continue;
+        held.push({ ws, sid: a.sid, cursor: a.cursor, attachment: attachment as Record<string, unknown>, subscription });
+      }
+      return held;
+    }
+
+    /** Close every socket whose session has ended; return the rest. */
+    #closeEnded(now = new Date().toISOString()): HeldSocket[] {
+      const live: HeldSocket[] = [];
+      for (const held of this.#held()) {
+        if (held.subscription.expiresAt !== undefined && held.subscription.expiresAt <= now) {
+          try {
+            held.ws.close(LIVE_CLOSE.revoked, 'the session that opened this subscription has ended');
+          } catch {
+            // Already gone.
+          }
+          continue;
+        }
+        live.push(held);
+      }
+      return live;
+    }
+
+    /** Run catch-up passes after a call, one chain at a time. Never throws: a push is a hint. */
+    #catchUp(): Promise<void> {
+      if (this.#fenced !== null || this.ctx.getWebSockets().length === 0) return this.#live;
+      this.#live = this.#live.then(
+        () => this.#catchUpPasses(),
+        () => this.#catchUpPasses(),
+      ).catch((err) => {
+        console.error('substrat: scope supervisor live catch-up failed', err);
+      });
+      return this.#live;
+    }
+
+    async #catchUpPasses(): Promise<void> {
+      for (let pass = 0; pass < LIVE_CATCHUP_PASSES; pass++) {
+        const held = this.#closeEnded();
+        if (held.length === 0) return;
+        const answer = await this.#facet().liveCatchUp(
+          held.map((h) => ({ sid: h.sid, attachment: h.attachment, cursor: h.cursor })),
+          this.#sockets,
+        );
+        for (const h of held) {
+          const next = answer.cursors[h.sid];
+          if (next === undefined || next <= h.cursor) continue;
+          try {
+            h.ws.serializeAttachment({ ...h.attachment, cursor: next });
+          } catch {
+            // Closed meanwhile.
+          }
+        }
+        if (!answer.behind) return;
+      }
+      // Still behind: the rest is an alarm away, not a longer hold on this object.
+      this.#want(Date.now());
+      await this.#settleAlarm();
+    }
+
+    async #subscribe(request: Request): Promise<Response> {
+      const asked: LiveAdmitRequest = { url: request.url, headers: [...request.headers] };
+      const admission = (await this[FORWARD]('liveAdmit', [asked])) as LiveAdmission;
+      if (!admission.admitted) {
+        return new Response(admission.body, { status: admission.status, headers: admission.headers });
+      }
+      const principal = admission.subscription.principal;
+      const pair = new WebSocketPair();
+      const [client, server] = Object.values(pair) as [WebSocket, WebSocket];
+      // The object's cap (#938), counted over the sockets still live.
+      if (this.#closeEnded().filter((h) => h.subscription.principal === principal).length >= LIVE_SOCKETS_PER_PRINCIPAL) {
+        server.accept();
+        server.close(LIVE_CLOSE.tooMany, 'too many live subscriptions for this principal; poll instead');
+        return new Response(null, { status: 101, webSocket: client });
+      }
+      // A resume names the last event the client heard: the walk starts there, never later than
+      // the mark the facet admitted at. Anything else in the header is ignored, not trusted.
+      const resume = request.headers.get(LIVE_RESUME_HEADER);
+      const cursor = resume !== null && EVENT_ID.test(resume) && resume < admission.cursor ? resume : admission.cursor;
+      const sid = crypto.randomUUID();
+      this.ctx.acceptWebSocket(server, [sid]);
+      server.serializeAttachment({ ...admission.subscription, sid, cursor });
+      if (typeof admission.subscription.expiresAt === 'string') await this.#settleAlarm();
+      if (cursor < admission.cursor) void this.#catchUp();
+      return new Response(null, { status: 101, webSocket: client });
+    }
+
+    async fetch(request: Request): Promise<Response> {
+      this.#refuseIfFenced();
+      const url = new URL(request.url);
+      if (url.pathname === LIVE_SUBSCRIBE_PATH && isUpgradeRequest(request)) return this.#subscribe(request);
+      // The facet's answer to anything else (no such surface, not an upgrade). Nothing there writes.
+      return this.#facet().fetch(request);
+    }
+
+    webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): void {
+      // The scope class's protocol: `ping`/`pong` only, answered by the auto-response normally.
+      if (message === 'ping') ws.send('pong');
+    }
+
+    webSocketClose(ws: WebSocket, code: number): void {
+      try {
+        ws.close(code === 1006 ? 1000 : code, 'scope closing the subscription');
+      } catch {
+        // Already gone.
+      }
+    }
+
+    webSocketError(_ws: WebSocket, error: unknown): void {
+      console.error('substrat: live-read socket error', error);
+    }
+  }
+
+  // The scope's RPC surface, each method a call into the facet under the pre-arm.
+  for (const name of forwarded) {
+    if (Object.prototype.hasOwnProperty.call(ScopeSupervisor.prototype, name)) continue;
+    Object.defineProperty(ScopeSupervisor.prototype, name, {
+      value: function (this: ScopeSupervisor, ...args: unknown[]) {
+        return this[FORWARD](name, args);
+      },
+      writable: true,
+      configurable: true,
+    });
+  }
+  return ScopeSupervisor;
+}
