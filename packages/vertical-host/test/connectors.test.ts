@@ -262,10 +262,13 @@ describe('runConnectorCall', () => {
     expect(calls).toEqual([]); // the platform lands, not the connector
   });
 
-  it('refuses a console activity read (#3377): a vertical-defined connector declares none', async () => {
+  it.each([
+    ['a console activity read', { role: 'activity', source: 'provider', live: false }, 'activity read'],
+    ['a reconcile of its own record', { role: 'reconcile', scopeId: SCOPE, record: 'instance-1' }, 'reconcile call'],
+  ])('refuses %s (#3377): a vertical-defined connector declares none', async (_what, call, words) => {
     const { run, calls } = harness(def());
-    const answer = await run({ role: 'activity', provider: P, connection, state: [], source: 'provider', live: false });
-    expect(answer).toEqual({ ok: false, refused: true, error: `${P}: a vertical-defined connector answers no activity read`, uses: [] });
+    const answer = await run({ ...call, provider: P, connection, state: [] });
+    expect(answer).toEqual({ ok: false, refused: true, error: `${P}: a vertical-defined connector answers no ${words}`, uses: [] });
     expect(calls).toEqual([]);
   });
 
