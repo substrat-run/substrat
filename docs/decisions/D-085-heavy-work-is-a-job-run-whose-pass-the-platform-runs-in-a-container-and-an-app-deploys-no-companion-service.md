@@ -65,6 +65,23 @@ cost rollup reads (`containerLabels`, #3316), so Cloudflare's own container usag
 the scope's tenant, which for a listed app is the installing tenant. The invoice is that cost under
 the markup schedule the rollup is priced from.
 
+**A run is driven from its scope's own due alarm (K-69).** Starting a run arms the alarm in the same
+transaction, and the scope wakes to claim it. No pass over scopes drives a run started this way, and
+none is added for it.
+
+**A run belongs to the version of its definition it started in.** A job's declaration carries a
+definition version and a run records it. A release that does not bump it lets a run carry on with the
+new code at its next pass, and within a definition version the payload, cursor and result change
+additively only (K-65). A release that bumps it keeps the previous definition's pass, entry and image,
+until no run of that version is live, so old runs finish on their own version. A shape change without
+a bump is refused at build.
+
+**Track C's process is built on this record.** When an operation that waits becomes a process
+(target §6), its steps, progress and outcome are a job run's, in `_substrat_job_runs` and
+`_substrat_job_steps`. What a process adds (the person who started it, re-checked at every step; a
+hold on the entity it addresses; the 200 or 202 its operation answers) is added to the run, never kept
+in a second journal.
+
 **The contract is not Cloudflare's.** A pass is a payload, a cursor, files, an egress policy and an
 outcome, so a local `substrat dev`, a self-hosted pure host and the escrow exit run the same pass in
 any container runtime.
@@ -97,6 +114,23 @@ its container images and allows at most 100 per script, so one platform-wide con
 cap the fleet at 100 images and couple every app's release to the platform's. In the app's own
 script the image is versioned with the code that starts it, which also keeps a gradual rollout from
 pairing new code with an old image.
+
+**A scope wakes for its own run because the target removes the pass.** Today a run is driven by
+the scope sweeper, the scheduled pass K-69 replaces and whose phases are not to grow. Arming the
+scope's alarm from the start, as a due schedule already does (#3540), costs a tenant at rest nothing
+(D-79) and puts no new work in that pass.
+
+**A cursor outlives the release that wrote it.** A run of an hour, or one waiting out a backoff, is
+still running when the next release lands, and its committed cursor is in the shape the old code
+wrote. Tying the run to its definition version, as Track C ties a process, means a release either
+reads that shape (additive, no bump) or leaves the old pass in place until its runs are done (a
+bump). Without the rule a breaking release would fail every run in flight, or worse, misread it.
+
+**One journal, because the second would be the expensive mistake again.** A process and a job run
+are both steps committed one at a time, with progress in the scope and a terminal outcome. Deciding
+now, while Track C is unbuilt (#3475), that the process is a run with a person, a hold and an answer
+added costs nothing, and keeps the platform's answer to "what is running and why did it stop" in one
+place.
 
 **Building from source keeps D-66 true for the bytes that matter most.** An image is the largest and
 least reviewable part of a release. Accepting one built elsewhere would leave the release checks

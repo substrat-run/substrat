@@ -120,7 +120,9 @@ const run = await ctx.jobs.start('encode', { instance: episodeId, payload: { epi
 
 `ctx.jobs.start` checks the job's declared key, parses the payload with its schema, and writes or
 joins the `_substrat_job_runs` row in the operation's transaction, as the attachment upload already
-does for its text run. The row commits with the data that asked for it, or not at all. Host code keeps
+does for its text run, and arms the scope's due alarm for it in the same transaction, as `scheduleDue`
+does for a schedule (#3540). The row and the alarm commit with the data that asked for them, or not
+at all. No pass over scopes is needed to find the run: the scope wakes for it (K-69). Host code keeps
 `host.startJobRun` for runs nobody's operation starts.
 
 ### 3.4 Driving a container pass
@@ -240,6 +242,44 @@ egress worker's own matcher, as local connectors already are (target §11). The 
 a container runner as a host option, so a self-hosted install and the escrow exit run passes in any
 container runtime.
 
+### 3.11 A run belongs to the version of its definition it started in
+
+A job's declaration carries a definition version, and a run records the one it started under, beside
+its payload. That is Track C's rule for a process ([broker-and-tenant-isolation.md](broker-and-tenant-isolation.md)
+§5.8), applied to every run, because a run's cursor outlives the release that wrote it:
+
+- A release that does not bump the definition lets a running run carry on with the new code at its
+  next pass. Within a definition version the payload, the cursor and the result change additively
+  only (K-65), so the new pass reads what the old one committed.
+- A release that bumps it keeps the previous definition's pass (its entry and, for a container, its
+  image) until no run of that version is live. Old runs finish on the latest code of their own
+  version; new runs start on the new one.
+- A release that changes the payload, cursor or result shape without a bump is refused at build, as a
+  re-emitted surface that differs is refused (D-76).
+
+The run-end event carries the definition version, so a consumer that changed its reading of the
+result knows which shape it holds.
+
+### 3.12 Track C's process is a job run
+
+Target §6 describes a write that waits as a **process**: steps committed one by one, progress saved
+in the scope's SQLite. That is the record #1577 already keeps, and a second step journal in the same
+scope would split "what is running and why did it stop" in two, the mistake §7 rejects for heavy
+work. So Track C, when it is built, builds its process on `_substrat_job_runs` and
+`_substrat_job_steps` rather than beside them. What a process adds to a run is its own, not a second
+record:
+
+- **a starting person.** A run started by `ctx.jobs.start` records who started it. A process step
+  acts as that person, re-checked at every step (target §6); a run without one acts as
+  `system:<module>`, as today.
+- **a hold** on the entity the process addresses, until the run ends or the hold expires.
+- **an answer**: the operation that started the run answers 200 when the run ends in time, and 202
+  with the run's status address otherwise.
+
+Coalescing, the cursor, attempts, the lease, takeover, the terminal record, the run-end event and the
+definition version (§3.11) are shared. This RFC builds none of what a process adds; it only fixes
+where Track C puts it.
+
 ## 4. Limits and admission
 
 - **Concurrency per `(tenant, app)`.** A pass takes a slot before its container starts; with none
@@ -310,7 +350,9 @@ All five need the TEST account; none can run against production.
 
 1. **Records.** D-85 and D-86, this RFC and the target rows (this PR).
 2. **Spikes 1–4** on TEST, each answered in `spikes/` with the commit that held the code (D-82).
-3. **Kernel, both adapters.** `ctx.jobs.start` in an operation's transaction, the run's end event, the
+3. **Kernel, both adapters.** `ctx.jobs.start` in an operation's transaction, arming the scope's own
+   due alarm so the run is driven from it (K-69) and never from the scope sweeper's pass, the run's
+   end event, the definition version on the run (§3.11), the
    container placement in a job's registration, the detached pass with lease renewal through the job
    door, and a contract suite every host passes. The pure host runs passes through a local runner.
 4. **Hosted.** The supplied container object, the curated runtimes, the layer in the release build,
@@ -325,3 +367,6 @@ All five need the TEST account; none can run against production.
 2. The default daily public read budget per `(tenant, app)`, and whether a listed app's public read
    needs the admitter's explicit tick.
 3. The platform maximum for `passDeadline`, and which instance sizes each plan allows.
+4. How a release learns that a definition version still has live runs before it drops that
+   version's pass (§3.11): a count each scope reports through the run-end event, or a check at
+   promote against the scopes the version serves.
