@@ -271,6 +271,36 @@ the progress count (`GET /verticals/:slug/reconcile-progress`, the console's ver
 watched through several promotes; removing it is a later change. Self-host (`adapter-sqlite`) asks
 nothing on wake and keeps the batched phase.
 
+Once per version is the rule, unless the answer did not cover the version. A later wake reads the
+scope's own settled ask (no call out) and asks again when it **gave up** (`failed`: the drain's
+attempt ceiling, or a terminal refusal), or when it was answered for **another version**. The second
+is the pending revision: a promote uploads the script before it writes the serving pointer, so a
+scope can wake on the new code while the directory still names the old version, and a drain in that
+window settles `up-to-date` for the old one. An answer for the version the scope runs, `unsupported`
+for it (a 501 is the vertical's answer), `switched-off` and `not-an-install` are not asked again. A
+version gets at most `RECONCILE_ASKS_PER_VERSION` (3) asks; past that it is the batched phase's. A
+re-ask happens only on a fresh wake (a warm object memoises its pass), so a scope kept warm through
+the window waits for its next eviction or for the pass.
+
+**Parity with the batched phase, read-only.** Both paths take the target from
+`provisionReconcileTarget`, run the same reach and write the same receipt. They write it as different
+actors: the on-wake handler as `RECONCILE_ON_WAKE_ACTOR` (`01JZ00000000000000000000RW`), the pass as
+the sweep's. So after a promote, with nothing woken to read it:
+
+- `GET /verticals/:slug/reconcile-progress` says how many installs are behind and on what, and its
+  `behind.total` is what the vertical adds to the next pass's `provisionReconcile.behind` (the log tail
+  line `platform-sweep`).
+- `GET /admin-log?action=markScopeProvisioned&actor=01JZ00000000000000000000RW&since=<promote>` lists
+  the receipts the scopes' own asks wrote, and the same query with the sweep's actor the ones the pass
+  wrote. An install the pass reconciled that woke after the promote is a miss on the on-wake path; one
+  that slept through it is the pass doing its job.
+
+`control-plane-api/test/provision-reconcile-parity.test.ts` holds the parity in CI: over one directory
+with an install on the serving script, one on an earlier major's script (K-65), a pinned one, one
+behind only on its follow-up, one with no receipt, a copy and one whose version nobody can name, the
+batched phase and the handler reach the same installs against the same versions and leave the same
+receipts, and the count reads the same after either.
+
 The split this leaves is clean: a CP-less deployment owns its **scope-local** recurring work
 (retries, schedules); the **directory-owned** phases — connector sweeps, snapshot GC, reaps,
 migration reconciliation — stay with the platform, which has the directory and the
