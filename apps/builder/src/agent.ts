@@ -91,6 +91,7 @@ import { projectStorageKeys, withoutProject } from './project-removal.js';
 import { containerLabels, sourceBuildRequest, projectRepository, type SourceBuildRequest, type ProjectRepository } from '@substrat-run/contracts';
 import { collectRelease, RELEASE_DIR } from './release-files.js';
 import { surfaceRefusalIn, SurfaceRefused } from './surface-refusal.js';
+import { projectChecksPlan, runProjectChecks, SEAL_RELEASE } from './project-checks.js';
 import { assertPnpmLockfile, checkedExec, checkoutBranch, checkoutRepository, mergeIntoBase, remoteTip, repositoryAccess, saveRepository, shellQuote, writeSandboxFile } from './repositories.js';
 import { ensureRepository, saveBuildSnapshot, snapshotRepositoryName } from './build-snapshots.js';
 import { chatStatus, chatStorageKeys, compareUrl, newChat, openChanges, titleFrom, withChats, withoutChat, type ChatEntry } from './chats.js';
@@ -494,6 +495,9 @@ export class BuilderAgent extends DurableObject<Env> {
 				const toolchain = await checkedExec(sb, 'cat /workspace/substrat/.toolchain-id');
 				const input = { root: directory === '.' ? root : `${root}/${directory}`, slug, request: { ...request, snapshot: undefined, revision } };
 				await sb.writeFile('/build/request.json', JSON.stringify(input));
+				// #2956: what the project asked of its own checks, read before any of its code runs.
+				const manifestRead = await sb.exec(`cat ${shellQuote(`${input.root}/package.json`)}`);
+				const checksPlan = projectChecksPlan(manifestRead.exitCode === 0 ? manifestRead.stdout : null);
 				// Source code and dependency hooks run without repository or control-plane credentials.
 				await checkedExec(sb, 'chown -R substrat-build:substrat-build /build');
 				const install = "cd /build/source && pnpm install --frozen-lockfile";
@@ -507,6 +511,13 @@ export class BuilderAgent extends DurableObject<Env> {
 					// and answered with the runner's sentence alone (surface-refusal.ts).
 					throw (await surfaceRefusalIn((path) => checkedExec(sb, `cat ${shellQuote(path)}`))) ?? failed;
 				}
+				// #2956: the project's own checks, opted into in its package.json, after the install and
+				// the workspace build and before the release is collected. A failure stops the release.
+				if (checksPlan.kind === 'run' && checksPlan.scripts.length > 0) {
+					await log.begin("run the project's checks", { keepOutput: true });
+					await checkedExec(sb, SEAL_RELEASE);
+				}
+				const checks = await runProjectChecks(checksPlan, { dir: input.root, deadline, exec: (command) => sb.exec(command) });
 				await log.begin('collect the release');
 				const { form, dataLoss } = await collectRelease(async (path) => {
 					const file = await sb.readFile(path);
@@ -516,7 +527,8 @@ export class BuilderAgent extends DurableObject<Env> {
 				const origin = entry.repository.kind === 'github' && submittedDirectory === undefined
 					? { source: 'git', gitRepo: `${entry.repository.owner}/${entry.repository.repo}`, gitCommit: revision, gitRef: entry.repository.branch }
 					: request.origin ?? { source: 'cli' };
-				form.set('origin', JSON.stringify({ ...origin, gate }));
+				// `checks` is always the builder's own: set, or left out, over anything a client's origin carried.
+				form.set('origin', JSON.stringify({ ...origin, gate, checks }));
 				const manifest = JSON.parse(form.get('manifest') as string);
 				manifest.build = { id: buildId, projectId: entry.id, revision, toolchain };
 				form.set('manifest', JSON.stringify(manifest));
