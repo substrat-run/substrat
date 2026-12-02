@@ -1,5 +1,20 @@
 # @substrat-run/kernel
 
+## 0.229.0
+
+### Minor Changes
+
+- 6611c38: The lake can be a subscriber of the delivery broker (K-74, #3472). This is off by default. When the platform says so on a live scope's wake, the scope hands its events off owed to the lake as well as the recorder. The broker's lake receiver (`lakeEventReceiver`, `LAKE_RECEIVER`) asks the platform to ship that scope's events through the drain's own read, seal, ship and stamp. It counts the delivery done once the scope has stamped the event shipped, so an event already shipped by the drain is never asked for or shipped again. A platform that does not hold the lake for the broker answers `not-owned`, and the event stays the drain's. The pass skips a scope whose shipment it hands to its owner (`eventDrainDelegate`). `brokerLakeContractSuite` holds the same on both adapters. The control plane's switch is `DELIVERY_BROKER_LAKE`, off by default.
+- c5e1e81: A push to a named environment that has never served from a script of its own (`preview create --tag <name>`) is now judged by the migration and permission checkpoints against the version its preview serves, before anything is copied (D-83). Answer a refusal with `--version-id <id> --ack-permissions --ack-migrations --review <token>`, which binds the version already pushed. The acknowledgement is recorded with that environment's bind alone. Production and ordinary previews are unchanged.
+- 7560d7e: A declared job run's end is a kernel-authored `job.run-ended` event on the scope's outbox (D-85), written in the same transaction as the write that ends the run, so a consumer hears each end exactly once and never of an end that rolled back. Its entity is the run (`job-run`), and its payload carries the module, job, instance, status, the definition version the run started in, its numeric counters and, on a failure, its last error, never the start payload. Only runs started through `ctx.jobs.start` announce an end. `jobStartContractSuite` holds both hosts to one event per end.
+- 7973d74: A module declares its jobs (`ModuleRegistration.jobs`: definition version, start key, payload schema), and an operation starts or joins a run with `ctx.jobs.start` inside its own transaction (D-85). A run records the definition version it started in. A declared run with no handler fails on its record rather than staying due. On a Durable Object scope with `SUBSTRAT_PURGE_DUE=event` on, once the sweeper's pass has handed the scope its due work, the scope's own due alarm drives declared runs; with the switch off the sweeper's pass drives them, as it does every job run. `jobStartContractSuite` holds both hosts to the start and the drive through `runDueJobs`; the alarm wiring is held by adapter-cloudflare's workerd alarm tests.
+
+### Patch Changes
+
+- Updated dependencies [7560d7e]
+- Updated dependencies [c5172a4]
+  - @substrat-run/contracts@0.225.0
+
 ## 0.228.0
 
 ### Minor Changes

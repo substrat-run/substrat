@@ -1,5 +1,22 @@
 # @substrat-run/dashboard
 
+## 0.49.48
+
+### Patch Changes
+
+- a55feb3: A scope asks for its provision reconcile again on a later wake when its ask gave up, or was answered for another version because the drain ran before the promote's serving pointer moved, at most three times a version. The on-wake handler writes its receipt as its own actor, `RECONCILE_ON_WAKE_ACTOR`, so the admin log says whether the scope's ask or the batched pass reconciled an install, and the dashboard names that actor.
+- Updated dependencies [6611c38]
+- Updated dependencies [c5e1e81]
+- Updated dependencies [7560d7e]
+- Updated dependencies [7973d74]
+- Updated dependencies [a55feb3]
+- Updated dependencies [c5172a4]
+  - @substrat-run/kernel@0.229.0
+  - @substrat-run/adapter-cloudflare@0.229.0
+  - @substrat-run/control-plane-api@0.229.0
+  - @substrat-run/contracts@0.225.0
+  - @substrat-run/vertical-host@0.229.0
+
 ## 0.49.47
 
 ### Patch Changes
