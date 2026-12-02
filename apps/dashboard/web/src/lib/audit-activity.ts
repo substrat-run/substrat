@@ -82,6 +82,7 @@ const SERVICE_ACTORS = new Map([
   ['01JZ00000000000000000000SV', 'A connected app'],
   ['01JZ00000000000000000000SW', 'Scheduled sweep'],
   ['01JZ00000000000000000000CR', 'Connection relay'],
+  ['01JZ00000000000000000000RW', 'Update after a release'],
   ['01JZ000000000000000000DASH', 'Dashboard'],
   ['01JZ000000000000000000BDR1', 'Builder'],
 ]);

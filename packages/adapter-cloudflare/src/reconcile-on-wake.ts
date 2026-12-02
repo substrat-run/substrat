@@ -15,17 +15,49 @@
  * the backstop. The handler decides from the directory, with the batched pass's own rule
  * (`provisionReconcileTarget`), and does nothing when the receipt already matches.
  *
- * The scope remembers what it asked for in `_substrat_meta` (`RECONCILE_ASKED_KEY`), in the same
- * transaction as the intent row, so asking is once per version, not once per wake: a scope evicted
+ * The scope remembers what it asked for in `_substrat_meta` (`RECONCILE_ASKED_KEY`, and the ask
+ * itself in `RECONCILE_ASK_KEY`), in the same transaction as the intent row, so asking is once per version, not once per wake: a scope evicted
  * and revived a hundred times a day writes one row per promote. Nothing here may fail the
  * migration pass it runs after: a scope that cannot ask stays on the batched pass, which is still
  * running (step 5 keeps it until the count has been watched through several promotes).
+ *
+ * Once per version, unless the answer did not cover the version (`reaskDue`). The settled ask is in
+ * the scope's own journal, so a later wake reads it without asking anyone. Two answers do not cover
+ * what the scope runs, and on either the next wake asks again:
+ *
+ * - **The ask gave up** (`failed`, at the drain's attempt ceiling or on a terminal refusal). The
+ *   batched pass used to be the only thing that reached that scope again on that version.
+ * - **The answer named another version.** A promote uploads the script first and writes the serving
+ *   pointer after, so a scope can wake on the new code while the directory still names the old
+ *   version. A drain in that window answers `up-to-date` for the old one, and a scope that took
+ *   that as done would never ask for the version it runs. The same holds for an earlier ask a
+ *   later promote leaned on (one pending ask is enough, below) when it settled before the pointer
+ *   moved.
+ *
+ * Each version is asked at most `RECONCILE_ASKS_PER_VERSION` times. An answer that keeps missing
+ * (a directory that cannot name what the scope runs) is left to the batched pass after that,
+ * instead of an intent on every wake.
  */
-import { MAX_PENDING_PLATFORM_REQUESTS, PROVISION_RECONCILE_KIND, platformRequestId } from '@substrat-run/contracts';
+import {
+  MAX_PENDING_PLATFORM_REQUESTS,
+  PROVISION_RECONCILE_KIND,
+  platformRequestId,
+  provisionReconcileResult,
+} from '@substrat-run/contracts';
 import { CONNECTOR_DISPATCH_REQUESTED_BY, IS_COPY_SQL } from '@substrat-run/kernel';
 
 /** The `_substrat_meta` key holding the version this scope last asked a reconcile for. */
 export const RECONCILE_ASKED_KEY = 'reconcile_asked_for';
+
+/**
+ * The `_substrat_meta` key holding the ask the scope last wrote or leaned on, as JSON
+ * `{ id, asks }`: the intent's id, and how many asks the version in `RECONCILE_ASKED_KEY` has had.
+ * Read by primary key on every wake, so the never-pruned journal is never scanned to find it.
+ */
+export const RECONCILE_ASK_KEY = 'reconcile_ask';
+
+/** How many asks one version gets before a scope leaves it to the batched pass. */
+export const RECONCILE_ASKS_PER_VERSION = 3;
 
 /** Who a `provision-reconcile` intent is requested by: the scope's host, never a person. */
 export const RECONCILE_ON_WAKE_REQUESTED_BY = JSON.stringify({ system: 'reconcile-on-wake' });
@@ -34,7 +66,7 @@ export const RECONCILE_ON_WAKE_REQUESTED_BY = JSON.stringify({ system: 'reconcil
 export type ReconcileOnWake =
   /** An intent was written: the response that woke the scope should flag a drain. */
   | 'requested'
-  /** Already asked for this version (or for an earlier one still pending): nothing written. */
+  /** Already asked for this version (or for an earlier one still pending), and the answer covers it or the version's asks are spent: nothing written. */
   | 'asked'
   /** A first provision: the platform's own provision marks the receipt; recorded, nothing asked. */
   | 'first-provision'
@@ -75,21 +107,27 @@ export function reconcileOnWake(
   const asked = (sql.exec(`SELECT value FROM _substrat_meta WHERE key = ?`, RECONCILE_ASKED_KEY).toArray()[0] as
     | { value: string }
     | undefined)?.value;
-  if (asked === version) return 'asked';
-  const remember = () =>
-    sql.exec(`INSERT OR REPLACE INTO _substrat_meta (key, value) VALUES (?, ?)`, RECONCILE_ASKED_KEY, version);
+  if (asked === version && (!upgrade || !reaskDue(sql, version))) return 'asked';
+  const again = asked === version;
+  const setMeta = (key: string, value: string) =>
+    sql.exec(`INSERT OR REPLACE INTO _substrat_meta (key, value) VALUES (?, ?)`, key, value);
+  const remember = (ask?: AskRecord) => {
+    setMeta(RECONCILE_ASKED_KEY, version);
+    if (ask) setMeta(RECONCILE_ASK_KEY, JSON.stringify(ask));
+  };
   if (!upgrade) {
     remember();
     return 'first-provision';
   }
   if (hasTable(sql, '_substrat_copy_origin') && sql.exec(IS_COPY_SQL).toArray().length > 0) return 'copy';
   // One pending ask is enough whatever version it named: the handler reconciles against what the
-  // scope runs when it is drained, not against the payload.
+  // scope runs when it is drained, not against the payload. Leaned on, it is the ask a later wake
+  // reads the answer of, and not one of this version's asks.
   const pending = sql
-    .exec(`SELECT 1 FROM _substrat_platform_requests WHERE kind = ? AND status = 'pending' LIMIT 1`, PROVISION_RECONCILE_KIND)
-    .toArray();
-  if (pending.length > 0) {
-    remember();
+    .exec(`SELECT id FROM _substrat_platform_requests WHERE kind = ? AND status = 'pending' LIMIT 1`, PROVISION_RECONCILE_KIND)
+    .toArray()[0] as { id: string } | undefined;
+  if (pending) {
+    remember({ id: pending.id, asks: again ? (lastAsk(sql)?.asks ?? 0) : 0 });
     return 'asked';
   }
   // The shared journal's room (platform-intents.md): a wake never takes the last slot a vertical's
@@ -103,18 +141,62 @@ export function reconcileOnWake(
       .toArray()[0] as { c: number }
   ).c;
   if (held >= MAX_PENDING_PLATFORM_REQUESTS) return 'full';
+  const id = platformRequestId.parse(mintId());
   sql.exec(
     `INSERT INTO _substrat_platform_requests
        (id, kind, payload, requested_by, impersonation, status, attempts, requested_at)
      VALUES (?, ?, ?, ?, NULL, 'pending', 0, ?)`,
-    platformRequestId.parse(mintId()),
+    id,
     PROVISION_RECONCILE_KIND,
     JSON.stringify({ wokeOn: version }),
     RECONCILE_ON_WAKE_REQUESTED_BY,
     now,
   );
-  remember();
+  remember({ id, asks: again ? (lastAsk(sql)?.asks ?? 0) + 1 : 1 });
   return 'requested';
+}
+
+interface AskRecord {
+  id: string;
+  asks: number;
+}
+
+function lastAsk(sql: WakeSql): AskRecord | null {
+  const raw = (sql.exec(`SELECT value FROM _substrat_meta WHERE key = ?`, RECONCILE_ASK_KEY).toArray()[0] as { value: string } | undefined)
+    ?.value;
+  const v = parseJson(raw ?? null) as Partial<AskRecord> | null;
+  return v && typeof v.id === 'string' && typeof v.asks === 'number' ? { id: v.id, asks: v.asks } : null;
+}
+
+/**
+ * Whether a scope that already asked for `version` should ask again: the ask it last wrote or leaned
+ * on is settled, and either gave up or was answered for a version other than `version`, and `version`
+ * has not had `RECONCILE_ASKS_PER_VERSION` asks yet. A pending ask, an answer for `version`, a
+ * switched-off handler and a scope that is not an install all say no, and so does a scope that has
+ * no record of its ask (it recorded the version at its provision, or before this rule).
+ */
+export function reaskDue(sql: WakeSql, version: string): boolean {
+  const ask = lastAsk(sql);
+  if (!ask || ask.asks >= RECONCILE_ASKS_PER_VERSION) return false;
+  const row = sql.exec(`SELECT status, result FROM _substrat_platform_requests WHERE id = ?`, ask.id).toArray()[0] as
+    | { status: string; result: string | null }
+    | undefined;
+  if (!row || row.status === 'pending') return false;
+  if (row.status === 'done') {
+    const answer = provisionReconcileResult.safeParse(parseJson(row.result));
+    if (!answer.success || !('versionId' in answer.data)) return false;
+    if (answer.data.versionId === version) return false;
+  }
+  return true;
+}
+
+function parseJson(text: string | null): unknown {
+  if (text === null) return null;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
 }
 
 function hasTable(sql: WakeSql, name: string): boolean {

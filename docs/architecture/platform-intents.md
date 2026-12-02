@@ -297,7 +297,11 @@ batch"). The payload names the version the scope woke on, and is informational: 
 reconciles against what the directory says the scope runs, and settles `up-to-date` when the receipt
 already matches. A refused reconcile is a thrown handler, so the intent stays `pending` and the next
 drain retries it, up to the attempt ceiling. The ask takes one slot of the shared 32; a journal at its
-cap asks on the next wake instead.
+cap asks on the next wake instead. A later wake on the same version reads the settled row and asks
+again when it gave up or was answered for another version (a drain that ran before the promote's
+serving pointer moved), at most three times a version. The handler reads the directory and writes the
+receipt as its own actor (`RECONCILE_ON_WAKE_ACTOR`), so the admin log says which path reconciled an
+install.
 
 ### 3d. `connect-provider` — a request a page redeems, not the drain (#3374)
 
