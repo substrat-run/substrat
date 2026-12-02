@@ -295,6 +295,9 @@ async function runRole(
     },
   };
   if (req.role === 'probe') return probeAnswer(await def.probe(base));
+  // #3377: the console's provider-reaching activity read. A first-party connector answers it; a
+  // vertical-defined connector declares no such read, and the platform asks it none.
+  if (req.role === 'activity') throw new ConnectorRefusal(`${req.provider}: a vertical-defined connector answers no activity read`);
   if (req.role === 'sweep-connection') {
     if (!def.sweepConnection) throw new ConnectorRefusal(`${req.provider}: this connector defines no sweepConnection`);
     const out = await def.sweepConnection({

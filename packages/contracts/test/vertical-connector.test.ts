@@ -14,6 +14,7 @@ import {
   connectorCallTarget,
   connectorCallState,
   connectorScriptCallRequest,
+  isConnectionLevelConnectorRole,
   connectorScriptCallTarget,
   connectorScriptName,
   connectorsOfManifestJson,
@@ -234,6 +235,19 @@ describe('first-party connector scripts (docs/rfc/connector-scripts.md)', () => 
     expect(connectorCallRequest.safeParse({ role: 'probe-candidate', provider: 'bolagsverket', secret: {} }).success).toBe(false);
     const tooMany = Object.fromEntries(Array.from({ length: 17 }, (_, i) => [`k${i}`, 'v']));
     expect(connectorScriptCallRequest.safeParse({ ...candidate, config: tooMany }).success).toBe(false);
+  });
+
+  it('takes a console activity read (#3377): connection-level, its switches required, a config only on a first-party call', () => {
+    const connection = { id: '01HZ0000000000000000000009', tenantId: '01HZ0000000000000000000000', vertical: 'todo', provider: 'scrive', externalAccountRef: null, expiresAt: null, secret: {} };
+    const activity = { role: 'activity', provider: 'scrive', connection, state: [], source: 'provider', live: false, config: { baseUrl: 'https://scrive.example' } };
+    expect(connectorScriptCallRequest.parse(activity)).toMatchObject({ role: 'activity', source: 'provider', live: false });
+    expect(isConnectionLevelConnectorRole('activity')).toBe(true);
+    const { source: _source, ...unsaid } = activity;
+    expect(connectorScriptCallRequest.safeParse(unsaid).success).toBe(false);
+    const { config: _config, ...bare } = activity;
+    const vertical = { ...bare, provider: 'acme.docbox', connection: { ...connection, provider: 'acme.docbox' } };
+    expect(connectorCallRequest.safeParse(vertical).success).toBe(true);
+    expect(connectorCallRequest.safeParse({ ...vertical, config: {} }).success).toBe(false);
   });
 
   it('carries a per-call config on a dispatch too (#3377), and never on a bind', () => {

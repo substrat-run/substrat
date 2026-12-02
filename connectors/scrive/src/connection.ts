@@ -73,12 +73,14 @@ export interface ScriveConnectionDoor {
 }
 
 /**
- * A console read of one connection: its ledger, and an opener for the provider half that is called
- * only when the read asks the provider (the live join, Scrive's own archive). A ledger read opens no
- * credential, so it still answers for a connection whose credential cannot be opened.
+ * A console read of one connection: its ledger, and, when the read asks the provider (the live join,
+ * Scrive's own archive), the connection the call was opened for. That read is the contract's
+ * `activity` role (#3377): the platform opens the connection before the call and hands its
+ * credential in it, so nothing here opens anything. A ledger read is no call and is handed no
+ * connection, so it still answers for a connection whose credential cannot be opened.
  */
 export interface ScriveInspection {
   readonly state: ConnectionContext['state'];
-  /** The connection's credential and recorded `fetch`, bounded by the caller. */
-  open(): Promise<ScriveApiConnection>;
+  /** The call's connection: its credential and the `fetch` the platform records against it. */
+  readonly connection?: ScriveApiConnection;
 }

@@ -262,6 +262,13 @@ describe('runConnectorCall', () => {
     expect(calls).toEqual([]); // the platform lands, not the connector
   });
 
+  it('refuses a console activity read (#3377): a vertical-defined connector declares none', async () => {
+    const { run, calls } = harness(def());
+    const answer = await run({ role: 'activity', provider: P, connection, state: [], source: 'provider', live: false });
+    expect(answer).toEqual({ ok: false, refused: true, error: `${P}: a vertical-defined connector answers no activity read`, uses: [] });
+    expect(calls).toEqual([]);
+  });
+
   it('binds through the hook, or refuses options a connector without one cannot take', async () => {
     const bindReq = (options: Record<string, unknown>) => ({ role: 'bind', provider: P, connection, scopeId: SCOPE, options });
     const hooked = harness(def({ bind: async (ctx, o) => ({ ...o, scope: ctx.scope.scopeId }) }));

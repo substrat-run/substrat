@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { instant, permissionKey, scopeId, tenantId } from './ids.js';
-import { connectionId, connectionProvider } from './connections.js';
+import { connectionActivitySource, connectionId, connectionProvider } from './connections.js';
 import { connectionLandingOptions } from './connection-landing.js';
 import { domainEvent, eventType } from './events.js';
 import { credentialBinding } from './credential-binding.js';
@@ -112,8 +112,8 @@ export const verticalConnectorDeclarations = z
 /** The platform-surface route the platform calls a vertical's connector through (§6.3). */
 export const CONNECTOR_CALL_PATH = '/internal/connector-call';
 /**
- * The route the connection-level roles (`probe`, `probe-candidate`, `sweep-connection`) take: no
- * scope, no nonce (§6.3). None of them reaches a scope or writes anything in the vertical.
+ * The route the connection-level roles (`probe`, `probe-candidate`, `sweep-connection`, `activity`)
+ * take: no scope, no nonce (§6.3). None of them reaches a scope or writes anything in the vertical.
  */
 export const CONNECTOR_PROBE_PATH = '/internal/connector-probe';
 /** State per call, serialised, in and out (§6.2). */
@@ -128,7 +128,7 @@ export const CONNECTOR_CONNECTION_SWEEP_MAX_BINDINGS = 100;
 export const CONNECTOR_CONNECTION_SWEEP_MAX_LANDS = 500;
 
 /** The roles that serve no scope and change nothing in the vertical: the probe path's (§6.3). */
-export const CONNECTION_LEVEL_CONNECTOR_ROLES = ['probe-candidate', 'probe', 'sweep-connection'] as const;
+export const CONNECTION_LEVEL_CONNECTOR_ROLES = ['probe-candidate', 'probe', 'sweep-connection', 'activity'] as const;
 export type ConnectionLevelConnectorRole = (typeof CONNECTION_LEVEL_CONNECTOR_ROLES)[number];
 export function isConnectionLevelConnectorRole(role: string): role is ConnectionLevelConnectorRole {
   return (CONNECTION_LEVEL_CONNECTOR_ROLES as readonly string[]).includes(role);
@@ -248,6 +248,22 @@ function connectorCallRequestOf<P extends z.ZodType<string, string>, C extends z
     .discriminatedUnion('role', [
       z.object({ role: z.literal('probe-candidate'), provider, secret: z.record(z.string(), z.string()), ...probeExtra }).strict(),
       z.object({ role: z.literal('probe'), provider, connection, state: connectorCallState, ...probeExtra }).strict(),
+      // #3377 (Scrive first): a console's read of what one connection has done, where answering it
+      // calls the provider (the provider's own archive, or its current state joined onto the
+      // connector's records). Connection-level, like a probe: no scope, and nothing written. `source`
+      // and `live` are the console's own switches; the answer's `result` is `connectionActivity`. A
+      // read that calls no provider is no call: the platform projects the connector's state itself.
+      z
+        .object({
+          role: z.literal('activity'),
+          provider,
+          connection,
+          state: connectorCallState,
+          source: connectionActivitySource,
+          live: z.boolean(),
+          ...probeExtra,
+        })
+        .strict(),
       z
         .object({
           role: z.literal('bind'),
@@ -329,7 +345,7 @@ export const connectorScriptConfig = z
  * run inside the control plane (docs/rfc/connector-scripts.md). The response is
  * `connectorCallResponse`, unchanged.
  *
- * `config` rides on the probes and, since #3377, on the two scoped roles a first-party connector
+ * `config` rides on the probes (and the `activity` read, which takes the probes' extras) and, since #3377, on the two scoped roles a first-party connector
  * needs the deployment's configuration for, so each is answered from the call alone rather than from
  * configuration handed beside it: `dispatch` (which provider environment a lookup reaches) and `sweep`
  * (which provider hosts one scope's poll reads, and the consent it is held to). Optional on each, so
@@ -385,7 +401,10 @@ export const connectorCallResponse = z.discriminatedUnion('ok', [
 ]);
 export type ConnectorCallResponse = z.infer<typeof connectorCallResponse>;
 
-/** `result` of a `sweep` call. A `probe` or `probe-candidate` call answers `connectionProbe`. */
+/**
+ * `result` of a `sweep` call. A `probe` or `probe-candidate` call answers `connectionProbe`, and an
+ * `activity` call answers `connectionActivity`.
+ */
 export const connectorSweepResult = z.object({ landed: z.number().int().nonnegative(), more: z.boolean() });
 export type ConnectorSweepResult = z.infer<typeof connectorSweepResult>;
 

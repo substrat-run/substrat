@@ -16,6 +16,7 @@ import type { PlatformActorId } from '@substrat-run/contracts';
 import {
   handleScriveCallback,
   probeScriveConnection,
+  runScriveCall,
   reconcileScriveDispatch,
   scriveConnectionActivity,
   scriveCredentialSummary,
@@ -25,7 +26,6 @@ import {
   type ScriveCallbackRef,
   type ScriveConnectorOptions,
   type ScriveHandler,
-  type ScriveInspection,
 } from '../src/index.js';
 
 /** A connection as the directory row names it. */
@@ -97,17 +97,43 @@ export async function probeOn(host: ScopeHost, ref: ConnectionRef, options: { fe
   return probeScriveConnection(await opened(host, ref, options.fetch, 15_000), { baseUrl: options.baseUrl });
 }
 
-export function inspectionOf(host: ScopeHost, ref: ConnectionRef, fetch: FetchLike): ScriveInspection {
-  return { state: door(host, ref.id, fetch).state, open: () => opened(host, ref, fetch, 15_000) };
-}
-
-export function activityOn(
+/**
+ * The console's activity read, as the control plane makes it (#3377): the ledger alone is projected
+ * with no connection opened; a read that asks the provider opens the connection and is the contract's
+ * `activity` call, handed the ledger live beside it. A live join whose connection cannot be opened
+ * degrades to the ledger; the archive read fails.
+ */
+export async function activityOn(
   host: ScopeHost,
   ref: ConnectionRef,
   options: Omit<Parameters<typeof scriveConnectionActivity>[1], 'baseUrl'> & { fetch: FetchLike; baseUrl: string },
 ) {
-  const { fetch, ...rest } = options;
-  return scriveConnectionActivity(inspectionOf(host, ref, fetch), rest);
+  const { fetch, baseUrl, live = false, source = 'ledger' } = options;
+  const state = door(host, ref.id, fetch).state;
+  const ledger = () => scriveConnectionActivity({ state }, { baseUrl });
+  if (source !== 'provider' && !live) return ledger();
+  let conn: Awaited<ReturnType<typeof opened>>;
+  try {
+    conn = await opened(host, ref, fetch, 15_000);
+  } catch (e) {
+    if (source === 'provider') throw e;
+    return ledger();
+  }
+  const answer = await runScriveCall(
+    {
+      role: 'activity',
+      provider: 'scrive',
+      connection: { id: ref.id, tenantId: ref.tenantId, vertical: ref.vertical, provider: 'scrive', externalAccountRef: null, expiresAt: null, secret: conn.secret },
+      state: [],
+      source,
+      live,
+      config: { baseUrl },
+    },
+    { fetch: conn.fetch, state, rethrow: true },
+  );
+  if (answer.status !== 200) throw new Error(answer.body.error);
+  if (!answer.body.ok) throw new Error(answer.body.error);
+  return answer.body.result as Awaited<ReturnType<typeof scriveConnectionActivity>>;
 }
 
 export async function credentialOn(host: ScopeHost, ref: ConnectionRef) {
