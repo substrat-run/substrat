@@ -5,6 +5,7 @@ import { resolve } from 'node:path';
 import { buildRelease, readVerticalMeta } from '@substrat-run/cli/dist/push.js';
 import { CannotRun } from '@substrat-run/cli/dist/changeset.js';
 import { checkSurface, committedRevision, formatSurfaceReport, surfaceRefusal } from '@substrat-run/cli/dist/surface.js';
+import { entryVerdict } from '@substrat-run/cli/dist/entry.js';
 import { sourceBuildRequest } from '@substrat-run/contracts';
 import { writeRelease } from './release-write.js';
 import { SURFACE_REFUSAL_PATH, SURFACE_REFUSED_EXIT } from './surface-refusal.js';
@@ -30,6 +31,13 @@ try {
   if (!(error instanceof CannotRun)) throw error;
   refusal = `the release's reviewed surface cannot be re-emitted from its source (D-76): ${error.message} Run \`substrat surface --check\` in the vertical's directory to see the same.`;
 }
+// D-76 for the worker entry (#3525): a project that declares `substrat.entry` has the committed
+// entry re-emitted by the model-emit it pins and compared the same way, so a release `substrat
+// push` uploads and one the studio builds are held alike, whatever checked it before. A project
+// declaring none is not judged: a hand-written entry is still a release the platform builds.
+const entry = await entryVerdict(dir, committedRevision(dir));
+if (entry) console.log(entry.line);
+if (entry?.refusal) refusal = refusal ? `${refusal} ${entry.refusal}` : entry.refusal;
 if (refusal) {
   console.error(refusal);
   writeFileSync(SURFACE_REFUSAL_PATH, refusal);

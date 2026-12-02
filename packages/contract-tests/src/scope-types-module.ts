@@ -9,6 +9,11 @@
  * is reached directly only, and the record module has one operation that checks a key, so a child's
  * own check can be seen refusing a person who holds that key at the parent only.
  *
+ * #2995: the `NOTES` store's operations are keyed by that same key, and the record module mints a
+ * proof for it (`scope-type/mint`), so a child's store is reached through its parent's door with a
+ * proof the child's own check produced. A host does not judge which type holds which store (push
+ * does, against `runtimeNeeds`), so the types here name none.
+ *
  * Exported as a surface, not built inside the suite, because a Durable Object's module set and
  * permissions are fixed at code time: its harness defines the class over these same values.
  */
@@ -66,6 +71,9 @@ export const scopeTypeRecordMod = moduleOf(
       assertAllowed(await ctx.check(SCOPE_TYPE_READ_NOTE));
       return { id: input.id };
     },
+    // Unguarded, like `sp/mint`: the check under test is the one inside `ctx.storeProof`.
+    'scope-type/mint': ((ctx: OperationContext, input: { binding: string; operation: string }) =>
+      ctx.storeProof(input.binding, input.operation)) as unknown as Write,
   },
   [{ key: SCOPE_TYPE_READ_NOTE, description: 'read a note on a record' }],
 );
@@ -77,7 +85,10 @@ export const SCOPE_TYPE_MODULES: readonly ModuleRegistration[] = [scopeTypeClini
 export const SCOPE_TYPE_CLINIC_ROLE = 'scope-type-staff';
 export const SCOPE_TYPE_RECORD_ROLE = 'scope-type-clinician';
 
-/** The surface a host is given: the two modules, and the two types over them, each with its role. */
+/** #2995: the store the child suite calls, its operations each keyed {@link SCOPE_TYPE_READ_NOTE}. */
+export const SCOPE_TYPE_STORE = 'NOTES';
+
+/** The surface a host is given: the two modules, and the types over them, each with its role. */
 export const SCOPE_TYPE_PERMISSIONS: DeclaredPermissions = {
   modules: SCOPE_TYPE_MODULES,
   scopeTypes: [
@@ -85,4 +96,5 @@ export const SCOPE_TYPE_PERMISSIONS: DeclaredPermissions = {
     { name: 'record', modules: [SCOPE_TYPE_RECORD_MODULE_ID], roles: [SCOPE_TYPE_RECORD_ROLE] },
     { name: 'ledger', modules: [SCOPE_TYPE_RECORD_MODULE_ID], accepts: ['direct'] },
   ],
+  stores: [{ binding: SCOPE_TYPE_STORE, operations: { increment: SCOPE_TYPE_READ_NOTE, read: SCOPE_TYPE_READ_NOTE } }],
 };

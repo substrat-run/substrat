@@ -5,7 +5,8 @@
  * `childScopesContractSuite` takes the host `scopeTypesContractSuite` takes: given
  * `SCOPE_TYPE_PERMISSIONS` with `SCOPE_TYPE_MODULES` registered, where `home` holds `record` children
  * (reached through their parent only) and `ledger` children (reached directly only). The host must
- * have `getChildScope`.
+ * have `getChildScope` and `getChildScopeStore`, and the fixture binds the runner it is handed, as the
+ * `NOTES` store both child types hold.
  *
  * What it holds:
  * - the link is recorded on the child, written once, and refused for another tenant's scope, a type
@@ -14,6 +15,9 @@
  *   person's own: a role at the parent reaches nothing in the child;
  * - reach follows the link: a sibling, another tenant's scope and the child itself are answered as if
  *   the child did not exist, and a child reached through its parent only refuses a direct request;
+ * - a child's store is reached the same way (K-64's store rule unchanged): a proof the person mints in
+ *   the child, under their own key there, spent through the parent's door as that person, and the
+ *   direct store door refuses a child reached through its parent only;
  * - archiving a parent archives its children, none comes back while it is archived, and no child
  *   outlives a reaped parent: a host that reaps them itself does (the pure host), and a host whose
  *   children's bytes live elsewhere refuses the parent's reap until each child is reaped (the Durable
@@ -24,10 +28,20 @@
  * - a copy carries no link, and holds no children.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import { platformActorId, principalId, scopeId, tenantId, type PrincipalId, type ScopeId, type TenantId } from '@substrat-run/contracts';
-import { SIBLING_OF_HOME_REASON, ulid, type ChildScopeCaller, type ScopeHost, type ScopeStub } from '@substrat-run/kernel';
+import {
+  platformActorId,
+  principalId,
+  scopeId,
+  tenantId,
+  type PrincipalId,
+  type ScopeId,
+  type StoreProof,
+  type TenantId,
+} from '@substrat-run/contracts';
+import { SIBLING_OF_HOME_REASON, ulid, type ChildScopeCaller, type ScopeHost, type ScopeStoreRunner, type ScopeStub } from '@substrat-run/kernel';
+import { counterScopeStoreRunner } from './counter-runner.js';
 import type { ScopeHostFixture } from './scope-host-suite.js';
-import { SCOPE_TYPE_CLINIC_ROLE, SCOPE_TYPE_READ_NOTE, SCOPE_TYPE_RECORD_ROLE } from './scope-types-module.js';
+import { SCOPE_TYPE_CLINIC_ROLE, SCOPE_TYPE_READ_NOTE, SCOPE_TYPE_RECORD_ROLE, SCOPE_TYPE_STORE } from './scope-types-module.js';
 
 const staff = platformActorId.parse(ulid());
 const VERTICAL = 'scope-types';
@@ -64,7 +78,7 @@ const statusOf = async (host: ScopeHost, t: TenantId, s: ScopeId) => (await host
 
 export function childScopesContractSuite(
   adapterName: string,
-  makeFixture: () => Promise<ScopeHostFixture>,
+  makeFixture: (scopeStores: { runners: { binding: string; runner: ScopeStoreRunner }[] }) => Promise<ScopeHostFixture>,
   /** Whether `reapScope` on a parent reaps its children itself. Default: it does. */
   opts: { reapsChildren?: boolean } = {},
 ): void {
@@ -84,9 +98,11 @@ export function childScopesContractSuite(
       door: (caller: ScopeId, t: TenantId, child: ScopeId, person?: PrincipalId) => Promise<ScopeStub>;
     };
     beforeAll(async () => {
-      state.fixture = await makeFixture();
+      state.fixture = await makeFixture({ runners: [{ binding: SCOPE_TYPE_STORE, runner: counterScopeStoreRunner() }] });
       const host = (state.host = state.fixture.host);
-      if (!host.getChildScope) throw new Error(`${adapterName} has no getChildScope: this suite holds the door it opens`);
+      if (!host.getChildScope || !host.getChildScopeStore) {
+        throw new Error(`${adapterName} has no getChildScope or getChildScopeStore: this suite holds the doors they open`);
+      }
       state.door = (caller, t, child, person = state.reader) =>
         host.getChildScope!({ parentScopeId: caller, actor: { kind: 'person', principal: person } } satisfies ChildScopeCaller, t, child);
       state.t = await tenantOn(host);
@@ -176,6 +192,37 @@ export function childScopesContractSuite(
       await expect(state.door(state.record, t, state.record)).rejects.toMatchObject({ code: 'not_found' });
       await expect(state.door(state.otherHome, t, state.record)).rejects.toMatchObject({ code: 'not_found' });
       await expect(state.door(state.home, state.other, state.record)).rejects.toMatchObject({ code: 'not_found' });
+    });
+
+    it("reaches a child's store through its parent's door, with a proof the person minted in the child", async () => {
+      const { host, t } = state;
+      const mint = async (child: ScopeId, operation: string, person = state.reader): Promise<StoreProof> =>
+        (await state.door(state.home, t, child, person)).invoke<StoreProof>('scope-type/mint', { binding: SCOPE_TYPE_STORE, operation });
+      const store = (caller: ScopeId, child: ScopeId, person = state.reader) =>
+        host.getChildScopeStore!({ parentScopeId: caller, actor: { kind: 'person', principal: person } }, t, child, SCOPE_TYPE_STORE);
+      const before = (await (await store(state.home, state.record)).invoke('read', undefined, await mint(state.record, 'read'))) as number;
+      await expect((await store(state.home, state.record)).invoke('increment', { by: 2 }, await mint(state.record, 'increment'))).resolves.toBe(
+        before + 2,
+      );
+      // The key is the person's own in the child: a role at the parent mints nothing there, and a
+      // proof minted by one person is not another's to spend through the same door.
+      await expect(mint(state.record, 'increment', state.parentOnly)).rejects.toMatchObject({ code: 'permission_denied' });
+      const readers = await mint(state.record, 'increment');
+      await expect((await store(state.home, state.record, state.parentOnly)).invoke('increment', { by: 1 }, readers)).rejects.toMatchObject({
+        code: 'forbidden',
+        extensions: { reason: 'store_proof_refused' },
+      });
+      // Reach follows the link, as at the operation door: no direct request, no sibling, no other tenant.
+      await expect(host.getScopeStore(state.reader, t, state.record, SCOPE_TYPE_STORE)).rejects.toMatchObject({ code: 'forbidden' });
+      await expect(store(state.ledger, state.record)).rejects.toMatchObject({ code: 'not_found' });
+      await expect(store(state.otherHome, state.record)).rejects.toMatchObject({ code: 'not_found' });
+      // A ledger child is reached directly only, its store too.
+      await expect(store(state.home, state.ledger)).rejects.toMatchObject({ code: 'forbidden' });
+      const direct = await (await host.getScope(state.reader, t, state.ledger)).invoke<StoreProof>('scope-type/mint', {
+        binding: SCOPE_TYPE_STORE,
+        operation: 'read',
+      });
+      await expect((await host.getScopeStore(state.reader, t, state.ledger, SCOPE_TYPE_STORE)).invoke('read', undefined, direct)).resolves.toBe(0);
     });
 
     it('archives the children with their parent, brings none back while it is archived, and reaps them with it', async () => {

@@ -5639,9 +5639,37 @@ export class SqliteScopeHost implements ScopeHost {
     binding: string,
     options?: ScopeStoreStubOptions,
   ): Promise<StoreStub> {
-    // The directory check is the same one `getScope` makes. With no runners
-    // configured, the binding is refused after that check.
+    // The directory check is the same one `getScope` makes, a parent-only child's refusal of a
+    // direct request included (#2995). With no runners configured, the binding is refused after it.
     await this.getScope(principal, tenantId, scopeId);
+    return this.storeDoor(principal, tenantId, scopeId, binding, options);
+  }
+
+  /**
+   * `ScopeHost.getChildScopeStore` (#2995, K-64): a child's store, for host code of its parent. The
+   * link, the child's type, the parent's state and the child's lifecycle are judged exactly as
+   * `getChildScope` judges them; then the store door, spending a proof minted in the child as the
+   * caller's person.
+   */
+  async getChildScopeStore(
+    caller: ChildScopeCaller,
+    tenantId: TenantId,
+    scopeId: ScopeId,
+    binding: string,
+    options?: ScopeStoreStubOptions,
+  ): Promise<StoreStub> {
+    await this.getChildScope(caller, tenantId, scopeId);
+    return this.storeDoor(caller.actor.principal, tenantId, scopeId, binding, options);
+  }
+
+  /** The store door past the reach check: the binding, the runner, and the proof spent on the scope's queue. */
+  private async storeDoor(
+    principal: PrincipalId,
+    tenantId: TenantId,
+    scopeId: ScopeId,
+    binding: string,
+    options?: ScopeStoreStubOptions,
+  ): Promise<StoreStub> {
     if (this.scopeStoreRunners.size === 0) {
       throw substratError('unavailable', `no scope-store runner is configured for binding '${binding}'`);
     }

@@ -264,8 +264,11 @@ export function firstDifference(committed: string, emitted: string): { line: num
   return { line: n, committed: null, emitted: null };
 }
 
-/** Reads a file of the revision, relative to the vertical; undefined when the revision has none. */
-export type RevisionReader = (file: SurfaceFile) => string | undefined;
+/**
+ * Reads a file of the revision, relative to the vertical; undefined when the revision has none.
+ * The surface files are read through it, and so is a declared generated entry (`entryVerdict`).
+ */
+export type RevisionReader = (file: string) => string | undefined;
 
 /** The working tree, which is what a push submits. */
 export const workingTree =

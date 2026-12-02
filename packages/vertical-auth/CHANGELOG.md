@@ -1,5 +1,19 @@
 # @substrat-run/vertical-auth
 
+## 0.41.0
+
+### Minor Changes
+
+- 7d29b73: `/api/mcp/code` can hold `search` to a per-client policy (`mcp.code.clientPolicy`), intersected with the delegated scope and the person's keys; a bearer subject names its MCP client as `client` (#3705).
+
+### Patch Changes
+
+- Updated dependencies [9fb1665]
+- Updated dependencies [8803a2e]
+- Updated dependencies [f35dee5]
+  - @substrat-run/contracts@0.224.0
+  - @substrat-run/kernel@0.227.0
+
 ## 0.40.4
 
 ### Patch Changes
