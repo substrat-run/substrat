@@ -3706,6 +3706,8 @@ export type {
   CheckoutRequest,
 } from './connections.js';
 export * from './mcp.js';
+// #3705: the code-mode endpoint's `search` — its limits, its match shape and the index interface.
+export * from './mcp-search.js';
 export { externalInput, externalJson, externalResult } from './wire.js';
 export * from './public-surface.js';
 // #1672: the link-share exchange — a capability's secret traded for an HttpOnly session.

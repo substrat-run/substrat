@@ -11,7 +11,8 @@ description: "A second MCP rendering of an app's operations for clients that cho
 [dependent-people.md](dependent-people.md) (calls as the signed-in person),
 [observability.md](../architecture/observability.md) (the request record, #1746).
 
-Nothing here is built. This document is the "design doc first" step #3705 asks for. The
+Built so far: the `search` half of step 2 (§10), opt-in and without the platform's registration
+of its resource. Everything else is not built. This document is the "design doc first" step #3705 asks for. The
 issue was written against a picture of the platform that differs from the code in four
 places, and §2 sets them right before anything is proposed.
 
@@ -249,6 +250,12 @@ Each step ships and reverts on its own.
 2. **`search`** on `/api/mcp/code`, the resource of §3, and the dashboard registering it. Usable with
    nothing else, since `search` + the existing `/api/mcp` tools already shrinks the list a client
    reasons over.
+   *Partly built:* `mountOperations(…, { mcp: { code: {} } })` mounts `/api/mcp/code` with `search`
+   over the app's reads (`packages/vertical-host/src/mcp-search.ts`), as its own resource per (a),
+   off unless asked for. Two things differ from §4 or are still open. When a stub cannot say what
+   its person holds, `search` shows only keyless operations and fails closed, where `tools/list`
+   shows everything. And the dashboard does not register the resource yet (Q1 is open), so a
+   hosted client cannot get a token for it.
 3. **`AuthSubject.client`** and the client policy ceiling.
 4. **The kernel's read-only invocation** (K-record), both adapters, contract suite.
 5. **`execute`** on Cloudflare, with the limits and the audit lines.

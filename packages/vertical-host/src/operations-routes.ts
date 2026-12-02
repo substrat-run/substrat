@@ -58,7 +58,7 @@ import { fieldCoverageArmed, INVOCATION_RECORD_KEY, invocationStampOf, requestId
 import { classifyError } from './errors.js';
 import { observeOutputFields, outputWalkOf } from './field-coverage.js';
 import { defOf, transparentInner } from './zod-structural.js';
-import { mcpToolName, mountMcp, type MountMcpOptions } from './mcp.js';
+import { codeEndpointPath, mcpToolName, mountMcp, type MountMcpOptions } from './mcp.js';
 import { assertDistinctToolNames, assertMcpPathFree, carriesAct, routeAnsweringAt, servedPathOf } from './mcp-guard.js';
 
 export type ResolveStub = (c: Context) => Promise<ScopeStub>;
@@ -459,15 +459,21 @@ export function mountOperations(
   // mount registers nothing: two operations that would be one tool, a route already on the app
   // there (`mountMcp` judges both too), then an operation of this mount there, named.
   const mcpPath = options.mcp === false ? undefined : (options.mcp?.path ?? mcpEndpointPath(base));
+  // #3705: the code-mode endpoint, when asked for, is held to the same rule at its own path.
+  const mcpPaths =
+    options.mcp === false || mcpPath === undefined
+      ? []
+      : [mcpPath, ...(options.mcp?.code ? [options.mcp.code.path ?? codeEndpointPath(mcpPath)] : [])];
   if (mcpPath !== undefined) {
     assertDistinctToolNames(operations, mcpToolName, 'mountOperations');
-    assertMcpPathFree(app, mcpPath, 'mountOperations');
+    for (const at of mcpPaths) assertMcpPathFree(app, at, 'mountOperations');
   }
   for (const [name, op] of declared) {
-    if (mcpPath !== undefined && routeAnsweringAt([{ method: op.http.method, path: `${base}${toHonoPath(op.http.path)}` }], mcpPath)) {
+    const answersAt = mcpPaths.find((at) => routeAnsweringAt([{ method: op.http.method, path: `${base}${toHonoPath(op.http.path)}` }], at));
+    if (answersAt !== undefined) {
       throw new Error(
         `mountOperations: '${name}' is bound to ${op.http.method} ${op.http.path}, which answers at the MCP endpoint ` +
-          `${mcpPath} — the endpoint must be the only route there; move the operation, or mount with \`mcp: false\``,
+          `${answersAt} — the endpoint must be the only route there; move the operation, or mount with \`mcp: false\``,
       );
     }
     if (known && !known.has(name)) {

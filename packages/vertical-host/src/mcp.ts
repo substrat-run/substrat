@@ -97,6 +97,14 @@ import { classifyError, messageOf, problemResponse } from './errors.js';
 import { observeOutputFields, outputWalkOf, type OutputWalk } from './field-coverage.js';
 import { assertDistinctToolNames, assertMcpPathFree, bearerClaims, carriesAct } from './mcp-guard.js';
 import { liftImages, type ImageBudget, type LiftedImages } from './mcp-images.js';
+import {
+  keywordToolIndex,
+  MCP_SEARCH_LIMIT_DEFAULT,
+  MCP_SEARCH_LIMIT_MAX,
+  MCP_SEARCH_QUERY_MAX,
+  MCP_SEARCH_TOOL,
+  searchMatchOf,
+} from './mcp-search.js';
 
 /** What `invocationLog` handed this request (#1746, #1237). Both absent without the middleware. */
 interface McpInvocation {
@@ -196,12 +204,12 @@ export function mcpToolName(operation: string): string {
  * (`{ shape?: … }`) and several suites pass a plain object, which is legal there and
  * unconvertible here; a permissive schema is the honest answer for both.
  */
-function jsonSchemaOf(schema: z.ZodType): Record<string, unknown> {
+function jsonSchemaOf(schema: z.ZodType, io: 'input' | 'output' = 'input'): Record<string, unknown> {
   // Zod 4 marks its own with `_zod`. Checked before converting because
   // `z.toJSONSchema` throws on anything else rather than returning a result.
   if (!(schema as { _zod?: unknown } | undefined)?._zod) return { type: 'object', properties: {} };
   try {
-    const { $schema: _drop, ...rest } = z.toJSONSchema(schema, { io: 'input', target: 'draft-2020-12' }) as Record<
+    const { $schema: _drop, ...rest } = z.toJSONSchema(schema, { io, target: 'draft-2020-12' }) as Record<
       string,
       unknown
     > & { $schema?: unknown };
@@ -376,6 +384,26 @@ export function mcpToolsOf(operations: Readonly<Record<string, object>>): McpToo
 }
 
 /**
+ * The JSON Schema of what a tool answers, for `search`'s output signature (#3705), or `undefined`
+ * when the operation declares no output the mount can read. A paged read's declared `output` is
+ * the ENTRY, so its answer is spelled as the page the mount serves around it.
+ */
+function answerSchemaOf(op: McpDecl): Record<string, unknown> | undefined {
+  if (!(op.output as { _zod?: unknown } | undefined)?._zod) return undefined;
+  const declared = jsonSchemaOf(op.output as z.ZodType, 'output');
+  if (!op.paged) return declared;
+  return {
+    type: 'object',
+    properties: {
+      entries: { type: 'array', items: declared },
+      nextCursor: { type: ['string', 'null'] },
+      ...(op.paged.total ? { total: { type: 'integer' } } : {}),
+    },
+    required: ['entries', 'nextCursor', ...(op.paged.total ? ['total'] : [])],
+  };
+}
+
+/**
  * A server name, derived rather than declared.
  *
  * Operation names are `module/verb`, so the module the vertical declares most of IS the
@@ -455,6 +483,22 @@ export interface MountMcpOptions {
    * declaration knows one.
    */
   readonly serverInfo?: { readonly name?: string; readonly version?: string };
+  /**
+   * The code-mode endpoint (#3705, `docs/rfc/mcp-code-mode.md`), **off unless given**. Mounted
+   * beside this one, it lists a single tool, `search`, which finds the app's reads the caller may
+   * call (see `mcp-search.ts`). The endpoint behind `path` is unchanged by it.
+   *
+   * It is its own protected resource: its RFC 9728 document is served at its own well-known path,
+   * and a bearer must name its identifier in `aud`. The platform registers only `/api/mcp` at a
+   * team auth-server today, so on a hosted install a client cannot get a token for this endpoint
+   * yet. That registration is the RFC's open question Q1 and the next step of its plan.
+   */
+  readonly code?: {
+    /** Where to mount. Defaults to `${path}/code`, i.e. `/api/mcp/code`. */
+    readonly path?: string;
+    /** The resource identifier. Defaults to the endpoint's own absolute URL (`mcpResourceOf`). */
+    readonly resource?: string;
+  };
 }
 
 // ── JSON-RPC ─────────────────────────────────────────────────────────────────
@@ -466,6 +510,15 @@ interface Req {
   method?: string;
   params?: Record<string, unknown>;
 }
+
+/** One endpoint's answer to one JSON-RPC message: `null` for a notification, which gets none. */
+type McpHandler = (msg: Req, stub: ScopeStub, invocation: McpInvocation, ceiling: McpCeiling) => Promise<object | null>;
+
+/** RFC 9728 inserts a resource's path into the well-known URL: `/.well-known/oauth-protected-resource/api/mcp`. */
+const wellKnownOf = (path: string) => `/.well-known/oauth-protected-resource${path}`;
+
+/** The code-mode endpoint's default path, beside the MCP endpoint: `/api/mcp` → `/api/mcp/code` (#3705). */
+export const codeEndpointPath = (mcpPath: string): string => `${mcpPath}/code`;
 
 const rpcResult = (id: Id, result: unknown) => ({ jsonrpc: '2.0', id, result });
 const rpcError = (id: Id, code: number, message: string, data?: unknown) => ({
@@ -656,16 +709,26 @@ function ceilingRefusal(ceiling: McpCeiling, tool: McpTool): string | null {
  * Presentation, never authorization: a call to a hidden tool is still answered by its own checks,
  * exactly as before. So a stub that cannot answer (a vertical's own, or a read that fails) is shown
  * the whole list rather than an empty one, and the failure is logged.
+ *
+ * `search` (#3705) promises more: a caller never learns that an operation exists unless they could
+ * call it. It asks with `unknown: 'keyless'`, so a stub that cannot answer shows only the tools no
+ * single key guards, and no keyed tool at all.
  */
-async function visibleTools(tools: readonly McpTool[], stub: ScopeStub, ceiling: McpCeiling): Promise<readonly McpTool[]> {
+async function visibleTools(
+  tools: readonly McpTool[],
+  stub: ScopeStub,
+  ceiling: McpCeiling,
+  unknown: 'all' | 'keyless' = 'all',
+): Promise<readonly McpTool[]> {
   const reachable = ceiling === undefined ? tools : tools.filter((t) => ceilingRefusal(ceiling, t) === null);
-  if (!stub.heldPermissions) return reachable;
+  const keyless = () => reachable.filter((t) => t.permission === undefined);
+  if (!stub.heldPermissions) return unknown === 'all' ? reachable : keyless();
   let held: ReadonlySet<string>;
   try {
     held = new Set(await stub.heldPermissions());
   } catch (err) {
-    console.error(JSON.stringify({ host: 'mcp-tools-unfiltered', code: errorCodeOf(err) ?? (err instanceof Error ? err.name : typeof err) }));
-    return reachable;
+    console.error(JSON.stringify({ host: unknown === 'all' ? 'mcp-tools-unfiltered' : 'mcp-search-keyless', code: errorCodeOf(err) ?? (err instanceof Error ? err.name : typeof err) }));
+    return unknown === 'all' ? reachable : keyless();
   }
   return reachable.filter((t) => t.permission === undefined || held.has(t.permission));
 }
@@ -728,13 +791,17 @@ export function mountMcp(
   operations: Readonly<Record<string, object>>,
   resolveStub: (c: Context) => Promise<ScopeStub>,
   options: MountMcpOptions & { readonly basePath?: string } = {},
-): { path: string; tools: number } {
-  // Both refusals come before anything is registered, named for this mount.
+): { path: string; tools: number; codePath?: string } {
+  // Every refusal comes before anything is registered, named for this mount.
   assertDistinctToolNames(operations, mcpToolName, 'mountMcp');
   const tools = mcpToolsOf(operations);
   const path = options.path ?? mcpEndpointPath(options.basePath);
   assertMcpPathFree(app, path, 'mountMcp');
-  const wellKnown = `/.well-known/oauth-protected-resource${path}`;
+  const codePath = options.code ? (options.code.path ?? codeEndpointPath(path)) : undefined;
+  if (codePath !== undefined) {
+    if (codePath === path) throw new Error(`mountMcp: the code-mode endpoint cannot share ${path} with the MCP endpoint`);
+    assertMcpPathFree(app, codePath, 'mountMcp');
+  }
   const byName = new Map(tools.map((t) => [t.name, t]));
   const serverInfo = {
     name: options.serverInfo?.name ?? serverNameOf(tools),
@@ -889,12 +956,14 @@ export function mountMcp(
     }
   };
 
-  const handle = async (
-    msg: Req,
-    stub: ScopeStub,
-    invocation: McpInvocation,
-    ceiling: McpCeiling,
-  ): Promise<object | null> => {
+  /**
+   * One endpoint's JSON-RPC dispatch: the handshake and `ping` are the same on both, and each
+   * endpoint brings its own tool list and tool call.
+   */
+  const handlerFor = (
+    listTools: (stub: ScopeStub, ceiling: McpCeiling) => Promise<readonly object[]>,
+    callTool: typeof call,
+  ): McpHandler => async (msg, stub, invocation, ceiling) => {
     const id = msg.id ?? null;
     const isNotification = msg.id === undefined;
     switch (msg.method) {
@@ -918,22 +987,64 @@ export function mountMcp(
         return null;
       case 'ping':
         return isNotification ? null : rpcResult(id, {});
-      case 'tools/list': {
-        const visible = await visibleTools(tools, stub, ceiling);
-        return rpcResult(id, {
-          tools: visible.map((t) => ({
-            name: t.name,
-            description: t.description,
-            inputSchema: t.inputSchema,
-            annotations: t.annotations,
-          })),
-        });
-      }
+      case 'tools/list':
+        return rpcResult(id, { tools: await listTools(stub, ceiling) });
       case 'tools/call':
-        return await call(id, msg.params, stub, invocation, ceiling);
+        return await callTool(id, msg.params, stub, invocation, ceiling);
       default:
         return isNotification ? null : rpcError(id, -32601, `Method not found: ${msg.method ?? '(none)'}`);
     }
+  };
+
+  const handle = handlerFor(
+    async (stub, ceiling) =>
+      (await visibleTools(tools, stub, ceiling)).map((t) => ({
+        name: t.name,
+        description: t.description,
+        inputSchema: t.inputSchema,
+        annotations: t.annotations,
+      })),
+    call,
+  );
+
+  /**
+   * The code-mode endpoint's dispatch (#3705): one tool, `search`, over the app's READS.
+   *
+   * A write is not indexed at all. The RFC exposes writes on this endpoint only where a deployment
+   * opts them in, and that is a later step, so today `search` can only ever point at a read. What
+   * the caller sees is decided by `visibleTools` before anything is ranked, failing closed (see
+   * there), so neither the ranking nor the count in the answer can say anything about an operation
+   * the caller could not call. Built when mounted, so a request pays for ranking alone.
+   */
+  const codeHandler = (): McpHandler => {
+    const reads = tools.filter((t) => t.annotations.readOnlyHint);
+    const index = keywordToolIndex(reads);
+    const answers = new Map(
+      reads.map((t) => [t.name, answerSchemaOf(operations[t.operation] as McpDecl)] as const),
+    );
+    const search: typeof call = async (id, params, stub, _invocation, ceiling) => {
+      const name = params?.['name'];
+      if (name !== MCP_SEARCH_TOOL.name) return rpcError(id, -32602, `Unknown tool: ${typeof name === 'string' ? name : '(none)'}`);
+      const raw = params?.['arguments'];
+      const args = raw !== null && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+      // Refused in-band, before anything is read: the agent reads what was wrong and asks again.
+      const unknownArgs = Object.keys(args).filter((k) => k !== 'query' && k !== 'limit');
+      if (unknownArgs.length > 0) return rpcResult(id, toolError(`Unknown argument: ${unknownArgs.join(', ')}. search takes "query" and "limit".`));
+      const query = args['query'];
+      if (typeof query !== 'string' || query.length > MCP_SEARCH_QUERY_MAX) {
+        return rpcResult(id, toolError(`Invalid "query": expected text of at most ${MCP_SEARCH_QUERY_MAX} characters.`));
+      }
+      const limit = args['limit'] ?? MCP_SEARCH_LIMIT_DEFAULT;
+      if (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > MCP_SEARCH_LIMIT_MAX) {
+        return rpcResult(id, toolError(`Invalid "limit": expected a whole number from 1 to ${MCP_SEARCH_LIMIT_MAX}. Above the maximum is refused, not capped.`));
+      }
+      const visible = await visibleTools(reads, stub, ceiling, 'keyless');
+      const ranked = index.rank(query, new Set(visible.map((t) => t.name)));
+      const results = ranked.slice(0, limit).map((t) => searchMatchOf(t, answers.get(t.name)));
+      // `total` is the count among what this caller may see, so a model knows whether to ask for more.
+      return rpcResult(id, { content: [{ type: 'text', text: JSON.stringify({ total: ranked.length, results }) }] });
+    };
+    return handlerFor(async () => [MCP_SEARCH_TOOL], search);
   };
 
   const pr: ProtectedResourceOptions = options.protectedResource ?? {
@@ -959,213 +1070,226 @@ export function mountMcp(
   };
 
   /**
-   * This endpoint's resource identifier, as a client reached it. It is ONE computation for
-   * the three places that need it: the document below publishes it, a client requests a
-   * token for exactly that string, and the audience check holds the token to it. It is
-   * computed per request because a vertical answering on several hostnames is a different
-   * resource on each.
+   * Serve one endpoint at `path`: its RFC 9728 document, the `POST` that carries JSON-RPC, and the
+   * `405`s. Both endpoints (`/api/mcp`, and the code-mode one when asked for) go through this one
+   * function, so the audience check, the resolver's channel, the delegation ceiling and the request
+   * record are the same code for both. `root` also serves the pre-path-insertion document, which
+   * only `/api/mcp` answers.
    */
-  const resourceFor = (c: Context): string => pr.resource ?? mcpResourceOf(new URL(c.req.url).origin, path);
+  const serve = (path: string, resource: string | undefined, handle: McpHandler, root: boolean): void => {
+    const wellKnown = wellKnownOf(path);
+    /**
+     * This endpoint's resource identifier, as a client reached it. It is ONE computation for
+     * the three places that need it: the document below publishes it, a client requests a
+     * token for exactly that string, and the audience check holds the token to it. It is
+     * computed per request because a vertical answering on several hostnames is a different
+     * resource on each.
+     */
+    const resourceFor = (c: Context): string => resource ?? mcpResourceOf(new URL(c.req.url).origin, path);
 
-  /**
-   * The `WWW-Authenticate` challenge a 401 from this endpoint carries.
-   *
-   * Every default mount serves metadata, including one whose auth is not configured yet.
-   */
-  const challengeFor = (c: Context, ...params: string[]): string => {
-    return `Bearer ${[`resource_metadata="${new URL(c.req.url).origin}${wellKnown}"`, ...params].join(', ')}`;
-  };
+    /**
+     * The `WWW-Authenticate` challenge a 401 from this endpoint carries.
+     *
+     * Every default mount serves metadata, including one whose auth is not configured yet.
+     */
+    const challengeFor = (c: Context, ...params: string[]): string => {
+      return `Bearer ${[`resource_metadata="${new URL(c.req.url).origin}${wellKnown}"`, ...params].join(', ')}`;
+    };
 
-  const document = async (c: Context) => {
-    const servers =
-      typeof pr.authorizationServers === 'function'
-        ? await pr.authorizationServers(c)
-        : pr.authorizationServers;
-    c.header('Cache-Control', 'no-store');
-    return c.json({
-      resource: resourceFor(c),
-      // Omitted rather than empty when nothing is configured: a client reads an empty
-      // list as "this resource has no issuer", which is a different claim from "this
-      // install has not been configured yet" and sends it down a wrong path.
-      ...(servers.length > 0 ? { authorization_servers: [...servers] } : {}),
-      bearer_methods_supported: ['header'],
-      ...(pr.scopesSupported ? { scopes_supported: [...pr.scopesSupported] } : {}),
+    const document = async (c: Context) => {
+      const servers =
+        typeof pr.authorizationServers === 'function'
+          ? await pr.authorizationServers(c)
+          : pr.authorizationServers;
+      c.header('Cache-Control', 'no-store');
+      return c.json({
+        resource: resourceFor(c),
+        // Omitted rather than empty when nothing is configured: a client reads an empty
+        // list as "this resource has no issuer", which is a different claim from "this
+        // install has not been configured yet" and sends it down a wrong path.
+        ...(servers.length > 0 ? { authorization_servers: [...servers] } : {}),
+        bearer_methods_supported: ['header'],
+        ...(pr.scopesSupported ? { scopes_supported: [...pr.scopesSupported] } : {}),
+      });
+    };
+    // RFC 9728 inserts the resource's path into the well-known URL, so a host serving
+    // several protected resources describes each one separately. The root form is
+    // served too, because clients that predate the path-insertion rule ask for it.
+    app.get(wellKnown, document);
+    if (root) app.get('/.well-known/oauth-protected-resource', document);
+
+    app.post(path, async (c) => {
+      const record = (c as { get?: (k: string) => unknown }).get?.(INVOCATION_RECORD_KEY) as InvocationRecord | undefined
+        ?? invocationStampOf(c.req.raw)?.record;
+      let body: unknown;
+      try {
+        body = await c.req.json();
+      } catch {
+        return c.json(rpcError(null, -32700, 'Parse error'), 400);
+      }
+      // Batching left the protocol in 2025-06-18 but earlier clients still send arrays,
+      // and answering one is cheaper than explaining why we will not.
+      const messages = Array.isArray(body) ? (body as Req[]) : [body as Req];
+      if (messages.length === 0) return c.json(rpcError(null, -32600, 'Invalid Request'), 400);
+
+      /**
+       * A client pins the revision it negotiated on every later request. One we do not
+       * speak is a 400 BEFORE anything is dispatched: the alternative is answering a call
+       * under a contract we never agreed to, whose framing we would then be guessing at.
+       * Absent is not an error — a client that never sends it is the pre-header behaviour
+       * the transport still allows.
+       *
+       * **Except on `initialize`, where nothing has been negotiated yet** (#1711). The
+       * header there is a proposal, and the body's `protocolVersion` is the negotiation
+       * that answers it — with our own latest when we do not speak theirs. Refusing it
+       * here stopped every client newer than this list at a 400 before the resolver, so it
+       * never saw the 401 challenge that starts sign-in. The skip holds only when EVERY
+       * message is `initialize`, which dispatches nothing: a batch carrying any other
+       * message is judged by its pin as before. `notifications/initialized` is not
+       * included — the client sends it after reading our answer, pinned to what we said.
+       */
+      const handshakeOnly = messages.every((m) => !!m && typeof m === 'object' && m.method === 'initialize');
+      const pinned = c.req.header(MCP_PROTOCOL_HEADER);
+      if (!handshakeOnly && pinned !== undefined && !(MCP_PROTOCOL_VERSIONS as readonly string[]).includes(pinned)) {
+        return c.json(
+          rpcError(null, -32600, `Unsupported ${MCP_PROTOCOL_HEADER}: ${pinned}`, {
+            supported: [...MCP_PROTOCOL_VERSIONS],
+          }),
+          400,
+        );
+      }
+
+      /**
+       * A token minted for some other audience is refused BEFORE the resolver, so a
+       * resolver that verifies only the signature and the issuer cannot let it through. See
+       * `audienceRefusal` for why this can only refuse. It is the RFC 6750 `invalid_token`
+       * answer: the client holds a token, just not one for this endpoint, and the challenge
+       * it gets names the document that says which resource to ask for.
+       */
+      const refusal = audienceRefusal(c.req.header('authorization'), resourceFor(c));
+      if (refusal) {
+        recordAuthCheck({ stage: 'mcp-audience', outcome: 'refused', reason: 'resource-mismatch' });
+        if (record) record.problemCode = 'unauthenticated';
+        const res = problemResponse(c, new HTTPException(401, { message: refusal }));
+        const challenged = new Response(res.body, res);
+        challenged.headers.set(
+          'WWW-Authenticate',
+          challengeFor(c, 'error="invalid_token"', `error_description="${refusal}"`),
+        );
+        return challenged;
+      }
+
+      const replies: object[] = [];
+      try {
+        /**
+         * The whole ENDPOINT is authenticated, including `initialize`.
+         *
+         * Authenticating only the two methods that touch a scope would leave a client
+         * shaking hands anonymously and meeting the 401 mid-session, on its second
+         * request. Resolving here means the very first message a client sends is the one
+         * that fails, carrying the challenge — which is what makes discovery start on its
+         * own rather than after a false start. It is also the honest reading of the
+         * protocol: the resource is the endpoint, not a subset of its verbs.
+         *
+         * #1824: the channel a delegated token is admitted through (`mcpChannelOf`) exists for
+         * this call alone — set as it starts, cleared as it returns, whatever it does.
+         */
+        const set = (c as unknown as { set(key: string, value: McpChannel | undefined): void }).set.bind(c);
+        set(MCP_CHANNEL_KEY, { resource: resourceFor(c) });
+        let stub: ScopeStub;
+        try {
+          stub = await resolveStub(c);
+          recordAuthCheck({ stage: 'mcp-caller', outcome: 'accepted', reason: 'caller-resolved' });
+        } catch (error) {
+          const status = statusOf(error);
+          const refused = status === 401 || status === 403;
+          recordAuthCheck({ stage: 'mcp-caller', outcome: refused ? 'refused' : 'error', reason: refused ? 'caller-refused' : 'caller-error' });
+          const code = errorCodeOf(error) ?? (status === 401 ? 'unauthenticated' : status === 403 ? 'forbidden' : undefined);
+          if (record && code) record.problemCode = code;
+          throw error;
+        } finally {
+          set(MCP_CHANNEL_KEY, undefined);
+        }
+        // #1746/#1237: what `invocationLog` handed down, read defensively — a host without it
+        // simply records nothing.
+        const get = (c as { get?: (k: string) => unknown }).get;
+        const invocation: McpInvocation = {
+          // #1893: or the platform's stamp, when the worker mounts no middleware.
+          record: (get?.(INVOCATION_RECORD_KEY) as InvocationRecord | undefined) ?? invocationStampOf(c.req.raw)?.record,
+          invocationId: requestIdOf(c),
+          // #1923: armed by the router for this request, decided when it was stamped.
+          fieldCoverage: fieldCoverageArmed(c.req.raw),
+          imageBudget: { used: 0 },
+        };
+        if (invocation.record && stub.subjectKind !== undefined) invocation.record.principalKind = stub.subjectKind;
+        // #1824: after `resolveStub`, which is where a vertical hands its delegation over.
+        const ceiling = ceilingOf(c);
+        for (const msg of messages) {
+          if (!msg || typeof msg !== 'object') {
+            replies.push(rpcError(null, -32600, 'Invalid Request'));
+            continue;
+          }
+          const reply = await handle(msg, stub, invocation, ceiling);
+          if (reply) replies.push(reply);
+        }
+      } catch (err) {
+        // A 401 is the one failure that has somewhere to point, so it leaves here carrying
+        // the challenge that starts a client's authorization flow.
+        //
+        // **Returned, not thrown, and that distinction was a production bug.** The first
+        // version threw an `HTTPException` holding a prepared `res`, relying on
+        // `problemResponse` to hand it back untouched. In the workspace that works; in a
+        // PUSHED bundle it did not, because `err instanceof HTTPException` compares against
+        // whichever copy of `hono/http-exception` the bundler gave each package — two
+        // copies, and the check is false for a genuine exception. The prepared response was
+        // then discarded and the document rebuilt from an exception carrying no message,
+        // which is exactly what production served: a 401 with an empty `detail` and no
+        // challenge. A handler that already holds the response it wants should return it.
+        if (statusOf(err) !== 401) throw err;
+        // A refusal that already PREPARED a response keeps it, whole. That is the promise
+        // `problemResponse` makes for every other route — "a redirect, a `WWW-Authenticate`
+        // the route chose" — and a vertical whose `resolveStub` answers 401 with its own
+        // challenge (a different realm, extra parameters) means the one it wrote. Read
+        // structurally, for the same reason the status is: the exception may be the
+        // bundle's second copy.
+        //
+        // Only a refusal that named NO challenge is normalised to this package's own
+        // exception and rendered here, because `problemFor` cannot classify a foreign one
+        // and would answer 400 for a refusal we have already established is a 401.
+        // Re-wrapping keeps the message, so the document carries a real `detail` rather
+        // than the empty one production served.
+        const prepared = (err as { res?: unknown } | null)?.res;
+        const source =
+          prepared instanceof Response
+            ? prepared
+            : problemResponse(c, new HTTPException(401, { message: messageOf(err) }));
+        if (source.headers.has('WWW-Authenticate')) return source;
+        // Copied rather than mutated: a response that came back from `fetch` carries
+        // immutable headers, and a route is free to have obtained one that way.
+        const res = new Response(source.body, source);
+        res.headers.set('WWW-Authenticate', challengeFor(c));
+        return res;
+      }
+      // Nothing to answer means every message was a notification: 202, no body.
+      if (replies.length === 0) return c.body(null, 202);
+      return c.json(Array.isArray(body) ? replies : (replies[0] as object));
+    });
+
+    // A 405 names the methods that are served (RFC 9110 §15.5.6): `POST` is the only one.
+    const allow = { Allow: 'POST' };
+    // No server-initiated stream, so no SSE to open. The transport allows saying so.
+    app.get(path, (c) => c.json(rpcError(null, -32601, 'This server opens no event stream'), 405, allow));
+    // #1824: and every other method is this mount's too — any verb a client sends, standard or
+    // not — so a route registered after it can never answer here (see the header). `OPTIONS`
+    // passes on, to a CORS middleware.
+    app.all(path, async (c, next) => {
+      if (c.req.method === 'OPTIONS') return next();
+      return c.json(rpcError(null, -32601, 'Only POST is served here'), 405, allow);
     });
   };
-  // RFC 9728 inserts the resource's path into the well-known URL, so a host serving
-  // several protected resources describes each one separately. The root form is
-  // served too, because clients that predate the path-insertion rule ask for it.
-  app.get(wellKnown, document);
-  app.get('/.well-known/oauth-protected-resource', document);
 
-  app.post(path, async (c) => {
-    const record = (c as { get?: (k: string) => unknown }).get?.(INVOCATION_RECORD_KEY) as InvocationRecord | undefined
-      ?? invocationStampOf(c.req.raw)?.record;
-    let body: unknown;
-    try {
-      body = await c.req.json();
-    } catch {
-      return c.json(rpcError(null, -32700, 'Parse error'), 400);
-    }
-    // Batching left the protocol in 2025-06-18 but earlier clients still send arrays,
-    // and answering one is cheaper than explaining why we will not.
-    const messages = Array.isArray(body) ? (body as Req[]) : [body as Req];
-    if (messages.length === 0) return c.json(rpcError(null, -32600, 'Invalid Request'), 400);
+  serve(path, pr.resource, handle, true);
+  if (codePath !== undefined && options.code) serve(codePath, options.code.resource, codeHandler(), false);
 
-    /**
-     * A client pins the revision it negotiated on every later request. One we do not
-     * speak is a 400 BEFORE anything is dispatched: the alternative is answering a call
-     * under a contract we never agreed to, whose framing we would then be guessing at.
-     * Absent is not an error — a client that never sends it is the pre-header behaviour
-     * the transport still allows.
-     *
-     * **Except on `initialize`, where nothing has been negotiated yet** (#1711). The
-     * header there is a proposal, and the body's `protocolVersion` is the negotiation
-     * that answers it — with our own latest when we do not speak theirs. Refusing it
-     * here stopped every client newer than this list at a 400 before the resolver, so it
-     * never saw the 401 challenge that starts sign-in. The skip holds only when EVERY
-     * message is `initialize`, which dispatches nothing: a batch carrying any other
-     * message is judged by its pin as before. `notifications/initialized` is not
-     * included — the client sends it after reading our answer, pinned to what we said.
-     */
-    const handshakeOnly = messages.every((m) => !!m && typeof m === 'object' && m.method === 'initialize');
-    const pinned = c.req.header(MCP_PROTOCOL_HEADER);
-    if (!handshakeOnly && pinned !== undefined && !(MCP_PROTOCOL_VERSIONS as readonly string[]).includes(pinned)) {
-      return c.json(
-        rpcError(null, -32600, `Unsupported ${MCP_PROTOCOL_HEADER}: ${pinned}`, {
-          supported: [...MCP_PROTOCOL_VERSIONS],
-        }),
-        400,
-      );
-    }
-
-    /**
-     * A token minted for some other audience is refused BEFORE the resolver, so a
-     * resolver that verifies only the signature and the issuer cannot let it through. See
-     * `audienceRefusal` for why this can only refuse. It is the RFC 6750 `invalid_token`
-     * answer: the client holds a token, just not one for this endpoint, and the challenge
-     * it gets names the document that says which resource to ask for.
-     */
-    const refusal = audienceRefusal(c.req.header('authorization'), resourceFor(c));
-    if (refusal) {
-      recordAuthCheck({ stage: 'mcp-audience', outcome: 'refused', reason: 'resource-mismatch' });
-      if (record) record.problemCode = 'unauthenticated';
-      const res = problemResponse(c, new HTTPException(401, { message: refusal }));
-      const challenged = new Response(res.body, res);
-      challenged.headers.set(
-        'WWW-Authenticate',
-        challengeFor(c, 'error="invalid_token"', `error_description="${refusal}"`),
-      );
-      return challenged;
-    }
-
-    const replies: object[] = [];
-    try {
-      /**
-       * The whole ENDPOINT is authenticated, including `initialize`.
-       *
-       * Authenticating only the two methods that touch a scope would leave a client
-       * shaking hands anonymously and meeting the 401 mid-session, on its second
-       * request. Resolving here means the very first message a client sends is the one
-       * that fails, carrying the challenge — which is what makes discovery start on its
-       * own rather than after a false start. It is also the honest reading of the
-       * protocol: the resource is the endpoint, not a subset of its verbs.
-       *
-       * #1824: the channel a delegated token is admitted through (`mcpChannelOf`) exists for
-       * this call alone — set as it starts, cleared as it returns, whatever it does.
-       */
-      const set = (c as unknown as { set(key: string, value: McpChannel | undefined): void }).set.bind(c);
-      set(MCP_CHANNEL_KEY, { resource: resourceFor(c) });
-      let stub: ScopeStub;
-      try {
-        stub = await resolveStub(c);
-        recordAuthCheck({ stage: 'mcp-caller', outcome: 'accepted', reason: 'caller-resolved' });
-      } catch (error) {
-        const status = statusOf(error);
-        const refused = status === 401 || status === 403;
-        recordAuthCheck({ stage: 'mcp-caller', outcome: refused ? 'refused' : 'error', reason: refused ? 'caller-refused' : 'caller-error' });
-        const code = errorCodeOf(error) ?? (status === 401 ? 'unauthenticated' : status === 403 ? 'forbidden' : undefined);
-        if (record && code) record.problemCode = code;
-        throw error;
-      } finally {
-        set(MCP_CHANNEL_KEY, undefined);
-      }
-      // #1746/#1237: what `invocationLog` handed down, read defensively — a host without it
-      // simply records nothing.
-      const get = (c as { get?: (k: string) => unknown }).get;
-      const invocation: McpInvocation = {
-        // #1893: or the platform's stamp, when the worker mounts no middleware.
-        record: (get?.(INVOCATION_RECORD_KEY) as InvocationRecord | undefined) ?? invocationStampOf(c.req.raw)?.record,
-        invocationId: requestIdOf(c),
-        // #1923: armed by the router for this request, decided when it was stamped.
-        fieldCoverage: fieldCoverageArmed(c.req.raw),
-        imageBudget: { used: 0 },
-      };
-      if (invocation.record && stub.subjectKind !== undefined) invocation.record.principalKind = stub.subjectKind;
-      // #1824: after `resolveStub`, which is where a vertical hands its delegation over.
-      const ceiling = ceilingOf(c);
-      for (const msg of messages) {
-        if (!msg || typeof msg !== 'object') {
-          replies.push(rpcError(null, -32600, 'Invalid Request'));
-          continue;
-        }
-        const reply = await handle(msg, stub, invocation, ceiling);
-        if (reply) replies.push(reply);
-      }
-    } catch (err) {
-      // A 401 is the one failure that has somewhere to point, so it leaves here carrying
-      // the challenge that starts a client's authorization flow.
-      //
-      // **Returned, not thrown, and that distinction was a production bug.** The first
-      // version threw an `HTTPException` holding a prepared `res`, relying on
-      // `problemResponse` to hand it back untouched. In the workspace that works; in a
-      // PUSHED bundle it did not, because `err instanceof HTTPException` compares against
-      // whichever copy of `hono/http-exception` the bundler gave each package — two
-      // copies, and the check is false for a genuine exception. The prepared response was
-      // then discarded and the document rebuilt from an exception carrying no message,
-      // which is exactly what production served: a 401 with an empty `detail` and no
-      // challenge. A handler that already holds the response it wants should return it.
-      if (statusOf(err) !== 401) throw err;
-      // A refusal that already PREPARED a response keeps it, whole. That is the promise
-      // `problemResponse` makes for every other route — "a redirect, a `WWW-Authenticate`
-      // the route chose" — and a vertical whose `resolveStub` answers 401 with its own
-      // challenge (a different realm, extra parameters) means the one it wrote. Read
-      // structurally, for the same reason the status is: the exception may be the
-      // bundle's second copy.
-      //
-      // Only a refusal that named NO challenge is normalised to this package's own
-      // exception and rendered here, because `problemFor` cannot classify a foreign one
-      // and would answer 400 for a refusal we have already established is a 401.
-      // Re-wrapping keeps the message, so the document carries a real `detail` rather
-      // than the empty one production served.
-      const prepared = (err as { res?: unknown } | null)?.res;
-      const source =
-        prepared instanceof Response
-          ? prepared
-          : problemResponse(c, new HTTPException(401, { message: messageOf(err) }));
-      if (source.headers.has('WWW-Authenticate')) return source;
-      // Copied rather than mutated: a response that came back from `fetch` carries
-      // immutable headers, and a route is free to have obtained one that way.
-      const res = new Response(source.body, source);
-      res.headers.set('WWW-Authenticate', challengeFor(c));
-      return res;
-    }
-    // Nothing to answer means every message was a notification: 202, no body.
-    if (replies.length === 0) return c.body(null, 202);
-    return c.json(Array.isArray(body) ? replies : (replies[0] as object));
-  });
-
-  // A 405 names the methods that are served (RFC 9110 §15.5.6): `POST` is the only one.
-  const allow = { Allow: 'POST' };
-  // No server-initiated stream, so no SSE to open. The transport allows saying so.
-  app.get(path, (c) => c.json(rpcError(null, -32601, 'This server opens no event stream'), 405, allow));
-  // #1824: and every other method is this mount's too — any verb a client sends, standard or
-  // not — so a route registered after it can never answer here (see the header). `OPTIONS`
-  // passes on, to a CORS middleware.
-  app.all(path, async (c, next) => {
-    if (c.req.method === 'OPTIONS') return next();
-    return c.json(rpcError(null, -32601, 'Only POST is served here'), 405, allow);
-  });
-
-  return { path, tools: tools.length };
+  return { path, tools: tools.length, ...(codePath === undefined ? {} : { codePath }) };
 }

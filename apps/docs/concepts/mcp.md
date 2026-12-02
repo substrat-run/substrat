@@ -397,6 +397,44 @@ vertical while holding the same principal, and that is a fact about the consumer
 neither the model file nor the permission spine can express. Filtering `tools/list` is
 invisible to the protocol, so it drops in later without breaking a client.
 
+## Searching instead of listing
+
+A second endpoint, `/api/mcp/code`, answers the tool-count problem differently: it lists one
+tool, `search`, and a client finds the operations it needs by asking. It is **off unless you
+ask for it**, and asking changes nothing at `/api/mcp`:
+
+```ts
+mountOperations(app, myOperations, resolveStub, { mcp: { code: {} } });
+```
+
+`search` takes a `query` (a few words, up to 200 characters; empty lists everything in name
+order) and an optional `limit` (default 10, at most 25, and above that is refused rather than
+capped). Each match is small:
+
+```json
+{ "total": 3, "results": [{
+  "id": "ticket0_list-tickets", "kind": "read", "summary": "Tickets in the queue",
+  "input": "{ status?: \"open\" | \"closed\"; limit?: number; cursor?: string; … }",
+  "output": "{ entries: { id: string; subject: string }[]; nextCursor: string | null }"
+}] }
+```
+
+`id` is the tool name `/api/mcp` takes, so a client can search here and call there. The
+signatures are rendered from the same declarations as the tools, each cut at 320 characters.
+
+Only **reads** are indexed, and only the ones the caller could call: the same filter as
+`tools/list`, with one difference. Where the list shows everything because it cannot tell what
+a person holds, `search` shows only the operations that declare no key. A caller never learns
+from `search` that an operation exists unless they could call it, and `total` counts only what
+they may see. Writes are not searchable yet.
+
+The endpoint is its own protected resource, `https://<host>/api/mcp/code`, with its own
+well-known document, and a token minted for `/api/mcp` is refused there. The platform does not
+yet register that resource at a team auth-server, so on a hosted app a client cannot get a
+token for it yet. Running code against the results (`execute`) is designed in the
+[code-mode RFC](https://github.com/substrat-run/substrat/blob/main/docs/rfc/mcp-code-mode.md)
+and not built.
+
 ## Turning it off
 
 ```ts
