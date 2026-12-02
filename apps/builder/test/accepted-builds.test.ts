@@ -249,6 +249,13 @@ describe('a build accepted without a waiting client', () => {
 			expect(storage.data.size).toBe(0);
 			expect(storage.alarms).toEqual([]);
 
+			// Kept, but the build could not be stored: the snapshot has no owner, so it goes too.
+			const unstored = setup({ source });
+			unstored.storage.put = async () => { throw new Error('storage reset'); };
+			await expect(unstored.isolate().accept({ buildId: 'b2', tenant: 't1', slug: 'acme/crm', request: submitted })).rejects.toThrow(/storage reset/);
+			expect(source.keep).toHaveBeenLastCalledWith('b2', snapshot);
+			expect(source.sources.size).toBe(0);
+
 			await expect(setup().isolate().accept({ buildId: 'b1', tenant: 't1', slug: 'acme/crm', request: submitted })).rejects.toThrow(/pins a revision/);
 		});
 	});

@@ -149,21 +149,23 @@ export class AcceptedBuilds {
 	 */
 	async accept(build: { buildId: string; tenant: string; slug: string; request: SourceBuildRequest }): Promise<void> {
 		const { snapshot, ...request } = build.request;
-		let entry: AcceptedBuild;
+		const key = `${ACCEPTED_PREFIX}${build.buildId}`;
 		if (snapshot) {
 			if (!this.opts.source) throw new Error('an accepted build pins a revision');
+			const entry: AcceptedBuild = { ...build, request, submitted: { directory: snapshot.directory }, acceptedAt: this.#now(), attempts: 0 };
+			// Until the entry is stored, nothing owns the kept snapshot: a failure up to then drops it.
 			try {
 				await this.opts.source.keep(build.buildId, snapshot);
+				await this.storage.put(key, entry);
 			} catch (error) {
 				await this.opts.source.drop(build.buildId);
 				throw error;
 			}
-			entry = { ...build, request, submitted: { directory: snapshot.directory }, acceptedAt: this.#now(), attempts: 0 };
 		} else {
 			if (!request.revision) throw new Error('an accepted build pins a revision or submits source');
-			entry = { ...build, request, acceptedAt: this.#now(), attempts: 0 };
+			await this.storage.put(key, { ...build, request, acceptedAt: this.#now(), attempts: 0 } satisfies AcceptedBuild);
 		}
-		await this.storage.put(`${ACCEPTED_PREFIX}${build.buildId}`, entry);
+		// Outside the try: a stored entry keeps its snapshot even if setting the alarm fails.
 		await this.storage.setAlarm(this.#now());
 	}
 
