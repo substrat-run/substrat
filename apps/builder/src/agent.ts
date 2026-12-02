@@ -44,8 +44,9 @@ import {
 	type Workspace,
 } from '@substrat-run/builder-workspace/edge';
 import { beforeDeadline, BUILD_LIFETIME_MS, BuildQueue, BuildWaitExpired, busyDetail, busyRefusal, commandBudget, type Occupant } from './build-queue.js';
-import { abandonedRecord, AcceptedBuilds, ACCEPTED_ATTEMPTS, handedOverRecord, publishedOf, type AbandonReason, type AcceptedBuild, type DeliveryOutcome } from './accepted-builds.js';
+import { abandonedRecord, AcceptedBuilds, ACCEPTED_ATTEMPTS, ACCEPTED_HEARTBEAT_MS, handedOverRecord, publishedOf, type AbandonReason, type AcceptedBuild, type DeliveryOutcome } from './accepted-builds.js';
 import { dropRelease, keepRelease, keptRelease } from './kept-release.js';
+import { CheckRunReporter, CheckRunsRefused, checkRunTarget } from './check-runs.js';
 import { dropSource, keepSource, SourceNotKept, stageKeptSource } from './kept-source.js';
 import { acceptInterrupted, BUILD_ID_HEADER, BuildLog, buildIdFrom, errorDetail, failureDetail, interruptedRecord, interruptionOf, invalidFields, orBuildFailure, RECORD_INDEX, RECORD_PREFIX, retained, ulid, type BuildRecord } from './build-log.js';
 import { editToolFor, resolveAutoSpec, samplingFor } from './model-pairs.js';
@@ -89,7 +90,7 @@ import { digestOf, readRecord, TurnRecord, type TurnOutcome } from './record.js'
 import { underProject, withinProject } from './project-path.js';
 import { projectStorageKeys, withoutProject } from './project-removal.js';
 import { associationPlan, repositoryStatus } from './project-repository.js';
-import { containerLabels, sourceBuildRequest, projectRepository, repositoryAssociation, type SourceBuildRequest, type ProjectRepository } from '@substrat-run/contracts';
+import { containerLabels, githubCheckRunsAnswer, sourceBuildRequest, projectRepository, repositoryAssociation, type SourceBuildRequest, type ProjectRepository } from '@substrat-run/contracts';
 import { collectRelease, RELEASE_DIR } from './release-files.js';
 import { surfaceRefusalIn, SurfaceRefused } from './surface-refusal.js';
 import { projectChecksPlan, runProjectChecks, SEAL_RELEASE } from './project-checks.js';
@@ -100,12 +101,20 @@ import { chatStatus, chatStorageKeys, compareUrl, newChat, openChanges, titleFro
 const REPO = '/workspace';
 const TOOLCHAIN = '/workspace/substrat';
 const PROJECTS = 'projects';
+/** How long one check-run report waits on the control plane, which waits on GitHub. */
+const CHECK_RUN_SEND_TIMEOUT_MS = 20_000;
 
 interface Env extends ProviderSecrets {
 	Sandbox: DurableObjectNamespace<Sandbox>;
 	ARTIFACTS: Artifacts;
 	CONTROL_PLANE_SVC: Fetcher;
 	CP_SERVICE_TOKEN?: string;
+	/**
+	 * `on` reports an accepted build of a pinned revision of a GitHub project to that repository as
+	 * check runs (#2957, check-runs.ts). Unset, or anything else, reports nothing: the App needs
+	 * `Checks: write`, which an installation approved before it does not grant.
+	 */
+	GITHUB_CHECK_RUNS?: string;
 	/** The studio's own kernel scope (#646) — usage metering lives here. */
 	SCOPE: DurableObjectNamespace;
 }
@@ -188,10 +197,14 @@ export class BuilderAgent extends DurableObject<Env> {
 		run: async (build) => {
 			// The object is named by its tenant, so a request that set it set the same value.
 			this.#tenant ||= build.tenant;
+			await this.#queueCheckRuns(build);
 			try {
 				const release = await this.#build(build.slug, build.request, build.buildId, { attempt: build.attempts, requeueOnWait: true, submitted: build.submitted?.directory });
 				// A failed build has recorded its own outcome; a built one keeps its release to hand over.
-				if (!release.ok) return 'finished';
+				if (!release.ok) {
+					void this.#flushCheckRuns();
+					return 'finished';
+				}
 				await keepRelease(this.ctx.storage, build.buildId, release);
 				return 'built';
 			} catch (error) {
@@ -199,14 +212,63 @@ export class BuilderAgent extends DurableObject<Env> {
 				throw error;
 			}
 		},
-		deliver: (build) => this.#deliverAccepted(build),
-		abandon: (build, reason) => this.#abandonAccepted(build, reason),
+		deliver: async (build) => {
+			const outcome = await this.#deliverAccepted(build);
+			if (outcome === 'finished') void this.#flushCheckRuns();
+			return outcome;
+		},
+		abandon: async (build, reason) => {
+			try {
+				await this.#abandonAccepted(build, reason);
+			} finally {
+				void this.#flushCheckRuns();
+			}
+		},
 		// A submitted snapshot, kept from acceptance until the build no longer needs it (kept-source.ts).
 		source: {
 			keep: async (buildId, snapshot) => void (await keepSource(this.ctx.storage, buildId, snapshot)),
 			drop: (buildId) => dropSource(this.ctx.storage, buildId),
 		},
 	});
+	/** An eligible accepted build's check runs on GitHub, sent through the control plane (#2957, check-runs.ts). */
+	#checkRuns = new CheckRunReporter(this.ctx.storage, {
+		record: (buildId) => this.ctx.storage.get<BuildRecord>(`${RECORD_PREFIX}${buildId}`),
+		send: async (request) => {
+			const response = await this.env.CONTROL_PLANE_SVC.fetch('https://control-plane/api/source/github-check-runs', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json', 'x-service-token': this.env.CP_SERVICE_TOKEN ?? '' },
+				body: JSON.stringify(request),
+				signal: AbortSignal.timeout(CHECK_RUN_SEND_TIMEOUT_MS),
+			});
+			// A 4xx other than a conflict or a rate limit is the control plane's answer for good.
+			if (response.status >= 400 && response.status < 500 && response.status !== 409 && response.status !== 429) {
+				throw new CheckRunsRefused(`the control plane answered ${response.status}`);
+			}
+			if (!response.ok) throw new Error(`the control plane answered ${response.status}`);
+			return githubCheckRunsAnswer.parse(await response.json());
+		},
+	});
+
+	/** Queues an accepted build's check runs when it is eligible (`checkRunTarget`), and sends its start. */
+	async #queueCheckRuns(build: AcceptedBuild): Promise<void> {
+		try {
+			const entry = (await this.#registry()).projects.find((p) => p.slug === build.slug);
+			const target = checkRunTarget({
+				enabled: this.env.GITHUB_CHECK_RUNS,
+				tenantId: build.tenant,
+				revision: build.request.revision,
+				submitted: build.submitted !== undefined,
+				repository: entry?.repository,
+			});
+			if (!target) return;
+			await this.#checkRuns.queue(build.buildId, target);
+			void this.#flushCheckRuns();
+		} catch (error) {
+			// A report must not stop a build.
+			console.error('source.build.checks.queue_failed', { buildId: build.buildId, cause: interruptionOf(error) }, error);
+		}
+	}
+
 	/** The running turn's kill switch (POST /api/abort) — null while idle. */
 	#abort: AbortController | null = null;
 	#skills: Map<string, string> | null = null;
@@ -681,6 +743,22 @@ export class BuilderAgent extends DurableObject<Env> {
 
 	override async alarm(): Promise<void> {
 		await this.#accepted.tick();
+		await this.#flushCheckRuns();
+	}
+
+	/**
+	 * Sends the check runs that are due (check-runs.ts). A send that failed comes back with the
+	 * alarm, no later than an accepted build's heartbeat, whether or not a build is still stored.
+	 */
+	async #flushCheckRuns(): Promise<void> {
+		try {
+			if (!(await this.#checkRuns.flush())) return;
+			const next = Date.now() + ACCEPTED_HEARTBEAT_MS;
+			const set = await this.ctx.storage.getAlarm();
+			if (set === null || set > next) await this.ctx.storage.setAlarm(next);
+		} catch (error) {
+			console.error('source.build.checks.alarm_failed', { cause: interruptionOf(error) }, error);
+		}
 	}
 
 	/** Adds `buildId` to the kept build records and deletes those that fall out (build-log.ts). */

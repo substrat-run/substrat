@@ -280,3 +280,60 @@ export interface SourceBuildService {
    */
   repository?(tenantId: string, slug: string, association?: RepositoryAssociation): Promise<RepositoryAssociationResult>;
 }
+
+/**
+ * A platform build reported to GitHub as check runs (#2957): one run per stage, so a repository's
+ * branch rule can require each. `build` is the release as a whole, the platform's own gates
+ * included; `typecheck` and `test` are the project's own scripts, reported only once they ran
+ * (#2956). Names are what a branch rule names, so they never change.
+ */
+export const CHECK_RUN_STAGES = ['build', 'typecheck', 'test'] as const;
+export type CheckRunStage = (typeof CHECK_RUN_STAGES)[number];
+export const checkRunName = (stage: CheckRunStage): string => `substrat/${stage}`;
+
+/** GitHub's own cap on a check run's `output.text` and `output.summary`. */
+export const CHECK_RUN_TEXT_MAX = 65_535;
+
+/**
+ * One stage's state, as the builder maps it from a build's record. `summary` and `title` are the
+ * platform's own sentences and never a command's output: a public repository's checks are read by
+ * anyone. `logTail` is the stage's kept output, which the control plane writes to `output.text`
+ * only for a private repository. `externalId` (`<buildId>:<stage>`) is what makes a report an
+ * upsert: a repeat updates the run the first created.
+ */
+export const githubCheckRunReport = z.object({
+  stage: z.enum(CHECK_RUN_STAGES),
+  externalId: z.string().min(1).max(100),
+  status: z.enum(['queued', 'in_progress', 'completed']),
+  conclusion: z.enum(['success', 'failure']).optional(),
+  startedAt: z.string().datetime().optional(),
+  completedAt: z.string().datetime().optional(),
+  title: z.string().min(1).max(200),
+  summary: z.string().min(1).max(4000),
+  logTail: z.string().max(CHECK_RUN_TEXT_MAX).optional(),
+}).strict().refine((r) => (r.status === 'completed') === (r.conclusion !== undefined), 'a completed run carries a conclusion, and only a completed one');
+export type GithubCheckRunReport = z.infer<typeof githubCheckRunReport>;
+
+/** What the builder asks the control plane to report on one commit of a tenant's connected repository. */
+export const githubCheckRunsRequest = z.object({
+  tenantId: z.string().min(1),
+  owner: z.string().regex(/^[\w-]+$/),
+  repo: z.string().regex(/^[\w.-]+$/),
+  headSha: z.string().regex(/^[0-9a-f]{40}$/),
+  runs: z.array(githubCheckRunReport).min(1).max(CHECK_RUN_STAGES.length),
+}).strict();
+export type GithubCheckRunsRequest = z.infer<typeof githubCheckRunsRequest>;
+
+/**
+ * The control plane's answer. `reported`: each run created or updated, with GitHub's id.
+ * `needs-permission`: the installation was approved before the App asked for `Checks: write`, so a
+ * token naming it is refused; retrying cannot fix that until the tenant re-approves the App.
+ */
+export const githubCheckRunsAnswer = z.discriminatedUnion('outcome', [
+  z.object({
+    outcome: z.literal('reported'),
+    runs: z.array(z.object({ stage: z.enum(CHECK_RUN_STAGES), id: z.number().int(), action: z.enum(['created', 'updated']) })),
+  }),
+  z.object({ outcome: z.literal('needs-permission'), detail: z.string() }),
+]);
+export type GithubCheckRunsAnswer = z.infer<typeof githubCheckRunsAnswer>;

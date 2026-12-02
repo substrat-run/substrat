@@ -1,0 +1,80 @@
+/**
+ * A platform build's check runs, written to one commit of a tenant's connected GitHub repository
+ * (#2957) — injected into the control-plane API as its `githubCheckRuns` option. The builder maps
+ * the build's record to one report per stage (apps/builder/src/check-runs.ts); this writes them.
+ *
+ * - **One token, for that repository, with `checks: write` and nothing else that writes.** An
+ *   installation approved before the App asked for checks refuses a token naming them; that is
+ *   `needs-permission`, which the tenant fixes by re-approving the App and a retry does not.
+ * - **An upsert by external id.** Each report names `<buildId>:<stage>`. The commit's runs of that
+ *   name are read first and one carrying the id is updated, so a report repeated after a lost
+ *   answer never adds a second run.
+ * - **Output only where the repository is private.** A report's `logTail` is what the build's code
+ *   printed. On a public repository anyone can read a check, so it becomes `output.text` only when
+ *   GitHub says the repository is private; a summary is the platform's own sentence either way.
+ */
+import { ControlPlaneError, gh, installationToken, type ControlPlaneApiOptions, type GithubConfig } from '@substrat-run/control-plane-api';
+import { CHECK_RUN_TEXT_MAX, checkRunName, type GithubCheckRunReport } from '@substrat-run/contracts';
+
+type Write = NonNullable<ControlPlaneApiOptions['githubCheckRuns']>;
+
+/** What writing check runs needs, and nothing else that writes. */
+export const CHECKS_WRITE = { metadata: 'read', checks: 'write' } as const;
+
+/** The most runs of one name on one commit read when looking for a report's earlier run. */
+const PAGE = 100;
+
+type Run = { id: number; external_id: string | null };
+
+/** The body GitHub is sent for one report: `output.text` only for a private repository. */
+export function checkRunBody(report: GithubCheckRunReport, headSha: string, isPrivate: boolean): Record<string, unknown> {
+  const text = isPrivate && report.logTail ? report.logTail.slice(-CHECK_RUN_TEXT_MAX) : undefined;
+  return {
+    name: checkRunName(report.stage),
+    head_sha: headSha,
+    external_id: report.externalId,
+    status: report.status,
+    ...(report.conclusion ? { conclusion: report.conclusion } : {}),
+    ...(report.startedAt ? { started_at: report.startedAt } : {}),
+    ...(report.completedAt ? { completed_at: report.completedAt } : {}),
+    output: {
+      title: report.title,
+      summary: report.summary,
+      ...(text ? { text } : {}),
+    },
+  };
+}
+
+export async function writeGithubCheckRuns(cfg: GithubConfig, input: Parameters<Write>[0]): ReturnType<Write> {
+  const repository = `${input.owner}/${input.repo}`;
+  const token = await installationToken(cfg, input.installationId, { name: input.repo, write: true, permissions: CHECKS_WRITE }).catch(() => null);
+  if (token === null) {
+    return { outcome: 'needs-permission', detail: `the GitHub connection cannot write checks to ${repository}: grant the App that repository and approve its Checks write permission` };
+  }
+  const base = `/repos/${encodeURIComponent(input.owner)}/${encodeURIComponent(input.repo)}`;
+  const call = (path: string, init?: RequestInit) => gh(cfg, `${base}${path}`, `token ${token}`, init);
+  const repo = await call('');
+  if (!repo.ok) throw new ControlPlaneError(502, `GitHub answered ${repo.status} reading ${repository}`);
+  // Anything but an explicit `private: true` is treated as public: output is left out.
+  const isPrivate = ((await repo.json()) as { private?: unknown }).private === true;
+
+  const runs: Array<{ stage: GithubCheckRunReport['stage']; id: number; action: 'created' | 'updated' }> = [];
+  for (const report of input.runs) {
+    const name = checkRunName(report.stage);
+    const listed = await call(`/commits/${input.headSha}/check-runs?check_name=${encodeURIComponent(name)}&filter=all&per_page=${PAGE}`);
+    if (!listed.ok) throw new ControlPlaneError(502, `GitHub answered ${listed.status} reading the checks of ${repository}`);
+    const earlier = ((await listed.json()) as { check_runs?: Run[] }).check_runs?.find((r) => r.external_id === report.externalId);
+    const body = checkRunBody(report, input.headSha, isPrivate);
+    const json = { 'content-type': 'application/json' };
+    const written = earlier
+      ? await call(`/check-runs/${earlier.id}`, { method: 'PATCH', headers: json, body: JSON.stringify({ ...body, head_sha: undefined }) })
+      : await call('/check-runs', { method: 'POST', headers: json, body: JSON.stringify(body) });
+    if (written.status === 403) {
+      return { outcome: 'needs-permission', detail: `GitHub refused writing checks to ${repository}: approve the App's Checks write permission` };
+    }
+    if (!written.ok) throw new ControlPlaneError(502, `GitHub answered ${written.status} writing the ${name} check of ${repository}`);
+    const id = ((await written.json()) as { id: number }).id;
+    runs.push({ stage: report.stage, id, action: earlier ? 'updated' : 'created' });
+  }
+  return { outcome: 'reported', runs };
+}
