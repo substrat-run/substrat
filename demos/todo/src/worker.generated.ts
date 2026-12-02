@@ -129,6 +129,8 @@ const door = workerDoor<Env>({
   envSpec: [],
   join: (scope, who) => scope.invoke('todo/join', { displayName: who.display }),
   world: WORLD,
+  // Each session keeps its refresh token, so a route can call another app as the person (`door.peerAs`).
+  refreshTokens: true,
 });
 
 /** The caller's scope stub, flagged so a committed intent or export is drained in seconds. 401 if nobody. */

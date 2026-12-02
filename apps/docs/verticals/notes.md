@@ -26,7 +26,8 @@ notepad is the whole product, so the only thing on the page is who is let in. It
 - **It has no screens of its own.** A person sees one app, Todo. When the plugin lets them in,
   Todo's app shows what it adds: notes under each item on the list screen, and a **Notes** tab
   beside Active, Archived, Trash and Table. Someone not switched on sees Todo as it is without the
-  plugin.
+  plugin. Those panels reach Notes with the browser's Todo session, which the local run no longer
+  accepts (see [Run it](#run-it)), so they are hidden for now.
 - **A note depends on an item it does not own.** The plugin keeps the note and the item's id;
   Todo keeps the item. The Notes tab reads each item from Todo as it is now, so a ticked item's
   notes show it done, a deleted item's notes stay the plugin's and say their item is gone, and a
@@ -52,8 +53,8 @@ notepad is the whole product, so the only thing on the page is who is let in. It
 | **Permission surface** | [`PERMISSIONS.md`](https://github.com/substrat-run/substrat/blob/main/demos/notes/PERMISSIONS.md) — 4 keys, 1 module, 1 role, 1 delegation (`todo`, notepad keys, `peer`) |
 | **Calls** | `todo`, for `todo/resolve-person` and `todo/vouch-access`, and nothing else |
 | **Auth** | [OIDC only](/concepts/identity), at the same issuer as Todo |
-| **Apps** | API only (`:8881`). The dev command runs a copy of Todo's API (`:8882`) and Todo's web app (`:5278`), which draws the plugin |
-| **Status** | Runs locally. The hosted door and the call made as a person are built (`workerDoor({ people })`, `peerAs`); this pair is not deployed |
+| **Apps** | API only (`:8881`). The dev command serves Todo beside it as its peer (`:8882`) and runs Todo's web app (`:5278`) against that |
+| **Status** | Runs locally, both apps on their generated entries in workerd (`substrat serve --peer`). The hosted door and the call made as a person are built (`workerDoor({ people })`, `peerAs`); this pair is not deployed |
 
 ## The cast & what's denied
 
@@ -69,27 +70,35 @@ The cast is Todo's. Nobody is seeded into Notes.
 
 ```bash
 pnpm --filter @substrat-run/demo-notes dev
-# Todo    http://localhost:5278   (with the plugin; Plugins is in the account menu)
+# Todo    http://localhost:5278    (Plugins is in the account menu)
+# Notes   http://127.0.0.1:8881    (an API: /api/docs, /api/notes)
 ```
 
-Both APIs run in one process, because locally the peer call goes through an in-process broker.
-The Todo served here is this process's own copy, not the one `pnpm todo-demo dev` serves, so
-stop that one first: both use port 5278.
+Three processes: the dev issuer with Todo's cast and Notes' delegations, `substrat serve --peer
+../todo=8882`, which runs Notes' generated entry and Todo's side by side in workerd and carries the
+peer calls between them as the platform does, and Todo's web app. Each app signs in at the issuer
+as a client of its own, `notes` and `todo`. The Todo served here keeps its data under Notes'
+`.data`, apart from the one `pnpm todo-demo dev` serves, so stop that one first: both use port 5278.
 
-To see the plugin at work:
+Open Notes at `127.0.0.1` rather than `localhost`: a browser keeps cookies per host, not per port,
+and the two apps' session cookies share a name.
 
-1. Sign in as **Ada**, open **Plugins** from the account menu, and switch yourself on.
-2. Within 30 seconds a **Notes** tab appears beside the lists' views, and each item on a list
-   gets **Add note**. Add one, then tick the item off or delete it, and look at the Notes tab.
-3. Share the list with **Björn**, and switch user to him. He sees the list and no notes: he is
-   not switched on.
-4. As Ada, switch him on. Within 30 seconds he sees the note on the shared item, and can add his own.
-   A list nobody shared with him is not his to open, and its notes are refused alike.
-5. As Ada, switch him off. Within 30 seconds the notes are gone from his Todo again.
+To see the person contract at work:
 
-The dev server keeps an answer from Todo for 30 seconds so this can be watched; the door's own
-default is five minutes. `PEOPLE_TTL_SECONDS=300 pnpm --filter @substrat-run/demo-notes dev` runs it
-with the real bound.
+1. In Todo, sign in as **Ada**, open **Plugins** from the account menu, and switch on Björn.
+2. Open `http://127.0.0.1:8881/api/auth/login` and sign in as **Björn**. Within 30 seconds of
+   step 1, `http://127.0.0.1:8881/api/notes` answers his notes; before it, `403`.
+3. Sign in as **Cleo**: Todo has nobody for her login, and Notes answers `403`.
+4. As Ada, switch Björn off. Within 30 seconds Notes refuses him again.
+
+Notes keeps an answer from Todo for 30 seconds so this can be watched (`ttlSeconds` in
+`substrat.people`); the door's own default is five minutes.
+
+Todo's own screens do not show the plugin in this run. They reach Notes through Todo's dev proxy
+(`/plugins/notes/api`) with the browser's Todo session, and each app's session is now its own, as it
+is deployed, so Notes refuses it and the panels stay hidden. Reaching them through Todo, which calls
+Notes for the person, is the decided shape; for item notes it first needs a decision on their keys
+(below).
 
 `test/people.test.ts` drives both apps over HTTP as several people, with the door's clock in the
 test's hands: a member with access is let in as the same id, another tenant's member is refused,
@@ -98,16 +107,16 @@ on an expired answer while Todo is down.
 
 ## Todo calling Notes as a person
 
-Todo also calls Notes **as the person signed in to Todo**. Todo's API, as this pair serves it,
-has two routes that do it:
+Todo also calls Notes **as the person signed in to Todo**. Todo's API has two routes that do it
+(`src/export-routes.ts`, through `door.peerAs`):
 
 ```bash
 GET  http://localhost:8882/api/plugins/notes/notes       # the notepad, read as you
 POST http://localhost:8882/api/plugins/notes/notes       # {"text": "..."}, written as you
 ```
 
-Todo keeps the refresh token of your session, trades it at the issuer for a token addressed to
-Notes, and the broker carries the call with it. Notes' door checks that token (issued for Notes,
+Todo keeps the refresh token of your session (`substrat.entry.refreshTokens`), trades it at the
+issuer for a token addressed to Notes, and the peer call carries it. Notes' door checks that token (issued for Notes,
 on the `peer` channel, by Todo) and lets you in as your own sign-in would, so a note written this
 way has your id as its author. What it may do is capped by Notes' manifest:
 
@@ -135,6 +144,7 @@ refused again once his kept answer expires after it is taken away.
 
 Names (a note shows its author's id), access per plugin (Todo keeps one flag per member for all
 plugins), and deploying this pair. Todo's app draws the plugin's features in its own code and
-reaches its API through the dev proxy, so both are one origin; deployed, a plugin is another
-origin, and how a plugin ships screens for the app it belongs to is still open. Notes trusts its own door for whether an item may be seen: the
+reaches its API through the dev proxy, which no longer carries a session Notes accepts (see
+[Run it](#run-it)); deployed, a plugin is another origin, and how a plugin ships screens for the app
+it belongs to is still open. Notes trusts its own door for whether an item may be seen: the
 operation behind the route cannot ask Todo itself, since module code has no network.

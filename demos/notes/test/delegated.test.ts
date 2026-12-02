@@ -20,7 +20,7 @@ import { PERSONAS } from '@substrat-run/demo-todo/src/personas.js';
 import { createApp as createTodoApp } from '@substrat-run/demo-todo/src/app.js';
 import { DELEGATIONS, NOTES_CLIENT_ID, TODO_CLIENT_ID } from '../src/delegations.js';
 import { notesManifest } from '../src/manifest.js';
-import { rolesFromTodo } from '../src/provision.js';
+import { rolesFromMaster } from '../src/provision.js';
 import { DEV_PROVIDER, installNotes, seedPair, type Pair } from '../src/seed.js';
 import { NOTES_VIA_TODO, notesCallRoutes } from '../src/todo-calls.js';
 
@@ -104,7 +104,7 @@ beforeAll(async () => {
     provider: DEV_PROVIDER,
     node: pair.node,
     resolve: (login) => pair.peer.invoke('todo', 'todo/resolve-person', login),
-    roles: rolesFromTodo,
+    roles: rolesFromMaster,
     now: () => new Date(now),
   });
   pair.servePeople(people, pair.node);

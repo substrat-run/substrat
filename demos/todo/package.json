@@ -47,6 +47,9 @@
     "sendsEmail": true,
     "permissions": "src/provision.ts",
     "conformance": "test/conformance.ts",
+    "calls": [
+      "notes"
+    ],
     "client": {
       "model": "spec/model.ts",
       "entities": "todoEntities",
@@ -62,7 +65,8 @@
       "join": "todo/join",
       "world": "src/world.ts",
       "document": "src/api.ts",
-      "routes": "src/export-routes.ts"
+      "routes": "src/export-routes.ts",
+      "refreshTokens": true
     },
     "runtimeNeeds": {
       "entry": "src/worker.generated.ts",

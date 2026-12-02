@@ -7,18 +7,19 @@
   "type": "module",
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.worker.json",
     "test": "vitest run",
-    "dev": "concurrently -n issuer,api,web -c magenta,blue,green \"pnpm run issuer\" \"tsx src/server.ts\" \"pnpm run web\"",
+    "dev": "concurrently -n issuer,api,web -c magenta,blue,green \"pnpm run issuer\" \"pnpm run server\" \"pnpm run web\"",
     "web": "NOTES_API_PORT=${PORT:-8881} PORT=${TODO_PORT:-8882} WEB_PORT=${TODO_WEB_PORT:-5278} pnpm --dir ../todo/app dev",
     "emit:migrations": "tsx tools/emit-migrations.mts",
-    "server": "tsx src/server.ts",
+    "server": "substrat serve --port ${PORT:-8881} --peer ../todo=${TODO_PORT:-8882}",
     "demo": "pnpm run dev",
     "issuer": "tsx ../../packages/dev-issuer/src/cli.ts --personas ../todo/src/personas.ts --delegations src/delegations.ts"
   },
   "dependencies": {
-    "@hono/node-server": "^1.13.0",
+    "@substrat-run/adapter-cloudflare": "workspace:^",
     "@substrat-run/adapter-sqlite": "workspace:^",
+    "@substrat-run/attachment-extractors": "workspace:^",
     "@substrat-run/contracts": "workspace:^",
     "@substrat-run/demo-todo": "workspace:*",
     "@substrat-run/dev-issuer": "workspace:^",
@@ -29,6 +30,8 @@
     "zod": "catalog:"
   },
   "devDependencies": {
+    "@cloudflare/workers-types": "catalog:",
+    "@substrat-run/cli": "workspace:^",
     "@substrat-run/contract-tests": "workspace:^",
     "@substrat-run/model-emit": "workspace:*",
     "@types/better-sqlite3": "^9.6.0",
@@ -36,7 +39,8 @@
     "concurrently": "^9.0.0",
     "tsx": "^4.19.0",
     "typescript": "catalog:",
-    "vitest": "catalog:"
+    "vitest": "catalog:",
+    "wrangler": "catalog:"
   },
   "substrat": {
     "slug": "notes",
@@ -47,7 +51,36 @@
       "todo"
     ],
     "people": {
-      "master": "todo"
+      "master": "todo",
+      "ttlSeconds": 30
+    },
+    "entry": {
+      "out": "src/worker.generated.ts",
+      "model": "spec/model.ts",
+      "operations": "notesOperations",
+      "ownerRole": "writer",
+      "document": "src/api.ts",
+      "routes": "src/entry-routes.ts",
+      "people": {
+        "resolve": "todo/resolve-person"
+      }
+    },
+    "runtimeNeeds": {
+      "entry": "src/worker.generated.ts",
+      "stores": [
+        {
+          "binding": "SCOPE",
+          "class": "ScopeDO"
+        },
+        {
+          "binding": "SWEEPER",
+          "class": "SweeperDO"
+        },
+        {
+          "binding": "AUTH",
+          "class": "IdentityDO"
+        }
+      ]
     }
   }
 }

@@ -30,8 +30,10 @@ declares its repair timeline and protocol list (`src/entry-routes.ts`). `demos/t
 its upload, profile and count-all routes, and keeps a delivered file in the scope's attachment
 store instead of on disk. `demos/shop` declares its whole route table, acting as a `public`
 service account (`services`) for a visitor who has not signed in, and a `/api/me` of its own
-(`src/door.ts`). The scaffold template runs on one too (below). No vertical in this repository
-writes its own entry now; `demos/notes` has none, and starts a node server (below).
+(`src/door.ts`). `demos/notes`, a plugin that takes its people from Todo, declares `people` and its
+item-note routes (`src/entry-routes.ts`), and Todo, its master, keeps refresh tokens and calls it as
+the signed-in person (below). The scaffold template runs on one too (below). No vertical in this
+repository writes its own entry now.
 
 **The scaffold template.** `create-substrat` writes a project's package.json from `packageJson(name)`
 in `project-files.js`, so the template's `substrat.entry` is declared there: the three operation
@@ -279,15 +281,15 @@ The scope's attachments land in a local bucket, bound under the name the host re
 tenant's files by (`ATTACHMENTS__<tenant>`), as the platform binds one per installed tenant.
 
 Every demo on a generated entry runs this way: `demos/todo`, `demos/manyfold`, `demos/meridian`,
-`demos/ticket0`, `demos/handlebar`, `demos/tock` and `demos/shop` (#3378), each with
+`demos/ticket0`, `demos/handlebar`, `demos/tock`, `demos/shop` and `demos/notes` (#3378), each with
 `substrat serve` as its `server` script, a `world` in its entry, and no `src/server.ts`. A world
 seats one scope, so a local run holds what one scope holds: Manyfold's café alone, Meridian's
 Swedish office without Spain or the second company, ticket0's own desk without Kestrel, its inbox
 filled by the widget rather than seeded, since the seed acts as service accounts a world does not
 hold; Handlebar's workshop without Rutger's, Tock's publisher without Petra's, the shop without
 the second roastery. The node seeds (`src/seed.ts`) keep the multi-scope worlds for the scenario
-suites. Todo's node app (`src/app.ts`) stays too, for the tests that drive it without a port and
-for the Notes pair, which serves a copy of Todo beside Notes in one process.
+suites. Todo's node app (`src/app.ts`) stays too, for the tests that drive it without a port, the
+Notes pair's among them.
 
 `substrat serve` carries peer calls between the apps it runs (#3378). `--peer <dir>[=<port>]`
 serves another project beside the main one, each on a dev node of its own (the same ids, in its own
@@ -318,12 +320,30 @@ exchange refuses an actor naming itself as the host. Under one shared client the
 dependent's audience and no exchange could be made. The slug is what a pair's node harness already
 signs each app in as, so a dev issuer's `--delegations`, keyed by client id, holds for both.
 
-`demos/notes` still has no worker entry and starts its pair as its own node server. Every request it
-answers is a call to Todo for a person (the person contract). The entry declares that now (`people`
-for the dependent, `refreshTokens` for the master, whose routes call with `door.peerAs`), but Notes
-has not moved to it yet. What held it, a local run signing every app in as one OIDC client, is gone:
-`substrat serve --peer` gives each app a client of its own (above). The move itself, Notes' entry and
-the world it seats beside Todo's, is the next change.
+`demos/notes` runs this way beside Todo (#3378): its `server` script is
+`substrat serve --peer ../todo=<port>`, and its `issuer` script starts the dev issuer with Todo's cast
+and Notes' `--delegations`, keyed by the client ids above. Notes seats no world: its people are
+Todo's, so its scope starts empty and a person is let in as Todo answers, with the roles
+`rolesFromMaster` maps Todo's to, kept for the `ttlSeconds` its `substrat.people` declares (30 here,
+so a switch flipped at Todo shows within the minute). Todo, served as the peer, seats its own world.
+Notes' item-note routes ask Todo to vouch with a peer call as Notes (`peerClient('todo')`), and the
+same routes are mounted by the node app its suites drive (`src/item-notes.ts`). Todo declares
+`refreshTokens` and `substrat.calls: ["notes"]`, and serves the notepad at
+`/api/plugins/notes/notes` through `door.peerAs`, capped to what Notes' `delegations` give it.
+
+Run in workerd this way, each app signs a person in through the issuer's round trip as its own
+client, Notes' principal for a person is Todo's, a member without plugin access holds nothing, a
+login Todo does not know is refused, a grant or a revoke at Todo reaches Notes within the TTL, an
+item note is refused for a list Todo does not vouch for, and Todo reads and writes the notepad as
+the signed-in person.
+
+Not carried over: the item-note panels Todo's own screens draw. Todo's app reaches Notes through its
+dev proxy (`/plugins/notes/api`) with the browser's Todo session, which the node pair accepted only
+because both of its logins signed sessions with one fixed secret. On generated entries each app's
+session is its own, as deployed, so the panels see Notes refuse an unknown session and stay hidden.
+What reaches them is the shape `docs/rfc/dependent-people.md` §6 decided, Todo calling Notes for the
+person, and for item notes that needs a decision first: their keys are deliberately not delegated,
+because their operations trust Notes' door to have had Todo vouch (`spec/concept.md`).
 
 ## What a hand-written entry does today
 
@@ -359,7 +379,7 @@ the first version of the renderer emits it. The rest are follow-ups.
 | A person given a declared bootstrap shape when a record links them (meridian's employee, `EMPLOYEE_SELF`) | meridian | with `routes`: `grantDeclaredShape` |
 | Background work kept alive with `executionCtx.waitUntil` | ticket0 | with `routes`: a route's own `c.executionCtx.waitUntil` (ticket0's assistant turn and its reply-mail sweep) |
 | Live reads: `/api/live`, and a feed of the vertical's own (ticket0's portal and widget feeds) | ticket0 | with `routes`, over `door.liveReads` and `door.caller` or `door.service` |
-| The person contract: a dependent's `people`, a master's `refreshTokens` and `peerAs` | notes and todo locally; none hosted | yes, with `people` (master and ttl from `substrat.people`, roles from `rolesFromMaster`, delegations from the modules) and `refreshTokens`, whose routes call with `door.peerAs`. No vertical declares them yet: Notes waits on a client per app locally (#3378) |
+| The person contract: a dependent's `people`, a master's `refreshTokens` and `peerAs` | notes and todo, locally; none hosted | yes, with `people` (master and ttl from `substrat.people`, roles from `rolesFromMaster`, delegations from the modules) and `refreshTokens`, whose routes call with `door.peerAs`. Notes declares `people` and Todo `refreshTokens`, both run with `substrat serve --peer` (#3378) |
 | A different kind of worker altogether: the issuer's own Durable Object | auth-server | out of scope: not a vertical on this shape |
 
 ## What the generated entry does not do yet
