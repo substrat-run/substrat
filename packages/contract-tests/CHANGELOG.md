@@ -1,5 +1,16 @@
 # @substrat-run/contract-tests
 
+## 0.228.0
+
+### Minor Changes
+
+- 2234c6e: A child scope's store is reached through its parent's door (#2995, K-64): `getChildScopeStore` judges the parent link as `getChildScope` does, then spends a proof the same person minted in the child. The direct `getScopeStore` now refuses a child reached through its parent only on the Durable Object host too, as the pure host already did, and `childScopesContractSuite` holds both on both hosts.
+
+### Patch Changes
+
+- Updated dependencies [2234c6e]
+  - @substrat-run/kernel@0.228.0
+
 ## 0.227.0
 
 ### Patch Changes

@@ -1,5 +1,12 @@
 # @substrat-run/control-plane-api
 
+## 0.228.0
+
+### Patch Changes
+
+- Updated dependencies [2234c6e]
+  - @substrat-run/kernel@0.228.0
+
 ## 0.227.0
 
 ### Minor Changes
