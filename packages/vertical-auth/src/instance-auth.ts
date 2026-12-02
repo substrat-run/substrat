@@ -120,6 +120,7 @@ export async function instanceAuthFor(opts: {
         identity,
         sessionSecret: wiring.sessionSecret,
         settings,
+        authProviderDefaulted: !settingChosen(opts.envSpec, opts.env, wiring.config, 'AUTH_PROVIDER'),
         sharedIssuer: wiring.config[SHARED_ISSUER_CONFIG_KEY] === 'true',
         ...(opts.delegation ? { delegation: resolveDelegation(opts.delegation, { identity, config: wiring.config }) } : {}),
         ...(opts.refreshStore ? { refreshStore: opts.refreshStore } : {}),
@@ -190,6 +191,23 @@ function resolved<T>(field: 'actors' | 'channels', value: T | ((wiring: Delegati
   }
 }
 
+/**
+ * Whether a declared setting's value was CHOSEN for this instance, rather than inherited from the
+ * vertical's declared default (#3462): a delivered value (Settings → Environment), or a worker
+ * binding that differs from the default. A binding equal to the default is not a choice: a hosted
+ * deploy binds every declared default, so the binding reads the same whether anyone set it or not.
+ */
+function settingChosen(
+  spec: EnvVarSpec[],
+  env: Record<string, unknown>,
+  delivered: Record<string, string>,
+  key: string,
+): boolean {
+  const set = (v: unknown): v is string => typeof v === 'string' && v !== '';
+  if (set(delivered[key])) return true;
+  return set(env[key]) && env[key] !== spec.find((s) => s.key === key)?.default;
+}
+
 /** The delivered `substrat:auth` entry, parsed leniently: anything unusable is null. */
 export function parseAuthChoice(raw: string | undefined): AuthChoice | null {
   if (!raw) return null;
@@ -211,9 +229,11 @@ export function parseAuthChoice(raw: string | undefined): AuthChoice | null {
  * against a fixed issuer (standalone deploys). Anything else is unconfigured — fail
  * closed. The app never learns which; it only ever holds an `AuthProvider`.
  *
- * `AUTH_PROVIDER=oidc` with no `OIDC_ISSUER` is a 500, not a 503: the deployment asked
- * for a provider it did not finish configuring, which is an operator's mistake, not a
- * tenant's missing choice.
+ * `AUTH_PROVIDER=oidc` with no `OIDC_ISSUER` depends on who said `oidc` (#3462). Chosen for
+ * this instance, it is a 500: the deployment asked for a provider it did not finish
+ * configuring, which is an operator's mistake. Inherited from the vertical's declared default,
+ * it is the 503 of an install nobody has configured a sign-in for yet, which is what every
+ * OIDC-only vertical is until an issuer is chosen.
  */
 /**
  * Which authorization server issues access tokens for this instance (RFC 9728).
@@ -250,6 +270,12 @@ export function selectAuthProvider(opts: {
   identity: AuthChoice | null;
   sessionSecret: string;
   settings: Record<string, string | undefined>;
+  /**
+   * `settings.AUTH_PROVIDER` is the vertical's declared default, which nobody chose for this
+   * instance (#3462). With no `OIDC_ISSUER` that is an unconfigured install, a 503, rather than an
+   * operator's half-finished deployment, a 500. Absent reads as chosen, as before #3462.
+   */
+  authProviderDefaulted?: boolean;
   /**
    * The delivered `SHARED_ISSUER_CONFIG_KEY`: the `substrat:auth` issuer is a team
    * auth-server, so a bearer must be this app's own (#1683). Applies to the delivered
@@ -295,6 +321,12 @@ export function selectAuthProvider(opts: {
   }
   if (settings.AUTH_PROVIDER === 'oidc') {
     if (!settings.OIDC_ISSUER) {
+      if (opts.authProviderDefaulted) {
+        throw new AuthConfigError(
+          503,
+          "this instance has no sign-in configured — the app's default AUTH_PROVIDER=oidc names no issuer: deliver substrat:auth with mode 'oidc', or set OIDC_ISSUER",
+        );
+      }
       throw new AuthConfigError(500, 'AUTH_PROVIDER=oidc but OIDC_ISSUER is unset');
     }
     const refused = issuerRefusal(settings.OIDC_ISSUER);

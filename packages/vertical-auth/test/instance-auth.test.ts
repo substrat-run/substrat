@@ -95,16 +95,32 @@ describe('instanceAuthFor', () => {
     expect(typeof instance.provider().resolve).toBe('function');
   });
 
-  it('fails closed on AUTH_PROVIDER=oidc with no issuer — an operator mistake, so 500', async () => {
-    // This check existed only in meridian's copy. It is the shared default now.
-    const instance = await call({}, { AUTH_PROVIDER: 'oidc' });
-    try {
-      instance.provider();
-      expect.unreachable('an unset issuer must not yield a provider');
-    } catch (err) {
-      expect(err).toBeInstanceOf(AuthConfigError);
-      expect((err as AuthConfigError).status).toBe(500);
-    }
+  /**
+   * `oidc` with no issuer, told apart by who said `oidc` (#3462). The manifest default, bound
+   * as-is on a hosted deploy, is an install nobody configured: the 503 an unconfigured instance
+   * answers. Chosen for the instance, it is an operator's half-finished deployment: still a 500.
+   */
+  it.each<[string, Record<string, string>, Record<string, unknown>, EnvVarSpec[], 500 | 503]>([
+    ['the manifest default, bound as-is (the reported installs)', {}, { AUTH_PROVIDER: 'oidc' }, ENV_SPEC, 503],
+    ['the manifest default, with no binding', {}, {}, ENV_SPEC, 503],
+    ['chosen in Settings → Environment', { AUTH_PROVIDER: 'oidc' }, {}, ENV_SPEC, 500],
+    [
+      'a binding the vertical does not default to',
+      {},
+      { AUTH_PROVIDER: 'oidc' },
+      ENV_SPEC.map((s) => (s.key === 'AUTH_PROVIDER' ? { ...s, default: 'none' } : s)),
+      500,
+    ],
+  ])('fails closed on AUTH_PROVIDER=oidc with no issuer: %s', async (_why, delivered, env, envSpec, status) => {
+    const instance = await instanceAuthFor({ directory: directoryOf(delivered), scopeId: 'scope-1', envSpec, env });
+    expect(() => instance.provider()).toThrowError(expect.objectContaining({ name: 'AuthConfigError', status }));
+  });
+
+  it('keeps the 500 for a direct caller that does not say the provider was defaulted', () => {
+    const settings = { AUTH_PROVIDER: 'oidc', OIDC_ISSUER: undefined };
+    expect(() => selectAuthProvider({ identity: null, settings, sessionSecret: 's' })).toThrowError(
+      expect.objectContaining({ status: 500 }),
+    );
   });
 
   it('is unconfigured — 503 — when there is neither a choice nor a deployment issuer', async () => {
