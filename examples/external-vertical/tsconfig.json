@@ -9,7 +9,10 @@
     "verbatimModuleSyntax": true,
     "skipLibCheck": true,
     "noEmit": true,
-    "types": ["@cloudflare/workers-types"]
+    "types": ["node"]
   },
-  "include": ["src"]
+  "include": ["spec", "src"],
+  // The generated worker entry compiles against workers-types under its own config
+  // (tsconfig.worker.json).
+  "exclude": ["src/worker.generated.ts"]
 }
