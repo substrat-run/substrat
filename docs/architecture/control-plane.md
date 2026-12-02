@@ -1171,9 +1171,11 @@ never written to KV (K-36); the router keeps reading it from the directory. The 
 
 The flag is a Worker secret, so the value a deployment runs cannot be read from its
 configuration or read back from Cloudflare ([#3707](https://github.com/substrat-run/substrat/issues/3707)).
-What establishes it is the router's own traffic. Every request line (`router: 'request'`) carries
+What establishes it is the router's own traffic. Every request the router routes writes a line
+(`router: 'request'`) carrying
 `routeMode` (the mode that ran: `off` also when the `ROUTES` namespace is unbound, whatever the
-flag says) and `routeSource` (what answered: `memory` for this isolate alone, `kv` when an entry
+flag says) and `routeSource` (what answered: `memory` for this isolate alone, from read-model
+entries it already held or a directory answer it remembered, `kv` when an entry
 came from Workers KV, `directory` when the control plane answered, which in `on` means a miss or a
 KV failure). The router's datapoint carries the same two values as `ROUTER_REQUEST_POINT.routeMode`
 and `routeSource`, so one query over the `substrat_router` dataset gives the split across the
@@ -1189,7 +1191,9 @@ GROUP BY mode, source
 `on` is established by `routeMode = 'on'` on current traffic, and serving from the edge by most
 of it answering from `memory` or `kv`. A share of `directory` that stays high under `on` means the
 read model is missing routes: the publisher or the backfill needs looking at, not the flag. A
-datapoint from a router built before these fields reads both as `''`. The `compare` mode's own
+hostname that resolves to nothing is answered 404 and writes neither a line nor a datapoint, so
+the query counts routed requests only. A datapoint from a router built before these fields reads
+both as `''`. The `compare` mode's own
 disagreement lines (`router: 'route-read-model'`) are written only for a disagreement, so their
 absence says nothing about the mode.
 
