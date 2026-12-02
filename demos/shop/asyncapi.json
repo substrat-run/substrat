@@ -282,9 +282,131 @@
           "name": "timesheet.period-closed",
           "contentType": "application/json",
           "x-substrat-schema-version": 1,
-          "x-substrat-payload": {
-            "declared": false,
-            "reason": "no registered module sends it"
+          "payload": {
+            "type": "object",
+            "properties": {
+              "closeId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "customer": {
+                "type": "object",
+                "properties": {
+                  "entityType": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "entityId": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "required": [
+                  "entityType",
+                  "entityId"
+                ],
+                "additionalProperties": false
+              },
+              "period": {
+                "type": "string",
+                "minLength": 1
+              },
+              "billable": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "article": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "description": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "qty": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "unit": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "unitPrice": {
+                      "type": "object",
+                      "properties": {
+                        "amount": {
+                          "type": "string",
+                          "pattern": "^-?\\d+(\\.\\d{1,6})?$"
+                        },
+                        "currency": {
+                          "type": "string",
+                          "pattern": "^[A-Z]{3}$"
+                        }
+                      },
+                      "required": [
+                        "amount",
+                        "currency"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "lineTotal": {
+                      "type": "object",
+                      "properties": {
+                        "amount": {
+                          "type": "string",
+                          "pattern": "^-?\\d+(\\.\\d{1,6})?$"
+                        },
+                        "currency": {
+                          "type": "string",
+                          "pattern": "^[A-Z]{3}$"
+                        }
+                      },
+                      "required": [
+                        "amount",
+                        "currency"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": [
+                    "article",
+                    "description",
+                    "qty",
+                    "unit",
+                    "unitPrice",
+                    "lineTotal"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "total": {
+                "type": "object",
+                "properties": {
+                  "amount": {
+                    "type": "string",
+                    "pattern": "^-?\\d+(\\.\\d{1,6})?$"
+                  },
+                  "currency": {
+                    "type": "string",
+                    "pattern": "^[A-Z]{3}$"
+                  }
+                },
+                "required": [
+                  "amount",
+                  "currency"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "closeId",
+              "customer",
+              "period",
+              "billable",
+              "total"
+            ],
+            "additionalProperties": false
           }
         }
       }
@@ -296,9 +418,145 @@
           "name": "workorder.completed",
           "contentType": "application/json",
           "x-substrat-schema-version": 1,
-          "x-substrat-payload": {
-            "declared": false,
-            "reason": "no registered module sends it"
+          "payload": {
+            "type": "object",
+            "properties": {
+              "orderId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "number": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "customer": {
+                "type": "object",
+                "properties": {
+                  "entityType": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "entityId": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "required": [
+                  "entityType",
+                  "entityId"
+                ],
+                "additionalProperties": false
+              },
+              "billable": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "article": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "description": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "qty": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "unit": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "unitPrice": {
+                      "type": "object",
+                      "properties": {
+                        "amount": {
+                          "type": "string",
+                          "pattern": "^-?\\d+(\\.\\d{1,6})?$"
+                        },
+                        "currency": {
+                          "type": "string",
+                          "pattern": "^[A-Z]{3}$"
+                        }
+                      },
+                      "required": [
+                        "amount",
+                        "currency"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "lineTotal": {
+                      "type": "object",
+                      "properties": {
+                        "amount": {
+                          "type": "string",
+                          "pattern": "^-?\\d+(\\.\\d{1,6})?$"
+                        },
+                        "currency": {
+                          "type": "string",
+                          "pattern": "^[A-Z]{3}$"
+                        }
+                      },
+                      "required": [
+                        "amount",
+                        "currency"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "sourceType": {
+                      "type": "string",
+                      "enum": [
+                        "time",
+                        "material"
+                      ]
+                    },
+                    "sourceId": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "required": [
+                    "article",
+                    "description",
+                    "qty",
+                    "unit",
+                    "unitPrice",
+                    "lineTotal",
+                    "sourceType",
+                    "sourceId"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "total": {
+                "type": "object",
+                "properties": {
+                  "amount": {
+                    "type": "string",
+                    "pattern": "^-?\\d+(\\.\\d{1,6})?$"
+                  },
+                  "currency": {
+                    "type": "string",
+                    "pattern": "^[A-Z]{3}$"
+                  }
+                },
+                "required": [
+                  "amount",
+                  "currency"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "orderId",
+              "number",
+              "customer",
+              "billable",
+              "total"
+            ],
+            "additionalProperties": false
           }
         }
       }

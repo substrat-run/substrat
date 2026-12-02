@@ -2971,8 +2971,8 @@ function emittedPayloadSchema(caller: string, name: string, op: object): Record<
  * emits from code (`ModuleRegistration.emittedPayloads`, #3367) with it too, so every payload in
  * `model.json` and `asyncapi.json` goes through this one conversion.
  */
-export function eventPayloadJsonSchemaOf(payload: z.ZodType): Record<string, unknown> {
-  const { $schema: _drop, ...schema } = z.toJSONSchema(payload, { io: 'output', target: 'draft-2020-12' }) as Record<
+export function eventPayloadJsonSchemaOf(payload: z.ZodType, io: 'input' | 'output' = 'output'): Record<string, unknown> {
+  const { $schema: _drop, ...schema } = z.toJSONSchema(payload, { io, target: 'draft-2020-12' }) as Record<
     string,
     unknown
   >;
