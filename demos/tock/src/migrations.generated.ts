@@ -364,4 +364,23 @@ export const tockMigrations: SqlMigration[] = [
       );
     `,
   },
+  {
+    // add-tock_final_measurement_counts
+    version: '0010',
+    sql: `
+      CREATE TABLE tock_final_measurement_counts (
+        rule_hash TEXT NOT NULL,
+        day TEXT NOT NULL,
+        metric TEXT NOT NULL CHECK (metric IN ('download','impression')),
+        show_id TEXT NOT NULL,
+        episode_id TEXT NOT NULL,
+        campaign_id TEXT NOT NULL,
+        flight_id TEXT NOT NULL,
+        creative_id TEXT NOT NULL,
+        measurement_id TEXT NOT NULL,
+        count INTEGER NOT NULL,
+        PRIMARY KEY (rule_hash, day, metric, show_id, episode_id, campaign_id, flight_id, creative_id)
+      );
+    `,
+  },
 ];

@@ -657,6 +657,39 @@ export const tockEntities = defineEntities({
     }),
     key: ['day', 'rule_hash', 'input_hash'],
   },
+
+  /**
+   * A final's counts by the dimensions its records carry (concept section 14): downloads per
+   * episode, impressions per creative in a flight of an episode, summed over listeners and
+   * slots. What a report by campaign, flight, creative, episode or show reads, so it never
+   * needs a listener-level row.
+   *
+   * Written once, in the transaction that records its final, and never after: a final is
+   * frozen, and so is its breakdown. A final recorded without one (before this table, or by a
+   * host that sent none) has none, and a report says which days those are.
+   *
+   * The key starts `(rule_hash, day)` on purpose. A final is unique on that pair, so it names
+   * the measurement, and it is the prefix a report's range read walks. `show_id` and
+   * `campaign_id` are `''` where the records named none: the producer's schema refuses an
+   * empty id, so `''` cannot be mistaken for one, and a report reads it as null.
+   * `flight_id` and `creative_id` are `''` on a download, which belongs to no flight.
+   */
+  final_measurement_count: {
+    table: 'tock_final_measurement_counts',
+    fields: z.object({
+      rule_hash: z.string(),
+      day: z.string(),
+      metric: z.enum(['download', 'impression']),
+      show_id: z.string(),
+      episode_id: z.string(),
+      campaign_id: z.string(),
+      flight_id: z.string(),
+      creative_id: z.string(),
+      measurement_id: z.string(),
+      count: z.number(),
+    }),
+    primaryKey: ['rule_hash', 'day', 'metric', 'show_id', 'episode_id', 'campaign_id', 'flight_id', 'creative_id'],
+  },
 });
 
 /**
@@ -714,6 +747,48 @@ const measurementRecordInput = z.object({
     beyondFile: countSchema,
   }),
 });
+
+/** How many breakdown entries one final may carry, per metric. */
+export const MAX_BREAKDOWN_ENTRIES = 10_000;
+
+/** An id a producer record carries: never empty, so `''` in storage can only mean "none". */
+const dimensionId = z.string().min(1).max(256);
+
+/**
+ * A final's input, with the counts by dimension the host computed from the same measurement
+ * (`breakdownOf`). Optional, so a host that sends none still records its final; the report
+ * names such a day rather than spreading its totals over dimensions it does not know.
+ */
+const finalMeasurementRecordInput = measurementRecordInput.extend({
+  breakdown: z
+    .object({
+      downloads: z
+        .array(z.object({ showId: dimensionId.nullable(), episodeId: dimensionId, count: countSchema.min(1) }))
+        .max(MAX_BREAKDOWN_ENTRIES),
+      impressions: z
+        .array(
+          z.object({
+            showId: dimensionId.nullable(),
+            episodeId: dimensionId,
+            campaignId: dimensionId.nullable(),
+            flightId: dimensionId,
+            creativeId: dimensionId,
+            count: countSchema.min(1),
+          }),
+        )
+        .max(MAX_BREAKDOWN_ENTRIES),
+    })
+    .optional(),
+});
+
+/**
+ * What a measurement report groups by. Downloads belong to an episode, so they are reported
+ * by `episode` and `show` and are null by `campaign`, `flight` and `creative`.
+ */
+export const MEASUREMENT_DIMENSIONS = ['campaign', 'flight', 'creative', 'episode', 'show'] as const;
+
+/** How many (day, value) groups one report may answer. A longer range is asked for in parts. */
+export const MEASUREMENT_REPORT_MAX_ROWS = 10_000;
 
 const measurementEventPayload = [
   'id',
@@ -1483,7 +1558,7 @@ export const tockOperations = defineOperations(tockEntities, TOCK_PERMISSIONS)({
   'tock/record-final-measurement': {
     summary: "Record a closed day's ad-insertion count as final",
     permission: 'run:manage',
-    input: measurementRecordInput,
+    input: finalMeasurementRecordInput,
     output: tockEntities.final_measurement.fields.extend({ recorded: z.boolean() }),
     emits: {
       entity: 'final_measurement',
@@ -1540,6 +1615,48 @@ export const tockOperations = defineOperations(tockEntities, TOCK_PERMISSIONS)({
       total: true,
     },
     http: { method: 'GET', path: '/measurements/provisional' },
+  },
+
+  /**
+   * Final counts over a range of days, by one dimension, under one rule (concept section 14).
+   *
+   * Finals only: a provisional count is never read here, so an invoice cannot be made from a
+   * number that was still moving. One rule only, because two rules count the same traffic
+   * differently and a sum across them is nobody's number.
+   *
+   * A row is one (day, value): `key` is the flight, creative, episode, campaign or show, and
+   * null where the records named no campaign or show. `finalDays` are the days in the range
+   * that have a final under the rule; a day missing from it has none yet. `undimensionedDays`
+   * are finals with counts but no breakdown, so their totals are in `totals` and in no row.
+   */
+  'tock/measurement-report': {
+    summary: 'Final ad-insertion counts by campaign, flight, creative, episode or show',
+    permission: 'report:read',
+    input: z.object({
+      ruleHash: sha256Schema,
+      /** First and last day, both included. */
+      from: utcDaySchema,
+      to: utcDaySchema,
+      by: z.enum(MEASUREMENT_DIMENSIONS),
+    }),
+    output: z.object({
+      ruleHash: z.string(),
+      from: z.string(),
+      to: z.string(),
+      by: z.enum(MEASUREMENT_DIMENSIONS),
+      finalDays: z.array(z.string()),
+      undimensionedDays: z.array(z.string()),
+      rows: z.array(
+        z.object({
+          day: z.string(),
+          key: z.string().nullable(),
+          downloads: z.number().int().nullable(),
+          impressions: z.number().int(),
+        }),
+      ),
+      totals: z.object({ downloads: z.number().int(), impressions: z.number().int() }),
+    }),
+    http: { method: 'GET', path: '/measurements/final/report' },
   },
 });
 

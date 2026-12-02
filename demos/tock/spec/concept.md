@@ -713,10 +713,47 @@ it for one scope, with the tenant the router asserts and that tenant's bucket, a
 principal holding `run:manage`. A timer that walks every tenant is what the platform is
 removing, and this adds none.
 
-Still open: the trigger itself; the counts per flight, creative and episode that pacing and
-reports read (this records totals and findings); corrections, which a changed input for a
-final day will be; reading a recorded final back from its objects to check it; and rows
-outside the workspace database.
+Still open: the trigger itself; the counts per flight that pacing reads from a provisional
+(section 14 gives finals theirs); corrections, which a changed input for a final day will be;
+reading a recorded final back from its objects to check it; and rows outside the workspace
+database.
+
+## 14. Final counts by campaign, flight, creative, episode and show — the fourth slice (#3712)
+
+A final now keeps its counts by the dimensions its records carry, and a report reads them back
+over a range of days. This is the issue's "daily reports per campaign, flight, creative,
+episode and show", built over finals only.
+
+**What is recorded.** The host computes a breakdown from the same measurement it counts
+(`breakdownOf`): downloads per episode, impressions per creative in a flight of an episode,
+each summed over listeners and slots. No listener key survives it. `runDueMeasurements` sends
+it with every final, and `tock/record-final-measurement` writes it to
+`tock_final_measurement_counts` in the same transaction as the final, refusing one whose
+entries do not sum to the final's totals or name one entry twice. A provisional carries none
+yet: per-flight pacing is a slice of its own. The breakdown is optional on the operation, so a
+final recorded without one (any recorded before this slice) keeps its totals and has no rows.
+
+**Where the dimensions come from.** Flight, creative and episode are in every DECISION. Show
+and campaign are not required there: the producer may name them, as `showId` on the decision
+and `campaignId` on each placement, and both are optional. Where a record names none, the
+count lands in a group whose key is null, never in one Tock guessed. They are labels on what
+counted, not part of the file's layout, so two decisions that disagree on them alone are not
+a conflict, and the counting rule and its hash are unchanged.
+
+**What is read.** `tock/measurement-report` (`GET /measurements/final/report`, `report:read`)
+takes one rule hash, an inclusive range of days and one dimension, and answers a row per day
+and value. Downloads belong to an episode, so they are reported by `episode` and `show` and are
+null by `campaign`, `flight` and `creative`. One rule only, because two rules count the same
+traffic differently and a sum across them is nobody's number. Finals only: a provisional is
+never read, so an invoice cannot be made from a number still moving. The answer also names the
+days in the range that have a final (`finalDays`), the finals that have counts but no
+breakdown (`undimensionedDays`, whose totals are in `totals` and in no row), and the totals of
+every final in the range. A report of more than 10 000 rows is refused and asked for in
+shorter ranges; a final may carry at most 10 000 entries per metric.
+
+Not built: mapping a flight to its campaign or an episode to its show inside Tock (the
+producer names them, or the reader maps them); labelling reports by profile name; per-flight
+counts for pacing; and per-listener lookup.
 
 ## Review questions
 
@@ -761,15 +798,15 @@ outside the workspace database.
 
 ```mermaid
 erDiagram
-    e14 ||--o{ e4 : has
-    e11 ||--o{ e5 : has
-    e14 ||--o{ e6 : has
-    e11 ||--o{ e9 : has
-    e11 ||--o{ e10 : has
-    e14 ||--o{ e11 : has
-    e14 ||--o{ e13 : has
-    e11 ||--o{ e15 : has
-    e14 ||--o{ e16 : has
+    e15 ||--o{ e5 : has
+    e12 ||--o{ e6 : has
+    e15 ||--o{ e7 : has
+    e12 ||--o{ e10 : has
+    e12 ||--o{ e11 : has
+    e15 ||--o{ e12 : has
+    e15 ||--o{ e14 : has
+    e12 ||--o{ e16 : has
+    e15 ||--o{ e17 : has
     e1["field_history"] {
         string day PK
         string field PK
@@ -791,14 +828,26 @@ erDiagram
         string rule_hash
         string rules_json
     }
-    e3["label"] {
+    e3["final_measurement_count"] {
+        string campaign_id PK
+        number count
+        string creative_id PK
+        string day PK
+        string episode_id PK
+        string flight_id PK
+        string measurement_id
+        string metric PK
+        string rule_hash PK
+        string show_id PK
+    }
+    e4["label"] {
         string captured_at
         string dim PK
         string label
         string run_id PK
         string value PK
     }
-    e4["mapping"] {
+    e5["mapping"] {
         string created_at
         string created_by
         string id PK
@@ -808,7 +857,7 @@ erDiagram
         string variant_key
         number version
     }
-    e5["observation"] {
+    e6["observation"] {
         number declared
         number distinct_estimate
         string field
@@ -819,7 +868,7 @@ erDiagram
         string run_id
         string variant_key
     }
-    e6["output_schema"] {
+    e7["output_schema"] {
         string created_at
         string created_by
         string fields_json
@@ -828,7 +877,7 @@ erDiagram
         string source_key
         number version
     }
-    e7["provisional_measurement"] {
+    e8["provisional_measurement"] {
         string day
         number downloads
         string findings_json
@@ -841,7 +890,7 @@ erDiagram
         string rule_hash
         string rules_json
     }
-    e8["rollup"] {
+    e9["rollup"] {
         string dim1 PK
         string dim2 PK
         string dim_set PK
@@ -854,7 +903,7 @@ erDiagram
         string source_key PK
         string unit
     }
-    e9["row"] {
+    e10["row"] {
         string dims_json
         string id PK
         string metrics_json
@@ -863,7 +912,7 @@ erDiagram
         string subject_key
         string variant_key
     }
-    e10["rule_state"] {
+    e11["rule_state"] {
         string captured_at
         string content_hash
         string id PK
@@ -871,7 +920,7 @@ erDiagram
         string rule_kind
         string run_id
     }
-    e11["run"] {
+    e12["run"] {
         number byte_size
         string content_hash
         string count_state_json
@@ -893,14 +942,14 @@ erDiagram
         string subject_field
         string time_field
     }
-    e12["salt"] {
+    e13["salt"] {
         string created_at
         string day PK
         string destroyed_at
         string salt_id
         string secret
     }
-    e13["schema"] {
+    e14["schema"] {
         string created_at
         string created_by
         string fields_json
@@ -909,14 +958,14 @@ erDiagram
         string variant_key
         number version
     }
-    e14["source"] {
+    e15["source"] {
         string created_at
         string discriminators
         string expected_cadence
         string key PK
         string title
     }
-    e15["source_file"] {
+    e16["source_file"] {
         number byte_size
         string content_hash
         string purge_after
@@ -924,7 +973,7 @@ erDiagram
         string storage_key
         string stored_at
     }
-    e16["variant"] {
+    e17["variant"] {
         string created_at
         string id PK
         string key
@@ -960,3 +1009,7 @@ _No lifecycle is declared: nothing here moves through stages._
   (`final_measurement`, `provisional_measurement`, migration 0009), two record operations
   without a route on `run:manage`, and two list reads on `report:read`. No permission key or
   role changed.
+- 2026-12-02: Section 14 added: a final's counts by show, episode, campaign, flight and creative
+  (`final_measurement_count`, migration 0010), written with the final, and
+  `tock/measurement-report` reading them over a range of days on `report:read` (#3712). The
+  producer's records may name `showId` and `campaignId`. No permission key or role changed.

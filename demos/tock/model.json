@@ -99,6 +99,71 @@
         "rule_hash"
       ]
     },
+    "final_measurement_count": {
+      "table": "tock_final_measurement_counts",
+      "fields": {
+        "type": "object",
+        "properties": {
+          "rule_hash": {
+            "type": "string"
+          },
+          "day": {
+            "type": "string"
+          },
+          "metric": {
+            "type": "string",
+            "enum": [
+              "download",
+              "impression"
+            ]
+          },
+          "show_id": {
+            "type": "string"
+          },
+          "episode_id": {
+            "type": "string"
+          },
+          "campaign_id": {
+            "type": "string"
+          },
+          "flight_id": {
+            "type": "string"
+          },
+          "creative_id": {
+            "type": "string"
+          },
+          "measurement_id": {
+            "type": "string"
+          },
+          "count": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "rule_hash",
+          "day",
+          "metric",
+          "show_id",
+          "episode_id",
+          "campaign_id",
+          "flight_id",
+          "creative_id",
+          "measurement_id",
+          "count"
+        ],
+        "additionalProperties": false
+      },
+      "primaryKey": [
+        "rule_hash",
+        "day",
+        "metric",
+        "show_id",
+        "episode_id",
+        "campaign_id",
+        "flight_id",
+        "creative_id"
+      ]
+    },
     "label": {
       "table": "tock_labels",
       "fields": {

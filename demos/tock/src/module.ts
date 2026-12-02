@@ -39,8 +39,10 @@ import {
   dimsOfSet,
   FIELD_HISTORY_MAX,
   MAX_GROUPING_DIMENSIONS,
+  MEASUREMENT_REPORT_MAX_ROWS,
   tockEntities,
   tockOperations,
+  type MEASUREMENT_DIMENSIONS,
 } from '../spec/model.js';
 import { TOCK_PERM, tockManifest } from './manifest.js';
 import { ruleHashOf } from './measurement.js';
@@ -1761,6 +1763,7 @@ const reportOp: OperationHandler<
 type FinalMeasurementRow = EntityRow<typeof tockEntities, 'final_measurement'>;
 type ProvisionalMeasurementRow = EntityRow<typeof tockEntities, 'provisional_measurement'>;
 type MeasurementInput = HandlerInput<(typeof tockOperations)['tock/record-final-measurement']>;
+type Breakdown = NonNullable<MeasurementInput['breakdown']>;
 
 const finalRef = (id: string) => ({ entityType: 'final_measurement', entityId: id });
 const provisionalRef = (id: string) => ({ entityType: 'provisional_measurement', entityId: id });
@@ -1806,6 +1809,41 @@ const finalFor = (ctx: OperationContext, day: string, ruleHash: string) =>
     [day, ruleHash],
   )[0];
 
+/**
+ * Refuse a breakdown that is not the totals it sits beside: an entry named twice, or entries
+ * that do not sum to the day's downloads and impressions. The module cannot recount the day,
+ * but it can refuse a breakdown that disagrees with its own final.
+ */
+function assertBreakdownMatches(input: MeasurementInput, breakdown: Breakdown) {
+  const once = (keys: string[], what: string) => {
+    if (new Set(keys).size !== keys.length) throw substratError('validation_failed', `the breakdown names one ${what} twice`);
+  };
+  once(breakdown.downloads.map((d) => JSON.stringify([d.showId, d.episodeId])), 'episode');
+  once(
+    breakdown.impressions.map((i) => JSON.stringify([i.showId, i.episodeId, i.campaignId, i.flightId, i.creativeId])),
+    'creative in a flight of an episode',
+  );
+  const sum = (rows: { count: number }[]) => rows.reduce((n, r) => n + r.count, 0);
+  if (sum(breakdown.downloads) !== input.downloads || sum(breakdown.impressions) !== input.impressions)
+    throw substratError('validation_failed', "the breakdown does not sum to the day's downloads and impressions");
+}
+
+/** One row per breakdown entry, keyed by the final's (rule, day); see `final_measurement_count`. */
+function insertBreakdown(ctx: OperationContext, row: FinalMeasurementRow, breakdown: Breakdown) {
+  const insert = (metric: 'download' | 'impression', e: { showId: string | null; episodeId: string; campaignId?: string | null; flightId?: string; creativeId?: string; count: number }) =>
+    ctx.sql.exec(
+      `INSERT INTO tock_final_measurement_counts
+         (rule_hash, day, metric, show_id, episode_id, campaign_id, flight_id, creative_id, measurement_id, count)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        row.rule_hash, row.day, metric, e.showId ?? '', e.episodeId, e.campaignId ?? '',
+        e.flightId ?? '', e.creativeId ?? '', row.id, e.count,
+      ],
+    );
+  for (const d of breakdown.downloads) insert('download', d);
+  for (const i of breakdown.impressions) insert('impression', i);
+}
+
 const recordFinalMeasurementOp: OperationHandler<
   HandlerInput<(typeof tockOperations)['tock/record-final-measurement']>,
   HandlerOutput<(typeof tockOperations)['tock/record-final-measurement']>
@@ -1816,6 +1854,7 @@ const recordFinalMeasurementOp: OperationHandler<
   if (input.day >= today)
     throw substratError('precondition_failed', `${input.day} has not ended yet, so it cannot be counted as final`);
   const ruleHash = await measurementRuleHash(input);
+  if (input.breakdown) assertBreakdownMatches(input, input.breakdown);
 
   const existing = finalFor(ctx, input.day, ruleHash);
   if (existing) {
@@ -1847,6 +1886,7 @@ const recordFinalMeasurementOp: OperationHandler<
       row.downloads, row.impressions, row.findings_json, row.recorded_at, row.recorded_by,
     ],
   );
+  if (input.breakdown) insertBreakdown(ctx, row, input.breakdown);
   ctx.emit({
     type: 'tock.final-measurement-recorded',
     schemaVersion: 1,
@@ -1908,6 +1948,73 @@ const recordProvisionalMeasurementOp: OperationHandler<
   return { ...row, recorded: true };
 };
 
+/** The breakdown column each report dimension reads, and whether downloads belong to it. */
+const REPORT_COLUMN = {
+  campaign: { column: 'campaign_id', downloads: false },
+  flight: { column: 'flight_id', downloads: false },
+  creative: { column: 'creative_id', downloads: false },
+  episode: { column: 'episode_id', downloads: true },
+  show: { column: 'show_id', downloads: true },
+} as const satisfies Record<(typeof MEASUREMENT_DIMENSIONS)[number], { column: string; downloads: boolean }>;
+
+const measurementReportOp: OperationHandler<
+  HandlerInput<(typeof tockOperations)['tock/measurement-report']>,
+  HandlerOutput<(typeof tockOperations)['tock/measurement-report']>
+> = async (ctx, input) => {
+  assertAllowed(await ctx.check(TOCK_PERM.reportRead));
+  if (input.from > input.to) throw substratError('validation_failed', `the range ends (${input.to}) before it starts (${input.from})`);
+
+  const finals = ctx.sql.query<{ day: string; downloads: number; impressions: number; dimensioned: number }>(
+    `SELECT f.day, f.downloads, f.impressions,
+            EXISTS (SELECT 1 FROM tock_final_measurement_counts c
+                     WHERE c.rule_hash = f.rule_hash AND c.day = f.day) AS dimensioned
+       FROM tock_final_measurements f
+      WHERE f.rule_hash = ? AND f.day >= ? AND f.day <= ?
+      ORDER BY f.day`,
+    [input.ruleHash, input.from, input.to],
+  );
+
+  // The column comes from a fixed table keyed by the parsed enum, never from the input text.
+  const { column, downloads } = REPORT_COLUMN[input.by];
+  const grouped = ctx.sql.query<{ day: string; key: string; downloads: number; impressions: number }>(
+    `SELECT day, ${column} AS key,
+            SUM(CASE WHEN metric = 'download' THEN count ELSE 0 END) AS downloads,
+            SUM(CASE WHEN metric = 'impression' THEN count ELSE 0 END) AS impressions
+       FROM tock_final_measurement_counts
+      WHERE rule_hash = ? AND day >= ? AND day <= ?
+        ${downloads ? '' : "AND metric = 'impression'"}
+      GROUP BY day, ${column}
+      ORDER BY day, ${column}
+      LIMIT ?`,
+    [input.ruleHash, input.from, input.to, MEASUREMENT_REPORT_MAX_ROWS + 1],
+  );
+  if (grouped.length > MEASUREMENT_REPORT_MAX_ROWS)
+    throw substratError(
+      'precondition_failed',
+      `more than ${MEASUREMENT_REPORT_MAX_ROWS} rows by ${input.by} from ${input.from} to ${input.to}; ask for a shorter range`,
+    );
+
+  return {
+    ruleHash: input.ruleHash,
+    from: input.from,
+    to: input.to,
+    by: input.by,
+    finalDays: finals.map((f) => f.day),
+    // A final with nothing counted has nothing to break down, so it is not missing a breakdown.
+    undimensionedDays: finals.filter((f) => !f.dimensioned && f.downloads + f.impressions > 0).map((f) => f.day),
+    rows: grouped.map((g) => ({
+      day: g.day,
+      key: g.key === '' ? null : g.key,
+      downloads: downloads ? g.downloads : null,
+      impressions: g.impressions,
+    })),
+    totals: {
+      downloads: finals.reduce((n, f) => n + f.downloads, 0),
+      impressions: finals.reduce((n, f) => n + f.impressions, 0),
+    },
+  };
+};
+
 const bound = operationsFor(tockOperations)({
   'tock/declare-source': declareSourceOp,
   'tock/declare-variants': declareVariantsOp,
@@ -1932,6 +2039,7 @@ const bound = operationsFor(tockOperations)({
   'tock/report': reportOp,
   'tock/record-final-measurement': recordFinalMeasurementOp,
   'tock/record-provisional-measurement': recordProvisionalMeasurementOp,
+  'tock/measurement-report': measurementReportOp,
 });
 
 export const tockModule: ModuleRegistration = {

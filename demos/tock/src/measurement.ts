@@ -58,6 +58,12 @@ const utcInstant = z.string().datetime();
 export const placementSchema = z
   .object({
     slotId: z.string().min(1),
+    /**
+     * The campaign the flight belongs to, when the producer says so. Optional: a report by
+     * campaign groups only what the records carry, and a record without it lands in the
+     * group that names no campaign rather than in one somebody guessed.
+     */
+    campaignId: z.string().min(1).optional(),
     flightId: z.string().min(1),
     creativeId: z.string().min(1),
     /** The slot's first and last byte in the stitched file, inclusive. */
@@ -73,6 +79,8 @@ export const decisionRecordSchema = z
     /** The stitched file: one episode version with one set of creatives in its slots. */
     combo: z.string().min(1),
     episodeId: z.string().min(1),
+    /** The show the episode belongs to, when the producer says so — optional, as `campaignId` is. */
+    showId: z.string().min(1).optional(),
     /** Pseudonymised by the producer, per day. Tock never sees what it was made from. */
     listenerKey: z.string().min(1),
     subscriberToken: z.string().min(1).nullable(),
@@ -143,12 +151,16 @@ export interface Download {
   day: string;
   listenerKey: string;
   episodeId: string;
+  /** Present only when the counted decision carried it. */
+  showId?: string;
   /** The stitched file whose coverage counted. The first by name when several did. */
   combo: string;
 }
 
 export interface Impression extends Download {
   slotId: string;
+  /** Present only when the counted placement carried it. */
+  campaignId?: string;
   flightId: string;
   creativeId: string;
 }
@@ -304,7 +316,15 @@ export function measure(input: {
       coveredBytes: merged.reduce((n, [s, e]) => n + (e - s), 0),
     });
 
-    const counted = { day, listenerKey: d.listenerKey, episodeId: d.episodeId, combo: d.combo };
+    // The show and campaign are labels on what counted, not part of the file's layout: two
+    // decisions disagreeing on them alone are not a conflict, and the counted one's are kept.
+    const counted: Download = {
+      day,
+      listenerKey: d.listenerKey,
+      episodeId: d.episodeId,
+      ...(d.showId !== undefined ? { showId: d.showId } : {}),
+      combo: d.combo,
+    };
     const once = [day, d.listenerKey, d.episodeId].join(SEP);
     const minuteEnd = Math.min(d.fileBytes, d.contentStartByte + rule.downloadSeconds * d.bytesPerSecond);
     if (covers(merged, d.contentStartByte, minuteEnd)) {
@@ -317,7 +337,13 @@ export function measure(input: {
       const id = [once, c.slotId, c.flightId, c.creativeId].join(SEP);
       const prior = impressions.get(id);
       if (!prior || d.combo < prior.combo)
-        impressions.set(id, { ...counted, slotId: c.slotId, flightId: c.flightId, creativeId: c.creativeId });
+        impressions.set(id, {
+          ...counted,
+          slotId: c.slotId,
+          ...(c.campaignId !== undefined ? { campaignId: c.campaignId } : {}),
+          flightId: c.flightId,
+          creativeId: c.creativeId,
+        });
     }
   }
 
@@ -392,4 +418,60 @@ export async function ruleHashOf(states: readonly Pick<RuleState, 'kind' | 'cont
   const sorted = [...states].sort((a, b) => byText(a.kind, b.kind));
   if (new Set(sorted.map((s) => s.kind)).size !== sorted.length) throw new Error('a rule names one kind twice');
   return `sha256:${await sha256(JSON.stringify(sorted.map((s) => [s.kind, s.contentHash])))}`;
+}
+
+/** Downloads of one episode, as a final records them. `showId` is null when no record named one. */
+export interface DownloadCount {
+  showId: string | null;
+  episodeId: string;
+  count: number;
+}
+
+/** Impressions of one creative in one flight of one episode, summed over its slots. */
+export interface ImpressionCount extends Omit<DownloadCount, 'count'> {
+  campaignId: string | null;
+  flightId: string;
+  creativeId: string;
+  count: number;
+}
+
+export interface Breakdown {
+  downloads: DownloadCount[];
+  impressions: ImpressionCount[];
+}
+
+/**
+ * A measurement's counts by the dimensions its records carry — what a final keeps beside its
+ * totals, so a report can be read by campaign, flight, creative, episode or show without the
+ * listener-level rows (concept section 14).
+ *
+ * No listener key survives this: each entry is a count over listeners. The entries sum to the
+ * measurement's totals exactly, which the record operation checks again, and are sorted, so
+ * the same measurement always gives the same breakdown.
+ */
+export function breakdownOf(m: Pick<Measurement, 'downloads' | 'impressions'>): Breakdown {
+  // None is '' here, as in `tock_final_measurement_counts`: an id is never empty, and the
+  // breakdown sorts the way a report over that table does, none first.
+  const idOf = (...parts: (string | null)[]) => parts.map((p) => p ?? '').join(SEP);
+  const downloads = new Map<string, DownloadCount>();
+  for (const d of m.downloads) {
+    const entry: DownloadCount = { showId: d.showId ?? null, episodeId: d.episodeId, count: 0 };
+    const id = idOf(entry.showId, entry.episodeId);
+    (downloads.get(id) ?? downloads.set(id, entry).get(id)!).count++;
+  }
+  const impressions = new Map<string, ImpressionCount>();
+  for (const i of m.impressions) {
+    const entry: ImpressionCount = {
+      showId: i.showId ?? null,
+      episodeId: i.episodeId,
+      campaignId: i.campaignId ?? null,
+      flightId: i.flightId,
+      creativeId: i.creativeId,
+      count: 0,
+    };
+    const id = idOf(entry.showId, entry.episodeId, entry.campaignId, entry.flightId, entry.creativeId);
+    (impressions.get(id) ?? impressions.set(id, entry).get(id)!).count++;
+  }
+  const sorted = <T>(map: Map<string, T>) => [...map.entries()].sort(([a], [b]) => byText(a, b)).map(([, v]) => v);
+  return { downloads: sorted(downloads), impressions: sorted(impressions) };
 }

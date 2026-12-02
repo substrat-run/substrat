@@ -28,7 +28,7 @@
  * a manual clock and the scope judges "has this day ended" by its own.
  */
 import { measureDay, SourceRefusal, type ObjectSource, type SourceLimits, type SourceRefusalCode } from './measurement-source.js';
-import { ruleHashOf, ruleStatesOf, type CoverageRule } from './measurement.js';
+import { breakdownOf, ruleHashOf, ruleStatesOf, type CoverageRule } from './measurement.js';
 
 export interface SchedulePolicy {
   /** How long after a UTC day ends before it is counted as final. Late batches arrive in it. */
@@ -200,6 +200,9 @@ export async function runDueMeasurements(input: {
       downloads: measurement.downloads.length,
       impressions: measurement.impressions.length,
       findings: measurement.findings,
+      // A final keeps its counts by dimension for reports (concept section 14). A provisional
+      // does not yet: pacing per flight is a slice of its own.
+      ...(run.kind === 'final' ? { breakdown: breakdownOf(measurement) } : {}),
     });
     outcomes.push({ ...run, status: row.recorded ? 'recorded' : 'unchanged', id: row.id, inputHash: row.input_hash });
   }
