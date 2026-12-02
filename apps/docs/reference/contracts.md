@@ -502,6 +502,24 @@ own names; a second lands on the same words.
 The event type a write travels under stays the provider's, because it is what routes the delivery.
 See [connections §6.3](https://github.com/substrat-run/substrat/blob/main/docs/architecture/connections.md#63-file-bearing-sources-the-reference-shape).
 
+## Calendar sources (`calendar-source.ts`)
+
+The vocabulary a vertical sees of a provider that holds calendars and task lists, whichever
+provider it is (#3562). The first to land it is the [iCal connector](/connectors/ics); the Google
+connectors land the same words.
+
+- `calendarEventChange` / `CalendarEventChange` — one event per invoke: `upsert` (the event as it
+  stands: `title`, `start` and `end`, `allDay`, `recurrence`, `status`, `webUrl`) or `removed`
+  (it left the calendar). Keyed by `eventId`, delivered at least once. A recurring event arrives
+  once, with its `RRULE`/`RDATE`/`EXDATE` lines in `recurrence` and no expanded occurrences; one
+  changed occurrence arrives as an event of its own, naming its `seriesId` and the
+  `originalStart` it replaces, and a cancelled occurrence is one with `status: 'cancelled'`.
+- `calendarTime` / `CalendarTime` — `{ date }` for a whole day, or `{ dateTime, timeZone }`: an
+  RFC 3339 instant with its offset, and the zone as the source names it. An all-day `end` is the
+  day after the last day.
+- `taskChange` / `TaskChange` — one task per invoke: `upsert` (`title`, `notes`, `status` `open`
+  or `completed`, `due`, `completedAt`, `webUrl`) or `removed`. No connector lands it yet.
+
 ## Client context (`client-context.ts`)
 
 `clientContext` / `ClientContext` — who is on the other end of a request, as distinct
