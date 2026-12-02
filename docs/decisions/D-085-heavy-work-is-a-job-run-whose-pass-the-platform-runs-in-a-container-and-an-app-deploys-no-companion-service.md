@@ -1,0 +1,104 @@
+---
+id: D-85
+date: 2026-12-02
+layer: plan
+title: "Heavy work is a job run whose pass the platform runs in a container, and an app deploys no companion service"
+status: proposed
+aliases: []
+amends: []
+tracking: ["#3752"]
+---
+
+# D-85 — Heavy work is a job run whose pass the platform runs in a container, and an app deploys no companion service
+
+> **Proposed 2026-12-02**, from [rfc/container-passes.md](../rfc/container-passes.md). The owner
+> chose this direction on 2026-12-02 over the companion service #3752 sketched; the record waits for
+> ratification of its text. Nothing here is built.
+
+**Work an app's worker cannot do, such as an hour of ffmpeg, is a job run (#1577) whose pass the
+platform runs in a container.** The run is the record: the row in the scope's `_substrat_job_runs`,
+with its status, cursor, counters, attempts and last error, coalesced per `(module, job, instance)`
+and leased per pass exactly as today. A container is a **placement** of a pass, beside the in-process
+handler, and which one a job uses is a fact in its registration, as D-73 makes placement for a
+connector. No second record of the work exists, and no service of the app's own receives it.
+
+**An app declares the job and the platform deploys everything that runs it.** The model declares
+what the job is: its payload and result schemas and the permission key that starts it, so it appears
+in `model.json` and `PERMISSIONS.md`. The app's package declares where it runs, versioned with the
+code as `outbound` is: the placement, a runtime, an instance size, a pass deadline and its egress.
+The app writes the pass's body and nothing else: no worker in front of it, no HTTP surface, no
+callback address, no shared secret, no address copied into an install's settings.
+
+**An operation may start or join a run inside its own transaction**, checked against the job's
+declared key, so the run exists exactly when the data that asked for it commits (K-62 holds: nothing
+waits). **A run that ends, done or failed, puts one event in the scope's outbox in the same
+transaction as its outcome**, naming the run, its job and instance, its status, counters, result and
+last error, so the app learns the outcome as it learns any other.
+
+**The pass runs in a container object the platform supplies inside the app's own script**, one
+instance per pass, so the image the pass starts is the image of the version that started it and no
+container ever holds two tenants' work. The drive claims and begins the pass as today and hands it to
+that object, which starts the container, renews the pass's lease while it runs and writes the
+outcome under the lease. A container that dies stops renewing, its lease expires, and the next drive
+takes the run over and charges the attempt; a pass past its deadline is stopped and failed. A run
+therefore always ends on its record, done or failed, with the reason written.
+
+**The container holds no authority over its scope.** It reaches its run's payload, cursor, steps and
+counters, the files the run names (through links the platform mints, `ctx.attachments`), and the
+platform's model access, all through hostnames the platform intercepts. It holds no scope stub, no
+credential and no token, and writes to the scope only through its outcome. Its network is the job's
+declared egress through the platform's one exit (target §8): none by default, declared hosts, or the
+public read of D-86. A container is never started with internet access of its own.
+
+**The platform builds the image, from the release's source (D-66).** A pass runs on a runtime the
+platform curates (Node, Node with ffmpeg, later others), with the app's bundled pass code added as a
+layer by the platform's build. The digest is recorded on the version and kept while a retained
+version names it. An image built by the tenant's own CI is not accepted. Building a Dockerfile the
+app supplies is a later step, also in the platform's build.
+
+**A pass is metered per tenant, and priced as the platform's cost with its markup.** The container
+object records each pass (instance type, start, end, exit, egress bytes per host) when it ends; that
+record drives what the tenant sees, quotas and limits. Each container is started with the labels the
+cost rollup reads (`containerLabels`, #3316), so Cloudflare's own container usage is attributed to
+the scope's tenant, which for a listed app is the installing tenant. The invoice is that cost under
+the markup schedule the rollup is priced from.
+
+**The contract is not Cloudflare's.** A pass is a payload, a cursor, files, an egress policy and an
+outcome, so a local `substrat dev`, a self-hosted pure host and the escrow exit run the same pass in
+any container runtime.
+
+## Why
+
+**The companion service fails where the incident failed.** #3752's app ran its whole life with no
+encoder deployed: every job stayed `requested` and nothing said so, because nothing on the platform
+knew the work existed. A service called over HTTP keeps that property, however it is deployed: its
+health is a second thing to watch. A job run cannot be forgotten. It ends `done` or `failed` on a
+record in the scope, a dead pass is taken over by its lease, and a release whose image did not build
+is not a release, because the image is built in it.
+
+**The record already exists, and inventing a second is the expensive mistake.** #1577 built exactly
+what heavy work needs (coalescing, a cursor, attempts, leases with takeover and a legible outcome)
+and nothing yet drives it hard. A parallel "job" concept would split the platform's answer to "what
+is running and why did it stop" in two. Making the container a placement keeps one answer and
+follows the rule the platform already chose for connectors: the contract is fixed, where it runs is
+registration.
+
+**Everything else the issue asked for falls out of the platform owning the runner.** The app reaches
+the work without a public address or a shared secret because the platform carries the call. The
+egress policy is the platform's because the container has no network except through the exit. Cost
+is attributable per tenant because the platform starts the container and labels it, one instance per
+pass. A version that depends on work that is not deployed cannot exist, because the work ships in
+the version.
+
+**The image map decides where the container class lives.** Cloudflare uploads a Worker version with
+its container images and allows at most 100 per script, so one platform-wide container script would
+cap the fleet at 100 images and couple every app's release to the platform's. In the app's own
+script the image is versioned with the code that starts it, which also keeps a gradual rollout from
+pairing new code with an old image.
+
+**Building from source keeps D-66 true for the bytes that matter most.** An image is the largest and
+least reviewable part of a release. Accepting one built elsewhere would leave the release checks
+blind to it, work only for projects on GitHub, and need a push credential to the platform's registry
+that Cloudflare scopes to the whole account. A curated runtime plus one layer of bundled code covers
+the case that started this (Node, ffmpeg and the app's own TypeScript), builds without a Docker
+daemon, and lets the platform patch a runtime once for every app.

@@ -7,7 +7,7 @@ the entry carries the full rationale.
 `D-*` are plan-layer decisions (strategy, architecture); `K-*` are kernel-layer (contracts,
 data models, lifecycles). The two sequences are historical — one log, two id vocabularies.
 
-158 decisions · 84 plan · 74 kernel
+160 decisions · 86 plan · 74 kernel
 
 | id | date | layer | decision | tracking |
 |---|---|---|---|---|
@@ -94,7 +94,7 @@ data models, lifecycles). The two sequences are historical — one log, two id v
 | [D-44](decisions/D-044-native-static-assets-are-an-additive-allow-to-the-hosted-ver.md) | 2026-08-06 | plan | Native static assets are an additive allow to the hosted-vertical sandbox — the bytes are… | #340, #286 |
 | [D-45](decisions/D-045-subject-erasure-is-scoped-to-the-stores-that-exist-the-spine.md) | 2026-08-08 | plan | Subject erasure is scoped to the stores that exist: the spine is redacted,… <br>*restated as K-37* | #37, #493, #40, #36 |
 | [K-37](decisions/K-037-subject-erasure-splits-by-store-tier-1-is-redacted-platform-.md) | 2026-08-08 | kernel | Subject erasure splits by store: Tier 1 is redacted, platform-retained copies are… <br>*restated as D-45* <br>*amended by K-46* | #37, #493, #542, #543, #545 |
-| [D-46](decisions/D-046-a-hosted-vertical-s-outbound-egress-is-a-declared-per-versio.md) | 2026-08-11 | plan | A hosted vertical's outbound egress is a declared per-version allowlist, enforced at the… <br>*amended by D-58* | #303, #442 |
+| [D-46](decisions/D-046-a-hosted-vertical-s-outbound-egress-is-a-declared-per-versio.md) | 2026-08-11 | plan | A hosted vertical's outbound egress is a declared per-version allowlist, enforced at the… <br>*amended by D-58* <br>*amended by D-86* | #303, #442 |
 | [D-48](decisions/D-048-the-builder-studio-is-built-as-an-unlisted-internal-tool-fir.md) | 2026-08-15 | plan | The builder studio is built as an unlisted internal tool first |  |
 | [D-49](decisions/D-049-the-studio-s-local-and-hosted-modes-are-one-product-behind-a.md) | 2026-08-15 | plan | The studio's local and hosted modes are one product behind a `Workspace` interface |  |
 | [D-50](decisions/D-050-the-llm-is-pluggable-at-the-generator-seam-and-running-any-p.md) | 2026-08-15 | plan | The LLM is pluggable at the generator seam, and running any provider is a requirement |  |
@@ -169,3 +169,5 @@ data models, lifecycles). The two sequences are historical — one log, two id v
 | [D-82](decisions/D-082-a-record-nothing-depends-on-leaves-the-tree-and-the-history-keeps-it.md) | 2026-11-29 | plan | A record nothing depends on leaves the tree, and the history keeps it <br>*amends D-57* |  |
 | [D-83](decisions/D-083-an-app-has-environments-production-always-and-others-beside-it-and-the-dashboard-shows-an-app-and-its-installs-as-one-object.md) | 2026-11-29 | plan | An app has environments: production always, and others beside it, and the dashboard shows an app and its installs as one object <br>*amends D-43, D-75, K-74* | #3530 |
 | [D-84](decisions/D-084-a-plugin-is-a-module-with-a-scope-the-host-s-home-scope-owns-in-an-object-of-its-own-and-where-it-runs-is-a-registration-fact.md) | 2026-11-29 | plan | A plugin is a module with a scope the host's home scope owns, in an object of its own, and where it runs is a registration fact <br>*amends D-75, D-80, K-64* | #3535 |
+| [D-85](decisions/D-085-heavy-work-is-a-job-run-whose-pass-the-platform-runs-in-a-container-and-an-app-deploys-no-companion-service.md) | 2026-12-02 | plan | Heavy work is a job run whose pass the platform runs in a container, and an app deploys no companion service <br>*awaiting ratification* | #3752 |
+| [D-86](decisions/D-086-a-public-read-is-an-egress-class-get-and-head-to-any-public-host-without-credentials-capped-and-metered-through-the-one-exit.md) | 2026-12-02 | plan | A public read is an egress class: GET and HEAD to any public host, without credentials, capped and metered, through the one exit <br>*awaiting ratification* <br>*amends D-46* | #3752 |
