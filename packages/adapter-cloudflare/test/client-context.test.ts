@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { EMPTY_GEO } from '@substrat-run/contracts';
-import { cloudflareClientContext, cloudflareGeo } from '../src/client-context.js';
+import { EMPTY_GEO, EMPTY_ROUTED_GEO } from '@substrat-run/contracts';
+import { cloudflareClientContext, cloudflareGeo, cloudflareRoutedGeo } from '../src/client-context.js';
 
 /**
  * `request.cf` normalised into the platform's shape. The object below is what the
@@ -70,5 +70,13 @@ describe('cloudflareClientContext', () => {
     expect(ctx.language).toBe('sv-SE');
     expect(ctx.device).toMatchObject({ browser: 'Safari', os: 'iOS', kind: 'mobile' });
     expect(ctx.geo.city).toBe('Stockholm');
+  });
+});
+
+describe('cloudflareRoutedGeo (#3708)', () => {
+  it('asserts codes only: the country, the ISO 3166-2 region and the continent', () => {
+    expect(cloudflareRoutedGeo(CF)).toEqual({ country: 'SE', region: 'SE-AB', continent: 'EU' });
+    expect(cloudflareRoutedGeo({ ...CF, country: 'T1', continent: 'T1' })).toEqual(EMPTY_ROUTED_GEO);
+    expect(cloudflareRoutedGeo(undefined)).toEqual(EMPTY_ROUTED_GEO);
   });
 });

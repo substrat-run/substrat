@@ -533,6 +533,15 @@ The Cloudflare read of `request.cf` is normalised once, in
 [`cloudflareClientContext`](/reference/adapter-cloudflare) — a vertical sees this shape
 on every runtime.
 
+## Routed geo (`routed-geo.ts`)
+
+`RoutedGeo` — the coarse geo the [router](/platform/router) asserts to a vertical as
+`x-substrat-geo-country` (ISO 3166-1 alpha-2), `x-substrat-geo-region` (ISO 3166-2) and
+`x-substrat-geo-continent`, codes only. `routedGeo` normalises any input to codes,
+`routedGeoHeaders` writes the headers (the router's writer, and a local test's), and
+`routedGeoFromHeaders` reads them back through the same normaliser. The trust check is
+`readRoutedGeo` in [`@substrat-run/vertical-host`](/reference/vertical-host).
+
 ## Subpaths that import nothing
 
 The platform bundles an entry module in front of every deployed vertical (#1893), and this
