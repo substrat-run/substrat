@@ -575,8 +575,8 @@ export const MOCK_APPS: AppRow[] = [
  * for an app whose vertical another team publishes the code is not the viewing team's.
  */
 export const MOCK_TENANT_METRICS: TenantMetricsRow[] = [
-  { scopeId: MOCK_INSTALLED_APP_SCOPE, vertical: 'protocol', surface: 'app', requests: 4210, errors: 6, durationP50: 84, durationP95: 689 },
-  { scopeId: MOCK_INSTALLED_APP_SCOPE, vertical: 'protocol', surface: 'api', requests: 912, errors: 0, durationP50: 31, durationP95: 210 },
+  { scopeId: MOCK_INSTALLED_APP_SCOPE, vertical: 'protocol', surface: 'app', requests: 4210, errors: 6, durationP50: 84, durationP95: 689, responseBytes: 61_400_000, sizedRequests: 3980, unsizedRequests: 230 },
+  { scopeId: MOCK_INSTALLED_APP_SCOPE, vertical: 'protocol', surface: 'api', requests: 912, errors: 0, durationP50: 31, durationP95: 210, responseBytes: 1_870_000, sizedRequests: 912, unsizedRequests: 0 },
 ];
 
 /**

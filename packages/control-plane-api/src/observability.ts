@@ -192,6 +192,19 @@ export interface TenantMetricsRow {
   class2xx?: number;
   class3xx?: number;
   class4xx?: number;
+  /**
+   * #3709: the response bytes the router handed back for the requests whose size it knew,
+   * weighted the same way `requests` is. An estimate under sampling, like every count here.
+   *
+   * It covers `sizedRequests` and nothing else. `unsizedRequests` are the requests the router
+   * passed on without a length it could read (a body with no `Content-Length`, an upgrade), and
+   * whatever `requests` holds beyond the two was routed before the router measured sizes at all.
+   * Neither is guessed into the bytes. Optional, as the status classes are, for a backend that
+   * does not carry the size.
+   */
+  responseBytes?: number;
+  sizedRequests?: number;
+  unsizedRequests?: number;
   /** Router-observed duration quantiles, milliseconds. */
   durationP50: number;
   durationP95: number;

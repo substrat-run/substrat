@@ -133,7 +133,28 @@ Engine datapoint per dispatched request:
 - **index**: `tenantId` (AE samples fairly per index value; dashboard queries are always
   tenant-scoped, so this is the pruning key)
 - **blobs**: vertical slug, scope, surface, status class, ray id
-- **doubles**: duration ms, status code
+- **doubles**: duration ms, status code, response bytes, response size code
+
+The last two are #3709's, and say how many bytes of body the router handed back, when it
+could tell without reading the body. It reads the response's own description of itself: a
+`HEAD`, a 204, a 304 or a null body is 0; a 206 is the span its `Content-Range` names; anything
+else is its `Content-Length`. A response with no length the router can read is **unknown**, and
+so is a WebSocket upgrade (its bytes go over the socket) and a dispatch that threw. The router
+does not count a stream by passing it through a counter: that costs CPU on every byte of every
+response, and was left out on purpose. The code is `RESPONSE_SIZE` in contracts: `known`,
+`unknown`, and `unrecorded`, which is 0 because Analytics Engine reads a double nobody wrote as
+0 — so every datapoint from before the change reads as `unrecorded`, and none of the history is
+counted as a known size of 0. The figure is the body as the vertical answered it, before
+Cloudflare's edge may compress it for the client.
+
+Unknown is not rare. workerd does not put a length it computed on a response's headers, across
+a service binding or anywhere else: a vertical's `new Response(json)` reaches the router with
+no `Content-Length`, and even a `FixedLengthStream` body shows none. What arrives with one is
+what set it explicitly, which is what a vertical serving files does — an object from R2 with its
+size written out, and every range answer, whose `Content-Range` always names its span. So the
+measured bytes cover media well and JSON APIs poorly, and the read says how much of the traffic
+it covers rather than guessing at the rest. The router's own refusals (its 404, 429, 502) write
+their length out, so they are known.
 
 One shared dataset — *not* per-namespace or per-tenant datasets, which buy no isolation
 (reads go through the account-level SQL API regardless) and multiply query fan-out.
@@ -165,7 +186,12 @@ charting production's traffic as a tenant's own, with a successful query and no 
 notice (the same silent inheritance as #962's dispatch namespace). It is a checked-in
 `vars` entry on the control plane, `ROUTER_ANALYTICS_DATASET`; unset ⇒ the reader carries
 no `tenantMetrics` and the route 501s. The read is `WHERE index1 = <tenant>`, optionally
-narrowed by `blob2` (scope) and `blob1` (vertical), grouped by scope and surface. Counts
+narrowed by `blob2` (scope) and `blob1` (vertical), grouped by scope and surface. Beside the
+counts it sums the known response bytes and counts the requests whose size was known and
+unknown (`responseBytes`, `sizedRequests`, `unsizedRequests`, #3709), each read only where the
+size code says so; what `requests` holds beyond the two was routed before sizes were measured.
+The dashboard shows the bytes in the app's surface table as **Served**, with the unknown count
+beneath. Counts
 are **`sum(_sample_interval)`, never `count()`** — Analytics Engine head-samples under
 load and reports each surviving row's weight, so `count()` undercounts a busy tenant by
 the sampling factor, silently and in the flattering direction. Quantiles are

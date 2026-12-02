@@ -31,7 +31,7 @@ index:   [tenantId]
 blobs:   [verticalSlug, scopeId, surface, statusClass, rayId,
           operation, problemCode, principalKind, level,
           entityTypes, route, processStates]
-doubles: [durationMs, status]
+doubles: [durationMs, status, responseBytes, responseSize]
 ```
 
 The router knows the tenant, scope, surface and status by itself. Which operation ran, how it
@@ -41,6 +41,12 @@ back on a response header, which the router writes into the datapoint and remove
 response leaves. The Requests histogram and its facet counts are read from these fields. The
 route is the vertical's declared route, never the raw path, so ids in a path cannot explode a
 facet.
+
+The last two doubles are the response's size, when the router could tell it without reading the
+body: a `Content-Length`, the span of a range answer's `Content-Range`, or 0 for a response with
+no body. A body with no length it can read is counted as unknown, beside the known bytes, rather
+than measured by passing every byte through a counter. A datapoint written before the size was
+measured carries neither, and reads as unrecorded rather than as zero bytes.
 
 The index is the tenant, so every read of this dataset is a read of one tenant. The dashboard's
 chart is a sampling-weighted `sum(_sample_interval)` with weighted quantiles for latency, run

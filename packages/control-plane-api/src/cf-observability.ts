@@ -13,6 +13,7 @@ import {
   ENTITY_TYPES_SEPARATOR,
   FIELD_COVERAGE_ID_FIELD,
   PLATFORM_SECRET_HEADER,
+  RESPONSE_SIZE,
   ROUTER_REQUEST_POINT,
   ROUTER_SCRIPT_NAMES,
   cloudflareUsageDay,
@@ -1526,6 +1527,9 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
         sum(if(${p.statusClass} = '2xx', _sample_interval, 0)) AS class2xx,
         sum(if(${p.statusClass} = '3xx', _sample_interval, 0)) AS class3xx,
         sum(if(${p.statusClass} = '4xx', _sample_interval, 0)) AS class4xx,
+        sum(if(${p.responseSize} = ${RESPONSE_SIZE.known}, ${p.responseBytes} * _sample_interval, 0)) AS responseBytes,
+        sum(if(${p.responseSize} = ${RESPONSE_SIZE.known}, _sample_interval, 0)) AS sizedRequests,
+        sum(if(${p.responseSize} = ${RESPONSE_SIZE.unknown}, _sample_interval, 0)) AS unsizedRequests,
         quantileWeighted(0.5)(${p.durationMs}, _sample_interval) AS durationP50,
         quantileWeighted(0.95)(${p.durationMs}, _sample_interval) AS durationP95
       FROM ${aeDataset(dataset)}
@@ -1546,6 +1550,9 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
       class2xx: aeNum(r['class2xx']),
       class3xx: aeNum(r['class3xx']),
       class4xx: aeNum(r['class4xx']),
+      responseBytes: aeNum(r['responseBytes']),
+      sizedRequests: aeNum(r['sizedRequests']),
+      unsizedRequests: aeNum(r['unsizedRequests']),
       durationP50: aeNum(r['durationP50']),
       durationP95: aeNum(r['durationP95']),
     }));

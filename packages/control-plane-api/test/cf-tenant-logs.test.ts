@@ -636,6 +636,35 @@ describe('cf tenant metrics', () => {
     // total must equal `requests`, or the chart draws a bar shorter than its own axis.
     expect(rows[0]!.class2xx! + rows[0]!.class3xx! + rows[0]!.class4xx! + rows[0]!.errors).toBe(rows[0]!.requests);
   });
+
+  /**
+   * #3709: bytes beside the counts. Each sum reads only the points whose size code says so, so a
+   * point the router wrote before it measured sizes (both doubles read as 0) is neither a known
+   * size of 0 nor an unknown one, and a sampled point's bytes count as many times as it does.
+   */
+  it('sums the known response bytes, weighted, beside the requests whose size was known and not', async () => {
+    let sql = '';
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string, init: { body: string }) => {
+        sql = init.body;
+        return new Response(
+          JSON.stringify({
+            data: [{ scopeId: '01SCOPE', vertical: 'podcasts', surface: 'app', requests: '50', errors: '0', responseBytes: '7340032', sizedRequests: '30', unsizedRequests: '12', durationP50: 3, durationP95: 9 }],
+          }),
+          { status: 200 },
+        );
+      }),
+    );
+    const reader = createCfObservabilityReader({ accountId: 'acct', apiToken: 't', routerDataset: 'substrat_router_test' });
+    const rows = await reader.tenantMetrics!({ tenantId: '01TENANT', hours: 24 });
+
+    expect(sql).toContain('sum(if(double4 = 1, double3 * _sample_interval, 0)) AS responseBytes');
+    expect(sql).toContain('sum(if(double4 = 1, _sample_interval, 0)) AS sizedRequests');
+    expect(sql).toContain('sum(if(double4 = 2, _sample_interval, 0)) AS unsizedRequests');
+    // The 8 requests left over were routed before sizes were measured, and are in neither.
+    expect(rows[0]).toMatchObject({ requests: 50, responseBytes: 7340032, sizedRequests: 30, unsizedRequests: 12 });
+  });
 });
 
 /**

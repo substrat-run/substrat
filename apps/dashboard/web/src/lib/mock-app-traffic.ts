@@ -68,8 +68,8 @@ export function mockSurfaceMetrics(series: TrafficSeries): TenantMetricsRow[] {
   const appShare = Math.round(requests * 0.78);
   const appErrors = Math.round(errors * 0.85);
   return [
-    { scopeId: 'mock', vertical: 'protocol', surface: 'app', requests: appShare, errors: appErrors, durationP50: 84, durationP95: 290 },
-    { scopeId: 'mock', vertical: 'protocol', surface: 'api', requests: requests - appShare, errors: errors - appErrors, durationP50: 31, durationP95: 460 },
+    { scopeId: 'mock', vertical: 'protocol', surface: 'app', requests: appShare, errors: appErrors, durationP50: 84, durationP95: 290, responseBytes: appShare * 14_200, sizedRequests: appShare - 40, unsizedRequests: 40 },
+    { scopeId: 'mock', vertical: 'protocol', surface: 'api', requests: requests - appShare, errors: errors - appErrors, durationP50: 31, durationP95: 460, responseBytes: (requests - appShare) * 2_050, sizedRequests: requests - appShare, unsizedRequests: 0 },
   ];
 }
 

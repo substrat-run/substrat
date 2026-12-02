@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { PROBLEM_CONTENT_TYPE, ROUTER_REQUEST_POINT, SCOPE_GATE_REASONS, substratError } from '@substrat-run/contracts';
+import { PROBLEM_CONTENT_TYPE, RESPONSE_SIZE, ROUTER_REQUEST_POINT, SCOPE_GATE_REASONS, substratError } from '@substrat-run/contracts';
 import { problemFor } from '@substrat-run/vertical-host';
 import worker, { type Env } from '../src/worker.js';
 
@@ -681,6 +681,9 @@ describe('router', () => {
         processStates: 'repair:closed,visit:done',
         durationMs: expect.any(Number),
         status: 200,
+        // 'ok' with no Content-Length: a size the router does not know, written as 0 beside its code.
+        responseBytes: 0,
+        responseSize: RESPONSE_SIZE.unknown,
       });
       // Nothing is written that the layout does not name, so no ordinal is in use unpublished.
       const written = (p.indexes?.length ?? 0) + (p.blobs?.length ?? 0) + (p.doubles?.length ?? 0);
@@ -695,6 +698,41 @@ describe('router', () => {
       expect(at(points[1]!, ROUTER_REQUEST_POINT.status)).toBe(502);
       expect(at(points[1]!, ROUTER_REQUEST_POINT.tenantId)).toBe(T);
       expect(at(points[1]!, ROUTER_REQUEST_POINT.scopeId)).toBe(S);
+    } finally {
+      logSpy.mockRestore();
+    }
+  });
+
+  it('meters the size of what it hands back: a range at its span, its own refusal at its length (#3709)', async () => {
+    const points: Array<{ indexes?: string[]; blobs?: string[]; doubles?: number[] }> = [];
+    const logs: string[] = [];
+    const logSpy = vi.spyOn(console, 'log').mockImplementation((line: string) => {
+      logs.push(line);
+    });
+    const env = {
+      ROUTER_SECRET: SECRET,
+      CONTROL_PLANE: directory({ 'acme.example.com': row() }),
+      VERTICAL_FSM: {
+        fetch: async () => new Response(new Uint8Array(4096), { status: 206, headers: { 'content-range': 'bytes 8192-12287/150000000' } }),
+      } as unknown as Fetcher,
+      ANALYTICS: { writeDataPoint: (p: (typeof points)[number]) => points.push(p) },
+    } as unknown as Env;
+    const size = (p: (typeof points)[number]) => ({
+      bytes: p.doubles![Number(ROUTER_REQUEST_POINT.responseBytes.slice('double'.length)) - 1],
+      code: p.doubles![Number(ROUTER_REQUEST_POINT.responseSize.slice('double'.length)) - 1],
+    });
+
+    try {
+      expect((await worker.fetch(get('https://acme.example.com/episode.mp3', { range: 'bytes=8192-12287' }), env)).status).toBe(206);
+      expect(size(points[0]!)).toEqual({ bytes: 4096, code: RESPONSE_SIZE.known });
+      expect(JSON.parse(logs.find((l) => l.includes('"router":"request"'))!)).toMatchObject({ status: 206, responseBytes: 4096 });
+
+      const failing = { ...env, VERTICAL_FSM: undefined } as unknown as Env;
+      const refused = await worker.fetch(get('https://acme.example.com/'), failing);
+      expect(refused.status).toBe(502);
+      const length = (await refused.arrayBuffer()).byteLength;
+      expect(Number(refused.headers.get('content-length'))).toBe(length);
+      expect(size(points[1]!)).toEqual({ bytes: length, code: RESPONSE_SIZE.known });
     } finally {
       logSpy.mockRestore();
     }

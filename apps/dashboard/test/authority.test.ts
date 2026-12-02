@@ -762,6 +762,19 @@ describe('TenantNarrowedControlPlane — the tenant-narrowed authority seam', ()
     });
   });
 
+  // #3709: the size fields are carried as the plane answered them, and a plane that predates them
+  // leaves them absent rather than 0, so the dashboard says "—" instead of "0 bytes served".
+  it('tenantMetrics carries the response size fields, and leaves them absent when the plane does', async () => {
+    const row = { scopeId: S, vertical: 'v', surface: 'app', requests: 9, errors: 0, durationP50: 1, durationP95: 2 };
+    const { cp } = routedHarness({
+      '/observability/tenant-metrics': [{ ...row, responseBytes: 4096, sizedRequests: 6, unsizedRequests: 2 }, { ...row, surface: 'api' }],
+    });
+    const [sized, older] = await cp.tenantMetrics({ hours: 24 });
+    expect(sized).toMatchObject({ responseBytes: 4096, sizedRequests: 6, unsizedRequests: 2 });
+    expect(older!.responseBytes).toBeUndefined();
+    expect(older!.unsizedRequests).toBeUndefined();
+  });
+
   // The tenant grain, bucketed (#1447). No ownership map here — the narrowing IS the
   // constructor-pinned tenant, sent on every ask and unwidenable from the call — so what
   // is worth pinning is that it is sent, that the scope list reaches the plane whole and

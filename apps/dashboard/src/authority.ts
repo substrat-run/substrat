@@ -1624,6 +1624,9 @@ export class TenantNarrowedControlPlane {
       class2xx?: number;
       class3xx?: number;
       class4xx?: number;
+      responseBytes?: number;
+      sizedRequests?: number;
+      unsizedRequests?: number;
       durationP50: number;
       durationP95: number;
     }>
@@ -1648,6 +1651,9 @@ export class TenantNarrowedControlPlane {
       class2xx: optNum(r['class2xx']),
       class3xx: optNum(r['class3xx']),
       class4xx: optNum(r['class4xx']),
+      responseBytes: optNum(r['responseBytes']),
+      sizedRequests: optNum(r['sizedRequests']),
+      unsizedRequests: optNum(r['unsizedRequests']),
       durationP50: num(r['durationP50']),
       durationP95: num(r['durationP95']),
     }));

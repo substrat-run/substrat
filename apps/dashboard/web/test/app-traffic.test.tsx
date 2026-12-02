@@ -107,6 +107,29 @@ describe('app traffic derivations (#1767)', () => {
     ]);
   });
 
+  it('shows the bytes served for the sized requests, names the unsized ones, and guesses at neither (#3709)', () => {
+    const base = { scopeId: 's', vertical: null, errors: 0, durationP50: 1, durationP95: 1 };
+    const rows = surfaceRows(
+      [
+        // Ranges and downloads with a length, and a stream without one.
+        { ...base, surface: 'media', requests: 40, responseBytes: 157_286_400, sizedRequests: 30, unsizedRequests: 10 },
+        // Every request sized: no note.
+        { ...base, surface: 'api', requests: 20, responseBytes: 4_200, sizedRequests: 20, unsizedRequests: 0 },
+        // Nothing sized: no figure, only how many could not be.
+        { ...base, surface: 'app', requests: 10, responseBytes: 0, sizedRequests: 0, unsizedRequests: 4 },
+        // A plane that predates the size, or a window from before the router measured it.
+        { ...base, surface: 'old', requests: 5 },
+      ],
+      [],
+    );
+    expect(rows.map((r) => [r.name, r.served, r.servedNote])).toEqual([
+      ['media', '157.29 MB', '10 of unknown size'],
+      ['api', '4.2 kB', null],
+      ['app', '—', '4 of unknown size'],
+      ['old', '—', null],
+    ]);
+  });
+
   it('reads unreadable prefs as all on, and filters each kind by its own switch', () => {
     expect(parseOverlayPrefs('{bad')).toEqual({ pushed: true, live: true, mig: true, fail: true, rec: true, stale: true });
     const prefs = { ...parseOverlayPrefs(null), pushed: false, stale: false };
