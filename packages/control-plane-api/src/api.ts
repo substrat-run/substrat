@@ -3027,6 +3027,27 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   };
 
   /**
+   * #2931: a build call that stopped before the builder answered it. The runtime's own text is the
+   * only record of why, and it is unreviewed, so it goes on staff's row under the request id the
+   * caller was shown, and the tenant's row keeps the sentence. The throw is answered by onError, as
+   * before. Anything else the call throws passes through untouched.
+   */
+  const interruptedFiled = async <T,>(
+    c: Context<{ Variables: Vars }>,
+    call: Promise<T>,
+    entry: { operation: string; stage: string; vertical: string; tenantId: TenantId | null },
+  ): Promise<T> => {
+    try {
+      return await call;
+    } catch (e) {
+      if (e instanceof SourceBuildInterrupted) {
+        recordWithheld({ ...entry, actor: c.get('actor'), scopeId: null, status: e.status, reference: referenceOf(c) }, e.diagnostic, e.message, e);
+      }
+      throw e;
+    }
+  };
+
+  /**
    * #2540: a failure whose text is not ours to hand a confined caller: what an upstream or a store
    * answered, often while the request reached scopes that are not the caller's (a promote's serve
    * and store backfill run across every install). The text goes to the `control-plane.unhandled`
@@ -13409,7 +13430,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       if (options.sourceBuilds.accept && sourceTenant && preferenceAsked(c.req.header('prefer'), RESPOND_ASYNC)) {
         const accepting = options.sourceBuilds.accept(sourceTenant, sourceSlug, input);
         input = undefined;
-        const { buildId } = await accepting;
+        const { buildId } = await interruptedFiled(c, accepting, { operation: 'deploy.build', stage: 'accept-interrupted', vertical: sourceSlug, tenantId: sourceTenant as TenantId });
         const status = `/verticals/${encodeURIComponent(sourceSlug)}/deploy/${encodeURIComponent(buildId)}` +
           (p.kind === 'builder' ? '' : `?tenantId=${encodeURIComponent(sourceTenant)}`);
         c.header('Preference-Applied', RESPOND_ASYNC);
@@ -13417,22 +13438,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       }
       const building = options.sourceBuilds.build(sourceTenant ?? 'platform', sourceSlug, input);
       input = undefined;
-      try {
-        built = await building;
-      } catch (e) {
-        // #2931: the runtime's own text is the only record of why, and it is unreviewed, so it goes
-        // on staff's row under the request id the caller was shown. onError answers the throw.
-        if (e instanceof SourceBuildInterrupted) {
-          recordWithheld(
-            {
-              actor: c.get('actor'), operation: 'deploy.build', stage: 'interrupted', vertical: sourceSlug,
-              tenantId: sourceTenant as TenantId | null, scopeId: null, status: e.status, reference: referenceOf(c),
-            },
-            e.diagnostic, e.message, e,
-          );
-        }
-        throw e;
-      }
+      built = await interruptedFiled(c, building, { operation: 'deploy.build', stage: 'interrupted', vertical: sourceSlug, tenantId: sourceTenant as TenantId | null });
       // A metering failure never fails the deploy: the release is built and the caller wants it.
       if (built.usage && sourceTenant) {
         try {
@@ -16418,7 +16424,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if (owner !== undefined && owner !== tenant.id) return refuse(c, 'forbidden', 'forbidden');
     const accepting = options.sourceBuilds.accept(tenant.id, slug, input);
     input = undefined;
-    const { buildId } = await accepting;
+    const { buildId } = await interruptedFiled(c, accepting, { operation: 'build.accept', stage: 'interrupted', vertical: slug, tenantId: tenant.id });
     return c.json({ buildId, tenantId: tenant.id, slug, record: `/builder-builds/${encodeURIComponent(tenant.id)}/${encodeURIComponent(buildId)}` }, 202);
   });
 

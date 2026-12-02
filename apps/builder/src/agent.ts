@@ -47,7 +47,7 @@ import { beforeDeadline, BUILD_LIFETIME_MS, BuildQueue, BuildWaitExpired, busyDe
 import { abandonedRecord, AcceptedBuilds, ACCEPTED_ATTEMPTS, handedOverRecord, publishedOf, type AbandonReason, type AcceptedBuild, type DeliveryOutcome } from './accepted-builds.js';
 import { dropRelease, keepRelease, keptRelease } from './kept-release.js';
 import { dropSource, keepSource, SourceNotKept, stageKeptSource } from './kept-source.js';
-import { BUILD_ID_HEADER, BuildLog, buildIdFrom, errorDetail, failureDetail, interruptedRecord, interruptionOf, invalidFields, orBuildFailure, RECORD_INDEX, RECORD_PREFIX, retained, ulid, type BuildRecord } from './build-log.js';
+import { acceptInterrupted, BUILD_ID_HEADER, BuildLog, buildIdFrom, errorDetail, failureDetail, interruptedRecord, interruptionOf, invalidFields, orBuildFailure, RECORD_INDEX, RECORD_PREFIX, retained, ulid, type BuildRecord } from './build-log.js';
 import { editToolFor, resolveAutoSpec, samplingFor } from './model-pairs.js';
 import {
 	orUnhandled,
@@ -1063,19 +1063,24 @@ export class BuilderAgent extends DurableObject<Env> {
 			const { slug, request } = await req.json() as { slug: string; request: unknown };
 			const parsed = sourceBuildRequest.safeParse(request);
 			if (!parsed.success) return refuse(400, `invalid build request (${invalidFields(parsed.error.issues).join(', ')})`);
-			// A submitted snapshot is kept before the build is stored, so the answer below means the
-			// tree is durable here: no start, a restart after a reset included, needs the caller again.
 			try {
-				await this.#accepted.accept({ buildId, tenant: this.#tenant, slug, request: parsed.data });
+				// A submitted snapshot is kept before the build is stored, so the answer below means the
+				// tree is durable here: no start, a restart after a reset included, needs the caller again.
+				try {
+					await this.#accepted.accept({ buildId, tenant: this.#tenant, slug, request: parsed.data });
+				} catch (error) {
+					if (error instanceof SourceNotKept) return refuse(413, sourceBuildFailure(error));
+					throw error;
+				}
+				// No event reaches this object between the writes above and these, so the alarm the
+				// acceptance set finds the record in place.
+				await this.#keepBuildRecord(buildId);
+				const record: BuildRecord = { buildId, slug, outcome: 'building', steps: [{ step: 'accepted', startedAt: new Date().toISOString(), commands: [] }] };
+				await this.ctx.storage.put(`${RECORD_PREFIX}${buildId}`, record);
 			} catch (error) {
-				if (error instanceof SourceNotKept) return refuse(413, sourceBuildFailure(error));
-				throw error;
+				// A write that threw: the runtime's text goes to staff beside the sentence (#2931).
+				return acceptInterrupted(500, buildId, error);
 			}
-			// No event reaches this object between the writes above and these, so the alarm the
-			// acceptance set finds the record in place.
-			await this.#keepBuildRecord(buildId);
-			const record: BuildRecord = { buildId, slug, outcome: 'building', steps: [{ step: 'accepted', startedAt: new Date().toISOString(), commands: [] }] };
-			await this.ctx.storage.put(`${RECORD_PREFIX}${buildId}`, record);
 			return json(202, { buildId });
 		}
 		// The worker's own call, on a new stub, after the one running the build threw: no route

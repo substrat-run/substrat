@@ -21,10 +21,9 @@ export function sourceBuildService(service: { fetch(request: Request): Promise<R
       headers: { ...Object.fromEntries(new Headers(init?.headers)), 'x-service-token': token, 'x-substrat-tenant': tenantId },
     }));
   };
-  const release = async (tenantId: string, sent: Promise<Response>, revision: string | undefined): Promise<BuiltSource> => {
-    let response: Response;
+  const reached = async (tenantId: string, sent: Promise<Response>): Promise<Response> => {
     try {
-      response = await sent;
+      return await sent;
     } catch (e) {
       if (e instanceof ControlPlaneError) throw e;
       // The service binding rejects when the builder's isolate dies mid-build. The caller reads the
@@ -33,12 +32,17 @@ export function sourceBuildService(service: { fetch(request: Request): Promise<R
       console.error('source-build.connection-failed', { tenantId, detail });
       throw new SourceBuildInterrupted(502, 'the build service connection failed before it answered', detail);
     }
-    if (!response.ok) {
-      const problem = await response.json().catch(() => null) as { detail?: string; diagnostic?: unknown } | null;
-      const detail = problem?.detail ?? 'platform build service failed';
-      if (typeof problem?.diagnostic === 'string') throw new SourceBuildInterrupted(response.status, detail, problem.diagnostic);
-      throw new ControlPlaneError(response.status, detail);
-    }
+  };
+  /** A builder's failed answer: its sentence, and the runtime's text for staff when it sent one (#2931). */
+  const failed = async (response: Response, status: number, fallback: string): Promise<never> => {
+    const problem = await response.json().catch(() => null) as { detail?: string; diagnostic?: unknown } | null;
+    const detail = problem?.detail ?? fallback;
+    if (typeof problem?.diagnostic === 'string') throw new SourceBuildInterrupted(status, detail, problem.diagnostic);
+    throw new ControlPlaneError(status, detail);
+  };
+  const release = async (tenantId: string, sent: Promise<Response>, revision: string | undefined): Promise<BuiltSource> => {
+    const response = await reached(tenantId, sent);
+    if (!response.ok) return failed(response, response.status, 'platform build service failed');
     let form: FormData;
     try { form = await response.formData(); } catch { throw new ControlPlaneError(502, 'build service returned an invalid multipart release'); }
     const result = form.get('buildResult');
@@ -62,12 +66,11 @@ export function sourceBuildService(service: { fetch(request: Request): Promise<R
       return release(tenantId, sent, input.revision);
     },
     async accept(tenantId, slug, input) {
-      const response = await request(tenantId, 'builds', {
+      const response = await reached(tenantId, request(tenantId, 'builds', {
         method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ slug, request: input }),
-      });
+      }));
       if (response.status !== 202) {
-        const problem = await response.json().catch(() => null) as { detail?: string } | null;
-        throw new ControlPlaneError(response.status >= 500 || response.ok ? 502 : response.status, problem?.detail ?? 'the build service did not accept the build');
+        await failed(response, response.status >= 500 || response.ok ? 502 : response.status, 'the build service did not accept the build');
       }
       const accepted = sourceBuildAccepted.safeParse(await response.json().catch(() => null));
       if (!accepted.success) throw new ControlPlaneError(502, 'the build service answered an accepted build in a shape this control plane does not know');

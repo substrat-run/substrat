@@ -202,6 +202,19 @@ export async function orBuildFailure(buildId: string, handle: () => Promise<Resp
 }
 
 /**
+ * The answer to an accept that stopped before the agent answered it (#2931): its stub rejected
+ * (502, the worker's catch) or a write inside it threw (500, the agent's route). Whether the build
+ * was stored is not known, so the sentence claims neither; the runtime's text goes beside it for
+ * staff. No record is marked `interrupted` here: a build the agent did store is its alarm's to start
+ * and start again (accepted-builds.ts), and one it did not store has no record to mark.
+ */
+export function acceptInterrupted(status: 500 | 502, buildId: string, error: unknown): Response {
+	const interruption = interruptionOf(error);
+	console.error('source.build.accept.interrupted', { buildId, interruption }, error);
+	return diagnosedResponse(status, `the build service stopped before it said whether it accepted the build (build ${buildId})`, interruption);
+}
+
+/**
  * The record of a build the agent never answered for, or null when it has one that already
  * ended: a finished record is the truer account, and this must not overwrite it.
  */

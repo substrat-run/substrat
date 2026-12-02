@@ -38,7 +38,7 @@ import { fetchMarkupSchedule, studioUsage } from './metering.js';
 import { listTurns, readTurn } from './record.js';
 import { listTurnsQuery, turnIdOfSegment, turnQueryRefusal } from './turns.js';
 import { STUDIO_MODULES } from './studio.js';
-import { BUILD_ID_HEADER, interruptionOf, isBuildId, ulid } from './build-log.js';
+import { acceptInterrupted, BUILD_ID_HEADER, interruptionOf, isBuildId, ulid } from './build-log.js';
 import { pruneLegacySnapshots } from './build-snapshots.js';
 import { BUILDER_TOOLCHAIN } from './toolchain-version.js';
 import { interruptedResponse, refuse, unhandledResponse } from './problem.js';
@@ -218,8 +218,15 @@ app.all('/internal/*', async (c) => {
 	const request = new Request(url, c.req.raw);
 	const agent = c.env.BUILDER_AGENT.get(c.env.BUILDER_AGENT.idFromName(tenant));
 	if (acceptBuild) {
-		request.headers.set(BUILD_ID_HEADER, ulid());
-		return agent.fetch(request);
+		const acceptId = ulid();
+		request.headers.set(BUILD_ID_HEADER, acceptId);
+		try {
+			return await agent.fetch(request);
+		} catch (error) {
+			// The stub rejected, so the agent's own answer is lost: without this the throw reached
+			// `app.onError`, a 500 with nothing staff could read (#2931).
+			return acceptInterrupted(502, acceptId, error);
+		}
 	}
 	if (path !== '/internal/build') return agent.fetch(request);
 	// A build is named here, so a build the agent never answers for still has an id the
