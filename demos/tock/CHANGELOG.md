@@ -1,5 +1,23 @@
 # @substrat-run/demo-tock
 
+## 0.2.0
+
+### Minor Changes
+
+- 38df050: Keep each final's counts by show, episode, campaign, flight and creative, and read them back over a range of days with a measurement report.
+
+### Patch Changes
+
+- Updated dependencies [9fb1665]
+- Updated dependencies [8803a2e]
+- Updated dependencies [7d29b73]
+- Updated dependencies [f35dee5]
+  - @substrat-run/contracts@0.224.0
+  - @substrat-run/kernel@0.227.0
+  - @substrat-run/vertical-host@0.227.0
+  - @substrat-run/adapter-cloudflare@0.227.0
+  - @substrat-run/adapter-sqlite@0.227.0
+
 ## 0.1.0
 
 ### Minor Changes

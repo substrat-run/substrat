@@ -1,5 +1,22 @@
 # @substrat-run/vertical-host
 
+## 0.227.0
+
+### Minor Changes
+
+- 7d29b73: `/api/mcp/code` can hold `search` to a per-client policy (`mcp.code.clientPolicy`), intersected with the delegated scope and the person's keys; a bearer subject names its MCP client as `client` (#3705).
+
+### Patch Changes
+
+- f35dee5: The connector call contract has an `activity` role: a console's read of one connection that asks the provider, connection-level like a probe, carrying the console's `source` and `live` switches and answering `connectionActivity` (#3377). Scrive's archive read and its live join are now such calls: `runScriveCall` serves `activity` in process, with the ledger handed beside the call, and reads through the connection the call carries (`ScriveInspection.connection` replaces `open()`). The ledger alone is still read with nothing opened. A vertical-defined connector refuses an `activity` call. What the console shows is unchanged.
+- Updated dependencies [9fb1665]
+- Updated dependencies [8803a2e]
+- Updated dependencies [7d29b73]
+- Updated dependencies [f35dee5]
+  - @substrat-run/contracts@0.224.0
+  - @substrat-run/kernel@0.227.0
+  - @substrat-run/vertical-auth@0.41.0
+
 ## 0.226.0
 
 ### Patch Changes

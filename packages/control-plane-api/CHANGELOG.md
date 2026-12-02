@@ -1,5 +1,20 @@
 # @substrat-run/control-plane-api
 
+## 0.227.0
+
+### Minor Changes
+
+- 8803a2e: A repository connected with the dashboard's one-click CI setup becomes the vertical's project repository when the vertical has none, with the branch and directory it was set up with, so a pinned revision build fetches from it (#2953). The control plane reads and sets it at `/tenants/:tenantId/verticals/:slug/repository`, held to the tenant's own verticals; an existing project is kept as it is, and the setup says which repository it builds from.
+
+### Patch Changes
+
+- daa7b33: An accepted build that stopped before the builder answered (#2931), whether the builder's agent rejected or a write inside it threw, now keeps the runtime's error on a row only staff read, as a waited-for build already did. The caller still gets a 502 with a sentence that names the build's id and says neither that the build was accepted nor that it was not. Nothing marks a record for it, so a build that was stored is still started and restarted by its alarm.
+- Updated dependencies [9fb1665]
+- Updated dependencies [8803a2e]
+- Updated dependencies [f35dee5]
+  - @substrat-run/contracts@0.224.0
+  - @substrat-run/kernel@0.227.0
+
 ## 0.226.0
 
 ### Minor Changes
