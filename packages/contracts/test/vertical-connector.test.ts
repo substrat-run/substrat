@@ -250,6 +250,20 @@ describe('first-party connector scripts (docs/rfc/connector-scripts.md)', () => 
     expect(connectorCallRequest.safeParse({ ...vertical, config: {} }).success).toBe(false);
   });
 
+  it('takes a reconcile of one record (#3377): scoped, naming its scope and record, a config only on a first-party call', () => {
+    const connection = { id: '01HZ0000000000000000000009', tenantId: '01HZ0000000000000000000000', vertical: 'todo', provider: 'scrive', externalAccountRef: null, expiresAt: null, secret: {} };
+    const reconcile = { role: 'reconcile', provider: 'scrive', connection, scopeId: '01HZ0000000000000000000001', record: 'instance-1', state: [], config: { baseUrl: 'https://scrive.example' } };
+    expect(connectorScriptCallRequest.parse(reconcile)).toMatchObject({ role: 'reconcile', record: 'instance-1' });
+    expect(isConnectionLevelConnectorRole('reconcile')).toBe(false);
+    const { scopeId: _scope, ...unscoped } = reconcile;
+    expect(connectorScriptCallRequest.safeParse(unscoped).success).toBe(false);
+    expect(connectorScriptCallRequest.safeParse({ ...reconcile, record: '' }).success).toBe(false);
+    const { config: _config, ...bare } = reconcile;
+    const vertical = { ...bare, provider: 'acme.docbox', connection: { ...connection, provider: 'acme.docbox' } };
+    expect(connectorCallRequest.safeParse(vertical).success).toBe(true);
+    expect(connectorCallRequest.safeParse({ ...vertical, config: {} }).success).toBe(false);
+  });
+
   it('carries a per-call config on a dispatch too (#3377), and never on a bind', () => {
     const connection = { id: '01HZ0000000000000000000009', tenantId: '01HZ0000000000000000000000', vertical: 'todo', provider: 'bolagsverket', externalAccountRef: null, expiresAt: null, secret: {} };
     const event = {

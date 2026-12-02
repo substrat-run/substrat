@@ -384,6 +384,13 @@ Usage:
                                               Takes push's own overrides too: --skip-lint,
                                               --allow-unserved-ui, --allow-unswept-schedules,
                                               --require-data-loss-check and --async-build
+                    [--version-id <id>] [--ack-permissions] [--ack-migrations] [--review <token>]
+                                              a push to a named environment is judged by the
+                                              permission and migration checkpoints against the
+                                              version it serves; a refusal prints the diffs and
+                                              a --review token. --version-id binds the version
+                                              already pushed instead of pushing again, so the
+                                              acknowledgement answers the review it printed
   substrat preview delete --tag <tag> [--slug <s>]  reap a preview (idempotent)
   substrat preview ls [--slug <s>]            list a vertical's active previews
   substrat environment ls [--slug <s>]        list the app's environments: production, which
@@ -1396,6 +1403,7 @@ async function cmdPreview(): Promise<void> {
   const usage =
     'usage: substrat preview create [dir] --tag <tag> [--source-scope <id>] [--empty] [--ttl 72h|none] [--surface <s>] [--refresh]\n' +
     '                               [--sample <n>] [--max-rows <n>] [--sample-over-cap <n>]\n' +
+    '                               [--version-id <id>] [--ack-permissions] [--ack-migrations] [--review <token>]\n' +
     '       substrat preview delete --tag <tag> [--slug <slug>]\n' +
     '       substrat preview ls [dir] [--slug <slug>]';
   const isDelete = sub === 'delete' || sub === 'rm' || sub === 'down';
@@ -1412,11 +1420,28 @@ async function cmdPreview(): Promise<void> {
       console.error(usage);
       process.exit(1);
     }
+    // #3638: a version already pushed (the one a refused push to a named environment printed) is
+    // bound as it is, without pushing again, so the review its acknowledgement answers stays its own.
+    const pushedId = flag('version-id');
+    const reviewFlag = flag('review');
+    const review = reviewFlag === undefined ? undefined : parseReviewToken(reviewFlag);
+    if (review === null) {
+      console.error('--review takes the token a refused push printed (<base>:<digest>)');
+      process.exit(1);
+    }
+    const acknowledge = argv.includes('--ack-permissions') || argv.includes('--ack-migrations') || review
+      ? {
+          ...(argv.includes('--ack-permissions') ? { permissionChange: true } : {}),
+          ...(argv.includes('--ack-migrations') ? { migrationChange: true } : {}),
+          ...(review ? { review } : {}),
+        }
+      : undefined;
     // Same gate, same reason as `cmdPush` (#955): a preview runs the same code on the same
-    // runtime, and the refusal should arrive before the registry round-trip below.
-    const linted = assertLayerRules(dir, argv.includes('--skip-lint'));
+    // runtime, and the refusal should arrive before the registry round-trip below. A version
+    // already pushed passed it when it was pushed.
+    const linted = pushedId ? undefined : assertLayerRules(dir, argv.includes('--skip-lint'));
     const meta = readVerticalMeta(dir);
-    reportOutbound(dir, meta.outbound);
+    if (!pushedId) reportOutbound(dir, meta.outbound);
     const slug = flag('slug') ?? meta.slug;
     if (!slug) {
       console.error('no --slug given and none in package.json');
@@ -1442,45 +1467,51 @@ async function cmdPreview(): Promise<void> {
     const { controlPlaneUrl, header, as } = auth;
     console.log(`authenticating with ${as}`);
     const versionSlugs = tenant ? [`${tenant}/${slug}`, slug] : [slug];
-    // Preview pushes default to a FREE prerelease label (`<base>-<tag>.<n>`), not a real
-    // registry coordinate — an explicit --version still wins (issue #509 ask (e)).
-    const version =
-      flag('version') ?? (await previewVersion(controlPlaneUrl, header, versionSlugs, meta.versionSeed, tag));
-    console.log(`pushing ${slug}@${version} for preview '${tag}' …`);
-    const pushed = await push({
-      dir, slug, version, name: meta.name, tenant,
-      // A preview runs the same code on the same runtime, so it is gated the same (#955),
-      // by the pre-flight above — whose receipt keeps this from re-scanning the tree.
-      skipLint: argv.includes('--skip-lint'),
-      // …and by the same UI preflight (#881), so it needs the same override. Previews are
-      // per-PR and run on every push, which makes this the path most likely to meet the
-      // refusal — and until #1209 the only one where the remedy it names did nothing.
-      allowUnservedUi: argv.includes('--allow-unserved-ui'),
-      // …and the same schedule check (#1646): a preview's schedules need a sweeper too.
-      allowUnsweptSchedules: argv.includes('--allow-unswept-schedules'),
-      // …and the same data-loss replay (#2321), which a preview's migrations meet too.
-      requireDataLossCheck: dataLossCheckRequired(argv),
-      // …and may follow an accepted build as a push does (#2951).
-      asyncBuild: asyncBuildAsked(argv),
-      linted,
-      preparedWorker,
-      envSpec: meta.envSpec,
-      ownerGrants: meta.ownerGrants,
-      entitlements: meta.entitlements,
-      provides: meta.provides,
-      requires: meta.requires,
-      provisions: meta.provisions,
-      sendsEmail: meta.sendsEmail,
-      lifecycle: meta.lifecycle,
-      usesModels: meta.usesModels,
-      surfaces: meta.surfaces,
-      outbound: meta.outbound,
-      calls: meta.calls,
-      people: meta.people,
-      issuerScopes: meta.issuerScopes,
-      controlPlaneUrl, authHeader: header,
-    });
-    console.log(`  ${formatDataLossCheck(pushed.dataLoss)}`);
+    /** Push the working tree, as every preview create did before #3638's `--version-id`. */
+    const pushForPreview = async (lintReceipt: NonNullable<typeof linted>) => {
+      // Preview pushes default to a FREE prerelease label (`<base>-<tag>.<n>`), not a real
+      // registry coordinate — an explicit --version still wins (issue #509 ask (e)).
+      const version =
+        flag('version') ?? (await previewVersion(controlPlaneUrl, header, versionSlugs, meta.versionSeed, tag!));
+      console.log(`pushing ${slug}@${version} for preview '${tag}' …`);
+      const out = await push({
+        dir, slug, version, name: meta.name, tenant,
+        // A preview runs the same code on the same runtime, so it is gated the same (#955),
+        // by the pre-flight above — whose receipt keeps this from re-scanning the tree.
+        skipLint: argv.includes('--skip-lint'),
+        // …and by the same UI preflight (#881), so it needs the same override. Previews are
+        // per-PR and run on every push, which makes this the path most likely to meet the
+        // refusal — and until #1209 the only one where the remedy it names did nothing.
+        allowUnservedUi: argv.includes('--allow-unserved-ui'),
+        // …and the same schedule check (#1646): a preview's schedules need a sweeper too.
+        allowUnsweptSchedules: argv.includes('--allow-unswept-schedules'),
+        // …and the same data-loss replay (#2321), which a preview's migrations meet too.
+        requireDataLossCheck: dataLossCheckRequired(argv),
+        // …and may follow an accepted build as a push does (#2951).
+        asyncBuild: asyncBuildAsked(argv),
+        linted: lintReceipt,
+        preparedWorker,
+        envSpec: meta.envSpec,
+        ownerGrants: meta.ownerGrants,
+        entitlements: meta.entitlements,
+        provides: meta.provides,
+        requires: meta.requires,
+        provisions: meta.provisions,
+        sendsEmail: meta.sendsEmail,
+        lifecycle: meta.lifecycle,
+        usesModels: meta.usesModels,
+        surfaces: meta.surfaces,
+        outbound: meta.outbound,
+        calls: meta.calls,
+        people: meta.people,
+        issuerScopes: meta.issuerScopes,
+        controlPlaneUrl, authHeader: header,
+      });
+      console.log(`  ${formatDataLossCheck(out.dataLoss)}`);
+      return out;
+    };
+    const pushed = pushedId ? { id: pushedId, verticalSlug: undefined as string | undefined } : await pushForPreview(linted!);
+    if (pushedId) console.log(`binding the pushed version ${pushedId} to preview '${tag}' …`);
     const empty = argv.includes('--empty');
     const created = await createPreview({
       controlPlaneUrl, header,
@@ -1494,6 +1525,7 @@ async function cmdPreview(): Promise<void> {
       ...(flag('surface') ? { surface: flag('surface')! } : {}),
       refresh: argv.includes('--refresh'),
       ...(Object.keys(copy).length > 0 ? { copy } : {}),
+      ...(acknowledge ? { acknowledge } : {}),
     });
     console.log(`✓ preview '${tag}' ${created.reused ? 'updated' : 'created'} → ${created.url}`);
     console.log(

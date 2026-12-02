@@ -1,5 +1,16 @@
 # @substrat-run/demo-notes
 
+## 0.3.6
+
+### Patch Changes
+
+- Updated dependencies [2234c6e]
+  - @substrat-run/kernel@0.228.0
+  - @substrat-run/adapter-sqlite@0.228.0
+  - @substrat-run/adapter-cloudflare@0.228.0
+  - @substrat-run/demo-todo@1.0.41
+  - @substrat-run/vertical-host@0.228.0
+
 ## 0.3.5
 
 ### Patch Changes

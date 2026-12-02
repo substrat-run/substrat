@@ -38,8 +38,8 @@ import {
   relayConnectionUpsert,
   type VerticalClient,
 } from '@substrat-run/control-plane-api';
-import { SCRIVE_CONNECTION_GRANTS, ScriveMock, scriveCallbackPath, scriveConnector } from '../src/index.js';
-import { onDelivery, reconcileOwnableOn } from './on-host.js';
+import { SCRIVE_CONNECTION_GRANTS, ScriveMock, scriveCallbackPath, scriveConnector, sweepScriveReconciliations } from '../src/index.js';
+import { onDelivery, ownableDoorOn, reconcileOwnableOn } from './on-host.js';
 
 /**
  * D-83, #3530 step 6: Scrive's routed delivery (`connector:scrive`) through a named environment's OWN
@@ -288,7 +288,12 @@ describe("Scrive's routed delivery through a named environment's own account (#3
     await choose('none');
     const after = await issue(env);
     expect(await drain(env, [intent(after.event)])).toEqual([expect.objectContaining({ status: 'failed', lastError: INERT_SCOPE_REASON })]);
+    const asked = calls.sandbox;
     await expect(reconcileOwnableOn(host, own, sent.instanceId, { fetch: fetchFor(), baseUrl: BASE, actor })).rejects.toThrow(INERT_SCOPE_REASON);
+    // Its sweep (#3377: one `reconcile` call per row) refuses the open for every row, and asks its account nothing.
+    const swept = await sweepScriveReconciliations(ownableDoorOn(host, own, { fetch: fetchFor(), baseUrl: BASE, actor }));
+    expect(swept).toMatchObject({ polled: 0, failed: [{ instanceId: sent.instanceId, error: expect.stringContaining(INERT_SCOPE_REASON) }] });
+    expect(calls.sandbox).toBe(asked);
     expect(sandbox.documents.size).toBe(1);
 
     // Production's account was never asked, and nothing reached the install.

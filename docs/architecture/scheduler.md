@@ -24,7 +24,7 @@ Two pieces of work are correct, tested, and **have no caller on a timer**:
 | Work | Unit of work | Finds its work via |
 |---|---|---|
 | Executor retry | `host.drainDue(tenantId, scopeId)` | `listScopes({ status: 'active' })` |
-| Connector reconciliation | `sweepScriveReconciliations(door, { baseUrl })`, one connection's door (#3377) | `listConnections({ provider })` |
+| Connector reconciliation | `sweepScriveReconciliations(door)`, one connection's return door; each row is one `reconcile` call (#3377) | `listConnections({ provider })` |
 
 Both are "run every so often, per unit, do the due work, record health." Neither holds a timer,
 by design — a timer is a deployment concern, and inventing one per feature would scatter the same
@@ -50,7 +50,7 @@ That makes the long-term architecture concrete:
   webhooks are an optimization.
 - **Push is a latency layer added on top when latency justifies it** (connections.md §5, #96).
   A webhook handler resolves `(tenant, scope, connection, instance)` from its capability URL and
-  calls `reconcileScriveDispatch(door, instanceId, { baseUrl })` — the *exact* call
+  calls `reconcileScriveDispatch(door, instanceId)` — the *exact* call
   the sweep already makes per row. It is a faster trigger for the same driver, not a second code
   path.
 

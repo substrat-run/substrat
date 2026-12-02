@@ -281,7 +281,25 @@ export async function createPreview(opts: {
   waitMs?: number;
   /** Default `setTimeout`; a test passes its own. */
   sleep?: (ms: number) => Promise<void>;
+  /**
+   * #3638: when `tag` names one of the app's environments, the checkpoints this push acknowledges in
+   * that environment alone, and the review they answer. Sent on every call, polls included, since the
+   * call that binds the version is judged with it.
+   */
+  acknowledge?: { permissionChange?: boolean; migrationChange?: boolean; review?: { base: string | null; digest: string } };
 }): Promise<PreviewCreated> {
+  try {
+    return await createPreviewCalls(opts);
+  } catch (e) {
+    // A refused push to a named environment is answered by binding this same version again: a new
+    // push is a new version, which the review the refusal prints was not read for.
+    throw await explainEnvironmentRefusal(e, opts, opts.tag,
+      `the version is pushed: answer with substrat preview create --tag ${opts.tag} --version-id ${idOf(opts.versionId)}, ` +
+        'the --ack-* flags it needs and --review, which binds it without pushing again');
+  }
+}
+
+async function createPreviewCalls(opts: Parameters<typeof createPreview>[0]): Promise<PreviewCreated> {
   const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   const waitMs = opts.waitMs ?? PREVIEW_COPY_WAIT_MS;
   const giveUpAt = Date.now() + waitMs;
@@ -319,6 +337,8 @@ export async function createPreview(opts: {
             ...(opts.copy ?? {}),
             // The first call only: on a later one it would stop the copy this call started.
             ...(opts.refresh && call === 1 ? { refresh: true } : {}),
+            // #3638: every call, since the one that binds the version is judged with it.
+            ...(opts.acknowledge ? { acknowledge: opts.acknowledge } : {}),
             // #2450 step 2: this client takes a 202 and calls again, so a copy too large for one
             // request runs in the background. A control plane that predates it ignores the field.
             async: true,
@@ -492,21 +512,34 @@ export async function serveEnvironment(opts: {
       { retry: 'idempotent' },
     );
   } catch (e) {
-    // #3638: a change the environment's checkpoints wait on, or a review that moved under the
-    // acknowledgement (#2333), is answered by the diffs against what THIS environment serves.
-    const message = e instanceof Error ? e.message : String(e);
-    const checkpoint = message.includes('acknowledge it in this environment');
-    if (!(e instanceof PreviewCallFailed) || (!checkpoint && !/\breview\b/.test(message))) throw e;
-    const env = (await listEnvironments(opts).catch(() => [])).find((x) => !x.production && x.name === opts.name);
-    const base = env?.serving?.versionId ?? env?.versionId ?? null;
-    const lines = base === null
-      ? ['(the version the environment serves could not be read, so there is nothing to diff against)']
-      : await explainAgainst(opts, base, {
-          permission: message.includes('changes the permission surface'),
-          migration: message.includes('changes migrations'),
-        }, `the environment '${opts.name}' serves ${idOf(base)}; serving ${idOf(opts.versionId)}.`);
-    throw new Error(`${message}\n\n${lines.join('\n')}`);
+    throw await explainEnvironmentRefusal(e, opts, opts.name);
   }
+}
+
+/**
+ * #3638: a change a named environment's checkpoints wait on, or a review that moved under the
+ * acknowledgement (#2333), answered by the diffs against what THAT environment serves (its own
+ * script's version, or before its first serve its preview's) and the review token to acknowledge them
+ * with. Any other failure is handed back as it was. `answer` is a closing line saying how to re-run.
+ */
+async function explainEnvironmentRefusal(
+  e: unknown,
+  opts: { controlPlaneUrl: string; header: Record<string, string>; slug: string; versionId: string },
+  name: string,
+  answer?: string,
+): Promise<unknown> {
+  const message = e instanceof Error ? e.message : String(e);
+  const checkpoint = message.includes('acknowledge it in this environment');
+  if (!(e instanceof PreviewCallFailed) || (!checkpoint && !/\breview\b/.test(message))) return e;
+  const env = (await listEnvironments(opts).catch(() => [])).find((x) => !x.production && x.name === name);
+  const base = env?.serving?.versionId ?? env?.versionId ?? null;
+  const lines = base === null
+    ? ['(the version the environment serves could not be read, so there is nothing to diff against)']
+    : await explainAgainst(opts, base, {
+        permission: message.includes('changes the permission surface'),
+        migration: message.includes('changes migrations'),
+      }, `the environment '${name}' serves ${idOf(base)}; serving ${idOf(opts.versionId)}.`);
+  return new Error(`${message}\n\n${[...lines, ...(answer ? [answer] : [])].join('\n')}`);
 }
 
 /**

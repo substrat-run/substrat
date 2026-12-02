@@ -1,5 +1,11 @@
 # @substrat-run/cli
 
+## 0.69.0
+
+### Minor Changes
+
+- 4b9a651: The platform build holds a declared worker entry to its declarations (D-76, #3525): beside the surface check it re-emits `substrat.entry` with the `@substrat-run/model-emit` the project pins and refuses a release whose committed entry is missing, stale or cannot be rendered, naming the file, its first differing line and `substrat entry`. A project that declares no `substrat.entry` keeps its hand-written entry and is not judged. `entryVerdict` is the check, exported from the CLI.
+
 ## 0.68.1
 
 ### Patch Changes

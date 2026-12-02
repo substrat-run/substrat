@@ -17,6 +17,9 @@
  * `live`, intents handed off live are also owed to that receiver. As on the Durable Object, which
  * receivers a message is owed is the mode its handoff named.
  *
+ * A6 (#3472): with `lakeEvents`, an event handed off live with the lake on is also owed the lake
+ * receiver (`LAKE_RECEIVER`), as on the Durable Object.
+ *
  * #3474: it counts exactly what it receives and what becomes of each delivery, per UTC day, through
  * the same kernel `BrokerStore`; given a `lake`, `deliverDue()` ships those counts when a ship is due
  * (`shipCounts()` ships now), as the Durable Object's alarm does.
@@ -31,6 +34,7 @@ import {
   BrokerRelay,
   BrokerStore,
   compareDeliveries,
+  LAKE_RECEIVER,
   LIVE_RECEIVER,
   SHADOW_RECEIVER,
   ShadowRecorder,
@@ -92,6 +96,11 @@ export interface InProcessDeliveryBrokerOptions {
   live?: { receiver: DeliveryReceiver; policy?: DeliveryPolicyInput };
   /** A5: how the comparison reads a scope's witness (`SqliteScopeHost.deliveryWitness`). */
   witness?: WitnessReader;
+  /**
+   * A6 (#3472): the lake receiver (`LAKE_RECEIVER`), owed each event handed off live with the lake on,
+   * and its policy. Omitted: no event is owed the lake here, and the lake stays the drain's.
+   */
+  lakeEvents?: { receiver: DeliveryReceiver; policy?: DeliveryPolicyInput };
   /** A5: the identity the comparison reports under. */
   ids?: { tenantId: string; app: string; environment?: string };
   /**
@@ -137,6 +146,9 @@ export class InProcessDeliveryBroker implements DeliveryBroker {
       const subscriptions: InProcessSubscription[] = [
         ...(this.recorder ? [{ name: SHADOW_RECEIVER, receiver: this.recorder.receiver(this.now) }] : []),
         ...(options.live ? [{ name: LIVE_RECEIVER, receiver: options.live.receiver, ...(options.live.policy ? { policy: options.live.policy } : {}) }] : []),
+        ...(options.lakeEvents
+          ? [{ name: LAKE_RECEIVER, receiver: options.lakeEvents.receiver, ...(options.lakeEvents.policy ? { policy: options.lakeEvents.policy } : {}) }]
+          : []),
         ...(options.receiver ? [{ name: 'default', receiver: options.receiver, ...(options.policy ? { policy: options.policy } : {}) }] : []),
         ...(options.subscriptions ?? []),
         ...(this.relay ? [{ name: RELAY_SUBSCRIPTION, receiver: this.relay.receiver(), ...(relayPolicy ? { policy: relayPolicy } : {}) }] : []),

@@ -1,5 +1,5 @@
 /**
- * K-74, A5 (#3471, rfc/broker-and-tenant-isolation.md §4.7): the two rollout switches for the
+ * K-74, A5 (#3471, rfc/broker-and-tenant-isolation.md §4.7) and A6 (#3472): the rollout switches for the
  * delivery broker, read the way `DIRECTORY_MIRROR` is: `off` (or unset), `all`, or a comma list.
  *
  * - `DELIVERY_BROKER_SHADOW`: the tenants whose scopes hand off to their app's broker, which
@@ -20,6 +20,13 @@
  * - a kick that is the broker's (`broker: true`) drains the scope as any kick did before. For a
  *   tenant that is not live, it is declined and drains nothing, so a broker never causes an effect
  *   the platform has not switched on.
+ *
+ * - `DELIVERY_BROKER_LAKE` (A6, #3472, §9.2): the tenants or exact tenant/app pairs whose events the
+ *   broker ships to the lake, as one more subscriber. It means something only where the app is live:
+ *   lake without live is off. **Off by default.** Only for a production install, and only where this
+ *   deployment ships the lake from the scope's drain object (`PLATFORM_DRAIN_KICK`, the stream and a
+ *   way to reach the vertical): a named environment's events stay the drain's. Removing an entry
+ *   hands the lake back to the drain at once: the broker's ask is declined, and the pass ships again.
  *
  * Every driver runs the same engine over the scope's own rows, through the same per-scope drain
  * object, and an intent leaves `pending` once: whichever asks first runs it, and the rest find it
@@ -52,9 +59,9 @@ export function parseTenantSwitch(name: string, value: unknown): TenantSwitch {
 const holds = (s: TenantSwitch, tenant: string) => s.all || s.tenants.has(tenant);
 
 /** Legacy tenant entries and exact `<tenant id>:<registry app slug>` entries can share a list. */
-function parseLiveSwitch(value: unknown): { tenants: TenantSwitch; apps: ReadonlySet<string> } {
+function parseAppSwitch(name: string, value: unknown): { tenants: TenantSwitch; apps: ReadonlySet<string> } {
   if (typeof value !== 'string' || !value.includes(':')) {
-    return { tenants: parseTenantSwitch('DELIVERY_BROKER_LIVE', value), apps: new Set() };
+    return { tenants: parseTenantSwitch(name, value), apps: new Set() };
   }
   const entries = value.split(',').map((entry) => entry.trim());
   const tenantEntries: string[] = [];
@@ -66,19 +73,21 @@ function parseLiveSwitch(value: unknown): { tenants: TenantSwitch; apps: Readonl
     }
     const [tenant, app, extra] = entry.split(':');
     if (extra !== undefined || !tenantIdSchema.safeParse(tenant).success || !verticalSlug.safeParse(app).success) {
-      throw new Error('DELIVERY_BROKER_LIVE: expected <tenant id>:<registry app slug>');
+      throw new Error(`${name}: expected <tenant id>:<registry app slug>`);
     }
     apps.add(entry);
   }
   if (apps.size && tenantEntries.some((entry) => entry === 'all' || entry === 'off')) {
-    throw new Error('DELIVERY_BROKER_LIVE: all and off must stand alone');
+    throw new Error(`${name}: all and off must stand alone`);
   }
-  return { tenants: parseTenantSwitch('DELIVERY_BROKER_LIVE', tenantEntries.join(',')), apps };
+  return { tenants: parseTenantSwitch(name, tenantEntries.join(',')), apps };
 }
 
 /** A refused value is logged and the whole switch is read as off. */
-export function deliveryBrokerSwitchesOf(env: { DELIVERY_BROKER_SHADOW?: string; DELIVERY_BROKER_LIVE?: string }): {
+export function deliveryBrokerSwitchesOf(env: { DELIVERY_BROKER_SHADOW?: string; DELIVERY_BROKER_LIVE?: string; DELIVERY_BROKER_LAKE?: string }): {
   modeFor(tenantId: string, app?: string | null): DeliveryBrokerMode;
+  /** A6: whether the lake is the broker's for this tenant and app. Only ever true where `modeFor` is `live`. */
+  lakeFor(tenantId: string, app?: string | null): boolean;
 } {
   const read = <T>(parse: () => T, fallback: T): T => {
     try {
@@ -89,12 +98,15 @@ export function deliveryBrokerSwitchesOf(env: { DELIVERY_BROKER_SHADOW?: string;
     }
   };
   const shadow = read(() => parseTenantSwitch('DELIVERY_BROKER_SHADOW', env.DELIVERY_BROKER_SHADOW), OFF);
-  const live = read(() => parseLiveSwitch(env.DELIVERY_BROKER_LIVE), { tenants: OFF, apps: new Set<string>() });
+  const none = { tenants: OFF, apps: new Set<string>() };
+  const live = read(() => parseAppSwitch('DELIVERY_BROKER_LIVE', env.DELIVERY_BROKER_LIVE), none);
+  const lake = read(() => parseAppSwitch('DELIVERY_BROKER_LAKE', env.DELIVERY_BROKER_LAKE), none);
+  const listed = (s: typeof live, tenantId: string, app?: string | null) => holds(s.tenants, tenantId) || (!!app && s.apps.has(`${tenantId}:${app}`));
+  const modeFor = (tenantId: string, app?: string | null): DeliveryBrokerMode =>
+    listed(live, tenantId, app) ? 'live' : holds(shadow, tenantId) ? 'shadow' : 'off';
   return {
-    modeFor(tenantId, app) {
-      if (holds(live.tenants, tenantId) || (app && live.apps.has(`${tenantId}:${app}`))) return 'live';
-      return holds(shadow, tenantId) ? 'shadow' : 'off';
-    },
+    modeFor,
+    lakeFor: (tenantId, app) => modeFor(tenantId, app) === 'live' && listed(lake, tenantId, app),
   };
 }
 

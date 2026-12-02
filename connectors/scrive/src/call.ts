@@ -7,15 +7,22 @@ import {
   type ConnectorScriptCallRequest,
 } from '@substrat-run/contracts';
 import { ConnectorRefusal, isConnectorRefusal, settleConnectionUse, type ConnectionContext, type FetchLike } from '@substrat-run/kernel';
-import type { ScriveDeliveryContext } from './connection.js';
-import { probeScriveConnection, probeScriveSecret, scriveConnectionActivity, scriveConnector, type ScriveConnectorOptions } from './index.js';
+import type { ScriveAttachmentDoor, ScriveDeliveryContext, ScriveScopeDoor } from './connection.js';
+import {
+  probeScriveConnection,
+  probeScriveSecret,
+  reconcileScriveRecord,
+  scriveConnectionActivity,
+  scriveConnector,
+  type ScriveConnectorOptions,
+} from './index.js';
 
 /**
  * Scrive over the one call contract (D-73: `connectorScriptCallRequest` → `connectorCallResponse`,
  * #3377).
  *
  * The control plane calls {@link runScriveCall} in its own process for the roles the contract has
- * and Scrive serves: `probe-candidate`, `probe`, `activity` and `dispatch`. Everything a probe needs
+ * and Scrive serves: `probe-candidate`, `probe`, `activity`, `dispatch` and `reconcile`. Everything a probe needs
  * arrives in the call: the credential and the deployment's configuration (`config.baseUrl`). An
  * `activity` read (the console asking Scrive's own archive, or its current state joined onto the
  * ledger) is a probe's call plus the ledger, which the in-process caller hands beside it, live: a
@@ -34,9 +41,14 @@ import { probeScriveConnection, probeScriveSecret, scriveConnectionActivity, scr
  * projection the platform makes in process (`scriveConnectionActivity` handed no connection), as
  * every other connector's activity is, so it still answers when the credential cannot be opened.
  *
- * The return path (a reconcile, the sweep, a callback) is not a role the contract has: it lands
- * where its own ledger says rather than through a binding, through two doors, and reads each
- * landing's refusal. It is handed one connection's door instead (`ScriveConnectionDoor`).
+ * The return path (the sweep, a callback, an explicit reconcile) is the contract's `reconcile` role,
+ * one call per dispatch ledger row: the platform opens the connection where the row says and carries
+ * its credential, the row's instance (`record`), its scope and `config.baseUrl` in the call. The row
+ * lands where it says rather than through a binding, through an operation and the attachment store,
+ * reading each landing's refusal, so the in-process caller hands beside the call what no hop carries:
+ * the ledger, live (a row holds its callback's capability token), and doors into the call's one scope
+ * (`landing`). A reconcile without them is refused. What decides WHICH rows to reconcile (the sweep's
+ * walk, the callback's token check) reads the ledger alone and opens nothing (`ScriveReturnDoor`).
  *
  * The server is this package's own rather than the kernel's, because a connector compiles against
  * the oldest kernel its peer range admits (`lint:peer-floor`), and that kernel has none.
@@ -50,6 +62,12 @@ export type ScriveCallAnswer = { status: 200; body: ConnectorCallResponse } | { 
 /** The configuration a probe call carries, from the control plane's own options. */
 export function scriveCallConfig(options: { baseUrl: string }): Record<string, string> {
   return { baseUrl: options.baseUrl };
+}
+
+/** The doors a reconcile is handed in process, into the call's one scope: see {@link runScriveCall}. */
+export interface ScriveCallLanding {
+  scope(): Promise<ScriveScopeDoor>;
+  attachments(): Promise<ScriveAttachmentDoor>;
 }
 
 /** The doors a dispatch is handed in process: see {@link runScriveCall}. */
@@ -73,6 +91,13 @@ export interface ScriveCallDeps {
   state?: ConnectionContext['state'];
   /** In process only: the delivery's own doors. */
   delivery?: ScriveCallDelivery;
+  /** In process only: a reconcile's doors into the one scope the call names. Served only with `state`. */
+  landing?: ScriveCallLanding;
+  /**
+   * In process only: a reconcile keeps a sealed file held as too large held while the document is
+   * unchanged (a passive pass). No platform caller asks it; the contract carries no such switch.
+   */
+  honourHeld?: boolean;
   /**
    * In process only: throw what the connector threw instead of answering `ok: false`. The answer
    * says only `refused` and a message, so the provider's status and who refused (#841) do not
@@ -97,7 +122,13 @@ export async function runScriveCall(body: unknown, deps: ScriveCallDeps): Promis
   }
   const req = parsed.data;
   if (req.provider !== 'scrive') return { status: 400, body: { error: `this connector serves scrive, not ${req.provider}` } };
-  const served = ['probe', 'probe-candidate', ...(deps.state ? ['activity'] : []), ...(deps.state && deps.delivery ? ['dispatch'] : [])];
+  const served = [
+    'probe',
+    'probe-candidate',
+    ...(deps.state ? ['activity'] : []),
+    ...(deps.state && deps.delivery ? ['dispatch'] : []),
+    ...(deps.state && deps.landing ? ['reconcile'] : []),
+  ];
   if (!served.includes(req.role)) {
     return { status: 400, body: { error: `${req.role} is not served by the scrive connector here; it serves ${served.join(', ')}` } };
   }
@@ -122,12 +153,22 @@ export async function runScriveCall(body: unknown, deps: ScriveCallDeps): Promis
   };
   try {
     const result = await runRole(req, baseUrl, fetch, deps);
-    // A probe and an activity read write no state, and a dispatch writes the ledger through the live door it was handed.
+    // A probe and an activity read write no state; a dispatch and a reconcile write the ledger through the live door they were handed.
     return { status: 200, body: { ok: true, result, state: [], uses } };
   } catch (e) {
     if (deps.rethrow) throw e;
     return { status: 200, body: { ok: false, refused: isConnectorRefusal(e), error: message(e), uses } };
   }
+}
+
+/** The connection a call carries, as every role at this package's peer floor names it. */
+type CallConnection = Extract<ConnectorScriptCallRequest, { role: 'probe' }>['connection'];
+
+/** The half of the contract's `reconcile` call Scrive reads. */
+interface ScriveReconcileCall {
+  connection: CallConnection;
+  scopeId: string;
+  record: string;
 }
 
 /** The half of the contract's `activity` call Scrive reads. */
@@ -151,6 +192,16 @@ async function runRole(req: ConnectorScriptCallRequest, baseUrl: string, fetch: 
       { baseUrl, live: call.live, source: call.source },
     );
   }
+  if (role === 'reconcile') {
+    const call = req as unknown as ScriveReconcileCall;
+    if (!deps.state || !deps.landing) throw new ConnectorRefusal('reconcile is not served by the scrive connector without its ledger and the scope’s doors');
+    const { secret, ...connection } = call.connection;
+    return reconcileScriveRecord(
+      { connection, secret, fetch, state: deps.state, scopeId: call.scopeId, scope: deps.landing.scope, attachments: deps.landing.attachments },
+      call.record,
+      { baseUrl, ...(deps.honourHeld ? { honourHeld: true } : {}) },
+    );
+  }
   if (req.role !== 'dispatch' || !deps.state || !deps.delivery) throw new ConnectorRefusal(`${req.role} is not served by the scrive connector`);
   const { secret, ...connection } = req.connection;
   const ctx: ScriveDeliveryContext = {
@@ -164,4 +215,34 @@ async function runRole(req: ConnectorScriptCallRequest, baseUrl: string, fetch: 
   };
   await scriveConnector({ ...deps.options, baseUrl })(ctx, req.event);
   return null;
+}
+
+/**
+ * What the platform's return door (`firstPartyReturnDoor` in `@substrat-run/control-plane-api`) makes a
+ * `reconcile` call through, in process (#3377): the configuration the call carries, read per call so a
+ * missing provider base fails that call alone, and the call served by {@link runScriveCall} with the
+ * ledger and the call's one scope's doors handed beside it. A call the connector does not admit throws.
+ */
+export function scriveReturnCalls(options: { baseUrl: string | (() => string); honourHeld?: boolean }): {
+  config(): Record<string, string>;
+  serve(
+    request: unknown,
+    io: { fetch: FetchLike; state: ConnectionContext['state']; scope(): Promise<ScriveScopeDoor>; attachments(): Promise<ScriveAttachmentDoor>; rethrow?: boolean },
+  ): Promise<ConnectorCallResponse>;
+} {
+  const baseUrl = () => (typeof options.baseUrl === 'string' ? options.baseUrl : options.baseUrl());
+  return {
+    config: () => scriveCallConfig({ baseUrl: baseUrl() }),
+    serve: async (request, io) => {
+      const answer = await runScriveCall(request, {
+        fetch: io.fetch,
+        state: io.state,
+        landing: { scope: io.scope, attachments: io.attachments },
+        ...(io.rethrow ? { rethrow: true } : {}),
+        ...(options.honourHeld ? { honourHeld: true } : {}),
+      });
+      if (answer.status !== 200) throw new Error(answer.body.error);
+      return answer.body;
+    },
+  };
 }

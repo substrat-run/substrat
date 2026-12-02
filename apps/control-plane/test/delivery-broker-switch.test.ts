@@ -51,6 +51,21 @@ describe('delivery broker switches (A5)', () => {
     },
   );
 
+  it('A6: gives the lake to the broker only for a live tenant or app it names, and reads a value it cannot read as off', () => {
+    const app = 'acme/shop';
+    expect(deliveryBrokerSwitchesOf({ DELIVERY_BROKER_LIVE: a }).lakeFor(a, app)).toBe(false);
+    expect(deliveryBrokerSwitchesOf({ DELIVERY_BROKER_LIVE: a, DELIVERY_BROKER_LAKE: 'off' }).lakeFor(a, app)).toBe(false);
+    expect(deliveryBrokerSwitchesOf({ DELIVERY_BROKER_LIVE: a, DELIVERY_BROKER_LAKE: a }).lakeFor(a, app)).toBe(true);
+    expect(deliveryBrokerSwitchesOf({ DELIVERY_BROKER_LIVE: a, DELIVERY_BROKER_LAKE: `${a}:${app}` }).lakeFor(a, app)).toBe(true);
+    expect(deliveryBrokerSwitchesOf({ DELIVERY_BROKER_LIVE: a, DELIVERY_BROKER_LAKE: `${a}:${app}` }).lakeFor(a, 'acme/crm')).toBe(false);
+    // Lake without live is off: shadow, or a tenant live for another app only.
+    expect(deliveryBrokerSwitchesOf({ DELIVERY_BROKER_SHADOW: a, DELIVERY_BROKER_LAKE: 'all' }).lakeFor(a, app)).toBe(false);
+    expect(deliveryBrokerSwitchesOf({ DELIVERY_BROKER_LIVE: `${a}:acme/crm`, DELIVERY_BROKER_LAKE: a }).lakeFor(a, app)).toBe(false);
+    // A malformed lake value turns the lake off and leaves live alone.
+    const bad = deliveryBrokerSwitchesOf({ DELIVERY_BROKER_LIVE: a, DELIVERY_BROKER_LAKE: `${a},acme` });
+    expect([bad.modeFor(a, app), bad.lakeFor(a, app)]).toEqual(['live', false]);
+  });
+
   it("holds a live tenant's young intents from every kick but its broker's", () => {
     const now = Date.parse('2026-11-28T10:00:00Z');
     expect(brokerHoldFrom('live', false, now)).toBe(new Date(now - BROKER_LIVE_HOLD_MS).toISOString());

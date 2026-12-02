@@ -280,11 +280,23 @@ the refusal printed beside the diffs, read against the environment's version, so
 acknowledges a diff they were not shown (#2333). The acknowledgement is recorded on the environment's
 `setEnvironmentServing` admin row and nowhere else, so one given in another environment, or on a
 promote to production, never counts here, and this one never counts for them. The directory judges
-it again in the write that moves what the environment serves, on both adapters. CI's `preview create
---tag test` sends no acknowledgement, so once the environment serves from its own script, a push that
-changes either digest waits for a person to serve it. Production's promote is unchanged. A named
-environment that has never served from a script of its own is not judged: its pushes are a
-preview's carry onto each version's script, as before.
+it again in the write that moves what the environment serves, on both adapters. Production's promote
+is unchanged.
+
+A named environment that has never served from a script of its own is served by its preview's carry:
+each `preview create --tag test` copies the preview's data onto the pushed version's script and binds
+it there, as before. That push is judged the same way, against the version the preview is bound to
+(#3638), before anything is copied, and with `--refresh` before anything is reaped. The directory
+judges a carry again in the bind's own write (`environmentBindRefusalIn`, both adapters), so no door
+that binds an environment's preview moves it unacknowledged. A refresh's fresh fork is a new scope
+with no bound version, so the route's judgement is the only one it meets. It is answered on the same path: `preview
+create --tag test --version-id <id> --ack-migrations --review <token>` binds the version the refusal
+named without pushing again (a new push is a new version, which the review was not read for), and the
+acknowledgement is recorded on that bind's `bindScopeVersion` admin row alone. The environment does
+not move onto a script of its own for it. An acknowledgement sent for a tag that names no environment
+is refused, since an ordinary preview has no checkpoints. CI's `preview create --tag test` sends no
+acknowledgement, so a push that changes either digest waits for a person to answer it, whether or not
+the environment serves from its own script.
 
 A named environment causes no outside effects unless a person gives it connections of its own
 (#3530 step 6, D-83): `substrat environment effects test own-connections` (`PUT

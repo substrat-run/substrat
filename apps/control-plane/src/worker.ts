@@ -404,7 +404,7 @@ const PlatformDrainKickBase = defineKickCoalescerDO<Env>({
     if (asked('events')) {
       // The scope's lake shipment, where the scopes own it. Its own failure is its own: the scope
       // asks again on its back-off.
-      const shipped = await drainScopeLake(env, t, s).catch((err) => {
+      const shipped = await drainScopeLake(env, t, s, { byBroker: wants !== null && wants.has(BROKER_KICK) }).catch((err) => {
         console.error('platform drain kick: the lake drain failed; the scope asks again', { scopeId: s, err });
         return 0;
       });
@@ -488,15 +488,34 @@ function scopeWakeAnswerFor(env: Env) {
  * K-69: ship one batch of a scope's events to the lake, the pass's own read→ship→stamp, when the
  * scopes own the lake drain (`SCOPE_WAKE_PHASES` names `events`). Answers how many it shipped; 0
  * where the phase is the pass's, so a kick never ships beside a pass that is shipping too.
+ *
+ * A6 (#3472): a scope whose lake its broker owns (`DELIVERY_BROKER_LAKE`) is shipped here whoever
+ * owns the phase, since the pass hands it here too (`eventDrainDelegate`): this object, one pass at a
+ * time, is then the scope's one shipper. A kick that is not the broker's leaves its young events to
+ * the broker (`BROKER_LIVE_HOLD_MS`) and ships the older ones, which is the broker's backstop.
  */
-async function drainScopeLake(env: Env, t: TenantId, s: ScopeId): Promise<number> {
-  if (scopeWakeAnswerFor(env).events !== 'scope') return 0;
+async function drainScopeLake(env: Env, t: TenantId, s: ScopeId, opts: { byBroker: boolean }): Promise<number> {
+  const owned = await brokerOwnsLakeFor(env, t, s);
+  if (!owned && scopeWakeAnswerFor(env).events !== 'scope') return 0;
+  const holdFrom = owned ? brokerHoldFrom('live', opts.byBroker, Date.now()) : undefined;
   const { shipped } = await drainScopeEvents(hostFor(env), { actor: SWEEP_ACTOR, sealEventPayloads: lakePayloadSealOf(env.LAKE_PAYLOAD_SEAL) }, createPipelinesEventSink(env.SUBSTRAT_OUTBOX_STREAM!), {
     tenantId: t,
     scopeId: s,
     budget: SCOPE_WAKE_EVENT_BATCH,
+    ...(holdFrom ? { holdFrom } : {}),
   });
   return shipped;
+}
+
+/**
+ * A6 (#3472): the pass's hand-off of a scope whose lake its broker owns. The scope's drain object is
+ * kicked for its events and the pass ships nothing for it. A lost kick is still the object's: the
+ * broker retries its ask, and the next pass kicks again, so no two runners ever ship one scope.
+ */
+export async function delegateLakeToDrainObject(env: Env, scope: Scope): Promise<boolean> {
+  if (deliveryOfScope(env, scope).lake !== true) return false;
+  await kickPlatformDrain(env, { tenantId: scope.tenantId, scopeId: scope.id }, ['events']);
+  return true;
 }
 
 /**
@@ -751,6 +770,13 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * pairs; live implies shadow. Unset or `off` (the default): none.
    */
   DELIVERY_BROKER_LIVE?: string;
+  /**
+   * A6 (#3472): the lake is one more subscriber of the broker for listed tenants or exact
+   * `<tenant id>:<registry app slug>` pairs that are live (`DELIVERY_BROKER_LIVE`); lake without live
+   * is off. Production installs only, and only where the scope's drain object can ship the lake.
+   * Unset or `off` (the default): none, and the drain ships every event as before.
+   */
+  DELIVERY_BROKER_LAKE?: string;
   /**
    * Reads the Tier-2 lake with R2 SQL (#1334), pushed by `scripts/secrets.mjs`. Minted by
    * `scripts/env-provision.mjs` with read groups only, scoped to the lake bucket; that they are
@@ -3361,12 +3387,14 @@ export function drainKickOf(body: {
   events?: unknown;
   broker?: unknown;
   brokerEnvironments?: unknown;
+  lake?: unknown;
 }): {
   intents: boolean;
   exports: boolean;
   events: boolean;
   broker: boolean;
   brokerEnvironments: boolean;
+  lake: boolean;
 } {
   const legacy = body.platformRequests === undefined && body.exports === undefined && body.events === undefined;
   // K-69: `events` is a scope's own wake asking for its lake shipment (`scope-wake.ts`).
@@ -3379,6 +3407,9 @@ export function drainKickOf(body: {
     // #3639: the asking scope names its environment's broker when told one. A broker's own kick is
     // from a script that does: a named environment's broker exists only because its scope did.
     brokerEnvironments: body.brokerEnvironments === true || body.broker === true,
+    // A6 (#3472): a broker's lake receiver asking for the scope's events to be shipped now. Only a
+    // broker's own ask counts: anything else asking for `lake` is an ordinary kick.
+    lake: body.broker === true && body.lake === true,
   };
 }
 
@@ -3402,15 +3433,36 @@ export function deliveryModeForScope(env: Pick<Env, 'DELIVERY_BROKER_SHADOW' | '
  * (`drainKickOf`'s `brokerEnvironments`), since one from before would hand off to production's.
  */
 export function deliveryOfScope(
-  env: Pick<Env, 'DELIVERY_BROKER_SHADOW' | 'DELIVERY_BROKER_LIVE'>,
+  env: Pick<Env, 'DELIVERY_BROKER_SHADOW' | 'DELIVERY_BROKER_LIVE' | 'DELIVERY_BROKER_LAKE' | 'PLATFORM_DRAIN_KICK' | 'SUBSTRAT_OUTBOX_STREAM' | 'DISPATCH' | 'PLATFORM_SECRET'>,
   rec: Scope | null | undefined,
   reach?: ConnectionReach,
-): { mode: DeliveryBrokerMode; environment?: string } {
+): { mode: DeliveryBrokerMode; environment?: string; lake?: true } {
   if (!rec) return { mode: 'off' };
   const environment = deliveryEnvironmentOf(rec, reach);
   if (environment === null) return { mode: 'off' };
-  const mode = deliveryBrokerSwitchesOf(env).modeFor(rec.tenantId, rec.vertical);
-  return mode === 'off' || environment === PRODUCTION_ENVIRONMENT ? { mode } : { mode, environment };
+  const switches = deliveryBrokerSwitchesOf(env);
+  const mode = switches.modeFor(rec.tenantId, rec.vertical);
+  if (mode === 'off' || environment !== PRODUCTION_ENVIRONMENT) return mode === 'off' ? { mode } : { mode, environment };
+  // A6 (#3472): the lake is the broker's for a production install whose tenant and app are switched
+  // on, where this deployment ships the lake from the scope's drain object. A named environment's
+  // events stay the drain's: its broker has no lake of its own yet.
+  return switches.lakeFor(rec.tenantId, rec.vertical) && lakeShipsFromDrainObject(env) ? { mode, lake: true } : { mode };
+}
+
+/** A6: this deployment can ship a scope's lake from its drain object: the object, the stream, and a way to the vertical. */
+function lakeShipsFromDrainObject(env: Pick<Env, 'PLATFORM_DRAIN_KICK' | 'SUBSTRAT_OUTBOX_STREAM' | 'DISPATCH' | 'PLATFORM_SECRET'>): boolean {
+  return Boolean(env.PLATFORM_DRAIN_KICK && env.SUBSTRAT_OUTBOX_STREAM && env.DISPATCH && env.PLATFORM_SECRET);
+}
+
+/**
+ * A6: whether the broker owns this scope's lake, read from the directory only where the switch names
+ * anyone: off (the default) costs no read. A failed read is not owned, so the drain keeps the lake.
+ */
+async function brokerOwnsLakeFor(env: Env, t: TenantId, s: ScopeId): Promise<boolean> {
+  const text = env.DELIVERY_BROKER_LAKE?.trim();
+  if (!text || text === 'off') return false;
+  const rec = await hostFor(env).admin.getScopeRecord(SWEEP_ACTOR, t, s).catch(() => undefined);
+  return deliveryOfScope(env, rec).lake === true;
 }
 
 /**
@@ -4096,6 +4148,9 @@ export default {
         ...(env.SUBSTRAT_OUTBOX_STREAM && eventDrainDelegationFor(env)
           ? { eventSink: createPipelinesEventSink(env.SUBSTRAT_OUTBOX_STREAM), sealEventPayloads: lakePayloadSealOf(env.LAKE_PAYLOAD_SEAL) }
           : {}),
+        // A6 (#3472): a scope whose lake its broker owns is shipped by its drain object alone, so the
+        // pass hands it there (the hold leaves young events to the broker) and ships nothing itself.
+        ...(env.DELIVERY_BROKER_LAKE ? { eventDrainDelegate: (scope: Scope) => delegateLakeToDrainObject(env, scope) } : {}),
         // K-69, step 4: the scopes ship their own events; the phase checks and ships only what they left.
         ...(wakePhases.events === 'scope' ? { eventDrainCheck: { graceMs: SCOPE_WAKE_CHECK_GRACE_MS } } : {}),
         // K-70: the directory's own logs and meters, shipped through its outbox. Bound ⇒ the phase
@@ -4709,6 +4764,7 @@ export default {
         namedScopeId?: unknown;
         broker?: unknown;
         brokerEnvironments?: unknown;
+        lake?: unknown;
         source?: unknown;
       };
       const ids = tenantId.safeParse(body.tenantId);
@@ -4749,9 +4805,21 @@ export default {
         ...(broker === 'live' ? { platformRequests: 'scope' as const } : {}),
         broker,
         ...(delivery.environment ? { brokerEnvironment: delivery.environment } : {}),
+        // A6 (#3472): the scope hands its events off owed to the lake, while this stays true.
+        ...(delivery.lake ? { brokerLake: true as const } : {}),
       };
       // A broker asks for the drain only while its app is live for this tenant: otherwise it is the drain's again.
       if (kick.broker && broker !== 'live') return c.json({ ...report, wake, broker: 'declined' });
+      // A6: a broker's lake receiver asking for the scope's events. Shipping is answered only while the
+      // lake is the broker's here; otherwise the event is the drain's again (`declined`), as it is for a
+      // control plane from before A6, which never says `shipping`. A drain object out of reach is a 503
+      // the broker retries: the pass hands this scope to the same object, so nothing else ships it.
+      if (kick.lake) {
+        if (!delivery.lake || !modeRec?.vertical || modeRec.status !== 'active') return c.json({ ...report, wake, brokerLake: 'declined' });
+        const queued = await kickPlatformDrain(c.env, { tenantId: ids.data, scopeId: sids.data }, ['events', BROKER_KICK]);
+        if (queued === 'lost' || queued === 'unwired') return refuse('unavailable', `the scope's drain object could not take the lake's ship (${queued}); the broker retries`);
+        return c.json({ ...report, wake, brokerLake: 'shipping', lake: queued });
+      }
       if (intentScopes) {
         const [routed, named] = intentScopes;
         const drain = (s: { scopeId: ScopeId; rec: Scope | undefined }) =>
