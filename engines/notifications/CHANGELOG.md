@@ -1,5 +1,14 @@
 # @substrat-run/engine-notifications
 
+## 0.6.2
+
+### Patch Changes
+
+- efd11b5: The kernel peer floor is 0.228.0, the first published kernel whose module registration takes `receivedPayloads`, which both engines declare since #3751.
+- c5e1e81: Raise the kernel peer floor to 0.228.0, the first published kernel whose module registration carries `receivedPayloads`, which both engines declare.
+- 3516a34: Raise the `@substrat-run/kernel` peer floor to 0.228.0, the first release with `ModuleRegistration.receivedPayloads`, which both engines now declare.
+- c5172a4: Both engines take `@substrat-run/kernel` `>=0.228.0`, the first published release whose `ModuleRegistration` carries the `receivedPayloads` they declare (#3751).
+
 ## 0.6.1
 
 ### Patch Changes

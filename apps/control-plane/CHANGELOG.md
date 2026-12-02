@@ -1,5 +1,25 @@
 # @substrat-run/control-plane
 
+## 0.19.32
+
+### Patch Changes
+
+- 6611c38: The lake can be a subscriber of the delivery broker (K-74, #3472). This is off by default. When the platform says so on a live scope's wake, the scope hands its events off owed to the lake as well as the recorder. The broker's lake receiver (`lakeEventReceiver`, `LAKE_RECEIVER`) asks the platform to ship that scope's events through the drain's own read, seal, ship and stamp. It counts the delivery done once the scope has stamped the event shipped, so an event already shipped by the drain is never asked for or shipped again. A platform that does not hold the lake for the broker answers `not-owned`, and the event stays the drain's. The pass skips a scope whose shipment it hands to its owner (`eventDrainDelegate`). `brokerLakeContractSuite` holds the same on both adapters. The control plane's switch is `DELIVERY_BROKER_LAKE`, off by default.
+- a55feb3: A scope asks for its provision reconcile again on a later wake when its ask gave up, or was answered for another version because the drain ran before the promote's serving pointer moved, at most three times a version. The on-wake handler writes its receipt as its own actor, `RECONCILE_ON_WAKE_ACTOR`, so the admin log says whether the scope's ask or the batched pass reconciled an install, and the dashboard names that actor.
+- c5172a4: The connector call contract has a `reconcile` role: one of a connector's own records read against the provider and landed in the one scope that record names, scoped like a sweep (#3377). Scrive's return path (the sweep, the callback, an explicit reconcile) is now such calls, one per dispatch ledger row: the connector is handed a `ScriveReturnDoor` (its ledger and the platform's `reconcile`) and no opener, and `runScriveCall` serves `reconcile` with the ledger and that scope's doors handed beside it. `firstPartyReturnDoor` in `@substrat-run/control-plane-api` opens the connection where the row says and refuses one it cannot open before the provider is asked; `scriveReturnCalls` is what it serves Scrive through. `reconcileScriveDispatch(door, instanceId)`, `sweepScriveReconciliations(door)` and `handleScriveCallback(door, ref)` no longer take `{ baseUrl }`: the call carries it. A vertical-defined connector refuses a `reconcile` call. What a signer, a sweep and a callback see is unchanged.
+- Updated dependencies [6611c38]
+- Updated dependencies [c5e1e81]
+- Updated dependencies [7560d7e]
+- Updated dependencies [7973d74]
+- Updated dependencies [a55feb3]
+- Updated dependencies [c5172a4]
+  - @substrat-run/kernel@0.229.0
+  - @substrat-run/adapter-cloudflare@0.229.0
+  - @substrat-run/control-plane-api@0.229.0
+  - @substrat-run/contracts@0.225.0
+  - @substrat-run/connector-scrive@0.20.0
+  - @substrat-run/vertical-host@0.229.0
+
 ## 0.19.31
 
 ### Patch Changes
