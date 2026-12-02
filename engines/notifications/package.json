@@ -1,6 +1,6 @@
 {
   "name": "@substrat-run/engine-notifications",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "description": "Substrat engine: notifications — an occasion a vertical names becomes email to the people it concerns, through per-user preferences, escaped templates and tracked deliveries",
   "license": "AGPL-3.0-only",
   "repository": {
@@ -45,7 +45,7 @@
   },
   "peerDependencies": {
     "@substrat-run/contracts": ">=0.213.0 <1.0.0",
-    "@substrat-run/kernel": ">=0.223.0 <1.0.0",
+    "@substrat-run/kernel": ">=0.228.0 <1.0.0",
     "zod": "^4.4.0"
   },
   "substrat": {

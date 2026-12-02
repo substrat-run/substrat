@@ -2366,6 +2366,24 @@ describe('runPlatformSweep · event drain skips (#1636, #1641)', () => {
     expect(h.shipped).toEqual([[young, old]]);
   });
 
+  it('A6: ships nothing for a scope its broker owns the lake of, and ships the rest as before', async () => {
+    const scope = sid();
+    const event = drained(scope);
+    const h = eventHost(scope, () => [event]);
+    const asked: string[] = [];
+    const delegate = (owned: boolean) => async (s: { id: string }) => (asked.push(s.id), owned);
+    const run = (owned: boolean) =>
+      runPlatformSweep(h.host, { actor: ACTOR, fetch: FETCH, sweepers: {}, eventSink: h.eventSink as never, eventDrainDelegate: delegate(owned) });
+
+    expect((await run(true)).eventDrain).toEqual({ scopes: 0, shipped: 0, incomplete: 0, delegated: 1 });
+    expect(h.shipped).toEqual([]);
+    expect(h.marked).toEqual([]);
+    // Not the broker's: the pass's own, as it always was.
+    expect((await run(false)).eventDrain).toEqual({ scopes: 1, shipped: 1, incomplete: 0 });
+    expect(h.shipped).toEqual([[event]]);
+    expect(asked).toEqual([scope, scope]);
+  });
+
   it('reports a skip even when nothing behind it could ship', async () => {
     const scope = sid();
     const bad = genId();

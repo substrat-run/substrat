@@ -169,8 +169,10 @@ a declaration the modules do not bear out, such as an `ownerRole` no role define
 
 `substrat push` (and `push --check`) and `substrat serve` make the same check before they build
 anything, so a project that declares `substrat.entry` cannot ship or serve an entry that is
-missing or behind its declarations: they stop and tell you to run `substrat entry`. A project that
-declares no `substrat.entry` keeps its own hand-written entry, and neither command judges it.
+missing or behind its declarations: they stop and tell you to run `substrat entry`. The platform's
+build makes it again on the revision it builds, with the model-emit your project pins, and refuses
+the release the same way. A project that declares no `substrat.entry` keeps its own hand-written
+entry, and none of them judges it.
 
 ### `surface`
 
@@ -800,6 +802,14 @@ a refresh of an older version is refused as superseded, as any create of one is.
 **pins** the preview until you delete it. Default preview pushes use a semver *prerelease* label, so
 they never advance the release version your repo owns. Because `create` is a push, it takes push's
 own overrides: `--skip-lint`, `--allow-unserved-ui` and `--allow-unswept-schedules` mean the same thing here as they do there.
+A `--tag` that names one of the app's [environments](/guide/environments-and-previews) is judged by
+the permission and migration checkpoints against the version that environment serves: its preview's
+bound version, or its own script's once `environment serve` gave it one. A push that changes either
+is refused (`409`, `environment_checkpoint`) before anything is copied, and the CLI prints the diffs
+and a `--review` token. Answer it with `--version-id <id>`, the version the refusal named, which is
+bound without pushing again, plus the `--ack-permissions` / `--ack-migrations` it needs and
+`--review <token>`. The acknowledgement counts for that push in that environment alone. A tag that
+names no environment takes no acknowledgement.
 Full workflow — sticky-per-PR + per-build URLs,
 a long-lived test environment, the release candidate — in
 [Environments & previews](/guide/environments-and-previews).
@@ -818,7 +828,9 @@ point). A scope that runs on its bound version's own deployment, such as a previ
 environment forked from one, has its data copied before binding when routing moves between distinct
 version deployments and the host has a per-version resolver. Unchanged routing and co-located
 incoming versions need no copy. Writes during a copy may be lost. A pending (unadmitted) version
-is refused unless the scope is a preview.
+is refused unless the scope is a preview. The preview of a named environment is judged by that
+environment's checkpoints, and `scope bind` sends no acknowledgement, so a bind that changes its
+permissions or migrations is refused: push it with `preview create --tag <name>` instead.
 
 ### `scope rebind`
 

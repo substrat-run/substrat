@@ -298,6 +298,9 @@ async function runRole(
   // #3377: the console's provider-reaching activity read. A first-party connector answers it; a
   // vertical-defined connector declares no such read, and the platform asks it none.
   if (req.role === 'activity') throw new ConnectorRefusal(`${req.provider}: a vertical-defined connector answers no activity read`);
+  // #3377: a return path landing where the connector's own records say. A vertical-defined connector
+  // lands through its bindings alone, and the platform asks it no reconcile.
+  if (req.role === 'reconcile') throw new ConnectorRefusal(`${req.provider}: a vertical-defined connector answers no reconcile call`);
   if (req.role === 'sweep-connection') {
     if (!def.sweepConnection) throw new ConnectorRefusal(`${req.provider}: this connector defines no sweepConnection`);
     const out = await def.sweepConnection({

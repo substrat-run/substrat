@@ -1,5 +1,11 @@
 # @substrat-run/engine-notifications
 
+## 0.6.1
+
+### Patch Changes
+
+- 9fb1665: Include declared receiver payload schemas in AsyncAPI when the app has no declared sender payload. Invoicing uses its existing input parsers and notifications uses the platform's email-outcome schema.
+
 ## 0.6.0
 
 ### Minor Changes

@@ -652,6 +652,7 @@ import {
   releaseEnvironmentServeIn,
   removeEnvironmentIn,
   setEnvironmentServingIn,
+  environmentBindRefusalIn,
   setEnvironmentEffectsIn,
   connectionReachIn,
   sealingKeysForReach,
@@ -1115,6 +1116,9 @@ import {
 import {
   intentStateOf,
   intentStateQuery,
+  eventLakeStateOf,
+  eventLakeStateQuery,
+  type EventLakeState,
   witnessesOf,
   witnessQueries,
   type DeliveryMode,
@@ -2791,7 +2795,8 @@ export class SqliteScopeHost implements ScopeHost {
   private readonly handoffEnvironments = new Map<string, string>();
   /** A5: `deliveryHandoff`, and each scope's mode with its window start (in memory, as the marks are). */
   private readonly deliveryHandoff: 'always' | 'by-mode';
-  private readonly deliveryModes = new Map<string, { mode: 'shadow' | 'live'; start: HandoffMarks; startPending: boolean }>();
+  /** A5: each scope's delivery mode; `lake` (A6, #3472) when the lake is its broker's, only beside live. */
+  private readonly deliveryModes = new Map<string, { mode: 'shadow' | 'live'; start: HandoffMarks; startPending: boolean; lake?: boolean }>();
   private readonly migrationsDigest: string | undefined;
   /** #1746: where `ctx.log` lines go — the console unless a caller (a test) says otherwise. */
   private readonly logSink: ModuleLogSink;
@@ -5639,9 +5644,37 @@ export class SqliteScopeHost implements ScopeHost {
     binding: string,
     options?: ScopeStoreStubOptions,
   ): Promise<StoreStub> {
-    // The directory check is the same one `getScope` makes. With no runners
-    // configured, the binding is refused after that check.
+    // The directory check is the same one `getScope` makes, a parent-only child's refusal of a
+    // direct request included (#2995). With no runners configured, the binding is refused after it.
     await this.getScope(principal, tenantId, scopeId);
+    return this.storeDoor(principal, tenantId, scopeId, binding, options);
+  }
+
+  /**
+   * `ScopeHost.getChildScopeStore` (#2995, K-64): a child's store, for host code of its parent. The
+   * link, the child's type, the parent's state and the child's lifecycle are judged exactly as
+   * `getChildScope` judges them; then the store door, spending a proof minted in the child as the
+   * caller's person.
+   */
+  async getChildScopeStore(
+    caller: ChildScopeCaller,
+    tenantId: TenantId,
+    scopeId: ScopeId,
+    binding: string,
+    options?: ScopeStoreStubOptions,
+  ): Promise<StoreStub> {
+    await this.getChildScope(caller, tenantId, scopeId);
+    return this.storeDoor(caller.actor.principal, tenantId, scopeId, binding, options);
+  }
+
+  /** The store door past the reach check: the binding, the runner, and the proof spent on the scope's queue. */
+  private async storeDoor(
+    principal: PrincipalId,
+    tenantId: TenantId,
+    scopeId: ScopeId,
+    binding: string,
+    options?: ScopeStoreStubOptions,
+  ): Promise<StoreStub> {
     if (this.scopeStoreRunners.size === 0) {
       throw substratError('unavailable', `no scope-store runner is configured for binding '${binding}'`);
     }
@@ -9063,7 +9096,12 @@ export class SqliteScopeHost implements ScopeHost {
     if (environment === null) return;
     this.handoffEnvironments.set(key, environment);
     const options: HandOffOptions = mode
-      ? { mode: mode.mode, ...(mode.startPending ? { start: { ...ids, after: mode.start } } : {}) }
+      ? {
+          mode: mode.mode,
+          // A6 (#3472): the lake is the broker's, so each event is also owed the lake receiver.
+          ...(mode.mode === 'live' && mode.lake ? { lake: true } : {}),
+          ...(mode.startPending ? { start: { ...ids, after: mode.start } } : {}),
+        }
       : {};
     /** #3474: the round now with the broker, so a throw reports what it tried. */
     let inFlight: { sent: BrokerMessage[]; startedAt: number } | null = null;
@@ -9147,9 +9185,16 @@ export class SqliteScopeHost implements ScopeHost {
    * is handed off, and a new comparison window starts there. Off stops the handoff. Only under
    * `deliveryHandoff: 'by-mode'` does it decide what is handed off; it is recorded either way.
    */
-  async applyDeliveryMode(tenantId: TenantId, scopeId: ScopeId, mode: DeliveryMode): Promise<void> {
+  async applyDeliveryMode(
+    tenantId: TenantId,
+    scopeId: ScopeId,
+    mode: DeliveryMode,
+    /** A6 (#3472): the lake is the broker's for this scope (`DELIVERY_BROKER_LAKE`); kept only beside live. */
+    lake?: boolean,
+  ): Promise<void> {
     const key = `${tenantId}/${scopeId}`;
     const rt = await this.openActiveScope(tenantId, scopeId);
+    const owned = mode === 'live' && lake === true;
     await rt.actor.enqueue(async () => {
       const prior = this.deliveryModes.get(key);
       if (mode === 'off') {
@@ -9158,6 +9203,7 @@ export class SqliteScopeHost implements ScopeHost {
       }
       if (prior) {
         prior.mode = mode;
+        prior.lake = owned;
         return;
       }
       const newest = (sql: string) => (rt.db.prepare(sql).get() as { id: string } | undefined)?.id;
@@ -9171,7 +9217,7 @@ export class SqliteScopeHost implements ScopeHost {
         ...((known.event ?? '') > (seed.event ?? '') ? { event: known.event } : seed.event ? { event: seed.event } : {}),
         ...((known.intent ?? '') > (seed.intent ?? '') ? { intent: known.intent } : seed.intent ? { intent: seed.intent } : {}),
       });
-      this.deliveryModes.set(key, { mode, start: seed, startPending: true });
+      this.deliveryModes.set(key, { mode, start: seed, startPending: true, lake: owned });
       await this.handOffCommitted(rt);
     });
   }
@@ -9197,6 +9243,13 @@ export class SqliteScopeHost implements ScopeHost {
     const rt = await this.openActiveScope(tenantId, scopeId);
     const q = intentStateQuery(id);
     return intentStateOf(rt.db.prepare(q.sql).all(...q.params) as { status?: unknown }[]);
+  }
+
+  /** A6 (#3472): whether one event is in the lake yet, for a broker's lake receiver. */
+  async eventLakeState(tenantId: TenantId, scopeId: ScopeId, id: string): Promise<EventLakeState> {
+    const rt = await this.openActiveScope(tenantId, scopeId);
+    const q = eventLakeStateQuery(id);
+    return eventLakeStateOf(rt.db.prepare(q.sql).all(...q.params) as { drained_at?: unknown }[]);
   }
 
   /**
@@ -12277,6 +12330,10 @@ export class SqliteScopeHost implements ScopeHost {
           throw substratError('precondition_failed', 'scope erasure changed; reload the scope and retry');
         }
         const ack = bindAcknowledgement.parse(opts?.acknowledge ?? {});
+        // #3638: what this bind acknowledges if the scope is a named environment's preview.
+        const envAck = opts?.environmentAcknowledge === undefined
+          ? undefined
+          : environmentServeAcknowledgement.parse(opts.environmentAcknowledge);
         // #2347: a route moving in the same write is judged with it, as `bindingImpact` is.
         const servingRef = opts?.servingRef;
         // #2178 first: no acknowledgement passes it, so none should be asked for ahead of it.
@@ -12305,11 +12362,19 @@ export class SqliteScopeHost implements ScopeHost {
             ...(servingRef !== undefined ? { servingRef } : {}),
             ...(opts?.expectedVersionId !== undefined ? { expectedVersionId: opts.expectedVersionId } : {}),
             ...(opts?.expectedServing ? { expectedServing: opts.expectedServing } : {}),
-            ...(ack.exportBreak ? { acknowledged: ack } : {}),
+            // #3638: an environment's acknowledgement is recorded with this bind, as a serve's is with its record.
+            ...(ack.exportBreak || envAck ? { acknowledged: { ...ack, ...envAck } } : {}),
           });
+        // #3638 (D-83): a bind of a named environment's preview is judged against what that environment
+        // serves, in the write that moves it, so a push carried onto it before its first own-script serve
+        // is held to the checkpoints too.
+        const judge = () => {
+          const refusal = environmentBindRefusalIn(switchSqlOf(this.directory), tenantId, scopeId, versionId, envAck);
+          if (refusal) throw refusal;
+        };
         const moved = servingRef === undefined
-          ? this.moveScopeRow('vertical_version_id = ?, vertical = ?', [versionId, v.verticalSlug], tenantId, scopeId, opts, audit)
-          : this.moveScopeRow('vertical_version_id = ?, vertical = ?, serving_ref = ?', [versionId, v.verticalSlug, servingRef], tenantId, scopeId, opts, audit);
+          ? this.moveScopeRow('vertical_version_id = ?, vertical = ?', [versionId, v.verticalSlug], tenantId, scopeId, opts, audit, judge)
+          : this.moveScopeRow('vertical_version_id = ?, vertical = ?, serving_ref = ?', [versionId, v.verticalSlug, servingRef], tenantId, scopeId, opts, audit, judge);
         if (!moved) {
           // The erasure and copy-move conditions keep their own refusal: only a moved binding or a
           // moved serving version is the race a rebind's review answers.
@@ -15858,9 +15923,12 @@ export class SqliteScopeHost implements ScopeHost {
       expectedVersionId?: string | null; expectedErasureEpoch?: number; confirmMove?: ScopeCopyMoveConfirmation;
       expectedServing?: ExpectedServing;
     }, audit?: () => void,
+    /** Judged first, in the write's own transaction: a throw refuses the move with nothing written. */
+    judge?: () => void,
   ): boolean {
     const now = new Date().toISOString();
     return this.directoryWriteAndAudit(() => {
+      judge?.();
       const moved = this.directory.prepare(
         `UPDATE scopes SET ${set} WHERE scope_id = ?
          ${cond?.expectedVersionId === undefined ? '' : 'AND vertical_version_id IS ?'}

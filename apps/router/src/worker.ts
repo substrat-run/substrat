@@ -1428,7 +1428,7 @@ function incoherenceOf(
   if (target.scopeId === null) return `a ${request.role} call is scoped, and its target names no scope`;
   const scoped =
     request.role === 'sweep' ? [request.binding.scopeId]
-    : request.role === 'bind' ? [request.scopeId]
+    : request.role === 'bind' || request.role === 'reconcile' ? [request.scopeId]
     : [request.scopeId, ...(request.binding ? [request.binding.scopeId] : [])];
   if (scoped.some((scope) => scope !== target.scopeId)) {
     return `a ${request.role} call names another scope than the target`;

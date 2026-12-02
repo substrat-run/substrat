@@ -501,6 +501,14 @@ export interface PlatformSweepOptions {
    */
   eventDrainCheck?: { graceMs: number };
   /**
+   * A6 (#3472, K-74): a scope whose lake shipment is not the pass's. Asked once per active scope
+   * before its events are read; `true` means the scope's shipment was handed to its owner (the
+   * per-scope runner its delivery broker asks, which ships one batch at a time), so this phase ships
+   * nothing for it and counts it `delegated`. Its pruning still runs here. A throw is that scope's
+   * `event-drain` error and ships nothing for it either. UNSET: the phase ships every scope.
+   */
+  eventDrainDelegate?: (scope: Scope) => Promise<boolean>;
+  /**
    * Days a drained outbox row is kept before the drain phase prunes it (#1334). Default
    * `OUTBOX_RETENTION_DAYS` (90). Only with `eventSink`: a scope that never drains is never pruned.
    */
@@ -1354,6 +1362,11 @@ export interface EventDrainReport {
    * come. ABSENT outside check mode.
    */
   check?: { held: number; heldEvents: number; rescued: number };
+  /**
+   * A6 (#3472): scopes whose shipment this phase handed to their owner (`eventDrainDelegate`) and
+   * shipped nothing for. ABSENT when none were.
+   */
+  delegated?: number;
   /**
    * Scopes whose deployment cannot prune yet: it predates the verb (#1334), so their drained rows
    * stay until it is redeployed. ABSENT when none. Not an error: nothing failed, and nothing is lost.
@@ -2380,12 +2393,17 @@ async function runPlatformSweepPass(
     const holdFrom = check ? new Date(sweptAt - Math.max(0, check.graceMs)).toISOString() : undefined;
     await mapBounded(drainable, concurrency, async (s) => {
       try {
-        const { shipped, skipped, held } = await drainScopeEvents(host, options, sink, {
-          tenantId: s.tenantId,
-          scopeId: s.id,
-          budget,
-          ...(holdFrom ? { holdFrom } : {}),
-        });
+        // A6: a scope whose lake its broker owns is shipped by its own runner, never beside it here.
+        const delegated = options.eventDrainDelegate ? await options.eventDrainDelegate(s) : false;
+        if (delegated) report.eventDrain!.delegated = (report.eventDrain!.delegated ?? 0) + 1;
+        const { shipped, skipped, held } = delegated
+          ? { shipped: 0, skipped: undefined, held: undefined }
+          : await drainScopeEvents(host, options, sink, {
+              tenantId: s.tenantId,
+              scopeId: s.id,
+              budget,
+              ...(holdFrom ? { holdFrom } : {}),
+            });
         if (held) {
           report.eventDrain!.check!.held += 1;
           report.eventDrain!.check!.heldEvents += held;

@@ -152,8 +152,9 @@ for the first, and the second is a later optimization on the *same* write-back:
   replacement for it — even with one, the handler re-reads `…/get` and runs the same reconcile.
 
 The write-back goes through the [inbound authority seam](/connectors/#the-seam-a-connector-plugs-into):
-`reconcileScriveDispatch` opens a scope stub with `getConnectorScope` — the connection acting as
-itself — and records the signature by invoking `protocol/record-signature`, gated on the
+each reconcile is one call of the connector contract's `reconcile` role, for one ledger row: the
+platform opens the connection where the row says and hands the call a scope stub from
+`getConnectorScope` for the row's scope alone — the connection acting as itself — and it records the signature by invoking `protocol/record-signature`, gated on the
 connection's own `protocol:record-signature` grant (visible in the permission diff). It runs as a
 **top-level operation, outside any dispatch**, so re-entering the scope is safe; it re-checks the
 provider-reported content hash against the frozen one and fails closed on a mismatch; and it is

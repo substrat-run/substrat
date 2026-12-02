@@ -279,6 +279,66 @@ export function appEnvironmentsContractSuite(adapterName: string, makeFixture: (
       expect(rows).toHaveLength(2);
     });
 
+    it('judges a push carried onto an environment before its first own-script serve against its preview\'s version, in the bind (#3638)', async () => {
+      const since = new Date(Date.now() - 1_000).toISOString();
+      const slug = `envbind-${ulid().toLowerCase().slice(-8)}`;
+      await host.admin.registerVertical(staff, { slug, name: slug, source: 'cli' });
+      const version = async (permissionDigest: string, migrationDigest: string): Promise<string> => {
+        const id = ulid();
+        await host.admin.publishVersion(staff, await heldVersion({
+          id, verticalSlug: slug, version: fixtureVersion(id), manifestDigest: `m-${id}`, permissionDigest, migrationDigest,
+          deploymentRef: `${slug}-${id.toLowerCase()}`,
+          manifestJson: JSON.stringify({
+            version: '1.0.0', entry: 'index.js', compatibilityDate: '2026-07-01',
+            registry: { permissions: [], roles: [], entityGrants: [] }, digests: { manifest: 'm', permission: permissionDigest, migration: migrationDigest },
+          }),
+        }));
+        await host.admin.admitVersion(staff, id);
+        return id;
+      };
+      const v1 = await version('p1', 'g1');
+      const v2 = await version('p2', 'g1'); // adds to the permission surface
+      const v3 = await version('p2', 'g2'); // and then a migration
+      const live = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: t, scopeId: live, vertical: slug, slug });
+      await host.admin.activateScope(staff, t, live);
+      await host.admin.bindScopeVersion(staff, t, live, v1);
+      const previewOf = async (tag: string) => {
+        const s = scopeId.parse(ulid());
+        await host.provisionScope(staff, {
+          tenantId: t, scopeId: s, vertical: slug, kind: 'preview', slug: previewScopeSlug(slug, tag),
+          forkedFrom: live, forkedAt: new Date().toISOString(),
+        });
+        await host.admin.activateScope(staff, t, s);
+        await host.admin.bindScopeVersion(staff, t, s, v1);
+        return s;
+      };
+      const staging = await previewOf('staging');
+      await host.admin.defineEnvironment(staff, { tenantId: t, vertical: slug, name: 'staging' });
+      const pr = await previewOf('pr-7');
+      const boundTo = async (s: ScopeId) => (await host.admin.getScopeRecord(staff, t, s))?.verticalVersionId;
+
+      // An ordinary preview and production's install bind as they always did: neither is an environment's preview.
+      await host.admin.bindScopeVersion(staff, t, pr, v3);
+      await host.admin.bindScopeVersion(staff, t, live, v2);
+      // The environment's preview is judged against the version it is bound to, which nothing acknowledged.
+      await expect(host.admin.bindScopeVersion(staff, t, staging, v2, { expectedVersionId: v1 })).rejects.toMatchObject({
+        code: 'conflict',
+        extensions: { reason: ENVIRONMENT_CHECKPOINT_REASON, environment: 'staging', base: v1, checkpoints: ['permissions'] },
+      });
+      expect(await boundTo(staging)).toBe(v1);
+      await host.admin.bindScopeVersion(staff, t, staging, v2, { expectedVersionId: v1, environmentAcknowledge: { permissionChange: true } });
+      // Judged against what it serves now (v2): a migration is a new change, which a permission acknowledgement does not answer.
+      await expect(host.admin.bindScopeVersion(staff, t, staging, v3, { environmentAcknowledge: { permissionChange: true } }))
+        .rejects.toMatchObject({ code: 'conflict', extensions: { environment: 'staging', base: v2, checkpoints: ['migrations'] } });
+      expect(await boundTo(staging)).toBe(v2);
+
+      // The acknowledgement is recorded with that environment's bind alone.
+      const rows = (await host.admin.auditLog(staff, { action: ['bindScopeVersion'], since })).filter((r) => (r.after as { vertical?: string } | null)?.vertical === slug);
+      expect(rows.filter((r) => (r.after as { acknowledged?: unknown }).acknowledged !== undefined).map((r) => [r.scopeId, r.after]))
+        .toEqual([[staging, expect.objectContaining({ versionId: v2, acknowledged: { permissionChange: true } })]]);
+    });
+
     it('reaches no connection from an environment until a person gives it its own, and then its own alone; production moves nothing (#3530 step 6)', async () => {
       const since = new Date(Date.now() - 1_000).toISOString();
       const reach = (tenant: TenantId, s: ScopeId) => host.admin.connectionReach(staff, tenant, s);

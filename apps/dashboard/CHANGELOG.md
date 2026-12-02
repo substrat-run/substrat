@@ -1,5 +1,32 @@
 # @substrat-run/dashboard
 
+## 0.49.47
+
+### Patch Changes
+
+- Updated dependencies [2234c6e]
+  - @substrat-run/kernel@0.228.0
+  - @substrat-run/adapter-cloudflare@0.228.0
+  - @substrat-run/control-plane-api@0.228.0
+  - @substrat-run/vertical-host@0.228.0
+
+## 0.49.46
+
+### Patch Changes
+
+- 8803a2e: A repository connected with the dashboard's one-click CI setup becomes the vertical's project repository when the vertical has none, with the branch and directory it was set up with, so a pinned revision build fetches from it (#2953). The control plane reads and sets it at `/tenants/:tenantId/verticals/:slug/repository`, held to the tenant's own verticals; an existing project is kept as it is, and the setup says which repository it builds from.
+- d78b2e0: An app's Served column says how much of the measured traffic its bytes cover ("30 of 40 sized (75%)"), and names the requests routed before sizes were measured on their own line instead of counting them as unknown (#3709).
+- Updated dependencies [daa7b33]
+- Updated dependencies [9fb1665]
+- Updated dependencies [8803a2e]
+- Updated dependencies [7d29b73]
+- Updated dependencies [f35dee5]
+  - @substrat-run/control-plane-api@0.227.0
+  - @substrat-run/contracts@0.224.0
+  - @substrat-run/kernel@0.227.0
+  - @substrat-run/vertical-host@0.227.0
+  - @substrat-run/adapter-cloudflare@0.227.0
+
 ## 0.49.45
 
 ### Patch Changes

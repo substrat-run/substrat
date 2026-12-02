@@ -27,6 +27,7 @@ import { fileURLToPath } from 'node:url';
 import { deployedEntryOf } from '@substrat-run/boundary-lint';
 import { CannotRun } from './changeset.js';
 import { importBundledAsData } from './push.js';
+import { firstDifference, type RevisionReader } from './surface.js';
 
 const MODEL_EMIT = '@substrat-run/model-emit';
 
@@ -80,6 +81,8 @@ export interface EntryResult {
   readonly version: string | undefined;
   /** What happened: written, unchanged, clean or drifted. */
   readonly status: 'written' | 'unchanged' | 'clean' | 'drifted';
+  /** `drifted`: the first line that is not the same, 1-based, and both sides of it. */
+  readonly diff?: { readonly line: number; readonly committed: string | null; readonly emitted: string | null };
 }
 
 const list = (v: string | string[] | undefined): string[] => (v === undefined ? [] : typeof v === 'string' ? [v] : v);
@@ -114,7 +117,14 @@ function versionAt(url: string, name: string): string | undefined {
  * Emit (or with `check`, diff) the generated entry of the vertical at `dir`. Throws `CannotRun`
  * for anything the author must fix, always naming the remedy.
  */
-export async function emitEntry(dirArg: string, opts: { readonly check?: boolean } = {}): Promise<EntryResult> {
+export async function emitEntry(
+  dirArg: string,
+  opts: {
+    readonly check?: boolean;
+    /** With `check`: where the emitted file is read from. The working tree when absent. */
+    readonly read?: RevisionReader;
+  } = {},
+): Promise<EntryResult> {
   const dir = resolve(dirArg);
   const pkgPath = join(dir, 'package.json');
   if (!existsSync(pkgPath)) {
@@ -373,18 +383,33 @@ export async function emitEntry(dirArg: string, opts: { readonly check?: boolean
   }
 
   const artifact = join(dir, out);
+  const raw = opts.check && opts.read ? opts.read(out) : existsSync(artifact) ? readFileSync(artifact, 'utf8') : undefined;
   // Compared with line endings normalised: a Windows checkout (git's autocrlf) holds the emitted
   // `\n` file as `\r\n`, which is the same entry, not a hand edit.
-  const current = existsSync(artifact) ? readFileSync(artifact, 'utf8').replace(/\r\n/g, '\n') : undefined;
+  const current = raw?.replace(/\r\n/g, '\n');
   if (opts.check) {
     if (current === undefined) {
       throw new CannotRun(`${out} does not exist.\n  A missing artifact is a broken setup, not drift.\n  Remedy: run \`substrat entry\` and commit the result.`);
     }
-    return { code: current === content ? 0 : 1, out, version, status: current === content ? 'clean' : 'drifted' };
+    const diff = firstDifference(current, content);
+    return diff ? { code: 1, out, version, status: 'drifted', diff } : { code: 0, out, version, status: 'clean' };
   }
   if (current === content) return { code: 0, out, version, status: 'unchanged' };
   writeFileSync(artifact, content);
   return { code: 0, out, version, status: 'written' };
+}
+
+/** The `substrat.entry` a project's package.json declares, or undefined when it declares none or cannot be read. */
+function declaredEntry(dir: string): EntryDeclaration | undefined {
+  const pkgPath = join(dir, 'package.json');
+  // No package.json, or one that does not parse: the command's own reading of it refuses, in its
+  // own words, so the entry check does not stand in front of that.
+  if (!existsSync(pkgPath)) return undefined;
+  try {
+    return (JSON.parse(readFileSync(pkgPath, 'utf8')) as Pkg).substrat?.entry;
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -407,17 +432,7 @@ export async function emitEntry(dirArg: string, opts: { readonly check?: boolean
  */
 export async function assertGeneratedEntryCurrent(dirArg: string, verb: 'push' | 'serve'): Promise<string | undefined> {
   const dir = resolve(dirArg);
-  const pkgPath = join(dir, 'package.json');
-  // No package.json, or one that does not parse: the command's own reading of it refuses, in its
-  // own words, so this preflight does not stand in front of that.
-  if (!existsSync(pkgPath)) return undefined;
-  let pkg: Pkg;
-  try {
-    pkg = JSON.parse(readFileSync(pkgPath, 'utf8')) as Pkg;
-  } catch {
-    return undefined;
-  }
-  if (pkg.substrat?.entry === undefined) return undefined;
+  if (declaredEntry(dir) === undefined) return undefined;
   const refused = (why: string) =>
     new Error(`substrat ${verb} refused: the worker entry substrat.entry declares is not current.\n  ${why}`);
   let result: EntryResult;
@@ -435,6 +450,64 @@ export async function assertGeneratedEntryCurrent(dirArg: string, verb: 'push' |
     );
   }
   return formatEntryResult(result);
+}
+
+/** What the platform build found of a declared entry: the line for its log, and the refusal, if any. */
+export interface EntryVerdict {
+  readonly line: string;
+  /** The sentence the release is refused with (D-76), or null when the entry is current. */
+  readonly refusal: string | null;
+}
+
+/**
+ * The platform build's half of the check (#3525, D-76): the same re-emit `substrat entry --check`
+ * makes, by the model-emit the project pins, held to the file the revision carries (`read`, the
+ * committed blob in the build container) rather than whatever a build step wrote beside it. The
+ * build runner calls it beside `checkSurface`, so a release from `substrat push` and the studio's
+ * **Build release** is refused alike, whichever CLI or none checked it first.
+ *
+ * Undefined for a project that declares no `substrat.entry`: an app laid before the template moved
+ * keeps its hand-written entry, and nothing here refuses one. A declared entry the revision does not
+ * carry is refused by name, before anything is imported. A declared entry that cannot be re-emitted
+ * (no model-emit pinned, a declaration its modules do not bear out) is refused too, since nobody can
+ * say what it should hold. Never throws `CannotRun`.
+ */
+export async function entryVerdict(dirArg: string, read: RevisionReader): Promise<EntryVerdict | undefined> {
+  const dir = resolve(dirArg);
+  const decl = declaredEntry(dir);
+  if (decl === undefined) return undefined;
+  const fix = (file: string) =>
+    `Fix: in the vertical's directory run \`substrat entry\`, which re-emits ${file} from substrat.entry with the ` +
+    `${MODEL_EMIT} the vertical pins. Commit the result and push again.`;
+  if (typeof decl.out === 'string' && read(decl.out) === undefined) {
+    const refusal =
+      `the release's worker entry is not what its declarations render (D-76). ${decl.out} is not in the revision, and ` +
+      `package.json substrat.entry declares it: a missing file is a difference. ${fix(decl.out)}`;
+    return { line: `entry (D-76): refused\n  ✗ ${decl.out} is not in the revision`, refusal };
+  }
+  let result: EntryResult;
+  try {
+    result = await emitEntry(dir, { check: true, read });
+  } catch (err) {
+    if (!(err instanceof CannotRun)) throw err;
+    const why = err.message.replace(/\n\s*/g, ' ');
+    return {
+      line: `entry (D-76): refused\n  ✗ ${why}`,
+      refusal:
+        `the release's worker entry cannot be re-emitted from its declarations (D-76): ${why} ` +
+        "Run `substrat entry --check` in the vertical's directory to see the same.",
+    };
+  }
+  if (result.status === 'clean') return { line: `entry (D-76): held\n  ${formatEntryResult(result)}`, refusal: null };
+  const by = `${MODEL_EMIT}${result.version ? ` ${result.version}` : ''}`;
+  const d = result.diff!;
+  return {
+    line: `entry (D-76): refused\n  ✗ ${result.out} differs from what ${by} renders, first at line ${d.line}`,
+    refusal:
+      `the release's worker entry is not what its declarations render (D-76). ${result.out} is not what ${by} renders ` +
+      `from substrat.entry, first at line ${d.line}: the revision has ${d.committed === null ? 'nothing there' : JSON.stringify(d.committed)} ` +
+      `where re-emitting gives ${d.emitted === null ? 'nothing' : JSON.stringify(d.emitted)}. ${fix(result.out)}`,
+  };
 }
 
 /** The one line the command prints for `result`. */
