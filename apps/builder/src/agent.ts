@@ -46,6 +46,7 @@ import {
 import { beforeDeadline, BUILD_LIFETIME_MS, BuildQueue, BuildWaitExpired, busyDetail, busyRefusal, commandBudget, type Occupant } from './build-queue.js';
 import { abandonedRecord, AcceptedBuilds, ACCEPTED_ATTEMPTS, handedOverRecord, type AbandonReason, type AcceptedBuild, type DeliveryOutcome } from './accepted-builds.js';
 import { dropRelease, keepRelease, keptRelease } from './kept-release.js';
+import { dropSource, keepSource, SourceNotKept, stageKeptSource } from './kept-source.js';
 import { BUILD_ID_HEADER, BuildLog, buildIdFrom, errorDetail, failureDetail, interruptedRecord, interruptionOf, invalidFields, orBuildFailure, RECORD_INDEX, RECORD_PREFIX, retained, ulid, type BuildRecord } from './build-log.js';
 import { editToolFor, resolveAutoSpec, samplingFor } from './model-pairs.js';
 import {
@@ -186,7 +187,7 @@ export class BuilderAgent extends DurableObject<Env> {
 			// The object is named by its tenant, so a request that set it set the same value.
 			this.#tenant ||= build.tenant;
 			try {
-				const release = await this.#build(build.slug, build.request, build.buildId, { attempt: build.attempts, requeueOnWait: true });
+				const release = await this.#build(build.slug, build.request, build.buildId, { attempt: build.attempts, requeueOnWait: true, submitted: build.submitted?.directory });
 				// A failed build has recorded its own outcome; a built one keeps its release to hand over.
 				if (!release.ok) return 'finished';
 				await keepRelease(this.ctx.storage, build.buildId, release);
@@ -198,6 +199,11 @@ export class BuilderAgent extends DurableObject<Env> {
 		},
 		deliver: (build) => this.#deliverAccepted(build),
 		abandon: (build, reason) => this.#abandonAccepted(build, reason),
+		// A submitted snapshot, kept from acceptance until the build no longer needs it (kept-source.ts).
+		source: {
+			keep: async (buildId, snapshot) => void (await keepSource(this.ctx.storage, buildId, snapshot)),
+			drop: (buildId) => dropSource(this.ctx.storage, buildId),
+		},
 	});
 	/** The running turn's kill switch (POST /api/abort) — null while idle. */
 	#abort: AbortController | null = null;
@@ -398,9 +404,12 @@ export class BuilderAgent extends DurableObject<Env> {
 	 * operation on its project (#2795) — never behind the rest of the workspace. A submitted
 	 * snapshot is written to the build's sandbox before the wait, not held through it.
 	 */
-	async #build(slug: string, request: SourceBuildRequest, buildId: string, accepted?: { attempt: number; requeueOnWait: true }): Promise<Response> {
-		/** Where a submitted snapshot builds from; undefined for a pinned revision. */
-		const submittedDirectory = request.snapshot?.directory;
+	async #build(slug: string, request: SourceBuildRequest, buildId: string, accepted?: { attempt: number; requeueOnWait: true; submitted?: string }): Promise<Response> {
+		/**
+		 * Where a submitted snapshot builds from; undefined for a pinned revision. An accepted build's
+		 * snapshot is not in `request`: it is kept in storage under the build's id (kept-source.ts).
+		 */
+		const submittedDirectory = request.snapshot?.directory ?? accepted?.submitted;
 		// The build's whole life fits inside the container's rollout grace period (#3259).
 		const deadline = Date.now() + BUILD_LIFETIME_MS;
 		const raw = getSandbox(this.env.Sandbox, `build:${buildId}`, { labels: containerLabels(this.#tenant, slug) });
@@ -426,6 +435,13 @@ export class BuilderAgent extends DurableObject<Env> {
 				await checkedExec(sb, 'mkdir -p /build');
 				await writeSandboxFile(sb, '/build/snapshot.json', JSON.stringify(request.snapshot));
 				request = { ...request, snapshot: undefined };
+			} else if (accepted?.submitted !== undefined) {
+				// Every start stages the kept snapshot again: a reset took the sandbox it was written to.
+				await log.begin('stage submitted source');
+				await checkedExec(sb, 'mkdir -p /build');
+				if (!await stageKeptSource(this.ctx.storage, buildId, sb, '/build/snapshot.json')) {
+					throw new SourceBuildError('the submitted source was not kept whole, so there is nothing to build');
+				}
 			}
 			await log.begin('wait for the build queue');
 			return await this.#builds.run(slug, () => this.#busy && this.#studioSlug === slug, async () => {
@@ -995,11 +1011,19 @@ export class BuilderAgent extends DurableObject<Env> {
 			const { slug, request } = await req.json() as { slug: string; request: unknown };
 			const parsed = sourceBuildRequest.safeParse(request);
 			if (!parsed.success) return refuse(400, `invalid build request (${invalidFields(parsed.error.issues).join(', ')})`);
-			if (!parsed.data.revision) return refuse(400, 'an accepted build pins a revision; submitted source is built while its caller waits');
+			// A submitted snapshot is kept before the build is stored, so the answer below means the
+			// tree is durable here: no start, a restart after a reset included, needs the caller again.
+			try {
+				await this.#accepted.accept({ buildId, tenant: this.#tenant, slug, request: parsed.data });
+			} catch (error) {
+				if (error instanceof SourceNotKept) return refuse(413, sourceBuildFailure(error));
+				throw error;
+			}
+			// No event reaches this object between the writes above and these, so the alarm the
+			// acceptance set finds the record in place.
 			await this.#keepBuildRecord(buildId);
 			const record: BuildRecord = { buildId, slug, outcome: 'building', steps: [{ step: 'accepted', startedAt: new Date().toISOString(), commands: [] }] };
 			await this.ctx.storage.put(`${RECORD_PREFIX}${buildId}`, record);
-			await this.#accepted.accept({ buildId, tenant: this.#tenant, slug, request: parsed.data });
 			return json(202, { buildId });
 		}
 		// The worker's own call, on a new stub, after the one running the build threw: no route

@@ -8,7 +8,10 @@
  *
  * What makes it durable is the agent's storage and its alarm, not the request:
  *
- * - The build is stored before the answer, and the alarm is set to now.
+ * - The build is stored before the answer, and the alarm is set to now. A build of submitted
+ *   source keeps its snapshot first (kept-source.ts), so every start, a restart after a reset
+ *   included, stages the same tree; the snapshot is dropped once the build has built, has failed or
+ *   was given up, never while it may still have to start again.
  * - The alarm starts every stored build this isolate is not already running, then comes back
  *   while any is left. That is how a reset is noticed: the running set lives in memory and a
  *   reset empties it, so the next alarm finds the build stored and not running, and starts it
@@ -38,7 +41,7 @@ import type { SourceBuildPublished, SourceBuildRequest } from '@substrat-run/con
 import type { BuildRecord } from './build-log.js';
 import { interruptedRecord } from './build-log.js';
 
-/** Storage key of one accepted build. Listed by prefix: entries hold a pinned revision, never a snapshot. */
+/** Storage key of one accepted build. Listed by prefix: entries never hold a snapshot, which is kept apart. */
 export const ACCEPTED_PREFIX = 'accepted-build:';
 /** Starts of one accepted build, the first included, before it ends `interrupted`. */
 export const ACCEPTED_ATTEMPTS = 3;
@@ -57,8 +60,13 @@ export interface AcceptedBuild {
 	 */
 	tenant: string;
 	slug: string;
-	/** Always a pinned revision: a snapshot is tens of MB and is built while its caller waits. */
+	/**
+	 * A pinned revision, or, for submitted source, the request with its snapshot taken out: the
+	 * snapshot is tens of MB and is kept in chunks of its own (`submitted`).
+	 */
 	request: SourceBuildRequest;
+	/** Set when the build is of a submitted snapshot, kept apart under the build's id: where it builds from. */
+	submitted?: { directory: string };
 	/** Epoch ms. */
 	acceptedAt: number;
 	/** Starts so far, the running one included. */
@@ -103,6 +111,14 @@ export interface AcceptedBuildsOptions {
 	deliver(build: AcceptedBuild): Promise<DeliveryOutcome>;
 	/** Records a build given up without an outcome of its own (`abandonedRecord`). */
 	abandon(build: AcceptedBuild, reason: AbandonReason): Promise<void>;
+	/**
+	 * Where a submitted snapshot is kept between acceptance and the build no longer needing it
+	 * (kept-source.ts). Without it, only a pinned revision is accepted.
+	 */
+	source?: {
+		keep(buildId: string, snapshot: NonNullable<SourceBuildRequest['snapshot']>): Promise<void>;
+		drop(buildId: string): Promise<void>;
+	};
 	attempts?: number;
 	deliveries?: number;
 	heartbeatMs?: number;
@@ -127,11 +143,29 @@ export class AcceptedBuilds {
 		this.#now = opts.now ?? Date.now;
 	}
 
-	/** Stores the build and sets the alarm to now. Nothing runs before the caller has its answer. */
+	/**
+	 * Stores the build and sets the alarm to now. Nothing runs before the caller has its answer. A
+	 * submitted snapshot is kept before the build is stored, so a stored build always has its source.
+	 */
 	async accept(build: { buildId: string; tenant: string; slug: string; request: SourceBuildRequest }): Promise<void> {
-		if (!build.request.revision || build.request.snapshot) throw new Error('an accepted build pins a revision');
-		const entry: AcceptedBuild = { ...build, acceptedAt: this.#now(), attempts: 0 };
-		await this.storage.put(`${ACCEPTED_PREFIX}${build.buildId}`, entry);
+		const { snapshot, ...request } = build.request;
+		const key = `${ACCEPTED_PREFIX}${build.buildId}`;
+		if (snapshot) {
+			if (!this.opts.source) throw new Error('an accepted build pins a revision');
+			const entry: AcceptedBuild = { ...build, request, submitted: { directory: snapshot.directory }, acceptedAt: this.#now(), attempts: 0 };
+			// Until the entry is stored, nothing owns the kept snapshot: a failure up to then drops it.
+			try {
+				await this.opts.source.keep(build.buildId, snapshot);
+				await this.storage.put(key, entry);
+			} catch (error) {
+				await this.opts.source.drop(build.buildId);
+				throw error;
+			}
+		} else {
+			if (!request.revision) throw new Error('an accepted build pins a revision or submits source');
+			await this.storage.put(key, { ...build, request, acceptedAt: this.#now(), attempts: 0 } satisfies AcceptedBuild);
+		}
+		// Outside the try: a stored entry keeps its snapshot even if setting the alarm fails.
 		await this.storage.setAlarm(this.#now());
 	}
 
@@ -181,15 +215,16 @@ export class AcceptedBuilds {
 			try {
 				if (current.stage !== 'deliver') {
 					const outcome = await this.opts.run(current);
-					if (outcome === 'finished') return void (await this.storage.delete(key));
+					if (outcome === 'finished') return void (await this.#forget(current));
 					// A queue wait is not a lost start: the next alarm queues the build again.
 					if (outcome === 'requeue') return void (await this.storage.put(key, { ...current, attempts: current.attempts - 1 }));
 					// Built, and its release kept: from here a retry hands it over again, never builds again.
 					current = { ...current, stage: 'deliver', deliveries: 1 };
 					await this.storage.put(key, current);
+					if (current.submitted) await this.opts.source?.drop(current.buildId);
 				}
 				const delivered = await this.opts.deliver(current);
-				if (delivered === 'finished') await this.storage.delete(key);
+				if (delivered === 'finished') await this.#forget(current);
 				else await this.storage.put(key, { ...current, lastDelivery: delivered.retry });
 			} catch (error) {
 				// The run records its own failures, so a throw that gets out is the agent's, not the
@@ -206,8 +241,14 @@ export class AcceptedBuilds {
 		try {
 			await this.opts.abandon(build, reason);
 		} finally {
-			await this.storage.delete(`${ACCEPTED_PREFIX}${build.buildId}`);
+			await this.#forget(build);
 		}
+	}
+
+	/** Deletes a build that has ended, and the snapshot it kept, if any. */
+	async #forget(build: AcceptedBuild): Promise<void> {
+		await this.storage.delete(`${ACCEPTED_PREFIX}${build.buildId}`);
+		if (build.submitted) await this.opts.source?.drop(build.buildId);
 	}
 }
 

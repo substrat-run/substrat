@@ -170,10 +170,94 @@ describe('a build accepted without a waiting client', () => {
 		expect(stored(storage)).toBeUndefined();
 	});
 
-	it('pins a revision: submitted source is built while its caller waits', async () => {
-		const { isolate } = setup();
-		const snapshot = { files: [{ path: 'package.json', base64: 'e30=', executable: false }], directory: '.' };
-		await expect(isolate().accept({ buildId: 'b1', tenant: 't1', slug: 'acme/crm', request: { ...request, revision: undefined, snapshot } })).rejects.toThrow(/pins a revision/);
+	describe('of submitted source', () => {
+		const snapshot = { files: [{ path: 'package.json', base64: 'e30=', executable: false }], directory: 'app' };
+		const submitted = { ...request, revision: undefined, snapshot };
+
+		/** The kept snapshots, by build id, as the agent's kept-source store would hold them. */
+		function kept() {
+			const sources = new Map<string, unknown>();
+			return {
+				sources,
+				keep: vi.fn(async (buildId: string, tree: unknown) => { sources.set(buildId, structuredClone(tree)); }),
+				drop: vi.fn(async (buildId: string) => { sources.delete(buildId); }),
+			};
+		}
+
+		it('keeps the snapshot before the build is stored, and stores the build without it', async () => {
+			const source = kept();
+			const { storage, runs, isolate } = setup({ source });
+			await isolate().accept({ buildId: 'b1', tenant: 't1', slug: 'acme/crm', request: submitted });
+			expect(source.sources.get('b1')).toEqual(snapshot);
+			expect(stored(storage)).toMatchObject({ submitted: { directory: 'app' }, attempts: 0 });
+			expect(stored(storage)!.request).not.toHaveProperty('snapshot');
+			expect(runs.starts).toHaveLength(0);
+		});
+
+		it('keeps the snapshot through a reset and a queue wait, and drops it once the build has built', async () => {
+			const source = kept();
+			const { storage, runs, deliver, isolate } = setup({ source });
+			deliver.mockResolvedValueOnce({ retry: 'the control plane answered 503' });
+			await isolate().accept({ buildId: 'b1', tenant: 't1', slug: 'acme/crm', request: submitted });
+			await isolate().tick();
+			// Reset mid-build: the next isolate starts it again, and the tree is still there to stage.
+			const after = isolate();
+			await after.tick();
+			expect(runs.starts.map((s) => [s.build.attempts, s.build.submitted])).toEqual([[1, { directory: 'app' }], [2, { directory: 'app' }]]);
+			runs.starts[1]!.end('requeue');
+			await settle();
+			expect(source.sources.has('b1')).toBe(true);
+			await after.tick();
+			runs.starts[2]!.end('built');
+			await settle();
+			// Built: the release is kept from here, so the tree goes even before the hand-over is taken.
+			expect(stored(storage)).toMatchObject({ stage: 'deliver', lastDelivery: 'the control plane answered 503' });
+			expect(source.sources.has('b1')).toBe(false);
+			await after.tick();
+			await settle();
+			expect(stored(storage)).toBeUndefined();
+			expect(runs.starts).toHaveLength(3);
+		});
+
+		it('drops the snapshot of a build that failed, and of one given up', async () => {
+			const source = kept();
+			const { storage, runs, abandon, isolate } = setup({ source, attempts: 1 });
+			const builds = isolate();
+			await builds.accept({ buildId: 'b1', tenant: 't1', slug: 'acme/crm', request: submitted });
+			await builds.tick();
+			runs.starts[0]!.end('finished');
+			await settle();
+			expect(source.sources.size).toBe(0);
+
+			await isolate().accept({ buildId: 'b2', tenant: 't1', slug: 'acme/crm', request: submitted });
+			await isolate().tick();
+			await isolate().tick();
+			expect(abandon).toHaveBeenCalledWith(expect.objectContaining({ buildId: 'b2' }), 'interrupted');
+			expect(source.sources.size).toBe(0);
+			expect(storage.data.size).toBe(0);
+		});
+
+		it('stores nothing when the snapshot cannot be kept, and refuses one with nowhere to keep it', async () => {
+			const source = kept();
+			source.keep.mockImplementationOnce(async (buildId: string) => {
+				source.sources.set(buildId, 'part of it');
+				throw new Error('too large');
+			});
+			const { storage, isolate } = setup({ source });
+			await expect(isolate().accept({ buildId: 'b1', tenant: 't1', slug: 'acme/crm', request: submitted })).rejects.toThrow(/too large/);
+			expect(source.sources.size).toBe(0);
+			expect(storage.data.size).toBe(0);
+			expect(storage.alarms).toEqual([]);
+
+			// Kept, but the build could not be stored: the snapshot has no owner, so it goes too.
+			const unstored = setup({ source });
+			unstored.storage.put = async () => { throw new Error('storage reset'); };
+			await expect(unstored.isolate().accept({ buildId: 'b2', tenant: 't1', slug: 'acme/crm', request: submitted })).rejects.toThrow(/storage reset/);
+			expect(source.keep).toHaveBeenLastCalledWith('b2', snapshot);
+			expect(source.sources.size).toBe(0);
+
+			await expect(setup().isolate().accept({ buildId: 'b1', tenant: 't1', slug: 'acme/crm', request: submitted })).rejects.toThrow(/pins a revision/);
+		});
 	});
 });
 
@@ -208,6 +292,13 @@ describe('the agent runs accepted builds from its alarm', () => {
 		expect(agent).toMatch(/if \(error instanceof BuildWaitExpired && accepted\?\.requeueOnWait\) throw error;/);
 		expect(agent).toMatch(/if \(error instanceof BuildWaitExpired\) return 'requeue';/);
 		expect(agent).toMatch(/override async alarm\(\): Promise<void> \{\s*await this\.#accepted\.tick\(\);/);
+	});
+
+	it('stages an accepted build\'s kept snapshot on every start, and keeps it before answering', () => {
+		expect(agent).toMatch(/\} else if \(accepted\?\.submitted !== undefined\) \{[\s\S]*?if \(!await stageKeptSource\(this\.ctx\.storage, buildId, sb, '\/build\/snapshot\.json'\)\) \{\s*throw new SourceBuildError\(/);
+		expect(agent).toMatch(/source: \{\s*keep: async \(buildId, snapshot\) => void \(await keepSource\(this\.ctx\.storage, buildId, snapshot\)\),\s*drop: \(buildId\) => dropSource\(this\.ctx\.storage, buildId\),/);
+		// Kept before the 202, so the answer means the tree is durable.
+		expect(agent).toMatch(/await this\.#accepted\.accept\(\{ buildId, tenant: this\.#tenant, slug, request: parsed\.data \}\);[\s\S]{0,1200}return json\(202, \{ buildId \}\);/);
 	});
 
 	it('keeps a built release and leaves the record building until the control plane answers', () => {

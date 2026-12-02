@@ -172,8 +172,9 @@ describe('platform source releases', () => {
     expect((await read('b1', builderHeaders)).status).toBe(403);
   });
 
-  it('accepts a pinned revision for staff alone, answers its id at once, and builds nothing while it waits (#2951)', async () => {
-    const accept = vi.fn<NonNullable<SourceBuildService['accept']>>(async () => ({ buildId: 'b1' }));
+  it('accepts a pinned revision or submitted source for staff alone, answers its id at once, and builds nothing while it waits (#2951)', async () => {
+    let ids = 0;
+    const accept = vi.fn<NonNullable<SourceBuildService['accept']>>(async () => ({ buildId: `b${++ids}` }));
     app = createControlPlaneApi({
       host, authenticate: UNSAFE_devPlatformActorAuth(), authenticateBuilder: pushTokenBuilderAuth(secret),
       sourceBuilds: { build, projects, record, changes, accept }, deployVertical: deploy,
@@ -187,12 +188,18 @@ describe('platform source releases', () => {
     expect(await accepted.json()).toEqual({ buildId: 'b1', tenantId: tenant, slug: 'acme/demo', record: `/builder-builds/${tenant}/b1` });
     expect(accept).toHaveBeenCalledWith(tenant, 'acme/demo', expect.objectContaining({ revision, version: '1.0.0' }));
 
-    const snapshot = { files: [{ path: 'package.json', base64: 'e30=' }] };
-    expect((await submit({ version: '1.0.0', snapshot, tenant: 'acme' })).status).toBe(400);
+    // Submitted source is accepted the same way, and reaches the builder whole: it keeps the tree.
+    const snapshot = { files: [{ path: 'package.json', base64: 'e30=' }], directory: '.' };
+    const submitted = await submit({ version: '1.0.1', snapshot, tenant: 'acme' });
+    expect(submitted.status, await submitted.clone().text()).toBe(202);
+    expect(await submitted.json()).toMatchObject({ buildId: 'b2', slug: 'acme/demo' });
+    expect(accept).toHaveBeenLastCalledWith(tenant, 'acme/demo', expect.objectContaining({ version: '1.0.1', snapshot: { files: [{ path: 'package.json', base64: 'e30=', executable: false }], directory: '.' } }));
+
+    expect((await submit({ version: '1.0.0', revision, snapshot, tenant: 'acme' })).status).toBe(400);
     expect((await submit({ version: '1.0.0', revision })).status).toBe(400);
     expect((await submit({ version: '1.0.0', revision, tenant: 'nobody' })).status).toBe(404);
-    expect((await submit({ version: '1.0.0', revision, tenant: 'acme' }, builderHeaders)).status).toBe(403);
-    expect(accept).toHaveBeenCalledOnce();
+    expect((await submit({ version: '1.0.0', snapshot, tenant: 'acme' }, builderHeaders)).status).toBe(403);
+    expect(accept).toHaveBeenCalledTimes(2);
     expect(build).not.toHaveBeenCalled();
     expect(deploy).not.toHaveBeenCalled();
   });
@@ -245,6 +252,12 @@ describe('platform source releases', () => {
     await expect(answering(() => new Response(null, { status: 404 })).accept!(tenant, 'acme/demo', input)).rejects.toMatchObject({ status: 404 });
     await expect(answering(() => Response.json({ buildId: 'b1' })).accept!(tenant, 'acme/demo', input)).rejects.toMatchObject({ status: 502 });
     await expect(answering(() => Response.json({}, { status: 202 })).accept!(tenant, 'acme/demo', input)).rejects.toThrow(/shape this control plane does not know/);
+    // Submitted source goes whole in the request, and a builder's refusal to keep it is relayed as its own.
+    const submitted = { ...input, revision: undefined, snapshot: { files: [{ path: 'package.json', base64: 'e30=', executable: false }], directory: '.' } };
+    sent.length = 0;
+    await expect(answering(() => Response.json({ buildId: 'b2' }, { status: 202 })).accept!(tenant, 'acme/demo', submitted)).resolves.toEqual({ buildId: 'b2' });
+    expect(sent[0]!.body).toEqual({ slug: 'acme/demo', request: JSON.parse(JSON.stringify(submitted)) });
+    await expect(answering(() => Response.json({ detail: 'the submitted source is too large to keep' }, { status: 413 })).accept!(tenant, 'acme/demo', submitted)).rejects.toMatchObject({ status: 413, message: expect.stringMatching(/too large to keep/) });
   });
 
   it('holds what the builder answers for a record to the contract (#2931)', async () => {
