@@ -348,8 +348,12 @@ adds anything of the platform's, the build re-emits each of `model.json`, `opena
 `PERMISSIONS.md` the source declares and compares it with the committed blob; one that differs
 refuses the release with the file and its first differing line named, and so does one the
 revision does not carry, or a `PERMISSIONS.md` the project pins no renderer for (D-76,
-`substrat surface`). A studio project pins the scaffold's `@substrat-run/model-emit`, and the
-turn renders its `PERMISSIONS.md` with it, so the two agree. The platform runs the
+`substrat surface`). A project that declares `substrat.entry` has its committed worker entry
+re-emitted the same way, by the `@substrat-run/model-emit` it pins, and a missing or stale one, or
+one its declarations cannot render, refuses the release with `substrat entry` named as the fix
+(#3525); a project that declares none, as one laid before #3591 does, keeps its hand-written entry
+and is not judged. A studio project pins the scaffold's `@substrat-run/model-emit`, and the
+turn renders its `PERMISSIONS.md` and its entry with it, so the two agree. The platform runs the
 layer checks and assembles the same manifest, module and asset parts that the existing
 sandbox contract, admission and deployment path validate.
 
