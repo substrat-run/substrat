@@ -1,0 +1,116 @@
+/**
+ * Credential injection in the fence (broker RFC §8.2–8.3, Track D, #3476; D-81).
+ *
+ * This worker is the only place a credential is added to a request. App code names a credential
+ * by reference (`x-substrat-credential`), never holds it; here the reference is resolved with the
+ * caller the router set on the dispatch, the field's D-81 binding is checked against the request's
+ * host, method and path, the reference is removed and the value is added as the connector declares.
+ * The value is never logged, metered, put in a refusal or handed back.
+ *
+ * **Off by default, and off means untouched.** Only `CREDENTIAL_INJECTION=on` makes this worker
+ * read the reference header at all; otherwise every request is judged and sent exactly as before,
+ * the header with it (it names a credential and carries none of it). With the switch on, a resolver
+ * must be bound as `CREDENTIALS`; until one is, a request asking for injection is refused, never
+ * sent bare.
+ *
+ * Pending, and not here: the resolver itself (the control plane, which holds the sealed credential),
+ * the connector's declaration of its injection scheme, the gate in front of this worker (Track B),
+ * and the write-only door that sets a credential from inside an app.
+ */
+import {
+  CREDENTIAL_REF_HEADER,
+  credentialBindingAdmits,
+  credentialResolution,
+  injectedHeader,
+  parseCredentialRef,
+  type CredentialRef,
+  type CredentialResolver,
+  type ErrorCode,
+} from '@substrat-run/contracts';
+
+export interface InjectionEnv {
+  /** `on` turns injection on. Anything else, or absent: off, and the reference header is never read. */
+  CREDENTIAL_INJECTION?: string;
+  /** The holder of the sealed credentials, as an RPC binding. Not bound in any environment yet. */
+  CREDENTIALS?: CredentialResolver;
+}
+
+/** The dispatch's caller, as the router set it (`OUTBOUND_POLICY`). */
+export interface InjectionCaller {
+  slug: string | null;
+  tenant: string;
+  scope?: string;
+}
+
+/** The reference header's raw value when injection is on and the request carries one; otherwise `null`. */
+export function injectionReference(request: Request, env: InjectionEnv): string | null {
+  if (env.CREDENTIAL_INJECTION !== 'on') return null;
+  return request.headers.get(CREDENTIAL_REF_HEADER);
+}
+
+export type Injection =
+  | { ok: true; request: Request; ref: CredentialRef }
+  | { ok: false; code: ErrorCode; detail: string }
+  | { ok: false; status: number; detail: string };
+
+/**
+ * Resolve the reference and build the request to send: the reference removed, the value added. A
+ * refusal names the rule that refused and never the value.
+ */
+export async function inject(
+  request: Request,
+  hostname: string,
+  reference: string,
+  caller: InjectionCaller | undefined,
+  env: InjectionEnv,
+): Promise<Injection> {
+  const ref = parseCredentialRef(reference);
+  if (ref === null) {
+    return { ok: false, code: 'validation_failed', detail: `the ${CREDENTIAL_REF_HEADER} header does not name a credential: {"provider", "field", "account"?} (#3476)` };
+  }
+  if (!env.CREDENTIALS) {
+    return {
+      ok: false,
+      code: 'unavailable',
+      detail: 'credential injection is not available in this environment: the egress worker has no CREDENTIALS binding to a credential resolver (#3476)',
+    };
+  }
+  if (!caller?.slug || !caller.tenant || !caller.scope) {
+    return {
+      ok: false,
+      code: 'forbidden',
+      detail: 'credential injection refused: this call carries no caller identity. It is made from a request the router dispatched, not from inside a Durable Object (#3476).',
+    };
+  }
+  let answer: unknown;
+  try {
+    answer = await env.CREDENTIALS.resolve({ vertical: caller.slug, tenantId: caller.tenant, scopeId: caller.scope }, ref);
+  } catch {
+    // Not passed on: a resolver's own failure may carry what it was opening.
+    answer = undefined;
+  }
+  const resolved = credentialResolution.safeParse(answer);
+  if (!resolved.success) {
+    return { ok: false, code: 'unavailable', detail: `the credential resolver gave no usable answer for ${ref.provider} field '${ref.field}'` };
+  }
+  if (!resolved.data.ok) return { ok: false, status: resolved.data.status, detail: resolved.data.reason };
+  const url = new URL(request.url);
+  const target = { hostname: hostname.toLowerCase(), method: request.method.toUpperCase(), pathname: url.pathname };
+  const { binding } = resolved.data;
+  if (!credentialBindingAdmits(binding, target)) {
+    const where = binding.hosts.length === 0 ? 'nowhere' : `only to ${binding.hosts.join(', ')}`;
+    return {
+      ok: false,
+      code: 'forbidden',
+      detail:
+        `${ref.provider}: the credential field '${ref.field}' may be sent ${where}` +
+        `${binding.methods ? ` (${binding.methods.join(', ')})` : ''}${binding.paths ? ` under ${binding.paths.join(', ')}` : ''}; ` +
+        `a ${target.method} request to ${target.hostname} asked for it and was refused (D-81)`,
+    };
+  }
+  const headers = new Headers(request.headers);
+  headers.delete(CREDENTIAL_REF_HEADER);
+  const header = injectedHeader(resolved.data.scheme, resolved.data.value);
+  headers.set(header.name, header.value);
+  return { ok: true, request: new Request(request, { headers, redirect: 'manual' }), ref };
+}
