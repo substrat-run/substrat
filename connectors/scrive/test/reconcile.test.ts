@@ -509,6 +509,36 @@ describe('scrive connector — return path (record signatures back)', () => {
     expect(third).toMatchObject({ found: 2, skipped: 2, polled: 0, completed: [], outstanding: [] });
   });
 
+  it('steps over a row Scrive fails, and asks Scrive nothing for a row whose connection cannot be opened where it says (#3377)', async () => {
+    await grantRecordSignature();
+    const a = await issue('employee-a', '01JTERMS0000000000000000A0');
+    const b = await issue('employee-b', '01JTERMS0000000000000000B0');
+    for (const doc of [a.docId, b.docId]) {
+      scrive.sign(doc, 1, '2026-07-21T09:00:00.000Z');
+      scrive.sign(doc, 2, '2026-07-21T10:00:00.000Z');
+    }
+    // Each row is its own `reconcile` call: Scrive failing one fails that call alone.
+    const asked: string[] = [];
+    const failingA: typeof scrive.fetch = async (input, init) => {
+      const url = String(input);
+      asked.push(url);
+      return url.endsWith(`/documents/${a.docId}/get`) ? new Response('unavailable', { status: 503 }) : scrive.fetch(input, init);
+    };
+    const swept = await sweepOn(host, connId, { fetch: failingA, baseUrl: BASE });
+    expect(swept).toMatchObject({ polled: 1, completed: [b.instanceId], failed: [{ instanceId: a.instanceId, error: expect.stringContaining('503') }] });
+    expect((await detail(a.instanceId)).instance.status).toBe('pending_signature');
+    expect((await detail(b.instanceId)).instance.status).toBe('signed');
+
+    // A row naming another tenant: the platform opens the connection only where it lives, so A's row
+    // fails at the open and Scrive is not asked.
+    const row = await host.admin.getConnectorState(connId, `scrive:dispatch:${a.instanceId}`);
+    await host.admin.putConnectorState(connId, `scrive:dispatch:${a.instanceId}`, { ...(row as object), tenantId: ulid() });
+    asked.length = 0;
+    const elsewhere = await sweepOn(host, connId, { fetch: failingA, baseUrl: BASE });
+    expect(elsewhere).toMatchObject({ polled: 0, skipped: 1, failed: [{ instanceId: a.instanceId }] });
+    expect(asked).toEqual([]);
+  });
+
   it('is a clean no-op when nothing is dispatched yet', async () => {
     const empty = await sweep();
     expect(empty).toMatchObject({ found: 0, skipped: 0, polled: 0, completed: [], outstanding: [], failed: [] });

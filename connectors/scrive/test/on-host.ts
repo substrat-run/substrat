@@ -8,6 +8,7 @@ import {
   deliveryConnectionOf,
   environmentOwnableConnectionDoor,
   firstPartyConnectionDoor,
+  firstPartyReturnDoor,
   openFirstPartyConnection,
   registerFirstPartyConnector,
 } from '@substrat-run/control-plane-api';
@@ -21,11 +22,14 @@ import {
   scriveConnectionActivity,
   scriveCredentialSummary,
   scriveRegistration,
+  scriveReturnCalls,
   sweepScriveReconciliations,
   type ScriveCallbackOutcome,
   type ScriveCallbackRef,
   type ScriveConnectorOptions,
   type ScriveHandler,
+  type ScriveReconcileResult,
+  type ScriveReturnDoor,
 } from '../src/index.js';
 
 /** A connection as the directory row names it. */
@@ -48,15 +52,32 @@ export function onDelivery(handler: ScriveHandler, options?: { own: true }): Con
   return async (ctx, event) => handler(await deliveryConnectionOf(ctx, 'scrive', options), event);
 }
 
+/**
+ * The return door as the control plane builds it (#3377): each row reconciled is one `reconcile` call of
+ * the contract, opened through `inner` where the row says, with the ledger and the row's one scope's
+ * doors handed beside it. `honourHeld` is the passive pass's in-process switch, which no platform caller
+ * sets.
+ */
+export function returnDoorOf(
+  inner: Parameters<typeof firstPartyReturnDoor>[0],
+  options: { baseUrl: string; honourHeld?: boolean },
+): ScriveReturnDoor {
+  return firstPartyReturnDoor<ScriveReconcileResult>(inner, 'scrive', scriveReturnCalls(options));
+}
+
 /** The control plane's Scrive return door (#3530 step 6): the tenant's connection, or the ledger's scope's own while it may make effects. */
+export function ownableDoorOn(host: ScopeHost, id: string, options: { fetch: FetchLike; baseUrl: string; actor: PlatformActorId }): ScriveReturnDoor {
+  const { fetch, actor, baseUrl } = options;
+  return returnDoorOf(environmentOwnableConnectionDoor(host, id, 'scrive', { fetch, actor }), { baseUrl });
+}
+
 export function reconcileOwnableOn(
   host: ScopeHost,
   id: string,
   instanceId: string,
   options: { fetch: FetchLike; baseUrl: string; actor: PlatformActorId },
 ) {
-  const { fetch, actor, ...rest } = options;
-  return reconcileScriveDispatch(environmentOwnableConnectionDoor(host, id, 'scrive', { fetch, actor }), instanceId, rest);
+  return reconcileScriveDispatch(ownableDoorOn(host, id, options), instanceId);
 }
 
 const door = (host: ScopeHost, id: string, fetch: FetchLike) => firstPartyConnectionDoor(host, id, 'scrive', { fetch });
@@ -68,11 +89,11 @@ export function reconcileOn(
   options: { fetch: FetchLike; baseUrl: string; honourHeld?: boolean },
 ) {
   const { fetch, ...rest } = options;
-  return reconcileScriveDispatch(door(host, id, fetch), instanceId, rest);
+  return reconcileScriveDispatch(returnDoorOf(door(host, id, fetch), rest), instanceId);
 }
 
 export function sweepOn(host: ScopeHost, id: string, options: { fetch: FetchLike; baseUrl: string }) {
-  return sweepScriveReconciliations(door(host, id, options.fetch), { baseUrl: options.baseUrl });
+  return sweepScriveReconciliations(returnDoorOf(door(host, id, options.fetch), { baseUrl: options.baseUrl }));
 }
 
 /** The callback as the control plane's route runs it: a malformed connection id is rejected before any read. */
@@ -87,7 +108,7 @@ export async function callbackOn(
   } catch {
     return { accepted: false, reason: 'malformed connection id' };
   }
-  return handleScriveCallback(d, ref, { baseUrl: options.baseUrl });
+  return handleScriveCallback(returnDoorOf(d, { baseUrl: options.baseUrl }), ref);
 }
 
 const opened = (host: ScopeHost, ref: ConnectionRef, fetch: FetchLike, timeoutMs?: number) =>

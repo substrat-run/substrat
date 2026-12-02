@@ -46,6 +46,7 @@
 import type { BrokerMessage, BrokerMessageKind, BrokerSql, DeliveryReceiver, HandoffMarks } from './delivery-broker.js';
 import { DeliveryFailure } from './delivery-policy.js';
 import { emittedHere } from './scope-copy.js';
+import { LAKE_RECEIVER, LIVE_LAKE_MODE } from './broker-lake-receiver.js';
 
 export type DeliveryMode = 'off' | 'shadow' | 'live';
 
@@ -71,6 +72,12 @@ export interface HandOffOptions {
   /** The mode the scope handed them off under. Absent (a scope from before A5, a harness): every receiver. */
   mode?: 'shadow' | 'live';
   /**
+   * A6 (#3472): the lake is this broker's for the scope's events (`DELIVERY_BROKER_LAKE`), so each
+   * event is also owed the lake receiver (`LAKE_RECEIVER`). Only with `mode: 'live'`; ignored
+   * otherwise, so an event handed off in shadow never reaches the lake through the broker.
+   */
+  lake?: boolean;
+  /**
    * The marks this scope began handing off after, when its mode last went on: the comparison's
    * window starts there (`ShadowRecorder.start`). Sent, with no messages if need be, until the broker
    * has acknowledged one handoff carrying it.
@@ -85,7 +92,18 @@ export interface HandOffOptions {
 export function receiversFor(mode: string | null | undefined, kind: BrokerMessageKind): readonly string[] | undefined {
   if (mode === 'shadow') return [SHADOW_RECEIVER];
   if (mode === 'live') return kind === 'intent' ? [SHADOW_RECEIVER, LIVE_RECEIVER] : [SHADOW_RECEIVER];
+  // A6: as live, and an event is also owed the lake.
+  if (mode === LIVE_LAKE_MODE) return kind === 'intent' ? [SHADOW_RECEIVER, LIVE_RECEIVER] : [SHADOW_RECEIVER, LAKE_RECEIVER];
   return undefined;
+}
+
+/**
+ * The mode a broker stores with a message, from what its handoff said: `live` with `lake` is
+ * `LIVE_LAKE_MODE`; anything else is the mode as handed off (A5), and null for none.
+ */
+export function storedHandoffMode(options: HandOffOptions): string | null {
+  if (options.mode === 'live' && options.lake === true) return LIVE_LAKE_MODE;
+  return options.mode ?? null;
 }
 
 /** How long a record is kept: the week the comparison is read over, and a day. */

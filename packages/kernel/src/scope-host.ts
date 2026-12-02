@@ -2768,6 +2768,14 @@ export interface HostAdmin {
       servingRef?: string;
       /** #2347: what the target lineage's serving script must still run for the write to land. */
       expectedServing?: { vertical: string; ref: string; versionId: string };
+      /**
+       * #3638 (D-83): what this bind acknowledges when the scope is a named environment's preview. Such
+       * a bind is judged in its own write against the version the environment serves
+       * (`environmentBindRefusalIn`), and refused (`conflict`, reason `environment_checkpoint`) while it
+       * changes the permission surface or the migrations unacknowledged. Read for that scope alone,
+       * and recorded on this bind's admin row, so it never counts for another environment.
+       */
+      environmentAcknowledge?: EnvironmentServeAcknowledgement;
     },
   ): Promise<void>;
   /**

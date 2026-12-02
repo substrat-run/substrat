@@ -24,13 +24,13 @@ so an at-least-once redelivery skips instead of creating a *second* document —
 paperwork to real signatories. Directory-side because a connector runs *inside* the scope's
 dispatch and re-entering the scope actor deadlocks.
 
-**Inbound.** Once parties sign at Scrive, `reconcileScriveDispatch(door, instanceId, { baseUrl })`
+**Inbound.** Once parties sign at Scrive, `reconcileScriveDispatch(door, instanceId)`
 reads `documents/{id}/get`, maps each signed party back to its request, and records
 the signature onto the protocol instance by invoking `protocol/record-signature` through the
-door's scope — the connection acting as itself ([#97](https://github.com/substrat-run/substrat/issues/97)),
+scope the ledger row was sent from — the connection acting as itself ([#97](https://github.com/substrat-run/substrat/issues/97)),
 a top-level operation (not the dispatch handler, where re-entering the scope deadlocks). It
 re-checks the provider-reported content hash against the frozen one and **fails closed** on a
-mismatch, and it is idempotent across polls. `sweepScriveReconciliations(door, { baseUrl })` is
+mismatch, and it is idempotent across polls. `sweepScriveReconciliations(door)` is
 the poll driver over it: it enumerates the dispatch ledger
 (`door.state.list('scrive:dispatch:')`) and reconciles every outstanding instance, skipping
 those already complete and stepping past a provider error on any one.
@@ -48,8 +48,11 @@ Scrive. One handler answers all three events (`SCRIVE_EVENTS`).
 probes and the dispatch are `runScriveCall` calls in the control plane's own process. A dispatch is
 also handed the connection's ledger live and the delivery's doors (a party's sealed address, the
 bound document as a stream), which no hop carries, so it stays in process. The return path (the
-sweep, the callback, a reconcile) is not a role of the contract — it lands where its own ledger says
-rather than through a binding — so it is handed a `ScriveConnectionDoor` for one connection id.
+sweep, the callback, a reconcile) is the contract's `reconcile` role, one call per ledger row: the
+connector is handed a `ScriveReturnDoor` (the ledger, and the platform's `reconcile`), never an
+opener; the platform opens the connection where the row says, carries the credential, the row and
+its scope in the call, and hands the ledger and doors into that one scope beside it. Every request
+to Scrive is a contract call.
 
 ## Using it
 
@@ -57,12 +60,13 @@ rather than through a binding — so it is handed a `ScriveConnectionDoor` for o
 import {
   declareScriveConnector,
   scriveRegistration,
+  scriveReturnCalls,
   sweepScriveReconciliations,
   SCRIVE_TESTBED,
   SCRIVE_PRODUCTION,
 } from '@substrat-run/connector-scrive';
 // The platform's adapter: it opens each call's connection and hands it in.
-import { firstPartyConnectionDoor, registerFirstPartyConnector } from '@substrat-run/control-plane-api';
+import { firstPartyConnectionDoor, firstPartyReturnDoor, registerFirstPartyConnector } from '@substrat-run/control-plane-api';
 
 // 0. ONE provider base for this deployment. Everything below takes it — registration,
 //    the sweep, the callback ingress — so a deployment cannot dispatch to production
@@ -89,7 +93,9 @@ await host.admin.grantToConnection(actor, {
 
 // 3. Schedule the poll — YOUR deployment calls the sweep on a timer. Both triggers ship:
 //    The sweeper is bound to the SAME `baseUrl` step 1 registered with:
-const sweeper = (h, id, o) => sweepScriveReconciliations(firstPartyConnectionDoor(h, id, 'scrive', { fetch: o.fetch }), { baseUrl });
+//    Each outstanding row is one `reconcile` call, opened where the row says:
+const sweeper = (h, id, o) =>
+  sweepScriveReconciliations(firstPartyReturnDoor(firstPartyConnectionDoor(h, id, 'scrive', { fetch: o.fetch }), 'scrive', scriveReturnCalls({ baseUrl })));
 //    Node:        startPlatformSweeper(host, { sweepers: { scrive: sweeper }, intervalMs })
 //    Cloudflare:  definePlatformSweeperDO (@substrat-run/adapter-cloudflare) — a self-re-arming
 //                 Durable Object alarm whose pass calls runPlatformSweep(host, { sweepers: { scrive: … } }).

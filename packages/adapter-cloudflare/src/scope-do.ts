@@ -584,6 +584,9 @@ import {
   DELIVERY_HANDOFF_ENV,
   intentStateOf,
   intentStateQuery,
+  eventLakeStateOf,
+  eventLakeStateQuery,
+  type EventLakeState,
   witnessesOf,
   witnessQueries,
   type DeliveryMode,
@@ -4779,15 +4782,18 @@ export function defineScopeDO(
         }
         let answered: DeliveryMode | undefined;
         let answeredEnvironment: string | undefined;
+        let answeredLake = false;
         const ran = await runWake(state, Date.now(), () => this.wakeWork(), async (body) => {
           const answer = await kickControlPlane(transport, body);
           answered = answer?.broker;
           answeredEnvironment = answer?.brokerEnvironment;
+          answeredLake = answer?.brokerLake === true;
           return answer;
         });
         // A5: the delivery mode the control plane holds for this tenant, on the same answer, and
-        // (#3639) the named environment whose broker it hands off to.
-        if (answered) await this.applyDeliveryMode(state.tenantId, state.scopeId, answered, answeredEnvironment);
+        // (#3639) the named environment whose broker it hands off to, and (A6) whether the lake is
+        // that broker's.
+        if (answered) await this.applyDeliveryMode(state.tenantId, state.scopeId, answered, answeredEnvironment, answeredLake);
         // The object took other calls while the kick was out: keep what a commit stored meanwhile.
         const next = keepRegisteredMeanwhile(state, ran, (await this.ctx.storage.get<ScopeWakeState>(SCOPE_WAKE_KEY)) ?? null);
         if (!next) {
@@ -4949,6 +4955,8 @@ export function defineScopeDO(
       if (!state) return null;
       return {
         mode: state.mode,
+        // A6 (#3472): the lake is the broker's, so each event is also owed the lake receiver.
+        ...(state.mode === 'live' && state.lake ? { lake: true } : {}),
         ...(state.startPending && tenantId && scopeId ? { start: { tenantId, scopeId, after: state.start } } : {}),
       };
     }
@@ -4981,12 +4989,12 @@ export function defineScopeDO(
      * Public for the platform and the suites; a caller in the script can only change which receivers
      * its own next messages are owed, never what the control plane lets the broker drive.
      */
-    async applyDeliveryMode(tenantId: TenantId, scopeId: ScopeId, mode: DeliveryMode, environment?: string): Promise<void> {
+    async applyDeliveryMode(tenantId: TenantId, scopeId: ScopeId, mode: DeliveryMode, environment?: string, lake?: boolean): Promise<void> {
       await this.ensureMigrations();
       // #3639: production is named by no environment, whichever way an answer spells it.
       const named = environment && environment !== PRODUCTION_ENVIRONMENT ? environment : undefined;
       const prior = (await this.ctx.storage.get<DeliveryModeState>(DELIVERY_MODE_KEY)) ?? null;
-      const { next, seeded } = deliveryModeAfter(prior, mode, () => this.handoffSeed(), named);
+      const { next, seeded } = deliveryModeAfter(prior, mode, () => this.handoffSeed(), named, lake);
       if (next === prior) return;
       if (!next) {
         await this.ctx.storage.delete(DELIVERY_MODE_KEY);
@@ -5015,6 +5023,13 @@ export function defineScopeDO(
       await this.ensureMigrations();
       const q = intentStateQuery(id);
       return intentStateOf(this.sql.exec(q.sql, ...q.params).toArray() as { status?: unknown }[]);
+    }
+
+    /** A6 (#3472): whether one event of this scope is in the lake yet, for the broker's lake receiver. One primary-key read. */
+    async eventLakeState(id: string): Promise<EventLakeState> {
+      await this.ensureMigrations();
+      const q = eventLakeStateQuery(id);
+      return eventLakeStateOf(this.sql.exec(q.sql, ...q.params).toArray() as { drained_at?: unknown }[]);
     }
 
     /** #3474: one point per handoff round, when the script binds `SUBSTRAT_BROKER_TELEMETRY`. */

@@ -94,6 +94,8 @@ export { DELIVERY_HANDOFF_KEY, DELIVERY_MODE_KEY, type DeliveryModeState, type H
 // A5 (#3471): the broker the platform supplies to a pushed vertical, and what it reads.
 export {
   askControlPlaneToDrain,
+  askControlPlaneToShip,
+  lakeShipAnswerOf,
   definePlatformDeliveryBrokerDO,
   registerPlatformDeliveryBroker,
   type PlatformBrokerEnv,

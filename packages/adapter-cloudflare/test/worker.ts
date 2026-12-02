@@ -59,8 +59,8 @@ import { defineScopeSweeperDO } from '../src/scope-sweeper-do.js';
 import { defineDeliveryBrokerDO, type DeliveryBrokerRelayRpc, type DeliveryBrokerRpc } from '../src/delivery-broker-do.js';
 import { definePlatformDeliveryBrokerDO, type PlatformBrokerEnv } from '../src/delivery-broker-platform.js';
 import { SubstratDeliveryBrokerDO } from '../src/supplied-delivery-broker.js';
-import type { DriveHandler } from '@substrat-run/contract-tests';
-import { brokerName, DeliveryFailure, relayScopeEnds, type BrokerErasure, type BrokerErasureTarget, type BrokerMessage, type DeliveryPass, type HandOffAnswer } from '@substrat-run/kernel';
+import type { DriveHandler, LakeShipAsk } from '@substrat-run/contract-tests';
+import { brokerName, DeliveryFailure, relayScopeEnds, type LakeShipAnswer, type BrokerErasure, type BrokerErasureTarget, type BrokerMessage, type DeliveryPass, type HandOffAnswer } from '@substrat-run/kernel';
 import { defineKickCoalescerDO } from '../src/kick-coalescer-do.js';
 import { defineConnectionSweepDO } from '../src/connection-sweep-do.js';
 import { defineCopyJobDO, type CopyJobDoRecord, type CopyJobStep } from '../src/copy-job-do.js';
@@ -774,15 +774,29 @@ export const UnbrokeredScopeDO = defineScopeDO([], contractTestBareOps);
 export const BROKER_SHADOW_TEST = Symbol.for('substrat.test.broker-shadow');
 export interface BrokerShadowTestState {
   asks: Parameters<DriveHandler>[0][];
+  /**
+   * A6 (#3472): the lake receiver's asks and how each was answered. The answer is the suite's own
+   * decision, made with no I/O (`LakeShipHandler.answer`); the ship it implies runs after the pass.
+   */
+  lakeAsks: { ask: LakeShipAsk; answer: LakeShipAnswer }[];
+  lakeAnswer: (ask: LakeShipAsk) => LakeShipAnswer;
 }
 export const brokerShadowTest = (): BrokerShadowTestState =>
-  ((globalThis as Record<symbol, BrokerShadowTestState>)[BROKER_SHADOW_TEST] ??= { asks: [] });
+  ((globalThis as Record<symbol, BrokerShadowTestState>)[BROKER_SHADOW_TEST] ??= { asks: [], lakeAsks: [], lakeAnswer: () => 'not-owned' });
 type ShadowBrokerEnv = PlatformBrokerEnv & { SHADOW_BROKER_SCOPE: DurableObjectNamespace };
 const ShadowDeliveryBrokerBase = definePlatformDeliveryBrokerDO<ShadowBrokerEnv>({
   settleWaitsMs: [0],
   drive: async (_env, m) => {
     brokerShadowTest().asks.push({ tenantId: m.tenantId, scopeId: m.scopeId, intentId: m.id });
     return 'driven';
+  },
+  lakeSettleWaitsMs: [0],
+  ship: async (_env, m) => {
+    const state = brokerShadowTest();
+    const ask = { tenantId: m.tenantId, scopeId: m.scopeId, eventId: m.id };
+    const answer = state.lakeAnswer(ask);
+    state.lakeAsks.push({ ask, answer });
+    return answer;
   },
 });
 export class ShadowDeliveryBrokerDO extends ShadowDeliveryBrokerBase {

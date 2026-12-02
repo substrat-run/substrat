@@ -26,6 +26,7 @@ import {
   type ScopeHost,
   type ScopeStub,
 } from '@substrat-run/kernel';
+import { ConnectorCallFailed } from './failure-attribution.js';
 import { openKeyedConnection, recordingFetch, type CredentialGuard } from './keyed-connector-calls.js';
 
 /**
@@ -469,4 +470,87 @@ export async function sweepFirstPartyScope(
   const response = await connector.serve(request, { fetch: conn.fetch, state: conn.state, scope: conn.scope, attachments: conn.attachments, rethrow: true });
   if (response.ok) for (const { key, value } of response.state) await conn.state.put(key, value);
   return { outcome: 'answered', response };
+}
+
+/** Where one of a connection's own records lands, as the connector reads its own records (Scrive's ledger). */
+export interface FirstPartyReturnTarget {
+  /** The connector's own key for the record (Scrive: the signing instance). */
+  record: string;
+  tenantId: string;
+  vertical: string;
+  /** The one scope the record lands in. The connection is opened for it, and the call's doors reach it alone. */
+  scopeId: string;
+}
+
+/** What a first-party connector's `reconcile` call, served in this process, is handed beside it: the doors no hop carries. */
+export interface FirstPartyReturnIo {
+  /** The opened connection's egress: bounded, guarded, and each call recorded as a use of the connection. */
+  fetch: FetchLike;
+  /** The connection's state, live: the record is read and written as the call runs. */
+  state: FirstPartyConnectionState;
+  /** The call's one scope, as the connection. */
+  scope(): Promise<ScopeStub>;
+  /** That scope's attachment surface, as the connection. */
+  attachments(): Promise<ScopeAttachments>;
+  /** A sweep steps over one record's failure and a callback answers it as a 5xx, both off the thrown error. */
+  rethrow: true;
+}
+
+/**
+ * The return path of a first-party connector whose own records say where an answer lands (#3377, Scrive
+ * first): the connection's state, which reads without opening anything, and `reconcile`, which is one call
+ * of the contract's `reconcile` role per record. The connector reads its records and names each target;
+ * the platform opens the connection there (`door.open`, which refuses any connection but this one, and,
+ * on an environment-ownable door, a scope's own connection while that scope may make no effects), carries
+ * the credential, the scope, the record and the deployment's configuration in the call, and hands the
+ * connection's live state and doors into that one scope beside it. The connector is handed no opener.
+ *
+ * A connection that cannot be opened throws before the call, so the provider is never asked. What the
+ * connector throws reaches the caller as it was thrown; an answer with state writes is refused, since a
+ * connector served in process writes through the live state it was handed. `result` is the connector's
+ * own and is handed on unparsed.
+ */
+export function firstPartyReturnDoor<R = unknown>(
+  door: { connectionId: ConnectionId; state: FirstPartyConnectionState; open(at: { tenantId: string; vertical: string; scopeId?: string }): Promise<FirstPartyConnection> },
+  provider: string,
+  connector: {
+    /** The deployment's configuration, carried in the call. Read per call, so a missing setting fails that call alone. */
+    config(): Record<string, string>;
+    serve(request: ConnectorScriptCallRequest, io: FirstPartyReturnIo): Promise<ConnectorCallResponse>;
+  },
+): { connectionId: ConnectionId; state: FirstPartyConnectionState; reconcile(target: FirstPartyReturnTarget): Promise<R> } {
+  return {
+    connectionId: door.connectionId,
+    state: door.state,
+    reconcile: async ({ record, tenantId, vertical, scopeId }) => {
+      const scope = scopeIdSchema.parse(scopeId);
+      const config = connector.config();
+      const conn = await door.open({ tenantId, vertical, scopeId: scope });
+      const secret: Record<string, string> = {};
+      for (const [key, value] of Object.entries(conn.secret as Record<string, unknown>)) {
+        if (typeof value !== 'string') throw new Error(`the stored credential of connection ${door.connectionId} holds a non-string value under '${key}'`);
+        secret[key] = value;
+      }
+      // Parsed here, so a record or a configuration past the contract's bounds is the platform's failure, before the connector runs.
+      const request = connectorScriptCallRequest.parse({
+        role: 'reconcile',
+        provider,
+        connection: { ...conn.connection, secret },
+        scopeId: scope,
+        record,
+        state: [],
+        ...(Object.keys(config).length > 0 ? { config } : {}),
+      });
+      const response = await connector.serve(request, {
+        fetch: conn.fetch,
+        state: conn.state,
+        scope: () => conn.scope(scope),
+        attachments: () => conn.attachments(scope),
+        rethrow: true,
+      });
+      if (!response.ok) throw new ConnectorCallFailed(response);
+      if (response.state.length > 0) throw new Error(`the ${provider} connector wrote connector state, which no first-party call carries yet`);
+      return response.result as R;
+    },
+  };
 }

@@ -31,7 +31,10 @@
  * serve its preview's bound version (`environmentServedVersionIn`). A serve whose permission or
  * migration digest differs from that version's is refused until it is acknowledged for this serve
  * (`environmentCheckpointRefusal`), and the acknowledgement lands in this environment's serve
- * record, so it never counts for another environment, and a promote's never counts here.
+ * record, so it never counts for another environment, and a promote's never counts here. Before its
+ * first own-script serve, a push to it is its preview's carry, and the bind that ends the carry is
+ * judged the same way in its own write (`environmentBindRefusalIn`), its acknowledgement recorded with
+ * that bind alone.
  *
  * **A broker per environment** (#3639): the scope of an environment given connections of its own hands
  * its messages off to that environment's broker (`deliveryEnvironmentIn`), never production's, whose
@@ -342,6 +345,51 @@ export function environmentServedVersionIn(sql: SwitchSql, input: DefineEnvironm
     | { vertical_version_id: string | null }
     | undefined;
   return row?.vertical_version_id ?? null;
+}
+
+/**
+ * The named environment whose preview `scopeId` is (#3638), or null for any other scope: an install,
+ * a preview no environment is named over, an archived or older copy under the same slug.
+ */
+export function environmentPreviewOfScopeIn(
+  sql: SwitchSql,
+  tenantId: TenantId | string,
+  scopeId: ScopeId | string,
+): DefineEnvironmentInput | null {
+  const row = sql.all('SELECT tenant_id, vertical, kind, slug FROM scopes WHERE scope_id = ?', scopeId)[0] as unknown as
+    | { tenant_id: string; vertical: string | null; kind: string | null; slug: string | null }
+    | undefined;
+  if (!row || row.tenant_id !== tenantId || row.kind !== 'preview' || !row.vertical) return null;
+  const name = environmentOfPreviewSlug(row.vertical, row.slug);
+  if (name === null || !isEnvironmentTag(sql, tenantId, row.vertical, name)) return null;
+  if (previewOf(liveScopesOf(sql, tenantId, row.vertical), row.vertical, name)?.scope_id !== scopeId) return null;
+  return { tenantId: tenantId as TenantId, vertical: row.vertical, name };
+}
+
+/**
+ * The checkpoints of a bind that moves a named environment's preview onto `versionId` (#3638, D-83),
+ * judged in the bind's own directory write. Before an environment's first serve onto a script of its
+ * own, a push to it (`preview create --tag <name>`) is its preview's carry, and the bind is the write
+ * that moves what it serves: so the bind is judged against the version the environment serves
+ * (`environmentServedVersionIn`: its preview's bound version, or its own script's once it has one),
+ * and refused while it changes the permission surface or the migrations unacknowledged. Null for a
+ * scope that is no environment's preview, a first bind, the version it already serves, or a change
+ * `acknowledge` answers. The acknowledgement is this bind's alone, so another environment's, or a
+ * promote to production's, never counts here.
+ */
+export function environmentBindRefusalIn(
+  sql: SwitchSql,
+  tenantId: TenantId | string,
+  scopeId: ScopeId | string,
+  versionId: string,
+  acknowledge: EnvironmentServeAcknowledgement | undefined,
+): Error | null {
+  const env = environmentPreviewOfScopeIn(sql, tenantId, scopeId);
+  if (!env) return null;
+  const served = environmentServedVersionIn(sql, env);
+  const incoming = checkpointSideIn(sql, versionId);
+  if (served === null || incoming === null) return null;
+  return environmentCheckpointRefusal(env.name, checkpointSideIn(sql, served), incoming, acknowledge);
 }
 
 /**

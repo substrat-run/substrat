@@ -80,6 +80,11 @@ export interface WakeAnswer {
    * kick saying it can name one (`brokerEnvironments`). Absent: production's.
    */
   brokerEnvironment?: string;
+  /**
+   * A6 (#3472): the lake is the broker's for this scope's events (`DELIVERY_BROKER_LAKE`), so its
+   * events handed off live are also owed the lake receiver. Taken only with `broker: 'live'`.
+   */
+  brokerLake?: true;
 }
 
 /** The body a scope's kick carries — the router kick's, with `events` and its source. */
@@ -286,7 +291,7 @@ export async function kickControlPlane(
     return null;
   }
   const answer = (await res.json().catch(() => ({}))) as {
-    wake?: { platformRequests?: unknown; events?: unknown; broker?: unknown; brokerEnvironment?: unknown };
+    wake?: { platformRequests?: unknown; events?: unknown; broker?: unknown; brokerEnvironment?: unknown; brokerLake?: unknown };
   };
   const ownerOf = (v: unknown): WakeOwner | undefined => (v === 'scope' || v === 'pass' ? v : undefined);
   const wake = answer.wake ?? {};
@@ -304,5 +309,7 @@ export async function kickControlPlane(
     ...(events ? { events } : {}),
     ...(broker ? { broker } : {}),
     ...(named?.success ? { brokerEnvironment: named.data } : {}),
+    // A6: only a literal true, and only beside live: anything else leaves the lake to the drain.
+    ...(broker === 'live' && wake.brokerLake === true ? { brokerLake: true as const } : {}),
   };
 }

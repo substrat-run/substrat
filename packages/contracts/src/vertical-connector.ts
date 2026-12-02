@@ -283,6 +283,22 @@ function connectorCallRequestOf<P extends z.ZodType<string, string>, C extends z
           ...sweepExtra,
         })
         .strict(),
+      // #3377 (Scrive first): the return path of a connector whose own records say where an answer
+      // lands, rather than a binding. One record (`record`, the connector's own key for it: Scrive's
+      // signing instance) read against the provider and landed in the one scope that record names
+      // (`scopeId`), which the platform opened the connection for. Scoped, like a sweep: it changes
+      // that scope. `state` is the connection's; the answer's `result` is the connector's own.
+      z
+        .object({
+          role: z.literal('reconcile'),
+          provider,
+          connection,
+          scopeId,
+          record: z.string().min(1).max(200),
+          state: connectorCallState,
+          ...sweepExtra,
+        })
+        .strict(),
       // #3376: the whole connection in one call. Connection-level, like a probe: the connector reads
       // the provider once and answers what each bound scope should land; the platform lands it, in
       // each scope's own deployment, through the binding's operation. `state` is the connection's.
@@ -348,7 +364,8 @@ export const connectorScriptConfig = z
  * `config` rides on the probes (and the `activity` read, which takes the probes' extras) and, since #3377, on the two scoped roles a first-party connector
  * needs the deployment's configuration for, so each is answered from the call alone rather than from
  * configuration handed beside it: `dispatch` (which provider environment a lookup reaches) and `sweep`
- * (which provider hosts one scope's poll reads, and the consent it is held to). Optional on each, so
+ * (which provider hosts one scope's poll reads, and the consent it is held to), and, with the sweep's
+ * extras, `reconcile` (which provider environment a record is read back from). Optional on each, so
  * a call that carries none parses as before. A vertical's call carries none: it has no deployment
  * configuration of its own.
  */
