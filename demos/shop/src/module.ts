@@ -86,6 +86,7 @@ export * from './inputs.js';
 export * from './schemas.js';
 export { shopOperations, SHOP_PERMISSIONS } from './operations.js';
 import { shopOperations } from './operations.js';
+import { orderPlacedPayload, shopEmittedPayloads } from './events.js';
 
 export const shopManifest = moduleManifest.parse({
   id: '@substrat-run/demo-shop',
@@ -981,7 +982,7 @@ const checkoutOp: OperationHandler<
       subtotal,
       discount: moneyOf(discountAmount, currency),
       total: moneyOf(totalAmount, currency),
-    },
+    } satisfies z.output<typeof orderPlacedPayload>,
   });
 
   const order = ctx.sql.query<OrderRow>('SELECT * FROM shop_orders WHERE id = ?', [orderId])[0]!;
@@ -1174,6 +1175,9 @@ export const shopModule: ModuleRegistration = {
   manifest: shopManifest,
   migrations: shopMigrations,
   ...operationsFor(shopOperations)(OPERATIONS),
+  // `commerce.order-placed` is emitted from checkout's code, not an operation's `emits`, so its
+  // payload is stated here for the generated AsyncAPI contract (#3367). See `events.ts`.
+  emittedPayloads: shopEmittedPayloads,
 };
 
 /**
