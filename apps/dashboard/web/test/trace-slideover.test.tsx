@@ -173,6 +173,6 @@ describe('trace helpers', () => {
     // A window opening past the lines' retention says its first hops may be gone, over the generic cut.
     const old = traceCoverage({ ...VIEW, incomplete: true }, Date.parse(VIEW.since) + 7 * 86_400_000 + 1);
     expect(old.incompleteText).toContain('older than the 7 days request and app lines are kept');
-    expect(traceCoverage({ ...VIEW, incomplete: true }, NOW).incompleteText).toContain('more than one read takes');
+    expect(traceCoverage({ ...VIEW, incomplete: true }, NOW).incompleteText).toContain('than one read takes; the list is its first part');
   });
 });
