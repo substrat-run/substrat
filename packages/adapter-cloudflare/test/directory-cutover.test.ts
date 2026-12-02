@@ -229,7 +229,7 @@ describe('directory cut-over, memberships and grants (K-68 step 3e)', () => {
   it('a verified tenant writes its memberships, grants and removals first to its own object, reads them there, and flipping it off returns it to the directory with no difference', async () => {
     const { directory, world } = await verified(withOwner);
     const t = world.t;
-    expect(await flip(directory, t, 'on')).toMatchObject({ state: 'on', tables: ['_substrat_roles', '_substrat_tenant_tuples', '_substrat_membership_fences', 'orgs'] });
+    expect(await flip(directory, t, 'on')).toMatchObject({ state: 'on', tables: ['_substrat_roles', '_substrat_tenant_tuples', '_substrat_membership_fences', 'orgs', '_substrat_entitlements'] });
 
     // A grant, a membership with its org, and a removal: each decided and written in the object first.
     const grant = entry(t, 'grant');
@@ -469,5 +469,88 @@ describe('directory cut-over, organizations (K-68 step 3e)', () => {
     ).toEqual({ applied: true });
     await directory.settleDirectoryMirror();
     expect((await orgsIn(tenantObject(t), t)).map((o) => o['org_id'])).toContain(org);
+  });
+});
+
+// -- the fourth family: entitlements ------------------------------------------------------------------
+
+const entitlementsIn = (stub: DurableObjectStub, tenantId: string) =>
+  runInDurableObject(stub, (_i, state) =>
+    state.storage.sql
+      .exec(`SELECT entitlement_key, expires_at, quota, plan, granted_at, granted_by FROM _substrat_entitlements WHERE tenant_id = ? ORDER BY entitlement_key`, tenantId)
+      .toArray(),
+  );
+const adminRowOf = (directory: Directory, id: string) =>
+  runInDurableObject(directory, (_i, state) =>
+    state.storage.sql.exec(`SELECT before, after FROM _substrat_admin_log WHERE id = ?`, id).toArray().map((r) => ({
+      before: r['before'] === null ? null : JSON.parse(r['before'] as string),
+      after: r['after'] === null ? null : JSON.parse(r['after'] as string),
+    })),
+  );
+const withBasic = (sql: SqlStorage, w: World): void =>
+  insertOf(sql, '_substrat_entitlements', { tenant_id: w.t, entitlement_key: 'sku:basic', plan: 'basic', granted_at: NOW, granted_by: 'staff:seed' });
+
+describe('directory cut-over, entitlements (K-68 step 3e)', () => {
+  it('a verified tenant grants and revokes its entitlements first in its own object, reads them there, and flipping it off returns it to the directory with no difference', async () => {
+    const { directory, world } = await verified(withBasic);
+    const t = world.t;
+    await flip(directory, t, 'on');
+
+    // A grant: merged and judged in the object, then the directory's fallback with its admin row.
+    const granted = entry(t, 'grantEntitlement');
+    expect(await directory.grantEntitlement(t, 'sku:pro', { plan: 'pro', quota: 5 }, 'staff:test', granted as never)).toMatchObject({
+      changed: true, before: null, after: { entitlement_key: 'sku:pro', plan: 'pro', quota: 5, granted_by: 'staff:test' },
+    });
+    expect(await adminRowOf(directory, granted.id)).toEqual([
+      { before: null, after: { entitlementKey: 'sku:pro', expiresAt: null, quota: 5, plan: 'pro' } },
+    ]);
+    // The same grant again is a no-op, judged in the object: no admin row.
+    const again = entry(t, 'grantEntitlement');
+    expect(await directory.grantEntitlement(t, 'sku:pro', { plan: 'pro' }, 'staff:test', again as never)).toMatchObject({ changed: false });
+    expect(await adminRowOf(directory, again.id)).toEqual([]);
+    expect(await entitlementsIn(directory, t)).toEqual(await entitlementsIn(tenantObject(t), t));
+
+    // The reads are the object's: a grant planted away in the directory's copy is still held.
+    await asFallback(directory, (sql) => sql.exec(`DELETE FROM _substrat_entitlements WHERE tenant_id = ? AND entitlement_key = 'sku:pro'`, t));
+    expect(await directory.tenantHoldsEntitlement(t, 'sku:pro')).toBe(true);
+    expect((await directory.listEntitlements(t)).map((e) => e.entitlement_key)).toEqual(['sku:basic', 'sku:pro']);
+    expect((await directory.meterRows(t)).entitlements.map((e) => e.entitlement_key)).toEqual(['sku:basic', 'sku:pro']);
+
+    // A revoke: the row it removed is its answer and its admin row's `before`.
+    const revoked = entry(t, 'revokeEntitlement');
+    expect(await directory.revokeEntitlement(t, 'sku:basic', revoked as never)).toMatchObject({ entitlement_key: 'sku:basic', plan: 'basic' });
+    expect(await adminRowOf(directory, revoked.id)).toEqual([
+      { before: { entitlementKey: 'sku:basic', expiresAt: null, quota: null, plan: 'basic' }, after: null },
+    ]);
+    expect(await directory.tenantHoldsEntitlement(t, 'sku:basic')).toBe(false);
+    expect(await directory.revokeEntitlement(t, 'sku:basic', entry(t, 'revokeEntitlement') as never)).toBeNull();
+
+    // The dual-write's copy of the drift is dropped; put it back as the fallback had it, then compare and flip off.
+    await directory.settleDirectoryMirror();
+    const [pro] = await entitlementsIn(tenantObject(t), t);
+    expect(pro).toMatchObject({ entitlement_key: 'sku:pro' });
+    await asFallback(directory, (sql) => insertOf(sql, '_substrat_entitlements', { tenant_id: t, ...pro }));
+    await directory.settleDirectoryMirror();
+    await compareAgain(directory);
+    expect(await verdictOf(directory, t)).toMatchObject({ verified: true, differs: 0, missing: 0, extra: 0 });
+    const fromObject = await directory.listEntitlements(t);
+    await flip(directory, t, 'off');
+    expect(await directory.listEntitlements(t)).toEqual(fromObject);
+    expect(await directory.tenantHoldsEntitlement(t, 'sku:pro')).toBe(true);
+  });
+
+  it('a tenant flipped before entitlements moved grants them in the directory, and the object owes nothing for it', async () => {
+    const { directory, world } = await verified(withBasic);
+    const t = world.t;
+    await flip(directory, t, 'on');
+    await runInDurableObject(directory, (_i, state) =>
+      state.storage.sql.exec(`UPDATE directory_mirror_cutover SET tables = '|_substrat_roles|_substrat_tenant_tuples|_substrat_membership_fences|orgs|' WHERE tenant_id = ?`, t),
+    );
+    expect(await directory.grantEntitlement(t, 'sku:pro', { plan: 'pro' }, 'staff:test', entry(t, 'grantEntitlement') as never)).toMatchObject({ changed: true });
+    expect(await tenantObject(t).owedAfter(`tenant:${t}`, 'global', 0)).toEqual([]);
+    expect(await directory.revokeEntitlement(t, 'sku:basic', entry(t, 'revokeEntitlement') as never)).toMatchObject({ entitlement_key: 'sku:basic' });
+    // The dual-write copies both to the object, unflagged: its rows were never the object's to drop.
+    await directory.settleDirectoryMirror();
+    expect((await entitlementsIn(tenantObject(t), t)).map((e) => e['entitlement_key'])).toEqual(['sku:pro']);
   });
 });
