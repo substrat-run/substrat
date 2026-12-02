@@ -304,8 +304,7 @@
                 "required": [
                   "entityType",
                   "entityId"
-                ],
-                "additionalProperties": false
+                ]
               },
               "period": {
                 "type": "string",
@@ -347,8 +346,7 @@
                       "required": [
                         "amount",
                         "currency"
-                      ],
-                      "additionalProperties": false
+                      ]
                     },
                     "lineTotal": {
                       "type": "object",
@@ -365,8 +363,7 @@
                       "required": [
                         "amount",
                         "currency"
-                      ],
-                      "additionalProperties": false
+                      ]
                     }
                   },
                   "required": [
@@ -376,8 +373,7 @@
                     "unit",
                     "unitPrice",
                     "lineTotal"
-                  ],
-                  "additionalProperties": false
+                  ]
                 }
               },
               "total": {
@@ -395,8 +391,7 @@
                 "required": [
                   "amount",
                   "currency"
-                ],
-                "additionalProperties": false
+                ]
               }
             },
             "required": [
@@ -405,8 +400,7 @@
               "period",
               "billable",
               "total"
-            ],
-            "additionalProperties": false
+            ]
           }
         }
       }
@@ -445,8 +439,7 @@
                 "required": [
                   "entityType",
                   "entityId"
-                ],
-                "additionalProperties": false
+                ]
               },
               "billable": {
                 "type": "array",
@@ -484,8 +477,7 @@
                       "required": [
                         "amount",
                         "currency"
-                      ],
-                      "additionalProperties": false
+                      ]
                     },
                     "lineTotal": {
                       "type": "object",
@@ -502,8 +494,7 @@
                       "required": [
                         "amount",
                         "currency"
-                      ],
-                      "additionalProperties": false
+                      ]
                     },
                     "sourceType": {
                       "type": "string",
@@ -526,8 +517,7 @@
                     "lineTotal",
                     "sourceType",
                     "sourceId"
-                  ],
-                  "additionalProperties": false
+                  ]
                 }
               },
               "total": {
@@ -545,8 +535,7 @@
                 "required": [
                   "amount",
                   "currency"
-                ],
-                "additionalProperties": false
+                ]
               }
             },
             "required": [
@@ -555,8 +544,7 @@
               "customer",
               "billable",
               "total"
-            ],
-            "additionalProperties": false
+            ]
           }
         }
       }

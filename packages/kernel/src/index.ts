@@ -855,7 +855,6 @@ export {
   LIVE_SETTLE_WAITS_MS,
   liveIntentReceiver,
   receiversFor,
-  storedHandoffMode,
   SHADOW_GRACE_MS,
   SHADOW_RECEIVER,
   SHADOW_RETENTION_MS,
@@ -884,9 +883,7 @@ export {
   eventLakeStateOf,
   eventLakeStateQuery,
   LAKE_RECEIVER,
-  LAKE_SETTLE_WAITS_MS,
   lakeEventReceiver,
-  LIVE_LAKE_MODE,
 } from './broker-lake-receiver.js';
 export type { EventLakeState, LakeEventReceiverDeps, LakeShipAnswer } from './broker-lake-receiver.js';
 // #3474: the broker's exact counts per day, and their shape in the lake.
