@@ -1,4 +1,4 @@
-import { hostedChanges, sourceBuildAccepted, sourceBuilderToolchain, sourceBuildRecord, sourceBuildResult, type BuiltSource, type SourceBuildService } from '@substrat-run/contracts';
+import { hostedChanges, repositoryAssociationResult, sourceBuildAccepted, sourceBuilderToolchain, sourceBuildRecord, sourceBuildResult, type BuiltSource, type SourceBuildService } from '@substrat-run/contracts';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 
 /**
@@ -103,6 +103,23 @@ export function sourceBuildService(service: { fetch(request: Request): Promise<R
       const toolchain = sourceBuilderToolchain.safeParse(await response.json().catch(() => null));
       if (!toolchain.success) throw new ControlPlaneError(502, 'the build service answered its versions in a shape this control plane does not know');
       return toolchain.data;
+    },
+    async repository(tenantId, slug, association) {
+      // #2953: a read names the slug in the query; an association is a PUT carrying the repository.
+      const response = association
+        ? await request(tenantId, 'project-repository', {
+          method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ slug, association }),
+        })
+        : await request(tenantId, `project-repository?slug=${encodeURIComponent(slug)}`);
+      // A builder from before #2953 has no such route, and says only that.
+      if (response.status === 404) throw new ControlPlaneError(501, 'the build service does not keep project repositories for a connected repository yet');
+      if (!response.ok) {
+        const problem = await response.json().catch(() => null) as { detail?: string } | null;
+        throw new ControlPlaneError(response.status >= 500 ? 502 : response.status, problem?.detail ?? 'the build service refused the repository');
+      }
+      const result = repositoryAssociationResult.safeParse(await response.json().catch(() => null));
+      if (!result.success) throw new ControlPlaneError(502, 'the build service answered a project repository in a shape this control plane does not know');
+      return result.data;
     },
     async projects(tenantId, input) {
       return request(tenantId, 'projects', {

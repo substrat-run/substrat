@@ -26,5 +26,12 @@ assert.equal((await service.record('tenant-a', '01M6R10KTYPSD5MNDWBTFKEBK0')).ou
 assert.equal(await service.record('tenant-a', '01M6R10KTYPSD5MNDWBTFKEBK1'), null);
 const projects = await service.projects('tenant-b', new Request('https://source/projects'));
 assert.equal((await projects.json()).tenant, 'tenant-b');
+const garden = { owner: 'acme-org', repo: 'garden', branch: 'main', directory: '.' };
+assert.deepEqual(await service.repository('tenant-a', 'acme/garden'), { outcome: 'unchanged', status: { state: 'none' } });
+assert.deepEqual(await service.repository('tenant-a', 'acme/garden', garden), { outcome: 'created', status: { state: 'github', projectId: 'project-tenant-a', ...garden } });
+const kept = await service.repository('tenant-a', 'acme/hosted', garden);
+assert.equal(kept.outcome, 'refused');
+assert.equal(kept.status.state, 'artifacts');
+await assert.rejects(() => service.repository('tenant-a', 'acme/garden', { ...garden, owner: 'unconnected' }), (error) => error.status === 409 && /access refused/.test(error.message));
 await assert.rejects(() => sourceBuildService(undefined, undefined).build('tenant-a', 'demo', { version: '1.0.0', revision }), (error) => error.status === 503);
-console.log('source build HTTP checks passed: multipart, tenant context, 422, 503, an interrupted build and its record, malformed output and missing binding');
+console.log('source build HTTP checks passed: multipart, tenant context, 422, 503, an interrupted build and its record, a project repository read, created, kept and refused, malformed output and missing binding');

@@ -88,7 +88,8 @@ import { restoreWork, snapshotDue, workIn } from './progress.js';
 import { digestOf, readRecord, TurnRecord, type TurnOutcome } from './record.js';
 import { underProject, withinProject } from './project-path.js';
 import { projectStorageKeys, withoutProject } from './project-removal.js';
-import { containerLabels, sourceBuildRequest, projectRepository, type SourceBuildRequest, type ProjectRepository } from '@substrat-run/contracts';
+import { associationPlan, repositoryStatus } from './project-repository.js';
+import { containerLabels, sourceBuildRequest, projectRepository, repositoryAssociation, type SourceBuildRequest, type ProjectRepository } from '@substrat-run/contracts';
 import { collectRelease, RELEASE_DIR } from './release-files.js';
 import { surfaceRefusalIn, SurfaceRefused } from './surface-refusal.js';
 import { projectChecksPlan, runProjectChecks, SEAL_RELEASE } from './project-checks.js';
@@ -323,6 +324,45 @@ export class BuilderAgent extends DurableObject<Env> {
 		if (select) reg.currentId = id;
 		await this.#save(reg);
 		return entry;
+	}
+
+	/**
+	 * Which repository a vertical's project builds from, and, on a PUT, the `github` project a
+	 * connected repository becomes when the vertical has none (project-repository.ts). The tenant
+	 * is the control plane's, after its ownership check; the repository is checked readable through
+	 * the tenant's own GitHub connection before anything is created. Never selects the project in
+	 * the studio, and never re-points one that exists.
+	 */
+	async #projectRepository(req: Request, url: URL): Promise<Response> {
+		if (req.method === 'GET') {
+			const slug = url.searchParams.get('slug');
+			if (!slug) return refuse(400, 'slug is required');
+			const project = (await this.#registry()).projects.find((p) => p.slug === slug);
+			return json(200, { outcome: 'unchanged', status: repositoryStatus(project) });
+		}
+		if (req.method !== 'PUT') return refuse(405, 'method not allowed');
+		const body = await req.json().catch(() => null) as { slug?: unknown; name?: unknown; association?: unknown } | null;
+		if (typeof body?.slug !== 'string' || !body.slug) return refuse(400, 'slug is required');
+		const slug = body.slug;
+		const wanted = repositoryAssociation.safeParse(body.association);
+		if (!wanted.success) return refuse(400, `invalid repository association (${invalidFields(wanted.error.issues).join(', ')})`);
+		// A build of this vertical may create its project as it runs; the association waits it out.
+		const build = this.#builds.occupant(slug);
+		if (build) return busyRefusal(build, Date.now());
+		if (this.#busy && this.#studioSlug === slug) return this.#refuseBusy();
+		const project = (await this.#registry()).projects.find((p) => p.slug === slug);
+		const plan = associationPlan(project, wanted.data);
+		if (!('create' in plan)) return json(200, { ...plan, status: repositoryStatus(project) });
+		try {
+			await this.#access({ repository: plan.create } as ProjectEntry, 'read', this.#tenant);
+			const name = typeof body.name === 'string' && body.name.trim() ? body.name.trim() : slug.split('/').pop() ?? slug;
+			const created = await this.#createProject(name, slug, plan.create, false);
+			return json(200, { outcome: 'created', status: repositoryStatus(created) });
+		} catch (error) {
+			// Not connected, not readable, or a project created meanwhile: the sentence, never a 500.
+			if (error instanceof SourceBuildError) return refuse(409, error.message);
+			throw error;
+		}
 	}
 
 	async #access(entry: ProjectEntry, scope: 'read' | 'write', tenant: string) {
@@ -1070,6 +1110,8 @@ export class BuilderAgent extends DurableObject<Env> {
 			if (!slug) return refuse(400, 'slug is required');
 			return json(200, openChanges((await this.#registry()).projects, slug));
 		}
+		// A vertical's project repository (#2953): read, or named by the dashboard's CI setup.
+		if (url.pathname === '/internal/project-repository') return this.#projectRepository(req, url);
 		const buildRead = req.method === 'GET' ? /^\/internal\/builds\/([^/]+)$/.exec(url.pathname) : null;
 		if (buildRead) {
 			const record = await this.ctx.storage.get<BuildRecord>(`${RECORD_PREFIX}${buildRead[1]}`);

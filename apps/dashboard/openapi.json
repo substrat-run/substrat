@@ -30516,6 +30516,27 @@
                             "every-pr",
                             "on-request"
                           ]
+                        },
+                        "project": {
+                          "type": "object",
+                          "properties": {
+                            "outcome": {
+                              "type": "string",
+                              "enum": [
+                                "created",
+                                "unchanged",
+                                "refused",
+                                "unavailable"
+                              ]
+                            },
+                            "reason": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "outcome"
+                          ],
+                          "additionalProperties": false
                         }
                       },
                       "required": [
@@ -30524,7 +30545,8 @@
                         "workflowUpdated",
                         "branch",
                         "vertical",
-                        "previews"
+                        "previews",
+                        "project"
                       ],
                       "additionalProperties": false
                     },

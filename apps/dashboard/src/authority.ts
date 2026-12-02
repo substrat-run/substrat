@@ -91,7 +91,7 @@ export interface ConnectionChoice {
 }
 import type { MeteredUsageOut } from './routes.js';
 import { readPromotionReview, type ExportBreaks, type PromotionReview } from './promotion-review.js';
-import type { VerticalTraceSampling, VerticalTraceSamplingReading, MailInAddress, MailInAddressAct, MailInStanding, SubjectAccessBody, SubjectAccessReceipt } from '@substrat-run/contracts';
+import type { RepositoryAssociation, RepositoryAssociationResult, VerticalTraceSampling, VerticalTraceSamplingReading, MailInAddress, MailInAddressAct, MailInStanding, SubjectAccessBody, SubjectAccessReceipt } from '@substrat-run/contracts';
 import { FINDINGS_LIMIT_DEFAULT, LIST_PAGE_MAX, appEnvironmentView, type AppEnvironmentView, denialQuery, manifestDelegation, substratError, type BindAcknowledgement, type ExportBreak, type ManifestDelegation, type VerticalConnectorDeclaration } from '@substrat-run/contracts';
 import { z } from 'zod';
 import type { InstallReleaseNotice } from '@substrat-run/kernel';
@@ -2067,6 +2067,19 @@ export class TenantNarrowedControlPlane {
    */
   mintPushToken(): Promise<{ token: string; tenantSlug: string }> {
     return this.post('/push-tokens', { tenantId: this.tenantId });
+  }
+
+  /**
+   * #2953: name the GitHub repository one-click setup wired as the vertical's project repository,
+   * so the first push builds from it rather than creating a hosted one. The plane holds `slug` to
+   * this tenant, the builder checks the repository is readable through the team's own connection,
+   * and a project that already exists is kept as it is: the answer says which repository it holds.
+   */
+  associateRepository(slug: string, association: RepositoryAssociation): Promise<RepositoryAssociationResult> {
+    return this.call(`/tenants/${this.tenantId}/verticals/${encodeURIComponent(slug)}/repository`, {
+      method: 'PUT',
+      body: JSON.stringify(association),
+    });
   }
 
   /**

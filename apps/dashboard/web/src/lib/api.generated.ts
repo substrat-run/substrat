@@ -1603,7 +1603,7 @@ export interface DashboardClient {
    *
    * `POST /github/setup-ci` — `dashboard/setup-github-ci`
    */
-  setupGithubCi(input: { repo: string; branch: string; account?: string; path?: string; previews?: "every-pr" | "on-request" }): Promise<{ ok: true; workflowPath: string; workflowUpdated: boolean; branch: string; vertical: string; previews: "every-pr" | "on-request" } | { ok: false; needsPermissions: true }>;
+  setupGithubCi(input: { repo: string; branch: string; account?: string; path?: string; previews?: "every-pr" | "on-request" }): Promise<{ ok: true; workflowPath: string; workflowUpdated: boolean; branch: string; vertical: string; previews: "every-pr" | "on-request"; project: { outcome: "created" | "unchanged" | "refused" | "unavailable"; reason?: string } } | { ok: false; needsPermissions: true }>;
 
   /**
    * Download everything this app holds about one person, to answer their access request

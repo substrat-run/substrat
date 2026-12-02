@@ -210,7 +210,9 @@ app.all('/internal/*', async (c) => {
 	const sandboxObjectsRead = c.req.method === 'GET' && path === '/internal/sandbox-objects';
 	// A build accepted without a waiting client (#2951): the agent answers once it is stored.
 	const acceptBuild = c.req.method === 'POST' && path === '/internal/builds';
-	if (path !== '/internal/build' && path !== '/internal/projects' && !changesRead && !buildRead && !sandboxObjectsRead && !acceptBuild) return refuse(404, 'not found');
+	// A vertical's project repository, read or named by the dashboard's CI setup (#2953).
+	const projectRepository = (c.req.method === 'GET' || c.req.method === 'PUT') && path === '/internal/project-repository';
+	if (path !== '/internal/build' && path !== '/internal/projects' && !changesRead && !buildRead && !sandboxObjectsRead && !acceptBuild && !projectRepository) return refuse(404, 'not found');
 	const url = new URL(c.req.url);
 	if (path === '/internal/projects') url.pathname = '/api/projects';
 	const request = new Request(url, c.req.raw);

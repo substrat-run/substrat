@@ -74,6 +74,9 @@ describe('GitHub import acts on the team the request names (#2170)', () => {
   let installations: string[];
   let minted: string[];
   let links: Array<{ tenantId: string; repo: string }>;
+  /** Every project-repository association the plane was asked for (#2953), and its next answer. */
+  let associations: Array<{ path: string; body: unknown }>;
+  let association: Response | (() => Response);
   /** Whether the fake repo already carries the deploy workflow on its branch. */
   let workflowCommitted: boolean;
   /** The repo's stored link, as the link DO's `getLink` answers it. */
@@ -116,6 +119,8 @@ describe('GitHub import acts on the team the request names (#2170)', () => {
     installations = [];
     minted = [];
     links = [];
+    associations = [];
+    association = () => Response.json({ outcome: 'created', status: { state: 'github', projectId: 'P1', owner: 'acme', repo: 'helpdesk', branch: 'main', directory: '.' } });
     workflowCommitted = false;
     storedLink = null;
 
@@ -157,6 +162,10 @@ describe('GitHub import acts on the team the request names (#2170)', () => {
             minted.push(t);
             return Response.json({ token: 'push-token', tenantSlug: t === teamA ? 'team-a' : 'team-b' });
           }
+          if (/\/verticals\/[^/]+\/repository$/.test(path) && init?.method === 'PUT') {
+            associations.push({ path, body: JSON.parse(String(init.body)) });
+            return typeof association === 'function' ? association() : association;
+          }
           return plane.request(path, init);
         },
       },
@@ -196,6 +205,29 @@ describe('GitHub import acts on the team the request names (#2170)', () => {
     expect(links).toEqual([{ tenantId: teamA, slug: 'helpdesk', repo: 'acme/helpdesk', previews: 'on-request', path: null }]);
   });
 
+  it('setup names the repository, branch and directory as the vertical’s project repository (#2953)', async () => {
+    const res = await fromTab(teamA, 'POST', `/api/teams/${teamA}/github/setup-ci`, { repo: 'acme/tools', branch: 'release', path: 'apps/helpdesk' });
+    expect(await res.json()).toMatchObject({ ok: true, vertical: 'team-a/helpdesk', project: { outcome: 'created' } });
+    expect(associations).toEqual([{
+      path: `/tenants/${teamA}/verticals/team-a%2Fhelpdesk/repository`,
+      body: { owner: 'acme', repo: 'tools', branch: 'release', directory: 'apps/helpdesk' },
+    }]);
+  });
+
+  it('a project the plane keeps or cannot reach still leaves the workflow, credential and link in place', async () => {
+    for (const [answer, project] of [
+      [Response.json({ outcome: 'refused', status: { state: 'artifacts', projectId: 'P2', branch: 'main' }, reason: 'this vertical already builds from a hosted repository' }), { outcome: 'refused', reason: 'this vertical already builds from a hosted repository' }],
+      [Response.json({ type: 'about:blank', status: 503, detail: 'the build service is down' }, { status: 503, headers: { 'content-type': 'application/problem+json' } }), { outcome: 'unavailable', reason: expect.stringMatching(/build service is down/) }],
+    ] as const) {
+      association = answer;
+      links = [];
+      const res = await fromTab(teamA, 'POST', `/api/teams/${teamA}/github/setup-ci`, { repo: 'acme/helpdesk', branch: 'main' });
+      expect(res.status).toBe(200);
+      expect(await res.json()).toMatchObject({ ok: true, project });
+      expect(links).toEqual([expect.objectContaining({ tenantId: teamA, repo: 'acme/helpdesk' })]);
+    }
+  });
+
   it('the setup card shows the preview mode setup then commits: on request unless the link chose every PR', async () => {
     // A workflow committed by hand or before links existed, and a link stored before the mode
     // existed, both preview every PR today; re-running setup turns that off. Only an explicit
@@ -223,6 +255,7 @@ describe('GitHub import acts on the team the request names (#2170)', () => {
     expect(installations).toEqual([]);
     expect(minted).toEqual([]);
     expect(links).toEqual([]);
+    expect(associations).toEqual([]);
   };
 
   it('a team the caller is not in is a 404, and nothing is minted or written', async () => {
