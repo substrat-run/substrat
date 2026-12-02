@@ -1,5 +1,24 @@
 # @substrat-run/cli
 
+## 0.67.0
+
+### Minor Changes
+
+- 3e05673: The generated entry declares the person contract: `substrat.entry.people` takes a dependent's people from its master, and `substrat.entry.refreshTokens` lets a master's routes call another app as the signed-in person with `door.peerAs`.
+- 3fab817: `substrat serve --peer <dir>[=<port>]` serves another app beside yours and carries peer calls between them as the platform does: the caller is named by `serve`, held to its declared `substrat.calls` and the chain depth, and the target's own door decides what runs. Each entry now runs in-process through the project's wrangler (`unstable_startWorker`), so every fetch the worker makes passes `serve`'s local egress.
+
+### Patch Changes
+
+- 9548210: `substrat serve --peer`: each served app signs in at the local issuer as an OIDC client of its own, named by its slug, and is told the issuer is shared, so a bearer minted for one app is refused by another and the person contract can tell the apps apart. A project served alone keeps `substrat-local` and its bearer path.
+- Updated dependencies [1bbc33e]
+- Updated dependencies [72ae27c]
+- Updated dependencies [5b5400d]
+- Updated dependencies [b38a31b]
+- Updated dependencies [c860c25]
+- Updated dependencies [5c87f3b]
+- Updated dependencies [fde5b4a]
+  - @substrat-run/contracts@0.221.0
+
 ## 0.66.1
 
 ### Patch Changes

@@ -1,5 +1,11 @@
 # @substrat-run/engine-workorder
 
+## 0.15.0
+
+### Minor Changes
+
+- 44128d8: Each event the engine emits states its payload schema in `emittedPayloads`, so a composing vertical's generated `asyncapi.json` carries it as JSON Schema; emission and delivery are unchanged. The `@substrat-run/kernel` peer floor rises to 0.223.0.
+
 ## 0.14.0
 
 ### Minor Changes

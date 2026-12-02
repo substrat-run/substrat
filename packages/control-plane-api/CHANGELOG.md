@@ -1,5 +1,31 @@
 # @substrat-run/control-plane-api
 
+## 0.224.0
+
+### Minor Changes
+
+- 1bbc33e: An accepted source build's release is now published (#2951). The builder keeps the release once it has built and hands it to the control plane, which publishes it through the same checks, upload and admission as `POST /verticals/:slug/deploy` and meters the build's minutes. A hand-over that gets no answer is tried again from the kept release, five times at most, without building again, and a repeat is answered with the version the first one published. The build record names the version and its admission in a new optional `published` field (`sourceBuildPublished`). `substrat push` is unchanged.
+- 72ae27c: A source build of a pinned revision can run without a client holding the request (#2951). The builder accepts it, answers its id at once, and runs it from its agent's alarm through to an outcome on the build record it already keeps; a reset of the agent starts it again (three starts at most), and a build that waited out its vertical's queue is queued again rather than failed. `SourceBuildService.accept` is the control plane's side, and staff accept one with `POST /verticals/:slug/builds`. An accepted build's release is not yet kept or published, and `substrat push` is unchanged.
+- b6b62e1: The staff broker shadow comparison takes an optional `scopeId` and a lower commit-time bound `since`, applied on both sides before their limits and named back in the answer's `filter`; a deployment that answers without the filters it was asked for is refused (501) rather than shown as filtered (#3684).
+- b38a31b: A first-party connector's `sweep` call may carry the deployment's configuration (`config`), as its probes and its dispatch already may (#3377). Fortnox's poll of one scope on request is now one such call: `runFortnoxCall` serves `sweep` in process, reading its provider hosts and consent set from the call's `config` (`fortnoxCallConfig` builds it), and `sweepFirstPartyScope` opens the connection where the scope's binding says and makes the call. What a poll answers is unchanged.
+- a7b79c7: The Auth Server's mail journal is compared with its delivery broker in shadow (#3695): the drain's pending read tells a deployment its broker mode (`listPlatformRequests` takes it), the issuer hands each new mail intent to its broker with ids and times only, and its deployment answers the staff comparison at `/internal/delivery-comparison`. `@substrat-run/adapter-cloudflare/delivery-broker` exports the broker class on its own, for a deployment that runs no scope object.
+- c860c25: An install of a listed app is told about the update it was given within the major its script serves, with K-33's badge and the date it landed, after its version pointer has caught up too (K-65, #3539). A release into an earlier major records the version it replaced and when (`released` on its `earlier_majors` entry); the newest major's update is the `prod` move onto what its script runs. `GET …/scopes/:scopeId/release-notice` answers `update.at`, the kernel exports `releaseNoticeVersionIds`, and the dashboard's notice names the date. No update from another major, none from before the install was created, and nothing for the installer to approve.
+
+### Patch Changes
+
+- Updated dependencies [1bbc33e]
+- Updated dependencies [72ae27c]
+- Updated dependencies [95aebd0]
+- Updated dependencies [b6b62e1]
+- Updated dependencies [5b5400d]
+- Updated dependencies [b38a31b]
+- Updated dependencies [a7b79c7]
+- Updated dependencies [c860c25]
+- Updated dependencies [5c87f3b]
+- Updated dependencies [fde5b4a]
+  - @substrat-run/contracts@0.221.0
+  - @substrat-run/kernel@0.224.0
+
 ## 0.223.0
 
 ### Minor Changes

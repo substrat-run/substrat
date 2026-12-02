@@ -1,5 +1,11 @@
 # @substrat-run/boundary-lint
 
+## 0.10.3
+
+### Patch Changes
+
+- a7b79c7: The Auth Server's mail journal is compared with its delivery broker in shadow (#3695): the drain's pending read tells a deployment its broker mode (`listPlatformRequests` takes it), the issuer hands each new mail intent to its broker with ids and times only, and its deployment answers the staff comparison at `/internal/delivery-comparison`. `@substrat-run/adapter-cloudflare/delivery-broker` exports the broker class on its own, for a deployment that runs no scope object.
+
 ## 0.10.2
 
 ### Patch Changes

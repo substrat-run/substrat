@@ -1,5 +1,39 @@
 # @substrat-run/builder
 
+## 0.15.2
+
+### Patch Changes
+
+- 1bbc33e: An accepted source build's release is now published (#2951). The builder keeps the release once it has built and hands it to the control plane, which publishes it through the same checks, upload and admission as `POST /verticals/:slug/deploy` and meters the build's minutes. A hand-over that gets no answer is tried again from the kept release, five times at most, without building again, and a repeat is answered with the version the first one published. The build record names the version and its admission in a new optional `published` field (`sourceBuildPublished`). `substrat push` is unchanged.
+- 72ae27c: A source build of a pinned revision can run without a client holding the request (#2951). The builder accepts it, answers its id at once, and runs it from its agent's alarm through to an outcome on the build record it already keeps; a reset of the agent starts it again (three starts at most), and a build that waited out its vertical's queue is queued again rather than failed. `SourceBuildService.accept` is the control plane's side, and staff accept one with `POST /verticals/:slug/builds`. An accepted build's release is not yet kept or published, and `substrat push` is unchanged.
+- Updated dependencies [1bbc33e]
+- Updated dependencies [72ae27c]
+- Updated dependencies [95aebd0]
+- Updated dependencies [b6b62e1]
+- Updated dependencies [5b5400d]
+- Updated dependencies [3e05673]
+- Updated dependencies [b38a31b]
+- Updated dependencies [a7b79c7]
+- Updated dependencies [0710de6]
+- Updated dependencies [5a30349]
+- Updated dependencies [fd5398e]
+- Updated dependencies [c860c25]
+- Updated dependencies [5c87f3b]
+- Updated dependencies [3fab817]
+- Updated dependencies [9548210]
+- Updated dependencies [fde5b4a]
+  - @substrat-run/contracts@0.221.0
+  - @substrat-run/control-plane-api@0.224.0
+  - @substrat-run/kernel@0.224.0
+  - create-substrat@0.20.2
+  - @substrat-run/adapter-cloudflare@0.224.0
+  - @substrat-run/cli@0.67.0
+  - @substrat-run/engine-assistant@0.2.0
+  - @substrat-run/engine-metering@0.7.0
+  - @substrat-run/builder-workspace@0.14.2
+  - @substrat-run/model-providers@0.6.6
+  - @substrat-run/builder-generator@0.12.38
+
 ## 0.15.1
 
 ### Patch Changes
