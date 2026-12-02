@@ -509,7 +509,7 @@ describe('router kick — /internal/drain-scope', () => {
       answer = async () => {
         throw new Error('unreachable');
       };
-      expect(await ask(on)).toMatchObject({ status: 503, body: { brokerLake: 'lost' } });
+      expect(await ask(on)).toMatchObject({ status: 503, body: { code: 'unavailable' } });
 
       // The pass: an owned scope goes to its drain object (held, so the broker asks first) and the pass
       // ships nothing for it; anything else stays the pass's.

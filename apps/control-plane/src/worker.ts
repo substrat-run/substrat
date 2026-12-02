@@ -4817,7 +4817,7 @@ export default {
       if (kick.lake) {
         if (!delivery.lake || !modeRec?.vertical || modeRec.status !== 'active') return c.json({ ...report, wake, brokerLake: 'declined' });
         const queued = await kickPlatformDrain(c.env, { tenantId: ids.data, scopeId: sids.data }, ['events', BROKER_KICK]);
-        if (queued === 'lost' || queued === 'unwired') return c.json({ ...report, wake, brokerLake: queued }, 503);
+        if (queued === 'lost' || queued === 'unwired') return refuse('unavailable', `the scope's drain object could not take the lake's ship (${queued}); the broker retries`);
         return c.json({ ...report, wake, brokerLake: 'shipping', lake: queued });
       }
       if (intentScopes) {
