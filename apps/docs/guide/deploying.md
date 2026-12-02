@@ -685,6 +685,38 @@ missing:
 traffic. A repo that declares none of the three still deploys — the file is regenerated into
 projects that predate the gate — but the run says so, loudly.
 
+#### Running the same checks in the platform build
+
+The platform builds every release from your source, so it can run those scripts too. That matters
+for a project with no workflow: one kept in the studio, or pushed with `substrat push` from a
+laptop. Ask for it in the vertical's package.json:
+
+```json
+{
+  "substrat": { "checks": "run" }
+}
+```
+
+The build then runs whichever of `typecheck`, `test` and `lint:boundaries` the package declares,
+in that order, as the same unprivileged user that installs your dependencies, after the install
+and the build of the package's workspace dependencies. The first that fails stops the release, and
+the build's answer names the script and shows the end of its output. Each script gets at most nine
+minutes, and less once the build has used most of its time. The version records which scripts
+passed.
+
+The build container holds no credentials, so a test that needs a secret, a database or another
+service cannot pass there. Keep running those in your own workflow and record that the build does
+not:
+
+```json
+{
+  "substrat": { "checks": { "skip": "the tests need a database; the deploy workflow runs them" } }
+}
+```
+
+The skip and its reason are recorded on the version. Without `substrat.checks` the build runs none
+of these scripts, as before, and a project gated by its own workflow does not pay for them twice.
+
 The push itself also replays your migrations against a populated in-memory scope and refuses one
 that would lose data without declaring it ([A migration cannot quietly lose data](/concepts/deploying#a-migration-cannot-quietly-lose-data)).
 On a runner without `node:sqlite` (Node before 22.13) that check is skipped with a warning; set

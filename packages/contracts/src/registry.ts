@@ -370,8 +370,43 @@ export const versionOrigin = z.object({
    * can gate on, never proof.
    */
   gate: z.enum(['passed', 'skipped', 'none']).optional(),
+  /**
+   * The project's own checks as the platform build ran them (#2956): whichever of
+   * `PROJECT_CHECK_SCRIPTS` the vertical's package.json declares, run as the build user in the
+   * build container after the install and the workspace build. Opt-in, by `substrat.checks` in
+   * that package.json. `passed` names the scripts that ran; `none` = asked for, and the package
+   * declares none of them; `skipped` = the project declared a skip, with its reason (tests that
+   * need a secret or a service, gated in the project's own workflow). A check that fails or runs
+   * past its limit stops the release, so no version carries a failure: the build's record does.
+   * ABSENT = the platform ran none of them: a project that did not opt in, a build from before
+   * this, or a release not built by the platform. Unlike `gate`, written by the builder, not by
+   * the pushing client.
+   */
+  checks: z.discriminatedUnion('status', [
+    z.object({ status: z.literal('passed'), ran: z.array(z.string().min(1)).min(1) }),
+    z.object({ status: z.literal('none') }),
+    z.object({ status: z.literal('skipped'), reason: z.string().min(1).max(500) }),
+  ]).optional(),
 });
 export type VersionOrigin = z.infer<typeof versionOrigin>;
+
+/**
+ * The scripts the platform build runs as a project's checks, in order (#2956): the three a
+ * scaffolded project ships with, and the ones the generated workflow's `Gate the push` step runs.
+ * Each runs only if the vertical's own package.json declares it.
+ */
+export const PROJECT_CHECK_SCRIPTS = ['typecheck', 'test', 'lint:boundaries'] as const;
+
+/**
+ * A project's `substrat.checks` in its package.json (#2956): `"run"` has the platform build run its
+ * declared checks before the release; `{ "skip": "<why>" }` records on the version that it did not,
+ * and why. Absent, nothing runs and nothing is recorded.
+ */
+export const projectChecksDeclaration = z.union([
+  z.literal('run'),
+  z.object({ skip: z.string().trim().min(1).max(500) }).strict(),
+]);
+export type ProjectChecksDeclaration = z.infer<typeof projectChecksDeclaration>;
 
 export const verticalVersion = z.object({
   id: z.string().min(1), // ULID
