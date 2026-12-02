@@ -468,6 +468,12 @@ describe("the promote's adopt of a lagging install (#1756)", () => {
     ({
       exportScope: async (sc: string) => ensure(ref).get(sc) ?? [],
       exportScopeStamped: async (sc: string) => ({ tables: ensure(ref).get(sc) ?? [], loadStamp: null }),
+      snapshotScope: async ({ sourceScopeId, newScopeId }: { sourceScopeId: string; newScopeId: string }) => {
+        const tables = ensure(ref).get(sourceScopeId);
+        if (!tables) throw new Error('snapshot source missing from deployment');
+        ensure(ref).set(newScopeId, structuredClone(tables));
+        return { tables: tables.length };
+      },
       // #1722: a deployment built before the fenced wipe — no stamp on its export, no fenced wipe
       // (so nothing wipes its copy, #3230), and the meta read the cleanup checks.
       wipeCarriedCopy: async () => 'unfenced',
@@ -613,6 +619,10 @@ describe("the promote's adopt of a lagging install (#1756)", () => {
       return s;
     };
     const onServing = await install();
+    const tables: ScopeDumpTable[] = [
+      { name: 'customers', ddl: 'CREATE TABLE customers(name TEXT)', columns: ['name'], rows: [['Serving data']] },
+    ];
+    ensure(stable).set(onServing, tables);
     const legacy = await install();
     await host.admin.setScopeServingRef(staff, t, legacy, null);
     ensure(deploymentRefFor(slug, v1.id)).set(legacy, [
@@ -626,13 +636,30 @@ describe("the promote's adopt of a lagging install (#1756)", () => {
         ['0.2.0', 'g1', { permissionChange: true }],
         ['0.3.0', 'g3', { permissionChange: true, migrationChange: true }],
       ] as const) {
+        const outgoing = await host.admin.getScopeRecord(staff, t, onServing);
         const next = await push(pin, manifest(version, false, migration));
         listScopes.mockClear();
+        const before = Date.now();
         const res = await promote(slug, next.id, { ...acknowledge, review: await reviewFor(slug, next.id) });
+        const after = Date.now();
         expect(res.status).toBe(200);
         expect(backfillRan()).toBe(true);
         for (const s of [onServing, legacy]) {
           expect(await host.admin.getScopeRecord(staff, t, s)).toMatchObject({ servingRef: stable, verticalVersionId: next.id });
+        }
+        const archives = (await host.admin.listScopes(staff, { tenantId: t }))
+          .filter((scope) => scope.forkedFrom === onServing);
+        if (migration === 'g1') {
+          expect(archives).toHaveLength(0);
+        } else {
+          expect(archives).toHaveLength(1);
+          const [archive] = archives;
+          expect(archive).toMatchObject({ kind: 'archive', servingRef: stable, verticalVersionId: outgoing?.verticalVersionId });
+          expect(ensure(stable).get(archive!.id)).toEqual(tables);
+          const expiresAt = Date.parse(archive!.expiresAt!);
+          const retention = 30 * 24 * 60 * 60 * 1000;
+          expect(expiresAt).toBeGreaterThanOrEqual(before + retention);
+          expect(expiresAt).toBeLessThanOrEqual(after + retention);
         }
       }
     } finally {

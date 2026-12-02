@@ -5484,6 +5484,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const owned = (
       await c.var.admin.listScopes(actor, { tenantId: v.ownerTenant, vertical: slug, status: ['active'] })
     ).filter((s) => !s.forkedFrom && s.kind !== 'preview');
+    const incoming = await c.var.admin.getVersion(actor, versionId, slug);
     // An install refused for what it would break is left where it is, and the rest still move:
     // one lagging app must not keep every other install's pointer, or the store backfill after
     // this, from happening. The caller answers with what was refused.
@@ -5500,7 +5501,21 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           // Already on the serving script (born there, or adopted earlier): routing is
           // pinned to servingRef, so advancing the version pointer only affects Update
           // offers. Snapshot on a migration-digest crossing (fork-before-promote, §4).
-          await c.var.admin.bindScopeVersion(actor, s.tenantId, s.id, versionId, { snapshot: true, acknowledge });
+          const outgoing = s.verticalVersionId
+            ? await c.var.admin.getVersion(actor, s.verticalVersionId, slug)
+            : null;
+          if (outgoing && incoming && outgoing.migrationDigest !== incoming.migrationDigest) {
+            await refuseOnBreaks(c.var.admin, actor, s.tenantId, s.id, versionId, { acknowledge });
+            const client = await options.resolveVerticalRef?.(s.servingRef);
+            if (!client) throw new ControlPlaneError(501, 'a pre-promote snapshot needs the scope’s serving deployment');
+            await orchestratedSnapshot(c, s.tenantId, s, {
+              expiresAt: prePromoteSnapshotExpiresAt(Date.now()),
+            }, { client, via: 'serving-script' });
+          }
+          await c.var.admin.bindScopeVersion(actor, s.tenantId, s.id, versionId, {
+            acknowledge,
+            expectedVersionId: s.verticalVersionId,
+          });
         }
       } catch (e) {
         if (e instanceof ExportBreakRefused) refused.push(...e.breaks);
@@ -8014,9 +8029,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     tenantId: TenantId,
     scope: Scope,
     opts: { kind?: string; expiresAt?: string },
+    resolvedDeployment?: ScopeDeployment,
   ): Promise<{ snapId: ScopeId; replay?: StoreErasureReplay }> => {
     const actor = c.get('actor');
-    const deployment = await deploymentForScope(c, scope);
+    const deployment = resolvedDeployment ?? await deploymentForScope(c, scope);
     const vertical = deployment?.client;
     if (!vertical) return { snapId: await c.var.host.snapshotScope(actor, tenantId, scope.id, opts) };
     const snapId = scopeIdSchema.parse(ulid());
