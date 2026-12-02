@@ -87,7 +87,7 @@ export {
   type InvoicingUnderlagUpdatedPayload,
   type InvoicingUnderlagExportedPayload,
 } from './events.js';
-import { emitInvoicingEvent, invoicingEmitDeclarations } from './events.js';
+import { emitInvoicingEvent, invoicingEmitDeclarations, invoicingEmittedPayloads } from './events.js';
 import {
   assertAllowed,
   ulid,
@@ -808,6 +808,8 @@ export const invoicingLifecycles = defineLifecycles(
 export const invoicingModule: ModuleRegistration = {
   manifest: invoicingManifest,
   migrations: invoicingMigrations,
+  // Each emitted event's payload schema (#3367), for the generated asyncapi.json; the host never reads it.
+  emittedPayloads: invoicingEmittedPayloads,
   ...operationsFor(invoicingOperations)(OPERATIONS),
   consumers: {
     'workorder.completed': onWorkOrderCompleted,

@@ -26,6 +26,19 @@ export const billableLine = z.object({
 });
 export type BillableLine = z.infer<typeof billableLine>;
 
+/**
+ * `createWorkOrder`'s input. The one in-scope function with no operation binding, so no
+ * declaration in `operations.ts` holds it; it lives here rather than in `index.ts` so that
+ * `events.ts` can read `workorder.created`'s fields off it without an import cycle.
+ */
+export const createWorkOrderInput = z.object({
+  facility: entityRef,
+  customer: entityRef,
+  kind: z.string().min(1),
+  title: z.string().min(1),
+  description: z.string().optional(),
+});
+
 export const workOrder = z.object({
   id: z.string(),
   number: z.number(),

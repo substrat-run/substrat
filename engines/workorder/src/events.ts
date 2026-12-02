@@ -2,10 +2,13 @@
  * engine-workorder's event contract (#696) — what a VERTICAL imports so that
  * consuming this engine by event is checked rather than guessed.
  *
- * TYPES, plus one stamp. The runtime contract is still the fat payload and **the
- * consumer's own Zod parse** (kernel `EventContract`,
+ * TYPES, plus one stamp, plus each payload's schema. The runtime contract is still the fat
+ * payload and **the consumer's own Zod parse** (kernel `EventContract`,
  * `packages/kernel/src/scope-host.ts`); `emitWorkorderEvent` forwards to `ctx.emit`, adding only the
- * `schemaVersion` it stamps from `workorderEventVersions` (#1597).
+ * `schemaVersion` it stamps from `workorderEventVersions` (#1597). The payload schemas
+ * (`workorderEventPayloads`, #3367) are declarative: the module states them in `emittedPayloads`
+ * so the generated `asyncapi.json` carries each payload as JSON Schema, and nothing parses an
+ * emission with them.
  *
  * VERTICAL-FACING ONLY. `engine-invoicing` consumes `workorder.completed` and
  * must NOT import this — R1 (star topology) forbids the import, and its own Zod
@@ -21,10 +24,19 @@
  * Additive, like every other engine surface: a new event type may appear, an
  * existing payload field does not change shape without a `schemaVersion` bump.
  */
-import type { DomainEventInput, EntityRef, Money } from '@substrat-run/contracts';
-import type { OperationContext } from '@substrat-run/kernel';
+import { money, z, type DomainEventInput, type EntityRef, type Money } from '@substrat-run/contracts';
+import type { EmittedPayload, OperationContext } from '@substrat-run/kernel';
 
-import type { BillableLine } from './schemas.js';
+import { workorderOperations } from './operations.js';
+import {
+  billableLine,
+  createWorkOrderInput,
+  decimal,
+  materialLine,
+  timeEntry,
+  workOrder,
+  type BillableLine,
+} from './schemas.js';
 
 /** An order was raised against a facility for a customer. */
 export interface WorkorderCreatedPayload {
@@ -156,3 +168,78 @@ export function emitWorkorderEvent<K extends WorkorderEventType>(
 ): void {
   ctx.emit({ ...event, schemaVersion: workorderEventVersions[event.type] });
 }
+
+/**
+ * Each event's payload as a Zod schema (#3367), for `workorderModule.emittedPayloads` and through
+ * it the generated `asyncapi.json`. Before this, every `workorder.*` message there said its
+ * payload was undeclared.
+ *
+ * Every field is the parser that already holds the value it carries, never a restatement: an id
+ * or the running number is the published `workOrder`/`timeEntry`/`materialLine` schema's, a value
+ * that came in is the input schema's that parsed it (`createWorkOrderInput`, the operation inputs
+ * in `operations.ts`), `hours` and `qty` are `decimal` because that is what the in-scope function
+ * parses them with before writing them, and `workorder.completed`'s lines and total are
+ * `billableLine` and `money`.
+ *
+ * Two holds keep the schemas and the payload types above in agreement. At compile time, the
+ * `satisfies` below refuses a schema whose parsed output is not exactly its event's payload type,
+ * in either direction, and a type with no schema. At run time, `test/emitted-payloads.test.ts`
+ * drives every type through the engine and parses what the outbox holds.
+ */
+export const workorderEventPayloads = payloadSchemasFor<WorkorderEvents['events']>()({
+  'workorder.created': z.object({
+    orderId: workOrder.shape.id,
+    number: workOrder.shape.number,
+    facility: createWorkOrderInput.shape.facility,
+    customer: createWorkOrderInput.shape.customer,
+    kind: createWorkOrderInput.shape.kind,
+    title: createWorkOrderInput.shape.title,
+  }),
+  'workorder.assigned': z.object({
+    orderId: workOrder.shape.id,
+    technician: workorderOperations['workorder/assign'].input.shape.technician,
+  }),
+  'workorder.started': z.object({ orderId: workOrder.shape.id }),
+  'workorder.time-reported': z.object({
+    orderId: workOrder.shape.id,
+    entryId: timeEntry.shape.id,
+    hours: decimal,
+  }),
+  'workorder.material-reported': z.object({
+    orderId: workOrder.shape.id,
+    lineId: materialLine.shape.id,
+    article: workorderOperations['workorder/report-material'].input.shape.article,
+    qty: decimal,
+  }),
+  'workorder.completed': z.object({
+    orderId: workOrder.shape.id,
+    number: workOrder.shape.number,
+    // Read back off the stored row, so the published order's refs rather than the create input's.
+    facility: workOrder.shape.facility,
+    customer: workOrder.shape.customer,
+    billable: z.array(billableLine),
+    total: money,
+  }),
+  'workorder.closed': z.object({ orderId: workOrder.shape.id }),
+});
+
+/** `true` when `A` and `B` are assignable to each other. */
+type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
+
+/**
+ * Identity at run time. At compile time it takes one schema per key of the payload map `M`, and
+ * refuses an entry whose parsed output is not exactly that key's payload type — assignable both
+ * ways, so a field the schema adds, drops or makes optional against the type is a compile error
+ * rather than a published contract that disagrees with what is emitted. engine-invoicing carries
+ * the same helper: engines share code only through the kernel and contracts.
+ */
+function payloadSchemasFor<M>() {
+  return <S extends { [K in keyof M]: z.ZodType<M[K]> }>(
+    schemas: S & { [K in keyof M]: Same<z.output<S[K]>, M[K]> extends true ? unknown : 'output differs from the payload type' },
+  ): S => schemas;
+}
+
+/** `ModuleRegistration.emittedPayloads` for `workorderModule`: one entry per type it emits, at its version. */
+export const workorderEmittedPayloads: readonly EmittedPayload[] = (
+  Object.keys(workorderEventVersions) as WorkorderEventType[]
+).map((type) => ({ type, schemaVersion: workorderEventVersions[type], payload: workorderEventPayloads[type] }));

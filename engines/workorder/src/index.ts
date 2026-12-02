@@ -24,7 +24,6 @@ import {
   INVALID_TRANSITION,
   currencyCode,
   dataSubjectId,
-  entityRef,
   money,
   mapPage,
   moduleManifest,
@@ -57,6 +56,7 @@ export type WorkorderConflictReason = (typeof WORKORDER_CONFLICT_REASONS)[number
 
 import {
   billableLine,
+  createWorkOrderInput,
   decimal,
   workOrder,
   timeEntry,
@@ -77,6 +77,7 @@ import { columnsOf, returns } from './seam.js';
 export { workorderEntities, workorderRow } from './entities.js';
 export {
   billableLine,
+  createWorkOrderInput,
   decimal,
   workOrder,
   timeEntry,
@@ -92,7 +93,9 @@ export { workorderOperations, WORKORDER_PERMISSIONS } from './operations.js';
  * engine by event is checked rather than guessed. `events.ts` says what these
  * are and what they are not: types only, vertical-facing only, and a sibling
  * engine (invoicing, downstream of `workorder.completed`) still writes its own
- * Zod view.
+ * Zod view. The payload schemas the module states for the generated contract
+ * (`workorderEmittedPayloads`, #3367) are deliberately NOT exported: a consumer
+ * parses with its own schema, never the producer's.
  */
 export {
   type WorkorderEvents,
@@ -105,7 +108,7 @@ export {
   type WorkorderCompletedPayload,
   type WorkorderClosedPayload,
 } from './events.js';
-import { emitWorkorderEvent, workorderEmitDeclarations } from './events.js';
+import { emitWorkorderEvent, workorderEmitDeclarations, workorderEmittedPayloads } from './events.js';
 // The declared state machine (#844). PUBLIC: a composing vertical reads it to
 // render available actions, and `substrat.model` emits it into `model.json`.
 export { workorderLifecycles, workorderLifecycle } from './lifecycle.js';
@@ -216,13 +219,8 @@ export const workorderMigrations = [
 
 
 
-export const createWorkOrderInput = z.object({
-  facility: entityRef,
-  customer: entityRef,
-  kind: z.string().min(1),
-  title: z.string().min(1),
-  description: z.string().optional(),
-});
+// `createWorkOrderInput` lives in `schemas.ts` (imported above), where `events.ts` can reach
+// it for `workorder.created`'s payload without importing this file.
 export type CreateWorkOrderInput = z.infer<typeof createWorkOrderInput>;
 
 /**
@@ -687,6 +685,8 @@ const closeOp: OperationHandler<{ orderId: string }, WorkOrder> = async (ctx, in
 export const workorderModule: ModuleRegistration = {
   manifest: workorderManifest,
   migrations: workorderMigrations,
+  // Each emitted event's payload schema (#3367), for the generated asyncapi.json; the host never reads it.
+  emittedPayloads: workorderEmittedPayloads,
   ...operationsFor(workorderOperations)({
     'workorder/get': getOp,
     'workorder/list': listOp,
