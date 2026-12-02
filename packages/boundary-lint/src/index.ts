@@ -337,6 +337,11 @@ export const DEFAULT_HARNESS = [
   // own config table as BankID keeps its certificate. Host code in `email-intent.ts`'s class: no
   // `ctx`, the issuer's real clock, reached from the issuer's admin API and its Durable Object only.
   'email-provider.ts',
+  // The hosted issuer's delivery broker (#3695): the class the uploader's supplied broker forwards
+  // to, built from adapter-cloudflare's `defineDeliveryBrokerDO` because the issuer has no scope
+  // object to register one. Host code in `auth-do.ts`'s class, imported only by `worker.ts`: it
+  // records ids and times in the broker's own storage and reads its witness from the issuer object.
+  'delivery-broker.ts',
   // Better Auth's account invitation, social email and SMS factor adapters. Their verification
   // lifetimes use the issuer's real clock, and their delivery is a server transport,
   // just like the BankID plugin above; neither is reachable from a domain module.

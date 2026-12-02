@@ -123,6 +123,13 @@ export interface PlatformDrainContext extends PlatformRequestContext {
    * record; absent for any other scope reads as `none`.
    */
   reach?: ConnectionReach;
+  /**
+   * #3695: the delivery mode the directory gives this scope (`deliveryOfScope`), told to the
+   * deployment on the pending read, for one that learns it there rather than on a scope wake: the
+   * auth-server's intent journal, which has no scope wake to be told on. A kernel scope ignores it.
+   * Absent, the read names none, and the deployment keeps whatever it was last told.
+   */
+  broker?: { mode: 'off' | 'shadow' | 'live'; environment?: string };
 }
 
 /**
@@ -616,7 +623,7 @@ export async function drainScopePlatformRequests(
     report[status]++;
   };
   for (let round = 0; round < rounds; round++) {
-    const listed = await client.listPlatformRequests(ctx.tenantId, ctx.scopeId);
+    const listed = await client.listPlatformRequests(ctx.tenantId, ctx.scopeId, ...(ctx.broker ? [ctx.broker] : []));
     // #1637: a row whose identity did not decode can be refused only if its stored id is still an
     // id — the settle route parses it as a ULID. Decided on the id ITSELF, never on a settle's
     // caught error, which would also swallow a transient outage. The rest are reported, not run.

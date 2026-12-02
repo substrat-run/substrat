@@ -24,6 +24,10 @@
     "./client-context": {
       "types": "./dist/client-context.d.ts",
       "default": "./dist/client-context.js"
+    },
+    "./delivery-broker": {
+      "types": "./dist/delivery-broker-do.d.ts",
+      "default": "./dist/delivery-broker-do.js"
     }
   },
   "files": [

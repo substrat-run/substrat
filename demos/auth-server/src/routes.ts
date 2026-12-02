@@ -20,7 +20,8 @@
  * mints and deletes a preview's own client (#1704), and `/internal/machine-client` ensures
  * and removes an app's machine client (#3134), and `/internal/managed-client` ensures and
  * removes a managed tenant's sign-in client (#3261), and `/internal/platform-requests` (list,
- * history, settle) is the platform's drain over the issuer's intent journal (#3374);
+ * history, settle) is the platform's drain over the issuer's intent journal (#3374), and
+ * `/internal/delivery-comparison` is the staff shadow comparison over its broker (#3695);
  * every OTHER `/internal/*` path answers a JSON 501 — NEVER the SPA fallback. (A platform
  * call once fell through to the SPA catch-all, returned 200 text/html, and surfaced as
  * "Provisioning failed — internal error" in the dashboard. The fallback route and its
@@ -51,7 +52,11 @@ import {
   previewClientRetire,
   substratError,
   TOKEN_EXCHANGE_GRANT_TYPE,
+  DELIVERY_COMPARISON_PATH,
+  environmentName,
 } from '@substrat-run/contracts';
+import { brokerName, comparisonSince } from '@substrat-run/kernel';
+import { isToldDeliveryMode } from './broker-handoff.js';
 import {
   readRoutedNode,
   RouterAssertionError,
@@ -87,6 +92,10 @@ export interface Env {
   SUBSTRAT_VERSION_ID?: string;
   /** The control plane, which platform sign-in's self-heal asks (#1544), with no credential. Unset standalone. */
   CONTROL_PLANE_URL?: string;
+  /** K-74 (#3695): the app's delivery broker, supplied by the uploader to a hosted issuer. Unset standalone. */
+  SUBSTRAT_DELIVERY_BROKER?: { idFromName(name: string): unknown; get(id: unknown): unknown };
+  /** The app's name in its broker's (`brokerName`). */
+  SUBSTRAT_VERTICAL?: string;
 }
 
 /** The STANDALONE issuer's fixed DO name — one deployment, one issuer (the original shape). */
@@ -675,7 +684,12 @@ const notThisIssuer = (c: Context<{ Bindings: Env }>, scope: string) =>
 app.get('/internal/platform-requests', async (c) => {
   assertPlatform(c.env, c.req.raw);
   const q = platformRequestsQuery.parse({ tenantId: c.req.query('tenantId'), scopeId: c.req.query('scopeId') });
-  const rows = await stubFor(c.env, q.scopeId).listPlatformRequests(q.tenantId, q.scopeId);
+  // #3695: the delivery mode the drain tells on its read. A value this issuer does not know is
+  // ignored, never refused: the read is the drain's, and the mode is told again on the next one.
+  const told = c.req.query('broker');
+  const named = environmentName.safeParse(c.req.query('brokerEnvironment'));
+  const broker = isToldDeliveryMode(told) ? { mode: told, ...(named.success ? { environment: named.data } : {}) } : undefined;
+  const rows = await stubFor(c.env, q.scopeId).listPlatformRequests(q.tenantId, q.scopeId, broker);
   return rows === null ? notThisIssuer(c, q.scopeId) : c.json(rows);
 });
 
@@ -701,6 +715,38 @@ app.post('/internal/platform-requests/settle', async (c) => {
     failure: body.failure ?? null,
   });
   return moved === null ? notThisIssuer(c, body.scopeId) : c.json({ ok: true });
+});
+
+/**
+ * K-74, A5 (#3695): the staff shadow comparison for this deployment's tenant, the door vertical-host
+ * answers for a kernel vertical (`DELIVERY_COMPARISON_PATH`), over the same broker: the one the
+ * uploader supplies, forwarding to the shadow-only broker `worker.ts` registers, whose witness is
+ * each issuer's journal. Ids, types and times; nothing of a mail. Gated like every route here.
+ */
+app.get(DELIVERY_COMPARISON_PATH, async (c) => {
+  assertPlatform(c.env, c.req.raw);
+  const tenant = tenantId.parse(c.req.query('tenantId'));
+  const cursor = c.req.query('cursor') || undefined;
+  const named = c.req.query('environment');
+  const environment = named ? environmentName.parse(named) : undefined;
+  const scopeAsked = c.req.query('scopeId') || undefined;
+  const scope = scopeAsked === undefined ? undefined : scopeId.parse(scopeAsked);
+  const sinceAsked = c.req.query('since') || undefined;
+  const since = sinceAsked === undefined ? undefined : comparisonSince(sinceAsked);
+  if (since === null) return refuseStatus(c, 400, `since must be an ISO 8601 instant with a zone, not '${sinceAsked}'`);
+  if (scope !== undefined && cursor !== undefined) return refuseStatus(c, 400, 'a comparison of one scope takes no cursor');
+  const ns = c.env.SUBSTRAT_DELIVERY_BROKER;
+  if (!ns) return refuseStatus(c, 404, 'this deployment runs no delivery broker (K-74)');
+  const broker = ns.get(ns.idFromName(brokerName(tenant, c.env.SUBSTRAT_VERTICAL ?? 'vertical', environment))) as {
+    deliveryComparison(o: { cursor?: string; scopeId?: string; since?: string }): Promise<unknown>;
+  };
+  const out = await broker.deliveryComparison({
+    ...(cursor ? { cursor } : {}),
+    ...(scope !== undefined ? { scopeId: scope } : {}),
+    ...(since !== undefined ? { since } : {}),
+  });
+  if (out == null) return refuseStatus(c, 501, "this deployment's delivery broker records nothing to compare (#3471). Redeploy it");
+  return c.json(out as object);
 });
 
 app.all('/internal/*', (c) =>

@@ -3613,7 +3613,8 @@ async function drainOneScope(
   // every kick but that broker's own is held. A scope on an adapter from before #3639 is never told
   // `live`, so its intents wait out the hold (`BROKER_LIVE_HOLD_MS`) and then any kick runs them, as a
   // production scope from before A5 in a live tenant does.
-  const brokerHold = brokerHoldFrom(deliveryOfScope(env, rec, reach).mode, opts?.byBroker === true, Date.now(), opts?.brokerHoldMs);
+  const delivery = deliveryOfScope(env, rec, reach);
+  const brokerHold = brokerHoldFrom(delivery.mode, opts?.byBroker === true, Date.now(), opts?.brokerHoldMs);
   const holdFrom = [opts?.holdFrom, brokerHold].filter((h): h is string => h !== undefined).sort()[0];
   // The managed-tenant capability (#412/#444): who may create tenants is the registry's
   // `tenantProvisioner` flag — a staff grant read by admitManager at drain time. The
@@ -3629,12 +3630,9 @@ async function drainOneScope(
   const attempted: string[] = [];
   const report = await drainScopePlatformRequests(
     client,
-    drainContextOf(
-      rec,
-      vertical,
-      await host.admin.getTenant(SWEEP_ACTOR, t),
-      reach,
-    ),
+    // #3695: the scope's delivery mode rides the pending read, for a deployment with no scope wake
+    // to be told on (the auth-server's journal); a kernel scope ignores it.
+    { ...drainContextOf(rec, vertical, await host.admin.getTenant(SWEEP_ACTOR, t), reach), broker: delivery },
     {
       [PROVISION_SIBLING_KIND]: provisionSiblingHandler({
         host,
