@@ -169,7 +169,7 @@ import {
   sweepMailIn,
 } from '@substrat-run/connector-mail-in';
 import { mailInInboundDeps, mailInProbes, type MailInEnv } from './mail-in.js';
-import { placedBind, placedDispatch, placedProbes, type ConnectorScriptEnv, type ConnectorScriptSpec } from './connector-scripts.js';
+import { placedActivity, placedBind, placedDispatch, placedProbes, type ConnectorScriptEnv, type ConnectorScriptSpec } from './connector-scripts.js';
 import { platformBindings } from './platform-bindings.js';
 import { credentialGuard, enforcesCredentialBinding, type CredentialGuardEnv } from './credential-guard.js';
 
@@ -541,10 +541,11 @@ function scriveDoor(env: ConnectorEnv, host: ScopeHost, id: string, fetch: Fetch
 }
 
 /**
- * The return path (the sweep and the callback) and the console reads are not roles the contract has:
- * Scrive lands where its own ledger says, through an operation and the attachment store, and reads
- * each landing's refusal. They are handed one connection's door instead, built here from the host
- * and bound to the connection id, so the connector is still never handed the host.
+ * The return path (the sweep and the callback) is not a role the contract has: Scrive lands where its
+ * own ledger says, through an operation and the attachment store, and reads each landing's refusal. It
+ * is handed one connection's door instead, built here from the host and bound to the connection id, so
+ * the connector is still never handed the host. A console read that asks Scrive is the contract's
+ * `activity` call (#3377).
  */
 const SCRIVE: ConnectorRegistration = {
   provider: 'scrive',
@@ -553,23 +554,15 @@ const SCRIVE: ConnectorRegistration = {
   credentialHosts: (env) => credentialBindingsOf(env.SCRIVE_BASE_URL ? scriveCredentialHosts(env.SCRIVE_BASE_URL) : sentNowhere(scriveCredentialHosts())),
   inspector: (env) => ({
     ...placedProbes(env, scriveSpec(env)),
-    activity: async (h, row, opts) =>
-      scriveConnectionActivity(
-        {
-          state: firstPartyConnectionDoor(h, row.id, 'scrive', { fetch: globalFetch }).state,
-          open: () =>
-            openFirstPartyConnection(
-              h,
-              { tenantId: row.tenantId, vertical: row.vertical, provider: 'scrive', connectionId: row.id },
-              { fetch: globalFetch, timeoutMs: 15_000, guard: guardFor(env, 'scrive') },
-            ),
-        },
-        {
-          baseUrl: required(env.SCRIVE_BASE_URL, 'SCRIVE_BASE_URL'),
-          live: opts.live,
-          source: opts.source,
-        },
-      ),
+    // #3377: a read that asks Scrive is the contract's `activity` call; the ledger alone is projected
+    // here with nothing opened, so it still answers when the credential cannot be opened, and a live
+    // join whose connection cannot be opened degrades to it, as a provider failure does.
+    activity: async (h, row, opts) => {
+      const baseUrl = required(env.SCRIVE_BASE_URL, 'SCRIVE_BASE_URL');
+      const ledger = () => scriveConnectionActivity({ state: firstPartyConnectionDoor(h, row.id, 'scrive', { fetch: globalFetch }).state }, { baseUrl });
+      if (opts.source !== 'provider' && !opts.live) return ledger();
+      return placedActivity(scriveSpec(env), { timeoutMs: 15_000 })(h, row, opts, opts.source === 'provider' ? undefined : ledger);
+    },
     credential: async (h, row) =>
       scriveCredentialSummary((await openFirstPartyConnection(h, { tenantId: row.tenantId, vertical: row.vertical, provider: 'scrive', connectionId: row.id }, { fetch: globalFetch, guard: guardFor(env, 'scrive') })).secret),
   }),

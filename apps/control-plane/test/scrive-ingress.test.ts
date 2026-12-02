@@ -4,6 +4,7 @@ import { CloudflareScopeHost } from '@substrat-run/adapter-cloudflare';
 import { connectionId, platformActorId, problemTypeFor, scopeId, tenantId } from '@substrat-run/contracts';
 import { ulid, webCryptoSecretBox } from '@substrat-run/kernel';
 import { warmControlPlane } from './do-warmup.js';
+import { connectionInspectorsFor } from '../src/connectors.js';
 
 /**
  * The Scrive webhook ingress on the control plane (#574 phase 2, #96).
@@ -153,5 +154,47 @@ describe('scrive webhook ingress (#574 phase 2)', () => {
     const res = await post(`/hooks/scrive/${conn}/inst-2/${TOKEN}`);
     expect(res.status).toBe(500);
     expect(await res.json()).toMatchObject({ error: 'reconcile failed', detail: 'reconcile failed' });
+  });
+
+  /**
+   * The console's activity read of the same connection (#3377): a read that asks Scrive is the call
+   * contract's `activity` role, made in this process with the ledger handed beside it; the ledger
+   * alone is projected with nothing opened and no provider asked.
+   */
+  describe('the console activity read', () => {
+    const activity = (id: string, opts: { live: boolean; source: 'ledger' | 'provider' }) =>
+      connectionInspectorsFor(env as never)['scrive']!.activity!(hostFor(), { id, tenantId: t, vertical: 'meridian', provider: 'scrive' } as never, opts);
+    const list = (...ids: string[]) => () => Response.json({ total_matching: ids.length, documents: ids.map((id) => ({ id, title: `Doc ${id}`, status: 'pending' })) });
+
+    it('lists Scrive’s own archive over the contract, marking what this connection sent', async () => {
+      expectFetch('GET', '/api/v2/documents/list?offset=0&max=50', list('doc-1', 'doc-x'));
+      const archive = await activity(conn, { live: false, source: 'provider' });
+      expect(archive).toMatchObject({ source: 'provider', live: true });
+      expect(archive.entries.map((e) => [e.reference, e.facts.find((f) => f.label === 'Sent from')?.value])).toEqual([
+        ['doc-1', 'this app'],
+        ['doc-x', 'elsewhere in this Scrive account'],
+      ]);
+    });
+
+    it('joins the provider’s state live, and degrades to the ledger when Scrive fails', async () => {
+      expectFetch('GET', '/api/v2/documents/list?offset=0&max=100', list('doc-1'));
+      const joined = await activity(conn, { live: true, source: 'ledger' });
+      expect(joined).toMatchObject({ source: 'ledger', live: true });
+      expect(joined.entries.find((e) => e.reference === 'doc-1')?.title).toBe('Doc doc-1');
+      expectFetch('GET', '/api/v2/documents/list?offset=0&max=100', () => new Response('down', { status: 503 }));
+      expect(await activity(conn, { live: true, source: 'ledger' })).toMatchObject({ source: 'ledger', live: false, entries: [{}, {}] });
+    });
+
+    it('projects the ledger alone without asking Scrive, and never serves a callback token', async () => {
+      const ledger = await activity(conn, { live: false, source: 'ledger' });
+      expect(ledger).toMatchObject({ source: 'ledger', live: false, entries: [{}, {}] });
+      expect(JSON.stringify(ledger)).not.toContain(TOKEN);
+    });
+
+    it('degrades a live join of a connection it cannot open, and fails the archive read of one', async () => {
+      const other = ulid();
+      expect(await activity(other, { live: true, source: 'ledger' })).toEqual({ source: 'ledger', entries: [], live: false });
+      await expect(activity(other, { live: false, source: 'provider' })).rejects.toThrow();
+    });
   });
 });

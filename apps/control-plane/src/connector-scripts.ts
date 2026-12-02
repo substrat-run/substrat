@@ -7,6 +7,8 @@ import {
   scopeId as scopeIdSchema,
   tenantId as tenantIdSchema,
   type Connection,
+  type ConnectionActivity,
+  type ConnectionActivitySource,
   type ConnectionProbe,
   type ConnectionUseOutcomeWire,
   type ConnectorCallResponse,
@@ -563,5 +565,73 @@ export function placedBind(
     const result = connectorBindResult.safeParse(response.result);
     if (!result.success) throw new Error(`the ${spec.provider} connector answered a binding that does not read as one`);
     return result.data.options;
+  };
+}
+
+/**
+ * The `activity` role, in this process, over the contract (#3377, Scrive first): a console's read of
+ * one connection that asks the provider (its own archive, or its current state joined onto the
+ * connector's records). The platform opens the connection (`openFirstPartyConnection`, which refuses
+ * any connection but `row.id`) and sends its credential and the deployment's configuration; the
+ * connector's state is handed beside the call, live, because a ledger row may carry what no call
+ * carries (Scrive's callback tokens). Nothing is written: an answer with state writes is refused.
+ *
+ * A read that asks no provider is no call: the caller projects the state itself, with nothing opened.
+ * A connection that cannot be opened is `unopened`'s to answer (a live join degrades to that
+ * projection); without it, the open's error is the read's. What the connector throws reaches the route
+ * as it was thrown. The opened `fetch` records each use as it is made, so the uses the answer reports
+ * again are not recorded twice.
+ */
+export function placedActivity(
+  spec: ConnectorScriptSpec,
+  io: { timeoutMs?: number } = {},
+): (
+  host: ScopeHost,
+  row: { id: string; tenantId: string; vertical: string },
+  opts: { live: boolean; source: ConnectionActivitySource },
+  unopened?: (error: unknown) => Promise<ConnectionActivity>,
+) => Promise<ConnectionActivity> {
+  return async (host, row, opts, unopened) => {
+    let conn: Awaited<ReturnType<typeof openFirstPartyConnection>>;
+    try {
+      conn = await openFirstPartyConnection(
+        host,
+        { tenantId: row.tenantId, vertical: row.vertical, provider: spec.provider, connectionId: row.id },
+        { fetch: globalFetch, ...(io.timeoutMs !== undefined ? { timeoutMs: io.timeoutMs } : {}), ...(spec.guard ? { guard: spec.guard } : {}) },
+      );
+    } catch (e) {
+      if (unopened) return unopened(e);
+      throw e;
+    }
+    const id = conn.connection.id;
+    const secret: Record<string, string> = {};
+    for (const [key, value] of Object.entries(conn.secret as Record<string, unknown>)) {
+      if (typeof value !== 'string') throw new Error(`the stored credential of connection ${id} holds a non-string value under '${key}'`);
+      secret[key] = value;
+    }
+    const response = await spec.serve(
+      {
+        role: 'activity',
+        provider: spec.provider,
+        connection: {
+          id,
+          tenantId: tenantIdSchema.parse(row.tenantId),
+          vertical: row.vertical,
+          provider: spec.provider,
+          externalAccountRef: conn.connection.externalAccountRef,
+          expiresAt: conn.connection.expiresAt === null ? null : instant.parse(conn.connection.expiresAt),
+          secret,
+        },
+        state: [],
+        source: opts.source,
+        live: opts.live,
+        config: spec.config(),
+      },
+      { fetch: conn.fetch, state: conn.state, rethrow: true },
+    );
+    if (!response.ok) throw new ConnectorCallFailed(response);
+    if (response.state.length > 0) throw new Error(`the ${spec.provider} connector wrote connector state, which an activity read never does`);
+    // Handed on unparsed, as an in-process probe is: the route parses it.
+    return response.result as ConnectionActivity;
   };
 }

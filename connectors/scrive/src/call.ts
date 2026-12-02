@@ -1,23 +1,27 @@
 import {
   CONNECTOR_CALL_MAX_USES,
   connectorScriptCallRequest,
+  type ConnectionActivitySource,
   type ConnectionUseOutcomeWire,
   type ConnectorCallResponse,
   type ConnectorScriptCallRequest,
 } from '@substrat-run/contracts';
 import { ConnectorRefusal, isConnectorRefusal, settleConnectionUse, type ConnectionContext, type FetchLike } from '@substrat-run/kernel';
 import type { ScriveDeliveryContext } from './connection.js';
-import { probeScriveConnection, probeScriveSecret, scriveConnector, type ScriveConnectorOptions } from './index.js';
+import { probeScriveConnection, probeScriveSecret, scriveConnectionActivity, scriveConnector, type ScriveConnectorOptions } from './index.js';
 
 /**
  * Scrive over the one call contract (D-73: `connectorScriptCallRequest` → `connectorCallResponse`,
  * #3377).
  *
  * The control plane calls {@link runScriveCall} in its own process for the roles the contract has
- * and Scrive serves: `probe-candidate`, `probe` and `dispatch`. Everything a probe needs arrives in
- * the call: the credential and the deployment's configuration (`config.baseUrl`). A dispatch needs
- * three things no hop carries yet, so the in-process caller hands them beside the request, and a
- * call without them is refused rather than run half-equipped:
+ * and Scrive serves: `probe-candidate`, `probe`, `activity` and `dispatch`. Everything a probe needs
+ * arrives in the call: the credential and the deployment's configuration (`config.baseUrl`). An
+ * `activity` read (the console asking Scrive's own archive, or its current state joined onto the
+ * ledger) is a probe's call plus the ledger, which the in-process caller hands beside it, live: a
+ * row carries its callback's capability token, which no call carries. A dispatch needs three things
+ * no hop carries yet, so the in-process caller hands them beside the request, and a call without
+ * them is refused rather than run half-equipped:
  *
  * - **the connection's state, live** (`state`): the dispatch ledger is read again after it is
  *   written, so a withdrawal delivered mid-send is still seen; a snapshot would lose it;
@@ -25,6 +29,10 @@ import { probeScriveConnection, probeScriveSecret, scriveConnector, type ScriveC
  *   and its private key does not leave the platform;
  * - **the delivered entity's attachment stream** (`delivery.openAttachmentStream`): the bytes the
  *   vertical bound go on to Scrive as they are read, never held.
+ *
+ * The ledger read with no provider in it is no call: the console's plain view of the ledger is a
+ * projection the platform makes in process (`scriveConnectionActivity` handed no connection), as
+ * every other connector's activity is, so it still answers when the credential cannot be opened.
  *
  * The return path (a reconcile, the sweep, a callback) is not a role the contract has: it lands
  * where its own ledger says rather than through a binding, through two doors, and reads each
@@ -58,7 +66,10 @@ export interface ScriveCallDeps {
    * deployment's own origin and a missing provider base must fail this call, not every other.
    */
   options?: ScriveConnectorOptions;
-  /** In process only: this connection's state, read and written as the call runs. */
+  /**
+   * In process only: this connection's state, read and written as the call runs. An `activity` read
+   * is served only with it, and a dispatch only with it and `delivery`.
+   */
   state?: ConnectionContext['state'];
   /** In process only: the delivery's own doors. */
   delivery?: ScriveCallDelivery;
@@ -86,7 +97,7 @@ export async function runScriveCall(body: unknown, deps: ScriveCallDeps): Promis
   }
   const req = parsed.data;
   if (req.provider !== 'scrive') return { status: 400, body: { error: `this connector serves scrive, not ${req.provider}` } };
-  const served = deps.state && deps.delivery ? ['probe', 'probe-candidate', 'dispatch'] : ['probe', 'probe-candidate'];
+  const served = ['probe', 'probe-candidate', ...(deps.state ? ['activity'] : []), ...(deps.state && deps.delivery ? ['dispatch'] : [])];
   if (!served.includes(req.role)) {
     return { status: 400, body: { error: `${req.role} is not served by the scrive connector here; it serves ${served.join(', ')}` } };
   }
@@ -111,7 +122,7 @@ export async function runScriveCall(body: unknown, deps: ScriveCallDeps): Promis
   };
   try {
     const result = await runRole(req, baseUrl, fetch, deps);
-    // A probe writes no state, and a dispatch writes the ledger through the live door it was handed.
+    // A probe and an activity read write no state, and a dispatch writes the ledger through the live door it was handed.
     return { status: 200, body: { ok: true, result, state: [], uses } };
   } catch (e) {
     if (deps.rethrow) throw e;
@@ -119,9 +130,27 @@ export async function runScriveCall(body: unknown, deps: ScriveCallDeps): Promis
   }
 }
 
+/** The half of the contract's `activity` call Scrive reads. */
+interface ScriveActivityCall {
+  connection: { secret: Record<string, string> };
+  source: ConnectionActivitySource;
+  live: boolean;
+}
+
 async function runRole(req: ConnectorScriptCallRequest, baseUrl: string, fetch: FetchLike, deps: ScriveCallDeps): Promise<unknown> {
   if (req.role === 'probe-candidate') return probeScriveSecret(req.secret, { fetch, baseUrl });
   if (req.role === 'probe') return probeScriveConnection({ secret: req.connection.secret, fetch }, { baseUrl });
+  // Read structurally: the contracts at this package's peer floor carry no `activity` role, so its
+  // type cannot name one (`lint:peer-floor`), while the contracts the platform runs parsed it whole.
+  const role: string = req.role;
+  if (role === 'activity') {
+    const call = req as unknown as ScriveActivityCall;
+    if (!deps.state) throw new ConnectorRefusal('activity is not served by the scrive connector without its ledger');
+    return scriveConnectionActivity(
+      { state: deps.state, connection: { secret: call.connection.secret, fetch } },
+      { baseUrl, live: call.live, source: call.source },
+    );
+  }
   if (req.role !== 'dispatch' || !deps.state || !deps.delivery) throw new ConnectorRefusal(`${req.role} is not served by the scrive connector`);
   const { secret, ...connection } = req.connection;
   const ctx: ScriveDeliveryContext = {

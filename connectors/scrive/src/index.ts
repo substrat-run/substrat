@@ -1647,8 +1647,10 @@ const asInstant = (value: string | undefined): Instant | null => {
  * sent. The flag travels in the result precisely so the UI never presents a stale
  * ledger status as the provider's truth.
  *
- * Handed one connection's inspection door (#3377): its ledger is `ctx.state`, and the
- * live join opens the connection through `ctx.open()`, which nothing else here calls.
+ * Handed one connection's inspection (#3377): its ledger is `ctx.state`. A read that asks the
+ * provider is the contract's `activity` call, and the live join reads through the connection that
+ * call carries (`ctx.connection`); a read handed none degrades to the ledger, as a provider failure
+ * does.
  */
 export async function scriveConnectionActivity(
   ctx: ScriveInspection,
@@ -1665,9 +1667,10 @@ export async function scriveConnectionActivity(
 
   // The live join: one bounded page, keyed by document id. Best-effort by design.
   let provider: Map<string, { title: string; status: string; mtime?: string }> | undefined;
-  if (options.live) {
+  // A read handed no connection (the platform could not open it) degrades exactly as a provider failure does.
+  if (options.live && ctx.connection) {
     try {
-      const conn = await ctx.open();
+      const conn = ctx.connection;
       const api = new ScriveApi({ secret: conn.secret, fetch: deadlineFetch(conn.fetch, options.timeoutMs ?? 15_000) }, options.baseUrl);
       const list = await api.listDocuments({ max: 100 });
       provider = new Map(
@@ -1775,12 +1778,17 @@ export async function scriveConnectionActivity(
  *
  * Unlike the ledger read, a provider failure here THROWS. There is no degraded view to
  * fall back to — an empty list would read as "the account is empty", which is a lie.
+ *
+ * Always the contract's `activity` call (#3377): the connection it reads through is the one the
+ * call carries, opened by the platform, and a connection that cannot be opened fails the read there.
  */
 export async function scriveProviderDocuments(
   ctx: ScriveInspection,
   options: { baseUrl: string; timeoutMs?: number; max?: number },
 ): Promise<ConnectionActivity> {
-  const conn = await ctx.open();
+  const conn = ctx.connection;
+  // No degraded view, so no connection is a failure, never an empty archive.
+  if (!conn) throw new Error('Scrive’s own archive is read through the connection an activity call carries, and this read was handed none');
   const api = new ScriveApi({ secret: conn.secret, fetch: deadlineFetch(conn.fetch, options.timeoutMs ?? 15_000) }, options.baseUrl);
   const list = await api.listDocuments({ max: options.max ?? 50 });
 
