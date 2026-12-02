@@ -876,6 +876,11 @@ control plane on your `substrat login`, for one workspace you belong to. No Clou
 set anywhere on your machine, and each call is a line on that workspace's model usage ledger with
 version `substrat-dev`.
 
+**Locally, under `substrat serve`.** A worker served in workerd has no `env.AI` either, so a
+model host built as above (`aiBinding` only when `env.AI` is there) takes the same HTTP row:
+[`substrat serve`](/reference/cli#serve) puts the same relay's two values in the served worker's
+vars, with the same workspace, ledger and version.
+
 What it does, in order: resolve the spec against **platform-held** credentials (only the
 row's own variables — never a per-install token); consult `guard`; run; turn the AI SDK's
 usage into one `ModelUsageLine` — token counts as the provider reported them

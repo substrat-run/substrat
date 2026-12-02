@@ -28,6 +28,13 @@
  * Files a vertical keeps (its attachments) land in a local R2 bucket, bound under the name the
  * host reads the dev tenant's bytes by, as the platform binds one per installed tenant.
  *
+ * **Models** (#3420). Hosted, a version that declares `substrat.usesModels` is bound the platform's
+ * Workers AI (`AI`). Locally it gets the loopback relay `substrat dev` runs (`dev-models.ts`): the
+ * worker's `CLOUDFLARE_AI_BASE_URL` and `CLOUDFLARE_AI_API_TOKEN` point at a port on 127.0.0.1 and a
+ * key valid there for this run alone, and the relay holds the short-lived model token the control
+ * plane issued for the signed-in person's workspace. The worker never holds a Cloudflare credential,
+ * the `substrat login` session or the model token, and every call lands on that workspace's ledger.
+ *
  * The proxy also refuses `/internal/*` from outside, as the router does, so the platform's verbs
  * are this process's alone.
  *
@@ -133,6 +140,41 @@ export interface ServeOptions {
   dataDir?: string;
   /** Other projects served beside this one, each on its own dev node, reached by peer calls (#3378). */
   peers?: ServePeer[];
+  /** false (`--no-models`): never reach models through the signed-in workspace (#3420). */
+  models?: boolean;
+  /** The workspace model calls are made for (`--tenant`); else SUBSTRAT_TENANT, the project's pin, the login's default. */
+  tenant?: string;
+}
+
+/** The relay `dev-models.ts` starts, as far as `serve` needs it. */
+interface ServeModelRelay {
+  readonly baseUrl: string;
+  readonly key: string;
+  close(): Promise<void>;
+}
+
+/**
+ * Model access for one served project (#3420), loaded on demand as `substrat dev` loads it: a
+ * missing or broken piece of it must not stop the run, so a failure is one warning and the worker
+ * runs without models, as it did before.
+ */
+async function serveModelRelay(
+  project: string,
+  slug: string,
+  local: string,
+  options: ServeOptions,
+): Promise<{ relay: ServeModelRelay; vars: Record<string, string> } | undefined> {
+  const log = (line: string) => process.stderr.write(`${slug}: ${line}\n`);
+  try {
+    const { modelRelayVars, serveModelAccessFor } = await import('./dev-models.js');
+    const cfg = deployConfigIfAny(project);
+    const vars = (cfg?.vars && typeof cfg.vars === 'object' ? cfg.vars : {}) as Record<string, unknown>;
+    const relay = await serveModelAccessFor(project, { vars, devVarsFile: join(local, '.dev.vars') }, process.env, options, log);
+    return relay ? { relay, vars: modelRelayVars(relay) } : undefined;
+  } catch (error) {
+    log(`warning: model access unavailable: ${String(error)}`);
+    return undefined;
+  }
 }
 
 /** What a run keeps between runs, beside the scope's storage: who provisioned it. */
@@ -168,7 +210,7 @@ function localSecret(): string {
  * to, so it gives them to wrangler, whose build has just written them. A file a desk serves as an
  * asset (ticket0's `widget.js`) is then served locally as it is hosted.
  */
-export function localConfigFor(project: string, secret: string): Record<string, unknown> {
+export function localConfigFor(project: string, secret: string, modelVars: Record<string, string> = {}): Record<string, unknown> {
   const cfg = deployConfigIfAny(project);
   if (!cfg) {
     throw new Error(
@@ -200,8 +242,9 @@ export function localConfigFor(project: string, secret: string): Record<string, 
     // wrangler keeps in the data directory. Bound whatever the modules declare, since nothing
     // reads it unless one declares an attachment target.
     r2_buckets: [...buckets, { binding: LOCAL_ATTACHMENT_BINDING, bucket_name: 'substrat-local-attachments' }],
-    // Never the platform's secrets: a fresh one per run, and no router to assert a node.
-    vars: { ...vars, ALLOW_DEV_NODE: 'true', PLATFORM_SECRET: secret },
+    // Never the platform's secrets: a fresh one per run, and no router to assert a node. The model
+    // relay's two values, when a relay runs, are the relay's own, never a provider's (#3420).
+    vars: { ...vars, ...modelVars, ALLOW_DEV_NODE: 'true', PLATFORM_SECRET: secret },
   };
 }
 
@@ -461,6 +504,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   const served: Served[] = [];
   const workers: StartedWorker[] = [];
   const routers: Server[] = [];
+  const relays: ServeModelRelay[] = [];
   const sweeps: ReturnType<typeof setInterval>[] = [];
   let stopped!: () => void;
   const stop = new Promise<void>((done) => (stopped = done));
@@ -496,7 +540,9 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     const lines: string[] = [];
     for (const s of served) {
       const configFile = join(s.local, 'wrangler.json');
-      writeFileSync(configFile, `${JSON.stringify(localConfigFor(s.project, s.secret), null, 2)}\n`);
+      const models = await serveModelRelay(s.project, s.slug, s.local, options);
+      if (models) relays.push(models.relay);
+      writeFileSync(configFile, `${JSON.stringify(localConfigFor(s.project, s.secret, models?.vars), null, 2)}\n`);
       const worker = await startWorker({
         config: configFile,
         dev: {
@@ -556,6 +602,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     for (const sweep of sweeps) clearInterval(sweep);
     for (const router of routers) router.close();
     await Promise.allSettled(workers.map((w) => w.dispose()));
+    await Promise.allSettled(relays.map((r) => r.close()));
     process.off('SIGINT', onSignal);
     process.off('SIGTERM', onSignal);
   }

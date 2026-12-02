@@ -78,6 +78,14 @@ describe('localConfigFor', () => {
       // The declared assets, served as the upload routes them: the platform's prefixes worker-first too.
       assets: { directory: join(project, 'app/dist'), not_found_handling: 'single-page-application', run_worker_first: ['/api/*', '/.well-known/*'] },
     });
+    // With a model relay (#3420): its two values join the vars, and never displace this run's own.
+    const relay = { CLOUDFLARE_AI_BASE_URL: 'http://127.0.0.1:4100/v1', CLOUDFLARE_AI_API_TOKEN: 'relay-key', PLATFORM_SECRET: 'not-this' };
+    expect(localConfigFor(project, SECRET, relay).vars).toEqual({
+      CLOUDFLARE_AI_BASE_URL: 'http://127.0.0.1:4100/v1',
+      CLOUDFLARE_AI_API_TOKEN: 'relay-key',
+      ALLOW_DEV_NODE: 'true',
+      PLATFORM_SECRET: SECRET,
+    });
     expect(() => localConfigFor(scratch(), SECRET)).toThrow(/nothing to serve/);
   });
 

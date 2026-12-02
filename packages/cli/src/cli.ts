@@ -174,11 +174,13 @@ Usage:
                                                through your login's workspace (no Cloudflare token);
                                                --connectors records a local connector run's calls or
                                                answers them from the recording
-  substrat serve    [dir] [--port <n>] [--issuer <url>] [--peer <dir>[=<port>]]…
+  substrat serve    [dir] [--port <n>] [--issuer <url>] [--peer <dir>[=<port>]]… [--no-models] [--tenant <slug>]
                                                run the declared worker entry locally in workerd, as the
                                                platform runs it: one scope provisioned, its sample world
                                                seated, sign-in at the dev issuer, mail written to
-                                               .data/outbox. --port defaults to $PORT, else 8891;
+                                               .data/outbox; a project with substrat.usesModels reaches
+                                               Workers AI through your login's workspace, as with dev.
+                                               --port defaults to $PORT, else 8891;
                                                --issuer to $OIDC_ISSUER, else localhost:$ISSUER_PORT (8879);
                                                --peer serves another vertical beside it, and carries
                                                peer calls between them as the platform does; with
@@ -1925,10 +1927,12 @@ async function main(): Promise<void> {
       // The shape `tools/launch-emit.mts` reads a scaffold's API port from (`portFrom: '@substrat-run/cli'`).
       const port = Number(flag('port') ?? process.env.PORT ?? DEFAULT_SERVE_PORT);
       process.exitCode = await serve({
-        dir: positional(0),
+        dir: positional(0, ['no-models']),
         port,
         issuer: flag('issuer') ?? process.env.OIDC_ISSUER ?? `http://localhost:${process.env.ISSUER_PORT ?? 8879}`,
         peers: argv.flatMap((tok, i) => (tok === '--peer' && argv[i + 1] ? [parsePeerSpec(argv[i + 1]!)] : [])),
+        models: !argv.includes('--no-models'),
+        ...(flag('tenant') ? { tenant: flag('tenant') } : {}),
       });
       return;
     }

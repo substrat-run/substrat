@@ -1,9 +1,9 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MODEL_TOKEN_REFRESH_MARGIN_MS, startModelRelay, type ModelRelay, type RelayAccess } from '../src/model-relay.js';
-import { modelAccessFor } from '../src/dev-models.js';
+import { modelAccessFor, serveModelAccessFor } from '../src/dev-models.js';
 
 /**
  * `substrat dev`'s model relay (#3420): the app holds a loopback URL and a per-run key, and the
@@ -13,6 +13,7 @@ import { modelAccessFor } from '../src/dev-models.js';
 const relays: ModelRelay[] = [];
 const dirs: string[] = [];
 afterEach(async () => {
+  vi.unstubAllEnvs();
   for (const relay of relays.splice(0)) await relay.close();
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
@@ -101,5 +102,29 @@ describe('substrat dev model relay', () => {
     writeFileSync(join(dir, '.env'), '# a key of its own\nCLOUDFLARE_AI_API_TOKEN=own\n');
     expect(await modelAccessFor(dir, {}, {}, (l) => lines.push(l))).toBeUndefined();
     expect(lines.at(-1)).toBe('models: using CLOUDFLARE_AI_* from .env (remove them to use your substrat login)');
+  });
+
+  it('serve keeps a key the deploy config\'s vars or .dev.vars bring, and otherwise asks the login: the shell and .env never reach a served worker', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'substrat-serve-models-'));
+    dirs.push(dir);
+    // No login at all: an empty home, and none of the variables that would stand in for one.
+    vi.stubEnv('HOME', dir);
+    for (const name of ['SUBSTRAT_CP_URL', 'SUBSTRAT_SERVICE_TOKEN', 'SUBSTRAT_TENANT']) vi.stubEnv(name, undefined);
+    const lines: string[] = [];
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ substrat: { slug: 'shop', usesModels: true } }));
+    writeFileSync(join(dir, '.env'), 'CLOUDFLARE_AI_API_TOKEN=own\n');
+
+    const devVarsFile = join(dir, '.dev.vars');
+    const worker = (vars: Record<string, unknown> = {}) => ({ vars, devVarsFile });
+
+    expect(await serveModelAccessFor(dir, worker(), {}, { models: false }, (l) => lines.push(l))).toBeUndefined();
+    expect(lines).toEqual([]);
+    expect(await serveModelAccessFor(dir, worker({ CLOUDFLARE_AI_BASE_URL: 'https://own.example/v1' }), {}, {}, (l) => lines.push(l))).toBeUndefined();
+    expect(lines).toEqual(["models: using CLOUDFLARE_AI_* from the deploy config's vars (remove them to use your substrat login)"]);
+    expect(await serveModelAccessFor(dir, worker(), { CLOUDFLARE_AI_API_TOKEN: 'own' }, {}, (l) => lines.push(l))).toBeUndefined();
+    expect(lines.at(-1)).toBe('models: not signed in — run `substrat login` to call Workers AI from this app');
+    writeFileSync(devVarsFile, 'CLOUDFLARE_AI_API_TOKEN=own\n');
+    expect(await serveModelAccessFor(dir, worker(), {}, {}, (l) => lines.push(l))).toBeUndefined();
+    expect(lines.at(-1)).toBe(`models: using CLOUDFLARE_AI_* from ${devVarsFile} (remove them to use your substrat login)`);
   });
 });
