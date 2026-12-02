@@ -652,6 +652,7 @@ import {
   releaseEnvironmentServeIn,
   removeEnvironmentIn,
   setEnvironmentServingIn,
+  environmentBindRefusalIn,
   setEnvironmentEffectsIn,
   connectionReachIn,
   sealingKeysForReach,
@@ -12305,6 +12306,10 @@ export class SqliteScopeHost implements ScopeHost {
           throw substratError('precondition_failed', 'scope erasure changed; reload the scope and retry');
         }
         const ack = bindAcknowledgement.parse(opts?.acknowledge ?? {});
+        // #3638: what this bind acknowledges if the scope is a named environment's preview.
+        const envAck = opts?.environmentAcknowledge === undefined
+          ? undefined
+          : environmentServeAcknowledgement.parse(opts.environmentAcknowledge);
         // #2347: a route moving in the same write is judged with it, as `bindingImpact` is.
         const servingRef = opts?.servingRef;
         // #2178 first: no acknowledgement passes it, so none should be asked for ahead of it.
@@ -12333,11 +12338,19 @@ export class SqliteScopeHost implements ScopeHost {
             ...(servingRef !== undefined ? { servingRef } : {}),
             ...(opts?.expectedVersionId !== undefined ? { expectedVersionId: opts.expectedVersionId } : {}),
             ...(opts?.expectedServing ? { expectedServing: opts.expectedServing } : {}),
-            ...(ack.exportBreak ? { acknowledged: ack } : {}),
+            // #3638: an environment's acknowledgement is recorded with this bind, as a serve's is with its record.
+            ...(ack.exportBreak || envAck ? { acknowledged: { ...ack, ...envAck } } : {}),
           });
+        // #3638 (D-83): a bind of a named environment's preview is judged against what that environment
+        // serves, in the write that moves it, so a push carried onto it before its first own-script serve
+        // is held to the checkpoints too.
+        const judge = () => {
+          const refusal = environmentBindRefusalIn(switchSqlOf(this.directory), tenantId, scopeId, versionId, envAck);
+          if (refusal) throw refusal;
+        };
         const moved = servingRef === undefined
-          ? this.moveScopeRow('vertical_version_id = ?, vertical = ?', [versionId, v.verticalSlug], tenantId, scopeId, opts, audit)
-          : this.moveScopeRow('vertical_version_id = ?, vertical = ?, serving_ref = ?', [versionId, v.verticalSlug, servingRef], tenantId, scopeId, opts, audit);
+          ? this.moveScopeRow('vertical_version_id = ?, vertical = ?', [versionId, v.verticalSlug], tenantId, scopeId, opts, audit, judge)
+          : this.moveScopeRow('vertical_version_id = ?, vertical = ?, serving_ref = ?', [versionId, v.verticalSlug, servingRef], tenantId, scopeId, opts, audit, judge);
         if (!moved) {
           // The erasure and copy-move conditions keep their own refusal: only a moved binding or a
           // moved serving version is the race a rebind's review answers.
@@ -15886,9 +15899,12 @@ export class SqliteScopeHost implements ScopeHost {
       expectedVersionId?: string | null; expectedErasureEpoch?: number; confirmMove?: ScopeCopyMoveConfirmation;
       expectedServing?: ExpectedServing;
     }, audit?: () => void,
+    /** Judged first, in the write's own transaction: a throw refuses the move with nothing written. */
+    judge?: () => void,
   ): boolean {
     const now = new Date().toISOString();
     return this.directoryWriteAndAudit(() => {
+      judge?.();
       const moved = this.directory.prepare(
         `UPDATE scopes SET ${set} WHERE scope_id = ?
          ${cond?.expectedVersionId === undefined ? '' : 'AND vertical_version_id IS ?'}

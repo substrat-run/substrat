@@ -1174,7 +1174,9 @@ interface ControlPlaneStub {
   /** #2528: judged in the DO's unit, which fills the row's `before` and `after`. */
   admitVersion(id: string, audit: AdminEntry): Promise<void>;
   rejectVersion(id: string, note: string, audit: AdminEntry): Promise<void>;
-  bindScopeVersion(scopeId: string, versionId: string, verticalSlug: string, expectedVersionId?: string | null, expectedErasureEpoch?: number, confirmMove?: ScopeCopyMoveConfirmation, servingRef?: string, expectedServing?: ExpectedServing, audit?: AdminEntry): Promise<boolean>;
+  bindScopeVersion(scopeId: string, versionId: string, verticalSlug: string, expectedVersionId?: string | null, expectedErasureEpoch?: number, confirmMove?: ScopeCopyMoveConfirmation, servingRef?: string, expectedServing?: ExpectedServing, audit?: AdminEntry, environmentAcknowledge?: EnvironmentServeAcknowledgement): Promise<boolean>;
+  /** #3638: the same bind, called through `reply`, so a named environment's checkpoint refusal arrives typed. */
+  bindScopeVersionJudged(scopeId: string, versionId: string, verticalSlug: string, expectedVersionId?: string | null, expectedErasureEpoch?: number, confirmMove?: ScopeCopyMoveConfirmation, servingRef?: string, expectedServing?: ExpectedServing, audit?: AdminEntry, environmentAcknowledge?: EnvironmentServeAcknowledgement): Promise<boolean>;
   servesNow(expected: ExpectedServing): Promise<boolean>;
   scopeErasureEpoch(tenantId: string, scopeId: string): Promise<number>;
   recordDependentErasures(tenantId: string, subjectId: string, outcomes: readonly DependentErasure[], audit: AdminEntry): Promise<void>;
@@ -10249,6 +10251,11 @@ export class CloudflareScopeHost implements ScopeHost {
           throw substratError('precondition_failed', 'scope erasure changed; reload the scope and retry');
         }
         const ack = bindAcknowledgement.parse(opts?.acknowledge ?? {});
+        // #3638: what this bind acknowledges if the scope is a named environment's preview, judged in
+        // the directory's write that moves it (kernel `environmentBindRefusalIn`).
+        const envAck = opts?.environmentAcknowledge === undefined
+          ? undefined
+          : environmentServeAcknowledgement.parse(opts.environmentAcknowledge);
         // #2347: a route moving in the same write is judged with it, as `bindingImpact` is.
         const servingRef = opts?.servingRef;
         // #2178 first: no acknowledgement passes it, so none should be asked for ahead of it.
@@ -10274,10 +10281,12 @@ export class CloudflareScopeHost implements ScopeHost {
             ...(servingRef !== undefined ? { servingRef } : {}),
             ...(opts?.expectedVersionId !== undefined ? { expectedVersionId: opts.expectedVersionId } : {}),
             ...(opts?.expectedServing ? { expectedServing: opts.expectedServing } : {}),
-            ...(ack.exportBreak ? { acknowledged: ack } : {}),
+            // #3638: an environment's acknowledgement is recorded with this bind, as a serve's is with its record.
+            ...(ack.exportBreak || envAck ? { acknowledged: { ...ack, ...envAck } } : {}),
           });
-        if (!await this.cp.bindScopeVersion(scopeId, versionId, v.vertical_slug, opts?.expectedVersionId, opts?.expectedErasureEpoch,
-          opts?.confirmMove, servingRef, opts?.expectedServing, audit)) {
+        // #3638: through `reply`, so an environment's checkpoint refusal arrives with its code and reason.
+        if (!await this.directory('bindScopeVersionJudged', scopeId, versionId, v.vertical_slug, opts?.expectedVersionId,
+          opts?.expectedErasureEpoch, opts?.confirmMove, servingRef, opts?.expectedServing, audit, envAck)) {
           // The erasure and copy-move conditions keep their own refusal: only a moved binding or a
           // moved serving version is the race a rebind's review answers.
           const now = await this.cp.getScopeRecord(tenantId, scopeId);

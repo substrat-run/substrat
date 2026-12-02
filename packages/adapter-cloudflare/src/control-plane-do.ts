@@ -137,6 +137,7 @@ import {
   releaseEnvironmentServeIn,
   removeEnvironmentIn,
   setEnvironmentServingIn,
+  environmentBindRefusalIn,
   setEnvironmentEffectsIn,
   connectionReachIn,
   SWITCH_OWED_DDL,
@@ -1843,6 +1844,9 @@ export const REPLIED_METHODS = [
   // before the audit unit must refuse the name, not drop a trailing audit argument and commit.
   'putTenantStoreAndAudit',
   'putBlobStoreAndAudit',
+  // #3638: a bind judged by a named environment's checkpoints in its write. New, so a DO from before
+  // refuses it rather than commit the bind unjudged with the acknowledgement dropped.
+  'bindScopeVersionJudged',
   'recordStoreDriverReleaseAndAudit',
   'beginStoreDriverRolloutAndAudit',
   'finishStoreDriverRolloutAndAudit',
@@ -5711,14 +5715,32 @@ export class ControlPlaneDO extends DurableObject {
    * `servingRef` moves the route in the same write, and `expectedServing` holds it to what the
    * target lineage's serving script runs, read in this same synchronous transaction.
    */
+  bindScopeVersionJudged(...args: Parameters<ControlPlaneDO['bindScopeVersion']>): boolean {
+    return this.bindScopeVersion(...args);
+  }
+
+  /**
+   * The bind itself. A coordinator from before #3638 calls it directly; the current one calls
+   * `bindScopeVersionJudged` through `reply`, so an environment's checkpoint refusal reaches it typed.
+   */
   bindScopeVersion(scopeId: string, versionId: string, verticalSlug: string, expectedVersionId?: string | null,
     expectedErasureEpoch?: number, confirmMove?: ScopeCopyMoveConfirmation, servingRef?: string,
-    expectedServing?: ExpectedServing, audit?: AdminEntryInput): boolean {
+    expectedServing?: ExpectedServing, audit?: AdminEntryInput,
+    /** #3638: what this bind acknowledges if the scope is a named environment's preview. */
+    environmentAcknowledge?: EnvironmentServeAcknowledgement): boolean {
+    // #3638 (D-83): a bind of a named environment's preview is judged against what that environment
+    // serves, in this write, so a push carried onto it before its first own-script serve is held to the
+    // checkpoints too. Every bind is judged, whatever the caller sent: an older coordinator's sends none.
+    const judge = () => {
+      const tenant = this.sql.exec('SELECT tenant_id FROM scopes WHERE scope_id = ?', scopeId).toArray()[0] as { tenant_id: string } | undefined;
+      const refusal = tenant ? environmentBindRefusalIn(this.kernelSql, tenant.tenant_id, scopeId, versionId, environmentAcknowledge) : null;
+      if (refusal) throw refusal;
+    };
     return servingRef === undefined
       ? this.moveScopeRow('vertical_version_id = ?, vertical = ?', [versionId, verticalSlug], scopeId,
-        { expectedVersionId, expectedErasureEpoch, confirmMove, expectedServing }, audit)
+        { expectedVersionId, expectedErasureEpoch, confirmMove, expectedServing }, audit, judge)
       : this.moveScopeRow('vertical_version_id = ?, vertical = ?, serving_ref = ?', [versionId, verticalSlug, servingRef], scopeId,
-        { expectedVersionId, expectedErasureEpoch, confirmMove, expectedServing }, audit);
+        { expectedVersionId, expectedErasureEpoch, confirmMove, expectedServing }, audit, judge);
   }
 
   /** #2347: whether a lineage's serving script still runs the version a rebind was judged against. */
@@ -5738,10 +5760,13 @@ export class ControlPlaneDO extends DurableObject {
       expectedVersionId?: string | null; expectedErasureEpoch?: number; confirmMove?: ScopeCopyMoveConfirmation;
       expectedServing?: ExpectedServing;
     }, audit?: AdminEntryInput,
+    /** Judged first, in the write's own transaction: a throw refuses the move with nothing written. */
+    judge?: () => void,
   ): boolean {
     const now = new Date().toISOString();
     let confirmedTenant: string | undefined;
     const written = this.writeAndAudit(() => {
+      judge?.();
       const moved = this.sql.exec(
         `UPDATE scopes SET ${set} WHERE scope_id = ?
          ${cond.expectedVersionId === undefined ? '' : 'AND vertical_version_id IS ?'}
