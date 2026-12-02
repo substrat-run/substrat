@@ -1,4 +1,4 @@
-import type { ConnectionProbe } from '@substrat-run/contracts';
+import { connectionBindingHealth, CONNECTION_BINDING_SKIPPED_LISTED, type ConnectionBindingHealth, type ConnectionCredential, type ConnectionProbe } from '@substrat-run/contracts';
 import type { ConnectionContext, FetchLike, ScopedConnectionContext } from '@substrat-run/kernel';
 import { ConnectorRefusal, deadlineFetch, landingRefusalSaid } from '@substrat-run/kernel';
 import { calendarNameOf, calendarRelIdOf, eventsOf, type IcsEventChange, type IcsEventUpsert } from './events.js';
@@ -24,7 +24,7 @@ export { runIcsCall, icsCallOptionsOf, type IcsCallDeps, type IcsScopeDoor } fro
  * ## The address is the credential
  *
  * A connection's secret is one field, `url`. Whoever holds it reads the calendar, so it is treated
- * as a key: it is sent only to its own host, by `GET`, at its own path ({@link icsCredentialHosts},
+ * as a key: it is sent only to its own host, by `GET` ({@link icsCredentialHosts},
  * D-81); no error, refusal, fact or log line this package builds carries it ({@link withoutAddress}
  * is run over every message that leaves); and the probe names the calendar, never the address.
  *
@@ -68,7 +68,9 @@ export { runIcsCall, icsCallOptionsOf, type IcsCallDeps, type IcsScopeDoor } fro
  * As Shopify's: {@link runIcsCall} serves `probe-candidate`, `probe` and `sweep` over the one call
  * contract, handed one opened connection per call, the connection's state for the one scope a sweep
  * is for and a door that lands through that scope's binding. Which connection a binding opens and
- * the bindings themselves are the platform's. It is not registered with the control plane yet.
+ * the bindings themselves are the platform's. The control plane registers it
+ * (`apps/control-plane/src/connectors.ts`): its probes and its sweep are those calls, made in the
+ * control plane's process, every 30 minutes for each bound scope.
  */
 
 /** The provider slug: what its connections and bindings are keyed by. */
@@ -489,4 +491,56 @@ export async function probeIcsSecret(secret: Readonly<Record<string, string>>, o
 /** Probe the address a live connection already holds, as the platform opened it. */
 export async function probeIcsConnection(ctx: Pick<ConnectionContext, 'secret' | 'fetch'>, options: IcsCallOptions = {}): Promise<ConnectionProbe> {
   return probeIcsSecret(ctx.secret, { ...options, fetch: ctx.fetch });
+}
+
+/** A binding as the platform keeps it for this connector (`keyedBindings`), with this connector's record of its sweep. */
+export interface IcsBinding {
+  scopeId: string;
+  tenantId: string;
+  vertical: string;
+  operation: string;
+  permission: string;
+  boundAt: string;
+  externalAccountRef?: string | null;
+  ownerScopeId?: string | null;
+  lastSync?: IcsSync;
+}
+
+/**
+ * How one binding fares, in the platform's shape (#3241): what a scope's `listBindings` reads. The
+ * sweep moves past an event the app refuses, so nothing is ever stalled: every refused event is
+ * listed as skipped, the longest-waiting first, by its id and the app's own words. Never the
+ * address, which no part of the record holds.
+ */
+export function icsBindingHealth(binding: Pick<IcsBinding, 'lastSync'>): ConnectionBindingHealth {
+  const s = binding.lastSync;
+  const failing = [...(s?.failing ?? [])].sort((a, b) => (a.firstFailedAt < b.firstFailedAt ? -1 : a.firstFailedAt > b.firstFailedAt ? 1 : 0));
+  return connectionBindingHealth.parse({
+    caughtUp: s ? s.caughtUp : null,
+    stalled: [],
+    skipped: failing.slice(0, CONNECTION_BINDING_SKIPPED_LISTED).map((f) => ({
+      record: 'event',
+      recordId: clip(f.eventId, 100),
+      message: clip(f.error, 300),
+      firstFailedAt: f.firstFailedAt,
+      failedAt: f.failedAt,
+      attempts: f.attempts,
+    })),
+    skippedTotal: failing.length,
+  });
+}
+
+/**
+ * The stored credential as a console shows it: the host the address is on, never its path or query,
+ * which is where every provider keeps the token. Once saved, the address is not shown again.
+ */
+export function icsCredentialSummary(stored: Readonly<Record<string, unknown>>): ConnectionCredential {
+  const url = typeof stored.url === 'string' ? stored.url : '';
+  let value = '••••••••';
+  try {
+    value = `https://${icsFeedUrl(url).host}/••••••••`;
+  } catch {
+    // An address this connector would not call: nothing of it is shown.
+  }
+  return { fields: [{ key: 'url', label: 'Secret address', value: clip(value), masked: true }] };
 }

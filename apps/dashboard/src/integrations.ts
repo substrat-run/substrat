@@ -270,6 +270,19 @@ export const PROVIDERS: Record<string, ProviderSpec> = {
     // a credential for the same shop rotates it, one for another shop becomes a second connection.
     accountFromProbe: true,
   },
+  ics: {
+    provider: 'ics',
+    name: 'Calendar (iCal address)',
+    description: 'A Google, Outlook or iCloud calendar, read from its secret iCal address — read-only, refreshed as often as the calendar service updates its feed.',
+    monogram: 'iC',
+    // Keyed as the connector reads it: one field, the secret address in iCal format (Google Calendar:
+    // Settings → Integrate calendar → Secret address in iCal format). The address IS the credential:
+    // stored sealed, never shown again once saved, and sent only to its own host (#3562).
+    fields: [{ key: 'url', label: 'Secret address in iCal format', secret: true, placeholder: 'https://calendar.google.com/calendar/ical/…/basic.ics' }],
+    // Empty for WooCommerce's reason: events land through the consuming app's own operation, whose
+    // permission is checked when a scope is bound.
+    grants: [],
+  },
   stripe: {
     provider: 'stripe',
     name: 'Stripe',

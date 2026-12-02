@@ -312,6 +312,9 @@ importers:
       '@substrat-run/connector-fortnox':
         specifier: workspace:^
         version: link:../../connectors/fortnox
+      '@substrat-run/connector-ics':
+        specifier: workspace:^
+        version: link:../../connectors/ics
       '@substrat-run/connector-mail-in':
         specifier: workspace:^
         version: link:../../connectors/mail-in

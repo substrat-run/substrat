@@ -104,6 +104,15 @@ import {
   type ShopifyBinding,
 } from '@substrat-run/connector-shopify';
 import {
+  ICS_CONNECTION_GRANTS,
+  ICS_PROVIDER,
+  icsBindingHealth,
+  icsCredentialHosts,
+  icsCredentialSummary,
+  runIcsCall,
+  type IcsBinding,
+} from '@substrat-run/connector-ics';
+import {
   MAIL_VERIFIED_PREFIX,
   MICROSOFT365_CONNECTION_GRANTS,
   MICROSOFT365_FILES_EVENT,
@@ -928,6 +937,59 @@ const SHOPIFY: ConnectorRegistration = {
 };
 
 /**
+ * The iCal connector (#3562): one calendar, read from its secret iCal address (Google Calendar,
+ * Outlook, iCloud), landed in the provider-neutral `calendarEventChange` shape through the consuming
+ * vertical's own operation. Read-only and poll-only: no dispatch, no callback, no consent round. The
+ * credential is one field, the address, pasted into the dashboard's door.
+ *
+ * **The address is the credential.** It is bound to its own host, by `GET`, at its own path
+ * (`icsCredentialHosts`, D-81), so every `fetch` the connector is handed goes through this deployment's
+ * guard for it; no probe, sweep outcome, error or console read the connector answers carries it; and
+ * the console's credential read names the host alone (`icsCredentialSummary`).
+ *
+ * On Shopify's platform half (D-73, #3377): its code is handed one opened connection per call, in
+ * this process, and never the platform; its record of a scope's sweep is written back only over the
+ * binding the pass read (`syncWrite: 'swap'`). A scope may hold a calendar of its own (`scopeOwned`).
+ *
+ * Unlike the stores, a connection is NOT keyed on what its probe names: Google's address names its
+ * calendar, but an Outlook or iCloud feed often names none, and a keyed upsert refuses a credential
+ * whose probe names no account. So there is one tenant connection per app (and one per scope that
+ * holds its own), and a pasted address replaces the one before it, which is how a reset address is
+ * reconnected.
+ */
+const icsSpec = (env: ConnectorEnv): KeyedConnectorSpec => ({
+  provider: ICS_PROVIDER,
+  guard: guardFor(env, ICS_PROVIDER),
+  serve: (request, io) => runIcsCall(request, io),
+  syncWrite: 'swap',
+});
+const ICS_BINDINGS = keyedBindings(ICS_PROVIDER);
+const asIcs = (bindings: readonly unknown[]): IcsBinding[] => bindings as IcsBinding[];
+
+const ICS: ConnectorRegistration = {
+  provider: ICS_PROVIDER,
+  grants: ICS_CONNECTION_GRANTS,
+  credentialHosts: (_env, secret) => credentialBindingsOf(icsCredentialHosts(secret)),
+  // An unchanged calendar is one conditional GET per bound scope, and the services refresh a secret
+  // address's feed on their own schedule (Google's often hours behind), so polling faster than half
+  // an hour buys nothing and re-downloads a changed feed whole more often.
+  sweepEveryMinutes: 30,
+  scopeOwned: true,
+  inspector: (env) => {
+    const inspection = keyedInspection(icsSpec(env), { fetch: globalFetch });
+    return {
+      bindScope: (h, row, target) => ICS_BINDINGS.bind(h, row, target),
+      bindings: async (h, row) => asIcs(await ICS_BINDINGS.list(h, row.id)).map((b) => ({ ...b, health: icsBindingHealth(b) })),
+      unbindScope: (h, row, scopeId) => ICS_BINDINGS.unbind(h, row.id, scopeId),
+      probe: inspection.probe,
+      credential: async (h, row) => icsCredentialSummary(await inspection.secret(h, row)),
+      probeCandidate: inspection.probeCandidate,
+    };
+  },
+  sweep: (env) => keyedSweeper(icsSpec(env)),
+};
+
+/**
  * Stripe (#3189) — a vertical takes payments through its tenant's own Stripe account. The
  * credential is one restricted key, pasted into the dashboard's door; the probe names the account,
  * says whether it is live, and whether the key may register the webhook endpoint. The connection is
@@ -1328,7 +1390,7 @@ function microsoft365Options(env: ConnectorEnv) {
  * — the inspector map, the drain handlers, the sweeper map, the declared grants and the
  * callback routes in `worker.ts` are all derived from this array.
  */
-export const CONNECTORS: readonly ConnectorRegistration[] = [SCRIVE, FORTNOX, PLANIMA, WOOCOMMERCE, SHOPIFY, STRIPE, BOLAGSVERKET, MICROSOFT365, MAIL_IN];
+export const CONNECTORS: readonly ConnectorRegistration[] = [SCRIVE, FORTNOX, PLANIMA, WOOCOMMERCE, SHOPIFY, ICS, STRIPE, BOLAGSVERKET, MICROSOFT365, MAIL_IN];
 
 /**
  * The `{ provider → inspector }` shape `control-plane-api` and the relay both take. A `scopeOwned`
@@ -1414,7 +1476,7 @@ export function connectionBindersFor(env: ConnectorEnv): Record<string, Connecti
         // checkout goes through the one bound there: the pass never adds a second, and the tenant's
         // door chooses which.
         ...(c.checkout ? { exclusive: true as const } : {}),
-        ...(['fortnox', 'planima', 'woocommerce', 'shopify', 'stripe', 'bolagsverket'].includes(c.provider)
+        ...(['fortnox', 'planima', 'woocommerce', 'shopify', 'ics', 'stripe', 'bolagsverket'].includes(c.provider)
           ? {
               bindBeforeGrant: (h: ScopeHost, row: Parameters<typeof bindScope>[1], target: Parameters<typeof bindScope>[2]) =>
                 bindScope(h, row, { ...target, grantPreflighted: true } as Parameters<typeof bindScope>[2]),

@@ -15,8 +15,8 @@ Full documentation: **[substrat.net/connectors/ics](https://substrat.net/connect
 
 - **No OAuth.** The credential is the address itself (one field, `url`). It works until the person
   resets the address in their calendar's settings.
-- **Treated as a key.** Sent only to its own host, by `GET`, at its own path
-  (`icsCredentialHosts`, D-81). No error, refusal, probe fact or sweep outcome carries it:
+- **Treated as a key.** Sent only to its own host, by `GET` (`icsCredentialHosts`,
+  D-81); the binding names no path, since every provider keeps the token there. No error, refusal, probe fact or sweep outcome carries it:
   `withoutAddress` is run over every message that leaves the package. `https://` and `webcal://`
   only; no IP literal, port, private-network name or embedded credentials.
 - **Poll-only, read-only, and only what changed.** A pass sends `If-None-Match` /

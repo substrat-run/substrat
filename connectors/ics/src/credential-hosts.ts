@@ -13,23 +13,22 @@ export interface CredentialHost {
   paths?: string[];
 }
 
-/** The longest path prefix a binding carries (`credentialBindingPath`). */
-const PATH_MAX = 200;
-
 /**
- * The secret iCal address is sent only to itself: a `GET` to its own host, at its own path. A
- * redirect elsewhere that carried it is refused by the bound `fetch`. An address this connector
- * would not call is bound nowhere.
+ * The secret iCal address is sent only to its own host, by `GET`. A redirect elsewhere that carried
+ * it is refused by the bound `fetch`. An address this connector would not call is bound nowhere.
+ *
+ * **No path.** A binding is not secret: the control plane shows it on the opened connection, writes
+ * its hosts into a log line, and words a refusal (recorded as a failed use) from it. Every provider
+ * keeps an address's token in its path, so a path in the binding would put the key in all three.
+ * The host and the method are what the guard holds the address to.
  *
  * The guard watches the value as it was pasted. An address pasted as `webcal://…` is fetched as
- * `https://…`, a spelling the request carries and the guard does not watch for; the host and path
- * the connector calls are still the ones {@link icsFeedUrl} judged.
+ * `https://…`, a spelling the request carries and the guard does not watch for; the host the
+ * connector calls is still the one {@link icsFeedUrl} judged.
  */
 export function icsCredentialHosts(secret: Readonly<Record<string, string>>): Record<string, CredentialHost> {
   try {
-    const feed = icsFeedUrl(secret.url ?? '');
-    const pathBound = feed.path.length <= PATH_MAX && /^\/[^?#\s]*$/.test(feed.path);
-    return { url: { hosts: [feed.host], methods: ['GET'], ...(pathBound ? { paths: [feed.path] } : {}) } };
+    return { url: { hosts: [icsFeedUrl(secret.url ?? '').host], methods: ['GET'] } };
   } catch {
     return { url: { hosts: [] } };
   }
