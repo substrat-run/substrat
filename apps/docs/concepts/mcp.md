@@ -428,6 +428,40 @@ a person holds, `search` shows only the operations that declare no key. A caller
 from `search` that an operation exists unless they could call it, and `total` counts only what
 they may see. Writes are not searchable yet.
 
+### A policy per client
+
+A deployment can limit what each MCP client finds, on top of what the person holds and any
+delegated scope. The client is the token's authorized party (`azp`), which the bearer verifier
+reports as `client` on the resolved subject, and `mcpScopeOptions(c, subject)` hands it to the
+mount along with the delegation:
+
+```ts
+mountOperations(app, myOperations, resolveStub, {
+  mcp: {
+    code: {
+      clientPolicy: {
+        clients: {
+          'copilot-agent': { read: ['desk:read'] },       // permission keys…
+          'status-board': { read: ['desk/status'] },     // …or operation names
+        },
+        unlisted: { read: 'all' },                       // the default
+      },
+    },
+  },
+});
+```
+
+`search` shows a read only when the policy, the delegated scope and the person's keys all
+admit it, and decides that before anything is ranked. A client the policy does not list gets
+`unlisted`, which is all reads unless you set it to `{ read: [] }`. Pass a function instead of
+an object to read the policy from the request, so each install can deliver its own. When the
+client cannot be known, `search` shows nothing: a bearer naming a client that `resolveStub`
+never handed over, or a policy function that throws. `/api/mcp` is not held to the policy.
+
+A dynamically registered client gets a new id each time it registers, so a policy keyed on
+that id covers one registration of one client. What a policy should key on for those clients
+is an open question in the RFC.
+
 The endpoint is its own protected resource, `https://<host>/api/mcp/code`, with its own
 well-known document, and a token minted for `/api/mcp` is refused there. The platform does not
 yet register that resource at a team auth-server, so on a hosted app a client cannot get a

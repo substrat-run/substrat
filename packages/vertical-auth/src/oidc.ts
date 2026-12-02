@@ -320,6 +320,42 @@ function boundedScopeOf(payload: JWTPayload, delegation: DelegationOption, nowSe
 }
 
 /**
+ * The MCP client a verified, admitted bearer was issued to (#3705, RFC §6), or undefined when it
+ * is not an access token for an MCP endpoint of this app. It is one when its `aud` names an MCP
+ * resource of the request's own origin: `ownResources` (when the issuer is the team's, which knows
+ * the platform's spelling) or the channel the MCP mount serves the request through, which names the
+ * endpoint's own resource, `/api/mcp/code` included, and is held to the request's origin as
+ * `delegationOf` holds it.
+ *
+ * The client is the authorized party: `azp`, else `client_id`. When both are present and differ,
+ * nothing says which client holds the token, so there is none. Read only after the token was
+ * admitted, so it can never admit one; it only names who a policy is looked up for.
+ */
+function mcpClientOf(
+  payload: JWTPayload,
+  headers: Headers,
+  url: string | undefined,
+  channel: ResolveOptions['delegated'],
+  resourceOf: ((origin: string) => string) | undefined,
+): string | undefined {
+  const resources = new Set(resourceOf ? ownResources(headers, url, resourceOf) : []);
+  const resource = channel?.resource;
+  if (typeof resource === 'string' && url) {
+    try {
+      if (new URL(resource).origin === new URL(url).origin) resources.add(resource);
+    } catch {
+      // A channel or URL that does not parse names no resource here.
+    }
+  }
+  const aud = typeof payload.aud === 'string' ? [payload.aud] : Array.isArray(payload.aud) ? payload.aud : [];
+  if (!aud.some((a) => resources.has(a))) return undefined;
+  const azp = typeof payload['azp'] === 'string' ? payload['azp'] : undefined;
+  const clientId = typeof payload['client_id'] === 'string' ? payload['client_id'] : undefined;
+  if (azp !== undefined && clientId !== undefined && azp !== clientId) return undefined;
+  return azp ?? clientId;
+}
+
+/**
  * A delivered `audience` holds every bearer to it, a delegated one included: `jwtVerify`
  * refuses a token whose `aud` does not name it before `delegationOf` runs, and a delegated
  * token's one `aud` must be the channel's resource. So at an MCP endpoint whose resource is
@@ -430,6 +466,13 @@ export function oidcAuthProvider(cfg: OidcConfig): AuthProvider & Required<Pick<
         const resources = cfg.resourceOf ? ownResources(headers, url, cfg.resourceOf) : [];
         if (!isOwnToken(payload, cfg.clientId, resources, cfg.resourceOf)) return refusedAt(stage, 'token-not-for-app');
       }
+      // #3705: who holds the token, for an MCP endpoint's client policy. A delegation's client is its
+      // actor (`actorOf` required every authorized party to be it); a peer call is no MCP client.
+      const client = onBehalf
+        ? undefined
+        : delegation
+          ? delegation.actor
+          : mcpClientOf(payload, headers, url, options?.delegated, cfg.resourceOf);
       const meta = payload as Record<string, unknown>;
       // `email_verified`, read exactly as `@substrat-run/oidc-rp` reads it on the
       // browser-login path: a boolean when the issuer asserts one, and the `"true"` /
@@ -457,6 +500,7 @@ export function oidcAuthProvider(cfg: OidcConfig): AuthProvider & Required<Pick<
               : null,
         ...(typeof payload.exp === 'number' ? { expiresAt: new Date(payload.exp * 1000).toISOString() } : {}),
         ...(delegation ? { delegation } : {}),
+        ...(client === undefined ? {} : { client }),
       };
       recordAuthCheck({ stage, outcome: 'accepted', reason: 'verified' });
       return subject;

@@ -12,7 +12,8 @@ description: "A second MCP rendering of an app's operations for clients that cho
 [observability.md](../architecture/observability.md) (the request record, #1746).
 
 Built so far: the `search` half of step 2 (§10), opt-in and without the platform's registration
-of its resource. Everything else is not built. This document is the "design doc first" step #3705 asks for. The
+of its resource, and step 3's client policy as a ceiling on that `search`. Everything else is not
+built. This document is the "design doc first" step #3705 asks for. The
 issue was written against a picture of the platform that differs from the code in four
 places, and §2 sets them right before anything is proposed.
 
@@ -257,6 +258,15 @@ Each step ships and reverts on its own.
    shows everything. And the dashboard does not register the resource yet (Q1 is open), so a
    hosted client cannot get a token for it.
 3. **`AuthSubject.client`** and the client policy ceiling.
+   *Built for `search`:* the bearer verifier reports `client` (the authorized party of a token for
+   an MCP resource of the app, or a delegation's actor), `mcpScopeOptions` hands it to the mount,
+   and `mcp.code.clientPolicy` (a value, or a function of the request for delivered configuration)
+   holds `search` to `{ read: 'all' | keys and operation names }` per client before anything is
+   ranked. It fails closed when a bearer names a client nobody handed over, or the policy cannot
+   be read. Two things are provisional or missing. Q4 is answered as recommended, all reads for an
+   unlisted client, with `unlisted` to override it per deployment. And the kernel half, handing the
+   intersected ceiling to `getScope` as a delegation, waits for `execute`, since nothing on this
+   endpoint invokes an operation yet. Q5 is still open, so a policy keys on the client id as minted.
 4. **The kernel's read-only invocation** (K-record), both adapters, contract suite.
 5. **`execute`** on Cloudflare, with the limits and the audit lines.
 6. **Opt-in writes** and `mcp.confirm`.
