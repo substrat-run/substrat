@@ -57,6 +57,8 @@ import type {
   StaleScopeFindingKind,
   StaleScopesReading,
   ReconcileProgressReading,
+  ReconcileParityQuery,
+  ReconcileParityReading,
   CostAttribution,
   MeterDaysReading,
   VerticalOwnersReading,
@@ -766,6 +768,10 @@ export class ControlPlaneStaffClient extends ControlPlaneTransport {
   // K-69 (rfc/tenant-scale.md step 5): how far a promote's provision reconcile has reached the vertical's installs,
   // idle ones included, counted per version run and per receipt.
   readReconcileProgress = (slug: string): Promise<ReconcileProgressReading> => this.call(`/verticals/${seg(slug)}/reconcile-progress`);
+  // K-69 (#3540): the on-wake reconcile against the batched pass, per version: installs settled and
+  // pending, and the receipts in the window filed by the path that wrote them.
+  readReconcileParity = (slug: string, q: ReconcileParityQuery): Promise<ReconcileParityReading> =>
+    this.call(`/verticals/${seg(slug)}/reconcile-parity${query({ since: q.since, until: q.until, version: q.version })}`);
   promoteVersion = (
     slug: string,
     channel: ChannelName,

@@ -247,6 +247,7 @@ import {
   provisionReconcileHandler,
   reconcileOnWakeEnabled,
   RECONCILE_ON_WAKE_ACTOR,
+  PLATFORM_SWEEP_ACTOR,
   connectorDispatchHandler,
   sendEmailHandler,
   type ManagedTenantDeps,
@@ -1883,8 +1884,9 @@ const SERVICE_ACTOR = platformActorId.parse('01JZ00000000000000000000SV');
 // The actor the persona issuer reads the directory as (#3108): a preview's record, its version.
 const PERSONA_ISSUER_ACTOR = platformActorId.parse('01JZ00000000000000000000PN');
 // The actor the scheduled sweep runs as (a machine pass, not staff): its directory
-// reads land in the access log and its reaps in the admin log under this id.
-const SWEEP_ACTOR = platformActorId.parse('01JZ00000000000000000000SW');
+// reads land in the access log and its reaps in the admin log under this id. Shared with the
+// parity reading, which files the batched pass's receipts by it (K-69).
+const SWEEP_ACTOR = PLATFORM_SWEEP_ACTOR;
 // The actor the connection relay effects as (connections.md §3.5.2). Distinct from the
 // sweep so the admin log reads honestly: a `createConnection` under this id was a tenant
 // admin's relayed act (the principal is in the row's `createdBy`/`rotatedBy`), not staff.

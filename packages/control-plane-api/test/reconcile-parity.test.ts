@@ -1,0 +1,152 @@
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
+import { ulid } from '@substrat-run/kernel';
+import { platformActorId, scopeId, tenantId, type ScopeId } from '@substrat-run/contracts';
+import {
+  createControlPlaneApi,
+  mintTenantToken,
+  tenantTokenAuth,
+  readReconcileParity,
+  DEV_ACTOR_HEADER,
+  PLATFORM_SWEEP_ACTOR,
+  RECONCILE_ON_WAKE_ACTOR,
+  SERVICE_TOKEN_HEADER,
+  UNSAFE_devPlatformActorAuth,
+} from '../src/index.js';
+
+/**
+ * `GET /verticals/:slug/reconcile-parity` (K-69, #3540): the on-wake reconcile against the batched
+ * pass, per version, read from a real SQLite directory's scope rows and the admin-log rows its own
+ * `markScopeProvisioned` wrote. Every install is pinned, so each runs the version it is bound to.
+ */
+describe('GET /verticals/:slug/reconcile-parity (K-69)', () => {
+  const SECRET = 'reconcile-parity-tenant-secret';
+  const serviceActor = platformActorId.parse('01JZ00000000000000000000SV');
+  const staff = platformActorId.parse(ulid());
+  const builderActor = platformActorId.parse(ulid());
+  const BUILDER_HEADER = 'x-test-builder';
+  const asStaff = { [DEV_ACTOR_HEADER]: staff };
+  const T = tenantId.parse(ulid());
+  const SLUG = 'parity';
+  const DONE = { retirementsFinished: true, boundShapes: [] };
+
+  let dir: string;
+  let host: SqliteScopeHost;
+  let app: ReturnType<typeof createControlPlaneApi>;
+  let v1: string;
+  let v2: string;
+  let since: string;
+  const s: Record<string, ScopeId> = {};
+
+  const install = async (name: string, version: string) => {
+    const id = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: T, scopeId: id, vertical: SLUG });
+    await host.admin.activateScope(staff, T, id);
+    await host.admin.bindScopeVersion(staff, T, id, version);
+    s[name] = id;
+  };
+  const publish = async (version: string) => {
+    const id = ulid();
+    await host.admin.publishVersion(staff, {
+      id, verticalSlug: SLUG, version, manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g', deploymentRef: `${SLUG}-${id.toLowerCase()}`,
+    });
+    return id;
+  };
+  const read = async (q: string) => {
+    const res = await app.request(`/verticals/${SLUG}/reconcile-parity?${q}`, { headers: asStaff });
+    expect(res.status).toBe(200);
+    return res.json();
+  };
+  const row = (body: { versions: { versionId: string }[] }, v: string) => body.versions.find((r) => r.versionId === v);
+
+  beforeAll(async () => {
+    dir = mkdtempSync(join(tmpdir(), 'cp-reconcile-parity-'));
+    host = new SqliteScopeHost({ dir });
+    app = createControlPlaneApi({
+      host,
+      authenticate: UNSAFE_devPlatformActorAuth(),
+      authenticateTenantService: tenantTokenAuth(SECRET, serviceActor),
+      authenticateBuilder: (req: Request) =>
+        req.headers.get(BUILDER_HEADER) === T ? { actor: builderActor, tenantId: T, tenantSlug: 'parity-co' } : null,
+    });
+    await host.admin.createTenant(staff, { id: T, slug: 'parity-co', name: 'Parity Co' });
+    await host.admin.registerVertical(staff, { slug: SLUG, name: 'Parity', source: 'cli', ownerTenant: T });
+    v1 = await publish('1.0.0');
+    v2 = await publish('2.0.0');
+    for (const [name, v] of [['old', v1], ['woke', v2], ['passed', v2], ['moved', v2], ['halfway', v2], ['before', v2]] as const) await install(name, v);
+
+    // Settled before the window opens: counted as settled, by no path the window saw.
+    await host.admin.markScopeProvisioned(staff, T, s['before']!, v2, DONE);
+    const opened = Date.now();
+    while (Date.now() <= opened); // one millisecond tick, so `since` falls strictly after that row
+    since = new Date().toISOString();
+
+    await host.admin.markScopeProvisioned(PLATFORM_SWEEP_ACTOR, T, s['old']!, v1, DONE);
+    await host.admin.markScopeProvisioned(RECONCILE_ON_WAKE_ACTOR, T, s['woke']!, v2, DONE);
+    await host.admin.markScopeProvisioned(PLATFORM_SWEEP_ACTOR, T, s['passed']!, v2, DONE);
+    // Reconciled to v1 by its own ask, then moved to v2: that receipt is v1's, not v2's.
+    await host.admin.markScopeProvisioned(RECONCILE_ON_WAKE_ACTOR, T, s['moved']!, v1, DONE);
+    // Its receipt names v2, but its retirements were not reported finished.
+    await host.admin.markScopeProvisioned(PLATFORM_SWEEP_ACTOR, T, s['halfway']!, v2);
+  });
+  afterAll(async () => {
+    await host.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('counts each version on its own: installs settled and pending, and the receipts by the path that wrote them', async () => {
+    const body = await read(`since=${encodeURIComponent(since)}`);
+    expect(body).toMatchObject({ vertical: SLUG, servingVersionId: null, since, until: null, unknown: 0, copies: 0, receiptsRead: 5, truncated: false, complete: false });
+    expect(row(body, v2)).toEqual({
+      versionId: v2,
+      installs: 5,
+      settled: 3,
+      pending: { total: 2, receipt: 1, followUp: 1 },
+      receipts: { onWake: 1, pass: 2, other: 0 },
+      settledBy: { onWake: 1, pass: 1, other: 0, before: 1 },
+    });
+    // v1 keeps the receipt written for it on an install that runs v2 now, and nothing of v2's.
+    expect(row(body, v1)).toEqual({
+      versionId: v1,
+      installs: 1,
+      settled: 1,
+      pending: { total: 0, receipt: 0, followUp: 0 },
+      receipts: { onWake: 1, pass: 1, other: 0 },
+      settledBy: { onWake: 0, pass: 1, other: 0, before: 0 },
+    });
+    expect((await read(`since=${encodeURIComponent(since)}&version=${v1}`)).versions).toEqual([row(body, v1)]);
+  });
+
+  it('moves an install from pending to settled under the path of its latest receipt, and `until` closes the window', async () => {
+    const until = new Date().toISOString();
+    const held = Date.now();
+    while (Date.now() <= held);
+    await host.admin.markScopeProvisioned(RECONCILE_ON_WAKE_ACTOR, T, s['halfway']!, v2, DONE);
+
+    const now = await read(`since=${encodeURIComponent(since)}&version=${v2}`);
+    expect(now.versions[0]).toMatchObject({ settled: 4, pending: { total: 1, followUp: 0 }, receipts: { onWake: 2, pass: 1 }, settledBy: { onWake: 2, pass: 1, before: 1 } });
+    // `until` bounds the receipts, not the scope rows: the install is settled now, and inside that
+    // window its latest receipt is still the pass's half-done one.
+    const then = await read(`since=${encodeURIComponent(since)}&until=${encodeURIComponent(until)}&version=${v2}`);
+    expect(then.versions[0]).toMatchObject({ settled: 4, receipts: { onWake: 1, pass: 2 }, settledBy: { onWake: 1, pass: 2, before: 1 } });
+    expect(then.until).toBe(until);
+  });
+
+  it('says it is truncated when the window holds more receipts than its page cap reads', async () => {
+    const inWindow = (await host.admin.auditLog(staff, { action: 'markScopeProvisioned', since })).length;
+    expect(await readReconcileParity(host.admin, staff, SLUG, { since }, { page: 2, pages: 2 })).toMatchObject({ receiptsRead: 4, truncated: true });
+    expect(await readReconcileParity(host.admin, staff, SLUG, { since }, { page: 2, pages: inWindow })).toMatchObject({ receiptsRead: inWindow, truncated: false });
+  });
+
+  it('is staff-only, and refuses a reading with no window', async () => {
+    const url = `/verticals/${SLUG}/reconcile-parity?since=${encodeURIComponent(since)}`;
+    expect((await app.request(url, { headers: { [BUILDER_HEADER]: T } })).status).toBe(403);
+    const token = await mintTenantToken(SECRET, { tenantId: T });
+    expect((await app.request(url, { headers: { [SERVICE_TOKEN_HEADER]: token } })).status).toBe(403);
+    expect((await app.request(url)).status).toBe(401);
+    expect((await app.request(`/verticals/${SLUG}/reconcile-parity`, { headers: asStaff })).status).toBe(400);
+  });
+});
