@@ -11963,7 +11963,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       'conflict',
       `version ${version.id} of the listed app '${slug}' was pushed before the control plane took a digest of its ` +
         'bytes, so no admission of it vouches for them; push the release again and admit the new version',
-      { reason: BUNDLE_NOT_ADMITTED_REASON, version: version.id },
+      { reason: BUNDLE_NOT_ADMITTED_REASON },
     );
   };
 
@@ -11991,10 +11991,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         `stored at its push (stored ${outcome.admitted.slice(0, 12)}…, read ${outcome.digest.slice(0, 12)}…)`;
       recordFailure({ actor, operation: 'deploy.bundle-admission', stage: upload, vertical: slug, version: version.id, message });
       if (enforced) {
-        throw substratError('conflict', `${message}; nothing was uploaded. Push the release again`, {
-          reason: BUNDLE_NOT_ADMITTED_REASON,
-          version: version.id,
-        });
+        throw substratError('conflict', `${message}; nothing was uploaded. Push the release again`, { reason: BUNDLE_NOT_ADMITTED_REASON });
       }
       return;
     }

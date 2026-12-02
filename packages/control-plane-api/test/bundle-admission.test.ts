@@ -55,7 +55,7 @@ describe('a release admitted on the bytes the control plane stores (#3612)', () 
   });
 
   /** A staff push pinned to a workspace: the app is that tenant's, private until listed. */
-  const push = async (workspace: string, version: string): Promise<VerticalVersion> => {
+  const push = async (workspace: string, name: string, version: string): Promise<VerticalVersion> => {
     const fd = new FormData();
     fd.set('manifest', JSON.stringify({
       version,
@@ -68,7 +68,7 @@ describe('a release admitted on the bytes the control plane stores (#3612)', () 
     }));
     fd.set('tenant', workspace);
     fd.set('worker.js', new Blob([SOURCE], { type: 'application/javascript+module' }), 'worker.js');
-    const res = await off.request('/verticals/crm/deploy', { method: 'POST', headers: auth, body: fd });
+    const res = await off.request(`/verticals/${name}/deploy`, { method: 'POST', headers: auth, body: fd });
     expect(res.status, await res.clone().text()).toBe(201);
     return (await res.json()) as VerticalVersion;
   };
@@ -76,9 +76,10 @@ describe('a release admitted on the bytes the control plane stores (#3612)', () 
   const tenantApp = async (listed: boolean) => {
     const workspace = `ws-${ulid().toLowerCase()}`;
     await host.admin.createTenant(staff, { id: tenantId.parse(ulid()), slug: workspace, name: workspace });
-    const first = await push(workspace, '0.1.0');
+    const name = `app-${ulid().toLowerCase()}`;
+    const first = await push(workspace, name, '0.1.0');
     if (listed) await host.admin.setVerticalListed(staff, first.verticalSlug, true);
-    return { workspace, slug: first.verticalSlug, first };
+    return { workspace, name, slug: first.verticalSlug, first };
   };
   const promote = (app: typeof on, slug: string, versionId: string) =>
     app.request(`/verticals/${encodeURIComponent(slug)}/channels/prod/promote`, {
@@ -105,8 +106,8 @@ describe('a release admitted on the bytes the control plane stores (#3612)', () 
   });
 
   it('a push stores the digest of the bytes received, beside the one it reported; staff admission records it with who', async () => {
-    const { workspace, slug } = await tenantApp(true);
-    const v = await push(workspace, '0.2.0');
+    const { workspace, name, slug } = await tenantApp(true);
+    const v = await push(workspace, name, '0.2.0');
     expect(v.bundleDigest).toBe(await bundleDigestOf([module('worker.js', SOURCE)]));
     expect(v.manifestDigest).toBe('reported-by-the-push');
     expect(v.admission).toBe('pending');
