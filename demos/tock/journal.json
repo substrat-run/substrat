@@ -44,6 +44,11 @@
       "version": "0009",
       "slug": "add-tock_final_measurements-and-1-more",
       "sql": "CREATE TABLE tock_final_measurements (\n  id TEXT PRIMARY KEY NOT NULL,\n  day TEXT NOT NULL,\n  rule_hash TEXT NOT NULL,\n  input_hash TEXT NOT NULL,\n  objects_json TEXT NOT NULL,\n  rules_json TEXT NOT NULL,\n  downloads INTEGER NOT NULL,\n  impressions INTEGER NOT NULL,\n  findings_json TEXT NOT NULL,\n  recorded_at TEXT NOT NULL,\n  recorded_by TEXT NOT NULL,\n  UNIQUE (day, rule_hash)\n);\n\nCREATE TABLE tock_provisional_measurements (\n  id TEXT PRIMARY KEY NOT NULL,\n  day TEXT NOT NULL,\n  rule_hash TEXT NOT NULL,\n  input_hash TEXT NOT NULL,\n  objects_json TEXT NOT NULL,\n  rules_json TEXT NOT NULL,\n  downloads INTEGER NOT NULL,\n  impressions INTEGER NOT NULL,\n  findings_json TEXT NOT NULL,\n  recorded_at TEXT NOT NULL,\n  recorded_by TEXT NOT NULL,\n  UNIQUE (day, rule_hash, input_hash)\n);"
+    },
+    {
+      "version": "0010",
+      "slug": "add-tock_final_measurement_counts",
+      "sql": "CREATE TABLE tock_final_measurement_counts (\n  rule_hash TEXT NOT NULL,\n  day TEXT NOT NULL,\n  metric TEXT NOT NULL CHECK (metric IN ('download','impression')),\n  show_id TEXT NOT NULL,\n  episode_id TEXT NOT NULL,\n  campaign_id TEXT NOT NULL,\n  flight_id TEXT NOT NULL,\n  creative_id TEXT NOT NULL,\n  measurement_id TEXT NOT NULL,\n  count INTEGER NOT NULL,\n  PRIMARY KEY (rule_hash, day, metric, show_id, episode_id, campaign_id, flight_id, creative_id)\n);"
     }
   ]
 }

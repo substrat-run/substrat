@@ -64,6 +64,7 @@ shapes.
 | `tock/list-sources` | `report:read` | the scope | `@substrat-run/demo-tock` |
 | `tock/list-variants` | `report:read` | the scope | `@substrat-run/demo-tock` |
 | `tock/map-run` | `run:manage` | one `run`, id from `runId` | `@substrat-run/demo-tock` |
+| `tock/measurement-report` | `report:read` | the scope | `@substrat-run/demo-tock` |
 | `tock/profile-run` | `run:manage` | one `run`, id from `runId` | `@substrat-run/demo-tock` |
 | `tock/read-source-file` | `row:read` | one `run`, id from `runId` | `@substrat-run/demo-tock` |
 | `tock/receive-run` | `run:manage` | the scope | `@substrat-run/demo-tock` |

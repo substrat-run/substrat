@@ -257,6 +257,20 @@ export interface ProvisionalMeasurement {
   recorded_by: string;
 }
 
+/** `tock_final_measurement_counts` — declared in spec/model.ts. */
+export interface FinalMeasurementCount {
+  rule_hash: string;
+  day: string;
+  metric: "download" | "impression";
+  show_id: string;
+  episode_id: string;
+  campaign_id: string;
+  flight_id: string;
+  creative_id: string;
+  measurement_id: string;
+  count: number;
+}
+
 /** Every operation this vertical binds to HTTP, one method each. */
 export interface TockClient {
   /**
@@ -411,6 +425,13 @@ export interface TockClient {
    * `POST /runs/{runId}/map` — `tock/map-run`
    */
   mapRun(input: { runId: string; schemaVersion: number }): Promise<Run>;
+
+  /**
+   * Final ad-insertion counts by campaign, flight, creative, episode or show
+   *
+   * `GET /measurements/final/report` — `tock/measurement-report`
+   */
+  measurementReport(input: { ruleHash: string; from: string; to: string; by: "campaign" | "flight" | "creative" | "episode" | "show" }): Promise<{ ruleHash: string; from: string; to: string; by: "campaign" | "flight" | "creative" | "episode" | "show"; finalDays: string[]; undimensionedDays: string[]; rows: ({ day: string; key: string | null; downloads: number | null; impressions: number })[]; totals: { downloads: number; impressions: number } }>;
 
   /**
    * Download the file a run was made from
@@ -604,6 +625,8 @@ export function createClient(options: ClientOptions = {}): TockClient {
       send(`/sources/${encodeURIComponent(String(input.sourceKey))}/variants`, "GET", undefined, omit(input, ["sourceKey"])),
     mapRun: (input: Args) =>
       send(`/runs/${encodeURIComponent(String(input.runId))}/map`, "POST", omit(input, ["runId"]), undefined),
+    measurementReport: (input: Args) =>
+      send("/measurements/final/report", "GET", undefined, input),
     readSourceFile: (input: Args) =>
       send(`/runs/${encodeURIComponent(String(input.runId))}/file`, "GET", undefined, omit(input, ["runId"])),
     receiveRun: (input: Args) =>

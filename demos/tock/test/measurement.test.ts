@@ -8,6 +8,7 @@
 import { describe, expect, it } from 'vitest';
 import { tockOperations } from '../spec/model.js';
 import {
+  breakdownOf,
   decisionRecordSchema,
   deliveryRecordSchema,
   IAB_DEFAULT_THRESHOLDS,
@@ -63,6 +64,32 @@ const delivery = (rangeStart: number, rangeEnd: number, over: Partial<DeliveryRe
 const slots = (m: ReturnType<typeof measure>) => m.impressions.map((i) => `${i.listenerKey}:${i.slotId}`);
 
 describe('ad-insertion measurement', () => {
+  it('breaks the counts down by the show and campaign the records name, and by none where they name none', () => {
+    const named = decision({
+      showId: 'show-harbour',
+      creatives: [
+        { slotId: 'pre', campaignId: 'cmp-spring', flightId: 'fl-1', creativeId: 'cr-1', firstByte: 1_000, lastByte: 120_999 },
+        { slotId: 'mid', flightId: 'fl-2', creativeId: 'cr-2', firstByte: 500_000, lastByte: 559_999 },
+      ],
+    });
+    // lk-a takes the whole file of the named decision; lk-b only the pre-roll of an unnamed one.
+    const m = measure({
+      decisions: [named, decision({ listenerKey: 'lk-b' })],
+      deliveries: [delivery(0, 999_999), delivery(1_000, 70_000, { listenerKey: 'lk-b' })],
+      rule,
+    });
+    expect(breakdownOf(m)).toEqual({
+      downloads: [{ showId: 'show-harbour', episodeId: 'ep-114', count: 1 }],
+      impressions: [
+        { showId: null, episodeId: 'ep-114', campaignId: null, flightId: 'fl-1', creativeId: 'cr-1', count: 1 },
+        { showId: 'show-harbour', episodeId: 'ep-114', campaignId: null, flightId: 'fl-2', creativeId: 'cr-2', count: 1 },
+        { showId: 'show-harbour', episodeId: 'ep-114', campaignId: 'cmp-spring', flightId: 'fl-1', creativeId: 'cr-1', count: 1 },
+      ],
+    });
+    // Disagreeing on the labels alone is not a conflict about the file.
+    expect(m.findings.conflictedDeliveries).toBe(0);
+  });
+
   it('unions the ranges a listener was sent, and counts what the union covers', () => {
     const m = measure({
       decisions: [decision()],
