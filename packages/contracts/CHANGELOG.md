@@ -1,5 +1,15 @@
 # @substrat-run/contracts
 
+## 0.223.0
+
+### Minor Changes
+
+- ac7d2b2: A project can have the platform build run its own `typecheck`, `test` and `lint:boundaries` scripts before a release (#2956). `"substrat": { "checks": "run" }` in the vertical's package.json runs whichever of the three it declares, as the build user after the install and the workspace build; the first that fails or runs past its limit stops the release and names the script. `{ "checks": { "skip": "<why>" } }` records the skip and its reason instead. The verdict is `origin.checks` on the version (`versionOrigin` in contracts). A project that declares neither builds as before.
+- 74f641d: A prod promote of a release that changes which entitlement key its installs grant (one key dropped, another added) is now refused while a workspace it would move holds only the old key, because every operation of that workspace's installs would answer `not_found` afterwards. The refusal names the `substrat entitlements grant` that clears each workspace the caller may see. `acknowledge.entitlementChange` (`substrat promote --ack-entitlement-change`) promotes anyway (#3721).
+- 21c6884: `substrat push --async-build` (or `SUBSTRAT_ASYNC_BUILD=1`) has the platform accept the build and answer at once, then follows it to its version and prints what a waited-for push prints (#2951). `POST /verticals/:slug/deploy` accepts the build when its client sends `Prefer: respond-async`, after the same pin and ownership checks, and answers 202 with where to follow it: `GET /verticals/:slug/deploy/:buildId`, readable by the workspace that pushed it. A control plane that cannot accept ignores the preference and builds while the client waits. The builder keeps the release's data-loss check and warnings on an accepted build's record. Without the flag, `substrat push` is unchanged.
+- ded5691: Add `presentsRateLimitCredential(headers)`: whether a request carries the bearer or session cookie the credential rate-limit bucket keys it by.
+- 2bb922f: The router records how it read the route of each request it routes (a hostname that resolves to nothing is answered 404 and recorded nowhere, as before): `routeMode` (`off`, `compare` or `on`, and `off` when the read model is not bound) and `routeSource` (`memory`, `kv` or `directory`) on its request line, and as `ROUTER_REQUEST_POINT.routeMode` and `routeSource` (blobs 13 and 14) on its datapoint. A datapoint written before reads both as `''`. `createReadModelRouteResolver` takes an optional `observe` callback that is told each resolution, `RouteResolution` and `DIRECTORY_RESOLUTION` are exported from `/routing`, and `readModelRouteRead` now reports `memory` whenever the isolate answered without KV or the directory (the route's read-model entries already in memory, or a directory answer it remembered, which may be for a route KV does not hold), keeping `kv` for an answer that read Workers KV.
+
 ## 0.222.0
 
 ### Minor Changes

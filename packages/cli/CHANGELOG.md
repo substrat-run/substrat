@@ -1,5 +1,26 @@
 # @substrat-run/cli
 
+## 0.68.0
+
+### Minor Changes
+
+- 206af78: `substrat push` (and `push --check`) and `substrat serve` refuse a declared generated entry (`substrat.entry`) that is missing or no longer matches what the project's pinned model-emit renders, naming `substrat entry` as the fix; a project with a hand-written entry is not judged.
+- 4672ad5: A key granted after an install was provisioned now reaches the install's scope when the vertical keeps no owner of record. The reconcile that the sweep and `substrat scope provision` run for such a vertical refreshes the scope's entitlements, but only where the scope already enforces them. A scope's health answer now carries the keys projected into it. `substrat scope status` lists them next to the workspace's keys and names any difference, and `substrat entitlements grant` and `revoke` say how to apply the change to running installs (#3721).
+- 74f641d: A prod promote of a release that changes which entitlement key its installs grant (one key dropped, another added) is now refused while a workspace it would move holds only the old key, because every operation of that workspace's installs would answer `not_found` afterwards. The refusal names the `substrat entitlements grant` that clears each workspace the caller may see. `acknowledge.entitlementChange` (`substrat promote --ack-entitlement-change`) promotes anyway (#3721).
+- 21c6884: `substrat push --async-build` (or `SUBSTRAT_ASYNC_BUILD=1`) has the platform accept the build and answer at once, then follows it to its version and prints what a waited-for push prints (#2951). `POST /verticals/:slug/deploy` accepts the build when its client sends `Prefer: respond-async`, after the same pin and ownership checks, and answers 202 with where to follow it: `GET /verticals/:slug/deploy/:buildId`, readable by the workspace that pushed it. A control plane that cannot accept ignores the preference and builds while the client waits. The builder keeps the release's data-loss check and warnings on an accepted build's record. Without the flag, `substrat push` is unchanged.
+- 06ef569: `substrat serve` gives a project that declares `usesModels` real Workers AI through your `substrat login`, as `substrat dev` does (#3420): the served worker's vars point the model host's `cloudflare` row at a loopback relay over short-lived, workspace-scoped model access, with `--tenant` and `--no-models` as on `dev`. A key the deploy config's vars or `.data/serve/.dev.vars` already set is kept.
+
+### Patch Changes
+
+- Updated dependencies [ac7d2b2]
+- Updated dependencies [4672ad5]
+- Updated dependencies [74f641d]
+- Updated dependencies [21c6884]
+- Updated dependencies [ded5691]
+- Updated dependencies [2bb922f]
+  - @substrat-run/contracts@0.223.0
+  - @substrat-run/control-plane-client@0.13.0
+
 ## 0.67.1
 
 ### Patch Changes

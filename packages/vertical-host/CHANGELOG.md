@@ -1,5 +1,18 @@
 # @substrat-run/vertical-host
 
+## 0.226.0
+
+### Patch Changes
+
+- 4672ad5: A key granted after an install was provisioned now reaches the install's scope when the vertical keeps no owner of record. The reconcile that the sweep and `substrat scope provision` run for such a vertical refreshes the scope's entitlements, but only where the scope already enforces them. A scope's health answer now carries the keys projected into it. `substrat scope status` lists them next to the workspace's keys and names any difference, and `substrat entitlements grant` and `revoke` say how to apply the change to running installs (#3721).
+- Updated dependencies [ac7d2b2]
+- Updated dependencies [74f641d]
+- Updated dependencies [21c6884]
+- Updated dependencies [ded5691]
+- Updated dependencies [2bb922f]
+  - @substrat-run/contracts@0.223.0
+  - @substrat-run/kernel@0.226.0
+
 ## 0.225.0
 
 ### Minor Changes
