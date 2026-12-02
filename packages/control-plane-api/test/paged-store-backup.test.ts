@@ -395,7 +395,7 @@ describe('scope stores in pages through a backup, a restore and a snapshot (D-69
     w.app.request(`/tenants/${t}/scopes/${s}/backups`, { method: 'POST', headers: auth, body: JSON.stringify(body) });
 
   /** The restore route of an app over `w`'s bucket, driver and jobs, at the tight budget: its store move goes to a job. */
-  const tightRestore = (w: ReturnType<typeof world>, s: string) => {
+  const tightRestore = (w: ReturnType<typeof world>, s: string, body?: unknown) => {
     const app = createControlPlaneApi({
       host,
       authenticate: UNSAFE_devPlatformActorAuth(),
@@ -406,7 +406,10 @@ describe('scope stores in pages through a backup, a restore and a snapshot (D-69
       storeMoveBudget: tight(),
       storeMoveJobs: w.jobs,
     });
-    return (capturedAt: string) => app.request(`/tenants/${t}/scopes/${s}/backups/${capturedAt}/restore`, { method: 'POST', headers: auth });
+    return (capturedAt: string) =>
+      app.request(`/tenants/${t}/scopes/${s}/backups/${capturedAt}/restore`, {
+        method: 'POST', headers: auth, ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      });
   };
 
   it('a backup whose stores take more than one request is finished by a job, named by its capture time, and restores through one (#2854)', async () => {
@@ -506,5 +509,89 @@ describe('scope stores in pages through a backup, a restore and a snapshot (D-69
     expect(JSON.stringify(await res.json())).toMatch(/budget of 2 pages/);
     expect(w.jobs.jobs.size).toBe(0);
     expect((await host.admin.getScopeRecord(staff, t, s))?.status).not.toBe('reaped');
+  });
+
+  const STORES = [{ binding: 'DOCS', driver: 'graph' }, { binding: 'GRAPH', driver: 'graph' }];
+  const restoreFrom = (w: ReturnType<typeof world>, into: string, capturedAt: string, body: unknown) =>
+    w.app.request(`/tenants/${t}/scopes/${into}/backups/${capturedAt}/restore`, { method: 'POST', headers: auth, body: JSON.stringify(body) });
+
+  it("a fenced scope's backup in pages restores into another scope of the tenant, with the source's erasures replayed (D-69, #2854)", async () => {
+    const w = world();
+    const { s, backup } = await backedUp(w);
+    // Erased in the source after its backup: the backup's store pages still hold the subject.
+    await host.admin.shredSubject(staff, t, s, 'n0');
+    await host.admin.archiveScope(staff, t, s);
+    await host.admin.markScopeStoresFenced(staff, t, s);
+    await platformOver(w.driver).fenceStores({ tenantId: t, scopeId: s, vertical: VERTICAL, stores: STORES });
+    // The way out the backup's own read names.
+    const read = await w.app.request(`/tenants/${t}/scopes/${s}/backups/${backup.capturedAt}`, { headers: auth });
+    expect(read.status).toBe(413);
+    expect(JSON.stringify(await read.json())).toContain('sourceScopeId');
+
+    const into = await install();
+    const loaded = w.loads.length;
+    const res = await restoreFrom(w, into, backup.capturedAt, { sourceScopeId: s });
+    expect(res.status, await res.clone().text()).toBe(200);
+    const answer = (await res.json()) as { restored: string; storeErasuresReplayed?: number };
+    expect(answer.restored).toBe(into);
+    expect(answer.storeErasuresReplayed).toBeGreaterThan(0);
+    expect(w.loads.length).toBe(loaded + 1);
+    expect(w.driver.idsOf(store(into, 'GRAPH'))).toEqual(Array.from({ length: 24 }, (_, i) => `n${i + 1}`));
+    expect(w.driver.idsOf(store(into, 'DOCS'))).toEqual(['n1', 'n2']);
+    // The source is read and never written.
+    expect(w.driver.rowsOf(store(s, 'GRAPH'))).toBe(0);
+  });
+
+  it('a restore naming another source refuses before anything is staged or loaded: unknown, of another tenant or app, into a fenced scope, or a body it does not take (#2854)', async () => {
+    const w = world();
+    const { s, backup } = await backedUp(w);
+    const otherTenant = tenantId.parse(ulid());
+    await host.admin.createTenant(staff, { id: otherTenant, slug: `paged-other-${otherTenant.toLowerCase()}`, name: 'Other' });
+    const foreign = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: otherTenant, scopeId: foreign, vertical: VERTICAL });
+    const otherApp = 'notes';
+    await host.admin.registerVertical(staff, { slug: otherApp, name: otherApp, source: 'cli' });
+    const unlike = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: t, scopeId: unlike, vertical: otherApp });
+    await host.admin.activateScope(staff, t, unlike);
+    const into = await install();
+    const closed = await install();
+    await host.admin.archiveScope(staff, t, closed);
+    await host.admin.markScopeStoresFenced(staff, t, closed);
+    w.driver.calls.length = 0;
+    const loaded = w.loads.length;
+    const cases: [string, Response, number, string][] = [
+      ['unknown', await restoreFrom(w, into, backup.capturedAt, { sourceScopeId: ulid() }), 404, 'unknown source scope'],
+      ['another tenant', await restoreFrom(w, into, backup.capturedAt, { sourceScopeId: foreign }), 404, 'unknown source scope'],
+      ['another app', await restoreFrom(w, unlike, backup.capturedAt, { sourceScopeId: s }), 409, `runs '${otherApp}'`],
+      ['fenced destination', await restoreFrom(w, closed, backup.capturedAt, { sourceScopeId: s }), 409, 'a new scope'],
+      ['a body it does not take', await restoreFrom(w, into, backup.capturedAt, { source: s }), 400, 'sourceScopeId'],
+    ];
+    for (const [name, res, status, says] of cases) {
+      expect(res.status, name).toBe(status);
+      expect(JSON.stringify(await res.json()), name).toContain(says);
+    }
+    expect(w.driver.calls).toEqual([]);
+    expect(w.loads.length).toBe(loaded);
+  });
+
+  it("a restore from another scope past the budget is staged by the destination's job, and finishes from the source's backup (#2854)", async () => {
+    const w = world(undefined, { jobs: true });
+    const { s, backup } = await backedUp(w);
+    const into = await install();
+    const ask = tightRestore(w, into, { sourceScopeId: s });
+    const staging = await ask(backup.capturedAt);
+    expect(staging.status, await staging.clone().text()).toBe(202);
+    expect([...w.jobs.jobs.values()].map((job) => [job.spec.place.scopeId, job.spec.restore])).toEqual([
+      [into, { sourceScopeId: s, capturedAt: backup.capturedAt }],
+    ]);
+    await w.settle();
+    expect(w.driver.idsOf(store(into, 'GRAPH'))).toHaveLength(0);
+    const restored = await ask(backup.capturedAt);
+    expect(restored.status, await restored.clone().text()).toBe(200);
+    expect(w.driver.idsOf(store(into, 'GRAPH'))).toHaveLength(25);
+    expect(w.driver.idsOf(store(into, 'DOCS'))).toHaveLength(3);
+    expect(w.driver.idsOf(store(s, 'GRAPH'))).toHaveLength(25);
+    expect(w.jobs.jobs.size).toBe(0);
   });
 });

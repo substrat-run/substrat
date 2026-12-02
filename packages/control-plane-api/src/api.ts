@@ -8607,14 +8607,17 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if (!scope) return refuse(c, 'not_found', `unknown scope for tenant: (${tenantId}, ${scopeId})`);
     const held = await options.scopeBackups.get({ tenantId, scopeId, capturedAt });
     if (!held) return refuse(c, 'not_found', `no backup for scope ${scopeId} at ${capturedAt}`);
-    // Such a backup restores only into its own scope (D-69). One whose scope is reaped or fenced takes
-    // none, so the answer says that rather than name a restore that refuses (D-71).
+    // Such a backup is applied only by a restore (D-69): into its own scope, or into another of the
+    // tenant's scopes naming it as the source. One whose scope is reaped or fenced takes no restore into
+    // itself (D-71), so the answer names only the other way rather than a restore that refuses.
     const restoreOnly = async (what: string) => {
       const closed = scope.status === 'reaped' || (await c.var.admin.scopeStoresFencedAt(c.get('actor'), tenantId, scopeId)) !== null;
+      const elsewhere = `POST /tenants/${tenantId}/scopes/<scope>/backups/${capturedAt}/restore with { "sourceScopeId": "${scopeId}" }`;
       return refuseStatus(c, 413, closed
-        ? `backup ${capturedAt} of scope ${scopeId} ${what}, which only a restore into scope ${scopeId} applies, and that scope ` +
-          'is reaped or has its stores fenced. A backup like this cannot be restored into another scope yet.'
-        : `backup ${capturedAt} of scope ${scopeId} ${what}, which only a restore applies; restore it with POST /tenants/${tenantId}/scopes/${scopeId}/backups/${capturedAt}/restore`);
+        ? `backup ${capturedAt} of scope ${scopeId} ${what}, which only a restore applies, and scope ${scopeId} is reaped or has ` +
+          `its stores fenced. It restores into a new scope of the tenant: ${elsewhere}`
+        : `backup ${capturedAt} of scope ${scopeId} ${what}, which only a restore applies; restore it with POST /tenants/${tenantId}/scopes/${scopeId}/backups/${capturedAt}/restore, ` +
+          `or into another scope of the tenant with ${elsewhere}`);
     };
     if (held.entries > 1) {
       return restoreOnly(`is stored in ${held.entries} entries (its pages, and any writes caught while it was taken)`);
@@ -9702,6 +9705,23 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   /** #1869: the optional re-point hint a restore body may carry beside the dump. */
   const restoreSourceHint = z.object({ sourceScopeId: scopeIdSchema.optional() });
 
+  /** D-69 (#2854): the body a held backup's restore may carry, the scope the backup was taken of. */
+  const heldBackupRestoreBody = z.object({ sourceScopeId: scopeIdSchema.optional() }).strict();
+  /** The source a held backup's restore names, or why its body is refused. No body names none. */
+  const heldBackupSourceOf = async (c: Context<{ Variables: Vars }>): Promise<{ sourceScopeId?: ScopeId } | { refused: string }> => {
+    const text = await c.req.text();
+    if (text.trim() === '') return {};
+    let raw: unknown;
+    try {
+      raw = JSON.parse(text);
+    } catch {
+      return { refused: 'a backup restore takes no body, or { "sourceScopeId": "<scope>" }' };
+    }
+    const parsed = heldBackupRestoreBody.safeParse(raw);
+    if (!parsed.success) return { refused: 'a backup restore takes no body, or { "sourceScopeId": "<scope>" }' };
+    return parsed.data.sourceScopeId === undefined ? {} : { sourceScopeId: parsed.data.sourceScopeId };
+  };
+
   app.post('/tenants/:tenantId/scopes/:scopeId/restore', async (c) => {
     const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
     const scopeId = scopeIdSchema.parse(c.req.param('scopeId'));
@@ -9759,18 +9779,38 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   // backup's own provenance, and loaded from the stage, so no call holds the whole backup. One
   // stored whole loads as `POST …/restore` loads a dump, through the same path. Staff-only, as the
   // backup routes are (not in TENANT_ROUTES or BUILDER_ROUTES).
+  //
+  // D-69 (#2854): `{ sourceScopeId }` restores a backup of another scope of the same tenant into this
+  // one, the way out for a reaped or fenced scope whose backup is too large to download whole. The
+  // source is read, never written, so its own state does not matter; this scope keeps every refusal
+  // a restore into itself has. The load is the same one: the backup's own header names the source, so
+  // its sealed payloads open with the source's keys and the erasures replayed are the source's as well
+  // as this scope's. With no body, or the source named as this scope, nothing changes.
   app.post('/tenants/:tenantId/scopes/:scopeId/backups/:capturedAt/restore', async (c) => {
     const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
     const scopeId = scopeIdSchema.parse(c.req.param('scopeId'));
     const capturedAt = c.req.param('capturedAt');
     const store = options.scopeBackups;
     if (!store) return refuseStatus(c, 501, 'no backup target configured');
+    const named = await heldBackupSourceOf(c);
+    if ('refused' in named) return refuse(c, 'validation_failed', named.refused);
     const scope = await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId);
     if (!scope) return refuse(c, 'not_found', `unknown scope for tenant: (${tenantId}, ${scopeId})`);
     const fenced = await refuseStoresFenced(c, scope);
     if (fenced) return relayRefusal(c, fenced);
-    const held = await store.get({ tenantId, scopeId, capturedAt });
-    if (!held) return refuse(c, 'not_found', `no backup for scope ${scopeId} at ${capturedAt}`);
+    // The scope the backup is held under: this one, unless the body names another of the tenant.
+    let sourceScopeId: ScopeId = scopeId;
+    if (named.sourceScopeId !== undefined && named.sourceScopeId !== scopeId) {
+      // K-3: a scope of another tenant reads as unknown, as it does on every route.
+      const source = await c.var.admin.getScopeRecord(c.get('actor'), tenantId, named.sourceScopeId);
+      if (!source) return refuse(c, 'not_found', `unknown source scope for tenant: (${tenantId}, ${named.sourceScopeId})`);
+      if (source.vertical && scope.vertical && source.vertical !== scope.vertical) {
+        return refuseStatus(c, 409, `backup ${capturedAt} is of scope ${source.id}, which runs '${source.vertical}', and scope ${scopeId} runs '${scope.vertical}'; restore it into a scope of '${source.vertical}'`);
+      }
+      sourceScopeId = scopeIdSchema.parse(source.id);
+    }
+    const held = await store.get({ tenantId, scopeId: sourceScopeId, capturedAt });
+    if (!held) return refuse(c, 'not_found', `no backup for scope ${sourceScopeId} at ${capturedAt}`);
     const { header } = held;
     // A backup taken since D-69 holds its stores as store pages; one taken before, inline in its header.
     const pagedStores: RestoreStore[] = held.storeEntries.map((entry) => ({
@@ -9797,7 +9837,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if (jobs) {
       const found = await jobs.get(jobId);
       const job = found && storeMoveJobAt(found, Date.now());
-      const same = job?.spec.restore?.capturedAt === capturedAt;
+      // The same backup is the same source and capture time: two scopes' backups may share a time.
+      const same = job?.spec.restore?.capturedAt === capturedAt && job.spec.restore.sourceScopeId === sourceScopeId;
       const giveUp = async (record: StoreMoveJobRecord) => {
         if (options.platformScopeStores && record.moved && record.moved.length > 0) {
           await discardMoves(snapshotEnds(options.platformScopeStores, record.spec.place, record.spec.place), record.moved);
@@ -9828,10 +9869,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const handOff = jobs && !staged
       ? async (place: StorePlace, plan: StoreMovePlan) => {
           const record = newStoreMoveJob({
-            id: jobId, kind: 'store-restore', place, actor: c.get('actor'), restore: { sourceScopeId: scopeId, capturedAt },
+            id: jobId, kind: 'store-restore', place, actor: c.get('actor'), restore: { sourceScopeId, capturedAt },
           }, plan);
           const started = await jobs.start(record);
-          if (started.spec.restore?.capturedAt !== capturedAt || started.status !== 'copying') {
+          if (started.spec.restore?.capturedAt !== capturedAt || started.spec.restore.sourceScopeId !== sourceScopeId || started.status !== 'copying') {
             throw new ControlPlaneError(409, `another restore into scope ${scopeId} started first; ask for it, or restore again once it is done`);
           }
           return started;

@@ -164,9 +164,13 @@ backup never hands off, since it must be durable before anything is wiped, and n
 an uploaded dump, whose body ends with its request. A chain that keeps moving refuses after the same
 five chains in a job as in a request.
 
-Still open: a snapshot past the budget refuses (409) with nothing changed, a reaped scope's backup cannot
-be restored into another scope, and a pull or a tenant export still reads a store whole into one body
-(question 1 on [#2854](https://github.com/substrat-run/substrat/issues/2854)).
+A backup restores into another scope of the same tenant as well as its own: the restore names the scope
+it was taken of (`{ sourceScopeId }`), and that scope is only read, so a reaped or fenced scope's backup
+of any size has a way back. The load is the one above. The backup's own header names its source, so its
+payloads open with the source's keys and the erasures replayed are the source's and the destination's.
+
+Still open: a snapshot past the budget refuses (409) with nothing changed, and a pull or a tenant export
+still reads a store whole into one body (question 1 on [#2854](https://github.com/substrat-run/substrat/issues/2854)).
 
 ## Revisit
 
