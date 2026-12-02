@@ -1184,8 +1184,11 @@ function GitImportCard({ teamId, git, error, onPick, onSelectAccount }: { teamId
   );
 }
 
-/** What one-click setup did to the vertical's project repository (#2953). */
-type SetupProject = { outcome: 'created' | 'unchanged' | 'refused' | 'unavailable'; reason?: string };
+/**
+ * What one-click setup did to the vertical's project repository (#2953). The outcome is the
+ * plane's word, so one this view does not know is shown by its reason, like a refusal.
+ */
+type SetupProject = { outcome: string; reason?: string };
 
 /**
  * One sentence on the project a release builds from. A refused or unavailable one names its
@@ -1204,7 +1207,7 @@ function ProjectRepositoryLine({ project, repo, vertical }: { project: SetupProj
   return (
     <span>
       <span style={mono}>{repo}</span>{' '}
-      {project.outcome === 'refused' ? 'was not made the project repository: ' : 'could not be made the project repository, and re-running setup tries again: '}
+      {project.outcome === 'unavailable' ? 'could not be made the project repository, and re-running setup tries again: ' : 'was not made the project repository: '}
       {(project.reason ?? 'no reason was given').replace(/\.$/, '')}.
     </span>
   );

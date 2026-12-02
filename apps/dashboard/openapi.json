@@ -30521,13 +30521,7 @@
                           "type": "object",
                           "properties": {
                             "outcome": {
-                              "type": "string",
-                              "enum": [
-                                "created",
-                                "unchanged",
-                                "refused",
-                                "unavailable"
-                              ]
+                              "type": "string"
                             },
                             "reason": {
                               "type": "string"
