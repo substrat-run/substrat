@@ -5,10 +5,9 @@ consuming app's own operation, in the **provider-neutral calendar shape**. Googl
 and iCloud all publish such an address, so this is the cheapest way to bring a calendar in: no
 OAuth, no app review by Google or Microsoft, and it works for a plain Gmail account.
 
-::: warning Not yet registered
-The connector package is built and tested against recorded-shape fixtures of Google, Outlook and
-iCloud feeds, but it is not registered with the control plane yet, so the dashboard offers no way to
-connect one. This page describes how it behaves once it is.
+::: warning Not yet verified against a live feed
+The connector is registered with the platform and the dashboard offers its door, but it has been
+tested only against synthetic feeds shaped like Google's, Outlook's and iCloud's, never a live one.
 :::
 
 ## At a glance
@@ -17,7 +16,7 @@ connect one. This page describes how it behaves once it is.
 |---|---|
 | **Provider** | Any iCalendar feed: Google Calendar, Outlook, iCloud |
 | **Category** | Calendars |
-| **Status** | **Built, not yet registered** — poll-only, read-only |
+| **Status** | **Registered, not yet verified against a live feed** — poll-only, read-only |
 | **Package** | `@substrat-run/connector-ics` — private until its first release |
 | **Credential** | The secret address itself, one field (`url`) |
 | **Consumes** | *nothing* — this connector answers no event |
@@ -29,8 +28,10 @@ Whoever holds a secret iCal address can read every event in that calendar, until
 the address. The platform treats it as a credential:
 
 - it is stored as the connection's secret and **never shown again** after it is saved;
-- it is sent only to its own host, by `GET`, at its own path, and a request that would carry it
-  anywhere else is refused;
+- it is sent only to its own host, by `GET`. The platform's credential guard watches every request
+  the connector makes, and one that would carry the address to any other host is logged, or refused
+  where the guard is enforcing. The guard's record of where an address may go names its host alone,
+  never its path, since that is where the token is;
 - no error, sweep outcome, probe answer or log line repeats it. A failure names what went wrong
   ("the calendar address answered 404"), never the address;
 - only `https://` and `webcal://` addresses are accepted, and never one naming an IP address, a port,
@@ -75,9 +76,8 @@ it, and turning it on again makes a new link.
 
 **Test connection** fetches the feed once and answers the calendar's name (`X-WR-CALNAME`), the
 service, and how many events it holds (how many repeat, how many are changed occurrences). A reset
-or wrong address is a refusal; a server that fails is reported as inconclusive. A Google calendar is
-recognised by the part of its address that stays the same across a reset, so pasting the new
-address after a reset updates the same connection.
+or wrong address is a refusal; a server that fails is reported as inconclusive. Pasting the new
+address after a reset replaces the old one on the same connection, and its bindings stay.
 
 ## What lands
 
@@ -112,8 +112,9 @@ How the feed's facts are read:
 
 ## How syncing works
 
-Each pass fetches the feed with `If-None-Match` and `If-Modified-Since`, so an unchanged calendar
-costs one short answer. A changed feed is read whole, and only the events that differ from what the
+The platform polls each connection every 30 minutes, once for each scope it is bound to. Each pass
+fetches the feed with `If-None-Match` and `If-Modified-Since`, so an unchanged calendar costs one
+short answer. A changed feed is read whole, and only the events that differ from what the
 scope was last handed are landed. A long calendar's first pass is spread over several, 500 changes
 at a time.
 
@@ -129,4 +130,6 @@ at a time.
   hours behind a change.
 - **No tasks.** Google Tasks and Microsoft To Do are not in these feeds. The neutral `taskChange`
   shape is ready for the connectors that will read them.
-- **One calendar per connection.** Connect each calendar's address on its own.
+- **One calendar per app, or per scope.** An app holds one calendar address, and pasting another
+  replaces it. A scope that needs a calendar of its own connects its own address, which lands in
+  that scope alone.

@@ -51,8 +51,10 @@ describe('withoutAddress', () => {
 });
 
 describe('the credential binding (D-81)', () => {
-  it('lets the address go to itself by GET, refuses it anywhere else, and binds an address it would not call to nowhere', async () => {
-    expect(icsCredentialHosts({ url: ADDRESS })).toEqual({ url: { hosts: ['calendar.google.com'], methods: ['GET'], paths: [new URL(ADDRESS).pathname] } });
+  it('lets the address go to its own host by GET, refuses it anywhere else, and binds an address it would not call to nowhere', async () => {
+    // No path: a binding is shown, logged and worded into a refusal, and the path holds the token.
+    expect(icsCredentialHosts({ url: ADDRESS })).toEqual({ url: { hosts: ['calendar.google.com'], methods: ['GET'] } });
+    expect(JSON.stringify(icsCredentialHosts({ url: ADDRESS }))).not.toContain('private-');
     expect(icsCredentialHosts({ url: 'http://cal.example.com/x' })).toEqual({ url: { hosts: [] } });
     const server = feedServer(fixture('google.ics'));
     const fetch = boundFetch(server.raw, { url: ADDRESS });

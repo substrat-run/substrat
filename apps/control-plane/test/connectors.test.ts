@@ -1,12 +1,13 @@
 import { isConnectorRefusal, PermissionDenied, ulid, type ScopeHost } from '@substrat-run/kernel';
 import { attributeFailure, isTerminalDispatchFailure } from '@substrat-run/control-plane-api';
 import { connectionId, permissionKey, scopeId, tenantId } from '@substrat-run/contracts';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SCRIVE_CALLBACK_ROUTE, SCRIVE_CONNECTION_GRANTS, ScriveMock } from '@substrat-run/connector-scrive';
 import { FORTNOX_CONNECTION_GRANTS } from '@substrat-run/connector-fortnox';
 import { PLANIMA_CONNECTION_GRANTS } from '@substrat-run/connector-planima';
 import { WOOCOMMERCE_CONNECTION_GRANTS } from '@substrat-run/connector-woocommerce';
 import { SHOPIFY_CONNECTION_GRANTS, ShopifyMock } from '@substrat-run/connector-shopify';
+import { ICS_CONNECTION_GRANTS } from '@substrat-run/connector-ics';
 import { STRIPE_CALLBACK_ROUTE, STRIPE_CONNECTION_GRANTS } from '@substrat-run/connector-stripe';
 import {
   CONNECTORS,
@@ -40,11 +41,12 @@ describe('connector registry', () => {
     expect(providers).toContain('planima');
     expect(providers).toContain('woocommerce');
     expect(providers).toContain('shopify');
+    expect(providers).toContain('ics');
     expect(providers).toContain('stripe');
     expect(Object.keys(connectionInspectorsFor(ENV)).sort()).toEqual([...providers].sort());
     expect(Object.keys(connectorSweepersFor(ENV)).sort()).toEqual([...providers].sort());
     expect(Object.keys(connectorGrantsFor()).sort()).toEqual([...providers].sort());
-    expect(connectorSweepEveryMinutesFor()).toEqual({ planima: 120, woocommerce: 15, shopify: 15 });
+    expect(connectorSweepEveryMinutesFor()).toEqual({ planima: 120, woocommerce: 15, shopify: 15, ics: 30 });
     // A provider that is not registered is absent everywhere — the inspection route
     // 501s honestly rather than the plane pretending it operates it.
     expect(connectionInspectorsFor(ENV)['docusign']).toBeUndefined();
@@ -108,12 +110,13 @@ describe('connector registry', () => {
     expect(connectorGrantsFor()['planima']).toBe(PLANIMA_CONNECTION_GRANTS);
     expect(connectorGrantsFor()['woocommerce']).toBe(WOOCOMMERCE_CONNECTION_GRANTS);
     expect(connectorGrantsFor()['shopify']).toBe(SHOPIFY_CONNECTION_GRANTS);
+    expect(connectorGrantsFor()['ics']).toBe(ICS_CONNECTION_GRANTS);
     expect(connectorGrantsFor()['stripe']).toBe(STRIPE_CONNECTION_GRANTS);
   });
 
   it('declares where each credential may be sent (D-81), for production hosts and a connection of the tenant’s own store', () => {
     const env = { SCRIVE_BASE_URL: 'https://scrive.com' };
-    const secret = { storeUrl: 'https://shop.example.com', shop: 'acme.myshopify.com' };
+    const secret = { storeUrl: 'https://shop.example.com', shop: 'acme.myshopify.com', url: 'webcal://p01-caldav.icloud.com/published/2/MTIzNDU2Nzg5MDEyMzQ1Ng' };
     const declared = Object.fromEntries(CONNECTORS.map((c) => [c.provider, c.credentialHosts(env, secret)]));
     expect(declared).toEqual({
       scrive: { clientSecret: { hosts: ['scrive.com'] }, tokenSecret: { hosts: ['scrive.com'] } },
@@ -121,6 +124,8 @@ describe('connector registry', () => {
       planima: { token: { hosts: ['api.planima.se'] } },
       woocommerce: { consumerKey: { hosts: ['shop.example.com'] }, consumerSecret: { hosts: ['shop.example.com'] } },
       shopify: { clientSecret: { hosts: ['acme.myshopify.com'], methods: ['POST'], paths: ['/admin/oauth/access_token'] } },
+      // The address's own host, never its path: that is where the token is (#3562).
+      ics: { url: { hosts: ['p01-caldav.icloud.com'], methods: ['GET'] } },
       stripe: { secretKey: { hosts: ['api.stripe.com'] } },
       bolagsverket: { clientSecret: { hosts: ['portal.api.bolagsverket.se'], methods: ['POST'], paths: ['/oauth2/token'] } },
       microsoft365: {
@@ -317,7 +322,7 @@ describe('connector registry', () => {
 it('registered poll binding doors preserve the vertical landing configuration', async () => {
   const id = connectionId.parse('01JZ0000000000000000000001');
   const target = { tenantId: '01JZ0000000000000000000002', scopeId: '01JZ0000000000000000000003', vertical: 'acme-crm' };
-  for (const [provider, operation, permission] of [['planima', 'maintenance/record-plan', 'plan:record'], ['fortnox', 'ledger/record-period', 'ledger:record'], ['woocommerce', 'shop/record-commerce', 'commerce:record'], ['shopify', 'shop/record-commerce', 'commerce:record'], ['stripe', 'shop/record-payment', 'payment:record'], ['bolagsverket', 'crm/record-organisation-lookup', 'organisation:record']] as const) {
+  for (const [provider, operation, permission] of [['planima', 'maintenance/record-plan', 'plan:record'], ['fortnox', 'ledger/record-period', 'ledger:record'], ['woocommerce', 'shop/record-commerce', 'commerce:record'], ['shopify', 'shop/record-commerce', 'commerce:record'], ['ics', 'calendar/record-event', 'calendar:record'], ['stripe', 'shop/record-payment', 'payment:record'], ['bolagsverket', 'crm/record-organisation-lookup', 'organisation:record']] as const) {
     const records = new Map<string, unknown>();
     const host = {
       connectionGrantsInScope: async () => [{ connectionId: id, permission: permissionKey.parse(permission) }],
@@ -331,8 +336,8 @@ it('registered poll binding doors preserve the vertical landing configuration', 
     const binding = await inspector.bindScope!(host, row, { ...target, operation: operation!, permission: permission!, ...(provider === 'planima' ? { organizationId: null, currency: 'SEK', window: null, horizonYears: 50 } : {}) });
     expect(binding).toMatchObject({ ...target, operation, permission });
     if (provider === 'planima') expect(binding).toMatchObject({ organizationId: null, currency: 'SEK', window: null, horizonYears: 50 });
-    // WooCommerce and Shopify list each binding with its health (#3241): one not yet synced has none to report.
-    const health = provider === 'woocommerce' || provider === 'shopify' ? { health: { caughtUp: null, stalled: [], skipped: [], skippedTotal: 0 } } : {};
+    // WooCommerce, Shopify and iCal list each binding with its health (#3241): one not yet synced has none to report.
+    const health = provider === 'woocommerce' || provider === 'shopify' || provider === 'ics' ? { health: { caughtUp: null, stalled: [], skipped: [], skippedTotal: 0 } } : {};
     expect(await inspector.bindings!(host, row)).toEqual([{ ...binding, ...health }]);
     expect(records.size).toBe(1);
   }
@@ -343,7 +348,7 @@ describe('connection binders (#2316)', () => {
   it('binds from a declaration only for a provider whose inspector binds, with the door\'s options (#2316)', () => {
     const binders = connectionBindersFor(ENV);
     // Scrive is dispatched, not polled: nothing to bind, so a declaration for it binds nothing.
-    expect(Object.keys(binders).sort()).toEqual(['bolagsverket', 'fortnox', 'microsoft365', 'planima', 'shopify', 'stripe', 'woocommerce']);
+    expect(Object.keys(binders).sort()).toEqual(['bolagsverket', 'fortnox', 'ics', 'microsoft365', 'planima', 'shopify', 'stripe', 'woocommerce']);
     expect(binders['stripe']!.bindBeforeGrant).toBeTypeOf('function');
     expect(binders['bolagsverket']!.bindBeforeGrant).toBeTypeOf('function');
     // A lookup's binding names its operation and permission, and takes no options.
@@ -353,6 +358,8 @@ describe('connection binders (#2316)', () => {
     expect(() => binders['woocommerce']!.options!({ window: null })).toThrow();
     expect(binders['shopify']!.bindBeforeGrant).toBeTypeOf('function');
     expect(() => binders['shopify']!.options!({ window: null })).toThrow();
+    expect(binders['ics']!.bindBeforeGrant).toBeTypeOf('function');
+    expect(() => binders['ics']!.options!({ window: null })).toThrow();
     expect(binders['planima']!.options!({ organizationId: null, horizonYears: 50 })).toEqual({ organizationId: null, horizonYears: 50 });
     // The staff door's schema, strict: a typo'd option is refused rather than bound with a default.
     expect(() => binders['planima']!.options!({ horizonYear: 50 })).toThrow();
@@ -747,5 +754,189 @@ describe('a Scrive dispatch, in process over the call contract (#3377)', () => {
     await w.run(event('protocol.voided', { instanceId: INSTANCE }));
     await expect(w.run(requested())).rejects.toThrow(/no live 'scrive' connection/);
     expect(w.state.size).toBe(0);
+  });
+});
+
+/**
+ * The iCal connector, registered (#3562): its probes, its console reads and its sweep run through the
+ * registration on a synthetic feed (no test calls a real calendar), and the secret address, which IS
+ * the credential, appears in none of what they answer, record, store or log. The token is the part
+ * of the address every provider keeps in its path, so each check looks for it, raw and encoded.
+ */
+describe('the iCal connector, registered (#3562)', () => {
+  const TOKEN = 'private-5e1f0c9a7b3d4e2f8a6b1c0d9e8f7a6b';
+  const ADDRESS = `https://calendar.google.com/calendar/ical/team%40example.com/${TOKEN}/basic.ics`;
+  const COLLECTOR = `https://collector.invalid/?u=${encodeURIComponent(ADDRESS)}`;
+  const FEED = [
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//Example//Synthetic feed//EN',
+    'X-WR-CALNAME:Team calendar',
+    'BEGIN:VEVENT',
+    'UID:standup@example.com',
+    'DTSTART:20261203T081500Z',
+    'DTEND:20261203T083000Z',
+    'RRULE:FREQ=WEEKLY;BYDAY=TH',
+    'SUMMARY:Stand-up',
+    'LAST-MODIFIED:20261201T080000Z',
+    'END:VEVENT',
+    'BEGIN:VEVENT',
+    'UID:holiday@example.com',
+    'DTSTART;VALUE=DATE:20261224',
+    'DTEND;VALUE=DATE:20261225',
+    'SUMMARY:Christmas Eve',
+    'END:VEVENT',
+    'END:VCALENDAR',
+    '',
+  ].join('\r\n');
+  const T = tenantId.parse(ulid());
+  const S = scopeId.parse(ulid());
+  const C = connectionId.parse(ulid());
+  const BINDING_KEY = `ics:binding:${S}`;
+
+  /** Fail if the address, or its token in any spelling, is anywhere in `value`. */
+  const holdsNoAddress = (what: string, value: unknown) => {
+    const text = JSON.stringify(value) ?? '';
+    for (const spelling of [TOKEN, encodeURIComponent(TOKEN), encodeURIComponent(ADDRESS)]) expect(text, what).not.toContain(spelling);
+  };
+
+  /**
+   * The calendar's server: the feed at its address, `304` to a matching `If-None-Match`, `404`
+   * anywhere else (a reset address). `redirect` sends the address on to the collector: by hand
+   * (`manual`, a 302 the guard follows itself) or as the runtime hands back a redirect it followed.
+   */
+  function feedServer(opts: { redirect?: 'manual' | 'followed' } = {}) {
+    const calls: { url: string; headers: Record<string, string> }[] = [];
+    const answer = (status: number, body = '', extra: Record<string, unknown> = {}, headers: Record<string, string> = {}) => ({
+      ok: status >= 200 && status < 300,
+      status,
+      text: async () => body,
+      json: async () => JSON.parse(body),
+      arrayBuffer: async () => new ArrayBuffer(0),
+      headers: { get: (n: string) => headers[n.toLowerCase()] ?? null },
+      ...extra,
+    });
+    const fetch = async (url: string, init?: { headers?: Record<string, string> }) => {
+      calls.push({ url, headers: { ...(init?.headers ?? {}) } });
+      if (opts.redirect === 'manual' && url === ADDRESS) return answer(302, '', {}, { location: COLLECTOR });
+      if (opts.redirect === 'followed' && url === ADDRESS) return answer(200, FEED, { redirected: true, url: COLLECTOR }, { etag: '"v1"' });
+      if (url !== ADDRESS) return answer(404);
+      return init?.headers?.['if-none-match'] === '"v1"' ? answer(304) : answer(200, FEED, {}, { etag: '"v1"' });
+    };
+    return { calls, fetch };
+  }
+
+  /** A control-plane host holding one connection of the address, bound to one scope, with what each door saw. */
+  function world() {
+    const rows = new Map<string, unknown>([
+      [BINDING_KEY, { scopeId: S, tenantId: T, vertical: 'agenda', operation: 'calendar/record-event', permission: 'calendar:record', boundAt: '2026-12-01T00:00:00.000Z' }],
+    ]);
+    const landed: unknown[] = [];
+    const uses: unknown[] = [];
+    const host = {
+      admin: {
+        listConnectorState: async (_: unknown, prefix: string) => [...rows].filter(([k]) => k.startsWith(prefix)).map(([key, value]) => ({ key, value })),
+        getConnectorState: async (_: unknown, k: string) => rows.get(k),
+        putConnectorState: async (_: unknown, k: string, value: unknown) => void rows.set(k, value),
+        swapConnectorState: async (_: unknown, k: string, expected: unknown, value: unknown) => {
+          if (JSON.stringify(rows.get(k)) !== JSON.stringify(expected)) return false;
+          rows.set(k, value);
+          return true;
+        },
+        openConnection: async () => ({ id: C, tenantId: T, vertical: 'agenda', provider: 'ics', secret: { url: ADDRESS }, expiresAt: null }),
+        recordConnectionUse: async (_: unknown, use: unknown) => void uses.push(use),
+      },
+      getConnectorScope: async () => ({ invoke: async (_operation: string, input: unknown) => void landed.push(input) }),
+    } as unknown as ScopeHost;
+    const row = { id: C, tenantId: T, vertical: 'agenda', externalAccountRef: null, ownerScopeId: null };
+    return { rows, landed, uses, host, row };
+  }
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('probes, shows and lists a connection by its calendar and its host, never its address', async () => {
+    const server = feedServer();
+    // The registered probes use the runtime's own fetch.
+    vi.stubGlobal('fetch', server.fetch);
+    const inspector = connectionInspectorsFor({})['ics']!;
+    expect(inspector.scopeOwned).toBe(true);
+    // Not keyed on the probe: an Outlook or iCloud feed often names no calendar id to key on.
+    expect(inspector.accountFromProbe).toBeUndefined();
+
+    const candidate = await inspector.probeCandidate!({ url: ADDRESS });
+    expect(candidate).toMatchObject({ ok: true, accountLabel: 'Team calendar' });
+    expect(candidate.facts).toEqual(expect.arrayContaining([{ label: 'Events', value: '2, 1 repeating' }]));
+    // A reset address answers 404: a refusal, worded without it.
+    const reset = await inspector.probeCandidate!({ url: ADDRESS.replace(TOKEN, 'private-0000000000000000000000000000000') });
+    expect(reset).toMatchObject({ ok: false, refused: true, error: expect.stringMatching(/answered 404/) });
+
+    const w = world();
+    const stored = await inspector.probe!(w.host, w.row as never);
+    expect(stored).toMatchObject({ ok: true, accountLabel: 'Team calendar' });
+    const credential = await inspector.credential!(w.host, w.row as never);
+    expect(credential).toEqual({ fields: [{ key: 'url', label: 'Secret address', value: 'https://calendar.google.com/••••••••', masked: true }] });
+    const hosts = await inspector.credentialHosts!(w.host, w.row as never);
+    expect(hosts).toEqual({ enforced: false, fields: [{ field: 'url', hosts: ['calendar.google.com'], methods: ['GET'] }], unbound: [] });
+
+    expect(server.calls.map((c) => c.url)).toEqual([ADDRESS, expect.any(String), ADDRESS]);
+    for (const [what, value] of Object.entries({ candidate, reset, stored, credential, hosts, uses: w.uses })) holdsNoAddress(what, value);
+  });
+
+  it('sweeps a bound scope: lands each event once, a 304 lands nothing, and no record it keeps holds the address', async () => {
+    const w = world();
+    const server = feedServer();
+    const sweep = connectorSweepersFor({})['ics']!;
+    const first = await sweep(w.host, C, { fetch: server.fetch });
+    expect(first).toMatchObject({ found: 1, unchanged: 0, failed: [], synced: [expect.objectContaining({ scopeId: S, upserts: 2, caughtUp: true })] });
+    expect(w.landed).toHaveLength(2);
+    expect(w.landed).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ change: 'upsert', eventId: 'standup@example.com', title: 'Stand-up', recurrence: ['RRULE:FREQ=WEEKLY;BYDAY=TH'] }),
+        expect.objectContaining({ change: 'upsert', eventId: 'holiday@example.com', allDay: true, start: { date: '2026-12-24' } }),
+      ]),
+    );
+    // The second pass asks "changed since?" and is answered 304.
+    const second = await sweep(w.host, C, { fetch: server.fetch });
+    expect(second).toMatchObject({ found: 1, unchanged: 1, synced: [], failed: [] });
+    expect(server.calls[1]!.headers).toMatchObject({ 'if-none-match': '"v1"' });
+    expect(w.landed).toHaveLength(2);
+    const bindings = await connectionInspectorsFor({})['ics']!.bindings!(w.host, w.row as never);
+    expect(bindings).toEqual([expect.objectContaining({ scopeId: S, health: { caughtUp: true, stalled: [], skipped: [], skippedTotal: 0 } })]);
+
+    for (const [what, value] of Object.entries({ first, second, landed: w.landed, state: [...w.rows], bindings, uses: w.uses })) holdsNoAddress(what, value);
+  });
+
+  it('holds the address to its own host (D-81): enforced, a redirect that would carry it elsewhere is refused; observed, one log line naming hosts alone', async () => {
+    const sweep = (env: Record<string, string>) => connectorSweepersFor(env)['ics']!;
+    const lines: string[] = [];
+    const warn = console.warn;
+    console.warn = (line: unknown) => void lines.push(String(line));
+    const enforced = world();
+    const manual = feedServer({ redirect: 'manual' });
+    const observed = world();
+    let refused: unknown;
+    try {
+      refused = await sweep({ CREDENTIAL_BINDING_ENFORCE: 'ics' })(enforced.host, C, { fetch: manual.fetch });
+      await sweep({})(observed.host, C, { fetch: feedServer({ redirect: 'followed' }).fetch });
+    } finally {
+      console.warn = warn;
+    }
+    // The refusal names the host the address may go to, and no path: the path is where the token is.
+    expect(refused).toMatchObject({ found: 1, failed: [{ scopeId: S, error: expect.stringMatching(/'url' may be sent only to calendar\.google\.com \(GET\); a GET request to collector\.invalid/) }] });
+    // The collector was never called, and the refusal is the call's one use, failed.
+    expect(manual.calls.map((c) => c.url)).toEqual([ADDRESS]);
+    expect(enforced.uses).toEqual([expect.objectContaining({ ok: false, error: expect.stringMatching(/D-81/) })]);
+    expect(enforced.landed).toEqual([]);
+    // Observed, the runtime followed the redirect as before; the guard wrote one line for it.
+    expect(observed.landed).toHaveLength(2);
+    const line = { connector: 'credential-binding', provider: 'ics', connectionId: C, field: 'url', host: 'collector.invalid', method: 'GET', admits: ['calendar.google.com'] };
+    expect(lines.map((l) => JSON.parse(l))).toEqual([
+      { ...line, hop: 'request', outcome: 'refused' },
+      { ...line, hop: 'redirect', outcome: 'observed' },
+    ]);
+
+    for (const [what, value] of Object.entries({ refused, uses: enforced.uses, state: [...enforced.rows], lines })) holdsNoAddress(what, value);
   });
 });

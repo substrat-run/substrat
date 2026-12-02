@@ -18,6 +18,7 @@
     "@substrat-run/adapter-email": "workspace:^",
     "@substrat-run/connector-bolagsverket": "workspace:^",
     "@substrat-run/connector-fortnox": "workspace:^",
+    "@substrat-run/connector-ics": "workspace:^",
     "@substrat-run/connector-mail-in": "workspace:^",
     "@substrat-run/connector-microsoft365": "workspace:^",
     "@substrat-run/connector-planima": "workspace:^",
