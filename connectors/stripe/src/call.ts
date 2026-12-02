@@ -7,9 +7,18 @@ import { probeStripeConnection, probeStripeSecret, type StripeCallOptions } from
  * #3377), shaped as Shopify's `runShopifyCall`.
  *
  * The control plane calls {@link runStripeCall} in its own process for the roles the contract has and
- * Stripe serves: `probe-candidate` (the connect-time check) and `probe` (the stored connection's,
- * opened by the account it is keyed on). Nothing else of the platform is handed in: no `ScopeHost`,
- * no `HostAdmin`, no tenant to choose.
+ * Stripe serves: `probe-candidate` (the connect-time check), `probe` (the stored connection's,
+ * opened by the account it is keyed on) and `bind`. Nothing else of the platform is handed in: no
+ * `ScopeHost`, no `HostAdmin`, no tenant to choose.
+ *
+ * A `bind` is where the connector says what a binding of it may carry. A Stripe binding names the
+ * scope, the operation each outcome lands through and the key it checks, which the platform holds,
+ * and nothing of Stripe's: there is no account, folder or window to choose, since a checkout names
+ * its own scope and the connection is the account. So a bind admits no options and answers none,
+ * calls nothing and writes nothing. The platform refuses a binding whose connection does not hold
+ * the key before it is called, and keeps the binding at `stripe:binding:<scopeId>` once it answered
+ * (`keyedInspection`'s `bind` in `@substrat-run/control-plane-api`), in the shape the checkout, the
+ * webhook and the sweep read back.
  *
  * The rest of the payment round trip is no role of the contract, and is handed one connection's door
  * instead (`StripeConnectionDoor`, `StripeReturnDoor`):
@@ -69,13 +78,13 @@ export async function runStripeCall(body: unknown, deps: StripeCallDeps): Promis
   }
   const req = parsed.data;
   if (req.provider !== 'stripe') throw new Error(`this connector serves stripe, not ${req.provider}`);
-  const served = ['probe-candidate', 'probe'];
+  const served = ['probe-candidate', 'probe', 'bind'];
   if (!served.includes(req.role)) throw new Error(`${req.role} is not served by this connector; it serves ${served.join(', ')}`);
   const options = 'config' in req && req.config !== undefined ? { ...deps.options, ...stripeCallOptionsOf(req.config) } : (deps.options ?? {});
 
   try {
     const result = await runRole(req, options, deps);
-    // A probe writes no state, and every call it made went through the platform's recorded `fetch`.
+    // A probe or a bind writes no state, and every call a probe made went through the platform's recorded `fetch`.
     return { ok: true, result, state: [], uses: [] };
   } catch (e) {
     if (deps.rethrow) throw e;
@@ -86,5 +95,11 @@ export async function runStripeCall(body: unknown, deps: StripeCallDeps): Promis
 async function runRole(req: ConnectorScriptCallRequest, options: StripeCallOptions, deps: StripeCallDeps): Promise<unknown> {
   if (req.role === 'probe-candidate') return probeStripeSecret(req.secret, { ...options, fetch: deps.fetch, timeoutMs: STRIPE_PROBE_TIMEOUT_MS });
   if (req.role === 'probe') return probeStripeConnection({ secret: req.connection.secret, fetch: deps.fetch }, options);
+  if (req.role === 'bind') {
+    // The names only, never the values: an option is the declaring app's, and is refused, not echoed.
+    const given = Object.keys(req.options);
+    if (given.length > 0) throw new ConnectorRefusal(`a Stripe binding takes no options; it was given ${given.join(', ')}`);
+    return { options: {} };
+  }
   throw new ConnectorRefusal(`${req.role} is not served by the Stripe connector`);
 }

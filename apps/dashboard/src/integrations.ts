@@ -294,7 +294,7 @@ export const PROVIDERS: Record<string, ProviderSpec> = {
     // key (`rk_test_…`) connects test mode: checkouts complete with test cards and no money moves.
     fields: [{ key: 'secretKey', label: 'Restricted key', secret: true, placeholder: 'rk_live_… or rk_test_…' }],
     // Empty for WooCommerce's reason: outcomes land through the consuming app's own operation,
-    // and `bindStripeScope` verifies its permission at bind time.
+    // and the platform verifies its permission at bind time.
     grants: [],
     // #3211: the key holds no account id, and the probe names the account and mode, so the plane keys
     // the connection on that: a key for the same account and mode rotates it, a key for another (or a

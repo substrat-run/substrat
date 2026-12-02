@@ -329,9 +329,11 @@ it('registered poll binding doors preserve the vertical landing configuration', 
       admin: {
         putConnectorState: async (_id: string, key: string, value: unknown) => { records.set(key, value); },
         listConnectorState: async (_id: string, prefix: string) => [...records].filter(([key]) => key.startsWith(prefix)).map(([key, value]) => ({ key, value })),
+        // Stripe binds over the contract's `bind` role (#3377), which opens the row's live connection.
+        openConnection: async () => ({ id, tenantId: target.tenantId, vertical: target.vertical, provider, secret: { secretKey: 'rk_test_51Fixture' }, expiresAt: null }),
       },
     } as unknown as ScopeHost;
-    const row = { id } as Parameters<NonNullable<ReturnType<typeof connectionInspectorsFor>[string]['bindScope']>>[1];
+    const row = { id, tenantId: target.tenantId, vertical: target.vertical, externalAccountRef: null, ownerScopeId: null } as Parameters<NonNullable<ReturnType<typeof connectionInspectorsFor>[string]['bindScope']>>[1];
     const inspector = connectionInspectorsFor({})[provider]!;
     const binding = await inspector.bindScope!(host, row, { ...target, operation: operation!, permission: permission!, ...(provider === 'planima' ? { organizationId: null, currency: 'SEK', window: null, horizonYears: 50 } : {}) });
     expect(binding).toMatchObject({ ...target, operation, permission });

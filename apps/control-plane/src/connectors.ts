@@ -153,17 +153,14 @@ import {
   STRIPE_SWEEP_TIMEOUT_MS,
   StripeCheckoutRefusal,
   StripeKeyRefusal,
-  bindStripeScope,
   createStripeCheckout,
   handleStripeCallback,
-  listStripeBindings,
   prepareStripeCandidate,
   runStripeCall,
   stripeConnectionActivity,
   stripeCredentialSummary,
   stripeCredentialHosts,
   sweepStripe,
-  unbindStripeScope,
   type StripeConnectorOptions,
 } from '@substrat-run/connector-stripe';
 import {
@@ -1002,9 +999,12 @@ const ICS: ConnectorRegistration = {
  * re-reads every open session, so an account where the key may not register an endpoint is
  * complete, just slower. Outcomes land through the binding's operation as `paymentChange`.
  *
- * Over the one call contract (D-73, #3377): its probes are calls into `runStripeCall` in this
- * process, through `keyedInspection`, which opens the stored connection by the account it is keyed
- * on. The checkout, the webhook and the sweep are no role of the contract (the call says why) and are
+ * Over the one call contract (D-73, #3377): its probes and its bind are calls into `runStripeCall` in
+ * this process, through `keyedInspection`, which opens the stored connection by the account it is
+ * keyed on. A bind is refused before anything is opened while the connection does not hold the key in
+ * the scope; the connector answers that a Stripe binding carries no options, and the platform keeps
+ * the binding at the connector's key, in its shape (`keyedBindings`, as WooCommerce's and Shopify's).
+ * The checkout, the webhook and the sweep are no role of the contract (the call says why) and are
  * handed one connection's door, built here from the host and bound to the connection id, with a
  * `fetch` bounded and recorded against it, so the connector is never handed the host. Every row stays
  * at its key, in its shape.
@@ -1024,6 +1024,8 @@ const stripeSpec = (env: ConnectorEnv): KeyedConnectorSpec => ({
   serve: (request, io) => runStripeCall(request, { ...io, options: env.STRIPE_API_BASE ? { apiBase: env.STRIPE_API_BASE } : {} }),
 });
 
+const STRIPE_BINDINGS = keyedBindings('stripe');
+
 const STRIPE: ConnectorRegistration = {
   provider: 'stripe',
   grants: STRIPE_CONNECTION_GRANTS,
@@ -1038,10 +1040,9 @@ const STRIPE: ConnectorRegistration = {
       // The key does not say which account it reaches, and the probe does: the connection is keyed on
       // the account and mode it names, on every door a key comes in by.
       accountFromProbe: true,
-      bindScope: (h, row, target) =>
-        bindStripeScope(connectionBindingDoor(h, row.id), { ...target, connectionId: row.id, externalAccountRef: row.externalAccountRef }),
-      bindings: (h, row) => listStripeBindings(connectionBindingDoor(h, row.id).state),
-      unbindScope: (h, row, scopeId) => unbindStripeScope(connectionBindingDoor(h, row.id).state, scopeId),
+      bindScope: (h, row, target) => inspection.bind(h, row, target),
+      bindings: (h, row) => STRIPE_BINDINGS.list(h, row.id),
+      unbindScope: (h, row, scopeId) => STRIPE_BINDINGS.unbind(h, row.id, scopeId),
       probe: inspection.probe,
       activity: async (h, row) => stripeConnectionActivity(connectionBindingDoor(h, row.id).state),
       credential: async (h, row) => stripeCredentialSummary(await inspection.secret(h, row)),

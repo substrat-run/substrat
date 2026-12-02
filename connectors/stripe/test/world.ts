@@ -24,9 +24,8 @@ import {
   type OperationHandler,
 } from '@substrat-run/kernel';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { connectionBindingDoor, connectionStateOf, firstPartyConnectionDoor, keyedInspection } from '@substrat-run/control-plane-api';
+import { connectionStateOf, firstPartyConnectionDoor, keyedInspection } from '@substrat-run/control-plane-api';
 import {
-  bindStripeScope,
   createStripeCheckout,
   handleStripeCallback,
   prepareStripeCandidate,
@@ -63,16 +62,9 @@ function doors(host: SqliteScopeHost, fetch: FetchLike, options: StripeConnector
     return { connectionId: door.connectionId, state: door.state, open: () => door.open({ tenantId: row.tenantId, vertical: row.vertical, externalAccountRef: row.externalAccountRef }) };
   };
   return {
-    bind: (row: Row, scope: string) =>
-      bindStripeScope(connectionBindingDoor(host, row.id), {
-        connectionId: row.id,
-        tenantId: row.tenantId,
-        scopeId: scope,
-        vertical: 'shop',
-        operation: OPERATION,
-        permission: RECORD,
-        externalAccountRef: row.externalAccountRef,
-      }),
+    /** Over the contract's `bind` role, as the control plane binds: opened by the account the row is keyed on. */
+    bind: (row: Row, scope: string, options?: Record<string, unknown>) =>
+      inspection.bind(host, { ...row, ownerScopeId: null }, { tenantId: row.tenantId, scopeId: scope, vertical: 'shop', operation: OPERATION, permission: RECORD }, options),
     checkout: (row: Row, scope: string, request: Parameters<typeof createStripeCheckout>[2]) => createStripeCheckout(checkoutDoor(row), scope, request, options),
     sweep: (id: ConnectionId) => sweepStripe(firstPartyConnectionDoor(host, id, 'stripe', { fetch, timeoutMs: 30_000 }), options),
     probe: (row: Row) => inspection.probe(host, { ...row, ownerScopeId: null }),
@@ -182,7 +174,7 @@ export async function world(
     landed,
     options,
     order,
-    bind: () => via.bind(connection, s),
+    bind: (options?: Record<string, unknown>) => via.bind(connection, s, options),
     checkout: (over: Record<string, unknown> = {}) => via.checkout(connection, s, order(over)),
     sweep: () => via.sweep(connId),
     probe: () => via.probe(connection),

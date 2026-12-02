@@ -1,5 +1,6 @@
 import {
   connectionId as connectionIdSchema,
+  connectorBindResult,
   connectorSweepResult,
   instant,
   scopeId as scopeIdSchema,
@@ -169,23 +170,35 @@ export interface KeyedBindings {
   read(admin: HostAdmin, connectionId: ConnectionId, scopeId: string): Promise<KeyedBinding | null>;
 }
 
+/**
+ * What refuses a binding before anything is opened or written: another scope for a scope's own
+ * connection, and a connection that does not hold the landing key in the scope (unless the automatic
+ * pass checked the declaration and grants the key after this write).
+ */
+async function refuseUnbindable(
+  host: Pick<ScopeHost, 'connectionGrantsInScope'>,
+  row: Pick<Connection, 'id' | 'ownerScopeId'>,
+  input: Pick<KeyedBindTarget, 'tenantId' | 'scopeId' | 'permission' | 'grantPreflighted'>,
+): Promise<void> {
+  const tenant = tenantIdSchema.parse(input.tenantId);
+  const scope = scopeIdSchema.parse(input.scopeId);
+  if (row.ownerScopeId && row.ownerScopeId !== input.scopeId) {
+    throw new Error(`connection ${row.id} is scope ${row.ownerScopeId}'s own, and lands in that scope alone, not ${input.scopeId}`);
+  }
+  if (input.grantPreflighted) return;
+  const granted = await host.connectionGrantsInScope(tenant, scope);
+  if (!granted.some((g) => g.connectionId === row.id && g.permission === input.permission)) {
+    throw new Error(
+      `connection ${row.id} does not hold '${input.permission}' on scope ${input.scopeId} — ` +
+        `a sweep would read the provider and then fail to land it. Grant it first (grantToConnection), then bind.`,
+    );
+  }
+}
+
 export function keyedBindings(provider: string): KeyedBindings {
   return {
     async bind(host, row, input) {
-      const tenant = tenantIdSchema.parse(input.tenantId);
-      const scope = scopeIdSchema.parse(input.scopeId);
-      if (row.ownerScopeId && row.ownerScopeId !== input.scopeId) {
-        throw new Error(`connection ${row.id} is scope ${row.ownerScopeId}'s own, and lands in that scope alone, not ${input.scopeId}`);
-      }
-      if (!input.grantPreflighted) {
-        const granted = await host.connectionGrantsInScope(tenant, scope);
-        if (!granted.some((g) => g.connectionId === row.id && g.permission === input.permission)) {
-          throw new Error(
-            `connection ${row.id} does not hold '${input.permission}' on scope ${input.scopeId} — ` +
-              `a sweep would read the provider and then fail to land it. Grant it first (grantToConnection), then bind.`,
-          );
-        }
-      }
+      await refuseUnbindable(host, row, input);
       const binding: KeyedBinding = {
         scopeId: input.scopeId,
         tenantId: input.tenantId,
@@ -507,8 +520,9 @@ export function keyedDispatch(spec: KeyedConnectorSpec, deps: { host: ScopeHost;
   };
 }
 
-/** A keyed connector's two probes and its credential read, over the contract. */
+/** A keyed connector's two probes, its credential read and its `bind`, over the contract. */
 export function keyedInspection(spec: KeyedConnectorSpec, deps: { fetch: FetchLike }) {
+  const bindings = keyedBindings(spec.provider);
   const probeOf = (response: ConnectorCallResponse): ConnectionProbe => {
     if (!response.ok) throw new Error(response.error);
     // Handed on unparsed, as an in-process probe always was: the routes parse it.
@@ -540,5 +554,41 @@ export function keyedInspection(spec: KeyedConnectorSpec, deps: { fetch: FetchLi
       probeOf(await spec.serve({ role: 'probe-candidate', provider: spec.provider, secret }, { fetch: guardedFor(spec, deps.fetch, null, secret), rethrow: true })),
     /** The row's opened credential, for the connector's own summary of it. */
     secret: async (host: ScopeHost, row: KeyedConnectionRow): Promise<Readonly<Record<string, unknown>>> => (await openRow(host, row)).secret as Record<string, unknown>,
+    /**
+     * Bind one scope over the contract's `bind` role (#3377; Stripe the first keyed provider to speak
+     * it). What the platform decides is decided first, before the credential is opened: a scope's own
+     * connection binds that scope alone, and the connection must hold the landing key there. Then the
+     * row is opened by the account and owner it is keyed on, refused if the live connection is another,
+     * and the connector is called with the options as declared. A keyed binding keeps none, so a
+     * connector that answers any is refused rather than have them dropped. The binding is kept where
+     * {@link keyedBindings} keeps it, in its shape: what the connector's own code reads back.
+     *
+     * A refusal reaches the caller as the connector threw it, since a person may be waiting on the
+     * form. The `fetch` it is handed records each call as it is made, so uses it answers are not
+     * recorded again; a connector that binds calls nothing, Stripe's included.
+     */
+    bind: async (host: ScopeHost, row: KeyedConnectionRow, target: KeyedBindTarget, options: Record<string, unknown> = {}): Promise<KeyedBinding> => {
+      await refuseUnbindable(host, row, target);
+      const open = await openRow(host, row);
+      const response = await spec.serve(
+        {
+          role: 'bind',
+          provider: spec.provider,
+          connection: callConnection(spec.provider, open, row.externalAccountRef),
+          scopeId: scopeIdSchema.parse(target.scopeId),
+          options,
+        },
+        { fetch: recordingFetch(host.admin, spec.provider, open.id, guardedFor(spec, deps.fetch, open.id, open.secret)), rethrow: true },
+      );
+      if (!response.ok) throw new Error(response.error);
+      if (response.state.length > 0) throw new Error(`the ${spec.provider} connector wrote connector state, which a bind never does`);
+      const answered = connectorBindResult.safeParse(response.result);
+      if (!answered.success) throw new Error(`the ${spec.provider} connector answered a binding that does not read as one`);
+      if (Object.keys(answered.data.options).length > 0) {
+        throw new Error(`the ${spec.provider} connector answered binding options, which a keyed binding does not keep`);
+      }
+      // Checked above, before the credential was opened.
+      return bindings.bind(host, row, { ...target, grantPreflighted: true });
+    },
   };
 }

@@ -4,20 +4,17 @@ import {
   FINAL_PAYMENT_CHECKOUT_STATUSES,
   instant,
   paymentChange,
-  scopeId as scopeIdSchema,
-  tenantId as tenantIdSchema,
   type ConnectionActivity,
   type ConnectionCheckoutRequest,
   type ConnectionCheckoutResult,
   type ConnectionCredential,
-  type ConnectionId,
   type ConnectionProbe,
   type PaymentChange,
   type PaymentCheckoutStatus,
 } from '@substrat-run/contracts';
 import type { ConnectionContext, FetchLike } from '@substrat-run/kernel';
 import { deadlineFetch } from '@substrat-run/kernel';
-import type { StripeBindingDoor, StripeConnection, StripeConnectionDoor, StripeReturnDoor, StripeState } from './connection.js';
+import type { StripeConnection, StripeConnectionDoor, StripeReturnDoor, StripeState } from './connection.js';
 import {
   isLiveKey,
   maskKeys,
@@ -51,7 +48,7 @@ export {
 export { currencyOf, fromMinorUnits, stripeExponent, StripeMoneyError, STRIPE_MAX_AMOUNT, toMinorUnits } from './money.js';
 export { stripeSignatureHeader, verifyStripeSignature, STRIPE_SIGNATURE_TOLERANCE_SECONDS } from './signature.js';
 export { StripeMock, type StripeMockOptions } from './mock.js';
-export type { StripeBindingDoor, StripeConnection, StripeConnectionDoor, StripeReturnDoor, StripeScopeDoor, StripeState } from './connection.js';
+export type { StripeConnection, StripeConnectionDoor, StripeReturnDoor, StripeScopeDoor, StripeState } from './connection.js';
 export {
   runStripeCall,
   stripeCallOptionsOf,
@@ -88,9 +85,12 @@ export {
  *
  * ## Where the data lands, and why the connector does not decide
  *
- * As for WooCommerce: {@link bindStripeScope} names the scope, the operation the outcomes land
- * through and the permission it checks, and refuses a binding whose connection does not hold it.
- * A checkout is only opened for a bound scope, so a payment always has somewhere to land.
+ * As for WooCommerce: a binding names the scope, the operation the outcomes land through and the
+ * permission it checks, and is refused while its connection does not hold it. Binding is the call
+ * contract's `bind` role ({@link runStripeCall}), where the connector says what a binding of it may
+ * carry (nothing beyond those three); the platform checks the key and keeps the binding at
+ * `stripe:binding:<scopeId>`, in the {@link StripeBinding} shape this connector reads back. A
+ * checkout is only opened for a bound scope, so a payment always has somewhere to land.
  *
  * ## One reference is never paid twice through this door
  *
@@ -332,54 +332,10 @@ const iso = (ms: number): string => new Date(ms).toISOString();
 // Bindings
 // ---------------------------------------------------------------------------------------------
 
-/** Declare that a connection's checkouts for one scope land there. Refuses a binding whose grant is missing. */
-export async function bindStripeScope(
-  door: StripeBindingDoor,
-  input: {
-    connectionId: ConnectionId;
-    tenantId: string;
-    scopeId: string;
-    vertical: string;
-    operation: string;
-    permission: string;
-    /** The connection's `externalAccountRef`. See {@link StripeBinding.externalAccountRef}. */
-    externalAccountRef?: string | null;
-    /** Internal automatic-pass path: the declaration was checked and its grant follows this write. */
-    grantPreflighted?: boolean;
-    now?: () => number;
-  },
-): Promise<StripeBinding> {
-  const tenantId = tenantIdSchema.parse(input.tenantId);
-  const scopeId = scopeIdSchema.parse(input.scopeId);
-  const held = input.grantPreflighted || (await door.holds({ tenantId, scopeId, permission: input.permission }));
-  if (!held) {
-    throw new Error(
-      `connection ${input.connectionId} does not hold '${input.permission}' on scope ${input.scopeId} — ` +
-        `a paid checkout would then fail to land. Grant it first (grantToConnection), then bind.`,
-    );
-  }
-  const binding: StripeBinding = {
-    scopeId: input.scopeId,
-    tenantId: input.tenantId,
-    vertical: input.vertical,
-    operation: input.operation,
-    permission: input.permission,
-    ...(input.externalAccountRef ? { externalAccountRef: input.externalAccountRef } : {}),
-    boundAt: iso(input.now?.() ?? Date.now()),
-  };
-  await door.state.put(bindingKey(input.scopeId), binding);
-  return binding;
-}
-
 /** Every scope this connection lands checkouts in. Tombstones are left out. */
 export async function listStripeBindings(state: ConnectionContext['state']): Promise<StripeBinding[]> {
   const rows = await state.list(BINDING_PREFIX);
   return rows.filter((r) => r.value !== null && typeof r.value === 'object').map((r) => r.value as StripeBinding);
-}
-
-/** Stop landing in one scope. Checkouts already open for it keep their rows, and fail to land until it is bound again. */
-export async function unbindStripeScope(state: ConnectionContext['state'], scopeId: string): Promise<void> {
-  await state.put(bindingKey(scopeId), null);
 }
 
 async function bindingOf(state: ConnectionContext['state'], scopeId: string): Promise<StripeBinding | null> {

@@ -59,13 +59,3 @@ export interface StripeReturnDoor {
   readonly state: StripeState;
   open(at: { tenantId: string; vertical: string; externalAccountRef?: string | null }): Promise<StripeConnection>;
 }
-
-/** The binding verbs: this connection's state, and whether it holds a key in one of its scopes. */
-export interface StripeBindingDoor {
-  readonly state: ConnectionContext['state'];
-  /**
-   * Whether THIS connection holds `permission` on the scope, read off the tuples the landing invoke
-   * is gated on (`connectionGrantsInScope`), not off a directory row that may not have reached it.
-   */
-  holds(target: { tenantId: string; scopeId: string; permission: string }): Promise<boolean>;
-}
