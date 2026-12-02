@@ -74,9 +74,11 @@ never reaches the vertical, with or without edge data. A vertical reads them wit
 on the same terms as `readRoutedNode` and answers `null` fields otherwise. It is the edge's estimate
 of a network address: a VPN moves it.
 
-Locally there is no router. A host running with `ALLOW_DEV_NODE` reads the headers as the request
-sends them, so a test or a dev request sets the ones `routedGeoHeaders` (contracts) writes for a
-given geo, the same ones the router writes.
+Locally there is no router. `readRoutedGeo` does not read `ALLOW_DEV_NODE` itself: the host passes
+it, as `readRoutedGeo(headers, { expectedSecret, allowUnsigned: env.ALLOW_DEV_NODE === 'true' })`,
+the same option `readRoutedNode` takes. With it, the headers are read as the request sends them, so
+a test or a dev request sets the ones `routedGeoHeaders` (contracts) writes for a given geo, the
+same ones the router writes.
 
 The route envelope (wire signing) does not sign these headers, and the platform entry lists them
 nowhere as unsigned, so a deployment admitted by the envelope alone (`signed-only`) does not see
