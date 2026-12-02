@@ -1,8 +1,8 @@
 /**
- * Todo's HTTP app over a node host: what the Notes pair serves as its copy of Todo
- * (`demos/notes/src/server.ts`), and what a test drives without a port (the scenario suite never
- * reaches it). `pnpm dev` no longer serves it: Todo runs locally on its generated entry,
- * `src/worker.generated.ts`, under `substrat serve` (#3525).
+ * Todo's HTTP app over a node host: what a test drives without a port, the Notes pair's suites
+ * among them (`demos/notes/test`). Nothing serves it: Todo runs locally on its generated entry,
+ * `src/worker.generated.ts`, under `substrat serve` (#3525), and beside Notes as its peer
+ * (`substrat serve --peer`, #3378).
  */
 import { Hono } from 'hono';
 import { substratError } from '@substrat-run/contracts';
@@ -19,13 +19,14 @@ export interface AppOptions {
   /** After a person's first join here: what the host owes them, such as their owner grant. */
   onJoined?: (caller: DevCaller) => Promise<void>;
   /**
-   * Where the mail an invite queues is written, as soon as the call commits: the Notes harness hands in
+   * Where the mail an invite queues is written, as soon as the call commits: a harness hands in
    * adapter-sqlite's `devMailOutbox`, named here only by the stub options it adds.
    */
   outbox?: { kick(caller: DevCaller): Pick<ScopeStubOptions, 'onPlatformRequests'> };
   /**
-   * Routes a harness adds beside this vertical's own, ahead of them. The Notes pair mounts Todo's
-   * calls to that plugin, made as the person signed in here, through it (`demos/notes`, #3161).
+   * Routes a harness adds beside this vertical's own, ahead of them. The Notes pair's suites mount
+   * Todo's calls to that plugin, made as the person signed in here, through it (`demos/notes`,
+   * #3161); the generated entry serves the same calls from `src/export-routes.ts`.
    */
   routes?: (app: Hono) => void;
 }

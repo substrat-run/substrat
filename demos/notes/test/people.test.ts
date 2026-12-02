@@ -18,7 +18,7 @@ import { PEOPLE_TTL_SECONDS, devPeople, type DevCaller, type DevPeople } from '@
 import { ulid } from '@substrat-run/kernel';
 import { createApp as createTodoApp } from '@substrat-run/demo-todo/src/app.js';
 import { createApp } from '../src/app.js';
-import { rolesFromTodo } from '../src/provision.js';
+import { rolesFromMaster } from '../src/provision.js';
 import { DEV_PROVIDER, eraseAtTodo, seedPair, type Pair } from '../src/seed.js';
 
 let dir: string;
@@ -91,7 +91,7 @@ beforeAll(async () => {
       if (todoDown) throw new Error('todo is unreachable');
       return pair.peer.invoke('todo', 'todo/resolve-person', login);
     },
-    roles: rolesFromTodo,
+    roles: rolesFromMaster,
     now: () => new Date(now),
   });
   notesApp = createApp({

@@ -12,7 +12,7 @@ export const MODULES = [notesModule];
 
 /**
  * Nobody is assigned this by hand. The door seats it from what the app that owns the people
- * answers, through {@link rolesFromTodo}, and takes it away the same way.
+ * answers, through {@link rolesFromMaster}, and takes it away the same way.
  */
 export const ROLES: RoleDefinition[] = [
   {
@@ -27,7 +27,7 @@ export const ROLES: RoleDefinition[] = [
  * `member` and writes here; a key this does not name maps to nothing, so a role Todo adds later
  * gives nobody anything in Notes until this says what it means.
  */
-export const rolesFromTodo = (todoRoles: readonly string[]): string[] => (todoRoles.includes('member') ? ['writer'] : []);
+export const rolesFromMaster = (todoRoles: readonly string[]): string[] => (todoRoles.includes('member') ? ['writer'] : []);
 
 export const permissions = definePermissions({
   modules: MODULES,
