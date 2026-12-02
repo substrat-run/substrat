@@ -40,6 +40,7 @@ import {
   type EntitlementGrantResult,
   type EntitlementRow,
 } from './directory-tenant-entitlements.js';
+import { dumpIdentityRows, linkIdentityIn, resolveIdentityIn, unlinkIdentityIn, type IdentityRow } from './directory-tenant-identities.js';
 
 export const TENANT_TUPLES = '_substrat_tenant_tuples';
 export const MEMBERSHIP_FENCES = '_substrat_membership_fences';
@@ -234,7 +235,7 @@ export function applyMembershipIn(
 // -- step 3e: the units a cut-over tenant's object runs first -----------------
 
 /**
- * One unit of a cut-over family (tuples and fences, then orgs, then entitlements), as the directory hands it to a cut-over
+ * One unit of a cut-over family (tuples and fences, then orgs, then entitlements, then identity links), as the directory hands it to a cut-over
  * tenant's object (`tupleFirst`). Whatever the directory alone holds is decided there first and handed
  * in: whether an org exists while orgs are still the directory's (`orgKnown`; an org is never removed
  * from a live tenant, so the answer cannot go stale; null once orgs are the object's, which then reads
@@ -252,13 +253,17 @@ export type TupleOp =
   // The fourth family: entitlements, merged and judged a no-op in the object. The admin row's
   // `before`/`after` are filled here from what the unit read and wrote, as the directory fills them.
   | { kind: 'grantEntitlement'; key: string; input: EntitlementGrantInput; actor: string; audit: TupleAdminEntry | null }
-  | { kind: 'revokeEntitlement'; key: string; audit: TupleAdminEntry | null };
+  | { kind: 'revokeEntitlement'; key: string; audit: TupleAdminEntry | null }
+  // The fifth family: identity links, judged a no-op or a conflict in the object.
+  | { kind: 'linkIdentity'; provider: string; externalId: string; principal: string; scopeId: string | null; createdAt: string; audit: TupleAdminEntry | null }
+  | { kind: 'unlinkIdentity'; principal: string; audit: TupleAdminEntry | null };
 
 /**
  * What each op answers: `write` nothing, `assignRole` its refusal, `membership` its result,
  * `revokeAndFence` whether it changed, `orgTuple` nothing or an unknown org, `createOrg` whether it
  * created or the slug's conflict (refusals cross the hop as data, so their code survives it),
- * `grantEntitlement` its before/after, `revokeEntitlement` the row it removed.
+ * `grantEntitlement` its before/after, `revokeEntitlement` the row it removed, `linkIdentity` whether it
+ * linked or the binding's conflict, `unlinkIdentity` whether it removed anything.
  */
 export type TupleOpResult =
   | Record<string, never>
@@ -269,7 +274,9 @@ export type TupleOpResult =
   | { created: boolean }
   | { conflict: string }
   | { grant: EntitlementGrantResult }
-  | { revoked: EntitlementRow | null };
+  | { revoked: EntitlementRow | null }
+  | { linked: boolean }
+  | { unlinked: boolean };
 
 /** Run one op in the caller's transaction. */
 export function runTupleOp(store: TupleStore, tenantId: string, op: TupleOp): TupleOpResult {
@@ -318,6 +325,23 @@ export function runTupleOp(store: TupleStore, tenantId: string, op: TupleOp): Tu
       if (revoked && op.audit) store.admin({ ...op.audit, before: entitlementAuditOf(op.key, revoked) });
       return { revoked };
     }
+    case 'linkIdentity': {
+      let linked: boolean;
+      try {
+        linked = linkIdentityIn(store, op.provider, op.externalId, op.principal, tenantId, op.scopeId, op.createdAt);
+      } catch (err) {
+        // Thrown before any write: answered as data, so the directory rethrows it with its code.
+        if ((err as { code?: unknown }).code === 'conflict') return { conflict: (err as Error).message };
+        throw err;
+      }
+      if (linked && op.audit) store.admin(op.audit);
+      return { linked };
+    }
+    case 'unlinkIdentity': {
+      const unlinked = unlinkIdentityIn(store, tenantId, op.principal);
+      if (unlinked && op.audit) store.admin(op.audit);
+      return { unlinked };
+    }
     default:
       // An op this build does not know (a newer directory against an older object) writes nothing.
       throw new Error(`unknown tuple op ${(op as { kind: string }).kind}`);
@@ -333,14 +357,26 @@ export type TupleRead =
   | { kind: 'org'; orgId: string }
   | { kind: 'orgs' }
   | { kind: 'entitlements' }
-  | { kind: 'holdsEntitlement'; key: string; now: string };
+  | { kind: 'holdsEntitlement'; key: string; now: string }
+  | { kind: 'identity'; provider: string; externalId: string }
+  | { kind: 'identities' };
 
 export function runTupleRead(
   sql: SqlStorage,
   kernelSql: SwitchSql,
   tenantId: string,
   q: TupleRead,
-): PermissionTupleRow[] | MemberTupleRow[] | string[] | OrgRow | OrgRow[] | EntitlementRow[] | boolean | null {
+):
+  | PermissionTupleRow[]
+  | MemberTupleRow[]
+  | string[]
+  | OrgRow
+  | OrgRow[]
+  | EntitlementRow[]
+  | IdentityRow[]
+  | { principal: string; scopeId: string | null }
+  | boolean
+  | null {
   switch (q.kind) {
     case 'tuples':
       return tenantTupleRows(sql, tenantId, q.subject, q.relationPrefix);
@@ -358,5 +394,10 @@ export function runTupleRead(
       return listEntitlementRows(sql, tenantId);
     case 'holdsEntitlement':
       return holdsEntitlement(sql, tenantId, q.key, q.now);
+    case 'identity':
+      // An unlinked subject is answered null: `undefined` is not a value every hop keeps.
+      return resolveIdentityIn(sql, tenantId, q.provider, q.externalId) ?? null;
+    case 'identities':
+      return dumpIdentityRows(sql, tenantId);
   }
 }

@@ -229,7 +229,7 @@ describe('directory cut-over, memberships and grants (K-68 step 3e)', () => {
   it('a verified tenant writes its memberships, grants and removals first to its own object, reads them there, and flipping it off returns it to the directory with no difference', async () => {
     const { directory, world } = await verified(withOwner);
     const t = world.t;
-    expect(await flip(directory, t, 'on')).toMatchObject({ state: 'on', tables: ['_substrat_roles', '_substrat_tenant_tuples', '_substrat_membership_fences', 'orgs', '_substrat_entitlements'] });
+    expect(await flip(directory, t, 'on')).toMatchObject({ state: 'on', tables: ['_substrat_roles', '_substrat_tenant_tuples', '_substrat_membership_fences', 'orgs', '_substrat_entitlements', '_substrat_identities'] });
 
     // A grant, a membership with its org, and a removal: each decided and written in the object first.
     const grant = entry(t, 'grant');
@@ -552,5 +552,128 @@ describe('directory cut-over, entitlements (K-68 step 3e)', () => {
     // The dual-write copies both to the object, unflagged: its rows were never the object's to drop.
     await directory.settleDirectoryMirror();
     expect((await entitlementsIn(tenantObject(t), t)).map((e) => e['entitlement_key'])).toEqual(['sku:pro']);
+  });
+});
+
+// -- the fifth family: identity links -----------------------------------------------------------------
+
+const PROVIDER = 'oidc:cutover';
+const identitiesIn = (stub: DurableObjectStub, tenantId: string) =>
+  runInDurableObject(stub, (_i, state) =>
+    state.storage.sql
+      .exec(`SELECT provider, external_id, principal_id, scope_id, created_at FROM _substrat_identities WHERE tenant_id = ? ORDER BY provider, external_id`, tenantId)
+      .toArray(),
+  );
+/** p-a holds two links (one per provider), so an unlink removes, and owes, more than one key. */
+const withLinks = (sql: SqlStorage, w: World): void => {
+  insertOf(sql, '_substrat_identities', { provider: PROVIDER, external_id: 'sub-a', principal_id: 'p-a', tenant_id: w.t, created_at: NOW });
+  insertOf(sql, '_substrat_identities', { provider: 'oidc:other', external_id: 'sub-a2', principal_id: 'p-a', tenant_id: w.t, created_at: NOW });
+};
+
+describe('directory cut-over, identity links (K-68 step 3e)', () => {
+  it('a verified tenant links and unlinks first in its own object, reads its links there, and flipping it off returns it to the directory with no difference', async () => {
+    const { directory, world } = await verified(withLinks);
+    const t = world.t;
+    expect((await flip(directory, t, 'on')).tables).toContain('_substrat_identities');
+
+    // A link: judged and written in the object first, then the directory's fallback with its admin row.
+    const linked = entry(t, 'linkIdentity');
+    expect(await directory.linkIdentity(PROVIDER, 'sub-b', 'p-b', t, null, NOW, linked as never)).toBe(true);
+    expect(await adminIds(directory, [linked.id])).toEqual([linked.id]);
+    // The same binding again is a no-op judged in the object: no admin row.
+    const again = entry(t, 'linkIdentity');
+    expect(await directory.linkIdentity(PROVIDER, 'sub-b', 'p-b', t, null, NOW, again as never)).toBe(false);
+    expect(await adminIds(directory, [again.id])).toEqual([]);
+    // Another principal for a bound subject is refused, with its code, through the coordinator's path.
+    const refused = await directory.reply('linkIdentity', [PROVIDER, 'sub-b', 'p-c', t, null, NOW, entry(t, 'linkIdentity') as never]);
+    expect(refused).toMatchObject({ failure: { code: 'conflict', message: expect.stringMatching(/already bound to p-b/) } });
+    expect(await identitiesIn(directory, t)).toEqual(await identitiesIn(tenantObject(t), t));
+    // The cross-tenant login read stays on the directory, whose copy the fallback wrote.
+    expect(await directory.identityTenants(PROVIDER, 'sub-b')).toEqual([t]);
+
+    // The reads are the object's: a link planted away in the directory's copy still resolves.
+    await asFallback(directory, (sql) => sql.exec(`DELETE FROM _substrat_identities WHERE tenant_id = ? AND external_id = 'sub-b'`, t));
+    expect(await directory.resolveIdentity(t, PROVIDER, 'sub-b')).toEqual({ principal: 'p-b', scopeId: null });
+    expect(await directory.resolveIdentity(t, PROVIDER, 'sub-none')).toBeUndefined();
+    expect((await directory.dumpTenantIdentities(t)).map((r) => r.external_id).sort()).toEqual(['sub-a', 'sub-a2', 'sub-b']);
+
+    // An unlink removes every link of the principal, each key owed and applied, with one admin row.
+    const unlinked = entry(t, 'unlinkIdentity');
+    expect(await directory.unlinkIdentity(t, 'p-a', unlinked as never)).toBe(true);
+    expect(await adminIds(directory, [unlinked.id])).toEqual([unlinked.id]);
+    expect(await directory.unlinkIdentity(t, 'p-a', entry(t, 'unlinkIdentity') as never)).toBe(false);
+    expect((await identitiesIn(directory, t)).map((r) => r['principal_id'])).toEqual([]);
+    expect(await directory.resolveIdentity(t, PROVIDER, 'sub-a')).toBeUndefined();
+
+    // The dual-write's copy of the drift is dropped; put it back as the fallback had it, then compare and flip off.
+    await directory.settleDirectoryMirror();
+    const [b] = await identitiesIn(tenantObject(t), t);
+    expect(b).toMatchObject({ external_id: 'sub-b', principal_id: 'p-b' });
+    await asFallback(directory, (sql) => insertOf(sql, '_substrat_identities', { tenant_id: t, ...b }));
+    await directory.settleDirectoryMirror();
+    await compareAgain(directory);
+    expect(await verdictOf(directory, t)).toMatchObject({ verified: true, differs: 0, missing: 0, extra: 0 });
+    const fromObject = await directory.dumpTenantIdentities(t);
+    expect(await flip(directory, t, 'off')).toMatchObject({ state: 'off', recorded: true });
+    expect(await directory.dumpTenantIdentities(t)).toEqual(fromObject);
+    expect(await directory.resolveIdentity(t, PROVIDER, 'sub-b')).toEqual({ principal: 'p-b', scopeId: null });
+  });
+
+  it('two links of one subject to different principals at once: exactly one wins, in the object and in the directory', async () => {
+    const { directory, world } = await verified(withLinks);
+    const t = world.t;
+    await flip(directory, t, 'on');
+    const results = await Promise.all(
+      ['p-x', 'p-y'].map((p) => directory.reply('linkIdentity', [PROVIDER, 'sub-race', p, t, null, NOW, entry(t, 'linkIdentity') as never])),
+    );
+    expect(results.filter((r) => r.failure === undefined)).toEqual([{ value: true }]);
+    expect(results.filter((r) => r.failure !== undefined)).toEqual([{ failure: expect.objectContaining({ code: 'conflict' }) }]);
+    const winner = (await directory.resolveIdentity(t, PROVIDER, 'sub-race'))!.principal;
+    expect(['p-x', 'p-y']).toContain(winner);
+    expect(await identitiesIn(directory, t)).toEqual(await identitiesIn(tenantObject(t), t));
+  });
+
+  it('an unlink the object made whose fallback never landed is in flight, and a flip off drains every key of it before reads return', async () => {
+    const { directory, world } = await verified(withLinks);
+    const t = world.t;
+    const on = await flip(directory, t, 'on');
+    // The object committed; the directory never heard back (an eviction between the two).
+    const audit = entry(t, 'unlinkIdentity');
+    const { seq } = await tenantObject(t).tupleFirst(`tenant:${t}`, 'global', {
+      version: on.sinceVersion + 1, tenantId: t, op: { kind: 'unlinkIdentity', principal: 'p-a', audit },
+    });
+    expect(seq).toBe(1);
+    expect(await directory.resolveIdentity(t, PROVIDER, 'sub-a')).toBeUndefined();
+    // The directory's page still names both keys, which the object no longer holds: both are owed, so
+    // 3d counts them in flight rather than as missing.
+    const keys = [JSON.stringify([t, PROVIDER, 'sub-a']), JSON.stringify([t, 'oidc:other', 'sub-a2'])].sort();
+    const answer = await tenantObject(t).compareMirror(`tenant:${t}`, 'global', {
+      table: '_substrat_identities', after: null, upTo: null, rows: keys.map((key) => ({ key, digest: 'held-by-the-directory' })),
+    });
+    expect(answer.missing.sort()).toEqual(keys);
+    expect([...answer.parked].sort()).toEqual(keys);
+    // Off drains it, with its admin row, before the directory serves the tenant again.
+    expect(await flip(directory, t, 'off')).toMatchObject({ state: 'off', appliedSeq: 1 });
+    expect(await identitiesIn(directory, t)).toEqual([]);
+    expect(await adminIds(directory, [audit.id])).toEqual([audit.id]);
+    expect(await tenantObject(t).owedAfter(`tenant:${t}`, 'global', 1)).toEqual([]);
+  });
+
+  it('a tenant flipped before identity links moved links them in the directory, and the object owes nothing for it', async () => {
+    const { directory, world } = await verified(withLinks);
+    const t = world.t;
+    await flip(directory, t, 'on');
+    await runInDurableObject(directory, (_i, state) =>
+      state.storage.sql.exec(
+        `UPDATE directory_mirror_cutover SET tables = '|_substrat_roles|_substrat_tenant_tuples|_substrat_membership_fences|orgs|_substrat_entitlements|' WHERE tenant_id = ?`,
+        t,
+      ),
+    );
+    expect(await directory.linkIdentity(PROVIDER, 'sub-b', 'p-b', t, null, NOW, entry(t, 'linkIdentity') as never)).toBe(true);
+    expect(await directory.unlinkIdentity(t, 'p-a', entry(t, 'unlinkIdentity') as never)).toBe(true);
+    expect(await tenantObject(t).owedAfter(`tenant:${t}`, 'global', 0)).toEqual([]);
+    // The dual-write copies both to the object, unflagged: its rows were never the object's to drop.
+    await directory.settleDirectoryMirror();
+    expect((await identitiesIn(tenantObject(t), t)).map((r) => r['external_id'])).toEqual(['sub-b']);
   });
 });

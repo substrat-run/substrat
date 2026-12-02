@@ -347,6 +347,8 @@ import {
   type EntitlementRow,
 } from './directory-tenant-entitlements.js';
 export type { EntitlementRow } from './directory-tenant-entitlements.js';
+// K-68 step 3e, the fifth family: a tenant's identity links (directory-tenant-identities.ts).
+import { dumpIdentityRows, IDENTITIES, linkIdentityIn, resolveIdentityIn, unlinkIdentityIn, type IdentityRow } from './directory-tenant-identities.js';
 import { durableCutoverSender } from './directory-objects.js';
 import { defineRoleRow, listRoleRows, readRole, type RoleRow } from './directory-tenant-roles.js';
 import type {
@@ -4628,6 +4630,11 @@ export class ControlPlaneDO extends DurableObject {
     return this.directoryCutover?.cutOverFor(tenantId, ENTITLEMENTS) ?? false;
   }
 
+  /** Whether the tenant's identity links are read from, and first written to, its own object (the fifth family). */
+  private identitiesCutOver(tenantId: string): boolean {
+    return this.directoryCutover?.cutOverFor(tenantId, IDENTITIES) ?? false;
+  }
+
   /** This directory as a `TupleStore`: its rows, its admin log, its orgs. */
   private tupleStore(): TupleStore {
     return {
@@ -7518,6 +7525,16 @@ export class ControlPlaneDO extends DurableObject {
       .map((r) => ({ key: r.state_key, value: r.value }));
   }
 
+  // -- identity links (K-22/K-23) ----------------------------------------------
+  // K-68 step 3e (the fifth family): a tenant whose flip froze its identity links in reads them from,
+  // and links and unlinks them first in, its own object (`directory-tenant-identities.ts`, the same
+  // code in either store). The cross-tenant login reads above stay here: no tenant's object holds them.
+
+  /**
+   * Bind `provider:externalId` to `principal` in the tenant. False when the same binding is already
+   * held (no admin row); a conflict when another principal holds it. With `audit`, a new link commits
+   * with its admin row.
+   */
   linkIdentity(
     provider: string,
     externalId: string,
@@ -7526,75 +7543,45 @@ export class ControlPlaneDO extends DurableObject {
     scopeId: string | null,
     createdAt: string,
     audit?: AdminEntryInput,
-  ): boolean {
-    return this.writeAndAudit(() => {
-    const existing = this.sql
-      .exec(
-        `SELECT principal_id FROM _substrat_identities
-         WHERE tenant_id = ? AND provider = ? AND external_id = ?`,
-        tenantId,
-        provider,
-        externalId,
-      )
-      .toArray()[0] as unknown as { principal_id: string } | undefined;
-    if (existing) {
-      if (existing.principal_id === principal) return false;
-      throw substratError('conflict',
-        `identity ${provider}:${externalId} in tenant ${tenantId} is already bound to ${existing.principal_id}`,
-      );
+  ): boolean | Promise<boolean> {
+    if (this.identitiesCutOver(tenantId)) {
+      return this.directoryCutover!.tupleWrite<{ linked: boolean } | { conflict: string }>(tenantId, {
+        kind: 'linkIdentity', provider, externalId, principal, scopeId, createdAt, audit: (audit ?? null) as unknown as TupleAdminEntry | null,
+      }).then((r) => {
+        if (r && 'conflict' in r) throw substratError('conflict', r.conflict);
+        // An object from before this family answers nothing, having written nothing.
+        if (!r || !('linked' in r)) throw new Error(`tenant object did not link ${provider}:${externalId}: it predates the identity cut-over`);
+        return r.linked;
+      });
     }
-    this.sql.exec(
-      `INSERT INTO _substrat_identities
-         (provider, external_id, principal_id, tenant_id, scope_id, created_at)
-       VALUES (?, ?, ?, ?, ?, ?)`,
-      provider,
-      externalId,
-      principal,
-      tenantId,
-      scopeId,
-      createdAt,
-    );
-    return true;
-    }, audit);
+    return this.writeAndAudit(() => linkIdentityIn({ sql: this.sql }, provider, externalId, principal, tenantId, scopeId, createdAt), audit);
   }
 
   /** Remove a principal's identity link(s) in a tenant. Returns whether a row was
    *  deleted so a no-op stays silent (idempotent). */
-  unlinkIdentity(tenantId: string, principal: string, audit?: AdminEntryInput): boolean {
-    return this.writeAndAudit(() => {
-    const before = this.sql
-      .exec(
-        `SELECT 1 FROM _substrat_identities WHERE tenant_id = ? AND principal_id = ?`,
-        tenantId,
-        principal,
-      )
-      .toArray();
-    if (before.length === 0) return false;
-    this.sql.exec(
-      `DELETE FROM _substrat_identities WHERE tenant_id = ? AND principal_id = ?`,
-      tenantId,
-      principal,
-    );
-    return true;
-    }, audit);
+  unlinkIdentity(tenantId: string, principal: string, audit?: AdminEntryInput): boolean | Promise<boolean> {
+    if (this.identitiesCutOver(tenantId)) {
+      return this.directoryCutover!.tupleWrite<{ unlinked: boolean }>(tenantId, {
+        kind: 'unlinkIdentity', principal, audit: (audit ?? null) as unknown as TupleAdminEntry | null,
+      }).then((r) => {
+        if (!r || !('unlinked' in r)) throw new Error(`tenant object did not unlink ${principal}: it predates the identity cut-over`);
+        return r.unlinked;
+      });
+    }
+    return this.writeAndAudit(() => unlinkIdentityIn({ sql: this.sql }, tenantId, principal), audit);
   }
 
   resolveIdentity(
     tenantId: string,
     provider: string,
     externalId: string,
-  ): { principal: string; scopeId: string | null } | undefined {
-    const row = this.sql
-      .exec(
-        `SELECT principal_id, scope_id FROM _substrat_identities
-         WHERE tenant_id = ? AND provider = ? AND external_id = ?`,
-        tenantId,
-        provider,
-        externalId,
-      )
-      .toArray()[0] as unknown as { principal_id: string; scope_id: string | null } | undefined;
-    if (!row) return undefined;
-    return { principal: row.principal_id, scopeId: row.scope_id };
+  ): { principal: string; scopeId: string | null } | undefined | Promise<{ principal: string; scopeId: string | null } | undefined> {
+    if (this.identitiesCutOver(tenantId)) {
+      return this.directoryCutover!
+        .tupleRead<{ principal: string; scopeId: string | null } | null>(tenantId, { kind: 'identity', provider, externalId })
+        .then((r) => r ?? undefined);
+    }
+    return resolveIdentityIn(this.sql, tenantId, provider, externalId);
   }
 
   /**
@@ -7603,23 +7590,12 @@ export class ControlPlaneDO extends DurableObject {
    * `unlinkIdentity` hard-deletes (the admin log is the audit), so the projection
    * is a full replace and a removed link is simply absent from the next snapshot.
    * Not on the request hot path — this runs on the admin write path, projecting
-   * into a tenant's scopes, and at provision/reconcile gathering.
+   * into a tenant's scopes, and at provision/reconcile gathering. A cut-over
+   * tenant's are its object's (3e).
    */
-  dumpTenantIdentities(
-    tenantId: string,
-  ): { provider: string; external_id: string; principal_id: string; scope_id: string | null }[] {
-    return this.sql
-      .exec(
-        `SELECT provider, external_id, principal_id, scope_id FROM _substrat_identities
-         WHERE tenant_id = ?`,
-        tenantId,
-      )
-      .toArray() as unknown as {
-      provider: string;
-      external_id: string;
-      principal_id: string;
-      scope_id: string | null;
-    }[];
+  dumpTenantIdentities(tenantId: string): IdentityRow[] | Promise<IdentityRow[]> {
+    if (this.identitiesCutOver(tenantId)) return this.directoryCutover!.tupleRead<IdentityRow[]>(tenantId, { kind: 'identities' });
+    return dumpIdentityRows(this.sql, tenantId);
   }
 
   // -- admin audit log (control-plane.md §4.4) --------------------------------
