@@ -3,7 +3,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { CloudflareScopeHost, kickCoalescerName } from '@substrat-run/adapter-cloudflare';
 import { DEV_ACTOR_HEADER } from '@substrat-run/control-plane-api';
 import { platformActorId, principalId, scopeId as scopeIdSchema, tenantId, type Scope } from '@substrat-run/contracts';
-import { ulid } from '@substrat-run/kernel';
+import { previewScopeSlug, ulid } from '@substrat-run/kernel';
 import { mintSession, type OidcEnv } from '@substrat-run/oidc-rp';
 import { d1StaffRoster, listStaff } from '../src/staff-roster.js';
 import worker, { delegateLakeToDrainObject, deliveryModeForScope, deliveryOfScope, drainKickOf, kickCrossVertical, platformStoreClients, sameDeploymentScope, scopeWokeAtFor } from '../src/worker.js';
@@ -523,6 +523,55 @@ describe('router kick — /internal/drain-scope', () => {
       expect(asks).toHaveLength(1);
     });
 
+    it("A6: gives a named environment's lake to its broker only beside the environments switch, while the environment has connections of its own", async () => {
+      const asks: { name: string; wants: readonly string[] | undefined }[] = [];
+      const ns = {
+        idFromName: (name: string) => ({ name }),
+        get: (id: { name: string }) => ({ kick: async (_t: string, _s: string, wants?: readonly string[]) => (asks.push({ name: id.name, wants }), 'ran') }),
+      };
+      const wired = { PLATFORM_DRAIN_KICK: ns, SUBSTRAT_OUTBOX_STREAM: { send: async () => {} }, DISPATCH: {} };
+      const lakeOn = { ...wired, DELIVERY_BROKER_LIVE: t, DELIVERY_BROKER_LAKE: t };
+      const envsOn = { ...lakeOn, DELIVERY_BROKER_LAKE_ENVIRONMENTS: `${t}:acme/crm` };
+      // The pinned preview that is the app's staging environment, given connections of its own.
+      const host = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE });
+      const staging = scopeIdSchema.parse(ulid());
+      await host.provisionScope(staff, {
+        tenantId: t, scopeId: staging, vertical: 'acme/crm', kind: 'preview', slug: previewScopeSlug('acme/crm', 'staging'),
+        forkedFrom: producers[0] as never, forkedAt: new Date().toISOString(),
+      });
+      await host.admin.activateScope(staff, t, staging);
+      const where = { tenantId: t, vertical: 'acme/crm', name: 'staging' };
+      await host.admin.defineEnvironment(staff, where);
+      await host.admin.setEnvironmentEffects(staff, where, 'own-connections');
+      const ask = async (over: Record<string, unknown>) => {
+        const res = await kickRoute(over, { tenantId: t, scopeId: staging, platformRequests: false, events: true, broker: true, lake: true });
+        return (await res.json()) as { brokerLake?: string; broker?: string; wake: Record<string, unknown> };
+      };
+      const rec = (await host.admin.getScopeRecord(staff, t, staging))!;
+      const passEnv = { ...env, PLATFORM_SECRET: SECRET } as never as Parameters<typeof delegateLakeToDrainObject>[0];
+
+      // The lake switch alone: the environment's broker is live, but its lake stays the drain's.
+      expect(await ask(lakeOn)).toMatchObject({ brokerLake: 'declined', wake: { broker: 'live', brokerEnvironment: 'staging' } });
+      expect((await ask(lakeOn)).wake.brokerLake).toBeUndefined();
+      expect(await delegateLakeToDrainObject({ ...passEnv, ...lakeOn } as never, rec)).toBe(false);
+      expect(asks).toEqual([]);
+      // Named as well: the ask ships through the staging scope's own drain object, and the pass hands it there.
+      expect(await ask(envsOn)).toMatchObject({ brokerLake: 'shipping', wake: { broker: 'live', brokerEnvironment: 'staging', brokerLake: true } });
+      expect(await delegateLakeToDrainObject({ ...passEnv, ...envsOn } as never, rec)).toBe(true);
+      expect(asks).toEqual([
+        { name: kickCoalescerName(t, staging), wants: ['events', 'broker'] },
+        { name: kickCoalescerName(t, staging), wants: ['events'] },
+      ]);
+      asks.length = 0;
+      // The environment taken back to no effects of its own: the lake is the drain's again at once.
+      await host.admin.setEnvironmentEffects(staff, where, 'none');
+      const back = await ask(envsOn);
+      expect(back).toMatchObject({ broker: 'declined', wake: { broker: 'off' } });
+      expect(back.brokerLake).toBeUndefined();
+      expect(await delegateLakeToDrainObject({ ...passEnv, ...envsOn } as never, rec)).toBe(false);
+      expect(asks).toEqual([]);
+    });
+
     it('separates the Drive live wake and broker kick from Auth Server drain on the same tenant', async () => {
       const drive = 't-5ra4yxscep/drive-vertical';
       const issuer = 'substrat-9yjbbn/auth-server';
@@ -627,10 +676,18 @@ describe('router kick — /internal/drain-scope', () => {
     const live = deliveryOfScope({ DELIVERY_BROKER_SHADOW: t, DELIVERY_BROKER_LIVE: t }, staging, 'own').mode;
     expect(brokerHoldFrom(live, false, Date.now())).toBeDefined();
     expect(brokerHoldFrom(live, true, Date.now())).toBeUndefined();
-    // A6 (#3472): the lake is the broker's for the production install alone; an environment's stays the drain's.
-    const lakeOn = { DELIVERY_BROKER_LIVE: t, DELIVERY_BROKER_LAKE: t, PLATFORM_DRAIN_KICK: {}, SUBSTRAT_OUTBOX_STREAM: {}, DISPATCH: {}, PLATFORM_SECRET: 's' } as never;
+    // A6 (#3472): the lake switch alone gives the broker the production install's lake; an environment's
+    // stays the drain's until the environments switch names it too, and then only by its reach.
+    const wired = { PLATFORM_DRAIN_KICK: {}, SUBSTRAT_OUTBOX_STREAM: {}, DISPATCH: {}, PLATFORM_SECRET: 's' };
+    const lakeOn = { ...wired, DELIVERY_BROKER_LIVE: t, DELIVERY_BROKER_LAKE: t } as never;
     expect(deliveryOfScope(lakeOn, install)).toEqual({ mode: 'live', lake: true });
     expect(deliveryOfScope(lakeOn, staging, 'own')).toEqual({ mode: 'live', environment: 'staging' });
+    const envsOn = { ...wired, DELIVERY_BROKER_LIVE: t, DELIVERY_BROKER_LAKE: t, DELIVERY_BROKER_LAKE_ENVIRONMENTS: t } as never;
+    expect(deliveryOfScope(envsOn, staging, 'own')).toEqual({ mode: 'live', environment: 'staging', lake: true });
+    expect(deliveryOfScope(envsOn, install)).toEqual({ mode: 'live', lake: true });
+    expect(deliveryOfScope(envsOn, staging)).toEqual({ mode: 'off' });
+    expect(deliveryOfScope(envsOn, staging, 'none')).toEqual({ mode: 'off' });
+    expect(deliveryOfScope({ ...wired, DELIVERY_BROKER_LIVE: t, DELIVERY_BROKER_LAKE_ENVIRONMENTS: t } as never, staging, 'own')).toEqual({ mode: 'live', environment: 'staging' });
   });
 });
 

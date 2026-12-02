@@ -25,15 +25,20 @@
  *   broker ships to the lake, as one more subscriber. It means something only where the app is live:
  *   lake without live is off. **Off by default.** Only for a production install, and only where this
  *   deployment ships the lake from the scope's drain object (`PLATFORM_DRAIN_KICK`, the stream and a
- *   way to reach the vertical): a named environment's events stay the drain's. Removing an entry
- *   hands the lake back to the drain at once: the broker's ask is declined, and the pass ships again.
+ *   way to reach the vertical). Removing an entry hands the lake back to the drain at once: the
+ *   broker's ask is declined, and the pass ships again.
+ * - `DELIVERY_BROKER_LAKE_ENVIRONMENTS` (#3472): the tenants or exact tenant/app pairs whose named
+ *   environments' lakes are their brokers' too. A second, explicit opt-in, so no value set before it
+ *   existed reaches an environment: an environment's lake is its broker's only where the app is live,
+ *   in `DELIVERY_BROKER_LAKE`, and here. **Off by default**: then a named environment's events stay
+ *   the drain's, as they were.
  *
  * Every driver runs the same engine over the scope's own rows, through the same per-scope drain
  * object, and an intent leaves `pending` once: whichever asks first runs it, and the rest find it
  * settled. That is why a cut-over or a cut-back with intents in flight loses none and runs none
  * twice; the hold only decides who asks first.
  */
-import { tenantId as tenantIdSchema, verticalSlug } from '@substrat-run/contracts';
+import { PRODUCTION_ENVIRONMENT, tenantId as tenantIdSchema, verticalSlug } from '@substrat-run/contracts';
 
 export type DeliveryBrokerMode = 'off' | 'shadow' | 'live';
 
@@ -84,10 +89,21 @@ function parseAppSwitch(name: string, value: unknown): { tenants: TenantSwitch; 
 }
 
 /** A refused value is logged and the whole switch is read as off. */
-export function deliveryBrokerSwitchesOf(env: { DELIVERY_BROKER_SHADOW?: string; DELIVERY_BROKER_LIVE?: string; DELIVERY_BROKER_LAKE?: string }): {
+export function deliveryBrokerSwitchesOf(env: {
+  DELIVERY_BROKER_SHADOW?: string;
+  DELIVERY_BROKER_LIVE?: string;
+  DELIVERY_BROKER_LAKE?: string;
+  DELIVERY_BROKER_LAKE_ENVIRONMENTS?: string;
+}): {
   modeFor(tenantId: string, app?: string | null): DeliveryBrokerMode;
-  /** A6: whether the lake is the broker's for this tenant and app. Only ever true where `modeFor` is `live`. */
-  lakeFor(tenantId: string, app?: string | null): boolean;
+  /**
+   * A6: whether the lake is the broker's for this tenant and app, in `environment` (production's when
+   * omitted). Only ever true where `modeFor` is `live`; a named environment needs
+   * `DELIVERY_BROKER_LAKE_ENVIRONMENTS` as well.
+   */
+  lakeFor(tenantId: string, app?: string | null, environment?: string): boolean;
+  /** Whether any named environment's lake can be its broker's: a caller reads a scope's reach only then. */
+  lakeEnvironmentsOn: boolean;
 } {
   const read = <T>(parse: () => T, fallback: T): T => {
     try {
@@ -101,12 +117,20 @@ export function deliveryBrokerSwitchesOf(env: { DELIVERY_BROKER_SHADOW?: string;
   const none = { tenants: OFF, apps: new Set<string>() };
   const live = read(() => parseAppSwitch('DELIVERY_BROKER_LIVE', env.DELIVERY_BROKER_LIVE), none);
   const lake = read(() => parseAppSwitch('DELIVERY_BROKER_LAKE', env.DELIVERY_BROKER_LAKE), none);
+  const lakeEnvironments = read(
+    () => parseAppSwitch('DELIVERY_BROKER_LAKE_ENVIRONMENTS', env.DELIVERY_BROKER_LAKE_ENVIRONMENTS),
+    none,
+  );
   const listed = (s: typeof live, tenantId: string, app?: string | null) => holds(s.tenants, tenantId) || (!!app && s.apps.has(`${tenantId}:${app}`));
   const modeFor = (tenantId: string, app?: string | null): DeliveryBrokerMode =>
     listed(live, tenantId, app) ? 'live' : holds(shadow, tenantId) ? 'shadow' : 'off';
   return {
     modeFor,
-    lakeFor: (tenantId, app) => modeFor(tenantId, app) === 'live' && listed(lake, tenantId, app),
+    lakeFor: (tenantId, app, environment) =>
+      modeFor(tenantId, app) === 'live' &&
+      listed(lake, tenantId, app) &&
+      (environment === undefined || environment === PRODUCTION_ENVIRONMENT || listed(lakeEnvironments, tenantId, app)),
+    lakeEnvironmentsOn: lakeEnvironments.tenants.all || lakeEnvironments.tenants.tenants.size > 0 || lakeEnvironments.apps.size > 0,
   };
 }
 
