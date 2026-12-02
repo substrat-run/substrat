@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { z } from '@substrat-run/contracts';
-import { createJobVerbs, declaredJobsOf, type JobDeclarations } from '../src/job-start.js';
+import { createJobVerbs, declaredJobsOf, jobRunEndedOutbox, type JobDeclarations } from '../src/job-start.js';
+import type { JobRunRow } from '../src/job-run.js';
 
 /**
  * What a host refuses to register (D-85): each would make a `ctx.jobs.start` ambiguous or unanswerable.
@@ -48,6 +49,57 @@ describe('ctx.jobs.start', () => {
       extensions: { reason: 'capability_secret' },
     });
     expect(exec).not.toHaveBeenCalled();
+  });
+});
+
+describe('jobRunEndedOutbox (D-85)', () => {
+  const stamp = {
+    tenantId: '01KBZ00000000000000000TEN1' as never,
+    scopeId: '01KBZ00000000000000000SC01' as never,
+    now: '2026-12-02T10:00:00.000Z',
+    mintEventId: () => '01KBZ0000000000000000000AA',
+    version: 'v-1',
+  };
+  const run = (over: Partial<JobRunRow>): JobRunRow => ({
+    id: 'run-1',
+    module_id: '@a/one',
+    job: 'encode',
+    instance: 'ep-1',
+    payload: '{"episodeId":"ep-1"}',
+    status: 'failed',
+    cursor: null,
+    counters: '{"chunks":3,"note":"x"}',
+    attempts: 2,
+    last_error: 'ffmpeg exited 1',
+    started_at: '2026-12-02T09:00:00.000Z',
+    updated_at: '2026-12-02T10:00:00.000Z',
+    next_attempt_at: null,
+    ended_at: '2026-12-02T10:00:00.000Z',
+    definition_version: 2,
+    ...over,
+  });
+
+  it('writes nothing for a run still running, or one no module declared', () => {
+    expect(jobRunEndedOutbox(run({ status: 'running', ended_at: null }), stamp)).toBeNull();
+    expect(jobRunEndedOutbox(run({ definition_version: null }), stamp)).toBeNull();
+  });
+
+  it("announces the run's outcome, never its start payload", () => {
+    const st = jobRunEndedOutbox(run({}), stamp)!;
+    expect(st.params.slice(1, 3)).toEqual(['job.run-ended', 1]);
+    expect(st.params).toContain('job-run');
+    expect(JSON.parse(st.params.at(-1) as string)).toEqual({
+      runId: 'run-1',
+      module: '@a/one',
+      job: 'encode',
+      instance: 'ep-1',
+      status: 'failed',
+      definitionVersion: 2,
+      counters: { chunks: 3 },
+      lastError: 'ffmpeg exited 1',
+      startedAt: '2026-12-02T09:00:00.000Z',
+      endedAt: '2026-12-02T10:00:00.000Z',
+    });
   });
 });
 

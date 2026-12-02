@@ -85,7 +85,7 @@ export function jobStartContractSuite(adapterName: string, makeFixture: () => Pr
       expect(await host.jobRuns(t, s)).toEqual([]);
     });
 
-    it('drives a declared run with a handler to done, and fails one with none on its record', async () => {
+    it('drives a declared run with a handler to done, fails one with none on its record, and announces each end once', async () => {
       const s = await newScope();
       const encode = await start(s, { job: 'js-encode', payload: { episodeId: 'ep-1' } });
       const orphan = await start(s, { job: 'js-orphan', payload: {} });
@@ -94,6 +94,11 @@ export function jobStartContractSuite(adapterName: string, makeFixture: () => Pr
       const runs = new Map((await host.jobRuns(t, s)).map((r) => [r.id, r]));
       expect(runs.get(encode.runId)).toMatchObject({ status: 'done' });
       expect(runs.get(orphan.runId)).toMatchObject({ status: 'failed', lastError: JOB_NOT_PLACED_NOTE, attempts: 0 });
+      // D-85: each end reached the module's consumer as one `job.run-ended`, with its outcome.
+      expect(await (await host.getScope(starter, t, s)).invoke('js/ended', {})).toEqual([
+        { run_id: encode.runId, job: 'js-encode', status: 'done', version: 2, last_error: null },
+        { run_id: orphan.runId, job: 'js-orphan', status: 'failed', version: 1, last_error: JOB_NOT_PLACED_NOTE },
+      ]);
     });
   });
 }

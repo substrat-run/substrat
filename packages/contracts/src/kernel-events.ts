@@ -10,6 +10,7 @@ import {
 import { EMAIL_DEAD_LETTERED, EMAIL_REFUSED, EMAIL_SENT } from './email-intent.js';
 import { CAPABILITY_BECOME_MINTED, CAPABILITY_BIND_MINTED, CAPABILITY_EXERCISED, CAPABILITY_MINTED, CAPABILITY_REVOKED } from './capability.js';
 import { ENTITY_ARCHIVED, ENTITY_RESTORED, ENTITY_TRASHED, ENTITY_UNARCHIVED } from './entity-state.js';
+import { JOB_RUN_ENDED } from './job-run.js';
 import { substratError } from './errors.js';
 import {
   CONNECTION_BINDING_APPLIED,
@@ -73,6 +74,7 @@ const KERNEL_AUTHORED: ReadonlySet<string> = new Set([
   ENTITY_RESTORED,
   ENTITY_TRASHED,
   ENTITY_UNARCHIVED,
+  JOB_RUN_ENDED,
   MAIL_IN_ADDRESS_APPLIED,
   MAIL_IN_ADDRESS_REFUSED,
 ]);

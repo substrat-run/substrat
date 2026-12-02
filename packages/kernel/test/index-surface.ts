@@ -788,6 +788,8 @@ export const INDEX_VALUE_EXPORTS = [
   'isWriteStatement',
   'issueExemplarOwner',
   'jobRunDueAt',
+  // D-85: the run-end event a declared run writes with its outcome; both adapters' job stores call it.
+  'jobRunEndedOutbox',
   'jobRunListLimit',
   'jobRunOf',
   'kernelJobFor',

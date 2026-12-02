@@ -988,6 +988,7 @@ import {
   startJobRun,
   createJobVerbs,
   declaredJobsOf,
+  jobRunEndedOutbox,
   type DeclaredJob,
   type JobDeclarations,
   type JobDriveReport,
@@ -8618,9 +8619,39 @@ export class SqliteScopeHost implements ScopeHost {
    * a pass makes through `pass.scope()` take their own separate turns — so there is
    * no path by which this can deadlock against itself.
    */
-  private jobStore(rt: ScopeRuntime): JobRunStore {
+  /**
+   * `onEnded`: called after a write that ended a declared run committed its `job.run-ended` event
+   * (D-85), so the drive delivers it once it is done.
+   */
+  private jobStore(rt: ScopeRuntime, onEnded?: () => void): JobRunStore {
     const db = rt.db;
     const row = (v: unknown): JobRunRow | null => (v as JobRunRow | undefined) ?? null;
+    // D-85: a declared run's end goes to the outbox in the transaction of the write that ended it.
+    const runById = db.prepare('SELECT * FROM _substrat_job_runs WHERE id = ?');
+    let endedHere = false;
+    const announceEnd = (id: string): void => {
+      const ended = row(runById.get(id));
+      const st =
+        ended &&
+        jobRunEndedOutbox(ended, {
+          tenantId: rt.tenantId,
+          scopeId: rt.scopeId,
+          now: now(),
+          mintEventId: (ms) => rt.mintEventId(ms),
+          version: this.versionId,
+        });
+      if (st) {
+        db.prepare(st.sql).run(...st.params);
+        endedHere = true;
+      }
+    };
+    // The flag is read after the transaction commits, so a rolled-back end announces nothing.
+    const afterCommit = <T>(fn: () => T): T => {
+      endedHere = false;
+      const out = fn();
+      if (endedHere) onEnded?.();
+      return out;
+    };
     const findLive = db.prepare(
       `SELECT * FROM _substrat_job_runs
         WHERE module_id = ? AND job = ? AND instance = ? AND status = 'running'
@@ -8671,6 +8702,12 @@ export class SqliteScopeHost implements ScopeHost {
       // not empty the ledger of the pass that took the run over.
       if (patchRun.run(...patchArgs(id, p, owner)).changes === 0) return false;
       dropSteps.run(id);
+      if (p.status !== 'running') announceEnd(id);
+      return true;
+    });
+    const patchTx = db.transaction((id: string, p: JobRunPatch, owner: string): boolean => {
+      if (patchRun.run(...patchArgs(id, p, owner)).changes === 0) return false;
+      if (p.status !== 'running') announceEnd(id);
       return true;
     });
     // #2034: the claim, and whether it took over a lease, read in the same transaction.
@@ -8687,7 +8724,8 @@ export class SqliteScopeHost implements ScopeHost {
       const counted = missRun.get(at, id, owner) as { admission_misses: number } | undefined;
       if (!counted) return null;
       const o = admissionMissOutcome(counted.admission_misses, at, note);
-      missSettle.run(o.status, o.nextAttemptAt, o.endedAt, o.lastError, id, counted.admission_misses);
+      const settled = missSettle.run(o.status, o.nextAttemptAt, o.endedAt, o.lastError, id, counted.admission_misses).changes > 0;
+      if (settled && o.status === 'failed') announceEnd(id);
       return { misses: counted.admission_misses, failed: o.status === 'failed' };
     });
     const recordStepTx = db.transaction(
@@ -8711,7 +8749,7 @@ export class SqliteScopeHost implements ScopeHost {
           const at = now();
           return beginRun.run(at, id, owner, plus(at, marginMs)).changes > 0;
         }),
-      miss: (id: string, owner: string, note: string) => turn(() => missTx(id, owner, note)),
+      miss: (id: string, owner: string, note: string) => turn(() => afterCommit(() => missTx(id, owner, note))),
       // #1834: the drive's one snapshot — keys only, in the order runs became due.
       dueKeys: (now: string, max: number) =>
         turn(() => db
@@ -8744,9 +8782,8 @@ export class SqliteScopeHost implements ScopeHost {
           )
           .all(...params) as JobRunRow[];
       }),
-      patch: (id: string, p: JobRunPatch, owner: string) =>
-        turn(() => patchRun.run(...patchArgs(id, p, owner)).changes > 0),
-      commitPass: (id: string, p: JobRunPatch, owner: string) => turn(() => commitPassTx(id, p, owner)),
+      patch: (id: string, p: JobRunPatch, owner: string) => turn(() => afterCommit(() => patchTx(id, p, owner))),
+      commitPass: (id: string, p: JobRunPatch, owner: string) => turn(() => afterCommit(() => commitPassTx(id, p, owner))),
       // #2034: a step boundary renews the lease; a pass that lost it reads nothing.
       beginStep: (runId: string, name: string, owner: string, leaseMs: number) =>
         turn(() => {
@@ -8844,8 +8881,11 @@ export class SqliteScopeHost implements ScopeHost {
         this.attachmentExtractors,
       ),
     };
-    return runDueJobRuns({
-      store: this.jobStore(rt),
+    let ended = false;
+    const report = await runDueJobRuns({
+      store: this.jobStore(rt, () => {
+        ended = true;
+      }),
       handlerFor: (run) => kernelJobFor(run, kernelJobs) ?? this.jobs.get(`${run.module_id}/${run.job}`),
       // D-85: a declared job's run with no handler here fails on its record instead of waiting forever.
       declared: (run) => this.declaredJobs.get(run.job)?.moduleId === run.module_id,
@@ -8856,6 +8896,16 @@ export class SqliteScopeHost implements ScopeHost {
       maxPasses: options?.maxPasses,
       limit: options?.limit,
     });
+    // D-85: a run that ended wrote `job.run-ended`; it reaches this scope's consumers now, as a
+    // settle's outcome event does.
+    if (ended) {
+      await rt.actor.enqueue(async () => {
+        await this.dispatch(rt, null);
+        await this.dispatchExecutors(rt, null);
+        await this.handOffCommitted(rt);
+      });
+    }
+    return report;
   }
 
   async jobRuns(
