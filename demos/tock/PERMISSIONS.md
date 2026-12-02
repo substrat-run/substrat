@@ -53,9 +53,11 @@ shapes.
 | `tock/field-coverage` | `report:read` | the scope | `@substrat-run/demo-tock` |
 | `tock/field-history` | `report:read` | the scope | `@substrat-run/demo-tock` |
 | `tock/get-run` | `report:read` | one `run`, id from `runId` | `@substrat-run/demo-tock` |
+| `tock/list-final-measurements` | `report:read` | the scope | `@substrat-run/demo-tock` |
 | `tock/list-mappings` | `report:read` | the scope | `@substrat-run/demo-tock` |
 | `tock/list-observations` | `report:read` | one `run`, id from `runId` | `@substrat-run/demo-tock` |
 | `tock/list-output-schemas` | `report:read` | the scope | `@substrat-run/demo-tock` |
+| `tock/list-provisional-measurements` | `report:read` | the scope | `@substrat-run/demo-tock` |
 | `tock/list-rows` | `row:read` | one `run`, id from `runId` | `@substrat-run/demo-tock` |
 | `tock/list-runs` | `report:read` | the scope | `@substrat-run/demo-tock` |
 | `tock/list-schemas` | `report:read` | the scope | `@substrat-run/demo-tock` |
@@ -65,6 +67,8 @@ shapes.
 | `tock/profile-run` | `run:manage` | one `run`, id from `runId` | `@substrat-run/demo-tock` |
 | `tock/read-source-file` | `row:read` | one `run`, id from `runId` | `@substrat-run/demo-tock` |
 | `tock/receive-run` | `run:manage` | the scope | `@substrat-run/demo-tock` |
+| `tock/record-final-measurement` | `run:manage` | the scope | `@substrat-run/demo-tock` |
+| `tock/record-provisional-measurement` | `run:manage` | the scope | `@substrat-run/demo-tock` |
 | `tock/report` | `report:read` | the scope | `@substrat-run/demo-tock` |
 | `tock/run-rules` | `report:read` | one `run`, id from `runId` | `@substrat-run/demo-tock` |
 | `tock/save-mapping` | `schema:manage` | the scope | `@substrat-run/demo-tock` |

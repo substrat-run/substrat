@@ -40,6 +40,65 @@
         "day"
       ]
     },
+    "final_measurement": {
+      "table": "tock_final_measurements",
+      "fields": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "day": {
+            "type": "string"
+          },
+          "rule_hash": {
+            "type": "string"
+          },
+          "input_hash": {
+            "type": "string"
+          },
+          "objects_json": {
+            "type": "string"
+          },
+          "rules_json": {
+            "type": "string"
+          },
+          "downloads": {
+            "type": "number"
+          },
+          "impressions": {
+            "type": "number"
+          },
+          "findings_json": {
+            "type": "string"
+          },
+          "recorded_at": {
+            "type": "string"
+          },
+          "recorded_by": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "day",
+          "rule_hash",
+          "input_hash",
+          "objects_json",
+          "rules_json",
+          "downloads",
+          "impressions",
+          "findings_json",
+          "recorded_at",
+          "recorded_by"
+        ],
+        "additionalProperties": false
+      },
+      "key": [
+        "day",
+        "rule_hash"
+      ]
+    },
     "label": {
       "table": "tock_labels",
       "fields": {
@@ -228,6 +287,66 @@
         "key",
         "source_key",
         "version"
+      ]
+    },
+    "provisional_measurement": {
+      "table": "tock_provisional_measurements",
+      "fields": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "day": {
+            "type": "string"
+          },
+          "rule_hash": {
+            "type": "string"
+          },
+          "input_hash": {
+            "type": "string"
+          },
+          "objects_json": {
+            "type": "string"
+          },
+          "rules_json": {
+            "type": "string"
+          },
+          "downloads": {
+            "type": "number"
+          },
+          "impressions": {
+            "type": "number"
+          },
+          "findings_json": {
+            "type": "string"
+          },
+          "recorded_at": {
+            "type": "string"
+          },
+          "recorded_by": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "day",
+          "rule_hash",
+          "input_hash",
+          "objects_json",
+          "rules_json",
+          "downloads",
+          "impressions",
+          "findings_json",
+          "recorded_at",
+          "recorded_by"
+        ],
+        "additionalProperties": false
+      },
+      "key": [
+        "day",
+        "input_hash",
+        "rule_hash"
       ]
     },
     "rollup": {
@@ -797,6 +916,12 @@
   "handlers": {
     "tock/get-run": {
       "derive": "get"
+    },
+    "tock/list-final-measurements": {
+      "derive": "list"
+    },
+    "tock/list-provisional-measurements": {
+      "derive": "list"
     },
     "tock/list-rows": {
       "derive": "list"

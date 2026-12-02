@@ -1426,6 +1426,193 @@
         }
       }
     },
+    "/api/measurements/final": {
+      "get": {
+        "operationId": "tock-list-final-measurements",
+        "summary": "Final ad-insertion counts, one per closed day and rule",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Page size. Defaults to 20, capped at 200.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200,
+              "default": 20
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "description": "The previous page's `nextCursor`. Keyset over `day` — exclusive, so no row is repeated. Follow the `Link` header rather than assembling this yourself: a cursor is only valid for the sort that issued it.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "order",
+            "in": "query",
+            "required": false,
+            "description": "Walk direction.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "asc",
+                "desc"
+              ],
+              "default": "asc"
+            }
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "required": false,
+            "description": "Which declared column to walk.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "day",
+                "recorded_at"
+              ],
+              "default": "day"
+            }
+          },
+          {
+            "name": "day",
+            "in": "query",
+            "required": false,
+            "description": "Only entries whose `day` equals this.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "rule_hash",
+            "in": "query",
+            "required": false,
+            "description": "Only entries whose `rule_hash` equals this.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "ruleHash",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "pattern": "^sha256:[0-9a-f]{64}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of results. The walk is in the response headers.",
+            "headers": {
+              "Link": {
+                "description": "RFC 8288 link to the next page, e.g. `<https://…/customers?limit=20&cursor=01J8Z…>; rel=\"next\"`. Follow it verbatim — it carries this request's filters and page size. Absent when the walk is over, so a client stops rather than fetching an empty page.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Total-Count": {
+                "description": "Rows matching this request's filter — the same `WHERE` the page ran under, never the whole table. A snapshot: rows written mid-walk can make it disagree with the rows eventually seen.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string"
+                      },
+                      "day": {
+                        "type": "string"
+                      },
+                      "rule_hash": {
+                        "type": "string"
+                      },
+                      "input_hash": {
+                        "type": "string"
+                      },
+                      "objects_json": {
+                        "type": "string"
+                      },
+                      "rules_json": {
+                        "type": "string"
+                      },
+                      "downloads": {
+                        "type": "number"
+                      },
+                      "impressions": {
+                        "type": "number"
+                      },
+                      "findings_json": {
+                        "type": "string"
+                      },
+                      "recorded_at": {
+                        "type": "string"
+                      },
+                      "recorded_by": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "day",
+                      "rule_hash",
+                      "input_hash",
+                      "objects_json",
+                      "rules_json",
+                      "downloads",
+                      "impressions",
+                      "findings_json",
+                      "recorded_at",
+                      "recorded_by"
+                    ],
+                    "additionalProperties": false
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationFailed"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
     "/api/sources/{sourceKey}/mappings": {
       "get": {
         "operationId": "tock-list-mappings",
@@ -2170,6 +2357,193 @@
                     "created_at"
                   ],
                   "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationFailed"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/api/measurements/provisional": {
+      "get": {
+        "operationId": "tock-list-provisional-measurements",
+        "summary": "Intraday ad-insertion counts, kept apart from the finals",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Page size. Defaults to 20, capped at 200.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200,
+              "default": 20
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "description": "The previous page's `nextCursor`. Keyset over `recorded_at` — exclusive, so no row is repeated. Follow the `Link` header rather than assembling this yourself: a cursor is only valid for the sort that issued it.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "order",
+            "in": "query",
+            "required": false,
+            "description": "Walk direction.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "asc",
+                "desc"
+              ],
+              "default": "asc"
+            }
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "required": false,
+            "description": "Which declared column to walk.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "recorded_at",
+                "day"
+              ],
+              "default": "recorded_at"
+            }
+          },
+          {
+            "name": "day",
+            "in": "query",
+            "required": false,
+            "description": "Only entries whose `day` equals this.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "rule_hash",
+            "in": "query",
+            "required": false,
+            "description": "Only entries whose `rule_hash` equals this.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "ruleHash",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "pattern": "^sha256:[0-9a-f]{64}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of results. The walk is in the response headers.",
+            "headers": {
+              "Link": {
+                "description": "RFC 8288 link to the next page, e.g. `<https://…/customers?limit=20&cursor=01J8Z…>; rel=\"next\"`. Follow it verbatim — it carries this request's filters and page size. Absent when the walk is over, so a client stops rather than fetching an empty page.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Total-Count": {
+                "description": "Rows matching this request's filter — the same `WHERE` the page ran under, never the whole table. A snapshot: rows written mid-walk can make it disagree with the rows eventually seen.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string"
+                      },
+                      "day": {
+                        "type": "string"
+                      },
+                      "rule_hash": {
+                        "type": "string"
+                      },
+                      "input_hash": {
+                        "type": "string"
+                      },
+                      "objects_json": {
+                        "type": "string"
+                      },
+                      "rules_json": {
+                        "type": "string"
+                      },
+                      "downloads": {
+                        "type": "number"
+                      },
+                      "impressions": {
+                        "type": "number"
+                      },
+                      "findings_json": {
+                        "type": "string"
+                      },
+                      "recorded_at": {
+                        "type": "string"
+                      },
+                      "recorded_by": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "day",
+                      "rule_hash",
+                      "input_hash",
+                      "objects_json",
+                      "rules_json",
+                      "downloads",
+                      "impressions",
+                      "findings_json",
+                      "recorded_at",
+                      "recorded_by"
+                    ],
+                    "additionalProperties": false
+                  }
                 }
               }
             }
@@ -3575,6 +3949,512 @@
                     "storage_key",
                     "stored_at",
                     "purge_after"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationFailed"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/api/op/tock/record-final-measurement": {
+      "post": {
+        "operationId": "tock-record-final-measurement",
+        "summary": "Record a closed day's ad-insertion count as final",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "day": {
+                    "type": "string",
+                    "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$"
+                  },
+                  "inputHash": {
+                    "type": "string",
+                    "pattern": "^sha256:[0-9a-f]{64}$"
+                  },
+                  "objects": {
+                    "maxItems": 1000,
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "key": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 1024
+                        },
+                        "contentHash": {
+                          "type": "string",
+                          "pattern": "^sha256:[0-9a-f]{64}$"
+                        },
+                        "byteSize": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "decisions": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "deliveries": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "malformed": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "outsideDay": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        }
+                      },
+                      "required": [
+                        "key",
+                        "contentHash",
+                        "byteSize",
+                        "decisions",
+                        "deliveries",
+                        "malformed",
+                        "outsideDay"
+                      ]
+                    }
+                  },
+                  "rules": {
+                    "minItems": 1,
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "enum": [
+                            "bot_list",
+                            "threshold",
+                            "dedup_window"
+                          ]
+                        },
+                        "identifier": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "contentHash": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "identifier",
+                        "contentHash"
+                      ]
+                    }
+                  },
+                  "downloads": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "impressions": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "findings": {
+                    "type": "object",
+                    "properties": {
+                      "botDeliveries": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "nonAudioStatus": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "unmatchedDeliveries": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "conflictedDeliveries": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "beyondFile": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      }
+                    },
+                    "required": [
+                      "botDeliveries",
+                      "nonAudioStatus",
+                      "unmatchedDeliveries",
+                      "conflictedDeliveries",
+                      "beyondFile"
+                    ]
+                  }
+                },
+                "required": [
+                  "day",
+                  "inputHash",
+                  "objects",
+                  "rules",
+                  "downloads",
+                  "impressions",
+                  "findings"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The operation result.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "day": {
+                      "type": "string"
+                    },
+                    "rule_hash": {
+                      "type": "string"
+                    },
+                    "input_hash": {
+                      "type": "string"
+                    },
+                    "objects_json": {
+                      "type": "string"
+                    },
+                    "rules_json": {
+                      "type": "string"
+                    },
+                    "downloads": {
+                      "type": "number"
+                    },
+                    "impressions": {
+                      "type": "number"
+                    },
+                    "findings_json": {
+                      "type": "string"
+                    },
+                    "recorded_at": {
+                      "type": "string"
+                    },
+                    "recorded_by": {
+                      "type": "string"
+                    },
+                    "recorded": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "day",
+                    "rule_hash",
+                    "input_hash",
+                    "objects_json",
+                    "rules_json",
+                    "downloads",
+                    "impressions",
+                    "findings_json",
+                    "recorded_at",
+                    "recorded_by",
+                    "recorded"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationFailed"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/api/op/tock/record-provisional-measurement": {
+      "post": {
+        "operationId": "tock-record-provisional-measurement",
+        "summary": "Record an intraday ad-insertion count for pacing",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "day": {
+                    "type": "string",
+                    "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$"
+                  },
+                  "inputHash": {
+                    "type": "string",
+                    "pattern": "^sha256:[0-9a-f]{64}$"
+                  },
+                  "objects": {
+                    "maxItems": 1000,
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "key": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 1024
+                        },
+                        "contentHash": {
+                          "type": "string",
+                          "pattern": "^sha256:[0-9a-f]{64}$"
+                        },
+                        "byteSize": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "decisions": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "deliveries": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "malformed": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "outsideDay": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        }
+                      },
+                      "required": [
+                        "key",
+                        "contentHash",
+                        "byteSize",
+                        "decisions",
+                        "deliveries",
+                        "malformed",
+                        "outsideDay"
+                      ]
+                    }
+                  },
+                  "rules": {
+                    "minItems": 1,
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "enum": [
+                            "bot_list",
+                            "threshold",
+                            "dedup_window"
+                          ]
+                        },
+                        "identifier": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "contentHash": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "identifier",
+                        "contentHash"
+                      ]
+                    }
+                  },
+                  "downloads": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "impressions": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "findings": {
+                    "type": "object",
+                    "properties": {
+                      "botDeliveries": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "nonAudioStatus": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "unmatchedDeliveries": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "conflictedDeliveries": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "beyondFile": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      }
+                    },
+                    "required": [
+                      "botDeliveries",
+                      "nonAudioStatus",
+                      "unmatchedDeliveries",
+                      "conflictedDeliveries",
+                      "beyondFile"
+                    ]
+                  }
+                },
+                "required": [
+                  "day",
+                  "inputHash",
+                  "objects",
+                  "rules",
+                  "downloads",
+                  "impressions",
+                  "findings"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The operation result.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "day": {
+                      "type": "string"
+                    },
+                    "rule_hash": {
+                      "type": "string"
+                    },
+                    "input_hash": {
+                      "type": "string"
+                    },
+                    "objects_json": {
+                      "type": "string"
+                    },
+                    "rules_json": {
+                      "type": "string"
+                    },
+                    "downloads": {
+                      "type": "number"
+                    },
+                    "impressions": {
+                      "type": "number"
+                    },
+                    "findings_json": {
+                      "type": "string"
+                    },
+                    "recorded_at": {
+                      "type": "string"
+                    },
+                    "recorded_by": {
+                      "type": "string"
+                    },
+                    "recorded": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "day",
+                    "rule_hash",
+                    "input_hash",
+                    "objects_json",
+                    "rules_json",
+                    "downloads",
+                    "impressions",
+                    "findings_json",
+                    "recorded_at",
+                    "recorded_by",
+                    "recorded"
                   ],
                   "additionalProperties": false
                 }

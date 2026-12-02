@@ -580,7 +580,153 @@ export const tockEntities = defineEntities({
     }),
     primaryKey: ['run_id', 'dim', 'value'],
   },
+
+  /**
+   * The count of one closed UTC day of ad-insertion records, read from object storage
+   * (concept sections 11 to 13). **The number an invoice is made from.**
+   *
+   * Not a `run`: a run is a delivered file taken through profile, map and count, and this is
+   * a day read by key and content hash and counted by section 11's rule in one go. Forcing it
+   * through `tock_runs` would have given it a filename it does not have and a lifecycle it
+   * never moves through.
+   *
+   * **`key: ['day', 'rule_hash']` is the idempotency.** A day has at most one final count per
+   * rule, held by a uniqueness rule in the table rather than by a check a handler remembered:
+   * two schedulers racing for the same day cannot both write one. Recording the same input
+   * again answers the stored row; a different input for a day already final is refused,
+   * because a final is frozen and a late batch must not move an invoiced number without a
+   * word. A correction is a run of its own, and is not built yet.
+   *
+   * `rule_hash` is over the rule's content hashes alone (`ruleHashOf`), so a rule renamed
+   * without changing what it counts is still the same rule, and a changed threshold or bot
+   * list is a different one with a final of its own.
+   *
+   * The provenance is stored as JSON rather than as rule-state rows because
+   * `tock_rule_states` hangs off a run, and this is not one.
+   */
+  final_measurement: {
+    table: 'tock_final_measurements',
+    fields: z.object({
+      id: z.string(),
+      day: z.string(),
+      rule_hash: z.string(),
+      input_hash: z.string(),
+      /** Each object read: key, content hash, size and what it held (`ObjectRead`). */
+      objects_json: z.string(),
+      /** The rule's states (`ruleStatesOf`): kind, identifier, content hash. */
+      rules_json: z.string(),
+      downloads: z.number(),
+      impressions: z.number(),
+      /** Section 11's findings: bot deliveries, unmatched and the rest. */
+      findings_json: z.string(),
+      recorded_at: z.string(),
+      recorded_by: z.string(),
+    }),
+    key: ['day', 'rule_hash'],
+  },
+
+  /**
+   * An intraday count, for pacing — **a separate table from the finals, on purpose.**
+   *
+   * The ad server paces flights against impressions delivered so far, so a day that has not
+   * closed is counted too, as often as the schedule says. Those counts are not the day's
+   * number: more batches will arrive, and late ones keep arriving after midnight. Kept in a
+   * table of their own, a report over finals cannot pick one up by forgetting a filter, and
+   * a provisional row cannot become final by having a column flipped.
+   *
+   * Every read is kept rather than replaced, keyed by the input it read: the same objects
+   * read again under the same rule add no row, and a read that saw a new batch adds one. The
+   * latest by `recorded_at` is the one a pacing read wants. Once a day has its final for a
+   * rule, no further provisional is recorded for it under that rule.
+   */
+  provisional_measurement: {
+    table: 'tock_provisional_measurements',
+    fields: z.object({
+      id: z.string(),
+      day: z.string(),
+      rule_hash: z.string(),
+      input_hash: z.string(),
+      objects_json: z.string(),
+      rules_json: z.string(),
+      downloads: z.number(),
+      impressions: z.number(),
+      findings_json: z.string(),
+      /** When the read was recorded: what "so far" means for this count. */
+      recorded_at: z.string(),
+      recorded_by: z.string(),
+    }),
+    key: ['day', 'rule_hash', 'input_hash'],
+  },
 });
+
+/**
+ * A UTC calendar day as text. Shape only: the module has no date parser it may use, and a
+ * day that is not on the calendar (`2026-02-30`) is refused by the host reader before a
+ * count exists to record.
+ */
+export const utcDaySchema = z
+  .string()
+  .regex(/^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/, 'a day is a UTC calendar day, YYYY-MM-DD');
+
+const sha256Schema = z.string().regex(/^sha256:[0-9a-f]{64}$/, 'a content hash is sha256:<64 hex>');
+const countSchema = z.number().int().nonnegative();
+
+/**
+ * What the host hands in after reading a day (`measureDay` in `src/measurement-source.ts`).
+ *
+ * The module never sees the bucket, so it cannot verify these numbers, only record them with
+ * what they were made from. That is why the two record operations carry no `http`: the host
+ * reads the objects and invokes them, and a browser cannot.
+ */
+const measurementRecordInput = z.object({
+  day: utcDaySchema,
+  inputHash: sha256Schema,
+  objects: z
+    .array(
+      z.object({
+        key: z.string().min(1).max(1024),
+        contentHash: sha256Schema,
+        byteSize: countSchema,
+        decisions: countSchema,
+        deliveries: countSchema,
+        malformed: countSchema,
+        outsideDay: countSchema,
+      }),
+    )
+    .max(1_000),
+  /** At least one: a count recorded under no rule could not be reproduced or compared. */
+  rules: z
+    .array(
+      z.object({
+        kind: z.enum(CALLER_RULE_KINDS),
+        identifier: z.string().min(1),
+        contentHash: z.string().min(1),
+      }),
+    )
+    .min(1),
+  downloads: countSchema,
+  impressions: countSchema,
+  findings: z.object({
+    botDeliveries: countSchema,
+    nonAudioStatus: countSchema,
+    unmatchedDeliveries: countSchema,
+    conflictedDeliveries: countSchema,
+    beyondFile: countSchema,
+  }),
+});
+
+const measurementEventPayload = [
+  'id',
+  'day',
+  'rule_hash',
+  'input_hash',
+  'objects_json',
+  'rules_json',
+  'downloads',
+  'impressions',
+  'findings_json',
+  'recorded_at',
+] as const;
 
 /**
  * Four keys, and the splits are section 4 exactly.
@@ -1322,6 +1468,78 @@ export const tockOperations = defineOperations(tockEntities, TOCK_PERMISSIONS)({
       dimSet: z.string(),
     }),
     http: { method: 'GET', path: '/sources/{sourceKey}/report' },
+  },
+
+  /**
+   * Record a closed UTC day's count as final — once.
+   *
+   * Refused for a day that has not ended by the scope's clock. Recording the same input under
+   * the same rule again answers the stored row with `recorded: false` and writes nothing,
+   * which is what lets a schedule retry a day it is unsure about. A different input for a
+   * day already final under that rule is a `conflict`.
+   *
+   * No `http`, for `profile-run`'s reason: the host reads the bucket and invokes this.
+   */
+  'tock/record-final-measurement': {
+    summary: "Record a closed day's ad-insertion count as final",
+    permission: 'run:manage',
+    input: measurementRecordInput,
+    output: tockEntities.final_measurement.fields.extend({ recorded: z.boolean() }),
+    emits: {
+      entity: 'final_measurement',
+      entityIdFrom: 'id',
+      type: 'tock.final-measurement-recorded',
+      schemaVersion: 1,
+      piiClass: 'none',
+      payload: [...measurementEventPayload],
+    },
+  },
+
+  /**
+   * Record an intraday count for pacing, beside the finals and never among them.
+   *
+   * Refused for a day after the scope's today, and for a day that already has its final under
+   * the same rule. The same input read again answers the stored row with `recorded: false`.
+   */
+  'tock/record-provisional-measurement': {
+    summary: 'Record an intraday ad-insertion count for pacing',
+    permission: 'run:manage',
+    input: measurementRecordInput,
+    output: tockEntities.provisional_measurement.fields.extend({ recorded: z.boolean() }),
+    emits: {
+      entity: 'provisional_measurement',
+      entityIdFrom: 'id',
+      type: 'tock.provisional-measurement-recorded',
+      schemaVersion: 1,
+      piiClass: 'none',
+      payload: [...measurementEventPayload],
+    },
+  },
+
+  'tock/list-final-measurements': {
+    summary: 'Final ad-insertion counts, one per closed day and rule',
+    derive: 'list',
+    permission: 'report:read',
+    input: z.object({ day: utcDaySchema.optional(), ruleHash: sha256Schema.optional() }),
+    output: tockEntities.final_measurement.fields,
+    paged: {
+      over: { entity: 'final_measurement', sortable: ['day', 'recorded_at'], filterable: ['day', 'rule_hash'] },
+      total: true,
+    },
+    http: { method: 'GET', path: '/measurements/final' },
+  },
+
+  'tock/list-provisional-measurements': {
+    summary: 'Intraday ad-insertion counts, kept apart from the finals',
+    derive: 'list',
+    permission: 'report:read',
+    input: z.object({ day: utcDaySchema.optional(), ruleHash: sha256Schema.optional() }),
+    output: tockEntities.provisional_measurement.fields,
+    paged: {
+      over: { entity: 'provisional_measurement', sortable: ['recorded_at', 'day'], filterable: ['day', 'rule_hash'] },
+      total: true,
+    },
+    http: { method: 'GET', path: '/measurements/provisional' },
   },
 });
 

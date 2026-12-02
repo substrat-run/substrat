@@ -6,14 +6,10 @@
  * on 2026-12-01 and one on 2026-12-02; `tenant-b` has one on 2026-12-01. The hashes below
  * are `shasum -a 256` of the fixture files, taken outside the code under test.
  */
-import { readdirSync, readFileSync, statSync } from 'node:fs';
-import { join, relative } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { IAB_DEFAULT_THRESHOLDS, measure, type CoverageRule } from '../src/measurement.js';
-import { measureDay, readDay, SourceRefusal, type ObjectSource, type SourceRefusalCode } from '../src/measurement-source.js';
-
-const FIXTURES = fileURLToPath(new URL('./fixtures/dai', import.meta.url));
+import { measureDay, readDay, SourceRefusal, type SourceRefusalCode } from '../src/measurement-source.js';
+import { fixtureBucket } from './dai-bucket.js';
 
 const rule: CoverageRule = {
   identifier: 'dai-2026-12',
@@ -29,42 +25,6 @@ const HASH: Record<string, string> = {
   [A_08_2]: 'sha256:6766789215ba1881165f7811b0ff290e8ec9972ae1f0b970f47d8de00a301776',
   [A_09_1]: 'sha256:710dca72fef1ac107a19298fa51b4a51fb5e4f8850fc721f53b7c34fd557c35e',
 };
-
-function filesUnder(dir: string): string[] {
-  return readdirSync(dir).flatMap((name) => {
-    const path = join(dir, name);
-    return statSync(path).isDirectory() ? filesUnder(path) : [path];
-  });
-}
-
-/**
- * A bucket over a map of key → bytes, listing in key order `pageSize` at a time as R2 does,
- * and counting the objects it was asked for.
- */
-function bucket(objects: Map<string, Uint8Array>, pageSize = 2) {
-  const fetched: string[] = [];
-  const source: ObjectSource = {
-    async list({ prefix, cursor, limit }) {
-      const keys = [...objects.keys()].filter((k) => k.startsWith(prefix)).sort();
-      const start = cursor ? Number(cursor) : 0;
-      const end = start + Math.min(pageSize, limit ?? pageSize);
-      return {
-        objects: keys.slice(start, end).map((key) => ({ key, size: objects.get(key)!.byteLength })),
-        truncated: end < keys.length,
-        cursor: end < keys.length ? String(end) : undefined,
-      };
-    },
-    async get(key) {
-      fetched.push(key);
-      const bytes = objects.get(key);
-      return bytes ? { arrayBuffer: async () => bytes.slice().buffer } : null;
-    },
-  };
-  return { source, fetched, objects };
-}
-
-const fixtureBucket = (pageSize?: number) =>
-  bucket(new Map(filesUnder(FIXTURES).map((p) => [relative(FIXTURES, p), new Uint8Array(readFileSync(p))])), pageSize);
 
 async function refusal(p: Promise<unknown>): Promise<{ code: SourceRefusalCode; key?: string }> {
   const e = await p.then(

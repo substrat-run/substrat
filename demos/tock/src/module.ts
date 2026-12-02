@@ -43,6 +43,7 @@ import {
   tockOperations,
 } from '../spec/model.js';
 import { TOCK_PERM, tockManifest } from './manifest.js';
+import { ruleHashOf } from './measurement.js';
 import { tockMigrations } from './migrations.generated.js';
 
 type SourceRow = EntityRow<typeof tockEntities, 'source'>;
@@ -1755,6 +1756,158 @@ const reportOp: OperationHandler<
   };
 };
 
+// ── ad-insertion measurements (concept section 13) ─────────────────────────
+
+type FinalMeasurementRow = EntityRow<typeof tockEntities, 'final_measurement'>;
+type ProvisionalMeasurementRow = EntityRow<typeof tockEntities, 'provisional_measurement'>;
+type MeasurementInput = HandlerInput<(typeof tockOperations)['tock/record-final-measurement']>;
+
+const finalRef = (id: string) => ({ entityType: 'final_measurement', entityId: id });
+const provisionalRef = (id: string) => ({ entityType: 'provisional_measurement', entityId: id });
+
+/** The rule's one name, refusing a rule that names a kind twice at the boundary's status. */
+async function measurementRuleHash(input: MeasurementInput): Promise<string> {
+  if (new Set(input.rules.map((r) => r.kind)).size !== input.rules.length)
+    throw substratError('validation_failed', 'a rule names one kind twice');
+  return ruleHashOf(input.rules);
+}
+
+/** The columns both tables share, from what the host handed in. */
+function measurementColumns(input: MeasurementInput) {
+  return {
+    objects_json: JSON.stringify(input.objects),
+    rules_json: JSON.stringify(input.rules),
+    downloads: input.downloads,
+    impressions: input.impressions,
+    findings_json: JSON.stringify(input.findings),
+  };
+}
+
+function measurementPayload(row: FinalMeasurementRow | ProvisionalMeasurementRow) {
+  return {
+    id: row.id,
+    day: row.day,
+    rule_hash: row.rule_hash,
+    input_hash: row.input_hash,
+    objects_json: row.objects_json,
+    rules_json: row.rules_json,
+    downloads: row.downloads,
+    impressions: row.impressions,
+    findings_json: row.findings_json,
+    recorded_at: row.recorded_at,
+  };
+}
+
+const finalFor = (ctx: OperationContext, day: string, ruleHash: string) =>
+  ctx.sql.query<FinalMeasurementRow>(
+    `SELECT id, day, rule_hash, input_hash, objects_json, rules_json, downloads, impressions,
+            findings_json, recorded_at, recorded_by
+       FROM tock_final_measurements WHERE day = ? AND rule_hash = ?`,
+    [day, ruleHash],
+  )[0];
+
+const recordFinalMeasurementOp: OperationHandler<
+  HandlerInput<(typeof tockOperations)['tock/record-final-measurement']>,
+  HandlerOutput<(typeof tockOperations)['tock/record-final-measurement']>
+> = async (ctx, input) => {
+  assertAllowed(await ctx.check(TOCK_PERM.runManage));
+  // A day is final only once it has ended. Text comparison is calendar order for YYYY-MM-DD.
+  const today = dayOf(ctx.now());
+  if (input.day >= today)
+    throw substratError('precondition_failed', `${input.day} has not ended yet, so it cannot be counted as final`);
+  const ruleHash = await measurementRuleHash(input);
+
+  const existing = finalFor(ctx, input.day, ruleHash);
+  if (existing) {
+    // The retry a schedule makes when it cannot tell whether its last attempt landed.
+    if (existing.input_hash === input.inputHash) return { ...existing, recorded: false };
+    // Neither digest is echoed, for the reason the object reader gives.
+    throw substratError(
+      'conflict',
+      `${input.day} is already final under this rule, counted from a different input; a correction is a run of its own`,
+    );
+  }
+
+  const row: FinalMeasurementRow = {
+    id: ulid(),
+    day: input.day,
+    rule_hash: ruleHash,
+    input_hash: input.inputHash,
+    ...measurementColumns(input),
+    recorded_at: ctx.now(),
+    recorded_by: ctx.principal,
+  };
+  ctx.sql.exec(
+    `INSERT INTO tock_final_measurements
+       (id, day, rule_hash, input_hash, objects_json, rules_json, downloads, impressions,
+        findings_json, recorded_at, recorded_by)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      row.id, row.day, row.rule_hash, row.input_hash, row.objects_json, row.rules_json,
+      row.downloads, row.impressions, row.findings_json, row.recorded_at, row.recorded_by,
+    ],
+  );
+  ctx.emit({
+    type: 'tock.final-measurement-recorded',
+    schemaVersion: 1,
+    entity: finalRef(row.id),
+    piiClass: 'none',
+    payload: measurementPayload(row),
+  });
+  return { ...row, recorded: true };
+};
+
+const recordProvisionalMeasurementOp: OperationHandler<
+  HandlerInput<(typeof tockOperations)['tock/record-provisional-measurement']>,
+  HandlerOutput<(typeof tockOperations)['tock/record-provisional-measurement']>
+> = async (ctx, input) => {
+  assertAllowed(await ctx.check(TOCK_PERM.runManage));
+  const today = dayOf(ctx.now());
+  if (input.day > today)
+    throw substratError('precondition_failed', `${input.day} has not started yet, so there is nothing to count`);
+  const ruleHash = await measurementRuleHash(input);
+  // A provisional after the final would hand pacing an older guess beside the settled number.
+  if (finalFor(ctx, input.day, ruleHash))
+    throw substratError('precondition_failed', `${input.day} is already final under this rule`);
+
+  const existing = ctx.sql.query<ProvisionalMeasurementRow>(
+    `SELECT id, day, rule_hash, input_hash, objects_json, rules_json, downloads, impressions,
+            findings_json, recorded_at, recorded_by
+       FROM tock_provisional_measurements WHERE day = ? AND rule_hash = ? AND input_hash = ?`,
+    [input.day, ruleHash, input.inputHash],
+  )[0];
+  // Nothing new arrived since that read: the same count, already recorded.
+  if (existing) return { ...existing, recorded: false };
+
+  const row: ProvisionalMeasurementRow = {
+    id: ulid(),
+    day: input.day,
+    rule_hash: ruleHash,
+    input_hash: input.inputHash,
+    ...measurementColumns(input),
+    recorded_at: ctx.now(),
+    recorded_by: ctx.principal,
+  };
+  ctx.sql.exec(
+    `INSERT INTO tock_provisional_measurements
+       (id, day, rule_hash, input_hash, objects_json, rules_json, downloads, impressions,
+        findings_json, recorded_at, recorded_by)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      row.id, row.day, row.rule_hash, row.input_hash, row.objects_json, row.rules_json,
+      row.downloads, row.impressions, row.findings_json, row.recorded_at, row.recorded_by,
+    ],
+  );
+  ctx.emit({
+    type: 'tock.provisional-measurement-recorded',
+    schemaVersion: 1,
+    entity: provisionalRef(row.id),
+    piiClass: 'none',
+    payload: measurementPayload(row),
+  });
+  return { ...row, recorded: true };
+};
+
 const bound = operationsFor(tockOperations)({
   'tock/declare-source': declareSourceOp,
   'tock/declare-variants': declareVariantsOp,
@@ -1777,6 +1930,8 @@ const bound = operationsFor(tockOperations)({
   'tock/field-coverage': fieldCoverageOp,
   'tock/read-source-file': readSourceFileOp,
   'tock/report': reportOp,
+  'tock/record-final-measurement': recordFinalMeasurementOp,
+  'tock/record-provisional-measurement': recordProvisionalMeasurementOp,
 });
 
 export const tockModule: ModuleRegistration = {
