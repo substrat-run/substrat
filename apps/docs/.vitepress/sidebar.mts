@@ -238,6 +238,7 @@ export function guideSidebar() {
         { text: 'Bolagsverket (company register)', link: '/connectors/bolagsverket' },
         { text: 'Microsoft 365 (mail, documents)', link: '/connectors/microsoft365' },
         { text: 'Inbound mail', link: '/connectors/mail-in' },
+        { text: 'iCal calendar (secret address)', link: '/connectors/ics' },
         { text: 'Your own connector', link: '/connectors/your-own' },
       ],
     },

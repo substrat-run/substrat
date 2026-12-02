@@ -1,0 +1,132 @@
+# iCal calendar (secret address)
+
+Reads one calendar from its **secret iCal address** and lands its events into a scope through the
+consuming app's own operation, in the **provider-neutral calendar shape**. Google Calendar, Outlook
+and iCloud all publish such an address, so this is the cheapest way to bring a calendar in: no
+OAuth, no app review by Google or Microsoft, and it works for a plain Gmail account.
+
+::: warning Not yet registered
+The connector package is built and tested against recorded-shape fixtures of Google, Outlook and
+iCloud feeds, but it is not registered with the control plane yet, so the dashboard offers no way to
+connect one. This page describes how it behaves once it is.
+:::
+
+## At a glance
+
+| | |
+|---|---|
+| **Provider** | Any iCalendar feed: Google Calendar, Outlook, iCloud |
+| **Category** | Calendars |
+| **Status** | **Built, not yet registered** — poll-only, read-only |
+| **Package** | `@substrat-run/connector-ics` — private until its first release |
+| **Credential** | The secret address itself, one field (`url`) |
+| **Consumes** | *nothing* — this connector answers no event |
+| **Lands** | `calendarEventChange` from `@substrat-run/contracts`, one event per call |
+
+## The address is a key
+
+Whoever holds a secret iCal address can read every event in that calendar, until its owner resets
+the address. The platform treats it as a credential:
+
+- it is stored as the connection's secret and **never shown again** after it is saved;
+- it is sent only to its own host, by `GET`, at its own path, and a request that would carry it
+  anywhere else is refused;
+- no error, sweep outcome, probe answer or log line repeats it. A failure names what went wrong
+  ("the calendar address answered 404"), never the address;
+- only `https://` and `webcal://` addresses are accepted, and never one naming an IP address, a port,
+  a private network name or a user name and password.
+
+**To revoke access, reset the address** in the calendar's settings (below). The connection then
+fails its next pass with a refusal, and you paste the new address to reconnect.
+
+## Where to find the secret address
+
+### Google Calendar
+
+1. Open [Google Calendar](https://calendar.google.com) on a computer, and open **Settings** (the
+   gear icon).
+2. Under **Settings for my calendars** on the left, pick the calendar.
+3. Open **Integrate calendar**, and copy **Secret address in iCal format**. It ends in
+   `/basic.ics`. Do not use the *Public address*, which only works for a calendar made public.
+
+**Reset** is next to the address. In a Google Workspace organisation, an administrator can turn
+secret addresses off; the field is then missing.
+
+### Outlook (Microsoft 365 and Outlook.com)
+
+1. In Outlook on the web, open **Settings › Calendar › Shared calendars**.
+2. Under **Publish a calendar**, pick the calendar and **Can view all details**, then **Publish**.
+3. Copy the **ICS** link (not the HTML link).
+
+**Reset links** or **Unpublish** on the same page revokes it. An organisation may have publishing
+turned off.
+
+### iCloud
+
+1. In the Calendar app on a Mac or iPhone, or at [icloud.com/calendar](https://www.icloud.com/calendar),
+   open the calendar's sharing settings.
+2. Turn on **Public Calendar**, and copy the link. It starts with `webcal://`, which is accepted as
+   it is.
+
+iCloud calls it public: anyone with the link can read it. Turning **Public Calendar** off revokes
+it, and turning it on again makes a new link.
+
+## What a connection checks
+
+**Test connection** fetches the feed once and answers the calendar's name (`X-WR-CALNAME`), the
+service, and how many events it holds (how many repeat, how many are changed occurrences). A reset
+or wrong address is a refusal; a server that fails is reported as inconclusive. A Google calendar is
+recognised by the part of its address that stays the same across a reset, so pasting the new
+address after a reset updates the same connection.
+
+## What lands
+
+One `calendarEventChange` per call, through the operation the binding names:
+
+```ts
+connections: [
+  { provider: 'ics', operation: 'calendar/record-event', permission: 'calendar:record' },
+],
+```
+
+- **`upsert`** — the event as it stands: `title`, `description`, `location`, `start` and `end`,
+  `allDay`, `status` (`confirmed`, `tentative`, `cancelled`), `webUrl` when the feed gives a link,
+  and `modifiedAt`. Keyed by `eventId`; delivered at least once.
+- **`removed`** — a delivered event is no longer in the feed.
+
+How the feed's facts are read:
+
+- **A recurring event arrives once**, with its rules in `recurrence` exactly as the feed states them
+  (`RRULE`, `RDATE`, `EXDATE` lines). Occurrences are not expanded; an app that shows them expands
+  the rules over the window it shows.
+- **A moved or cancelled occurrence** arrives as an event of its own, `eventId` `<uid>#<start>`, with
+  `seriesId` naming the series and `originalStart` the occurrence it replaces. A cancelled one has
+  `status: 'cancelled'`.
+- **An all-day event** has dates (`{ date: '2026-12-24' }`), and its `end` is the day after the last
+  day.
+- **A timed event** has an instant with its offset and the zone the feed placed it in
+  (`{ dateTime: '2026-12-03T09:15:00+01:00', timeZone: 'Europe/Stockholm' }`). IANA zone names are
+  read directly. Outlook's Windows zone names (`W. Europe Standard Time`) are read from the zone
+  definition the feed carries. A time with no zone is read in the calendar's own zone. A zone that
+  can be read none of these ways is read as UTC, and the pass names it.
+
+## How syncing works
+
+Each pass fetches the feed with `If-None-Match` and `If-Modified-Since`, so an unchanged calendar
+costs one short answer. A changed feed is read whole, and only the events that differ from what the
+scope was last handed are landed. A long calendar's first pass is spread over several, 500 changes
+at a time.
+
+- **A cut-off download deletes nothing.** Events are reported removed only from a feed that was read
+  to its end.
+- **One event never holds the calendar.** An event your operation refuses is tried on three passes,
+  then skipped until it changes; the rest keep landing.
+
+## Limits
+
+- **Read-only.** Nothing is written back to the calendar.
+- **Not real time.** The calendar service decides how often the feed is refreshed. Google's can be
+  hours behind a change.
+- **No tasks.** Google Tasks and Microsoft To Do are not in these feeds. The neutral `taskChange`
+  shape is ready for the connectors that will read them.
+- **One calendar per connection.** Connect each calendar's address on its own.
