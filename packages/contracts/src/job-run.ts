@@ -33,5 +33,11 @@ export const jobRunEndedPayload = z.strictObject({
   lastError: z.string().nullable(),
   startedAt: z.string().min(1),
   endedAt: z.string().min(1),
+  /**
+   * A `done` run's result: the cursor its last pass committed, which a container pass that ends with
+   * `{ done: true, result }` sets to that result (#3752). Absent on `failed`, and on a run that ended
+   * with no cursor.
+   */
+  result: z.unknown().optional(),
 });
 export type JobRunEndedPayload = z.infer<typeof jobRunEndedPayload>;

@@ -576,6 +576,41 @@ export interface JobPassResult {
   cursor?: unknown;
   /** True when the walk is finished: the run goes `done` and is never driven again. */
   done?: boolean;
+  /**
+   * D-85: the pass was handed to code outside this process with `pass.detach()`, and goes on there
+   * under the same lease. Nothing is committed: the detached pass commits, or fails, through the
+   * door functions below (`detachedPassCommit`, `detachedPassFail`), and a pass that stops reporting
+   * loses its lease and is taken over like any other (#2034).
+   */
+  detached?: true;
+}
+
+/**
+ * D-85: what `pass.detach()` hands the code a pass goes on in: the run's lease, and the run as the
+ * claim left it, which is what a failure writes back. Host code holds it, never the pass's own code:
+ * the owner token is the lease, and whoever holds it may write the run's outcome.
+ */
+export interface DetachedPassTicket {
+  readonly runId: string;
+  readonly moduleId: ModuleId;
+  readonly job: string;
+  readonly instance: string;
+  /** The lease this pass's claim wrote. Every door write is conditional on it. */
+  readonly owner: string;
+  /** How long each renewal extends the lease. A detached pass renews it at least every third of this. */
+  readonly leaseMs: number;
+  /** The job's own retry policy, resolved: what a failure is judged against. */
+  readonly retry: Required<ExecutorRetryPolicy>;
+  /** The payload, decoded. */
+  readonly payload: unknown;
+  /** What the last committed pass handed forward, decoded; `null` on the first pass. */
+  readonly cursor: unknown;
+  /** The counters as of the last commit. */
+  readonly counters: Readonly<Record<string, number>>;
+  /** The run as the claim left it, which a failed pass writes back (`settle`). */
+  readonly committed: { readonly cursor: string | null; readonly counters: string; readonly attempts: number; readonly lastError: string | null };
+  /** D-85: the definition version the run belongs to, or null for a run no declaration started. */
+  readonly definitionVersion: number | null;
 }
 
 /** What one pass of a job is given. */
@@ -633,10 +668,22 @@ export interface JobPassContext {
    * needs. Never return an opened body from a `step`: a step's result is stored as JSON.
    */
   attachments(): Promise<SystemAttachments>;
+  /**
+   * D-85: hand this pass to code outside this process — a container — under the lease it holds. The
+   * handler then returns `{ detached: true }` once the outside code has been started, and the pass
+   * is not committed here: it goes on there, renewing the lease, and ends through the door functions
+   * (`detachedPassCommit`, `detachedPassFail`). Called before any `step`, at most once per pass; a
+   * step after it is refused, since the pass is no longer this process's.
+   */
+  detach(): DetachedPassTicket;
 }
 
-/** #3434 / #3443: a module's system surface over a scope's files — `getSystemAttachments`, `pass.attachments()`. */
-export type SystemAttachments = Pick<ScopeAttachments, 'open' | 'remove'>;
+/**
+ * #3434 / #3443: a module's system surface over a scope's files — `getSystemAttachments`, `pass.attachments()`.
+ * #3752 adds `openStream` and `upload`, for a container pass: a module's own file is authored by the
+ * module (`createdBy` is its actor), and its write is the target's write key as `system:<module>`.
+ */
+export type SystemAttachments = Pick<ScopeAttachments, 'open' | 'openStream' | 'remove' | 'upload'>;
 
 /**
  * A job's body: one pass, given where the last one stopped.
@@ -681,6 +728,12 @@ export interface JobDriveReport {
    * again after `JOB_DEFER_MS`, so a run that keeps waiting never takes the turn of one behind it.
    */
   deferred: number;
+  /**
+   * D-85: passes handed to code outside this process (`pass.detach()`), each still holding its lease.
+   * Their outcome is written later, by the detached pass itself; absent on a report from a drive that
+   * predates the count.
+   */
+  detached?: number;
   /** Per-run failures, the same shape `ScheduleRunReport.errors` has: what failed and why. */
   errors: { runId: string; error: string }[];
   /**
@@ -864,6 +917,9 @@ export interface JobRunStore {
 
 /** `conflict` reason: two `step()` calls under one name in one pass. */
 const JOB_STEP_REUSED = 'job_step_reused';
+
+/** D-85: `conflict` reason: a second `detach()`, a detach after a step, or a step after a detach. */
+export const JOB_PASS_DETACHED = 'job_pass_detached';
 
 /**
  * #1834: the reason a host's system door gives a refusal that means "not now", never "no": the
@@ -1131,7 +1187,7 @@ const plusMs = (at: string, ms: number): string => new Date(Date.parse(at) + ms)
  */
 function settle(
   store: JobRunStore,
-  run: JobRunRow,
+  run: Pick<JobRunRow, 'id' | 'cursor' | 'counters'>,
   owner: string,
   at: string,
   outcome: Pick<JobRunPatch, 'status' | 'attempts' | 'lastError' | 'nextAttemptAt'>,
@@ -1151,7 +1207,7 @@ function settle(
 
 /** What one pass did, as the drive loop reads it. */
 export interface JobPassOutcome {
-  status: 'advanced' | 'completed' | 'retrying' | 'failed' | 'deferred' | 'superseded';
+  status: 'advanced' | 'completed' | 'retrying' | 'failed' | 'deferred' | 'superseded' | 'detached';
   /**
    * The error left on the record. Present exactly on `retrying` and `failed`, and on `deferred`,
    * where it is the door's refusal and NOT on the record: a deferred pass records no error.
@@ -1224,6 +1280,8 @@ export async function runJobPass(options: {
   const usedThisPass = new Set<string>();
   let scope: Promise<ScopeStub> | null = null;
   let files: Promise<SystemAttachments> | null = null;
+  /** D-85: set once `pass.detach()` has handed the pass on; the pass then writes nothing here. */
+  let detached: DetachedPassTicket | null = null;
 
   try {
     // DECODING THE ROW IS PART OF THE PASS, not a precondition of it.
@@ -1266,7 +1324,35 @@ export async function runJobPass(options: {
                 'this host gives a job pass no attachment surface: it runs the job driver without openAttachments',
               ),
             )),
+      detach: () => {
+        if (detached) throw substratError('conflict', 'this pass was already detached', { reason: JOB_PASS_DETACHED });
+        if (usedThisPass.size > 0) {
+          throw substratError('conflict', 'a pass that ran a step here cannot be detached: its steps are this process\'s', {
+            reason: JOB_PASS_DETACHED,
+          });
+        }
+        detached = {
+          runId: run.id,
+          moduleId: run.module_id as ModuleId,
+          job: run.job,
+          instance: run.instance,
+          owner,
+          leaseMs,
+          retry: jobPolicy,
+          payload: pass.payload,
+          cursor: pass.cursor,
+          counters: { ...counters },
+          committed: { cursor: run.cursor, counters: run.counters, attempts: run.attempts, lastError: run.last_error },
+          definitionVersion: run.definition_version ?? null,
+        };
+        return detached;
+      },
       step: async <T>(name: string, fn: () => T | Promise<T>, retry?: ExecutorRetryPolicy): Promise<T> => {
+        if (detached) {
+          throw substratError('conflict', `step '${name}' after detach: the pass goes on outside this process`, {
+            reason: JOB_PASS_DETACHED,
+          });
+        }
         if (usedThisPass.has(name)) {
           // The determinism rule's mechanical half. The second call would read the
           // first's memo and skip its own work — silently, and only in production,
@@ -1328,46 +1414,19 @@ export async function runJobPass(options: {
     };
 
     const result = (await handler(pass)) ?? {};
-    const keepsCursor = !('cursor' in result);
-    // NOT `result.cursor ?? null`. An explicitly supplied `cursor: undefined` is a
-    // supplied cursor — `'cursor' in result` is true — and coalescing it to null
-    // before the check meant it validated cleanly and RESET the walk to the
-    // beginning. The difference between "keep going" and "start over" turned on a
-    // `??`, silently, in the direction that repeats an hour of work. `assertQueueSafe`
-    // already refuses `undefined`; it simply never saw it.
-    if (!keepsCursor) assertQueueSafe(result.cursor, 'cursor');
-    const at = now();
-    const done = result.done === true;
-    // ONE operation: the run's new state and the dropping of its step ledger commit
-    // together or not at all.
-    //
-    // This was two calls, ordered patch-then-clear, with a comment explaining that a
-    // stop in between was harmless because the next pass's step names "derive from
-    // the new cursor" and would miss the stale rows. THAT WAS FALSE. The determinism
-    // rule binds a step name to the payload and prior results, not to the cursor, so
-    // a handler naming its steps `fetch-page` / `write-batch` — legal, and the
-    // obvious way to write one — hits the finished pass's memo on the next pass and
-    // skips work it never did. The gap was also wrong in the other direction: a
-    // throw from the clear landed in the catch below, which wrote the OLD cursor
-    // back and filed an already-committed pass as failed, so the record a human
-    // reads to recover would have understated the run's own progress.
-    const committed = await store.commitPass(
-      run.id,
-      {
-        status: done ? 'done' : 'running',
-        cursor: keepsCursor ? run.cursor : JSON.stringify(result.cursor),
-        counters: JSON.stringify(counters),
-        attempts: 0,
-        lastError: null,
-        updatedAt: at,
-        // Cleared, never left at the lease's expiry: the lease ends with the pass (#2034).
-        nextAttemptAt: null,
-        endedAt: done ? at : null,
-      },
-      owner,
-    );
-    if (!committed) return { status: 'superseded' };
-    return { status: done ? 'completed' : 'advanced' };
+    if (result.detached === true || detached) {
+      // D-85: a detach the handler did not report, or a report with no detach, is a handler bug, and
+      // it fails the pass rather than leaving the lease to a pass nobody is running.
+      if (result.detached !== true || !detached) {
+        throw new Error(
+          result.detached === true
+            ? 'the handler returned { detached: true } without calling pass.detach()'
+            : 'the handler called pass.detach() and then returned an outcome: a detached pass commits through its door',
+        );
+      }
+      return { status: 'detached' };
+    }
+    return await commitOutcome(store, run.id, run.cursor, owner, result, counters, now);
   } catch (err) {
     // #2034: this pass lost the run at a step boundary. Nothing to write: any write would be refused.
     if (err instanceof LeaseLost && err.pass === passToken) return { status: 'superseded' };
@@ -1384,25 +1443,215 @@ export async function runJobPass(options: {
       return patched ? { status: 'deferred', error: message(err) } : { status: 'superseded' };
     }
     const stepFailure = err instanceof JobStepFailure ? err : null;
-    const policy = stepFailure?.policy ?? jobPolicy;
-    // The RUN's attempts counts consecutive failed passes — what an operator reads as
-    // "how stuck is it". The STEP's own count is what decides exhaustion and backoff,
-    // because a step's policy is a fact about that step.
-    const attempts = run.attempts + 1;
-    const against = stepFailure?.stepAttempts ?? attempts;
-    const exhausted = against >= policy.maxAttempts;
-    const error = message(err);
-    const at = now();
-    const patched = await settle(store, run, owner, at, {
-      status: exhausted ? 'failed' : 'running',
-      attempts,
-      lastError: error,
-      // The backoff, never the lease's expiry the claim wrote: the lease ends with the pass (#2034).
-      nextAttemptAt: exhausted ? null : backoffAt(against, policy, new Date(at)),
-    });
-    if (!patched) return { status: 'superseded' };
-    return { status: exhausted ? 'failed' : 'retrying', error };
+    return failOutcome(store, run, owner, message(err), stepFailure?.policy ?? jobPolicy, stepFailure?.stepAttempts, now);
   }
+}
+
+/**
+ * A COMMITTED pass, in-process or detached: the run's new cursor and counters, attempts and error
+ * cleared, the lease released and the step ledger dropped — `store.commitPass`, one operation.
+ *
+ * It was two calls, ordered patch-then-clear, with a comment explaining that a stop in between was
+ * harmless because the next pass's step names "derive from the new cursor" and would miss the stale
+ * rows. THAT WAS FALSE. The determinism rule binds a step name to the payload and prior results, not
+ * to the cursor, so a handler naming its steps `fetch-page` / `write-batch` — legal, and the obvious
+ * way to write one — hits the finished pass's memo on the next pass and skips work it never did.
+ */
+async function commitOutcome(
+  store: JobRunStore,
+  runId: string,
+  committedCursor: string | null,
+  owner: string,
+  result: JobPassResult,
+  counters: Record<string, number>,
+  now: () => string,
+): Promise<JobPassOutcome> {
+  const keepsCursor = !('cursor' in result);
+  // NOT `result.cursor ?? null`. An explicitly supplied `cursor: undefined` is a supplied cursor —
+  // `'cursor' in result` is true — and coalescing it to null before the check meant it validated
+  // cleanly and RESET the walk to the beginning. `assertQueueSafe` refuses `undefined`.
+  if (!keepsCursor) assertQueueSafe(result.cursor, 'cursor');
+  const at = now();
+  const done = result.done === true;
+  const committed = await store.commitPass(
+    runId,
+    {
+      status: done ? 'done' : 'running',
+      cursor: keepsCursor ? committedCursor : JSON.stringify(result.cursor),
+      counters: JSON.stringify(counters),
+      attempts: 0,
+      lastError: null,
+      updatedAt: at,
+      // Cleared, never left at the lease's expiry: the lease ends with the pass (#2034).
+      nextAttemptAt: null,
+      endedAt: done ? at : null,
+    },
+    owner,
+  );
+  if (!committed) return { status: 'superseded' };
+  return { status: done ? 'completed' : 'advanced' };
+}
+
+/**
+ * A FAILED pass, in-process or detached: nothing the pass produced is written, the run's attempts go
+ * up, and it is retried after the backoff or, exhausted, ends `failed` with the error on its record.
+ *
+ * The RUN's attempts counts consecutive failed passes — what an operator reads as "how stuck is it".
+ * A failed step's own count, when there is one, is what decides exhaustion and backoff, because a
+ * step's policy is a fact about that step.
+ */
+async function failOutcome(
+  store: JobRunStore,
+  run: Pick<JobRunRow, 'id' | 'cursor' | 'counters' | 'attempts'>,
+  owner: string,
+  error: string,
+  policy: Required<ExecutorRetryPolicy>,
+  stepAttempts: number | undefined,
+  now: () => string,
+): Promise<JobPassOutcome> {
+  const attempts = run.attempts + 1;
+  const against = stepAttempts ?? attempts;
+  const exhausted = against >= policy.maxAttempts;
+  const at = now();
+  const patched = await settle(store, run, owner, at, {
+    status: exhausted ? 'failed' : 'running',
+    attempts,
+    lastError: error,
+    // The backoff, never the lease's expiry the claim wrote: the lease ends with the pass (#2034).
+    nextAttemptAt: exhausted ? null : backoffAt(against, policy, new Date(at)),
+  });
+  if (!patched) return { status: 'superseded' };
+  return { status: exhausted ? 'failed' : 'retrying', error };
+}
+
+// -- a detached pass's door (D-85) ------------------------------------------------------------------
+//
+// What a pass handed on with `pass.detach()` calls, through whatever door its host serves (a
+// container's, `container-pass.ts`), to go on under the lease the drive's claim wrote. Each is one
+// store operation, conditional on the ticket's owner, so a pass that lost its run writes nothing, and
+// each applies the SAME rule `runJobPass` applies in-process: the commit, the failure, the step memo.
+
+/** The step name a lease renewal reads: no step a pass names can be it (`assertDetachedStepName`). */
+const RENEW_STEP = '\u0000renew';
+
+function assertDetachedStepName(name: string): void {
+  if (typeof name !== 'string' || name.length === 0 || name.length > 200 || name.startsWith('\u0000')) {
+    throw substratError('validation_failed', 'a step name is a string of 1 to 200 characters', { reason: 'job_step_name_invalid' });
+  }
+}
+
+/** Renew the lease. False = the pass no longer holds the run, and must stop. */
+export async function detachedPassRenew(store: JobRunStore, ticket: DetachedPassTicket): Promise<boolean> {
+  return (await store.beginStep(ticket.runId, RENEW_STEP, ticket.owner, ticket.leaseMs)).held;
+}
+
+/** What `detachedPassStepBegin` answers. */
+export type DetachedStepBegun =
+  | { readonly held: false }
+  /** Committed by an earlier pass of this run: its stored result, which the pass returns without running the step. */
+  | { readonly held: true; readonly memo: string }
+  /** Run it: this is its `attempt`th attempt. */
+  | { readonly held: true; readonly attempt: number }
+  /** Its recorded attempts already reached its policy: the pass fails with this error, without running it. */
+  | { readonly held: true; readonly exhausted: string; readonly attempts: number };
+
+/**
+ * A step boundary: renew the lease and read the step's ledger, as `pass.step` does in-process. A step
+ * may narrow the job's policy and never widen it, so `maxAttempts` is held to the ticket's.
+ */
+export async function detachedPassStepBegin(
+  store: JobRunStore,
+  ticket: DetachedPassTicket,
+  name: string,
+  maxAttempts?: number,
+): Promise<DetachedStepBegun> {
+  assertDetachedStepName(name);
+  const begun = await store.beginStep(ticket.runId, name, ticket.owner, ticket.leaseMs);
+  if (!begun.held) return { held: false };
+  const prior = begun.row;
+  if (prior && prior.result !== null) return { held: true, memo: prior.result };
+  const max = stepMaxAttempts(ticket, maxAttempts);
+  if (prior && prior.attempts >= max) return { held: true, exhausted: prior.last_error ?? 'exhausted', attempts: prior.attempts };
+  return { held: true, attempt: (prior?.attempts ?? 0) + 1 };
+}
+
+/**
+ * Record one step attempt: its result (JSON text, `'null'` for a step done for its effect) or its
+ * error. False = the pass lost the run, and nothing was written.
+ */
+export async function detachedPassStepRecord(
+  store: JobRunStore,
+  ticket: DetachedPassTicket,
+  name: string,
+  attempt: number,
+  outcome: { readonly result: string } | { readonly error: string },
+  now: () => string,
+): Promise<boolean> {
+  assertDetachedStepName(name);
+  if (!Number.isSafeInteger(attempt) || attempt < 1) {
+    throw substratError('validation_failed', 'a step attempt is a positive integer', { reason: 'job_step_attempt_invalid' });
+  }
+  if ('result' in outcome) JSON.parse(outcome.result); // refused unless it is JSON text
+  const result = 'result' in outcome ? outcome.result : null;
+  const error = 'error' in outcome ? outcome.error.slice(0, JOB_DETACHED_ERROR_MAX) : null;
+  return store.recordStep(ticket.runId, name, result, attempt, error, now(), ticket.owner, ticket.leaseMs);
+}
+
+/** The detached pass is finished: commit it, exactly as an in-process pass commits (`commitOutcome`). */
+export async function detachedPassCommit(
+  store: JobRunStore,
+  ticket: DetachedPassTicket,
+  result: Pick<JobPassResult, 'cursor' | 'done'>,
+  counters: Readonly<Record<string, unknown>>,
+  now: () => string,
+): Promise<JobPassOutcome> {
+  return commitOutcome(store, ticket.runId, ticket.committed.cursor, ticket.owner, result, countersOfPass(counters), now);
+}
+
+/**
+ * The detached pass failed: written as an in-process pass's failure is (`failOutcome`). `step` names
+ * the step that failed and the attempt it reached, which then decides exhaustion against that step's
+ * policy, as `pass.step`'s failure does.
+ */
+export async function detachedPassFail(
+  store: JobRunStore,
+  ticket: DetachedPassTicket,
+  error: string,
+  now: () => string,
+  step?: { readonly attempts: number; readonly maxAttempts?: number },
+): Promise<JobPassOutcome> {
+  const policy = step ? { ...ticket.retry, maxAttempts: stepMaxAttempts(ticket, step.maxAttempts) } : ticket.retry;
+  const run = { id: ticket.runId, cursor: ticket.committed.cursor, counters: ticket.committed.counters, attempts: ticket.committed.attempts };
+  return failOutcome(store, run, ticket.owner, String(error).slice(0, JOB_DETACHED_ERROR_MAX), policy, step?.attempts, now);
+}
+
+/** The longest error a detached pass may leave on its record, so a pass cannot fill the row. */
+export const JOB_DETACHED_ERROR_MAX = 2_000;
+
+function stepMaxAttempts(ticket: DetachedPassTicket, asked: number | undefined): number {
+  if (asked === undefined) return ticket.retry.maxAttempts;
+  if (!Number.isSafeInteger(asked) || asked < 1) {
+    throw substratError('validation_failed', 'maxAttempts is a positive integer', { reason: 'job_step_policy_invalid' });
+  }
+  return Math.min(asked, ticket.retry.maxAttempts);
+}
+
+/** A detached pass's counters, held to what an in-process pass can count: finite numbers by name. */
+function countersOfPass(raw: Readonly<Record<string, unknown>>): Record<string, number> {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    throw substratError('validation_failed', 'counters is an object of numbers', { reason: 'job_counters_invalid' });
+  }
+  const out: Record<string, number> = {};
+  for (const [name, value] of Object.entries(raw)) {
+    if (typeof value !== 'number' || !Number.isFinite(value) || name.length === 0 || name.length > 100) {
+      throw substratError('validation_failed', `counter '${name}' is not a finite number`, { reason: 'job_counters_invalid' });
+    }
+    out[name] = value;
+  }
+  if (Object.keys(out).length > 100) {
+    throw substratError('validation_failed', 'a run keeps at most 100 counters', { reason: 'job_counters_invalid' });
+  }
+  return out;
 }
 
 /**
@@ -1498,7 +1747,8 @@ export async function runDueJobRuns(options: {
 
   /** Tally one pass's outcome; a deferral's error is the door's, and never on the record. */
   const count = (runId: string, outcome: JobPassOutcome): void => {
-    report[outcome.status] += 1;
+    if (outcome.status === 'detached') report.detached = (report.detached ?? 0) + 1;
+    else report[outcome.status] += 1;
     if (outcome.error !== undefined && outcome.status !== 'deferred') report.errors.push({ runId, error: outcome.error });
   };
   const monotonic = options.monotonic ?? (() => performance.now());

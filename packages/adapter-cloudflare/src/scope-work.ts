@@ -100,7 +100,7 @@ export const SCOPE_WORK_ORIGINS = {
     'attachmentAdd', 'attachmentAddReply', 'attachmentList', 'attachmentListReply', 'attachmentRedeemUploadLinkReply',
     'uploadLinkInspectReply', 'downloadLinkResolveReply', 'attachmentAuthorize', 'attachmentAuthorizeReply',
     'systemAttachmentAuthorize', 'systemAttachmentAuthorizeReply', 'attachmentRemove', 'attachmentRemoveReply',
-    'systemAttachmentRemove', 'systemAttachmentRemoveReply',
+    'systemAttachmentRemove', 'systemAttachmentRemoveReply', 'systemAttachmentAddReply',
     'attachmentCheckWriteReply', 'attachmentSearch', 'attachmentTextSource', 'attachmentTextRecord',
     'attachmentTextBackfillStart', 'attachmentTextBackfillBatch', 'attachmentTextRecheckPage', 'attachmentTextRequeueUnsupported', 'capabilityAttachmentList', 'capabilityAttachmentOpen',
     'capabilityAttachmentSearch', 'capabilityAttachmentRefuseWrite',

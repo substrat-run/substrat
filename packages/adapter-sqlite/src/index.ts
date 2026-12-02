@@ -1142,7 +1142,7 @@ import {
   newMarkupRow,
   type MarkupScheduleRecord,
 } from '@substrat-run/kernel';
-import { prePromoteSnapshotExpiresAt } from '@substrat-run/kernel';
+import { prePromoteSnapshotExpiresAt, jobSystemKeysOf, containerPassRegistration, type ContainerPassLauncher, type SystemAttachments } from '@substrat-run/kernel';
 import { breakingWithinMajorRefusal, earlierMajorReleaseTarget, earlierMajorsOf, releasedEarlierMajorJson, releaseWithinMajorRefusal, SCRIPT_SERVING_VERSION_SQL, supersededMajorsJson } from '@substrat-run/kernel';
 import { classify as classifyRelease } from '@substrat-run/model-view/bump';
 import {
@@ -1443,6 +1443,8 @@ interface RegisteredModule {
   peers: PeerSpec[];
   /** Keys its system principal holds only for its purge schedules (#119) — `purgeOnlyKeysOf`. */
   purgeOnlyKeys: ReadonlySet<string> | undefined;
+  /** #3752: keys its declared jobs' passes hold as its system principal — `jobSystemKeysOf`. */
+  jobKeys: readonly string[];
 }
 
 /** A manifest guard, bound to the module whose manifest declared it (K-17). */
@@ -1453,6 +1455,12 @@ interface DeclaredGuard {
 }
 
 export interface SqliteScopeHostOptions {
+  /**
+   * D-85 (#3752): where this host runs the passes of jobs placed in a container —
+   * `localContainerPasses(...)` runs each in this process against the same door a hosted container
+   * reaches. Omitted, a container-placed job is run by the handler `registerJob` gave it, if any.
+   */
+  containerPasses?: ContainerPassLauncher;
   /**
    * Wrap each per-tenant attachment store this host opens (#2314): the per-tenant directory it
    * would use is handed in with its ref, and what comes back is used instead. For a deployment
@@ -2781,6 +2789,8 @@ export class SqliteScopeHost implements ScopeHost {
   private readonly secretBox: SecretBox;
   /** The parsers attachment text is extracted with (K-43); the host's own, never imported here. */
   private readonly attachmentExtractors: readonly AttachmentExtractor[];
+  /** D-85 (#3752): `SqliteScopeHostOptions.containerPasses`. */
+  private readonly containerPasses: ContainerPassLauncher | undefined;
   private readonly wrapBlobStore: (store: TenantBlobStore, ref: string) => TenantBlobStore;
   private readonly attachmentTextBounds: AttachmentTextBounds;
   private readonly fetchImpl: FetchLike;
@@ -2824,6 +2834,7 @@ export class SqliteScopeHost implements ScopeHost {
     this.secretBox = options.secretBox ?? unconfiguredSecretBox;
     assertAttachmentExtractors(options.attachmentExtractors ?? []);
     this.attachmentExtractors = options.attachmentExtractors ?? [];
+    this.containerPasses = options.containerPasses;
     this.wrapBlobStore = options.wrapBlobStore ?? ((store) => store);
     this.attachmentTextBounds = resolveAttachmentTextBounds(options.attachmentTextBounds);
     // #2498: whatever fetch is injected, a sized stream body reaches it converted (`fetchLikeOf`).
@@ -4034,6 +4045,7 @@ export class SqliteScopeHost implements ScopeHost {
       freshness: manifest.freshness ?? [],
       peers: manifest.peers ?? [],
       purgeOnlyKeys: purgeOnlyKeysOf(manifest.schedules ?? []),
+      jobKeys: jobSystemKeysOf(registration.jobs),
     });
     for (const [operation, schedule] of dueByEventSchedulesOf(manifest.schedules)) this.dueSchedules.set(operation, schedule);
     if (registration.jobs) this.jobDeclarers.push({ manifest, jobs: registration.jobs });
@@ -4309,6 +4321,8 @@ export class SqliteScopeHost implements ScopeHost {
       for (const mod of this.modulesOf(input.scopeId)) {
         const perms = new Set<string>();
         for (const s of mod.schedules) for (const p of s.permissions) perms.add(p);
+        // #3752: and the keys its declared jobs' passes hold, seated the same way.
+        for (const p of mod.jobKeys) perms.add(p);
         for (const perm of perms) {
           // A module switched off (#1666) gets nothing seated — see `seatScopeTuple`.
           const seat = seatScopeTuple(`system:${mod.id}`, `granted:${perm}`, `scope:${input.scopeId}`, null);
@@ -4816,7 +4830,7 @@ export class SqliteScopeHost implements ScopeHost {
     moduleId: ModuleId,
     tenantId: TenantId,
     scopeId: ScopeId,
-  ): Promise<Pick<ScopeAttachments, 'open' | 'remove'>> {
+  ): Promise<SystemAttachments> {
     // The same registered-module and lifecycle gate as a system invoke. The attachment
     // surface checks the target's keys as system:<moduleId>: the read key for `open`, the
     // write or remove key for `remove` (#3434), whose event is attributed to the module.
@@ -4830,7 +4844,9 @@ export class SqliteScopeHost implements ScopeHost {
       { kind: 'system', id: moduleId },
       this.attachmentStore(tenantId, row?.vertical ?? null),
     );
-    return { open: surface.open, remove: surface.remove };
+    // #3752: `openStream` and `upload` for a container pass; the upload is the module's own file,
+    // checked against the target's write key as system:<moduleId> like every verb here.
+    return { open: surface.open, openStream: surface.openStream, remove: surface.remove, upload: surface.upload };
   }
 
   /**
@@ -5011,7 +5027,8 @@ export class SqliteScopeHost implements ScopeHost {
           filename: input.filename,
           contentType: input.contentType,
           visibility: input.visibility,
-          createdBy: creator.id,
+          // #3752: a module's own file is authored by its actor, as the contract spells one.
+          createdBy: creator.kind === 'system' ? JSON.stringify({ system: creator.id }) : creator.id,
           createdAt: new Date().toISOString(),
         };
         // Bytes first, row second: a crash between the two leaves an orphaned object that no
@@ -8893,7 +8910,26 @@ export class SqliteScopeHost implements ScopeHost {
       store: this.jobStore(rt, () => {
         ended = true;
       }),
-      handlerFor: (run) => kernelJobFor(run, kernelJobs) ?? this.jobs.get(`${run.module_id}/${run.job}`),
+      handlerFor: (run) =>
+        kernelJobFor(run, kernelJobs) ??
+        // D-85 (#3752): a container placement hands the pass off; its end comes back through the door.
+        containerPassRegistration(this.containerPasses, run, {
+          tenantId,
+          scopeId,
+          door: async (ticket) => ({
+            store: this.jobStore(rt, () => {
+              void rt.actor.enqueue(async () => {
+                await this.dispatch(rt, null);
+                await this.dispatchExecutors(rt, null);
+                await this.handOffCommitted(rt);
+              });
+            }),
+            ticket,
+            now: this.clock,
+            files: () => this.getSystemAttachments(ticket.moduleId, tenantId, scopeId),
+          }),
+        }) ??
+        this.jobs.get(`${run.module_id}/${run.job}`),
       // D-85: a declared job's run with no handler here fails on its record instead of waiting forever.
       declared: (run) => this.declaredJobs.get(run.job)?.moduleId === run.module_id,
       now: this.clock,

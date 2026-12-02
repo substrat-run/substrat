@@ -346,7 +346,7 @@ import {
   storeDriverDumpPageBytes,
 } from '@substrat-run/contracts';
 import { normalizeHostname, toRouteTarget } from './route-resolver.js';
-import { prePromoteSnapshotExpiresAt } from '@substrat-run/kernel';
+import { prePromoteSnapshotExpiresAt, jobSystemKeysOf, type SystemAttachments } from '@substrat-run/kernel';
 import { breakingWithinMajorRefusal, earlierMajorReleaseTarget, earlierMajorsOf, releaseWithinMajorRefusal, type SupersedeMajor } from '@substrat-run/kernel';
 import { classify as classifyRelease } from '@substrat-run/model-view/bump';
 import { ACCESS_SUMMARY_METHOD, AccessSummary, openAccessSummary } from '@substrat-run/kernel';
@@ -2265,6 +2265,15 @@ interface ScopeStubRpc {
     /** #1834: the instance the system door's gate read; on any other it answers `SystemDoorMoved`. */
     systemDoorInstance?: string,
   ): Promise<DoReply<AttachmentRecord | null | SystemDoorMoved>>;
+  /** #3752: a module's own file, as its system principal — the target's write key, the system door's pin. */
+  systemAttachmentAddReply(
+    record: AttachmentRecord,
+    moduleId: ModuleId,
+    tenantId: TenantId,
+    scopeId: ScopeId,
+    /** #1834: the instance the system door's gate read; on any other it answers `SystemDoorMoved`. */
+    systemDoorInstance?: string,
+  ): Promise<DoReply<AttachmentRecord | SystemDoorMoved>>;
   attachmentRemoveReply(
     attachmentId: string,
     principal: PrincipalId,
@@ -3708,6 +3717,8 @@ export class CloudflareScopeHost implements ScopeHost {
   private readonly crossVertical = new CrossVerticalRegistry();
   /** Module id → its declared recurring schedules (#383), for `registeredSchedules`/`runDueSchedules`. */
   private readonly moduleSchedules = new Map<string, ScheduleSpec[]>();
+  /** #3752: the keys each module's declared jobs hold as its system principal (`jobSystemKeysOf`). */
+  private readonly moduleJobKeys = new Map<string, readonly string[]>();
   /** #1706: every registered module's `peers`, as declared — read as one union per peer. */
   private readonly peerSources: { moduleId: string; peers?: readonly PeerSpec[] }[] = [];
   /** #1232: declared freshness per module. Registered UNCONDITIONALLY — the schedule
@@ -5497,6 +5508,8 @@ export class CloudflareScopeHost implements ScopeHost {
     this.moduleIds.add(manifest.id);
     if (registration.jobs) this.jobDeclarers.push({ manifest, jobs: registration.jobs });
     this.declaredJobs = jobs;
+    const jobKeys = jobSystemKeysOf(registration.jobs);
+    if (jobKeys.length > 0) this.moduleJobKeys.set(manifest.id, jobKeys);
     noteReservedKeys(this.reservedKeys, manifest);
     noteDeclaredKeys(this.declaredKeys, manifest);
     if (manifest.schedules && manifest.schedules.length > 0) {
@@ -5680,11 +5693,13 @@ export class CloudflareScopeHost implements ScopeHost {
     // not a grant, so no reconcile can seat it away; `restoreToSystem` is the only way back.
     // (`grantToSystem` still clears a tuple's tombstone, but it does not move the switch.)
     const seats: { subject: string; relation: string; object: string; expires_at: string | null }[] = [];
-    for (const [moduleId, schedules] of this.moduleSchedules) {
+    for (const moduleId of new Set([...this.moduleSchedules.keys(), ...this.moduleJobKeys.keys()])) {
       // #2993 part 3: only the modules this scope's type runs seat their schedules' grants.
       if (!scopeTypeRuns(this.scopeTypePlan, scopeType, moduleId)) continue;
       const perms = new Set<string>();
-      for (const s of schedules) for (const p of s.permissions) perms.add(p);
+      for (const s of this.moduleSchedules.get(moduleId) ?? []) for (const p of s.permissions) perms.add(p);
+      // #3752: and the keys its declared jobs' passes hold, seated the same way.
+      for (const p of this.moduleJobKeys.get(moduleId) ?? []) perms.add(p);
       for (const perm of perms) {
         seats.push({ subject: `system:${moduleId}`, relation: `granted:${perm}`, object: `scope:${input.scopeId}`, expires_at: null });
       }
@@ -6004,7 +6019,7 @@ export class CloudflareScopeHost implements ScopeHost {
     moduleId: ModuleId,
     tenantId: TenantId,
     scopeId: ScopeId,
-  ): Promise<Pick<ScopeAttachments, 'open' | 'remove'>> {
+  ): Promise<SystemAttachments> {
     // Reuse the system invoke door's module, tenant and lifecycle gate, and its rewind gate
     // (#1834). The DO authorizes each open against the attachment target's read permission as
     // system:<moduleId>; the worker reads bytes only after that gate succeeds. A remove (#3434)
@@ -6023,15 +6038,41 @@ export class CloudflareScopeHost implements ScopeHost {
     moduleId: ModuleId,
     tenantId: TenantId,
     scopeId: ScopeId,
-  ): Promise<Pick<ScopeAttachments, 'open' | 'remove'>> {
+  ): Promise<SystemAttachments> {
     const store = await this.resolveAttachmentStore(tenantId);
     const stub = this.scopeStub(scopeId);
+    const authorize = (attachmentId: string) =>
+      door.through<AttachmentRecord | null>(async (instance) =>
+        unwrapReply(await stub.systemAttachmentAuthorizeReply(attachmentId, moduleId, tenantId, scopeId, instance)),
+      );
     return {
       open: async (attachmentId) => {
-        const record = await door.through<AttachmentRecord | null>(async (instance) =>
-          unwrapReply(await stub.systemAttachmentAuthorizeReply(attachmentId, moduleId, tenantId, scopeId, instance)),
-        );
+        const record = await authorize(attachmentId);
         return record ? this.openAttachmentBytes(store, scopeId, record) : null;
+      },
+      // #3752: a container pass reads a file as it is read, never whole into the worker.
+      openStream: async (attachmentId, options) => {
+        const record = await authorize(attachmentId);
+        return record ? openAttachmentByteStream(store, attachmentBlobKey(scopeId, record.id), record, workerdSha256, options?.range) : null;
+      },
+      // #3752: a module's own file (a container pass's output). Bytes first, row second, as every
+      // upload: an answered refusal compensates the object away (`compensatingRefusal`).
+      upload: async (input) => {
+        const id = ulid();
+        const key = attachmentBlobKey(scopeId, id);
+        const fields = {
+          id,
+          entity: input.entity,
+          filename: input.filename,
+          contentType: input.contentType,
+          visibility: input.visibility,
+          createdBy: JSON.stringify({ system: moduleId }),
+          createdAt: new Date().toISOString(),
+        };
+        const record = await putAttachmentBytes(store, key, fields, input.body, workerdSha256);
+        return door.through<AttachmentRecord>(async (instance) =>
+          unwrapReply(await compensatingRefusal(store, key, () => stub.systemAttachmentAddReply(record, moduleId, tenantId, scopeId, instance))),
+        );
       },
       remove: async (attachmentId) => {
         const removed = await door.through<AttachmentRecord | null>(async (instance) =>
@@ -14401,9 +14442,11 @@ export class CloudflareScopeHost implements ScopeHost {
     scopeType: string,
   ): { subject: string; relation: string; object: string; expires_at: string | null }[] {
     return [
-      ...[...this.moduleSchedules].filter(([modId]) => scopeTypeRuns(this.scopeTypePlan, scopeType, modId)).flatMap(([modId, schedules]) => {
+      ...[...new Set([...this.moduleSchedules.keys(), ...this.moduleJobKeys.keys()])].filter((modId) => scopeTypeRuns(this.scopeTypePlan, scopeType, modId)).flatMap((modId) => {
         const perms = new Set<string>();
-        for (const s of schedules) for (const p of s.permissions) perms.add(p);
+        for (const s of this.moduleSchedules.get(modId) ?? []) for (const p of s.permissions) perms.add(p);
+        // #3752: and the keys its declared jobs' passes hold.
+        for (const p of this.moduleJobKeys.get(modId) ?? []) perms.add(p);
         return [...perms].map((perm) => ({ subject: `system:${modId}`, relation: `granted:${perm}`, object: `scope:${scopeId}`, expires_at: null }));
       }),
       ...peerSeats(collectPeers(this.peerSourcesOf(scopeType)), scopeId).map((seat) => ({ ...seat, expires_at: null })),

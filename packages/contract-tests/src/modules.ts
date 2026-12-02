@@ -40,6 +40,7 @@ import { checkTallyMod, undeclaredTallyMod } from './check-tally-module.js';
 import { delegationCeilingMod } from './delegation-ceiling-module.js';
 import { stampsMod } from './stamps-module.js';
 import { jobStartMod } from './job-start-module.js';
+import { containerPassMod } from './container-pass-module.js';
 import { erasureMod, erasureOtherMod } from './erasure-module.js';
 import { bindMod } from './bind-module.js';
 import { uploadLinkMod } from './upload-link-module.js';
@@ -3232,6 +3233,9 @@ export const contractTestModules: ModuleRegistration[] = [
   // D-85: the module that declares jobs and starts them with `ctx.jobs.start`. Inert for every other
   // suite — nothing else invokes a `js/*` operation or starts its jobs.
   jobStartMod,
+  // D-85 (#3752): a job placed in a container, for `containerPassContractSuite`. Inert for every other
+  // suite — nothing else invokes a `cp/*` operation, starts its job or grants its entitlement.
+  containerPassMod,
   atomicMod,
   searchMod,
   listMod,
