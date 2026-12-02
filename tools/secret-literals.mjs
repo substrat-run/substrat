@@ -90,6 +90,11 @@ export const ACCEPTED = {
     digests: ['f69a32207c70044fac192847546f3085cbf43a94451a002f710703e1939e064b'],
     reason: 'a made-up connection string the test throws to prove an internal error message is never returned',
   },
+  'connectors/ics/test/feed-url.test.ts': {
+    shape: 'URL with embedded credentials',
+    digests: ['d5931f67ca1998951382340b9c48653a7a9d61b9b7aa03c94e171d4731da5831'],
+    reason: 'a made-up calendar address the test uses to prove the iCal connector refuses one carrying a user name and password',
+  },
 };
 
 /** Files never read: lockfiles hold integrity hashes and nothing anyone wrote. */
