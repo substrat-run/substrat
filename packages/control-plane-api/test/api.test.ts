@@ -4320,6 +4320,32 @@ describe('control-plane API', () => {
     expect(new URL(seen!.url).pathname).toBe('/internal/provision');
   });
 
+  it('#3723: passes an install\'s ownerEmail to the vertical and answers its reservation back', async () => {
+    let sent: Record<string, unknown> | undefined;
+    const vertical = new VerticalClient({
+      platformSecret: 'shhh',
+      fetch: (async (_url: string, init: RequestInit) => {
+        sent = JSON.parse(String(init.body)) as Record<string, unknown>;
+        return new Response(
+          JSON.stringify({ tenantId: t1, scopeId: s1, owner: '01JZ00000000000000000000OW', ownerAddressReserved: true }),
+          { status: 201, headers: { 'content-type': 'application/json' } },
+        );
+      }) as unknown as typeof fetch,
+    });
+    const api = createControlPlaneApi({ host, authenticate: UNSAFE_devPlatformActorAuth(), verticals: { fsm: vertical } });
+    const res = await api.request('/verticals/fsm/instances', {
+      method: 'POST',
+      headers: auth,
+      body: JSON.stringify({
+        tenantId: t1, scopeId: s1, owner: '01JZ00000000000000000000OW', slug: 'acme', name: 'Acme AB',
+        ownerEmail: 'installer@acme.com',
+      }),
+    });
+    expect(res.status).toBe(201);
+    expect(sent?.['ownerEmail']).toBe('installer@acme.com');
+    expect(await res.json()).toMatchObject({ ownerAddressReserved: true });
+  });
+
   it('falls through to resolveVertical for a pushed vertical (dispatch swap)', async () => {
     let seen: Request | undefined;
     let resolvedSlug: string | undefined;

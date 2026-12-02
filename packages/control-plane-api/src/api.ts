@@ -1436,6 +1436,11 @@ const provisionInstanceBody = z.object({
   slug: z.string().min(1),
   name: z.string().min(1),
   config: z.record(z.string(), z.string()).optional(),
+  // #3723: the installer's issuer-verified address, so the vertical reserves the owner seat for
+  // their sign-in with no first-sign-in window. Passed through as given: the vertical answers
+  // `ownerAddressReserved: true`, or refuses with 501 when it cannot reserve, and the caller
+  // decides whether to provision again without it.
+  ownerEmail: z.string().email().optional(),
 });
 
 // A SIBLING scope added to an app the tenant already runs (multi-scope self-serve, M1 of

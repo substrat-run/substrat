@@ -632,6 +632,64 @@ describe('Dashboard — tenant-narrowed self-service provisioning', () => {
     expect(values.some((v) => v.key === 'OPTIONAL_UNTOUCHED')).toBe(false);
   });
 
+  describe('#3723: the owner seat is reserved for the installer\'s address', () => {
+    const planeAnswering = (tenantId: Awaited<ReturnType<typeof bootstrap>>['tenantId'], answer: (input: { ownerEmail?: string }) => Promise<unknown>) => {
+      const calls: Array<{ ownerEmail?: string }> = [];
+      const cp = {
+        tenantId,
+        ensureTenant: async () => {},
+        grantEntitlement: async () => {},
+        provisionScope: async () => {},
+        provisionInstance: (_slug: string, input: { ownerEmail?: string }) => {
+          calls.push({ ...(input.ownerEmail ? { ownerEmail: input.ownerEmail } : {}) });
+          return answer(input);
+        },
+        activateScope: async () => {},
+        listChannels: async () => [],
+        bindHostname: async () => {},
+        setHostnameStatus: async () => {},
+        configureInstance: async () => {},
+      } as unknown as Parameters<typeof createApp>[1]['controlPlane'];
+      return { cp, calls };
+    };
+
+    it('sends the address once, to a vertical that reserves the seat', async () => {
+      const acme = await bootstrap('acme-owner-address');
+      const { cp, calls } = planeAnswering(acme.tenantId, async () => ({ ownerAddressReserved: true }));
+      const app = await createApp(host, {
+        node: acme, appScopeId: scopeId.parse(ulid()), verticalSlug: 'meridian', name: 'Reserved',
+        appEntitlements: ['meridian'], appOwnerGrants: [HR_PERM.absenceRead] as PermissionKey[],
+        controlPlane: cp, ownerEmail: 'installer@acme.com',
+      });
+      expect(calls).toEqual([{ ownerEmail: 'installer@acme.com' }]);
+      expect(app.status).toBe('active');
+    });
+
+    it('falls back to the first-sign-in window when the vertical cannot reserve (501), and fails on anything else', async () => {
+      const acme = await bootstrap('acme-owner-window');
+      const { cp, calls } = planeAnswering(acme.tenantId, (input) =>
+        input.ownerEmail ? Promise.reject(new ControlPlaneError(501, 'cannot reserve')) : Promise.resolve({}),
+      );
+      const app = await createApp(host, {
+        node: acme, appScopeId: scopeId.parse(ulid()), verticalSlug: 'meridian', name: 'Window',
+        appEntitlements: ['meridian'], appOwnerGrants: [HR_PERM.absenceRead] as PermissionKey[],
+        controlPlane: cp, ownerEmail: 'installer@acme.com',
+      });
+      expect(calls).toEqual([{ ownerEmail: 'installer@acme.com' }, {}]);
+      expect(app.status).toBe('active');
+
+      const refused = planeAnswering(acme.tenantId, () => Promise.reject(new ControlPlaneError(403, 'secrets differ')));
+      await expect(
+        createApp(host, {
+          node: acme, appScopeId: scopeId.parse(ulid()), verticalSlug: 'meridian', name: 'Refused',
+          appEntitlements: ['meridian'], appOwnerGrants: [HR_PERM.absenceRead] as PermissionKey[],
+          controlPlane: refused.cp, ownerEmail: 'installer@acme.com',
+        }),
+      ).rejects.toThrow('secrets differ');
+      expect(refused.calls).toHaveLength(1);
+    });
+  });
+
   it('#426: the authored config survives a FAILED install — what the user typed is not lost with the request', async () => {
     const acme = await bootstrap('acme-config-failed');
     const appScope = scopeId.parse(ulid());

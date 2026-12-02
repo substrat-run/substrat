@@ -284,6 +284,13 @@ export async function createApp(
     /** The vertical's `kind: 'model'` env keys, held to the platform catalog on every write (#1054). */
     modelKeys?: string[];
     /**
+     * The installer's issuer-verified address (#3723). Sent with the provision so the vertical
+     * reserves the owner seat for the installer's own sign-in, however long after install it
+     * comes. A vertical that cannot reserve gets today's first-sign-in window instead. Never an
+     * unverified address: whoever verifies it at the app's issuer takes the seat.
+     */
+    ownerEmail?: string;
+    /**
      * The install form's Identity choice (§2.4): which issuer this app authenticates
      * against. Applied AFTER the hostname binds — the OIDC callback URL needs the app's
      * URL, and a team Auth Server registers the client against it — then delivered as
@@ -704,6 +711,8 @@ export async function retryApp(
     tenantName?: string;
     /** The vertical's `kind: 'model'` env keys, remembered by the fresh app record (#1054). */
     modelKeys?: string[];
+    /** The installer's issuer-verified address, as `createApp` takes it (#3723). */
+    ownerEmail?: string;
   },
 ): Promise<DashboardAppRow> {
   await deprovisionApp(host, {
@@ -721,6 +730,7 @@ export async function retryApp(
     controlPlane: input.controlPlane,
     tenantName: input.tenantName,
     ...(input.modelKeys ? { modelKeys: input.modelKeys } : {}),
+    ...(input.ownerEmail ? { ownerEmail: input.ownerEmail } : {}),
   });
 }
 
@@ -752,6 +762,11 @@ export async function resumeApp(
     teamHandle?: string;
     controlPlane?: TenantNarrowedControlPlane;
     tenantName?: string;
+    /**
+     * The address of the person resuming (#3723). A seat an earlier attempt already recorded
+     * keeps what it was given: a reservation for another address is not made over it.
+     */
+    ownerEmail?: string;
   },
 ): Promise<DashboardAppRow> {
   // Authorize + record + guard (only a `provisioning` row resumes), in the caller's own
@@ -1244,15 +1259,29 @@ async function provisionOnSharedPlane(
   // The vertical round-trip: tenant stores minted + bound and /internal/provision called
   // (control-plane side). A failure here carries the vertical's refusal VERBATIM (#428) —
   // recorded on this step, so the diagnosis survives the toast.
-  const instance = await step('provision', () =>
+  const provision = (ownerEmail?: string) =>
     cp.provisionInstance(input.verticalSlug, {
       scopeId: input.appScopeId,
       owner: input.node.principal,
       slug,
       name: input.name,
       ...(Object.keys(config).length > 0 ? { config } : {}),
-    }),
-  );
+      ...(ownerEmail ? { ownerEmail } : {}),
+    });
+  // #3723: the seat is reserved for the installer's verified address, so their first sign-in
+  // claims it whenever it comes, with no window to miss. A vertical that cannot reserve refuses
+  // with 501 before it writes a seat, or after recording a window; either way provisioning again
+  // without the address converges (K-31) on today's first-sign-in window, rather than failing an
+  // install the vertical would otherwise take.
+  const instance = await step('provision', async () => {
+    if (!input.ownerEmail) return provision();
+    try {
+      return await provision(input.ownerEmail);
+    } catch (e) {
+      if (e instanceof ControlPlaneError && e.status === 501) return provision();
+      throw e;
+    }
+  });
   const provisionResult = instance?.result;
 
   await step('activate', async () => {
