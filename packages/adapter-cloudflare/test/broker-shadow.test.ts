@@ -92,12 +92,16 @@ describe('the supplied broker class (A5)', () => {
   const raise = async (t: TenantId, s: ScopeId) =>
     (await host.getScope(alice, t, s)).invoke<string>('platform/request', { kind: 'provision-sibling', payload: { slug: 'cafe' } });
   /** Every call to the control plane is answered here, as one that no longer holds the tenant live. */
-  const answerControlPlane = () =>
+  const answerControlPlane = (mode = 'shadow') =>
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = new URL(input instanceof Request ? input.url : String(input));
       if (url.origin !== SUPPLIED_CONTROL_PLANE_URL) return realFetch(input, init);
-      asked.push(JSON.parse(String(init?.body ?? '{}')));
-      return Response.json({ broker: 'declined' });
+      const body = JSON.parse(String(init?.body ?? '{}'));
+      if (body.broker === true) {
+        asked.push(body);
+        return Response.json({ broker: 'declined' });
+      }
+      return Response.json({ wake: { broker: mode } });
     });
 
   afterEach(() => {
@@ -123,6 +127,20 @@ describe('the supplied broker class (A5)', () => {
     // Declined: handed back to the drain, and settled at the broker, so it is never asked twice.
     await runInDurableObject(broker, (i) => (i as unknown as SuppliedDeliveryBrokerDO).drive());
     expect(asked).toHaveLength(1);
+  });
+
+  it('drives the first intent when the control plane is live and the scope last learned shadow', async () => {
+    answerControlPlane('live');
+    const { t, s } = await fresh();
+    const broker = brokerOf(env.SUPPLIED_DELIVERY_BROKER, t);
+    await scopeOf(env.SUPPLIED_BROKER_SCOPE, s).applyDeliveryMode(t, s, 'shadow');
+
+    // The control plane now holds new intents for the broker, but the scope has not woken
+    // since the switch. No second invoke or scope alarm may be needed to hand off this intent.
+    const first = await raise(t, s);
+    await runInDurableObject(broker, (i) => (i as unknown as SuppliedDeliveryBrokerDO).drive());
+    expect(await recordedIn(broker)).toEqual([first]);
+    expect(asked).toEqual([{ tenantId: t, scopeId: s, platformRequests: true, events: false, broker: true }]);
   });
 
   it('says why when the bundle registered no broker, rather than holding anything', async () => {

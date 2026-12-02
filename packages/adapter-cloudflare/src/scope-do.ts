@@ -4776,6 +4776,28 @@ export function defineScopeDO(
     }
 
     /**
+     * A live switch starts holding young intents before this scope's alarm learns the new mode.
+     * Check before recording a new intent in shadow: on acceptance its subscriptions are final.
+     * This request reads the mode only. A timeout leaves the ordinary wake and drain backstops.
+     */
+    private async refreshShadowHandoff(tenantId: TenantId, scopeId: ScopeId, environment?: string): Promise<boolean> {
+      const transport = this.wakeTransport();
+      if (!transport) return false;
+      const answer = await kickControlPlane(
+        transport,
+        { tenantId, scopeId, platformRequests: false, events: false, source: 'scope', brokerEnvironments: true },
+        AbortSignal.timeout(2_000),
+      ).catch(() => null);
+      if (answer?.broker !== 'live' || answer.brokerEnvironment !== environment) return false;
+
+      // A regular wake can update the mode while this lookup is in flight.
+      const state = await this.ctx.storage.get<DeliveryModeState>(DELIVERY_MODE_KEY);
+      if (!state || state.environment !== environment) return false;
+      if (state.mode === 'shadow') await this.ctx.storage.put(DELIVERY_MODE_KEY, { ...state, mode: 'live' });
+      return true;
+    }
+
+    /**
      * K-74: hand off what the scope's commits left, past its marks, and keep the marks the broker
      * acknowledged. The marks live in storage KV (`DELIVERY_HANDOFF_KEY`), never SQL, as the wake's
      * state does: a cache of what the broker holds, which it answers for when they are lost. Never
@@ -4809,6 +4831,7 @@ export function defineScopeDO(
         marks ??= await broker.marks(tenantId, scopeId);
         let retry: HandoffState | null = null;
         let drained = false;
+        let checkedLive = false;
         // A backlog larger than one batch follows in the next round; bounded, so a commit never spins.
         for (let round = 0; round < HANDOFF_ROUNDS; round++) {
           inFlight = null;
@@ -4830,6 +4853,10 @@ export function defineScopeDO(
             retry = handoffPending(stored, marks, Date.now(), kept);
             await this.keepHandoff(retry);
             await this.armAlarmBy(retry.due!);
+          }
+          if (options.mode === 'shadow' && !checkedLive && sent.some((message) => message.kind === 'intent')) {
+            checkedLive = true;
+            if (await this.refreshShadowHandoff(tenantId, scopeId, environment)) options.mode = 'live';
           }
           inFlight = { sent, startedAt: Date.now() };
           const answer = await broker.handOff(sent, options);
