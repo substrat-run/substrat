@@ -8,6 +8,7 @@ import { describe, expect, it } from 'vitest';
 import { tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import { deliveryBrokerTelemetryContractSuite } from '@substrat-run/contract-tests';
 import { BROKER_COUNT_SHIP_MS, brokerName, ulid, type BrokerCountDay, type BrokerMessage } from '@substrat-run/kernel';
+import directorySchema from '../../../scripts/lake/directory-stream-schema.generated.json' with { type: 'json' };
 import { DELIVERY_HANDOFF_KEY, type HandoffState } from '../src/delivery-handoff.js';
 import type { DeliveryBrokerRpc } from '../src/delivery-broker-do.js';
 import { CloudflareScopeHost } from './test-host.js';
@@ -76,7 +77,14 @@ describe('broker counts to the lake (#3474): adapter-cloudflare', () => {
       st.storage.sql.exec('UPDATE broker_count_days SET updated_at = updated_at - ?', BROKER_COUNT_SHIP_MS);
       await (instance as unknown as TelemetryDeliveryBrokerDO).drive();
     });
-    const rows = state.lake.map((r) => JSON.parse((r as { row: string }).row) as { outcome: string; n: number; app: string; tenant_id: string });
+    // #3472: in the directory stream's shape, the stream these counts are shipped to: its fields
+    // exactly, each required one present, and `row` the count as an object.
+    for (const r of state.lake as Record<string, unknown>[]) {
+      expect(Object.keys(r).sort()).toEqual(directorySchema.fields.map((f) => f.name).sort());
+      for (const f of directorySchema.fields.filter((x) => x.required)) expect(r[f.name] ?? null).not.toBeNull();
+      expect(r).toMatchObject({ dataset: 'broker_count_days', tenant_id: t, seq: null, at: expect.any(Number), captured_at: expect.any(Number) });
+    }
+    const rows = state.lake.map((r) => (r as { row: { outcome: string; n: number; app: string; tenant_id: string } }).row);
     expect(rows.map((r) => [r.outcome, r.n, r.app, r.tenant_id]).sort()).toEqual([
       ['delivered', 2, DELIVERY_BROKER_APP, t],
       ['received', 2, DELIVERY_BROKER_APP, t],
