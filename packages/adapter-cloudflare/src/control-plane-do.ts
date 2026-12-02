@@ -333,6 +333,19 @@ export type { MemberTupleRow } from './directory-tenant-tuples.js';
 // K-68 step 3e, the third family: a tenant's organizations (directory-tenant-orgs.ts).
 import { createOrgIn, listOrgRows, ORGS, readOrgRow, type OrgRow } from './directory-tenant-orgs.js';
 export type { OrgRow } from './directory-tenant-orgs.js';
+// K-68 step 3e, the fourth family: a tenant's entitlements (directory-tenant-entitlements.ts).
+import {
+  ENTITLEMENTS,
+  entitlementAuditOf,
+  grantEntitlementIn,
+  holdsEntitlement,
+  listEntitlementRows,
+  revokeEntitlementIn,
+  type EntitlementGrantInput,
+  type EntitlementGrantResult,
+  type EntitlementRow,
+} from './directory-tenant-entitlements.js';
+export type { EntitlementRow } from './directory-tenant-entitlements.js';
 import { durableCutoverSender } from './directory-objects.js';
 import { defineRoleRow, listRoleRows, readRole, type RoleRow } from './directory-tenant-roles.js';
 import type {
@@ -411,16 +424,6 @@ interface TenantRow {
   created_at: string;
   deleting_at: string | null;
   provisioned_by_tenant: string | null;
-}
-
-/** An entitlement grant as stored (#33) — nulls = the pre-widening boolean flag. */
-export interface EntitlementRow {
-  entitlement_key: string;
-  expires_at: string | null;
-  quota: number | null;
-  plan: string | null;
-  granted_at: string | null;
-  granted_by: string | null;
 }
 
 /** The raw role row; `permissions` is a JSON blob in a TEXT column. */
@@ -669,6 +672,18 @@ export interface ChannelHistoryRow {
   from_version_id: string | null;
   actor: string;
   at: string;
+}
+
+/** The rows §5's meters are folded from (`ControlPlaneDO.meterRows`). */
+export interface MeterRows {
+  tenants: { tenant_id: string; slug: string; status: string }[];
+  scopes: { tenant_id: string; status: string; archived_from_status: string | null }[];
+  entitlements: { tenant_id: string; entitlement_key: string; plan: string | null; expires_at: string | null }[];
+  storage: ScopeStorageSample[];
+  storageAttempts: ScopeStorageAttempt[];
+  storeStorage: { tenantId: TenantId; bytes: number; readAt: string }[];
+  /** #2501: the latest attachment sample per non-reaped scope. */
+  attachmentStorage: { tenantId: TenantId; bytes: number }[];
 }
 
 export interface AccessLogRow {
@@ -4604,6 +4619,11 @@ export class ControlPlaneDO extends DurableObject {
     return this.directoryCutover?.cutOverFor(tenantId, ORGS) ?? false;
   }
 
+  /** Whether the tenant's entitlements are read from, and first written to, its own object (the fourth family). */
+  private entitlementsCutOver(tenantId: string): boolean {
+    return this.directoryCutover?.cutOverFor(tenantId, ENTITLEMENTS) ?? false;
+  }
+
   /** This directory as a `TupleStore`: its rows, its admin log, its orgs. */
   private tupleStore(): TupleStore {
     return {
@@ -6411,18 +6431,9 @@ export class ControlPlaneDO extends DurableObject {
   // clears) lives HERE so there is exactly one implementation per adapter; the
   // host audits from the before/after this returns.
 
-  private readEntitlement(tenantId: string, key: string): EntitlementRow | null {
-    return (
-      (this.sql
-        .exec(
-          `SELECT entitlement_key, expires_at, quota, plan, granted_at, granted_by
-           FROM _substrat_entitlements WHERE tenant_id = ? AND entitlement_key = ?`,
-          tenantId,
-          key,
-        )
-        .toArray()[0] as unknown as EntitlementRow | undefined) ?? null
-    );
-  }
+  // K-68 step 3e (the fourth family): a tenant whose flip froze its entitlements in reads them from,
+  // and grants and revokes them first in, its own object (`directory-tenant-entitlements.ts`, the same
+  // code in either store). The scopes' projection reads `listEntitlements`, so it follows.
 
   /**
    * Upsert; returns before/after for the host's audit row, `changed: false` when
@@ -6433,77 +6444,29 @@ export class ControlPlaneDO extends DurableObject {
   grantEntitlement(
     tenantId: string,
     key: string,
-    input: { expiresAt?: string | null; quota?: number | null; plan?: string | null },
+    input: EntitlementGrantInput,
     actor: string,
     audit?: AdminEntryInput,
-  ): { changed: boolean; before: EntitlementRow | null; after: EntitlementRow } {
-    let result!: { changed: boolean; before: EntitlementRow | null; after: EntitlementRow };
+  ): EntitlementGrantResult | Promise<EntitlementGrantResult> {
+    if (this.entitlementsCutOver(tenantId)) {
+      return this.directoryCutover!.tupleWrite<{ grant: EntitlementGrantResult }>(tenantId, {
+        kind: 'grantEntitlement', key, input, actor, audit: (audit ?? null) as unknown as TupleAdminEntry | null,
+      }).then((r) => {
+        // An object from before this family answers no grant, having written nothing.
+        if (!r?.grant) throw new Error(`tenant object did not grant ${key}: it predates the entitlement cut-over`);
+        return r.grant;
+      });
+    }
+    let result!: EntitlementGrantResult;
     this.writeAndAudit(() => {
-      result = this.grantEntitlementIn(tenantId, key, input, actor);
+      result = grantEntitlementIn({ sql: this.sql }, tenantId, key, input, actor, new Date().toISOString());
       return result.changed;
     }, audit && (() => ({
       ...audit,
-      before: result.before
-        ? { entitlementKey: key, expiresAt: result.before.expires_at, quota: result.before.quota, plan: result.before.plan }
-        : null,
-      after: { entitlementKey: key, expiresAt: result.after.expires_at, quota: result.after.quota, plan: result.after.plan },
+      before: result.before ? entitlementAuditOf(key, result.before) : null,
+      after: entitlementAuditOf(key, result.after),
     })));
     return result;
-  }
-
-  private grantEntitlementIn(
-    tenantId: string,
-    key: string,
-    input: { expiresAt?: string | null; quota?: number | null; plan?: string | null },
-    actor: string,
-  ): { changed: boolean; before: EntitlementRow | null; after: EntitlementRow } {
-    const existing = this.readEntitlement(tenantId, key);
-    const next = {
-      expiresAt: input.expiresAt !== undefined ? input.expiresAt : (existing?.expires_at ?? null),
-      quota: input.quota !== undefined ? input.quota : (existing?.quota ?? null),
-      plan: input.plan !== undefined ? input.plan : (existing?.plan ?? null),
-    };
-    if (
-      existing &&
-      existing.expires_at === next.expiresAt &&
-      existing.quota === next.quota &&
-      existing.plan === next.plan
-    ) {
-      return { changed: false, before: existing, after: existing };
-    }
-    // granted_at/granted_by restamp on every effective change: a renewal is a
-    // new grant act, and the full history is the admin log.
-    const now = new Date().toISOString();
-    this.sql.exec(
-      `INSERT INTO _substrat_entitlements
-         (tenant_id, entitlement_key, expires_at, quota, plan, granted_at, granted_by)
-       VALUES (?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT (tenant_id, entitlement_key) DO UPDATE SET
-         expires_at = excluded.expires_at,
-         quota = excluded.quota,
-         plan = excluded.plan,
-         granted_at = excluded.granted_at,
-         granted_by = excluded.granted_by`,
-      tenantId,
-      key,
-      next.expiresAt,
-      next.quota,
-      next.plan,
-      now,
-      actor,
-    );
-    return {
-      changed: true,
-      before: existing,
-      after: {
-        entitlement_key: key,
-        expires_at: next.expiresAt,
-        quota: next.quota,
-        plan: next.plan,
-        granted_at: now,
-        granted_by: actor,
-      },
-    };
   }
 
   /**
@@ -6511,49 +6474,34 @@ export class ControlPlaneDO extends DurableObject {
    * (#2526, through `reply`), the admin row, `before` the row removed, commits with the delete;
    * a revoke of nothing held records nothing.
    */
-  revokeEntitlement(tenantId: string, key: string, audit?: AdminEntryInput): EntitlementRow | null {
+  revokeEntitlement(tenantId: string, key: string, audit?: AdminEntryInput): EntitlementRow | null | Promise<EntitlementRow | null> {
+    if (this.entitlementsCutOver(tenantId)) {
+      return this.directoryCutover!.tupleWrite<{ revoked: EntitlementRow | null }>(tenantId, {
+        kind: 'revokeEntitlement', key, audit: (audit ?? null) as unknown as TupleAdminEntry | null,
+      }).then((r) => {
+        if (!r || !('revoked' in r)) throw new Error(`tenant object did not revoke ${key}: it predates the entitlement cut-over`);
+        return r.revoked;
+      });
+    }
     let existing: EntitlementRow | null = null;
     this.writeAndAudit(() => {
-      existing = this.readEntitlement(tenantId, key);
-      if (!existing) return false;
-      this.sql.exec(
-        'DELETE FROM _substrat_entitlements WHERE tenant_id = ? AND entitlement_key = ?',
-        tenantId,
-        key,
-      );
-      return true;
-    }, audit && (() => ({
-      ...audit,
-      before: { entitlementKey: key, expiresAt: existing!.expires_at, quota: existing!.quota, plan: existing!.plan },
-    })));
+      existing = revokeEntitlementIn({ sql: this.sql }, tenantId, key);
+      return existing !== null;
+    }, audit && (() => ({ ...audit, before: entitlementAuditOf(key, existing!) })));
     return existing;
   }
 
-  tenantHoldsEntitlement(tenantId: string, key: string): boolean {
-    // An expired grant fails closed, exactly as if revoked (#33) — evaluated
-    // lazily at check time like tuple expiry; the row survives for renewal.
-    return (
-      this.sql
-        .exec(
-          `SELECT 1 FROM _substrat_entitlements
-           WHERE tenant_id = ? AND entitlement_key = ?
-             AND (expires_at IS NULL OR expires_at > ?)`,
-          tenantId,
-          key,
-          new Date().toISOString(),
-        )
-        .toArray()[0] !== undefined
-    );
+  tenantHoldsEntitlement(tenantId: string, key: string): boolean | Promise<boolean> {
+    const now = new Date().toISOString();
+    if (this.entitlementsCutOver(tenantId)) {
+      return this.directoryCutover!.tupleRead<boolean>(tenantId, { kind: 'holdsEntitlement', key, now });
+    }
+    return holdsEntitlement(this.sql, tenantId, key, now);
   }
 
-  listEntitlements(tenantId: string): EntitlementRow[] {
-    return this.sql
-      .exec(
-        `SELECT entitlement_key, expires_at, quota, plan, granted_at, granted_by
-         FROM _substrat_entitlements WHERE tenant_id = ? ORDER BY entitlement_key`,
-        tenantId,
-      )
-      .toArray() as unknown as EntitlementRow[];
+  listEntitlements(tenantId: string): EntitlementRow[] | Promise<EntitlementRow[]> {
+    if (this.entitlementsCutOver(tenantId)) return this.directoryCutover!.tupleRead<EntitlementRow[]>(tenantId, { kind: 'entitlements' });
+    return listEntitlementRows(this.sql, tenantId);
   }
 
   /**
@@ -6565,17 +6513,20 @@ export class ControlPlaneDO extends DurableObject {
    * The arithmetic itself is `foldMeterReading` in the kernel — the billable rule is one
    * definition shared with the SQLite adapter, never a second `GROUP BY` in a second
    * dialect.
+   *
+   * One cut-over tenant's entitlements are read from its object (K-68 step 3e). The fleet's are read
+   * here: a cut-over tenant's copy is the fallback, behind the object only by a write still owed.
    */
-  meterRows(tenantId?: string): {
-    tenants: { tenant_id: string; slug: string; status: string }[];
-    scopes: { tenant_id: string; status: string; archived_from_status: string | null }[];
-    entitlements: { tenant_id: string; entitlement_key: string; plan: string | null; expires_at: string | null }[];
-    storage: ScopeStorageSample[];
-    storageAttempts: ScopeStorageAttempt[];
-    storeStorage: { tenantId: TenantId; bytes: number; readAt: string }[];
-    /** #2501: the latest attachment sample per non-reaped scope. */
-    attachmentStorage: { tenantId: TenantId; bytes: number }[];
-  } {
+  meterRows(tenantId?: string): MeterRows | Promise<MeterRows> {
+    const rows = this.meterRowsHere(tenantId);
+    if (!tenantId || !this.entitlementsCutOver(tenantId)) return rows;
+    return this.directoryCutover!.tupleRead<EntitlementRow[]>(tenantId, { kind: 'entitlements' }).then((held) => ({
+      ...rows,
+      entitlements: held.map((e) => ({ tenant_id: tenantId, entitlement_key: e.entitlement_key, plan: e.plan, expires_at: e.expires_at })),
+    }));
+  }
+
+  private meterRowsHere(tenantId?: string): MeterRows {
     const where = tenantId ? ' WHERE tenant_id = ?' : '';
     const args = tenantId ? [tenantId] : [];
     return {

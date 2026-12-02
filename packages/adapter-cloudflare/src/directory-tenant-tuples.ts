@@ -30,6 +30,16 @@ import {
 } from '@substrat-run/kernel';
 import { readRole } from './directory-tenant-roles.js';
 import { createOrgIn, listOrgRows, readOrgRow, type OrgRow } from './directory-tenant-orgs.js';
+import {
+  entitlementAuditOf,
+  grantEntitlementIn,
+  holdsEntitlement,
+  listEntitlementRows,
+  revokeEntitlementIn,
+  type EntitlementGrantInput,
+  type EntitlementGrantResult,
+  type EntitlementRow,
+} from './directory-tenant-entitlements.js';
 
 export const TENANT_TUPLES = '_substrat_tenant_tuples';
 export const MEMBERSHIP_FENCES = '_substrat_membership_fences';
@@ -224,7 +234,7 @@ export function applyMembershipIn(
 // -- step 3e: the units a cut-over tenant's object runs first -----------------
 
 /**
- * One unit of a cut-over family (tuples and fences, then orgs), as the directory hands it to a cut-over
+ * One unit of a cut-over family (tuples and fences, then orgs, then entitlements), as the directory hands it to a cut-over
  * tenant's object (`tupleFirst`). Whatever the directory alone holds is decided there first and handed
  * in: whether an org exists while orgs are still the directory's (`orgKnown`; an org is never removed
  * from a live tenant, so the answer cannot go stale; null once orgs are the object's, which then reads
@@ -238,12 +248,17 @@ export type TupleOp =
   | { kind: 'revokeAndFence'; principal: string; relation: string; object: string; row: TupleAdminEntry }
   // The third family: orgs, judged in the object.
   | { kind: 'orgTuple'; orgId: string; subject: string; relation: string; object: string; expiresAt: string | null; audit: TupleAdminEntry }
-  | { kind: 'createOrg'; orgId: string; slug: string; name: string; createdAt: string; audit: TupleAdminEntry | null };
+  | { kind: 'createOrg'; orgId: string; slug: string; name: string; createdAt: string; audit: TupleAdminEntry | null }
+  // The fourth family: entitlements, merged and judged a no-op in the object. The admin row's
+  // `before`/`after` are filled here from what the unit read and wrote, as the directory fills them.
+  | { kind: 'grantEntitlement'; key: string; input: EntitlementGrantInput; actor: string; audit: TupleAdminEntry | null }
+  | { kind: 'revokeEntitlement'; key: string; audit: TupleAdminEntry | null };
 
 /**
  * What each op answers: `write` nothing, `assignRole` its refusal, `membership` its result,
  * `revokeAndFence` whether it changed, `orgTuple` nothing or an unknown org, `createOrg` whether it
- * created or the slug's conflict (refusals cross the hop as data, so their code survives it).
+ * created or the slug's conflict (refusals cross the hop as data, so their code survives it),
+ * `grantEntitlement` its before/after, `revokeEntitlement` the row it removed.
  */
 export type TupleOpResult =
   | Record<string, never>
@@ -252,7 +267,9 @@ export type TupleOpResult =
   | { changed: boolean }
   | { unknownOrg?: true }
   | { created: boolean }
-  | { conflict: string };
+  | { conflict: string }
+  | { grant: EntitlementGrantResult }
+  | { revoked: EntitlementRow | null };
 
 /** Run one op in the caller's transaction. */
 export function runTupleOp(store: TupleStore, tenantId: string, op: TupleOp): TupleOpResult {
@@ -285,6 +302,25 @@ export function runTupleOp(store: TupleStore, tenantId: string, op: TupleOp): Tu
       if (created && op.audit) store.admin(op.audit);
       return { created };
     }
+    case 'grantEntitlement': {
+      const grant = grantEntitlementIn(store, tenantId, op.key, op.input, op.actor, store.now());
+      if (grant.changed && op.audit) {
+        store.admin({
+          ...op.audit,
+          before: grant.before ? entitlementAuditOf(op.key, grant.before) : null,
+          after: entitlementAuditOf(op.key, grant.after),
+        });
+      }
+      return { grant };
+    }
+    case 'revokeEntitlement': {
+      const revoked = revokeEntitlementIn(store, tenantId, op.key);
+      if (revoked && op.audit) store.admin({ ...op.audit, before: entitlementAuditOf(op.key, revoked) });
+      return { revoked };
+    }
+    default:
+      // An op this build does not know (a newer directory against an older object) writes nothing.
+      throw new Error(`unknown tuple op ${(op as { kind: string }).kind}`);
   }
 }
 
@@ -295,14 +331,16 @@ export type TupleRead =
   | { kind: 'members'; object: string; includeRevoked: boolean }
   | { kind: 'held'; switchKind: SwitchKind; keys: string[]; now: string }
   | { kind: 'org'; orgId: string }
-  | { kind: 'orgs' };
+  | { kind: 'orgs' }
+  | { kind: 'entitlements' }
+  | { kind: 'holdsEntitlement'; key: string; now: string };
 
 export function runTupleRead(
   sql: SqlStorage,
   kernelSql: SwitchSql,
   tenantId: string,
   q: TupleRead,
-): PermissionTupleRow[] | MemberTupleRow[] | string[] | OrgRow | OrgRow[] | null {
+): PermissionTupleRow[] | MemberTupleRow[] | string[] | OrgRow | OrgRow[] | EntitlementRow[] | boolean | null {
   switch (q.kind) {
     case 'tuples':
       return tenantTupleRows(sql, tenantId, q.subject, q.relationPrefix);
@@ -316,5 +354,9 @@ export function runTupleRead(
       return readOrgRow(sql, tenantId, q.orgId) ?? null;
     case 'orgs':
       return listOrgRows(sql, tenantId);
+    case 'entitlements':
+      return listEntitlementRows(sql, tenantId);
+    case 'holdsEntitlement':
+      return holdsEntitlement(sql, tenantId, q.key, q.now);
   }
 }
