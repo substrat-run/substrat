@@ -360,7 +360,7 @@ export class BuilderAgent extends DurableObject<Env> {
 			return json(200, { outcome: 'created', status: repositoryStatus(created) });
 		} catch (error) {
 			// Not connected, not readable, or a project created meanwhile: the sentence, never a 500.
-			if (error instanceof SourceBuildError) return refuse(409, error.message);
+			if (error instanceof SourceBuildError) return refuse(409, sourceBuildFailure(error));
 			throw error;
 		}
 	}
