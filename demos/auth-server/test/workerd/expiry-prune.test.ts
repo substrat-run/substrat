@@ -37,4 +37,22 @@ describe('expired-row prune in the Durable Object', () => {
     }));
     expect(after).toEqual({ sessions: ['kept'], verifications: 0, alarm: live + HOUR });
   });
+
+  it("arming the prune keeps a delivery handoff's earlier retry on the shared alarm (#3695)", async () => {
+    const stub = stubOf('prune-beside-handoff');
+    await runInDurableObject(stub, (_i, state) => {
+      state.storage.sql.exec("INSERT INTO config (key, value) VALUES ('cfg:PRUNE_EXPIRED', 'on')");
+    });
+    // Nothing left to expire: the prune's run leaves the alarm unset and its own time unknown.
+    await stub.fetch('https://auth-server.test/__session');
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    const due = Date.now() + 60_000;
+    await runInDurableObject(stub, async (_i, state) => {
+      await state.storage.put('delivery-handoff', { marks: {}, retries: 1, due });
+      await state.storage.setAlarm(due);
+    });
+    // A request that writes no mail arms the prune, and the retry's time stays first.
+    await stub.fetch('https://auth-server.test/__session');
+    expect(await runInDurableObject(stub, (_i, state) => state.storage.getAlarm())).toBe(due);
+  });
 });

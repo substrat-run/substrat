@@ -808,7 +808,9 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
       if (this.pruneAlarmAt !== null && this.pruneAlarmAt <= now + PRUNE_DEFAULTS.intervalMs) return;
     }
     const at = now + PRUNE_DEFAULTS.intervalMs;
-    await this.ctx.storage.setAlarm(at);
+    // The alarm is shared with a handoff's retry (#3695): one waiting keeps its earlier time.
+    const due = (await this.handoffStorage().getState())?.due;
+    await this.ctx.storage.setAlarm(due !== undefined && due < at ? due : at);
     this.pruneAlarmAt = at;
   }
 
