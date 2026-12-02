@@ -20,6 +20,37 @@ describe('delivery broker switches (A5)', () => {
     expect(deliveryBrokerSwitchesOf({ DELIVERY_BROKER_LIVE: `${a},acme` }).modeFor(a)).toBe('off');
   });
 
+  it('can roll back Drive independently without holding the issuer mail drain', () => {
+    const drive = 't-5ra4yxscep/drive-vertical';
+    const issuer = 'substrat-9yjbbn/auth-server';
+    const entry = `${a}:${drive}`;
+    const now = Date.parse('2026-11-28T10:00:00Z');
+    const active = deliveryBrokerSwitchesOf({ DELIVERY_BROKER_SHADOW: a, DELIVERY_BROKER_LIVE: `${entry},${b}` });
+    expect(active.modeFor(a, drive)).toBe('live');
+    expect(active.modeFor(a, 'other/drive-vertical')).toBe('shadow');
+    expect(active.modeFor(b, issuer)).toBe('live'); // Legacy tenant-only entry.
+    expect(brokerHoldFrom(active.modeFor(a, drive), false, now)).toBeDefined();
+    expect(brokerHoldFrom(active.modeFor(a, drive), true, now)).toBeUndefined();
+    expect(brokerHoldFrom(active.modeFor(a, issuer), false, now)).toBeUndefined();
+
+    const rolledBack = deliveryBrokerSwitchesOf({ DELIVERY_BROKER_SHADOW: a, DELIVERY_BROKER_LIVE: b });
+    expect(rolledBack.modeFor(a, drive)).toBe('shadow');
+    expect(rolledBack.modeFor(a, issuer)).toBe('shadow');
+    expect(rolledBack.modeFor(b, issuer)).toBe('live');
+    expect(brokerHoldFrom(rolledBack.modeFor(a, drive), false, now)).toBeUndefined();
+  });
+
+  it.each(['invalid-tenant:drive', 'extra/path/name', 'drive:extra', ''])(
+    'reads the entire live switch as off when a pair is malformed (%s)',
+    (badApp) => {
+      const drive = 't-5ra4yxscep/drive-vertical';
+      const bad = badApp === 'invalid-tenant:drive' ? badApp : `${a}:${badApp}`;
+      const mode = deliveryBrokerSwitchesOf({ DELIVERY_BROKER_SHADOW: a, DELIVERY_BROKER_LIVE: `${b},${a}:${drive},${bad}` });
+      expect(mode.modeFor(a, drive)).toBe('shadow');
+      expect(mode.modeFor(b, drive)).toBe('off');
+    },
+  );
+
   it("holds a live tenant's young intents from every kick but its broker's", () => {
     const now = Date.parse('2026-11-28T10:00:00Z');
     expect(brokerHoldFrom('live', false, now)).toBe(new Date(now - BROKER_LIVE_HOLD_MS).toISOString());

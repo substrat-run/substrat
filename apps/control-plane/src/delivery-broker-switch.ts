@@ -1,12 +1,12 @@
 /**
- * K-74, A5 (#3471, rfc/broker-and-tenant-isolation.md §4.7): the two per-tenant switches for the
+ * K-74, A5 (#3471, rfc/broker-and-tenant-isolation.md §4.7): the two rollout switches for the
  * delivery broker, read the way `DIRECTORY_MIRROR` is: `off` (or unset), `all`, or a comma list.
  *
  * - `DELIVERY_BROKER_SHADOW`: the tenants whose scopes hand off to their app's broker, which
  *   delivers to its recorder alone. The drain stays the real path. **Off by default.**
- * - `DELIVERY_BROKER_LIVE`: the tenants for whom the broker is the real path for intents. Live
- *   implies shadow (the recorder keeps recording, so the comparison keeps running). Taking a tenant
- *   out of this list is the lever: the drain is the path again at once, and the broker hands back
+ * - `DELIVERY_BROKER_LIVE`: the tenants or exact tenant/app pairs for which the broker handles intents. Live
+ *   implies shadow (the recorder keeps recording, so the comparison keeps running). Removing an entry
+ *   restores the previous mode for the scopes it covered: the drain is the path again at once, and the broker hands back
  *   what it still owed (`declined`).
  *
  * The mode reaches each scope on the answer to its wake (`wake.broker` on `/internal/drain-scope`),
@@ -26,7 +26,7 @@
  * settled. That is why a cut-over or a cut-back with intents in flight loses none and runs none
  * twice; the hold only decides who asks first.
  */
-import { tenantId as tenantIdSchema } from '@substrat-run/contracts';
+import { tenantId as tenantIdSchema, verticalSlug } from '@substrat-run/contracts';
 
 export type DeliveryBrokerMode = 'off' | 'shadow' | 'live';
 
@@ -51,22 +51,50 @@ export function parseTenantSwitch(name: string, value: unknown): TenantSwitch {
 
 const holds = (s: TenantSwitch, tenant: string) => s.all || s.tenants.has(tenant);
 
-/** The two switches, read once per request from the env. A refused value is logged and read as off. */
+/** Legacy tenant entries and exact `<tenant id>:<registry app slug>` entries can share a list. */
+function parseLiveSwitch(value: unknown): { tenants: TenantSwitch; apps: ReadonlySet<string> } {
+  if (typeof value !== 'string' || !value.includes(':')) {
+    return { tenants: parseTenantSwitch('DELIVERY_BROKER_LIVE', value), apps: new Set() };
+  }
+  const entries = value.split(',').map((entry) => entry.trim());
+  const tenantEntries: string[] = [];
+  const apps = new Set<string>();
+  for (const entry of entries) {
+    if (!entry.includes(':')) {
+      if (entry) tenantEntries.push(entry);
+      continue;
+    }
+    const [tenant, app, extra] = entry.split(':');
+    if (extra !== undefined || !tenantIdSchema.safeParse(tenant).success || !verticalSlug.safeParse(app).success) {
+      throw new Error('DELIVERY_BROKER_LIVE: expected <tenant id>:<registry app slug>');
+    }
+    apps.add(entry);
+  }
+  if (apps.size && tenantEntries.some((entry) => entry === 'all' || entry === 'off')) {
+    throw new Error('DELIVERY_BROKER_LIVE: all and off must stand alone');
+  }
+  return { tenants: parseTenantSwitch('DELIVERY_BROKER_LIVE', tenantEntries.join(',')), apps };
+}
+
+/** A refused value is logged and the whole switch is read as off. */
 export function deliveryBrokerSwitchesOf(env: { DELIVERY_BROKER_SHADOW?: string; DELIVERY_BROKER_LIVE?: string }): {
-  modeFor(tenantId: string): DeliveryBrokerMode;
+  modeFor(tenantId: string, app?: string | null): DeliveryBrokerMode;
 } {
-  const read = (name: 'DELIVERY_BROKER_SHADOW' | 'DELIVERY_BROKER_LIVE') => {
+  const read = <T>(parse: () => T, fallback: T): T => {
     try {
-      return parseTenantSwitch(name, env[name]);
+      return parse();
     } catch (err) {
       console.error(`delivery broker: ${(err as Error).message}; the switch stays off`);
-      return OFF;
+      return fallback;
     }
   };
-  const shadow = read('DELIVERY_BROKER_SHADOW');
-  const live = read('DELIVERY_BROKER_LIVE');
+  const shadow = read(() => parseTenantSwitch('DELIVERY_BROKER_SHADOW', env.DELIVERY_BROKER_SHADOW), OFF);
+  const live = read(() => parseLiveSwitch(env.DELIVERY_BROKER_LIVE), { tenants: OFF, apps: new Set<string>() });
   return {
-    modeFor: (tenantId) => (holds(live, tenantId) ? 'live' : holds(shadow, tenantId) ? 'shadow' : 'off'),
+    modeFor(tenantId, app) {
+      if (holds(live.tenants, tenantId) || (app && live.apps.has(`${tenantId}:${app}`))) return 'live';
+      return holds(shadow, tenantId) ? 'shadow' : 'off';
+    },
   };
 }
 
