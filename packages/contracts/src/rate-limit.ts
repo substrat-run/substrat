@@ -137,6 +137,16 @@ export async function rateLimitKey(bucket: RateLimitBucket, subject: RateLimitSu
 }
 
 /**
+ * Whether a request presents a credential the credential bucket would key it by: a bearer, or
+ * a session cookie. False is exactly the case where that bucket falls back to the client
+ * address, which is how a host whose policy does not count anonymous callers per credential
+ * (the router's public delivery surfaces, #3706) leaves the bucket out for them.
+ */
+export function presentsRateLimitCredential(headers: Headers): boolean {
+  return headers.get('authorization') ? true : sessionCookiesOf(headers.get('cookie')).length > 0;
+}
+
+/**
  * The caller's credential as a digest: `b:` for a bearer, `s:` for a session cookie set.
  * Every session cookie the request carries is hashed together, sorted, so a browser holding
  * a stale host-only `sb_session` beside its domain one is still one caller.

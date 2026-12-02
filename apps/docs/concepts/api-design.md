@@ -538,6 +538,15 @@ state; every other response keeps your vertical's CORS. A preflight (`OPTIONS`) 
 counted, so it always reaches your vertical's preflight handler. The client address is counted
 first, and a request it refuses is not counted against the credential.
 
+Which budgets count a request is decided by the surface its hostname is bound to, as the
+platform resolved it; nothing the request sends can change it. The platform can put a surface
+under a **public delivery** policy, for high-volume anonymous traffic such as media files or
+public feeds, where many listeners share one carrier address. There, a caller with no bearer and
+no session cookie is counted only by its client address, against a much larger budget of its
+own, and a caller presenting a credential is still counted per credential as well. The address
+budget is never removed. Every surface is on the default policy unless the platform says
+otherwise, and choosing the policy is not yet something a vertical or a tenant declares.
+
 A self-hosted vertical with no router in front mounts the same check itself:
 `app.use('*', rateLimit({ nodeOf, clientIp }))` from `@substrat-run/vertical-host`, first on
 the app. It counts in memory, so the budget holds for one process, and it holds at most
