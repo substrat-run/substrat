@@ -1690,6 +1690,32 @@ describe('control-plane API', () => {
     expect(someLive).toMatchObject({ roleCount: 2, roleProjectionEmpty: false });
   });
 
+  it('reports the keys projected into the scope and whether its gate is strict, read from the scope itself (#3721)', async () => {
+    const sE = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: t1, scopeId: sE, vertical: 'health-vert' });
+    await host.admin.activateScope(staff, t1, sE);
+    const page = (table: string, columns: string[], rows: unknown[][]) => ({ table, columns, rows, rowCount: rows.length, limit: 200, offset: 0 });
+    const appOf = (tables: string[]) =>
+      createControlPlaneApi({
+        host,
+        authenticate: UNSAFE_devPlatformActorAuth(),
+        verticals: {
+          'health-vert': {
+            listScopeTables: async () => tables.map((name) => ({ name, rowCount: 1, system: true })),
+            readScopeTable: async (_s: string, input: { table: string }) =>
+              input.table === '_substrat_entitlements'
+                ? page(input.table, ['tenant_id', 'entitlement_key'], [[t1, 'podcast'], ['another-tenant', 'other']])
+                : page(input.table, ['key', 'value'], [['entitlements_enforced', '1'], ['permission_source', 'local']]),
+          } as unknown as VerticalClient,
+        },
+      });
+    const health = await (await appOf(['_substrat_roles', '_substrat_entitlements', '_substrat_meta']).request(`/tenants/${t1}/scopes/${sE}/health`, { headers: auth })).json();
+    expect(health).toMatchObject({ entitlements: { enforced: true, projected: ['podcast'] } });
+    // Twin: a scope holding no projection table answers without the field, not with an empty list.
+    const none = await (await appOf(['_substrat_roles']).request(`/tenants/${t1}/scopes/${sE}/health`, { headers: auth })).json();
+    expect(none).not.toHaveProperty('entitlements');
+  });
+
   it('reports an active scope the deployment does not hold as unhealthy through the existing fields, not as a refusal of the route (#2544)', async () => {
     const sG = scopeId.parse(ulid());
     await host.provisionScope(staff, { tenantId: t1, scopeId: sG, vertical: 'health-vert' });

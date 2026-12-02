@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { formatEntitlements, grantEntitlement, planOf, revokeEntitlement } from '../src/entitlements.js';
+import { formatEntitlements, formatScopeEntitlements, grantEntitlement, planOf, revokeEntitlement } from '../src/entitlements.js';
 
 const target = { controlPlaneUrl: 'http://cp', header: { authorization: 'Bearer t' }, tenantId: 'T1' };
 const row = { entitlementKey: 'reports', plan: 'pro', quota: 5, expiresAt: null, grantedAt: null, grantedBy: null };
@@ -35,5 +35,20 @@ describe('substrat entitlements', () => {
   it('a quota that is not a positive integer is refused before the wire', () => {
     expect(() => planOf({ quota: 'many' })).toThrow('--quota must be a positive integer');
     expect(planOf({})).toBeUndefined();
+  });
+});
+
+/** #3721: `substrat scope status` names the gap between the workspace's keys and the scope's. */
+describe('formatScopeEntitlements', () => {
+  it.each([
+    ['a scope trusting upstream says so and compares nothing', { enforced: false, projected: [] }, ['podcasts'], /not enforced/, null],
+    ['a granted key not yet projected is named, with the command', { enforced: true, projected: ['podcast'] }, ['podcast', 'podcasts'], /granted but not projected: podcasts .*substrat scope provision/, null],
+    ['a revoked key still projected is named', { enforced: true, projected: ['podcast', 'old'] }, ['podcast'], /projected but no longer granted: old/, null],
+    ['an agreeing projection carries no warning', { enforced: true, projected: ['podcasts'] }, ['podcasts'], /podcasts \(workspace\)/, /⚠/],
+    ['an unreadable workspace list prints the projection alone', { enforced: true, projected: ['podcasts'] }, undefined, /podcasts \(projected\)/, /workspace/],
+  ] as const)('%s', (_name, projection, held, shows, omits) => {
+    const text = formatScopeEntitlements(projection, held).join('\n');
+    expect(text).toMatch(shows);
+    if (omits) expect(text).not.toMatch(omits);
   });
 });
