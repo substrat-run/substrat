@@ -28,6 +28,10 @@
 // backfill has run (scripts/route-read-model-backfill.mjs). A secret cannot be read back: the
 // mode that runs is on every request line and datapoint (`routeMode`, `routeSource`, #3707),
 // and docs/architecture/control-plane.md §4.7 has the query that reads it.
+// The default is a plain var, ROUTE_READ_MODEL_DEFAULT in `vars` below (#3707): the mode when the
+// secret is not set. The secret, while it exists, wins whatever it says. To make the mode readable
+// in config: confirm with that query, set the var to the same value, deploy, then
+// `wrangler secret delete ROUTE_READ_MODEL`. A var cannot share the secret's name, so it has its own.
 //
 // Optional (#3395 follow-up): how peer-call answers are read, on the same three values and off
 // unless set. Its own secret, so turning routes on never moves peer calls:
@@ -128,7 +132,10 @@
 		{ "name": "RATE_LIMIT_IP", "namespace_id": "1302", "simple": { "limit": 6000, "period": 60 } }
 	],
 	"vars": {
-		"RATE_LIMITS": { "credential": { "limit": 1200, "period": 60 }, "ip": { "limit": 6000, "period": 60 } }
+		"RATE_LIMITS": { "credential": { "limit": 1200, "period": 60 }, "ip": { "limit": 6000, "period": 60 } },
+		// #3707: the route read-model mode when the ROUTE_READ_MODEL secret is not set (see the header).
+		// `off` is what an unset secret already meant, so this changes nothing that runs.
+		"ROUTE_READ_MODEL_DEFAULT": "off"
 	},
 
 	// Tenant hostnames route here: `<slug>.<jurisdiction>.substrat.run`. The wildcard
@@ -181,7 +188,8 @@
 				{ "name": "RATE_LIMIT_IP", "namespace_id": "1312", "simple": { "limit": 6000, "period": 60 } } // differs: namespace
 			],
 			"vars": {
-				"RATE_LIMITS": { "credential": { "limit": 1200, "period": 60 }, "ip": { "limit": 6000, "period": 60 } }
+				"RATE_LIMITS": { "credential": { "limit": 1200, "period": 60 }, "ip": { "limit": 6000, "period": 60 } },
+				"ROUTE_READ_MODEL_DEFAULT": "off" // #3707, as prod: the test router's own secret overrides it
 			},
 			// Test tenant hostnames: <slug>.global.test.substrat.run. This two-level
 			// wildcard needs an ACM advanced cert for `*.global.test.substrat.run` + a
