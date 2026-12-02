@@ -387,6 +387,56 @@ export async function emitEntry(dirArg: string, opts: { readonly check?: boolean
   return { code: 0, out, version, status: 'written' };
 }
 
+/**
+ * The preflight `substrat push` and `substrat serve` run before they build anything (#3525): a
+ * project that declares `substrat.entry` has its emitted entry held to the declaration, as
+ * `substrat entry --check` holds it, with the model-emit the project pins.
+ *
+ * D-76 makes a declared generated file that is missing, or differs from its re-emit, a refusal,
+ * and has an app's own `--check` catch it before a push. Without this a push uploads, and a serve
+ * runs, whatever the file last held: an operation bag changed since the last `substrat entry` is
+ * served by the old wiring, and nothing says so.
+ *
+ * A project that declares no `substrat.entry` is not judged at all, and returns undefined: its
+ * hand-written entry is still a supported shape while apps laid before the template moved keep
+ * theirs, so the refusal of a hand-written entry is not made here.
+ *
+ * Resolves to the line to print when the entry is current; throws an `Error` naming the remedy
+ * otherwise, including when the check itself cannot run (no model-emit pinned, a declaration the
+ * modules do not bear out), since a declared entry nobody can re-emit is not one to ship.
+ */
+export async function assertGeneratedEntryCurrent(dirArg: string, verb: 'push' | 'serve'): Promise<string | undefined> {
+  const dir = resolve(dirArg);
+  const pkgPath = join(dir, 'package.json');
+  // No package.json, or one that does not parse: the command's own reading of it refuses, in its
+  // own words, so this preflight does not stand in front of that.
+  if (!existsSync(pkgPath)) return undefined;
+  let pkg: Pkg;
+  try {
+    pkg = JSON.parse(readFileSync(pkgPath, 'utf8')) as Pkg;
+  } catch {
+    return undefined;
+  }
+  if (pkg.substrat?.entry === undefined) return undefined;
+  const refused = (why: string) =>
+    new Error(`substrat ${verb} refused: the worker entry substrat.entry declares is not current.\n  ${why}`);
+  let result: EntryResult;
+  try {
+    result = await emitEntry(dir, { check: true });
+  } catch (err) {
+    if (err instanceof CannotRun) throw refused(err.message.replace(/\n/g, '\n  '));
+    throw err;
+  }
+  if (result.code !== 0) {
+    throw refused(
+      `${result.out} differs from what ${MODEL_EMIT}${result.version ? ` ${result.version}` : ''} renders from the declarations: ` +
+        `they changed since it was emitted, or it was edited by hand.\n` +
+        `  Remedy: run \`substrat entry\`, commit the diff, then \`substrat ${verb}\` again.`,
+    );
+  }
+  return formatEntryResult(result);
+}
+
 /** The one line the command prints for `result`. */
 export function formatEntryResult(result: EntryResult): string {
   const by = `${MODEL_EMIT}${result.version ? ` ${result.version}` : ''}`;

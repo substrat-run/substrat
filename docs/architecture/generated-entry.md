@@ -263,7 +263,11 @@ compiles with the entry and not in the node program.
 
 ## Running it locally
 
-The same entry runs locally (#3525, RFC §5.3). `substrat serve` runs the declared entry in
+The same entry runs locally (#3525, RFC §5.3). Before it starts anything, `substrat serve` holds a
+declared entry to its declarations, as `substrat entry --check` does, and refuses a missing or stale
+one with `substrat entry` as the remedy; `substrat push` does the same before it builds. Without
+that, a local run served the wiring the file last held, and with `watch` on nothing said it was
+behind. A project declaring no `substrat.entry` is not judged. `substrat serve` runs the declared entry in
 workerd under the project's own wrangler, with the config a push derives from `runtimeNeeds`
 and two values of its own: `ALLOW_DEV_NODE`, so every request is answered from the entry's dev
 node (`DEV_NODE_TENANT_ID` and `DEV_NODE_SCOPE_ID` in `@substrat-run/contracts`, the one copy
@@ -392,7 +396,9 @@ the first version of the renderer emits it. The rest are follow-ups.
   nothing but mail and peer calls between the apps it serves (above). Its settings are only the sign-in, and a connector it declares has no connection,
   so Meridian's contract is not issued locally.
 - An outside vertical emits it with `substrat entry` (`--check` in its own CI), rendered by the
-  model-emit it pins. The platform's build does not re-emit it (D-76, "Not built").
+  model-emit it pins, and `substrat push` and `substrat serve` refuse a declared entry that is
+  missing or stale before they build anything (#3525). The platform's build does not re-emit it
+  (D-76, "Not built"), so a push that skips the CLI is held by nothing but the app's own CI.
 - `substrat push` does not refuse a hand-written entry. Every vertical in this repository and every
   new builder studio build runs a generated one (#3591), so the refusal (#3525) is unblocked; a studio
   project laid before #3591 still deploys the hand-written entry it was laid with.

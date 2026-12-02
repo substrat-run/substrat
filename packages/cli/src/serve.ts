@@ -86,6 +86,7 @@ import {
   type TenantId,
 } from '@substrat-run/contracts';
 import { deployConfigIfAny, readAssetsNeed, readRuntimeNeeds, readVerticalMeta, resolveWrangler, wranglerEnv } from './push.js';
+import { assertGeneratedEntryCurrent } from './entry.js';
 import { localPeerRouter } from './serve-peers.js';
 
 /** The dev node every local request is answered from: the generated entry's own. */
@@ -524,6 +525,10 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     ];
     for (const p of projects) {
       const { slug, calls } = servedIdentity(p.dir);
+      // A declared generated entry is held to its declarations before workerd starts (#3525): a
+      // stale one would serve the wiring the declarations no longer describe, and say nothing.
+      const entryNote = await assertGeneratedEntryCurrent(p.dir, 'serve');
+      if (entryNote) process.stdout.write(`${slug}: ${entryNote}\n`);
       if (served.some((s) => s.slug === slug)) throw new Error(`'${slug}' is served twice: name each project once`);
       mkdirSync(p.local, { recursive: true });
       served.push({ project: p.dir, slug, calls, secret: localSecret(), innerPort: await freePort(), publicPort: p.publicPort, local: p.local, outboxDir: p.outboxDir });

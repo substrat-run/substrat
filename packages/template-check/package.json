@@ -2,12 +2,12 @@
   "name": "@substrat-run/template-check",
   "version": "0.0.140",
   "private": true,
-  "description": "Compiles create-substrat's template against THIS checkout — the call site the compiler never saw (#878)",
+  "description": "Compiles create-substrat's template against THIS checkout \u2014 the call site the compiler never saw (#878)",
   "license": "Apache-2.0",
   "type": "module",
   "scripts": {
-    "typecheck": "node ../../tools/template-sync.mjs && tsc --noEmit && tsc -p tsconfig.worker.json --noEmit && tsc -p builder/tsconfig.json --noEmit",
-    "test": "node ../../tools/template-sync.mjs && vitest run"
+    "typecheck": "node ../../tools/template-sync.mjs && tsc --noEmit && tsc -p tsconfig.worker.json --noEmit && tsc -p builder/tsconfig.json --noEmit && tsc -p outside/tsconfig.json",
+    "test": "node ../../tools/template-sync.mjs && vitest run && vitest run -c vitest.outside.config.ts"
   },
   "dependencies": {
     "@hono/node-server": "^1.13.0",
@@ -25,10 +25,13 @@
   },
   "devDependencies": {
     "@cloudflare/workers-types": "catalog:",
+    "@substrat-run/cli": "workspace:*",
+    "@substrat-run/model-emit": "workspace:*",
     "@types/better-sqlite3": "^9.6.0",
     "@types/node": "catalog:",
     "create-substrat": "workspace:*",
     "typescript": "catalog:",
-    "vitest": "catalog:"
+    "vitest": "catalog:",
+    "wrangler": "catalog:"
   }
 }

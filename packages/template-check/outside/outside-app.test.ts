@@ -1,0 +1,194 @@
+/**
+ * An app outside this repository emits, checks and serves its generated entry with the tooling it
+ * pins (#3525).
+ *
+ * Everything else that runs a generated entry in CI is inside the workspace: `lint:entry` renders
+ * each opted-in vertical with the repo's own tool, and the demos' `substrat serve` resolves the
+ * CLI, model-emit and wrangler through workspace links. An app built anywhere else has only what
+ * its own package.json pins, found from its own directory, and that is the path this suite runs.
+ *
+ * The app is a real scaffold: `create-substrat`'s `index.js` writes it into a temporary directory
+ * outside the workspace, so nothing above it resolves `@substrat-run/*`. Its `node_modules` holds a
+ * link for each package its package.json names, and nothing else: one copy each of the CLI, the
+ * model-emit that renders its entry, the wrangler that serves it and the packages its worker
+ * imports. The CLI runs as its own process from inside the project, as `npx substrat` would.
+ *
+ * What this does not prove, and where that is held: that those versions install from npm and
+ * compile there is `scaffold.yml`'s question, asked after a release (the copies linked here are
+ * this checkout's, so a template running ahead of npm is a pass here and a red there).
+ */
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const CHECK = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const REPO = resolve(CHECK, '../..');
+const ENTRY = 'src/worker.generated.ts';
+
+/** The packages the entry is rendered, checked and served with: a scaffold that pins none of them is broken. */
+const REQUIRED = [
+  '@substrat-run/cli',
+  '@substrat-run/model-emit',
+  'wrangler',
+  '@substrat-run/kernel',
+  '@substrat-run/contracts',
+  '@substrat-run/adapter-cloudflare',
+  '@substrat-run/vertical-host',
+  '@substrat-run/attachment-extractors',
+  '@substrat-run/engine-workorder',
+  '@substrat-run/engine-invoicing',
+  'hono',
+];
+
+let parent: string;
+let app: string;
+let cli: string;
+let pinnedModelEmit: string;
+const children: ChildProcess[] = [];
+
+/** `substrat <args>` from inside the app, as its own process. */
+const substrat = (...args: string[]) => {
+  const r = spawnSync(process.execPath, [cli, ...args], { cwd: app, encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' } });
+  return { code: r.status, out: `${r.stdout}${r.stderr}` };
+};
+
+const freePort = () =>
+  new Promise<number>((done, fail) => {
+    const s = createServer();
+    s.once('error', fail);
+    s.listen(0, '127.0.0.1', () => {
+      const { port } = s.address() as { port: number };
+      s.close(() => done(port));
+    });
+  });
+
+beforeAll(() => {
+  parent = realpathSync(mkdtempSync(join(tmpdir(), 'substrat-outside-')));
+  app = join(parent, 'outside-desk');
+  const scaffold = spawnSync(process.execPath, [join(REPO, 'packages/create-substrat/index.js'), app], { encoding: 'utf8' });
+  expect(scaffold.status, scaffold.stderr).toBe(0);
+  // Nothing above the app may resolve a package: the scaffold must be found from its own directory.
+  for (let dir = parent; dirname(dir) !== dir; dir = dirname(dir)) {
+    expect(existsSync(join(dir, 'node_modules', '@substrat-run')), `${dir} would resolve @substrat-run/*`).toBe(false);
+  }
+
+  const pkg = JSON.parse(readFileSync(join(app, 'package.json'), 'utf8')) as Record<string, Record<string, string> | undefined>;
+  const names = [...Object.keys(pkg.dependencies ?? {}), ...Object.keys(pkg.devDependencies ?? {})];
+  for (const name of REQUIRED) expect(names, `the scaffold pins ${name}`).toContain(name);
+  for (const name of names) {
+    const from = join(CHECK, 'node_modules', name);
+    // Type packages, the test runner and the issuer play no part in rendering or serving the entry.
+    if (!existsSync(from)) continue;
+    const to = join(app, 'node_modules', name);
+    mkdirSync(dirname(to), { recursive: true });
+    symlinkSync(realpathSync(from), to, 'dir');
+  }
+  for (const name of REQUIRED) expect(existsSync(join(app, 'node_modules', name)), `${name} is linked`).toBe(true);
+
+  const cliPkg = join(app, 'node_modules/@substrat-run/cli');
+  cli = join(cliPkg, (JSON.parse(readFileSync(join(cliPkg, 'package.json'), 'utf8')) as { bin: { substrat: string } }).bin.substrat);
+  expect(existsSync(cli), `${cli} is built`).toBe(true);
+  pinnedModelEmit = (JSON.parse(readFileSync(join(app, 'node_modules/@substrat-run/model-emit/package.json'), 'utf8')) as { version: string }).version;
+});
+
+afterAll(() => {
+  for (const child of children) if (child.exitCode === null) child.kill('SIGKILL');
+  if (parent) rmSync(parent, { recursive: true, force: true });
+});
+
+/**
+ * Each CLI run is a process of its own that bundles the app's modules with esbuild to read them,
+ * about 2 s, and a test makes three: 7 to 10 s on a laptop, over the 1 s a node test is budgeted.
+ * That is the cost of running the CLI as the app runs it rather than importing it.
+ */
+const CLI_RUNS_MS = 60_000;
+
+describe('an app outside the repository, on the tooling it pins (#3525)', () => {
+  it('finds a fresh scaffold\'s entry current, rendered by its own model-emit, and re-emits it byte for byte', () => {
+    const scaffolded = readFileSync(join(app, ENTRY), 'utf8');
+    const check = substrat('entry', '--check');
+    expect(check.out).toContain(`${ENTRY} matches its declarations (rendered by @substrat-run/model-emit ${pinnedModelEmit})`);
+    expect(check.code).toBe(0);
+
+    unlinkSync(join(app, ENTRY));
+    const missing = substrat('entry', '--check');
+    expect(missing.code).toBe(2);
+    expect(missing.out).toMatch(/does not exist[^]*run `substrat entry`/);
+
+    const emit = substrat('entry');
+    expect(emit.code).toBe(0);
+    expect(emit.out).toContain(`wrote ${ENTRY} (rendered by @substrat-run/model-emit ${pinnedModelEmit})`);
+    expect(readFileSync(join(app, ENTRY), 'utf8')).toBe(scaffolded);
+  }, CLI_RUNS_MS);
+
+  it('refuses to push or serve an entry its declarations no longer render, before building anything', () => {
+    const file = join(app, ENTRY);
+    const current = readFileSync(file, 'utf8');
+    writeFileSync(file, `${current}// a hand edit\n`);
+    try {
+      const push = substrat('push', '--check');
+      expect(push.code).not.toBe(0);
+      expect(push.out).toMatch(/substrat push refused[^]*run `substrat entry`, commit the diff, then `substrat push` again/);
+      const serve = substrat('serve', '--port', '1', '--no-models');
+      expect(serve.code).toBe(1);
+      expect(serve.out).toMatch(/substrat serve refused[^]*run `substrat entry`/);
+      // Refused before wrangler was asked for anything: no local state was laid down.
+      expect(existsSync(join(app, '.data', 'serve'))).toBe(false);
+    } finally {
+      writeFileSync(file, current);
+    }
+  }, CLI_RUNS_MS);
+
+  // One workerd start of the whole scaffold (its engines and the door) plus the build wrangler runs
+  // first: seconds, not the 2 s a workerd test is budgeted. It is the one test here that serves, and
+  // the timeout is the ready timeout `substrat serve` itself allows an entry, with room to stop.
+  it('serves the generated entry in workerd: scope provisioned, world seated, the door answering', async () => {
+    const port = await freePort();
+    const child = spawn(process.execPath, [cli, 'serve', '--port', String(port), '--no-models'], {
+      cwd: app,
+      env: { ...process.env, NO_COLOR: '1' },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    children.push(child);
+    let out = '';
+    child.stdout!.on('data', (d: Buffer) => (out += d.toString()));
+    child.stderr!.on('data', (d: Buffer) => (out += d.toString()));
+    const exited = new Promise<number | null>((done) => child.once('exit', (code) => done(code)));
+
+    const served = await Promise.race([
+      new Promise<true>((done) => {
+        const poll = setInterval(() => {
+          if (/entry on :\d+, in workerd/.test(out)) {
+            clearInterval(poll);
+            done(true);
+          }
+        }, 100);
+        void exited.then(() => clearInterval(poll));
+      }),
+      exited.then((code) => new Error(`substrat serve exited (${code}) before serving:\n${out}`)),
+    ]);
+    if (served !== true) throw served;
+
+    expect(out).toContain(`${ENTRY} matches its declarations (rendered by @substrat-run/model-emit ${pinnedModelEmit})`);
+    // Seated by the entry's own /internal/seed-world, after /internal/provision answered.
+    expect(out).toMatch(new RegExp(`entry on :${port}, in workerd — seated [1-9]\\d* persona\\(s\\)`));
+
+    const me = await fetch(`http://127.0.0.1:${port}/api/me`);
+    // Nobody signed in: the door's session read, 200 when the owner seat is still open, 401 when not.
+    expect([200, 401]).toContain(me.status);
+    const unknown = await fetch(`http://127.0.0.1:${port}/api/no-such-route`);
+    expect(unknown.status).toBe(404);
+    expect(await unknown.text()).toContain('unknown route: /api/no-such-route');
+    // The platform's verbs are the serving process's alone, as the router keeps them.
+    expect((await fetch(`http://127.0.0.1:${port}/internal/provision`, { method: 'POST' })).status).not.toBe(200);
+
+    // It stops on a signal, workerd with it. The code is not asserted: the wrangler loaded into the
+    // process handles SIGTERM too, and may exit 143 before `substrat serve`'s own handler returns 0.
+    child.kill('SIGTERM');
+    await exited;
+  }, 150_000);
+});
