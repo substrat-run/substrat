@@ -24775,6 +24775,9 @@
                       "roleStateUnjudged": {
                         "type": "boolean"
                       },
+                      "entitlementChange": {
+                        "type": "boolean"
+                      },
                       "review": {
                         "type": "object",
                         "properties": {
