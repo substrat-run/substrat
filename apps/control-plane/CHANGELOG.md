@@ -1,5 +1,30 @@
 # @substrat-run/control-plane
 
+## 0.19.29
+
+### Patch Changes
+
+- 14c6b06: Mail-in answers its probes over the one connector call contract: `runMailInCall` serves `probe` and `probe-candidate`, reading a stored address's state handed beside the call, and the control plane opens the address it is asked about by its minted tag, refusing any other. A pasted credential is still refused, and Test connection answers as before.
+- 21c6884: `substrat push --async-build` (or `SUBSTRAT_ASYNC_BUILD=1`) has the platform accept the build and answer at once, then follows it to its version and prints what a waited-for push prints (#2951). `POST /verticals/:slug/deploy` accepts the build when its client sends `Prefer: respond-async`, after the same pin and ownership checks, and answers 202 with where to follow it: `GET /verticals/:slug/deploy/:buildId`, readable by the workspace that pushed it. A control plane that cannot accept ignores the preference and builds while the client waits. The builder keeps the release's data-loss check and warnings on an accepted build's record. Without the flag, `substrat push` is unchanged.
+- 58f3b63: Stripe binds over the one connector call contract: `runStripeCall` serves the `bind` role, which admits no options and calls nothing, and `bindStripeScope`, `unbindStripeScope` and `StripeBindingDoor` are gone. `keyedInspection` gains `bind`, which refuses a missing landing key before the connection is opened, opens it by the account it is keyed on, makes the call and keeps the binding where `keyedBindings` keeps it. A Stripe binding keeps its key and shape.
+- Updated dependencies [ac7d2b2]
+- Updated dependencies [057f0f6]
+- Updated dependencies [0014341]
+- Updated dependencies [14c6b06]
+- Updated dependencies [4672ad5]
+- Updated dependencies [74f641d]
+- Updated dependencies [21c6884]
+- Updated dependencies [ded5691]
+- Updated dependencies [2bb922f]
+- Updated dependencies [58f3b63]
+  - @substrat-run/contracts@0.223.0
+  - @substrat-run/adapter-cloudflare@0.226.0
+  - @substrat-run/connector-mail-in@0.3.0
+  - @substrat-run/vertical-host@0.226.0
+  - @substrat-run/control-plane-api@0.226.0
+  - @substrat-run/connector-stripe@0.2.0
+  - @substrat-run/kernel@0.226.0
+
 ## 0.19.28
 
 ### Patch Changes

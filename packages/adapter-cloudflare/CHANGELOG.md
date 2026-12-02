@@ -1,5 +1,24 @@
 # @substrat-run/adapter-cloudflare
 
+## 0.226.0
+
+### Minor Changes
+
+- 057f0f6: K-68 (directory split), step 3e, the fourth family: a tenant flipped to its own directory object now also grants and revokes its entitlements there first and reads them there, the scopes' projection and one tenant's meters included. A tenant flipped before this release keeps its entitlements in the directory until it is flipped off and on again. Off unless `DIRECTORY_CUTOVER` is `on`.
+- 2bb922f: The router records how it read the route of each request it routes (a hostname that resolves to nothing is answered 404 and recorded nowhere, as before): `routeMode` (`off`, `compare` or `on`, and `off` when the read model is not bound) and `routeSource` (`memory`, `kv` or `directory`) on its request line, and as `ROUTER_REQUEST_POINT.routeMode` and `routeSource` (blobs 13 and 14) on its datapoint. A datapoint written before reads both as `''`. `createReadModelRouteResolver` takes an optional `observe` callback that is told each resolution, `RouteResolution` and `DIRECTORY_RESOLUTION` are exported from `/routing`, and `readModelRouteRead` now reports `memory` whenever the isolate answered without KV or the directory (the route's read-model entries already in memory, or a directory answer it remembered, which may be for a route KV does not hold), keeping `kv` for an answer that read Workers KV.
+
+### Patch Changes
+
+- 0014341: Check the control plane's mode before handing off new intents from a scope still in shadow. An intent queued just after a live switch can now reach the broker's live receiver before the scope's next scheduled wake.
+- 4672ad5: A key granted after an install was provisioned now reaches the install's scope when the vertical keeps no owner of record. The reconcile that the sweep and `substrat scope provision` run for such a vertical refreshes the scope's entitlements, but only where the scope already enforces them. A scope's health answer now carries the keys projected into it. `substrat scope status` lists them next to the workspace's keys and names any difference, and `substrat entitlements grant` and `revoke` say how to apply the change to running installs (#3721).
+- Updated dependencies [ac7d2b2]
+- Updated dependencies [74f641d]
+- Updated dependencies [21c6884]
+- Updated dependencies [ded5691]
+- Updated dependencies [2bb922f]
+  - @substrat-run/contracts@0.223.0
+  - @substrat-run/kernel@0.226.0
+
 ## 0.225.0
 
 ### Patch Changes

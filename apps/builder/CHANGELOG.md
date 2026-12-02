@@ -1,5 +1,36 @@
 # @substrat-run/builder
 
+## 0.16.0
+
+### Minor Changes
+
+- ac7d2b2: A project can have the platform build run its own `typecheck`, `test` and `lint:boundaries` scripts before a release (#2956). `"substrat": { "checks": "run" }` in the vertical's package.json runs whichever of the three it declares, as the build user after the install and the workspace build; the first that fails or runs past its limit stops the release and names the script. `{ "checks": { "skip": "<why>" } }` records the skip and its reason instead. The verdict is `origin.checks` on the version (`versionOrigin` in contracts). A project that declares neither builds as before.
+
+### Patch Changes
+
+- 21c6884: `substrat push --async-build` (or `SUBSTRAT_ASYNC_BUILD=1`) has the platform accept the build and answer at once, then follows it to its version and prints what a waited-for push prints (#2951). `POST /verticals/:slug/deploy` accepts the build when its client sends `Prefer: respond-async`, after the same pin and ownership checks, and answers 202 with where to follow it: `GET /verticals/:slug/deploy/:buildId`, readable by the workspace that pushed it. A control plane that cannot accept ignores the preference and builds while the client waits. The builder keeps the release's data-loss check and warnings on an accepted build's record. Without the flag, `substrat push` is unchanged.
+- Updated dependencies [ac7d2b2]
+- Updated dependencies [057f0f6]
+- Updated dependencies [206af78]
+- Updated dependencies [0014341]
+- Updated dependencies [4672ad5]
+- Updated dependencies [74f641d]
+- Updated dependencies [21c6884]
+- Updated dependencies [ded5691]
+- Updated dependencies [2bb922f]
+- Updated dependencies [06ef569]
+- Updated dependencies [58f3b63]
+  - @substrat-run/contracts@0.223.0
+  - @substrat-run/adapter-cloudflare@0.226.0
+  - @substrat-run/cli@0.68.0
+  - @substrat-run/control-plane-api@0.226.0
+  - @substrat-run/engine-assistant@0.2.0
+  - @substrat-run/engine-metering@0.8.0
+  - @substrat-run/builder-workspace@0.14.4
+  - @substrat-run/kernel@0.226.0
+  - @substrat-run/model-providers@0.6.8
+  - @substrat-run/builder-generator@0.12.40
+
 ## 0.15.3
 
 ### Patch Changes
