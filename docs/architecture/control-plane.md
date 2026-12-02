@@ -1189,8 +1189,12 @@ GROUP BY mode, source
 ```
 
 `on` is established by `routeMode = 'on'` on current traffic, and serving from the edge by most
-of it answering from `memory` or `kv`. A share of `directory` that stays high under `on` means the
-read model is missing routes: the publisher or the backfill needs looking at, not the flag. A
+of it answering from `memory` or `kv`. A share of `directory` that stays high under `on` is
+the read model not answering, which has two causes the datapoint does not tell apart, since the
+router falls back to the directory for both: KV reads failing (check Workers KV's own status and
+the `ROUTES` namespace's read errors first, since a complete read model shows the same split
+while KV is down), or KV holding no entry for the hostname (then the publisher or the backfill
+needs looking at). Neither is a reason to change the flag. A
 hostname that resolves to nothing is answered 404 and writes neither a line nor a datapoint, so
 the query counts routed requests only. A datapoint from a router built before these fields reads
 both as `''`. The `compare` mode's own
