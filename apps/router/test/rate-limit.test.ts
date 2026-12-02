@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { unstable_readConfig } from 'wrangler';
 import { DEFAULT_RATE_LIMITS, parseRateLimits, PROBLEM_CONTENT_TYPE, ROUTER_REQUEST_POINT, type RateLimiter } from '@substrat-run/contracts';
 import worker, { type Env } from '../src/worker.js';
+import { parsePublicDeliveryPolicy } from '../src/rate-limit-policy.js';
 
 /**
  * #130: the router counts every resolved request against two budgets before it dispatches.
@@ -29,11 +30,11 @@ function counter(limit: number) {
   return { limiter, keys: () => [...counts.keys()] };
 }
 
-const route = (tenant: string, scope: string) => ({
+const route = (tenant: string, scope: string, surface = 'app') => ({
   tenant_id: tenant,
   scope_id: scope,
   vertical_slug: 'fsm',
-  surface: 'app',
+  surface,
   region: null,
   status: 'active',
 });
@@ -43,6 +44,9 @@ function envWith(over: Partial<Env> = {}) {
   const rows: Record<string, ReturnType<typeof route>> = {
     'acme.example.com': route(T1, S1),
     'other.example.com': route(T2, S2),
+    // #3706: a public delivery surface of the same two installs.
+    'media.acme.example.com': route(T1, S1, 'media'),
+    'media.other.example.com': route(T2, S2, 'media'),
   };
   const env = {
     ROUTER_SECRET: SECRET,
@@ -248,6 +252,108 @@ describe('router rate limiting (#130)', () => {
   });
 });
 
+describe('a rate-limit policy per resolved surface (#3706)', () => {
+  /** The public delivery policy on `media`, with its own address bucket. */
+  const PUBLIC = { surfaces: ['media'], ip: { limit: 5, period: 10 } };
+  function limiters() {
+    return { credential: counter(2), ip: counter(3), publicIp: counter(5) };
+  }
+  function envOf(l: ReturnType<typeof limiters>, over: Partial<Env> = {}) {
+    return envWith({
+      RATE_LIMIT_CREDENTIAL: l.credential.limiter,
+      RATE_LIMIT_IP: l.ip.limiter,
+      RATE_LIMIT_PUBLIC_IP: l.publicIp.limiter,
+      RATE_LIMITS: { credential: { limit: 2, period: 60 }, ip: { limit: 3, period: 60 } },
+      RATE_LIMIT_PUBLIC: PUBLIC,
+      ...over,
+    });
+  }
+  const statuses = async (env: Env, host: string, n: number, headers: Record<string, string> = {}) => {
+    const out: number[] = [];
+    for (let i = 0; i < n; i++) out.push((await call(env, host, headers)).status);
+    return out;
+  };
+
+  it('keeps every surface on the default policy unless the router names it public', async () => {
+    // Unconfigured, `media` is just a surface: the anonymous caller's credential budget is its address.
+    const unconfigured = limiters();
+    const { env: plain } = envOf(unconfigured, { RATE_LIMIT_PUBLIC: undefined });
+    expect(await statuses(plain, 'media.acme.example.com', 3)).toEqual([200, 200, 429]);
+    // Configured, a surface it does not name is counted exactly as before.
+    const l = limiters();
+    const { env } = envOf(l);
+    const res = await call(env, 'acme.example.com');
+    expect(res.headers.get('RateLimit-Policy')).toBe('"credential";q=2;w=60, "ip";q=3;w=60');
+    expect(await statuses(env, 'acme.example.com', 2)).toEqual([200, 429]);
+    expect(l.publicIp.keys()).toEqual([]);
+  });
+
+  it('counts an anonymous caller on a public surface by its address alone, at the public budget', async () => {
+    // Many listeners behind one carrier address, no credential: past the default credential
+    // budget (2), still served, until the public address budget (5) is spent.
+    const l = limiters();
+    const { env, dispatched } = envOf(l);
+    const first = await call(env, 'media.acme.example.com', { range: 'bytes=0-1023', cookie: 'theme=dark' });
+    expect(first.headers.get('RateLimit-Policy')).toBe('"ip";q=5;w=10');
+    expect(await statuses(env, 'media.acme.example.com', 5, { range: 'bytes=1024-2047' })).toEqual([200, 200, 200, 200, 429]);
+    const refused = await call(env, 'media.acme.example.com');
+    expect(refused.headers.get('RateLimit')).toBe('"ip";r=0;t=10');
+    expect(dispatched).toHaveLength(5);
+    expect(l.credential.keys()).toEqual([]);
+    expect(l.ip.keys()).toEqual([]);
+  });
+
+  it('still counts a caller presenting a credential per credential on a public surface', async () => {
+    const l = limiters();
+    const { env } = envOf(l);
+    const bearer = { authorization: 'Bearer listener' };
+    const first = await call(env, 'media.acme.example.com', bearer);
+    expect(first.headers.get('RateLimit-Policy')).toBe('"credential";q=2;w=60, "ip";q=5;w=10');
+    const res = await call(env, 'media.acme.example.com', bearer);
+    expect(res.status).toBe(200);
+    const over = await call(env, 'media.acme.example.com', bearer);
+    expect(over.status).toBe(429);
+    expect(over.headers.get('RateLimit')).toBe('"credential";r=0;t=60');
+    // A session cookie is a credential too; another caller behind the address is not refused by it.
+    expect(await statuses(env, 'media.acme.example.com', 1, { cookie: 'sb_session=other' })).toEqual([200]);
+    expect(l.credential.keys()).toHaveLength(2);
+    expect(l.ip.keys()).toEqual([]);
+  });
+
+  it('chooses the policy by the surface the directory resolved, never by the request', async () => {
+    const l = limiters();
+    const { env } = envOf(l);
+    const claims = { 'x-substrat-surface': 'media' };
+    expect(await statuses(env, 'acme.example.com', 3, claims)).toEqual([200, 200, 429]);
+    expect(l.publicIp.keys()).toEqual([]);
+  });
+
+  it('keeps public budgets per install, and apart from the default address budget of the same install', async () => {
+    const l = limiters();
+    const { env } = envOf(l);
+    expect(await statuses(env, 'media.acme.example.com', 6)).toEqual([200, 200, 200, 200, 200, 429]);
+    // The other tenant's media, from the same address, has its own public budget.
+    expect(await statuses(env, 'media.other.example.com', 1)).toEqual([200]);
+    // The same install's app surface, from the same address, has not been charged for the media.
+    expect(await statuses(env, 'acme.example.com', 1, { authorization: 'Bearer app' })).toEqual([200]);
+    expect(l.publicIp.keys().map((k) => k.split(':').slice(0, 2).join(':')).sort()).toEqual([`${T1}:${S1}`, `${T2}:${S2}`]);
+  });
+
+  it.each([
+    ['RATE_LIMIT_PUBLIC is malformed', { RATE_LIMIT_PUBLIC: { surfaces: ['media'], ip: { limit: 0, period: 10 } } }],
+    ['RATE_LIMIT_PUBLIC names no surface', { RATE_LIMIT_PUBLIC: { surfaces: [], ip: { limit: 5, period: 10 } } }],
+    ['RATE_LIMIT_PUBLIC_IP is not bound', { RATE_LIMIT_PUBLIC_IP: undefined }],
+  ])('falls back to the default policy, never to no limit, when %s', async (_why, over) => {
+    const errors: string[] = [];
+    vi.spyOn(console, 'error').mockImplementation((line: string) => void errors.push(line));
+    const l = limiters();
+    const { env } = envOf(l, over as Partial<Env>);
+    expect(await statuses(env, 'media.acme.example.com', 3)).toEqual([200, 200, 429]);
+    expect(l.publicIp.keys()).toEqual([]);
+    expect(JSON.parse(errors[0]!)).toMatchObject({ router: 'rate-limit-policy-fallback', tenantId: T1, surface: 'media' });
+  });
+});
+
 /** The two fields of wrangler's resolved config this reads. */
 interface Resolved {
   vars: Record<string, unknown>;
@@ -265,10 +371,18 @@ describe('the deployed rate-limit configuration (#130)', () => {
     const declared = parseRateLimits(read.vars.RATE_LIMITS);
     expect(declared).toBeDefined();
     const bindings = Object.fromEntries(read.ratelimits.map((r) => [r.name, r.simple]));
+    // #3706: the public delivery bucket, when one is configured, is held the same way — and a
+    // binding without its policy, or a policy without its binding, is a red here too.
+    const publicPolicy = read.vars.RATE_LIMIT_PUBLIC === undefined ? undefined : parsePublicDeliveryPolicy(read.vars.RATE_LIMIT_PUBLIC);
+    if (read.vars.RATE_LIMIT_PUBLIC !== undefined) expect(publicPolicy).toBeDefined();
     expect(bindings).toEqual({
       RATE_LIMIT_CREDENTIAL: declared!.credential,
       RATE_LIMIT_IP: declared!.ip,
+      ...(publicPolicy ? { RATE_LIMIT_PUBLIC_IP: publicPolicy.ip } : {}),
     });
+    // Each bucket counts in a namespace of its own, so no bucket spends another's budget.
+    const namespaces = read.ratelimits.map((r) => r.namespace_id);
+    expect(new Set(namespaces).size).toBe(namespaces.length);
   });
 
   it('ships the conservative defaults, and keeps test counters apart from production', () => {

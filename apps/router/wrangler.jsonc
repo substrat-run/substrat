@@ -117,6 +117,10 @@
 	// refuses the two disagreeing. Turning it off is removing the binding: an absent binding
 	// is not counted. A limiter that throws lets the request through and logs
 	// `rate-limit-unavailable` (fail open).
+	// #3706: a resolved surface can be put under the public delivery policy (src/rate-limit-policy.ts)
+	// by adding a `RATE_LIMIT_PUBLIC_IP` binding (its own namespace) and the var
+	// `RATE_LIMIT_PUBLIC: { "surfaces": [...], "ip": { "limit", "period" } }` saying its budget.
+	// Neither is set, so every surface is on the default policy.
 	"ratelimits": [
 		{ "name": "RATE_LIMIT_CREDENTIAL", "namespace_id": "1301", "simple": { "limit": 1200, "period": 60 } },
 		{ "name": "RATE_LIMIT_IP", "namespace_id": "1302", "simple": { "limit": 6000, "period": 60 } }

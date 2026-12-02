@@ -64,7 +64,6 @@ import {
   TRACEPARENT_HEADER,
   TRACESTATE_HEADER,
   evaluateRateLimits,
-  parseRateLimits,
   PROBLEM_CONTENT_TYPE,
   RESPONSE_SIZE,
   problemForStatus,
@@ -78,6 +77,7 @@ import {
 import { wireEndpoint, wireSignerOf, type WireSignResult } from '@substrat-run/contracts/wire-signing';
 import { fieldCoverageSampled, fieldCoverageSampleRate, mintDispatchId } from './field-coverage-sample.js';
 import { responseSizeOf, type ResponseSize } from './response-size.js';
+import { selectRateLimits } from './rate-limit-policy.js';
 
 export interface Env {
   /**
@@ -134,6 +134,13 @@ export interface Env {
    * `wrangler.jsonc`, and `test/rate-limit.test.ts` refuses the two copies differing.
    */
   RATE_LIMITS?: unknown;
+  /**
+   * #3706: the public delivery policy, opt-in per resolved surface (`rate-limit-policy.ts`):
+   * `RATE_LIMIT_PUBLIC` names the surfaces and their address budget, `RATE_LIMIT_PUBLIC_IP` is
+   * the bucket that counts it. Both absent ⇒ every surface keeps the default policy.
+   */
+  RATE_LIMIT_PUBLIC_IP?: RateLimiter;
+  RATE_LIMIT_PUBLIC?: unknown;
   /**
    * The Workers-for-Platforms dispatch namespace holding every pushed vertical
    * (orchestration.md §5.4). The router dispatches on the scope's bound version's
@@ -629,27 +636,25 @@ async function enforceRateLimits(
   request: Request,
   target: RouteTarget,
 ): Promise<{ refused: Response } | { policyHeader: string | null }> {
-  const limiters = { credential: env.RATE_LIMIT_CREDENTIAL, ip: env.RATE_LIMIT_IP };
-  if (!limiters.credential && !limiters.ip) return { policyHeader: null };
   const at = { tenantId: target.tenantId, scopeId: target.scopeId };
-  const policies = parseRateLimits(env.RATE_LIMITS);
-  if (!policies) {
-    console.error(
-      JSON.stringify({
-        router: 'rate-limit-unavailable',
-        ...at,
-        reason: 'RATE_LIMITS is missing or malformed; requests are not being limited',
-      }),
-    );
+  // #3706: the policy is chosen by the surface the directory resolved, never by the request.
+  const selected = selectRateLimits(env, target.surface, request.headers);
+  if (!selected.count) {
+    if (selected.unavailable) console.error(JSON.stringify({ router: 'rate-limit-unavailable', ...at, reason: selected.unavailable }));
     return { policyHeader: null };
+  }
+  if (selected.fallback) {
+    console.error(JSON.stringify({ router: 'rate-limit-policy-fallback', ...at, surface: target.surface, reason: selected.fallback }));
   }
   const { refusal, policyHeader, unavailable } = await evaluateRateLimits({
     subject: { ...at, headers: request.headers, clientIp: request.headers.get('cf-connecting-ip'), method: request.method },
-    policies,
-    limiters,
+    policies: selected.policies,
+    limiters: selected.limiters,
     instance: new URL(request.url).pathname,
   });
-  if (unavailable) console.error(JSON.stringify({ router: 'rate-limit-unavailable', ...at, ...unavailable }));
+  if (unavailable) {
+    console.error(JSON.stringify({ router: 'rate-limit-unavailable', ...at, policy: selected.policy, ...unavailable }));
+  }
   if (refusal) return { refused: sizedJson(refusal.body, refusal) };
   return { policyHeader };
 }
