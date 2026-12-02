@@ -77,7 +77,13 @@ export interface ScopeSweepReport {
  * scope this deployment does not serve), its lifecycle holds it, or its module's schedules are switched
  * off — so the scope does not re-arm, and the pass re-arms it once its schedules run again.
  */
-export type ScopePurgeAnswer = { ran: number; failed: number; skipped: number } | { held: string };
+export type ScopePurgeAnswer =
+  /**
+   * `progressed` (D-85): a job pass committed with its run still going, so the scope has work due at
+   * once and its alarm re-arms without the minimum gap, as for a purge lap left open.
+   */
+  | { ran: number; failed: number; skipped: number; progressed?: boolean }
+  | { held: string };
 
 /** One settled pass: the report, or the error that sank the whole pass. */
 export type ScopeSweepOutcome = ScopeSweepReport | { error: string };
@@ -607,6 +613,21 @@ export async function runScopeDueWork(
       answer.failed += 1;
     }
   }
+  // D-85: the scope's due job runs, when the alarm runs its due work (`schedules`): a run started by
+  // `ctx.jobs.start` armed this alarm, and is driven here rather than by a pass over scopes (K-69).
+  // One pass per run, as a sweep drives it; a failure is on the run's own record. A run that advanced
+  // is due again at once, which `progressed` says.
+  let progressed = false;
+  if (schedules) {
+    try {
+      const r = await host.runDueJobs(t, s);
+      answer.ran += r.completed + r.advanced;
+      answer.failed += r.failed;
+      progressed = r.advanced > 0;
+    } catch {
+      answer.failed += 1;
+    }
+  }
   if (passRuns.length > 0 && host.enqueueSweepRuns) {
     try {
       await host.enqueueSweepRuns(s, { version: options.versionId, entries: passRuns.slice(0, 64) });
@@ -615,7 +636,7 @@ export async function runScopeDueWork(
     }
   }
   if (needsPlatformDrain) options.kickPlatformDrain();
-  return heldBy !== null && answer.ran === 0 && answer.failed === 0 ? { held: heldBy } : answer;
+  return heldBy !== null && answer.ran === 0 && answer.failed === 0 ? { held: heldBy } : { ...answer, ...(progressed ? { progressed } : {}) };
 }
 
 /** The router's existing per-scope drain call, also used after an unattended pass and a scope's due alarm. */

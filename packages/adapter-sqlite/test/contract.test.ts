@@ -51,6 +51,7 @@ import {
   scheduleEntitlementContractSuite,
   schedulePlatformRequestsContractSuite,
   jobRunContractSuite,
+  jobStartContractSuite,
   systemSwitchContractSuite,
   adminRowFaultSql,
   adminActionFaultSql,
@@ -1583,6 +1584,23 @@ untypedScopeTypeContractSuite('adapter-sqlite', async () => {
 dependentErasureContractSuite('adapter-sqlite', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'substrat-dependents-'));
   const host = new SqliteScopeHost({ dir });
+  return {
+    host,
+    cleanup: async () => {
+      await host.close();
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+});
+
+// D-85 (#3752): `ctx.jobs.start` in the operation's transaction, and a declared job with no handler
+// failed on its record. The default checker: the start key is the caller's own check.
+jobStartContractSuite('adapter-sqlite', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'substrat-job-start-'));
+  const host = new SqliteScopeHost({
+    dir,
+    secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)),
+  });
   return {
     host,
     cleanup: async () => {

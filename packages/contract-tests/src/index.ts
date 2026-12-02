@@ -151,6 +151,8 @@ export { INVITEFIX_A, membershipFixtureMod } from './membership-module.js';
 export { scheduleEntitlementContractSuite } from './schedule-entitlement-suite.js';
 export { schedulePlatformRequestsContractSuite } from './schedule-platform-requests-suite.js';
 export { jobRunContractSuite } from './job-run-suite.js';
+export { jobStartContractSuite } from './job-start-suite.js';
+export { JOB_START_KEY, JOB_START_MODULE_ID, jobStartMod } from './job-start-module.js';
 export { systemSwitchContractSuite } from './system-switch-suite.js';
 export {
   verticalEventsContractSuite,

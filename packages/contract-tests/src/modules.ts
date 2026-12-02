@@ -39,6 +39,7 @@ import { derivedMod } from './derived-module.js';
 import { checkTallyMod, undeclaredTallyMod } from './check-tally-module.js';
 import { delegationCeilingMod } from './delegation-ceiling-module.js';
 import { stampsMod } from './stamps-module.js';
+import { jobStartMod } from './job-start-module.js';
 import { erasureMod, erasureOtherMod } from './erasure-module.js';
 import { bindMod } from './bind-module.js';
 import { uploadLinkMod } from './upload-link-module.js';
@@ -3228,6 +3229,9 @@ export const contractTestModules: ModuleRegistration[] = [
   // #1577: the operation a resumable run's steps write through. Inert for every
   // other suite — nothing else reads `job_items`.
   jobsMod,
+  // D-85: the module that declares jobs and starts them with `ctx.jobs.start`. Inert for every other
+  // suite — nothing else invokes a `js/*` operation or starts its jobs.
+  jobStartMod,
   atomicMod,
   searchMod,
   listMod,

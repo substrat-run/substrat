@@ -1,4 +1,4 @@
-import type { AccessLogMethod, EntityGrantShape } from '@substrat-run/contracts';
+import type { AccessLogMethod, EntityGrantShape, ModuleManifest } from '@substrat-run/contracts';
 import { restoreChunksOf } from './directory-restore-chunks.js';
 import type { DueScheduleGate, LoadProjection, LoadRoleRepair, PurgeSweepMode, RoleJudge, TenantVerdict } from './scope-do.js';
 import { env as ambientEnv } from 'cloudflare:workers';
@@ -499,6 +499,9 @@ import {
   runDueJobRuns,
   SYSTEM_DOOR_WAIT,
   startJobRun,
+  declaredJobsOf,
+  type DeclaredJob,
+  type JobDeclarations,
   attachmentTextJob,
   assertAttachmentExtractors,
   resolveAttachmentTextBounds,
@@ -3734,6 +3737,9 @@ export class CloudflareScopeHost implements ScopeHost {
    * and calls the internet, which is why the DO never sees it.
    */
   private readonly jobs = new Map<string, JobRegistration>();
+  /** D-85: the modules that declare jobs, and every declared job by name (`declaredJobsOf`). */
+  private readonly jobDeclarers: { manifest: ModuleManifest; jobs: JobDeclarations }[] = [];
+  private declaredJobs: ReadonlyMap<string, DeclaredJob> = new Map();
   /**
    * The event an executor is effecting, stamped onto the admin rows it writes (K-22). Like
    * `onBehalfOf`, only ever set on a VIEW (`causedByView`, or `attributed` with a
@@ -4328,6 +4334,8 @@ export class CloudflareScopeHost implements ScopeHost {
     return runDueJobRuns({
       store: this.jobStore(scopeId),
       handlerFor: (run) => kernelJobFor(run, kernelJobs) ?? this.jobs.get(`${run.module_id}/${run.job}`),
+      // D-85: a declared job's run with no handler here fails on its record instead of waiting forever.
+      declared: (run) => this.declaredJobs.get(run.job)?.moduleId === run.module_id,
       now: () => new Date().toISOString(),
       openScope: async (run, pass) => this.buildStub(tenantId, scopeId, undefined, undefined, await doorFor(run, pass)),
       openAttachments: async (run, pass) =>
@@ -5436,6 +5444,8 @@ export class CloudflareScopeHost implements ScopeHost {
     // #2068: the same refusal the ScopeDO applies at code time, here at registration, so a
     // misdeclared erasure fails where it is registered on both hosts.
     moduleErasurePlan(registration);
+    // D-85: the module's jobs, refused here as the scope object refuses them (a name taken, an undeclared key).
+    const jobs = declaredJobsOf([...this.jobDeclarers, { manifest, jobs: registration.jobs }]);
     const migrations = registration.migrations ?? [];
     const seen = new Set<string>();
     for (const m of migrations) {
@@ -5478,6 +5488,8 @@ export class CloudflareScopeHost implements ScopeHost {
     // #1705: after the checks above, so a refused module leaves nothing registered here.
     this.crossVertical.register(manifest, registration.imports);
     this.moduleIds.add(manifest.id);
+    if (registration.jobs) this.jobDeclarers.push({ manifest, jobs: registration.jobs });
+    this.declaredJobs = jobs;
     noteReservedKeys(this.reservedKeys, manifest);
     noteDeclaredKeys(this.declaredKeys, manifest);
     if (manifest.schedules && manifest.schedules.length > 0) {
