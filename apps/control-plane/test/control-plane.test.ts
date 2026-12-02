@@ -6,7 +6,7 @@ import { platformActorId, principalId, scopeId as scopeIdSchema, tenantId, type 
 import { ulid } from '@substrat-run/kernel';
 import { mintSession, type OidcEnv } from '@substrat-run/oidc-rp';
 import { d1StaffRoster, listStaff } from '../src/staff-roster.js';
-import worker, { deliveryModeForScope, deliveryOfScope, drainKickOf, kickCrossVertical, platformStoreClients, sameDeploymentScope, scopeWokeAtFor } from '../src/worker.js';
+import worker, { delegateLakeToDrainObject, deliveryModeForScope, deliveryOfScope, drainKickOf, kickCrossVertical, platformStoreClients, sameDeploymentScope, scopeWokeAtFor } from '../src/worker.js';
 import { SCOPE_WOKE_AT_KEY } from '../src/scope-wake.js';
 import { brokerHoldFrom } from '../src/delivery-broker-switch.js';
 
@@ -469,6 +469,60 @@ describe('router kick — /internal/drain-scope', () => {
       expect(spy.asked).toHaveLength(1);
     });
 
+    it("A6: ships a live install's lake from its drain object for the broker only where the lake is switched on and wired, and the pass hands it there", async () => {
+      const asks: { name: string; wants: readonly string[] | undefined }[] = [];
+      let answer: () => Promise<string> = async () => 'ran';
+      const ns = {
+        idFromName: (name: string) => ({ name }),
+        get: (id: { name: string }) => ({
+          kick: async (_t: string, _s: string, wants?: readonly string[]) => (asks.push({ name: id.name, wants }), answer()),
+        }),
+      };
+      const wired = { PLATFORM_DRAIN_KICK: ns, SUBSTRAT_OUTBOX_STREAM: { send: async () => {} }, DISPATCH: {} };
+      const on = { ...wired, DELIVERY_BROKER_LIVE: t, DELIVERY_BROKER_LAKE: t };
+      const lakeAsk = (scopeId: string) => ({ tenantId: t, scopeId, platformRequests: false, events: true, broker: true, lake: true });
+      const ask = async (over: Record<string, unknown>, scopeId = producers[0]!) => {
+        const res = await kickRoute(over, lakeAsk(scopeId));
+        return { status: res.status, body: (await res.json()) as { brokerLake?: string; broker?: string; wake: Record<string, unknown> } };
+      };
+
+      // Switched on and wired: the scope is told, and the ask queues the events for the broker, unheld.
+      const shipping = await ask(on);
+      expect(shipping).toMatchObject({ status: 200, body: { brokerLake: 'shipping', wake: { broker: 'live', brokerLake: true } } });
+      expect(asks).toEqual([{ name: kickCoalescerName(t, producers[0] as never), wants: ['events', 'broker'] }]);
+      asks.length = 0;
+      // Every other answer leaves the event to the drain, and kicks nothing: live without the lake, the
+      // lake without live, a deployment that does not ship from the drain object, a fork.
+      for (const [over, scopeId] of [
+        [{ ...wired, DELIVERY_BROKER_LIVE: t }, producers[0]!],
+        [{ ...wired, DELIVERY_BROKER_SHADOW: t, DELIVERY_BROKER_LAKE: t }, producers[0]!],
+        [{ PLATFORM_DRAIN_KICK: ns, DELIVERY_BROKER_LIVE: t, DELIVERY_BROKER_LAKE: t }, producers[0]!],
+        [on, fork],
+      ] as const) {
+        const { status, body } = await ask(over, scopeId);
+        expect(status).toBe(200);
+        expect(body.brokerLake === 'shipping').toBe(false);
+        expect(body.wake.brokerLake).toBeUndefined();
+      }
+      expect(asks).toEqual([]);
+      // A drain object out of reach is a failure the broker retries, never a ship somebody else runs.
+      answer = async () => {
+        throw new Error('unreachable');
+      };
+      expect(await ask(on)).toMatchObject({ status: 503, body: { brokerLake: 'lost' } });
+
+      // The pass: an owned scope goes to its drain object (held, so the broker asks first) and the pass
+      // ships nothing for it; anything else stays the pass's.
+      answer = async () => 'ran';
+      asks.length = 0;
+      const rec = (await new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE }).admin.getScopeRecord(staff, t, producers[0] as never))!;
+      const passEnv = { ...env, PLATFORM_SECRET: SECRET } as never as Parameters<typeof delegateLakeToDrainObject>[0];
+      expect(await delegateLakeToDrainObject({ ...passEnv, ...on } as never, rec)).toBe(true);
+      expect(asks).toEqual([{ name: kickCoalescerName(t, producers[0] as never), wants: ['events'] }]);
+      expect(await delegateLakeToDrainObject({ ...passEnv, ...wired, DELIVERY_BROKER_LIVE: t } as never, rec)).toBe(false);
+      expect(asks).toHaveLength(1);
+    });
+
     it('separates the Drive live wake and broker kick from Auth Server drain on the same tenant', async () => {
       const drive = 't-5ra4yxscep/drive-vertical';
       const issuer = 'substrat-9yjbbn/auth-server';
@@ -535,20 +589,24 @@ describe('router kick — /internal/drain-scope', () => {
   });
 
   it('reads what the kick asks for: a legacy router means the intent drain, and only `true` runs edges', () => {
-    expect(drainKickOf({})).toEqual({ intents: true, exports: false, events: false, broker: false, brokerEnvironments: false });
-    expect(drainKickOf({ platformRequests: true, exports: false })).toEqual({ intents: true, exports: false, events: false, broker: false, brokerEnvironments: false });
-    expect(drainKickOf({ platformRequests: false, exports: true })).toEqual({ intents: false, exports: true, events: false, broker: false, brokerEnvironments: false });
-    expect(drainKickOf({ platformRequests: true, exports: true })).toEqual({ intents: true, exports: true, events: false, broker: false, brokerEnvironments: false });
-    expect(drainKickOf({ platformRequests: false, exports: 'yes' })).toEqual({ intents: false, exports: false, events: false, broker: false, brokerEnvironments: false });
+    expect(drainKickOf({})).toEqual({ intents: true, exports: false, events: false, broker: false, brokerEnvironments: false, lake: false });
+    expect(drainKickOf({ platformRequests: true, exports: false })).toEqual({ intents: true, exports: false, events: false, broker: false, brokerEnvironments: false, lake: false });
+    expect(drainKickOf({ platformRequests: false, exports: true })).toEqual({ intents: false, exports: true, events: false, broker: false, brokerEnvironments: false, lake: false });
+    expect(drainKickOf({ platformRequests: true, exports: true })).toEqual({ intents: true, exports: true, events: false, broker: false, brokerEnvironments: false, lake: false });
+    expect(drainKickOf({ platformRequests: false, exports: 'yes' })).toEqual({ intents: false, exports: false, events: false, broker: false, brokerEnvironments: false, lake: false });
     // K-69: a scope's own wake asking for its lake shipment alone is not a legacy kick.
-    expect(drainKickOf({ platformRequests: false, events: true })).toEqual({ intents: false, exports: false, events: true, broker: false, brokerEnvironments: false });
+    expect(drainKickOf({ platformRequests: false, events: true })).toEqual({ intents: false, exports: false, events: true, broker: false, brokerEnvironments: false, lake: false });
     // A5 (#3471): a delivery broker's ask, only on a literal `true`.
     expect(drainKickOf({ platformRequests: true, broker: true })).toMatchObject({ intents: true, broker: true });
-    expect(drainKickOf({ platformRequests: true, broker: 'yes' })).toMatchObject({ broker: false, brokerEnvironments: false });
+    expect(drainKickOf({ platformRequests: true, broker: 'yes' })).toMatchObject({ broker: false, brokerEnvironments: false, lake: false });
     // #3639: a scope that can name its environment's broker says so; a broker's own ask is from one.
     expect(drainKickOf({ platformRequests: true, brokerEnvironments: true })).toMatchObject({ brokerEnvironments: true });
     expect(drainKickOf({ platformRequests: true, brokerEnvironments: 'yes' })).toMatchObject({ brokerEnvironments: false });
     expect(drainKickOf({ platformRequests: true, broker: true })).toMatchObject({ brokerEnvironments: true });
+    // A6 (#3472): a lake ask is a broker's alone.
+    expect(drainKickOf({ platformRequests: false, events: true, broker: true, lake: true })).toMatchObject({ intents: false, events: true, broker: true, lake: true });
+    expect(drainKickOf({ platformRequests: false, events: true, lake: true })).toMatchObject({ broker: false, lake: false });
+    expect(drainKickOf({ platformRequests: false, events: true, broker: true, lake: 'yes' })).toMatchObject({ lake: false });
   });
 
   it("tells a named environment's own scope its environment, only when its reach was read, and production none (#3639)", () => {
@@ -569,6 +627,10 @@ describe('router kick — /internal/drain-scope', () => {
     const live = deliveryOfScope({ DELIVERY_BROKER_SHADOW: t, DELIVERY_BROKER_LIVE: t }, staging, 'own').mode;
     expect(brokerHoldFrom(live, false, Date.now())).toBeDefined();
     expect(brokerHoldFrom(live, true, Date.now())).toBeUndefined();
+    // A6 (#3472): the lake is the broker's for the production install alone; an environment's stays the drain's.
+    const lakeOn = { DELIVERY_BROKER_LIVE: t, DELIVERY_BROKER_LAKE: t, PLATFORM_DRAIN_KICK: {}, SUBSTRAT_OUTBOX_STREAM: {}, DISPATCH: {}, PLATFORM_SECRET: 's' } as never;
+    expect(deliveryOfScope(lakeOn, install)).toEqual({ mode: 'live', lake: true });
+    expect(deliveryOfScope(lakeOn, staging, 'own')).toEqual({ mode: 'live', environment: 'staging' });
   });
 });
 
