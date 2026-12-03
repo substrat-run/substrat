@@ -159,6 +159,40 @@ describe('directory cut-over (K-68 step 3e)', () => {
     );
   });
 
+  it('refuses a flip whose comparison never read a table the flip freezes in: one switched on while the run walked (#3842)', async () => {
+    const { directory, world } = await verified();
+    const owner = `tenant:${world.t}`;
+    // The state a mid-run switch-on leaves: the run fixed its tables an hour ago, without connect links;
+    // the mirror switched them on half an hour ago; the run reached this tenant after that. So the
+    // comparison finished after every table's `since`, which is all the gate asked before #3842.
+    const { checkedAt, run } = await runInDurableObject(directory, (_i, state) => {
+      const sql = state.storage.sql;
+      const { checked_at } = sql.exec(`SELECT checked_at FROM directory_mirror_verify WHERE owner = ?`, owner).one() as { checked_at: string };
+      const row = sql.exec(`SELECT run, tables FROM directory_mirror_verify_run WHERE id = 1`).one() as { run: number; tables: string };
+      const at = Date.parse(checked_at);
+      const tables = (JSON.parse(row.tables) as string[]).filter((t) => t !== '_substrat_connect_links');
+      sql.exec(`UPDATE directory_mirror_verify_run SET tables = ?, started_at = ? WHERE id = 1`, JSON.stringify(tables), new Date(at - 3_600_000).toISOString());
+      sql.exec(`UPDATE directory_mirror_tables SET since = ? WHERE tbl = '_substrat_connect_links'`, new Date(at - 1_800_000).toISOString());
+      return { checkedAt: checked_at, run: row.run };
+    });
+    const status = await directory.directoryMirrorStatus();
+    if (!status.enabled) throw new Error('the dual-write is off');
+    expect(status.tables.every((t) => t.since < checkedAt)).toBe(true);
+    expect(await directory.cutOverTenantDirectory(world.t, 'on', 'staff:test')).toEqual({
+      refused: expect.stringMatching(/did not compare _substrat_connect_links; compare again$/),
+    });
+
+    // The next run has begun and not reached the tenant: no row keeps the tables its comparison read.
+    await runInDurableObject(directory, (_i, state) => state.storage.sql.exec(`UPDATE directory_mirror_verify_run SET run = ? WHERE id = 1`, run + 1));
+    expect(await directory.cutOverTenantDirectory(world.t, 'on', 'staff:test')).toEqual({
+      refused: expect.stringMatching(/finished in an earlier run.*compare again$/),
+    });
+
+    // Compared again, every family read: admitted, and every one frozen in.
+    await compareAgain(directory);
+    expect((await flip(directory, world.t, 'on')).tables).toContain('_substrat_connect_links');
+  });
+
   it('a write the object made whose fallback never landed is in flight, and a flip off drains it before reads return', async () => {
     const { directory, world } = await verified();
     const on = await flip(directory, world.t, 'on');

@@ -66,7 +66,7 @@ async function tenantParity(directory: Directory, tenantId: string): Promise<Ten
  * A tenant compared clean and flipped on for real, so its registry record is the one the flip wrote;
  * `other` is a second tenant of the same world, never flipped.
  */
-async function flippedForReal(directory: Directory, beforeFlip?: () => Promise<unknown>): Promise<{ t: string; other: string }> {
+async function flippedForReal(directory: Directory, beforeFlip?: (t: string) => Promise<unknown>): Promise<{ t: string; other: string }> {
   const { t, other } = await runInDurableObject(directory, (_i, s) => {
     const w = seed(s.storage.sql);
     s.storage.sql.exec(`DELETE FROM directory_mirror_outbox`);
@@ -80,7 +80,7 @@ async function flippedForReal(directory: Directory, beforeFlip?: () => Promise<u
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
   await directory.settleDirectoryMirror();
-  await beforeFlip?.();
+  await beforeFlip?.(t);
   const r = await directory.cutOverTenantDirectory(t, 'on', 'staff:test');
   if ('refused' in r) throw new Error(r.refused);
   return { t, other };
@@ -226,8 +226,16 @@ describe('directory cut-over parity, the registry against the directory (K-68 st
   it('calls a tenant whose flags agree but whose frozen family the comparison never read incomplete, and writes nothing', async () => {
     const directory = directoryOf();
     // The comparison finished clean, but its run's tables lack connect links: a run that began before the
-    // mirror switched them on. The gate asks only that it finished after the switch, so the flip is admitted.
-    const { t } = await flippedForReal(directory, () => editRun(directory, { drop: '_substrat_connect_links' }));
+    // mirror switched them on. The gate refuses that flip (#3842); the same run with every table read
+    // admits it. The gap is then planted after the flip: the state a tenant flipped before the gate asked
+    // can still be in, which this read must show.
+    const { t } = await flippedForReal(directory, async (tenantId) => {
+      const { tables } = (await comparison(directory)).run[0] as { tables: string };
+      await editRun(directory, { drop: '_substrat_connect_links' });
+      expect(await directory.cutOverTenantDirectory(tenantId, 'on', 'staff:test')).toEqual({ refused: expect.stringMatching(/did not compare _substrat_connect_links/) });
+      await runInDurableObject(directory, (_i, s) => s.storage.sql.exec(`UPDATE directory_mirror_verify_run SET tables = ? WHERE id = 1`, tables));
+    });
+    await editRun(directory, { drop: '_substrat_connect_links' });
     const before = { ...(await both(directory)), comparison: await comparison(directory) };
 
     const one = await tenantParity(directory, t);
