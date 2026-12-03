@@ -295,8 +295,21 @@ setting existed, line for line. No committed config and no env file carries the 
   `unsigned` (its `WIRE_SIGN` is not `on`), `unset`, a key form's refusal, or `claims`. It is never
   sent as version 1 or with the shared credential alone. A route the signer cannot sign still goes
   with its legacy headers, as on version 1, since a route names no caller in either version.
-- **When.** Only once every page of the readiness report, from the start of the fleet, lists no
-  `version2` blocker, right after a confirming pass. A script whose entry verifies version 1 only
+- **When.** Only once the preflight recommends it, right after a confirming pass. Save every page of
+  the readiness report, in order, one file each (the `curl` above, `> page-1.json`, then the same with
+  each page's `next` as the `cursor`), then fold them:
+
+  ```sh
+  pnpm wire-keys version2-preflight page-1.json page-2.json …
+  ```
+
+  It reads only those files: no network, no setting, no key. It exits 0 and says `activate` only for
+  a whole walk, every page read, from the start of the fleet to its end with no page missing or
+  repeated, judged against one confirming walk, with no `version2` blocker and every script known
+  and confirmed. Anything else exits 1 and prints each reason to hold: a file that is not a page, an
+  unknown or moved confirming walk, a v1-only, unknown or unconfirmed record, or no script at all.
+  Its answer is as of the records, like the report's, and it switches nothing on: setting the router
+  remains a person's step, and the router never reads the preflight. A script whose entry verifies version 1 only
   refuses every version 2 envelope as malformed. In `dual` the call is then served on the shared
   credential alone, counted `legacy-accepted` with the refusal's reason, so the receiver gets no
   caller. In `signed-only` it is refused. Set `WIRE_SIGN` to `on` first, because version 2 with the

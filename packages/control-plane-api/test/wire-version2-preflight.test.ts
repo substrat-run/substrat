@@ -1,0 +1,75 @@
+import { describe, expect, it } from 'vitest';
+import type { WireReadinessReport, WireReadinessScript } from '../src/wire-readiness.js';
+import { WIRE_VERSION2_HOLDS as H, wireReadinessPageOf, wireVersion2Preflight } from '../src/wire-version2-preflight.js';
+
+/**
+ * The version 2 preflight's fold, on pages shaped as the report answers them: every way it holds that
+ * the real-fleet case in `wire-readiness.test.ts` does not reach, and the page reader that stands in
+ * front of it for a saved file. It fails closed: anything it cannot show is whole and current holds.
+ */
+
+const W0 = '2026-12-01T09:00:00.000Z';
+const W1 = '2026-12-01T09:30:00.000Z';
+
+const script = (ref: string, over: Partial<WireReadinessScript> = {}): WireReadinessScript => ({
+  deploymentRef: ref,
+  vertical: 'crm',
+  versionId: null,
+  kind: 'version',
+  status: 'verifies',
+  state: 'dual',
+  confirmed: true,
+  ...over,
+});
+
+const page = (from: string | null, next: string | null, scripts: WireReadinessScript[], over: Partial<WireReadinessReport> = {}): WireReadinessReport => ({
+  advisory: 'advisory',
+  asOf: 'as of',
+  from,
+  next,
+  confirmation: { status: 'confirmed', startedAt: W0, passes: 1 },
+  scripts,
+  blockers: { signedOnly: [], credentialWithdrawal: [], version2: [] },
+  ...over,
+});
+
+const whole = () => [page(null, 'c1', [script('crm-a')]), page('c1', null, [script('crm-b')])];
+
+describe('the version 2 preflight holds unless it is shown a whole, current walk', () => {
+  it('its positive case: a whole walk, one confirming walk, every script confirmed', () => {
+    expect(wireVersion2Preflight(whole())).toEqual({ recommend: 'activate', confirmedAt: W0, pages: 2, scripts: 2 });
+  });
+
+  it.each([
+    ['no page', () => [], [H.noPages]],
+    ['every page failed', () => [{ failed: 'HTTP 401' }], [H.failed]],
+    ['a page repeated', () => [whole()[0]!, whole()[0]!, whole()[1]!], [H.notContiguous]],
+    ['a later page naming no cursor', () => [whole()[0]!, page(null, null, [script('crm-b')])], [H.notContiguous]],
+    ['the confirming walk unknown on a page', () => [whole()[0]!, page('c1', null, [script('crm-b')], { confirmation: { status: 'unknown', reason: 'no walk' } })], [H.confirmationUnknown]],
+    ['a confirming walk that ran while the pages were read', () => [whole()[0]!, page('c1', null, [script('crm-b')], { confirmation: { status: 'confirmed', startedAt: W1, passes: 1 } })], [H.confirmationMoved]],
+    ['a script unknown that no blocker lists', () => [page(null, null, [script('crm-a', { status: 'unknown', confirmed: null })])], [`crm (crm-a): ${H.scriptUnknown}`]],
+    ['a script not confirmed that no blocker lists', () => [page(null, null, [script('crm-a', { confirmed: false })])], [`crm (crm-a): ${H.scriptUnconfirmed}`]],
+    ['a script whose confirmation is not stated, on a confirmed page', () => [page(null, null, [script('crm-a', { confirmed: null })])], [`crm (crm-a): ${H.scriptUnconfirmed}`]],
+    ['a walk that read no script', () => [page(null, null, [])], [H.noScripts]],
+    ['a fleet-wide blocker', () => [page(null, null, [script('crm-a')], { blockers: { signedOnly: [], credentialWithdrawal: [], version2: [{ kind: 'confirmation', reason: 'the last confirming walk is unknown: x' }] } })], ['the last confirming walk is unknown: x']],
+  ] as const)('%s', (_, pages, reasons) => {
+    expect(wireVersion2Preflight(pages())).toEqual({ recommend: 'hold', reasons });
+  });
+});
+
+describe('a saved page is read for the shape the fold judges, or it is a page that failed', () => {
+  it('a page as the report answers it is read as it is', () => {
+    const p = whole()[0]!;
+    expect(wireReadinessPageOf(JSON.parse(JSON.stringify(p)))).toEqual(p);
+  });
+
+  it.each([
+    ['an error body', { error: 'forbidden' }, 'no cursor pair'],
+    ['an array', [], 'not an object'],
+    ['no confirmation', { ...whole()[0]!, confirmation: undefined }, 'no confirmation'],
+    ['a script of another shape', { ...whole()[0]!, scripts: [{ deploymentRef: 'crm-a' }] }, 'a script of another shape'],
+    ['a page from before version 2 was reported', { ...whole()[0]!, blockers: { signedOnly: [], credentialWithdrawal: [] } }, 'no version2 blockers'],
+  ])('%s', (_, value, why) => {
+    expect(wireReadinessPageOf(value)).toEqual({ failed: `not a readiness report page: ${why}` });
+  });
+});
