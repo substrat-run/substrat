@@ -12,6 +12,9 @@ import {
   deliveryConnectionOf,
   environmentOwnableConnectionDoor,
   openFirstPartyConnection,
+  sweepFirstPartyScopeThrough,
+  sweepFirstPartyScopes,
+  type FirstPartyScopeSweepIo,
 } from '@substrat-run/control-plane-api';
 import type { ConnectionBinder, ConnectorContext, ConnectorHandler, ConnectorOptions, MailSender, ScopeHost } from '@substrat-run/kernel';
 import type { DomainEvent } from '@substrat-run/contracts';
@@ -30,11 +33,13 @@ import {
   microsoft365FilesRequestOf,
   microsoft365Mail,
   runMicrosoft365Call,
-  sweepMicrosoft365Files as sweepOn,
-  syncMicrosoft365Scope as syncOn,
+  microsoft365BoundScopes,
+  microsoft365ScopeBinding,
   unbindMicrosoft365Scope as unbindOn,
   type Microsoft365Binding,
   type Microsoft365Options,
+  type Microsoft365SweepResult,
+  type Microsoft365SyncResult,
 } from '../src/index.js';
 
 /** A connection as the directory row names it. */
@@ -176,10 +181,48 @@ const SWEEP_ACTOR = platformActorId.parse('01JZ00000000000000000000MS');
 const sweepDoor = (host: ScopeHost, id: ConnectionId, options: Microsoft365Options) =>
   environmentOwnableConnectionDoor(host, id, MICROSOFT365_PROVIDER, { fetch: options.fetch, timeoutMs: SYNC_TIMEOUT_MS, actor: SWEEP_ACTOR });
 
-export const syncMicrosoft365Scope = (host: ScopeHost, id: ConnectionId, binding: Microsoft365Binding, options: Parameters<typeof syncOn>[2]) =>
-  syncOn(sweepDoor(host, id, options), binding, options);
+/** A test's page and check budgets of one sync, handed beside the call as its clock is. */
+type SyncOptions = Microsoft365Options & { maxPages?: number; maxVerify?: number };
 
-export const sweepMicrosoft365Files = (host: ScopeHost, id: ConnectionId, options: Microsoft365Options) => sweepOn(sweepDoor(host, id, options), options);
+/**
+ * The sweeper the control plane builds (`sweepMicrosoft365` in `apps/control-plane/src/connectors.ts`):
+ * one `sweep` call per bound scope, the hosts in its `config`, and the state, the scope's doors and the
+ * use recorder handed beside it.
+ */
+const sweeper = (options: SyncOptions) => ({
+  config: microsoft365CallConfig(options),
+  serve: (request: Parameters<typeof runMicrosoft365Call>[0], io: FirstPartyScopeSweepIo) =>
+    runMicrosoft365Call(request, {
+      ...io,
+      // Only a test's clock and budgets are handed beside the call.
+      options: {
+        ...(options.now ? { now: options.now } : {}),
+        ...(options.maxPages ? { maxPages: options.maxPages } : {}),
+        ...(options.maxVerify ? { maxVerify: options.maxVerify } : {}),
+      },
+    }),
+});
+
+/** One scope's sync, as one `sweep` call: what the call answered, or the throw it failed with. */
+export async function syncMicrosoft365Scope(host: ScopeHost, id: ConnectionId, binding: Microsoft365Binding, options: SyncOptions): Promise<Microsoft365SyncResult> {
+  const swept = await sweepFirstPartyScopeThrough(sweepDoor(host, id, options), MICROSOFT365_PROVIDER, binding.scopeId, {
+    ...sweeper(options),
+    binding: (state) => microsoft365ScopeBinding(state, binding.scopeId),
+  });
+  if (swept.outcome === 'not-bound') throw new Error(`scope ${binding.scopeId} is not bound`);
+  if (swept.outcome === 'unopened') throw new Error(swept.error);
+  if (!swept.response.ok) throw new Error(swept.response.error);
+  return (swept.response.result as { sync: Microsoft365SyncResult }).sync;
+}
+
+export async function sweepMicrosoft365Files(host: ScopeHost, id: ConnectionId, options: Microsoft365Options): Promise<Microsoft365SweepResult> {
+  const swept = await sweepFirstPartyScopes<{ sync: Microsoft365SyncResult }>(sweepDoor(host, id, options), MICROSOFT365_PROVIDER, {
+    ...sweeper(options),
+    scopes: microsoft365BoundScopes,
+    binding: microsoft365ScopeBinding,
+  });
+  return { found: swept.found, synced: swept.results.map((r) => r.sync), failed: swept.failed };
+}
 
 /**
  * Register the write dispatch as the control plane runs it (`placedDispatch` in

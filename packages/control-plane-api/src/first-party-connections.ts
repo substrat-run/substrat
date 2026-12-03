@@ -488,6 +488,12 @@ export async function sweepFirstPartyConnection<R extends { scopes: readonly unk
 export interface FirstPartyScopeSweepIo {
   /** The opened connection's egress: bounded, guarded, and each call recorded as a use of the connection. */
   fetch: FetchLike;
+  /**
+   * The same egress NOT recorded, and the recorder beside it: for a connector that records one use for
+   * several requests (Microsoft 365's sign-in, one use by the attempt that decided it).
+   */
+  unrecordedFetch: FetchLike;
+  recordUse(use: ConnectionUseOutcome): Promise<void>;
   /** The connection's state, live: what the sweep reads and writes as it runs (a lease, a cursor). */
   state: FirstPartyConnectionState;
   /** A scope of the connection's tenant and vertical, as the connection. */
@@ -496,6 +502,17 @@ export interface FirstPartyScopeSweepIo {
   attachments(scopeId: string): Promise<ScopeAttachments>;
   /** In process the drain and the relay read a failure off the thrown error, so the connector throws it. */
   rethrow: true;
+}
+
+/**
+ * A door a scoped `sweep` opens its connection through: the connection's state, and an opener held to
+ * that one connection, handed the scope the call is for beside where the binding says it lives. Both
+ * {@link firstPartyConnectionDoor} (which ignores the scope) and {@link environmentOwnableConnectionDoor}
+ * (which opens a named environment's scope's own connection only while that scope may make effects) are one.
+ */
+export interface FirstPartyScopeSweepDoor {
+  state: FirstPartyConnectionState;
+  open(at: FirstPartyScopeBinding['at'] & { scopeId: string }): Promise<FirstPartyConnection>;
 }
 
 /** Where one scope's binding says its connection lives, and what the call carries of it, as the connector reads its own record. */
@@ -531,14 +548,33 @@ export async function sweepFirstPartyScope(
   provider: string,
   scopeId: string,
   io: FirstPartyConnectionIo,
-  connector: {
-    binding(state: FirstPartyConnectionState): Promise<FirstPartyScopeBinding | null>;
-    /** The deployment's configuration, carried in the call. */
-    config: Record<string, string>;
-    serve(request: ConnectorScriptCallRequest, io: FirstPartyScopeSweepIo): Promise<ConnectorCallResponse>;
-  },
+  connector: FirstPartyScopeSweeper,
 ): Promise<FirstPartyScopeSweep> {
   const door = firstPartyConnectionDoor(host, id, provider, io);
+  // The plain door opens the tenant's or the owner the binding names, whatever scope the call is for.
+  return sweepFirstPartyScopeThrough({ state: door.state, open: (at) => door.open(at) }, provider, scopeId, connector);
+}
+
+/** What a scoped `sweep` asks of the connector, beside the call it serves. */
+export interface FirstPartyScopeSweeper {
+  /** The scope's binding, read from the connector's own record; `null` when the scope has none. */
+  binding(state: FirstPartyConnectionState): Promise<FirstPartyScopeBinding | null>;
+  /** The deployment's configuration, carried in the call. */
+  config: Record<string, string>;
+  serve(request: ConnectorScriptCallRequest, io: FirstPartyScopeSweepIo): Promise<ConnectorCallResponse>;
+}
+
+/**
+ * {@link sweepFirstPartyScope} through a door the caller built: the connection is opened where the
+ * scope's binding says, handed the scope the call is for, so an environment-ownable door opens a named
+ * environment's scope's own connection there and refuses it while that scope may make no effects.
+ */
+export async function sweepFirstPartyScopeThrough(
+  door: FirstPartyScopeSweepDoor,
+  provider: string,
+  scopeId: string,
+  connector: FirstPartyScopeSweeper,
+): Promise<FirstPartyScopeSweep> {
   let request: ConnectorScriptCallRequest;
   let conn: FirstPartyConnection;
   try {
@@ -546,7 +582,7 @@ export async function sweepFirstPartyScope(
     if (found === null) return { outcome: 'not-bound' };
     const { operation, permission, boundAt } = found.binding;
     const binding = verticalConnectorBinding.parse({ scopeId, operation, permission, options: {}, declared: {}, boundAt });
-    conn = await door.open(found.at);
+    conn = await door.open({ ...found.at, scopeId });
     // Parsed here, so a configuration past the contract's bounds is the platform's failure, before the connector runs.
     request = connectorScriptCallRequest.parse({
       role: 'sweep',
@@ -559,9 +595,55 @@ export async function sweepFirstPartyScope(
   } catch (e) {
     return { outcome: 'unopened', error: e instanceof Error ? e.message : String(e) };
   }
-  const response = await connector.serve(request, { fetch: conn.fetch, state: conn.state, scope: conn.scope, attachments: conn.attachments, rethrow: true });
+  const response = await connector.serve(request, {
+    fetch: conn.fetch,
+    unrecordedFetch: conn.unrecordedFetch,
+    recordUse: conn.recordUse,
+    state: conn.state,
+    scope: conn.scope,
+    attachments: conn.attachments,
+    rethrow: true,
+  });
   if (response.ok) for (const { key, value } of response.state) await conn.state.put(key, value);
   return { outcome: 'answered', response };
+}
+
+/**
+ * Every bound scope of a connection swept, one `sweep` call per binding (#3377, Microsoft 365 first):
+ * the connector lists the scopes its own records bind, and each is {@link sweepFirstPartyScopeThrough},
+ * opened where that binding says the connection lives and carrying the deployment's configuration in
+ * the call. One scope failing never stops another: a binding that cannot be opened, a call that throws
+ * and an answer that is not `ok` are each that scope's failure. A scope unbound between the listing and
+ * its call is passed by. `results` holds each answered call's `result`, the connector's own, unparsed.
+ */
+export async function sweepFirstPartyScopes<R = unknown>(
+  door: FirstPartyScopeSweepDoor,
+  provider: string,
+  connector: Omit<FirstPartyScopeSweeper, 'binding'> & {
+    /** The scopes the connection's own records bind. */
+    scopes(state: FirstPartyConnectionState): Promise<readonly string[]>;
+    binding(state: FirstPartyConnectionState, scopeId: string): Promise<FirstPartyScopeBinding | null>;
+  },
+): Promise<{ found: number; results: R[]; failed: { scopeId: string; error: string }[] }> {
+  const out: { found: number; results: R[]; failed: { scopeId: string; error: string }[] } = { found: 0, results: [], failed: [] };
+  for (const scopeId of await connector.scopes(door.state)) {
+    out.found += 1;
+    try {
+      const swept = await sweepFirstPartyScopeThrough(door, provider, scopeId, {
+        binding: (state) => connector.binding(state, scopeId),
+        config: connector.config,
+        serve: connector.serve,
+      });
+      if (swept.outcome === 'unopened') out.failed.push({ scopeId, error: swept.error });
+      else if (swept.outcome === 'answered') {
+        if (swept.response.ok) out.results.push(swept.response.result as R);
+        else out.failed.push({ scopeId, error: swept.response.error });
+      }
+    } catch (e) {
+      out.failed.push({ scopeId, error: e instanceof Error ? e.message : String(e) });
+    }
+  }
+  return out;
 }
 
 /** Where one of a connection's own records lands, as the connector reads its own records (Scrive's ledger). */

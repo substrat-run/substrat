@@ -1052,4 +1052,50 @@ describe('a Microsoft 365 channel-file write, in process over the call contract 
     expect(isTerminalDispatchFailure(err)).toBe(false);
     expect(isConnectorRefusal(err)).toBe(false);
   });
+
+  it('sweeps each bound scope as one sweep call: the hosts reach it only in the call, and a missing folder fails before anything opens', async () => {
+    const missing = scopeId.parse(ulid());
+    const binding = (scope: string, extra: Record<string, unknown> = {}) => ({
+      scopeId: scope, tenantId: T, vertical: 'docs', operation: 'documents/land', permission: 'documents:land',
+      folder: 'Shared/Board', driveId: 'drive-1', folderItemId: 'item-1', boundAt: '2026-12-01T00:00:00.000Z', ...extra,
+    });
+    const records = new Map<string, unknown>([
+      [`microsoft365:binding:${missing}`, binding(missing, { folderMissing: true })],
+      [`microsoft365:binding:${S}`, binding(S)],
+    ]);
+    const calls: string[] = [];
+    const uses: unknown[] = [];
+    let opens = 0;
+    const host = {
+      admin: {
+        getConnectorState: async (_id: string, key: string) => records.get(key),
+        putConnectorState: async (_id: string, key: string, value: unknown) => void records.set(key, value),
+        listConnectorState: async (_id: string, prefix: string) => [...records].filter(([key]) => key.startsWith(prefix)).map(([key, value]) => ({ key, value })),
+        openConnection: async () => {
+          opens += 1;
+          return { id: C, tenantId: T, vertical: 'docs', provider: 'microsoft365', secret: { tenantId: 'contoso', clientId: 'client', senders: 'board@contoso.example', clientSecret: 'client-secret-value' }, expiresAt: null };
+        },
+        recordConnectionUse: async (_id: string, use: unknown) => void uses.push(use),
+      },
+    } as unknown as ScopeHost;
+    const fetch = async (url: string) => {
+      calls.push(url);
+      const body = JSON.stringify({ error: 'invalid_client', error_description: 'refused by the stub' });
+      return new Response(body, { status: 401, headers: { 'content-type': 'application/json' } });
+    };
+    const result = await connectorSweepersFor(ENV)['microsoft365']!(host, C, { fetch: fetch as never });
+    expect(result).toEqual({
+      found: 2,
+      synced: [],
+      failed: [
+        { scopeId: missing, error: expect.stringMatching(/no longer exists/) },
+        { scopeId: S, error: expect.stringMatching(/Microsoft 365 sign-in failed/) },
+      ],
+    });
+    // The missing folder's scope opened nothing; the other opened once, where its binding says.
+    expect(opens).toBe(1);
+    // The stub sign-in host, which only the sweep call's own `config` names (#3377), and one use for the sign-in.
+    expect(calls).toEqual([expect.stringMatching(/^https:\/\/login\.m365\.test\/contoso\//)]);
+    expect(uses).toHaveLength(1);
+  });
 });
