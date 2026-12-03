@@ -63,6 +63,8 @@ import type { DriveHandler, LakeShipAsk } from '@substrat-run/contract-tests';
 import { brokerName, DeliveryFailure, relayScopeEnds, type LakeShipAnswer, type BrokerErasure, type BrokerErasureTarget, type BrokerMessage, type DeliveryPass, type HandOffAnswer } from '@substrat-run/kernel';
 import { defineKickCoalescerDO } from '../src/kick-coalescer-do.js';
 import { defineConnectionSweepDO } from '../src/connection-sweep-do.js';
+import { defineTenantDueIndexDO, TENANT_DUE_INDEX_NAME, type TenantDueIndexDo } from '../src/tenant-due-index-do.js';
+import { defineTenantDueWorkDO } from '../src/tenant-due-work-do.js';
 import { defineCopyJobDO, type CopyJobDoRecord, type CopyJobStep } from '../src/copy-job-do.js';
 import { ControlPlaneDO } from '../src/control-plane-do.js';
 import { createPeerCallResolver, createReadModelRouteResolver, RouteMemoryCache } from '../src/route-resolver.js';
@@ -1415,4 +1417,28 @@ export const ConnectionSweepUnownedDO = defineConnectionSweepDO<KickEnv>({
   owned: () => false,
   run: connectionSweepRun,
   firstDelayMs: () => 60_000,
+});
+
+/** K-69's safety net (#3540): the tenant due index, and due-work objects that note into it. */
+export const TenantDueIndexTestDO = defineTenantDueIndexDO();
+
+interface DueIndexEnv {
+  TENANT_DUE_INDEX_TEST: DurableObjectNamespace;
+}
+const dueIndexOf = (env: DueIndexEnv) =>
+  env.TENANT_DUE_INDEX_TEST.get(env.TENANT_DUE_INDEX_TEST.idFromName(TENANT_DUE_INDEX_NAME)) as unknown as TenantDueIndexDo;
+
+/** Owns every kind. A row whose unit starts `done` finishes; any other says "look again in an hour". */
+export const TenantDueIndexedWorkDO = defineTenantDueWorkDO<DueIndexEnv>({
+  owned: () => true,
+  run: async (_env, _tenant, row) => (row.unit.startsWith('done') ? 'done' : { at: Date.now() + 60 * 60_000 }),
+  index: dueIndexOf,
+});
+
+/** The same, over an index that refuses every note: the fallback. */
+export const TenantDueBrokenIndexWorkDO = defineTenantDueWorkDO<DueIndexEnv>({
+  owned: () => true,
+  run: async () => ({ at: Date.now() + 60 * 60_000 }),
+  index: () => ({ note: () => Promise.reject(new Error('the index is down')) }),
+  onIndexError: () => undefined,
 });

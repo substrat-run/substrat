@@ -1,0 +1,138 @@
+/**
+ * K-69's safety net, first half (#3540): the tenant due index (`src/tenant-due-index-do.ts`) and the
+ * notes a tenant's due-work object sends it (`src/tenant-due-work-do.ts`, `index`). The selection is a
+ * read: nothing here nudges an object, and the `*\/15` pass's handoff is untouched.
+ *
+ * The index cases pass their own `now` and stamps, so the clock is the test's; each uses an index
+ * object of its own. The projection cases run real due-work objects (`test/worker.ts`) against the
+ * one shared index, and read back only their own tenants.
+ */
+import { env, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
+import { describe, expect, it } from 'vitest';
+import { ulid } from '@substrat-run/kernel';
+import { TENANT_DUE_INDEX_NAME, type TenantDueIndexDo, type TenantDueOverdue } from '../src/tenant-due-index-do.js';
+import { tenantDueWorkName, type TenantDueWorkDo } from '../src/tenant-due-work-do.js';
+
+const HOUR = 60 * 60_000;
+const NOW = Date.parse('2026-12-03T06:00:00.000Z');
+const freshIndex = () => env.TENANT_DUE_INDEX_TEST.get(env.TENANT_DUE_INDEX_TEST.idFromName(`index-${ulid()}`)) as unknown as TenantDueIndexDo;
+const sharedIndex = () => env.TENANT_DUE_INDEX_TEST.get(env.TENANT_DUE_INDEX_TEST.idFromName(TENANT_DUE_INDEX_NAME)) as unknown as TenantDueIndexDo;
+
+/** Every page of the selection, in order. */
+async function selectAll(index: TenantDueIndexDo, now: number, limit?: number): Promise<{ tenants: TenantDueOverdue[]; pages: number }> {
+  const tenants: TenantDueOverdue[] = [];
+  let after: string | undefined;
+  let pages = 0;
+  for (;;) {
+    const page = await index.overdue({ now, ...(limit ? { limit } : {}), ...(after ? { after } : {}) });
+    pages += 1;
+    tenants.push(...page.tenants);
+    if (page.next === null) return { tenants, pages };
+    after = page.next;
+  }
+}
+
+describe('the tenant due index (K-69 safety net)', () => {
+  it('selects every tenant overdue past the hour, once each, oldest first, a bounded page at a time', async () => {
+    const index = freshIndex();
+    // Five overdue (one exactly at the bound), two not yet, one cleared.
+    const overdue = [5, 3, 2, 1.5, 1].map((h, i) => ({ tenantId: `t-over-${i}`, at: NOW - h * HOUR }));
+    for (const [i, t] of overdue.entries()) await index.note(t.tenantId, i + 1, t.at);
+    await index.note('t-recent', 1, NOW - 30 * 60_000);
+    await index.note('t-future', 1, NOW + HOUR);
+    await index.note('t-cleared', 1, NOW - 9 * HOUR);
+    await index.note('t-cleared', 2, null);
+
+    const { tenants, pages } = await selectAll(index, NOW, 2);
+    expect(tenants.map((t) => t.tenantId)).toEqual(overdue.map((t) => t.tenantId));
+    expect(tenants.map((t) => t.lagMs)).toEqual([5, 3, 2, 1.5, 1].map((h) => h * HOUR));
+    expect(pages).toBe(3);
+    // A page is capped whatever is asked for.
+    expect((await index.overdue({ now: NOW, limit: 10_000 })).tenants).toHaveLength(5);
+
+    expect(await index.lag({ now: NOW })).toEqual({ overdue: 5, capped: false, maxLagMs: 5 * HOUR, oldestTenantId: 't-over-0' });
+    expect(await index.lag({ now: NOW, cap: 3 })).toMatchObject({ overdue: 3, capped: true, maxLagMs: 5 * HOUR });
+    // An hour later the recent one has joined; a tenant whose object moved its row later has left.
+    await index.note('t-over-0', 10, NOW + 2 * HOUR);
+    expect((await selectAll(index, NOW + HOUR)).tenants.map((t) => t.tenantId)).toEqual(['t-over-1', 't-over-2', 't-over-3', 't-over-4', 't-recent']);
+  });
+
+  it('keeps the newest note whatever order notes arrive in, and a reset object replaces what it held', async () => {
+    const index = freshIndex();
+    expect(await index.note('t', 20, NOW - 3 * HOUR)).toBe('kept');
+    // An older note arriving late is dropped.
+    expect(await index.note('t', 10, NOW - 9 * HOUR)).toBe('stale');
+    expect((await index.overdue({ now: NOW })).tenants).toEqual([{ tenantId: 't', earliestAt: NOW - 3 * HOUR, lagMs: 3 * HOUR }]);
+    // A clear holds its stamp, so an arm sent before it cannot bring the tenant back.
+    expect(await index.note('t', 30, null)).toBe('kept');
+    expect(await index.note('t', 25, NOW - 2 * HOUR)).toBe('stale');
+    expect(await index.lag({ now: NOW })).toEqual({ overdue: 0, capped: false, maxLagMs: 0, oldestTenantId: null });
+    // A reset object's next note is stamped from the clock, later than all it sent: it replaces the row.
+    expect(await index.note('t', 40, NOW - 2 * HOUR)).toBe('kept');
+    // Two notes in one millisecond tie on the stamp's whole part; the later arrival stands.
+    expect(await index.note('t', 40, NOW - 4 * HOUR)).toBe('kept');
+    expect((await index.overdue({ now: NOW })).tenants.map((t) => t.lagMs)).toEqual([4 * HOUR]);
+    await expect(() => index.overdue({ now: NOW, after: 'not-a-cursor' })).rejects.toThrow(/cursor/);
+  });
+});
+
+describe("a tenant's due-work object, noting into the index", () => {
+  const objectOf = (ns: DurableObjectNamespace, tenant: string) => ns.get(ns.idFromName(tenantDueWorkName(tenant)));
+  const ensure = (stub: DurableObjectStub, tenant: string, unit: string, dueAt: number) =>
+    (stub as unknown as TenantDueWorkDo).ensure(tenant, [{ kind: 'tenant', unit, dueAt }]);
+  const noted = async (tenant: string) =>
+    (await selectAll(sharedIndex(), Date.now())).tenants.find((t) => t.tenantId === tenant) ?? null;
+
+  it('notes its earliest due row after each arm, moves it when a run reschedules, and clears it when nothing is left', async () => {
+    const tenant = ulid();
+    const stub = objectOf(env.TENANT_DUE_INDEXED_WORK, tenant);
+    const dueAt = Date.now() - 2 * HOUR;
+    expect(await ensure(stub, tenant, 'later', dueAt)).toEqual({ held: 0, started: 1, overdue: 0 });
+    // The row's own due time is noted, not the alarm's, so a row two hours gone is selected.
+    expect(await noted(tenant)).toMatchObject({ earliestAt: dueAt });
+
+    // The run says "an hour on": the row stays, its note moves out of the overdue range.
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(await noted(tenant)).toBeNull();
+
+    // An earlier row handed over is noted at once; once it finishes, the note is the remaining row's again.
+    const earlier = Date.now() - 3 * HOUR;
+    await ensure(stub, tenant, 'done-a', earlier);
+    expect(await noted(tenant)).toMatchObject({ earliestAt: earlier });
+    await runDurableObjectAlarm(stub);
+    const rows = await runInDurableObject(stub, async (_i, state) => [...(await state.storage.list({ prefix: 'row:' })).keys()]);
+    expect(rows).toEqual(['row:tenant:later']);
+    expect(await noted(tenant)).toBeNull();
+
+    // An object whose last row finishes keeps nothing, and its note is cleared, not left overdue.
+    const idle = ulid();
+    const idleStub = objectOf(env.TENANT_DUE_INDEXED_WORK, idle);
+    await ensure(idleStub, idle, 'done-b', Date.now() - 2 * HOUR);
+    expect(await noted(idle)).not.toBeNull();
+    await runDurableObjectAlarm(idleStub);
+    expect(await runInDurableObject(idleStub, async (_i, state) => [...(await state.storage.list()).keys()])).toEqual([]);
+    expect(await noted(idle)).toBeNull();
+    expect(await runInDurableObject(sharedIndex() as unknown as DurableObjectStub, async (_i, state) =>
+      state.storage.sql.exec<{ earliest_at: number | null }>('SELECT earliest_at FROM tenant_due WHERE tenant_id = ?', idle).one().earliest_at,
+    )).toBeNull();
+  });
+
+  it('runs exactly as without an index when every note fails: the check, the alarm and the rows stand', async () => {
+    const tenant = ulid();
+    const stub = objectOf(env.TENANT_DUE_BROKEN_INDEX_WORK, tenant);
+    expect(await ensure(stub, tenant, 'later', Date.now() - 2 * HOUR)).toEqual({ held: 0, started: 1, overdue: 0 });
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    const after = await runInDurableObject(stub, async (_i, state) => ({
+      rows: [...(await state.storage.list({ prefix: 'row:' })).keys()],
+      alarm: await state.storage.getAlarm(),
+    }));
+    expect(after.rows).toEqual(['row:tenant:later']);
+    expect(after.alarm! - Date.now()).toBeGreaterThan(HOUR - 60_000);
+    // A held row past the hour is still reported overdue by the check itself, index or none.
+    await runInDurableObject(stub, async (_i, state) => {
+      const row = (await state.storage.get<{ nextAt: number }>('row:tenant:later'))!;
+      await state.storage.put('row:tenant:later', { ...row, nextAt: Date.now() - 2 * HOUR });
+    });
+    expect(await ensure(stub, tenant, 'later', Date.now() - 2 * HOUR)).toEqual({ held: 0, started: 0, overdue: 1 });
+  });
+});

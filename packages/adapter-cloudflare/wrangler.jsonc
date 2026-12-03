@@ -75,6 +75,10 @@
       // K-69, step 4.2: a connection's own sweep object, owned and handed back.
       { "name": "CONNECTION_SWEEP_TEST", "class_name": "ConnectionSweepTestDO" },
       { "name": "CONNECTION_SWEEP_UNOWNED", "class_name": "ConnectionSweepUnownedDO" },
+      // K-69's safety net (#3540): the tenant due index, and due-work objects noting into it.
+      { "name": "TENANT_DUE_INDEX_TEST", "class_name": "TenantDueIndexTestDO" },
+      { "name": "TENANT_DUE_INDEXED_WORK", "class_name": "TenantDueIndexedWorkDO" },
+      { "name": "TENANT_DUE_BROKEN_INDEX_WORK", "class_name": "TenantDueBrokenIndexWorkDO" },
       // #2450 step 2: the background copy's job object, over a step the test controls.
       { "name": "COPY_JOB_TEST", "class_name": "CopyJobTestDO" },
       { "name": "COPY_JOB_SHORT", "class_name": "CopyJobShortDO" },
@@ -311,6 +315,10 @@
     {
       "tag": "v39",
       "new_sqlite_classes": ["ShadowWakeScopeDO"]
+    },
+    {
+      "tag": "v40",
+      "new_sqlite_classes": ["TenantDueIndexTestDO", "TenantDueIndexedWorkDO", "TenantDueBrokenIndexWorkDO"]
     }
   ],
   // #3395: the routing read model's namespace, seen by RoutesControlPlaneDO alone (as `ROUTES`).
