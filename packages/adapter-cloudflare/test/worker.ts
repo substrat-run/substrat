@@ -60,7 +60,7 @@ import { defineDeliveryBrokerDO, type DeliveryBrokerRelayRpc, type DeliveryBroke
 import { definePlatformDeliveryBrokerDO, type PlatformBrokerEnv } from '../src/delivery-broker-platform.js';
 import { SubstratDeliveryBrokerDO } from '../src/supplied-delivery-broker.js';
 import type { DriveHandler, LakeShipAsk } from '@substrat-run/contract-tests';
-import { brokerName, DeliveryFailure, relayScopeEnds, type LakeShipAnswer, type BrokerErasure, type BrokerErasureTarget, type BrokerMessage, type DeliveryPass, type HandOffAnswer } from '@substrat-run/kernel';
+import { brokerIdsOf, brokerName, DeliveryFailure, relayScopeEnds, type LakeShipAnswer, type BrokerErasure, type BrokerErasureTarget, type BrokerMessage, type DeliveryPass, type HandOffAnswer } from '@substrat-run/kernel';
 import { defineKickCoalescerDO } from '../src/kick-coalescer-do.js';
 import { defineConnectionSweepDO } from '../src/connection-sweep-do.js';
 import { defineTenantDueIndexDO, TENANT_DUE_INDEX_NAME, type TenantDueIndexDo } from '../src/tenant-due-index-do.js';
@@ -782,6 +782,70 @@ export class TelemetryBrokerScopeDO extends BrokerScopeBase {
       SUBSTRAT_VERTICAL: DELIVERY_BROKER_APP,
       SUBSTRAT_BROKER_TELEMETRY: brokerTelemetryRecorder,
     });
+  }
+}
+/**
+ * #3472 after #3830: the delivery-events pipeline as an uploaded app's broker runs it
+ * (delivery-lake-pipeline.test.ts). Its env is the script the uploader built for the broker's app
+ * (`scripts`, keyed by registry app id), each `pipelines` binding standing in for the stream it names,
+ * so the broker finds its lake the production way (`brokerDeliveryLakeStream`, then
+ * `pipelineBrokerDeliveryEventSink`), or finds none. One receiver over a short policy and pause, on the
+ * suite's clock (`now`).
+ */
+export const DELIVERY_LAKE_PIPELINE_TEST = Symbol.for('substrat.test.delivery-lake-pipeline');
+export interface DeliveryLakePipelineTestState {
+  now: number;
+  /** The bindings the uploader gave each app's script, by registry app id. */
+  scripts: Map<string, { type: string; name: string }[]>;
+  /** The receiver's next answers: a status to fail with, first in first out. Empty: it takes the message. */
+  failures: number[];
+  received: string[];
+  /** What the stream took, the sends made, and how many to refuse first. */
+  stream: Record<string, unknown>[];
+  sends: number;
+  refusals: number;
+}
+export const deliveryLakePipelineTest = (): DeliveryLakePipelineTestState =>
+  ((globalThis as Record<symbol, DeliveryLakePipelineTestState>)[DELIVERY_LAKE_PIPELINE_TEST] ??= {
+    now: 0, scripts: new Map(), failures: [], received: [], stream: [], sends: 0, refusals: 0,
+  });
+const deliveryLakePipelineStream = {
+  async send(records: object[]): Promise<void> {
+    const state = deliveryLakePipelineTest();
+    state.sends++;
+    if (state.refusals > 0) {
+      state.refusals--;
+      throw new Error('stream down');
+    }
+    state.stream.push(...(records as Record<string, unknown>[]));
+  },
+};
+const DeliveryLakePipelineBrokerBase = defineDeliveryBrokerDO({
+  now: () => deliveryLakePipelineTest().now,
+  random: () => 0,
+  policy: { attempts: 3, backoff: { initialMs: 1_000 }, jitter: 0 },
+  timing: { pauseAfterFailures: 2, pauseMs: 10_000, deadLetterRetentionMs: 60_000 },
+  receiver: () => ({
+    async deliver(m) {
+      const state = deliveryLakePipelineTest();
+      const status = state.failures.shift();
+      if (status !== undefined) throw new DeliveryFailure('receiver down', { status });
+      state.received.push(m.id);
+    },
+  }),
+});
+export class DeliveryLakePipelineBrokerDO extends DeliveryLakePipelineBrokerBase {
+  constructor(ctx: DurableObjectState, env: Record<string, unknown>) {
+    const script = deliveryLakePipelineTest().scripts.get(brokerIdsOf(ctx.id.name).app) ?? [];
+    const streams = script.filter((b) => b.type === 'pipelines').map((b) => [b.name, deliveryLakePipelineStream]);
+    super(ctx, { ...env, ...Object.fromEntries(streams) });
+  }
+  /** Driven by the suite (`drive`) on its own clock; an alarm on the wall clock would race it. */
+  override async alarm(): Promise<void> {}
+  /** The alarm firing: cleared, as workerd clears it before the handler, so the pass arms what it leaves. */
+  async drive(): Promise<DeliveryPass> {
+    await this.ctx.storage.deleteAlarm();
+    return (this as unknown as { runPass(): Promise<DeliveryPass> }).runPass();
   }
 }
 /** …and scopes with no broker bound: the switch off. */

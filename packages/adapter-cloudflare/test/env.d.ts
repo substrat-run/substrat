@@ -114,6 +114,8 @@ declare namespace Cloudflare {
     /** #3474: a scope and broker with broker telemetry bound to a recorder. */
     TELEMETRY_BROKER_SCOPE: DurableObjectNamespace;
     TELEMETRY_DELIVERY_BROKER: DurableObjectNamespace;
+    /** #3472: a broker whose env is the script the uploader built for its app. */
+    LAKE_PIPELINE_DELIVERY_BROKER: DurableObjectNamespace;
     RELAY_SENDER_BROKER: DurableObjectNamespace;
     RELAY_RECEIVER_BROKER: DurableObjectNamespace;
     /** #3492: the relay verticals' scopes, their directory, and the brokers relaying through them. */

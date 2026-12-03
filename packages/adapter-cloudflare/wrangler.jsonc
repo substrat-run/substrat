@@ -125,6 +125,8 @@
       // #3474: the same, with broker telemetry bound to a recorder — delivery-broker-telemetry.test.ts.
       { "name": "TELEMETRY_BROKER_SCOPE", "class_name": "TelemetryBrokerScopeDO" },
       { "name": "TELEMETRY_DELIVERY_BROKER", "class_name": "TelemetryDeliveryBrokerDO" },
+      // #3472: a broker whose env is the script the uploader built for its app — delivery-lake-pipeline.test.ts.
+      { "name": "LAKE_PIPELINE_DELIVERY_BROKER", "class_name": "DeliveryLakePipelineBrokerDO" },
       { "name": "RELAY_SENDER_BROKER", "class_name": "RelaySenderBrokerDO" },
       { "name": "RELAY_RECEIVER_BROKER", "class_name": "RelayReceiverBrokerDO" },
       // #3492: the same over real scopes — the relay verticals' scopes, their directory, and brokers
@@ -331,6 +333,10 @@
     {
       "tag": "v42",
       "new_sqlite_classes": ["TenantDueFaultyIndexDO", "TenantDueNoteFirstWorkDO"]
+    },
+    {
+      "tag": "v43",
+      "new_sqlite_classes": ["DeliveryLakePipelineBrokerDO"]
     }
   ],
   // #3395: the routing read model's namespace, seen by RoutesControlPlaneDO alone (as `ROUTES`).
