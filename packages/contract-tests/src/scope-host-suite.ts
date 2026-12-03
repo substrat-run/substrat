@@ -7302,6 +7302,90 @@ export function scopeHostContractSuite(
       expect(await host.admin.scopeErasureEpoch(staff, t1, s)).toBe(1);
     });
 
+    // L19 under K-65 (#3539): a release into an earlier major moves that major's entry alone, and
+    // its installs run the released version from that moment. The claim fences the entry the scope's
+    // script is served from, so a release that lands mid-erasure is seen, as a newest promote is.
+    it('an erasure claim fails when a release into the earlier major its scope is on lands first, and the key stays (#3539)', async () => {
+      const slug = `major-${ulid().toLowerCase().slice(-8)}`;
+      await host.admin.registerVertical(staff, { slug, name: slug, source: 'cli' });
+      const publish = async (deploymentRef: string) => {
+        const id = ulid();
+        await host.admin.publishVersion(staff, {
+          id, verticalSlug: slug, version: fixtureVersion(id), manifestDigest: `m-${id}`, permissionDigest: 'p', migrationDigest: 'g',
+          deploymentRef,
+          manifestJson: JSON.stringify({
+            version: '1.0.0', entry: 'index.js', compatibilityDate: '2026-07-01',
+            registry: { permissions: [], roles: [], entityGrants: [] },
+            digests: { manifest: 'm', permission: 'p', migration: 'g' },
+          }),
+        });
+        await host.admin.admitVersion(staff, id);
+        return id;
+      };
+      const first = { ref: `${slug}-serving`, versionId: await publish(`${slug}-serving`), doClasses: ['ScopeDO'], migrationTag: 'v1' };
+      const second = { ref: `${slug}_m2`, versionId: await publish(`${slug}_m2`), doClasses: ['ScopeDO'], migrationTag: 'v1' };
+      await host.admin.setVerticalServing(staff, slug, first, null);
+      const install = async (ref: string) => {
+        const s = scopeId.parse(ulid());
+        const subject = ulid();
+        await host.provisionScope(staff, { tenantId: t1, scopeId: s, vertical: slug });
+        await host.admin.setScopeServingRef(staff, t1, s, ref);
+        const [sealed] = await host.admin.sealSubjectPayloads(staff, t1, s, [{ subjectId: subject, plaintext: 'private' }]);
+        const opened = () => host.admin.openSubjectPayloads(staff, t1, s, [{ subjectId: subject, sealed: sealed! }]);
+        return { s, subject, opened };
+      };
+      const onOne = await install(first.ref);
+      await host.admin.setVerticalServing(staff, slug, second, await host.admin.verticalServing(staff, slug), {
+        supersede: { major: 1, supersededAt: '2026-12-01T00:00:00.000Z', endsAt: '2027-03-01T00:00:00.000Z' },
+      });
+      const onTwo = await install(second.ref);
+      const onTwoLater = await install(second.ref);
+      /** The fence as the control plane reads it (`runningVersionOf`): the pointer, and the earlier entry the script is. */
+      const fenceOf = async (s: ScopeId) => {
+        const scope = await host.admin.getScopeRecord(staff, t1, s);
+        const pointer = (await host.admin.verticalServing(staff, slug))!;
+        return {
+          versionId: scope?.verticalVersionId ?? null,
+          servingRef: scope?.servingRef ?? null,
+          epoch: await host.admin.scopeErasureEpoch(staff, t1, s),
+          copyCount: 0,
+          servingPointer: { ref: pointer.ref, versionId: pointer.versionId },
+          earlierMajorVersionId: pointer.earlier?.find((m) => m.ref === scope?.servingRef)?.versionId ?? null,
+        };
+      };
+      const readOne = await fenceOf(onOne.s);
+      const readTwo = await fenceOf(onTwo.s);
+      expect(readOne.earlierMajorVersionId).toBe(first.versionId);
+      expect(readTwo.earlierMajorVersionId).toBeNull();
+
+      // A release into major 1 lands between the reads and the claims. Major 2's pointer never moves.
+      const released = { ...first, versionId: await publish(first.ref) };
+      await host.admin.setVerticalServing(staff, slug, released, first, { earlierMajor: 1 });
+      expect(await host.admin.verticalServing(staff, slug)).toMatchObject({ ref: second.ref, versionId: second.versionId });
+
+      // The install on major 1 now runs a version whose stores the erasure did not judge: refused, key kept.
+      await expectRefusal(host.admin.finalizeSubjectShred(staff, t1, onOne.s, onOne.subject, redacted, readOne), 'precondition_failed');
+      await expectRefusal(host.admin.shredSubject(staff, t1, onOne.s, onOne.subject, readOne), 'precondition_failed');
+      expect(await onOne.opened()).toEqual(['private']);
+      expect(await host.admin.scopeErasureEpoch(staff, t1, onOne.s)).toBe(0);
+      // A retry reads the released version and converges.
+      expect((await host.admin.finalizeSubjectShred(staff, t1, onOne.s, onOne.subject, redacted, await fenceOf(onOne.s))).keyDestroyed)
+        .toBe(true);
+      expect(await onOne.opened()).toEqual([null]);
+
+      // An install on the current major runs what it ran: the release into major 1 does not fence it.
+      expect((await host.admin.finalizeSubjectShred(staff, t1, onTwo.s, onTwo.subject, redacted, readTwo)).keyDestroyed).toBe(true);
+      expect(await onTwo.opened()).toEqual([null]);
+      // And the current major's own path holds as before: a serve onto its script refuses the claim.
+      const readTwoLater = await fenceOf(onTwoLater.s);
+      const promoted = { ...second, versionId: await publish(second.ref) };
+      await host.admin.setVerticalServing(staff, slug, promoted, await host.admin.verticalServing(staff, slug));
+      await expectRefusal(host.admin.finalizeSubjectShred(staff, t1, onTwoLater.s, onTwoLater.subject, redacted, readTwoLater), 'precondition_failed');
+      expect(await onTwoLater.opened()).toEqual(['private']);
+      expect((await host.admin.finalizeSubjectShred(staff, t1, onTwoLater.s, onTwoLater.subject, redacted, await fenceOf(onTwoLater.s))).keyDestroyed)
+        .toBe(true);
+    });
+
     // #2286, L17: what the lifecycle reaches is every binding any version declared.
     it('keeps every scope-store binding a version declared, refuses a driver change at publish, and names none it cannot read', async () => {
       const slug = `bind-${ulid().toLowerCase().slice(-8)}`;

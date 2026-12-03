@@ -107,12 +107,15 @@ export function declaredStoresOf(manifestJson: string | null): DeclaredScopeStor
  * The version a scope's deployment runs, read once (#2207, L14). A scope with a serving pin runs
  * the serving pointer's version when the pointer's ref is its pin, and an unknown one otherwise;
  * a scope with no pin runs its bound version. `servingPointer` is the pointer as read, for a scope
- * with a pin: the pair a subject-erasure claim requires to still hold (#2285). A pointer that
- * cannot be read refuses (503): neither the version nor the fence can be named.
+ * with a pin: the pair a subject-erasure claim requires to still hold (#2285). With it,
+ * `earlierMajorVersionId` is the version the earlier major served from the scope's script ran as
+ * read, `null` for a script that is no earlier major's: the claim requires that too (K-65, #3539).
+ * A pointer that cannot be read refuses (503): neither the version nor the fence can be named.
  */
 export interface RunningVersion {
   readonly versionId: string | null;
   readonly servingPointer?: { ref: string; versionId: string } | null;
+  readonly earlierMajorVersionId?: string | null;
 }
 
 export async function runningVersionOf(
@@ -133,6 +136,7 @@ export async function runningVersionOf(
   return {
     versionId: servingPointer?.ref === scope.servingRef ? servingPointer.versionId : (earlier?.versionId ?? null),
     servingPointer,
+    earlierMajorVersionId: earlier?.versionId ?? null,
   };
 }
 
