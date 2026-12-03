@@ -757,4 +757,80 @@ describe('subject erasure (#37)', () => {
       expect(JSON.stringify(outbox.rows)).toContain('written-after-the-dump');
     });
   });
+
+  // L19 under K-65 (#3539): a release into an earlier major moves that major's entry alone, never the
+  // serving pointer. One published and served mid-erasure, adding a store, runs on the installs of that
+  // major a version whose store the erasure's reach (read first, #2286) never named; the claim sees it,
+  // and the key stays for a retry.
+  it('an install on an earlier major: a release into it mid-erasure refuses the claim, and the retry reaches its store', async () => {
+    const slug = `majors-${ulid().toLowerCase().slice(-8)}`;
+    await host.admin.registerVertical(staff, { slug, name: slug, source: 'cli' });
+    const publish = async (ref: string, scopeStores?: { binding: string; driver: string }[]) => {
+      const id = ulid();
+      await host.admin.publishVersion(staff, {
+        id, verticalSlug: slug, version: `1.0.${id.toLowerCase()}`, manifestDigest: `m-${id}`,
+        permissionDigest: 'p', migrationDigest: 'g', deploymentRef: ref,
+        manifestJson: JSON.stringify({
+          version: '1.0.0', entry: 'worker.js', compatibilityDate: '2025-01-01',
+          digests: { manifest: 'm', permission: 'p', migration: 'g' },
+          ...(scopeStores ? { scopeStores } : {}),
+        }),
+      });
+      await host.admin.admitVersion(staff, id);
+      return id;
+    };
+    const first = { ref: `${slug}-serving`, versionId: await publish(`${slug}-serving`), doClasses: ['ScopeDO'], migrationTag: 'v1' };
+    await host.admin.setVerticalServing(staff, slug, first, null);
+    const scoped = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: t, scopeId: scoped, vertical: slug });
+    await host.admin.activateScope(staff, t, scoped);
+    expect((await host.admin.getScopeRecord(staff, t, scoped))?.servingRef).toBe(first.ref);
+    const second = { ref: `${slug}_m2`, versionId: await publish(`${slug}_m2`), doClasses: ['ScopeDO'], migrationTag: 'v1' };
+    await host.admin.setVerticalServing(staff, slug, second, await host.admin.verticalServing(staff, slug), {
+      supersede: { major: 1, supersededAt: '2026-12-01T00:00:00.000Z', endsAt: '2027-03-01T00:00:00.000Z' },
+    });
+    const who = dataSubjectId.parse(ulid());
+    const [sealed] = await host.admin.sealSubjectPayloads(staff, t, scoped, [{ subjectId: who, plaintext: 'private' }]);
+    const opened = () => host.admin.openSubjectPayloads(staff, t, scoped, [{ subjectId: who, sealed: sealed! }]);
+
+    const erased: string[] = [];
+    let releaseOnRedact = true;
+    const api = createControlPlaneApi({
+      host,
+      authenticate: UNSAFE_devPlatformActorAuth(),
+      storeDrivers: [graphDriver],
+      platformScopeStores: pagedFromWhole({
+        exportTables: () => [],
+        eraseSubject: async ({ subjectId, stores }) => {
+          erased.push(subjectId);
+          return stores.map((st) => ({ binding: st.binding, erased: 1 }));
+        },
+      }),
+      resolveVerticalRef: async () => ({
+        // The route redacts between reading its fence and claiming it: 1.1, declaring the store 1.0
+        // did not, is published and released into major 1 here.
+        redactSubject: async () => {
+          if (releaseOnRedact) {
+            releaseOnRedact = false;
+            const released = { ...first, versionId: await publish(first.ref, [{ binding: 'GRAPH', driver: 'graph' }]) };
+            await host.admin.setVerticalServing(staff, slug, released, first, { earlierMajor: 1 });
+          }
+          return { events: 0, intents: 0, jobRuns: 0, idempotencyResults: 0, intentIds: [],
+            vertical: { verticalRows: [], hookRows: [], unreachedEntities: [] } };
+        },
+      }) as never,
+    });
+    const shred = () => api.request(`/tenants/${t}/scopes/${scoped}/subjects/${who}/shred`, { method: 'POST', headers: auth });
+
+    const raced = await shred();
+    expect(raced.status, await raced.clone().text()).toBe(412);
+    expect(erased).toEqual([]); // no version had declared a store when the erasure read its reach
+    expect(await opened()).toEqual(['private']);
+    // The retry reads the released version, asks its store, and destroys the key.
+    const retried = await shred();
+    expect(retried.status, await retried.clone().text()).toBe(200);
+    expect(erased).toEqual([who]);
+    expect((await retried.json() as SubjectShredReceipt).storeErasures).toEqual([{ binding: 'GRAPH', erased: 1 }]);
+    expect(await opened()).toEqual([null]);
+  });
 });

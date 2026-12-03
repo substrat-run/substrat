@@ -184,12 +184,21 @@ export interface SubjectErasureFence {
    * Omitted, the pointer is not fenced: a scope with no pin does not run the pointer's version.
    */
   servingPointer?: { ref: string; versionId: string } | null;
+  /**
+   * With `servingPointer`, the version the earlier major served from the scope's own script ran as
+   * the erasure read it (K-65, #3539), `null` (or omitted) for a script that is no earlier major's.
+   * A release into an earlier major moves that major's entry of `earlier_majors` alone, never the
+   * pointer, and its installs run the released version from that moment: the claim requires the
+   * entry to still name this version, so such a release is seen as a promote of the newest is.
+   */
+  earlierMajorVersionId?: string | null;
 }
 
 /**
  * The erasure claim (#1722, #2285): moves the erasure epoch, which every bind compares, only while
  * the scope still holds what the erasure read. Taken on both arms, the orchestrated finalize and the
- * direct shred, before the key goes. Params: `subjectErasureClaimParams`.
+ * direct shred, before the key goes. With a serving pin it fences both the newest major's pointer and
+ * the earlier major's entry the scope's script is, if any (K-65). Params: `subjectErasureClaimParams`.
  */
 export const SUBJECT_ERASURE_CLAIM_SQL = `
   UPDATE scopes SET erasure_epoch = COALESCE(erasure_epoch, 0) + 1
@@ -200,9 +209,11 @@ export const SUBJECT_ERASURE_CLAIM_SQL = `
         AND copy.state = 'pending')
     AND (SELECT COUNT(*) FROM scope_script_copies AS copy
       WHERE copy.tenant_id = scopes.tenant_id AND copy.scope_id = scopes.scope_id) = ?
-    AND (? = 0 OR EXISTS (SELECT 1 FROM verticals
+    AND (? = 0 OR (EXISTS (SELECT 1 FROM verticals
       WHERE verticals.slug = scopes.vertical
-        AND verticals.serving_ref IS ? AND verticals.serving_version_id IS ?))`;
+        AND verticals.serving_ref IS ? AND verticals.serving_version_id IS ?)
+      AND (SELECT json_extract(em.value, '$.versionId') FROM verticals, json_each(verticals.earlier_majors) AS em
+        WHERE verticals.slug = scopes.vertical AND json_extract(em.value, '$.ref') = scopes.serving_ref) IS ?))`;
 
 /** `SUBJECT_ERASURE_CLAIM_SQL`'s parameters, in order. */
 export const subjectErasureClaimParams = (
@@ -211,6 +222,7 @@ export const subjectErasureClaimParams = (
   tenantId, scopeId, fence.versionId, fence.servingRef, fence.epoch, fence.copyCount,
   fence.servingPointer === undefined ? 0 : 1,
   fence.servingPointer?.ref ?? null, fence.servingPointer?.versionId ?? null,
+  fence.earlierMajorVersionId ?? null,
 ];
 
 /** `COPY_BACKFILL_SCOPE_SQL`'s row. */

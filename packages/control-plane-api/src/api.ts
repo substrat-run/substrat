@@ -9049,7 +9049,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       servingRef: scope.servingRef ?? null,
       epoch: erasureEpoch,
       copyCount: copies.length,
-      ...(running.servingPointer !== undefined ? { servingPointer: running.servingPointer } : {}),
+      ...(running.servingPointer !== undefined
+        ? { servingPointer: running.servingPointer, earlierMajorVersionId: running.earlierMajorVersionId ?? null }
+        : {}),
     };
     // Not asked is `undefined`, not `[]` (#2242): with no platform path the host's own stores
     // (the pure adapter's co-located runners) are erased in its shred or its finalize.
