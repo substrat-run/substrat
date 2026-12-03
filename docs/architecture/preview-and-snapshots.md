@@ -341,9 +341,13 @@ through a mail connection its own scope owns, when the control plane's `ENVIRONM
 (`switched`, `drainOwnConnectionKind`): the drain hands it to `sendEmailHandler` with the scope's reach,
 which sends only an address one of that scope's own connections covers (`resolveTenantSender` with the
 scope as owner, never falling back to the tenant's), and refuses, final, a mail with no `from`, which
-would go as the platform. Off, the default, its mail is settled inert as every preview's is. The queued
-send is the only mail door this opens: the synchronous email relay still refuses every scope but an
-install's. Bolagsverket's organisation lookups are the fourth, and with them every first-party connector
+would go as the platform. Off, the default, its mail is settled inert as every preview's is. The same
+switch opens the synchronous email relay (`/internal/email/send`) to that environment, and to nothing
+else (`environmentRelayMail`): only while its reach is `own`, only with a `from`, and only on a call the
+egress worker proved came from that environment's own scope. The relay's sibling rule (#2803) admits no
+environment's mail, and neither does the platform credential alone; admitted, the relay sends through a
+connection its scope owns, never the tenant's. Off, the relay refuses the environment as it refuses every
+scope but an install, and reads nothing more for it. Bolagsverket's organisation lookups are the fourth, and with them every first-party connector
 that dispatches has a dispatch held to the scope's own connection: a Bolagsverket connection is an
 environment's own alone (`environmentOwned`), stored for the environment's scope and refused an
 install's; the scope binds it through the binding relay under an on-request landing its running
@@ -420,7 +424,7 @@ slots straight in, alongside `forked_from`, `forked_at`, and a read-only flag fo
   | The email relay, the connection relay, connect-url | Refused 403 at entry: nothing is sent, no credential is written or rotated, no consent URL is minted. A consent round's callback stores through the same connection relay, so it is refused at write time, however old the round. |
   | Recurring schedules and freshness checks | Never run: the sweep filters on `isPrimaryScope` (lineage alone used to let a clean-room preview through). A CP-less vertical's own sweeper never learns a non-primary scope, because its roster is filled only by `/internal/provision` and `/internal/reconcile`, which the platform calls for installs (a preview is materialized by a restore). |
   | Peer calls, cross-vertical producer kicks, the provision reconcile, serving and upgrades | Primary-only already, by the same predicate. |
-  | A named environment given connections of its own (#3530 step 6) | The one exception, made by a person per environment: the connection doors, the connector sweep, a vertical-defined connector's routed event, WooCommerce's routed write-back, Scrive's signing requests, Microsoft 365's channel-file writes and Bolagsverket's organisation lookups (the first-party dispatches with `ownDispatch`) admit that environment's scope through connections its own scope owns, and never the tenant's (`connectionReachIn`). With the control plane's `ENVIRONMENT_OWN_MAIL` on, so does its queued mail (`send-email`), through a mail connection its scope owns and never as the platform. Every other door above still treats it as inert, the synchronous email relay included. |
+  | A named environment given connections of its own (#3530 step 6) | The one exception, made by a person per environment: the connection doors, the connector sweep, a vertical-defined connector's routed event, WooCommerce's routed write-back, Scrive's signing requests, Microsoft 365's channel-file writes and Bolagsverket's organisation lookups (the first-party dispatches with `ownDispatch`) admit that environment's scope through connections its own scope owns, and never the tenant's (`connectionReachIn`). With the control plane's `ENVIRONMENT_OWN_MAIL` on, so does its mail, queued (`send-email`) or through the synchronous email relay on a call proven to come from its own scope, through a mail connection its scope owns and never as the platform. Every other door above still treats it as inert. |
 
   Two intent kinds still land, because they **record** something that already happened rather
   than ask for something to happen. One is `model-usage`: inference on the platform's own model

@@ -25,7 +25,8 @@ import { createReviewApi, REVIEW_ENTITLEMENT } from './reviews.js';
 import { ReviewJobDO, REVIEW_SENTINEL_SCOPE, reviewConfig, spendDeps, spendReadsFor } from './review-job.js';
 import { reviewSpend } from './review-spend.js';
 import { ObservabilityCacheDO, durableCubeStore } from './obs-cache-do.js';
-import { checkRelayCaller, platformCallRefusal, scopeNamedBy, type RelayCallerEnv, type RelayScopeLookup } from './relay-caller.js';
+import { checkRelayCaller, platformCallRefusal, relayCallerOf, scopeNamedBy, type RelayCallerEnv, type RelayScopeLookup } from './relay-caller.js';
+import { environmentRelayMail } from './environment-relay-mail.js';
 import { connectRequestResponse } from './connect-request-page.js';
 import { sendAsTenant, TenantMailRefusal } from './tenant-mail.js';
 import {
@@ -863,7 +864,9 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * D-83, #3530 step 6: `on` lets the drain send the mail (`send-email`) of a named environment given
    * connections of its own, through a mail connection that environment's scope owns and none of the
    * tenant's, never as the platform (`drainOwnConnectionKind`). Unset or anything else (the default):
-   * such mail is settled inert, as before. An install's mail is untouched either way.
+   * such mail is settled inert, as before. An install's mail is untouched either way. The same switch
+   * opens the synchronous email relay to such an environment, on a call proven to come from its own
+   * scope (`environmentRelayMail`).
    */
   ENVIRONMENT_OWN_MAIL?: string;
   /**
@@ -5218,8 +5221,23 @@ export default {
       const host = hostFor(c.env);
       const rec = await host.admin.getScopeRecord(SWEEP_ACTOR, t, s);
       if (!rec?.vertical) return refuse('not_found', 'scope has no vertical bound');
-      // #2005: a preview or a fork causes no outbound effects, and mail is one. Nothing is sent.
-      if (!isPrimaryScope(rec)) return refuse('forbidden', PREVIEW_EMAIL_REFUSAL);
+      // #2005: a preview or a fork causes no outbound effects, and mail is one. Nothing is sent. The one
+      // exception (#3530 step 6): with `ENVIRONMENT_OWN_MAIL` on, a named environment given connections of
+      // its own sends, on a call proven to come from its own scope, through a mail connection it owns.
+      // Off, the refusal is what it was and nothing more is read.
+      let ownerScopeId: ScopeId | undefined;
+      if (!isPrimaryScope(rec)) {
+        const own = await environmentRelayMail({
+          setting: c.env.ENVIRONMENT_OWN_MAIL,
+          tenantId: t,
+          scopeId: s,
+          from,
+          caller: relayCallerOf(c.req.raw),
+          reach: () => host.admin.connectionReach(SWEEP_ACTOR, t, s),
+        });
+        if (!own.ok) return refuse('forbidden', own.error);
+        ownerScopeId = own.ownerScopeId;
+      }
       const registered = (await host.admin.listVerticals(SWEEP_ACTOR)).find((v) => v.slug === rec.vertical);
       if (!registered?.emailSender) {
         return refuse(
@@ -5258,6 +5276,8 @@ export default {
           {
             tenantId: t,
             vertical: rec.vertical,
+            // An environment's own connections alone, never the tenant's (above).
+            ...(ownerScopeId !== undefined ? { ownerScopeId } : {}),
             from,
             ...(fromName ? { fromName } : {}),
             to,
