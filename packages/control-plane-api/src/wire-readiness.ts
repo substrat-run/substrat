@@ -142,7 +142,7 @@ export const WIRE_READINESS_REASONS = {
   listWouldEmpty: 'the key is the only one its issuer lists',
   stillTrusted: 'it still trusts the key',
   lacksKeyInUse: 'it does not carry every key its issuer lists now',
-  versionOneOnly: 'its entry verifies version 1 only, and refuses a version 2 envelope as malformed: push it again, or walk the fleet',
+  versionOneOnly: 'its entry verifies version 1 only, and refuses a version 2 envelope as malformed: push it again, since a fleet walk changes no code and records the same entry',
 } as const;
 
 const R = WIRE_READINESS_REASONS;
