@@ -127,6 +127,7 @@ import {
   type TenantDueWorkDo,
   defineTenantDueIndexDO,
   readTenantDueIndexRows,
+  runTenantDueNudge,
   tenantDueCoverage,
   TENANT_DUE_INDEX_NAME,
   type TenantDueIndexDo,
@@ -1045,9 +1046,12 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   /**
    * K-69 (#3540): 'on' gives the tenants' due-work objects the index to note into (after the arm, the
    * adapter's default order), and has the pass's handoff check read the index before it hands over and
-   * log what it rescued that the index did and did not cover (`tenantDueIndex: 'coverage'`). Unset,
-   * nothing notes into or reads the index, and the objects and the pass run as before. It moves no
-   * work: the nudge stays unbound and the handoff check stays the fallback.
+   * log what it rescued that the index did and did not cover (`tenantDueIndex: 'coverage'`). It also
+   * runs K-69's nudge at the head of each pass, before those checks (`tenantDueIndex: 'nudge'`): the
+   * tenants the index selects as overdue past the hour, at most 500 a pass, are each asked to re-check
+   * themselves. Unset, nothing notes into or reads the index, no nudge runs, and the objects and the
+   * pass run as before. The handoff check stays as the reserve either way: it still rescues whatever
+   * the nudge did not reach, and its coverage line names those.
    */
   TENANT_DUE_INDEX_NOTES?: string;
   /** K-69 (#3650): use tenant alarms for the respective phase when set to 'tenant'. */
@@ -3102,6 +3106,33 @@ function tenantDueIndexFor(env: Env): TenantDueIndexDo | undefined {
 }
 
 /**
+ * K-69's nudge (#3540, `tenant-due-nudge.ts`), under `TENANT_DUE_INDEX_NOTES`: ask each tenant the
+ * index selects as overdue past the hour (its default bound), oldest first and at most 500 a pass, to
+ * re-check itself. Run at the head of the pass, so the handoff checks after it, the reserve, rescue only
+ * what the nudge did not reach, and their coverage line names those. A re-check that fails is counted
+ * and named and left to the next pass; a nudge that fails as a whole is logged, and the pass goes on.
+ * One line per pass: the index's lag as the nudge found it, and what the nudge did.
+ */
+async function nudgeTenantDueWork(env: Env): Promise<void> {
+  const index = tenantDueIndexFor(env);
+  const work = env.TENANT_DUE_WORK;
+  if (!index || !work) return;
+  try {
+    const now = Date.now();
+    const lag = await index.lag({ now });
+    const report = await runTenantDueNudge({
+      index,
+      objectOf: (tenant) => work.get(work.idFromName(tenantDueWorkName(tenant))) as unknown as TenantDueWorkDo,
+      now,
+      onError: (err, tenantId) => console.error('tenant due nudge: a re-check failed; the next pass asks again', { tenantId, err }),
+    });
+    console.log(JSON.stringify({ tenantDueIndex: 'nudge', lag, ...report }));
+  } catch (err) {
+    console.error('tenant due nudge failed; the handoff checks still run', err);
+  }
+}
+
+/**
  * The pass's handoff check for one site: `ensure` each tenant's items, a failure reported and the
  * rest handed over all the same. Returns how many tenants failed.
  *
@@ -4199,6 +4230,9 @@ export default {
     } catch (err) {
       console.error('route read model: reconcile failed', err);
     }
+    // K-69's nudge (#3540), under TENANT_DUE_INDEX_NOTES only: before the handoff checks below, which
+    // stay as the reserve and catch whatever it did not reach.
+    await nudgeTenantDueWork(env);
     const host = hostFor(env);
     // K-73 (amends K-24; #3326): every read this pass makes as the sweep actor is bookkeeping, and
     // lands as ONE access-log row for the pass, written when it ends however it ends. The phases

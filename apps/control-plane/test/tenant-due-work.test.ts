@@ -5,8 +5,10 @@ import {
   TENANT_DUE_INDEX_NAME,
   tenantDueWorkName,
   type TenantDueCoverageReport,
+  type TenantDueNudgeReport,
   type TenantDueIndexDo,
   type TenantDueItem,
+  type TenantDueWorkDo,
 } from '@substrat-run/adapter-cloudflare';
 import { platformActorId, scopeId, tenantId } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
@@ -362,6 +364,101 @@ describe('K-69 tenant due work', () => {
       expect(reap!.covered).toBeGreaterThanOrEqual(1);
       expect(reap!.named).toContainEqual(expect.objectContaining({ tenantId: missed.t, verdict: 'missed', indexedAt: 'absent' }));
       expect(reap!.named.map((n) => n.tenantId)).not.toContain(covered.t);
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it('nudges a tenant the index lists, leaves one it never heard of to the reserve pass, and does neither with the switch off (#3540)', async () => {
+    const H = 60 * 60_000;
+    const reap = { REAP_OWNER: 'tenant' };
+    // A lapsed preview: the directory owes its reap, so the reserve pass's handoff check finds it.
+    const missed = await provision(true);
+    const { handoffs, TENANT_DUE_WORK: capture } = captureHandoffs();
+    await pass({ ...reap, TENANT_DUE_WORK: capture });
+    const missedItems = handoffs.get(missed.t) ?? [];
+    expect(missedItems.length).toBeGreaterThan(0);
+    // A tenant the directory owes nothing: only the index can name it, so only the nudge can reach it.
+    const listed = tenantId.parse(ulid());
+    const listedDue = Date.now() - 2 * H;
+    const indexNs = Reflect.get(env, 'TENANT_DUE_INDEX') as DurableObjectNamespace;
+    const index = indexNs.get(indexNs.idFromName(TENANT_DUE_INDEX_NAME)) as unknown as TenantDueIndexDo;
+    await index.note(listed, 1, listedDue);
+
+    /** Both objects hold their work with the alarm lost; the index holds the listed one only. */
+    const loseAlarms = async () => {
+      await runInDurableObject(ownerOf(listed), async (_instance, state) => {
+        await state.storage.put('tenant', listed);
+        await state.storage.put(`row:tenant:${listed}`, { kind: 'tenant', unit: listed, dueAt: listedDue, nextAt: listedDue, attempts: 0, generation: 1 });
+        await state.storage.deleteAlarm();
+      });
+      await runInDurableObject(ownerOf(missed.t), async (_instance, state) => {
+        await new TenantDueWorkDO(state, { ...env, ...reap } as never).ensure(missed.t, missedItems);
+        await state.storage.deleteAlarm();
+      });
+    };
+    /** The deployment's objects, seeing the switches the pass sees; which tenants each kind of call reached. */
+    const objects = (bindings: object) => {
+      const work = Reflect.get(env, 'TENANT_DUE_WORK') as DurableObjectNamespace;
+      const reached = { rechecked: new Set<string>(), ensured: new Set<string>() };
+      const within = <T,>(name: string, call: (owner: TenantDueWorkDo) => Promise<T>) =>
+        runInDurableObject(work.get(work.idFromName(name)), (_instance, state) =>
+          call(new TenantDueWorkDO(state, { ...env, ...bindings } as never)));
+      return {
+        reached,
+        TENANT_DUE_WORK: {
+          idFromName: (name: string) => name,
+          get: (name: string) => ({
+            ensure: (tenant: string, items: TenantDueItem[]) => {
+              reached.ensured.add(tenant);
+              return within(name, (owner) => owner.ensure(tenant, items));
+            },
+            recheck: (tenant: string) => {
+              reached.rechecked.add(tenant);
+              return within(name, (owner) => owner.recheck(tenant));
+            },
+          }),
+        },
+      };
+    };
+    const log = vi.spyOn(console, 'log');
+    type Line = Partial<TenantDueCoverageReport & TenantDueNudgeReport> & { site?: string; lag?: unknown };
+    const lines = (kind: string): Line[] => log.mock.calls
+      .map(([line]) => (typeof line === 'string' && line.includes(`"tenantDueIndex":"${kind}"`) ? (JSON.parse(line) as Line) : null))
+      .filter((line): line is Line => line !== null);
+    try {
+      // Off: no nudge runs and the index is not touched; the reserve pass rescues what it always did.
+      await loseAlarms();
+      const off = objects(reap);
+      await pass({ ...reap, TENANT_DUE_WORK: off.TENANT_DUE_WORK });
+      expect([...off.reached.rechecked]).toEqual([]);
+      expect(off.reached.ensured.has(missed.t)).toBe(true);
+      expect(lines('nudge')).toEqual([]);
+      expect(lines('coverage')).toEqual([]);
+      expect(await index.rows([listed])).toEqual([{ tenantId: listed, earliestAt: listedDue, stamp: 1 }]);
+      await runInDurableObject(ownerOf(listed), async (_instance, state) => {
+        expect(await state.storage.getAlarm()).toBeNull();
+      });
+
+      // On: the nudge, at the head of the pass, re-checks the listed tenant, which arms it and notes it
+      // afresh. The reserve never sees that tenant, and is still what reaches the one the index missed.
+      await loseAlarms();
+      log.mockClear();
+      const on = { ...reap, TENANT_DUE_INDEX_NOTES: 'on' };
+      const live = objects(on);
+      await pass({ ...on, TENANT_DUE_WORK: live.TENANT_DUE_WORK });
+      expect(live.reached.rechecked.has(listed)).toBe(true);
+      expect(live.reached.rechecked.has(missed.t)).toBe(false);
+      expect(live.reached.ensured.has(listed)).toBe(false);
+      const [nudge] = lines('nudge');
+      expect(nudge).toMatchObject({ lag: { overdue: expect.any(Number) }, truncated: false });
+      expect(nudge!.armed).toBeGreaterThanOrEqual(1);
+      expect(nudge!.failedTenantIds).not.toContain(listed);
+      expect((await index.rows([listed]))[0]!.stamp).toBeGreaterThan(1);
+
+      expect(live.reached.ensured.has(missed.t)).toBe(true);
+      const reapCoverage = lines('coverage').find((line) => line.site === 'reap');
+      expect(reapCoverage!.named).toContainEqual(expect.objectContaining({ tenantId: missed.t, verdict: 'missed', indexedAt: 'absent' }));
     } finally {
       log.mockRestore();
     }
