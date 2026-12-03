@@ -1442,3 +1442,18 @@ export const TenantDueBrokenIndexWorkDO = defineTenantDueWorkDO<DueIndexEnv>({
   index: () => ({ note: () => Promise.reject(new Error('the index is down')) }),
   onIndexError: () => undefined,
 });
+
+/**
+ * K-69's nudge (#3540): due-work objects that own every kind but `retention` (a kind handed back to the
+ * pass), each fleet noting into an index of its own so the nudge suite reads only what it planted.
+ */
+const TENANT_DUE_NUDGE_FLEET_INDEX = 'nudge-fleet';
+const TENANT_DUE_NUDGE_BOUNDS_INDEX = 'nudge-bounds';
+const nudgeWorkDO = (indexName: string) =>
+  defineTenantDueWorkDO<DueIndexEnv>({
+    owned: (_env, kind) => kind !== 'retention',
+    run: async (_env, _tenant, row) => (row.unit.startsWith('done') ? 'done' : { at: Date.now() + 60 * 60_000 }),
+    index: (env) => env.TENANT_DUE_INDEX_TEST.get(env.TENANT_DUE_INDEX_TEST.idFromName(indexName)) as unknown as TenantDueIndexDo,
+  });
+export const TenantDueNudgeFleetDO = nudgeWorkDO(TENANT_DUE_NUDGE_FLEET_INDEX);
+export const TenantDueNudgeBoundsDO = nudgeWorkDO(TENANT_DUE_NUDGE_BOUNDS_INDEX);

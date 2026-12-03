@@ -73,9 +73,26 @@ export interface TenantDueCheck {
   overdue: number;
 }
 
+/**
+ * What a safety-net re-check found (`recheck`, K-69's nudge, #3540):
+ * - `armed`: rows are held and the alarm was missing or a row is overdue: armed for now;
+ * - `on-time`: rows are held and the alarm stands for them: nothing changed but the index note;
+ * - `cleared`: nothing is held (any more): the object cleared, and its index row with it.
+ */
+export interface TenantDueRecheck {
+  outcome: 'armed' | 'on-time' | 'cleared';
+  /** Rows held after the re-check. */
+  rows: number;
+  /** Rows of a kind this deployment no longer owns, dropped unrun as the alarm drops them. */
+  dropped: number;
+  /** The earliest row's time as noted, null when cleared. */
+  earliestAt: number | null;
+}
+
 /** The RPC surface a `defineTenantDueWorkDO` class exposes over its stub. */
 export interface TenantDueWorkDo {
   ensure(tenantId: string, items: readonly TenantDueItem[]): Promise<TenantDueCheck>;
+  recheck(tenantId: string): Promise<TenantDueRecheck>;
 }
 
 /** The one object per tenant: `ns.get(ns.idFromName(tenantDueWorkName(tenantId)))`. */
@@ -179,6 +196,43 @@ export function defineTenantDueWorkDO<Env>(
       });
       if (armed) await this.#note(tenantId, armed);
       return check;
+    }
+
+    /**
+     * K-69's safety net (#3540): the nudge for a tenant the index selected as overdue. The index is a
+     * hint, so this judges the object's own state afresh, never the selection's: it refuses an object
+     * holding another tenant's work, drops rows of a kind the deployment no longer owns (as the alarm
+     * would), re-arms only when the alarm is missing or a row is overdue (the handoff check's own
+     * rule), and notes what it found, so an index row that was ahead of or behind the object, or
+     * stood for an object that holds nothing, is put right. It runs no row: the alarm does.
+     */
+    async recheck(tenantId: string): Promise<TenantDueRecheck> {
+      // Refused before the block: a throw inside it would reset this object, which belongs to another
+      // tenant and may be mid-alarm. An object's tenant never changes to another, only to none.
+      const stored = await this.ctx.storage.get<string>(TENANT_KEY);
+      if (stored !== undefined && stored !== tenantId) {
+        throw new Error(`this object holds the due work of tenant ${stored}, not ${tenantId}`);
+      }
+      const result = await this.ctx.blockConcurrencyWhile(async () => {
+        const now = Date.now();
+        let dropped = 0;
+        let overdue = false;
+        for (const row of await this.#rows()) {
+          if (!config.owned(this.env, row.kind)) {
+            await this.ctx.storage.delete(rowKey(row.kind, row.unit));
+            dropped += 1;
+          } else if (row.nextAt < now - overdueAfterMs) {
+            overdue = true;
+          }
+        }
+        const lost = (await this.ctx.storage.getAlarm()) === null;
+        const armed = await this.#arm(now, overdue || lost);
+        const rows = (await this.#rows()).length;
+        const outcome: TenantDueRecheck['outcome'] = armed.earliestAt === null ? 'cleared' : overdue || lost ? 'armed' : 'on-time';
+        return { armed, recheck: { outcome, rows, dropped, earliestAt: armed.earliestAt } satisfies TenantDueRecheck };
+      });
+      await this.#note(tenantId, result.armed);
+      return result.recheck;
     }
 
     async alarm(): Promise<void> {

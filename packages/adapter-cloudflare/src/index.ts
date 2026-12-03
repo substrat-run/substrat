@@ -92,6 +92,7 @@ export {
   tenantDueWorkName,
   type TenantDueItem,
   type TenantDueKind,
+  type TenantDueRecheck,
   type TenantDueWorkDo,
 } from './tenant-due-work-do.js';
 // K-69's safety net (#3540): which tenants' due-work objects are overdue, read from one index.
@@ -108,6 +109,13 @@ export {
   type TenantDueOverduePage,
   type TenantDueOverdueQuery,
 } from './tenant-due-index-do.js';
+// …and the nudge that acts on its selection, bound nowhere: the cadence and the bound are the owner's.
+export {
+  runTenantDueNudge,
+  TENANT_DUE_NUDGE_MAX_TENANTS,
+  type TenantDueNudgeOptions,
+  type TenantDueNudgeReport,
+} from './tenant-due-nudge.js';
 export type { PlatformSweeperDoConfig, PlatformSweepOutcome } from './platform-sweeper-do.js';
 // #2450 step 2: one object per background scope copy, stepped by alarm.
 export { defineCopyJobDO, type CopyJobDo, type CopyJobDoConfig, type CopyJobDoRecord, type CopyJobStep } from './copy-job-do.js';

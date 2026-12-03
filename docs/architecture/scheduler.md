@@ -220,9 +220,22 @@ time (100), and `lag` counts it (up to 1 000) with the oldest wait. A note carri
 the object's clock: a note older than the row's is dropped, so notes arriving out of order leave the
 later one standing; a clear keeps its stamp, so a late arm cannot bring the tenant back; and a reset
 object's next note is newer than any it sent. A note that fails is logged and never thrown, so the
-object's alarm and rows, and the pass's handoff check, stand without the index. Nothing binds it yet,
-and nothing acts on the selection: the hourly nudger that would, and retiring the pass's check, are
-the next steps.
+object's alarm and rows, and the pass's handoff check, stand without the index. Nothing binds it yet.
+
+**The nudge (#3540), the safety net's second half, built and bound nowhere.** `runTenantDueNudge`
+(adapter-cloudflare) reads the index's selection a page at a time, oldest first, up to `maxTenants` (500)
+a run, and asks each selected tenant's due-work object once to `recheck` itself. The selection is a
+hint, so the object judges afresh: it refuses a tenant it does not hold, drops a kind its deployment no
+longer owns unrun (as its alarm would), arms the alarm only when it is missing or a row is overdue (the
+handoff check's rule), leaves an alarm earlier than its rows alone, and notes what it found, which
+removes an index row that was ahead of or behind its object or stood for an object holding nothing. It
+runs no row: the alarm does. A tenant met twice in one run, because its own re-check moved it past the
+cursor, is skipped; a re-check that throws is counted and named, and the run goes on. No cron runs it
+and no deployment calls it: its cadence and how overdue a row must be are open owner choices of K-69.
+What it cannot see is a tenant whose note never landed and whose alarm was then lost. K-69 orders the
+index row before the alarm, and withholds the alarm when the row fails; the object here notes after
+the arm. Until one of the two changes, the pass's handoff check, whose every `ensure` notes the tenant
+again, is the fallback for a missed note, and is not retired by the nudge.
 
 ### 3.3 The CP-less vertical's own timer (#461) — landed
 
