@@ -1312,10 +1312,19 @@ function microsoft365Spec(env: ConnectorEnv): ConnectorScriptSpec {
 }
 
 /** The live connection a row names, opened as the connector is handed it: refused if it is not that one. */
-const openMicrosoft365 = (env: ConnectorEnv, h: ScopeHost, row: { id: string; tenantId: string; vertical: string }) =>
+const openMicrosoft365 = (
+  env: ConnectorEnv,
+  h: ScopeHost,
+  row: { id: string; tenantId: string; vertical: string },
+  /**
+   * #3530 step 6: open a scope's own connection as that scope's (an environment's mail sender). Absent,
+   * the tenant's, as every caller before it opened.
+   */
+  ownerScopeId: string | null = null,
+) =>
   openFirstPartyConnection(
     h,
-    { tenantId: row.tenantId, vertical: row.vertical, provider: MICROSOFT365_PROVIDER, connectionId: row.id },
+    { tenantId: row.tenantId, vertical: row.vertical, provider: MICROSOFT365_PROVIDER, connectionId: row.id, ownerScopeId },
     { fetch: globalFetch, timeoutMs: 15_000, guard: guardFor(env, MICROSOFT365_PROVIDER) },
   );
 
@@ -1391,7 +1400,9 @@ const MICROSOFT365: ConnectorRegistration = {
     // Each provider call of a send is bounded, as it always was. Over the contract (#3377): a `send` call.
     const send = placedSend(microsoft365Spec(env), { timeoutMs: 15_000 });
     return {
-      senders: async (h, connection) => mail.senders((await openMicrosoft365(env, h, connection)).secret),
+      // An environment's own connection answers its own addresses (#3530 step 6): the relay asks only
+      // that scope's own connections for that scope's mail, so the row's owner is the one to open as.
+      senders: async (h, connection) => mail.senders((await openMicrosoft365(env, h, connection, connection.ownerScopeId ?? null)).secret),
       send: (h, connection, message) => send(h, connection, message),
     };
   },

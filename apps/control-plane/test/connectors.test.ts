@@ -20,7 +20,7 @@ import {
   paymentCheckoutsFor,
   scopeOwnable,
 } from '../src/connectors.js';
-import { ownConnectionKind } from '../src/worker.js';
+import { drainOwnConnectionKind, ownConnectionKind } from '../src/worker.js';
 import { sendAsTenant, TenantMailRefusal } from '../src/tenant-mail.js';
 
 /**
@@ -213,6 +213,11 @@ describe('connector registry', () => {
       'connector:bolagsverket',
       'connector:microsoft365',
     ]);
+    // An environment's mail (`send-email`) joins them only while `ENVIRONMENT_OWN_MAIL` is `on`.
+    for (const [setting, mail] of [[undefined, false], ['off', false], ['on', true]] as const) {
+      const kind = drainOwnConnectionKind(setting === undefined ? {} : { ENVIRONMENT_OWN_MAIL: setting });
+      expect(['connector:scrive', 'send-email', 'peer-invoke'].filter(kind)).toEqual(mail ? ['connector:scrive', 'send-email'] : ['connector:scrive']);
+    }
     // Scrive's, Bolagsverket's and Microsoft 365's connections are an environment's own alone: no
     // install's scope may hold one, so the install's relay and dispatch are what they were.
     expect(scopeOwnable('scrive')).toBe(false);

@@ -12,6 +12,7 @@ import {
   type TenantId,
   type ScopeId,
 } from '@substrat-run/contracts';
+import { INERT_SCOPE_REASON } from '@substrat-run/kernel';
 import { attributeFailure } from './failure-attribution.js';
 import type { PlatformRequestHandler, PlatformRequestOutcome } from './platform-drain.js';
 import { isTerminalDispatchFailure, providerErrorStatus } from './provider-error.js';
@@ -74,9 +75,27 @@ export interface SendEmailDeps {
     text: string;
     attachmentIds: string[];
   }): Promise<EmailSent>;
+  /**
+   * #3530 step 6: send as an address through a mail connection the drained scope OWNS, and never the
+   * tenant's, for the scope of a named environment given connections of its own (`connections: 'own'`).
+   * Same input and error contract as `sendAsTenant`. Absent, such a scope's mail is refused, never
+   * handed to `sendAsTenant`, which sends through the tenant's connections, production's.
+   */
+  sendAsOwn?(input: Parameters<SendEmailDeps['sendAsTenant']>[0]): Promise<EmailSent>;
   now?(): Date;
   maxAttempts?: number;
 }
+
+/**
+ * #3530 step 6: why an environment's mail with no `from` was not sent. An environment's effects go
+ * through connections of its own, and the platform's sender is none of them.
+ */
+export const ENVIRONMENT_PLATFORM_MAIL_REFUSAL =
+  "not sent: an environment sends mail only through a mail connection of its own, never as the platform — name a `from` that connection covers";
+
+/** #3530 step 6: why an environment's mail was not sent where the control plane wires no own-connection sender. */
+export const ENVIRONMENT_OWN_MAIL_UNWIRED =
+  "not sent: this platform does not send an environment's mail through a connection of its own, and never through the tenant's";
 
 /** What a failed attempt leaves in the intent's `result`, so the next pass knows when to try. */
 interface RetryState {
@@ -103,6 +122,21 @@ export function sendEmailHandler(deps: SendEmailDeps): PlatformRequestHandler {
     const mail = parsed.data;
     const about = mail.about ?? null;
     const sender = mail.from === undefined ? 'platform' : 'tenant';
+    // #3530 step 6: an install (and a caller that does not say) sends as it always did. The scope of a
+    // named environment given connections of its own sends through those alone: never as the platform,
+    // never through the tenant's. A scope reaching none is refused too, should a caller hand it one.
+    const reach = ctx.connections ?? 'all';
+    if (reach !== 'all') {
+      const refusal =
+        reach === 'none' ? INERT_SCOPE_REASON : mail.from === undefined ? ENVIRONMENT_PLATFORM_MAIL_REFUSAL : deps.sendAsOwn ? null : ENVIRONMENT_OWN_MAIL_UNWIRED;
+      if (refusal !== null) {
+        return over(request, EMAIL_REFUSED, about, sender, attempts, {
+          error: refusal,
+          failure: { origin: 'platform', code: 'precondition_failed', permission: null },
+        });
+      }
+    }
+    const sendAsAddress = reach === 'own' ? deps.sendAsOwn! : deps.sendAsTenant;
 
     const waitUntil = retryAtOf(request);
     if (waitUntil !== null && waitUntil > now().getTime()) return { status: 'deferred' };
@@ -129,7 +163,7 @@ export function sendEmailHandler(deps: SendEmailDeps): PlatformRequestHandler {
               text: mail.text,
               ...(mail.fromName ? { fromName: mail.fromName } : {}),
             })
-          : await deps.sendAsTenant({
+          : await sendAsAddress({
               tenantId: ctx.tenantId,
               scopeId: ctx.scopeId,
               vertical: ctx.vertical,
@@ -169,6 +203,8 @@ export function sendEmailHandler(deps: SendEmailDeps): PlatformRequestHandler {
       result: {
         sent: true,
         sender,
+        // #3530 step 6: sent through the environment's own connection. Absent for every other send.
+        ...(reach === 'own' ? { own: true } : {}),
         messageId: sent.messageId ?? null,
         ...(ctx.deliveryPath === undefined ? {} : { deliveryPath: ctx.deliveryPath }),
       },

@@ -201,6 +201,8 @@ export {
   MAX_EMAIL_SEND_ATTEMPTS,
   EMAIL_RETRY_BASE_MS,
   EMAIL_RETRY_MAX_MS,
+  ENVIRONMENT_OWN_MAIL_UNWIRED,
+  ENVIRONMENT_PLATFORM_MAIL_REFUSAL,
   type EmailSent,
   type SendEmailDeps,
 } from './email-intent.js';

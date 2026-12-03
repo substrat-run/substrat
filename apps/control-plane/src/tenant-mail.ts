@@ -1,5 +1,5 @@
 import { prepareMessage, EmailError } from '@substrat-run/adapter-email';
-import { codeForRefusalStatus, isSubstratError, type Connection, type ErrorCode, type PlatformActorId } from '@substrat-run/contracts';
+import { codeForRefusalStatus, isSubstratError, type Connection, type ErrorCode, type PlatformActorId, type ScopeId } from '@substrat-run/contracts';
 import type {
   MailSendResult,
   MailSender,
@@ -76,6 +76,13 @@ export interface TenantMailDeps {
 export interface TenantMailInput {
   tenantId: Connection['tenantId'];
   vertical: string;
+  /**
+   * #3530 step 6: send through a mail connection this scope OWNS, and none of the tenant's. Set only
+   * for the scope of a named environment given connections of its own, whose mail the drain lets
+   * through when the control plane asks for it (`ENVIRONMENT_OWN_MAIL`). Absent, the tenant's
+   * connections alone, as always: a scope's own connection is never a sender for the tenant's mail.
+   */
+  ownerScopeId?: ScopeId;
   from: string;
   fromName?: string;
   to: string;
@@ -88,16 +95,19 @@ export interface TenantMailInput {
 /** The connection that may send as `from`, and its sender. Refuses when none, or more than one, does. */
 export async function resolveTenantSender(
   deps: Pick<TenantMailDeps, 'host' | 'actor' | 'senders'>,
-  input: Pick<TenantMailInput, 'tenantId' | 'vertical' | 'from'>,
+  input: Pick<TenantMailInput, 'tenantId' | 'vertical' | 'from' | 'ownerScopeId'>,
 ): Promise<{ connection: Connection; sender: MailSender }> {
   const wanted = input.from.toLowerCase();
-  // The tenant's connections alone: mail is an install's (the relay refuses every other scope), and a
-  // scope's own connection, a named environment's Microsoft 365 among them (#3530 step 6), is that
-  // scope's, never a sender for the tenant's mail.
+  // The tenant's connections alone for the tenant's mail: a scope's own connection, a named
+  // environment's Microsoft 365 among them (#3530 step 6), is that scope's, never a sender for the
+  // tenant's mail. An environment's mail (`ownerScopeId`) the other way round: its own alone, never the
+  // tenant's, which are production's.
+  const own = input.ownerScopeId;
+  const whose = own === undefined ? 'this tenant' : `environment scope ${own}`;
   const live = await deps.host.admin.listConnections(deps.actor, {
     tenantId: input.tenantId,
     vertical: input.vertical,
-    ownerScopeId: null,
+    ownerScopeId: own ?? null,
   });
   const covering: { connection: Connection; sender: MailSender }[] = [];
   // One connection that cannot answer (a secret that will not open, a provider that is down)
@@ -109,6 +119,8 @@ export async function resolveTenantSender(
     // turns the connection active again. Refusing it here would hold mail until someone re-saved
     // the connection. `expired` and `revoked` are the provider's and the tenant's no.
     if (connection.status !== 'active' && connection.status !== 'error') continue;
+    // The owner the filter asked for, held here too: tenant mail and an environment's never cross.
+    if ((connection.ownerScopeId ?? null) !== (own ?? null)) continue;
     const sender = deps.senders[connection.provider];
     if (!sender) continue;
     let addresses: readonly string[];
@@ -137,8 +149,11 @@ export async function resolveTenantSender(
   if (!only) {
     throw new TenantMailRefusal(
       403,
-      `no mail connection of this tenant may send as '${input.from}' — connect one that covers ` +
-        `the address, or leave out \`from\` to send as the platform`,
+      own === undefined
+        ? `no mail connection of this tenant may send as '${input.from}' — connect one that covers ` +
+            `the address, or leave out \`from\` to send as the platform`
+        : `no mail connection of ${whose} may send as '${input.from}' — give the environment a mail ` +
+            `connection of its own that covers the address; it never sends through the tenant's`,
     );
   }
   // Acting through the wrong mailbox is worse than failing: two connections claiming one
@@ -146,7 +161,7 @@ export async function resolveTenantSender(
   if (more.length > 0) {
     throw new TenantMailRefusal(
       409,
-      `${covering.length} mail connections of this tenant claim '${input.from}' ` +
+      `${covering.length} mail connections of ${whose} claim '${input.from}' ` +
         `(${covering.map((c) => c.connection.id).join(', ')}) — revoke all but one`,
     );
   }
@@ -204,7 +219,7 @@ export async function sendAsTenant(deps: TenantMailDeps, input: TenantMailInput)
     // queued send tries again depends on what the provider said (#2102).
     throw new TenantMailRefusal(
       502,
-      `the tenant's mail connection could not send: ${e instanceof Error ? e.message : String(e)}`,
+      `the ${input.ownerScopeId === undefined ? "tenant's" : "environment's own"} mail connection could not send: ${e instanceof Error ? e.message : String(e)}`,
       { cause: e },
     );
   }

@@ -1,5 +1,5 @@
 import { EmailError, type EmailTransport } from '@substrat-run/adapter-email';
-import type { PlatformActorId } from '@substrat-run/contracts';
+import type { PlatformActorId, ScopeId } from '@substrat-run/contracts';
 import type { SendEmailDeps } from '@substrat-run/control-plane-api';
 import type { MailSender, ScopeHost } from '@substrat-run/kernel';
 import type { EmailAddress } from '@substrat-run/adapter-email';
@@ -45,28 +45,40 @@ export function sendEmailDepsOf(w: EmailIntentWiring): SendEmailDeps {
     },
     // A refusal is thrown on as it is: its `status` is what the handler classifies by, and a 502's
     // `cause` is the provider's own answer.
-    sendAsTenant: async (input) => {
-      const result = await sendAsTenant(
-        {
-          host: w.host,
-          actor: w.actor,
-          senders: w.senders,
-          openAttachment: async (connectionId, attachmentId) =>
-            (await w.host.getConnectorAttachments(connectionId, input.scopeId)).open(attachmentId),
-        },
-        {
-          tenantId: input.tenantId,
-          vertical: input.vertical,
-          from: input.from,
-          ...(input.fromName ? { fromName: input.fromName } : {}),
-          to: input.to,
-          subject: input.subject,
-          html: input.html,
-          text: input.text,
-          attachmentIds: input.attachmentIds,
-        },
-      );
-      return result.messageId ? { messageId: result.messageId } : {};
-    },
+    sendAsTenant: (input) => sendAsAddress(w, input),
+    // #3530 step 6: an environment's mail, through a mail connection its scope owns and none of the
+    // tenant's. The drain hands this one only the scope of a named environment given connections of
+    // its own, and only while the control plane lets its mail through (`ENVIRONMENT_OWN_MAIL`).
+    sendAsOwn: (input) => sendAsAddress(w, input, input.scopeId),
   };
+}
+
+/** One send as an address: through the tenant's connections, or (`ownerScopeId`) that scope's own alone. */
+async function sendAsAddress(
+  w: EmailIntentWiring,
+  input: Parameters<SendEmailDeps['sendAsTenant']>[0],
+  ownerScopeId?: ScopeId,
+): Promise<{ messageId?: string }> {
+  const result = await sendAsTenant(
+    {
+      host: w.host,
+      actor: w.actor,
+      senders: w.senders,
+      openAttachment: async (connectionId, attachmentId) =>
+        (await w.host.getConnectorAttachments(connectionId, input.scopeId)).open(attachmentId),
+    },
+    {
+      tenantId: input.tenantId,
+      vertical: input.vertical,
+      ...(ownerScopeId !== undefined ? { ownerScopeId } : {}),
+      from: input.from,
+      ...(input.fromName ? { fromName: input.fromName } : {}),
+      to: input.to,
+      subject: input.subject,
+      html: input.html,
+      text: input.text,
+      attachmentIds: input.attachmentIds,
+    },
+  );
+  return result.messageId ? { messageId: result.messageId } : {};
 }
