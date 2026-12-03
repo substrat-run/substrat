@@ -75,7 +75,7 @@ import {
 const PANE = 'substrat'
 const TITLE = 'Substrat'
 const DOC_PANE = 'substrat-doc'
-/** The pane's name before it held more than approvals; kept, hidden, so the old command still opens it. */
+/** The pane's name before it held more than approvals; kept so the old command still opens it. */
 const LEGACY = 'substrat-approvals'
 const DASHBOARD = 'https://app.substrat.net'
 
@@ -615,7 +615,8 @@ export const register: Register = (on, options) => {
       // A `substrat` skill owns the name. The command.run hook below still opens the pane on a
       // bare `/substrat` inside a vertical, and hands every other `/substrat` to the skill.
     }
-    await $.command.register({ name: LEGACY, description: 'Open the Substrat pane', isHidden: true })
+    // Listed, not hidden: `isHidden` is newer than the Claude Code this plugin supports (CI pins one).
+    await $.command.register({ name: LEGACY, description: 'Open the Substrat pane (the old name of /substrat)' })
     // #3194: a promote refused in CI waits in prod with nobody told. Ask once at the start, in the
     // background, so the line above the prompt says so before anyone opens the pane. Not awaited:
     // the CLI can take a while, and the session does not wait on it.
