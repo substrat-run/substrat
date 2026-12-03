@@ -101,6 +101,45 @@ afterAll(() => {
 });
 
 /**
+ * `substrat serve --port <port>` from inside the app, as its own process, resolved once it says it
+ * serves; throws with its output when it exits first. `stop()` signals it and waits for it to go.
+ */
+async function served(port: number): Promise<{ out: () => string; stop: () => Promise<void> }> {
+  const child = spawn(process.execPath, [cli, 'serve', '--port', String(port), '--no-models'], {
+    cwd: app,
+    env: { ...process.env, NO_COLOR: '1' },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  children.push(child);
+  let out = '';
+  child.stdout!.on('data', (d: Buffer) => (out += d.toString()));
+  child.stderr!.on('data', (d: Buffer) => (out += d.toString()));
+  const exited = new Promise<number | null>((done) => child.once('exit', (code) => done(code)));
+  const ready = await Promise.race([
+    new Promise<true>((done) => {
+      const poll = setInterval(() => {
+        if (/entry on :\d+, in workerd/.test(out)) {
+          clearInterval(poll);
+          done(true);
+        }
+      }, 100);
+      void exited.then(() => clearInterval(poll));
+    }),
+    exited.then((code) => new Error(`substrat serve exited (${code}) before serving:\n${out}`)),
+  ]);
+  if (ready !== true) throw ready;
+  // It stops on a signal, workerd with it. The code is not asserted: the wrangler loaded into the
+  // process handles SIGTERM too, and may exit 143 before `substrat serve`'s own handler returns 0.
+  return {
+    out: () => out,
+    stop: async () => {
+      child.kill('SIGTERM');
+      await exited;
+    },
+  };
+}
+
+/**
  * Each CLI run is a process of its own that bundles the app's modules with esbuild to read them,
  * about 2 s, and a test makes three: 7 to 10 s on a laptop, over the 1 s a node test is budgeted.
  * That is the cost of running the CLI as the app runs it rather than importing it.
@@ -182,31 +221,8 @@ describe('an app outside the repository, on the tooling it pins (#3525)', () => 
   // the timeout is the ready timeout `substrat serve` itself allows an entry, with room to stop.
   it('serves the generated entry in workerd: scope provisioned, world seated, the door answering', async () => {
     const port = await freePort();
-    const child = spawn(process.execPath, [cli, 'serve', '--port', String(port), '--no-models'], {
-      cwd: app,
-      env: { ...process.env, NO_COLOR: '1' },
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
-    children.push(child);
-    let out = '';
-    child.stdout!.on('data', (d: Buffer) => (out += d.toString()));
-    child.stderr!.on('data', (d: Buffer) => (out += d.toString()));
-    const exited = new Promise<number | null>((done) => child.once('exit', (code) => done(code)));
-
-    const served = await Promise.race([
-      new Promise<true>((done) => {
-        const poll = setInterval(() => {
-          if (/entry on :\d+, in workerd/.test(out)) {
-            clearInterval(poll);
-            done(true);
-          }
-        }, 100);
-        void exited.then(() => clearInterval(poll));
-      }),
-      exited.then((code) => new Error(`substrat serve exited (${code}) before serving:\n${out}`)),
-    ]);
-    if (served !== true) throw served;
-
+    const run = await served(port);
+    const out = run.out();
     expect(out).toContain(`${ENTRY} matches its declarations (rendered by @substrat-run/model-emit ${pinnedModelEmit})`);
     // Seated by the entry's own /internal/seed-world, after /internal/provision answered.
     expect(out).toMatch(new RegExp(`entry on :${port}, in workerd — seated [1-9]\\d* persona\\(s\\)`));
@@ -220,9 +236,43 @@ describe('an app outside the repository, on the tooling it pins (#3525)', () => 
     // The platform's verbs are the serving process's alone, as the router keeps them.
     expect((await fetch(`http://127.0.0.1:${port}/internal/provision`, { method: 'POST' })).status).not.toBe(200);
 
-    // It stops on a signal, workerd with it. The code is not asserted: the wrangler loaded into the
-    // process handles SIGTERM too, and may exit 143 before `substrat serve`'s own handler returns 0.
-    child.kill('SIGTERM');
-    await exited;
+    await run.stop();
   }, 150_000);
+
+  // Track B (#3466): the same scaffold opted in to supervised scopes. Its entry exports the platform's
+  // supervisor, and `substrat serve` binds what a push cannot carry yet: the facet, packaged from the
+  // app's own pins, and the Worker Loader it is loaded through. The scope is then provisioned and the
+  // world seated through the supervisor, in the facet, which is the only scope class the entry has.
+  // Same budget as the serve above, plus one CLI run to re-emit and one to be refused a push.
+  it('serves a supervised entry in workerd, its scope a facet packaged from the app\'s own pins, and still refuses to push it', async () => {
+    const pkgFile = join(app, 'package.json');
+    const entryFile = join(app, ENTRY);
+    const pkg = readFileSync(pkgFile, 'utf8');
+    const entry = readFileSync(entryFile, 'utf8');
+    const decl = JSON.parse(pkg) as { substrat: { slug?: string; entry: Record<string, unknown> } };
+    decl.substrat.slug = 'outside-desk';
+    decl.substrat.entry.scopes = 'supervised';
+    writeFileSync(pkgFile, `${JSON.stringify(decl, null, 2)}\n`);
+    // The object-form run above left a scope in this storage, which the forward fence would refuse.
+    rmSync(join(app, '.data'), { recursive: true, force: true });
+    try {
+      expect(substrat('entry').code).toBe(0);
+      expect(readFileSync(entryFile, 'utf8')).toContain('export const ScopeDO = defineScopeSupervisorDO({ code: scopeFacetCodeFrom');
+      // The hosted half is unchanged: nothing uploads a supervised entry.
+      const push = substrat('push', '--check');
+      expect(push.code).not.toBe(0);
+      expect(push.out).toMatch(/substrat push refused: substrat\.entry\.scopes is "supervised"/);
+
+      const port = await freePort();
+      const run = await served(port);
+      expect(run.out()).toContain('outside-desk: scopes served through the supervisor, the facet packaged once');
+      expect(run.out()).toMatch(new RegExp(`entry on :${port}, in workerd — seated [1-9]\\d* persona\\(s\\)`));
+      const me = await fetch(`http://127.0.0.1:${port}/api/me`);
+      expect([200, 401]).toContain(me.status);
+      await run.stop();
+    } finally {
+      writeFileSync(pkgFile, pkg);
+      writeFileSync(entryFile, entry);
+    }
+  }, 180_000);
 });

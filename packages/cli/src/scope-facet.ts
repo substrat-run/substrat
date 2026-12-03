@@ -22,7 +22,8 @@
  *
  * ## Not wired into a release
  *
- * Nothing that ships calls this yet. `substrat push`, `substrat preview create` and the platform
+ * Nothing that ships calls this yet; `substrat serve` does, for a local run (`localConfigFor`).
+ * `substrat push`, `substrat preview create` and the platform
  * build refuse a supervised entry (#3825), because the uploader binds neither `SCOPE_FACET` nor
  * `SCOPE_LOADER`. This is the packaging that refusal is replaced by once it does
  * (`docs/architecture/scope-facets.md` §7). Todo's supervised workerd suite loads its facet from
