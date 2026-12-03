@@ -506,9 +506,12 @@ export function assertEntryGeneratedIfRequired(dirArg: string, required: boolean
   throw new Error(
     `substrat push refused: ${REQUIRE_GENERATED_ENTRY_FLAG} is set (or ${REQUIRE_GENERATED_ENTRY_ENV}), and this vertical's worker entry is written by hand.\n` +
       `  ✗ ${main} is the entry it deploys, and package.json declares no substrat.entry to generate it from (D-76).\n` +
-      '  Remedy: declare substrat.entry in package.json (the model, the operation bags, the owner role: the\n' +
-      '          block a new `npm create substrat` project declares is the shape), add @substrat-run/model-emit as a devDependency, run\n' +
-      '          `substrat entry`, point substrat.runtimeNeeds.entry at the file it writes, commit, and push again.\n' +
+      '  Remedy, in this order (`substrat entry` refuses while either of steps 2 and 3 is undone):\n' +
+      '    1. declare substrat.entry in package.json (out, the model, the operation bags, the owner role: the block\n' +
+      '       a new `npm create substrat` project declares is the shape), and add @substrat-run/model-emit as a devDependency;\n' +
+      `    2. move what ${main} does by hand into the modules substrat.entry names (routes, door, host), then delete ${main};\n` +
+      "    3. point substrat.runtimeNeeds.entry (or wrangler.jsonc's main) at substrat.entry.out;\n" +
+      '    4. run `substrat entry`, commit the result, and push again.\n' +
       `  Without ${REQUIRE_GENERATED_ENTRY_FLAG}, a hand-written entry is still pushed.`,
   );
 }

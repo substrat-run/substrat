@@ -298,7 +298,7 @@ describe('the opt-in refusal of a hand-written entry, --require-generated-entry 
     expect(assertEntryGeneratedIfRequired(root, true)).toMatch(/src\/worker\.generated\.ts is generated \(substrat\.entry\)/);
     handWritten();
     expect(() => assertEntryGeneratedIfRequired(root, true)).toThrow(
-      /substrat push refused: --require-generated-entry is set[^]*src\/worker\.ts is the entry it deploys[^]*no substrat\.entry[^]*Remedy: declare substrat\.entry[^]*`substrat entry`[^]*Without --require-generated-entry, a hand-written entry is still pushed/,
+      /substrat push refused: --require-generated-entry is set[^]*src\/worker\.ts is the entry it deploys[^]*no substrat\.entry[^]*Remedy, in this order[^]*1\. declare substrat\.entry[^]*2\. [^]*then delete src\/worker\.ts[^]*3\. point substrat\.runtimeNeeds\.entry[^]*substrat\.entry\.out[^]*4\. run `substrat entry`[^]*Without --require-generated-entry, a hand-written entry is still pushed/,
     );
   });
 
