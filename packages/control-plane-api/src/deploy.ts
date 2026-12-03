@@ -96,6 +96,12 @@ export interface VerticalBundle {
    * and makes sure its container application exists.
    */
   supplyPasses?: boolean;
+  /**
+   * Carry a supervised scope's facet (#3466): `platformScopeFacetDecision` read from the bundle. The
+   * platform entry hands the facet's Text module to the supervisor, and the upload binds the Worker
+   * Loader it is loaded through.
+   */
+  supplyScopeFacet?: boolean;
   /** The version REGISTRY id this bundle deploys (#1242) — injected as the
    *  `SUBSTRAT_VERSION_ID` plain-text binding so the running scope host can stamp the
    *  signals `version` dimension (#1231) on the records it writes. Optional: a caller

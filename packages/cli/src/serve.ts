@@ -51,8 +51,8 @@
  *
  * **Supervised scopes** (#3466, Track B). An entry that declares `substrat.entry.scopes: "supervised"`
  * exports the platform's supervisor as its scope class and loads the app's scope code as a facet:
- * the module `SCOPE_FACET` carries, through the `SCOPE_LOADER` Worker Loader binding. A push refuses
- * such an entry, since the uploader binds neither name. A local run binds both: the facet packaged
+ * the module `SCOPE_FACET` carries, through the `SCOPE_LOADER` Worker Loader binding. A push ships
+ * such an entry only to a plane that uploads the facet with its loader. A local run binds both: the facet packaged
  * by `bundleScopeFacet`, from the versions the vertical pins, as the text var, and a Worker Loader
  * under the loader's name. It is packaged once, when the run starts: wrangler's watch rebuilds the
  * entry, which is platform code, and not the facet, so a change to the scope's modules needs a
@@ -228,7 +228,8 @@ function localSecret(): string {
  * asset (ticket0's `widget.js`) is then served locally as it is hosted.
  *
  * `scopeFacet` is the packaged facet of a supervised entry (#3466): bound as `SCOPE_FACET`, beside a
- * Worker Loader as `SCOPE_LOADER`, the two a push cannot carry yet. An authored binding under either
+ * Worker Loader as `SCOPE_LOADER`. A var is fine locally; a deployed one holds 5 KB, so a push carries
+ * the same text as a Text module the platform entry hands over instead. An authored binding under either
  * name is refused rather than replaced, as the attachment store's is.
  */
 export function localConfigFor(

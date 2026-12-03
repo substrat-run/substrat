@@ -716,6 +716,12 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * and every version reads as never read.
    */
   MIGRATION_LOADER?: WorkerLoader;
+  /**
+   * #3466 (Track B): `on` ships a supervised scope's facet: a push whose bundle carries one is uploaded
+   * with the Worker Loader its supervisor loads it through, and the plane lists `scope-facet`. Unset,
+   * or anything else, refuses such a push. Set in no environment.
+   */
+  SCOPE_FACETS?: string;
   /** The staff roster's D1 store (#42). Absent in the workerd test (dev-actor path only). */
   AUTH_DB?: D1Database;
   /** The console SPA. Absent in the workerd test. */
@@ -5842,6 +5848,7 @@ export default {
         deployVertical: deployVerticalFor(env),
         traceSampling: traceSamplingDefaultsFor(env),
         sourceBuilds: sourceBuildService(env.SOURCE_BUILDER, env.SERVICE_TOKEN),
+        ...(env.SCOPE_FACETS === 'on' ? { scopeFacets: true } : {}),
         builderTurns: builderTurnsService(env.SOURCE_BUILDER, env.SERVICE_TOKEN),
         builderSandboxObjects: builderSandboxObjectsService(env.SOURCE_BUILDER, env.SERVICE_TOKEN),
         githubRepositoryAccess: async (_tenantId, owner, repo, installationId, scope) => {

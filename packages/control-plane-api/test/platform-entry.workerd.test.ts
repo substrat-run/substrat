@@ -2,7 +2,7 @@ import { build } from 'esbuild';
 import { Miniflare } from 'miniflare';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { RUNTIME_BASELINE } from '@substrat-run/contracts';
+import { PLATFORM_SCOPE_FACET_KEY, PLATFORM_SCOPE_FACET_MODULE, PLATFORM_SCOPE_LOADER_BINDING, RUNTIME_BASELINE } from '@substrat-run/contracts';
 import { generateScopeStoreKeyPair } from '@substrat-run/contracts/scope-store-envelope';
 import { PLATFORM_SECRET_HEADER } from '@substrat-run/contracts/wire-headers';
 import {
@@ -20,7 +20,7 @@ import {
   type WireSigningKey,
 } from '@substrat-run/contracts/wire-signing';
 import { WIRE_REFUSAL_BODY } from '../platform-entry/wire-gate.js';
-import { PLATFORM_ENTRY_MODULE, withPlatformEntry } from '../src/platform-entry.js';
+import { PLATFORM_ENTRY_MODULE, TEXT_MODULE, withPlatformEntry } from '../src/platform-entry.js';
 
 /**
  * #2245, on workerd: the platform entry imports `node:async_hooks` so a request's store calls
@@ -595,5 +595,54 @@ export default {
   it('a vertical that names its object keeps its own answer', async () => {
     const res = await ask(`scopeId=${SCOPE_ID}&own`);
     expect(await res.json()).toEqual({ objectId: OWN });
+  });
+});
+
+describe('a supervised scope\'s facet, uploaded and loaded on workerd (#3466)', () => {
+  /**
+   * The vertical stands in for the supervisor's two steps: read the text the platform entry
+   * published under the contracts key (adapter-cloudflare's `scopeFacetCodeFrom`, whose own reading
+   * of the key its scope-facets suite holds), and load it through the Worker Loader the upload binds,
+   * inert. The facet is a Text module: as script, its import would be code rather than a string.
+   */
+  const VERTICAL = `export default {
+  async fetch(request, env) {
+    const text = globalThis[Symbol.for(${JSON.stringify(PLATFORM_SCOPE_FACET_KEY)})];
+    if (typeof text !== 'string') return new Response('no facet published: ' + typeof text, { status: 500 });
+    const facet = env.${PLATFORM_SCOPE_LOADER_BINDING}.get('scope', () => ({
+      mainModule: 'facet.js', modules: { 'facet.js': text }, compatibilityDate: '2026-07-01', env: {}, globalOutbound: null,
+    }));
+    return facet.getEntrypoint().fetch(request);
+  },
+};`;
+  const FACET = 'export default { fetch() { return new Response("served by the facet") } };';
+
+  it('publishes the Text module the push carried and serves it through the loader binding', async () => {
+    const uploaded = withPlatformEntry({
+      entry: 'worker.js',
+      modules: [
+        { name: 'worker.js', content: new TextEncoder().encode(VERTICAL), contentType: 'application/javascript+module' },
+        { name: PLATFORM_SCOPE_FACET_MODULE, content: new TextEncoder().encode(FACET), contentType: TEXT_MODULE },
+      ],
+      bindings: [],
+      supplyScopeFacet: true,
+    });
+    expect(uploaded.bindings).toEqual([{ type: 'worker_loader', name: PLATFORM_SCOPE_LOADER_BINDING }]);
+    const mf = new Miniflare({
+      modules: uploaded.modules.map((m) => ({
+        type: m.contentType === TEXT_MODULE ? ('Text' as const) : ('ESModule' as const),
+        path: m.name,
+        contents: new TextDecoder().decode(m.content),
+      })),
+      modulesRoot: '/',
+      compatibilityDate: RUNTIME_BASELINE,
+      compatibilityFlags: uploaded.compatibilityFlags,
+      bindings: { ROUTER_SECRET: SECRET },
+      // What the binding the upload adds becomes in workerd: a loader under that name.
+      workerLoaders: Object.fromEntries(uploaded.bindings.filter((b) => b.type === 'worker_loader').map((b) => [b.name, {}])),
+    });
+    runtimes.push(mf);
+    const res = await mf.dispatchFetch('http://vertical.test/');
+    expect(await res.text()).toBe('served by the facet');
   });
 });

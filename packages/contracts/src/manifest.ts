@@ -290,6 +290,25 @@ export const PLATFORM_PASSES_MODULE = 'substrat-passes.js';
  * imports it: `{ [job]: { placement: ContainerPlacement, source: string } }`.
  */
 export const PLATFORM_PASS_JOBS_KEY = 'substrat.container-pass-jobs';
+/**
+ * Track B (#3466): the names a supervised scope's facet takes in an upload. `substrat push` writes
+ * the facet, packaged from the versions the vertical pins, into the bundle as a Text module under
+ * {@link PLATFORM_SCOPE_FACET_MODULE}: inert text the script never runs. The uploader binds the
+ * Worker Loader the supervisor loads it through as {@link PLATFORM_SCOPE_LOADER_BINDING}, and its
+ * entry imports the text and publishes it under {@link PLATFORM_SCOPE_FACET_KEY}, where
+ * adapter-cloudflare's `scopeFacetCodeFrom` reads it. Not as a var: a deployed var holds 5 KB, and a
+ * facet carries the kernel.
+ */
+export const PLATFORM_SCOPE_FACET_MODULE = 'substrat-scope-facet.txt';
+export const PLATFORM_SCOPE_LOADER_BINDING = 'SCOPE_LOADER';
+/** The `Symbol.for` key the platform entry publishes a supervised scope's facet text under. */
+export const PLATFORM_SCOPE_FACET_KEY = 'substrat.scope-facet';
+/**
+ * The plane uploads a bundle carrying {@link PLATFORM_SCOPE_FACET_MODULE} with its loader (#3466).
+ * Behind a switch the plane is deployed with, off by default: a plane that does not list it refuses
+ * such a bundle, and `substrat push` refuses a supervised entry before it uploads anything.
+ */
+export const PLATFORM_FEATURE_SCOPE_FACET = 'scope-facet';
 /** A5: the door a deployment answers its tenant's shadow comparison at, for the control plane's staff read. */
 export const DELIVERY_COMPARISON_PATH = '/internal/delivery-comparison';
 

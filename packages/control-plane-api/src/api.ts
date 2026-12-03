@@ -167,6 +167,8 @@ import {
   PLATFORM_BROKER_CLASS,
   PLATFORM_PASS_BOX_CLASS,
   PLATFORM_FEATURE_SOURCE_BUILDS,
+  PLATFORM_FEATURE_SCOPE_FACET,
+  PLATFORM_SCOPE_FACET_MODULE,
   type ScopeStoreNeed,
   type StoreErasure,
   type StoreDriverRegistration,
@@ -469,7 +471,7 @@ import {
 } from './store-move-ends.js';
 import { backupDirectoryIfDue } from './directory-backup.js';
 import { readReconcileParity, readReconcileProgress } from './reconcile-progress.js';
-import { deployedDoClasses, platformBrokerDecision, platformPassesDecision, platformSweeperDecision } from './platform-entry.js';
+import { deployedDoClasses, platformBrokerDecision, platformPassesDecision, platformScopeFacetDecision, platformSweeperDecision } from './platform-entry.js';
 import {
   extractedMigrationsDigest,
   extractedMigrationsProblem,
@@ -798,6 +800,13 @@ export interface ControlPlaneApiOptions {
   traceSampling?: { serving?: number; previews?: number };
   /** Hosted deployments accept source only. The private build service returns release parts. */
   sourceBuilds?: SourceBuildService;
+  /**
+   * Ship a supervised scope's facet (#3466, Track B): a push whose bundle carries one is uploaded with
+   * the Worker Loader it is loaded through, and the plane lists `PLATFORM_FEATURE_SCOPE_FACET`, which
+   * `substrat push` asks for. Absent ⇒ off: such a push is refused, and nothing is listed. A version
+   * accepted while it was on is never refused at a later upload.
+   */
+  scopeFacets?: boolean;
   /** The builder studio's turn summaries, read for the console. Absent ⇒ its routes 501. */
   builderTurns?: BuilderTurnsService;
   /** #3316: each team's builder Sandbox objects, for the container backfill. Absent ⇒ unlabelled usage stays the platform's. */
@@ -2746,6 +2755,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       PLATFORM_FEATURE_SCOPE_SWEEPER,
       ...(options.sourceBuilds ? [PLATFORM_FEATURE_SOURCE_BUILDS] : []),
       ...(options.sourceBuilds?.toolchain ? [PLATFORM_FEATURE_SOURCE_BUILDER_TOOLCHAIN] : []),
+      ...(options.scopeFacets ? [PLATFORM_FEATURE_SCOPE_FACET] : []),
     ].join(','));
     if (advisory?.minVersion) c.header(CLI_MIN_VERSION_HEADER, advisory.minVersion);
     if (advisory?.latestVersion) c.header(CLI_LATEST_VERSION_HEADER, advisory.latestVersion);
@@ -12415,6 +12425,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // and kept on a serving script that already has its class, as the broker is.
     const passesDecision = platformPassesDecision({ entry: manifest.entry, modules });
     const supplyPasses = ('supply' in passesDecision && passesDecision.supply) || (prior?.doClasses.includes(PLATFORM_PASS_BOX_CLASS) ?? false);
+    // #3466: a supervised scope's facet, read from the version's own bundle; the push accepted it.
+    // Refused rather than served without its loader, which would fail every call on a scope.
+    const facetDecision = platformScopeFacetDecision(manifest, { entry: manifest.entry, modules });
+    if ('refuse' in facetDecision) throw new ControlPlaneError(422, facetDecision.refuse);
+    const supplyScopeFacet = facetDecision.supply;
     const doClasses = deployedDoClasses(manifest.doClasses, manifest.platformSweeper, supplyBroker, supplyPasses);
     // #301 PR-2: every serving upload re-derives the per-tenant store D1 bindings from
     // the ledger and sends them WITH the bundle's own bindings — an upload's `bindings`
@@ -12478,6 +12493,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         // A5 (#3471): the broker decision the push recorded, reused the same way; none before it.
         ...(supplyBroker ? { supplyBroker: true } : {}),
         ...(supplyPasses ? { supplyPasses: true } : {}),
+        ...(supplyScopeFacet ? { supplyScopeFacet: true } : {}),
         // #340/#578: the version's static files travel with it onto the serving script —
         // from the RETAINED manifest, with no bytes. The runtime's asset store dedupes
         // per SCRIPT (not namespace-wide — the #578 finding), so the serving script only
@@ -12688,6 +12704,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // and kept on a serving script that already has its class, as the broker is.
     const passesDecision = platformPassesDecision({ entry: manifest.entry, modules });
     const supplyPasses = ('supply' in passesDecision && passesDecision.supply) || (prior?.doClasses.includes(PLATFORM_PASS_BOX_CLASS) ?? false);
+    // #3466: a supervised scope's facet, read from the version's own bundle; the push accepted it.
+    // Refused rather than served without its loader, which would fail every call on a scope.
+    const facetDecision = platformScopeFacetDecision(manifest, { entry: manifest.entry, modules });
+    if ('refuse' in facetDecision) throw new ControlPlaneError(422, facetDecision.refuse);
+    const supplyScopeFacet = facetDecision.supply;
     const doClasses = deployedDoClasses(manifest.doClasses, manifest.platformSweeper, supplyBroker, supplyPasses);
     const wire = await deployVerticalScript(
       deps.deployVertical,
@@ -12717,6 +12738,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         ...(manifest.platformSweeper ? { supplySweeper: true } : {}),
         ...(supplyBroker ? { supplyBroker: true } : {}),
         ...(supplyPasses ? { supplyPasses: true } : {}),
+        ...(supplyScopeFacet ? { supplyScopeFacet: true } : {}),
         ...(manifest.assets
           ? {
               assets: {
@@ -13688,6 +13710,18 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // D-85 (#3752): container-placed jobs the platform cannot run are refused while this is a push.
     const passesSupply = platformPassesDecision({ entry: manifest.entry, modules });
     if ('refuse' in passesSupply) return refuseStatus(c, 422, passesSupply.refuse);
+    // #3466 (Track B): a supervised scope's facet is shipped only by a plane switched to ship it, and
+    // only when the bundle can take it. Refused now, while it is a push, never at a later upload.
+    if (modules.some((m) => m.name === PLATFORM_SCOPE_FACET_MODULE) && !options.scopeFacets) {
+      return refuseStatus(
+        c,
+        422,
+        'this release serves its scopes through the supervisor (substrat.entry.scopes: "supervised"), and this platform ' +
+          'does not ship a supervised scope\'s facet: remove substrat.entry.scopes, run `substrat entry`, and push again',
+      );
+    }
+    const facetSupply = platformScopeFacetDecision(manifest, { entry: manifest.entry, modules });
+    if ('refuse' in facetSupply) return refuseStatus(c, 422, facetSupply.refuse);
 
     // #2351: the migrations the bundle registers, read before anything is uploaded. Where the
     // manifest carries migrations they must be the registered ones, or the push is refused, and
@@ -13747,6 +13781,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           ...(sweeper.supply ? { supplySweeper: true } : {}),
           ...(brokerSupply.supply ? { supplyBroker: true } : {}),
           ...(passesSupply.supply ? { supplyPasses: true } : {}),
+          ...(facetSupply.supply ? { supplyScopeFacet: true } : {}),
           // #340: the verified bytes go up with the bundle. The manifest's routing config
           // rides along untouched — it decides what the RUNTIME does with paths, and carries
           // no reach, so there is nothing in it for the sandbox contract to refuse.

@@ -151,14 +151,15 @@ platform's version. The generated entry is the vertical's, at the version it pin
   `delegations` for this app on the `peer` channel, capped again by the token's scope.
 - `scopes` (optional, `"supervised"`): serve the scopes through the platform's supervisor (#3466,
   Track B). `ScopeDO` is then `defineScopeSupervisorDO`, and the kernel and the provision module's
-  `MODULES` run as its facet, with no network and an empty env, from a bundle the upload carries as
-  text (`SCOPE_FACET`) through the `SCOPE_LOADER` binding. The facet's module is derived when the
+  `MODULES` run as its facet, with no network and an empty env, loaded through the `SCOPE_LOADER`
+  binding from a bundle the release carries as a Text module (`substrat-scope-facet.txt`). The facet's module is derived when the
   bundle is built (`renderScopeFacet`), so the entry is still the one file checked in. The class
   keeps its name, so it serves fresh scopes only: an object that already holds a scope is refused on
   every call, which makes this a switch for an app with no scopes yet. Needs `substrat.slug`, which
-  names the facet's isolate. No vertical declares it, and the uploader does not ship the facet yet,
-  so `substrat push`, `substrat preview create` and the platform build refuse a release that
-  declares it ([scope-facets.md](scope-facets.md) §6–§7). `substrat serve` runs it locally: it
+  names the facet's isolate. No vertical declares it. The uploader ships the facet only behind a
+  switch that is off everywhere, so `substrat push` and `substrat preview create` refuse it unless
+  the control plane says it ships one, the platform build refuses it unless the builder's switch is
+  on, and `substrat push --check` always does ([scope-facets.md](scope-facets.md) §6–§7). `substrat serve` runs it locally: it
   packages the facet from the app's own pins (`bundleScopeFacet`) and binds both names itself.
 
 The provision module is the one `substrat.permissions` names. It must export `MODULES`, `ROLES` and

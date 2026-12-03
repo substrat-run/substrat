@@ -644,8 +644,9 @@ async function cmdPush(): Promise<void> {
   // built or uploaded (#3525, D-76), on `--check` too. A project declaring none is not judged.
   const entryNote = await assertGeneratedEntryCurrent(dir, 'push');
   if (entryNote) (jsonCheck ? console.error : console.log)(entryNote);
-  // A supervised entry (#3466) is refused on `--check` too: the platform ships no facet for it yet.
-  assertScopesDeployable(dir, 'push');
+  // A supervised entry (#3466): `--check` asks no control plane, so it refuses one. A push asks the
+  // plane whether it ships the facet, inside `push()`, before anything is uploaded.
+  if (argv.includes('--check')) assertScopesDeployable(dir);
   // Opt-in, off by default (#3525): with --require-generated-entry (or its env var) a deployable
   // vertical whose entry is hand-written is refused, on `--check` too. Without it, nothing changes.
   const generatedNote = assertEntryGeneratedIfRequired(dir, generatedEntryRequired(argv));
@@ -1490,8 +1491,6 @@ async function cmdPreview(): Promise<void> {
     // runtime, and the refusal should arrive before the registry round-trip below. A version
     // already pushed passed it when it was pushed.
     const linted = pushedId ? undefined : assertLayerRules(dir, argv.includes('--skip-lint'));
-    // A version already pushed passed this when it was pushed (#3466).
-    if (!pushedId) assertScopesDeployable(dir, 'preview');
     const meta = readVerticalMeta(dir);
     if (!pushedId) reportOutbound(dir, meta.outbound);
     const slug = flag('slug') ?? meta.slug;

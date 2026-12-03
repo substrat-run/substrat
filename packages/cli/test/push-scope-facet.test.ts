@@ -1,0 +1,110 @@
+import { afterEach, describe, expect, it } from 'vitest';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { PLATFORM_FEATURE_SCOPE_FACET, PLATFORM_FEATURES_HEADER, PLATFORM_SCOPE_FACET_MODULE } from '@substrat-run/contracts';
+import { built, pushJsUrl, vertical } from './push-harness.js';
+import { assertPlaneShipsScopeFacets } from '../src/push.js';
+
+/**
+ * Track B (#3466): a supervised entry's scope code rides the release as a Text module, packaged from
+ * the versions the vertical pins, and a push asks the plane whether it uploads one before anything
+ * leaves. The release is assembled by the compiled `buildRelease` (./push-harness.ts says why); the
+ * vertical pins stand-ins for model-emit and adapter-cloudflare, as scope-facet.test.ts does, so the
+ * packaged text carries their marks.
+ */
+
+const write = (root: string, rel: string, body: string) => {
+  mkdirSync(dirname(join(root, rel)), { recursive: true });
+  writeFileSync(join(root, rel), body);
+};
+const pin = (root: string, name: string, version: string, body: string) => {
+  write(root, `node_modules/${name}/package.json`, JSON.stringify({ name, version, type: 'module', exports: { '.': './index.js' } }));
+  write(root, `node_modules/${name}/index.js`, body);
+};
+const EMITTER = `export function renderScopeFacet({ provision }) {
+  return "import { defineScopeFacet } from '@substrat-run/adapter-cloudflare';\\n" +
+    "import { permissions } from " + JSON.stringify(provision) + ";\\n" +
+    "export const ScopeFacet = defineScopeFacet(permissions.modules, {}, { permissions });\\n";
+}\n`;
+const ADAPTER = `export function defineScopeFacet() { return class { static pinned = 'adapter-cloudflare 7.7.7-pinned'; }; }\n`;
+
+/** The harness's vertical, its provision module a `.ts` file as the facet's packaging requires. */
+function deskVertical(supervised: boolean): string {
+  const dir = vertical([{ id: 'helpdesk' }]);
+  const pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'));
+  write(dir, 'perms.ts', readFileSync(join(dir, 'perms.mjs'), 'utf8'));
+  pkg.substrat.permissions = 'perms.ts';
+  pkg.substrat.slug = 'helpdesk';
+  if (supervised) pkg.substrat.entry = { scopes: 'supervised' };
+  write(dir, 'package.json', JSON.stringify(pkg));
+  pin(dir, '@substrat-run/model-emit', '9.9.9-pinned', EMITTER);
+  pin(dir, '@substrat-run/adapter-cloudflare', '7.7.7-pinned', ADAPTER);
+  return dir;
+}
+
+const RUNNER = `
+const [pushJs, dir] = process.argv.slice(2);
+const { buildRelease } = await import(pushJs);
+globalThis.fetch = async () => { throw new Error('release assembly must not call the control plane'); };
+const { form } = await buildRelease({ dir, slug: 'helpdesk', version: '1.0.0', controlPlaneUrl: 'http://cp.invalid', authHeader: {}, skipLint: true });
+const parts = [];
+for (const [name, value] of form.entries()) {
+  if (typeof value === 'string') continue;
+  parts.push({ name, type: value.type, text: await value.text() });
+}
+process.stdout.write('\\nRELEASE ' + JSON.stringify({ manifest: JSON.parse(form.get('manifest')), parts }) + '\\n');
+`;
+
+function release(dir: string): { status: number | null; stderr: string; out?: { manifest: { digests: { manifest: string } }; parts: { name: string; type: string; text: string }[] } } {
+  const runner = join(mkdtempSync(join(tmpdir(), 'substrat-cli-facet-')), 'run.mjs');
+  writeFileSync(runner, RUNNER);
+  const r = spawnSync(process.execPath, [runner, pushJsUrl, dir], { encoding: 'utf8', env: { ...process.env, GITHUB_ACTIONS: '' } });
+  const line = (r.stdout ?? '').split('\n').find((l) => l.startsWith('RELEASE '));
+  return { status: r.status, stderr: r.stderr ?? '', ...(line ? { out: JSON.parse(line.slice('RELEASE '.length)) } : {}) };
+}
+
+const sha256 = async (bytes: Uint8Array) =>
+  [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))].map((b) => b.toString(16).padStart(2, '0')).join('');
+
+describe.runIf(built)('a supervised entry\'s release carries its scope facet (#3466)', () => {
+  it('as a Text module packaged from the vertical\'s pins, inside the bundle digest; an object-form release carries none', async () => {
+    const r = release(deskVertical(true));
+    expect(r.status, r.stderr).toBe(0);
+    const facet = r.out!.parts.find((p) => p.name === PLATFORM_SCOPE_FACET_MODULE);
+    expect(facet?.type).toBe('text/plain');
+    expect(facet?.text).toContain('adapter-cloudflare 7.7.7-pinned');
+    // The digest is over every module part, the facet's bytes included.
+    const modules = r.out!.parts.filter((p) => p.name !== 'manifest');
+    const bytes = new TextEncoder().encode(modules.map((p) => p.text).join(''));
+    expect(await sha256(bytes)).toMatch(new RegExp(`^${r.out!.manifest.digests.manifest}`));
+
+    const plain = release(deskVertical(false));
+    expect(plain.status, plain.stderr).toBe(0);
+    expect(plain.out!.parts.map((p) => p.name)).not.toContain(PLATFORM_SCOPE_FACET_MODULE);
+  });
+});
+
+describe('a push asks the plane whether it ships the facet (#3466)', () => {
+  const orig = globalThis.fetch;
+  afterEach(() => {
+    globalThis.fetch = orig;
+  });
+  const plane = (features: string | null) => {
+    globalThis.fetch = (async () =>
+      new Response('[]', { status: 200, headers: features === null ? {} : { [PLATFORM_FEATURES_HEADER]: features } })) as typeof fetch;
+  };
+  const opts = { controlPlaneUrl: 'http://cp.test', authHeader: {}, slug: 'helpdesk' };
+
+  it('refuses before upload when the plane is silent or lists other features, and passes when it lists it', async () => {
+    plane(null);
+    await expect(assertPlaneShipsScopeFacets(opts)).rejects.toThrow(
+      new RegExp(`does not say it ships a supervised scope's facet \\(no '${PLATFORM_FEATURE_SCOPE_FACET}'[^]*Remove substrat\\.entry\\.scopes`),
+    );
+    plane('scope-sweeper, source-builds');
+    await expect(assertPlaneShipsScopeFacets(opts)).rejects.toThrow(/does not say it ships/);
+    plane(`scope-sweeper, ${PLATFORM_FEATURE_SCOPE_FACET}`);
+    await expect(assertPlaneShipsScopeFacets(opts)).resolves.toBeUndefined();
+  });
+});

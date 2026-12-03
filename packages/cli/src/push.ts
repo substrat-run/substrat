@@ -38,6 +38,8 @@ import {
   RUNTIME_BASELINE,
   PLATFORM_FEATURES_HEADER,
   PLATFORM_FEATURE_SCOPE_SWEEPER,
+  PLATFORM_FEATURE_SCOPE_FACET,
+  PLATFORM_SCOPE_FACET_MODULE,
   PNPM_LOCKFILE_REQUIRED,
   type AssetEntry,
   type AssetsNeed,
@@ -1550,6 +1552,42 @@ export async function assertPlaneSuppliesSweeper(
   );
 }
 
+/**
+ * Whether the project at `dir` declares supervised scopes (#3466): `substrat.entry.scopes` is
+ * `"supervised"`. Read here rather than through `entry.ts`, which imports this module.
+ */
+export function declaresSupervisedScopes(dir: string): boolean {
+  const pkgPath = join(resolve(dir), 'package.json');
+  if (!existsSync(pkgPath)) return false;
+  const s = (JSON.parse(readFileSync(pkgPath, 'utf8')) as { substrat?: { entry?: { scopes?: unknown } } }).substrat;
+  return s?.entry?.scopes === 'supervised';
+}
+
+/**
+ * Does the target control plane upload a supervised scope's facet (#3466)? A release whose entry
+ * declares `substrat.entry.scopes: "supervised"` carries its facet as a Text module, and only a plane
+ * that binds the Worker Loader beside it and hands the text to the supervisor can serve one: anything
+ * else would deploy a script whose every scope call fails. A plane says so with
+ * `PLATFORM_FEATURE_SCOPE_FACET`, which it lists only behind a switch it is deployed with, off by
+ * default. Silence is a refusal, before anything is uploaded, as for the sweeper (#1902).
+ */
+export async function assertPlaneShipsScopeFacets(
+  opts: { controlPlaneUrl: string; authHeader: Record<string, string>; slug: string },
+): Promise<void> {
+  const res = await planeFor(opts.controlPlaneUrl, opts.authHeader).request(
+    `/verticals/${encodeURIComponent(opts.slug)}/versions?limit=1`,
+    { method: 'GET' },
+  );
+  await res.body?.cancel();
+  if (planeSupplies(res.headers, PLATFORM_FEATURE_SCOPE_FACET)) return;
+  throw new Error(
+    `substrat.entry.scopes is "supervised", and the control plane at ${opts.controlPlaneUrl} does not say it ships a ` +
+      `supervised scope's facet (no '${PLATFORM_FEATURE_SCOPE_FACET}' in its ${PLATFORM_FEATURES_HEADER} header). ` +
+      'Without it the release would deploy and every call on a scope would fail (scope-facets.md §7).\n\n' +
+      '  Remove substrat.entry.scopes, run `substrat entry`, commit the result and push again, or push to a platform that ships it.',
+  );
+}
+
 /** Whether a control plane's response lists `feature` among the platform's features (#1902). */
 export function planeSupplies(headers: Headers, feature: string): boolean {
   return (headers.get(PLATFORM_FEATURES_HEADER) ?? '')
@@ -2021,6 +2059,8 @@ export async function push(opts: PushOptions): Promise<PushedRelease> {
   }
   // K-63: the platform builds the release, so the people declaration is judged here, before upload.
   checkedPeopleDeclaration(opts.people, opts.calls);
+  // #3466: a supervised entry ships only to a plane that says it uploads the facet with its loader.
+  if (declaresSupervisedScopes(opts.dir)) await assertPlaneShipsScopeFacets(opts);
   const snapshot = collectSourceSnapshot(opts.dir);
   // The snapshot, not the disk: it replaces the tree the platform builds, and its paths start at
   // the workspace root, which is where a member's lockfile lives.
@@ -2078,7 +2118,7 @@ export async function buildRelease(
   const entry = files.find((f) => f.replace(/\.[cm]?js$/, '') === mainBase) ?? files[0];
   if (!entry) throw new Error(`no built module found in ${out}`);
 
-  const modules = files.map((f) => ({ name: f, content: readFileSync(join(out, f)) }));
+  const modules: { name: string; content: Uint8Array; type?: string }[] = files.map((f) => ({ name: f, content: readFileSync(join(out, f)) }));
   // D-85 (#3752): the jobs the package places in a container, each pass bundled, in one module the
   // platform's pass box reads. Part of the bundle, so part of its digest.
   const passes = await containerPassesModule(opts.dir);
@@ -2086,6 +2126,18 @@ export async function buildRelease(
     if (files.includes(passes.name)) throw new Error(`the worker build wrote a module named ${passes.name}, which substrat push writes itself`);
     modules.push({ name: passes.name, content: passes.content });
     console.log(`bundled ${passes.jobs.length} container pass(es): ${passes.jobs.join(', ')}`);
+  }
+  // Track B (#3466): a supervised entry's scope code, packaged from the versions the vertical pins, as
+  // a Text module the script never runs. The uploader binds the Worker Loader that loads it. Part of
+  // the bundle, so part of its digest.
+  // The worker build's own modules are `.js` only (above), so the name is free.
+  if (declaresSupervisedScopes(opts.dir)) {
+    // Loaded here, not imported above: scope-facet.ts reads the pinned model-emit through entry.ts,
+    // which imports this module.
+    const { bundleScopeFacet } = await import('./scope-facet.js');
+    const facet = new TextEncoder().encode(await bundleScopeFacet(opts.dir));
+    modules.push({ name: PLATFORM_SCOPE_FACET_MODULE, content: facet, type: 'text/plain' });
+    console.log(`packaged the scope facet (${(facet.byteLength / 1_048_576).toFixed(1)} MB), loaded by the platform's supervisor`);
   }
   const concat = Buffer.concat(modules.map((m) => m.content));
 
@@ -2321,7 +2373,7 @@ export async function buildRelease(
   // only way an ungated version is a stored fact rather than a lost stdout warning.
   form.set('origin', JSON.stringify({ ...pushOrigin(), gate: linted.gate }));
   for (const m of modules) {
-    form.set(m.name, new Blob([m.content], { type: 'application/javascript+module' }), m.name);
+    form.set(m.name, new Blob([m.content], { type: m.type ?? 'application/javascript+module' }), m.name);
   }
   // Static files ride the SAME multipart body under a distinct part namespace (#340). The
   // `asset:` prefix is what keeps the two kinds apart at the far end: a module part is
