@@ -40,8 +40,17 @@
  * its messages off to that environment's broker (`deliveryEnvironmentIn`), never production's, whose
  * name does not change. Every other scope that is not an install hands off nothing.
  *
- * What is deliberately not here: edges between environments (D-83 step 5). A named environment's
- * scope is a preview, so everything but its own connections and its own broker stays inert.
+ * **An edge between two apps is bound per environment** (D-83's second position, #3530 step 5). A
+ * peer call made by a named environment's scope is answered by the scope of the SAME environment of
+ * the target app (`environmentPeerResolutionIn`), never by production's install and never by a
+ * preview no environment names. A target app with no environment of that name answers nothing: the
+ * record's "answered from recorded calls" is not built, so an environment with no pair has no edge.
+ * Production's calls go on resolving to production by the kernel's one rule (`resolvePeerInstanceFrom`).
+ *
+ * What is deliberately not here: a pairing that names two different environments, and the queued
+ * leg of a peer call (`peer-invoke`), which the drain still settles inert for every scope that is not
+ * an install. A named environment's scope is a preview, so everything but its own connections, its
+ * own broker and its synchronous peer calls to its pair stays inert.
  */
 import {
   ENVIRONMENT_CHECKPOINT_REASON,
@@ -53,11 +62,13 @@ import {
   type EnvironmentEffects,
   type EnvironmentServeAcknowledgement,
   type EnvironmentServing,
+  type PeerInstanceResolution,
   type Scope,
   type ScopeId,
   type TenantId,
 } from '@substrat-run/contracts';
 import { isPrimaryScope, isPrimaryScopeRow } from './scope-identity.js';
+import { peerVerticalSpellings, type PeerTenant } from './peer.js';
 import type { SwitchSql } from './system-switch.js';
 
 /** Directory-owned, on both adapters. One row per named environment; production has none. */
@@ -600,22 +611,81 @@ function environmentReachIn(
   scopeId: ScopeId | string,
 ): { reach: ConnectionReach; environment: string | null } {
   const none = { reach: 'none' as const, environment: null };
-  const row = sql.all(
-    'SELECT tenant_id, vertical, kind, slug, forked_from, status, expires_at FROM scopes WHERE scope_id = ?',
-    scopeId,
-  )[0] as unknown as (ScopeRow & { tenant_id: string; vertical: string | null }) | undefined;
+  const row = sql.all('SELECT tenant_id, kind, forked_from FROM scopes WHERE scope_id = ?', scopeId)[0] as unknown as
+    | { tenant_id: string; kind: string | null; forked_from: string | null }
+    | undefined;
   if (!row || row.tenant_id !== tenantId) return none;
   if (isPrimaryScopeRow(row)) return { reach: 'all', environment: PRODUCTION_ENVIRONMENT };
-  if (row.kind !== 'preview' || row.status !== 'active' || row.expires_at !== null || !row.vertical || !row.slug) return none;
-  const name = environmentOfPreviewSlug(row.vertical, row.slug);
-  if (name === null) return none;
-  const env = sql.all('SELECT effects FROM app_environments WHERE tenant_id = ? AND vertical = ? AND name = ?', tenantId, row.vertical, name)[0] as
+  const named = namedEnvironmentScopeIn(sql, tenantId, scopeId);
+  if (named === null) return none;
+  const env = sql.all('SELECT effects FROM app_environments WHERE tenant_id = ? AND vertical = ? AND name = ?', tenantId, named.vertical, named.name)[0] as
     | { effects: string | null }
     | undefined;
-  if (!env || effectsOfColumn(env.effects) !== 'own-connections') return none;
-  return previewOf(liveScopesOf(sql, tenantId, row.vertical), row.vertical, name)?.scope_id === scopeId
-    ? { reach: 'own', environment: name }
-    : none;
+  return env && effectsOfColumn(env.effects) === 'own-connections' ? { reach: 'own', environment: named.name } : none;
+}
+
+/**
+ * The named environment a scope IS, and may act as now (D-83): its app and the environment's name when
+ * the scope is the active, pinned preview that environment's name resolves to today (`previewOf`, so a
+ * second preview under the same slug is not it). Null for every other scope: an install (production), a
+ * preview no environment names, an environment's preview while it is suspended, archived or expiring, a
+ * fork or snapshot of one, and a scope that is not on record or is another tenant's.
+ *
+ * Unlike `environmentOfScopeIn` it answers only for a scope that may act as its environment now, and
+ * unlike `connectionReachIn` it does not follow the environment's effects: an edge between two apps is
+ * inside the platform, and needs no connection.
+ */
+export function namedEnvironmentScopeIn(
+  sql: SwitchSql,
+  tenantId: TenantId | string,
+  scopeId: ScopeId | string,
+): { vertical: string; name: string } | null {
+  const environment = environmentPreviewOfScopeIn(sql, tenantId, scopeId);
+  if (environment === null) return null;
+  const row = sql.all('SELECT status, expires_at FROM scopes WHERE scope_id = ?', scopeId)[0] as
+    | { status: string; expires_at: string | null }
+    | undefined;
+  return row?.status === 'active' && row.expires_at === null ? { vertical: environment.vertical, name: environment.name } : null;
+}
+
+/**
+ * Which instance of `vertical` answers a peer call from `callerScopeId` when the caller is not an
+ * install (D-83's second position, #3530 step 5): an edge between two apps is bound per environment,
+ * and nothing but production calls production.
+ *
+ * - `null` when the caller is an install, or is not a scope of the tenant on record: production's
+ *   rule (`resolvePeerInstanceFrom`) answers, unchanged.
+ * - `resolved` to the SAME environment of the target app when the caller is a named environment's
+ *   scope (`namedEnvironmentScopeIn`) and the target app has an environment of that name in the
+ *   tenant whose scope may act as it. Registered under a spelling of the peer name
+ *   (`peerVerticalSpellings`, #2252), the exact spelling first, as production's rule picks.
+ * - `not-installed` for every other caller that is not an install: a named environment whose pair the
+ *   target app does not have (never production's install in its place: "answered from recorded
+ *   calls" is not built), a preview no environment names, a fork, a snapshot, and an environment's
+ *   preview that is not active or not pinned. A peer binding is never read for these: a binding names
+ *   an install, and only an install may hold one.
+ */
+export function environmentPeerResolutionIn(
+  sql: SwitchSql,
+  tenant: PeerTenant,
+  callerScopeId: ScopeId | string,
+  vertical: string,
+): PeerInstanceResolution | null {
+  const caller = sql.all('SELECT tenant_id, kind, forked_from FROM scopes WHERE scope_id = ?', callerScopeId)[0] as unknown as
+    | { tenant_id: string; kind: string | null; forked_from: string | null }
+    | undefined;
+  if (!caller || caller.tenant_id !== tenant.id || isPrimaryScopeRow(caller)) return null;
+  const notInstalled: PeerInstanceResolution = { outcome: 'not-installed', tenantId: tenant.id, vertical };
+  const environment = namedEnvironmentScopeIn(sql, tenant.id, callerScopeId);
+  if (environment === null) return notInstalled;
+  for (const spelling of peerVerticalSpellings(vertical, tenant.slug)) {
+    if (!isEnvironmentTag(sql, tenant.id, spelling, environment.name)) continue;
+    const pair = previewOf(liveScopesOf(sql, tenant.id, spelling), spelling, environment.name);
+    if (pair && pair.scope_id !== callerScopeId && namedEnvironmentScopeIn(sql, tenant.id, pair.scope_id)?.name === environment.name) {
+      return { outcome: 'resolved', instance: { tenantId: tenant.id, scopeId: pair.scope_id as ScopeId, vertical } };
+    }
+  }
+  return notInstalled;
 }
 
 /**

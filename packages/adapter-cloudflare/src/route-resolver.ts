@@ -318,13 +318,19 @@ interface PeerCallReader {
     callerScopeId: string,
     callerVertical: string,
     vertical: string,
-    opts?: { publish?: boolean },
+    opts?: { publish?: boolean; environments?: boolean },
   ): Promise<PeerCallTargetRowLike>;
 }
 
 /** `peerCallTarget`'s answer, as the router reads it. */
 export interface PeerCallTargetRowLike {
-  caller: { state: 'ok' | 'unknown' | 'not-primary' | 'inactive'; status: string | null; tenantSlug?: string | null };
+  /** `environment` (D-83, #3530 step 5): the named environment the caller is the scope of; absent for an install. */
+  caller: {
+    state: 'ok' | 'unknown' | 'not-primary' | 'inactive';
+    status: string | null;
+    tenantSlug?: string | null;
+    environment?: string;
+  };
   outcome: 'resolved' | 'not-installed' | 'ambiguous' | 'bound-unavailable';
   count: number;
   target: {
@@ -360,6 +366,12 @@ export type PeerCallDecision =
       outboundHosts: string[] | null;
       calls: string[] | null;
       depth: number;
+      /**
+       * D-83 (#3530 step 5): the named environment both ends are in, or null for production's install
+       * calling production's. A target in a named environment is not an install, so its dispatch is
+       * `primary: false` (#2005): it causes no outbound effects, as every preview does.
+       */
+      environment: string | null;
     }
   | { outcome: 'refused'; code: 'not_found' | 'conflict' | 'forbidden' | 'unavailable'; message: string };
 
@@ -412,9 +424,12 @@ const logPeerComparison = (c: PeerReadModelComparison): void => {
  * 3. **The caller is who the platform says it is**: its scope record still names the vertical
  *    the dispatch ran as, in this tenant. Read here rather than taken from routing, so this
  *    path does not inherit #1713.
- * 4. **The caller is a live primary instance** — not suspended, archived, a fork or a preview.
+ * 4. **The caller is a live primary instance** — not suspended, archived, a fork or a preview —
+ *    or the live scope of one of its app's named environments (D-83, #3530 step 5).
  * 5. **The target resolves** to exactly one live primary instance in the SAME tenant, by the
- *    kernel's one rule. Never guessed when a tenant runs two.
+ *    kernel's one rule. Never guessed when a tenant runs two. A named environment's caller
+ *    resolves to the same environment of the target app, or is refused: nothing but production
+ *    calls production.
  * 6. **The target has a script to dispatch.**
  *
  * Gates 1 and 2 read only the dispatch parameters. Gates 3 to 6 read the directory's answer, which
@@ -430,9 +445,12 @@ export function createPeerCallResolver(
   // Per call, never held: a stub belongs to the request that created it (see above).
   const directory = (publish: boolean) => (k: PeerCallKey): Promise<PeerCallTargetRowLike> => {
     const cp = controlPlane.get(controlPlane.idFromName('control-plane')) as unknown as PeerCallReader;
-    return publish
-      ? cp.peerCallTarget(k.tenantId, k.callerScopeId, k.callerVertical, k.vertical, { publish: true })
-      : cp.peerCallTarget(k.tenantId, k.callerScopeId, k.callerVertical, k.vertical);
+    // `environments`: this resolver dispatches a named environment's pair as no install (D-83), so
+    // it asks for the pair. A directory that predates it ignores the argument and refuses the caller.
+    return cp.peerCallTarget(k.tenantId, k.callerScopeId, k.callerVertical, k.vertical, {
+      ...(publish ? { publish: true } : {}),
+      environments: true,
+    });
   };
   const read = peerCallRead(directory, readModel);
   return async (caller, target) => {
@@ -490,6 +508,17 @@ function peerCallRead(
   };
 }
 
+/**
+ * The refusal a named environment earns when the target app has no environment of its name (D-83's
+ * second position): an edge is bound per environment, and production's install is never answered in
+ * its place. Names the way to give the call a pair.
+ */
+export const unpairedEnvironmentMessage = (caller: string, target: string, environment: string): string =>
+  `'${caller}' is calling from its environment '${environment}', and '${target}' has no environment ` +
+  `'${environment}' in this tenant to answer it. An edge between two apps is bound per environment, ` +
+  `and nothing but production calls production (D-83): name a pinned preview of '${target}' tagged ` +
+  `'${environment}' as an environment (substrat environment add ${environment}), or call from production.`;
+
 /** Gates 3 to 6 over the directory's answer (or the read model's copy of it). */
 function peerCallDecisionOf(caller: PeerCaller, target: string, row: PeerCallTargetRowLike): PeerCallDecision {
   if (row.caller.state === 'unknown') {
@@ -529,6 +558,10 @@ function peerCallDecisionOf(caller: PeerCaller, target: string, row: PeerCallTar
       message: `the bound instance of '${target}' is unavailable; rebind or clear this app's peer binding`,
     };
   }
+  const environment = row.caller.environment ?? null;
+  if (environment !== null && (row.outcome !== 'resolved' || !row.target)) {
+    return { outcome: 'refused', code: 'not_found', message: unpairedEnvironmentMessage(caller.vertical, target, environment) };
+  }
   if (row.outcome === 'not-installed' || !row.target) {
     return {
       outcome: 'refused',
@@ -557,5 +590,6 @@ function peerCallDecisionOf(caller: PeerCaller, target: string, row: PeerCallTar
     outboundHosts: jsonList(row.target.outbound_json),
     calls: jsonList(row.target.calls_json),
     depth: caller.depth + 1,
+    environment,
   };
 }

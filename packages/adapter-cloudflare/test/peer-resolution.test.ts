@@ -1,8 +1,10 @@
 import { env } from 'cloudflare:test';
 import { beforeAll, expect, it } from 'vitest';
 import { platformActorId, scopeId, tenantId } from '@substrat-run/contracts';
-import { ulid } from '@substrat-run/kernel';
+import { heldVersion } from '@substrat-run/contract-tests';
+import { previewScopeSlug, ulid } from '@substrat-run/kernel';
 import type { ControlPlaneDO } from '../src/control-plane-do.js';
+import { peerCallEntryOf } from '../src/route-read-model-publisher.js';
 import { CloudflareScopeHost } from './test-host.js';
 import { warmControlPlane } from './do-warmup.js';
 
@@ -111,4 +113,88 @@ it('a bare declared name reaches this tenant\'s pinned install (`<tenantSlug>/<s
   await host.admin.setPeerBinding(actor, tenant, caller, 'board', boardPinned);
   expect((await dir.peerCallTarget(tenant, caller, `${pin}/board-room`, 'board')).target?.scope_id).toBe(boardPinned);
   expect(await host.admin.resolvePeerInstance(tenant, caller, 'board')).toMatchObject({ outcome: 'resolved', instance: { scopeId: boardPinned } });
+});
+
+// Nine scopes, two versions and an environment serve, each a directory round trip: about 20 s on a
+// laptop's workerd, as the pinned-name test above takes 15 s there. Hence the explicit timeout.
+it('a named environment\'s call reaches its own pair, on that environment\'s script and version, and never production (D-83, #3530 step 5)', { timeout: 60_000 }, async () => {
+  const host = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE });
+  const actor = platformActorId.parse(ulid());
+  const tenant = tenantId.parse(ulid());
+  const id = () => scopeId.parse(ulid());
+  const [desk, crm] = [`desk-${tenant.toLowerCase()}`, `crm-${tenant.toLowerCase()}`];
+  await host.admin.createTenant(actor, { id: tenant, slug: `peer-${tenant.toLowerCase()}`, name: 'Peer' });
+  await host.admin.registerVertical(actor, { slug: crm, name: crm, source: 'cli' });
+  const version = async (outbound: string): Promise<string> => {
+    const v = ulid();
+    await host.admin.publishVersion(actor, await heldVersion({
+      id: v, verticalSlug: crm, version: `1.0.${v.toLowerCase()}`, manifestDigest: `m-${v}`, permissionDigest: 'p', migrationDigest: 'g',
+      deploymentRef: `${crm}-${v.toLowerCase()}`,
+      manifestJson: JSON.stringify({
+        version: '1.0.0', entry: 'index.js', compatibilityDate: '2026-07-01', outbound: [outbound],
+        registry: { permissions: [], roles: [], entityGrants: [] }, digests: { manifest: 'm', permission: 'p', migration: 'g' },
+      }),
+    }));
+    await host.admin.admitVersion(actor, v);
+    return v;
+  };
+  const [v1, v2] = [await version('prod.example'), await version('staging.example')];
+  const prodRef = `${crm}-serving`;
+  await host.admin.setVerticalServing(actor, crm, { ref: prodRef, versionId: v1, doClasses: ['ScopeDO'], migrationTag: 'v1' });
+  const live = async (vertical: string, extra: Record<string, unknown> = {}) => {
+    const s = id();
+    await host.provisionScope(actor, { tenantId: tenant, scopeId: s, vertical, ...extra });
+    await host.admin.activateScope(actor, tenant, s);
+    return s;
+  };
+  const preview = (vertical: string, tag: string, install: ReturnType<typeof id>) =>
+    live(vertical, { kind: 'preview', slug: previewScopeSlug(vertical, tag), forkedFrom: install, forkedAt: new Date().toISOString() });
+  const [deskProd, crmProd] = [await live(desk), await live(crm)];
+  await host.admin.bindScopeVersion(actor, tenant, crmProd, v1);
+  const environment = async (vertical: string, name: string, install: ReturnType<typeof id>) => {
+    const s = await preview(vertical, name, install);
+    await host.admin.defineEnvironment(actor, { tenantId: tenant, vertical, name });
+    return s;
+  };
+  const deskStaging = await environment(desk, 'staging', deskProd);
+  const crmStaging = await environment(crm, 'staging', crmProd);
+  await host.admin.bindScopeVersion(actor, tenant, crmStaging, v1);
+  // crm's staging serves v2 from a script of its own (#3530 step 4).
+  const stagingRef = `${crm}_e${ulid().toLowerCase()}`;
+  const input = { tenantId: tenant, vertical: crm, name: 'staging' };
+  await host.admin.setEnvironmentServing(actor, input, { ref: stagingRef, versionId: v2, doClasses: ['ScopeDO'], migrationTag: 'v1' }, null);
+  await host.admin.bindScopeVersion(actor, tenant, crmStaging, v2, { servingRef: stagingRef, expectedVersionId: v1 });
+  const deskQa = await environment(desk, 'qa', deskProd);
+  await preview(crm, 'qa', crmProd); // crm has a preview tagged qa, but no environment of that name
+  const scratch = await preview(desk, 'scratch', deskProd);
+
+  const dir = env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName('control-plane')) as unknown as DurableObjectStub<ControlPlaneDO>;
+  const read = (caller: ReturnType<typeof id>) => dir.peerCallTarget(tenant, caller, desk, crm, { environments: true });
+  const key = (caller: ReturnType<typeof id>) => ({ tenantId: tenant, callerScopeId: caller, callerVertical: desk, vertical: crm });
+  const source = { target: { serving_ref: null, version_ref: 'x' }, pinned: false };
+
+  // Production calls production, under production's script and version, as before.
+  const prod = await read(deskProd);
+  expect(prod.caller).toEqual({ state: 'ok', status: 'active', tenantSlug: `peer-${tenant.toLowerCase()}` });
+  expect(prod.target).toMatchObject({ scope_id: crmProd, deployment_ref: prodRef, outbound_json: '["prod.example"]' });
+  expect(peerCallEntryOf(key(deskProd), { row: prod, source })).not.toBeNull();
+
+  // Staging calls staging, on its own script, under the version that script runs.
+  const staging = await read(deskStaging);
+  expect(staging.caller).toMatchObject({ state: 'ok', environment: 'staging' });
+  expect(staging.target).toMatchObject({ scope_id: crmStaging, deployment_ref: stagingRef, outbound_json: '["staging.example"]' });
+  // Answered by the directory alone: the read model's per-app serving entry holds production's policy.
+  expect(peerCallEntryOf(key(deskStaging), { row: staging, source })).toBeNull();
+  await expect(host.admin.resolvePeerInstance(tenant, deskStaging, crm)).resolves.toMatchObject({ instance: { scopeId: crmStaging } });
+  // A router that does not ask for the pair is refused it, as every preview is: it would dispatch it as an install.
+  expect((await dir.peerCallTarget(tenant, deskStaging, desk, crm)).caller).toEqual({
+    state: 'not-primary', status: 'active', tenantSlug: `peer-${tenant.toLowerCase()}`,
+  });
+
+  // An environment with no pair reaches nothing; a preview no environment names is refused as before.
+  expect(await read(deskQa)).toMatchObject({ caller: { state: 'ok', environment: 'qa' }, outcome: 'not-installed', target: null });
+  expect((await read(scratch)).caller.state).toBe('not-primary');
+  // A suspended environment's scope is inactive, not a preview.
+  await host.admin.suspendScope(actor, tenant, deskStaging);
+  expect((await read(deskStaging)).caller).toMatchObject({ state: 'inactive', environment: 'staging' });
 });

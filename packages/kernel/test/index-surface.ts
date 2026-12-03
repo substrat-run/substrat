@@ -666,6 +666,9 @@ export const INDEX_VALUE_EXPORTS = [
   'environmentOfPreviewSlug',
   // #3639: the environment a scope belongs to whatever its effects, what erasure finds its broker by.
   'environmentOfScopeIn',
+  // D-83 (#3530 step 5): an edge per environment. Which instance answers a peer call from a scope that
+  // is no install; both adapters' resolvePeerInstance and the hosted peerCallTarget apply it.
+  'environmentPeerResolutionIn',
   // #3638: the named environment a scope is the preview of, or null.
   'environmentPreviewOfScopeIn',
   'environmentServedVersionIn',
@@ -886,6 +889,8 @@ export const INDEX_VALUE_EXPORTS = [
   'moduleRowsErased',
   'moveImportCursor',
   'moveSwitch',
+  // D-83 (#3530 step 5): the named environment a scope is and may act as now (active, pinned), or null.
+  'namedEnvironmentScopeIn',
   'newImpersonationSession',
   'newMarkupRow',
   // K-63 (#3624): an erasure at a master reaches its dependents; both adapters keep what is owed.

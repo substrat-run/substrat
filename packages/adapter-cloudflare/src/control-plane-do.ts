@@ -130,6 +130,7 @@ import {
   claimEnvironmentServeIn,
   defineEnvironmentIn,
   ENVIRONMENT_SCRIPT_JOIN_SQL,
+  environmentPeerResolutionIn,
   environmentsOf,
   HOME_SCOPE_TYPE,
   homeScopeIn,
@@ -4835,8 +4836,11 @@ export class ControlPlaneDO extends DurableObject {
 
   /** Binding is read at call execution, so a queued invoke follows the current explicit choice. */
   resolvePeerInstance(tenantId: string, callerScopeId: string, vertical: string): PeerInstanceResolution {
-    const binding = this.peerBinding(tenantId, callerScopeId, vertical);
     const tenant = this.peerTenant(tenantId);
+    // D-83 (#3530 step 5): a caller that is not an install is answered per environment.
+    const perEnvironment = environmentPeerResolutionIn(this.kernelSql, tenant, callerScopeId, vertical);
+    if (perEnvironment) return perEnvironment;
+    const binding = this.peerBinding(tenantId, callerScopeId, vertical);
     return resolvePeerInstanceFrom(this.peerCandidates(tenant, vertical), tenant, vertical, (binding?.target_scope_id as ScopeId | undefined) ?? null, binding?.invalidated === 1);
   }
 
@@ -5013,15 +5017,20 @@ export class ControlPlaneDO extends DurableObject {
    * `publish` (#3395, K-72) is the router's read-model miss: a dispatchable answer is queued for
    * publishing unless it is published already. A directory that predates it ignores the argument.
    * The answer is the same either way.
+   *
+   * `environments` (D-83, #3530 step 5) is a router that dispatches a named environment's pair as a
+   * scope that is no install: only it is answered with the pair (`readPeerCallTarget`).
    */
   peerCallTarget(
     tenantId: string,
     callerScopeId: string,
     callerVertical: string,
     vertical: string,
-    opts?: { publish?: boolean },
+    opts?: { publish?: boolean; environments?: boolean },
   ): PeerCallTargetRow {
-    const read = readPeerCallTarget(this.sql, tenantId, callerScopeId, callerVertical, vertical);
+    const read = readPeerCallTarget(this.sql, tenantId, callerScopeId, callerVertical, vertical, {
+      environments: opts?.environments === true,
+    });
     if (opts?.publish === true && this.routePublisher) {
       // Optional, as `readRoute`'s: a fill that cannot be queued must not fail a read that succeeded.
       // This method's own return starts the flush (`kickRouteReadModelAfterEveryCall`).
