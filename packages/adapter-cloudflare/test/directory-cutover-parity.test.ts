@@ -2,7 +2,8 @@ import { env, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 import { ulid } from '@substrat-run/kernel';
 import { registryStub } from '../src/directory-objects.js';
-import { cutoverParityOf, cutoverParityPage, tenantCutoverParityOf, type CutoverParityPage, type CutoverRow, type TenantCutoverParity } from '../src/directory-cutover.js';
+import { CUTOVER_TABLES, cutoverCoverageOf, cutoverParityOf, cutoverParityPage, tenantCutoverParityOf, type CutoverParityPage, type CutoverRow, type TenantCutoverParity } from '../src/directory-cutover.js';
+import type { ComparisonReceipt } from '../src/directory-mirror-verify.js';
 import { seed } from './directory-split-fixture.js';
 
 /**
@@ -31,6 +32,19 @@ const plantRecord = (tenantId: string, state: 'on' | 'draining' | 'off', sinceVe
       tenantId, state, sinceVersion, AT,
     ),
   );
+/** The comparison's run row and per-owner reports, as the directory keeps them. */
+const comparison = (directory: Directory) =>
+  runInDurableObject(directory, (_i, s) => ({
+    run: s.storage.sql.exec(`SELECT * FROM directory_mirror_verify_run`).toArray(),
+    owners: s.storage.sql.exec(`SELECT * FROM directory_mirror_verify ORDER BY owner`).toArray(),
+  }));
+/** Rewrite the comparison's run row: a run that began before the mirror switched a table on, or a later run. */
+const editRun = (directory: Directory, edit: { drop?: string; run?: number }) =>
+  runInDurableObject(directory, (_i, s) => {
+    const row = s.storage.sql.exec(`SELECT run, tables FROM directory_mirror_verify_run WHERE id = 1`).one() as { run: number; tables: string };
+    const tables = (JSON.parse(row.tables) as string[]).filter((t) => t !== edit.drop);
+    s.storage.sql.exec(`UPDATE directory_mirror_verify_run SET tables = ?, run = ? WHERE id = 1`, JSON.stringify(tables), edit.run ?? row.run);
+  });
 const both = async (directory: Directory) => ({
   flags: await runInDurableObject(directory, (_i, s) => s.storage.sql.exec(`SELECT * FROM directory_mirror_cutover ORDER BY tenant_id`).toArray()),
   records: await runInDurableObject(registry(), (_i, s) => s.storage.sql.exec(`SELECT * FROM directory_tenant_cutover ORDER BY tenant_id`).toArray()),
@@ -52,7 +66,7 @@ async function tenantParity(directory: Directory, tenantId: string): Promise<Ten
  * A tenant compared clean and flipped on for real, so its registry record is the one the flip wrote;
  * `other` is a second tenant of the same world, never flipped.
  */
-async function flippedForReal(directory: Directory): Promise<{ t: string; other: string }> {
+async function flippedForReal(directory: Directory, beforeFlip?: () => Promise<unknown>): Promise<{ t: string; other: string }> {
   const { t, other } = await runInDurableObject(directory, (_i, s) => {
     const w = seed(s.storage.sql);
     s.storage.sql.exec(`DELETE FROM directory_mirror_outbox`);
@@ -66,6 +80,7 @@ async function flippedForReal(directory: Directory): Promise<{ t: string; other:
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
   await directory.settleDirectoryMirror();
+  await beforeFlip?.();
   const r = await directory.cutOverTenantDirectory(t, 'on', 'staff:test');
   if ('refused' in r) throw new Error(r.refused);
   return { t, other };
@@ -179,8 +194,9 @@ describe('directory cut-over parity, the registry against the directory (K-68 st
     const on = await tenantParity(directory, t);
     expect(on).toMatchObject({ tenantId: t, known: true, standing: 'parity', verdict: 'agrees', directory: { state: 'on', recorded: true }, registry: { state: 'on' } });
     expect(on.registry!.sinceVersion).toBe(on.directory!.sinceVersion);
+    expect(on.coverage).toMatchObject({ standing: 'verified', compared: CUTOVER_TABLES, uncompared: [], checkedAt: on.directory!.verifiedAt });
     // A tenant of the same world never flipped: nothing to compare, which a page leaves silent.
-    expect(await tenantParity(directory, other)).toMatchObject({ known: true, standing: 'no-evidence', verdict: null, directory: null, registry: null });
+    expect(await tenantParity(directory, other)).toMatchObject({ known: true, standing: 'no-evidence', verdict: null, directory: null, registry: null, coverage: null });
     // An id the directory has no tenant for: no evidence, and said to be unknown.
     expect(await tenantParity(directory, `nope-${ulid()}`)).toMatchObject({ known: false, standing: 'no-evidence', verdict: null });
     // A registry record with no flag: drift.
@@ -205,5 +221,48 @@ describe('directory cut-over parity, the registry against the directory (K-68 st
     expect(tenantCutoverParityOf('t', true, flag({ state: 'draining', recorded: true }), record('on', 7))).toMatchObject({ standing: 'parity', verdict: 'draining' });
     expect(tenantCutoverParityOf('t', true, flag({}), record('on', 9))).toMatchObject({ standing: 'drift', verdict: 'ahead' });
     expect(tenantCutoverParityOf('t', true, null, null)).toMatchObject({ standing: 'no-evidence', verdict: null });
+  });
+
+  it('calls a tenant whose flags agree but whose frozen family the comparison never read incomplete, and writes nothing', async () => {
+    const directory = directoryOf();
+    // The comparison finished clean, but its run's tables lack connect links: a run that began before the
+    // mirror switched them on. The gate asks only that it finished after the switch, so the flip is admitted.
+    const { t } = await flippedForReal(directory, () => editRun(directory, { drop: '_substrat_connect_links' }));
+    const before = { ...(await both(directory)), comparison: await comparison(directory) };
+
+    const one = await tenantParity(directory, t);
+    expect(one).toMatchObject({ standing: 'parity', verdict: 'agrees', directory: { state: 'on', tables: CUTOVER_TABLES } });
+    expect(one.coverage).toMatchObject({ standing: 'incomplete', uncompared: ['_substrat_connect_links'], checkedAt: one.directory!.verifiedAt });
+    expect(one.coverage!.compared).toEqual(CUTOVER_TABLES.filter((x) => x !== '_substrat_connect_links'));
+    expect(one.coverage!.reason).toContain('did not compare _substrat_connect_links');
+
+    // The next run has begun and not reached the tenant: no row keeps the tables its last comparison read.
+    await editRun(directory, { run: Number((before.comparison.run[0] as { run: number }).run) + 1 });
+    expect((await tenantParity(directory, t)).coverage).toMatchObject({ standing: 'incomplete', compared: [], uncompared: CUTOVER_TABLES });
+    await editRun(directory, { run: Number((before.comparison.run[0] as { run: number }).run) });
+
+    // Read-only: the flags, the records and the comparison's rows are as they were.
+    expect({ ...(await both(directory)), comparison: await comparison(directory) }).toEqual(before);
+  });
+
+  it('judges the frozen tables against the comparison receipt: verified, differs, incomplete or none', () => {
+    const tally = { rows: 4, missing: 0, extra: 0, differs: 0, inFlight: 0, truncated: 0, sample: [], entries: { checked: 1, differ: 0, inFlight: false, sample: [], truncated: false }, filled: true, error: null };
+    const receipt = (over: Partial<ComparisonReceipt['result']> = {}, tables: string[] | null = ['a', 'b', 'c']): ComparisonReceipt => {
+      const result = { ...tally, ...over };
+      const verified = result.error === null && result.missing + result.extra + result.differs === 0 && result.truncated === 0 && !!result.entries && result.entries.differ === 0;
+      return { checkedAt: AT, result: { ...result, verified }, tables };
+    };
+    // Genuinely complete: nothing differs, nothing in flight (keys or entries), every frozen table compared.
+    expect(cutoverCoverageOf(['a', 'b'], receipt())).toEqual({ standing: 'verified', checkedAt: AT, compared: ['a', 'b'], uncompared: [], reason: null });
+    expect(cutoverCoverageOf(['a', 'd'], receipt())).toMatchObject({ standing: 'incomplete', compared: ['a'], uncompared: ['d'] });
+    expect(cutoverCoverageOf(['a'], receipt({}, null))).toMatchObject({ standing: 'incomplete', compared: [], uncompared: ['a'] });
+    expect(cutoverCoverageOf(['a'], receipt({ differs: 1 }))).toMatchObject({ standing: 'differs', compared: ['a'] });
+    expect(cutoverCoverageOf(['a'], receipt({ entries: { ...tally.entries, differ: 1 } }))).toMatchObject({ standing: 'differs' });
+    expect(cutoverCoverageOf(['a'], receipt({ error: 'refused' }))).toMatchObject({ standing: 'incomplete', compared: [], uncompared: ['a'] });
+    expect(cutoverCoverageOf(['a'], receipt({ truncated: 1 }))).toMatchObject({ standing: 'incomplete', compared: ['a'] });
+    // Changes in flight: the receipt still verifies, but keys were set aside unjudged, or entries not compared.
+    expect(cutoverCoverageOf(['a'], receipt({ inFlight: 2 }))).toMatchObject({ standing: 'incomplete', compared: ['a'], reason: expect.stringMatching(/in flight/) });
+    expect(cutoverCoverageOf(['a'], receipt({ entries: { ...tally.entries, checked: 0, inFlight: true } }))).toMatchObject({ standing: 'incomplete', reason: expect.stringMatching(/in flight/) });
+    expect(cutoverCoverageOf(['a'], null)).toMatchObject({ standing: 'none', checkedAt: null, uncompared: ['a'] });
   });
 });
