@@ -1,0 +1,163 @@
+---
+status: built
+layer: plan
+description: The protocol that proves one controlled event of the pilot app reaches the lake through its broker, once, sealed and within seconds, with the drain shipping nothing; the read-only check behind it.
+---
+
+# The broker-to-lake pilot: proving one event
+
+#3472 makes the lake one subscriber of the delivery broker (K-74). The code is on `main` behind
+switches that are off by default ([target-architecture.md](../target-architecture.md), the row "The
+lake becomes a subscriber of the broker"), and production configuration binds the broker's
+delivery-events stream for **one pilot app** (`BROKER_DELIVERY_LAKE_APPS` in
+`apps/control-plane/wrangler.jsonc`). What is missing is evidence from a deployed app. This
+document is the protocol that produces it for a single controlled event, after the next release.
+It does not switch anything on; the steps that do are marked **owner's step**, and are not
+performed by whoever runs the checks.
+
+The issue's done-when, in five claims, each with the read that settles it:
+
+| Claim | Settled by | Check |
+|---|---|---|
+| The broker owns the scope's lake, and its intents | the staff readiness read (`GET /api/delivery-broker/retirement-readiness`) | `ownership` |
+| The event is in the lake exactly once | `kernel.events`, by the event's id | `once` |
+| Its payload is sealed per subject on the new path | the lake row's payload shape (never its content) | `sealed` |
+| It shipped within seconds of commit | the staff comparison (`GET /api/delivery-broker/comparison`, one scope, since the trial began): commit to `drained_at` | `latency` |
+| The drain shipped nothing for it | ownership, plus a ship younger than every other driver's hold | `drain-idle` |
+| The broker neither retried it into a dead letter nor lost it | `kernel.broker_deliveries`, by message id | `delivery-events` |
+
+`node scripts/lake-pilot-check.mjs` runs all of them. Its rules are
+`scripts/lake/pilot-judge.mjs`, tested by `pnpm test:lake-pilot` in CI.
+
+## 1. Why this runs against production, read-only
+
+The lake has no test twin: one bucket, and `pnpm lint:broker-delivery-lake` refuses the
+delivery-events stream in any environment but production. The TEST environment therefore proves
+only the pieces, and they are proven already: `packages/contract-tests/src/broker-lake-suite.ts`
+on both adapters (switch off, one sealed ship, one owner, switch-back), and the workerd regression
+from the uploaded app's binding to the stream (#3846). What is left is behaviour on the deployed
+path, which only production has. So everything below that the checker does is a read, and
+everything that changes production (a switch, a serve, the event itself) is an owner's step.
+
+## 2. Preconditions
+
+All of these hold before the controlled event (section 4). The checker verifies the ones marked ✓; the rest are confirmed
+by the owner, who records the answer in the pilot's issue.
+
+1. **The release.** The first release after `@substrat-run/kernel@0.233.0` (3 December 2026), the
+   one whose Version PR carries `.changeset/delivery-lake-single-app.md`. Its deploy puts #3830's
+   configuration on the production control plane. Confirm the production deploy of the control
+   plane from that release finished green.
+2. **The pilot pair.** One tenant and app: the app is the one `BROKER_DELIVERY_LAKE_APPS` names,
+   and the tenant is one that has an active production install of it. Pick **one scope** of that
+   install that is quiet (no other traffic expected for the trial's half hour). Write the three ids
+   down; this document does not name them.
+3. **The switches (owner's step).** On the production control plane, set outside the checked-in
+   configuration:
+   - `DELIVERY_BROKER_LIVE` includes `<tenant id>:<registry app id>` (live implies shadow).
+   - `DELIVERY_BROKER_LAKE` includes the same entry.
+   - `LAKE_PAYLOAD_SEAL` is `on`.
+   ✓ `ownership` fails unless the scope reads `mode: live`, `intents: broker`, `lake: broker`.
+   `DELIVERY_BROKER_LAKE_ENVIRONMENTS` stays unset: this pilot is production's install only.
+   Whether `LAKE_PAYLOAD_SEAL` is on cannot be read from outside; `sealed` is how it shows.
+4. **A serve after the release (owner's step).** The pilot app is served in place (or promoted)
+   after the release's control-plane deploy, so its serving script carries the delivery-events
+   binding and the platform's broker. ✓ `ownership` fails if the serving version's
+   `platformBroker` is not `true`.
+5. **The binding is on the serving script (owner's read).** With a Cloudflare credential that can
+   read Workers scripts, and the scope's serving script from its directory record
+   (`GET /api/tenants/<tenant>/scopes/<scope>` → `servingRef`):
+
+   ```sh
+   curl -s -H "Authorization: Bearer $TOKEN" \
+     "https://api.cloudflare.com/client/v4/accounts/$ACCOUNT/workers/dispatch/namespaces/substrat-verticals/scripts/$SERVING_REF/bindings" \
+     | jq -c '.result[] | select(.type == "pipelines") | {name, type}'
+   ```
+
+   Expected: exactly `{"name":"SUBSTRAT_BROKER_DELIVERY_LAKE","type":"pipelines"}`. The `jq` keeps
+   names and types only. Without this read, a clean pilot's delivery-events check passes on an empty
+   table, which proves nothing about the stream.
+6. **The checker can read.** A built `@substrat-run/control-plane-api`
+   (`pnpm --filter @substrat-run/control-plane-api build`), the lake's read-only query token in the
+   secrets file as `scripts/lake-sql-smoke.mjs` reads it, and a staff `substrat login` session (both
+   staff reads refuse a service token).
+
+## 3. The controlled event
+
+**One operation, one event, one synthetic subject.** Choose an operation of the pilot app that
+emits exactly one event whose `piiClass` is not `none` and that carries a `subjectId`, acting on a
+record made for the trial (a test person, never a real one). An event classified `none` proves
+nothing about sealing, and the checker answers `inconclusive` for it. A synthetic subject is also
+the rollback for a sealing failure: if the payload lands in clear text, what lands is test data.
+
+## 4. Steps
+
+Times are UTC; the checker prints UTC. T0 is the commit.
+
+| When | Who | What | Expected |
+|---|---|---|---|
+| before T0 | checker | `node scripts/lake-pilot-check.mjs --tenant <t> --app <app> --scope <s> --since <T0 − 1 min>` | `ownership` ✓. Every event check unproven (no event yet). Exit 2. |
+| T0 | **owner** | Run the controlled operation once, in the pilot scope. Note the time and, if the response names it, the event id. | One commit. |
+| T0 + 1 min | checker | Same command. | `once` pending (the lake shows a row up to ~6 min after its ship). Exit 2. A `delivery-events` row this early is a retry: note it. |
+| T0 + 7 min | checker | Same command. With one event in the scope it is found on its own; with more, add `--event <id>` from the list printed. | `once` ✓, `sealed` ✓, `delivery-events` ✓. `latency` and `drain-idle` pending (the comparison counts an event 20 min after commit). Exit 2. |
+| T0 + 21 min | checker | Same command, `--json` for the record. | Every required check ✓. `PASS`, exit 0. Attach the JSON to the pilot's issue. |
+
+## 5. Pass and fail
+
+**Pass** is the checker's `PASS` at T0 + 21 min, together with precondition 5's binding read:
+
+- `ownership`: the scope's mode is `live`, intents and lake both `broker`, `platformBroker: true`.
+- `once`: one row in `kernel.events` with the event's id, in the scope asked about.
+- `sealed`: the payload is `{"__sealed": {keyId, ciphertext}}` and nothing else.
+- `latency`: commit to `drained_at` at most **60 s**. One lake-receiver attempt watches about 15 s
+  for its ship to land, so a figure near that means one retry; over 60 s is a fail to look into
+  even when the rest passes.
+- `drain-idle`: the ship came less than **10 minutes** after commit. For a scope whose lake the
+  broker owns, the `*/15` pass hands the scope to its drain object and ships nothing, and every
+  drain that is not the broker's own ask leaves events younger than `BROKER_LIVE_HOLD_MS` (10 min)
+  alone. Ownership plus a younger ship is therefore the broker's ask. No record names the driver
+  of a lake ship, so this is the strongest evidence available without new code.
+- `delivery-events`: no row for the message (a clean delivery writes none), or retries with no
+  dead letter.
+
+`delivery-stream` is informational: whether the app has any delivery event in the lake within 14
+days. A clean pilot leaves it empty, and only the binding read says the stream is wired.
+
+**Fail**, and what each most likely means:
+
+| Check fails | Most likely | Next read |
+|---|---|---|
+| `ownership`: `lake-not-switched`, `not-switched`, `shadow-only` | a switch entry is missing or misspelled (it must be the registry app id, `<team>/<slug>`) | the switches, owner's step |
+| `ownership`: `pushed-before-broker`, `platformBroker` false | the app was not served after the release | precondition 4 |
+| `once`: no row after 6 min | the broker's ask was declined or failed | the broker's dead letters for the scope (dashboard), `delivery-events` |
+| `once`: two rows | shipped twice: one owner was not one | stop the pilot (rollback), keep the JSON |
+| `sealed`: `clear` | `LAKE_PAYLOAD_SEAL` is not on | rollback; the row holds the synthetic subject's data |
+| `latency` or `drain-idle`: over 10 min, or `drainOnly` | the scope did not hand the event off with the lake owed, and the drain shipped it after the hold: the app's kernel predates the lake receiver | the app's kernel pin |
+| `delivery-events`: dead letter | the ship was asked and never landed | the dead letter's attempts and status |
+
+## 6. Rollback (owner's steps)
+
+Each reverses on its own, in this order, and none needs a deploy of the control plane except the
+last:
+
+1. **Hand the lake back to the drain**: remove the entry from `DELIVERY_BROKER_LAKE`. The
+   broker's next ask is answered `declined`, and the drain ships the scope again from its next
+   run (the `*/15` pass, or the scope's own wake). Nothing is lost: an event either carries the
+   stamp or is shipped by the drain, and the stamp is the ownership test.
+2. **Stop the broker being live** for the pair, if wanted: remove it from `DELIVERY_BROKER_LIVE`.
+   The drain is the path for intents again at once, and the broker hands back what it owed.
+3. **Unbind the delivery-events stream**: a PR narrowing `BROKER_DELIVERY_LAKE_APPS` (or removing
+   `BROKER_DELIVERY_LAKE_STREAM`), its release, then a serve of the app. Version scripts keep the
+   binding until replaced or reaped. Clearing the list while the stream is set makes every app
+   eligible, so narrow it rather than empty it.
+
+Rows already in the lake stay: the table is append-only. A duplicate row is collapsed by the lake
+gateway, which pages by id. A clear-text payload stays readable to whoever reads the table
+with the query token; with a synthetic subject that is test data, which is why section 3 asks
+for one.
+
+## 7. After a pass
+
+The pilot proves one app's path, not the fleet's. Widening `DELIVERY_BROKER_LAKE` or
+`BROKER_DELIVERY_LAKE_APPS` is a separate decision, and the target document's row records the
+pilot's result when it is in.

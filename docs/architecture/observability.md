@@ -915,6 +915,10 @@ The binding shares the app's script, so the app's own code can write to that str
 is the decision to accept that, and the PR that sets it is where the decision is made. The counts'
 `SUBSTRAT_BROKER_LAKE` has no setting yet and stays unbound.
 
+Proving the pilot, one controlled event from commit to the lake, is
+[broker-lake-pilot.md](broker-lake-pilot.md): its preconditions, the read-only check
+(`scripts/lake-pilot-check.mjs`), pass and fail, and rollback.
+
 ## 5. What each audience gets, in build order
 
 | # | View | Source | Cost |
