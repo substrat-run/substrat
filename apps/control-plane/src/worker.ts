@@ -3823,6 +3823,8 @@ async function drainOneScope(
   // `live`, so its intents wait out the hold (`BROKER_LIVE_HOLD_MS`) and then any kick runs them, as a
   // production scope from before A5 in a live tenant does.
   const delivery = deliveryOfScope(env, rec, reach);
+  const deliveryPath = delivery.mode === 'live' ? (opts?.byBroker ? 'broker-kick' : 'drain') : undefined;
+  const deliveryEvidence = deliveryPath === undefined ? {} : { deliveryPath } as const;
   const brokerHold = brokerHoldFrom(delivery.mode, opts?.byBroker === true, Date.now(), opts?.brokerHoldMs);
   // The managed-tenant capability (#412/#444): who may create tenants is the registry's
   // `tenantProvisioner` flag — a staff grant read by admitManager at drain time. The
@@ -3840,7 +3842,7 @@ async function drainOneScope(
     client,
     // #3695: the scope's delivery mode rides the pending read, for a deployment with no scope wake
     // to be told on (the auth-server's journal); a kernel scope ignores it.
-    { ...drainContextOf(rec, vertical, await host.admin.getTenant(SWEEP_ACTOR, t), reach), broker: delivery },
+    { ...drainContextOf(rec, vertical, await host.admin.getTenant(SWEEP_ACTOR, t), reach), broker: delivery, ...deliveryEvidence },
     {
       [PROVISION_SIBLING_KIND]: provisionSiblingHandler({
         host,
@@ -3875,7 +3877,7 @@ async function drainOneScope(
         // Its own actor, so the admin log tells a receipt from the scope's ask from the pass's.
         actor: RECONCILE_ON_WAKE_ACTOR,
         enabled: reconcileOnWakeEnabled(env.PROVISION_RECONCILE_ON_WAKE),
-        ...(delivery.mode === 'live' ? { deliveryPath: opts?.byBroker ? 'broker-kick' : 'drain' } : {}),
+        ...deliveryEvidence,
         reconcile: (tenant, scope, target) => reconcileOneScope(env, tenant, scope, target),
       }),
       // #2102: a vertical's mail, requested inside an operation and sent once it committed —

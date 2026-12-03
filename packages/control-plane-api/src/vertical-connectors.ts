@@ -903,7 +903,12 @@ export function verticalConnectorDispatchHandler(deps: VerticalConnectorDeps): P
     } finally {
       await releaseStateLease(deps, row.id, ctx.scopeId, lease);
     }
-    if (outcome.ok) return { status: 'done', result: { eventId: payload.event.id } };
+    if (outcome.ok) {
+      return {
+        status: 'done',
+        result: { eventId: payload.event.id, ...(ctx.deliveryPath === undefined ? {} : { deliveryPath: ctx.deliveryPath }) },
+      };
+    }
     if (outcome.refused) return { status: 'failed', error: `the ${provider} connector refused event ${payload.event.id}: ${outcome.error}` };
     throw new Error(outcome.error);
   };
