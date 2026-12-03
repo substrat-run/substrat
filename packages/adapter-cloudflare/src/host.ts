@@ -346,7 +346,7 @@ import {
   storeDriverDumpPageBytes,
 } from '@substrat-run/contracts';
 import { normalizeHostname, toRouteTarget } from './route-resolver.js';
-import { prePromoteSnapshotExpiresAt, jobSystemKeysOf, type SystemAttachments } from '@substrat-run/kernel';
+import { prePromoteSnapshotExpiresAt, jobSystemKeysOf, containerPassRegistration, registeredContainerPasses, type ContainerPassLauncher, type SystemAttachments } from '@substrat-run/kernel';
 import { breakingWithinMajorRefusal, earlierMajorReleaseTarget, earlierMajorsOf, releaseWithinMajorRefusal, type SupersedeMajor } from '@substrat-run/kernel';
 import { classify as classifyRelease } from '@substrat-run/model-view/bump';
 import { ACCESS_SUMMARY_METHOD, AccessSummary, openAccessSummary } from '@substrat-run/kernel';
@@ -3017,6 +3017,12 @@ export interface EventDrainDelegation {
 
 export interface CloudflareScopeHostOptions {
   /**
+   * D-85 (#3752): where this host runs the passes of jobs placed in a container. Omitted, the launcher
+   * the platform entry published in this script (`registeredContainerPasses`) — the supplied pass box —
+   * and with none published, a container-placed job runs by the handler `registerJob` gave it, if any.
+   */
+  containerPasses?: ContainerPassLauncher;
+  /**
    * The parsers attachment text is extracted with (#1575, K-43) — `defaultAttachmentExtractors()`
    * from `@substrat-run/attachment-extractors`, or a list of the deployment's own. The kernel
    * and this adapter parse no file format; omitted, every upload records `unsupported`, with
@@ -3743,6 +3749,8 @@ export class CloudflareScopeHost implements ScopeHost {
   private readonly orphanSweepClock: () => string;
   /** The parsers attachment text is extracted with (K-43); the host's own, never imported here. */
   private readonly attachmentExtractors: readonly AttachmentExtractor[];
+  /** D-85 (#3752): `CloudflareScopeHostOptions.containerPasses`. */
+  private readonly containerPasses: ContainerPassLauncher | undefined;
   private readonly attachmentTextBounds: AttachmentTextBounds;
   private readonly executors = new Map<string, RegisteredEffector>();
   /**
@@ -3830,6 +3838,7 @@ export class CloudflareScopeHost implements ScopeHost {
     this.orphanSweepClock = options.orphanSweepClock ?? (() => new Date().toISOString());
     assertAttachmentExtractors(options.attachmentExtractors ?? []);
     this.attachmentExtractors = options.attachmentExtractors ?? [];
+    this.containerPasses = options.containerPasses;
     this.attachmentTextBounds = resolveAttachmentTextBounds(options.attachmentTextBounds);
     // #2498: whatever fetch is injected, a sized stream body reaches it converted (`fetchLikeOf`).
     this.fetchImpl = fetchLikeOf(options.fetch ?? globalFetch);
@@ -4351,7 +4360,21 @@ export class CloudflareScopeHost implements ScopeHost {
     };
     return runDueJobRuns({
       store: this.jobStore(tenantId, scopeId),
-      handlerFor: (run) => kernelJobFor(run, kernelJobs) ?? this.jobs.get(`${run.module_id}/${run.job}`),
+      handlerFor: (run) =>
+        kernelJobFor(run, kernelJobs) ??
+        // D-85 (#3752): a container placement hands the pass off; its end comes back through the door,
+        // and the scope announces it (`job.run-ended`) in the transaction that writes it.
+        containerPassRegistration(this.containerPasses ?? registeredContainerPasses(), run, {
+          tenantId,
+          scopeId,
+          door: async (ticket) => ({
+            store: this.jobStore(tenantId, scopeId),
+            ticket,
+            now: () => new Date().toISOString(),
+            files: () => this.getSystemAttachments(ticket.moduleId, tenantId, scopeId),
+          }),
+        }) ??
+        this.jobs.get(`${run.module_id}/${run.job}`),
       // D-85: a declared job's run with no handler here fails on its record instead of waiting forever.
       declared: (run) => this.declaredJobs.get(run.job)?.moduleId === run.module_id,
       now: () => new Date().toISOString(),
