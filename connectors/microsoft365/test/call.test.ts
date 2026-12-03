@@ -52,3 +52,56 @@ describe("Microsoft 365's sweep call", () => {
     expect(asked).toEqual([]);
   });
 });
+
+/**
+ * Microsoft 365's `send` role (#3377): one message sent as the connection, served in process only. The
+ * message names its attachments; their bytes are handed beside the call, and bytes that are not the ones
+ * the message names are refused before Microsoft is asked anything. The send itself, its uses, its
+ * failures and the verified sender are `microsoft365.test.ts`'s, through the control plane's call shape.
+ */
+describe("Microsoft 365's send call", () => {
+  const connection = {
+    id: ulid(),
+    provider: 'microsoft365',
+    tenantId: ulid(),
+    vertical: 'docs',
+    externalAccountRef: null,
+    expiresAt: null,
+    secret: { tenantId: 'contoso', clientId: 'client', clientSecret: 'client-secret-value' },
+  };
+  const request = {
+    role: 'send',
+    provider: 'microsoft365',
+    connection,
+    message: {
+      from: { email: 'billing@contoso.example' },
+      to: [{ email: 'customer@example.com' }],
+      subject: 'Invoice',
+      html: '<p>Attached.</p>',
+      text: 'Attached.',
+      attachments: [{ filename: 'invoice.pdf', contentType: 'application/pdf', size: 3 }],
+    },
+    state: [],
+    config: { loginBase: 'https://login.m365.test', graphBase: 'https://graph.m365.test' },
+  };
+  const state = { get: async () => null, put: async () => undefined, list: async () => [] };
+
+  it('is not served without the state and the bytes only an in-process caller hands it', async () => {
+    await expect(runMicrosoft365Call(request, { fetch: async () => Promise.reject(new Error('never asked')), state })).rejects.toThrow(/send is not served/);
+  });
+
+  it.each([
+    ['one fewer than it names', []],
+    ['of another size than it names', [new Uint8Array(4)]],
+  ])('refuses attachment bytes %s, asking Microsoft nothing', async (_what, mailAttachments) => {
+    const asked: string[] = [];
+    const response = await runMicrosoft365Call(request, {
+      fetch: async (url) => (asked.push(String(url)), Promise.reject(new Error('never asked'))),
+      recordUse: async () => undefined,
+      state,
+      mailAttachments,
+    });
+    expect(response).toMatchObject({ ok: false, error: expect.stringMatching(/not the ones its message names/) });
+    expect(asked).toEqual([]);
+  });
+});

@@ -265,6 +265,11 @@ describe('runConnectorCall', () => {
   it.each([
     ['a console activity read', { role: 'activity', source: 'provider', live: false }, 'activity read'],
     ['a reconcile of its own record', { role: 'reconcile', scopeId: SCOPE, record: 'instance-1' }, 'reconcile call'],
+    [
+      'a message sent as the connection',
+      { role: 'send', message: { from: { email: 'a@acme.example' }, to: [{ email: 'b@acme.example' }], subject: 's', html: '<p>h</p>', text: 't', attachments: [] } },
+      'send call',
+    ],
   ])('refuses %s (#3377): a vertical-defined connector declares none', async (_what, call, words) => {
     const { run, calls } = harness(def());
     const answer = await run({ ...call, provider: P, connection, state: [] });

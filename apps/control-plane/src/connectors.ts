@@ -181,7 +181,7 @@ import {
   sweepMailIn,
 } from '@substrat-run/connector-mail-in';
 import { mailInInboundDeps, mailInProbes, type MailInEnv } from './mail-in.js';
-import { placedActivity, placedBind, placedDispatch, placedProbes, type ConnectorScriptEnv, type ConnectorScriptSpec } from './connector-scripts.js';
+import { placedActivity, placedBind, placedDispatch, placedProbes, placedSend, type ConnectorScriptEnv, type ConnectorScriptSpec } from './connector-scripts.js';
 import { platformBindings } from './platform-bindings.js';
 import { credentialGuard, enforcesCredentialBinding, type CredentialGuardEnv } from './credential-guard.js';
 
@@ -1275,9 +1275,9 @@ const BOLAGSVERKET: ConnectorRegistration = {
  * the event's attachments as streams, which no hop carries. Binding a folder resolves it with a
  * `bind` call (`placedBind`), which records each use as it settles; the binding door records the
  * binding at its key. The sweep is one `sweep` call per bound scope (`sweepMicrosoft365`), carrying the
- * same configuration. A send is no role of the contract and is handed one opened connection, built here
- * from the host and held to the connection id, so the connector is never handed the host. Every row keeps
- * its key and shape.
+ * same configuration. A send is a `send` call (`placedSend`), made on the connection the email relay
+ * chose, carrying the message and the same configuration, with the attachments' bytes, the connection's
+ * state and the use recorder handed beside it. Every row keeps its key and shape.
  */
 function microsoft365Spec(env: ConnectorEnv): ConnectorScriptSpec {
   return {
@@ -1291,6 +1291,7 @@ function microsoft365Spec(env: ConnectorEnv): ConnectorScriptSpec {
         ...(io.state ? { state: io.state } : {}),
         ...(io.delivery ? { delivery: { openAttachmentStream: io.delivery.openAttachmentStream } } : {}),
         ...(io.recordUse ? { recordUse: io.recordUse } : {}),
+        ...(io.mail ? { mailAttachments: io.mail.attachments } : {}),
         ...(io.rethrow ? { rethrow: true } : {}),
       }),
     config: () => microsoft365CallConfig(microsoft365Options(env)),
@@ -1378,11 +1379,12 @@ const MICROSOFT365: ConnectorRegistration = {
   // bound scope, carrying the deployment's sign-in and Graph hosts in its `config`.
   sweep: (env) => async (h, id, o) => sweepMicrosoft365(env, h, id, o.fetch),
   mail: (env) => {
-    const mail = microsoft365Mail(microsoft365Options(env));
+    const mail = microsoft365Mail();
+    // Each provider call of a send is bounded, as it always was. Over the contract (#3377): a `send` call.
+    const send = placedSend(microsoft365Spec(env), { timeoutMs: 15_000 });
     return {
       senders: async (h, connection) => mail.senders((await openMicrosoft365(env, h, connection)).secret),
-      // The send signs in and posts through the opened connection's egress, held to its binding there.
-      send: async (h, connection, message) => mail.send(await openMicrosoft365(env, h, connection), message),
+      send: (h, connection, message) => send(h, connection, message),
     };
   },
 };

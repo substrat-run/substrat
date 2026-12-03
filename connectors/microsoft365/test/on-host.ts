@@ -5,7 +5,7 @@
  * connection doors), so a suite exercises the connector and the wiring together, under the call
  * shapes it was written against. The connector itself is never handed the host.
  */
-import { instant, platformActorId, type ConnectionId } from '@substrat-run/contracts';
+import { connectorSendResult, instant, platformActorId, type ConnectionId } from '@substrat-run/contracts';
 import {
   connectionBindingDoor,
   connectionStateOf,
@@ -96,12 +96,48 @@ export async function microsoft365Certificate(host: ScopeHost, row: Row) {
   return certificateOf((await open(host, row, { fetch: async () => Promise.reject(new Error('a certificate read calls nobody')) })).secret);
 }
 
-/** The kernel's `MailSender`, as the control plane builds it from the connector's mail half. */
+/**
+ * The kernel's `MailSender`, as the control plane builds it (`placedSend` in
+ * `apps/control-plane/src/connector-scripts.ts`): the senders read off the opened credential, and a
+ * send made as a `send` call over the contract (#3377) on the opened connection, the attachments named
+ * in the call and their bytes, the connection's state and the use recorder handed beside it, its
+ * egress unrecorded so each use is recorded as it settles, and what the connector threw rethrown.
+ */
 export function microsoft365MailSender(options: Microsoft365Options): MailSender {
-  const mail = microsoft365Mail(options);
+  const mail = microsoft365Mail();
   return {
     senders: async (host, row) => mail.senders((await open(host, row, options)).secret),
-    send: async (host, row, message) => mail.send(await open(host, row, options), message),
+    send: async (host, row, message) => {
+      const conn = await open(host, row, options);
+      const { attachments, ...rest } = message;
+      const config = microsoft365CallConfig(options);
+      const response = await runMicrosoft365Call(
+        {
+          role: 'send',
+          provider: MICROSOFT365_PROVIDER,
+          connection: {
+            ...conn.connection,
+            expiresAt: conn.connection.expiresAt ? instant.parse(conn.connection.expiresAt) : null,
+            secret: conn.secret as Record<string, string>,
+          },
+          message: { ...rest, attachments: attachments.map((a) => ({ filename: a.filename, contentType: a.contentType, size: a.content.byteLength })) },
+          state: [],
+          ...(Object.keys(config).length > 0 ? { config } : {}),
+        },
+        {
+          fetch: conn.unrecordedFetch,
+          // Only a test's clock is handed beside the call.
+          options: { ...(options.now ? { now: options.now } : {}) },
+          state: conn.state,
+          mailAttachments: attachments.map((a) => a.content),
+          recordUse: conn.recordUse,
+          rethrow: true,
+        },
+      );
+      for (const use of response.uses) await host.admin.recordConnectionUse(conn.connection.id, use);
+      if (!response.ok) throw new Error(response.error);
+      return connectorSendResult.parse(response.result);
+    },
   };
 }
 

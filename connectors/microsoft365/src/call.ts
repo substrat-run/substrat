@@ -12,6 +12,7 @@ import {
   settleConnectionUse,
   type ConnectionContext,
   type FetchLike,
+  type OutboundMail,
 } from '@substrat-run/kernel';
 import {
   MICROSOFT365_PROVIDER,
@@ -23,7 +24,7 @@ import {
   type Microsoft365Use,
 } from './connection.js';
 import { microsoft365FilesConnector, microsoft365SweptBinding, resolveMicrosoft365Folder, syncMicrosoft365Scope, type Microsoft365SyncResult } from './files.js';
-import { probeMicrosoft365Connection, probeMicrosoft365Secret } from './index.js';
+import { probeMicrosoft365Connection, probeMicrosoft365Secret, sendMicrosoft365Message } from './index.js';
 
 /**
  * Microsoft 365 over the one call contract (D-73: `connectorScriptCallRequest` →
@@ -58,7 +59,14 @@ import { probeMicrosoft365Connection, probeMicrosoft365Secret } from './index.js
  *   (a sign-in is one use, by the attempt that decided it). A sweep without them is refused. Every use is
  *   recorded as it settles, so none is answered; the answer is `{ landed, more, sync }`.
  *
- * Sending mail is no role of the contract: it is handed one opened connection (`Microsoft365Opened`).
+ * - `send`: one message sent as the connection (#3377), which the platform's email relay chose as the
+ *   one that may send as the message's `from`. The message rides in the call, each attachment named by
+ *   its file and size; in process the caller hands beside it what no hop carries: the attachments'
+ *   bytes, in the order the message names them, the connection's state live (the `from` is recorded as
+ *   verified once the message is with Microsoft) and the use recorder (a sign-in is one use, by the
+ *   attempt that decided it). A send without them is refused. What Graph refused is thrown with its
+ *   `status` and a throttle's `retryAfter` (`rethrow`), which the relay retries or refuses on; the
+ *   answer is the kernel's `MailSendResult` (`connectorSendResult`).
  */
 
 /** Each provider call of a probe is bounded, as a person is waiting on the form. */
@@ -100,6 +108,8 @@ export interface Microsoft365CallDeps {
    * that throws (`rethrow`) keeps the uses it made. A call handed this answers none.
    */
   recordUse?: (use: Microsoft365Use) => Promise<void>;
+  /** In process only: a send's attachments, as bytes, in the order its message names them. */
+  mailAttachments?: readonly Uint8Array[];
   /** In process only: the delivered event's attachments, as streams. */
   delivery?: Pick<Microsoft365Delivery, 'openAttachmentStream'>;
   /** Throw what the connector threw: the drain reads a dispatch's status and code off the error. */
@@ -126,6 +136,7 @@ export async function runMicrosoft365Call(body: unknown, deps: Microsoft365CallD
     'bind',
     ...(deps.state && deps.delivery ? ['dispatch'] : []),
     ...(sweepDeps(deps) ? ['sweep'] : []),
+    ...(deps.state && deps.mailAttachments ? ['send'] : []),
   ];
   if (!served.includes(req.role)) throw new Error(`${req.role} is not served by this connector here; it serves ${served.join(', ')}`);
   const options: SweepOptions = {
@@ -174,6 +185,15 @@ function snapshot(entries: readonly { key: string; value: unknown }[]): Pick<Con
   return { list: async (prefix = '') => entries.filter((e) => e.key.startsWith(prefix)).map(({ key, value }) => ({ key, value })) };
 }
 
+/** The connection a call carries, as every role at this package's peer floor names it. */
+type CallConnection = Extract<ConnectorScriptCallRequest, { role: 'probe' }>['connection'];
+
+/** The half of the contract's `send` call Microsoft 365 reads: its message names each attachment by file and size. */
+interface Microsoft365SendCall {
+  connection: CallConnection;
+  message: Omit<OutboundMail, 'attachments'> & { attachments: { filename: string; contentType: string; size: number }[] };
+}
+
 async function runRole(req: ConnectorScriptCallRequest, options: SweepOptions, deps: Microsoft365CallDeps, uses: ConnectionUseOutcomeWire[]): Promise<unknown> {
   if (req.role === 'probe-candidate') return probeMicrosoft365Secret(req.secret, options);
   if (req.role === 'probe') {
@@ -198,6 +218,25 @@ async function runRole(req: ConnectorScriptCallRequest, options: SweepOptions, d
     if (!io) throw new ConnectorRefusal('a Microsoft 365 sweep is served in process only, handed its state and doors');
     const sync = await syncMicrosoft365Scope(sweepDoor(req, io), await microsoft365SweptBinding(io.state, req.binding.scopeId, req.binding.boundAt), options);
     return { landed: sync.changes, more: !sync.complete, sync } satisfies { landed: number; more: boolean; sync: Microsoft365SyncResult };
+  }
+  // Read structurally: the contracts at this package's peer floor carry no `send` role, so its type
+  // cannot name one (`lint:peer-floor`), while the contracts the platform runs parsed it whole.
+  const role: string = req.role;
+  if (role === 'send') {
+    const call = req as unknown as Microsoft365SendCall;
+    if (!deps.state || !deps.mailAttachments) throw new ConnectorRefusal('a Microsoft 365 send is served in process only, handed its state and its attachments');
+    const bytes = deps.mailAttachments;
+    const named = call.message.attachments;
+    if (named.length !== bytes.length || named.some((a, i) => a.size !== bytes[i]?.byteLength)) {
+      throw new Error('the attachments handed beside this send are not the ones its message names');
+    }
+    const recordUse = deps.recordUse ?? answering(uses);
+    const { secret, ...connection } = call.connection;
+    return sendMicrosoft365Message(
+      { connection, secret, fetch: collecting(deps.fetch, recordUse), unrecordedFetch: deadlineFetch(deps.fetch, PROBE_TIMEOUT_MS), recordUse, state: deps.state },
+      { ...call.message, attachments: named.map((a, i) => ({ filename: a.filename, contentType: a.contentType, content: bytes[i]! })) },
+      options,
+    );
   }
   if (req.role !== 'dispatch' || !deps.state || !deps.delivery) throw new ConnectorRefusal(`${req.role} is not served by the Microsoft 365 connector`);
   const { secret, ...connection } = req.connection;

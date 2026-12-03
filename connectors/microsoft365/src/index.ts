@@ -5,7 +5,8 @@
  * Host code, never module code, handed one connection per call and never the host (#3377,
  * `connection.ts`). It sends mail as the tenant: the platform's email relay routes a vertical's
  * message to it when the message's `from` is one of the connection's addresses (#2098), through
- * the kernel's `MailSender`, which the platform builds from {@link microsoft365Mail}. And it keeps documents in one
+ * the kernel's `MailSender`, which the platform builds from {@link microsoft365Mail}'s senders and the
+ * contract's `send` call ({@link sendMicrosoft365Message}). And it keeps documents in one
  * Teams channel's SharePoint folder (#2101, `files.ts`): writes requested by an event
  * (`microsoft365.channel-files-requested`, dispatched), reads by a sweep of the library's change
  * feed, landed through the vertical's own operation.
@@ -387,36 +388,45 @@ export function prepareMicrosoft365(options: Microsoft365Options & { commonName:
 }
 
 /**
- * Mail as the tenant (#2098): the addresses the tenant scoped the app to, sent through Graph. The
- * platform builds the kernel's `MailSender` from these two, opening the connection each send is for
- * and handing it in (#3377).
+ * Mail as the tenant (#2098): the addresses the tenant scoped the app to. The platform's email relay
+ * asks it which connection may send as an address, and sends through the one that may with a `send`
+ * call over the contract (#3377, {@link runMicrosoft365Call}), so the connector is handed no opened
+ * connection to send with. Reading the senders asks Microsoft nothing: it is the credential's own list.
  */
-export function microsoft365Mail(options: Microsoft365Options): {
+export function microsoft365Mail(): {
   senders(secret: Readonly<Record<string, unknown>>): readonly string[];
-  send(opened: Microsoft365Opened, mail: OutboundMail): Promise<MailSendResult>;
 } {
-  return {
-    senders: (secret) => sendersOf(microsoft365Secret.parse(secret)),
-    send: async (opened, mail) => {
-      const conn = recordedMicrosoft365(opened);
-      const client = await signedInGraph(conn, options);
-      const result = await sendMail(client, mail, {
-        // A draft of a large message that failed and could not be deleted stays in the sender's
-        // Drafts folder; say so, with nothing of the message in the line.
-        onDraftLeft: (e) =>
-          console.warn('microsoft365.draft-left', {
-            connectionId: conn.id,
-            ...(e instanceof GraphError ? { status: e.status } : {}),
-          }),
-      });
-      // #2343: the address has now sent. Best-effort: the message is already with Microsoft, and
-      // a throw here would read as a failed send that the relay retries into a second copy.
-      await recordMailVerified(opened.state, mail.from.email, nowOf(options)).catch((e: unknown) =>
-        console.warn('microsoft365.mail-verified.unrecorded', { connectionId: conn.id, error: String(e) }),
-      );
-      return result;
-    },
-  };
+  return { senders: (secret) => sendersOf(microsoft365Secret.parse(secret)) };
+}
+
+/**
+ * Send one message as the connection: the body of a `send` call (#3377). Signs in (one use, by the
+ * attempt that decided it), posts through Graph on the recorded egress, and then records the `from`
+ * address as verified in the connection's state. A failure throws what Graph said, its `status` and
+ * a throttle's `retryAfter` intact, so the relay retries or refuses on them as before.
+ */
+export async function sendMicrosoft365Message(
+  opened: Pick<Microsoft365Opened, 'connection' | 'secret' | 'fetch' | 'unrecordedFetch' | 'recordUse' | 'state'>,
+  mail: OutboundMail,
+  options: Microsoft365Options,
+): Promise<MailSendResult> {
+  const conn = recordedMicrosoft365(opened);
+  const client = await signedInGraph(conn, options);
+  const result = await sendMail(client, mail, {
+    // A draft of a large message that failed and could not be deleted stays in the sender's
+    // Drafts folder; say so, with nothing of the message in the line.
+    onDraftLeft: (e) =>
+      console.warn('microsoft365.draft-left', {
+        connectionId: conn.id,
+        ...(e instanceof GraphError ? { status: e.status } : {}),
+      }),
+  });
+  // #2343: the address has now sent. Best-effort: the message is already with Microsoft, and
+  // a throw here would read as a failed send that the relay retries into a second copy.
+  await recordMailVerified(opened.state, mail.from.email, nowOf(options)).catch((e: unknown) =>
+    console.warn('microsoft365.mail-verified.unrecorded', { connectionId: conn.id, error: String(e) }),
+  );
+  return result;
 }
 
 /**
