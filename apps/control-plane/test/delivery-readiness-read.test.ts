@@ -4,12 +4,15 @@
  */
 import { SELF } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
-import { platformActorId, type PlatformRequestEntry, type Scope, type ScopeId, type TenantId } from '@substrat-run/contracts';
+import { isUndecodablePlatformRequest, platformActorId, type PlatformRequestEntry, type Scope, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import { DEV_ACTOR_HEADER, SERVICE_TOKEN_HEADER } from '@substrat-run/control-plane-api';
 import { ulid } from '@substrat-run/kernel';
 import {
   NOT_AN_INSTALL_EVIDENCE,
+  KIND_RECORDS_NO_PATH,
+  KIND_WINDOW_OMISSIONS,
   READINESS_EVIDENCE_ROWS,
+  READINESS_KIND_ROWS,
   ReadinessNotFound,
   readDeliveryReadiness,
   readinessQueryOf,
@@ -33,8 +36,8 @@ const scope = (over: Partial<Scope> & { tenantId: string }): Scope =>
     servingRef: 'crm-serving',
     ...over,
   }) as Scope;
-const settled = (result: unknown): PlatformRequestEntry =>
-  ({ id: ulid(), kind: 'provision-reconcile', status: 'done', attempts: 1, requestedAt: '2026-12-03T10:00:00Z', payload: {}, result }) as never;
+const settled = (result: unknown, kind = 'provision-reconcile', status = 'done'): PlatformRequestEntry =>
+  ({ id: ulid(), kind, status, attempts: 1, requestedAt: '2026-12-03T10:00:00Z', payload: {}, result }) as never;
 const UNDECODABLE = { undecodable: true, id: null, kind: null, status: null, attempts: null, requestedAt: null, decodeError: 'id' } as PlatformRequestEntry;
 
 interface World {
@@ -43,6 +46,8 @@ interface World {
   journals?: Record<string, PlatformRequestEntry[] | Error>;
   reach?: Record<string, 'all' | 'own' | 'none' | Error>;
   switches?: ReadinessReadDeps['switches'];
+  /** Scopes whose any-kind read (no `kind` filter) fails while the `provision-reconcile` read works. */
+  kindReadDown?: string[];
 }
 
 /** The deps over a world, and how many reads each scope's journal and each version took. */
@@ -76,7 +81,9 @@ function depsOf(w: World) {
         reads.filters.push(f);
         const j = w.journals?.[s.id] ?? [];
         if (j instanceof Error) throw j;
-        return j;
+        if (!f?.kind && w.kindReadDown?.includes(s.id)) throw new Error('vertical 503');
+        // As the journal's SQL would: an exact kind, a status. A row whose identity does not decode is handed back as is.
+        return j.filter((r) => isUndecodablePlatformRequest(r) || ((!f?.kind || r.kind === f.kind) && (!f?.status || r.status === f.status)));
       },
     }),
   };
@@ -119,10 +126,9 @@ describe('delivery retirement readiness, read for one tenant and app (#3473)', (
       coverage: { complete: true, scopesRead: 2, scopesListed: 2 },
     });
     expect(r.scopes).toHaveLength(2);
-    expect(reads.filters).toEqual([
-      { kind: 'provision-reconcile', status: 'done', limit: READINESS_EVIDENCE_ROWS },
-      { kind: 'provision-reconcile', status: 'done', limit: READINESS_EVIDENCE_ROWS },
-    ]);
+    const reconcileRead = { kind: 'provision-reconcile', status: 'done', limit: READINESS_EVIDENCE_ROWS };
+    const kindRead = { status: 'done', limit: READINESS_KIND_ROWS };
+    expect(reads.filters).toEqual([reconcileRead, kindRead, reconcileRead, kindRead]);
   });
 
   it('reads one tenant and app: a named scope of another tenant or app, or an app not registered, is not found', async () => {
@@ -150,7 +156,7 @@ describe('delivery retirement readiness, read for one tenant and app (#3473)', (
     const limited = await readDeliveryReadiness(deps, { tenantId: a, app: CRM, limit: 2 });
     expect(limited).toMatchObject({ verdict: 'incomplete', coverage: { complete: false, scopesRead: 2, scopesListed: 3 } });
     expect(limited.coverage.configured).toEqual(['scope limit: read 2 of 3 active scopes']);
-    expect(reads.journal).toHaveLength(2);
+    expect(reads.journal).toHaveLength(4);
     // One manifest read for the version both scopes run.
     expect(reads.manifest).toEqual(['v-new']);
     const whole = await readDeliveryReadiness(deps, { tenantId: a, app: CRM });
@@ -203,6 +209,7 @@ describe('delivery retirement readiness, read for one tenant and app (#3473)', (
       configured: { environment: null, intents: { path: 'drain', why: 'hands-off-nothing' }, lake: { path: 'drain', why: 'hands-off-nothing' } },
       evidence: null,
       evidenceNotApplicable: NOT_AN_INSTALL_EVIDENCE,
+      evidenceByKind: null,
       errors: [],
     });
     expect(r.scopes.find((s) => s.scopeId === live.id)).toMatchObject({ evidence: { read: 1, brokerKick: 1 }, evidenceNotApplicable: null });
@@ -213,15 +220,14 @@ describe('delivery retirement readiness, read for one tenant and app (#3473)', (
       evidence: { brokerKick: 1, drain: 0, unattributed: 0, unreadable: 0 },
       coverage: { complete: false, scopesRead: 3, scopesListed: 3, configured: [], evidence: [`scope ${down.id}: journal: vertical 502`] },
     });
-    expect(reads.journal).toHaveLength(2);
-    expect(reads.journal).not.toContain(archive.id);
+    expect(new Set(reads.journal)).toEqual(new Set([live.id, down.id]));
     // Named, the archive answers the same; beside a readable install alone, coverage is whole.
     const whole = depsOf({ scopes: [live, archive], journals });
     expect(await readDeliveryReadiness(whole.deps, { tenantId: a, app: CRM, scopeIds: [live.id, archive.id] as ScopeId[] })).toMatchObject({
       coverage: { complete: true, configured: [], evidence: [] },
       evidence: { brokerKick: 1 },
     });
-    expect(whole.reads.journal).toEqual([live.id]);
+    expect(whole.reads.journal).toEqual([live.id, live.id]);
   });
 
   it('keeps mixed adapters and an unknown environment unknown with an archive among them', async () => {
@@ -239,7 +245,7 @@ describe('delivery retirement readiness, read for one tenant and app (#3473)', (
       evidenceNotApplicable: NOT_AN_INSTALL_EVIDENCE,
     });
     expect(byId.get(live.id)).toMatchObject({ evidence: { read: 0 }, evidenceNotApplicable: null });
-    expect(reads.journal).toEqual([live.id]);
+    expect(reads.journal).toEqual([live.id, live.id]);
   });
 
   it('answers a team issuer unsupported and reads no journal for it, an archive of it included', async () => {
@@ -253,6 +259,66 @@ describe('delivery retirement readiness, read for one tenant and app (#3473)', (
     );
     expect(r.scopes.find((s) => s.scopeId === issuer.id)).toMatchObject({ mode: 'live' });
     expect(reads.journal).toEqual([]);
+  });
+
+  it('accounts for every settled kind by its own receipt writer: connectors attributed, send-email unattributed and never inferred', async () => {
+    const live = scope({ tenantId: a });
+    const { deps } = depsOf({
+      scopes: [live],
+      journals: {
+        [live.id]: [
+          settled({ outcome: 'reconciled', versionId: 'v-new', deliveryPath: 'broker-kick' }),
+          settled({ eventId: 'e1', deliveryPath: 'drain' }, 'connector:scrive'),
+          settled({ eventId: 'e2', deliveryPath: 'broker-kick' }, 'connector:acme.crm-sync'),
+          settled({ eventId: 'e3' }, 'connector:acme.crm-sync'),
+          settled(null, 'connector:acme.crm-sync'),
+          settled({ eventId: 'e4', deliveryPath: 'courier' }, 'connector:scrive'),
+          // A send-email receipt records no path: a field of that name in it is not read as one.
+          settled({ messageId: 'm1' }, 'send-email'),
+          settled({ messageId: 'm2', deliveryPath: 'broker-kick' }, 'send-email'),
+          // Not settled done: no receipt, so not counted anywhere.
+          settled(null, 'send-email', 'failed'),
+          settled(null, 'connector:scrive', 'pending'),
+        ],
+      },
+    });
+    const r = await readDeliveryReadiness(deps, { tenantId: a, app: CRM });
+    const kinds = [
+      { kind: 'connector:acme.crm-sync', attribution: 'connector', settled: 3, brokerKick: 1, drain: 0, unattributed: 2, unreadable: 0, why: null },
+      { kind: 'connector:scrive', attribution: 'connector', settled: 2, brokerKick: 0, drain: 1, unattributed: 0, unreadable: 1, why: null },
+      { kind: 'provision-reconcile', attribution: 'provision-reconcile', settled: 1, brokerKick: 1, drain: 0, unattributed: 0, unreadable: 0, why: null },
+      { kind: 'send-email', attribution: 'none', settled: 2, brokerKick: 0, drain: 0, unattributed: 2, unreadable: 0, why: KIND_RECORDS_NO_PATH },
+    ];
+    expect(r.scopes[0]!.evidenceByKind).toEqual({ read: 8, limited: false, kinds });
+    expect(r.evidenceByKind).toEqual({ window: READINESS_KIND_ROWS, kinds, omitted: [...KIND_WINDOW_OMISSIONS] });
+    // The provision-reconcile evidence, the verdict and the coverage are what they were.
+    expect(r).toMatchObject({
+      verdict: 'broker-configured',
+      evidence: { kind: 'provision-reconcile', brokerKick: 1, drain: 0, unattributed: 0, unreadable: 0 },
+      coverage: { complete: true, configured: [], evidence: [] },
+    });
+    expect(r.scopes[0]!.evidence).toEqual({ read: 1, brokerKick: 1, drain: 0, unattributed: 0, unreadable: 0, limited: false });
+  });
+
+  it('names what the kind window misses without touching coverage: a failed read, a full window, a scope not read', async () => {
+    const [down, busy] = [scope({ tenantId: a }), scope({ tenantId: a })];
+    const archive = scope({ tenantId: a, kind: 'archive', forkedFrom: down.id });
+    const full = Array.from({ length: READINESS_KIND_ROWS }, () => settled({ messageId: 'm' }, 'send-email'));
+    const { deps } = depsOf({ scopes: [down, busy, archive], journals: { [busy.id]: full }, kindReadDown: [down.id] });
+    const r = await readDeliveryReadiness(deps, { tenantId: a, app: CRM });
+    const byId = new Map(r.scopes.map((s) => [s.scopeId, s]));
+    expect(byId.get(down.id)).toMatchObject({ evidence: { read: 0 }, evidenceByKind: null, errors: [] });
+    expect(byId.get(busy.id)?.evidenceByKind).toMatchObject({ read: READINESS_KIND_ROWS, limited: true });
+    expect(r.evidenceByKind.kinds).toEqual([expect.objectContaining({ kind: 'send-email', settled: READINESS_KIND_ROWS, unattributed: READINESS_KIND_ROWS })]);
+    expect(new Set(r.evidenceByKind.omitted)).toEqual(
+      new Set([
+        ...KIND_WINDOW_OMISSIONS,
+        `scope ${down.id}: journal: vertical 503`,
+        `scope ${busy.id}: window full, older settled intents not read`,
+        `scope ${archive.id}: journal not read: not an install`,
+      ]),
+    );
+    expect(r.coverage).toMatchObject({ complete: true, evidence: [] });
   });
 
   it('parses the query: a tenant and an app, then named scopes or a limit, never more than 25 scopes', () => {
