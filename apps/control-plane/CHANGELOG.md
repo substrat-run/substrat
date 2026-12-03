@@ -1,5 +1,22 @@
 # @substrat-run/control-plane
 
+## 0.19.35
+
+### Patch Changes
+
+- bf5d912: Keep young broker-live intents with the broker even when the scope wake has yet to ask for a drain. The scope-wake backstop still applies outside the broker window, and both holds yield before the pending queue fills.
+- 2590234: control-plane-api: `sweepFirstPartyScopes` sweeps every bound scope of a first-party connection with one contract `sweep` call each, through a door the caller builds (`sweepFirstPartyScopeThrough`), and a scoped sweep is handed the unrecorded egress and the use recorder beside the call. control-plane: Microsoft 365's channel-folder sweep is those calls, carrying the deployment's sign-in and Graph hosts in each call rather than having them handed beside it (#3377).
+- 4b74035: An install on a listed app's earlier major reads the mail-in landing of the version its major's script runs, not the version it was bound to before a release into that major.
+- Updated dependencies [918f7dc]
+- Updated dependencies [bf5d912]
+- Updated dependencies [1548ea9]
+- Updated dependencies [2590234]
+- Updated dependencies [7751124]
+  - @substrat-run/kernel@0.232.0
+  - @substrat-run/control-plane-api@0.232.0
+  - @substrat-run/adapter-cloudflare@0.232.0
+  - @substrat-run/vertical-host@0.232.0
+
 ## 0.19.34
 
 ### Patch Changes

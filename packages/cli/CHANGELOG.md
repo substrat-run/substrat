@@ -1,5 +1,11 @@
 # @substrat-run/cli
 
+## 0.72.1
+
+### Patch Changes
+
+- 5d989d1: `substrat push`, `substrat preview create` and the platform build refuse an entry that declares `substrat.entry.scopes: "supervised"`, since the platform does not ship its facet yet and every scope call would fail.
+
 ## 0.72.0
 
 ### Minor Changes

@@ -351,6 +351,7 @@ import {
 } from './scope-wake.js';
 import { lakePayloadSealOf } from './lake-seal.js';
 import { BROKER_KICK, brokerHoldFrom, deliveryBrokerSwitchesOf, type DeliveryBrokerMode } from './delivery-broker-switch.js';
+import { ReadinessNotFound, readDeliveryReadiness, readinessQueryOf } from './delivery-readiness-read.js';
 import {
   GATEWAY_PROVIDERS,
   PLATFORM_DRAIN_KICK_BUDGET_MS,
@@ -4020,6 +4021,7 @@ interface DirectorySplitDirectory {
   directoryCutoverStatus(query: { tenantId?: string; after?: string; limit?: number }): Promise<unknown>;
   cutOverTenantDirectory(tenantId: string, to: 'on' | 'off', actor: string): Promise<{ row: unknown } | { refused: string }>;
   directoryCutoverParity(query: { after?: string; limit?: number }): Promise<unknown>;
+  directoryTenantCutoverParity(tenantId: string): Promise<unknown>;
 }
 const directorySplit = (env: Env): DirectorySplitDirectory =>
   env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName('control-plane')) as unknown as DirectorySplitDirectory;
@@ -5565,6 +5567,37 @@ export default {
       return c.json(result);
     });
 
+    // #3473 (K-74): one tenant's app, read for whether its delivery could leave the drain: what the
+    // switches and records configure for each scope, apart from what its journal attributes (#3810's
+    // `deliveryPath` on settled `provision-reconcile` intents). Staff only, never the service token:
+    // it names a tenant's scopes. Read-only and bounded (`delivery-readiness-read.ts`): one tenant and
+    // app the caller names, at most 25 verified scopes, 50 journal rows each, through existing reads.
+    app.get('/api/delivery-broker/retirement-readiness', async (c) => {
+      const actor = await authFor(c.env)(c.req.raw);
+      if (!actor) return refuse('unauthenticated', 'unauthenticated');
+      if (actor === SERVICE_ACTOR) return refuse('forbidden', 'staff only');
+      const q = readinessQueryOf(new URL(c.req.url));
+      if (!q.success) return refuse('validation_failed', `expected tenantId, app, and scopeId (up to 25) or limit: ${q.error.issues[0]?.message ?? 'invalid'}`);
+      const env = c.env;
+      try {
+        return c.json(
+          await readDeliveryReadiness(
+            {
+              admin: hostFor(env).admin,
+              actor,
+              switches: env,
+              shipsLakeFromDrainObject: lakeShipsFromDrainObject(env),
+              journalFor: resolveVerticalForScopeFor(env),
+            },
+            q.data,
+          ),
+        );
+      } catch (e) {
+        if (e instanceof ReadinessNotFound) return refuse('not_found', e.message);
+        throw e;
+      }
+    });
+
     // K-68 step 3c: where the directory split's dual-write and backfill stand, and a page of owners
     // (per tenant: filled or not, and why not). Staff only, never the shared service token: it lists
     // tenant ids. A read of the directory's own bookkeeping, so not an access-log entry.
@@ -5612,12 +5645,15 @@ export default {
       );
     });
     // K-68 step 3e: whether the registry's record of each tenant's flag agrees with the directory's (the
-    // one acted on), a page at a time. Reads only, on both sides, and only when asked; staff only, as the
-    // status beside it, since it lists tenant ids.
+    // one acted on), a page at a time, or one tenant's standing (`?tenant=`, as the status takes): parity,
+    // a record still on its way, no evidence on either side, or drift. Reads only, on both sides, and only
+    // when asked; staff only, as the status beside it, since it lists tenant ids.
     app.get('/api/directory-split/cutover/parity', async (c) => {
       const actor = await authFor(c.env)(c.req.raw);
       if (!actor) return refuse('unauthenticated', 'unauthenticated');
       if (actor === SERVICE_ACTOR) return refuse('forbidden', 'staff only');
+      const tenantId = c.req.query('tenant') ?? undefined;
+      if (tenantId) return c.json(await directorySplit(c.env).directoryTenantCutoverParity(tenantId));
       const after = c.req.query('after') ?? undefined;
       const limit = Number(c.req.query('limit') ?? '100');
       return c.json(await directorySplit(c.env).directoryCutoverParity({ ...(after ? { after } : {}), limit: Number.isFinite(limit) ? limit : 100 }));
