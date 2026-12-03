@@ -5,7 +5,14 @@ import {
   PLATFORM_PASSES_BINDING,
   PLATFORM_WORKER_FIRST_PREFIXES,
 } from '@substrat-run/contracts';
-import { BROKER_DELIVERY_LAKE_BINDING, BROKER_TELEMETRY_BINDING, PURGE_DUE_BINDING, PURGE_DUE_BY_EVENT, SCOPE_WORK_BINDING } from '@substrat-run/kernel';
+import {
+  BROKER_DELIVERY_LAKE_BINDING,
+  BROKER_TELEMETRY_BINDING,
+  PURGE_DUE_BINDING,
+  PURGE_DUE_BY_EVENT,
+  SCOPE_WORK_BINDING,
+  SCOPE_WORK_VERTICAL_BINDING,
+} from '@substrat-run/kernel';
 import { DeployUploadError, nextMigrationTag } from './deploy.js';
 import { withPlatformEntry } from './platform-entry.js';
 import { CONNECT_STATE_KEY_NAME } from './connect-state.js';
@@ -116,6 +123,8 @@ export interface WfpUploaderOptions {
    * test twin (`tools/broker-delivery-lake-preflight.mts`).
    */
   brokerDeliveryLakeStream?: string;
+  /** Exact registry app IDs eligible for the delivery stream. Omitted keeps the fleet-wide setting. */
+  brokerDeliveryLakeApps?: ReadonlySet<string>;
   /**
    * #3540: `event` binds `SUBSTRAT_PURGE_DUE` on every pushed script, so its scopes' purge schedules
    * are due by their trashed rows and run from each scope's alarm, its sweeper's pass only re-arming
@@ -297,6 +306,11 @@ export function createWfpUploader(opts: WfpUploaderOptions): DeployVerticalFn {
     // #1893: the platform's entry goes in front of the vertical's, so every request the
     // script serves is stamped whether or not the vertical mounted `invocationLog`.
     const bundle = withPlatformEntry(declared);
+    // Both archive and serving uploads carry this reserved binding from scopeWorkBindings.
+    const app = bundle.bindings.find((binding) => binding.name === SCOPE_WORK_VERTICAL_BINDING);
+    const bindBrokerDeliveryLake =
+      opts.brokerDeliveryLakeApps === undefined ||
+      (app?.type === 'plain_text' && 'text' in app && typeof app.text === 'string' && opts.brokerDeliveryLakeApps.has(app.text));
     // The model runtime needs BOTH halves: the platform willing to grant it at all
     // (`bindAi`, a fleet kill-switch) and THIS version having declared it
     // (`substrat.usesModels`). A vertical that never asked never holds the capability,
@@ -321,9 +335,9 @@ export function createWfpUploader(opts: WfpUploaderOptions): DeployVerticalFn {
       ...(opts.brokerTelemetryDataset
         ? [{ type: 'analytics_engine', name: BROKER_TELEMETRY_BINDING, dataset: opts.brokerTelemetryDataset }]
         : []),
-      // #3472: on every script too, for the same reason. Not kept on an in-place serve (only secrets
-      // are), so removing the setting unbinds it at the next upload or serve.
-      ...(opts.brokerDeliveryLakeStream
+      // #3472: a platform-owned binding on the selected app's scripts. Only secrets survive an
+      // in-place serve, so the next serve removes it when the app leaves the selection.
+      ...(opts.brokerDeliveryLakeStream && bindBrokerDeliveryLake
         ? [{ type: 'pipelines', name: BROKER_DELIVERY_LAKE_BINDING, stream: opts.brokerDeliveryLakeStream }]
         : []),
       ...(opts.purgeDue === PURGE_DUE_BY_EVENT ? [{ type: 'plain_text', name: PURGE_DUE_BINDING, text: PURGE_DUE_BY_EVENT }] : []),

@@ -26,6 +26,25 @@ import { BROKER_DELIVERY_STREAM_SCHEMA_ID } from './broker-delivery-stream.gener
 
 export { BROKER_DELIVERY_STREAM_SCHEMA_ID };
 
+export const BROKER_DELIVERY_LAKE_APPS_SETTING = 'BROKER_DELIVERY_LAKE_APPS';
+
+// Registry IDs include an optional owner slug. The preflight imports this module before build.
+const REGISTRY_APP = /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\/)?[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/;
+
+/** A blank selector preserves the stream setting's existing fleet-wide behavior. */
+export function brokerDeliveryLakeApps(setting: unknown):
+  | { state: 'all' }
+  | { state: 'selected'; apps: ReadonlySet<string> }
+  | { state: 'refused'; reason: string } {
+  if (setting === undefined || (typeof setting === 'string' && !setting.trim())) return { state: 'all' };
+  if (typeof setting !== 'string') return { state: 'refused', reason: 'expected a comma-separated list of registry app IDs' };
+  const apps = new Set(setting.split(',').map((app) => app.trim()));
+  if (apps.has('all') || apps.has('off') || [...apps].some((app) => !REGISTRY_APP.test(app))) {
+    return { state: 'refused', reason: 'expected exact registry app IDs, such as acme/todo' };
+  }
+  return { state: 'selected', apps };
+}
+
 /** A Pipelines stream id: 32 lowercase hex, the form the API returns and a binding takes. */
 export const PIPELINE_STREAM_ID = /^[0-9a-f]{32}$/;
 

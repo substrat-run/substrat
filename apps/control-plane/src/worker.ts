@@ -168,6 +168,7 @@ import {
   createWfpWireSettingsApi,
   createCfObservabilityReader,
   brokerDatasetReadiness,
+  brokerDeliveryLakeApps,
   brokerDeliveryLakeReadiness,
   type BrokerDeliveryLakeReadiness,
   controlPlaneDatasetsTaken,
@@ -1195,6 +1196,8 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * any environment but production: the lake has no test twin.
    */
   BROKER_DELIVERY_LAKE_STREAM?: string;
+  /** Exact registry app IDs to give the stream to, on their next upload or in-place serve. */
+  BROKER_DELIVERY_LAKE_APPS?: string;
   /**
    * #1054: `on` makes the scheduled pass reconcile each closed day of model usage against
    * Cloudflare's AI analytics and file the gaps for staff. A checked-in var, set in production
@@ -1438,7 +1441,7 @@ export function wfpUploaderOptionsFor(env: Env): Parameters<typeof createWfpUplo
     // #3628: the same name the trace read takes broker points from (`observabilityOptionsFor`).
     brokerTelemetryDataset: brokerDatasetOf(env),
     // #3472: the delivery-events stream, only when its schema identity is this build's.
-    brokerDeliveryLakeStream: brokerDeliveryLakeStreamOf(env),
+    ...brokerDeliveryLakeUploadOptions(env),
     ...(env.VERTICAL_PURGE_DUE?.trim() === PURGE_DUE_BY_EVENT ? { purgeDue: PURGE_DUE_BY_EVENT } : {}),
   };
 }
@@ -1468,13 +1471,26 @@ export function brokerDeliveryLakeReadinessOf(env: Pick<Env, 'BROKER_DELIVERY_LA
 
 let brokerDeliveryLakeRefusalLogged = false;
 
-function brokerDeliveryLakeStreamOf(env: Env): string | undefined {
+function brokerDeliveryLakeUploadOptions(
+  env: Env,
+): Pick<NonNullable<ReturnType<typeof wfpUploaderOptionsFor>>, 'brokerDeliveryLakeStream' | 'brokerDeliveryLakeApps'> {
   const readiness = brokerDeliveryLakeReadinessOf(env);
-  if (readiness.state === 'refused' && !brokerDeliveryLakeRefusalLogged) {
+  const selection = brokerDeliveryLakeApps(env.BROKER_DELIVERY_LAKE_APPS);
+  const reason =
+    readiness.state === 'refused'
+      ? `BROKER_DELIVERY_LAKE_STREAM: ${readiness.reason}`
+      : selection.state === 'refused'
+        ? `BROKER_DELIVERY_LAKE_APPS: ${selection.reason}`
+        : undefined;
+  if (reason && !brokerDeliveryLakeRefusalLogged) {
     brokerDeliveryLakeRefusalLogged = true;
-    console.warn(`BROKER_DELIVERY_LAKE_STREAM is refused, so no pushed script is given the delivery-events stream: ${readiness.reason}`);
+    console.warn(`No pushed script is given the broker delivery stream. ${reason}`);
   }
-  return readiness.state === 'ready' ? readiness.stream : undefined;
+  if (readiness.state !== 'ready' || selection.state === 'refused') return {};
+  return {
+    brokerDeliveryLakeStream: readiness.stream,
+    ...(selection.state === 'selected' ? { brokerDeliveryLakeApps: selection.apps } : {}),
+  };
 }
 
 function brokerDatasetOf(env: Env): string | undefined {

@@ -25,7 +25,7 @@
  * deployed or written.
  */
 import { pathToFileURL } from 'node:url';
-import { brokerDeliveryLakeReadiness } from '../packages/control-plane-api/src/broker-delivery-lake.ts';
+import { BROKER_DELIVERY_LAKE_APPS_SETTING, brokerDeliveryLakeApps, brokerDeliveryLakeReadiness } from '../packages/control-plane-api/src/broker-delivery-lake.ts';
 import { CONTROL_PLANE, environmentsOf, readAppConfigs } from './broker-dataset-preflight.mts';
 import { repoRoot } from './repo-path.mjs';
 
@@ -48,6 +48,15 @@ export function brokerDeliveryLakeFindings(controlPlane: Config, expected?: stri
   const report: string[] = [];
   for (const env of environmentsOf(controlPlane)) {
     const raw = env.vars[SETTING];
+    const apps = brokerDeliveryLakeApps(env.vars[BROKER_DELIVERY_LAKE_APPS_SETTING]);
+    if (apps.state === 'refused') {
+      findings.push(`${env.name}: ${BROKER_DELIVERY_LAKE_APPS_SETTING} is refused: ${apps.reason}`);
+      continue;
+    }
+    if (apps.state === 'selected' && (env.name !== 'production' || typeof raw !== 'string' || !raw.trim())) {
+      findings.push(`${env.name}: ${BROKER_DELIVERY_LAKE_APPS_SETTING} requires ${SETTING} in production`);
+      continue;
+    }
     if (raw !== undefined && typeof raw !== 'string') {
       findings.push(`${env.name}: ${SETTING} is ${JSON.stringify(raw)}, not a string`);
       continue;
@@ -68,7 +77,8 @@ export function brokerDeliveryLakeFindings(controlPlane: Config, expected?: stri
     if (readiness.state === 'refused') {
       findings.push(`${env.name}: ${SETTING} ${JSON.stringify(raw)} is refused: ${readiness.reason}`);
     } else if (readiness.state === 'ready') {
-      report.push(`${env.name}: stream ${spliced ? STREAM_ID_PLACEHOLDER : readiness.stream}, schema ${readiness.schema} (bound on every pushed app at its next upload)`);
+      const recipients = apps.state === 'selected' ? [...apps.apps].join(', ') : 'every app';
+      report.push(`${env.name}: stream ${spliced ? STREAM_ID_PLACEHOLDER : readiness.stream}, schema ${readiness.schema} (bound for ${recipients} at next upload)`);
     }
   }
   return { findings, report };
