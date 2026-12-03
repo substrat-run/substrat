@@ -2,6 +2,8 @@
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
     "noEmit": true,
+    // The suites hold what a sink sends to the generated lake schemas they import (#3472).
+    "resolveJsonModule": true,
     "types": ["@cloudflare/workers-types", "@cloudflare/vitest-plugin/types"]
   },
   "include": ["src", "test", "supplied-sweeper", "scope-facets", "rejection-fixtures", "vitest.config.ts", "vitest.supplied-sweeper.config.ts", "vitest.scope-facets.config.ts", "vitest.rejection-fixtures.config.ts"]
