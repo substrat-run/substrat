@@ -24,7 +24,7 @@ The credential model is now proven rather than argued: `grant_type=client_creden
 | **Status** | Ledger live-verified against a Fortnox test company; supplier invoices, their files and the write-back verified against the mock only — poll-only, and it writes to Fortnox only for an invoice binding that declares `writeback` |
 | **Package** | `@substrat-run/connector-fortnox` — `0.x` |
 | **Consumes** | *nothing* — this connector answers no event |
-| **Registered with** | *nothing* — `sweepFortnoxLedger` is handed each connection's door by the platform's sweeper |
+| **Registered with** | *nothing* — the platform's sweeper calls it once per bound scope, over the connector call contract |
 
 ## What it consumes
 
@@ -33,9 +33,11 @@ does something, the engine emits, the connector effects it outside. This one run
 Nobody inside a scope initiates it — a vertical does not *ask* for last month's bookkeeping the
 way it asks for a signature. The books change at Fortnox, and the platform finds out by looking.
 
-So there is no `registerConnector` call and no dispatch handler. `sweepFortnoxLedger` is what the
-platform's [sweeper](/connectors/#the-seam-a-connector-plugs-into) calls for each connection, handed
-that one connection's door and nothing that reaches past it, and that is the entire trigger surface.
+So there is no `registerConnector` call and no dispatch handler. The platform's
+[sweeper](/connectors/#the-seam-a-connector-plugs-into) polls each connection as one call per bound
+scope, each handed that one connection and that scope and nothing that reaches past them, and that is
+the entire trigger surface. The calls of one pass share one budget and one rate window, because every
+binding on a connection reads the same company.
 
 What replaces the event is a **binding**: a one-time, explicit declaration of which scope this
 connection syncs into, which operation the ledger lands through, and which permission that

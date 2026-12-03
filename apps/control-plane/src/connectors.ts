@@ -65,9 +65,12 @@ import {
   fortnoxCredentialHosts,
   fortnoxCallConfig,
   fortnoxScopeBinding,
+  fortnoxBoundScopes,
+  fortnoxSweepPass,
+  fortnoxSweepResultOf,
   runFortnoxCall,
-  sweepFortnoxLedger,
   type FortnoxScopePoll,
+  type FortnoxSweepResult,
 } from '@substrat-run/connector-fortnox';
 import {
   bindPlanimaScope,
@@ -656,8 +659,9 @@ const fortnoxOptions = (env: ConnectorEnv) => ({
  * process, opened by the company the row is keyed on and the scope that owns it (`keyedInspection`).
  * A stored connection's probe answers what the consent covers as a write of the connection's state,
  * which the platform makes (`probeWrites`). A poll of one scope on request is a `sweep` call carrying
- * the deployment's configuration ({@link pollFortnox}). The bindings and the sweep of every binding are
- * no role of the contract, and each is handed one connection's door; none is handed a `HostAdmin`.
+ * the deployment's configuration ({@link pollFortnox}), and so is each bound scope of the scheduled sweep
+ * ({@link sweepFortnox}). The bindings are no role of the contract, and are handed one connection's
+ * binding door; none is handed a `HostAdmin`.
  */
 const fortnoxSpec = (env: ConnectorEnv): KeyedConnectorSpec => ({
   provider: 'fortnox',
@@ -666,9 +670,32 @@ const fortnoxSpec = (env: ConnectorEnv): KeyedConnectorSpec => ({
   serve: (request, io) => runFortnoxCall(request, { fetch: io.fetch, ...(io.rethrow ? { rethrow: true } : {}), options: fortnoxOptions(env) }),
 });
 
-/** One connection's door for a sweep or a poll: each provider call bounded and recorded against it. */
-const fortnoxDoor = (env: ConnectorEnv, h: ScopeHost, id: string, fetch: FetchLike) =>
-  firstPartyConnectionDoor(h, id, 'fortnox', { fetch, timeoutMs: FORTNOX_SWEEP_TIMEOUT_MS, guard: guardFor(env, 'fortnox') });
+/**
+ * Fortnox's scheduled sweep over the one call contract (D-73, #3377): every bound scope swept with one
+ * call of the `sweep` role, opened where that scope's binding says the connection lives (the company it
+ * is keyed on, and the scope that owns it) and carrying this deployment's configuration (the provider
+ * hosts and the consent set) in the call, with nothing of it handed beside. Beside each call, in this
+ * process, go the connection's live state and doors into its scopes and their attachments, which no hop
+ * carries, and the pass: every binding on a connection reads the same company, so the calls of one pass
+ * spend one budget of invoice details and one rate window between them, as one pass always did. One
+ * scope failing never stops another, and the pass answers what it always answered.
+ */
+async function sweepFortnox(env: ConnectorEnv, h: ScopeHost, id: string, fetch: FetchLike): Promise<FortnoxSweepResult> {
+  const door = firstPartyConnectionDoor(h, id, 'fortnox', { fetch, timeoutMs: FORTNOX_SWEEP_TIMEOUT_MS, guard: guardFor(env, 'fortnox') });
+  const pass = fortnoxSweepPass();
+  const swept = await sweepFirstPartyScopes<{ swept: FortnoxSweepResult }>(
+    // The plain door opens the tenant's or the owner the binding names, whatever scope the call is for.
+    { state: door.state, open: (at) => door.open(at) },
+    'fortnox',
+    {
+      scopes: fortnoxBoundScopes,
+      binding: (state, scopeId) => fortnoxScopeBinding(id, state, scopeId),
+      config: fortnoxCallConfig(fortnoxOptions(env)),
+      serve: (request, io) => runFortnoxCall(request, { ...io, pass }),
+    },
+  );
+  return fortnoxSweepResultOf(swept.results.map((r) => r.swept), swept.failed);
+}
 
 /**
  * A poll of one scope on request (#2672), over the contract (D-73, #3377): one `sweep` call, opened
@@ -727,7 +754,7 @@ const FORTNOX: ConnectorRegistration = {
       probeCandidate: inspection.probeCandidate,
     };
   },
-  sweep: (env) => async (h, id, o) => sweepFortnoxLedger(fortnoxDoor(env, h, id, o.fetch), fortnoxOptions(env)),
+  sweep: (env) => async (h, id, o) => sweepFortnox(env, h, id, o.fetch),
   syncScope: (env) => (h, row, scopeId) => pollFortnox(env, h, row.id, scopeId),
   consent: { startPath: '/api/integrations/fortnox/connect' },
 };

@@ -17,8 +17,12 @@ One half, not two. `connector-scrive` has a dispatch handler *and* a poll; this 
 initiates this work: a vertical does not *ask* for last month's bookkeeping the way it asks for a
 signature — the books simply change at Fortnox, and the platform finds out by looking.
 
-So there is no `registerFortnoxConnector`. `sweepFortnoxLedger` is what the platform's sweeper
-calls for each connection, handed that connection's door, and that is the whole trigger surface.
+So there is no `registerFortnoxConnector`. The platform's sweeper polls each connection as one
+`sweep` call of the call contract (`runFortnoxCall`) per bound scope, and that is the whole trigger
+surface. The calls of one pass share one budget of invoice details and one rate window, handed beside
+each call, because every binding on a connection reads the same company. Each call's body is
+`sweepFortnoxLedger` narrowed to its scope, which a deployment of your own may also call directly
+over every binding, as below.
 
 Each pass, per bound scope: mint a token → list financial years → pick the one that **overlaps**
 the period → download SIE4 → hash it → parse, sum per (account, cost centre, month) → land it in

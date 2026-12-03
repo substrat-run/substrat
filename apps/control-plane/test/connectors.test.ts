@@ -3,7 +3,7 @@ import { attributeFailure, isTerminalDispatchFailure } from '@substrat-run/contr
 import { connectionId, permissionKey, scopeId, tenantId } from '@substrat-run/contracts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SCRIVE_CALLBACK_ROUTE, SCRIVE_CONNECTION_GRANTS, ScriveMock } from '@substrat-run/connector-scrive';
-import { FORTNOX_CONNECTION_GRANTS } from '@substrat-run/connector-fortnox';
+import { FORTNOX_CONNECTION_GRANTS, FortnoxMock } from '@substrat-run/connector-fortnox';
 import { PLANIMA_CONNECTION_GRANTS, PlanimaMock } from '@substrat-run/connector-planima';
 import { WOOCOMMERCE_CONNECTION_GRANTS } from '@substrat-run/connector-woocommerce';
 import { SHOPIFY_CONNECTION_GRANTS, ShopifyMock } from '@substrat-run/connector-shopify';
@@ -798,6 +798,66 @@ describe('a Scrive dispatch, in process over the call contract (#3377)', () => {
  * the credential, appears in none of what they answer, record, store or log. The token is the part
  * of the address every provider keeps in its path, so each check looks for it, raw and encoded.
  */
+it("sweeps Fortnox as one sweep call per bound scope: the deployment's hosts reach it only in the call (#3377)", async () => {
+  // The ledger year is the clock's, as on a timer: held to the mock's 2026.
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(Date.parse('2026-06-15T12:00:00.000Z'));
+  try {
+    const id = connectionId.parse('01JZ0000000000000000000021');
+    const tenant = '01JZ0000000000000000000022';
+    const [landing, refusing] = ['01JZ0000000000000000000023', '01JZ0000000000000000000024'];
+    const fortnox = new FortnoxMock();
+    // Financial year 2 is the mock's 2026: one voucher, so the books have a change to land.
+    fortnox.setSie(2, '#FORMAT PC8\r\n#FNAMN "Testbolaget AB"\r\n#ORGNR 556677-8899\r\n#RAR 0 20260101 20261231\r\n#KONTO 3010 "Hyra"\r\n#KONTO 1930 "Bank"\r\n#VER A 1 20260310 "Hyra"\r\n{\r\n#TRANS 3010 {} -100\r\n#TRANS 1930 {} 100\r\n}\r\n');
+    const records = new Map<string, unknown>();
+    const invoked: string[] = [];
+    const host = {
+      connectionGrantsInScope: async () => [{ connectionId: id, permission: permissionKey.parse('ledger:record') }],
+      getConnectorScope: async (_id: string, scope: string) => ({
+        invoke: async (operation: string) => {
+          invoked.push(`${scope} ${operation}`);
+          if (scope === refusing) throw new Error('ledger closed for the period');
+        },
+      }),
+      admin: {
+        getConnectorState: async (_id: string, key: string) => records.get(key),
+        putConnectorState: async (_id: string, key: string, value: unknown) => void records.set(key, value),
+        listConnectorState: async (_id: string, prefix: string) => [...records].filter(([key]) => key.startsWith(prefix)).map(([key, value]) => ({ key, value })),
+        openConnection: async () => ({ id, tenantId: tenant, vertical: 'books', provider: 'fortnox', externalAccountRef: '123456', secret: { clientId: 'client-id', clientSecret: 'client-secret', tenantId: '123456' }, expiresAt: null }),
+        recordConnectionUse: async () => undefined,
+      },
+    } as unknown as ScopeHost;
+    const row = { id, tenantId: tenant, vertical: 'books', externalAccountRef: '123456', ownerScopeId: null } as Parameters<NonNullable<ReturnType<typeof connectionInspectorsFor>[string]['bindScope']>>[1];
+    for (const scope of [landing, refusing]) {
+      await connectionInspectorsFor({})['fortnox']!.bindScope!(host, row, { tenantId: tenant, scopeId: scope, vertical: 'books', operation: 'ledger/record-period', permission: 'ledger:record' });
+    }
+
+    // Only each call's `config` names the mock's hosts: the sweep is handed no host beside it, and the real ones are never asked.
+    const sweep = connectorSweepersFor({ FORTNOX_API_BASE: fortnox.apiBase, FORTNOX_OAUTH_BASE: fortnox.oauthBase })['fortnox']!;
+    // The mock answers by path, so a host it does not own is refused here: a real one asked fails the pass.
+    const fetch = ((input: string, init?: unknown) =>
+      new URL(String(input)).hostname.endsWith('.fortnox.test') ? fortnox.fetch(input, init as never) : Promise.reject(new Error(`asked ${String(input)}`))) as typeof fortnox.fetch;
+    const first = (await sweep(host, id, { fetch })) as { found: number; synced: unknown[]; unchanged: number; failed: unknown[]; busy: unknown[] };
+    // One scope's landing refusing never stops another's, and the pass answers what one pass answered.
+    expect(first).toEqual({
+      found: 2,
+      synced: [expect.objectContaining({ scopeId: landing, changed: true })],
+      invoices: [],
+      unchanged: 0,
+      failed: [{ scopeId: refusing, error: expect.stringMatching(/ledger closed for the period/) }],
+      busy: [],
+    });
+    expect(invoked).toEqual([`${landing} ledger/record-period`, `${refusing} ledger/record-period`]);
+
+    // The cursor the first call wrote holds: the books are unchanged and nothing lands again.
+    const second = (await sweep(host, id, { fetch })) as typeof first;
+    expect(second).toMatchObject({ found: 2, synced: [], unchanged: 1 });
+    expect(invoked).toHaveLength(3);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 describe('the iCal connector, registered (#3562)', () => {
   const TOKEN = 'private-5e1f0c9a7b3d4e2f8a6b1c0d9e8f7a6b';
   const ADDRESS = `https://calendar.google.com/calendar/ical/team%40example.com/${TOKEN}/basic.ics`;
