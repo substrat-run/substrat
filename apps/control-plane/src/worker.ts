@@ -351,6 +351,7 @@ import {
 } from './scope-wake.js';
 import { lakePayloadSealOf } from './lake-seal.js';
 import { BROKER_KICK, brokerHoldFrom, deliveryBrokerSwitchesOf, type DeliveryBrokerMode } from './delivery-broker-switch.js';
+import { ReadinessNotFound, readDeliveryReadiness, readinessQueryOf } from './delivery-readiness-read.js';
 import {
   GATEWAY_PROVIDERS,
   PLATFORM_DRAIN_KICK_BUDGET_MS,
@@ -5563,6 +5564,37 @@ export default {
       const result = await directoryRouteReadModel(c.env).publishRouteReadModel({ apply });
       console.log(JSON.stringify({ routeReadModel: apply ? 'backfill' : 'dry-run', actor, ...result }));
       return c.json(result);
+    });
+
+    // #3473 (K-74): one tenant's app, read for whether its delivery could leave the drain: what the
+    // switches and records configure for each scope, apart from what its journal attributes (#3810's
+    // `deliveryPath` on settled `provision-reconcile` intents). Staff only, never the service token:
+    // it names a tenant's scopes. Read-only and bounded (`delivery-readiness-read.ts`): one tenant and
+    // app the caller names, at most 25 verified scopes, 50 journal rows each, through existing reads.
+    app.get('/api/delivery-broker/retirement-readiness', async (c) => {
+      const actor = await authFor(c.env)(c.req.raw);
+      if (!actor) return refuse('unauthenticated', 'unauthenticated');
+      if (actor === SERVICE_ACTOR) return refuse('forbidden', 'staff only');
+      const q = readinessQueryOf(new URL(c.req.url));
+      if (!q.success) return refuse('validation_failed', `expected tenantId, app, and scopeId (up to 25) or limit: ${q.error.issues[0]?.message ?? 'invalid'}`);
+      const env = c.env;
+      try {
+        return c.json(
+          await readDeliveryReadiness(
+            {
+              admin: hostFor(env).admin,
+              actor,
+              switches: env,
+              shipsLakeFromDrainObject: lakeShipsFromDrainObject(env),
+              journalFor: resolveVerticalForScopeFor(env),
+            },
+            q.data,
+          ),
+        );
+      } catch (e) {
+        if (e instanceof ReadinessNotFound) return refuse('not_found', e.message);
+        throw e;
+      }
     });
 
     // K-68 step 3c: where the directory split's dual-write and backfill stand, and a page of owners

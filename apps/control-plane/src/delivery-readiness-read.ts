@@ -1,0 +1,312 @@
+/**
+ * #3473 (K-74): one tenant's app, read for whether its delivery could leave the drain. Two answers,
+ * kept apart because only one of them is evidence:
+ *
+ * - **configured**: what the switches, the scope's record and reach, and the serving version's
+ *   recorded `platformBroker` say each scope's intents and lake are (`configuredPathsOf`, #3817).
+ *   It says who is configured to ask first, never who ran anything.
+ * - **evidence**: what the scope's own intent journal attributes. Only #3810's receipt does: a
+ *   settled `provision-reconcile` intent's `result.deliveryPath`, `broker-kick` or `drain`, written
+ *   only while the app was live. Every other kind, and every row from before #3810 or from while the
+ *   app was not live, carries none, and is counted as `unattributed`, not guessed at.
+ *
+ * Bounded and read-only: one tenant and one app, named by the caller; at most `READINESS_SCOPES_MAX`
+ * scopes, each verified as the tenant's and the app's; at most `READINESS_EVIDENCE_ROWS` journal rows
+ * per scope. Every read goes through a path that exists for another reader (the directory's scope,
+ * reach, serving and version-manifest reads, and the scope journal's history read). Nothing is
+ * written, no scope is drained, and no other tenant is read.
+ *
+ * Coverage is reported, not assumed: a scope limit, an evidence limit and a read that failed each
+ * make the answer `incomplete`, and the reason says which. An app that is a team issuer (it provides
+ * `oidc-issuer`, or the legacy `auth-server` slug) is `unsupported`: the Auth Server's broker records
+ * in shadow whatever the switch says. Scopes on versions that disagree about the platform's broker
+ * are `unknown` (`mixed`), as is anything the classifier cannot tell.
+ */
+import {
+  PROVISION_RECONCILE_KIND,
+  scopeId as scopeIdSchema,
+  tenantId as tenantIdSchema,
+  verticalSlug,
+  z,
+  isUndecodablePlatformRequest,
+  provisionReconcileResult,
+  storedDeployManifest,
+  type PlatformActorId,
+  type PlatformRequestEntry,
+  type PlatformRequestFilter,
+  type Scope,
+  type ScopeId,
+  type TenantId,
+} from '@substrat-run/contracts';
+import { isPrimaryScope, runningVersionOf, type HostAdmin } from '@substrat-run/kernel';
+import { deliveryBrokerSwitchesOf, type DeliveryBrokerMode } from './delivery-broker-switch.js';
+import { configuredPathsOf, type ConfiguredPath, type FleetEntry, type RetirementSwitches } from './delivery-retirement-readiness.js';
+
+/** Scopes read when the caller names none. */
+export const READINESS_SCOPES_DEFAULT = 10;
+/** The most scopes one read reaches, named or listed. */
+export const READINESS_SCOPES_MAX = 25;
+/** The most journal rows read per scope: the newest settled `provision-reconcile` intents. */
+export const READINESS_EVIDENCE_ROWS = 50;
+
+/** The capability a vertical declares to be a team issuer, and the slug rows pushed before it carry (`preview-auth.ts`). */
+const OIDC_ISSUER = 'oidc-issuer';
+const LEGACY_ISSUER_SLUG = 'auth-server';
+
+export class ReadinessNotFound extends Error {}
+
+export interface ReadinessReadDeps {
+  admin: Pick<HostAdmin, 'listVerticals' | 'listScopes' | 'getScopeRecord' | 'connectionReach' | 'verticalServing' | 'versionManifest'>;
+  actor: PlatformActorId;
+  switches: RetirementSwitches;
+  shipsLakeFromDrainObject: boolean;
+  /** The scope's journal, through the deployment that serves it; undefined when none resolves. */
+  journalFor(scope: Scope): Promise<{ listPlatformRequestHistory(t: TenantId, s: ScopeId, f?: PlatformRequestFilter): Promise<PlatformRequestEntry[]> } | undefined>;
+}
+
+export interface ReadinessQuery {
+  tenantId: TenantId;
+  app: string;
+  /** Named scopes, each verified as the tenant's and the app's. Absent: the app's active scopes, up to `limit`. */
+  scopeIds?: readonly ScopeId[];
+  limit?: number;
+}
+
+export interface ScopeEvidence {
+  /** Settled `provision-reconcile` intents read, newest first. */
+  read: number;
+  brokerKick: number;
+  drain: number;
+  /** No `deliveryPath`: settled before #3810, or while the app was not live. */
+  unattributed: number;
+  /** A row whose result does not parse, or whose identity does not decode. */
+  unreadable: number;
+  /** `read` reached `READINESS_EVIDENCE_ROWS`: older rows were not read. */
+  limited: boolean;
+}
+
+export interface ScopeReadiness {
+  scopeId: string;
+  status: string;
+  kind: string;
+  primary: boolean;
+  /** The mode a scope of this tenant and app is told; `off` for one that hands off nothing. */
+  mode: DeliveryBrokerMode;
+  /** The serving version's recorded decision: absent is `null`, a failed read is `unread`. */
+  platformBroker: boolean | null | 'unread';
+  /** Null when a read it needs failed. */
+  configured: { environment: string | null; intents: ConfiguredPath; lake: ConfiguredPath } | null;
+  /** Null for an issuer, or when the journal could not be read. */
+  evidence: ScopeEvidence | null;
+  errors: string[];
+}
+
+export type ConfiguredVerdict = 'broker-configured' | 'drain-required' | 'unknown' | 'unsupported' | 'incomplete';
+
+export interface DeliveryReadiness {
+  tenantId: string;
+  app: string;
+  issuer: boolean;
+  /** What the configuration says, over the scopes read. Never evidence of who ran an intent. */
+  verdict: ConfiguredVerdict;
+  /** `mixed` when the scopes read run versions that disagree about the platform's broker. */
+  adapters: 'uniform' | 'mixed';
+  scopes: ScopeReadiness[];
+  /** Attributed by #3810's receipt only, summed over the scopes read. */
+  evidence: { kind: typeof PROVISION_RECONCILE_KIND; brokerKick: number; drain: number; unattributed: number; unreadable: number };
+  /**
+   * `configured` names what keeps `verdict` from covering the app (a scope limit, a failed directory
+   * or version read): any makes it `incomplete`. `evidence` names what keeps the evidence from
+   * covering the scopes read (an evidence limit, a journal that could not be read).
+   */
+  coverage: { complete: boolean; scopesRead: number; scopesListed: number | null; configured: string[]; evidence: string[] };
+}
+
+/** The route's query: one tenant, one app, and either named scopes (`scopeId`, repeated) or a `limit`. */
+export const readinessQuery = z
+  .object({
+    tenantId: tenantIdSchema,
+    app: verticalSlug,
+    scopeIds: z.array(scopeIdSchema).max(READINESS_SCOPES_MAX).optional(),
+    limit: z.coerce.number().int().min(1).max(READINESS_SCOPES_MAX).optional(),
+  })
+  .refine((q) => !(q.scopeIds?.length && q.limit !== undefined), 'name scopes or a limit, not both');
+
+/** Read off the URL: an empty or absent value is absent. */
+export function readinessQueryOf(url: URL) {
+  const scopeIds = url.searchParams.getAll('scopeId').filter((s) => s !== '');
+  return readinessQuery.safeParse({
+    tenantId: url.searchParams.get('tenantId') || undefined,
+    app: url.searchParams.get('app') || undefined,
+    ...(scopeIds.length > 0 ? { scopeIds } : {}),
+    limit: url.searchParams.get('limit') || undefined,
+  });
+}
+
+/**
+ * The version's recorded `platformBroker`, read with the contract's own field schema rather than the
+ * whole stored manifest: an old manifest that today's schema would refuse still says what it
+ * recorded. Absent (no manifest, or no field) is `null`: pushed before the decision existed.
+ */
+async function platformBrokerOf(
+  admin: Pick<HostAdmin, 'versionManifest'>,
+  actor: PlatformActorId,
+  app: string,
+  versionId: string,
+): Promise<{ platformBroker: boolean | null } | { error: string }> {
+  try {
+    const json = await admin.versionManifest(actor, app, versionId);
+    if (json === null) return { platformBroker: null };
+    const raw: unknown = JSON.parse(json);
+    const field = raw !== null && typeof raw === 'object' ? Reflect.get(raw, 'platformBroker') : undefined;
+    const parsed = storedDeployManifest.shape.platformBroker.safeParse(field);
+    if (!parsed.success) return { error: `version ${versionId}: platformBroker is not a boolean` };
+    return { platformBroker: parsed.data ?? null };
+  } catch (e) {
+    return { error: `version ${versionId}: ${reason(e)}` };
+  }
+}
+
+const reason = (e: unknown) => (e instanceof Error ? e.message : String(e)).slice(0, 200);
+
+/** The read. Throws `ReadinessNotFound` for an app not in the registry or a named scope not the tenant's app's. */
+export async function readDeliveryReadiness(deps: ReadinessReadDeps, q: ReadinessQuery): Promise<DeliveryReadiness> {
+  const { admin, actor } = deps;
+  const registered = (await admin.listVerticals(actor)).find((v) => v.slug === q.app);
+  if (!registered) throw new ReadinessNotFound(`no app ${q.app}`);
+  const issuer = q.app === LEGACY_ISSUER_SLUG || (registered.provides?.includes(OIDC_ISSUER) ?? false);
+  const configuredGaps: string[] = [];
+  const evidenceGaps: string[] = [];
+
+  let scopes: Scope[];
+  let scopesListed: number | null = null;
+  if (q.scopeIds && q.scopeIds.length > 0) {
+    const named = [...new Set(q.scopeIds)];
+    if (named.length > READINESS_SCOPES_MAX) throw new RangeError(`at most ${READINESS_SCOPES_MAX} scopes`);
+    scopes = [];
+    for (const id of named) {
+      // K-3: another tenant's scope, or another app's, is no record here, the same as one that does not exist.
+      const rec = await admin.getScopeRecord(actor, q.tenantId, id);
+      if (!rec || rec.tenantId !== q.tenantId || rec.vertical !== q.app) throw new ReadinessNotFound(`scope ${id} is not a scope of ${q.app} in tenant ${q.tenantId}`);
+      scopes.push(rec);
+    }
+  } else {
+    const limit = Math.min(Math.max(1, q.limit ?? READINESS_SCOPES_DEFAULT), READINESS_SCOPES_MAX);
+    const listed = (await admin.listScopes(actor, { tenantId: q.tenantId, vertical: q.app, status: 'active' }))
+      .filter((s) => s.tenantId === q.tenantId && s.vertical === q.app)
+      .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    scopesListed = listed.length;
+    scopes = listed.slice(0, limit);
+    if (listed.length > limit) configuredGaps.push(`scope limit: read ${limit} of ${listed.length} active scopes`);
+    if (listed.length === 0) configuredGaps.push('no active scope of this app in this tenant');
+  }
+
+  // One serving read for the app: which version each scope runs (K-65's earlier majors included).
+  let serving: Awaited<ReturnType<typeof admin.verticalServing>> = null;
+  let servingError: string | undefined;
+  try {
+    serving = await admin.verticalServing(actor, q.app);
+  } catch (e) {
+    servingError = `serving pointer: ${reason(e)}`;
+  }
+  const brokerOf = new Map<string, { platformBroker: boolean | null } | { error: string }>();
+  const switches = deliveryBrokerSwitchesOf(deps.switches);
+
+  const rows: ScopeReadiness[] = [];
+  for (const scope of scopes) {
+    const errors: string[] = [];
+    const journalErrors: string[] = [];
+    let reach: Awaited<ReturnType<typeof admin.connectionReach>> | undefined;
+    if (!isPrimaryScope(scope) && scope.status === 'active') {
+      try {
+        reach = await admin.connectionReach(actor, q.tenantId, scope.id);
+      } catch (e) {
+        errors.push(`reach: ${reason(e)}`);
+      }
+    }
+    let platformBroker: boolean | null | 'unread' = 'unread';
+    if (servingError) errors.push(servingError);
+    else {
+      const versionId = runningVersionOf(scope, serving);
+      if (versionId === null) platformBroker = null;
+      else {
+        // One read per version: scopes on the same version share its answer, and its failure.
+        let read = brokerOf.get(versionId);
+        if (!read) {
+          read = await platformBrokerOf(admin, actor, q.app, versionId);
+          brokerOf.set(versionId, read);
+        }
+        if ('error' in read) errors.push(read.error);
+        else platformBroker = read.platformBroker;
+      }
+    }
+
+    let configured: ScopeReadiness['configured'] = null;
+    let mode: DeliveryBrokerMode = 'off';
+    if (errors.length === 0) {
+      const entry: FleetEntry = issuer
+        ? { issuer: { tenantId: q.tenantId, app: q.app } }
+        : { scope, ...(reach !== undefined ? { reach } : {}), ...(platformBroker !== null && platformBroker !== 'unread' ? { platformBroker } : {}) };
+      const paths = configuredPathsOf(switches, entry, deps.shipsLakeFromDrainObject);
+      configured = { environment: paths.environment, intents: paths.intents, lake: paths.lake };
+      mode = issuer || paths.environment !== null ? switches.modeFor(q.tenantId, q.app) : 'off';
+    }
+
+    let evidence: ScopeEvidence | null = null;
+    if (!issuer) {
+      try {
+        const journal = await deps.journalFor(scope);
+        if (!journal) throw new Error('no deployment resolves for this scope');
+        const settled = await journal.listPlatformRequestHistory(q.tenantId, scope.id, {
+          kind: PROVISION_RECONCILE_KIND,
+          status: 'done',
+          limit: READINESS_EVIDENCE_ROWS,
+        });
+        evidence = { read: settled.length, brokerKick: 0, drain: 0, unattributed: 0, unreadable: 0, limited: settled.length >= READINESS_EVIDENCE_ROWS };
+        for (const row of settled) {
+          const result = isUndecodablePlatformRequest(row) || row.decodeError ? undefined : provisionReconcileResult.safeParse(row.result);
+          if (!result?.success) evidence.unreadable += 1;
+          else if (result.data.deliveryPath === 'broker-kick') evidence.brokerKick += 1;
+          else if (result.data.deliveryPath === 'drain') evidence.drain += 1;
+          else evidence.unattributed += 1;
+        }
+      } catch (e) {
+        journalErrors.push(`journal: ${reason(e)}`);
+      }
+    }
+    if (errors.length > 0) configuredGaps.push(`scope ${scope.id}: ${errors.join('; ')}`);
+    if (journalErrors.length > 0) evidenceGaps.push(`scope ${scope.id}: ${journalErrors.join('; ')}`);
+    if (evidence?.limited) evidenceGaps.push(`scope ${scope.id}: evidence limit, read the newest ${READINESS_EVIDENCE_ROWS} settled ${PROVISION_RECONCILE_KIND} intents`);
+    rows.push({ scopeId: scope.id, status: scope.status, kind: scope.kind, primary: isPrimaryScope(scope), mode, platformBroker, configured, evidence, errors: [...errors, ...journalErrors] });
+  }
+
+  const decided = rows.filter((r) => r.platformBroker !== 'unread').map((r) => r.platformBroker === true);
+  const adapters = new Set(decided).size > 1 ? 'mixed' : 'uniform';
+  const paths = rows.flatMap((r) => (r.configured ? [r.configured.intents, r.configured.lake] : []));
+  const verdict: ConfiguredVerdict = issuer
+    ? 'unsupported'
+    : configuredGaps.length > 0 || rows.length === 0
+      ? 'incomplete'
+      : adapters === 'mixed' || paths.some((p) => p.path === 'unknown' || p.path === 'unsupported')
+        ? 'unknown'
+        : paths.some((p) => p.path === 'drain')
+          ? 'drain-required'
+          : 'broker-configured';
+  const sum = (k: 'brokerKick' | 'drain' | 'unattributed' | 'unreadable') => rows.reduce((n, r) => n + (r.evidence?.[k] ?? 0), 0);
+  return {
+    tenantId: q.tenantId,
+    app: q.app,
+    issuer,
+    verdict,
+    adapters,
+    scopes: rows,
+    evidence: { kind: PROVISION_RECONCILE_KIND, brokerKick: sum('brokerKick'), drain: sum('drain'), unattributed: sum('unattributed'), unreadable: sum('unreadable') },
+    coverage: {
+      complete: configuredGaps.length === 0 && evidenceGaps.length === 0,
+      scopesRead: rows.length,
+      scopesListed,
+      configured: configuredGaps,
+      evidence: evidenceGaps,
+    },
+  };
+}
