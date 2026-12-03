@@ -290,8 +290,13 @@ describe('delivery retirement readiness, read for one tenant and app (#3473)', (
           settled({ scopeId: 's3' }, 'provision-child'),
           settled({ tenantId: 't2', scopeId: 's4', hostname: null, deliveryPath: 'broker-kick' }, 'provision-tenant'),
           settled({ tenantId: 't2', plan: 'pro', deliveryPath: 'drain' }, 'set-entitlements'),
-          // A relay write's receipt records no path: a field of that name in it is not read as one.
-          settled({ bound: true, deliveryPath: 'broker-kick' }, 'connection-bind'),
+          // #3473: a relay write records the drain's path beside what its relay answered; one from before, none.
+          settled({ connectionId: 'c1', scopeId: 's5', options: {}, boundAt: '2026-12-03T10:00:00Z', deliveryPath: 'broker-kick' }, 'connection-bind'),
+          settled({ connectionId: 'c1', scopeId: 's5', unbound: true }, 'connection-unbind'),
+          settled({ linkId: 'l1', status: 'revoked', deliveryPath: 'drain' }, 'connect-link-revoke'),
+          settled({ action: 'request', active: true, deliveryPath: 'drain' }, 'mail-in-address'),
+          // A connect-provider receipt records no path: a field of that name in it is not read as one.
+          settled({ deliveryPath: 'broker-kick' }, 'connect-provider'),
           // Not settled done: no receipt, so not counted anywhere.
           settled(null, 'send-email', 'failed'),
           settled(null, 'connector:scrive', 'pending'),
@@ -301,9 +306,13 @@ describe('delivery retirement readiness, read for one tenant and app (#3473)', (
     const r = await readDeliveryReadiness(deps, { tenantId: a, app: CRM });
     const kinds = [
       { kind: 'archive-scope', attribution: 'archive-scope', settled: 1, brokerKick: 1, drain: 0, unattributed: 0, unreadable: 0, why: null },
-      { kind: 'connection-bind', attribution: 'none', settled: 1, brokerKick: 0, drain: 0, unattributed: 1, unreadable: 0, why: KIND_RECORDS_NO_PATH },
+      { kind: 'connect-link-revoke', attribution: 'connect-link-revoke', settled: 1, brokerKick: 0, drain: 1, unattributed: 0, unreadable: 0, why: null },
+      { kind: 'connect-provider', attribution: 'none', settled: 1, brokerKick: 0, drain: 0, unattributed: 1, unreadable: 0, why: KIND_RECORDS_NO_PATH },
+      { kind: 'connection-bind', attribution: 'connection-bind', settled: 1, brokerKick: 1, drain: 0, unattributed: 0, unreadable: 0, why: null },
+      { kind: 'connection-unbind', attribution: 'connection-unbind', settled: 1, brokerKick: 0, drain: 0, unattributed: 1, unreadable: 0, why: null },
       { kind: 'connector:acme.crm-sync', attribution: 'connector', settled: 3, brokerKick: 1, drain: 0, unattributed: 2, unreadable: 0, why: null },
       { kind: 'connector:scrive', attribution: 'connector', settled: 2, brokerKick: 0, drain: 1, unattributed: 0, unreadable: 1, why: null },
+      { kind: 'mail-in-address', attribution: 'mail-in-address', settled: 1, brokerKick: 0, drain: 1, unattributed: 0, unreadable: 0, why: null },
       { kind: 'model-usage', attribution: 'model-usage', settled: 2, brokerKick: 1, drain: 0, unattributed: 1, unreadable: 0, why: null },
       { kind: 'peer-invoke', attribution: 'peer-invoke', settled: 2, brokerKick: 0, drain: 1, unattributed: 1, unreadable: 0, why: null },
       { kind: 'provision-child', attribution: 'provision-child', settled: 1, brokerKick: 0, drain: 0, unattributed: 1, unreadable: 0, why: null },
@@ -314,7 +323,7 @@ describe('delivery retirement readiness, read for one tenant and app (#3473)', (
       { kind: 'set-entitlements', attribution: 'set-entitlements', settled: 1, brokerKick: 0, drain: 1, unattributed: 0, unreadable: 0, why: null },
       { kind: 'sweep-runs', attribution: 'sweep-runs', settled: 2, brokerKick: 0, drain: 1, unattributed: 1, unreadable: 0, why: null },
     ];
-    expect(r.scopes[0]!.evidenceByKind).toEqual({ read: 20, limited: false, kinds });
+    expect(r.scopes[0]!.evidenceByKind).toEqual({ read: 24, limited: false, kinds });
     expect(r.evidenceByKind).toEqual({ window: READINESS_KIND_ROWS, kinds, omitted: [...KIND_WINDOW_OMISSIONS] });
     // The provision-reconcile evidence, the verdict and the coverage are what they were.
     expect(r).toMatchObject({

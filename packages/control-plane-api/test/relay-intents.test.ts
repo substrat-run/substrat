@@ -9,8 +9,10 @@ import {
   CONNECTION_BINDING_APPLIED,
   CONNECTION_BINDING_REFUSED,
   CONNECTION_BIND_KIND,
+  CONNECTION_UNBIND_KIND,
   CONNECT_LINK_REVOKED,
   CONNECT_LINK_REVOKE_KIND,
+  MAIL_IN_ADDRESS_KIND,
   CONNECT_LINK_REVOKE_REFUSED,
   MAIL_IN_ADDRESS_APPLIED,
   MAIL_IN_ADDRESS_REFUSED,
@@ -289,5 +291,48 @@ describe('who may ask for a relay write (#3374 (d)(1))', () => {
     const revoke = await handlers[CONNECT_LINK_REVOKE_KIND]!(ctx, rowOf(CONNECT_LINK_REVOKE_KIND, { linkId: LINK }));
     expect(revoke).toMatchObject({ status: 'done', event: { type: CONNECT_LINK_REVOKED } });
     expect(ran).toEqual(['revokeLink']);
+  });
+});
+
+// #3473: the readiness read attributes a relay write's receipt by its `deliveryPath` alone, so a settled
+// one carries exactly the drain context's, beside what the write keeps, and none without one.
+describe("a relay write's receipt records the drain's delivery path (#3473)", () => {
+  const handlers = relayWriteIntentHandlers({
+    bind: async (input) => ({ connectionId: input.connectionId, scopeId: input.scopeId, options: {}, boundAt: '2026-12-03T10:00:00.000Z' }),
+    unbind: async (input) => ({ connectionId: input.connectionId, scopeId: input.scopeId, unbound: true as const }),
+    revokeLink: async (input) => ({ link: { id: input.linkId, status: 'revoked' } }) as never,
+    mailIn: async () => ADDRESS,
+    currentMailIn: async () => null,
+  });
+  const row = (kind: string, payload: unknown): PlatformRequest => ({
+    id: platformRequestId.parse(ulid()),
+    kind,
+    payload,
+    requestedBy: principalId.parse(ulid()),
+    impersonation: null,
+    status: 'pending',
+    attempts: 0,
+    lastError: null,
+    failure: null,
+    result: null,
+    requestedAt: new Date().toISOString(),
+    settledAt: null,
+  });
+  const writes = [
+    [CONNECTION_BIND_KIND, { connectionId: CONN }, { connectionId: CONN }],
+    [CONNECTION_UNBIND_KIND, { connectionId: CONN }, { unbound: true }],
+    [CONNECT_LINK_REVOKE_KIND, { linkId: LINK }, { linkId: LINK, status: 'revoked' }],
+    [MAIL_IN_ADDRESS_KIND, { action: 'request' }, { action: 'request', active: true }],
+  ] as const;
+  const cases = writes.flatMap(([kind, payload, kept]) =>
+    (['broker-kick', 'drain', undefined] as const).map((deliveryPath) => [kind, deliveryPath, payload, kept] as const),
+  );
+
+  it.each(cases)('%s settled with delivery path %s', async (kind, deliveryPath, payload, kept) => {
+    const ctx = { tenantId: tenantId.parse(ulid()), scopeId: scopeId.parse(ulid()), vertical: 'drive', ...(deliveryPath ? { deliveryPath } : {}) };
+    const outcome = await handlers[kind]!(ctx, row(kind, payload));
+    expect(outcome).toMatchObject({ status: 'done', result: kept });
+    if (deliveryPath) expect(outcome.result).toMatchObject({ deliveryPath });
+    else expect(outcome.result).not.toHaveProperty('deliveryPath');
   });
 });

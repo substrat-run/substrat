@@ -91,8 +91,9 @@ Successful connector dispatches also include `deliveryPath` in the journal resul
 The control plane supplies it for both platform and vertical-defined connectors. The event payload
 does not determine the path, and a pending retry records the path only once a delivery succeeds.
 A sent `send-email` intent, a landed `sweep-runs` intent, a recorded `model-usage` intent, a
-delivered `peer-invoke` intent and a settled intent of the provisioning family (`provision-sibling`,
-`provision-child`, `archive-scope`, `provision-tenant`, `set-entitlements`) record it the same way,
+delivered `peer-invoke` intent, a settled intent of the provisioning family (`provision-sibling`,
+`provision-child`, `archive-scope`, `provision-tenant`, `set-entitlements`) and an applied relay write
+(`connection-bind`, `connection-unbind`, `connect-link-revoke`, `mail-in-address`) record it the same way,
 from the drain's own context: an intent that waits for a retry records none until it is settled
 `done`.
 
