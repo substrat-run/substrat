@@ -156,8 +156,9 @@ platform's version. The generated entry is the vertical's, at the version it pin
   bundle is built (`renderScopeFacet`), so the entry is still the one file checked in. The class
   keeps its name, so it serves fresh scopes only: an object that already holds a scope is refused on
   every call, which makes this a switch for an app with no scopes yet. Needs `substrat.slug`, which
-  names the facet's isolate. No vertical declares it, and the uploader does not ship the facet yet
-  ([scope-facets.md](scope-facets.md) §6–§7).
+  names the facet's isolate. No vertical declares it, and the uploader does not ship the facet yet,
+  so `substrat push`, `substrat preview create` and the platform build refuse a release that
+  declares it ([scope-facets.md](scope-facets.md) §6–§7).
 
 The provision module is the one `substrat.permissions` names. It must export `MODULES`, `ROLES` and
 `permissions`, and may export `envSpec`; with `services` it must export `SERVICE_ROLES`, roles it

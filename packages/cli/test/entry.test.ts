@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import {
   assertEntryGeneratedIfRequired,
   assertGeneratedEntryCurrent,
+  assertScopesDeployable,
   emitEntry,
   entryVerdict,
   generatedEntryRequired,
@@ -396,5 +397,38 @@ describe("the platform build's check of a declared entry (#3525, D-76)", () => {
     write(root, 'src/worker.generated.ts', '// emitted once\n');
     const verdict = await entryVerdict(root, workingTree(root));
     expect(verdict?.refusal).toMatch(/^the release's worker entry cannot be re-emitted from its declarations \(D-76\): [^]*add it as a devDependency[^]*`substrat entry --check`/);
+  });
+});
+
+describe('a supervised entry is refused before it ships (#3466, scope-facets.md §7)', () => {
+  const supervise = () => {
+    const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+    pkg.substrat.slug = 'desk';
+    pkg.substrat.entry.scopes = 'supervised';
+    write(root, 'package.json', JSON.stringify(pkg));
+    pinEmitter(root, '9.9.9', RENDER_CONFIG);
+  };
+
+  it.each(['push', 'preview'] as const)('substrat %s refuses it, naming the missing facet and the remedy; an object-form entry passes', (verb) => {
+    expect(() => assertScopesDeployable(root, verb)).not.toThrow();
+    supervise();
+    expect(() => assertScopesDeployable(root, verb)).toThrow(
+      new RegExp(`^substrat ${verb} refused: substrat\\.entry\\.scopes is "supervised"[^]*SCOPE_FACET through the SCOPE_LOADER binding[^]*Remedy: remove substrat\\.entry\\.scopes`),
+    );
+  });
+
+  it('substrat serve still runs a current supervised entry: a local run is where it is tried', async () => {
+    supervise();
+    await emitEntry(root);
+    expect(await assertGeneratedEntryCurrent(root, 'serve')).toMatch(/matches its declarations/);
+  });
+
+  it('the platform build refuses it even when the entry is current', async () => {
+    supervise();
+    await emitEntry(root);
+    expect((await emitEntry(root, { check: true })).status).toBe('clean');
+    const verdict = await entryVerdict(root, workingTree(root));
+    expect(verdict?.line).toMatch(/^entry: refused\n {2}✗ substrat\.entry\.scopes is "supervised"/);
+    expect(verdict?.refusal).toMatch(/^the release's worker entry serves its scopes through the supervisor: [^]*scope-facets\.md §7[^]*Remove substrat\.entry\.scopes/);
   });
 });
