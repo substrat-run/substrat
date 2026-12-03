@@ -8485,6 +8485,67 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     }
   });
 
+  // Where a snapshot handed to a job is (D-69, #2854), read and never acted on: staff only (on no
+  // tenant or builder allowlist), and only where `snapshotStoreJobs` is on. It reads the job record
+  // (through `storeMoveJobs.get`, which never claims or steps it), the source and fork rows, and one page
+  // of the fork's copy ledger, and writes nothing a later call reads: finishing a done job, or giving
+  // up a failed one, stays `POST …/snapshots` with `{ snapshotId }`. A fork no job record names any more
+  // is `finished` only when its row says it was activated; otherwise its state is `unknown`, with the
+  // evidence read, never a failure the records do not hold.
+  app.get('/tenants/:tenantId/scopes/:scopeId/snapshots/:snapshotId/status', async (c) => {
+    const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
+    const scopeId = scopeIdSchema.parse(c.req.param('scopeId'));
+    const snapshotId = scopeIdSchema.parse(c.req.param('snapshotId'));
+    const actor = c.get('actor');
+    const jobs = options.snapshotStoreJobs ? options.storeMoveJobs : undefined;
+    if (!jobs) return refuseStatus(c, 501, 'this control plane hands no snapshot to a job, so it reports none');
+    const source = await c.var.admin.getScopeRecord(actor, tenantId, scopeId);
+    if (!source) return refuse(c, 'not_found', `unknown scope for tenant: (${tenantId}, ${scopeId})`);
+    const unknownFork = () => refuse(c, 'not_found', `no snapshot ${snapshotId} of scope ${scopeId}`);
+    // The job id carries the tenant; its source is the job's own, so a fork of another scope is not this one's.
+    const jobId = storeMoveJobId('store-snapshot', tenantId, snapshotId);
+    const found = await jobs.get(jobId);
+    if (found && (found.spec.kind !== 'store-snapshot' || found.spec.snapshot?.sourceScopeId !== scopeId)) return unknownFork();
+    const fork = await c.var.admin.getScopeRecord(actor, tenantId, snapshotId);
+    if (!found && fork?.forkedFrom !== scopeId) return unknownFork();
+    // One page of the fork's copy ledger: the evidence of where its bytes went, as recorded.
+    const copies = (await c.var.admin.listScopeScriptCopies(actor, { tenantId, scopeId: snapshotId, limit: 20 }))
+      .map(({ scriptRef, moveId, state, role }) => ({ scriptRef, moveId, state, role }));
+    const scope = fork ? { status: fork.status, forkedAt: fork.forkedAt ?? null, verticalVersionId: fork.verticalVersionId } : null;
+    const base = { snapshotId, sourceScopeId: scopeId, scope, copies };
+    // Judged on the record read after the reads above, against the clock taken with it: a step that landed
+    // meanwhile would otherwise read as a stall. A record gone meanwhile is answered as one no job names.
+    const current = found ? await jobs.get(jobId) : null;
+    const now = Date.now();
+    if (!current) {
+      return c.json(fork?.status === 'active'
+        ? { ...base, state: 'finished' as const }
+        : { ...base, state: 'unknown' as const, reason: 'no job record names this snapshot any more, and its scope is not active' });
+    }
+    const job = storeMoveJobAt(current, now);
+    const progress = {
+      pages: job.pages,
+      storesMoved: job.plan ? job.plan.at : job.moved?.length ?? 0,
+      stores: job.plan?.stores.length ?? job.moved?.length ?? 0,
+      startedAt: new Date(job.spec.startedAt).toISOString(),
+      updatedAt: new Date(job.updatedAt).toISOString(),
+    };
+    if (job.status === 'copying') return c.json({ ...base, ...progress, state: 'copying' as const });
+    if (job.status === 'done') {
+      return c.json({
+        ...base, ...progress, state: 'staged' as const,
+        finishing: (job.claimedUntil ?? 0) > now,
+        finishableUntil: new Date(storeRestoreFinishableUntil(job)).toISOString(),
+      });
+    }
+    return c.json({
+      ...base, ...progress, state: 'failed' as const,
+      // Read as failed here because its steps stopped; its record still says copying.
+      ...(current.status === 'copying' ? { stalled: true } : {}),
+      error: job.error ?? { status: 500, message: `snapshot ${snapshotId} of scope ${scopeId} did not finish` },
+    });
+  });
+
   // Move a fork's GC deadline (#3314), over the audited `setScopeExpiresAt`. The snapshot GC
   // reaps exactly what this admits — a fork, or a source-less preview — once the instant passes,
   // so a primary scope is refused: an expiry on it would mean nothing, and reads as if it did.
