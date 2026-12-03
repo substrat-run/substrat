@@ -1,5 +1,18 @@
 # @substrat-run/control-plane-api
 
+## 0.233.0
+
+### Minor Changes
+
+- 511792a: Add a staff-only, read-only `GET /tenants/:tenantId/scopes/:scopeId/snapshots/:snapshotId/status` for a snapshot handed to a store job (`snapshotStoreJobs`, #2854): it answers `copying`, `staged`, `finished`, `failed` or `unknown` from the job record, the fork's row and its copy ledger, and changes none of them.
+
+### Patch Changes
+
+- 5b1872a: Record whether a broker kick or the ordinary drain settled a successful connector intent in
+  broker-live mode.
+- 2358fc2: A push whose container application the Cloudflare API refuses (401/403) now says the control plane's token lacks Account → Containers → Edit, still with the status and the response body.
+  - @substrat-run/kernel@0.233.0
+
 ## 0.232.0
 
 ### Minor Changes

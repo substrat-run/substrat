@@ -1,5 +1,21 @@
 # @substrat-run/control-plane
 
+## 0.19.36
+
+### Patch Changes
+
+- 5b1872a: Record whether a broker kick or the ordinary drain settled a successful connector intent in
+  broker-live mode.
+- 2358fc2: A push whose container application the Cloudflare API refuses (401/403) now says the control plane's token lacks Account → Containers → Edit, still with the status and the response body.
+- Updated dependencies [5b1872a]
+- Updated dependencies [2358fc2]
+- Updated dependencies [4ff7ea5]
+- Updated dependencies [511792a]
+  - @substrat-run/control-plane-api@0.233.0
+  - @substrat-run/adapter-cloudflare@0.233.0
+  - @substrat-run/kernel@0.233.0
+  - @substrat-run/vertical-host@0.233.0
+
 ## 0.19.35
 
 ### Patch Changes
