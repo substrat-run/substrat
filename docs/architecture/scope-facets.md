@@ -170,8 +170,19 @@ generated entry opts in with `substrat.entry.scopes: "supervised"` (`renderEntry
   without its facet would fail each call with that reason, and never serve an empty scope, so it is
   not uploaded: `substrat push` (`--check` too) and `substrat preview create` refuse an entry that
   declares `scopes: "supervised"` before anything is built, and so does the platform build
-  (`entryVerdict`), for a release from the studio as well. `substrat serve` does not, since a local
-  run is where a supervised entry is tried today. The refusal goes when the platform ships the facet.
+  (`entryVerdict`), for a release from the studio as well. `substrat serve` does not refuse one,
+  though it does not yet bind what one needs (below). The refusal goes when the platform ships the
+  facet.
+- **Packaging.** What the upload would carry as `SCOPE_FACET` is built by the CLI's
+  `bundleScopeFacet` (`packages/cli/src/scope-facet.ts`): `renderScopeFacet` from the model-emit
+  the vertical pins, bundled with esbuild from the vertical's own directory, so the adapter, the
+  kernel and the modules are the versions the entry beside it was built against. The result is one
+  module that imports only `cloudflare:*` and node's builtins, since the loader resolves nothing
+  beyond it; a pinned model-emit or adapter too old to render or export the facet is refused by
+  name. Todo's supervised workerd suite loads its facet from that function, so the fresh-scope,
+  no-network and fence tests run on the packaged module. Nothing that ships calls it: push stays
+  refused, and `substrat serve` binds neither `SCOPE_FACET` nor `SCOPE_LOADER` either, so today a
+  supervised entry runs only in the workerd suites.
 - **What a facet's env leaves off.** The scope class reads a few platform switches from its env:
   the delivery broker's handoff, the purge due by event, scope work, and the control plane's reads.
   A facet's env is empty, so in a supervised scope each finds no binding and takes the path it
