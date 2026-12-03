@@ -215,6 +215,35 @@ describe('substrat entry (#3525)', () => {
     expect(JSON.parse(readFileSync(join(root, 'src/worker.generated.ts'), 'utf8').split('\n')[1]!).refreshTokens).toBe(true);
   });
 
+  const declareScopes = (patch: (s: Record<string, any>) => void) => {
+    const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+    pkg.substrat.slug = 'desk';
+    pkg.substrat.entry.scopes = 'supervised';
+    patch(pkg.substrat);
+    write(root, 'package.json', JSON.stringify(pkg));
+    pinEmitter(root, '9.9.9', RENDER_CONFIG);
+  };
+
+  it('passes a supervised entry to the emitter, its facet named by the slug (#3466)', async () => {
+    declareScopes(() => {});
+    await emitEntry(root);
+    expect(JSON.parse(readFileSync(join(root, 'src/worker.generated.ts'), 'utf8').split('\n')[1]!).supervisor).toEqual({ app: 'desk' });
+  });
+
+  it.each<[string, (s: Record<string, any>) => void, RegExp]>([
+    ['a value other than "supervised"', (s) => (s.entry.scopes = 'object'), /scopes is "supervised" or absent/],
+    ['no substrat.slug', (s) => delete s.slug, /substrat\.slug declares none/],
+  ])('scopes (#3466): refuses %s', async (_label, patch, refusal) => {
+    declareScopes(patch);
+    await expect(emitEntry(root)).rejects.toThrow(refusal);
+  });
+
+  it('refuses a pinned emitter that would render the scopes unsupervised (#3466)', async () => {
+    declareScopes(() => {});
+    pinEmitter(root, '0.1.0', 'export function renderEntry() { return "// the scope class as an object\\n"; }\n');
+    await expect(emitEntry(root)).rejects.toThrow(/0\.1\.0 does not render substrat\.entry\.scopes/);
+  });
+
   // What push deploys with no runtimeNeeds is an authored wrangler.jsonc's `main` (#3524).
   it.each([
     ['src/worker.generated.ts', null],

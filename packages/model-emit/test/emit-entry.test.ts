@@ -8,7 +8,7 @@
  * So the order is asserted here, with what each optional declaration adds.
  */
 import { describe, expect, it } from 'vitest';
-import { EntryEmitError, renderEntry, type EntryConfig } from '../src/index.js';
+import { EntryEmitError, renderEntry, renderScopeFacet, type EntryConfig } from '../src/index.js';
 
 const BASE: EntryConfig = {
   name: 'Todo',
@@ -147,6 +147,21 @@ describe('renderEntry', () => {
     expect(out).not.toContain('people:');
   });
 
+  it('serves the scopes through the supervisor when declared, and changes nothing else (#3466)', () => {
+    const object = renderEntry(BASE);
+    const out = renderEntry({ ...BASE, supervisor: { app: 'todo' } });
+    expect(out).toContain("export const ScopeDO = defineScopeSupervisorDO({ code: scopeFacetCodeFrom, app: 'todo' });");
+    expect(out).not.toContain('defineScopeDO');
+    expect(out).toContain('  SCOPE_LOADER: WorkerLoader;\n');
+    expect(out).toContain('  SCOPE_FACET?: string;\n');
+    // The scope's modules are the facet's to run: the script registers them on its host and nowhere else.
+    expect(out.match(/MODULES/g)).toEqual(object.match(/MODULES/g)!.slice(1));
+    // Everything below the scope class and its two bindings is the object form's, line for line.
+    const tail = (s: string) => s.slice(s.indexOf('interface Node {'));
+    expect(tail(out)).toBe(tail(object));
+    expect(object).not.toMatch(/supervisor|SCOPE_LOADER|SCOPE_FACET/i);
+  });
+
   it.each<[string, Partial<EntryConfig>, RegExp]>([
     ['a join beside people', { join: 'notes/join', people: { master: 'todo', resolve: 'todo/resolve-person' } }, /owns none, so it declares no join/],
     ['a master that is not a slug', { people: { master: 'Todo', resolve: 'todo/resolve-person' } }, /people: "Todo" is not a vertical slug/],
@@ -166,8 +181,27 @@ describe('renderEntry', () => {
     ['no owner role', { ownerRole: '' }, /ownerRole: name the role/],
     ['a blank services record', { services: ' ' }, /services: name the key/],
     ['an operations bag named SERVICE_ROLES', { operations: [{ from: './a.js', names: ['SERVICE_ROLES'] }] }, /"SERVICE_ROLES" is a name/],
+    ['a supervisor app that is not a slug', { supervisor: { app: 'To Do' } }, /supervisor: "To Do" is not a vertical slug/],
+    ['an operations bag named scopeFacetCodeFrom', { operations: [{ from: './a.js', names: ['scopeFacetCodeFrom'] }] }, /"scopeFacetCodeFrom" is a name/],
   ])('refuses %s', (_case, patch, message) => {
     expect(() => renderEntry({ ...BASE, ...patch })).toThrow(EntryEmitError);
     expect(() => renderEntry({ ...BASE, ...patch })).toThrow(message);
+  });
+});
+
+describe('renderScopeFacet', () => {
+  it('builds the provision module\'s scope class for a facet, under the name the supervisor loads', () => {
+    expect(renderScopeFacet({ name: 'Todo', provision: '../src/provision.js' })).toBe(
+      [
+        "// Todo's scope facet (#3466): derived at bundle time by renderScopeFacet, never checked in.",
+        "import { defineScopeFacet } from '@substrat-run/adapter-cloudflare';",
+        "import { MODULES, permissions } from '../src/provision.js';",
+        '',
+        "/** The scope class over this vertical's modules, built for a facet: what the supervisor loads. */",
+        'export const ScopeFacet = defineScopeFacet(MODULES, {}, { permissions });',
+        '',
+      ].join('\n'),
+    );
+    expect(() => renderScopeFacet({ name: 'Todo', provision: 'src/provision.ts' })).toThrow(/relative import ending in \.js/);
   });
 });

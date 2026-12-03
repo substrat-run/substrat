@@ -1,0 +1,157 @@
+/**
+ * Track B (#3466): Todo's generated entry with `substrat.entry.scopes: "supervised"`, run in local
+ * workerd — `test/workerd/`, and nothing else.
+ *
+ * No vertical in the repo declares `scopes` yet, and Todo's checked-in entry stays the scope class
+ * as one object. So the entry under test is rendered here, by model-emit's `renderEntry`, from
+ * Todo's own `substrat.entry` declaration with that one field added. Before it flips the field, the
+ * config renders the declaration as it stands and refuses to run unless that equals the checked-in
+ * `src/worker.generated.ts` byte for byte: what runs below is Todo's entry, not a hand-written copy.
+ *
+ * The facet's code is what a supervised upload would carry as `SCOPE_FACET`: the module
+ * `renderScopeFacet` derives from the provision module, bundled into one text module the script
+ * never imports. One addition is bundled with it, a subclass adding `probe()`, which the suite
+ * reaches through the supervisor's own facet handle to see what the facet's isolate can reach; it
+ * changes nothing the scope class does.
+ *
+ * The pool's main module is the generated entry re-exported beside one plain object, `ScratchDO`,
+ * whose storage the fence test fills before it constructs the generated scope class over it.
+ *
+ * Everything is written to `.workerd-uploaded/supervised/` (gitignored), the directory a vertical's
+ * worker as the platform would upload it is written to (tools/workerd-as-uploaded.mjs). Built
+ * output (model-emit, the CLI and every package Todo imports): run their build first.
+ */
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join, relative } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { cloudflareTest } from '@cloudflare/vitest-plugin';
+import { resolveWranglerConfig } from '@substrat-run/cli/dist/push.js';
+import { renderEntry, renderScopeFacet, type EntryConfig } from '@substrat-run/model-emit';
+import { defineConfig } from 'vitest/config';
+import { bundledEntry } from '../../tools/bundled-entry.mjs';
+import { workerdTestTimeout } from '../../tools/vitest/timeout-policy.mjs';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const out = join(here, '.workerd-uploaded', 'supervised');
+mkdirSync(out, { recursive: true });
+
+interface Declaration {
+  out: string;
+  model: string;
+  operations: string;
+  ownerRole: string;
+  join?: string;
+  world?: string;
+  document?: string;
+  routes?: string;
+  refreshTokens?: boolean;
+}
+const pkg = JSON.parse(readFileSync(join(here, 'package.json'), 'utf8')) as {
+  substrat: { slug: string; name: string; permissions: string; entry: Declaration & Record<string, unknown> };
+};
+const { slug, name, permissions, entry: decl } = pkg.substrat;
+// A field this config does not map would be dropped silently, and the guard below would say why
+// only by a diff: name it instead.
+const MAPPED = new Set(['out', 'model', 'operations', 'ownerRole', 'join', 'world', 'document', 'routes', 'refreshTokens']);
+const unmapped = Object.keys(decl).filter((k) => !MAPPED.has(k));
+if (unmapped.length) throw new Error(`vitest.supervised.config.ts: map substrat.entry.${unmapped.join(', ')} before running`);
+
+/** `file` (relative to Todo) as the emitted module at `dir` imports it, as `tools/entry-emit.mts` spells it. */
+const specifier = (dir: string, file: string) => {
+  const rel = relative(dir, join(here, file)).split('\\').join('/').replace(/\.ts$/, '.js');
+  return rel.startsWith('.') ? rel : `./${rel}`;
+};
+const configAt = (dir: string, envSpec: boolean): EntryConfig => ({
+  name,
+  sources: ['package.json', decl.model, permissions],
+  provision: specifier(dir, permissions),
+  envSpec,
+  operations: [{ from: specifier(dir, decl.model), names: [decl.operations] }],
+  ownerRole: decl.ownerRole,
+  ...(decl.join !== undefined ? { join: decl.join } : {}),
+  ...(decl.world !== undefined ? { world: specifier(dir, decl.world) } : {}),
+  ...(decl.document !== undefined ? { document: specifier(dir, decl.document) } : {}),
+  ...(decl.routes !== undefined ? { routes: specifier(dir, decl.routes) } : {}),
+  ...(decl.refreshTokens ? { refreshTokens: true } : {}),
+});
+
+// The guard: this mapping renders Todo's checked-in entry exactly (whether the provision module
+// exports `envSpec` is the one fact the tool reads from the module rather than the declaration).
+const checkedIn = readFileSync(join(here, decl.out), 'utf8');
+const src = join(here, dirname(decl.out));
+const envSpec = [false, true].find((e) => renderEntry(configAt(src, e)) === checkedIn);
+if (envSpec === undefined) {
+  throw new Error(`vitest.supervised.config.ts: Todo's declaration no longer renders ${decl.out}; run \`pnpm lint:entry\`, or map what changed`);
+}
+
+const entry = join(out, 'worker.generated.ts');
+writeFileSync(entry, renderEntry({ ...configAt(out, envSpec), supervisor: { app: slug } }));
+writeFileSync(join(out, 'scope-facet.ts'), renderScopeFacet({ name, provision: specifier(out, permissions) }));
+writeFileSync(
+  join(out, 'probe-facet.ts'),
+  `// The derived facet, plus what the suite reads of the facet's isolate. Never part of an upload.
+import { env as ambient } from 'cloudflare:workers';
+import { ScopeFacet as Derived } from './scope-facet.js';
+
+export class ScopeFacet extends Derived {
+  async probe(): Promise<{ fetched: string; ambientEnvKeys: string[]; envKeys: string[]; tables: string[] }> {
+    const fetched = await fetch('https://example.com/').then(() => 'reached the network', (err: unknown) => String(err));
+    return {
+      fetched,
+      ambientEnvKeys: Object.keys((ambient ?? {}) as object),
+      envKeys: Object.keys(((this as unknown as { env?: object }).env ?? {}) as object),
+      tables: (this.ctx.storage.sql.exec("SELECT name FROM sqlite_master WHERE type = 'table'").toArray() as { name: string }[]).map((r) => r.name),
+    };
+  }
+}
+`,
+);
+
+writeFileSync(
+  join(out, 'test-worker.ts'),
+  `// The generated entry, unchanged, and a plain object for the fence test. Never part of an upload.
+import { DurableObject } from 'cloudflare:workers';
+export * from './worker.generated.js';
+export { default } from './worker.generated.js';
+export class ScratchDO extends DurableObject {}
+`,
+);
+
+const { build: _build, assets: _assets, ...derived } = resolveWranglerConfig(here).cfg;
+const bindings = (derived.durable_objects as { bindings: { name: string; class_name: string }[] }).bindings;
+const migrations = derived.migrations as { tag: string }[];
+const config = join(here, 'node_modules/.cache/workerd-test/supervised.json');
+mkdirSync(dirname(config), { recursive: true });
+writeFileSync(
+  config,
+  JSON.stringify({
+    ...derived,
+    main: join(out, 'test-worker.ts'),
+    durable_objects: { bindings: [...bindings, { name: 'SCRATCH', class_name: 'ScratchDO' }] },
+    migrations: [...migrations, { tag: 'supervised-test-scratch', new_sqlite_classes: ['ScratchDO'] }],
+    // Facets and the Worker Loader, at the date the Track B spikes and the scope-facets suite ran.
+    compatibility_date: '2026-07-01',
+    compatibility_flags: [...new Set([...((derived.compatibility_flags as string[] | undefined) ?? []), 'nodejs_compat'])],
+    // The one binding a supervised upload adds to Todo's derived config, and the text it would carry.
+    worker_loaders: [{ binding: 'SCOPE_LOADER' }],
+    vars: {
+      PLATFORM_SECRET: 'test-platform-secret',
+      ROUTER_SECRET: 'test-router-secret',
+      SUBSTRAT_VERSION_ID: '01JTESTSVPRV1SED0000000000',
+      SCOPE_FACET: new TextDecoder().decode(await bundledEntry(join(out, 'probe-facet.ts'), { nodeCompat: true })),
+    },
+  }),
+);
+
+export default defineConfig({
+  plugins: [cloudflareTest({ wrangler: { configPath: config } })],
+  test: {
+    ...workerdTestTimeout,
+    // vitest 5.0.4+ turns the module cache on by default, which crashes the workerd pool (WebSocket 1009).
+    fsModuleCache: false,
+    include: ['test/workerd/**/*.test.ts'],
+    fileParallelism: false,
+    // A rejection nobody handles fails its test; one an RPC caller awaited does not (#2131).
+    setupFiles: ['../../tools/vitest/workerd-rejections.mjs'],
+  },
+});

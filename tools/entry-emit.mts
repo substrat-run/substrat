@@ -71,11 +71,17 @@ interface EntryDeclaration {
   services?: string;
   people?: { resolve?: string };
   refreshTokens?: boolean;
+  /**
+   * `"supervised"`: the scope class is the platform's supervisor and the vertical's scope code its
+   * facet (#3466, Track B), for fresh scopes only. Absent: the scope class as one object.
+   */
+  scopes?: 'supervised';
 }
 
 interface Pkg {
   substrat?: {
     name?: string;
+    slug?: string;
     permissions?: string;
     calls?: string[];
     people?: { master?: string; ttlSeconds?: number };
@@ -304,6 +310,15 @@ for (const { rel, dir, outDir, name, pkg, decl } of opted) {
     }
   }
 
+  // Track B (#3466): the supervisor serves fresh scopes only, and names its facet's isolate by the
+  // app's slug, so a supervised entry needs the slug the push deploys under.
+  let supervisor: { app: string } | undefined;
+  if (decl.scopes !== undefined) {
+    if (decl.scopes !== 'supervised') cannot(`${rel}: substrat.entry.scopes is "supervised" or absent`);
+    if (typeof s.slug !== 'string' || !s.slug) cannot(`${rel}: substrat.entry.scopes: "supervised" names the facet's isolate by the app, and substrat.slug declares none`);
+    supervisor = { app: s.slug };
+  }
+
   let content: string;
   try {
     content = renderEntry({
@@ -323,6 +338,7 @@ for (const { rel, dir, outDir, name, pkg, decl } of opted) {
       ...(decl.services !== undefined ? { services: decl.services } : {}),
       ...(people !== undefined ? { people } : {}),
       ...(decl.refreshTokens ? { refreshTokens: true } : {}),
+      ...(supervisor !== undefined ? { supervisor } : {}),
     });
   } catch (err) {
     if (err instanceof EntryEmitError) cannot(`${rel}: ${err.message}`);

@@ -53,11 +53,17 @@ export interface EntryDeclaration {
   people?: { resolve?: string };
   /** A master's half (#3161): keep each session's refresh token, so a route can `door.peerAs`. */
   refreshTokens?: boolean;
+  /**
+   * `"supervised"`: the scope class is the platform's supervisor and the vertical's scope code its
+   * facet (#3466, Track B), for fresh scopes only. Absent: the scope class as one object.
+   */
+  scopes?: 'supervised';
 }
 
 interface Pkg {
   substrat?: {
     name?: string;
+    slug?: string;
     permissions?: string;
     calls?: string[];
     people?: { master?: string; ttlSeconds?: number };
@@ -331,6 +337,15 @@ export async function emitEntry(
     }
   }
 
+  // Track B (#3466): the supervisor serves fresh scopes only, and names its facet's isolate by the
+  // app's slug, so a supervised entry needs the slug the push deploys under.
+  let supervisor: { app: string } | undefined;
+  if (decl.scopes !== undefined) {
+    if (decl.scopes !== 'supervised') throw new CannotRun(`substrat.entry.scopes is "supervised" or absent`);
+    if (typeof s.slug !== 'string' || !s.slug) throw new CannotRun(`substrat.entry.scopes: "supervised" names the facet's isolate by the app, and substrat.slug declares none`);
+    supervisor = { app: s.slug };
+  }
+
   let content: string;
   try {
     content = renderEntry({
@@ -350,6 +365,7 @@ export async function emitEntry(
       ...(decl.services !== undefined ? { services: decl.services } : {}),
       ...(people !== undefined ? { people } : {}),
       ...(decl.refreshTokens ? { refreshTokens: true } : {}),
+      ...(supervisor !== undefined ? { supervisor } : {}),
     });
   } catch (err) {
     const isEmitError =
@@ -379,6 +395,14 @@ export async function emitEntry(
   if (decl.refreshTokens && !content.includes('refreshTokens')) {
     throw new CannotRun(
       `${MODEL_EMIT}${version ? ` ${version}` : ''} does not render substrat.entry.refreshTokens.\n  Remedy: upgrade it to a release that keeps a master's refresh tokens.`,
+    );
+  }
+
+  // An older emitter ignores the field and renders the scope class as an object: the app would
+  // deploy unsupervised while its declaration says otherwise.
+  if (supervisor !== undefined && !content.includes(q(supervisor.app)) && !content.includes(`'${supervisor.app}'`)) {
+    throw new CannotRun(
+      `${MODEL_EMIT}${version ? ` ${version}` : ''} does not render substrat.entry.scopes.\n  Remedy: upgrade it to a release that serves scopes through the supervisor.`,
     );
   }
 
