@@ -12,9 +12,12 @@ import { repoRoot } from './repo-path.mjs';
 const ROOT = repoRoot(import.meta.url);
 const STREAM = 'a1b2c3d4e5f60718293a4b5c6d7e8f90';
 
-/** The repo's control-plane config, with the setting given per environment. */
+/** A minimal control-plane config with independently configurable environments. */
 function withSetting(production: unknown, test?: unknown, productionApps?: unknown, testApps?: unknown) {
-  const cp = structuredClone(readAppConfigs(ROOT)[CONTROL_PLANE]) as { vars: Record<string, unknown>; env: { test: { vars: Record<string, unknown> } } };
+  const cp = {
+    vars: {} as Record<string, unknown>,
+    env: { test: { vars: {} as Record<string, unknown> } },
+  };
   if (production !== undefined) cp.vars[SETTING] = production;
   if (test !== undefined) cp.env.test.vars[SETTING] = test;
   if (productionApps !== undefined) cp.vars[BROKER_DELIVERY_LAKE_APPS_SETTING] = productionApps;
@@ -27,12 +30,18 @@ test('the build carries the identity of the generated schema file, as lake-provi
   assert.equal(BROKER_DELIVERY_STREAM_SCHEMA_ID, streamSchemaIdentity(text));
 });
 
-test('the committed config passes, every environment unset; blank stays unset', () => {
+test('the committed config passes in every environment', () => {
   const { findings, report } = brokerDeliveryLakeFindings(readAppConfigs(ROOT)[CONTROL_PLANE]!);
   assert.deepEqual(findings, []);
   assert.deepEqual(report.map((l) => l.split(':')[0]), ['production', 'test']);
-  assert.ok(report.every((l) => l.includes('not configured')));
-  assert.deepEqual(withSetting('  ', '').findings, []);
+});
+
+test('absent and blank settings leave the stream off', () => {
+  for (const result of [withSetting(undefined), withSetting('  ', '')]) {
+    assert.deepEqual(result.findings, []);
+    assert.equal(result.report.length, 2);
+    assert.ok(result.report.every((line) => line.includes('not configured')));
+  }
 });
 
 test("production's stream with this build's identity passes", () => {

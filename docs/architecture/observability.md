@@ -878,8 +878,8 @@ binding types a vertical may declare (`ADMISSIBLE_BINDING_TYPES`). The uploader 
 `pipelines` binding when `BROKER_DELIVERY_LAKE_STREAM` is ready. `BROKER_DELIVERY_LAKE_APPS` can
 limit it to a comma-separated list of exact registry app IDs, such as `acme/todo`. Both the app's
 version scripts and its serving scripts use that selection. A blank selection preserves the
-stream setting's fleet-wide behavior. An invalid selection refuses the whole list. The stream
-setting is unset everywhere today.
+stream setting's fleet-wide behavior. An invalid selection refuses the whole list. Production
+configuration selects Triangle for the pilot. The binding is applied when Triangle is uploaded or served again.
 
 The setting is `<stream id>@<schema identity>`. The identity is the sha256 of the generated schema
 file (`scripts/lake/schema-identity.mjs`); `lint:lake-schema` writes the one this build ships into
@@ -897,7 +897,7 @@ deployment's Cloudflare account. It checks the live schema and Worker binding ag
 declaration as provisioning. A confirmed mismatch stops the deploy. A credential that cannot read
 the stream produces a warning with the result of the lookup.
 
-To turn it on, which nobody has done:
+To configure a pilot stream:
 1. `node scripts/lake-provision.mjs --lake delivery` creates the stream, checks it against the
    generated schema, and prints its id and the identity. `scripts/env-provision.mjs` does not do this
    step, because it provisions only the streams the control plane's own deploy overlay binds.
