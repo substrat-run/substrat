@@ -1169,9 +1169,19 @@ minutes, and possibly longer if KV propagates late. A scope whose lifecycle deli
 never written to KV (K-36); the router keeps reading it from the directory. The router's flag
 `ROUTE_READ_MODEL` (`off` / `compare` / `on`) decides whether it reads the read model at all.
 
-The flag is a Worker secret, so the value a deployment runs cannot be read from its
-configuration or read back from Cloudflare ([#3707](https://github.com/substrat-run/substrat/issues/3707)).
-What establishes it is the router's own traffic. Every request the router routes writes a line
+The mode comes from two places ([#3707](https://github.com/substrat-run/substrat/issues/3707)).
+`ROUTE_READ_MODEL_DEFAULT` is a plain variable in the router's `wrangler.jsonc` (`vars`, in
+production and in test), read in configuration like any other. The `ROUTE_READ_MODEL` secret,
+while it exists, overrides it whatever it says: a value it does not read is `off`, never the
+default, so a mistyped override falls back to the directory. Both are absent-means-`off`, and the
+committed default is `off`, so a deployment with no secret runs what it ran before the variable
+existed. The two cannot share a name: Cloudflare refuses a variable and a secret with the same
+binding name. Making the mode readable in configuration is three steps, none of them a code
+change: establish the running mode with the query below, set `ROUTE_READ_MODEL_DEFAULT` to it and
+deploy, then delete the secret.
+
+A secret's value cannot be read from configuration or read back from Cloudflare, so while one is
+set, what establishes the mode is the router's own traffic. Every request the router routes writes a line
 (`router: 'request'`) carrying
 `routeMode` (the mode that ran: `off` also when the `ROUTES` namespace is unbound, whatever the
 flag says) and `routeSource` (what answered: `memory` for this isolate alone, from read-model

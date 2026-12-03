@@ -24,6 +24,7 @@ import {
   RouteMemoryCache,
   routeReadModelModeOf,
   type PeerReadModelOptions,
+  type RouteReadModelMode,
   type RouteResolution,
   type RouteResolver,
 } from '@substrat-run/adapter-cloudflare/routing';
@@ -100,8 +101,16 @@ export interface Env {
    * reads memory → KV → the directory. A deployment var, so it changes without a code deploy.
    * Being a secret, its value cannot be read back: every request line and datapoint records the
    * mode that ran and what answered (`routeMode`, `routeSource`, #3707), which is how it is read.
+   * Set, it wins over `ROUTE_READ_MODEL_DEFAULT`, whatever it says: a value it does not read is
+   * `off`, never the default, so a mistyped override fails to the directory.
    */
   ROUTE_READ_MODEL?: string;
+  /**
+   * The mode when `ROUTE_READ_MODEL` is not set (#3707): a plain `vars` entry in `wrangler.jsonc`,
+   * so the default is read in config rather than hidden in a secret. Same three values; absent is
+   * `off`, as before. The secret, while it exists, overrides it.
+   */
+  ROUTE_READ_MODEL_DEFAULT?: string;
   /**
    * How peer-call answers are read (#3395 follow-up, K-72): the same three values as
    * `ROUTE_READ_MODEL`, and off unless set. Its own switch because routes already read the read
@@ -424,7 +433,7 @@ const resolverFor = (
   /** #3707: told how the route was read, for this request's line and datapoint. */
   observe: (resolution: RouteResolution) => void,
 ): RouteResolver => {
-  const mode = routeReadModelModeOf(env.ROUTE_READ_MODEL);
+  const mode = routeReadModelOf(env);
   // Unbound, the read model cannot be read whatever the flag says: recorded as `off`, since it is.
   if (mode === 'off' || !env.ROUTES) {
     const resolve = createRouteResolver(env.CONTROL_PLANE);
@@ -443,6 +452,14 @@ const resolverFor = (
     ...(ctx ? { waitUntil: (p: Promise<unknown>) => ctx.waitUntil(p) } : {}),
   });
 };
+
+/**
+ * The route read-model mode this deployment runs (#3707): the `ROUTE_READ_MODEL` secret when it is
+ * set, else the `ROUTE_READ_MODEL_DEFAULT` var, else `off`. Only an unset secret falls through, so
+ * an override that says something unreadable stays `off` rather than taking the default.
+ */
+export const routeReadModelOf = (env: Pick<Env, 'ROUTE_READ_MODEL' | 'ROUTE_READ_MODEL_DEFAULT'>): RouteReadModelMode =>
+  routeReadModelModeOf(env.ROUTE_READ_MODEL !== undefined ? env.ROUTE_READ_MODEL : env.ROUTE_READ_MODEL_DEFAULT);
 
 /**
  * The peer resolver's read-model options, or none when `PEER_READ_MODEL` is off (#3395 follow-up).

@@ -202,6 +202,17 @@ describe('#3395: the router reads routes from the read model', () => {
       expect(await recorded(other, { CONTROL_PLANE: dir(), ROUTES: routes, ROUTE_READ_MODEL: 'compare' })).toBe('compare/directory');
       expect(await recorded(other, { CONTROL_PLANE: dir(), ROUTES: routes, ROUTE_READ_MODEL: 'yes' })).toBe('off/directory');
       expect(await recorded(other, { CONTROL_PLANE: dir(), ROUTE_READ_MODEL: 'on' })).toBe('off/directory');
+
+      // The `vars` default runs only when the secret is unset; a set secret wins, even one that
+      // reads as `off`, and an unreadable default is `off` too.
+      const byDefault = 'default.example.com';
+      const defaulted = { CONTROL_PLANE: directory({}), ROUTES: kv({ [routeKvKey(byDefault)]: entry(byDefault) }), ROUTE_READ_MODEL_DEFAULT: 'on' };
+      expect(await recorded(byDefault, defaulted)).toBe('on/kv');
+      expect(await recorded(other, { CONTROL_PLANE: dir(), ROUTES: routes, ROUTE_READ_MODEL_DEFAULT: 'on', ROUTE_READ_MODEL: 'compare' })).toBe('compare/directory');
+      for (const secret of ['off', 'yes']) {
+        expect(await recorded(other, { CONTROL_PLANE: dir(), ROUTES: routes, ROUTE_READ_MODEL_DEFAULT: 'on', ROUTE_READ_MODEL: secret })).toBe('off/directory');
+      }
+      expect(await recorded(other, { CONTROL_PLANE: dir(), ROUTES: routes, ROUTE_READ_MODEL_DEFAULT: 'yes' })).toBe('off/directory');
     } finally {
       log.mockRestore();
     }

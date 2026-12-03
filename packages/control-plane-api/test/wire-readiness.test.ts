@@ -248,6 +248,7 @@ describe('the readiness report', () => {
       signedOnly: scriptBlockers((p) => p.blockers.signedOnly),
       keyDrop: scriptBlockers((p) => p.blockers.keyDrop),
       withdrawal: scriptBlockers((p) => p.blockers.credentialWithdrawal),
+      version2: scriptBlockers((p) => p.blockers.version2),
       fleetWide: (pick: (p: WireReadinessReport) => readonly WireBlocker[] | undefined) => (pick(pages[0]!) ?? []).filter((b) => b.kind !== 'script'),
     };
   };
@@ -259,7 +260,7 @@ describe('the readiness report', () => {
     host.admin.recordWireAuth!(person, { deploymentRef: r.deploymentRef, verticalSlug: r.verticalSlug, versionId: r.versionId, record: { ...r.record, ...record }, recordedAt });
   /** No reason, anywhere in a report, names a key, a key id or a tenant. */
   const expectNothingSecret = (pages: readonly WireReadinessReport[]) => {
-    const reasons = JSON.stringify(pages.flatMap((p) => [...p.blockers.signedOnly, ...(p.blockers.keyDrop ?? []), ...p.blockers.credentialWithdrawal].map((b) => b.reason)));
+    const reasons = JSON.stringify(pages.flatMap((p) => [...p.blockers.signedOnly, ...(p.blockers.keyDrop ?? []), ...p.blockers.credentialWithdrawal, ...p.blockers.version2].map((b) => b.reason)));
     for (const value of [...keys.router, ...keys.platform, ...kids.router, ...kids.platform, ...tenants]) expect(reasons).not.toContain(value);
   };
 
@@ -274,7 +275,9 @@ describe('the readiness report', () => {
     expect(r.first.advisory).toMatch(/no tooling enforces it yet \(follow-on 7\)/);
     expect(r.first.confirmation).toMatchObject({ status: 'confirmed' });
     expect(r.scripts.map((s) => [s.deploymentRef, s.status, s.state, s.confirmed])).toEqual(v.scripts.map((s) => [s, 'verifies', 'dual', true]));
-    expect([r.signedOnly, r.withdrawal]).toEqual([[], []]);
+    expect([r.signedOnly, r.withdrawal, r.version2]).toEqual([[], [], []]);
+    // Version 2 has no standing blocker: every entry here verifies both versions.
+    expect(r.fleetWide((p) => p.blockers.version2)).toEqual([]);
     // The standing blockers of signed-only: every unsigned route by method, path and reason, the
     // counters, and the nonce store no record can show yet (RFC §4).
     expect(r.fleetWide((p) => p.blockers.signedOnly).map((b) => b.reason)).toEqual([
@@ -307,7 +310,7 @@ describe('the readiness report', () => {
     db.close();
     const r = await report(app, { keyDrop: { issuer: 'router', kid: kids.router[2], since: new Date(Date.now() - 60_000).toISOString() } });
     expect(r.scripts.map((s) => [s.deploymentRef, s.status, s.confirmed])).toEqual([[serving, 'unknown', null], [served, 'unknown', null], [preview, 'unknown', null]]);
-    for (const blockers of [r.signedOnly, r.keyDrop, r.withdrawal]) {
+    for (const blockers of [r.signedOnly, r.keyDrop, r.withdrawal, r.version2]) {
       expect(reasonsFor(blockers, serving)).toEqual([R.held]);
       // A held record that says unverified reads as held: either way, unknown.
       expect(reasonsFor(blockers, served)).toEqual([R.held]);
@@ -337,7 +340,7 @@ describe('the readiness report', () => {
     expectNothingSecret(r.pages);
   });
 
-  it('a record written before the last confirming walk began is unconfirmed, and blocks signed-only and a key drop', async () => {
+  it('a record written before the last confirming walk began is unconfirmed, and blocks signed-only, a key drop and version 2', async () => {
     const app = appWith(fleet());
     const v = await vertical(app, 'ready-unconfirmed');
     await confirmWalk(app);
@@ -347,17 +350,18 @@ describe('the readiness report', () => {
     expect(r.scripts.find((s) => s.deploymentRef === serving)).toMatchObject({ status: 'verifies', confirmed: false });
     expect(reasonsFor(r.signedOnly, serving)).toEqual([R.unconfirmed]);
     expect(reasonsFor(r.keyDrop, serving)).toEqual([R.unconfirmed]);
+    expect(reasonsFor(r.version2, serving)).toEqual([R.unconfirmed]);
     // The others, written by the walk, are confirmed.
     expect(r.scripts.filter((s) => s.deploymentRef !== serving).map((s) => s.confirmed)).toEqual([true, true]);
   });
 
-  it('with no confirming walk, or one a later applied walk followed, confirmation is unknown and blocks signed-only and a key drop', async () => {
+  it('with no confirming walk, or one a later applied walk followed, confirmation is unknown and blocks signed-only, a key drop and version 2', async () => {
     const app = appWith(fleet());
     await vertical(app, 'ready-no-confirm');
     const since = new Date(Date.now() - 60_000).toISOString();
     const none = await report(app, { keyDrop: { issuer: 'router', kid: kids.router[2], since } });
     expect(none.first.confirmation).toEqual({ status: 'unknown', reason: 'no applied confirming walk is recorded' });
-    for (const gate of [none.fleetWide((p) => p.blockers.signedOnly), none.fleetWide((p) => p.blockers.keyDrop)]) {
+    for (const gate of [none.fleetWide((p) => p.blockers.signedOnly), none.fleetWide((p) => p.blockers.keyDrop), none.fleetWide((p) => p.blockers.version2)]) {
       expect(gate.filter((b) => b.kind === 'confirmation').map((b) => b.reason)).toEqual([`${R.confirmationUnknown}: no applied confirming walk is recorded`]);
     }
     expect(none.scripts.every((s) => s.confirmed === null)).toBe(true);
@@ -407,7 +411,7 @@ describe('the readiness report', () => {
     expect(only.fleetWide((p) => p.blockers.keyDrop).map((b) => b.reason)).toEqual(expect.arrayContaining([R.stillListed, R.listWouldEmpty]));
   });
 
-  it('a script with no standby key, and one uploaded without the entry, block signed-only by name', async () => {
+  it('a script with no standby key, and one uploaded without the entry, block signed-only by name; an entry that verifies version 1 only blocks version 2 alone', async () => {
     const single = fleet([keys.router[0]!], [keys.platform[0]!]);
     const app = appWith(single);
     const v = await vertical(app, 'ready-standby');
@@ -420,6 +424,15 @@ describe('the readiness report', () => {
     expect(unwrapped.scripts.find((s) => s.deploymentRef === serving)).toMatchObject({ status: 'not-verifying' });
     expect(reasonsFor(unwrapped.signedOnly, serving)).toEqual([R.noEntry]);
     expect(reasonsFor(unwrapped.withdrawal, serving)).toEqual([R.noEntry]);
+    // An entry that verifies nothing is not judged on which version it verifies (K-66, #3373).
+    expect(reasonsFor(unwrapped.version2, serving)).toEqual([]);
+    // One uploaded before version 2 existed still verifies version 1, so only the switch waits on it.
+    const [, served] = v.scripts as [string, string];
+    await rewrite(await recordOf(v.slug, served), { envelope: 1 });
+    const older = await report(app);
+    expect(older.scripts.find((s) => s.deploymentRef === served)).toMatchObject({ status: 'verifies' });
+    expect(reasonsFor(older.version2, served)).toEqual([R.versionOneOnly]);
+    expect(reasonsFor(older.signedOnly, served)).toEqual([R.noRouterStandby, R.noPlatformStandby]);
   });
 
   it('a rollout that is not fleet-wide, or refused settings, block at the settings', async () => {
