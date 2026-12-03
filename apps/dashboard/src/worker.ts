@@ -33,6 +33,7 @@ import { globalFetch, ulid, type ExecutorOutcome, type ScopeStub, webCryptoSecre
 import { CATALOG, ensureCatalog, availableCatalog, oidcIssuerProviderSlugs } from './catalog.js';
 import { issuerRefusal } from '@substrat-run/oidc-rp/discovery';
 import { emailRefusalMessage, emailRefusalOf, identifyEmail, mountOidcRoutes, signVisitorIdentity, verifySession, SESSION_COOKIE, type EmailIdentityEnv, type OidcEnv, type SessionUser } from '@substrat-run/oidc-rp';
+import { WHOAMI_URL, bearerMayCall, bearerUser, newBearerMemo, type AskWhoami } from './cli-bearer.js';
 import { accountRoutes, appEnvironmentRow, dashboardRoutes, fieldReadsView, inviteRole, platformUsageOut, publicRoutes, type appEvent, type domainRow, type explanationView, type installAppInput, type memberRow } from './routes.js';
 import { answered, mountRoutes } from '@substrat-run/vertical-host';
 import { dashboardRequestId, withRequestIdOf } from './request-id.js';
@@ -791,6 +792,21 @@ async function resolveAccount(
 ): Promise<DashboardNode | null> {
   const user = await verifySession(env, sessionToken);
   if (!user) return null;
+  return resolveAccountFor(host, env, user, selectedTeamId, { heal: true });
+}
+
+/**
+ * `resolveAccount` for a login already verified: the cookie's, or the CLI's (`cli-bearer.ts`).
+ * `heal` seeds a pre-roster team's owner row from the login's verified address; the CLI's
+ * login carries no `email_verified`, so a bearer read never heals and never writes.
+ */
+async function resolveAccountFor(
+  host: ScopeHost,
+  env: Env,
+  user: SessionUser,
+  selectedTeamId: string | undefined,
+  { heal }: { heal: boolean },
+): Promise<DashboardNode | null> {
   // One directory read: which teams, who this login is in each, and where they land
   // (src/account.ts — it used to be ~3 reads + 2 per team, on every request).
   // A node resolved in the last 30 s is reused (`NODE_TTL_MS` says what that window means).
@@ -800,7 +816,7 @@ async function resolveAccount(
   // A session with no usable address — none at all, or one the gate refuses (#1359) —
   // seeds nothing, so the heal runs again once there is one rather than writing an
   // empty or unverified owner row for good.
-  const ownerEmail = identifyEmail(env, user).email;
+  const ownerEmail = heal ? identifyEmail(env, user).email : undefined;
   if (node && ownerEmail) await ensureRosterSeeded(host, STAFF, node, ownerEmail);
   return node;
 }
@@ -5160,6 +5176,9 @@ async function assertMay(
 // ---------------------------------------------------------------------------
 
 /** What every declared route runs against: the caller, resolved in the team its URL names. */
+/** The CLI tokens this isolate has asked the control plane about (`cli-bearer.ts`). */
+const BEARER_MEMO = newBearerMemo();
+
 interface TeamContext {
   readonly c: Context<{ Bindings: Env }>;
   readonly host: CloudflareScopeHost;
@@ -5178,7 +5197,23 @@ interface TeamContext {
 async function teamContext(c: Context<{ Bindings: Env }>): Promise<TeamContext> {
   const teamId = c.req.param('teamId');
   const host = hostFor(c.env);
-  const node = await resolveAccount(host, c.env, getCookie(c, SESSION_COOKIE), teamId);
+  const cookie = getCookie(c, SESSION_COOKIE);
+  let node: DashboardNode | null;
+  if (cookie !== undefined) {
+    node = await resolveAccount(host, c.env, cookie, teamId);
+  } else {
+    // No session: the CLI's sign-in, if it brought one (`cli-bearer.ts`). Reads only.
+    const plane = c.env.CONTROL_PLANE_SVC;
+    // Host is ignored over a service binding; the control-plane API mounts at `/api`.
+    const ask: AskWhoami | undefined = plane
+      ? (token) => plane.fetch(WHOAMI_URL, { headers: { authorization: `Bearer ${token}` } })
+      : undefined;
+    const user = await bearerUser(ask, c.req.header('authorization'), BEARER_MEMO, Date.now());
+    if (user && !bearerMayCall(c.req.method)) {
+      throw new HTTPException(403, { message: "the CLI's sign-in reads the dashboard; make changes signed in to the dashboard itself" });
+    }
+    node = user ? await resolveAccountFor(host, c.env, user, teamId, { heal: false }) : null;
+  }
   if (!node) throw new HTTPException(401, { message: 'unauthorized' });
   if (node.tenantId !== teamId) throw new HTTPException(404, { message: 'no such team' });
   return { c, host, node };

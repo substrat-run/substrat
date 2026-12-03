@@ -51,6 +51,7 @@ whatever the setting says.
 | `substrat push [dir]` | Build the vertical and push a version — **admitted** for a private vertical, **pending** for a listed one. No flags needed from inside the project. |
 | `substrat promote <slug> --version <id>` | Point **`prod`** (the only channel) at a version. `--channel` defaults to `prod`. |
 | `substrat versions <slug>` | List a vertical's versions + whether `prod` points at each. |
+| `substrat dashboard <path>` | Read one of the dashboard's team routes as JSON with your browser login: an app's members, traffic, settings. [Reads only](#dashboard). |
 | `substrat preview create [dir] --tag <t>` | Run a version against a fork of prod (or `--empty` clean room) at its own URL — the non-prod environment primitive. |
 | `substrat scope bind <scopeId> --version <id>` | Pin **one** scope to a version of the same vertical — the per-scope rollout primitive (canary, test env). |
 | `substrat scope rebind <scopeId> --to <vertical>` | Move **one** scope onto another vertical's serving version, data carried. |
@@ -756,6 +757,25 @@ substrat versions helpdesk
 
 Lists a vertical's versions (newest first), each one's admission state, and whether `prod` points
 at it. The same view is in the dashboard's **Deployments** tab.
+
+### `dashboard`
+
+```bash
+substrat dashboard apps                          # this workspace's apps, with their ids
+substrat dashboard apps/01J…/members             # one app's members, roles and open invites
+substrat dashboard apps/01J…/traffic?hours=24    # its traffic
+```
+
+Reads one of the dashboard's team routes (`/api/teams/{teamId}/…` in the dashboard's API) and
+prints the answer as JSON, as the person your `substrat login` signed in: what it prints is what
+your own dashboard page shows. The team defaults to your workspace (`--tenant` picks another),
+and the dashboard to the one paired with your control plane (`--dashboard <url>` or
+`SUBSTRAT_DASHBOARD_URL` for any other).
+
+It reads and nothing else: the dashboard refuses any other method with this login, so an
+invite, a setting or a retry is made signed in to the dashboard itself. A service token is not
+a dashboard login, so the command needs `substrat login`. The Substrat pane in Claude reads an
+app's traffic, people and settings this way.
 
 ### `preview`
 

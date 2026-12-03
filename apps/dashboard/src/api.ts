@@ -57,8 +57,9 @@ export const API_DOCUMENT = buildOpenApiDocument(
       "The dashboard's routes. Every path under /teams/{teamId} names the team it acts on; the rest are about the signed-in login, or run before sign-in.",
   },
   catalog,
-  // `teamContext` and `sessionContext` resolve the caller from the session cookie alone; there is no
-  // bearer path. `publicRoutes` resolve no caller and lift this per operation.
+  // `sessionContext` resolves the caller from the session cookie alone. `teamContext` also takes the
+  // CLI's sign-in as a bearer, for reads only (`cli-bearer.ts`). `publicRoutes` resolve no caller
+  // and lift this per operation.
   {
     schemes: {
       session: {
@@ -68,7 +69,13 @@ export const API_DOCUMENT = buildOpenApiDocument(
         description:
           "The dashboard's session cookie, set when you sign in. Same-origin requests carry it automatically.",
       },
+      cli: {
+        type: 'http',
+        scheme: 'bearer',
+        description:
+          'The token `substrat login` stores, for the team routes (`/teams/{teamId}/…`) and for GET alone: any other method with it is refused (403). `substrat dashboard <path>` sends it.',
+      },
     },
-    requirement: [{ session: [] }],
+    requirement: [{ session: [] }, { cli: [] }],
   },
 );

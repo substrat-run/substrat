@@ -148,12 +148,12 @@ export async function promote(opts: PromoteOptions): Promise<PromoteResult> {
 /**
  * The last line of a refusal that waits on a person (#3194). Most promotes run in CI after a
  * merge, where the refusal reads like a broken job and the `--review` token sits in a log. This
- * says what it is, and where the person answers it: the approvals pane in Claude, which reads the
+ * says what it is, and where the person answers it: the Substrat pane in Claude, which reads the
  * same review with `--review-only`, or that command in a terminal. The `--ack-*` line above it
  * still works for anyone who acknowledges by hand.
  */
 export function waitingLine(slug: string): string {
-  return `waiting for a person, not broken: approve it in the Substrat approvals pane (/substrat-approvals in Claude), or read it with \`substrat promote ${idOf(slug)} --review-only\``;
+  return `waiting for a person, not broken: approve it in the Substrat pane (/substrat in Claude), or read it with \`substrat promote ${idOf(slug)} --review-only\``;
 }
 
 /** What both digest refusals say (`… — acknowledge it explicitly to promote`). Case matters:

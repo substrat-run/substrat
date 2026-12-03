@@ -57,6 +57,7 @@ import { checkOutboundDeclared } from './outbound-scan.js';
 import { exportBreakLines, parseReviewToken, promote, type PromoteResult } from './promote.js';
 import { formatPromoteReview, readPromoteReview } from './promote-review.js';
 import { formatStatus, readStatus } from './status.js';
+import { dashboardUrlFor, readDashboard } from './dashboard.js';
 import { formatChanges, readChanges } from './changes.js';
 import { setListing, requestPublish } from './listing.js';
 import { isReleaseSha, packedFilesOf, packStoreDriverDir, parseWaitMs, publishStoreDriver, rebuildStoreDriver, rollBackStoreDriver, skippedInstallerMarkersOf, sourceCommitOf, rollOutStoreDriver, storeDriverPackLines, storeDriverRebuildLines, storeDriverStatus, storeDriverStatusLines, uploadStoreDriverRelease } from './store-driver.js';
@@ -282,6 +283,12 @@ Usage:
   substrat changes  [slug] [--json]           the open changes: GitHub pull requests, or a
                                               hosted repository's studio chat branches, with
                                               each one's checks and preview
+  substrat dashboard <path> [--tenant <id-or-slug>] [--dashboard <url>]
+                                              one of the dashboard's team reads as JSON, with
+                                              your browser login: \`apps\`, \`apps/<appId>/members\`,
+                                              \`apps/<appId>/traffic\`. Reads only; the team defaults
+                                              to your workspace, the dashboard to the one
+                                              paired with your control plane
   substrat publish  <slug>                    request listing on the public marketplace (staff reviews)
   substrat store-driver upload --driver <driver> --dir <dir> --entry <driver_x/…/module.py> [--commit <sha>]
                                               store a release of a scope-store driver (staff, signed in)
@@ -880,6 +887,30 @@ async function cmdStatus(): Promise<void> {
   const status = await readStatus({ controlPlaneUrl, header, slug });
   if (argv.includes('--json')) console.log(JSON.stringify(status, null, 2));
   else console.log(formatStatus(status).join('\n'));
+}
+
+/** `substrat dashboard <path>` — one of the dashboard's team reads, with the browser login. */
+async function cmdDashboard(): Promise<void> {
+  const path = argv[1];
+  if (!path || path.startsWith('--')) {
+    console.error('usage: substrat dashboard <path> [--tenant <id-or-slug>] [--dashboard <url>]   e.g. substrat dashboard apps');
+    process.exit(1);
+  }
+  const auth = resolveAuth({ cp: flag('cp'), token: flag('token'), tenant: flag('tenant') });
+  const bearerToken = loadConfig().bearerToken;
+  if (auth.kind !== 'session' || !bearerToken) {
+    throw new Error('the dashboard reads with your browser login, not a service token — run `substrat login`');
+  }
+  const dashboardUrl = optionValue('dashboard') ?? process.env.SUBSTRAT_DASHBOARD_URL ?? dashboardUrlFor(auth.controlPlaneUrl);
+  if (!dashboardUrl) {
+    throw new Error(`no dashboard pairs with ${auth.controlPlaneUrl} — pass --dashboard <url> or set SUBSTRAT_DASHBOARD_URL`);
+  }
+  const teamId = await resolveTenantId(
+    auth.controlPlaneUrl,
+    auth.header,
+    flag('tenant') ?? process.env.SUBSTRAT_TENANT ?? loadConfig().defaultTenant,
+  );
+  console.log(JSON.stringify(await readDashboard({ dashboardUrl, bearerToken, teamId, path }), null, 2));
 }
 
 /** `substrat changes [slug]` — the open pull requests or chat branches, checks and previews. */
@@ -2033,6 +2064,8 @@ async function main(): Promise<void> {
       return cmdStatus();
     case 'changes':
       return cmdChanges();
+    case 'dashboard':
+      return cmdDashboard();
     case 'publish':
       return cmdPublish();
     case 'store-driver':

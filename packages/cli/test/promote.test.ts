@@ -132,11 +132,11 @@ describe('substrat promote — a refusal prints both diffs (#1677)', () => {
 });
 
 describe('substrat promote — a refusal waiting on a person says where it is answered (#3194)', () => {
-  it('ends with the approvals pane and --review-only, after the --ack line that still works', async () => {
+  it('ends with the Substrat pane and --review-only, after the --ack line that still works', async () => {
     plane({ refusal: MIG_REFUSAL, migrations: diff(), review: { base: 'v1', digest: 'a'.repeat(64) } });
     const lines = (await refusalOf()).split('\n');
     expect(lines.at(-1)).toBe(waitingLine('desk'));
-    expect(lines.at(-1)).toContain('Substrat approvals pane');
+    expect(lines.at(-1)).toContain('Substrat pane (/substrat in Claude)');
     expect(lines.at(-1)).toContain('`substrat promote desk --review-only`');
     expect(lines).toContain(`to acknowledge exactly what is shown above, re-run with the --ack-* flags it needs and --review v1:${'a'.repeat(64)}`);
   });
