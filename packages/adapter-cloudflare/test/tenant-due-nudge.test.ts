@@ -166,7 +166,7 @@ describe('the tenant due nudge (K-69 safety net)', () => {
     const check = await (objectOf(ns, missed) as unknown as TenantDueWorkDo).ensure(missed, [
       { kind: 'tenant', unit: 'later-missed', dueAt: now - 2 * H },
     ]);
-    expect(check).toEqual({ held: 0, started: 0, overdue: 1 });
+    expect(check).toEqual({ held: 0, started: 0, overdue: 1, heldEarliestAt: now - 2 * H, heldDueAt: now - 2 * H, unarmed: true });
     expect((await stateOf(ns, missed)).alarm).not.toBeNull();
     const fourth = await nudge(ns, index);
     expect(fourth.asked).toContain(missed);

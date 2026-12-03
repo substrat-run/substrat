@@ -1,6 +1,13 @@
 import { env, runInDurableObject } from 'cloudflare:test';
-import { beforeAll, describe, expect, it } from 'vitest';
-import { CloudflareScopeHost, tenantDueWorkName, type TenantDueItem } from '@substrat-run/adapter-cloudflare';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
+import {
+  CloudflareScopeHost,
+  TENANT_DUE_INDEX_NAME,
+  tenantDueWorkName,
+  type TenantDueCoverageReport,
+  type TenantDueIndexDo,
+  type TenantDueItem,
+} from '@substrat-run/adapter-cloudflare';
 import { platformActorId, scopeId, tenantId } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import worker, { TenantDueWorkDO } from '../src/worker.js';
@@ -305,6 +312,59 @@ describe('K-69 tenant due work', () => {
     await runInDurableObject(ownerOf(t), async (_instance, state) => {
       expect(await state.storage.getAlarm()).toBeNull();
     });
+  });
+
+  it("reads the index before the reap handoff and logs which of the check's rescues it covered (#3540)", async () => {
+    const covered = await provision(true);
+    const missed = await provision(true);
+    const bindings = { REAP_OWNER: 'tenant' };
+    const { handoffs, TENANT_DUE_WORK } = captureHandoffs();
+    await pass({ ...bindings, TENANT_DUE_WORK });
+    // Each object holds its reap and has lost its alarm. The index was told about one of them only.
+    for (const t of [covered.t, missed.t]) {
+      await runInDurableObject(ownerOf(t), async (_instance, state) => {
+        const owner = new TenantDueWorkDO(state, { ...env, ...bindings } as never);
+        await owner.ensure(t, handoffs.get(t) ?? []);
+        await state.storage.deleteAlarm();
+      });
+    }
+    const indexNs = Reflect.get(env, 'TENANT_DUE_INDEX') as DurableObjectNamespace;
+    const index = indexNs.get(indexNs.idFromName(TENANT_DUE_INDEX_NAME)) as unknown as TenantDueIndexDo;
+    await index.note(covered.t, 1, Math.min(...(handoffs.get(covered.t) ?? []).map((i) => i.dueAt)));
+
+    const log = vi.spyOn(console, 'log');
+    const lines = () => log.mock.calls
+      .map(([line]) => (typeof line === 'string' && line.includes('"tenantDueIndex"') ? JSON.parse(line) : null))
+      .filter((line): line is TenantDueCoverageReport & { tenantDueIndex: string; site: string } => line !== null);
+    try {
+      // Switch unset: the index is neither read nor reported on.
+      await pass({ ...bindings, TENANT_DUE_WORK: captureHandoffs().TENANT_DUE_WORK });
+      expect(lines()).toEqual([]);
+
+      // On: the objects see the switch the pass sees, as one deployment's do, so each `ensure` notes its
+      // object as it leaves. Only a read taken before the handoff still sees the missed tenant absent.
+      const on = { ...bindings, TENANT_DUE_INDEX_NOTES: 'on' };
+      const work = Reflect.get(env, 'TENANT_DUE_WORK') as DurableObjectNamespace;
+      await pass({
+        ...on,
+        TENANT_DUE_WORK: {
+          idFromName: (name: string) => name,
+          get: (name: string) => ({
+            ensure: (tenant: string, items: TenantDueItem[]) =>
+              runInDurableObject(work.get(work.idFromName(name)), (_instance, state) =>
+                new TenantDueWorkDO(state, { ...env, ...on } as never).ensure(tenant, items)),
+          }),
+        },
+      });
+      expect((await index.rows([missed.t]))[0]).toMatchObject({ tenantId: missed.t, earliestAt: expect.any(Number) });
+      const reap = lines().find((line) => line.site === 'reap');
+      expect(reap).toMatchObject({ tenantDueIndex: 'coverage', site: 'reap' });
+      expect(reap!.covered).toBeGreaterThanOrEqual(1);
+      expect(reap!.named).toContainEqual(expect.objectContaining({ tenantId: missed.t, verdict: 'missed', indexedAt: 'absent' }));
+      expect(reap!.named.map((n) => n.tenantId)).not.toContain(covered.t);
+    } finally {
+      log.mockRestore();
+    }
   });
 
   it('runs both phases from the pass with their switches unset', async () => {

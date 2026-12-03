@@ -87,7 +87,7 @@ describe("a tenant's due-work object, noting into the index", () => {
     const tenant = ulid();
     const stub = objectOf(env.TENANT_DUE_INDEXED_WORK, tenant);
     const dueAt = Date.now() - 2 * HOUR;
-    expect(await ensure(stub, tenant, 'later', dueAt)).toEqual({ held: 0, started: 1, overdue: 0 });
+    expect(await ensure(stub, tenant, 'later', dueAt)).toEqual({ held: 0, started: 1, overdue: 0, heldEarliestAt: null, heldDueAt: null, unarmed: false });
     // The row's own due time is noted, not the alarm's, so a row two hours gone is selected.
     expect(await noted(tenant)).toMatchObject({ earliestAt: dueAt });
 
@@ -120,7 +120,7 @@ describe("a tenant's due-work object, noting into the index", () => {
   it('runs exactly as without an index when every note fails: the check, the alarm and the rows stand', async () => {
     const tenant = ulid();
     const stub = objectOf(env.TENANT_DUE_BROKEN_INDEX_WORK, tenant);
-    expect(await ensure(stub, tenant, 'later', Date.now() - 2 * HOUR)).toEqual({ held: 0, started: 1, overdue: 0 });
+    expect(await ensure(stub, tenant, 'later', Date.now() - 2 * HOUR)).toEqual({ held: 0, started: 1, overdue: 0, heldEarliestAt: null, heldDueAt: null, unarmed: false });
     expect(await runDurableObjectAlarm(stub)).toBe(true);
     const after = await runInDurableObject(stub, async (_i, state) => ({
       rows: [...(await state.storage.list({ prefix: 'row:' })).keys()],
@@ -133,6 +133,6 @@ describe("a tenant's due-work object, noting into the index", () => {
       const row = (await state.storage.get<{ nextAt: number }>('row:tenant:later'))!;
       await state.storage.put('row:tenant:later', { ...row, nextAt: Date.now() - 2 * HOUR });
     });
-    expect(await ensure(stub, tenant, 'later', Date.now() - 2 * HOUR)).toEqual({ held: 0, started: 0, overdue: 1 });
+    expect(await ensure(stub, tenant, 'later', Date.now() - 2 * HOUR)).toEqual({ held: 0, started: 0, overdue: 1, heldEarliestAt: expect.any(Number), heldDueAt: expect.any(Number), unarmed: false });
   });
 });

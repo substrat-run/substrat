@@ -94,6 +94,7 @@ export {
 export {
   defineTenantDueWorkDO,
   tenantDueWorkName,
+  type TenantDueCheck,
   type TenantDueItem,
   type TenantDueKind,
   type TenantDueRecheck,
@@ -112,7 +113,18 @@ export {
   type TenantDueOverdue,
   type TenantDueOverduePage,
   type TenantDueOverdueQuery,
+  type TenantDueIndexRow,
 } from './tenant-due-index-do.js';
+// …and the reading that says whether it covers what the pass's handoff check rescues.
+export {
+  judgeTenantDueCoverage,
+  readTenantDueIndexRows,
+  tenantDueCoverage,
+  TENANT_DUE_COVERAGE_NAMED,
+  type TenantDueCoverageNamed,
+  type TenantDueCoverageReport,
+  type TenantDueCoverageVerdict,
+} from './tenant-due-coverage.js';
 // …and the nudge that acts on its selection, bound nowhere: the cadence and the bound are the owner's.
 export {
   runTenantDueNudge,
