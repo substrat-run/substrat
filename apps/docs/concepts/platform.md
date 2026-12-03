@@ -203,20 +203,24 @@ alarm that walks its own roster of scopes and runs `drainDue` and the due schedu
 each.
 
 **Who ships a scope's events to Tier 2.** By default, the pass does, as listed above. Two
-platform switches can take a scope's events off it. Both are off by default and are set per tenant
-or app.
+platform switches can take a scope's events off it, and both are off by default. They differ in
+scope:
 
-- **The scope's own wake.** The scope's drain object can own the event drain, shipping a batch
-  whenever the scope wakes. The pass then only checks that phase.
-- **The delivery broker.** Where a tenant's app runs on the delivery broker, the lake can become
-  one more subscriber of that broker. The scope hands each event to the broker, and the broker
-  asks the platform to ship it. The ship runs through the scope's drain object and seals payloads
-  as the drain does. The pass then hands such a scope to its drain object and ships nothing for
-  it, so each scope has one shipper at a time.
+- **The scope's own wake.** A switch on the platform's deployment names the drain phases that
+  scopes own. When it names the event drain, every scope's drain object ships a batch whenever
+  the scope wakes, and the pass only checks that phase. It is not set per tenant or app.
+- **The delivery broker.** This switch is set per tenant or app. Where a tenant's app runs on the
+  delivery broker, the lake can become one more subscriber of that broker. The scope hands each
+  event to the broker, and the broker asks the platform to ship it. The ship runs through the
+  scope's drain object and seals payloads as the drain does. The pass then hands such a scope to
+  its drain object and ships nothing for it, so each scope has one owner of its event drain at a
+  time. This covers production. A named environment's events stay with the pass or the scope's
+  own wake: handing them to the broker is not available yet.
 
-A named environment that has connections of its own gets this only through a separate opt-in.
-Whichever path ships an event, the scope stamps it shipped once, and every other path finds it
-stamped and skips it. Turning a switch off hands the scope back to the pass straight away.
+Whichever path ships them, events are marked shipped in the scope only after a send, and every
+drain reads only events not yet marked. So a path that runs later skips what another has
+already shipped. A send whose mark is lost is sent again, so the stream can receive an event
+more than once. Turning a switch off hands the scope back to the pass straight away.
 
 Because module operations run in the vertical's own runtime — where its code and its
 scopes' data live — a vertical's **schedules** run there, in that vertical's sweeper, not in
