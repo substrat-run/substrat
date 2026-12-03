@@ -6,7 +6,9 @@
  * One object per scope, as today, in two layers (`docs/architecture/scope-facets.md`):
  *
  * - **This supervisor** receives every call, holds the alarm and the live-read sockets, and keeps a
- *   table of its own (`SUPERVISOR_MARKER_TABLE`) in the object's storage.
+ *   table of its own, `_substrat_supervisor` (`SUPERVISOR_MARKER_TABLE`), in the object's storage.
+ *   Its SQL names that table literally, so `lint:attachment-writers` can see no write here reaches
+ *   attachment rows.
  * - **The facet** holds the kernel, the app's modules and the scope's data. Its code arrives inert
  *   (`ScopeSupervisorOptions.code`, the `defineScopeFacet` class bundled as text), is loaded through
  *   the Worker Loader with `globalOutbound: null` and an empty env, and runs as the facet `scope`
@@ -51,7 +53,6 @@ import {
   servedBySupervisor,
   ScopeFacetFenced,
   LIVE_RESUME_HEADER,
-  SUPERVISOR_MARKER_TABLE,
   type LiveAdmission,
   type LiveAdmitRequest,
   type LiveCatchUp,
@@ -221,9 +222,9 @@ export function defineScopeSupervisorDO(
       }
       this.#fenced = null;
       // The rollback fence's marker, before any call can reach the facet (`assertNotSupervised`).
-      storage.sql.exec(`CREATE TABLE IF NOT EXISTS ${SUPERVISOR_MARKER_TABLE} (key TEXT PRIMARY KEY, value TEXT NOT NULL)`);
+      storage.sql.exec(`CREATE TABLE IF NOT EXISTS _substrat_supervisor (key TEXT PRIMARY KEY, value TEXT NOT NULL)`);
       storage.sql.exec(
-        `INSERT OR IGNORE INTO ${SUPERVISOR_MARKER_TABLE} (key, value) VALUES (?, ?)`,
+        `INSERT OR IGNORE INTO _substrat_supervisor (key, value) VALUES (?, ?)`,
         KEY_SERVED_SINCE,
         new Date().toISOString(),
       );
@@ -233,14 +234,14 @@ export function defineScopeSupervisorDO(
 
     #read(key: string): string | null {
       const row = this.ctx.storage.sql
-        .exec(`SELECT value FROM ${SUPERVISOR_MARKER_TABLE} WHERE key = ?`, key)
+        .exec(`SELECT value FROM _substrat_supervisor WHERE key = ?`, key)
         .toArray()[0] as { value: string } | undefined;
       return row?.value ?? null;
     }
 
     #write(key: string, value: string | null): void {
-      if (value === null) this.ctx.storage.sql.exec(`DELETE FROM ${SUPERVISOR_MARKER_TABLE} WHERE key = ?`, key);
-      else this.ctx.storage.sql.exec(`INSERT OR REPLACE INTO ${SUPERVISOR_MARKER_TABLE} (key, value) VALUES (?, ?)`, key, value);
+      if (value === null) this.ctx.storage.sql.exec(`DELETE FROM _substrat_supervisor WHERE key = ?`, key);
+      else this.ctx.storage.sql.exec(`INSERT OR REPLACE INTO _substrat_supervisor (key, value) VALUES (?, ?)`, key, value);
     }
 
     /** The earliest wake the facet asked for that has not come due, durable across resets. */
