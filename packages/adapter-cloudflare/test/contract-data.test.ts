@@ -13,6 +13,7 @@ import {
   attachmentSweepFenceKey,
   dumpMetaValue,
   promoteReviewDigest,
+  type ContainerPassLauncher,
 } from '@substrat-run/kernel';
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { warmControlPlane, warmSwitchHolds } from './do-warmup.js';
@@ -63,6 +64,7 @@ import {
   attachmentBytesContractSuite,
   attachmentRefusalContractSuite,
   systemAttachmentRemoveContractSuite,
+  containerPassContractSuite,
   attachmentTextContractSuite,
   type AttachmentTextHostOptions,
   billedMod,
@@ -340,11 +342,13 @@ verticalResolutionContractSuite('adapter-cloudflare', peerFixture);
 // session hash inside its queue and checks each read as `{ capability }`; the coordinator
 // holds the bytes. The per-tenant bucket is an in-memory `R2Bucket` slice and the bucket
 // manager a stub, as in `attachments.test.ts`: what is under test is the gate, not R2.
-const attachmentHostFixture = async (options: AttachmentTextHostOptions = {}) => {
+const attachmentHostFixture = async (options: AttachmentTextHostOptions & { containerPasses?: ContainerPassLauncher } = {}) => {
   const objs = new Map<string, { body: Uint8Array; contentType?: string }>();
   const bucket = {
-    put: async (key: string, value: Uint8Array, options?: { httpMetadata?: { contentType?: string } }) => {
-      objs.set(key, { body: new Uint8Array(value), contentType: options?.httpMetadata?.contentType });
+    // A streamed body as R2 takes one (#3752: a container pass's file arrives as a stream).
+    put: async (key: string, value: Uint8Array | ReadableStream<Uint8Array>, options?: { httpMetadata?: { contentType?: string } }) => {
+      const body = value instanceof Uint8Array ? new Uint8Array(value) : new Uint8Array(await new Response(value).arrayBuffer());
+      objs.set(key, { body, contentType: options?.httpMetadata?.contentType });
     },
     // R2's shapes, buffered and streamed (#3139): `body` is the object, or the `range` asked for,
     // and `size` is always the whole object's.
@@ -373,6 +377,7 @@ const attachmentHostFixture = async (options: AttachmentTextHostOptions = {}) =>
     attachmentExtractors: options.attachmentExtractors ?? defaultAttachmentExtractors(),
     attachmentTextBounds: options.attachmentTextBounds,
     secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)),
+    containerPasses: options.containerPasses,
   });
   const forgetAttachmentText = async (_tenant: TenantId, scope: ScopeId) =>
     // Straight to the DO's storage, as a scope from before extraction would hold it.
@@ -508,6 +513,9 @@ uploadLinkReplayContractSuite('adapter-cloudflare', orphanSweepFixture);
 attachmentRefusalContractSuite('adapter-cloudflare', attachmentHostFixture);
 // #3434: a module's system principal removes a file, gated by the write or remove key.
 systemAttachmentRemoveContractSuite('adapter-cloudflare', attachmentHostFixture);
+
+// D-85 (#3752): a container-placed job's pass, run in-process against the same door and the real ScopeDO.
+containerPassContractSuite('adapter-cloudflare', (containerPasses) => attachmentHostFixture({ containerPasses }));
 
 // #2501: a scope's attachment bytes, from the upload to the storage gauge.
 attachmentBytesContractSuite('adapter-cloudflare', attachmentHostFixture);

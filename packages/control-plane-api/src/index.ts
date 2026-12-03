@@ -316,6 +316,7 @@ export {
   PLATFORM_ENTRY_MODULE,
   PLATFORM_SWEEPER_MODULE,
 } from './platform-entry.js';
+export { PASS_RUNTIME_IMAGES, passRuntimeImagesIn } from './pass-runtimes.js';
 export {
   withStoreEntry,
   withPythonStoreEntry,

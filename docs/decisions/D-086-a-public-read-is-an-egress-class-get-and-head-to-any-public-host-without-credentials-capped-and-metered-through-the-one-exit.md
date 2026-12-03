@@ -3,7 +3,7 @@ id: D-86
 date: 2026-12-02
 layer: plan
 title: "A public read is an egress class: GET and HEAD to any public host, without credentials, capped and metered, through the one exit"
-status: proposed
+status: accepted
 aliases: []
 amends: ["D-46"]
 tracking: ["#3752"]
@@ -12,8 +12,12 @@ tracking: ["#3752"]
 # D-86 — A public read is an egress class: GET and HEAD to any public host, without credentials, capped and metered, through the one exit
 
 > **Proposed 2026-12-02**, from [rfc/container-passes.md](../rfc/container-passes.md) §6. The owner
-> chose it on 2026-12-02 for work that reads what a user points at; the record waits for ratification
-> of its text. Nothing here is built.
+> chose it on 2026-12-02 for work that reads what a user points at, and **ratified it on 2026-12-03**.
+> Built in #3752 for a container pass: the per-job declaration, the rule (contracts' `public-read`),
+> the stripped credentials, the byte cap, the time limit and the metered `egress` line. Not built yet:
+> the declaration for an app's worker (it needs the router's policy to carry it), the daily budget per
+> (tenant, app), the five-hop redirect count, and the tenant's view of its reads. **As ratified** says
+> why the container came first.
 
 **A version may declare a public read beside its declared hosts.** D-46's allowlist stays the rule
 for every request a vertical makes: exact hosts and `*.`-wildcards, versioned with the code. A public
@@ -69,3 +73,15 @@ counts.
 **The honest limit stays written.** D-46 records that Cloudflare's outbound worker does not see a
 request a Durable Object makes, and a public read in a worker inherits that limit. A container pass
 does not: it has no network of its own, so its public reads are held whole.
+
+## As ratified
+
+Ratified 2026-12-03 as written, built first where nothing else could reach: a container pass has no
+network of its own, so its public read is the only way its job can fetch what a user points at. The
+declaration is the job's (`publicRead` on its placement in `substrat.jobs`, with an optional
+`maxBytes`), and the pass box judges every request the container makes that is not its door, HTTP and
+HTTPS alike. Each hop of a redirect comes back to the box and is judged again; the box does not yet
+count hops, so the five-hop limit is the container's own client's until it does. A worker's public
+read needs the router to carry the declaration in the outbound policy it already passes to
+`apps/vertical-egress`, and lands with the budget, which needs state per (tenant, app).
+

@@ -208,7 +208,8 @@ new CloudflareScopeHost({ /* … */, attachmentExtractors: defaultAttachmentExtr
 They read plain text, Markdown, CSV and other `text/*` files, HTML, DOCX, XLSX, PPTX and PDF.
 A PDF's text layer is read; a scanned page has none and images are never OCR'd, so a scan
 records `empty`, and an encrypted PDF records `failed`, saying so. A host given no extractor
-for a type records it as unsupported. A host may tighten the extraction bounds — the input
+for a type records it as unsupported, and reads it again once a host whose extractors accept that type
+runs the scope's jobs (a recheck walks the `unsupported` rows once per extractor set). A host may tighten the extraction bounds — the input
 ceiling, the text cap and the time budget — with its `attachmentTextBounds` option, and never
 loosen them. Every attachment records how its extraction went: `pending`,
 `indexed`, `empty`, `unsupported` or `failed`, with a reason.

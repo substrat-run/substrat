@@ -277,6 +277,7 @@ import type {
   JobRun,
   JobRunFilter,
   StartJobRunInput,
+  SystemAttachments,
 } from './job-run.js';
 
 /**
@@ -6166,15 +6167,21 @@ export interface ScopeHost {
    *   who removed nothing. The row and the event commit first, then the bytes are deleted.
    *
    * The module holds keys only through `schedules[].permissions` (`grantToSystem`), so what it
-   * may remove shows in the permission diff. The schedule kill switch refuses both verbs, as it
-   * refuses a system invoke. Upload and list are not exposed: a file has an author, and a module
-   * picks the file it acts on by id.
+   * may remove shows in the permission diff. The schedule kill switch refuses every verb, as it
+   * refuses a system invoke.
+   * - `openStream` (#3752) is `open`'s gate, the bytes as they are read.
+   * - `upload` (#3752) writes the module's OWN file, a container pass's output: gated by the
+   *   target's write key as `system:<module>`, authored by the module (`createdBy` is
+   *   `{"system":"<module>"}`), and `attachment.added` attributed to it. A job's keys are its
+   *   declaration's `permissions` (`JobDeclaration.permissions`), seated like a schedule's.
+   *
+   * List is not exposed: a module picks the file it acts on by id.
    */
   getSystemAttachments(
     moduleId: ModuleId,
     tenantId: TenantId,
     scopeId: ScopeId,
-  ): Promise<Pick<ScopeAttachments, 'open' | 'remove'>>;
+  ): Promise<SystemAttachments>;
 
   /**
    * Open the attachment a DOWNLOAD link names (#3139), as the principal who minted it: the link is

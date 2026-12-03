@@ -36,7 +36,8 @@ store (`provisionTenantStore` / `openTenantStore`), scope import/restore/snapsho
 (`getSystemScope` opens a stub whose authority is a module on a timer, and
 `registeredSchedules` / `runDueSchedules` let the [platform sweep](/concepts/platform#scheduled-work)
 run a vertical's [recurring work](/concepts/modules#recurring-work-schedules)), resumable job
-runs (`registerJob`, `startJobRun`, `runDueJobs`, shown in [Attachments](/concepts/attachments)),
+runs (`registerJob`, `startJobRun`, `runDueJobs`, shown in [Attachments](/concepts/attachments),
+and `serveContainerPass`, the door a [container pass](/concepts/platform#container-passes) reaches its run through),
 and child scopes under a parent (`getChildScope`, see
 [Scope types and child scopes](/reference/adapter-sqlite#scope-types-and-child-scopes)) — surfaces
 the rest of these docs introduce where they belong.

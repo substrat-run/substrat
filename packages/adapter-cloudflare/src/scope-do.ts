@@ -6115,6 +6115,13 @@ function scopeClass(
       return replyOf(() => this.removeSystemAttachment(...args));
     }
 
+    /** #3752: a module's own upload, as `system:<module>` (a container pass's `files.put`). */
+    systemAttachmentAddReply(
+      ...args: Parameters<ScopeDO['addSystemAttachment']>
+    ): Promise<DoReply<AttachmentRecord | SystemDoorMoved>> {
+      return replyOf(() => this.addSystemAttachment(...args));
+    }
+
     /** Record an uploaded attachment: write gate + row + `attachment.added`, one txn. */
     private async addAttachment(
       record: AttachmentRecord,
@@ -6477,6 +6484,87 @@ function scopeClass(
         }
         await this.settleCommitted(tenantId, scopeId, liveSince, null);
         return record;
+      });
+    }
+
+    /**
+     * #3752: record a file a module wrote itself — a container pass's output — as `system:<module>`:
+     * the target's write key, checked with the module's purge-only keys withheld, as `remove` is, and
+     * refused while the module is switched off on this scope (the system door). The bytes are already in
+     * the blob store; the host deletes them when this refuses. `createdBy` is the module's actor, JSON.
+     */
+    private async addSystemAttachment(
+      record: AttachmentRecord,
+      moduleId: ModuleId,
+      tenantId: TenantId,
+      scopeId: ScopeId,
+      /** #1834: the instance the system door's gate read; see `invoke`. */
+      systemDoorInstance?: string,
+    ): Promise<AttachmentRecord | SystemDoorMoved> {
+      await this.ensureMigrations();
+      let systemDoor: SystemDoorPass;
+      try {
+        systemDoor = this.assertSystemDoor(moduleId, systemDoorInstance)!;
+      } catch (err) {
+        if (err instanceof SystemDoorMovedError) return SYSTEM_DOOR_MOVED;
+        throw err;
+      }
+      if (!this.modules.has(moduleId)) {
+        throw substratError('not_found', `module not registered in this scope: ${moduleId}`);
+      }
+      const parsed = attachmentRecord.parse(record);
+      if (parsed.createdBy !== JSON.stringify({ system: moduleId })) {
+        throw substratError('validation_failed', `a module's own file is created by ${JSON.stringify({ system: moduleId })}`);
+      }
+      const gate = this.attachmentGate(parsed.entity.entityType);
+      return this.queue.enqueue(async () => {
+        const liveSince = this.liveHighWaterMark();
+        try {
+          await this.revision.transaction(async () => {
+            const ctx = this.operationContext(
+              this.systemPrincipal, tenantId, scopeId, undefined, undefined,
+              systemDoor, undefined, undefined, 'attachments.upload',
+              undefined, [], undefined, undefined, undefined, this.systemAttachmentWithheld(moduleId),
+            );
+            assertAllowed(await ctx.check(gate.write, parsed.entity));
+            refuseCondemnedAttachment(doSpineSql(this.sql), parsed.id);
+            this.sql.exec(
+              `INSERT INTO _substrat_attachments
+                 (id, entity_type, entity_id, filename, content_type, size, sha256,
+                  visibility, created_by, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              parsed.id,
+              parsed.entity.entityType,
+              parsed.entity.entityId,
+              parsed.filename,
+              parsed.contentType,
+              parsed.size,
+              parsed.sha256,
+              parsed.visibility,
+              parsed.createdBy,
+              parsed.createdAt,
+            );
+            kernelEmit(ctx, {
+              type: ATTACHMENT_ADDED,
+              schemaVersion: 1,
+              entity: parsed.entity,
+              piiClass: 'none',
+              payload: { attachment: parsed },
+            });
+            enqueueAttachmentText(doSpineSql(this.sql), parsed.id, ulid(), new Date().toISOString());
+          });
+        } catch (err) {
+          if (err instanceof PermissionDenied) {
+            this.recordDenial({ kind: 'system', id: moduleId }, tenantId, 'attachments.upload', err, null);
+          }
+          throw err;
+        }
+        try {
+          await this.settleCommitted(tenantId, scopeId, liveSince, null);
+        } catch (err) {
+          console.error('substrat: consumer drain failed after an attachment committed', err);
+        }
+        return parsed;
       });
     }
 

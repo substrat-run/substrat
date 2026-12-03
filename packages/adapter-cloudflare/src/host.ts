@@ -346,7 +346,18 @@ import {
   storeDriverDumpPageBytes,
 } from '@substrat-run/contracts';
 import { normalizeHostname, toRouteTarget } from './route-resolver.js';
-import { prePromoteSnapshotExpiresAt } from '@substrat-run/kernel';
+import {
+  prePromoteSnapshotExpiresAt,
+  jobSystemKeysOf,
+  containerPassRegistration,
+  registeredContainerPasses,
+  serveContainerPassDoor,
+  passDoorRequestOf,
+  type ContainerPassDoorDeps,
+  type ContainerPassLauncher,
+  type DetachedPassTicket,
+  type SystemAttachments,
+} from '@substrat-run/kernel';
 import { breakingWithinMajorRefusal, earlierMajorReleaseTarget, earlierMajorsOf, releaseWithinMajorRefusal, type SupersedeMajor } from '@substrat-run/kernel';
 import { classify as classifyRelease } from '@substrat-run/model-view/bump';
 import { ACCESS_SUMMARY_METHOD, AccessSummary, openAccessSummary } from '@substrat-run/kernel';
@@ -2265,6 +2276,15 @@ interface ScopeStubRpc {
     /** #1834: the instance the system door's gate read; on any other it answers `SystemDoorMoved`. */
     systemDoorInstance?: string,
   ): Promise<DoReply<AttachmentRecord | null | SystemDoorMoved>>;
+  /** #3752: a module's own file, as its system principal — the target's write key, the system door's pin. */
+  systemAttachmentAddReply(
+    record: AttachmentRecord,
+    moduleId: ModuleId,
+    tenantId: TenantId,
+    scopeId: ScopeId,
+    /** #1834: the instance the system door's gate read; on any other it answers `SystemDoorMoved`. */
+    systemDoorInstance?: string,
+  ): Promise<DoReply<AttachmentRecord | SystemDoorMoved>>;
   attachmentRemoveReply(
     attachmentId: string,
     principal: PrincipalId,
@@ -3008,6 +3028,12 @@ export interface EventDrainDelegation {
 
 export interface CloudflareScopeHostOptions {
   /**
+   * D-85 (#3752): where this host runs the passes of jobs placed in a container. Omitted, the launcher
+   * the platform entry published in this script (`registeredContainerPasses`) — the supplied pass box —
+   * and with none published, a container-placed job runs by the handler `registerJob` gave it, if any.
+   */
+  containerPasses?: ContainerPassLauncher;
+  /**
    * The parsers attachment text is extracted with (#1575, K-43) — `defaultAttachmentExtractors()`
    * from `@substrat-run/attachment-extractors`, or a list of the deployment's own. The kernel
    * and this adapter parse no file format; omitted, every upload records `unsupported`, with
@@ -3708,6 +3734,8 @@ export class CloudflareScopeHost implements ScopeHost {
   private readonly crossVertical = new CrossVerticalRegistry();
   /** Module id → its declared recurring schedules (#383), for `registeredSchedules`/`runDueSchedules`. */
   private readonly moduleSchedules = new Map<string, ScheduleSpec[]>();
+  /** #3752: the keys each module's declared jobs hold as its system principal (`jobSystemKeysOf`). */
+  private readonly moduleJobKeys = new Map<string, readonly string[]>();
   /** #1706: every registered module's `peers`, as declared — read as one union per peer. */
   private readonly peerSources: { moduleId: string; peers?: readonly PeerSpec[] }[] = [];
   /** #1232: declared freshness per module. Registered UNCONDITIONALLY — the schedule
@@ -3732,6 +3760,8 @@ export class CloudflareScopeHost implements ScopeHost {
   private readonly orphanSweepClock: () => string;
   /** The parsers attachment text is extracted with (K-43); the host's own, never imported here. */
   private readonly attachmentExtractors: readonly AttachmentExtractor[];
+  /** D-85 (#3752): `CloudflareScopeHostOptions.containerPasses`. */
+  private readonly containerPasses: ContainerPassLauncher | undefined;
   private readonly attachmentTextBounds: AttachmentTextBounds;
   private readonly executors = new Map<string, RegisteredEffector>();
   /**
@@ -3819,6 +3849,7 @@ export class CloudflareScopeHost implements ScopeHost {
     this.orphanSweepClock = options.orphanSweepClock ?? (() => new Date().toISOString());
     assertAttachmentExtractors(options.attachmentExtractors ?? []);
     this.attachmentExtractors = options.attachmentExtractors ?? [];
+    this.containerPasses = options.containerPasses;
     this.attachmentTextBounds = resolveAttachmentTextBounds(options.attachmentTextBounds);
     // #2498: whatever fetch is injected, a sized stream body reaches it converted (`fetchLikeOf`).
     this.fetchImpl = fetchLikeOf(options.fetch ?? globalFetch);
@@ -4340,7 +4371,16 @@ export class CloudflareScopeHost implements ScopeHost {
     };
     return runDueJobRuns({
       store: this.jobStore(tenantId, scopeId),
-      handlerFor: (run) => kernelJobFor(run, kernelJobs) ?? this.jobs.get(`${run.module_id}/${run.job}`),
+      handlerFor: (run) =>
+        kernelJobFor(run, kernelJobs) ??
+        // D-85 (#3752): a container placement hands the pass off; its end comes back through the door,
+        // and the scope announces it (`job.run-ended`) in the transaction that writes it.
+        containerPassRegistration(this.containerPasses ?? registeredContainerPasses(), run, {
+          tenantId,
+          scopeId,
+          door: async (ticket) => this.containerPassDoorDeps(tenantId, scopeId, ticket),
+        }) ??
+        this.jobs.get(`${run.module_id}/${run.job}`),
       // D-85: a declared job's run with no handler here fails on its record instead of waiting forever.
       declared: (run) => this.declaredJobs.get(run.job)?.moduleId === run.module_id,
       now: () => new Date().toISOString(),
@@ -4352,6 +4392,39 @@ export class CloudflareScopeHost implements ScopeHost {
       maxPasses: options?.maxPasses,
       limit: options?.limit,
     });
+  }
+
+  /** D-85 (#3752): what one detached container pass's door works with: its run's store and its module's files. */
+  private containerPassDoorDeps(tenantId: TenantId, scopeId: ScopeId, ticket: DetachedPassTicket): ContainerPassDoorDeps {
+    return {
+      store: this.jobStore(tenantId, scopeId),
+      ticket,
+      now: () => new Date().toISOString(),
+      files: () => this.getSystemAttachments(ticket.moduleId, tenantId, scopeId),
+    };
+  }
+
+  /**
+   * D-85 (#3752): the door one detached container pass reaches its run through, served by this
+   * (the vertical's own) host, so the pass runs against the kernel the vertical shipped. The platform's
+   * pass box calls it for every request its container makes to `run.substrat.internal`, with the
+   * ticket the launch carried; `bundle` is the pass's code and `ended` tells the box the pass is over.
+   * Every write is conditional on the ticket's lease, so a box that serves a stale ticket changes
+   * nothing (`lease_lost`, 409).
+   */
+  async serveContainerPass(
+    tenantId: TenantId,
+    scopeId: ScopeId,
+    ticket: DetachedPassTicket,
+    request: Request,
+    options: Pick<ContainerPassDoorDeps, 'bundle' | 'ended'> = {},
+  ): Promise<Response> {
+    const reply = await serveContainerPassDoor(passDoorRequestOf(request), {
+      ...this.containerPassDoorDeps(tenantId, scopeId, ticket),
+      ...options,
+    });
+    const body = reply.body === null || typeof reply.body === 'string' ? reply.body : (reply.body.stream as ReadableStream);
+    return new Response(body, { status: reply.status, headers: reply.headers });
   }
 
   async jobRuns(tenantId: TenantId, scopeId: ScopeId, filter?: JobRunFilter): Promise<JobRun[]> {
@@ -5497,6 +5570,8 @@ export class CloudflareScopeHost implements ScopeHost {
     this.moduleIds.add(manifest.id);
     if (registration.jobs) this.jobDeclarers.push({ manifest, jobs: registration.jobs });
     this.declaredJobs = jobs;
+    const jobKeys = jobSystemKeysOf(registration.jobs);
+    if (jobKeys.length > 0) this.moduleJobKeys.set(manifest.id, jobKeys);
     noteReservedKeys(this.reservedKeys, manifest);
     noteDeclaredKeys(this.declaredKeys, manifest);
     if (manifest.schedules && manifest.schedules.length > 0) {
@@ -5680,11 +5755,13 @@ export class CloudflareScopeHost implements ScopeHost {
     // not a grant, so no reconcile can seat it away; `restoreToSystem` is the only way back.
     // (`grantToSystem` still clears a tuple's tombstone, but it does not move the switch.)
     const seats: { subject: string; relation: string; object: string; expires_at: string | null }[] = [];
-    for (const [moduleId, schedules] of this.moduleSchedules) {
+    for (const moduleId of new Set([...this.moduleSchedules.keys(), ...this.moduleJobKeys.keys()])) {
       // #2993 part 3: only the modules this scope's type runs seat their schedules' grants.
       if (!scopeTypeRuns(this.scopeTypePlan, scopeType, moduleId)) continue;
       const perms = new Set<string>();
-      for (const s of schedules) for (const p of s.permissions) perms.add(p);
+      for (const s of this.moduleSchedules.get(moduleId) ?? []) for (const p of s.permissions) perms.add(p);
+      // #3752: and the keys its declared jobs' passes hold, seated the same way.
+      for (const p of this.moduleJobKeys.get(moduleId) ?? []) perms.add(p);
       for (const perm of perms) {
         seats.push({ subject: `system:${moduleId}`, relation: `granted:${perm}`, object: `scope:${input.scopeId}`, expires_at: null });
       }
@@ -6004,7 +6081,7 @@ export class CloudflareScopeHost implements ScopeHost {
     moduleId: ModuleId,
     tenantId: TenantId,
     scopeId: ScopeId,
-  ): Promise<Pick<ScopeAttachments, 'open' | 'remove'>> {
+  ): Promise<SystemAttachments> {
     // Reuse the system invoke door's module, tenant and lifecycle gate, and its rewind gate
     // (#1834). The DO authorizes each open against the attachment target's read permission as
     // system:<moduleId>; the worker reads bytes only after that gate succeeds. A remove (#3434)
@@ -6023,15 +6100,41 @@ export class CloudflareScopeHost implements ScopeHost {
     moduleId: ModuleId,
     tenantId: TenantId,
     scopeId: ScopeId,
-  ): Promise<Pick<ScopeAttachments, 'open' | 'remove'>> {
+  ): Promise<SystemAttachments> {
     const store = await this.resolveAttachmentStore(tenantId);
     const stub = this.scopeStub(scopeId);
+    const authorize = (attachmentId: string) =>
+      door.through<AttachmentRecord | null>(async (instance) =>
+        unwrapReply(await stub.systemAttachmentAuthorizeReply(attachmentId, moduleId, tenantId, scopeId, instance)),
+      );
     return {
       open: async (attachmentId) => {
-        const record = await door.through<AttachmentRecord | null>(async (instance) =>
-          unwrapReply(await stub.systemAttachmentAuthorizeReply(attachmentId, moduleId, tenantId, scopeId, instance)),
-        );
+        const record = await authorize(attachmentId);
         return record ? this.openAttachmentBytes(store, scopeId, record) : null;
+      },
+      // #3752: a container pass reads a file as it is read, never whole into the worker.
+      openStream: async (attachmentId, options) => {
+        const record = await authorize(attachmentId);
+        return record ? openAttachmentByteStream(store, attachmentBlobKey(scopeId, record.id), record, workerdSha256, options?.range) : null;
+      },
+      // #3752: a module's own file (a container pass's output). Bytes first, row second, as every
+      // upload: an answered refusal compensates the object away (`compensatingRefusal`).
+      upload: async (input) => {
+        const id = ulid();
+        const key = attachmentBlobKey(scopeId, id);
+        const fields = {
+          id,
+          entity: input.entity,
+          filename: input.filename,
+          contentType: input.contentType,
+          visibility: input.visibility,
+          createdBy: JSON.stringify({ system: moduleId }),
+          createdAt: new Date().toISOString(),
+        };
+        const record = await putAttachmentBytes(store, key, fields, input.body, workerdSha256);
+        return door.through<AttachmentRecord>(async (instance) =>
+          unwrapReply(await compensatingRefusal(store, key, () => stub.systemAttachmentAddReply(record, moduleId, tenantId, scopeId, instance))),
+        );
       },
       remove: async (attachmentId) => {
         const removed = await door.through<AttachmentRecord | null>(async (instance) =>
@@ -14401,9 +14504,11 @@ export class CloudflareScopeHost implements ScopeHost {
     scopeType: string,
   ): { subject: string; relation: string; object: string; expires_at: string | null }[] {
     return [
-      ...[...this.moduleSchedules].filter(([modId]) => scopeTypeRuns(this.scopeTypePlan, scopeType, modId)).flatMap(([modId, schedules]) => {
+      ...[...new Set([...this.moduleSchedules.keys(), ...this.moduleJobKeys.keys()])].filter((modId) => scopeTypeRuns(this.scopeTypePlan, scopeType, modId)).flatMap((modId) => {
         const perms = new Set<string>();
-        for (const s of schedules) for (const p of s.permissions) perms.add(p);
+        for (const s of this.moduleSchedules.get(modId) ?? []) for (const p of s.permissions) perms.add(p);
+        // #3752: and the keys its declared jobs' passes hold.
+        for (const p of this.moduleJobKeys.get(modId) ?? []) perms.add(p);
         return [...perms].map((perm) => ({ subject: `system:${modId}`, relation: `granted:${perm}`, object: `scope:${scopeId}`, expires_at: null }));
       }),
       ...peerSeats(collectPeers(this.peerSourcesOf(scopeType)), scopeId).map((seat) => ({ ...seat, expires_at: null })),

@@ -1,4 +1,4 @@
-import { sourceBuildService, builderTurnsService, builderSandboxObjectsService, githubConfig, installationToken, gh } from '@substrat-run/control-plane-api';
+import { passRuntimeImagesIn, sourceBuildService, builderTurnsService, builderSandboxObjectsService, githubConfig, installationToken, gh } from '@substrat-run/control-plane-api';
 /**
  * The shared control plane as a deployable Cloudflare Worker — now the whole
  * **portal**: it serves the console SPA, the audited control-plane API, and staff
@@ -1361,6 +1361,10 @@ export function wfpUploaderOptionsFor(env: Env): Parameters<typeof createWfpUplo
     // pays for it, and no credential exists on the script to be read or rotated.
     bindAi: true,
     scopeWorkDataset: env.SCOPE_WORK_DATASET?.trim() || undefined,
+    // D-85 (#3752): each pinned pass runtime, in this account's registry.
+    passImages: passRuntimeImagesIn(env.CF_ACCOUNT_ID),
+    // D-86: a container's public read is refused the platform's own hosts.
+    platformBaseDomains: parsePlatformBaseDomains(env.PLATFORM_BASE_DOMAINS),
     // #3628: the same name the trace read takes broker points from (`observabilityOptionsFor`).
     brokerTelemetryDataset: brokerDatasetOf(env),
     ...(env.VERTICAL_PURGE_DUE?.trim() === PURGE_DUE_BY_EVENT ? { purgeDue: PURGE_DUE_BY_EVENT } : {}),
