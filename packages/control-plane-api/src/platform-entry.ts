@@ -35,6 +35,7 @@ import {
   PLATFORM_DELIVERY_BROKER_KEY,
   PLATFORM_PASS_BOX_CLASS,
   PLATFORM_PASS_DOOR_ENTRYPOINT,
+  PLATFORM_PASS_EGRESS_ENTRYPOINT,
   PLATFORM_PASSES_BINDING,
   PLATFORM_PASSES_MODULE,
   SCOPE_DUE_HOST_KEY,
@@ -368,7 +369,7 @@ export function withPlatformEntry<
   const ownPasses = own.some((m) => m.name === PLATFORM_PASSES_MODULE);
   if (passes) {
     source += `import "./${PLATFORM_PASSES_MODULE}";\n`;
-    source += `export { ${PLATFORM_PASS_BOX_CLASS}, ${PLATFORM_PASS_DOOR_ENTRYPOINT} } from "./${PLATFORM_PASS_BOX_MODULE}";\n`;
+    source += `export { ${PLATFORM_PASS_BOX_CLASS}, ${PLATFORM_PASS_DOOR_ENTRYPOINT}, ${PLATFORM_PASS_EGRESS_ENTRYPOINT} } from "./${PLATFORM_PASS_BOX_MODULE}";\n`;
     if ((bundle.compatibilityDate ?? '') < CTX_EXPORTS_DEFAULT_FROM && !flags.includes('enable_ctx_exports')) flags.push('enable_ctx_exports');
   }
   const kind = 'application/javascript+module';

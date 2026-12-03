@@ -57,9 +57,13 @@ const BROKER_SOURCE = 'packages/adapter-cloudflare/src/supplied-delivery-broker.
 const { PLATFORM_BROKER_CLASS: BROKER_CLASS } = await import('../packages/contracts/dist/manifest.js');
 /** D-85 (#3752): the supplied pass box — its Durable Object, its door entrypoint and the launcher it publishes. */
 const PASS_BOX_SOURCE = 'packages/adapter-cloudflare/src/supplied-pass-box.ts';
-const { PLATFORM_PASS_BOX_CLASS: PASS_BOX_CLASS, PLATFORM_PASS_DOOR_ENTRYPOINT: PASS_DOOR } = await import('../packages/contracts/dist/manifest.js');
-/** It imports nothing but `cloudflare:workers` (5 553 bytes when written); this refuses one that grew a dependency. */
-const PASS_BOX_CEILING_BYTES = 9_000;
+const {
+  PLATFORM_PASS_BOX_CLASS: PASS_BOX_CLASS,
+  PLATFORM_PASS_DOOR_ENTRYPOINT: PASS_DOOR,
+  PLATFORM_PASS_EGRESS_ENTRYPOINT: PASS_EGRESS,
+} = await import('../packages/contracts/dist/manifest.js');
+/** It imports nothing but `cloudflare:workers` and contracts' public-read rule (11 088 bytes when written); this refuses one that grew a dependency. */
+const PASS_BOX_CEILING_BYTES = 13_000;
 /** It imports nothing but `cloudflare:workers`; this refuses one that grew a dependency (1 916 bytes when written). */
 const BROKER_CEILING_BYTES = 4_000;
 /** Refuse a bundle past its ceiling: it would mean a runtime dependency crept in. */
@@ -213,12 +217,12 @@ if (!broker.includes(BROKER_CLASS)) {
 
 /** D-85 (#3752): the pass box the platform supplies to a bundle carrying container-placed jobs. */
 const passBox = await bundle(
-  `export { ${PASS_BOX_CLASS}, ${PASS_DOOR} } from './${PASS_BOX_SOURCE}';`,
+  `export { ${PASS_BOX_CLASS}, ${PASS_DOOR}, ${PASS_EGRESS} } from './${PASS_BOX_SOURCE}';`,
   'substrat-platform-passes.ts',
   ['cloudflare:workers'],
 );
 underCeiling('pass box', passBox, PASS_BOX_SOURCE, PASS_BOX_CEILING_BYTES);
-if (!passBox.includes(PASS_BOX_CLASS) || !passBox.includes(PASS_DOOR)) {
+if (![PASS_BOX_CLASS, PASS_DOOR, PASS_EGRESS].every((name) => passBox.includes(name))) {
   console.error(`platform-entry: the pass box bundle exports no ${PASS_BOX_CLASS} or ${PASS_DOOR}.`);
   process.exit(2);
 }

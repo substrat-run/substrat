@@ -1,4 +1,10 @@
-import { assetHash, PLATFORM_PASS_BOX_CLASS, PLATFORM_PASSES_BINDING, PLATFORM_WORKER_FIRST_PREFIXES } from '@substrat-run/contracts';
+import {
+  assetHash,
+  PLATFORM_DOMAINS_VAR,
+  PLATFORM_PASS_BOX_CLASS,
+  PLATFORM_PASSES_BINDING,
+  PLATFORM_WORKER_FIRST_PREFIXES,
+} from '@substrat-run/contracts';
 import { BROKER_TELEMETRY_BINDING, PURGE_DUE_BINDING, PURGE_DUE_BY_EVENT, SCOPE_WORK_BINDING } from '@substrat-run/kernel';
 import { DeployUploadError, nextMigrationTag } from './deploy.js';
 import { withPlatformEntry } from './platform-entry.js';
@@ -61,6 +67,11 @@ export interface WfpUploaderOptions {
    * A bundle that carries the platform's pass box declares its container with these.
    */
   passImages?: Readonly<Record<string, string>>;
+  /**
+   * D-86 (#3752): the platform's base domains, written beside the pass box so a container's public
+   * read never reaches the platform with a tenant's context.
+   */
+  platformBaseDomains?: readonly string[];
   /**
    * Bind Workers AI (`env.AI`) on every pushed script (#1054).
    *
@@ -338,7 +349,11 @@ export function createWfpUploader(opts: WfpUploaderOptions): DeployVerticalFn {
       // The vertical's own bindings, plus the platform's injected secrets (added here,
       // AFTER the §4 sandbox check on the declared set — the platform is granting the
       // vertical verification secrets, not the vertical reaching for a platform binding).
-      bindings: [...bundle.bindings, ...bindings],
+      bindings: [
+        ...bundle.bindings,
+        ...bindings,
+        ...(bundle.supplyPasses ? [{ type: 'plain_text', name: PLATFORM_DOMAINS_VAR, text: (opts.platformBaseDomains ?? []).join(',') }] : []),
+      ],
       ...(migrations ? { migrations } : {}),
       // On the serving script, secrets put by hand or by an earlier deploy survive the
       // re-upload — this is what deletes the "re-put every secret on every new script"

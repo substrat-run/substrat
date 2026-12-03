@@ -12,6 +12,8 @@ import {
   PLATFORM_DELIVERY_BROKER_KEY,
   PLATFORM_PASS_BOX_CLASS,
   PLATFORM_PASS_DOOR_ENTRYPOINT,
+  PLATFORM_PASS_EGRESS_ENTRYPOINT,
+  PLATFORM_DOMAINS_VAR,
   PLATFORM_PASS_JOBS_KEY,
   PLATFORM_PASSES_BINDING,
   PLATFORM_PASSES_MODULE,
@@ -360,7 +362,16 @@ describe('the platform supplies the pass box (D-85, #3752)', () => {
   const vertical = (extra: Partial<VerticalBundle> = {}) => ({ ...bundle([current, jobs]), doClasses: ['ScopeDO'], bindings: [scope], ...extra });
 
   it('spells every name the box shares one way, in contracts, the kernel and the box that imports nothing', () => {
-    for (const name of [CONTAINER_PASSES_KEY, PLATFORM_PASS_JOBS_KEY, SCOPE_DUE_HOST_KEY, PLATFORM_PASSES_BINDING, PLATFORM_PASS_DOOR_ENTRYPOINT, CONTAINER_PASS_DOOR_HOST]) {
+    for (const name of [
+      CONTAINER_PASSES_KEY,
+      PLATFORM_PASS_JOBS_KEY,
+      SCOPE_DUE_HOST_KEY,
+      PLATFORM_PASSES_BINDING,
+      PLATFORM_PASS_DOOR_ENTRYPOINT,
+      PLATFORM_PASS_EGRESS_ENTRYPOINT,
+      PLATFORM_DOMAINS_VAR,
+      CONTAINER_PASS_DOOR_HOST,
+    ]) {
       expect(PLATFORM_PASS_BOX_SOURCE).toContain(JSON.stringify(name));
     }
     expect(PLATFORM_PASS_BOX_SOURCE).toContain(PLATFORM_PASS_BOX_CLASS);
@@ -381,7 +392,7 @@ describe('the platform supplies the pass box (D-85, #3752)', () => {
     expect(out.modules.map((m) => m.name)).toEqual([PLATFORM_ENTRY_MODULE, PLATFORM_PASS_BOX_MODULE, 'worker.js', PLATFORM_PASSES_MODULE]);
     const entry = textOf(out.modules[0]!);
     expect(entry).toContain(`import "./${PLATFORM_PASSES_MODULE}";`);
-    expect(entry).toContain(`export { ${PLATFORM_PASS_BOX_CLASS}, ${PLATFORM_PASS_DOOR_ENTRYPOINT} } from "./${PLATFORM_PASS_BOX_MODULE}"`);
+    expect(entry).toContain(`export { ${PLATFORM_PASS_BOX_CLASS}, ${PLATFORM_PASS_DOOR_ENTRYPOINT}, ${PLATFORM_PASS_EGRESS_ENTRYPOINT} } from "./${PLATFORM_PASS_BOX_MODULE}"`);
     expect(out.doClasses).toEqual(['ScopeDO', PLATFORM_PASS_BOX_CLASS]);
     expect(out.doClasses).toEqual(deployedDoClasses(['ScopeDO'], false, false, true));
     expect(out.bindings).toContainEqual({ type: 'durable_object_namespace', name: PLATFORM_PASSES_BINDING, class_name: PLATFORM_PASS_BOX_CLASS });
@@ -408,8 +419,16 @@ describe('the platform supplies the pass box (D-85, #3752)', () => {
       }),
     );
     const full: VerticalBundle = { ...vertical(), compatibilityDate: '2026-01-01', compatibilityFlags: [], supplyPasses: true };
-    await createWfpUploader({ accountId: 'a', namespace: 'n', apiToken: 't', passImages: { 'node24-ffmpeg': 'registry.cloudflare.com/a/x@sha256:1' } })('acme-01k', full);
+    await createWfpUploader({
+      accountId: 'a',
+      namespace: 'n',
+      apiToken: 't',
+      passImages: { 'node24-ffmpeg': 'registry.cloudflare.com/a/x@sha256:1' },
+      platformBaseDomains: ['substrat.run'],
+    })('acme-01k', full);
     const meta = JSON.parse(await ((calls[0]!.body as FormData).get('metadata') as File).text()) as Record<string, unknown>;
+    // D-86: the box refuses the platform's own hosts as public reads, by the domains it is given here.
+    expect(meta['bindings']).toContainEqual({ type: 'plain_text', name: PLATFORM_DOMAINS_VAR, text: 'substrat.run' });
     expect(meta['containers']).toEqual([{ class_name: PLATFORM_PASS_BOX_CLASS, images: { 'node24-ffmpeg': 'registry.cloudflare.com/a/x@sha256:1' } }]);
     const made = calls.find((c) => c.method === 'POST' && c.url.endsWith('/containers/applications'));
     expect(JSON.parse(made!.body as string)).toMatchObject({ scheduling_policy: 'durable_object', durable_objects: { namespace_id: 'ns-1' } });

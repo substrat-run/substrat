@@ -12,6 +12,7 @@
  * A run of a job no module declares (the kernel's own text run, a host's `startJobRun`) writes none.
  */
 import { z } from 'zod';
+import { PUBLIC_READ_MAX_BYTES_CEILING, PUBLIC_READ_MAX_BYTES_DEFAULT } from './public-read.js';
 
 export const JOB_RUN_ENDED = 'job.run-ended';
 
@@ -53,8 +54,13 @@ export interface ContainerPlacement {
   readonly instance: string;
   /** How long one pass may run before the platform stops its container and fails the pass. */
   readonly passDeadlineMs: number;
-  /** How many attempts a failed pass gets before its run fails. Default the kernel's policy. */
-  readonly retry?: { readonly maxAttempts: number };
+  /** How a failed pass is retried: the kernel's `ExecutorRetryPolicy`. A package declares only `maxAttempts`. */
+  readonly retry?: { readonly maxAttempts?: number; readonly baseDelayMs?: number; readonly maxDelayMs?: number };
+  /**
+   * D-86: whether the pass may read public addresses it was not told about (a feed, the files it links
+   * to), and the most bytes one such read may carry. Absent: the container reaches nothing but its door.
+   */
+  readonly publicRead?: { readonly maxBytes: number };
 }
 
 /** The runtimes a container pass may name. Each is an image the platform builds and pins. */
@@ -92,7 +98,24 @@ export function containerPlacementOf(job: string, raw: unknown): ContainerPlacem
   if (retry !== undefined && (!Number.isSafeInteger(retry) || retry < 1 || retry > 20)) {
     throw new Error(`${where}: maxAttempts is an integer from 1 to 20`);
   }
-  return { runtime: r.runtime, instance, passDeadlineMs: deadline, ...(retry !== undefined ? { retry: { maxAttempts: retry } } : {}) };
+  let publicRead: { maxBytes: number } | undefined;
+  if (r.publicRead === true) publicRead = { maxBytes: PUBLIC_READ_MAX_BYTES_DEFAULT };
+  else if (typeof r.publicRead === 'object' && r.publicRead !== null) {
+    const max = (r.publicRead as { maxBytes?: unknown }).maxBytes ?? PUBLIC_READ_MAX_BYTES_DEFAULT;
+    if (typeof max !== 'number' || !Number.isSafeInteger(max) || max < 1 || max > PUBLIC_READ_MAX_BYTES_CEILING) {
+      throw new Error(`${where}: publicRead.maxBytes is a whole number of bytes, at most ${PUBLIC_READ_MAX_BYTES_CEILING}`);
+    }
+    publicRead = { maxBytes: max };
+  } else if (r.publicRead !== undefined && r.publicRead !== false) {
+    throw new Error(`${where}: publicRead is true, false or { maxBytes }`);
+  }
+  return {
+    runtime: r.runtime,
+    instance,
+    passDeadlineMs: deadline,
+    ...(retry !== undefined ? { retry: { maxAttempts: retry } } : {}),
+    ...(publicRead ? { publicRead } : {}),
+  };
 }
 
 /** `PT2H`, `PT30M`, `PT1H30M`, `PT90S` → milliseconds; null for anything else. */

@@ -19,20 +19,37 @@
  *   the vertical shipped. The run's identity and lease travel in the door's props, which only this
  *   script can set, so the container holds no credential.
  *
+ * - **The public read** (D-86). Every other request the container makes, HTTP or HTTPS, is
+ *   intercepted and judged by contracts' `publicReadRefusal`: a job that declares `publicRead` may
+ *   `GET` and `HEAD` public addresses, with credentials stripped, the body capped at its declared
+ *   maximum and each read written as an `egress` line with its host and bytes. A job that declares
+ *   none reaches nothing but its door. The container has no other route out.
+ *
  * The outcome never comes from the container's exit: `monitor()` resolves some twenty seconds late
  * (the spike, `spikes/container-passes`). It comes through the door, as the pass commits or fails.
  *
  * Bundled on its own by `tools/platform-entry-emit.mts` into the module the entry re-exports, so it
- * imports nothing but `cloudflare:workers`, and the keys and names it shares with contracts and the
+ * imports nothing but `cloudflare:workers` and contracts' dependency-free public-read rule, and the keys and names it shares with contracts and the
  * kernel are spelled out; control-plane-api's `platform-entry.test.ts` holds them equal.
  */
 import { DurableObject, WorkerEntrypoint, env as scriptEnv } from 'cloudflare:workers';
+import {
+  PUBLIC_READ_DROPPED_REQUEST_HEADERS,
+  PUBLIC_READ_DROPPED_RESPONSE_HEADERS,
+  PUBLIC_READ_TIMEOUT_MS,
+  publicReadRefusal,
+} from '@substrat-run/contracts/public-read';
 
 const CONTAINER_PASSES_KEY = 'substrat.container-passes';
 const PASS_JOBS_KEY = 'substrat.container-pass-jobs';
 const SCOPE_DUE_HOST_KEY = 'substrat.scope-due-host';
 const BINDING = 'SUBSTRAT_PASSES';
 const DOOR_ENTRYPOINT = 'SubstratPassDoor';
+const EGRESS_ENTRYPOINT = 'SubstratPassEgress';
+/** Where the platform's base domains reach the box: a plain-text binding the uploader writes. */
+const PLATFORM_DOMAINS_VAR = 'SUBSTRAT_PLATFORM_DOMAINS';
+/** The certificate the HTTPS intercept signs with, which the container's Node must trust. */
+const INTERCEPT_CA = '/etc/cloudflare/certs/cloudflare-containers-ca.crt';
 const DOOR_HOST = 'run.substrat.internal';
 /** The managed image `node24` runs on: Node 24, and no registry image to pull. */
 const MANAGED_NODE24 = 'cloudflare/debian-trixie';
@@ -68,6 +85,7 @@ interface Placement {
   readonly runtime: string;
   readonly instance: string;
   readonly passDeadlineMs: number;
+  readonly publicRead?: { readonly maxBytes: number };
 }
 interface Ticket {
   readonly runId: string;
@@ -100,10 +118,13 @@ interface PassContainer {
     instance: string;
     enableInternet: boolean;
     entrypoint: string[];
+    env: Record<string, string>;
     labels: Record<string, string>;
   }): void;
   destroy(reason?: string): Promise<void>;
   interceptOutboundHttp(host: string, target: unknown): Promise<void>;
+  interceptOutboundHttps(host: string, target: unknown): Promise<void>;
+  interceptAllOutboundHttp(target: unknown): Promise<void>;
 }
 interface BoxStub {
   start(launch: Launch): Promise<void>;
@@ -144,7 +165,12 @@ globals[Symbol.for(CONTAINER_PASSES_KEY)] ??= {
       tenantId,
       scopeId,
       ticket,
-      placement: { runtime: placement.runtime, instance: placement.instance, passDeadlineMs: placement.passDeadlineMs },
+      placement: {
+        runtime: placement.runtime,
+        instance: placement.instance,
+        passDeadlineMs: placement.passDeadlineMs,
+        ...(placement.publicRead ? { publicRead: { maxBytes: placement.publicRead.maxBytes } } : {}),
+      },
     });
   },
 };
@@ -166,12 +192,19 @@ export class SubstratPassBox extends DurableObject {
     await this.ctx.storage.put('launch', launch);
     const exports = (this.ctx as unknown as { exports: Record<string, (options: { props: unknown }) => unknown> }).exports;
     const props = { tenantId: launch.tenantId, scopeId: launch.scopeId, ticket: launch.ticket };
+    // The door first: a hostname intercept registered after the catch-all would receive nothing.
     await c.interceptOutboundHttp(DOOR_HOST, exports[DOOR_ENTRYPOINT]!({ props }));
+    const egress = exports[EGRESS_ENTRYPOINT]!({
+      props: { ...props, maxBytes: launch.placement.publicRead?.maxBytes ?? null },
+    });
+    await c.interceptAllOutboundHttp(egress);
+    await c.interceptOutboundHttps('*', egress);
     c.start({
       image,
       instance: launch.placement.instance,
       enableInternet: false,
       entrypoint: ['node', '-e', BOOT],
+      env: { NODE_EXTRA_CA_CERTS: INTERCEPT_CA },
       labels: {
         'substrat-tenant': launch.tenantId,
         'substrat-scope': launch.scopeId,
@@ -218,5 +251,89 @@ export class SubstratPassDoor extends WorkerEntrypoint {
         await boxOf(this.env, ticket.runId).ended();
       },
     });
+  }
+}
+
+interface EgressProps {
+  readonly tenantId: string;
+  readonly scopeId: string;
+  readonly ticket: Ticket;
+  /** The job's declared public read maximum, or null when it declares none. */
+  readonly maxBytes: number | null;
+}
+
+/**
+ * D-86: every request the container makes that is not its door. A job with no `publicRead` is told so;
+ * one with it reads public addresses under the rule. Redirects are handed back to the container, so
+ * each hop comes through here and is judged on its own. Every verdict is one `egress` line, the
+ * request record Workers Logs keeps for the tenant.
+ */
+export class SubstratPassEgress extends WorkerEntrypoint {
+  override async fetch(request: Request): Promise<Response> {
+    const props = this.ctx.props as EgressProps;
+    const url = new URL(request.url);
+    const line = (verdict: string, extra: Record<string, unknown> = {}) =>
+      console.log(
+        JSON.stringify({
+          substrat: 'egress',
+          verdict,
+          tenant: props.tenantId,
+          scope: props.scopeId,
+          job: props.ticket.job,
+          run: props.ticket.runId,
+          host: url.hostname,
+          method: request.method,
+          ...extra,
+        }),
+      );
+    const refuse = (status: number, detail: string) => {
+      line('refused', { detail });
+      return Response.json({ type: 'about:blank', title: 'public read refused', status, detail }, { status, headers: { 'content-type': 'application/problem+json' } });
+    };
+    if (props.maxBytes === null) {
+      return refuse(403, `the job '${props.ticket.job}' declares no public read, so its container reaches nothing but its door. Declare publicRead on the job in package.json substrat.jobs (D-86)`);
+    }
+    const domains = String((this.env as Record<string, unknown>)[PLATFORM_DOMAINS_VAR] ?? '').split(',');
+    const why = publicReadRefusal({ method: request.method, url: request.url, hasBody: request.body !== null }, domains);
+    if (why) return refuse(403, why);
+    const headers = new Headers(request.headers);
+    for (const h of PUBLIC_READ_DROPPED_REQUEST_HEADERS) headers.delete(h);
+    let upstream: Response;
+    try {
+      upstream = await fetch(url, { method: request.method, headers, redirect: 'manual', signal: AbortSignal.timeout(PUBLIC_READ_TIMEOUT_MS) });
+    } catch (err) {
+      line('failed', { detail: String(err) });
+      return Response.json({ type: 'about:blank', title: 'public read failed', status: 502, detail: String(err) }, { status: 502 });
+    }
+    const out = new Headers(upstream.headers);
+    for (const h of PUBLIC_READ_DROPPED_RESPONSE_HEADERS) out.delete(h);
+    const declared = Number(upstream.headers.get('content-length') ?? NaN);
+    if (Number.isFinite(declared) && declared > props.maxBytes) {
+      await upstream.body?.cancel();
+      return refuse(413, `'${url.hostname}' answered with ${declared} bytes, past the ${props.maxBytes} this job's public read may carry`);
+    }
+    if (!upstream.body) {
+      line('public-read', { status: upstream.status, bytes: 0 });
+      return new Response(null, { status: upstream.status, headers: out });
+    }
+    let bytes = 0;
+    const max = props.maxBytes;
+    const capped = upstream.body.pipeThrough(
+      new TransformStream<Uint8Array, Uint8Array>({
+        transform(chunk, controller) {
+          bytes += chunk.byteLength;
+          if (bytes > max) {
+            line('capped', { status: upstream.status, bytes });
+            controller.error(new Error(`the public read passed its ${max}-byte maximum`));
+            return;
+          }
+          controller.enqueue(chunk);
+        },
+        flush() {
+          line('public-read', { status: upstream.status, bytes });
+        },
+      }),
+    );
+    return new Response(capped, { status: upstream.status, headers: out });
   }
 }

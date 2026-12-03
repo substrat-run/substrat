@@ -279,6 +279,10 @@ export const PLATFORM_DELIVERY_BROKER_KEY = 'substrat.delivery-broker';
  */
 export const PLATFORM_PASS_BOX_CLASS = 'SubstratPassBox';
 export const PLATFORM_PASS_DOOR_ENTRYPOINT = 'SubstratPassDoor';
+/** D-86: the entrypoint every other request a pass's container makes is judged by, as a public read. */
+export const PLATFORM_PASS_EGRESS_ENTRYPOINT = 'SubstratPassEgress';
+/** D-86: the plain-text binding the uploader writes the platform's base domains into, for the pass box. */
+export const PLATFORM_DOMAINS_VAR = 'SUBSTRAT_PLATFORM_DOMAINS';
 export const PLATFORM_PASSES_BINDING = 'SUBSTRAT_PASSES';
 export const PLATFORM_PASSES_MODULE = 'substrat-passes.js';
 /**
