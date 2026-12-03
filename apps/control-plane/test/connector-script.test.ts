@@ -246,7 +246,7 @@ describe('a bind over the contract (placedBind)', () => {
     const seen: unknown[] = [];
     const spec: ConnectorScriptSpec = {
       provider: 'bolagsverket',
-      config: () => ({}),
+      config: () => ({ environment: 'test' }),
       hosts: () => [],
       serve: async (request, io) => {
         seen.push(request);
@@ -258,7 +258,8 @@ describe('a bind over the contract (placedBind)', () => {
     const bind = placedBind(spec);
     const row = { id: conn, tenantId: t, vertical: 'meridian' };
     expect(await bind(recording, row, ulid(), { folder: 'General/' })).toEqual({ folder: 'General', id: 'item-1' });
-    expect(seen[0]).toMatchObject({ role: 'bind', connection: { id: conn, secret: STORED }, options: { folder: 'General/' } });
+    // The deployment's configuration rides in the call (#3377), beside the options as declared.
+    expect(seen[0]).toMatchObject({ role: 'bind', connection: { id: conn, secret: STORED }, options: { folder: 'General/' }, config: { environment: 'test' } });
     await expect(bind(recording, row, ulid(), { folder: 'missing' })).rejects.toBe(refusal);
     expect(recorded).toHaveLength(2);
     // Another connection's id is never opened in its place.
