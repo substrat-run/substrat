@@ -302,6 +302,7 @@ function connectorCallRequestOf<P extends z.ZodType<string, string>, C extends z
       // #3376: the whole connection in one call. Connection-level, like a probe: the connector reads
       // the provider once and answers what each bound scope should land; the platform lands it, in
       // each scope's own deployment, through the binding's operation. `state` is the connection's.
+      // It takes the sweep's extras (#3377, Planima first): a first-party call's `config`.
       z
         .object({
           role: z.literal('sweep-connection'),
@@ -313,6 +314,7 @@ function connectorCallRequestOf<P extends z.ZodType<string, string>, C extends z
             .max(CONNECTOR_CONNECTION_SWEEP_MAX_BINDINGS)
             .refine((bs) => new Set(bs.map((b) => b.scopeId)).size === bs.length, { message: 'a sweep-connection call names a scope once' }),
           state: connectorCallState,
+          ...sweepExtra,
         })
         .strict(),
       z
@@ -365,7 +367,8 @@ export const connectorScriptConfig = z
  * needs the deployment's configuration for, so each is answered from the call alone rather than from
  * configuration handed beside it: `dispatch` (which provider environment a lookup reaches) and `sweep`
  * (which provider hosts one scope's poll reads, and the consent it is held to), and, with the sweep's
- * extras, `reconcile` (which provider environment a record is read back from). Optional on each, so
+ * extras, `reconcile` (which provider environment a record is read back from) and `sweep-connection`
+ * (which provider host a whole connection's sweep reads). Optional on each, so
  * a call that carries none parses as before. A vertical's call carries none: it has no deployment
  * configuration of its own.
  */
