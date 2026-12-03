@@ -872,7 +872,18 @@ in every environment; the directory's stream (K-70) takes any data set, but only
 plane's directory and the broker's counts write to it, and neither knows a trace. The broker's own
 delivery events (retries, pauses, dead letters) have a stream that carries each one's trace id
 (#3472, `scripts/lake/broker-delivery-stream-schema.generated.json`), but a broker records them only
-where the app's script binds `SUBSTRAT_BROKER_DELIVERY_LAKE`, and none does yet.
+where the app's script binds `SUBSTRAT_BROKER_DELIVERY_LAKE`, and none can yet. A vertical cannot bind
+it itself: push refuses every binding named with the platform's `SUBSTRAT_` prefix, and `pipelines`
+is not among the binding types a vertical may declare (`ADMISSIBLE_BINDING_TYPES`). The uploader's
+platform entry (`withPlatformEntry`) supplies the broker's Durable Object and no stream. So binding it
+is a platform change, not a setting:
+- the uploader supplies a `pipelines` binding carrying the stream's id
+  (`CF_PIPELINE_BROKER_DELIVERY_STREAM_ID`);
+- `scripts/env-provision.mjs` learns that lake, since it provisions only the streams the control
+  plane's own deploy overlay binds.
+
+Once supplied, the app's own code shares the script and can write to that stream too, which is the
+rollout's decision to make. The counts' `SUBSTRAT_BROKER_LAKE` is in the same position.
 
 ## 5. What each audience gets, in build order
 
