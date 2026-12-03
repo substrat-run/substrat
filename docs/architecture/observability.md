@@ -879,7 +879,7 @@ binding types a vertical may declare (`ADMISSIBLE_BINDING_TYPES`). The uploader 
 limit it to a comma-separated list of exact registry app IDs, such as `acme/todo`. Both the app's
 version scripts and its serving scripts use that selection. A blank selection preserves the
 stream setting's fleet-wide behavior. An invalid selection refuses the whole list. Production
-configuration selects Triangle for the pilot. The binding is applied when Triangle is uploaded or served again.
+configuration selects one pilot app. The binding is applied when that app is uploaded or served again.
 
 The setting is `<stream id>@<schema identity>`. The identity is the sha256 of the generated schema
 file (`scripts/lake/schema-identity.mjs`); `lint:lake-schema` writes the one this build ships into
