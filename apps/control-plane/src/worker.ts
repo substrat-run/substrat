@@ -19,6 +19,7 @@ import { sourceBuildService, builderTurnsService, builderSandboxObjectsService, 
  */
 import { Hono, type Context } from 'hono';
 import { readGithubChanges } from './github-changes.js';
+import { writeGithubCheckRuns } from './github-check-runs.js';
 import { pruneReviews } from './review-store.js';
 import { createReviewApi, REVIEW_ENTITLEMENT } from './reviews.js';
 import { ReviewJobDO, REVIEW_SENTINEL_SCOPE, reviewConfig, spendDeps, spendReadsFor } from './review-job.js';
@@ -5537,6 +5538,11 @@ export default {
           const response = await gh(cfg, `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`, `Bearer ${token}`);
           if (!response.ok) throw new ControlPlaneError(404, 'repository is not accessible through this tenant connection');
           return { remote: `https://github.com/${owner}/${repo}.git`, token };
+        },
+        githubCheckRuns: async (input) => {
+          const cfg = githubConfig(env);
+          if (!cfg) throw new ControlPlaneError(503, 'GitHub check runs are not configured');
+          return writeGithubCheckRuns(cfg, input);
         },
         githubChanges: async ({ owner, repo, installationId }) => {
           const cfg = githubConfig(env);

@@ -99,6 +99,28 @@ export async function gh(cfg: GithubConfig, url: string, auth: string, init?: Re
 }
 
 /**
+ * A refusal GitHub answered, with its status: how a caller tells GitHub declining (a permission or
+ * repository not granted, an installation removed) from a failure worth trying again. A network
+ * error or a key that does not sign is not one of these, and stays a plain throw.
+ */
+export class GithubAppError extends Error {
+  constructor(message: string, readonly status: number, readonly rateLimited: boolean) {
+    super(message);
+    this.name = 'GithubAppError';
+  }
+}
+
+/**
+ * Whether a 403 or 429 is GitHub's rate limit rather than a refusal: its primary limit spends
+ * `x-ratelimit-remaining`, its secondary one sends `retry-after` or says so in the message.
+ */
+export function rateLimited(res: Response, body: string): boolean {
+  if (res.status === 429) return true;
+  if (res.status !== 403) return false;
+  return res.headers.get('retry-after') !== null || res.headers.get('x-ratelimit-remaining') === '0' || /rate limit/i.test(body);
+}
+
+/**
  * Mint a short-lived installation access token (acts on the repos the tenant granted). With a
  * repository, the token reaches that one alone, with `permissions` when given, else its contents.
  */
@@ -112,6 +134,6 @@ export async function installationToken(
     method: 'POST',
     ...(repository ? { headers: { 'content-type': 'application/json' }, body: JSON.stringify({ repositories: [repository.name], permissions }) } : {}),
   });
-  if (!res.ok) throw new Error(`github: installation token failed (${res.status})`);
+  if (!res.ok) throw new GithubAppError(`github: installation token failed (${res.status})`, res.status, rateLimited(res, await res.text().catch(() => '')));
   return ((await res.json()) as { token: string }).token;
 }

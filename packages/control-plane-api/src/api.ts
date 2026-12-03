@@ -324,6 +324,7 @@ import { createPseudonymizer } from './pseudonymize.js';
 import { assembleSubjectAccess, renderSubjectAccessHtml } from './subject-access.js';
 import { SUBJECT_READ_PAGE_MAX, subjectAccessBody, type SubjectReadPage } from '@substrat-run/contracts';
 import { modelReconciliation } from '@substrat-run/contracts';
+import { githubCheckRunsRequest, type GithubCheckRunsAnswer, type GithubCheckRunsRequest } from '@substrat-run/contracts';
 import { daysBetween, reconcileModelDays, type ModelCostReader } from './model-reconcile.js';
 
 /**
@@ -792,6 +793,12 @@ export interface ControlPlaneApiOptions {
    * part it could not read (checks). Absent ⇒ the route answers no provider and says why.
    */
   githubChanges?: (input: { tenantId: string; owner: string; repo: string; installationId: string }) => Promise<{ changes: GithubChange[]; reason?: string } | { unavailable: string }>;
+  /**
+   * Writes a platform build's check runs to one commit of a tenant's connected repository (#2957,
+   * `POST /source/github-check-runs`), each an upsert by its external id. Injected like
+   * `githubRepositoryAccess`; the token it mints is never returned. Absent ⇒ the route 501s.
+   */
+  githubCheckRuns?: (input: Omit<GithubCheckRunsRequest, 'tenantId'> & { tenantId: string; installationId: string }) => Promise<GithubCheckRunsAnswer>;
 
   /**
    * Uploads the store script for each declared scope store before the vertical's own
@@ -12952,6 +12959,24 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const installationId = connection?.secret.installationId;
     if (typeof installationId !== 'string') return refuse(c, 'not_found', 'no connected GitHub installation for this tenant and owner');
     return c.json(await options.githubRepositoryAccess(input.tenantId, input.owner, input.repo, installationId, input.scope));
+  });
+
+  // #2957: the builder reports an eligible build to GitHub as check runs, through the tenant's own
+  // connection, as it reaches the repository through `/source/github-access` above.
+  app.post('/source/github-check-runs', async (c) => {
+    if (c.get('principal').kind !== 'staff') return refuse(c, 'forbidden', 'forbidden');
+    if (!options.githubCheckRuns) return refuseStatus(c, 501, 'GitHub check runs are not configured');
+    const input = githubCheckRunsRequest.parse(await c.req.json());
+    const tenantId = tenantIdSchema.parse(input.tenantId);
+    const connection = await c.var.admin.openConnection(tenantId, 'dashboard', 'github', input.owner);
+    const installationId = connection?.secret.installationId;
+    if (typeof installationId !== 'string') return refuse(c, 'not_found', 'no connected GitHub installation for this tenant and owner');
+    try {
+      return c.json(await options.githubCheckRuns({ ...input, tenantId, installationId }));
+    } catch (e) {
+      if (e instanceof ControlPlaneError) return refuseStatus(c, e.status, e.message);
+      throw e;
+    }
   });
 
   /**

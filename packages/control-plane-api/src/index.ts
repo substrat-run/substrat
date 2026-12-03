@@ -570,7 +570,7 @@ export type {
   KeyedSweepResult,
 } from './keyed-connector-calls.js';
 
-export { gh, appJwt, installationToken, githubConfig, installUrl, type GithubConfig } from './github-app.js';
+export { gh, appJwt, installationToken, githubConfig, installUrl, GithubAppError, rateLimited, type GithubConfig } from './github-app.js';
 export { SourceBuildInterrupted, sourceBuildService } from './source-builds.js';
 export { builderTurnsService, type BuilderTurnsService } from './builder-turns.js';
 export { builderSandboxObjectsService, type BuilderSandboxObjectsService } from './builder-sandbox-objects.js';
