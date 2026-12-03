@@ -1,5 +1,11 @@
 # @substrat-run/kernel
 
+## 0.232.0
+
+### Patch Changes
+
+- 918f7dc: Keep the lake export due time for busy broker counters anchored to the first unshipped increase. Increases while a batch ships get another window and stay pending until acknowledged.
+
 ## 0.231.0
 
 ### Patch Changes

@@ -1,6 +1,6 @@
 {
   "name": "@substrat-run/demo-shop",
-  "version": "0.2.143",
+  "version": "0.2.144",
   "private": true,
   "substrat": {
     "slug": "shop",
