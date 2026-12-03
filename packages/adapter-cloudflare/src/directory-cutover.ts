@@ -284,6 +284,111 @@ export function readCutoverIn(sql: SqlStorage, tenantId: string): CutoverRecord 
   return r ? { tenantId: r.tenant_id, state: r.state, sinceVersion: Number(r.since_version), changedAt: r.changed_at, changedBy: r.changed_by } : null;
 }
 
+/** Registry records one parity page reads at most. */
+export const PARITY_PAGE_MAX = 500;
+
+/**
+ * The registry's records with a tenant id in `(after, upTo]` (to the end when `upTo` is null), in id
+ * order, at most `limit` and `truncated` when more were there. Read-only: the parity read's half.
+ */
+export function cutoverRecordsIn(sql: SqlStorage, range: { after: string; upTo: string | null; limit: number }): { records: CutoverRecord[]; truncated: boolean } {
+  const limit = Math.max(1, Math.min(range.limit, PARITY_PAGE_MAX));
+  const rows = (range.upTo === null
+    ? sql.exec(`SELECT * FROM directory_tenant_cutover WHERE tenant_id > ? ORDER BY tenant_id LIMIT ?`, range.after, limit + 1)
+    : sql.exec(`SELECT * FROM directory_tenant_cutover WHERE tenant_id > ? AND tenant_id <= ? ORDER BY tenant_id LIMIT ?`, range.after, range.upTo, limit + 1)
+  ).toArray() as { tenant_id: string; state: CutoverState; since_version: number; changed_at: string; changed_by: string }[];
+  return {
+    records: rows.slice(0, limit).map((r) => ({ tenantId: r.tenant_id, state: r.state, sinceVersion: Number(r.since_version), changedAt: r.changed_at, changedBy: r.changed_by })),
+    truncated: rows.length > limit,
+  };
+}
+
+/**
+ * How the registry's record of a tenant's flag stands against the directory's, which is authoritative
+ * in 3e (the directory dispatches; the registry only records):
+ * - `agrees`: the same flip (`sinceVersion`) and state;
+ * - `missing`: the directory has a flag, the registry no record of it;
+ * - `behind`: the registry holds an older flip than the directory's;
+ * - `ahead`: the registry holds a newer flip than the directory has made (a restore, or drift);
+ * - `differs`: the same flip in a different state (neither side writes that: drift);
+ * - `extra`: the registry holds a record of a tenant the directory has no flag for.
+ */
+export type CutoverParityVerdict = 'agrees' | 'missing' | 'behind' | 'ahead' | 'differs' | 'extra';
+
+export interface CutoverParityRow {
+  tenantId: string;
+  verdict: CutoverParityVerdict;
+  /** The directory's flag, or null for `extra`. */
+  directory: { state: CutoverState; sinceVersion: number; recorded: boolean } | null;
+  /** The registry's record, or null for `missing`. */
+  registry: { state: CutoverState; sinceVersion: number } | null;
+  /**
+   * The directory has not yet recorded its latest flip, so `missing` or `behind` is the record still on
+   * its way (the alarm retries it), not drift. False everywhere else.
+   */
+  recordPending: boolean;
+}
+
+/** One tenant's verdict, from the directory's flag and the registry's record (either may be absent). */
+export function cutoverParityOf(
+  tenantId: string,
+  directory: { state: CutoverState; sinceVersion: number; recorded: boolean } | null,
+  registry: { state: CutoverState; sinceVersion: number } | null,
+): CutoverParityRow {
+  let verdict: CutoverParityVerdict;
+  if (!directory) verdict = 'extra';
+  else if (!registry) verdict = 'missing';
+  else if (registry.sinceVersion < directory.sinceVersion) verdict = 'behind';
+  else if (registry.sinceVersion > directory.sinceVersion) verdict = 'ahead';
+  else verdict = registry.state === directory.state ? 'agrees' : 'differs';
+  const recordPending = !!directory && !directory.recorded && (verdict === 'missing' || verdict === 'behind');
+  return { tenantId, verdict, directory, registry, recordPending };
+}
+
+export interface CutoverParityPage {
+  enabled: true;
+  /** Tenants per verdict on this page, and how many of the `missing`/`behind` are a record still owed. */
+  counts: Record<CutoverParityVerdict, number> & { recordPending: number };
+  /** Every tenant on the page that does not agree, in id order. */
+  drift: CutoverParityRow[];
+  /** The last tenant id this page covered: pass it as `after` for the next page; null when done. */
+  next: string | null;
+  /**
+   * The registry held more records in this page's range than one read carries, so the page stops at the
+   * last record read (`next`) rather than at the directory's last flag: a run of `extra` records.
+   */
+  truncated: boolean;
+}
+
+/**
+ * Fold one page: the directory's flags and the registry's records over the same tenant-id range, each
+ * tenant judged once (`cutoverParityOf`).
+ */
+export function cutoverParityPage(
+  flags: readonly { tenantId: string; state: CutoverState; sinceVersion: number; recorded: boolean }[],
+  records: readonly CutoverRecord[],
+  next: string | null,
+  truncated: boolean,
+): CutoverParityPage {
+  const byTenant = new Map<string, { d: (typeof flags)[number] | null; r: CutoverRecord | null }>();
+  for (const f of flags) byTenant.set(f.tenantId, { d: f, r: null });
+  for (const r of records) byTenant.set(r.tenantId, { d: byTenant.get(r.tenantId)?.d ?? null, r });
+  const counts = { agrees: 0, missing: 0, behind: 0, ahead: 0, differs: 0, extra: 0, recordPending: 0 };
+  const drift: CutoverParityRow[] = [];
+  for (const tenantId of [...byTenant.keys()].sort()) {
+    const { d, r } = byTenant.get(tenantId)!;
+    const row = cutoverParityOf(
+      tenantId,
+      d && { state: d.state, sinceVersion: d.sinceVersion, recorded: d.recorded },
+      r && { state: r.state, sinceVersion: r.sinceVersion },
+    );
+    counts[row.verdict]++;
+    if (row.recordPending) counts.recordPending++;
+    if (row.verdict !== 'agrees') drift.push(row);
+  }
+  return { enabled: true, counts, drift, next, truncated };
+}
+
 // ---------------------------------------------------------------------------
 // The directory's half.
 // ---------------------------------------------------------------------------
@@ -328,6 +433,22 @@ export function cutoverTriggerSql(table: string): { name: string; sql: string }[
 export function cutoverLive(sql: SqlStorage): boolean {
   const has = sql.exec(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?`, FLAGS).toArray().length > 0;
   return has && sql.exec(`SELECT 1 FROM ${FLAGS} WHERE state <> 'off' LIMIT 1`).toArray().length > 0;
+}
+
+/**
+ * The directory's flags with a tenant id after `after`, in id order, at most `limit`, whatever the
+ * switch: a flag flipped off stays a row, and the registry holds a record of it. Read-only; none when
+ * no tenant was ever flipped (the table is not there).
+ */
+export function cutoverFlagsPage(sql: SqlStorage, after: string, limit: number): CutoverRow[] {
+  const has = sql.exec(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?`, FLAGS).toArray().length > 0;
+  if (!has) return [];
+  // The `tables` column may be absent on a flag table from the first family's build: read it when there.
+  const columns = new Set((sql.exec(`SELECT name FROM pragma_table_info('${FLAGS}')`).toArray() as { name: string }[]).map((c) => c.name));
+  const rows = sql
+    .exec(`SELECT *${columns.has('tables') ? '' : ', NULL AS tables'} FROM ${FLAGS} WHERE tenant_id > ? ORDER BY tenant_id LIMIT ?`, after, limit)
+    .toArray() as unknown as FlagRow[];
+  return rows.map(rowOf);
 }
 
 function dropCutoverTriggers(sql: SqlStorage): void {

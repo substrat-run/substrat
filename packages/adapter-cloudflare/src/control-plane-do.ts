@@ -314,7 +314,7 @@ import { directoryBackfillFor, type BackfillLimits, type BackfillOwner, type Bac
 import type { MirrorBackfillPass } from './directory-mirror.js';
 import { directoryVerifyFor, type DirectoryVerify, type VerifyLimits, type VerifyOwner, type VerifyStatus } from './directory-mirror-verify.js';
 // K-68 step 3e: a tenant's role definitions read from, and first written to, its own object (off by default).
-import { cutoverLive, directoryCutoverFor, type CarriedWrite, type CutoverAdminEntry, type CutoverRow, type CutoverStatus, type DirectoryCutover } from './directory-cutover.js';
+import { cutoverFlagsPage, cutoverLive, cutoverParityPage, directoryCutoverFor, PARITY_PAGE_MAX, type CarriedWrite, type CutoverParityPage, type CutoverAdminEntry, type CutoverRow, type CutoverStatus, type DirectoryCutover } from './directory-cutover.js';
 // K-68 step 3e, the second family: a tenant's tuples and removal fences (directory-tenant-tuples.ts).
 import {
   applyMembershipIn,
@@ -347,7 +347,7 @@ import {
   type EntitlementRow,
 } from './directory-tenant-entitlements.js';
 export type { EntitlementRow } from './directory-tenant-entitlements.js';
-import { durableCutoverSender } from './directory-objects.js';
+import { durableCutoverSender, registryStub, type DirectoryRegistryDO } from './directory-objects.js';
 import { defineRoleRow, listRoleRows, readRole, type RoleRow } from './directory-tenant-roles.js';
 import type {
   AdminLogEntry,
@@ -2175,6 +2175,32 @@ export class ControlPlaneDO extends DurableObject {
     if (!this.directoryCutover) return { enabled: false };
     await this.directoryCutover.retry();
     return this.directoryCutover.status();
+  }
+
+  /**
+   * Whether the registry's record of each tenant's flag agrees with this directory's, which is the one
+   * acted on in 3e (`directory-cutover.ts`, `cutoverParityOf`): a page of tenants in id order after
+   * `after`, the drift among them, and where the next page starts. Staff only, and only when asked: it
+   * runs on no alarm, writes nothing on either side, and changes no dispatch, so a disagreement is
+   * reported here and nowhere acted on. Works whatever `DIRECTORY_CUTOVER` says, since a flag flipped
+   * off stays on record; refused only where the registry is not bound.
+   */
+  async directoryCutoverParity(query: { after?: string; limit?: number } = {}): Promise<CutoverParityPage | { enabled: false; reason: string }> {
+    const registry = Reflect.get(this.env as object, 'DIRECTORY_REGISTRY') as DurableObjectNamespace<DirectoryRegistryDO> | undefined;
+    if (!registry || typeof Reflect.get(registry, 'idFromName') !== 'function') return { enabled: false, reason: 'DIRECTORY_REGISTRY is not bound' };
+    const limit = Math.max(1, Math.min(Math.trunc(query.limit ?? 100) || 100, PARITY_PAGE_MAX));
+    const after = query.after ?? '';
+    const flags = cutoverFlagsPage(this.sql, after, limit);
+    // The same range on both sides: up to this page's last flag, or to the end when the page is the last.
+    const upTo = flags.length === limit ? flags.at(-1)!.tenantId : null;
+    const { records, truncated } = await registryStub(registry).tenantCutoversIn({ after, upTo, limit });
+    if (truncated) {
+      // The registry holds more in the range than one read carries: the page ends at its last record, so
+      // no flag past it is judged against a record not read.
+      const boundary = records.at(-1)!.tenantId;
+      return cutoverParityPage(flags.filter((f) => f.tenantId <= boundary), records, boundary, true);
+    }
+    return cutoverParityPage(flags, records, upTo, false);
   }
 
   // -- the routing read model (#3395) -------------------------------------------
