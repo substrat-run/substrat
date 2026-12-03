@@ -1,5 +1,19 @@
 # @substrat-run/elements
 
+## 0.10.11
+
+### Patch Changes
+
+- 59136f4: `<sub-user-menu>` no longer draws a double divider when nothing sits between its header and "Sign out", and gives the header more room between the avatar and the name.
+- Updated dependencies [5417126]
+- Updated dependencies [466355b]
+- Updated dependencies [757a159]
+- Updated dependencies [741944d]
+- Updated dependencies [3722dcf]
+- Updated dependencies [b8db919]
+- Updated dependencies [3dfbdc0]
+  - @substrat-run/contracts@0.226.0
+
 ## 0.10.10
 
 ### Patch Changes

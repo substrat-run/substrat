@@ -1,5 +1,32 @@
 # @substrat-run/router
 
+## 0.9.0
+
+### Minor Changes
+
+- 4fd000f: A peer call from a named environment of an app now reaches the same environment of the app it calls (D-83): `staging` calls `staging`, `qa` calls `qa`, and production calls production as before. An app with no environment of that name answers nothing, and production is never called in its place. The call needs no connections of its own and causes no outside effects at the other end. A preview that no environment names still cannot make peer calls.
+
+### Patch Changes
+
+- 01011ce: The route read-model mode has a default in configuration, `ROUTE_READ_MODEL_DEFAULT` (committed as `off`); the `ROUTE_READ_MODEL` secret still overrides it.
+- Updated dependencies [5417126]
+- Updated dependencies [e2bf691]
+- Updated dependencies [7f2a326]
+- Updated dependencies [466355b]
+- Updated dependencies [757a159]
+- Updated dependencies [741944d]
+- Updated dependencies [f07af36]
+- Updated dependencies [b58c8e8]
+- Updated dependencies [4fd000f]
+- Updated dependencies [3722dcf]
+- Updated dependencies [b8db919]
+- Updated dependencies [3dfbdc0]
+- Updated dependencies [81b38e0]
+- Updated dependencies [d19b592]
+- Updated dependencies [0cf0a00]
+  - @substrat-run/contracts@0.226.0
+  - @substrat-run/adapter-cloudflare@0.230.0
+
 ## 0.8.3
 
 ### Patch Changes

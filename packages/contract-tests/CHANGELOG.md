@@ -1,5 +1,27 @@
 # @substrat-run/contract-tests
 
+## 0.230.0
+
+### Minor Changes
+
+- 757a159: Container passes (D-85): a job declared in `substrat.jobs` with `placement: "container"` runs its passes in a platform-supplied container on a curated runtime. `substrat push` bundles each pass into the release, and the upload adds the pass box that starts the container and serves the pass its run, steps, files and end through the app's own scope host. A job may declare `publicRead` (D-86): GET and HEAD to public hosts with no credentials, capped and logged. `PERMISSIONS.md` renders each job's system grant beside the schedules'.
+- 4fd000f: A peer call from a named environment of an app now reaches the same environment of the app it calls (D-83): `staging` calls `staging`, `qa` calls `qa`, and production calls production as before. An app with no environment of that name answers nothing, and production is never called in its place. The call needs no connections of its own and causes no outside effects at the other end. A preview that no environment names still cannot make peer calls.
+
+### Patch Changes
+
+- Updated dependencies [5417126]
+- Updated dependencies [7f2a326]
+- Updated dependencies [466355b]
+- Updated dependencies [757a159]
+- Updated dependencies [741944d]
+- Updated dependencies [4fd000f]
+- Updated dependencies [3722dcf]
+- Updated dependencies [82d72a7]
+- Updated dependencies [b8db919]
+- Updated dependencies [3dfbdc0]
+  - @substrat-run/contracts@0.226.0
+  - @substrat-run/kernel@0.230.0
+
 ## 0.229.0
 
 ### Minor Changes
