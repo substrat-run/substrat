@@ -5,7 +5,7 @@ import { MAIL_IN_PROVIDER, connectionId, platformActorId, principalId, scopeId, 
 import { BINDING_KEY, MESSAGE_PREFIX, SMTP_REFUSALS, addressOf, mintLocalPart, type MailInBinding, type MailInMessageEntry } from '@substrat-run/connector-mail-in';
 import { ulid, webCryptoSecretBox } from '@substrat-run/kernel';
 import worker, { RelayGateway } from '../src/worker.js';
-import { mailInTenantDoor } from '../src/mail-in.js';
+import { landingOfFor, mailInTenantDoor } from '../src/mail-in.js';
 import { connectionInspectorsFor } from '../src/connectors.js';
 import { warmControlPlane } from './do-warmup.js';
 
@@ -208,5 +208,36 @@ describe('inbound mail on the control plane', () => {
       const res = await new RelayGateway(createExecutionContext(), testEnv()).fetch(request({ tenantId: t, scopeId: s, action: 'request' }, caller()));
       expect(res.status).toBe(400);
     });
+  });
+});
+
+/**
+ * K-65 (#3539): which version's landing an install reads. A release into a listed app's earlier
+ * major moves that major's entry of `earlier_majors` and rebinds none of its installs, so an
+ * install on that major's script still names the version it ran before the release.
+ */
+describe('the landing an install on an earlier major reads', () => {
+  const vertical = 'shelf';
+  const landing = { provider: MAIL_IN_PROVIDER, operation: 'docs/receive-mail', permission: 'docs:receive-mail' };
+  const host = {
+    admin: {
+      listVerticals: async () => [
+        {
+          slug: vertical,
+          servingRef: 'shelf',
+          servingVersionId: 'v2.0.0',
+          earlierMajors: [{ major: 1, ref: 'shelf_m1', versionId: 'v1.1.0' }],
+        },
+      ],
+    },
+    // 1.0.0 declared no landing, and the release 1.1.0 into major 1 added one.
+    versionConnectionLandings: async (_slug: string, versionId: string) =>
+      versionId === 'v1.1.0' ? { kind: 'landings' as const, rows: [landing] } : { kind: 'none' as const },
+  } as unknown as Parameters<typeof landingOfFor>[0];
+
+  it("reads the landing of the version its major's script runs, not the one it was bound to", async () => {
+    const landingOf = landingOfFor(host);
+    const scope = { tenantId: tenantId.parse(ulid()), scopeId: scopeId.parse(ulid()), vertical, verticalVersionId: 'v1.0.0' };
+    expect(await landingOf({ ...scope, servingRef: 'shelf_m1' })).toEqual({ operation: landing.operation, permission: landing.permission });
   });
 });
