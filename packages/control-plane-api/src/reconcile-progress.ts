@@ -64,9 +64,13 @@ const pathOf = (actor: string): Path => (actor === RECONCILE_ON_WAKE_ACTOR ? 'on
  * earlier version is never counted as work done for the one its scope runs now.
  *
  * The receipts are read from the directory, which keeps the admin log whole (its lake projection
- * leaves `after`, and so the version, out: #3481), one installing tenant at a time and newest first,
- * at most `PARITY_RECEIPT_PAGE × PARITY_RECEIPT_PAGES` rows in all; past that the reading says
- * `truncated`. Only those tenants' rows count against it, so a busy vertical elsewhere spends none.
+ * leaves `after`, and so the version, out: #3481), newest first, at most
+ * `PARITY_RECEIPT_PAGE × PARITY_RECEIPT_PAGES` rows in all; past that the reading says `truncated`.
+ * While the vertical is installed in no more tenants than `PARITY_RECEIPT_PAGES`, they are read one
+ * tenant at a time, so a busy vertical elsewhere spends none of the rows. Installed in more, the log is
+ * read whole instead, so the directory calls stay bounded however many tenants install it (each one is
+ * a directory read and an access row): another vertical's receipts in the window then spend rows, and
+ * a reading they crowd out says `truncated` rather than miscounting.
  */
 export async function readReconcileParity(
   admin: Pick<HostAdmin, 'listScopes' | 'verticalServing' | 'auditLog'>,
@@ -84,17 +88,20 @@ export async function readReconcileParity(
   const installs = new Map<string, Scope>(scopes.filter((s) => s.vertical === vertical && s.status === 'active' && isPrimaryScope(s)).map((s) => [s.id, s]));
 
   // The latest receipt each install has for each version in the window: the first one met, newest first.
-  // Read per tenant (`auditLog`'s `tenantId`, served by its own index), since a receipt's row names
-  // its tenant and scope but not its vertical: a read over the whole log would spend the budget on
-  // every other vertical's receipts in the same window. The budget is one total across tenants.
+  // Read per tenant (`auditLog`'s `tenantId`, served by its own index) while that is a bounded number
+  // of calls, since a receipt's row names its tenant and scope but not its vertical: a read over the
+  // whole log spends the budget on every other vertical's receipts in the same window. Past that, the
+  // whole log (`undefined`), so a widely installed vertical's reading is still at most a few calls.
+  // The row budget is one total either way.
   const latest = new Map<string, Map<string, Path>>();
-  const tenants = [...new Set([...installs.values()].map((s) => s.tenantId))].sort();
+  const installing = [...new Set([...installs.values()].map((s) => s.tenantId))].sort();
+  const sources: (TenantId | undefined)[] = installing.length <= pages ? installing : [undefined];
   let budget = pageSize * pages;
   let read = 0;
   let truncated = false;
-  const page = (tenantId: TenantId, limit: number, cursor: string | undefined): Promise<AdminLogEntry[]> =>
+  const page = (tenantId: TenantId | undefined, limit: number, cursor: string | undefined): Promise<AdminLogEntry[]> =>
     admin.auditLog(actor, {
-      tenantId,
+      ...(tenantId !== undefined ? { tenantId } : {}),
       action: 'markScopeProvisioned',
       since,
       ...(until !== null ? { until } : {}),
@@ -102,11 +109,11 @@ export async function readReconcileParity(
       limit,
       ...(cursor !== undefined ? { cursor } : {}),
     });
-  for (const tenantId of tenants) {
+  for (const tenantId of sources) {
     let cursor: string | undefined;
     for (;;) {
       if (budget === 0) {
-        // Spent: one row more says whether this tenant has a receipt left out; a later tenant is probed the same way.
+        // Spent: one row more says whether this source has a receipt left out; a later tenant is probed the same way.
         truncated = (await page(tenantId, 1, cursor)).length > 0;
         break;
       }

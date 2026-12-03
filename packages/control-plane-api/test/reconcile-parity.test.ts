@@ -155,12 +155,50 @@ describe('GET /verticals/:slug/reconcile-parity (K-69)', () => {
     expect(whole.versions.find((r) => r.versionId === v1)).toMatchObject({ receipts: { onWake: 1, pass: 1 } });
   });
 
-  it('is staff-only, and refuses a reading with no window', async () => {
+  it('reads the whole log once a vertical is installed in more tenants than its pages, so its calls stay bounded', async () => {
+    const wide = 'wide';
+    const tenants = [tenantId.parse(ulid()), tenantId.parse(ulid()), tenantId.parse(ulid())] as const;
+    for (const [i, t] of tenants.entries()) await host.admin.createTenant(staff, { id: t, slug: `wide-${i}`, name: `Wide ${i}` });
+    await host.admin.registerVertical(staff, { slug: wide, name: 'Wide', source: 'cli', ownerTenant: tenants[0] });
+    const version = await publish('1.0.0', wide);
+    for (const t of tenants) {
+      const id = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: t, scopeId: id, vertical: wide });
+      await host.admin.activateScope(staff, t, id);
+      await host.admin.bindScopeVersion(staff, t, id, version);
+      await host.admin.markScopeProvisioned(RECONCILE_ON_WAKE_ACTOR, t, id, version, DONE);
+    }
+    // Every directory read the reading makes, by the tenant it was narrowed to (none: the whole log).
+    const calls: (string | undefined)[] = [];
+    const admin: Parameters<typeof readReconcileParity>[0] = {
+      listScopes: (...a) => host.admin.listScopes(...a),
+      verticalServing: (...a) => host.admin.verticalServing(...a),
+      auditLog: (a, q) => {
+        calls.push(q?.tenantId);
+        return host.admin.auditLog(a, q);
+      },
+    };
+    const settled = { installs: 3, settled: 3, receipts: { onWake: 3, pass: 0 }, settledBy: { onWake: 3, before: 0 } };
+
+    // More installing tenants than pages: one read of the whole log, the other verticals' receipts in it left out.
+    const whole = await readReconcileParity(admin, staff, wide, { since }, { pages: 2 });
+    expect(calls).toEqual([undefined]);
+    expect(whole).toMatchObject({ truncated: false, versions: [{ versionId: version, ...settled }] });
+    // As many as pages: one read per tenant, and the same reading.
+    calls.length = 0;
+    const perTenant = await readReconcileParity(admin, staff, wide, { since }, { pages: 3 });
+    expect(calls).toEqual([...tenants].sort());
+    expect(perTenant).toMatchObject({ receiptsRead: 3, truncated: false, versions: [{ versionId: version, ...settled }] });
+  });
+
+  it('is staff-only, and refuses a reading with no window or one that ends before it starts', async () => {
     const url = `/verticals/${SLUG}/reconcile-parity?since=${encodeURIComponent(since)}`;
     expect((await app.request(url, { headers: { [BUILDER_HEADER]: T } })).status).toBe(403);
     const token = await mintTenantToken(SECRET, { tenantId: T });
     expect((await app.request(url, { headers: { [SERVICE_TOKEN_HEADER]: token } })).status).toBe(403);
     expect((await app.request(url)).status).toBe(401);
     expect((await app.request(`/verticals/${SLUG}/reconcile-parity`, { headers: asStaff })).status).toBe(400);
+    const before = new Date(Date.parse(since) - 60_000).toISOString();
+    expect((await app.request(`${url}&until=${encodeURIComponent(before)}`, { headers: asStaff })).status).toBe(400);
   });
 });

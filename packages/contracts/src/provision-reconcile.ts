@@ -79,12 +79,17 @@ export const reconcileProgressReading = z.object({
 export type ReconcileProgressReading = z.infer<typeof reconcileProgressReading>;
 
 /** `GET /verticals/:slug/reconcile-parity`'s query: the receipts' window, and optionally one version. */
-export const reconcileParityQuery = z.object({
-  /** The promote the reading is about. Required: the admin log is never pruned, so an open window reads it all. */
-  since: instant,
-  until: instant.optional(),
-  version: z.string().min(1).optional(),
-});
+export const reconcileParityQuery = z
+  .object({
+    /** The promote the reading is about. Required: the admin log is never pruned, so an open window reads it all. */
+    since: instant,
+    until: instant.optional(),
+    version: z.string().min(1).optional(),
+  })
+  .refine((q) => q.until === undefined || Date.parse(q.since) <= Date.parse(q.until), {
+    message: '`since` is later than `until`',
+    path: ['until'],
+  });
 /** What a caller writes: the instants as ISO strings. */
 export type ReconcileParityQuery = z.input<typeof reconcileParityQuery>;
 
@@ -137,9 +142,9 @@ export const reconcileParityReading = z.object({
   unknown: count,
   /** Previews and forks: not installs, never reconciled. */
   copies: count,
-  /** Receipt rows read from the admin log: every receipt in the window of each tenant with an install, newest first. */
+  /** Receipt rows read from the admin log, newest first: each installing tenant's in the window, or, for a vertical installed in more tenants than the read has pages, the whole log's. */
   receiptsRead: count,
-  /** True when the reading stopped at its row cap, counted over its installing tenants' receipts only: older receipts in the window may be left out, so narrow `since`. */
+  /** True when the reading stopped at its row cap (its installing tenants' receipts, or the whole log's for a widely installed vertical): older receipts in the window may be left out, so narrow `since`. */
   truncated: z.boolean(),
   /** The whole vertical's count: no install of any version is behind. */
   complete: z.boolean(),
