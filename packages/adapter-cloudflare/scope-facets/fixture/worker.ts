@@ -25,7 +25,7 @@ export const ScopeDO = defineScopeSupervisorDO({
   }),
   app: 'facets-fixture',
   prearmMs: FIXTURE_PREARM_MS,
-  forward: ['probe', 'hold'],
+  forward: ['probe', 'hold', 'claimTenant'],
 });
 
 export class ScratchDO extends DurableObject {}

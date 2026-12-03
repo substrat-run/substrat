@@ -118,6 +118,15 @@ const FACET_ENTRY_MODULE = 'substrat-scope-facet.js';
 /** The marker table's keys. */
 const KEY_SERVED_SINCE = 'served_since';
 const KEY_TENANT = 'tenant';
+
+/**
+ * Where the platform names the tenant in a call it forwards: `invoke(operation, input, principal,
+ * tenantId, …)`. The host resolved that tenant, and the scope pair-checks it against its receipt.
+ * The isolate id's tenant is pinned only from here, and only when the facet's receipt agrees: a
+ * facet is the app's code, so its reply alone never picks an isolate (#3784 review). Until both
+ * agree, the scope keeps an isolate of its own object.
+ */
+const PLATFORM_TENANT_ARG: Readonly<Record<string, number>> = { invoke: 3 };
 const KEY_WANT_AT = 'want_at';
 
 /** An event id as the outbox mints it (a ULID): what a resume header may name. */
@@ -198,6 +207,12 @@ export function defineScopeSupervisorDO(
   class ScopeSupervisor extends DurableObject<ScopeSupervisorEnv> {
     /** Calls into the facet that have armed and not yet settled: the pre-arm is theirs while > 0. */
     #inflight = 0;
+    /**
+     * Every call inside the facet right now, whoever made it: forwarded calls, the alarm, catch-up
+     * passes and plain fetches. Separate from `#inflight`, which only the calls that pre-arm count,
+     * because a restart must wait for all of them (#3784 review).
+     */
+    #inFacet = 0;
     /** Why this object refuses every call (the forward fence), or null. */
     readonly #fenced: string | null;
     /** The isolate id the running facet was started under, or null before the first start. */
@@ -275,11 +290,26 @@ export function defineScopeSupervisorDO(
       return `${this.#release()}:${tenant ?? `unbound-${this.ctx.id.toString()}`}:${this.#app()}`;
     }
 
+    /**
+     * Run one call inside the facet. Every call goes through here, so a restart sees every call
+     * already inside, and never aborts one.
+     */
+    async #inside<T>(call: (facet: FacetStub) => Promise<T>): Promise<T> {
+      const facet = this.#facet();
+      this.#inFacet += 1;
+      try {
+        return await call(facet);
+      } finally {
+        this.#inFacet -= 1;
+      }
+    }
+
     #facet(): FacetStub {
       const id = this.#isolateId();
       // A new id (a tenant now known, a release this instance had not loaded) restarts the facet,
-      // but only when no other call is inside it: aborting would fail calls already running.
-      if (this.#loaded !== null && this.#loaded !== id && this.#inflight <= 1) {
+      // but only when no call is inside it: aborting would fail calls already running. Otherwise
+      // the running facet serves this call too, and a later call restarts it.
+      if (this.#loaded !== null && this.#loaded !== id && this.#inFacet === 0) {
         this.ctx.facets.abort(FACET, new Error(`scope supervisor: restarting the facet under ${id}`));
         this.#loaded = null;
       }
@@ -343,15 +373,37 @@ export function defineScopeSupervisorDO(
     }
 
     /** What a settled call tells the supervisor: its tenant, its wake, or that it failed. */
-    #note(reply: SupervisedReply | undefined): void {
+    #note(reply: SupervisedReply | undefined, platformTenant?: string): void {
       if (reply === undefined) {
         // Failed: whatever it committed before it threw is woken for within `prearmMs`, and the
         // facet's alarm users re-arm from the store when it fires.
         this.#want(Date.now() + prearmMs);
         return;
       }
-      if (reply.tenant !== null && this.#read(KEY_TENANT) === null) this.#write(KEY_TENANT, reply.tenant);
+      this.#pinTenant(reply.tenant, platformTenant);
       if (reply.wakeAt !== null) this.#want(reply.wakeAt);
+    }
+
+    /**
+     * Record the tenant half of the isolate id once, from the platform's own argument, when the
+     * facet's receipt names the same tenant. Anything else pins nothing: a reply naming another
+     * tenant, a call that names none, a tenant already pinned. Failing closed leaves the isolate
+     * per object (`unbound-<id>`), which shares with no other scope at all.
+     */
+    #pinTenant(reported: string | null, platformTenant: string | undefined): void {
+      const pinned = this.#read(KEY_TENANT);
+      if (pinned !== null) {
+        if (reported !== null && reported !== pinned) {
+          console.error(`substrat: scope facet reported tenant '${reported}', pinned '${pinned}'; kept`);
+        }
+        return;
+      }
+      if (platformTenant === undefined || reported === null) return;
+      if (reported !== platformTenant) {
+        console.error(`substrat: scope facet reported tenant '${reported}' for a call naming '${platformTenant}'; not pinned`);
+        return;
+      }
+      this.#write(KEY_TENANT, platformTenant);
     }
 
     /** One call into the facet, under the pre-arm. */
@@ -362,12 +414,14 @@ export function defineScopeSupervisorDO(
       let reply: SupervisedReply | undefined;
       try {
         await this.#preArm();
-        reply = await this.#facet().supervisedCall(method, args);
+        reply = await this.#inside((facet) => facet.supervisedCall(method, args));
         return reply.value;
       } finally {
         this.#inflight -= 1;
         try {
-          this.#note(reply);
+          const at = Object.hasOwn(PLATFORM_TENANT_ARG, method) ? PLATFORM_TENANT_ARG[method] : undefined;
+          const named = at === undefined ? undefined : args[at];
+          this.#note(reply, typeof named === 'string' ? named : undefined);
           await this.#settleAlarm();
         } catch (err) {
           // The pre-arm stands, so a failure here costs an early alarm, never a lost one.
@@ -387,7 +441,7 @@ export function defineScopeSupervisorDO(
         const want = this.#wantAt();
         if (want !== null && want <= Date.now()) this.#write(KEY_WANT_AT, null);
         this.#closeEnded();
-        reply = await this.#facet().supervisedCall('alarm', []);
+        reply = await this.#inside((facet) => facet.supervisedCall('alarm', []));
       } catch (err) {
         console.error('substrat: scope facet alarm failed; armed again', err);
       } finally {
@@ -455,9 +509,11 @@ export function defineScopeSupervisorDO(
       for (let pass = 0; pass < LIVE_CATCHUP_PASSES; pass++) {
         const held = this.#closeEnded();
         if (held.length === 0) return;
-        const answer = await this.#facet().liveCatchUp(
-          held.map((h) => ({ sid: h.sid, attachment: h.attachment, cursor: h.cursor })),
-          this.#sockets,
+        const answer = await this.#inside((facet) =>
+          facet.liveCatchUp(
+            held.map((h) => ({ sid: h.sid, attachment: h.attachment, cursor: h.cursor })),
+            this.#sockets,
+          ),
         );
         for (const h of held) {
           const next = answer.cursors[h.sid];
@@ -507,7 +563,7 @@ export function defineScopeSupervisorDO(
       const url = new URL(request.url);
       if (url.pathname === LIVE_SUBSCRIBE_PATH && isUpgradeRequest(request)) return this.#subscribe(request);
       // The facet's answer to anything else (no such surface, not an upgrade). Nothing there writes.
-      return this.#facet().fetch(request);
+      return this.#inside((facet) => facet.fetch(request));
     }
 
     webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): void {

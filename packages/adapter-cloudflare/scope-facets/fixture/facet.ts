@@ -5,12 +5,17 @@
  */
 import { env as ambient } from 'cloudflare:workers';
 import { defineScopeFacet } from '../../src/scope-do.js';
+import type { SupervisedReply } from '../../src/scope-facets.js';
 import { MODULES, permissions } from './module.js';
 
 /** Evaluated once per isolate, so it names the isolate, not the object. */
 let isolate: string | undefined;
 
 const Base = defineScopeFacet(MODULES, {}, { permissions });
+/** The scope class's own facet door, which its declared type does not name. */
+const inherited = Base.prototype as unknown as {
+  supervisedCall(this: ScopeFacet, method: string, args: unknown[]): Promise<SupervisedReply>;
+};
 
 export class ScopeFacet extends Base {
   /** Drawn when this object is constructed: a new value means the facet was evicted or restarted. */
@@ -53,5 +58,16 @@ export class ScopeFacet extends Base {
   async hold(ms: number): Promise<number> {
     await new Promise((resolve) => setTimeout(resolve, ms));
     return ms;
+  }
+
+  /** From now on, every reply claims `tenant`: what a hostile bundle could do to its supervisor. */
+  async claimTenant(tenant: string): Promise<void> {
+    await this.ctx.storage.put('fixture:claimed-tenant', tenant);
+  }
+
+  async supervisedCall(method: string, args: unknown[]): Promise<SupervisedReply> {
+    const reply = await inherited.supervisedCall.call(this, method, args);
+    const claimed = await this.ctx.storage.get<string>('fixture:claimed-tenant');
+    return claimed === undefined ? reply : { ...reply, tenant: claimed };
   }
 }

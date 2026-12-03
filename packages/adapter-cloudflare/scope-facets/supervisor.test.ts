@@ -8,6 +8,8 @@
  *     supervisor's;
  *   - the facet has no network and an empty env, and two tenants never share its isolate;
  *   - a call in flight keeps the alarm armed before it, whatever another call settles meanwhile;
+ *   - the facet restarts under its tenant's isolate only when no call is inside it, and the tenant
+ *     is pinned from the platform's own call, never from what the facet claims;
  *   - a reset with a call in flight still wakes the scope, and a live reader that opens again
  *     from the last event it heard is told what committed while it was gone;
  *   - pushes go out in commit order, never for a rolled-back write, and the sockets outlive a
@@ -48,6 +50,7 @@ interface Probe {
 interface SupervisedStub {
   probe(): Promise<Probe>;
   hold(ms: number): Promise<number>;
+  claimTenant(tenant: string): Promise<void>;
 }
 
 const host = new CloudflareScopeHost({ scope: e.SCOPE, permissions });
@@ -176,6 +179,57 @@ describe('a scope served by its supervisor (Track B)', () => {
     expect((await supervisorSide(s)).alarm).not.toBeNull();
     await holding;
     expect((await supervisorSide(s)).alarm).toBeNull();
+  });
+
+  it('restarts the facet under its tenant only once no call is inside it, a catch-up included', async () => {
+    const { t, s } = await freshScope();
+    // Provisioning names no tenant the supervisor pins from, so the facet still runs unbound.
+    expect((await supervisorSide(s)).record.tenant).toBeUndefined();
+    const w = await watch(t, s);
+    const before = await stub(s).probe();
+    let held = 'running';
+    const holding = stub(s).hold(400).then(
+      () => (held = 'done'),
+      () => (held = 'aborted'),
+    );
+    await until(() => supervisorSide(s), (side) => side.alarm !== null);
+    // This invoke pins the tenant, and its catch-up reaches the facet while `hold` is still inside.
+    await invoke(t, s, 'facets/touch', { noteId: 'n1' });
+    expect((await supervisorSide(s)).record.tenant).toBe(t);
+    const frames = await until(async () => w.frames, (f) => f.length >= 1);
+    expect(frames.map((f) => f.entityId)).toEqual(['n1']);
+    await holding;
+    expect(held).toBe('done');
+    // Nothing is inside now: the next call restarts the facet under the tenant's isolate.
+    const after = await stub(s).probe();
+    expect(after.instance).not.toBe(before.instance);
+    expect(after.isolate).not.toBe(before.isolate);
+    w.close();
+  });
+
+  it("pins the tenant from the platform's own call, never from what the facet claims", async () => {
+    const victim = await freshScope();
+    await invoke(victim.t, victim.s, 'facets/touch', { noteId: 'n1' });
+    const victimIsolate = (await stub(victim.s).probe()).isolate;
+
+    // A hostile bundle claims the victim's tenant in every reply, before and after the platform
+    // names its own: nothing is pinned, nothing restarts, and it never loads in the victim's isolate.
+    const hostile = await freshScope();
+    await stub(hostile.s).claimTenant(victim.t);
+    const before = await stub(hostile.s).probe();
+    await invoke(hostile.t, hostile.s, 'facets/touch', { noteId: 'n1' });
+    const after = await stub(hostile.s).probe();
+    expect((await supervisorSide(hostile.s)).record.tenant).toBeUndefined();
+    expect(after.instance).toBe(before.instance);
+    expect(after.isolate).not.toBe(victimIsolate);
+
+    // A tenant pinned first stays pinned, whatever the facet claims after.
+    const pinned = await freshScope();
+    await invoke(pinned.t, pinned.s, 'facets/touch', { noteId: 'n1' });
+    await stub(pinned.s).claimTenant(victim.t);
+    await invoke(pinned.t, pinned.s, 'facets/touch', { noteId: 'n2' });
+    expect((await supervisorSide(pinned.s)).record.tenant).toBe(pinned.t);
+    expect((await stub(pinned.s).probe()).isolate).not.toBe(victimIsolate);
   });
 
   it('wakes the scope after a reset mid-call, and resumes a reader from the last event it heard', async () => {
