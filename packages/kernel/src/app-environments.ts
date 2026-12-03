@@ -47,10 +47,13 @@
  * record's "answered from recorded calls" is not built, so an environment with no pair has no edge.
  * Production's calls go on resolving to production by the kernel's one rule (`resolvePeerInstanceFrom`).
  *
- * What is deliberately not here: a pairing that names two different environments, and the queued
- * leg of a peer call (`peer-invoke`), which the drain still settles inert for every scope that is not
- * an install. A named environment's scope is a preview, so everything but its own connections, its
- * own broker and its synchronous peer calls to its pair stays inert.
+ * The queued leg (`peer-invoke`) reaches the same pair by the same rule, placed through the router's
+ * peer transport by the control plane while it is switched on (`ENVIRONMENT_QUEUED_PEER_CALLS`); off,
+ * the drain settles it inert for every scope that is not an install, as before.
+ *
+ * What is deliberately not here: a pairing that names two different environments. A named
+ * environment's scope is a preview, so everything but its own connections, its own broker and its
+ * peer calls to its pair stays inert.
  */
 import {
   ENVIRONMENT_CHECKPOINT_REASON,

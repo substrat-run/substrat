@@ -26,6 +26,8 @@ import {
   callsDeclares,
   peerInvokePayload,
   undeclaredCallMessage,
+  type PeerCaller,
+  type PeerCallRequest,
   provisionTenantPayload,
   setEntitlementsPayload,
   connectorDispatchPayload,
@@ -281,6 +283,14 @@ export interface PlatformDrainOptions {
    */
   ownConnectionKind?: (kind: string) => boolean;
   /**
+   * #3530 step 5: the intent kinds whose handler decides for itself, for any scope that is not an
+   * install, whether it may run there, whatever that scope's connections: today the queued leg of a
+   * peer call (`peer-invoke`), which a named environment's scope may make to the same environment of
+   * the target app and to nothing else (`peerInvokeHandler`'s `placeEnvironmentCall`). Every other
+   * kind such a scope raises is settled inert, as before. Absent, none.
+   */
+  environmentKind?: (kind: string) => boolean;
+  /**
    * Land a durable ops-failure row (#559) when the drain gives up on an intent at the
    * attempt ceiling. Fire-and-forget at the call site: a recorder that throws must never
    * mask the settle it is recording. The drain adds the `actor` upstream.
@@ -524,7 +534,12 @@ export async function drainScopePlatformRequests(
       // here may act on that with platform authority. Refused before any handler is looked at,
       // and terminal: nothing rewrites the stored columns, so the next pass would read the same.
       outcome = { status: 'failed', error: undecodedRefusal(request.decodeError), failure: UNDECODED_REFUSAL };
-    } else if (!primary && !RECORD_KINDS.has(kind) && !(reach === 'own' && opts?.ownConnectionKind?.(kind) === true)) {
+    } else if (
+      !primary &&
+      !RECORD_KINDS.has(kind) &&
+      !(reach === 'own' && opts?.ownConnectionKind?.(kind) === true) &&
+      opts?.environmentKind?.(kind) !== true
+    ) {
       // #2005: an intent a non-primary scope raised for itself is settled, never executed —
       // `failed`, not left pending: nothing will ever run it. Before any handler is looked up,
       // so no kind's handler is the place that has to remember.
@@ -1132,7 +1147,25 @@ export interface PeerInvokeDeps {
     verticalVersionId: string | null;
     servingRef?: string | null;
   }) => Promise<VerticalClient | undefined>;
+  /**
+   * #3530 step 5 (D-83's second position): place a named environment's queued call to the same
+   * environment of the target app, through the router's peer transport (`PeerCalls.invoke`), the
+   * one dispatcher that marks the target non-primary so its own effects stay inert. The control
+   * plane's own dispatch cannot. The caller is the drained scope and nothing else. Absent, a call
+   * from any scope that is not an install is refused, as it always was.
+   */
+  placeEnvironmentCall?: (caller: PeerCaller, request: PeerCallRequest) => Promise<EnvironmentPeerCallOutcome>;
 }
+
+/** What the router's peer transport answers (`PeerCallOutcome` in apps/router), as this handler reads it. */
+export type EnvironmentPeerCallOutcome =
+  | { ok: true; result: unknown }
+  | { ok: false; status: number; code: string; message: string };
+
+/** #3530 step 5: why a call from a scope that is not an install, and is no named environment's with a pair, was not placed. */
+export const ENVIRONMENT_PEER_UNPAIRED = (target: string): string =>
+  `no environment of this name of '${target}' answers in this tenant: a named environment's call is answered by the same ` +
+  "environment of the app it calls, never by production's install (add one with `substrat environment add`)";
 
 /**
  * The ASYNCHRONOUS leg of a peer call (#1706): module code asked the platform to invoke an
@@ -1176,11 +1209,14 @@ export function peerInvokeHandler(deps: PeerInvokeDeps): PlatformRequestHandler 
       return { status: 'pending', error: `could not verify peer caller lifecycle: ${String(error)}` };
     }
     // `isPrimaryScope` here is a backstop: the drain settles a non-primary caller's intents
-    // inert before any handler runs (#2005), so through the drain this term never decides.
+    // inert before any handler runs (#2005), unless its caller lets `peer-invoke` through for a
+    // named environment (#3530 step 5), and then only with `placeEnvironmentCall` wired.
+    const environmentCall = caller !== undefined && !isPrimaryScope(caller) ? deps.placeEnvironmentCall : undefined;
     if (!caller || caller.tenantId !== ctx.tenantId || caller.vertical !== ctx.vertical ||
-        caller.status !== 'active' || !isPrimaryScope(caller) || tenant?.status !== 'active') {
+        caller.status !== 'active' || (!isPrimaryScope(caller) && !environmentCall) || tenant?.status !== 'active') {
       return { status: 'failed', error: 'peer caller must be a primary, active scope in an active tenant' };
     }
+    let declared: readonly string[] | null = null;
     // 1. The caller's own declaration, from the version bound to the scope at drain time.
     if (ctx.versionId) {
       // A declaration that cannot be READ is not an absent declaration (#1719 review). The
@@ -1212,6 +1248,7 @@ export function peerInvokeHandler(deps: PeerInvokeDeps): PlatformRequestHandler 
       if (!callsDeclares(version.calls ?? null, payload.vertical)) {
         return { status: 'failed', error: undeclaredCallMessage(ctx.vertical, payload.vertical) };
       }
+      declared = version.calls ?? null;
     }
     // 2. The target instance, in the caller's tenant only.
     // A queued call resolves at execution, under the binding currently in force.
@@ -1220,7 +1257,10 @@ export function peerInvokeHandler(deps: PeerInvokeDeps): PlatformRequestHandler 
       return { status: 'failed', error: `the bound instance of '${payload.vertical}' is unavailable; rebind or clear this app's peer binding` };
     }
     if (resolution.outcome === 'not-installed') {
-      return { status: 'failed', error: `vertical '${payload.vertical}' is not installed in this tenant` };
+      return {
+        status: 'failed',
+        error: environmentCall ? ENVIRONMENT_PEER_UNPAIRED(payload.vertical) : `vertical '${payload.vertical}' is not installed in this tenant`,
+      };
     }
     if (resolution.outcome === 'ambiguous') {
       return {
@@ -1233,6 +1273,43 @@ export function peerInvokeHandler(deps: PeerInvokeDeps): PlatformRequestHandler 
     // A pinned caller resolves its own bare slug to itself (#2252): the same refusal as above.
     if (resolution.instance.scopeId === ctx.scopeId) {
       return { status: 'failed', error: `'${ctx.vertical}' cannot peer-call itself` };
+    }
+    // 3, for a named environment (#3530 step 5): the router places the call, resolving the pair again
+    // by the same rule and dispatching it non-primary on its environment's own script. The intent id
+    // is the idempotency key, as below, so a redelivery reaches the target's recorded answer.
+    if (environmentCall) {
+      let outcome: EnvironmentPeerCallOutcome;
+      try {
+        outcome = await environmentCall(
+          { vertical: ctx.vertical, tenantId: ctx.tenantId, scopeId: ctx.scopeId, calls: declared === null ? null : [...declared], depth: 0 },
+          {
+            vertical: payload.vertical,
+            operation: payload.operation,
+            ...(payload.input === undefined ? {} : { input: payload.input }),
+            idempotencyKey: request.id,
+          },
+        );
+      } catch (e) {
+        return withheldThrow(e, `the call to '${payload.vertical}' (operation '${payload.operation}') did not reach the router`);
+      }
+      if (!outcome.ok) {
+        // A 5xx (the router's `unavailable`: a deploy propagating, a router not configured; or the
+        // target's own failure) is tried again, as production's thrown call is. Every other answer is
+        // final: a refusal by the router's resolver or by the target's door. The target's text is its
+        // deployment's, possibly another builder's code (#2556), so only the code and status are journaled.
+        const sentence = `the call to '${payload.vertical}' (operation '${payload.operation}') was answered ${outcome.status} ${outcome.code}`;
+        if (outcome.status >= 500 || outcome.code === 'unavailable') return { status: 'pending', error: sentence };
+        return { status: 'failed', error: sentence };
+      }
+      return {
+        status: 'done',
+        result: {
+          invoked: payload.operation,
+          result: outcome.result ?? null,
+          environment: true,
+          ...(ctx.deliveryPath === undefined ? {} : { deliveryPath: ctx.deliveryPath }),
+        },
+      };
     }
     // 3. The target's own deployment.
     const target = await admin.getScopeRecord(deps.actor, ctx.tenantId, resolution.instance.scopeId);

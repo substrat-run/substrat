@@ -1,9 +1,9 @@
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, beforeEach, afterAll } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { ulid } from '@substrat-run/kernel';
+import { INERT_SCOPE_REASON, previewScopeSlug, ulid } from '@substrat-run/kernel';
 import {
   PEER_INVOKE_KIND,
   platformRequestId,
@@ -11,9 +11,17 @@ import {
   principalId,
   scopeId,
   tenantId,
+  type PeerCaller,
+  type PeerCallRequest,
   type PlatformRequest,
+  type ScopeId,
 } from '@substrat-run/contracts';
-import { peerInvokeHandler } from '../src/platform-drain.js';
+import {
+  ENVIRONMENT_PEER_UNPAIRED,
+  drainScopePlatformRequests,
+  peerInvokeHandler,
+  type EnvironmentPeerCallOutcome,
+} from '../src/platform-drain.js';
 import type { VerticalClient } from '../src/vertical-client.js';
 
 /**
@@ -385,5 +393,162 @@ describe('peerInvokeHandler (#1706)', () => {
     expect(String(stale.error)).toMatch(/bound instance.*unavailable/);
     expect(calls).toHaveLength(0);
     await host.admin.setPeerBinding(staff, t, caller, 'acme/crm', null); // leave the fixture as we found it
+  });
+});
+
+/**
+ * D-83's second position for the QUEUED leg (#3530 step 5): a named environment's scope calls the
+ * same environment of the target app, placed through the router's peer transport, which dispatches it
+ * non-primary; production's install is never its answer. Off unless the control plane wires both
+ * halves: the drain's `environmentKind` and the handler's `placeEnvironmentCall`.
+ */
+describe("a named environment's queued peer call (D-83, #3530 step 5)", () => {
+  let dir: string;
+  let host: SqliteScopeHost;
+  const staff = platformActorId.parse(ulid());
+  const t = tenantId.parse(ulid());
+  const DESK = 'acme/desk';
+  const CRM = 'acme/crm';
+  let deskProd: ScopeId;
+  let deskStaging: ScopeId;
+  let crmStaging: ScopeId;
+  let deskQa: ScopeId;
+  let scratch: ScopeId;
+
+  /** What the router was asked to place, and what it answers next. */
+  let placed: { caller: PeerCaller; request: PeerCallRequest }[];
+  let answer: () => Promise<EnvironmentPeerCallOutcome>;
+  /** Production's dispatch: an environment's call must never reach it. */
+  let dispatched: number;
+
+  const handler = (wired = true) =>
+    peerInvokeHandler({
+      host,
+      actor: staff,
+      resolveVerticalForScope: async () =>
+        ({ verticalInvoke: async () => ((dispatched += 1), { via: 'production' }) }) as unknown as VerticalClient,
+      ...(wired
+        ? { placeEnvironmentCall: async (caller: PeerCaller, request: PeerCallRequest) => (placed.push({ caller, request }), answer()) }
+        : {}),
+    });
+  const from = (s: ScopeId) => ({ tenantId: t, scopeId: s, vertical: DESK });
+  const call = () => intent({ payload: { vertical: CRM, operation: 'customer/list', input: { q: 'a' } } });
+
+  beforeAll(async () => {
+    dir = mkdtempSync(join(tmpdir(), 'cp-peer-invoke-env-'));
+    host = new SqliteScopeHost({ dir });
+    await host.admin.createTenant(staff, { id: t, slug: 'acme', name: 'acme' });
+    const live = async (vertical: string, extra: Record<string, unknown> = {}): Promise<ScopeId> => {
+      const s = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical, ...extra });
+      await host.admin.activateScope(staff, t, s);
+      return s;
+    };
+    const preview = (vertical: string, tag: string, install: ScopeId) =>
+      live(vertical, { kind: 'preview', slug: previewScopeSlug(vertical, tag), forkedFrom: install, forkedAt: new Date().toISOString() });
+    const environment = async (vertical: string, name: string, install: ScopeId) => {
+      const s = await preview(vertical, name, install);
+      await host.admin.defineEnvironment(staff, { tenantId: t, vertical, name });
+      return s;
+    };
+    deskProd = await live(DESK);
+    const crmProd = await live(CRM);
+    deskStaging = await environment(DESK, 'staging', deskProd);
+    crmStaging = await environment(CRM, 'staging', crmProd);
+    deskQa = await environment(DESK, 'qa', deskProd); // crm has no environment named qa
+    scratch = await preview(DESK, 'scratch', deskProd); // a preview no environment names
+  });
+
+  beforeEach(() => {
+    placed = [];
+    dispatched = 0;
+    answer = async () => ({ ok: true, result: { listed: 1 } });
+  });
+
+  afterAll(async () => {
+    await host.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('is placed through the router as the drained scope, keyed by the intent, and never dispatched to production', async () => {
+    expect(await host.admin.resolvePeerInstance(t, deskStaging, CRM)).toMatchObject({ instance: { scopeId: crmStaging } });
+    const request = call();
+    const outcome = await handler()({ ...from(deskStaging), deliveryPath: 'drain' }, request);
+    expect(outcome).toEqual({
+      status: 'done',
+      result: { invoked: 'customer/list', result: { listed: 1 }, environment: true, deliveryPath: 'drain' },
+    });
+    expect(placed).toEqual([
+      {
+        caller: { vertical: DESK, tenantId: t, scopeId: deskStaging, calls: null, depth: 0 },
+        request: { vertical: CRM, operation: 'customer/list', input: { q: 'a' }, idempotencyKey: request.id },
+      },
+    ]);
+    expect(dispatched).toBe(0);
+  });
+
+  it("an environment with no pair, and a preview no environment names, reach nothing — production's install least of all", async () => {
+    expect(await handler()(from(deskQa), call())).toEqual({ status: 'failed', error: ENVIRONMENT_PEER_UNPAIRED(CRM) });
+    expect(await handler()(from(scratch), call())).toEqual({ status: 'failed', error: ENVIRONMENT_PEER_UNPAIRED(CRM) });
+    expect(placed).toEqual([]);
+    expect(dispatched).toBe(0);
+  });
+
+  it('unwired, a call from any scope that is not an install is refused as it always was', async () => {
+    const outcome = await handler(false)(from(deskStaging), call());
+    expect(outcome).toMatchObject({ status: 'failed', error: expect.stringMatching(/must be a primary/) });
+    expect(dispatched).toBe(0);
+    // Production's call is untouched by the wiring: its own dispatch, never the router's.
+    expect((await handler()(from(deskProd), call())).status).toBe('done');
+    expect(dispatched).toBe(1);
+    expect(placed).toEqual([]);
+  });
+
+  it("the router's answer decides: unavailable or a 5xx stays pending, a refusal fails, and neither journals the target's text", async () => {
+    const secret = 'the target said something private';
+    answer = async () => ({ ok: false, status: 503, code: 'unavailable', message: secret });
+    expect(await handler()(from(deskStaging), call())).toEqual({
+      status: 'pending',
+      error: "the call to 'acme/crm' (operation 'customer/list') was answered 503 unavailable",
+    });
+    answer = async () => ({ ok: false, status: 403, code: 'forbidden', message: secret });
+    expect(await handler()(from(deskStaging), call())).toEqual({
+      status: 'failed',
+      error: "the call to 'acme/crm' (operation 'customer/list') was answered 403 forbidden",
+    });
+    answer = async () => {
+      throw new Error('rpc broke');
+    };
+    expect(await handler()(from(deskStaging), call())).toMatchObject({
+      status: 'pending',
+      withheld: "the call to 'acme/crm' (operation 'customer/list') did not reach the router",
+    });
+  });
+
+  it("the drain lets an environment's peer-invoke through only when told to, and every other kind stays inert", async () => {
+    const drain = async (kinds: string[], environmentKind?: (kind: string) => boolean) => {
+      const pending = kinds.map((kind) => intent({ kind, payload: { vertical: CRM, operation: 'customer/list' } }));
+      const settled = new Map<string, { status: string; lastError?: string | null }>();
+      await drainScopePlatformRequests(
+        {
+          listPlatformRequests: async () => pending,
+          settlePlatformRequest: async (_t: unknown, _s: unknown, id: string, o: { status: string; lastError?: string | null }) =>
+            void settled.set(id, o),
+        } as unknown as Pick<VerticalClient, 'listPlatformRequests' | 'settlePlatformRequest'>,
+        { ...from(deskStaging), scope: { kind: 'preview', forkedFrom: deskProd }, lifecycle: { scope: 'active', tenant: 'active' } },
+        { [PEER_INVOKE_KIND]: handler(), 'send-email': async () => ({ status: 'done' }) },
+        environmentKind ? { environmentKind } : {},
+      );
+      return pending.map((p) => settled.get(p.id));
+    };
+    const inert = expect.objectContaining({ status: 'failed', lastError: INERT_SCOPE_REASON });
+
+    expect(await drain([PEER_INVOKE_KIND])).toEqual([inert]);
+    expect(placed).toEqual([]);
+    expect(await drain([PEER_INVOKE_KIND, 'send-email'], (k) => k === PEER_INVOKE_KIND)).toEqual([
+      expect.objectContaining({ status: 'done' }),
+      inert,
+    ]);
+    expect(placed).toHaveLength(1);
   });
 });

@@ -265,10 +265,17 @@
 	// existing environment the router script exists, and a call before the router's own redeploy
 	// fails (the connection's sweep row and the intent's journal say so); a FRESH environment has
 	// no `substrat-router` yet, so deploy the router once before the control plane there.
+	//
+	// PEER_CALLS (#3530 step 5): the router's `PeerCalls` entrypoint, the one the egress worker binds for
+	// a synchronous peer call (#1706), which every deployed router already exports. The control plane
+	// places a named environment's queued peer call through it, and only while
+	// `ENVIRONMENT_QUEUED_PEER_CALLS` is `on` (unset here): only the router dispatches the pair
+	// non-primary. Same deploy order as CONNECTOR_CALLS.
 	"services": [
 		{ "binding": "SOURCE_BUILDER", "service": "substrat-builder" },
 		{ "binding": "SOCIAL_RELAY", "service": "substrat-social-relay" },
-		{ "binding": "CONNECTOR_CALLS", "service": "substrat-router", "entrypoint": "ConnectorCalls" }
+		{ "binding": "CONNECTOR_CALLS", "service": "substrat-router", "entrypoint": "ConnectorCalls" },
+		{ "binding": "PEER_CALLS", "service": "substrat-router", "entrypoint": "PeerCalls" }
 	],
 	// Cloudflare Email Service — the email RELAY (#303). The control plane is the ONE worker
 	// that holds an outbound-mail credential: a hosted vertical cannot bind `send_email` (a WfP
@@ -463,7 +470,8 @@
 			"services": [
 				{ "binding": "SOURCE_BUILDER", "service": "substrat-builder-test" },
 				{ "binding": "SOCIAL_RELAY", "service": "substrat-social-relay-test" },
-				{ "binding": "CONNECTOR_CALLS", "service": "substrat-router-test", "entrypoint": "ConnectorCalls" }
+				{ "binding": "CONNECTOR_CALLS", "service": "substrat-router-test", "entrypoint": "ConnectorCalls" },
+				{ "binding": "PEER_CALLS", "service": "substrat-router-test", "entrypoint": "PeerCalls" }
 			], // differs
 				"send_email": [{ "name": "EMAIL" }], // relay binding (#303); a named env inherits no bindings
 			// #1691: TEST's own dataset — test calls stay out of prod's connector charts.

@@ -20,7 +20,7 @@ import {
   paymentCheckoutsFor,
   scopeOwnable,
 } from '../src/connectors.js';
-import { drainOwnConnectionKind, ownConnectionKind } from '../src/worker.js';
+import { drainOwnConnectionKind, environmentPeerCallsFor, ownConnectionKind } from '../src/worker.js';
 import { sendAsTenant, TenantMailRefusal } from '../src/tenant-mail.js';
 
 /**
@@ -218,6 +218,8 @@ describe('connector registry', () => {
       const kind = drainOwnConnectionKind(setting === undefined ? {} : { ENVIRONMENT_OWN_MAIL: setting });
       expect(['connector:scrive', 'send-email', 'peer-invoke'].filter(kind)).toEqual(mail ? ['connector:scrive', 'send-email'] : ['connector:scrive']);
     }
+    // An environment's queued peer call (#3530 step 5) is a kind of its own, not an own connection's.
+    expect(['peer-invoke'].filter(ownConnectionKind)).toEqual([]);
     // Scrive's, Bolagsverket's and Microsoft 365's connections are an environment's own alone: no
     // install's scope may hold one, so the install's relay and dispatch are what they were.
     expect(scopeOwnable('scrive')).toBe(false);
@@ -232,6 +234,22 @@ describe('connector registry', () => {
     // Microsoft 365's, like production's, judges the write request before anything is opened.
     const m365 = CONNECTORS.find((c) => c.provider === 'microsoft365')!.ownDispatch!({}, null as never);
     await expect(m365(null as never, { type: 'microsoft365.channel-files-requested', payload: {} } as never)).rejects.toMatchObject({ name: 'ZodError' });
+  });
+
+  it("places an environment's queued peer call through the router only while ENVIRONMENT_QUEUED_PEER_CALLS is on and PEER_CALLS is bound (#3530 step 5)", async () => {
+    const asked: unknown[][] = [];
+    const PEER_CALLS = { invoke: async (...args: unknown[]) => (asked.push(args), { ok: true as const, result: 7 }) };
+    // Off by default, and off without the binding: the drain settles the kind inert, as before.
+    expect(environmentPeerCallsFor({ PEER_CALLS })).toBeUndefined();
+    expect(environmentPeerCallsFor({ PEER_CALLS, ENVIRONMENT_QUEUED_PEER_CALLS: 'off' })).toBeUndefined();
+    expect(environmentPeerCallsFor({ ENVIRONMENT_QUEUED_PEER_CALLS: 'on' })).toBeUndefined();
+    const on = environmentPeerCallsFor({ PEER_CALLS, ENVIRONMENT_QUEUED_PEER_CALLS: 'on' })!;
+    expect(['peer-invoke', 'send-email', 'connector:scrive'].filter(on.kind)).toEqual(['peer-invoke']);
+    const caller = { vertical: 'desk', tenantId: 't', scopeId: 's', calls: null, depth: 0 } as never;
+    const request = { vertical: 'crm', operation: 'x/y', idempotencyKey: 'k' } as never;
+    await expect(on.place(caller, request)).resolves.toEqual({ ok: true, result: 7 });
+    // The caller and the request, and no context: nothing beside them claims a parent request.
+    expect(asked).toEqual([[caller, request]]);
   });
 
   it('a poll-only connector registers with no dispatch and no callback — by design, not omission', () => {

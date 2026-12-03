@@ -152,6 +152,8 @@ export {
   provisionChildHandler,
   archiveScopeHandler,
   peerInvokeHandler,
+  ENVIRONMENT_PEER_UNPAIRED,
+  type EnvironmentPeerCallOutcome,
   provisionTenantHandler,
   setEntitlementsHandler,
   modelUsageHandler,
