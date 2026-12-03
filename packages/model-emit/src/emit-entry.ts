@@ -123,6 +123,21 @@ export interface EntryConfig {
    * contract.
    */
   readonly refreshTokens?: boolean;
+  /**
+   * Serve the scopes through the platform's supervisor (#3466, Track B, `substrat.entry.scopes:
+   * "supervised"`): `ScopeDO` is `defineScopeSupervisorDO`, and the scope class over the provision
+   * module's `MODULES` runs as its facet, loaded from the bundle the upload carries as `SCOPE_FACET`
+   * (`renderScopeFacet`) with no network and an empty env. Absent, the entry is the scope class as
+   * one object, byte for byte as before. For fresh scopes only: the class keeps its name, so an
+   * object that already holds a scope is the supervisor's forward fence's to refuse, on every call.
+   */
+  readonly supervisor?: EntrySupervisor;
+}
+
+/** What a supervised entry needs beyond the object form (#3466). */
+export interface EntrySupervisor {
+  /** The app's slug (`substrat.slug`): the last part of the facet's isolate id when the env names none. */
+  readonly app: string;
 }
 
 /** A dependent's people, as `renderEntry` writes them into the door (#3161). */
@@ -146,7 +161,7 @@ const RESERVED = new Set([
   'ENV_SPEC', 'OPERATIONS', 'nodeFor', 'hostFor', 'sweeper', 'door', 'stub', 'app',
   'mountRoutes', 'EntryRoutes', 'DOOR', 'EntryDoor', 'WorkerDoorDeps', 'grantDeclaredShape', 'DECLARED',
   'EntityRef', 'PrincipalId', 'PermissionsInput', 'substratError', 'configureHost', 'SERVICE_ROLES',
-  'rolesFromMaster',
+  'rolesFromMaster', 'defineScopeSupervisorDO', 'scopeFacetCodeFrom',
 ]);
 
 const SLUG = /^[a-z][a-z0-9-]*$/;
@@ -160,6 +175,11 @@ function specifier(field: string, value: string): string {
     fail(`${field}: "${value}" is not a relative import ending in .js`);
   }
   return value;
+}
+
+/** A single-quoted literal, escaped as JSON escapes it: the file reads in one quote style. */
+function lit(s: string): string {
+  return `'${JSON.stringify(s).slice(1, -1).replace(/\\"/g, '"').replace(/'/g, "\\'")}'`;
 }
 
 /** Render the entry module for `config`. Throws `EntryEmitError` on a config it cannot spell. */
@@ -184,6 +204,8 @@ export function renderEntry(config: EntryConfig): string {
     }
     if (config.join !== undefined) fail('people: a vertical that takes its people from another app owns none, so it declares no join');
   }
+  const supervisor = config.supervisor;
+  if (supervisor !== undefined && !SLUG.test(supervisor.app)) fail(`supervisor: "${supervisor.app}" is not a vertical slug`);
   const exportsEnv = config.routes !== undefined || config.door !== undefined;
 
   const seen = new Set<string>();
@@ -199,8 +221,6 @@ export function renderEntry(config: EntryConfig): string {
   }
   const names = config.operations.flatMap((i) => i.names);
 
-  // A single-quoted literal, escaped as JSON escapes it: the file reads in one quote style.
-  const lit = (s: string) => `'${JSON.stringify(s).slice(1, -1).replace(/\\"/g, '"').replace(/'/g, "\\'")}'`;
   const out: string[] = [];
   const line = (s = '') => out.push(s);
 
@@ -231,9 +251,10 @@ export function renderEntry(config: EntryConfig): string {
   };
   line('import {');
   line('  CloudflareScopeHost,');
-  line('  defineScopeDO,');
+  line(supervisor !== undefined ? '  defineScopeSupervisorDO,' : '  defineScopeDO,');
   line('  defineScopeSweeperDO,');
   line('  SCOPE_SWEEPER_NAME,');
+  if (supervisor !== undefined) line('  scopeFacetCodeFrom,');
   line('  type ScopeSweeperDo,');
   line("} from '@substrat-run/adapter-cloudflare';");
   line("import type { ScopeStub } from '@substrat-run/kernel';");
@@ -262,8 +283,18 @@ export function renderEntry(config: EntryConfig): string {
   if (config.door !== undefined) line(`import { DOOR } from ${lit(config.door)};`);
   if (config.host !== undefined) line(`import { configureHost } from ${lit(config.host)};`);
   line();
-  line('/** The scope class: the kernel, the engines and this vertical, on one database per scope. */');
-  line('export const ScopeDO = defineScopeDO(MODULES, {}, { permissions });');
+  if (supervisor !== undefined) {
+    line('/**');
+    line(' * The scope class: the platform\'s supervisor (#3466, Track B). It takes every call, holds the alarm');
+    line(' * and the live-read sockets, and runs the kernel, the engines and this vertical as its facet, loaded');
+    line(' * from the bundle `SCOPE_FACET` carries with no network and an empty env. Fresh scopes only: an');
+    line(' * object that already holds a scope is refused on every call (docs/architecture/scope-facets.md).');
+    line(' */');
+    line(`export const ScopeDO = defineScopeSupervisorDO({ code: scopeFacetCodeFrom, app: ${lit(supervisor.app)} });`);
+  } else {
+    line('/** The scope class: the kernel, the engines and this vertical, on one database per scope. */');
+    line('export const ScopeDO = defineScopeDO(MODULES, {}, { permissions });');
+  }
   line();
   line('/** The tenant\'s identity directory. Re-exported: workerd reads a class from the entry\'s exports. */');
   line('export { IdentityDO };');
@@ -283,6 +314,12 @@ export function renderEntry(config: EntryConfig): string {
   line('  /** Injected at deploy (#1242); absent locally. */');
   line('  SUBSTRAT_VERSION_ID?: string;');
   line('  SCOPE: DurableObjectNamespace;');
+  if (supervisor !== undefined) {
+    line('  /** The Worker Loader the supervisor loads the scope\'s facet through (#3466). */');
+    line('  SCOPE_LOADER: WorkerLoader;');
+    line('  /** The facet bundle as text: the scope class over this vertical\'s modules, never imported here. */');
+    line('  SCOPE_FACET?: string;');
+  }
   line('  SWEEPER: DurableObjectNamespace;');
   line('  AUTH: DurableObjectNamespace<IdentityDO>;');
   line('  /** Local `wrangler dev` only: fall back to DEV_NODE when no router asserted a node. */');
@@ -467,4 +504,35 @@ export function renderEntry(config: EntryConfig): string {
   line();
   line('export default app;');
   return `${out.join('\n')}\n`;
+}
+
+/** What `renderScopeFacet` needs: the provision module, relative to where the facet module is written. */
+export interface ScopeFacetConfig {
+  /** The vertical's display name, for the module's header. */
+  readonly name: string;
+  /** The provision module, relative to the facet module: exports `MODULES` and `permissions`. */
+  readonly provision: string;
+}
+
+/**
+ * The facet module a supervised entry's bundle is built from (#3466): the scope class over the
+ * provision module's `MODULES`, built for a facet, exported as `ScopeFacet`, the name the supervisor
+ * loads. It is the same class `renderEntry` writes as `ScopeDO` in the object form, so a vertical
+ * runs the same kernel and modules either way.
+ *
+ * Derived at bundle time from the declaration the entry is rendered from, and never checked in: it
+ * holds nothing the provision module does not, and the bundle it becomes is text the script never
+ * imports, so the only file a reviewer reads is the entry.
+ */
+export function renderScopeFacet(config: ScopeFacetConfig): string {
+  specifier('provision', config.provision);
+  return [
+    `// ${config.name}'s scope facet (#3466): derived at bundle time by renderScopeFacet, never checked in.`,
+    "import { defineScopeFacet } from '@substrat-run/adapter-cloudflare';",
+    `import { MODULES, permissions } from ${lit(config.provision)};`,
+    '',
+    '/** The scope class over this vertical\'s modules, built for a facet: what the supervisor loads. */',
+    'export const ScopeFacet = defineScopeFacet(MODULES, {}, { permissions });',
+    '',
+  ].join('\n');
 }

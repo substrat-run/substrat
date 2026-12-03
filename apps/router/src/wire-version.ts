@@ -21,9 +21,11 @@
  * actor in either version, so only its tag changes, and a route the signer cannot sign still goes
  * with its legacy headers, as today.
  *
- * **When to switch it on is a person's decision**, read off the readiness report's `version2`
- * blockers (`secrets/wire-keys.md`): every script the router reaches must verify version 2 first, or
- * it refuses the envelope as malformed. Nothing here reads that report.
+ * **When to switch it on is a person's decision**, read off the readiness report: every script the
+ * router reaches must verify version 2 first, or it refuses the envelope as malformed.
+ * `pnpm wire-keys version2-preflight` folds every page of one walk into one fail-closed answer
+ * (`secrets/wire-keys.md`). Nothing here reads the report or the preflight: the router holds no
+ * trusted, current view of the fleet's records, so it cannot gate itself on them.
  */
 import {
   wirePersonActor,

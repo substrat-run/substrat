@@ -26,10 +26,13 @@ export {
 } from './emit-client.js';
 export {
   renderEntry,
+  renderScopeFacet,
   EntryEmitError,
   type EntryConfig,
   type EntryOperationsImport,
   type EntryPeople,
+  type EntrySupervisor,
+  type ScopeFacetConfig,
 } from './emit-entry.js';
 export {
   emitXState,

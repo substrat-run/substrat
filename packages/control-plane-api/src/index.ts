@@ -180,6 +180,8 @@ export {
   type ManagedSignInDeps,
   type ManagedSignInOutcome,
 } from './managed-sign-in.js';
+export { reconcileEnvironmentOwnScope } from './environment-own-reconcile.js';
+export type { EnvironmentOwnReconcileDeps, EnvironmentOwnReconcileResult, EnvironmentOwnReconcileSkip } from './environment-own-reconcile.js';
 export { reconcileOutcomeOf, reconcilePayloadFor, reconcileThenReassert, reviewedEntityGrants, switchCarryFor, type SwitchCarry } from './reconcile.js';
 export type { ReconcilePayload, ReconcileGatherAdmin } from './reconcile.js';
 // K-69: the on-wake provision reconcile's handler, and the progress count staff read.
@@ -267,6 +269,12 @@ export {
 } from './bundle-digest.js';
 export { createWfpUploader, createWfpModulesFetcher, createWfpBindingsPatcher } from './wfp.js';
 export { AE_DATASET_NAME, brokerDatasetReadiness, controlPlaneDatasetsTaken, type BrokerDatasetReadiness } from './broker-dataset.js';
+export {
+  BROKER_DELIVERY_STREAM_SCHEMA_ID,
+  brokerDeliveryLakeReadiness,
+  PIPELINE_STREAM_ID,
+  type BrokerDeliveryLakeReadiness,
+} from './broker-delivery-lake.js';
 export { createWfpWireSettingsApi, type WireSettingsApi } from './wire-settings.js';
 export {
   approvalFactsOf,

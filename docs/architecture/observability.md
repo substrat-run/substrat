@@ -871,19 +871,38 @@ trace id on the outbox row would change the events stream's schema, which is a s
 in every environment; the directory's stream (K-70) takes any data set, but only the control
 plane's directory and the broker's counts write to it, and neither knows a trace. The broker's own
 delivery events (retries, pauses, dead letters) have a stream that carries each one's trace id
-(#3472, `scripts/lake/broker-delivery-stream-schema.generated.json`), but a broker records them only
-where the app's script binds `SUBSTRAT_BROKER_DELIVERY_LAKE`, and none can yet. A vertical cannot bind
-it itself: push refuses every binding named with the platform's `SUBSTRAT_` prefix, and `pipelines`
-is not among the binding types a vertical may declare (`ADMISSIBLE_BINDING_TYPES`). The uploader's
-platform entry (`withPlatformEntry`) supplies the broker's Durable Object and no stream. So binding it
-is a platform change, not a setting:
-- the uploader supplies a `pipelines` binding carrying the stream's id
-  (`CF_PIPELINE_BROKER_DELIVERY_STREAM_ID`);
-- `scripts/env-provision.mjs` learns that lake, since it provisions only the streams the control
-  plane's own deploy overlay binds.
+(#3472, `scripts/lake/broker-delivery-stream-schema.generated.json`), and a broker records them only
+where the app's script binds `SUBSTRAT_BROKER_DELIVERY_LAKE`. A vertical cannot bind it itself: push
+refuses every binding named with the platform's `SUBSTRAT_` prefix, and `pipelines` is not among the
+binding types a vertical may declare (`ADMISSIBLE_BINDING_TYPES`). The uploader supplies it, as a
+`pipelines` binding on every pushed script, only when the control plane's
+`BROKER_DELIVERY_LAKE_STREAM` setting is ready, and that setting is unset everywhere today.
 
-Once supplied, the app's own code shares the script and can write to that stream too, which is the
-rollout's decision to make. The counts' `SUBSTRAT_BROKER_LAKE` is in the same position.
+The setting is `<stream id>@<schema identity>`. The identity is the sha256 of the generated schema
+file (`scripts/lake/schema-identity.mjs`); `lint:lake-schema` writes the one this build ships into
+`packages/control-plane-api/src/broker-delivery-stream.generated.ts`. The control plane binds the id
+only when the two identities agree (`brokerDeliveryLakeReadiness`), so a stream created before the
+broker's table last changed is never handed rows it was not made for. A malformed value, the
+placeholder id or another identity binds nothing and is logged once per isolate. Absent or bound to
+something that is not a stream, the binding is unbound to the broker, which then records none of its
+delivery events, as before this setting existed. `pnpm lint:broker-delivery-lake` (CI) refuses the
+same values in `apps/control-plane/wrangler.jsonc`, and refuses the setting in any environment but
+production, since the lake has no test twin.
+
+To turn it on, which nobody has done:
+1. `node scripts/lake-provision.mjs --lake delivery` creates the stream, checks it against the
+   generated schema, and prints its id and the identity. `scripts/env-provision.mjs` does not do this
+   step, because it provisions only the streams the control plane's own deploy overlay binds.
+2. Publish the id as the repository variable `CF_PIPELINE_BROKER_DELIVERY_STREAM_ID`
+   (`node scripts/secrets.mjs github`).
+3. A PR sets `"BROKER_DELIVERY_LAKE_STREAM": "${CF_PIPELINE_BROKER_DELIVERY_STREAM_ID}@<identity>"` in
+   production's vars. `tools/wrangler-config.mjs` resolves the id at deploy and refuses to deploy
+   while the variable is unset. Each app is bound at its next upload or in-place serve, and removing
+   the setting unbinds it the same way, since an in-place serve keeps only secrets.
+
+The binding shares the app's script, so the app's own code can write to that stream too. The setting
+is the decision to accept that, and the PR that sets it is where the decision is made. The counts'
+`SUBSTRAT_BROKER_LAKE` has no setting yet and stays unbound.
 
 ## 5. What each audience gets, in build order
 

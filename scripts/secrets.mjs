@@ -394,6 +394,7 @@ const GITHUB_VARIABLES = {
   CF_KV_ROUTES_ID_TEST: 'the same for the test env',
   CF_PIPELINE_OUTBOX_STREAM_ID: 'the Tier-2 outbox stream (#1334) — CHANGES on every lake --recreate',
   CF_PIPELINE_DIRECTORY_STREAM_ID: 'the directory lake stream (K-70) — CHANGES on every `lake --lake directory --recreate`',
+  CF_PIPELINE_BROKER_DELIVERY_STREAM_ID: 'the delivery broker\'s delivery-events stream (#3472), spliced into BROKER_DELIVERY_LAKE_STREAM — CHANGES on every `lake --lake delivery --recreate`',
 };
 
 /** Canonical keys `generate` fills when blank — the random shared/session tokens. */

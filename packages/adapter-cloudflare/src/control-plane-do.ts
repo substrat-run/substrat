@@ -95,13 +95,6 @@ import {
   type MeterDayTakeInput,
   type MeterDayTakeResult,
   CONNECT_LINKS_DDL,
-  consumeConnectLinkRow,
-  insertConnectLink as insertConnectLinkRow,
-  listConnectLinks as listConnectLinkRows,
-  readConnectLink as readConnectLinkRow,
-  restoreConnectLinkRow,
-  revokeConnectLinkRow,
-  type ConnectLinkAudit,
   type ConnectLinkKeyRow,
   createFindingRule,
   findingOfOpsFailure,
@@ -329,6 +322,8 @@ import {
   writeTenantTupleIn,
   type MemberTupleRow,
   type TupleAdminEntry,
+  type TupleOp,
+  type TupleOpResult,
   type TupleStore,
 } from './directory-tenant-tuples.js';
 export type { MemberTupleRow } from './directory-tenant-tuples.js';
@@ -350,6 +345,23 @@ import {
 export type { EntitlementRow } from './directory-tenant-entitlements.js';
 // K-68 step 3e, the fifth family: a tenant's identity links (directory-tenant-identities.ts).
 import { dumpIdentityRows, IDENTITIES, linkIdentityIn, resolveIdentityIn, unlinkIdentityIn, type IdentityRow } from './directory-tenant-identities.js';
+// K-68 step 3e, the sixth family: a tenant's connect links (directory-tenant-connect-links.ts).
+import {
+  CONNECT_LINKS,
+  consumeConnectLinkIn,
+  listConnectLinksIn,
+  mintConnectLinkIn,
+  readConnectLinkIn,
+  restoreConnectLinkIn,
+  revokeConnectLinkIn,
+  type ConnectLinkAdminEntry,
+  type ConnectLinkConsumeInput,
+  type ConnectLinkFilter,
+  type ConnectLinkMint,
+  type ConnectLinkStore,
+} from './directory-tenant-connect-links.js';
+/** A cut-over unit's result that does not carry the answer its op asks for. */
+const NOT_ANSWERED: unique symbol = Symbol('not answered');
 import { durableCutoverSender, registryStub, type DirectoryRegistryDO } from './directory-objects.js';
 import { defineRoleRow, listRoleRows, readRole, type RoleRow } from './directory-tenant-roles.js';
 import type {
@@ -7141,54 +7153,88 @@ export class ControlPlaneDO extends DurableObject {
   }
 
   // -- a vertical's mailed connect links (connections.md §3.5.4) ------------------
-  // The kernel's statements (`connect-links.ts`), shared with the pure adapter. Each
-  // runs inside this single-threaded object with no await between its read and its
-  // write, which is what makes consume's single-use hold across racing callbacks here;
-  // the UPDATE's own WHERE holds it again regardless. `now` is the coordinator's. A move
-  // and the audit row it hands back commit in one unit: `audit` is the row the host
-  // minted (actor, attribution), completed here from what the move changed.
+  // The kernel's statements (`connect-links.ts`), shared with the pure adapter, run through the units
+  // in `directory-tenant-connect-links.ts`. Each runs inside this single-threaded object with no await
+  // between its read and its write, which is what makes consume's single-use hold across racing
+  // callbacks here; the UPDATE's own WHERE holds it again regardless. `now` is the coordinator's. A
+  // move and the audit row it hands back commit in one unit: `audit` is the row the host minted
+  // (actor, attribution), completed from what the move changed.
+  //
+  // K-68 step 3e (the sixth family): a tenant whose flip froze its connect links in reads them from,
+  // and mints, revokes, spends and restores them first in, its own object, with the same units. Each
+  // unit is one synchronous transaction there too, so single-use holds in the object as it does here.
 
-  insertConnectLink(row: Parameters<typeof insertConnectLinkRow>[1], audit: AdminEntryInput): ConnectLink {
-    return this.auditedConnectLink(audit, (sql, write) => insertConnectLinkRow(sql, row, write));
+  /** Whether the tenant's connect links are read from, and first written to, its own object (the sixth family). */
+  private connectLinksCutOver(tenantId: string): boolean {
+    return this.directoryCutover?.cutOverFor(tenantId, CONNECT_LINKS) ?? false;
   }
 
-  readConnectLink(key: ConnectLinkKeyRow): ConnectLink | undefined {
-    return readConnectLinkRow(doRedactionSql(this.sql), key);
+  /** A cut-over unit's answer, or a throw when the object predates this family (it wrote nothing). */
+  private connectLinkFirst<R>(tenantId: string, op: TupleOp, pick: (r: TupleOpResult) => R | typeof NOT_ANSWERED): Promise<R> {
+    return this.directoryCutover!.tupleWrite<TupleOpResult>(tenantId, op).then((r) => {
+      const answer = r ? pick(r) : NOT_ANSWERED;
+      if (answer === NOT_ANSWERED) throw new Error(`tenant object did not run ${op.kind} for ${tenantId}: it predates the connect-link cut-over`);
+      return answer;
+    });
   }
 
-  listConnectLinks(filter: Parameters<typeof listConnectLinkRows>[1], now: string): ConnectLink[] {
-    return listConnectLinkRows(doRedactionSql(this.sql), filter, now);
+  insertConnectLink(row: ConnectLinkMint, audit: AdminEntryInput): ConnectLink | Promise<ConnectLink> {
+    if (this.connectLinksCutOver(row.tenantId)) {
+      return this.connectLinkFirst(row.tenantId, { kind: 'mintConnectLink', row, audit: audit as unknown as TupleAdminEntry }, (r) =>
+        'connectLink' in r && r.connectLink ? r.connectLink : NOT_ANSWERED,
+      );
+    }
+    return this.auditedConnectLink((store) => mintConnectLinkIn(store, row, audit as unknown as ConnectLinkAdminEntry));
   }
 
-  revokeConnectLink(key: ConnectLinkKeyRow, audit: AdminEntryInput): { link: ConnectLink; changed: boolean } | undefined {
-    return this.auditedConnectLink(audit, (sql, write) => revokeConnectLinkRow(sql, key, write));
+  readConnectLink(key: ConnectLinkKeyRow): ConnectLink | undefined | Promise<ConnectLink | undefined> {
+    if (this.connectLinksCutOver(key.tenantId)) {
+      return this.directoryCutover!.tupleRead<ConnectLink | null>(key.tenantId, { kind: 'connectLink', key }).then((r) => r ?? undefined);
+    }
+    return readConnectLinkIn(this.sql, key);
   }
 
-  consumeConnectLink(
-    input: Parameters<typeof consumeConnectLinkRow>[1],
-    now: string,
+  listConnectLinks(filter: ConnectLinkFilter, now: string): ConnectLink[] | Promise<ConnectLink[]> {
+    if (this.connectLinksCutOver(filter.tenantId)) {
+      return this.directoryCutover!.tupleRead<ConnectLink[]>(filter.tenantId, { kind: 'connectLinks', filter, now });
+    }
+    return listConnectLinksIn(this.sql, filter, now);
+  }
+
+  revokeConnectLink(
+    key: ConnectLinkKeyRow,
     audit: AdminEntryInput,
-  ): ConnectLinkConsume {
-    return this.auditedConnectLink(audit, (sql, write) => consumeConnectLinkRow(sql, input, now, write));
+  ): { link: ConnectLink; changed: boolean } | undefined | Promise<{ link: ConnectLink; changed: boolean } | undefined> {
+    if (this.connectLinksCutOver(key.tenantId)) {
+      return this.connectLinkFirst(key.tenantId, { kind: 'revokeConnectLink', key, audit: audit as unknown as TupleAdminEntry }, (r) =>
+        'connectLinkMove' in r ? (r.connectLinkMove ?? undefined) : NOT_ANSWERED,
+      );
+    }
+    return this.auditedConnectLink((store) => revokeConnectLinkIn(store, key, audit as unknown as ConnectLinkAdminEntry));
   }
 
-  restoreConnectLink(key: ConnectLinkKeyRow, now: string, audit: AdminEntryInput): ConnectLink | undefined {
-    return this.auditedConnectLink(audit, (sql, write) => restoreConnectLinkRow(sql, key, now, write));
+  consumeConnectLink(input: ConnectLinkConsumeInput, now: string, audit: AdminEntryInput): ConnectLinkConsume | Promise<ConnectLinkConsume> {
+    if (this.connectLinksCutOver(input.tenantId)) {
+      return this.connectLinkFirst(input.tenantId, { kind: 'consumeConnectLink', input, now, audit: audit as unknown as TupleAdminEntry }, (r) =>
+        'consumed' in r ? r.consumed : NOT_ANSWERED,
+      );
+    }
+    return this.auditedConnectLink((store) => consumeConnectLinkIn(store, input, now, audit as unknown as ConnectLinkAdminEntry));
   }
 
-  private auditedConnectLink<R>(audit: AdminEntryInput, run: (sql: RedactionSql, write: (row: ConnectLinkAudit) => void) => R): R {
+  restoreConnectLink(key: ConnectLinkKeyRow, now: string, audit: AdminEntryInput): ConnectLink | undefined | Promise<ConnectLink | undefined> {
+    if (this.connectLinksCutOver(key.tenantId)) {
+      return this.connectLinkFirst(key.tenantId, { kind: 'restoreConnectLink', key, now, audit: audit as unknown as TupleAdminEntry }, (r) =>
+        'connectLink' in r ? (r.connectLink ?? undefined) : NOT_ANSWERED,
+      );
+    }
+    return this.auditedConnectLink((store) => restoreConnectLinkIn(store, key, now, audit as unknown as ConnectLinkAdminEntry));
+  }
+
+  /** This directory as a connect-link store, in one transaction with the move's admin row. */
+  private auditedConnectLink<R>(run: (store: ConnectLinkStore) => R): R {
     return this.ctx.storage.transactionSync(() =>
-      run(doRedactionSql(this.sql), (a) =>
-        this.recordAdmin({
-          ...audit,
-          action: a.action,
-          tenantId: a.target.tenantId,
-          scopeId: a.target.scopeId,
-          vertical: a.target.vertical,
-          before: a.before,
-          after: a.after,
-        }),
-      ),
+      run({ sql: this.sql, admin: (entry) => this.recordAdmin(entry as unknown as AdminEntryInput) }),
     );
   }
 

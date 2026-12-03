@@ -322,8 +322,13 @@ on the pure host's `sealToConnection` and on every projection a hosted scope is 
 opens that account alone (`ctx.connection(provider, { own: true })`), and the sweep and callback read
 signatures back through it into that scope while the choice stands. One with no Scrive account of its
 own seals to the tenant's key as before and its delivery waits, opening no other. On a hosted vertical
-the sweep reconciles installs alone, so an environment's scope is handed its own account's key by a
-reconcile of that scope (`substrat scope provision`). Microsoft 365's channel-file writes are the third:
+a scope seals only to the keys a reconcile projects into it, and the sweep reconciles installs alone, so
+an environment's scope is handed its own account's key by a reconcile of that scope. With the control
+plane's `ENVIRONMENT_OWN_CONNECTION_RECONCILE` on, that reconcile runs as soon as the account is stored,
+through the vertical's relay or a consent round (`reconcileEnvironmentOwnScope`): for that one scope, only
+while its reach is `own`, carrying what the provision route carries, and writing no provision receipt.
+The tenant's connections and an install's are never reconciled by it. With it off, the default, the
+reconcile is `substrat scope provision`. Microsoft 365's channel-file writes are the third:
 a Microsoft 365 connection is likewise an environment's own alone (`environmentOwned`), stored for the
 environment's scope and refused an install's. The scope binds its own channel folder through the binding
 relay, under an on-request landing its running version declares (`placedBind` opens the scope's own

@@ -229,7 +229,7 @@ describe('directory cut-over, memberships and grants (K-68 step 3e)', () => {
   it('a verified tenant writes its memberships, grants and removals first to its own object, reads them there, and flipping it off returns it to the directory with no difference', async () => {
     const { directory, world } = await verified(withOwner);
     const t = world.t;
-    expect(await flip(directory, t, 'on')).toMatchObject({ state: 'on', tables: ['_substrat_roles', '_substrat_tenant_tuples', '_substrat_membership_fences', 'orgs', '_substrat_entitlements', '_substrat_identities'] });
+    expect(await flip(directory, t, 'on')).toMatchObject({ state: 'on', tables: ['_substrat_roles', '_substrat_tenant_tuples', '_substrat_membership_fences', 'orgs', '_substrat_entitlements', '_substrat_identities', '_substrat_connect_links'] });
 
     // A grant, a membership with its org, and a removal: each decided and written in the object first.
     const grant = entry(t, 'grant');
@@ -675,5 +675,166 @@ describe('directory cut-over, identity links (K-68 step 3e)', () => {
     // The dual-write copies both to the object, unflagged: its rows were never the object's to drop.
     await directory.settleDirectoryMirror();
     expect((await identitiesIn(tenantObject(t), t)).map((r) => r['external_id'])).toEqual(['sub-b']);
+  });
+});
+
+// -- the sixth family: connect links ------------------------------------------------------------------
+
+const FAR = '2999-01-01T00:00:00.000Z';
+/** Link ids are ULIDs (the kernel parses every row it reads): `a` to spend, `b` to revoke, `fresh` to mint. */
+const L = { a: ulid(), b: ulid(), fresh: ulid(), none: ulid() };
+const linksIn = (stub: DurableObjectStub, tenantId: string) =>
+  runInDurableObject(stub, (_i, state) =>
+    state.storage.sql
+      .exec(`SELECT id, scope_id, provider, status, used_at, account_ref, expires_at FROM _substrat_connect_links WHERE tenant_id = ? ORDER BY id`, tenantId)
+      .toArray(),
+  );
+const adminActionOf = (directory: Directory, id: string) =>
+  runInDurableObject(directory, (_i, state) =>
+    state.storage.sql.exec(`SELECT action, tenant_id, scope_id, after FROM _substrat_admin_log WHERE id = ?`, id).toArray().map((r) => ({
+      action: r['action'], tenantId: r['tenant_id'], scopeId: r['scope_id'], after: JSON.parse(r['after'] as string),
+    })),
+  );
+/** Two outstanding links on the tenant's scope: L.a to spend, L.b to revoke. */
+const withConnectLinks = (sql: SqlStorage, w: World): void => {
+  for (const id of [L.a, L.b]) {
+    insertOf(sql, '_substrat_connect_links', {
+      id, tenant_id: w.t, scope_id: w.scope, vertical: 'meridian', provider: 'fortnox', status: 'outstanding', created_by: 'p-a',
+      created_at: NOW, expires_at: FAR,
+    });
+  }
+};
+const keyOf = (w: World, id: string) => ({ tenantId: w.t, scopeId: w.scope, id });
+
+describe('directory cut-over, connect links (K-68 step 3e)', () => {
+  it('a verified tenant mints, revokes, spends and restores its connect links first in its own object, reads them there, and flipping it off returns it to the directory with no difference', async () => {
+    const { directory, world } = await verified(withConnectLinks);
+    const t = world.t;
+    expect((await flip(directory, t, 'on')).tables).toContain('_substrat_connect_links');
+
+    // A mint: written in the object first, then the directory's fallback with its completed admin row.
+    const minted = entry(t, 'mintConnectLink');
+    const link = await directory.insertConnectLink(
+      { id: L.fresh, tenantId: t, scopeId: world.scope, vertical: 'meridian', provider: 'fortnox', createdBy: 'p-a', subjectRef: null, returnUrl: null, createdAt: NOW, expiresAt: FAR },
+      minted as never,
+    );
+    expect(link).toMatchObject({ id: L.fresh, status: 'outstanding' });
+    expect(await adminActionOf(directory, minted.id)).toEqual([
+      { action: 'mintConnectLink', tenantId: t, scopeId: world.scope, after: expect.objectContaining({ id: L.fresh, provider: 'fortnox' }) },
+    ]);
+
+    // A revocation moves once; the second is a no-op judged in the object, with no admin row.
+    const revoked = entry(t, 'revokeConnectLink');
+    expect(await directory.revokeConnectLink(keyOf(world, L.b), revoked as never)).toMatchObject({ changed: true, link: { status: 'revoked' } });
+    const again = entry(t, 'revokeConnectLink');
+    expect(await directory.revokeConnectLink(keyOf(world, L.b), again as never)).toMatchObject({ changed: false });
+    expect(await adminIds(directory, [revoked.id, again.id])).toEqual([revoked.id]);
+    expect(await directory.revokeConnectLink(keyOf(world, L.none), entry(t, 'revokeConnectLink') as never)).toBeUndefined();
+
+    // A consume spends it once; a second, and one of the revoked link, are refused as data.
+    const spent = entry(t, 'consumeConnectLink');
+    const input = { ...keyOf(world, L.fresh), provider: 'fortnox', accountRef: 'acct-1' };
+    expect(await directory.consumeConnectLink(input, NOW, spent as never)).toMatchObject({ ok: true, link: { status: 'used', accountRef: 'acct-1' } });
+    expect(await directory.consumeConnectLink(input, NOW, entry(t, 'consumeConnectLink') as never)).toEqual({ ok: false, reason: 'used' });
+    expect(await directory.consumeConnectLink({ ...keyOf(world, L.b), provider: 'fortnox' }, NOW, entry(t, 'consumeConnectLink') as never)).toEqual({
+      ok: false, reason: 'revoked',
+    });
+    // The callback failed to store the credential: the link goes back to outstanding.
+    const restored = entry(t, 'restoreConnectLink');
+    expect(await directory.restoreConnectLink(keyOf(world, L.fresh), NOW, restored as never)).toMatchObject({ status: 'outstanding', accountRef: null });
+    expect(await adminIds(directory, [spent.id, restored.id]).then((ids) => ids.sort())).toEqual([spent.id, restored.id].sort());
+    expect(await linksIn(directory, t)).toEqual(await linksIn(tenantObject(t), t));
+
+    // The reads are the object's: a link planted away in the directory's copy is still read and listed.
+    await asFallback(directory, (sql) => sql.exec(`DELETE FROM _substrat_connect_links WHERE id = ?`, L.a));
+    expect(await directory.readConnectLink(keyOf(world, L.a))).toMatchObject({ id: L.a, status: 'outstanding' });
+    expect(await directory.readConnectLink(keyOf(world, L.none))).toBeUndefined();
+    const listed = await directory.listConnectLinks({ tenantId: t, scopeId: world.scope, outstandingOnly: true }, NOW);
+    expect(listed.map((l) => l.id).sort()).toEqual([L.a, L.fresh].sort());
+
+    // The dual-write's copy of the drift is dropped; put it back as the fallback had it, then compare and flip off.
+    await directory.settleDirectoryMirror();
+    const a = await runInDurableObject(tenantObject(t), (_i, state) =>
+      state.storage.sql
+        .exec(
+          `SELECT id, tenant_id, scope_id, vertical, provider, status, created_by, subject_ref, return_url, created_at, expires_at, used_at, account_ref, account_label
+           FROM _substrat_connect_links WHERE id = ?`, L.a,
+        )
+        .toArray()[0]!,
+    );
+    await asFallback(directory, (sql) => insertOf(sql, '_substrat_connect_links', a as Record<string, string | null>));
+    await directory.settleDirectoryMirror();
+    await compareAgain(directory);
+    expect(await verdictOf(directory, t)).toMatchObject({ verified: true, differs: 0, missing: 0, extra: 0 });
+    const fromObject = await directory.listConnectLinks({ tenantId: t }, NOW);
+    expect(await flip(directory, t, 'off')).toMatchObject({ state: 'off', recorded: true });
+    expect(await directory.listConnectLinks({ tenantId: t }, NOW)).toEqual(fromObject);
+    expect(await directory.readConnectLink(keyOf(world, L.a))).toMatchObject({ id: L.a, status: 'outstanding' });
+  });
+
+  it('two consumes of one link at once: exactly one spends it, in the object and in the directory', async () => {
+    const { directory, world } = await verified(withConnectLinks);
+    const t = world.t;
+    await flip(directory, t, 'on');
+    const audits = [entry(t, 'consumeConnectLink'), entry(t, 'consumeConnectLink')];
+    const results = await Promise.all(
+      audits.map((audit, i) => directory.consumeConnectLink({ ...keyOf(world, L.a), provider: 'fortnox', accountRef: `acct-${i}` }, NOW, audit as never)),
+    );
+    expect(results.filter((r) => r.ok)).toHaveLength(1);
+    expect(results.filter((r) => !r.ok)).toEqual([{ ok: false, reason: 'used' }]);
+    expect(await adminIds(directory, audits.map((a) => a.id))).toHaveLength(1);
+    expect(await linksIn(directory, t)).toEqual(await linksIn(tenantObject(t), t));
+  });
+
+  it('a consume the object made whose fallback never landed is in flight, and the next first write drains it before the flip off', async () => {
+    const { directory, world } = await verified(withConnectLinks);
+    const t = world.t;
+    const on = await flip(directory, t, 'on');
+    // The object committed; the directory never heard back (an eviction between the two).
+    const audit = entry(t, 'consumeConnectLink');
+    const { result, seq } = await tenantObject(t).tupleFirst(`tenant:${t}`, 'global', {
+      version: on.sinceVersion + 1, tenantId: t, op: { kind: 'consumeConnectLink', input: { ...keyOf(world, L.a), provider: 'fortnox' }, now: NOW, audit },
+    });
+    expect(result).toMatchObject({ consumed: { ok: true } });
+    expect(seq).toBe(1);
+    // Reads answer from the object at once: the link is spent.
+    expect(await directory.readConnectLink(keyOf(world, L.a))).toMatchObject({ status: 'used' });
+    // The directory's page still holds the outstanding row: the key is owed, so 3d counts it in flight.
+    const key = JSON.stringify([L.a]);
+    const answer = await tenantObject(t).compareMirror(`tenant:${t}`, 'global', {
+      table: '_substrat_connect_links', after: null, upTo: null, rows: [{ key, digest: 'held-by-the-directory' }],
+    });
+    expect([...answer.parked]).toEqual([key]);
+    // A callback retry is refused in the object; being a first write, it drains what is owed before it.
+    expect(await directory.consumeConnectLink({ ...keyOf(world, L.a), provider: 'fortnox' }, NOW, entry(t, 'consumeConnectLink') as never)).toEqual({
+      ok: false, reason: 'used',
+    });
+    // Off finds nothing left owed, and the directory serves the tenant again with the spent link and its admin row.
+    expect(await flip(directory, t, 'off')).toMatchObject({ state: 'off', appliedSeq: 1 });
+    expect((await linksIn(directory, t)).find((r) => r['id'] === L.a)).toMatchObject({ status: 'used' });
+    expect(await adminActionOf(directory, audit.id)).toEqual([expect.objectContaining({ action: 'consumeConnectLink', scopeId: world.scope })]);
+    expect(await tenantObject(t).owedAfter(`tenant:${t}`, 'global', 1)).toEqual([]);
+  });
+
+  it('a tenant flipped before connect links moved mints and spends them in the directory, and the object owes nothing for it', async () => {
+    const { directory, world } = await verified(withConnectLinks);
+    const t = world.t;
+    await flip(directory, t, 'on');
+    await runInDurableObject(directory, (_i, state) =>
+      state.storage.sql.exec(
+        `UPDATE directory_mirror_cutover SET tables = '|_substrat_roles|_substrat_tenant_tuples|_substrat_membership_fences|orgs|_substrat_entitlements|_substrat_identities|' WHERE tenant_id = ?`,
+        t,
+      ),
+    );
+    await directory.insertConnectLink(
+      { id: L.fresh, tenantId: t, scopeId: world.scope, vertical: 'meridian', provider: 'fortnox', createdBy: 'p-a', subjectRef: null, returnUrl: null, createdAt: NOW, expiresAt: FAR },
+      entry(t, 'mintConnectLink') as never,
+    );
+    expect(await directory.consumeConnectLink({ ...keyOf(world, L.a), provider: 'fortnox' }, NOW, entry(t, 'consumeConnectLink') as never)).toMatchObject({ ok: true });
+    expect(await tenantObject(t).owedAfter(`tenant:${t}`, 'global', 0)).toEqual([]);
+    // The dual-write copies both to the object, unflagged: its rows were never the object's to drop.
+    await directory.settleDirectoryMirror();
+    const copied = new Map((await linksIn(tenantObject(t), t)).map((r) => [r['id'], r['status']]));
+    expect(copied).toEqual(new Map([[L.a, 'used'], [L.b, 'outstanding'], [L.fresh, 'outstanding']]));
   });
 });

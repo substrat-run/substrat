@@ -149,6 +149,15 @@ platform's version. The generated entry is the vertical's, at the version it pin
   own can call another app as the signed-in person with `door.peerAs(c, vertical, operation,
   input)`. What that app lets the person do there is its own door's to decide: its declared
   `delegations` for this app on the `peer` channel, capped again by the token's scope.
+- `scopes` (optional, `"supervised"`): serve the scopes through the platform's supervisor (#3466,
+  Track B). `ScopeDO` is then `defineScopeSupervisorDO`, and the kernel and the provision module's
+  `MODULES` run as its facet, with no network and an empty env, from a bundle the upload carries as
+  text (`SCOPE_FACET`) through the `SCOPE_LOADER` binding. The facet's module is derived when the
+  bundle is built (`renderScopeFacet`), so the entry is still the one file checked in. The class
+  keeps its name, so it serves fresh scopes only: an object that already holds a scope is refused on
+  every call, which makes this a switch for an app with no scopes yet. Needs `substrat.slug`, which
+  names the facet's isolate. No vertical declares it, and the uploader does not ship the facet yet
+  ([scope-facets.md](scope-facets.md) §6–§7).
 
 The provision module is the one `substrat.permissions` names. It must export `MODULES`, `ROLES` and
 `permissions`, and may export `envSpec`; with `services` it must export `SERVICE_ROLES`, roles it

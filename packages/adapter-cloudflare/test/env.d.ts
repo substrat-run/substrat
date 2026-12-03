@@ -70,6 +70,9 @@ declare namespace Cloudflare {
     /** …and the nudge's two fleets, each noting into an index of its own (tenant-due-nudge.test.ts). */
     TENANT_DUE_NUDGE_FLEET: DurableObjectNamespace;
     TENANT_DUE_NUDGE_BOUNDS: DurableObjectNamespace;
+    /** …and K-69's order, the note before the arm, over an index the test makes fail (tenant-due-note-first.test.ts). */
+    TENANT_DUE_FAULTY_INDEX: DurableObjectNamespace;
+    TENANT_DUE_NOTE_FIRST_WORK: DurableObjectNamespace;
     /** #2450 step 2: the background copy's job object (copy-job-do.test.ts). */
     COPY_JOB_TEST: DurableObjectNamespace;
     COPY_JOB_SHORT: DurableObjectNamespace;

@@ -24,7 +24,12 @@
  *   `dumpTenantIdentities` (which the scopes' identity projection reads) read them there. The
  *   cross-tenant login reads (`identityTenants`, `identityMemberships`) read every tenant's links at
  *   once, which no tenant's object holds, so they still read the directory's copy: for a cut-over
- *   tenant it is the fallback, behind the object only by a write still owed.
+ *   tenant it is the fallback, behind the object only by a write still owed;
+ * - connect links (`_substrat_connect_links`, `directory-tenant-connect-links.ts`): `insertConnectLink`,
+ *   `revokeConnectLink`, `consumeConnectLink` and `restoreConnectLink` run the kernel's statements first
+ *   in the object, with each move's admin row, and `readConnectLink` and `listConnectLinks` read them
+ *   there. Every one is keyed by the tenant. The rest of a connection (its record, sealed credential,
+ *   sealing keys, connector state and grants) is still the directory's.
  * Everything else the tenant owns is still read and decided in the directory and copied to the object
  * by 3b's dual-write. A family moves by adding its tables here, its reads and writes to the object, and
  * its dispatch in `ControlPlaneDO`; the triggers and the drop below then hold it without more code.
@@ -101,7 +106,7 @@ import type { TupleOp, TupleOpResult, TupleRead } from './directory-tenant-tuple
  * The tables a cut-over tenant's object writes first and serves, family by family, in the order they
  * moved: role definitions (the first family), then the tenant's tuples and the removal fences beside
  * them (memberships and tenant-level grants), then its organizations, then its entitlements, then its
- * identity links. A flip on freezes the list as it stands into the
+ * identity links, then its connect links. A flip on freezes the list as it stands into the
  * tenant's flag (`tables`), so a deploy that adds a family never widens a tenant already on: it gets
  * the new family at its next flip on, after a flip off has drained it back.
  */
@@ -112,6 +117,7 @@ export const CUTOVER_TABLES: readonly string[] = [
   'orgs',
   '_substrat_entitlements',
   '_substrat_identities',
+  '_substrat_connect_links',
 ];
 export const CUTOVER_TABLE_SET: ReadonlySet<string> = new Set(CUTOVER_TABLES);
 

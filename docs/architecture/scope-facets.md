@@ -14,11 +14,13 @@ isolate the supervisor names, with no network and an empty env. The kernel runs 
 unchanged.
 
 Both halves are in `@substrat-run/adapter-cloudflare`: `defineScopeSupervisorDO` and
-`defineScopeFacet`. Nothing on `main` exports a supervisor as a deployed scope class, so every
-scope runs as it did before (`defineScopeDO`, the scope as one object), and that path is untouched
-apart from one fence in its constructor (below). Wiring the supervisor into the generated entry and
-the uploader is a later step (§7 below). The local suite is
-`packages/adapter-cloudflare/scope-facets/`, run by `vitest.scope-facets.config.ts`.
+`defineScopeFacet`. A generated entry exports the supervisor when its declaration opts in with
+`substrat.entry.scopes: "supervised"` (§6), and no deployed vertical declares it, so every scope
+runs as it did before (`defineScopeDO`, the scope as one object), and that path is untouched apart
+from one fence in its constructor (below). The uploader does not ship a supervised entry yet (§7).
+The local suites are `packages/adapter-cloudflare/scope-facets/`, run by
+`vitest.scope-facets.config.ts`, and Todo's generated entry opted in, `demos/todo/test/workerd/`,
+run by `vitest.supervised.config.ts`.
 
 ## 1. The two classes
 
@@ -127,17 +129,26 @@ only, so the two never trip each other.
 Neither has been run. No environment serves a scope through the supervisor, and no scope's data
 has been moved. This is the order the fences allow, written down so the first run follows it.
 
-**Turning it on, fresh scopes only.**
+**Turning it on, fresh scopes only.** What is built is the per-app switch: steps 1 to 3. The
+generated entry opts in with `substrat.entry.scopes: "supervised"` (`renderEntry`'s `supervisor`,
+#3466), off by default; an entry that declares nothing renders byte for byte as before.
 
-1. A release whose entry exports the supervisor as the scope class for **new** scopes. Existing
-   scopes keep the scope object. Two classes means a new binding and a migration tag adding the
-   supervisor class, so the existing class and its storage are untouched.
-2. New scopes are created through the supervisor's binding. The forward fence refuses any id that
-   already holds a scope, so a mistake in routing fails loudly, never silently empties a scope.
-3. Rollback at this stage: route new scopes back to the scope object. Scopes the supervisor already
-   served keep their data in their facet and stay on the supervisor, which keeps serving them. The
-   rollback fence refuses to open those with the old class. A scope does not move back from a facet
-   to the object form without a copy (step 6).
+1. The entry exports the supervisor as `ScopeDO`, the **same class** the object form exports, bound
+   as `SCOPE` with the loader as `SCOPE_LOADER`. Its facet is the provision module's scope class,
+   derived when the bundle is built (`renderScopeFacet`) and carried as text (`SCOPE_FACET`, read by
+   `scopeFacetCodeFrom`), never imported by the script and never checked in.
+2. The class keeps its name, so its storage is the storage the object form wrote. That is what keeps
+   both fences live: an app that has scopes and opts in has every call on an existing scope refused
+   by the forward fence (`ScopeFacetFenced`), and an app that opts out again has every supervised
+   scope refused by the rollback fence (`ScopeSupervisedFenced`). Either mistake fails loudly, and
+   neither shows an empty scope. A switch is therefore for an app with no scopes yet, whose every
+   scope is fresh.
+3. Two classes in one app, the supervisor for new scopes beside the object form for existing ones, is
+   not built. It needs a record per scope of which class serves it, read by every caller that
+   addresses `SCOPE`: a route chosen by anything else (a time, a list) that sent an existing scope to
+   the new class would open that class's own empty storage, where neither fence can see the scope's
+   rows, and the scope would look empty. Until that record exists, an app with scopes stays on the
+   object form.
 
 **Moving an existing scope (parked, RFC §6.6, K-69).**
 
@@ -153,8 +164,15 @@ has been moved. This is the order the fences allow, written down so the first ru
 
 ## 7. What is not built, and what is not measured
 
-- **Wiring.** The generated entry (D-76) does not emit a supervisor, and the uploader does not ship
-  a facet bundle. A deployed vertical cannot opt in yet.
+- **Wiring.** The generated entry (D-76) emits a supervisor when declared (§6), but `substrat push`
+  does not bundle the facet and the uploader ships neither the facet as `SCOPE_FACET` nor the
+  `SCOPE_LOADER` binding, so a deployed vertical cannot opt in yet. A supervised script uploaded
+  without its facet fails each call with that reason, and never serves an empty scope.
+- **What a facet's env leaves off.** The scope class reads a few platform switches from its env:
+  the delivery broker's handoff, the purge due by event, scope work, and the control plane's reads.
+  A facet's env is empty, so in a supervised scope each finds no binding and takes the path it
+  takes when off, which is every environment's default today. Each is to be carried as a constant
+  or through the supervisor before it is switched on for a supervised scope.
 - **The other callers.** The control plane, the delivery broker, the scope sweeper and scope work
   reach a scope through the RPC methods the supervisor forwards, which the local suite drives
   through `CloudflareScopeHost`. Each is still to be run against a supervised scope in its own suite.

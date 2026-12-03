@@ -5,7 +5,7 @@ import {
   PLATFORM_PASSES_BINDING,
   PLATFORM_WORKER_FIRST_PREFIXES,
 } from '@substrat-run/contracts';
-import { BROKER_TELEMETRY_BINDING, PURGE_DUE_BINDING, PURGE_DUE_BY_EVENT, SCOPE_WORK_BINDING } from '@substrat-run/kernel';
+import { BROKER_DELIVERY_LAKE_BINDING, BROKER_TELEMETRY_BINDING, PURGE_DUE_BINDING, PURGE_DUE_BY_EVENT, SCOPE_WORK_BINDING } from '@substrat-run/kernel';
 import { DeployUploadError, nextMigrationTag } from './deploy.js';
 import { withPlatformEntry } from './platform-entry.js';
 import { CONNECT_STATE_KEY_NAME } from './connect-state.js';
@@ -107,6 +107,15 @@ export interface WfpUploaderOptions {
    * different ones. Undefined binds nothing, and the broker runs unobserved. Per environment.
    */
   brokerTelemetryDataset?: string;
+  /**
+   * #3472: the Pipelines stream every pushed script's delivery broker ships its own delivery events
+   * through (retries, slow-downs, dead letters, a receiver's pause), bound as
+   * `SUBSTRAT_BROKER_DELIVERY_LAKE`. The control plane passes only an id its setting judged ready
+   * (`brokerDeliveryLakeReadiness`: a stream id whose schema identity is this build's). Undefined binds
+   * nothing, and every broker records none of its delivery events. Production only: the lake has no
+   * test twin (`tools/broker-delivery-lake-preflight.mts`).
+   */
+  brokerDeliveryLakeStream?: string;
   /**
    * #3540: `event` binds `SUBSTRAT_PURGE_DUE` on every pushed script, so its scopes' purge schedules
    * are due by their trashed rows and run from each scope's alarm, its sweeper's pass only re-arming
@@ -311,6 +320,11 @@ export function createWfpUploader(opts: WfpUploaderOptions): DeployVerticalFn {
       // #3628: on every script too: the broker runs in each, a version's own included.
       ...(opts.brokerTelemetryDataset
         ? [{ type: 'analytics_engine', name: BROKER_TELEMETRY_BINDING, dataset: opts.brokerTelemetryDataset }]
+        : []),
+      // #3472: on every script too, for the same reason. Not kept on an in-place serve (only secrets
+      // are), so removing the setting unbinds it at the next upload or serve.
+      ...(opts.brokerDeliveryLakeStream
+        ? [{ type: 'pipelines', name: BROKER_DELIVERY_LAKE_BINDING, stream: opts.brokerDeliveryLakeStream }]
         : []),
       ...(opts.purgeDue === PURGE_DUE_BY_EVENT ? [{ type: 'plain_text', name: PURGE_DUE_BINDING, text: PURGE_DUE_BY_EVENT }] : []),
     ];

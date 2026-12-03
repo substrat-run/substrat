@@ -9,6 +9,7 @@ import { tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import { deliveryBrokerTelemetryContractSuite } from '@substrat-run/contract-tests';
 import { BROKER_COUNT_SHIP_MS, brokerName, ulid, type BrokerCountDay, type BrokerMessage } from '@substrat-run/kernel';
 import directorySchema from '../../../scripts/lake/directory-stream-schema.generated.json' with { type: 'json' };
+import { brokerDeliveryLakeStream } from '../src/broker-lake.js';
 import { DELIVERY_HANDOFF_KEY, type HandoffState } from '../src/delivery-handoff.js';
 import type { DeliveryBrokerRpc } from '../src/delivery-broker-do.js';
 import { CloudflareScopeHost } from './test-host.js';
@@ -137,5 +138,15 @@ describe("the broker's delivery events to the lake (#3472): adapter-cloudflare",
       await broker.drive();
       expect(queued(st)).toEqual([]);
     });
+  });
+
+  it('a name bound to something that is not a stream counts as unbound, so the broker records none (#3472)', () => {
+    // The uploader binds the name only as a Pipelines stream; anything else under it is a misbinding,
+    // and the broker falls back to recording nothing rather than queueing rows it could never ship.
+    for (const misbound of ['a1b2c3d4e5f60718293a4b5c6d7e8f90', {}, { send: 'no' }, null]) {
+      expect(brokerDeliveryLakeStream({ SUBSTRAT_BROKER_DELIVERY_LAKE: misbound })).toBeNull();
+    }
+    const stream = { send: async () => {} };
+    expect(brokerDeliveryLakeStream({ SUBSTRAT_BROKER_DELIVERY_LAKE: stream })).toBe(stream);
   });
 });

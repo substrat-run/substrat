@@ -1457,3 +1457,58 @@ const nudgeWorkDO = (indexName: string) =>
   });
 export const TenantDueNudgeFleetDO = nudgeWorkDO(TENANT_DUE_NUDGE_FLEET_INDEX);
 export const TenantDueNudgeBoundsDO = nudgeWorkDO(TENANT_DUE_NUDGE_BOUNDS_INDEX);
+
+/**
+ * K-69's order (#3540, `indexOrder: 'note-first'`): an index whose notes the test can make fail, per
+ * tenant. `down` refuses every note, `once` refuses the next one only, and `lost-reply` writes the
+ * note and then throws, as a reply lost after the commit reads to the caller. `hold` writes the next
+ * note and keeps its reply until `release`, as a slow reply does. `forget` drops a tenant's row, as an
+ * index reset does.
+ */
+export type TenantDueIndexFault = 'down' | 'once' | 'lost-reply' | 'hold';
+export class TenantDueFaultyIndexDO extends defineTenantDueIndexDO<unknown>() {
+  #held = new Map<string, () => void>();
+  override async note(tenantId: string, stamp: number, earliestAt: number | null) {
+    const fault = await this.ctx.storage.get<TenantDueIndexFault>(`fault:${tenantId}`);
+    if (fault === 'down') throw new Error('the index is down');
+    if (fault === 'once' || fault === 'hold') await this.ctx.storage.delete(`fault:${tenantId}`);
+    if (fault === 'once') throw new Error('the index refused one note');
+    const noted = await super.note(tenantId, stamp, earliestAt);
+    if (fault === 'lost-reply') throw new Error('the reply was lost after the write');
+    if (fault === 'hold') await new Promise<void>((resolve) => this.#held.set(tenantId, resolve));
+    return noted;
+  }
+  async isHeld(tenantId: string): Promise<boolean> {
+    return this.#held.has(tenantId);
+  }
+  async release(tenantId: string): Promise<void> {
+    this.#held.get(tenantId)?.();
+    this.#held.delete(tenantId);
+  }
+  async fault(tenantId: string, fault: TenantDueIndexFault | null): Promise<void> {
+    if (fault === null) await this.ctx.storage.delete(`fault:${tenantId}`);
+    else await this.ctx.storage.put(`fault:${tenantId}`, fault);
+  }
+  async forget(tenantId: string): Promise<void> {
+    this.ctx.storage.sql.exec(`DELETE FROM tenant_due WHERE tenant_id = ?`, tenantId);
+  }
+  async row(tenantId: string): Promise<{ earliestAt: number | null; stamp: number } | null> {
+    const [r] = this.ctx.storage.sql
+      .exec<{ earliest_at: number | null; stamp: number }>(`SELECT earliest_at, stamp FROM tenant_due WHERE tenant_id = ?`, tenantId)
+      .toArray();
+    return r ? { earliestAt: r.earliest_at, stamp: r.stamp } : null;
+  }
+}
+
+interface FaultyIndexEnv {
+  TENANT_DUE_FAULTY_INDEX: DurableObjectNamespace;
+}
+/** Notes first into the faulty index. A row whose unit starts `done` finishes; any other says "look again in an hour". */
+export const TenantDueNoteFirstWorkDO = defineTenantDueWorkDO<FaultyIndexEnv>({
+  owned: () => true,
+  run: async (_env, _tenant, row) => (row.unit.startsWith('done') ? 'done' : { at: Date.now() + 60 * 60_000 }),
+  index: (env) =>
+    env.TENANT_DUE_FAULTY_INDEX.get(env.TENANT_DUE_FAULTY_INDEX.idFromName(TENANT_DUE_INDEX_NAME)) as unknown as TenantDueIndexDo,
+  indexOrder: 'note-first',
+  onIndexError: () => undefined,
+});

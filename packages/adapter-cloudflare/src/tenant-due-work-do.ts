@@ -131,21 +131,60 @@ export interface TenantDueWorkConfig<Env> {
   onError?(err: unknown, env: Env, row: TenantDueRow): void;
   /**
    * K-69's safety net (#3540, `tenant-due-index-do.ts`): where this object notes its earliest due row
-   * after every arm, and `null` after it clears. Absent, or answering undefined, notes nothing, which is
-   * how a deployment that binds no index runs. A note that fails is reported through `onIndexError`
-   * (or logged) and never thrown: the index is a hint, and the alarm, the rows and the pass's handoff
-   * stand without it.
+   * at every arm (after it by default, before it under `indexOrder: 'note-first'`), and `null` after it
+   * clears. Absent, or answering undefined, notes nothing, which is how a deployment that binds no index
+   * runs. A note that fails is reported through `onIndexError` (or logged) and never thrown from
+   * `ensure` or the alarm: the index is a hint, and the rows and the pass's handoff stand without it.
    */
   index?(env: Env): Pick<TenantDueIndexDo, 'note'> | undefined;
   onIndexError?(err: unknown, env: Env, tenantId: string): void;
+  /**
+   * Which comes first when this object has an index (#3540). Default `'arm-first'`: the alarm is set,
+   * then the index is told, and a note that fails is only reported, as above.
+   *
+   * `'note-first'` is K-69's order: the index row is made durable first, then the alarm is set.
+   * - Every arm, check and clear notes the object's earliest due row. The index answers only once its
+   *   row is written, and the object records what the index took (`kept`) in its own storage.
+   * - The alarm is set only for rows at or after an earliest the index has taken. So an alarm this
+   *   object holds is one the index knows about, and if the alarm is lost the safety net's selection
+   *   names the tenant within its overdue bound.
+   * - A note that fails, or that the index calls `stale`, is tried again from a fresh read
+   *   (`indexNoteAttempts`). If it still fails, it is reported through `onIndexError` and the arm is
+   *   withheld wherever the index does not already cover it; any alarm already set stands.
+   * - The rows keep the work. The object notes again on its next invocation: its alarm, the pass's
+   *   handoff check, the next directory write, or a re-check.
+   * - Stamps never go backwards in one object, even on a host whose clock is behind the last
+   *   note's, so a note is never `stale` against this object's own earlier one.
+   * - A clear leaves a tombstone at its stamp, so an older note acknowledged after it is never
+   *   recorded and cannot let the object arm while the index holds `null`.
+   *
+   * One case is left to the pass's handoff check. If the first note of an object that holds no
+   * alarm fails, no alarm and no index row stand for its rows. The handoff check's next `ensure`
+   * notes it again, so that check is not retired by this order.
+   */
+  indexOrder?: 'arm-first' | 'note-first';
+  /** Notes tried per invocation under `'note-first'`, each from a fresh read. Default 2. */
+  indexNoteAttempts?: number;
 }
 
 const TENANT_KEY = 'tenant';
+/**
+ * `'note-first'`: the newest note the index took (`kept`), the earliest it covers and its stamp. After
+ * a clear it is a tombstone, `earliestAt: Infinity` at the clear's stamp, and is the one key an empty
+ * object keeps, as the index keeps a cleared tenant's stamp.
+ */
+const NOTED_KEY = 'noted';
+interface Noted {
+  earliestAt: number;
+  stamp: number;
+}
 const ROW_PREFIX = 'row:';
 const rowKey = (kind: TenantDueKind, unit: string) => `${ROW_PREFIX}${kind}:${unit}`;
 
 /** What an arm left: the earliest row's time, or null once nothing is held. */
 type Armed = { earliestAt: number | null };
+/** What a note-first sync left: the arm's result, and whether the index took the note. */
+type Synced = Armed & { acknowledged: boolean };
 
 export function defineTenantDueWorkDO<Env>(
   config: TenantDueWorkConfig<Env>,
@@ -153,15 +192,32 @@ export function defineTenantDueWorkDO<Env>(
   const overdueAfterMs = config.overdueAfterMs ?? TENANT_DUE_OVERDUE_MS;
   const rowsPerAlarm = config.rowsPerAlarm ?? TENANT_DUE_ROWS_PER_ALARM;
   const backoffMs = config.backoffMs ?? tenantDueBackoffMs;
+  const noteAttempts = Math.max(1, config.indexNoteAttempts ?? 2);
   /** Ties within one millisecond of one object: notes it sends in one turn keep their order. */
   let seq = 0;
   return class TenantDueWorkDO extends DurableObject<Env> {
+    /** `'note-first'`: the last stamp this instance sent, so its stamps never go backwards. */
+    #lastStamp = 0;
+    /**
+     * `'note-first'`: the stamp of the last clear this instance noted. A note older than it that the
+     * index acknowledges afterwards is never recorded, even once a reset has wiped the tombstone that
+     * says the same in storage. A reply in flight is lost with the instance, so memory is enough.
+     */
+    #clearedAt = 0;
+
+    /** The index to note into first, when this deployment orders the note before the arm. */
+    #noteFirstIndex(): Pick<TenantDueIndexDo, 'note'> | undefined {
+      return config.indexOrder === 'note-first' ? config.index?.(this.env) : undefined;
+    }
+
     /**
      * The pass's check: hold a row for each item, and arm the alarm for the earliest. Never runs a
      * row itself, so the pass is never held by a tenant's reap.
      */
     async ensure(tenantId: string, items: readonly TenantDueItem[]): Promise<TenantDueCheck> {
+      const noteFirst = this.#noteFirstIndex();
       let armed: Armed | undefined;
+      let syncReset: boolean | undefined;
       const check = await this.ctx.blockConcurrencyWhile(async () => {
         const stored = await this.ctx.storage.get<string>(TENANT_KEY);
         if (stored !== undefined && stored !== tenantId) {
@@ -191,10 +247,12 @@ export function defineTenantDueWorkDO<Env>(
           if (nextAt < now - overdueAfterMs) check.overdue += 1;
           else check.held += 1;
         }
-        armed = await this.#arm(now, check.overdue > 0);
+        if (noteFirst) syncReset = check.overdue > 0;
+        else armed = await this.#arm(now, check.overdue > 0);
         return check;
       });
-      if (armed) await this.#note(tenantId, armed);
+      if (noteFirst && syncReset !== undefined) await this.#sync(tenantId, noteFirst, syncReset);
+      else if (armed) await this.#note(tenantId, armed);
       return check;
     }
 
@@ -205,6 +263,9 @@ export function defineTenantDueWorkDO<Env>(
      * would), re-arms only when the alarm is missing or a row is overdue (the handoff check's own
      * rule), and notes what it found, so an index row that was ahead of or behind the object, or
      * stood for an object that holds nothing, is put right. It runs no row: the alarm does.
+     *
+     * Under `'note-first'` a re-check whose note the index did not take throws once its own changes
+     * are kept, so the nudge counts it as failed and asks again on its next run.
      */
     async recheck(tenantId: string): Promise<TenantDueRecheck> {
       // Refused before the block: a throw inside it would reset this object, which belongs to another
@@ -212,6 +273,30 @@ export function defineTenantDueWorkDO<Env>(
       const stored = await this.ctx.storage.get<string>(TENANT_KEY);
       if (stored !== undefined && stored !== tenantId) {
         throw new Error(`this object holds the due work of tenant ${stored}, not ${tenantId}`);
+      }
+      const noteFirst = this.#noteFirstIndex();
+      if (noteFirst) {
+        const found = await this.ctx.blockConcurrencyWhile(async () => {
+          const now = Date.now();
+          let dropped = 0;
+          let overdue = false;
+          for (const row of await this.#rows()) {
+            if (!config.owned(this.env, row.kind)) {
+              await this.ctx.storage.delete(rowKey(row.kind, row.unit));
+              dropped += 1;
+            } else if (row.nextAt < now - overdueAfterMs) {
+              overdue = true;
+            }
+          }
+          return { dropped, reset: overdue || (await this.ctx.storage.getAlarm()) === null };
+        });
+        const synced = await this.#sync(tenantId, noteFirst, found.reset);
+        if (!synced.acknowledged) {
+          throw new Error(`tenant due work: the index did not take tenant ${tenantId}'s note; its rows are kept, and an alarm the index does not cover is withheld`);
+        }
+        const rows = (await this.#rows()).length;
+        const outcome: TenantDueRecheck['outcome'] = synced.earliestAt === null ? 'cleared' : found.reset ? 'armed' : 'on-time';
+        return { outcome, rows, dropped: found.dropped, earliestAt: synced.earliestAt };
       }
       const result = await this.ctx.blockConcurrencyWhile(async () => {
         const now = Date.now();
@@ -277,8 +362,78 @@ export function defineTenantDueWorkDO<Env>(
           }
         });
       }
+      const noteFirst = this.#noteFirstIndex();
+      if (noteFirst) {
+        // The recovery wake armed above stands if the note fails: it is this alarm's own retry.
+        await this.#sync(tenantId, noteFirst, true);
+        return;
+      }
       const armed = await this.ctx.blockConcurrencyWhile(() => this.#arm(Date.now(), true));
       await this.#note(tenantId, armed);
+    }
+
+    /**
+     * K-69's order (`indexOrder: 'note-first'`): note the earliest row, and only then arm for it.
+     *
+     * Each attempt reads the rows and takes its stamp in one block, so a note's stamp orders it with
+     * the state it describes: a retry that overtakes a newer note is `stale`, never a regression. The
+     * RPC is outside every block, so it never holds this object. After it, one block records what the
+     * index took and arms only where an earliest the index took covers the rows, so a row that arrived
+     * during the note, or after a failed one, waits for its own note.
+     */
+    async #sync(tenantId: string, index: Pick<TenantDueIndexDo, 'note'>, reset: boolean): Promise<Synced> {
+      let acknowledged = false;
+      let taken: Noted | undefined;
+      let want: number | null = null;
+      for (let attempt = 0; attempt < noteAttempts && !acknowledged; attempt++) {
+        const read = await this.ctx.blockConcurrencyWhile(async () => {
+          const noted = await this.ctx.storage.get<Noted>(NOTED_KEY);
+          const rows = await this.#rows();
+          const stamp = this.#stamp(noted);
+          if (rows.length === 0) {
+            // Nothing held: clear first. Clearing sets no alarm, so it needs no note ahead of it. What is
+            // recorded becomes a tombstone at the clear's stamp: an older note acknowledged after it is
+            // refused by the stamp guard below, no earliest covers an arm until a newer note is taken,
+            // and the stamp floor outlives the clear.
+            await this.#clear();
+            await this.ctx.storage.put(NOTED_KEY, { earliestAt: Number.POSITIVE_INFINITY, stamp } satisfies Noted);
+            this.#clearedAt = Math.max(this.#clearedAt, stamp);
+          }
+          return { stamp, want: rows.length === 0 ? null : Math.min(...rows.map((r) => r.nextAt)) };
+        });
+        want = read.want;
+        try {
+          acknowledged = (await index.note(tenantId, read.stamp, read.want)) === 'kept';
+          if (!acknowledged) throw new Error('the index holds a newer note for this tenant than this one (stale)');
+          if (read.want !== null) taken = { earliestAt: read.want, stamp: read.stamp };
+        } catch (err) {
+          if (attempt + 1 < noteAttempts) continue;
+          if (config.onIndexError) config.onIndexError(err, this.env, tenantId);
+          else console.error('tenant due work: the index note failed; the rows are kept and an alarm it does not cover is withheld', { tenantId, err });
+        }
+      }
+      if (want === null && taken === undefined) return { earliestAt: null, acknowledged };
+      return this.ctx.blockConcurrencyWhile(async () => {
+        let noted = await this.ctx.storage.get<Noted>(NOTED_KEY);
+        if (taken && taken.stamp > this.#clearedAt && (!noted || noted.stamp < taken.stamp)) {
+          noted = taken;
+          await this.ctx.storage.put(NOTED_KEY, noted);
+        }
+        const rows = await this.#rows();
+        // Emptied meanwhile: the sync that emptied it clears it.
+        if (rows.length === 0) return { earliestAt: null, acknowledged };
+        const due = Math.min(...rows.map((r) => r.nextAt));
+        if (noted !== undefined && noted.earliestAt <= due) await this.#armFor(Date.now(), due, reset);
+        return { earliestAt: due, acknowledged };
+      });
+    }
+
+    /** A stamp later than any this object sent, read from the clock where the clock is ahead. */
+    #stamp(noted: Noted | undefined): number {
+      seq = (seq + 1) % 1_000;
+      const stamp = Math.max(Date.now() * 1_000 + seq, this.#lastStamp + 1, (noted?.stamp ?? 0) + 1);
+      this.#lastStamp = stamp;
+      return stamp;
     }
 
     /** Note what an arm left in the index, after the arm's block, so the RPC never holds this object. */
@@ -316,12 +471,17 @@ export function defineTenantDueWorkDO<Env>(
       // The index is told when the earliest row is due, not when the alarm fires: a row overdue by an
       // hour is overdue whatever the alarm says.
       const due = Math.min(...rows.map((r) => r.nextAt));
-      const earliest = Math.max(due, now + MIN_GAP_MS);
-      const current = await this.ctx.storage.getAlarm();
-      if (current === null || current > earliest || reset) await this.ctx.storage.setAlarm(earliest);
+      await this.#armFor(now, due, reset);
       return { earliestAt: due };
     }
 
+    async #armFor(now: number, due: number, reset: boolean): Promise<void> {
+      const earliest = Math.max(due, now + MIN_GAP_MS);
+      const current = await this.ctx.storage.getAlarm();
+      if (current === null || current > earliest || reset) await this.ctx.storage.setAlarm(earliest);
+    }
+
+    /** Under `'note-first'` the caller leaves its tombstone in `NOTED_KEY`; the default order never writes it. */
     async #clear(): Promise<void> {
       await this.ctx.storage.deleteAlarm();
       await this.ctx.storage.delete(TENANT_KEY);

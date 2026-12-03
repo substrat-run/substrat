@@ -168,6 +168,8 @@ import {
   createWfpWireSettingsApi,
   createCfObservabilityReader,
   brokerDatasetReadiness,
+  brokerDeliveryLakeReadiness,
+  type BrokerDeliveryLakeReadiness,
   controlPlaneDatasetsTaken,
   type BrokerDatasetReadiness,
   type CfObservabilityOptions,
@@ -191,6 +193,7 @@ import {
   pruneAccessLogBatches,
   pruneScopeBackups,
   createCustomHostnameProvisioner,
+  reconcileEnvironmentOwnScope,
   reconcilePayloadFor,
   reconcileOutcomeOf,
   reconcileThenReassert,
@@ -562,6 +565,45 @@ export async function kickConnectionDrains(env: Env, tenantId: TenantId, vertica
 }
 
 /**
+ * D-83, #3530 step 6: a scope's own connection was just stored. When `ENVIRONMENT_OWN_CONNECTION_RECONCILE`
+ * is `on` and that scope is a named environment's given connections of its own, reconcile it now, so its
+ * deployment holds its own connection's sealing key before its next request is sealed. Never throws: the
+ * credential is stored, and a failed reconcile leaves the scope where it was before this existed, to be
+ * repaired by `substrat scope provision`.
+ */
+export async function reconcileOwnConnectionScope(
+  env: Env,
+  connection: { tenantId: TenantId; ownerScopeId: ScopeId | null },
+): Promise<void> {
+  if (env.ENVIRONMENT_OWN_CONNECTION_RECONCILE !== 'on' || connection.ownerScopeId === null) return;
+  try {
+    const outcome = await reconcileEnvironmentOwnScope(
+      {
+        admin: hostFor(env).admin as unknown as Parameters<typeof reconcileEnvironmentOwnScope>[0]['admin'],
+        actor: SWEEP_ACTOR,
+        deploymentFor: deploymentForScopeFor(env),
+      },
+      connection,
+    );
+    console.log(JSON.stringify({
+      cp: 'environment-own-reconcile',
+      tenantId: connection.tenantId,
+      scopeId: connection.ownerScopeId,
+      outcome: outcome.outcome,
+      ...(outcome.outcome === 'skipped' ? { reason: outcome.reason } : {}),
+    }));
+  } catch (e) {
+    console.error(JSON.stringify({
+      cp: 'environment-own-reconcile',
+      tenantId: connection.tenantId,
+      scopeId: connection.ownerScopeId,
+      outcome: 'failed',
+      reason: e instanceof Error ? e.message : String(e),
+    }));
+  }
+}
+
+/**
  * #2450 step 2: one object per background preview copy, stepped by alarm. Each step renews the
  * move's lease in the directory and moves pages between the two scripts the route resolved, by
  * their names; the object itself decides only when the next step runs. A control plane with no
@@ -788,6 +830,14 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * environment's events stay the drain's.
    */
   DELIVERY_BROKER_LAKE_ENVIRONMENTS?: string;
+  /**
+   * D-83, #3530 step 6: `on` reconciles the scope of a named environment given connections of its own
+   * as soon as its own connection is stored (`reconcileEnvironmentOwnScope`), so a hosted scope seals
+   * to its own Scrive account's key without a `substrat scope provision`. Unset or anything else (the
+   * default): nothing runs, and that scope takes the key at its next reconcile, as before. Installs and
+   * the tenant's connections are never reconciled by it.
+   */
+  ENVIRONMENT_OWN_CONNECTION_RECONCILE?: string;
   /**
    * Reads the Tier-2 lake with R2 SQL (#1334), pushed by `scripts/secrets.mjs`. Minted by
    * `scripts/env-provision.mjs` with read groups only, scoped to the lake bucket; that they are
@@ -1134,6 +1184,18 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   BROKER_ANALYTICS_DATASET?: string;
   /**
+   * #3472: the Pipelines stream each pushed app's delivery broker ships its own delivery events
+   * through (each retry, slow-down, dead letter and what became of it, and a receiver's pause), as
+   * `<stream id>@<schema identity>`, both printed by `lake-provision --lake delivery`. Unset
+   * (everywhere today) ⇒ no script is given `SUBSTRAT_BROKER_DELIVERY_LAKE`, and every broker records
+   * none of its delivery events. Set and judged ready (`brokerDeliveryLakeReadinessOf`: a stream id
+   * whose identity is the schema this build ships), a script gets the binding at its next upload or
+   * serve. A malformed value, a placeholder id or another schema's identity binds nothing, and
+   * `pnpm lint:broker-delivery-lake` refuses it in wrangler.jsonc first, as it refuses the setting in
+   * any environment but production: the lake has no test twin.
+   */
+  BROKER_DELIVERY_LAKE_STREAM?: string;
+  /**
    * #1054: `on` makes the scheduled pass reconcile each closed day of model usage against
    * Cloudflare's AI analytics and file the gaps for staff. A checked-in var, set in production
    * only: the environments share one Cloudflare account (wrangler.jsonc says why).
@@ -1375,6 +1437,8 @@ export function wfpUploaderOptionsFor(env: Env): Parameters<typeof createWfpUplo
     platformBaseDomains: parsePlatformBaseDomains(env.PLATFORM_BASE_DOMAINS),
     // #3628: the same name the trace read takes broker points from (`observabilityOptionsFor`).
     brokerTelemetryDataset: brokerDatasetOf(env),
+    // #3472: the delivery-events stream, only when its schema identity is this build's.
+    brokerDeliveryLakeStream: brokerDeliveryLakeStreamOf(env),
     ...(env.VERTICAL_PURGE_DUE?.trim() === PURGE_DUE_BY_EVENT ? { purgeDue: PURGE_DUE_BY_EVENT } : {}),
   };
 }
@@ -1390,6 +1454,27 @@ export function brokerDatasetReadinessOf(
   env: Pick<Env, 'BROKER_ANALYTICS_DATASET' | 'ROUTER_ANALYTICS_DATASET' | 'CONNECTOR_ANALYTICS_DATASET' | 'SCOPE_WORK_DATASET'>,
 ): BrokerDatasetReadiness {
   return brokerDatasetReadiness(env.BROKER_ANALYTICS_DATASET, controlPlaneDatasetsTaken(env));
+}
+
+/**
+ * #3472: the delivery-events stream setting, judged against the schema identity this build ships
+ * (`brokerDeliveryLakeReadiness`). Only a ready setting is bound; a refused one binds nothing and is
+ * logged once per isolate with its reason, so the uploader's options, made per request, do not log
+ * per request.
+ */
+export function brokerDeliveryLakeReadinessOf(env: Pick<Env, 'BROKER_DELIVERY_LAKE_STREAM'>): BrokerDeliveryLakeReadiness {
+  return brokerDeliveryLakeReadiness(env.BROKER_DELIVERY_LAKE_STREAM);
+}
+
+let brokerDeliveryLakeRefusalLogged = false;
+
+function brokerDeliveryLakeStreamOf(env: Env): string | undefined {
+  const readiness = brokerDeliveryLakeReadinessOf(env);
+  if (readiness.state === 'refused' && !brokerDeliveryLakeRefusalLogged) {
+    brokerDeliveryLakeRefusalLogged = true;
+    console.warn(`BROKER_DELIVERY_LAKE_STREAM is refused, so no pushed script is given the delivery-events stream: ${readiness.reason}`);
+  }
+  return readiness.state === 'ready' ? readiness.stream : undefined;
 }
 
 function brokerDatasetOf(env: Env): string | undefined {
@@ -5110,7 +5195,14 @@ export default {
               readLandings: (slug, versionId) => hostFor(c.env).versionConnectionLandings(slug, versionId),
             },
             // #3365: a credential just stored — drain what waited for it, rather than the next sweep.
-            onUpserted: ({ tenantId: t, vertical }) => c.executionCtx.waitUntil(kickConnectionDrains(c.env, t, vertical).catch(() => undefined)),
+            // #3530 step 6: and an environment's own connection reaches its scope's deployment now.
+            onUpserted: ({ tenantId: t, vertical, ownerScopeId }) =>
+              c.executionCtx.waitUntil(
+                Promise.all([
+                  kickConnectionDrains(c.env, t, vertical).catch(() => undefined),
+                  reconcileOwnConnectionScope(c.env, { tenantId: t, ownerScopeId }),
+                ]),
+              ),
           },
         );
         return c.json(result);
@@ -5650,7 +5742,10 @@ export default {
         // D-81 (#3640): the stored connectors of a running version, for the unbound-credentials read.
         versionConnectors: (vertical, versionId) => apiHost.versionConnectors(vertical, versionId),
         // #3365: a credential just stored — drain what waited for it, rather than the next sweep.
-        onConnectionUpserted: ({ tenantId: t, vertical }) => kickConnectionDrains(env, t, vertical),
+        // #3530 step 6: and a named environment's own connection, made by a consent round, reaches its scope now.
+        onConnectionUpserted: async ({ tenantId: t, vertical, ownerScopeId }) => {
+          await Promise.all([kickConnectionDrains(env, t, vertical), reconcileOwnConnectionScope(env, { tenantId: t, ownerScopeId })]);
+        },
         // #3365: a re-driven delivery is the scope's drain's to run now.
         onDeliveryRedriven: async (scope) => {
           await kickPlatformDrain(env, scope);

@@ -1044,8 +1044,10 @@ export interface ControlPlaneApiOptions {
   /**
    * #3365: told once a connection's credential is stored through `POST /tenants/:t/connections`.
    * What it returns is kept alive past the response (`waitUntil`), never awaited by it.
+   * `ownerScopeId` (#3530 step 6): the scope whose own connection a consent round stored, null for
+   * the tenant's.
    */
-  onConnectionUpserted?: (connection: { tenantId: TenantId; vertical: string; provider: string }) => Promise<void> | void;
+  onConnectionUpserted?: (connection: { tenantId: TenantId; vertical: string; provider: string; ownerScopeId: ScopeId | null }) => Promise<void> | void;
   /**
    * Where this platform's compute actually runs — the coordinates a staff surface needs
    * to hand an operator a link INTO the provider's own console (the right script, the

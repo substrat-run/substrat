@@ -11,7 +11,9 @@
  *
  * **Off unless a lake is bound.** A store records nothing unless it is opened with
  * `deliveryEvents: true`, which the Durable Object does only when the app's script binds
- * `SUBSTRAT_BROKER_DELIVERY_LAKE`. Nothing binds it: binding the stream is the rollout's step.
+ * `SUBSTRAT_BROKER_DELIVERY_LAKE`. The uploader binds it only behind the control plane's
+ * `BROKER_DELIVERY_LAKE_STREAM`, which names the stream with its schema's identity and is unset by
+ * default (`brokerDeliveryLakeReadiness` in control-plane-api).
  *
  * **Never content.** Ids the platform mints (tenant, scope, message, trace), the channel, the
  * receiver's name, enumerated steps and outcomes, the attempt count, the receiver's HTTP status and

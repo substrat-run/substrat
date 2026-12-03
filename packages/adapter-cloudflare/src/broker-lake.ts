@@ -70,8 +70,9 @@ export function pipelineBrokerLakeSink(stream: PipelineLike): BrokerLakeSink {
 
 /**
  * #3472: the stream an env binds for the broker's own delivery events (retries, pauses, dead
- * letters), `SUBSTRAT_BROKER_DELIVERY_LAKE`, or null. Unbound, the broker records none of them.
- * Nothing binds it yet; binding the stream is the rollout's step, as for the counts.
+ * letters), `SUBSTRAT_BROKER_DELIVERY_LAKE`, or null. Unbound, or bound to anything without `send`,
+ * the broker records none of them. The uploader binds it only behind the control plane's
+ * `BROKER_DELIVERY_LAKE_STREAM`, unset by default (#3472).
  */
 export function brokerDeliveryLakeStream(env: unknown): PipelineLike | null {
   const p = (env as Record<string, unknown> | null | undefined)?.[BROKER_DELIVERY_LAKE_BINDING];
