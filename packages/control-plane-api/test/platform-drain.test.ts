@@ -2129,6 +2129,17 @@ describe('sweepRunsHandler — a CP-less pass lands its schedule outcomes, idemp
     expect(byOp.get('sched/broken')).toMatchObject({ outcome: 'failed', error: 'operation threw' });
   });
 
+  // #3473: the readiness read attributes a sweep-runs receipt by this field alone.
+  it.each(['broker-kick', 'drain', undefined] as const)('records the drain context’s delivery path (%s) in its receipt', async (deliveryPath) => {
+    const handler = sweepRunsHandler({ host });
+    // A scope of its own: the tests below count the rows `s` holds.
+    const own = { ...ctx, scopeId: scopeId.parse(ulid()), ...(deliveryPath ? { deliveryPath } : {}) };
+    const outcome = await handler(own, request(payload));
+    expect(outcome).toMatchObject({ status: 'done', result: { recorded: 3 } });
+    if (deliveryPath) expect(outcome).toMatchObject({ result: { deliveryPath } });
+    else expect((outcome as { result: object }).result).not.toHaveProperty('deliveryPath');
+  });
+
   it('a replayed drain writes nothing twice — idempotent on (intent id, kind, unit)', async () => {
     const handler = sweepRunsHandler({ host });
     const outcome = await handler(ctx, request(payload, '01JSWEEPINTENTAAAAAAAAAAAA'));
