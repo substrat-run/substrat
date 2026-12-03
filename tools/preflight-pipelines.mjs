@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 /**
- * Refuse to deploy while a pipelines binding names a stream the account does not have.
+ * Check that the account has every configured stream and that the optional broker delivery stream
+ * has the expected schema and permits Worker bindings.
  *
  * `wrangler deploy` reports this as an API failure on `/workers/scripts/<name>/versions`
  * with `code: 10166` and a stream id nobody recognises, after it has already built the
@@ -30,9 +31,8 @@
  *
  * ## What it refuses on, and what it only warns about
  *
- * It refuses on ONE answer: the account was asked about this id and said it does not
- * have it. Everything else — no account id to pin, no usable credential, a beta command
- * that changed its output — is reported and **exits 0**.
+ * It refuses a confirmed missing stream or confirmed broker stream drift. An unavailable
+ * lookup is reported and leaves the decision to the deploy.
  *
  * That split is deliberate, and it is the difference between a check people keep and a
  * check people delete. This adds no safety property: a wrong id fails the deploy either
@@ -52,6 +52,8 @@ import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join, resolve as resolvePath } from 'node:path';
 import { parseJsonc } from './jsonc.mjs';
+import { LAKES } from '../scripts/lake/lakes.mjs';
+import { declareLakeStream, streamDrift } from '../scripts/lake/stream-drift.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -118,14 +120,22 @@ if (envName && !config.env?.[envName]) {
 // kept, though — two bindings can name one stream through different placeholders, and the
 // refusal has to name them all or fixing the one it reported leaves the next deploy red.
 const byId = new Map();
-for (const p of scope?.pipelines ?? []) {
-  const id = p.stream ?? p.pipeline;
-  if (typeof id !== 'string' || id === '') continue;
-  const binding = p.binding ?? '(unnamed binding)';
+function rememberStream(id, binding) {
   const seen = byId.get(id);
   if (!seen) byId.set(id, [binding]);
   else if (!seen.includes(binding)) seen.push(binding);
 }
+for (const p of scope?.pipelines ?? []) {
+  const id = p.stream ?? p.pipeline;
+  if (typeof id !== 'string' || id === '') continue;
+  rememberStream(id, p.binding ?? '(unnamed binding)');
+}
+// The control plane binds this stream during app uploads. It is not in the control plane's
+// pipelines array, so it was invisible to the deploy preflight before an app tried to ship.
+const BROKER_STREAM_SETTING = 'BROKER_DELIVERY_LAKE_STREAM';
+const brokerSetting = scope?.vars?.[BROKER_STREAM_SETTING];
+const brokerId = typeof brokerSetting === 'string' && brokerSetting.trim() ? brokerSetting.trim().split('@')[0] : null;
+if (brokerId) rememberStream(brokerId, BROKER_STREAM_SETTING);
 const ids = [...byId].map(([id, bindings]) => ({ id, bindings }));
 
 if (ids.length === 0) {
@@ -195,8 +205,7 @@ if (!account) {
 // ── The lookup ───────────────────────────────────────────────────────────────────────
 
 /**
- * Ask the account about one stream id: `'ok'`, `'missing'`, or a string explaining why the
- * question could not be answered.
+ * Ask the account about one stream id. The broker binding also needs the live metadata.
  *
  * `streams get` rather than `streams list`: a get is the question being asked, and it
  * answers by exit code (0 / 1 with `Stream "<id>" not found.` on stderr). A list would
@@ -208,20 +217,30 @@ if (!account) {
  * stream is absent, and reading it as such is how this check would start failing good
  * deploys.
  */
-function lookup(id) {
+function lookup(id, readMetadata) {
+  let output;
   try {
-    execFileSync('npx', ['wrangler', 'pipelines', 'streams', 'get', id], {
+    output = execFileSync('npx', ['wrangler', 'pipelines', 'streams', 'get', id, ...(readMetadata ? ['--json'] : [])], {
       cwd: pkgDir,
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
       env: { ...process.env, CLOUDFLARE_ACCOUNT_ID: account },
     });
-    return 'ok';
   } catch (err) {
     const text = String(err.stdout ?? '') + String(err.stderr ?? '');
-    if (/stream\s+"?[^"\s]+"?\s+not found/i.test(text)) return 'missing';
-    return summarise(text);
+    if (/stream\s+"?[^"\s]+"?\s+not found/i.test(text)) return { state: 'missing' };
+    return { state: 'unavailable', reason: summarise(text) };
   }
+  if (!readMetadata) return { state: 'found' };
+  try {
+    const stream = JSON.parse(output);
+    if (stream?.id === id && Array.isArray(stream.schema?.fields) && typeof stream.worker_binding?.enabled === 'boolean') {
+      return { state: 'found', stream };
+    }
+  } catch {
+    // Older Wrangler may print human-readable output even with the JSON flag.
+  }
+  return { state: 'unavailable', reason: 'Wrangler returned no comparable stream metadata' };
 }
 
 /**
@@ -247,22 +266,39 @@ function summarise(text) {
 }
 
 const missing = [];
+const mismatched = [];
+let verified = 0;
 for (const { bindings, id } of ids) {
-  const verdict = lookup(id);
-  if (verdict === 'ok') continue;
-  if (verdict === 'missing') {
-    missing.push({ bindings, id });
-    continue;
+  const verdict = lookup(id, id === brokerId);
+  if (verdict.state === 'missing') missing.push({ bindings, id });
+  else if (verdict.state === 'unavailable') {
+    console.warn(`preflight-pipelines: not checked — ${bindings.join(', ')}\n  ${verdict.reason}`);
+  } else {
+    if (verdict.stream) {
+      const schema = JSON.parse(readFileSync(join(ROOT, LAKES.delivery.schemaFile), 'utf8'));
+      const differences = streamDrift(declareLakeStream(LAKES.delivery.stream, schema), verdict.stream);
+      if (differences.length > 0) {
+        mismatched.push({ id, differences });
+        continue;
+      }
+    }
+    verified++;
   }
-  cannotAnswer(`could not ask the account about ${bindings.join(', ')}`, verdict);
 }
 
-if (missing.length === 0) {
-  say(`${ids.length} pipelines binding(s) resolve in account ${account}.`);
+if (missing.length === 0 && mismatched.length === 0) {
+  if (verified > 0) say(`${verified} pipelines stream(s) verified in account ${account}.`);
   process.exit(0);
 }
 
 // ── The refusal ──────────────────────────────────────────────────────────────────────
+
+for (const { id, differences } of mismatched) {
+  console.error(`preflight-pipelines: refusing to deploy — ${BROKER_STREAM_SETTING} stream ${id} differs from the declared delivery stream:`);
+  for (const difference of differences) console.error(`  ${difference}`);
+  console.error('  Check the intended stream with node scripts/lake-provision.mjs --lake delivery --dry-run.');
+}
+if (missing.length === 0) process.exit(1);
 
 /**
  * Every `${…}` placeholder that produced this id, resolved by matching values rather than
@@ -292,6 +328,7 @@ console.error('\npreflight-pipelines: refusing to deploy — a pipelines binding
 console.error(`  account ${account} does not have:\n`);
 for (const { bindings, id } of missing) {
   const names = placeholdersFor(id);
+  if (id === brokerId && names.length === 0) names.push(LAKES.delivery.idVar);
   console.error(`  ${bindings.join(', ')}`);
   console.error(`    stream ${id}`);
   console.error(

@@ -95,6 +95,7 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 
 import { LAKES } from './lake/lakes.mjs';
 import { streamSchemaIdentity } from './lake/schema-identity.mjs';
+import { declareLakeStream, streamDrift } from './lake/stream-drift.mjs';
 
 const argv = process.argv.slice(2);
 const has = (n) => argv.includes(`--${n}`);
@@ -255,17 +256,7 @@ const redact = (v) =>
 const schema = JSON.parse(readFileSync(join(ROOT, LAKE.schemaFile), 'utf8'));
 
 const DECLARED = {
-  stream: {
-    name: LAKE.stream,
-    format: { type: 'json' },
-    // Authenticated because the lake is append-only: a forged write becomes history
-    // that nothing can retract. The shipper does not use this endpoint at all — it
-    // reaches the stream through a [[pipelines]] binding, which carries no credential.
-    // No cors: a browser never posts here, and CORS is not an access control.
-    http: { enabled: true, authentication: true },
-    worker_binding: { enabled: true },
-    schema,
-  },
+  stream: declareLakeStream(LAKE.stream, schema),
   sink: {
     name: LAKE.sink,
     type: 'r2_data_catalog',
@@ -300,9 +291,6 @@ async function find(kind, name) {
   return items.find((x) => x?.name === name) ?? null;
 }
 
-/** One stream field as a comparable line; the API may echo keys we do not declare. */
-const fieldLine = (f) => `${f.name}: ${f.type}${f.unit ? `(${f.unit})` : ''}${f.required ? ' required' : ''}`;
-
 /**
  * Every declared fact about a resource, held against the live one. The keys are the ones
  * `wrangler … get` displays, so a line here can be confirmed with the CLI. Only what is
@@ -311,25 +299,12 @@ const fieldLine = (f) => `${f.name}: ${f.type}${f.unit ? `(${f.unit})` : ''}${f.
  */
 function drift(kind, live) {
   const d = DECLARED[kind];
+  if (kind === 'stream') return streamDrift(d, live);
   const lines = [];
   const same = (label, want, got) => {
     if (want !== got) lines.push(`${label}: declared ${JSON.stringify(want)}, live ${JSON.stringify(got)}`);
   };
-  if (kind === 'stream') {
-    same('format.type', d.format.type, live.format?.type);
-    same('http.enabled', d.http.enabled, Boolean(live.http?.enabled));
-    same('http.authentication', d.http.authentication, Boolean(live.http?.authentication));
-    // The binding is how the shipper reaches the stream at all: a stream with it off
-    // still lists as healthy and `env.SUBSTRAT_OUTBOX_STREAM.send()` fails at runtime.
-    same('worker_binding.enabled', d.worker_binding.enabled, Boolean(live.worker_binding?.enabled));
-    const want = new Map(d.schema.fields.map((f) => [f.name, fieldLine(f)]));
-    const got = new Map((live.schema?.fields ?? []).map((f) => [f.name, fieldLine(f)]));
-    for (const [name, line] of want) {
-      if (!got.has(name)) lines.push(`schema: declared field missing live — ${line}`);
-      else if (got.get(name) !== line) lines.push(`schema: declared ${line}; live ${got.get(name)}`);
-    }
-    for (const [name, line] of got) if (!want.has(name)) lines.push(`schema: live field not declared — ${line}`);
-  } else if (kind === 'sink') {
+  if (kind === 'sink') {
     same('type', d.type, live.type);
     same('format.type', d.format.type, live.format?.type);
     same('format.compression', d.format.compression, live.format?.compression);
