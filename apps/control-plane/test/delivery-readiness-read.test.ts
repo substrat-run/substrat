@@ -126,16 +126,20 @@ describe('delivery retirement readiness, read for one tenant and app (#3473)', (
 
   it('reads one tenant and app: a named scope of another tenant or app, or an app not registered, is not found', async () => {
     const ours = scope({ tenantId: a });
+    const sibling = scope({ tenantId: a });
     const theirs = scope({ tenantId: b });
     const otherApp = scope({ tenantId: a, vertical: 'acme/books' });
-    const { deps, reads } = depsOf({ scopes: [ours, theirs, otherApp] });
+    const { deps, reads } = depsOf({ scopes: [ours, sibling, theirs, otherApp] });
     for (const scopeIds of [[theirs.id], [otherApp.id], [ours.id, theirs.id]]) {
       await expect(readDeliveryReadiness(deps, { tenantId: a, app: CRM, scopeIds: scopeIds as ScopeId[] })).rejects.toThrow(ReadinessNotFound);
     }
     await expect(readDeliveryReadiness(deps, { tenantId: a, app: 'acme/nothing' })).rejects.toThrow(ReadinessNotFound);
     expect(reads.journal).toEqual([]);
-    const named = await readDeliveryReadiness(deps, { tenantId: a, app: CRM, scopeIds: [ours.id as ScopeId] });
-    expect(named).toMatchObject({ verdict: 'broker-configured', coverage: { complete: true, scopesRead: 1, scopesListed: null } });
+    // A hand-picked subset does not cover the app: an active scope left unnamed makes it incomplete.
+    const subset = await readDeliveryReadiness(deps, { tenantId: a, app: CRM, scopeIds: [ours.id as ScopeId] });
+    expect(subset).toMatchObject({ verdict: 'incomplete', coverage: { complete: false, scopesRead: 1, scopesListed: 2, configured: ['named 1 of 2 active scopes'] } });
+    const all = await readDeliveryReadiness(deps, { tenantId: a, app: CRM, scopeIds: [ours.id, sibling.id] as ScopeId[] });
+    expect(all).toMatchObject({ verdict: 'broker-configured', coverage: { complete: true, scopesRead: 2, scopesListed: 2, configured: [] } });
   });
 
   it('is bounded: past the scope limit it is incomplete; at the evidence limit only the evidence is', async () => {

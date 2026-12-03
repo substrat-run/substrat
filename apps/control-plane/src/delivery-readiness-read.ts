@@ -115,11 +115,11 @@ export interface DeliveryReadiness {
   /** Attributed by #3810's receipt only, summed over the scopes read. */
   evidence: { kind: typeof PROVISION_RECONCILE_KIND; brokerKick: number; drain: number; unattributed: number; unreadable: number };
   /**
-   * `configured` names what keeps `verdict` from covering the app (a scope limit, a failed directory
-   * or version read): any makes it `incomplete`. `evidence` names what keeps the evidence from
+   * `configured` names what keeps `verdict` from covering the app (a scope limit, an active scope
+   * left unnamed, a failed directory or version read): any makes it `incomplete`. `evidence` names what keeps the evidence from
    * covering the scopes read (an evidence limit, a journal that could not be read).
    */
-  coverage: { complete: boolean; scopesRead: number; scopesListed: number | null; configured: string[]; evidence: string[] };
+  coverage: { complete: boolean; scopesRead: number; scopesListed: number; configured: string[]; evidence: string[] };
 }
 
 /** The route's query: one tenant, one app, and either named scopes (`scopeId`, repeated) or a `limit`. */
@@ -178,8 +178,14 @@ export async function readDeliveryReadiness(deps: ReadinessReadDeps, q: Readines
   const configuredGaps: string[] = [];
   const evidenceGaps: string[] = [];
 
+  // The app's active scopes in the tenant, listed whichever way the scopes are chosen: a verdict
+  // over fewer than all of them does not cover the app, whether the rest are past the limit or
+  // simply not named.
+  const listed = (await admin.listScopes(actor, { tenantId: q.tenantId, vertical: q.app, status: 'active' }))
+    .filter((s) => s.tenantId === q.tenantId && s.vertical === q.app)
+    .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  const scopesListed = listed.length;
   let scopes: Scope[];
-  let scopesListed: number | null = null;
   if (q.scopeIds && q.scopeIds.length > 0) {
     const named = [...new Set(q.scopeIds)];
     if (named.length > READINESS_SCOPES_MAX) throw new RangeError(`at most ${READINESS_SCOPES_MAX} scopes`);
@@ -190,12 +196,11 @@ export async function readDeliveryReadiness(deps: ReadinessReadDeps, q: Readines
       if (!rec || rec.tenantId !== q.tenantId || rec.vertical !== q.app) throw new ReadinessNotFound(`scope ${id} is not a scope of ${q.app} in tenant ${q.tenantId}`);
       scopes.push(rec);
     }
+    const namedSet = new Set<string>(named);
+    const unnamed = listed.filter((s) => !namedSet.has(s.id)).length;
+    if (unnamed > 0) configuredGaps.push(`named ${listed.length - unnamed} of ${listed.length} active scopes`);
   } else {
     const limit = Math.min(Math.max(1, q.limit ?? READINESS_SCOPES_DEFAULT), READINESS_SCOPES_MAX);
-    const listed = (await admin.listScopes(actor, { tenantId: q.tenantId, vertical: q.app, status: 'active' }))
-      .filter((s) => s.tenantId === q.tenantId && s.vertical === q.app)
-      .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-    scopesListed = listed.length;
     scopes = listed.slice(0, limit);
     if (listed.length > limit) configuredGaps.push(`scope limit: read ${limit} of ${listed.length} active scopes`);
     if (listed.length === 0) configuredGaps.push('no active scope of this app in this tenant');
