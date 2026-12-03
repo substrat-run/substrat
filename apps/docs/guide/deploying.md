@@ -702,7 +702,7 @@ in that order, as the same unprivileged user that installs your dependencies, af
 and the build of the package's workspace dependencies. The first that fails stops the release, and
 the build's answer names the script and shows the end of its output. Each script gets at most nine
 minutes, and less once the build has used most of its time. The version records which scripts
-passed.
+passed, and the dashboard marks it **checks** beside where the version came from.
 
 The build container holds no credentials, so a test that needs a secret, a database or another
 service cannot pass there. Keep running those in your own workflow and record that the build does
@@ -714,7 +714,9 @@ not:
 }
 ```
 
-The skip and its reason are recorded on the version. Without `substrat.checks` the build runs none
+The skip and its reason are recorded on the version, and the dashboard marks it **checks skipped**,
+with the reason on hover. A project that asks for checks but declares none of the three scripts is
+marked **no checks**. Without `substrat.checks` the build runs none
 of these scripts, as before, and a project gated by its own workflow does not pay for them twice.
 
 The push itself also replays your migrations against a populated in-memory scope and refuses one

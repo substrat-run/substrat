@@ -74,12 +74,14 @@ export const MOCK_DEPLOYMENTS: AppDeployments[] = [
     displaySlug: 'helpdesk',
     name: 'Helpdesk',
     source: 'cli',
+    // The project's own checks in the platform build (#2956): passed, skipped with a reason,
+    // asked for with none declared, and (0.1.0, 0.0.5) never run, so the preview shows each.
     versions: [
       // A prerelease carrying a schema change — the widest a version cell ever gets, so the
       // dev preview shows the case the column has to survive rather than only the short one.
-      ver({ id: '01J2Q8Z3V9K4W7X2M5N6P7V400', version: '0.4.0-beta.7', admission: 'pending', admissionNote: null, deploymentRef: 'acme-helpdesk-01j2q8z3v9k4w7x2m5n6p7v400', schemaChange: true, origin: { source: 'git', gitRepo: 'acme/helpdesk', gitCommit: '3e7b91c0d5a4f6289173645aabbccdd001122ff', gitRef: 'main', gate: 'passed' }, createdAt: '2026-07-23T09:30:00Z' }),
-      ver({ id: '01J2Q8Z3V9K4W7X2M5N6P7V300', version: '0.3.0', admission: 'admitted', admissionNote: null, deploymentRef: 'acme-helpdesk-01j2q8z3v9k4w7x2m5n6p7v300', origin: { source: 'git', gitRepo: 'acme/helpdesk', gitCommit: '9f2c1d4b8a7e6f5091827364aabbccdd00112233', gitRef: 'main', gate: 'passed' }, createdAt: '2026-07-22T12:00:00Z' }),
-      ver({ id: '01J2Q8Z3V9K4W7X2M5N6P7V200', version: '0.2.0', admission: 'admitted', admissionNote: null, deploymentRef: 'acme-helpdesk-01j2q8z3v9k4w7x2m5n6p7v200', origin: { source: 'cli', gate: 'skipped' }, createdAt: '2026-07-20T12:00:00Z' }),
+      ver({ id: '01J2Q8Z3V9K4W7X2M5N6P7V400', version: '0.4.0-beta.7', admission: 'pending', admissionNote: null, deploymentRef: 'acme-helpdesk-01j2q8z3v9k4w7x2m5n6p7v400', schemaChange: true, origin: { source: 'git', gitRepo: 'acme/helpdesk', gitCommit: '3e7b91c0d5a4f6289173645aabbccdd001122ff', gitRef: 'main', gate: 'passed', checks: { status: 'passed', ran: ['typecheck', 'test', 'lint:boundaries'] } }, createdAt: '2026-07-23T09:30:00Z' }),
+      ver({ id: '01J2Q8Z3V9K4W7X2M5N6P7V300', version: '0.3.0', admission: 'admitted', admissionNote: null, deploymentRef: 'acme-helpdesk-01j2q8z3v9k4w7x2m5n6p7v300', origin: { source: 'git', gitRepo: 'acme/helpdesk', gitCommit: '9f2c1d4b8a7e6f5091827364aabbccdd00112233', gitRef: 'main', gate: 'passed', checks: { status: 'skipped', reason: 'the tests need a database; the deploy workflow runs them' } }, createdAt: '2026-07-22T12:00:00Z' }),
+      ver({ id: '01J2Q8Z3V9K4W7X2M5N6P7V200', version: '0.2.0', admission: 'admitted', admissionNote: null, deploymentRef: 'acme-helpdesk-01j2q8z3v9k4w7x2m5n6p7v200', origin: { source: 'cli', gate: 'skipped', checks: { status: 'none' } }, createdAt: '2026-07-20T12:00:00Z' }),
       ver({ id: '01J2Q8Z3V9K4W7X2M5N6P7V100', version: '0.1.0', admission: 'pending', admissionNote: null, deploymentRef: 'acme-helpdesk-01j2q8z3v9k4w7x2m5n6p7v100', createdAt: '2026-07-18T12:00:00Z' }),
       // A 5th version so the dev preview exercises the collapsed list's "All N versions" link.
       ver({ id: '01J2Q8Z3V9K4W7X2M5N6P7V050', version: '0.0.5', admission: 'admitted', admissionNote: null, deploymentRef: 'acme-helpdesk-01j2q8z3v9k4w7x2m5n6p7v050', createdAt: '2026-07-16T12:00:00Z' }),
