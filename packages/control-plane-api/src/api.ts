@@ -12426,8 +12426,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const passesDecision = platformPassesDecision({ entry: manifest.entry, modules });
     const supplyPasses = ('supply' in passesDecision && passesDecision.supply) || (prior?.doClasses.includes(PLATFORM_PASS_BOX_CLASS) ?? false);
     // #3466: a supervised scope's facet, read from the version's own bundle; the push accepted it.
+    // Refused rather than served without its loader, which would fail every call on a scope.
     const facetDecision = platformScopeFacetDecision(manifest, { entry: manifest.entry, modules });
-    const supplyScopeFacet = 'supply' in facetDecision && facetDecision.supply;
+    if ('refuse' in facetDecision) throw new ControlPlaneError(422, facetDecision.refuse);
+    const supplyScopeFacet = facetDecision.supply;
     const doClasses = deployedDoClasses(manifest.doClasses, manifest.platformSweeper, supplyBroker, supplyPasses);
     // #301 PR-2: every serving upload re-derives the per-tenant store D1 bindings from
     // the ledger and sends them WITH the bundle's own bindings — an upload's `bindings`
@@ -12703,8 +12705,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const passesDecision = platformPassesDecision({ entry: manifest.entry, modules });
     const supplyPasses = ('supply' in passesDecision && passesDecision.supply) || (prior?.doClasses.includes(PLATFORM_PASS_BOX_CLASS) ?? false);
     // #3466: a supervised scope's facet, read from the version's own bundle; the push accepted it.
+    // Refused rather than served without its loader, which would fail every call on a scope.
     const facetDecision = platformScopeFacetDecision(manifest, { entry: manifest.entry, modules });
-    const supplyScopeFacet = 'supply' in facetDecision && facetDecision.supply;
+    if ('refuse' in facetDecision) throw new ControlPlaneError(422, facetDecision.refuse);
+    const supplyScopeFacet = facetDecision.supply;
     const doClasses = deployedDoClasses(manifest.doClasses, manifest.platformSweeper, supplyBroker, supplyPasses);
     const wire = await deployVerticalScript(
       deps.deployVertical,
