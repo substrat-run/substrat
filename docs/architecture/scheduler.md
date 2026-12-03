@@ -222,7 +222,7 @@ later one standing; a clear keeps its stamp, so a late arm cannot bring the tena
 object's next note is newer than any it sent. A note that fails is logged and never thrown, so the
 object's alarm and rows, and the pass's handoff check, stand without the index. Nothing binds it yet.
 
-**The nudge (#3540), the safety net's second half, built and bound nowhere.** `runTenantDueNudge`
+**The nudge (#3540), the safety net's second half, built and `switched`.** `runTenantDueNudge`
 (adapter-cloudflare) reads the index's selection a page at a time, oldest first, up to `maxTenants` (500)
 a run, and asks each selected tenant's due-work object once to `recheck` itself. The selection is a
 hint, so the object judges afresh: it refuses a tenant it does not hold, drops a kind its deployment no
@@ -230,10 +230,18 @@ longer owns unrun (as its alarm would), arms the alarm only when it is missing o
 handoff check's rule), leaves an alarm earlier than its rows alone, and notes what it found, which
 removes an index row that was ahead of or behind its object or stood for an object holding nothing. It
 runs no row: the alarm does. A tenant met twice in one run, because its own re-check moved it past the
-cursor, is skipped; a re-check that throws is counted and named, and the run goes on. No cron runs it
-and no deployment calls it: its cadence and how overdue a row must be are open owner choices of K-69.
-What it cannot see is a tenant whose note never landed and whose alarm was then lost. By default the
-object notes after the arm.
+cursor, is skipped; a re-check that throws is counted and named, and the run goes on. What it cannot
+see is a tenant whose note never landed and whose alarm was then lost. By default the object notes
+after the arm.
+
+The control plane runs it behind `TENANT_DUE_INDEX_NOTES=on` (unset by default), at the head of every
+`*/15` pass and before the handoff checks, with K-69's defaults: rows overdue past the hour, at most 500
+tenants a pass. It logs one line a pass, `{"tenantDueIndex":"nudge","lag":{…},"selected":…,"armed":…,…}`,
+the index's lag as the nudge found it and what the nudge did; a nudge that fails as a whole is logged and
+the pass goes on. The handoff checks stay as the **reserve**: running after the nudge, they rescue only
+what it did not reach, which is exactly what their coverage line counts and names. Unset, no nudge runs.
+Running it every pass rather than hourly is this wiring's choice, not K-69's: the hour is the bound a row
+must pass, and a nudge over an index whose selection is empty reads one index page.
 
 **K-69's order, the note before the arm (#3540), built and bound nowhere.** A due-work object given
 `indexOrder: 'note-first'` notes first and arms after. It records in its own storage the newest note
@@ -280,7 +288,7 @@ whether it is the event path's miss or a heal the pass still owns. Each site log
 `{"tenantDueIndex":"coverage","site":…,"rescued":…,"covered":…,"late":…,"missed":…,"unread":…,"unheld":…,"named":[…]}`,
 naming up to 20 of the tenants not covered. The check is retirable once, across a period the owner
 sets, `late`, `missed` and `unread` stay at zero and `unheld` is explained site by site. The switch
-moves no work: with it on the check still rescues every tenant it did, and the nudge stays unbound.
+retires nothing: with it on the check still runs on every pass and rescues every tenant the nudge left.
 
 ### 3.3 The CP-less vertical's own timer (#461) — landed
 
