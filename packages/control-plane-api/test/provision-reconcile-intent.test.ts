@@ -9,9 +9,11 @@ import {
   instant,
   platformActorId,
   platformRequestId,
+  provisionReconcileResult,
   scopeId,
   tenantId,
   type PlatformRequest,
+  type ProvisionReconcileResult,
   type Scope,
 } from '@substrat-run/contracts';
 import { ulid, type ReconcileOutcome } from '@substrat-run/kernel';
@@ -60,10 +62,11 @@ function world(over: Partial<Scope> = {}, reach: (target: string) => Promise<'un
     boundShapes: { versionId: 'v1', types: [] },
     ...over,
   } as unknown as Scope;
-  const handler = (enabled = true) =>
+  const handler = (enabled = true, deliveryPath?: ProvisionReconcileResult['deliveryPath']) =>
     provisionReconcileHandler({
       actor: ACTOR,
       enabled,
+      ...(deliveryPath ? { deliveryPath } : {}),
       admin: {
         getScopeRecord: async () => (calls.push('read'), rec),
         verticalServing: async () => ({ ref: 'acme-live', versionId: 'v4', doClasses: [], migrationTag: 't' }),
@@ -119,5 +122,22 @@ describe('the provision-reconcile intent handler (K-69)', () => {
     expect(report).toMatchObject({ pending: 1, done: 0, failed: 0 });
     expect(settled).toEqual([expect.objectContaining({ status: 'pending', lastError: 'the deployment answered 503' })]);
     expect(calls).toEqual(['read', 'reconcile v4']);
+  });
+
+  it.each(['broker-kick', 'drain'] as const)('journals the %s path on an up-to-date install', async (deliveryPath) => {
+    const current = world({ provisionedVersionId: 'v4', retirementsFinishedVersionId: 'v4', boundShapes: { versionId: 'v4', types: [] } });
+    const intent = { ...ask(), payload: { wokeOn: 'v4', deliveryPath: 'invented-by-caller' } };
+    const settled: unknown[] = [];
+    const report = await drainScopePlatformRequests(
+      {
+        listPlatformRequests: async () => [intent],
+        settlePlatformRequest: async (_t, _s, _id, body) => void settled.push(provisionReconcileResult.parse(body.result)),
+      },
+      ctx,
+      { [PROVISION_RECONCILE_KIND]: current.handler(true, deliveryPath) },
+    );
+    expect(report).toMatchObject({ done: 1, pending: 0, failed: 0 });
+    expect(settled).toEqual([{ outcome: 'up-to-date', versionId: 'v4', deliveryPath }]);
+    expect(current.calls).toEqual(['read']);
   });
 });

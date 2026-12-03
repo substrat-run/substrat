@@ -3854,6 +3854,7 @@ async function drainOneScope(
         // Its own actor, so the admin log tells a receipt from the scope's ask from the pass's.
         actor: RECONCILE_ON_WAKE_ACTOR,
         enabled: reconcileOnWakeEnabled(env.PROVISION_RECONCILE_ON_WAKE),
+        ...(delivery.mode === 'live' ? { deliveryPath: opts?.byBroker ? 'broker-kick' : 'drain' } : {}),
         reconcile: (tenant, scope, target) => reconcileOneScope(env, tenant, scope, target),
       }),
       // #2102: a vertical's mail, requested inside an operation and sent once it committed —
