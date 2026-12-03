@@ -224,6 +224,112 @@ describe('a snapshot past the store budget goes on in a job, when switched on (#
     expect([...w.jobs.jobs.values()].map((job) => job.status)).toEqual(['copying']);
   });
 
+  describe('a status read reports where a snapshot is and changes nothing (#2854)', () => {
+    const status = (w: World, s: string, fork: string, tenant: string = t) =>
+      w.app.request(`/tenants/${tenant}/scopes/${s}/snapshots/${fork}/status`, { headers: auth });
+    /** Every call on the job store the route makes that could change a job, counted; and the world as it was. */
+    const watched = (w: World) => {
+      const changes: string[] = [];
+      for (const name of ['start', 'claim', 'forget'] as const) {
+        const call = w.jobs[name].bind(w.jobs) as (...args: unknown[]) => Promise<unknown>;
+        (w.jobs as unknown as Record<string, unknown>)[name] = async (...args: unknown[]) => {
+          changes.push(name);
+          return call(...args);
+        };
+      }
+      const before = async (fork: string) => ({
+        jobs: structuredClone([...w.jobs.jobs.entries()]),
+        storeCalls: w.driver.calls.length,
+        fork: await host.admin.getScopeRecord(staff, t, fork as ScopeId),
+      });
+      return { changes, before };
+    };
+    const read = async (w: World, s: string, fork: string, watch: ReturnType<typeof watched>) => {
+      const was = await watch.before(fork);
+      const res = await status(w, s, fork);
+      expect(res.status, await res.clone().text()).toBe(200);
+      expect(await watch.before(fork)).toEqual(was);
+      expect(watch.changes).toEqual([]);
+      return (await res.json()) as Record<string, unknown>;
+    };
+
+    it('switched off, there is nothing to report, even with a job store', async () => {
+      const w = world({ switched: false });
+      const s = await install();
+      expect((await status(w, s, scopeId.parse(ulid()))).status).toBe(501);
+    });
+
+    it('reads copying, then staged, then finished, and never claims, steps or finishes the job', async () => {
+      const w = world();
+      const { s, fork } = await started(w);
+      const watch = watched(w);
+      expect(await read(w, s, fork, watch)).toMatchObject({ snapshotId: fork, sourceScopeId: s, state: 'copying', stores: 2, scope: { status: 'provisioning' } });
+      await w.settle();
+      const staged = await read(w, s, fork, watch);
+      expect(staged).toMatchObject({ state: 'staged', finishing: false, storesMoved: 2 });
+      expect(Date.parse(staged.finishableUntil as string)).toBeGreaterThan(Date.now());
+      expect(w.driver.callsOf('substrat.commit-stage')).toBe(0);
+
+      expect((await snapshot(w, s, { snapshotId: fork })).status).toBe(201);
+      watch.changes.length = 0;
+      expect(await read(w, s, fork, watch)).toMatchObject({ state: 'finished', scope: { status: 'active', verticalVersionId: versionId } });
+    });
+
+    it('a failure the job holds, and a job whose steps stopped, read as failed without the job being given up', async () => {
+      const w = world();
+      const s = await install();
+      w.driver.put(store(s, 'GRAPH'), 25);
+      let fork = '';
+      w.driver.intercept((call) => call.operation === 'substrat.stage-page' && call.objectName === store(fork, 'GRAPH') && (call.input as { seq: number }).seq === 2
+        ? Response.json({ error: { code: 'validation_failed', status: 422 } })
+        : undefined);
+      fork = ((await (await snapshot(w, s)).json()) as { snapshotId: string }).snapshotId;
+      await w.settle();
+      const watch = watched(w);
+      expect(await read(w, s, fork, watch)).toMatchObject({ state: 'failed', error: { status: 422 } });
+
+      const stalled = await started(w);
+      const [id, job] = [...w.jobs.jobs.entries()].find(([, held]) => held.spec.place.scopeId === stalled.fork)!;
+      w.jobs.jobs.set(id, { ...job, updatedAt: job.updatedAt - 3_600_000 });
+      watch.changes.length = 0;
+      expect(await read(w, stalled.s, stalled.fork, watch)).toMatchObject({ state: 'failed', stalled: true, error: { status: 504 } });
+      expect(w.jobs.jobs.get(id)?.status).toBe('copying');
+    });
+
+    it('a fork no job names any more is unknown, never failed, unless its row says it was activated', async () => {
+      const w = world();
+      const { s, fork } = await started(w);
+      // The record goes as a host restart or a forget would take it; the fork stays provisioning.
+      w.jobs.jobs.clear();
+      const watch = watched(w);
+      expect(await read(w, s, fork, watch)).toMatchObject({ state: 'unknown', scope: { status: 'provisioning' }, copies: [] });
+
+      // A snapshot that fit one request has no job, and its fork reads as finished.
+      const small = await install();
+      w.driver.put(store(small, 'GRAPH'), 3);
+      const taken = await snapshot(w, small);
+      expect(taken.status).toBe(201);
+      const { id: smallFork } = (await taken.json()) as { id: string };
+      expect(await read(w, small, smallFork, watch)).toMatchObject({ state: 'finished' });
+    });
+
+    it('a fork is unknown under another source scope or another tenant, and an id that is no fork of the scope is unknown', async () => {
+      const w = world();
+      const { s, fork } = await started(w);
+      const other = await install();
+      const elsewhere = await install(u);
+      for (const res of [
+        await status(w, other, fork),
+        await status(w, elsewhere, fork, u),
+        await status(w, s, scopeId.parse(ulid())),
+        await status(w, s, other),
+      ]) {
+        expect(res.status).toBe(404);
+      }
+      expect([...w.jobs.jobs.values()].map((job) => job.status)).toEqual(['copying']);
+    });
+  });
+
   describe('the job holds the copy lease of the script the fork was copied into (#1722)', () => {
     const place = (fork: string) => ({ tenantId: t, scopeId: fork, vertical: VERTICAL });
     const snapshotJob = (source: string, fork: string) => newStoreMoveJob({
