@@ -24,7 +24,7 @@ import {
   type MailInLandingOf,
   type MailInStore,
 } from '@substrat-run/connector-mail-in';
-import { runningVersionOf, type ScopeHost } from '@substrat-run/kernel';
+import { runningVersionOf, type HostAdmin, type ScopeHost } from '@substrat-run/kernel';
 import type { CloudflareScopeHost } from '@substrat-run/adapter-cloudflare';
 import { mintedConnectionBook, mintedConnectionDoor, mintedConnectionsByAccount, type MailInTenantDoor } from '@substrat-run/control-plane-api';
 
@@ -71,15 +71,28 @@ export function mailInInboundDeps(env: MailInEnv): MailInInboundDeps {
 /**
  * The landing a scope's RUNNING version declares — the serving script's version when the scope is
  * on one, its bound version otherwise (`runningVersionOf`), read off the stored manifest.
+ *
+ * K-65 (#3539): a listed app's earlier major is served from a script of its own, and a release into
+ * it moves that major's entry of `earlier_majors` without rebinding its installs. So the pointer
+ * carries the earlier majors, and an install on one reads the landing of the version its script
+ * runs, never the version it was bound to before that release.
  */
-export function landingOfFor(host: CloudflareScopeHost): MailInLandingOf {
+export function landingOfFor(
+  host: { admin: Pick<HostAdmin, 'listVerticals'> } & Pick<CloudflareScopeHost, 'versionConnectionLandings'>,
+): MailInLandingOf {
   return async (scope) => {
     // The vertical's serving pointer is read only when the scope is on a serving script: nothing
     // else can differ from its binding.
     const v = scope.servingRef ? (await host.admin.listVerticals(MAIL_IN_ACTOR)).find((x) => x.slug === scope.vertical) : undefined;
     const versionId = runningVersionOf(
       { verticalVersionId: scope.verticalVersionId as never, servingRef: scope.servingRef as never },
-      v?.servingRef && v.servingVersionId ? { ref: v.servingRef, versionId: v.servingVersionId } : null,
+      v?.servingRef && v.servingVersionId
+        ? {
+            ref: v.servingRef,
+            versionId: v.servingVersionId,
+            ...(v.earlierMajors?.length ? { earlier: v.earlierMajors.map((m) => ({ ref: m.ref, versionId: m.versionId })) } : {}),
+          }
+        : null,
     );
     if (!versionId) return null;
     const fact = await host.versionConnectionLandings(scope.vertical, versionId);
