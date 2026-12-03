@@ -54,6 +54,7 @@ import {
 } from './push.js';
 import { printVersions } from './versions.js';
 import { checkOutboundDeclared } from './outbound-scan.js';
+import { containerPassesModule, formatBundledPasses } from './container-passes.js';
 import { exportBreakLines, parseReviewToken, promote, type PromoteResult } from './promote.js';
 import { formatPromoteReview, readPromoteReview } from './promote-review.js';
 import { formatStatus, readStatus } from './status.js';
@@ -681,6 +682,10 @@ async function cmdPush(): Promise<void> {
       slug,
       storeDrivers,
     );
+    // The container passes (#3824), bundled exactly as the push bundles them: a pass over the cap, or
+    // one that does not bundle, is refused here in the push's own words instead of at the upload.
+    const passes = await containerPassesModule(dir);
+    if (passes) (jsonCheck ? console.error : console.log)(formatBundledPasses(passes));
     // The schedule check (#1646) the push would make — `--check` is the whole local gate, so
     // a vertical whose schedules nothing would run is refused here too. A tree with no deploy
     // config has no bindings to judge; the push itself names that refusal.

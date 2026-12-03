@@ -24,7 +24,8 @@
  * and whatever it did since its last step is done again by the pass that took over. So a step's
  * effect is either memoised by `pass.step` or safe to repeat.
  *
- * Imports nothing but the kernel's byte and fetch shapes, so a pass bundle stays small.
+ * Imports nothing but the kernel's byte and fetch shapes, so a pass bundle stays small: a pass that
+ * does nothing is held to a budget by `test/container-pass-bundle.test.ts` (#3824).
  */
 import { bytesStream, isSizedByteStream, type ByteStream, type SizedByteStream } from './byte-stream.js';
 import { globalFetch, type ConnectorResponse, type FetchLike } from './connector-transport.js';

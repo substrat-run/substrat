@@ -78,13 +78,14 @@ function strayImports(
 }
 
 describe('zero-import subpaths (#1998)', () => {
-  it('the kernel has the two the platform entry reaches, contracts the eight', () => {
+  it('the kernel has the two the platform entry reaches, contracts the nine', () => {
     expect(KERNEL.map(([path]) => path).sort()).toEqual(['./invocation-line', './ulid']);
     // And the exemption names a subpath that exists, so it cannot outlive what it exempts.
     const all = subpathsOf(join(import.meta.dirname, '..')).map(([path]) => path);
     expect([...TEST_ONLY, ...NOT_IN_ENTRY].filter((path) => !all.includes(path))).toEqual([]);
     expect(CONTRACTS.map(([path]) => path).sort()).toEqual([
       './auth-diagnostics',
+      './connector-attachment-limits',
       './invocation-record',
       './public-read',
       './scope-store-envelope',

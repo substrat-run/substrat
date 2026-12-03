@@ -243,7 +243,10 @@ as usual, and places it in `package.json` under `substrat.jobs`: a curated runti
 `node24-ffmpeg`), an instance size, a pass deadline and the entry whose default export is
 `containerPass(handler)` from `@substrat-run/kernel/container-pass`. `substrat push` bundles each
 entry into the release, and the upload adds the platform's pass box to the vertical's own script, so
-a vertical deploys no service and builds no image.
+a vertical deploys no service and builds no image. A pass carries what it imports and nothing more
+(a pass that does nothing is about 10 KB), up to 5 MB each; a large tool belongs in the runtime
+image. `substrat push --check` bundles every pass the same way, so a pass over the cap, or one that
+does not bundle, is refused there in the push's own words.
 
 The scope's drive claims a run and hands its pass to the box, which starts a container with no
 network of its own. The pass reaches its run only through one door, served by the vertical's own

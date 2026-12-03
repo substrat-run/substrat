@@ -6,7 +6,7 @@ import { join, basename, delimiter, dirname, extname, relative, resolve } from '
 import { pathToFileURL } from 'node:url';
 import { webcrypto } from 'node:crypto';
 import { build } from 'esbuild';
-import { containerPassesModule } from './container-passes.js';
+import { containerPassesModule, formatBundledPasses } from './container-passes.js';
 import {
   migrationDigestOf,
   DECLARED_OUTPUT_FIELDS_MAX,
@@ -2125,7 +2125,7 @@ export async function buildRelease(
   if (passes) {
     if (files.includes(passes.name)) throw new Error(`the worker build wrote a module named ${passes.name}, which substrat push writes itself`);
     modules.push({ name: passes.name, content: passes.content });
-    console.log(`bundled ${passes.jobs.length} container pass(es): ${passes.jobs.join(', ')}`);
+    console.log(formatBundledPasses(passes));
   }
   // Track B (#3466): a supervised entry's scope code, packaged from the versions the vertical pins, as
   // a Text module the script never runs. The uploader binds the Worker Loader that loads it. Part of
