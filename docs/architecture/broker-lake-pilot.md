@@ -44,10 +44,11 @@ everything that changes production (a switch, a serve, the event itself) is an o
 All of these hold before the controlled event (section 4). The checker verifies the ones marked ✓; the rest are confirmed
 by the owner, who records the answer in the pilot's issue.
 
-1. **The release.** The first release after `@substrat-run/kernel@0.233.0` (3 December 2026), the
-   one whose Version PR carries `.changeset/delivery-lake-single-app.md`. Its deploy puts #3830's
-   configuration on the production control plane. Confirm the production deploy of the control
-   plane from that release finished green.
+1. **The release.** `0.234.0` (`@substrat-run/kernel` and `@substrat-run/control-plane-api`,
+   3 December 2026, Version PR #3839), the first to carry #3830's pilot configuration
+   (`.changeset/delivery-lake-single-app.md`), or any later one. Its deploy puts that configuration
+   on the production control plane. Confirm the production control-plane deploy from that release
+   run finished green.
 2. **The pilot pair.** One tenant and app: the app is the one `BROKER_DELIVERY_LAKE_APPS` names,
    and the tenant is one that has an active production install of it. Pick **one scope** of that
    install that is quiet (no other traffic expected for the trial's half hour). Write the three ids
