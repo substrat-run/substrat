@@ -1,9 +1,0 @@
-{
-  "name": "spike-container-passes",
-  "main": "index.js",
-  "compatibility_date": "2026-11-01",
-  "containers": [{ "class_name": "PassBox", "scheduling_policy": "durable_object",
-    "images": { "ffmpeg": { "dockerfile": "../ffmpeg/Dockerfile" } } }],
-  "durable_objects": { "bindings": [{ "name": "PASSBOX", "class_name": "PassBox" }] },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["PassBox"] }]
-}

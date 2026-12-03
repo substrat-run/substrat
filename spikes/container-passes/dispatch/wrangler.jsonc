@@ -1,3 +1,0 @@
-{ "name": "substrat-spike-container-dispatch", "main": "index.js", "compatibility_date": "2026-11-01",
-  "workers_dev": true,
-  "dispatch_namespaces": [{ "binding": "NS", "namespace": "substrat-spike-container-passes" }] }
