@@ -19,12 +19,13 @@ import type { TenantDueRecheck, TenantDueWorkDo } from './tenant-due-work-do.js'
  *   longer owns, and notes what it found, which removes a stale index row.
  * - **One tenant's failure is its own.** A re-check that throws is counted and named; the run goes on.
  *
- * What it cannot see: a tenant whose note never reached the index. The object notes AFTER its alarm is
- * armed and logs a note that fails, so such a tenant still runs from its alarm, and is invisible only if
- * that alarm is later lost too. The `*\/15` pass's handoff check is what covers that today: each
- * `ensure` it makes notes the tenant again. K-69 orders the other way round (the index row first, and
- * no alarm when it fails); until one of the two holds, the handoff check is the missed-note fallback
- * and is not retired by this.
+ * What it cannot see: a tenant whose note never reached the index. By default the object notes AFTER its
+ * alarm is armed and logs a note that fails, so such a tenant still runs from its alarm, and is invisible
+ * only if that alarm is later lost too. Under `indexOrder: 'note-first'` (K-69's order) an object arms
+ * only where a note the index took covers the alarm, so a lost alarm is always in the selection; what is
+ * left is an object whose FIRST note failed, which holds rows and neither an alarm nor an index row. In
+ * both orders the `*\/15` pass's handoff check covers that: each `ensure` it makes notes the tenant
+ * again. So the handoff check is the missed-note fallback and is not retired by this.
  */
 
 export interface TenantDueNudgeOptions {
