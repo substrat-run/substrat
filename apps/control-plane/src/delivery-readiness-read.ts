@@ -40,6 +40,7 @@ import {
   CONNECTION_BIND_KIND,
   CONNECTION_UNBIND_KIND,
   CONNECT_LINK_REVOKE_KIND,
+  CONNECT_PROVIDER_KIND,
   CONNECTOR_DISPATCH_KIND_PREFIX,
   MAIL_IN_ADDRESS_KIND,
   MODEL_USAGE_KIND,
@@ -106,18 +107,34 @@ export const PATH_RECORDING_KINDS = [
   MAIL_IN_ADDRESS_KIND,
 ] as const;
 
-/** Which receipt writer records a kind's `deliveryPath`: the kind's own, every connector's, or `none`. */
-export type KindAttribution = (typeof PATH_RECORDING_KINDS)[number] | 'connector' | 'none';
+/**
+ * Which receipt writer records a kind's `deliveryPath`: the kind's own, every connector's, or none.
+ * `consent-page` is a kind no drain delivers (#3374): a `connect-provider` intent is settled `done` by
+ * the platform's consent page when a person's browser redeems it, and a drain only leaves a fresh one
+ * alone or settles an expired one `failed`. No delivery path applies to it, so none is recorded or
+ * read, and the reason says so rather than reading as a writer that records none.
+ */
+export type KindAttribution = (typeof PATH_RECORDING_KINDS)[number] | 'connector' | 'consent-page' | 'none';
 const PATH_RECORDING: ReadonlySet<string> = new Set(PATH_RECORDING_KINDS);
 export const attributionOfKind = (kind: string): KindAttribution =>
   PATH_RECORDING.has(kind)
     ? (kind as (typeof PATH_RECORDING_KINDS)[number])
     : kind.startsWith(CONNECTOR_DISPATCH_KIND_PREFIX)
       ? 'connector'
-      : 'none';
+      : kind === CONNECT_PROVIDER_KIND
+        ? 'consent-page'
+        : 'none';
 
 /** `KindEvidence.why` for a kind whose receipt writer records no delivery path. */
 export const KIND_RECORDS_NO_PATH = "this kind's receipt records no delivery path; its rows are unattributed and its result is not read";
+
+/** `KindEvidence.why` for `connect-provider`: settled by a person's visit to the consent page, never by a drain. */
+export const KIND_SETTLED_BY_CONSENT_PAGE =
+  'settled by the consent page a person visits, never by a drain or a broker kick: no delivery path applies to this kind, so its rows record none and its result is not read';
+
+/** Why every row of a kind is unattributed, or null for a kind whose receipt records the path. */
+const whyUnattributed = (attribution: KindAttribution): string | null =>
+  attribution === 'none' ? KIND_RECORDS_NO_PATH : attribution === 'consent-page' ? KIND_SETTLED_BY_CONSENT_PAGE : null;
 
 /** One kind's settled rows, as attributed by its own receipt writer. */
 export interface KindEvidence {
@@ -261,7 +278,7 @@ export function kindEvidenceOf(rows: readonly PlatformRequestEntry[]): KindEvide
     const attribution = attributionOfKind(kind);
     let e = byKind.get(kind);
     if (!e) {
-      e = { kind, attribution, settled: 0, brokerKick: 0, drain: 0, unattributed: 0, unreadable: 0, why: attribution === 'none' ? KIND_RECORDS_NO_PATH : null };
+      e = { kind, attribution, settled: 0, brokerKick: 0, drain: 0, unattributed: 0, unreadable: 0, why: whyUnattributed(attribution) };
       byKind.set(kind, e);
     }
     e.settled += 1;
@@ -269,8 +286,9 @@ export function kindEvidenceOf(rows: readonly PlatformRequestEntry[]): KindEvide
       e.unreadable += 1;
       continue;
     }
-    // A kind no writer stamps: its result is never read, so no field in it is taken for a path.
-    if (attribution === 'none') {
+    // A kind no writer stamps, or no drain delivers: its result is never read, so no field in it is
+    // taken for a path.
+    if (whyUnattributed(attribution) !== null) {
       e.unattributed += 1;
       continue;
     }
