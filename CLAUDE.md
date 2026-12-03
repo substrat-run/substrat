@@ -660,7 +660,9 @@ none, #1902, bundled from adapter-cloudflare's `defineScopeSweeperDO`),
 `lint:auth-schema`, `lint:lake-schema` (`tools/lake-schema-emit.mjs`: the Tier-2 stream
 schemas, derived from the outbox DDL the same way `lint:spine-ddl` reads it, from the directory
 outbox's, and (#3472) from the broker's `broker_delivery_events` as the kernel's built
-`migrateBrokerStore` creates it, so it needs the build), `lint:mtls-wasm`
+`migrateBrokerStore` creates it, so it needs the build; plus that last schema's identity, which
+control-plane-api's `broker-delivery-stream.generated.ts` carries and `BROKER_DELIVERY_LAKE_STREAM`
+must name before the uploader binds the stream), `lint:mtls-wasm`
 (`tools/mtls-wasm-emit.mjs`: the social relay's TLS module, rustls compiled to WebAssembly from
 `apps/social-relay/mtls-wasm/` inside a digest-pinned image as linux/amd64. A `.wasm` is the one
 artifact a reviewer cannot read, so CI's `mtls-wasm` job rebuilds it and refuses one differing
