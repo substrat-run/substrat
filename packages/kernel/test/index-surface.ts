@@ -97,6 +97,9 @@ export const INDEX_VALUE_EXPORTS = [
   'CONNECTOR_DISPATCH_REQUESTED_BY',
   'CONNECT_LINKS_DDL',
   'CONTAINER_OBJECT_CLASS',
+  // D-85 (#3752): the container pass's door, its local runner and the box's registry, which both adapters reach.
+  'CONTAINER_PASSES_KEY',
+  'CONTAINER_PASS_DOOR_HOST',
   'CONTAINER_SCRIPT_PREFIX',
   'CONTINUATION_POSITION_CAP',
   'COPY_BACKFILL_SCOPE_SQL',
@@ -576,6 +579,7 @@ export const INDEX_VALUE_EXPORTS = [
   // #3540: a run of a due-by-event schedule clears its date in its own transaction; both adapters call it.
   'consumeScheduleDue',
   'consumersFor',
+  'containerPassRegistration',
   'copyBackfillParams',
   'copyBackfillRefusal',
   'copyMoveConfirmParams',
@@ -801,6 +805,7 @@ export const INDEX_VALUE_EXPORTS = [
   'jobRunEndedOutbox',
   'jobRunListLimit',
   'jobRunOf',
+  'jobSystemKeysOf',
   'kernelJobFor',
   // #2498: a sized stream as the runtime's fetch and R2 take it; the R2 store and the vertical client use it.
   'knownLengthInit',
@@ -846,6 +851,7 @@ export const INDEX_VALUE_EXPORTS = [
   'loadedFromScopeNote',
   // #2555: the directory's role set a load projects, judged against the state it has just loaded.
   'loadedRoleSetRefusedRole',
+  'localContainerPasses',
   // K-65 (#3539 part 2): an earlier major's end date, and the refusal of a stated one too soon.
   'majorEndRefusal',
   'majorEndsAt',
@@ -942,6 +948,7 @@ export const INDEX_VALUE_EXPORTS = [
   'parseDirectoryLakeCapture',
   'parseScopeDelegation',
   'parseValidationRecords',
+  'passDoorRequestOf',
   // #2252: the peer rule the adapters' doors, the platform's resolvers and the dashboard share.
   'peerCallerAt',
   'peerGrantsStatus',
@@ -1095,6 +1102,7 @@ export const INDEX_VALUE_EXPORTS = [
   'refuseUnlicensedOrphanSweep',
   'registerMembershipExecutor',
   'registerTrashTargets',
+  'registeredContainerPasses',
   'registeredMigrationsOf',
   'registryImportCandidates',
   // #2446: the reservation a pushed registry marks, and the promote's question of a scope it moves.
@@ -1224,6 +1232,7 @@ export const INDEX_VALUE_EXPORTS = [
   'secondHomeRefusal',
   // #3488: the sender's delivery declarations by type, as a scope's handoff reads them.
   'senderDeliveryOf',
+  'serveContainerPassDoor',
   'servedFromRow',
   'servesAsFrom',
   'servesNowParams',

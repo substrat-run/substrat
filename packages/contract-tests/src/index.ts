@@ -155,6 +155,8 @@ export { schedulePlatformRequestsContractSuite } from './schedule-platform-reque
 export { jobRunContractSuite } from './job-run-suite.js';
 export { jobStartContractSuite } from './job-start-suite.js';
 export { JOB_START_KEY, JOB_START_MODULE_ID, jobStartMod } from './job-start-module.js';
+export { containerPassContractSuite } from './container-pass-suite.js';
+export { CONTAINER_PASS_MODULE_ID, containerPassMod } from './container-pass-module.js';
 export { systemSwitchContractSuite } from './system-switch-suite.js';
 export {
   verticalEventsContractSuite,

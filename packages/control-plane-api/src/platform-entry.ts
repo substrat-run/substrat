@@ -33,6 +33,12 @@ import {
   PLATFORM_BROKER_BINDING,
   PLATFORM_BROKER_CLASS,
   PLATFORM_DELIVERY_BROKER_KEY,
+  PLATFORM_PASS_BOX_CLASS,
+  PLATFORM_PASS_DOOR_ENTRYPOINT,
+  PLATFORM_PASS_EGRESS_ENTRYPOINT,
+  PLATFORM_PASSES_BINDING,
+  PLATFORM_PASSES_MODULE,
+  SCOPE_DUE_HOST_KEY,
   PLATFORM_SWEEPER_BINDING,
   PLATFORM_SWEEPER_CLASS,
   PLATFORM_SWEEPER_VAR,
@@ -51,12 +57,19 @@ import {
   PLATFORM_SWEEPER_SOURCE,
   PLATFORM_BROKER_MODULE,
   PLATFORM_BROKER_SOURCE,
+  PLATFORM_PASS_BOX_MODULE,
+  PLATFORM_PASS_BOX_SOURCE,
 } from './platform-entry.generated.js';
 
-export { PLATFORM_BROKER_MODULE, PLATFORM_ENTRY_MODULE, PLATFORM_SWEEPER_MODULE };
+export { PLATFORM_BROKER_MODULE, PLATFORM_ENTRY_MODULE, PLATFORM_PASS_BOX_MODULE, PLATFORM_SWEEPER_MODULE };
 
 /** The modules the uploader adds to a bundle; an archive script read back carries them too. */
-export const PLATFORM_MODULES: ReadonlySet<string> = new Set([PLATFORM_ENTRY_MODULE, PLATFORM_SWEEPER_MODULE, PLATFORM_BROKER_MODULE]);
+export const PLATFORM_MODULES: ReadonlySet<string> = new Set([
+  PLATFORM_ENTRY_MODULE,
+  PLATFORM_SWEEPER_MODULE,
+  PLATFORM_BROKER_MODULE,
+  PLATFORM_PASS_BOX_MODULE,
+]);
 
 /** The line `invocationLog` writes, as it appears in any build: `substrat:"invocation"`. */
 const WRITES_THE_LINE = /substrat['"]?\s*:\s*["']invocation["']/;
@@ -231,6 +244,44 @@ export function platformBrokerDecision(
   return { supply: false };
 }
 
+/** The kernel's launcher key (`CONTAINER_PASSES_KEY`): a bundle whose scope host reads it carries it. */
+const CONTAINER_PASSES_KEY = 'substrat.container-passes';
+/** The host method the supplied door calls; a class method's name survives minification. */
+const SERVES_THE_DOOR = 'serveContainerPass';
+
+/**
+ * Whether the platform supplies a version's pass box (D-85, #3752). Read from the bundle itself, so
+ * every upload of the version (push, promote, re-serve, backout) gives the same answer without a
+ * record: the bundle carries `substrat-passes.js` exactly when `substrat push` found a job placed in
+ * a container. Such a bundle is refused, never uploaded with its jobs unrunnable, when the platform
+ * cannot run them:
+ *
+ * - the platform entry would not wrap it (it re-exports the box);
+ * - its scope host is not one the box can reach: the box finds it under `SCOPE_DUE_HOST_KEY`, which
+ *   a current `mountPlatformSurface` registers;
+ * - or its kernel predates container passes: its host neither reads the launcher the box publishes
+ *   (`CONTAINER_PASSES_KEY`) nor serves the door (`serveContainerPass`).
+ */
+export function platformPassesDecision(
+  bundle: Pick<VerticalBundle, 'entry' | 'modules'>,
+): { supply: boolean } | { refuse: string } {
+  if (!bundle.modules.some((m) => m.name === PLATFORM_PASSES_MODULE)) return { supply: false };
+  const refuse = (why: string) => ({ refuse: `cannot run this version's container-placed jobs: ${why}` });
+  const skip = platformEntrySkipReason(bundle);
+  if (skip !== undefined) return refuse(`the platform runs them through its entry module, and this bundle cannot take one (${skip})`);
+  let host = false;
+  let launcher = false;
+  let door = false;
+  for (const text of ownScripts(bundle)) {
+    host ||= text.includes(SCOPE_DUE_HOST_KEY);
+    launcher ||= text.includes(CONTAINER_PASSES_KEY);
+    door ||= text.includes(SERVES_THE_DOOR);
+  }
+  if (!host) return refuse('the bundle registers no scope host for the pass box: mount mountPlatformSurface from a current @substrat-run/vertical-host');
+  if (!launcher || !door) return refuse('its kernel predates container passes: update @substrat-run/kernel and @substrat-run/adapter-cloudflare');
+  return { supply: true };
+}
+
 /**
  * The Durable Object classes an upload of a version actually DEPLOYS (#1902): the ones its
  * manifest declares, plus the platform's sweeper class when the version's recorded decision
@@ -239,9 +290,24 @@ export function platformBrokerDecision(
  * migration delta from it — so the record can never name fewer classes than the script holds,
  * and a later upload never re-declares one that is already live.
  */
-export function deployedDoClasses(doClasses: readonly string[], supplySweeper: boolean | undefined, supplyBroker?: boolean): string[] {
-  return [...new Set([...doClasses, ...(supplySweeper ? [PLATFORM_SWEEPER_CLASS] : []), ...(supplyBroker ? [PLATFORM_BROKER_CLASS] : [])])];
+export function deployedDoClasses(
+  doClasses: readonly string[],
+  supplySweeper: boolean | undefined,
+  supplyBroker?: boolean,
+  supplyPasses?: boolean,
+): string[] {
+  return [
+    ...new Set([
+      ...doClasses,
+      ...(supplySweeper ? [PLATFORM_SWEEPER_CLASS] : []),
+      ...(supplyBroker ? [PLATFORM_BROKER_CLASS] : []),
+      ...(supplyPasses ? [PLATFORM_PASS_BOX_CLASS] : []),
+    ]),
+  ];
 }
+
+/** The date from which `ctx.exports`, which the pass box reaches its door through, is on without a flag. */
+const CTX_EXPORTS_DEFAULT_FROM = '2025-11-17';
 
 /** The flag that gives a script `node:async_hooks` and nothing else of node (#2245). */
 export const ASYNC_LOCAL_STORAGE_FLAG = 'nodejs_als';
@@ -281,10 +347,13 @@ export function platformEntryFlags(declared: readonly string[] | undefined): { f
  */
 export function withPlatformEntry<
   B extends Pick<VerticalBundle, 'entry' | 'modules'> &
-    Partial<Pick<VerticalBundle, 'doClasses' | 'bindings' | 'supplySweeper' | 'supplyBroker' | 'compatibilityFlags'>>,
+    Partial<
+      Pick<VerticalBundle, 'doClasses' | 'bindings' | 'supplySweeper' | 'supplyBroker' | 'supplyPasses' | 'compatibilityFlags' | 'compatibilityDate'>
+    >,
 >(bundle: B): B {
   const supply = bundle.supplySweeper === true;
   const broker = bundle.supplyBroker === true;
+  const passes = bundle.supplyPasses === true;
   if (platformEntrySkipReason(bundle) !== undefined) return bundle;
   const own = bundle.modules.filter((m) => !PLATFORM_MODULES.has(m.name));
   const encode = (text: string) => new TextEncoder().encode(text);
@@ -294,6 +363,15 @@ export function withPlatformEntry<
   if (!asyncLocalStorage) source = source.split(PLATFORM_ENTRY_ALS_IMPORT).join(PLATFORM_ENTRY_ALS_FALLBACK);
   if (supply) source += `export { ${PLATFORM_SWEEPER_CLASS} } from "./${PLATFORM_SWEEPER_MODULE}";\n`;
   if (broker) source += `export { ${PLATFORM_BROKER_CLASS} } from "./${PLATFORM_BROKER_MODULE}";\n`;
+  // D-85: the jobs `substrat push` wrote, imported for the registry they fill, and the box beside them.
+  // A serving script keeps the box's class after a backout to a version with no container jobs
+  // (a live class is never left unexported), and then it gets an empty jobs module.
+  const ownPasses = own.some((m) => m.name === PLATFORM_PASSES_MODULE);
+  if (passes) {
+    source += `import "./${PLATFORM_PASSES_MODULE}";\n`;
+    source += `export { ${PLATFORM_PASS_BOX_CLASS}, ${PLATFORM_PASS_DOOR_ENTRYPOINT}, ${PLATFORM_PASS_EGRESS_ENTRYPOINT} } from "./${PLATFORM_PASS_BOX_MODULE}";\n`;
+    if ((bundle.compatibilityDate ?? '') < CTX_EXPORTS_DEFAULT_FROM && !flags.includes('enable_ctx_exports')) flags.push('enable_ctx_exports');
+  }
   const kind = 'application/javascript+module';
   return {
     ...bundle,
@@ -303,13 +381,15 @@ export function withPlatformEntry<
       { name: PLATFORM_ENTRY_MODULE, content: encode(source), contentType: kind },
       ...(supply ? [{ name: PLATFORM_SWEEPER_MODULE, content: encode(PLATFORM_SWEEPER_SOURCE), contentType: kind }] : []),
       ...(broker ? [{ name: PLATFORM_BROKER_MODULE, content: encode(PLATFORM_BROKER_SOURCE), contentType: kind }] : []),
+      ...(passes ? [{ name: PLATFORM_PASS_BOX_MODULE, content: encode(PLATFORM_PASS_BOX_SOURCE), contentType: kind }] : []),
+      ...(passes && !ownPasses ? [{ name: PLATFORM_PASSES_MODULE, content: encode('export {};\n'), contentType: kind }] : []),
       ...own,
     ],
-    ...(supply || broker
+    ...(supply || broker || passes
       ? {
           // Deduplicated: a vertical that dropped its own `SweeperDO` keeps the class in its
           // migration history, and the class must be declared once.
-          doClasses: deployedDoClasses(bundle.doClasses ?? [], supply, broker),
+          doClasses: deployedDoClasses(bundle.doClasses ?? [], supply, broker, passes),
           bindings: [
             ...(bundle.bindings ?? []),
             ...(supply
@@ -322,6 +402,10 @@ export function withPlatformEntry<
             // A5: the binding every scope in the script looks its (tenant, app) broker up by.
             ...(broker
               ? [{ type: 'durable_object_namespace', name: PLATFORM_BROKER_BINDING, class_name: PLATFORM_BROKER_CLASS } as VerticalBundle['bindings'][number]]
+              : []),
+            // D-85: the binding the launcher finds a run's box by.
+            ...(passes
+              ? [{ type: 'durable_object_namespace', name: PLATFORM_PASSES_BINDING, class_name: PLATFORM_PASS_BOX_CLASS } as VerticalBundle['bindings'][number]]
               : []),
           ],
         }

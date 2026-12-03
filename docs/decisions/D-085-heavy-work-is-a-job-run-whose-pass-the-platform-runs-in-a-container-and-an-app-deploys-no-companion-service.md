@@ -3,7 +3,7 @@ id: D-85
 date: 2026-12-02
 layer: plan
 title: "Heavy work is a job run whose pass the platform runs in a container, and an app deploys no companion service"
-status: proposed
+status: accepted
 aliases: []
 amends: []
 tracking: ["#3752"]
@@ -12,8 +12,11 @@ tracking: ["#3752"]
 # D-85 — Heavy work is a job run whose pass the platform runs in a container, and an app deploys no companion service
 
 > **Proposed 2026-12-02**, from [rfc/container-passes.md](../rfc/container-passes.md). The owner
-> chose this direction on 2026-12-02 over the companion service #3752 sketched; the record waits for
-> ratification of its text. Nothing here is built.
+> chose this direction on 2026-12-02 over the companion service #3752 sketched, and **ratified it on
+> 2026-12-03**, with the three departures **As ratified** records at the end, which the build and the
+> spike ([spikes/container-passes](../../spikes/container-passes/README.md)) settled. Built in #3752:
+> the placement, the detached pass and its door, the supplied pass box, the curated runtimes and the
+> release's pass bundle. The pass record on the usage ledger is not built yet.
 
 **Work an app's worker cannot do, such as an hour of ffmpeg, is a job run (#1577) whose pass the
 platform runs in a container.** The run is the record: the row in the scope's `_substrat_job_runs`,
@@ -51,9 +54,9 @@ declared egress through the platform's one exit (target §8): none by default, d
 public read of D-86. A container is never started with internet access of its own.
 
 **The platform builds the image, from the release's source (D-66).** A pass runs on a runtime the
-platform curates (Node, Node with ffmpeg, later others), with the app's bundled pass code added as a
-layer by the platform's build. The digest is recorded on the version and kept while a retained
-version names it. An image built by the tenant's own CI is not accepted. Building a Dockerfile the
+platform curates (Node, Node with ffmpeg, later others), and the app's bundled pass code travels in
+the release and reaches the container at start (**As ratified**, 1). The runtime's digest is pinned by
+the platform, in a reviewed diff. An image built by the tenant's own CI is not accepted. Building a Dockerfile the
 app supplies is a later step, also in the platform's build.
 
 **A pass is metered per tenant, and priced as the platform's cost with its markup.** Each pass has a
@@ -138,3 +141,27 @@ blind to it, work only for projects on GitHub, and need a push credential to the
 that Cloudflare scopes to the whole account. A curated runtime plus one layer of bundled code covers
 the case that started this (Node, ffmpeg and the app's own TypeScript), builds without a Docker
 daemon, and lets the platform patch a runtime once for every app.
+
+## As ratified
+
+Ratified 2026-12-03 with three departures from the proposed text, each settled by the build:
+
+1. **The pass's code travels with the release, not as an image layer.** `substrat push` bundles each
+   container-placed job's entry for Node 24 into one module of the release, `substrat-passes.js`, and
+   the platform's pass box serves it to the container over the door when the container starts
+   (`GET /bundle`). No image is built per release: the curated runtimes are the only images, built
+   once by the platform (`tools/pass-runtimes.mjs`) and pinned by digest
+   (`packages/control-plane-api/src/pass-runtimes.ts`). It keeps what the layer was for (the bytes
+   come from the release's source, built by the platform's push) and needs no build service, no
+   registry push per release and no Docker daemon anywhere a release is made. The managed
+   `cloudflare/debian-trixie` image (Node 24) runs `node24` with no image of the platform's at all.
+2. **A pass's file access is its job's declared keys, held as `system:<module>`.** A job declares
+   `permissions` beside its payload, each key its module's own, and provisioning seats them for the
+   module's system principal as it seats a schedule's, under the same kill switch. A pass reads and
+   writes its module's files with those keys, never as the person who started the run, so what a
+   container may touch is in the permission diff, not in who clicked.
+3. **The pass's end is announced by the scope that writes it.** The container's exit is not an
+   outcome: `monitor()` resolved some twenty seconds after the process had exited in the spike. The
+   pass commits or fails through the door, under its lease, and the scope writes `job.run-ended` in
+   that transaction, carrying the run's `result`.
+

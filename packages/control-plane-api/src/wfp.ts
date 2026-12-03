@@ -1,4 +1,10 @@
-import { assetHash, PLATFORM_WORKER_FIRST_PREFIXES } from '@substrat-run/contracts';
+import {
+  assetHash,
+  PLATFORM_DOMAINS_VAR,
+  PLATFORM_PASS_BOX_CLASS,
+  PLATFORM_PASSES_BINDING,
+  PLATFORM_WORKER_FIRST_PREFIXES,
+} from '@substrat-run/contracts';
 import { BROKER_TELEMETRY_BINDING, PURGE_DUE_BINDING, PURGE_DUE_BY_EVENT, SCOPE_WORK_BINDING } from '@substrat-run/kernel';
 import { DeployUploadError, nextMigrationTag } from './deploy.js';
 import { withPlatformEntry } from './platform-entry.js';
@@ -54,6 +60,18 @@ export interface WfpUploaderOptions {
    * route rather than only deploys.
    */
   withheld?: readonly (string | undefined)[];
+  /**
+   * D-85 (#3752): the registry image each container-pass runtime runs, by runtime name
+   * (`node24-ffmpeg` → `registry.cloudflare.com/<account>/<repo>@sha256:…`). Pinned by digest, built by
+   * `tools/pass-runtimes.mjs`. `node24` needs none: it runs on the managed `cloudflare/debian-trixie`.
+   * A bundle that carries the platform's pass box declares its container with these.
+   */
+  passImages?: Readonly<Record<string, string>>;
+  /**
+   * D-86 (#3752): the platform's base domains, written beside the pass box so a container's public
+   * read never reaches the platform with a tenant's context.
+   */
+  platformBaseDomains?: readonly string[];
   /**
    * Bind Workers AI (`env.AI`) on every pushed script (#1054).
    *
@@ -331,7 +349,11 @@ export function createWfpUploader(opts: WfpUploaderOptions): DeployVerticalFn {
       // The vertical's own bindings, plus the platform's injected secrets (added here,
       // AFTER the §4 sandbox check on the declared set — the platform is granting the
       // vertical verification secrets, not the vertical reaching for a platform binding).
-      bindings: [...bundle.bindings, ...bindings],
+      bindings: [
+        ...bundle.bindings,
+        ...bindings,
+        ...(bundle.supplyPasses ? [{ type: 'plain_text', name: PLATFORM_DOMAINS_VAR, text: (opts.platformBaseDomains ?? []).join(',') }] : []),
+      ],
       ...(migrations ? { migrations } : {}),
       // On the serving script, secrets put by hand or by an earlier deploy survive the
       // re-upload — this is what deletes the "re-put every secret on every new script"
@@ -367,6 +389,11 @@ export function createWfpUploader(opts: WfpUploaderOptions): DeployVerticalFn {
       // keeping the outgoing version's assets beside incoming code is exactly the skew
       // native assets exist to prevent.
       ...(assetsJwt ? { assets: { jwt: assetsJwt, config: assetConfigOf(bundle.assets!) } } : {}),
+      // D-85 (#3752): the pass box's container, with every runtime image the platform pins. The managed
+      // `node24` image needs no entry (the spike, `spikes/container-passes`).
+      ...(bundle.supplyPasses
+        ? { containers: [{ class_name: PLATFORM_PASS_BOX_CLASS, ...(passImagesOf(opts) ? { images: passImagesOf(opts) } : {}) }] }
+        : {}),
     };
 
     const form = new FormData();
@@ -393,8 +420,82 @@ export function createWfpUploader(opts: WfpUploaderOptions): DeployVerticalFn {
         `WfP upload failed (${res.status}) for '${deploymentRef}': ${clip(body)}`,
       );
     }
+    if (bundle.supplyPasses) await ensurePassBoxApplication(opts, deploymentRef);
   };
 }
+
+function passImagesOf(opts: WfpUploaderOptions): Record<string, string> | undefined {
+  const images = Object.fromEntries(Object.entries(opts.passImages ?? {}).filter(([, image]) => image));
+  return Object.keys(images).length > 0 ? images : undefined;
+}
+
+/**
+ * D-85 (#3752): the container application a pass box's Durable Object namespace is assigned. Named
+ * after the namespace id, which is unique and fixed in length, so two scripts never share a name
+ * however long their names are, and a re-upload of one script finds the application it made.
+ */
+export function passBoxApplicationName(namespaceId: string): string {
+  return `substrat-passes-${namespaceId}`;
+}
+
+/**
+ * D-85 (#3752): a script's container class runs nothing until a container application is assigned to
+ * its Durable Object namespace ("There is no container application assigned to this Durable Object
+ * namespace", the spike). So after the upload: read the pass box binding's namespace id (one call,
+ * where wrangler lists every namespace in the account) and create the application for it.
+ *
+ * Create first. A conflict is success only when the application holding the name is bound to THIS
+ * namespace: it is then the one an earlier upload of the same script made. Anything else (an
+ * application of that name bound elsewhere, or none found) fails the upload, because a script whose
+ * pass box has no application fails every pass at `start()` while the push reports success.
+ *
+ * One application per uploaded script, and version scripts are never deleted, so applications
+ * accumulate with versions; reaping them is a follow-up (#3752), not this upload's job.
+ */
+async function ensurePassBoxApplication(opts: WfpUploaderOptions, deploymentRef: string): Promise<void> {
+  const account = `https://api.cloudflare.com/client/v4/accounts/${opts.accountId}`;
+  const auth = { authorization: `Bearer ${opts.apiToken}` };
+  const fail = async (what: string, res: Response): Promise<never> => {
+    const body = await res.text().catch(() => '');
+    throw new DeployUploadError(res.status >= 500 ? 502 : res.status, `container passes: ${what} failed (${res.status}) for '${deploymentRef}': ${clip(body)}`);
+  };
+  const bound = await fetch(`${account}/workers/dispatch/namespaces/${opts.namespace}/scripts/${encodeURIComponent(deploymentRef)}/bindings`, {
+    headers: auth,
+  });
+  if (!bound.ok) await fail('reading the script bindings', bound);
+  const bindings = ((await bound.json()) as { result?: { name?: string; namespace_id?: string }[] }).result ?? [];
+  const namespaceId = bindings.find((b) => b.name === PLATFORM_PASSES_BINDING)?.namespace_id;
+  if (!namespaceId) {
+    throw new DeployUploadError(502, `container passes: the script '${deploymentRef}' carries no ${PLATFORM_PASSES_BINDING} namespace after its upload`);
+  }
+  const name = passBoxApplicationName(namespaceId);
+  const made = await fetch(`${account}/containers/applications`, {
+    method: 'POST',
+    headers: { ...auth, 'content-type': 'application/json' },
+    body: JSON.stringify({ name, scheduling_policy: 'durable_object', durable_objects: { namespace_id: namespaceId } }),
+  });
+  if (made.ok) return;
+  if (made.status !== 409) await fail('creating the container application', made);
+  // The name is taken: read the application holding it, paging, and admit it only if it is ours.
+  for (let page = 1; page <= PASS_APPLICATION_PAGES; page += 1) {
+    const listed = await fetch(`${account}/containers/applications?page=${page}&per_page=100`, { headers: auth });
+    if (!listed.ok) await fail('listing container applications', listed);
+    const apps = ((await listed.json()) as { result?: { name?: string; durable_objects?: { namespace_id?: string } }[] }).result ?? [];
+    const held = apps.find((a) => a.name === name);
+    if (held) {
+      if (held.durable_objects?.namespace_id === namespaceId) return;
+      throw new DeployUploadError(
+        409,
+        `container passes: the application '${name}' is bound to another namespace (${held.durable_objects?.namespace_id ?? 'none'}), not '${deploymentRef}'s (${namespaceId})`,
+      );
+    }
+    if (apps.length < 100) break;
+  }
+  throw new DeployUploadError(502, `container passes: creating '${name}' for '${deploymentRef}' conflicted, and no application of that name was found`);
+}
+
+/** How many pages of container applications a conflict is looked up through (100 each). */
+const PASS_APPLICATION_PAGES = 50;
 
 /**
  * One D1 binding to guarantee on a dispatch script — the shape `PatchScriptBindingsFn`

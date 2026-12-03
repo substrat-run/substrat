@@ -4,12 +4,20 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { invocationLog } from '@substrat-run/vertical-host';
-import { createWfpUploader } from '../src/wfp.js';
+import { createWfpUploader, passBoxApplicationName } from '../src/wfp.js';
 import type { VerticalBundle } from '../src/deploy.js';
 import {
   PLATFORM_BROKER_BINDING,
   PLATFORM_BROKER_CLASS,
   PLATFORM_DELIVERY_BROKER_KEY,
+  PLATFORM_PASS_BOX_CLASS,
+  PLATFORM_PASS_DOOR_ENTRYPOINT,
+  PLATFORM_PASS_EGRESS_ENTRYPOINT,
+  PLATFORM_DOMAINS_VAR,
+  PLATFORM_PASS_JOBS_KEY,
+  PLATFORM_PASSES_BINDING,
+  PLATFORM_PASSES_MODULE,
+  SCOPE_DUE_HOST_KEY,
   PLATFORM_SWEEPER_BINDING,
   PLATFORM_SWEEPER_CLASS,
   PLATFORM_SWEEPER_VAR,
@@ -20,16 +28,18 @@ import {
   PLATFORM_SWEEPER_VAR as VERTICAL_HOST_SWEEPER_VAR,
   SCOPE_SWEEP_HOST_KEY as VERTICAL_HOST_SWEEP_HOST_KEY,
 } from '@substrat-run/vertical-host';
-import { observeStoreCall } from '@substrat-run/kernel';
-import { PLATFORM_BROKER_SOURCE, PLATFORM_ENTRY_ALS_FALLBACK, PLATFORM_ENTRY_ALS_IMPORT } from '../src/platform-entry.generated.js';
+import { CONTAINER_PASS_DOOR_HOST, CONTAINER_PASSES_KEY, observeStoreCall } from '@substrat-run/kernel';
+import { PLATFORM_BROKER_SOURCE, PLATFORM_ENTRY_ALS_FALLBACK, PLATFORM_ENTRY_ALS_IMPORT, PLATFORM_PASS_BOX_SOURCE } from '../src/platform-entry.generated.js';
 import {
   ASYNC_LOCAL_STORAGE_FLAG,
   deployedDoClasses,
   PLATFORM_BROKER_MODULE,
   PLATFORM_ENTRY_MODULE,
+  PLATFORM_PASS_BOX_MODULE,
   PLATFORM_SWEEPER_MODULE,
   platformEntryFlags,
   platformBrokerDecision,
+  platformPassesDecision,
   platformEntrySkipReason,
   platformSweeperDecision,
   withPlatformEntry,
@@ -338,6 +348,103 @@ describe('the platform supplies the delivery broker (K-74, A5)', () => {
       expect(out.doClasses).toEqual(['ScopeDO']);
       expect(out.bindings).toEqual([scope]);
     }
+  });
+});
+
+describe('the platform supplies the pass box (D-85, #3752)', () => {
+  const scope = { type: 'durable_object_namespace', name: 'SCOPE', class_name: 'ScopeDO' };
+  /** A current vertical: its host is registered for the box, and its kernel reads the launcher and serves the door. */
+  const current = js(
+    'worker.js',
+    `globalThis[Symbol.for("${SCOPE_DUE_HOST_KEY}")] = h; globalThis[Symbol.for("${CONTAINER_PASSES_KEY}")]; class H { serveContainerPass() {} } export default {}`,
+  );
+  const jobs = js(PLATFORM_PASSES_MODULE, `globalThis[Symbol.for("${PLATFORM_PASS_JOBS_KEY}")] = {};`);
+  const vertical = (extra: Partial<VerticalBundle> = {}) => ({ ...bundle([current, jobs]), doClasses: ['ScopeDO'], bindings: [scope], ...extra });
+
+  it('spells every name the box shares one way, in contracts, the kernel and the box that imports nothing', () => {
+    for (const name of [
+      CONTAINER_PASSES_KEY,
+      PLATFORM_PASS_JOBS_KEY,
+      SCOPE_DUE_HOST_KEY,
+      PLATFORM_PASSES_BINDING,
+      PLATFORM_PASS_DOOR_ENTRYPOINT,
+      PLATFORM_PASS_EGRESS_ENTRYPOINT,
+      PLATFORM_DOMAINS_VAR,
+      CONTAINER_PASS_DOOR_HOST,
+    ]) {
+      expect(PLATFORM_PASS_BOX_SOURCE).toContain(JSON.stringify(name));
+    }
+    expect(PLATFORM_PASS_BOX_SOURCE).toContain(PLATFORM_PASS_BOX_CLASS);
+    expect(PLATFORM_PASS_BOX_SOURCE).toContain('serveContainerPass');
+  });
+
+  it('supplies it to a bundle carrying container jobs it can run, refuses one it cannot, and gives the rest none', () => {
+    expect(platformPassesDecision(bundle([current, jobs]))).toEqual({ supply: true });
+    expect(platformPassesDecision(bundle([current]))).toEqual({ supply: false });
+    const older = js('worker.js', `globalThis[Symbol.for("${SCOPE_DUE_HOST_KEY}")] = h; export default {}`);
+    expect(platformPassesDecision(bundle([older, jobs]))).toEqual({ refuse: expect.stringMatching(/kernel predates container passes/) });
+    const hostless = js('worker.js', `globalThis[Symbol.for("${CONTAINER_PASSES_KEY}")]; class H { serveContainerPass() {} } export default {}`);
+    expect(platformPassesDecision(bundle([hostless, jobs]))).toEqual({ refuse: expect.stringMatching(/registers no scope host/) });
+  });
+
+  it('adds the box, its door, the jobs import, the class, the binding and ctx.exports for an older date', () => {
+    const out = withPlatformEntry(vertical({ supplyPasses: true, compatibilityDate: '2025-06-01', compatibilityFlags: [] }));
+    expect(out.modules.map((m) => m.name)).toEqual([PLATFORM_ENTRY_MODULE, PLATFORM_PASS_BOX_MODULE, 'worker.js', PLATFORM_PASSES_MODULE]);
+    const entry = textOf(out.modules[0]!);
+    expect(entry).toContain(`import "./${PLATFORM_PASSES_MODULE}";`);
+    expect(entry).toContain(`export { ${PLATFORM_PASS_BOX_CLASS}, ${PLATFORM_PASS_DOOR_ENTRYPOINT}, ${PLATFORM_PASS_EGRESS_ENTRYPOINT} } from "./${PLATFORM_PASS_BOX_MODULE}"`);
+    expect(out.doClasses).toEqual(['ScopeDO', PLATFORM_PASS_BOX_CLASS]);
+    expect(out.doClasses).toEqual(deployedDoClasses(['ScopeDO'], false, false, true));
+    expect(out.bindings).toContainEqual({ type: 'durable_object_namespace', name: PLATFORM_PASSES_BINDING, class_name: PLATFORM_PASS_BOX_CLASS });
+    expect(out.compatibilityFlags).toContain('enable_ctx_exports');
+    // From 2025-11-17 the date gives ctx.exports, and naming the flag too would be refused.
+    expect(withPlatformEntry(vertical({ supplyPasses: true, compatibilityDate: '2026-01-01', compatibilityFlags: [] })).compatibilityFlags).not.toContain('enable_ctx_exports');
+  });
+
+  it("keeps a serving script's class loadable after a backout to a version with no container jobs", () => {
+    const out = withPlatformEntry({ ...bundle([current]), doClasses: ['ScopeDO'], bindings: [scope], supplyPasses: true, compatibilityDate: '2026-01-01' });
+    const stub = out.modules.find((m) => m.name === PLATFORM_PASSES_MODULE);
+    expect(stub && textOf(stub)).toBe('export {};\n');
+  });
+
+  it('declares the container on upload and makes sure its application exists', async () => {
+    const calls: { url: string; method: string; body?: unknown }[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init: { method?: string; body?: unknown } = {}) => {
+        calls.push({ url, method: init.method ?? 'GET', body: init.body });
+        if (url.endsWith('/bindings')) return Response.json({ result: [{ name: PLATFORM_PASSES_BINDING, namespace_id: 'ns-1' }] });
+        if (url.endsWith('/containers/applications') && (init.method ?? 'GET') === 'GET') return Response.json({ result: [] });
+        return Response.json({ result: {} });
+      }),
+    );
+    const full: VerticalBundle = { ...vertical(), compatibilityDate: '2026-01-01', compatibilityFlags: [], supplyPasses: true };
+    await createWfpUploader({
+      accountId: 'a',
+      namespace: 'n',
+      apiToken: 't',
+      passImages: { 'node24-ffmpeg': 'registry.cloudflare.com/a/x@sha256:1' },
+      platformBaseDomains: ['substrat.run'],
+    })('acme-01k', full);
+    const meta = JSON.parse(await ((calls[0]!.body as FormData).get('metadata') as File).text()) as Record<string, unknown>;
+    // D-86: the box refuses the platform's own hosts as public reads, by the domains it is given here.
+    expect(meta['bindings']).toContainEqual({ type: 'plain_text', name: PLATFORM_DOMAINS_VAR, text: 'substrat.run' });
+    expect(meta['containers']).toEqual([{ class_name: PLATFORM_PASS_BOX_CLASS, images: { 'node24-ffmpeg': 'registry.cloudflare.com/a/x@sha256:1' } }]);
+    const made = calls.find((c) => c.method === 'POST' && c.url.endsWith('/containers/applications'));
+    expect(JSON.parse(made!.body as string)).toMatchObject({ name: passBoxApplicationName('ns-1'), scheduling_policy: 'durable_object', durable_objects: { namespace_id: 'ns-1' } });
+    // A re-upload's create conflicts with the application it made, which is bound to its namespace: success.
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init: { method?: string } = {}) => {
+        if (url.endsWith('/bindings')) return Response.json({ result: [{ name: PLATFORM_PASSES_BINDING, namespace_id: 'ns-1' }] });
+        if (init.method === 'POST' && url.endsWith('/containers/applications')) return new Response('{}', { status: 409 });
+        if (url.includes('/containers/applications?page=')) {
+          return Response.json({ result: [{ name: passBoxApplicationName('ns-1'), durable_objects: { namespace_id: 'ns-1' } }] });
+        }
+        return Response.json({ result: {} });
+      }),
+    );
+    await expect(createWfpUploader({ accountId: 'a', namespace: 'n', apiToken: 't' })('acme-01k', full)).resolves.not.toThrow();
   });
 });
 

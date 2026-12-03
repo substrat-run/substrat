@@ -509,8 +509,8 @@ export function placedDispatch(
 /**
  * The `bind` role, in this process, over the contract (#3377, Microsoft 365 first): the platform opens
  * the connection the binding is for (`openFirstPartyConnection`, which refuses any connection but
- * `row.id`), sends its credential, the scope and the options as declared, and answers the options the
- * connector normalised (`connectorBindResult`). Storing the binding is the caller's: a first-party
+ * `row.id`), sends its credential, the scope, the options as declared and the deployment's configuration
+ * (`config`), and answers the options the connector normalised (`connectorBindResult`). Storing the binding is the caller's: a first-party
  * connector's bindings keep the key and shape its own code writes, so no row moves.
  *
  * A bind is made while a person waits on the form, so what the connector throws reaches the route as
@@ -528,6 +528,8 @@ export function placedBind(
   options: Record<string, unknown>,
 ) => Promise<Record<string, unknown>> {
   return async (host, row, scopeId, options) => {
+    // Read per bind, so a missing setting fails that bind alone.
+    const config = spec.config();
     const conn = await openFirstPartyConnection(
       host,
       // A scope's own connection (#3530 step 6, an environment's) opens as that scope's; the tenant's as before.
@@ -555,6 +557,8 @@ export function placedBind(
         },
         scopeId: scopeIdSchema.parse(scopeId),
         options,
+        // The deployment's configuration rides in the call (#3377): which hosts the options resolve against.
+        ...(Object.keys(config).length > 0 ? { config } : {}),
       },
       // The opened egress is bounded and guarded, and records nothing: the connector records each use.
       { fetch: conn.unrecordedFetch, recordUse: conn.recordUse, rethrow: true },

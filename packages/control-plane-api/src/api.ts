@@ -165,6 +165,7 @@ import {
   PLATFORM_FEATURE_SOURCE_BUILDER_TOOLCHAIN,
   PLATFORM_FEATURE_SCOPE_SWEEPER,
   PLATFORM_BROKER_CLASS,
+  PLATFORM_PASS_BOX_CLASS,
   PLATFORM_FEATURE_SOURCE_BUILDS,
   type ScopeStoreNeed,
   type StoreErasure,
@@ -466,7 +467,7 @@ import {
 } from './store-move-ends.js';
 import { backupDirectoryIfDue } from './directory-backup.js';
 import { readReconcileParity, readReconcileProgress } from './reconcile-progress.js';
-import { deployedDoClasses, platformBrokerDecision, platformSweeperDecision } from './platform-entry.js';
+import { deployedDoClasses, platformBrokerDecision, platformPassesDecision, platformSweeperDecision } from './platform-entry.js';
 import {
   extractedMigrationsDigest,
   extractedMigrationsProblem,
@@ -12126,7 +12127,6 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // has its class, so a backout to a version pushed before it never leaves a live class unexported.
     // The class only forwards: with no broker registered by the bundle, nothing calls it.
     const supplyBroker = manifest.platformBroker === true || (prior?.doClasses.includes(PLATFORM_BROKER_CLASS) ?? false);
-    const doClasses = deployedDoClasses(manifest.doClasses, manifest.platformSweeper, supplyBroker);
     const ref = earlierBase?.ref ?? (newMajor ? majorServingRefFor(slug, newMajor.major) : (serving?.ref ?? stableDeploymentRefFor(slug)));
     // #1923: the serving upload is the other door a script name is minted through.
     const collision = platformScriptCollision(slug) ?? (PLATFORM_SCRIPT_NAMES.has(ref) ? ref : null);
@@ -12134,6 +12134,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const modules = await options.fetchVerticalModules(version.deploymentRef);
     // #3612: the bytes read back are the ones stored at the push, or nothing is uploaded.
     await judgeUploadBytes(admin, actor, slug, version, modules, 'serve');
+    // D-85 (#3752): the pass box, read from the version's own bundle (it carries `substrat-passes.js`)
+    // and kept on a serving script that already has its class, as the broker is.
+    const passesDecision = platformPassesDecision({ entry: manifest.entry, modules });
+    const supplyPasses = ('supply' in passesDecision && passesDecision.supply) || (prior?.doClasses.includes(PLATFORM_PASS_BOX_CLASS) ?? false);
+    const doClasses = deployedDoClasses(manifest.doClasses, manifest.platformSweeper, supplyBroker, supplyPasses);
     // #301 PR-2: every serving upload re-derives the per-tenant store D1 bindings from
     // the ledger and sends them WITH the bundle's own bindings — an upload's `bindings`
     // replaces the script's set, so deriving from the ledger (not from what the script
@@ -12195,6 +12200,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         ...(manifest.platformSweeper ? { supplySweeper: true } : {}),
         // A5 (#3471): the broker decision the push recorded, reused the same way; none before it.
         ...(supplyBroker ? { supplyBroker: true } : {}),
+        ...(supplyPasses ? { supplyPasses: true } : {}),
         // #340/#578: the version's static files travel with it onto the serving script —
         // from the RETAINED manifest, with no bytes. The runtime's asset store dedupes
         // per SCRIPT (not namespace-wide — the #578 finding), so the serving script only
@@ -12398,10 +12404,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const collision = platformScriptCollision(slug) ?? (PLATFORM_SCRIPT_NAMES.has(ref) ? ref : null);
     if (collision) throw new ControlPlaneError(422, platformScriptRefusal(slug, collision));
     const supplyBroker = manifest.platformBroker === true || (prior?.doClasses.includes(PLATFORM_BROKER_CLASS) ?? false);
-    const doClasses = deployedDoClasses(manifest.doClasses, manifest.platformSweeper, supplyBroker);
     const modules = await deps.fetchVerticalModules(archiveRef);
     // #3612: the bytes read back are the ones stored at the push, or nothing is uploaded.
     await judgeUploadBytes(admin, actor, slug, version, modules, 'environment');
+    // D-85 (#3752): the pass box, read from the version's own bundle (it carries `substrat-passes.js`)
+    // and kept on a serving script that already has its class, as the broker is.
+    const passesDecision = platformPassesDecision({ entry: manifest.entry, modules });
+    const supplyPasses = ('supply' in passesDecision && passesDecision.supply) || (prior?.doClasses.includes(PLATFORM_PASS_BOX_CLASS) ?? false);
+    const doClasses = deployedDoClasses(manifest.doClasses, manifest.platformSweeper, supplyBroker, supplyPasses);
     const wire = await deployVerticalScript(
       deps.deployVertical,
       admin,
@@ -12429,6 +12439,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         ...(manifest.usesModels ? { usesModels: true } : {}),
         ...(manifest.platformSweeper ? { supplySweeper: true } : {}),
         ...(supplyBroker ? { supplyBroker: true } : {}),
+        ...(supplyPasses ? { supplyPasses: true } : {}),
         ...(manifest.assets
           ? {
               assets: {
@@ -13397,6 +13408,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if ('refuse' in sweeper) return refuseStatus(c, 422, sweeper.refuse);
     // K-74, A5 (#3471): the platform's delivery broker, decided and recorded the same way. Never a refusal.
     const brokerSupply = platformBrokerDecision(manifest, { entry: manifest.entry, modules });
+    // D-85 (#3752): container-placed jobs the platform cannot run are refused while this is a push.
+    const passesSupply = platformPassesDecision({ entry: manifest.entry, modules });
+    if ('refuse' in passesSupply) return refuseStatus(c, 422, passesSupply.refuse);
 
     // #2351: the migrations the bundle registers, read before anything is uploaded. Where the
     // manifest carries migrations they must be the registered ones, or the push is refused, and
@@ -13455,6 +13469,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           // #1902: the platform's scope sweeper, as decided above and recorded with the version.
           ...(sweeper.supply ? { supplySweeper: true } : {}),
           ...(brokerSupply.supply ? { supplyBroker: true } : {}),
+          ...(passesSupply.supply ? { supplyPasses: true } : {}),
           // #340: the verified bytes go up with the bundle. The manifest's routing config
           // rides along untouched — it decides what the RUNTIME does with paths, and carries
           // no reach, so there is nothing in it for the sandbox contract to refuse.
