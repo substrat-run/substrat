@@ -277,6 +277,13 @@ export {
   PIPELINE_STREAM_ID,
   type BrokerDeliveryLakeReadiness,
 } from './broker-delivery-lake.js';
+export {
+  SNAPSHOT_STORE_JOBS_SETTING,
+  snapshotStoreJobAdmission,
+  snapshotStoreJobAdmits,
+  snapshotStoreJobStarts,
+  type SnapshotStoreJobAdmission,
+} from './snapshot-store-jobs.js';
 export { createWfpWireSettingsApi, type WireSettingsApi } from './wire-settings.js';
 export {
   approvalFactsOf,
