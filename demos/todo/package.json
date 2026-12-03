@@ -33,6 +33,7 @@
     "@cloudflare/workers-types": "catalog:",
     "@substrat-run/cli": "workspace:^",
     "@substrat-run/contract-tests": "workspace:^",
+    "@substrat-run/control-plane-api": "workspace:*",
     "@substrat-run/model-emit": "workspace:*",
     "@types/node": "catalog:",
     "@vitest/ui": "catalog:",

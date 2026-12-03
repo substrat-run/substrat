@@ -91,6 +91,39 @@ record made for the trial (a test person, never a real one). An event classified
 nothing about sealing, and the checker answers `inconclusive` for it. A synthetic subject is also
 the rollback for a sealing failure: if the payload lands in clear text, what lands is test data.
 
+### 3.1 When the pilot app emits nothing classified: the seal pair
+
+The pilot app's events are all classified `none`, so its controlled event leaves `sealed`
+unproven. Sealing is then proven on a **second pair**, run by the same steps beside the first:
+a Todo install (`demos/todo`, the platform's own reference demo) in a platform-owned tenant, with
+one quiet scope.
+
+- **The controlled event** is `todo/join` by a test person, signed in with a test account and
+  with no invitation waiting for that address. It commits exactly one event,
+  `todo.owner-joined`, classified `pseudonymous`, whose subject is the person joining: a synthetic
+  subject by construction. `demos/todo/test/lake-seal.test.ts` runs that operation through the
+  broker's lake receiver, the control plane's ship and the production stream sink, and judges the
+  row the stream took with this checker's rules: `once` and `sealed` pass with sealing on, and
+  `sealed` fails with it off.
+- **The switches (owner's step)**: the Todo pair's entry in `DELIVERY_BROKER_LIVE` and
+  `DELIVERY_BROKER_LAKE`, beside the pilot pair's, and `LAKE_PAYLOAD_SEAL` on. That last switch is
+  deployment-wide: it seals every classified payload the deployment ships to the lake, by the
+  drain and the broker alike. That is the setting's intended state (sealing costs no reader
+  anything, since the lake gateway returns no payload), and turning it on is an owner's decision.
+- **The checker** is the same command with the Todo pair's tenant, app and scope. This pair
+  settles `ownership`, `once`, `sealed`, `latency` and `drain-idle`. Its `delivery-events` passes on
+  an empty table unless Todo's script binds the delivery-events stream, and
+  `BROKER_DELIVERY_LAKE_APPS` names only the pilot app, so that claim stays the pilot pair's.
+
+There is no narrower seal switch, and the code does not add one: a seal scoped to one tenant or
+app would still leave the pilot app's events unclassified, so it could not produce this proof, and
+it would add a state in which an erasure reaches some tenants' lake copies and not others'.
+
+**In TEST** the control plane binds no lake stream, so it never tells a scope that its lake is the
+broker's: the join commits its classified event with its subject, the scope hands it off live to
+the recorder alone, and nothing ships it. TEST rehearses the person, the operation and the broker
+switches, never the seal.
+
 ## 4. Steps
 
 Times are UTC; the checker prints UTC. T0 is the commit. Pass `--committed-at <T0>` from T0 on: until
