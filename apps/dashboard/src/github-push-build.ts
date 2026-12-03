@@ -24,12 +24,14 @@
  *    nothing, as it would start no workflow. A file list GitHub may have cut short, or a push
  *    listing no commits (a rollback that moved the tip), counts as a touch: an opted-in vertical
  *    missing a release is worse than one extra build.
- * 8. **Once per project and commit.** Deliveries repeat, a redelivery from the App's settings among
- *    them, and GitHub states no ordering. The commit is claimed in a ledger keyed by project and
+ * 8. **Once per project and commit, while the ledger remembers it.** Deliveries repeat, a
+ *    redelivery from the App's settings among them, and GitHub states no ordering. The commit is claimed in a ledger keyed by project and
  *    commit before the build is accepted; a claim that is held, or settled with a build, answers
  *    `duplicate`. A failed accept releases its claim, so a redelivery can try again. A claim carries
  *    a token, and only its holder settles or releases it: a holder whose stale claim was taken over
- *    changes nothing.
+ *    changes nothing. The memory is bounded: a claim left `PUSH_CLAIM_STALE_MS` is taken over, and
+ *    a build settled `PUSH_LEDGER_RETAIN_MS` ago is forgotten, after which the commit can be
+ *    accepted again. Acceptance is deduplicated that far; publication further, by the label below.
  *
  * Forks: a fork's push is a delivery for the fork, a repository no link of this vertical names,
  * and a pull request (a fork's included) starts nothing here, so a fork's code is never built

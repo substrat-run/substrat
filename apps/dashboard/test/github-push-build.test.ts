@@ -250,6 +250,25 @@ describe('the ledger', () => {
     expect(storage.map.get(key)).toEqual({ state: 'accepted', at: PUSH_CLAIM_STALE_MS + 2, buildId: 'build-new' });
   });
 
+  it('never lets a retention sweep delete a claim taken after the entry it saw expired', async () => {
+    const { storage, ledger } = counted();
+    const old = pushLedgerKey('proj_1', SHA);
+    await ledger.claim(old, 0);
+    await ledger.settle(old, 't1', 'build-old', 0);
+    const later = PUSH_LEDGER_RETAIN_MS + 1;
+    const [a, b] = [pushLedgerKey('proj_2', SHA), pushLedgerKey('proj_3', SHA)];
+    await ledger.claim(a, later);
+    await ledger.claim(b, later);
+    // Two settlements would both see `old` expired; a redelivery claims it between them.
+    const [, again] = await Promise.all([
+      ledger.settle(a, 't2', 'build-a', later),
+      ledger.claim(old, later),
+      ledger.settle(b, 't3', 'build-b', later),
+    ]);
+    expect(again).toEqual({ claimed: 't4' });
+    expect(storage.map.get(old)).toEqual({ state: 'claimed', at: later, token: 't4' });
+  });
+
   it('keys on project and commit, and forgets settled builds past retention', async () => {
     const { storage, ledger } = counted();
     const old = pushLedgerKey('proj_1', SHA);
