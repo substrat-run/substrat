@@ -81,6 +81,8 @@
       { "name": "TENANT_DUE_BROKEN_INDEX_WORK", "class_name": "TenantDueBrokenIndexWorkDO" },
       { "name": "TENANT_DUE_NUDGE_FLEET", "class_name": "TenantDueNudgeFleetDO" },
       { "name": "TENANT_DUE_NUDGE_BOUNDS", "class_name": "TenantDueNudgeBoundsDO" },
+      { "name": "TENANT_DUE_FAULTY_INDEX", "class_name": "TenantDueFaultyIndexDO" },
+      { "name": "TENANT_DUE_NOTE_FIRST_WORK", "class_name": "TenantDueNoteFirstWorkDO" },
       // #2450 step 2: the background copy's job object, over a step the test controls.
       { "name": "COPY_JOB_TEST", "class_name": "CopyJobTestDO" },
       { "name": "COPY_JOB_SHORT", "class_name": "CopyJobShortDO" },
@@ -325,6 +327,10 @@
     {
       "tag": "v41",
       "new_sqlite_classes": ["TenantDueNudgeFleetDO", "TenantDueNudgeBoundsDO"]
+    },
+    {
+      "tag": "v42",
+      "new_sqlite_classes": ["TenantDueFaultyIndexDO", "TenantDueNoteFirstWorkDO"]
     }
   ],
   // #3395: the routing read model's namespace, seen by RoutesControlPlaneDO alone (as `ROUTES`).

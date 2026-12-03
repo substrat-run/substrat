@@ -232,10 +232,29 @@ removes an index row that was ahead of or behind its object or stood for an obje
 runs no row: the alarm does. A tenant met twice in one run, because its own re-check moved it past the
 cursor, is skipped; a re-check that throws is counted and named, and the run goes on. No cron runs it
 and no deployment calls it: its cadence and how overdue a row must be are open owner choices of K-69.
-What it cannot see is a tenant whose note never landed and whose alarm was then lost. K-69 orders the
-index row before the alarm, and withholds the alarm when the row fails; the object here notes after
-the arm. Until one of the two changes, the pass's handoff check, whose every `ensure` notes the tenant
-again, is the fallback for a missed note, and is not retired by the nudge.
+What it cannot see is a tenant whose note never landed and whose alarm was then lost. By default the
+object notes after the arm.
+
+**K-69's order, the note before the arm (#3540), built and bound nowhere.** A due-work object given
+`indexOrder: 'note-first'` notes first and arms after. It records in its own storage the newest note
+the index took (`kept`, answered once the index row is written), and sets its alarm only for rows at or
+after an earliest the index took. So any alarm it holds is one the index knows about, and a lost alarm
+is in the selection within the overdue bound.
+- A note that fails, or that the index calls `stale`, is tried once more from a fresh read
+  (`indexNoteAttempts`). If it still fails, it is reported, the rows are kept, and an arm the index does
+  not already cover is withheld; an alarm already set stands. A re-check whose note fails throws, so the
+  nudge counts it and asks again.
+- Every invocation notes again: the next `ensure`, the alarm, a re-check. So an index that lost the row
+  gets it back, and a note written whose reply was lost is replaced by a newer one.
+- A note's stamp is taken with the read it describes, and never goes backwards in one object, even on a
+  host whose clock is behind the last taken note's. So a retry cannot overwrite a newer state.
+- A clear sets no alarm, so it goes first and its note follows. If that note fails, the index keeps an
+  earlier row, which the nudge's re-check clears.
+
+What is left is an object whose first note failed: it holds rows, and neither an alarm nor an index row.
+In both orders the pass's handoff check, whose every `ensure` notes the tenant again, is the fallback
+for that, and is not retired by the nudge. Nothing binds the order: the control plane's object keeps
+the default.
 
 ### 3.3 The CP-less vertical's own timer (#461) — landed
 
