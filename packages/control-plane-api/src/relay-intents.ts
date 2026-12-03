@@ -32,7 +32,7 @@ import {
   type z,
 } from '@substrat-run/contracts';
 import { attributeFailure } from './failure-attribution.js';
-import type { PlatformRequestContext, PlatformRequestHandler, PlatformRequestOutcome } from './platform-drain.js';
+import { deliveryPathOf, type PlatformRequestContext, type PlatformRequestHandler, type PlatformRequestOutcome } from './platform-drain.js';
 
 /**
  * The drain's handlers for the relay writes a vertical asks for by writing (K-58 step 6, #3374
@@ -112,8 +112,16 @@ interface RelayWriteSpec<P> {
   schema: z.ZodType<P>;
   /** A person must have asked: the act records who. */
   needsPerson: boolean;
-  /** Run the write; answer what the row's `result` keeps and the applied event's own fields. */
-  run(ctx: PlatformRequestContext, payload: P, requester: PrincipalId | null, request: PlatformRequest): Promise<{ result: unknown; event: RelayWriteOutcomeEvent }>;
+  /**
+   * Run the write; answer what the row's `result` keeps and the applied event's own fields. An object,
+   * so the drain's `deliveryPath` rides beside it (#3473).
+   */
+  run(
+    ctx: PlatformRequestContext,
+    payload: P,
+    requester: PrincipalId | null,
+    request: PlatformRequest,
+  ): Promise<{ result: Record<string, unknown>; event: RelayWriteOutcomeEvent }>;
   /** The refused event for this payload. */
   refused(request: PlatformRequest, payload: P, why: Refusal): RelayWriteOutcomeEvent;
 }
@@ -187,7 +195,8 @@ function relayWriteHandler<P>(spec: RelayWriteSpec<P>, deps: Pick<RelayWriteInte
 
     try {
       const { result, event } = await spec.run(ctx, payload, person.success ? person.data : null, request);
-      return { status: 'done', result, event };
+      // #3473: the drain's own trigger while the app runs broker-live, as a connector delivery records it.
+      return { status: 'done', result: { ...result, ...deliveryPathOf(ctx) }, event };
     } catch (e) {
       const status = relayStatusOf(e);
       const failure = failureOf(e, status);

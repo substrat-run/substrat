@@ -37,7 +37,11 @@
  */
 import {
   ARCHIVE_SCOPE_KIND,
+  CONNECTION_BIND_KIND,
+  CONNECTION_UNBIND_KIND,
+  CONNECT_LINK_REVOKE_KIND,
   CONNECTOR_DISPATCH_KIND_PREFIX,
+  MAIL_IN_ADDRESS_KIND,
   MODEL_USAGE_KIND,
   PEER_INVOKE_KIND,
   PROVISION_CHILD_KIND,
@@ -81,7 +85,9 @@ export const READINESS_KIND_ROWS = 50;
  * model host's recorded usage line (`model-usage`), a delivered peer call (`peer-invoke`), and the
  * provisioning family: a provisioned sibling or child, an archived scope, a managed tenant created or
  * its plan reconciled (`provision-sibling`, `provision-child`, `archive-scope`, `provision-tenant`,
- * `set-entitlements`). Every connector delivery records it too (#3834), matched by prefix.
+ * `set-entitlements`), and the relay writes a vertical asks for by writing (`connection-bind`,
+ * `connection-unbind`, `connect-link-revoke`, `mail-in-address`). Every connector delivery records
+ * it too (#3834), matched by prefix.
  */
 export const PATH_RECORDING_KINDS = [
   PROVISION_RECONCILE_KIND,
@@ -94,6 +100,10 @@ export const PATH_RECORDING_KINDS = [
   ARCHIVE_SCOPE_KIND,
   PROVISION_TENANT_KIND,
   SET_ENTITLEMENTS_KIND,
+  CONNECTION_BIND_KIND,
+  CONNECTION_UNBIND_KIND,
+  CONNECT_LINK_REVOKE_KIND,
+  MAIL_IN_ADDRESS_KIND,
 ] as const;
 
 /** Which receipt writer records a kind's `deliveryPath`: the kind's own, every connector's, or `none`. */
@@ -137,8 +147,8 @@ export interface ScopeKindEvidence {
  * A connector delivery's result (`{ eventId, deliveryPath? }`), a sent mail's (`{ sent, sender,
  * messageId, deliveryPath? }`), a sweep-runs landing's (`{ recorded, deliveryPath? }`), a model-usage
  * line's (`{ recorded, model, listUsd, deliveryPath? }`), a delivered peer call's (`{ invoked, result,
- * deliveryPath? }`) and the provisioning family's (`{ scopeId, … }`, `{ archived, … }`, `{ tenantId, … }`,
- * each with `deliveryPath?`). Only the path is read.
+ * deliveryPath? }`), the provisioning family's (`{ scopeId, … }`, `{ archived, … }`, `{ tenantId, … }`)
+ * and a relay write's (what its relay answered), each with `deliveryPath?`. Only the path is read.
  */
 const pathReceipt = z.object({ deliveryPath: z.enum(['broker-kick', 'drain']).optional() });
 

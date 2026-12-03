@@ -1046,7 +1046,7 @@ export function provisionChildHandler(deps: ProvisionSiblingDeps): PlatformReque
  * #3473: the drain's own trigger, for a settled receipt while the app runs broker-live, spread into
  * a `done` result. Never the payload's. Nothing outside broker-live, or when the drain cannot say.
  */
-const deliveryPathOf = (ctx: PlatformRequestContext): { deliveryPath?: NonNullable<PlatformRequestContext['deliveryPath']> } =>
+export const deliveryPathOf = (ctx: PlatformRequestContext): { deliveryPath?: NonNullable<PlatformRequestContext['deliveryPath']> } =>
   ctx.deliveryPath === undefined ? {} : { deliveryPath: ctx.deliveryPath };
 
 /** The attribution of a request refused for its own input: ours, and the input's to fix. */
