@@ -182,7 +182,10 @@ export { CREDENTIAL_WATCH_MIN_LENGTH, CredentialBindingRefusal, credentialBoundF
 export {
   CLEARED_EMAIL_MARKER,
   clearSettledEmailIn,
+  clearSettledIntentIn,
   clearedEmailPayload,
+  clearedIntentPayload,
+  clearedMailInPayload,
   requestEmail,
   settlePlatformRequestIn,
   type EmailClearReason,

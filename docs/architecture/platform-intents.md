@@ -390,8 +390,13 @@ capability that delivers into the scope, so a request or a rotation settles `{ a
 its event says whether the scope holds an address, never which. A screen reads the address when it
 shows it, through the proven-caller read (`action: 'get'`, decision (d)(2)). A bind's `result` is the
 binding as the connector stored it, which is never a secret. A `mail-in-address` payload holds its
-`allowlist` (addresses or `@domain`s) for as long as the row is kept, as the directory's address
-record does.
+`allowlist` (addresses or `@domain`s) only while the row is pending (#3374). The directory's address
+record is where the list is kept and read; the row's copy has no reader once the request settles, and
+no `subjectId` an erasure could find it by. So every settle clears it, with no flag to ask: the same
+writers that clear a mail that asked (#3568, above: `settlePlatformRequestIn`, the Durable
+Object's event-less settle verb, `settleCopiedWork`) replace it with the `_substratCleared` marker,
+keeping `action`, and a broker handoff passes it on already cleared. A request with no allowlist is
+left as written. A cleared payload fails `mailInAddressIntent`, so no drain can run it again.
 
 **Outcomes.** The event payloads carry the request id, the attempts, and on a refusal the taxonomy
 code and the relay's status, never its prose (that stays in `last_error`). A relay's refusal (a 4xx,

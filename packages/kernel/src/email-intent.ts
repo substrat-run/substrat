@@ -1,6 +1,7 @@
 import {
   EMAIL_CLEARABLE_FIELDS,
   EMAIL_CLEARED_FIELDS,
+  MAIL_IN_ADDRESS_KIND,
   SEND_EMAIL_KIND,
   domainEvent,
   eventId,
@@ -110,7 +111,8 @@ export function settlePlatformRequestIn(
   );
   // #3568: the settle that moves a row out of `pending` clears the message it asked to have cleared,
   // in this transaction. An event-less settle (inert, unknown kind, undecodable) clears the same.
-  if (was === 'pending' && outcome.status !== 'pending') clearSettledEmailIn(db, id, stamp.now);
+  // A mail-in address request loses its allowlist the same way (`clearSettledIntentIn`).
+  if (was === 'pending' && outcome.status !== 'pending') clearSettledIntentIn(db, id, stamp.now);
   if (!event || was !== 'pending') return;
   const full = domainEvent.parse({
     id: eventId.parse(stamp.mintEventId(Date.parse(stamp.now))),
@@ -171,7 +173,8 @@ export function clearedEmailPayload(payload: string, at: string, reason: EmailCl
 /**
  * Clear one settled send-email intent's message, when it asked (#3568). Run it in the transaction
  * that settled the row. A pending row is never touched: the platform still has to read it to send.
- * Idempotent: a cleared row stays as it is. Answers whether it wrote.
+ * Idempotent: a cleared row stays as it is. Answers whether it wrote. The settles run
+ * `clearSettledIntentIn`, which clears this and every other kind that clears once settled.
  */
 export function clearSettledEmailIn(db: SwitchSql, id: string, at: string): boolean {
   const row = db.all(
@@ -187,12 +190,73 @@ export function clearSettledEmailIn(db: SwitchSql, id: string, at: string): bool
 }
 
 /**
- * The ids of the pending send-email intents a bulk settle is about to move — read BEFORE it, so the
- * clear that follows (`clearSettledEmailIn`, which decides by the payload) reaches exactly the rows
- * that settle moved: a copy's not-carried settle, `settleCopiedWork`. Bounded by the pending cap.
+ * A mail-in address request's payload without its allowlist, or null when it carries none, is already
+ * cleared, or is not a payload this can read (#3374, the follow-up #3618 named).
+ *
+ * The allowlist (addresses and `@domain`s that may write in) is applied to the platform's address book
+ * when the request settles, and that book is where it is kept and read. The row's copy has no reader
+ * once settled, and no `subjectId` an erasure could find it by, so every settle clears it: unlike a
+ * mail, no flag asks for it. What stays is `action`, so the journal still says what was asked. The
+ * marker (`CLEARED_EMAIL_MARKER`, the one key both kinds share) names what went and when, and the
+ * result fails `mailInAddressIntent`, so no drain can run a cleared row again.
  */
-export function pendingEmailIds(db: SwitchSql): string[] {
+export function clearedMailInPayload(payload: string, at: string, reason: EmailClearReason = 'settled'): string | null {
+  let ask: unknown;
+  try {
+    ask = JSON.parse(payload);
+  } catch {
+    return null;
+  }
+  if (!isRecord(ask) || !('allowlist' in ask) || CLEARED_EMAIL_MARKER in ask) return null;
+  const { allowlist: _gone, ...kept } = ask;
+  return JSON.stringify({ ...kept, [CLEARED_EMAIL_MARKER]: { reason, at, fields: ['allowlist'] } });
+}
+
+/** The intent kinds a settle clears (#3568, #3374): their payloads hold what must not stay at rest. */
+const CLEARED_KINDS = [SEND_EMAIL_KIND, MAIL_IN_ADDRESS_KIND] as const;
+
+/**
+ * An intent's payload as a settle (or a broker handoff) leaves it, or null when it stays as it is.
+ * Pure, by kind: a send-email that asked loses its message (`clearedEmailPayload`), a mail-in address
+ * request its allowlist (`clearedMailInPayload`); every other kind is kept whole.
+ */
+export function clearedIntentPayload(kind: unknown, payload: string, at: string, reason: EmailClearReason = 'settled'): string | null {
+  if (kind === SEND_EMAIL_KIND) return clearedEmailPayload(payload, at, reason);
+  if (kind === MAIL_IN_ADDRESS_KIND) return clearedMailInPayload(payload, at, reason);
+  return null;
+}
+
+/**
+ * Clear one settled intent of a kind that clears (`clearedIntentPayload`). Run it in the transaction
+ * that settled the row. A pending row is never touched: the platform still has to read it to act.
+ * Idempotent: a cleared row stays as it is. Answers whether it wrote.
+ */
+export function clearSettledIntentIn(db: SwitchSql, id: string, at: string): boolean {
+  const row = db.all(
+    `SELECT kind, payload FROM _substrat_platform_requests
+      WHERE id = ? AND kind IN (${CLEARED_KINDS.map(() => '?').join(', ')}) AND status != 'pending'`,
+    id,
+    ...CLEARED_KINDS,
+  )[0];
+  if (typeof row?.payload !== 'string') return false;
+  const cleared = clearedIntentPayload(row.kind, row.payload, at);
+  if (cleared === null) return false;
+  db.run('UPDATE _substrat_platform_requests SET payload = ? WHERE id = ?', cleared, id);
+  return true;
+}
+
+/**
+ * The ids of the pending intents of a kind that clears, which a bulk settle is about to move — read
+ * BEFORE it, so the clear that follows (`clearSettledIntentIn`, which decides by the payload) reaches
+ * exactly the rows that settle moved: a copy's not-carried settle, `settleCopiedWork`. Bounded by the
+ * pending cap.
+ */
+export function pendingClearableIds(db: SwitchSql): string[] {
   return db
-    .all(`SELECT id FROM _substrat_platform_requests WHERE status = 'pending' AND kind = ?`, SEND_EMAIL_KIND)
+    .all(
+      `SELECT id FROM _substrat_platform_requests
+        WHERE status = 'pending' AND kind IN (${CLEARED_KINDS.map(() => '?').join(', ')})`,
+      ...CLEARED_KINDS,
+    )
     .map((r) => String(r.id));
 }
