@@ -54,6 +54,7 @@ import { SessionController } from './internal/session-controller.js';
 import { signInHref, switchUserHref, type Session } from './session.js';
 
 type Builtin = 'account' | 'switch-user' | 'sign-out';
+type MiddleSlot = 'teams' | 'items' | 'switch-user';
 
 /** Every word the menu shows or announces. `name` is the person's display name. */
 export interface UserMenuLabels {
@@ -104,6 +105,7 @@ export class SubUserMenu extends SubstratElement {
     session: { attribute: false },
     labels: { attribute: false },
     customTrigger: { state: true },
+    slotted: { state: true },
   };
 
   declare show: AvatarShow;
@@ -118,6 +120,8 @@ export class SubUserMenu extends SubstratElement {
   declare session: Session | null | undefined;
   declare labels: Partial<UserMenuLabels> | undefined;
   declare customTrigger: boolean;
+  /** Which of the slots between the two dividers the host filled. */
+  declare slotted: Readonly<Record<MiddleSlot, boolean>>;
 
   readonly #session = new SessionController(this);
   readonly #translations = new LabelsController<UserMenuLabels>(this, PREFIX, USER_MENU_LABELS);
@@ -132,6 +136,7 @@ export class SubUserMenu extends SubstratElement {
     this.hideSwitchUser = false;
     this.placement = 'bottom-end';
     this.customTrigger = false;
+    this.slotted = { teams: false, items: false, 'switch-user': false };
     this.labels = undefined;
   }
 
@@ -182,7 +187,7 @@ export class SubUserMenu extends SubstratElement {
     .header {
       display: flex;
       align-items: center;
-      gap: var(--wa-space-s);
+      gap: var(--wa-space-m);
       padding: var(--wa-space-xs) var(--wa-space-m) var(--wa-space-s);
       max-width: 18rem;
     }
@@ -243,23 +248,40 @@ export class SubUserMenu extends SubstratElement {
         </div>
       </slot>
       <wa-divider lang=${lang}></wa-divider>
-      <slot name="teams"></slot>
-      <slot></slot>
+      <slot name="teams" data-middle="teams" @slotchange=${this.#onMiddleSlot}></slot>
+      <slot data-middle="items" @slotchange=${this.#onMiddleSlot}></slot>
       ${this.accountUrl
         ? html`<wa-dropdown-item lang=${lang} data-builtin="account" href=${this.accountUrl}>${words.manageAccount}</wa-dropdown-item>`
         : nothing}
-      <slot name="switch-user"
+      <slot name="switch-user" data-middle="switch-user" @slotchange=${this.#onMiddleSlot}
         >${this.hideSwitchUser
           ? nothing
           : html`<wa-dropdown-item lang=${lang} data-builtin="switch-user">${words.switchUser}</wa-dropdown-item>`}</slot
       >
-      <wa-divider lang=${lang}></wa-divider>
+      ${this.#hasMiddle ? html`<wa-divider lang=${lang}></wa-divider>` : nothing}
       <slot name="sign-out"><wa-dropdown-item lang=${lang} data-builtin="sign-out">${words.signOut}</wa-dropdown-item></slot>
     </wa-dropdown>`;
   }
 
   get #urls() {
     return { login: this.loginUrl, logout: this.logoutUrl };
+  }
+
+  /**
+   * Anything between the header's divider and sign-out: the host's items or teams, "Manage
+   * account", or switch-user (ours unless hidden, or the host's replacement). With none of it,
+   * a second divider would sit right under the first.
+   */
+  get #hasMiddle(): boolean {
+    const s = this.slotted;
+    return s.teams || s.items || s['switch-user'] || !this.hideSwitchUser || Boolean(this.accountUrl);
+  }
+
+  #onMiddleSlot(e: Event) {
+    const slot = e.target as HTMLSlotElement;
+    const which = slot.dataset.middle as MiddleSlot;
+    const filled = slot.assignedElements().length > 0;
+    if (this.slotted[which] !== filled) this.slotted = { ...this.slotted, [which]: filled };
   }
 
   #onTriggerSlot(e: Event) {
