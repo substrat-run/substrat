@@ -469,7 +469,8 @@ export function tenantCutoverParityOf(
  * - `incomplete`: it found nothing, but some frozen tables are not shown compared (`uncompared`).
  *   Either its run started before the mirror switched them on, so the gate's "newer than every
  *   table" check passed on a run that never read them, or no row keeps the tables it compared (it
- *   finished in an earlier run). Incomplete too when it stopped on an error or a range was truncated;
+ *   finished in an earlier run). Incomplete too when it stopped on an error, a range was truncated, or
+ *   it had changes in flight (keys set aside unjudged, or read-model entries not compared);
  * - `none`: no comparison of the tenant has finished, or the comparison is off.
  */
 export type CutoverCoverageStanding = 'verified' | 'differs' | 'incomplete' | 'none';
@@ -484,6 +485,9 @@ export interface CutoverDataCoverage {
   /** Why it is not `verified`, for staff; null when it is. */
   reason: string | null;
 }
+
+/** Why a receipt with changes in flight is not evidence: the gate's refusal (`refusal`) and this read's reason. */
+const CHANGES_IN_FLIGHT = 'the last comparison of this tenant had changes in flight';
 
 /** The flag's frozen tables judged against the tenant's comparison receipt (`DirectoryVerify.receiptOf`). */
 export function cutoverCoverageOf(frozen: readonly string[], receipt: ComparisonReceipt | null): CutoverDataCoverage {
@@ -506,6 +510,12 @@ export function cutoverCoverageOf(frozen: readonly string[], receipt: Comparison
     return { standing: 'incomplete', ...at, reason: 'the last comparison of this tenant finished in an earlier run, and no row keeps the tables it compared' };
   }
   if (uncompared.length > 0) return { standing: 'incomplete', ...at, reason: `the last comparison of this tenant did not compare ${uncompared.join(', ')}` };
+  // A key in flight (queued, parked or moved since the read) was set aside, not judged, and entries read
+  // while the outbox held changes were not compared at all: the receipt still says `verified`, but the
+  // gate refuses it (`refusal`), and so does this read.
+  if (result.inFlight > 0 || result.entries?.inFlight) {
+    return { standing: 'incomplete', ...at, reason: CHANGES_IN_FLIGHT };
+  }
   return { standing: 'verified', ...at, reason: null };
 }
 
@@ -761,7 +771,7 @@ export class DirectoryCutover {
     const result = report?.result;
     if (!report || !result || report.checkedAt === null) return 'the comparison has not finished for this tenant';
     if (!result.verified) return 'the last comparison of this tenant found differences';
-    if (result.inFlight > 0) return 'the last comparison of this tenant had changes in flight; compare again';
+    if (result.inFlight > 0) return `${CHANGES_IN_FLIGHT}; compare again`;
     if (result.filled === false) return 'the backfill had not filled this tenant when it was compared';
     const lastSince = [...since.values()].sort().at(-1) ?? '';
     if (report.checkedAt < lastSince) return 'the last comparison is older than a table the dual-write copies';
