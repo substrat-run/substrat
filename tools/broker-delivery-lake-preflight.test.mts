@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { BROKER_DELIVERY_STREAM_SCHEMA_ID } from '../packages/control-plane-api/src/broker-delivery-lake.ts';
+import { BROKER_DELIVERY_LAKE_APPS_SETTING, BROKER_DELIVERY_STREAM_SCHEMA_ID } from '../packages/control-plane-api/src/broker-delivery-lake.ts';
 import { streamSchemaIdentity } from '../scripts/lake/schema-identity.mjs';
 import { CONTROL_PLANE, readAppConfigs } from './broker-dataset-preflight.mts';
 import { brokerDeliveryLakeFindings, SETTING, STREAM_ID_PLACEHOLDER } from './broker-delivery-lake-preflight.mts';
@@ -13,10 +13,12 @@ const ROOT = repoRoot(import.meta.url);
 const STREAM = 'a1b2c3d4e5f60718293a4b5c6d7e8f90';
 
 /** The repo's control-plane config, with the setting given per environment. */
-function withSetting(production: unknown, test?: unknown) {
+function withSetting(production: unknown, test?: unknown, productionApps?: unknown, testApps?: unknown) {
   const cp = structuredClone(readAppConfigs(ROOT)[CONTROL_PLANE]) as { vars: Record<string, unknown>; env: { test: { vars: Record<string, unknown> } } };
   if (production !== undefined) cp.vars[SETTING] = production;
   if (test !== undefined) cp.env.test.vars[SETTING] = test;
+  if (productionApps !== undefined) cp.vars[BROKER_DELIVERY_LAKE_APPS_SETTING] = productionApps;
+  if (testApps !== undefined) cp.env.test.vars[BROKER_DELIVERY_LAKE_APPS_SETTING] = testApps;
   return brokerDeliveryLakeFindings(cp);
 }
 
@@ -58,4 +60,16 @@ test('refuses the setting in any environment but production, even a ready value'
   const { findings } = withSetting(undefined, `${STREAM}@${BROKER_DELIVERY_STREAM_SCHEMA_ID}`);
   assert.deepEqual(findings.length, 1);
   assert.match(findings[0]!, /^test: .* only production may set it/);
+});
+
+test('preflight reports a deduplicated app selection and refuses incomplete selections', () => {
+  const ready = `${STREAM}@${BROKER_DELIVERY_STREAM_SCHEMA_ID}`;
+  const selected = withSetting(ready, undefined, ' acme/todo, meridian, acme/todo ');
+  assert.deepEqual(selected.findings, []);
+  assert.match(selected.report[0]!, /bound for acme\/todo, meridian at next upload/);
+  for (const invalid of ['acme/todo,*', 'acme/todo,', 'all,acme/todo', 2]) {
+    assert.match(withSetting(ready, undefined, invalid).findings[0]!, /BROKER_DELIVERY_LAKE_APPS is refused/);
+  }
+  assert.match(withSetting(undefined, undefined, 'acme/todo').findings[0]!, /requires .* in production/);
+  assert.match(withSetting(undefined, ready, undefined, 'acme/todo').findings[0]!, /^test: .* requires .* in production/);
 });

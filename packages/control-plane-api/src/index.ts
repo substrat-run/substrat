@@ -271,6 +271,7 @@ export { createWfpUploader, createWfpModulesFetcher, createWfpBindingsPatcher } 
 export { AE_DATASET_NAME, brokerDatasetReadiness, controlPlaneDatasetsTaken, type BrokerDatasetReadiness } from './broker-dataset.js';
 export {
   BROKER_DELIVERY_STREAM_SCHEMA_ID,
+  brokerDeliveryLakeApps,
   brokerDeliveryLakeReadiness,
   PIPELINE_STREAM_ID,
   type BrokerDeliveryLakeReadiness,

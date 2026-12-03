@@ -48,9 +48,13 @@ describe('BROKER_ANALYTICS_DATASET reaches the bind and the read alike (#3628)',
  */
 describe('BROKER_DELIVERY_LAKE_STREAM reaches the bind only when ready (#3472)', () => {
   const stream = 'a1b2c3d4e5f60718293a4b5c6d7e8f90';
+  const env = (setting: string | undefined, apps?: string) => ({
+    CF_API_TOKEN: 'token', CF_ACCOUNT_ID: 'account', DISPATCH_NAMESPACE: 'substrat-verticals',
+    BROKER_DELIVERY_LAKE_STREAM: setting, BROKER_DELIVERY_LAKE_APPS: apps,
+  } as unknown as WorkerEnv);
   const bind = (setting: string | undefined) => {
-    const env = { CF_API_TOKEN: 'token', CF_ACCOUNT_ID: 'account', DISPATCH_NAMESPACE: 'substrat-verticals', BROKER_DELIVERY_LAKE_STREAM: setting } as unknown as WorkerEnv;
-    return { bind: wfpUploaderOptionsFor(env)!.brokerDeliveryLakeStream, state: brokerDeliveryLakeReadinessOf(env).state };
+    const config = env(setting);
+    return { bind: wfpUploaderOptionsFor(config)!.brokerDeliveryLakeStream, state: brokerDeliveryLakeReadinessOf(config).state };
   };
 
   it("binds the id of a stream provisioned from this build's schema, and nothing otherwise", () => {
@@ -59,5 +63,14 @@ describe('BROKER_DELIVERY_LAKE_STREAM reaches the bind only when ready (#3472)',
     for (const refused of [stream, `${stream}@sha256:0000000000000000`, `\${CF_PIPELINE_BROKER_DELIVERY_STREAM_ID}@${BROKER_DELIVERY_STREAM_SCHEMA_ID}`]) {
       expect(bind(refused)).toEqual({ bind: undefined, state: 'refused' });
     }
+  });
+
+  it('passes an exact app list to the uploader and binds nothing for an invalid list', () => {
+    const setting = `${stream}@${BROKER_DELIVERY_STREAM_SCHEMA_ID}`;
+    expect(wfpUploaderOptionsFor(env(setting, 'acme/todo,meridian'))).toMatchObject({
+      brokerDeliveryLakeStream: stream,
+      brokerDeliveryLakeApps: new Set(['acme/todo', 'meridian']),
+    });
+    expect(wfpUploaderOptionsFor(env(setting, 'acme/todo,*'))?.brokerDeliveryLakeStream).toBeUndefined();
   });
 });

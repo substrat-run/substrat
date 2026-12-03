@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { assetHash } from '@substrat-run/contracts';
+import { scopeWorkBindings } from '../src/deploy.js';
 import { createWfpUploader, createWfpModulesFetcher, clip, passBoxApplicationName } from '../src/wfp.js';
 import { upstreamStatusOf } from '../src/deploy.js';
 import type { VerticalBundle } from '../src/deploy.js';
@@ -28,6 +29,7 @@ async function metadataOf(
     scopeWorkDataset?: string;
     brokerTelemetryDataset?: string;
     brokerDeliveryLakeStream?: string;
+    brokerDeliveryLakeApps?: ReadonlySet<string>;
     purgeDue?: 'event';
     inPlace?: { priorDoClasses: string[]; priorMigrationTag: string };
   } = {},
@@ -48,6 +50,7 @@ async function metadataOf(
     ...(extra.scopeWorkDataset !== undefined ? { scopeWorkDataset: extra.scopeWorkDataset } : {}),
     ...(extra.brokerTelemetryDataset !== undefined ? { brokerTelemetryDataset: extra.brokerTelemetryDataset } : {}),
     ...(extra.brokerDeliveryLakeStream !== undefined ? { brokerDeliveryLakeStream: extra.brokerDeliveryLakeStream } : {}),
+    ...(extra.brokerDeliveryLakeApps !== undefined ? { brokerDeliveryLakeApps: extra.brokerDeliveryLakeApps } : {}),
     ...(extra.purgeDue !== undefined ? { purgeDue: extra.purgeDue } : {}),
   });
   await upload('callout-01k', extra.bundle ?? bundle, extra.inPlace);
@@ -158,6 +161,28 @@ describe('createWfpUploader — version identity (#1242)', () => {
     expect(pipelines(served)).toHaveLength(1);
     expect(served['keep_bindings']).toEqual(['secret_text', 'secret_key']);
     expect(pipelines(await metadataOf({}, { inPlace: priorScript }))).toEqual([]);
+  });
+
+  it('limits the delivery stream to the exact registry app on new uploads and in-place serves (#3472)', async () => {
+    const stream = 'a1b2c3d4e5f60718293a4b5c6d7e8f90';
+    const selected = new Set(['acme/todo']);
+    const priorScript = { priorDoClasses: [], priorMigrationTag: 'v1' };
+    const deliveryBindings = async (slug?: string, inPlace?: typeof priorScript, apps = selected) => {
+      const platformBindings = slug ? scopeWorkBindings(slug, inPlace ? 'live' : 'preview') : [];
+      const meta = await metadataOf({}, {
+        bundle: { ...bundle, bindings: [...bundle.bindings, ...platformBindings] },
+        brokerDeliveryLakeStream: stream,
+        brokerDeliveryLakeApps: apps,
+        inPlace,
+      });
+      return (meta.bindings as { type: string }[]).filter((binding) => binding.type === 'pipelines');
+    };
+    const binding = { type: 'pipelines', name: 'SUBSTRAT_BROKER_DELIVERY_LAKE', stream };
+    expect(await deliveryBindings('acme/todo')).toEqual([binding]);
+    expect(await deliveryBindings('acme/todo', priorScript)).toEqual([binding]);
+    expect(await deliveryBindings('other/todo')).toEqual([]);
+    expect(await deliveryBindings()).toEqual([]);
+    expect(await deliveryBindings('acme/todo', priorScript, new Set(['other/todo']))).toEqual([]);
   });
 
   it('binds the purge-due switch only when the platform turns it on (#3540)', async () => {

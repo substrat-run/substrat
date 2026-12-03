@@ -874,9 +874,12 @@ delivery events (retries, pauses, dead letters) have a stream that carries each 
 (#3472, `scripts/lake/broker-delivery-stream-schema.generated.json`), and a broker records them only
 where the app's script binds `SUBSTRAT_BROKER_DELIVERY_LAKE`. A vertical cannot bind it itself: push
 refuses every binding named with the platform's `SUBSTRAT_` prefix, and `pipelines` is not among the
-binding types a vertical may declare (`ADMISSIBLE_BINDING_TYPES`). The uploader supplies it, as a
-`pipelines` binding on every pushed script, only when the control plane's
-`BROKER_DELIVERY_LAKE_STREAM` setting is ready, and that setting is unset everywhere today.
+binding types a vertical may declare (`ADMISSIBLE_BINDING_TYPES`). The uploader supplies the
+`pipelines` binding when `BROKER_DELIVERY_LAKE_STREAM` is ready. `BROKER_DELIVERY_LAKE_APPS` can
+limit it to a comma-separated list of exact registry app IDs, such as `acme/todo`. Both the app's
+version scripts and its serving scripts use that selection. A blank selection preserves the
+stream setting's fleet-wide behavior. An invalid selection refuses the whole list. The stream
+setting is unset everywhere today.
 
 The setting is `<stream id>@<schema identity>`. The identity is the sha256 of the generated schema
 file (`scripts/lake/schema-identity.mjs`); `lint:lake-schema` writes the one this build ships into
@@ -896,9 +899,12 @@ To turn it on, which nobody has done:
 2. Publish the id as the repository variable `CF_PIPELINE_BROKER_DELIVERY_STREAM_ID`
    (`node scripts/secrets.mjs github`).
 3. A PR sets `"BROKER_DELIVERY_LAKE_STREAM": "${CF_PIPELINE_BROKER_DELIVERY_STREAM_ID}@<identity>"` in
-   production's vars. `tools/wrangler-config.mjs` resolves the id at deploy and refuses to deploy
-   while the variable is unset. Each app is bound at its next upload or in-place serve, and removing
-   the setting unbinds it the same way, since an in-place serve keeps only secrets.
+   production's vars. For a pilot, set `BROKER_DELIVERY_LAKE_APPS` to the app's full registry ID in
+   the same PR. `tools/wrangler-config.mjs` resolves the stream ID at deploy and refuses to deploy
+   while its repository variable is unset. The binding is applied at the app's next upload or
+   in-place serve. To remove it from an existing script, remove the stream setting or narrow the
+   list and serve the script again. Existing version scripts keep their binding until replaced or
+   reaped. Clearing the app list while the stream is set makes all apps eligible.
 
 The binding shares the app's script, so the app's own code can write to that stream too. The setting
 is the decision to accept that, and the PR that sets it is where the decision is made. The counts'
