@@ -301,6 +301,9 @@ async function runRole(
   // #3377: a return path landing where the connector's own records say. A vertical-defined connector
   // lands through its bindings alone, and the platform asks it no reconcile.
   if (req.role === 'reconcile') throw new ConnectorRefusal(`${req.provider}: a vertical-defined connector answers no reconcile call`);
+  // #3377: a message sent as the connection, through the platform's email relay. A vertical sends
+  // through the relay, and the platform asks a vertical-defined connector to send none.
+  if (req.role === 'send') throw new ConnectorRefusal(`${req.provider}: a vertical-defined connector answers no send call`);
   if (req.role === 'sweep-connection') {
     if (!def.sweepConnection) throw new ConnectorRefusal(`${req.provider}: this connector defines no sweepConnection`);
     const out = await def.sweepConnection({

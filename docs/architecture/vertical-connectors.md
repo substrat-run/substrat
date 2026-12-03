@@ -278,6 +278,7 @@ One request/response, `connectorCallRequest` → `connectorCallResponse` in `@su
 | `dispatch` | `/internal/connector-call` | the scope's deployment | connection, binding or null, event, scope state | nothing |
 | `activity` | `/internal/connector-probe` | never sent: a vertical-defined connector declares no activity read, and refuses one | connection, connection state, `source`, `live` | `connectionActivity` |
 | `reconcile` | `/internal/connector-call` | never sent: a vertical-defined connector lands through its bindings alone, and refuses one | connection, the scope its own record names, `record`, connection state | the connector's own |
+| `send` | `/internal/connector-probe` | never sent: a vertical sends mail through the platform's email relay, and a vertical-defined connector refuses one | connection, the message with its attachments named, connection state | `connectorSendResult` |
 
 Two paths because of wire signing (K-58). A scoped role changes the scope, so its envelope names
 tenant and scope and spends a nonce in that scope's store. A probe, and a whole connection's sweep,

@@ -6,6 +6,7 @@ import { domainEvent, eventType } from './events.js';
 import { credentialBinding } from './credential-binding.js';
 import { errorCode } from './errors.js';
 import { platformRequestFailureOrigin } from './platform-request.js';
+import { EMAIL_RELAY_MAX_ATTACHMENTS } from './control-plane.js';
 
 /**
  * Vertical-defined connectors (docs/architecture/vertical-connectors.md): the vocabulary a
@@ -127,8 +128,11 @@ export const CONNECTOR_CONNECTION_SWEEP_MAX_BINDINGS = 100;
 /** Landing inputs one `sweep-connection` answer may carry, across every scope (#3376). More waits for `more`. */
 export const CONNECTOR_CONNECTION_SWEEP_MAX_LANDS = 500;
 
-/** The roles that serve no scope and change nothing in the vertical: the probe path's (§6.3). */
-export const CONNECTION_LEVEL_CONNECTOR_ROLES = ['probe-candidate', 'probe', 'sweep-connection', 'activity'] as const;
+/**
+ * The roles that serve no scope and change nothing in the vertical: the probe path's (§6.3). `send`
+ * is among them (#3377): a message leaves as a connection, from no scope and into none.
+ */
+export const CONNECTION_LEVEL_CONNECTOR_ROLES = ['probe-candidate', 'probe', 'sweep-connection', 'activity', 'send'] as const;
 export type ConnectionLevelConnectorRole = (typeof CONNECTION_LEVEL_CONNECTOR_ROLES)[number];
 export function isConnectionLevelConnectorRole(role: string): role is ConnectionLevelConnectorRole {
   return (CONNECTION_LEVEL_CONNECTOR_ROLES as readonly string[]).includes(role);
@@ -232,6 +236,34 @@ export const connectorCallConnection = connectorCallConnectionOf(verticalConnect
 export type ConnectorCallConnection = z.infer<typeof connectorCallConnection>;
 
 /**
+ * An address a sent message names, optionally with a display name. The check is the email adapter's,
+ * lax on purpose, and nothing is bounded the relay does not bound: a message it admits is a call.
+ */
+const connectorMailAddress = z.object({ email: z.string().regex(/^[^@\s]+@[^@\s]+$/), name: z.string().min(1).optional() }).strict();
+
+/**
+ * The message a `send` call carries (#3377, Microsoft 365 first): the relay's message after it was
+ * validated, with each attachment named by its file and its size rather than carried. The bytes are
+ * the platform's to read, as the sending connection, before the connector is called, and a hop does
+ * not carry them: in process they are handed beside the call, in the order listed here.
+ */
+export const connectorSendMessage = z
+  .object({
+    from: connectorMailAddress,
+    to: z.array(connectorMailAddress).min(1).max(500),
+    replyTo: connectorMailAddress.optional(),
+    subject: z.string().min(1),
+    html: z.string().min(1),
+    text: z.string().min(1),
+    headers: z.record(z.string(), z.string()).optional(),
+    attachments: z
+      .array(z.object({ filename: z.string().min(1), contentType: z.string().min(1), size: z.number().int().nonnegative() }).strict())
+      .max(EMAIL_RELAY_MAX_ATTACHMENTS),
+  })
+  .strict();
+export type ConnectorSendMessage = z.infer<typeof connectorSendMessage>;
+
+/**
  * The call, one shape per role, for a provider rule. Two instances exist and they differ only in
  * the rule and in what the probes, the sweep and the dispatch may carry beside the credential: a
  * vertical's call (dotted provider, nothing else) and a first-party connector script's (plain slug,
@@ -320,6 +352,21 @@ function connectorCallRequestOf<P extends z.ZodType<string, string>, C extends z
           ...sweepExtra,
         })
         .strict(),
+      // #3377 (Microsoft 365 first): one message sent as the connection, an address the platform has
+      // already judged the connection may send as. Connection-level, like a probe: it reaches no scope,
+      // and the platform chose the connection, read the attachments and decides what a failure means.
+      // `state` is the connection's; the answer's `result` is `connectorSendResult`. It takes the
+      // sweep's extras: a first-party call's `config`.
+      z
+        .object({
+          role: z.literal('send'),
+          provider,
+          connection,
+          message: connectorSendMessage,
+          state: connectorCallState,
+          ...sweepExtra,
+        })
+        .strict(),
       z
         .object({
           role: z.literal('dispatch'),
@@ -370,7 +417,8 @@ export const connectorScriptConfig = z
  * needs the deployment's configuration for, so each is answered from the call alone rather than from
  * configuration handed beside it: `dispatch` (which provider environment a lookup reaches) and `sweep`
  * (which provider hosts one scope's poll reads, and the consent it is held to), and, with the sweep's
- * extras, `reconcile` (which provider environment a record is read back from), `sweep-connection`
+ * extras, `reconcile` (which provider environment a record is read back from), `send` (which provider
+ * hosts a message is signed in and sent through), `sweep-connection`
  * (which provider host a whole connection's sweep reads) and `bind` (which provider hosts a binding's
  * options are resolved against). Optional on each, so
  * a call that carries none parses as before. A vertical's call carries none: it has no deployment
@@ -424,6 +472,20 @@ export const connectorCallResponse = z.discriminatedUnion('ok', [
   connectorCallFailure,
 ]);
 export type ConnectorCallResponse = z.infer<typeof connectorCallResponse>;
+
+/**
+ * `result` of a `send` call (#3377): the immediate outcome per recipient, on the email adapter's
+ * neutral names (the kernel's `MailSendResult`), and the provider's id for the message when it gives one.
+ */
+export const connectorSendResult = z
+  .object({
+    delivered: z.array(z.string()).max(500),
+    queued: z.array(z.string()).max(500),
+    bounced: z.array(z.string()).max(500),
+    messageId: z.string().min(1).max(998).optional(),
+  })
+  .strict();
+export type ConnectorSendResult = z.infer<typeof connectorSendResult>;
 
 /**
  * `result` of a `sweep` call. A `probe` or `probe-candidate` call answers `connectionProbe`, and an

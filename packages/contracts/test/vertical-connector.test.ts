@@ -15,6 +15,7 @@ import {
   connectorCallState,
   connectorScriptCallRequest,
   isConnectionLevelConnectorRole,
+  connectorSendResult,
   connectorScriptCallTarget,
   connectorScriptName,
   connectorsOfManifestJson,
@@ -248,6 +249,32 @@ describe('first-party connector scripts (docs/rfc/connector-scripts.md)', () => 
     const vertical = { ...bare, provider: 'acme.docbox', connection: { ...connection, provider: 'acme.docbox' } };
     expect(connectorCallRequest.safeParse(vertical).success).toBe(true);
     expect(connectorCallRequest.safeParse({ ...vertical, config: {} }).success).toBe(false);
+  });
+
+  it('takes a send of one message (#3377): connection-level, attachments named not carried, a config only on a first-party call', () => {
+    const connection = { id: '01HZ0000000000000000000009', tenantId: '01HZ0000000000000000000000', vertical: 'todo', provider: 'microsoft365', externalAccountRef: null, expiresAt: null, secret: {} };
+    const message = {
+      from: { email: 'billing@acme.example', name: 'Acme' },
+      to: [{ email: 'customer@example.com' }],
+      subject: 'Invoice',
+      html: '<p>Attached.</p>',
+      text: 'Attached.',
+      attachments: [{ filename: 'invoice.pdf', contentType: 'application/pdf', size: 1024 }],
+    };
+    const send = { role: 'send', provider: 'microsoft365', connection, message, state: [], config: { graphBase: 'https://graph.example' } };
+    expect(connectorScriptCallRequest.parse(send)).toMatchObject({ role: 'send', message: { subject: 'Invoice' } });
+    expect(isConnectionLevelConnectorRole('send')).toBe(true);
+    // Bytes never ride in the call, and a message with no recipient or a scope named is not a send.
+    const carried = { ...message, attachments: [{ ...message.attachments[0], content: 'JVBERi0=' }] };
+    expect(connectorScriptCallRequest.safeParse({ ...send, message: carried }).success).toBe(false);
+    expect(connectorScriptCallRequest.safeParse({ ...send, message: { ...message, to: [] } }).success).toBe(false);
+    expect(connectorScriptCallRequest.safeParse({ ...send, scopeId: '01HZ0000000000000000000001' }).success).toBe(false);
+    const { config: _config, ...bare } = send;
+    const vertical = { ...bare, provider: 'acme.mailer', connection: { ...connection, provider: 'acme.mailer' } };
+    expect(connectorCallRequest.safeParse(vertical).success).toBe(true);
+    expect(connectorCallRequest.safeParse({ ...vertical, config: {} }).success).toBe(false);
+    expect(connectorSendResult.safeParse({ delivered: [], queued: ['customer@example.com'], bounced: [] }).success).toBe(true);
+    expect(connectorSendResult.safeParse({ delivered: [], queued: [], bounced: [], extra: 1 }).success).toBe(false);
   });
 
   it('takes a reconcile of one record (#3377): scoped, naming its scope and record, a config only on a first-party call', () => {

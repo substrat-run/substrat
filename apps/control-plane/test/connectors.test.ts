@@ -16,10 +16,12 @@ import {
   connectorGrantsFor,
   connectorSweepersFor,
   connectorSweepEveryMinutesFor,
+  mailSendersFor,
   paymentCheckoutsFor,
   scopeOwnable,
 } from '../src/connectors.js';
 import { ownConnectionKind } from '../src/worker.js';
+import { sendAsTenant, TenantMailRefusal } from '../src/tenant-mail.js';
 
 /**
  * The connector registry (#990).
@@ -1157,5 +1159,82 @@ describe('a Microsoft 365 channel-file write, in process over the call contract 
     // The stub sign-in host, which only the sweep call's own `config` names (#3377), and one use for the sign-in.
     expect(calls).toEqual([expect.stringMatching(/^https:\/\/login\.m365\.test\/contoso\//)]);
     expect(uses).toHaveLength(1);
+  });
+});
+
+describe("Microsoft 365's mail send, in process over the call contract (#3377)", () => {
+  const T = tenantId.parse(ulid());
+  const C = connectionId.parse(ulid());
+  const ENV = { MICROSOFT365_LOGIN_BASE: 'https://login.m365.test', MICROSOFT365_GRAPH_BASE: 'https://graph.m365.test' };
+  const FROM = 'board@contoso.example';
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  /**
+   * The email relay's tenant send, with the sender the registry builds: the relay picks the connection
+   * and reads the attachment as it, and the send is a `send` call on that connection. Only the stub
+   * deployment's hosts answer, and only the call's own `config` names them.
+   */
+  function world(sendMail: () => Response) {
+    const calls: string[] = [];
+    const uses: unknown[] = [];
+    const opens: unknown[][] = [];
+    const state = new Map<string, unknown>();
+    vi.stubGlobal('fetch', async (url: string, init?: { method?: string }) => {
+      calls.push(`${init?.method ?? 'GET'} ${url}`);
+      if (url.startsWith('https://login.m365.test/')) return Response.json({ token_type: 'Bearer', access_token: 'token', expires_in: 3600 });
+      if (url.startsWith('https://graph.m365.test/')) return sendMail();
+      throw new Error(`no route for ${url}`);
+    });
+    const row = { id: C, tenantId: T, vertical: 'docs', provider: 'microsoft365', status: 'active', ownerScopeId: null };
+    const host = {
+      admin: {
+        listConnections: async () => [row],
+        openConnection: async (...args: unknown[]) => {
+          opens.push(args);
+          return { id: C, tenantId: T, vertical: 'docs', provider: 'microsoft365', secret: { tenantId: 'contoso', clientId: 'client', senders: FROM, clientSecret: 'client-secret-value' }, expiresAt: null };
+        },
+        getConnectorState: async (_id: string, key: string) => state.get(key),
+        putConnectorState: async (_id: string, key: string, value: unknown) => void state.set(key, value),
+        listConnectorState: async (_id: string, prefix: string) => [...state].filter(([key]) => key.startsWith(prefix)).map(([key, value]) => ({ key, value })),
+        recordConnectionUse: async (_id: string, use: unknown) => void uses.push(use),
+      },
+    } as unknown as ScopeHost;
+    const send = () =>
+      sendAsTenant(
+        {
+          host,
+          actor: ulid() as never,
+          senders: mailSendersFor(ENV),
+          openAttachment: async () => ({ record: { filename: 'minutes.txt' } as never, contentType: 'text/plain', body: new TextEncoder().encode('minutes') }),
+        },
+        { tenantId: T, vertical: 'docs', from: FROM, to: 'member@example.com', subject: 'Minutes', html: '<p>Attached.</p>', text: 'Attached.', attachmentIds: ['att-1'] },
+      );
+    return { calls, uses, opens, state, send };
+  }
+
+  it('sends through the connection the relay chose, at the hosts the call names, and records the sender as verified', async () => {
+    const w = world(() => new Response(null, { status: 202 }));
+    await expect(w.send()).resolves.toEqual({ delivered: [], queued: ['member@example.com'], bounced: [] });
+    expect(w.calls).toEqual([
+      expect.stringMatching(/^POST https:\/\/login\.m365\.test\/contoso\//),
+      expect.stringMatching(/^POST https:\/\/graph\.m365\.test\/v1\.0\/users\/board%40contoso\.example\/sendMail$/),
+    ]);
+    // The tenant's connection, opened by tenant and app alone: a scope's own is never a sender for the tenant's mail.
+    expect(w.opens.every(([, vertical, provider, account, owner]) => vertical === 'docs' && provider === 'microsoft365' && account === undefined && owner == null)).toBe(true);
+    // One use for the sign-in and one for the send, each recorded as it settled.
+    expect(w.uses).toHaveLength(2);
+    expect([...w.state.keys()]).toEqual([expect.stringContaining(FROM)]);
+  });
+
+  it("answers a throttle as the relay's retryable 502, Graph's status and Retry-After intact, and verifies no sender", async () => {
+    const w = world(() => Response.json({ error: { code: 'TooManyRequests', message: 'slow down' } }, { status: 429, headers: { 'retry-after': '7' } }));
+    const err = await w.send().then(() => null, (e: unknown) => e);
+    expect(err).toBeInstanceOf(TenantMailRefusal);
+    expect(err).toMatchObject({ status: 502, cause: { status: 429, retryAfter: 7 } });
+    expect(w.uses).toHaveLength(2);
+    expect(w.state.size).toBe(0);
   });
 });

@@ -3,6 +3,7 @@ import {
   connectorBindResult,
   connectorCallResponse,
   connectorScriptName,
+  connectorSendResult,
   instant,
   scopeId as scopeIdSchema,
   tenantId as tenantIdSchema,
@@ -15,7 +16,16 @@ import {
   type ConnectorCallTransportResult,
   type ConnectorScriptCallRequest,
 } from '@substrat-run/contracts';
-import { globalFetch, type ConnectionContext, type ConnectionUseOutcome, type ConnectorHandler, type FetchLike, type ScopeHost } from '@substrat-run/kernel';
+import {
+  globalFetch,
+  type ConnectionContext,
+  type ConnectionUseOutcome,
+  type ConnectorHandler,
+  type FetchLike,
+  type MailSendResult,
+  type OutboundMail,
+  type ScopeHost,
+} from '@substrat-run/kernel';
 import { ConnectorCallFailed, connectionStateOf, openFirstPartyConnection, type CredentialGuard, type DeliveryConnection } from '@substrat-run/control-plane-api';
 import { contractBindingOf, type PlatformBindings } from './platform-bindings.js';
 
@@ -106,6 +116,11 @@ export interface InProcessCall {
    * arrives, and a connector handed this records through it and answers none.
    */
   recordUse?: (use: ConnectionUseOutcome) => Promise<void>;
+  /**
+   * #3377 (Microsoft 365's send): a `send` call's attachments as bytes, in the order its message names
+   * them. In process only: the relay read them as the sending connection, and no hop carries them.
+   */
+  mail?: { attachments: readonly Uint8Array[] };
 }
 
 /** A connector the control plane calls over the contract, in process or as its script. */
@@ -569,6 +584,77 @@ export function placedBind(
     const result = connectorBindResult.safeParse(response.result);
     if (!result.success) throw new Error(`the ${spec.provider} connector answered a binding that does not read as one`);
     return result.data.options;
+  };
+}
+
+/**
+ * The `send` role, in this process, over the contract (#3377, Microsoft 365 first): the kernel's
+ * `MailSender.send` for a connector that sends mail. The email relay has already chosen the connection
+ * (the one tenant connection whose senders cover the `from`), validated the message and read its
+ * attachments as that connection; this opens that connection (`openFirstPartyConnection`, which refuses
+ * any connection but `row.id`, and opens the tenant's alone: a scope's own is never a sender for the
+ * tenant's mail), sends its credential, the message with each attachment named by file and size, and
+ * the deployment's configuration in the call, and hands beside it the attachments' bytes, the
+ * connection's state live (the connector records the sender as verified) and the use recorder.
+ *
+ * What the connector throws reaches the relay as it was thrown, so the provider's `status` and a
+ * throttle's `retryAfter` still decide whether a queued send is retried (#2102). Each use is recorded
+ * as it settles, beneath that throw; a connector that answers uses instead has them recorded once the
+ * call returns. The answer is the kernel's `MailSendResult`.
+ */
+export function placedSend(
+  spec: ConnectorScriptSpec,
+  io: { timeoutMs?: number } = {},
+): (host: ScopeHost, row: Pick<Connection, 'id' | 'tenantId' | 'vertical'>, mail: OutboundMail) => Promise<MailSendResult> {
+  return async (host, row, mail) => {
+    // Read per send, so a missing setting fails that send alone.
+    const config = spec.config();
+    const conn = await openFirstPartyConnection(
+      host,
+      { tenantId: row.tenantId, vertical: row.vertical, provider: spec.provider, connectionId: row.id },
+      { fetch: globalFetch, ...(io.timeoutMs !== undefined ? { timeoutMs: io.timeoutMs } : {}), ...(spec.guard ? { guard: spec.guard } : {}) },
+    );
+    const id = conn.connection.id;
+    const secret: Record<string, string> = {};
+    for (const [key, value] of Object.entries(conn.secret as Record<string, unknown>)) {
+      if (typeof value !== 'string') throw new Error(`the stored credential of connection ${id} holds a non-string value under '${key}'`);
+      secret[key] = value;
+    }
+    const { attachments, ...message } = mail;
+    const response = await spec.serve(
+      {
+        role: 'send',
+        provider: spec.provider,
+        connection: {
+          id,
+          tenantId: tenantIdSchema.parse(row.tenantId),
+          vertical: row.vertical,
+          provider: spec.provider,
+          externalAccountRef: conn.connection.externalAccountRef,
+          expiresAt: conn.connection.expiresAt === null ? null : instant.parse(conn.connection.expiresAt),
+          secret,
+        },
+        message: { ...message, attachments: attachments.map((a) => ({ filename: a.filename, contentType: a.contentType, size: a.content.byteLength })) },
+        state: [],
+        // The deployment's configuration rides in the call: which hosts the message is signed in and sent through.
+        ...(Object.keys(config).length > 0 ? { config } : {}),
+      },
+      // The opened egress is bounded and guarded, and records nothing: the connector records each use.
+      {
+        fetch: conn.unrecordedFetch,
+        recordUse: conn.recordUse,
+        state: conn.state,
+        mail: { attachments: attachments.map((a) => a.content) },
+        rethrow: true,
+      },
+    );
+    for (const use of response.uses) await host.admin.recordConnectionUse(id, use);
+    if (!response.ok) throw new ConnectorCallFailed(response);
+    if (response.state.length > 0) throw new Error(`the ${spec.provider} connector answered state writes for a send, which it writes through the state it is handed`);
+    const result = connectorSendResult.safeParse(response.result);
+    if (!result.success) throw new Error(`the ${spec.provider} connector answered a send that does not read as one`);
+    const { messageId, ...outcome } = result.data;
+    return { ...outcome, ...(messageId !== undefined ? { messageId } : {}) };
   };
 }
 

@@ -3,7 +3,9 @@
 A tenant's own Microsoft 365, over Microsoft Graph with app-only client credentials in the
 tenant's Entra directory. It sends mail as the tenant's own addresses: the platform's email relay
 routes a message to it when the message's `from` is one of the connection's addresses, through
-the kernel's `MailSender`, which the platform builds from `microsoft365Mail`. It cannot read a mailbox, unless the tenant also
+the kernel's `MailSender`, which the platform builds from `microsoft365Mail`'s senders and a
+`send` call over the connector call contract (`runMicrosoft365Call`), made in the control plane's
+process with the attachments' bytes handed beside it. It cannot read a mailbox, unless the tenant also
 grants `Application Mail.ReadWrite` on its sender mailboxes, which a message with more than about
 2.5 MB of attachments needs: that one is sent as a draft with the large files uploaded in pieces.
 
@@ -26,6 +28,8 @@ made in the control plane's process: a probe carries the connection's mail-verif
 state, a write is handed the connection's state live and the event's attachments as streams, and a
 `bind` resolves the folder's drive path to its drive and item id (`resolveMicrosoft365Folder`),
 which `bindMicrosoft365Scope` records at the binding's key through the connection's binding door.
-The sweep and a send are handed one opened connection, or its door, built by the platform.
+The sweep is one `sweep` call per bound scope, and a send is a `send` call: its message rides in
+the call, and the connection's state, the attachments' bytes and the use recorder are handed
+beside it, which no hop carries.
 
 Setup and limits: [substrat.net/connectors/microsoft365](https://substrat.net/connectors/microsoft365).
