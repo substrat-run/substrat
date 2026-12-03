@@ -22,8 +22,8 @@
  * Beside it, `evidenceByKind` accounts for every kind an install's journal settled: the newest
  * `READINESS_KIND_ROWS` settled intents of any kind, one more history read per install, grouped by
  * kind. A kind whose receipt writer records the path is counted by it: `provision-reconcile` (#3810),
- * every `connector:` kind, first-party and vertical-defined (#3834), `send-email`, `sweep-runs`,
- * `model-usage` and `peer-invoke`.
+ * every `connector:` kind, first-party and vertical-defined (#3834), and each kind in
+ * `PATH_RECORDING_KINDS`.
  * Every other kind is listed with all its rows `unattributed` and says why; its result is not read, so
  * nothing is inferred from configuration or from a field no writer owns. What the window cannot see
  * is named in `omitted`. This block is additive: `evidence`, `verdict` and `coverage` mean what they
@@ -36,11 +36,16 @@
  * are `unknown` (`mixed`), as is anything the classifier cannot tell.
  */
 import {
+  ARCHIVE_SCOPE_KIND,
   CONNECTOR_DISPATCH_KIND_PREFIX,
   MODEL_USAGE_KIND,
   PEER_INVOKE_KIND,
+  PROVISION_CHILD_KIND,
   PROVISION_RECONCILE_KIND,
+  PROVISION_SIBLING_KIND,
+  PROVISION_TENANT_KIND,
   SEND_EMAIL_KIND,
+  SET_ENTITLEMENTS_KIND,
   SWEEP_RUNS_KIND,
   scopeId as scopeIdSchema,
   tenantId as tenantIdSchema,
@@ -70,34 +75,36 @@ export const READINESS_EVIDENCE_ROWS = 50;
 export const READINESS_KIND_ROWS = 50;
 
 /**
- * Which receipt writer records a kind's `deliveryPath`, or `none`. A kind is attributed only where
- * the control plane's handler writes the path from the drain it ran in (`drainOneScope`), never from
- * the payload: `provision-reconcile` (#3810), every connector delivery (#3834), a sent mail
- * (`send-email`), a CP-less pass's landed schedule outcomes (`sweep-runs`), a model host's
- * recorded usage line (`model-usage`) and a delivered peer call (`peer-invoke`).
+ * The kinds whose control-plane handler records the drain's own `deliveryPath` in its settled
+ * receipt, from the drain it ran in (`drainOneScope`), never from the payload: `provision-reconcile`
+ * (#3810), a sent mail (`send-email`), a CP-less pass's landed schedule outcomes (`sweep-runs`), a
+ * model host's recorded usage line (`model-usage`), a delivered peer call (`peer-invoke`), and the
+ * provisioning family: a provisioned sibling or child, an archived scope, a managed tenant created or
+ * its plan reconciled (`provision-sibling`, `provision-child`, `archive-scope`, `provision-tenant`,
+ * `set-entitlements`). Every connector delivery records it too (#3834), matched by prefix.
  */
-export type KindAttribution =
-  | 'provision-reconcile'
-  | 'connector'
-  | 'send-email'
-  | 'sweep-runs'
-  | 'model-usage'
-  | 'peer-invoke'
-  | 'none';
+export const PATH_RECORDING_KINDS = [
+  PROVISION_RECONCILE_KIND,
+  SEND_EMAIL_KIND,
+  SWEEP_RUNS_KIND,
+  MODEL_USAGE_KIND,
+  PEER_INVOKE_KIND,
+  PROVISION_SIBLING_KIND,
+  PROVISION_CHILD_KIND,
+  ARCHIVE_SCOPE_KIND,
+  PROVISION_TENANT_KIND,
+  SET_ENTITLEMENTS_KIND,
+] as const;
+
+/** Which receipt writer records a kind's `deliveryPath`: the kind's own, every connector's, or `none`. */
+export type KindAttribution = (typeof PATH_RECORDING_KINDS)[number] | 'connector' | 'none';
+const PATH_RECORDING: ReadonlySet<string> = new Set(PATH_RECORDING_KINDS);
 export const attributionOfKind = (kind: string): KindAttribution =>
-  kind === PROVISION_RECONCILE_KIND
-    ? 'provision-reconcile'
-    : kind === SEND_EMAIL_KIND
-      ? 'send-email'
-      : kind === SWEEP_RUNS_KIND
-        ? 'sweep-runs'
-        : kind === MODEL_USAGE_KIND
-          ? 'model-usage'
-          : kind === PEER_INVOKE_KIND
-            ? 'peer-invoke'
-            : kind.startsWith(CONNECTOR_DISPATCH_KIND_PREFIX)
-              ? 'connector'
-              : 'none';
+  PATH_RECORDING.has(kind)
+    ? (kind as (typeof PATH_RECORDING_KINDS)[number])
+    : kind.startsWith(CONNECTOR_DISPATCH_KIND_PREFIX)
+      ? 'connector'
+      : 'none';
 
 /** `KindEvidence.why` for a kind whose receipt writer records no delivery path. */
 export const KIND_RECORDS_NO_PATH = "this kind's receipt records no delivery path; its rows are unattributed and its result is not read";
@@ -129,8 +136,9 @@ export interface ScopeKindEvidence {
 /**
  * A connector delivery's result (`{ eventId, deliveryPath? }`), a sent mail's (`{ sent, sender,
  * messageId, deliveryPath? }`), a sweep-runs landing's (`{ recorded, deliveryPath? }`), a model-usage
- * line's (`{ recorded, model, listUsd, deliveryPath? }`) and a delivered peer call's (`{ invoked, result,
- * deliveryPath? }`). Only the path is read.
+ * line's (`{ recorded, model, listUsd, deliveryPath? }`), a delivered peer call's (`{ invoked, result,
+ * deliveryPath? }`) and the provisioning family's (`{ scopeId, … }`, `{ archived, … }`, `{ tenantId, … }`,
+ * each with `deliveryPath?`). Only the path is read.
  */
 const pathReceipt = z.object({ deliveryPath: z.enum(['broker-kick', 'drain']).optional() });
 

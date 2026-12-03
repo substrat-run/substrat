@@ -968,7 +968,7 @@ export function provisionSiblingHandler(deps: ProvisionSiblingDeps): PlatformReq
         owner: payload.owner,
       });
       return r.ok
-        ? { status: 'done', result: { scopeId } }
+        ? { status: 'done', result: { scopeId, ...deliveryPathOf(ctx) } }
         : { status: 'failed', result: { scopeId }, error: r.error, ...(r.refusal ? { failure: r.refusal } : {}) };
     } catch (e) {
       // After the writes have begun, a throw is classified as it always was: a vertical's refusal
@@ -1033,7 +1033,7 @@ export function provisionChildHandler(deps: ProvisionSiblingDeps): PlatformReque
         owner: payload.owner,
         scopeType: payload.scopeType,
       });
-      if (r.ok) return { status: 'done', result: { scopeId } };
+      if (r.ok) return { status: 'done', result: { scopeId, ...deliveryPathOf(ctx) } };
       return { status: 'failed', result: { scopeId }, error: r.error, ...(r.refusal ? { failure: r.refusal } : {}) };
     } catch (e) {
       if (e instanceof ControlPlaneError) return { status: 'pending', result: { scopeId }, error: e.message };
@@ -1041,6 +1041,13 @@ export function provisionChildHandler(deps: ProvisionSiblingDeps): PlatformReque
     }
   };
 }
+
+/**
+ * #3473: the drain's own trigger, for a settled receipt while the app runs broker-live, spread into
+ * a `done` result. Never the payload's. Nothing outside broker-live, or when the drain cannot say.
+ */
+const deliveryPathOf = (ctx: PlatformRequestContext): { deliveryPath?: NonNullable<PlatformRequestContext['deliveryPath']> } =>
+  ctx.deliveryPath === undefined ? {} : { deliveryPath: ctx.deliveryPath };
 
 /** The attribution of a request refused for its own input: ours, and the input's to fix. */
 const INPUT_REFUSED = { origin: 'platform', code: 'validation_failed', permission: null } as const;
@@ -1105,13 +1112,13 @@ export function archiveScopeHandler(deps: ArchiveScopeDeps): PlatformRequestHand
     const admin = deps.host.admin;
     const target = await admin.getScopeRecord(deps.actor, ctx.tenantId, payload.scopeId);
     if (!target || target.status === 'archived' || target.status === 'reaped') {
-      return { status: 'done', result: { archived: payload.scopeId } };
+      return { status: 'done', result: { archived: payload.scopeId, ...deliveryPathOf(ctx) } };
     }
     if (target.vertical !== ctx.vertical) {
       return { status: 'failed', error: `scope ${payload.scopeId} runs '${target.vertical ?? 'none'}', not '${ctx.vertical}'` };
     }
     await admin.archiveScope(deps.actor, ctx.tenantId, payload.scopeId);
-    return { status: 'done', result: { archived: payload.scopeId } };
+    return { status: 'done', result: { archived: payload.scopeId, ...deliveryPathOf(ctx) } };
   };
 }
 
@@ -1662,12 +1669,15 @@ export function provisionTenantHandler(deps: ManagedTenantDeps): PlatformRequest
             error: `the '${payload.instance.vertical}' deployment takes no delivered configuration, so it cannot be given a sign-in client`,
           };
         }
-        return { status: 'done', result: { tenantId, scopeId, hostname, signIn: { issuer: signIn.issuer, clientId: registered.clientId } } };
+        return {
+          status: 'done',
+          result: { tenantId, scopeId, hostname, signIn: { issuer: signIn.issuer, clientId: registered.clientId }, ...deliveryPathOf(ctx) },
+        };
       }
     } catch (e) {
       return withheldThrow(e, `provisioning tenant '${payload.tenant.slug}' did not complete while ${step}`, { tenantId, scopeId });
     }
-    return { status: 'done', result: { tenantId, scopeId, hostname } };
+    return { status: 'done', result: { tenantId, scopeId, hostname, ...deliveryPathOf(ctx) } };
   };
 }
 
@@ -2001,7 +2011,7 @@ export function setEntitlementsHandler(deps: ManagedTenantDeps): PlatformRequest
     } catch (e) {
       return withheldThrow(e, `setting the entitlements of tenant ${tenantId} did not complete while ${step}`);
     }
-    return { status: 'done', result: { tenantId, plan: payload.plan } };
+    return { status: 'done', result: { tenantId, plan: payload.plan, ...deliveryPathOf(ctx) } };
   };
 }
 

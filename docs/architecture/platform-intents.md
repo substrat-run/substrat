@@ -90,9 +90,11 @@ results and results written with broker-live off omit the field.
 Successful connector dispatches also include `deliveryPath` in the journal result during broker-live.
 The control plane supplies it for both platform and vertical-defined connectors. The event payload
 does not determine the path, and a pending retry records the path only once a delivery succeeds.
-A sent `send-email` intent, a landed `sweep-runs` intent, a recorded `model-usage` intent and a
-delivered `peer-invoke` intent record it the same way, from the drain's own context: a mail or a
-peer call that waits for a retry records none until it is sent.
+A sent `send-email` intent, a landed `sweep-runs` intent, a recorded `model-usage` intent, a
+delivered `peer-invoke` intent and a settled intent of the provisioning family (`provision-sibling`,
+`provision-child`, `archive-scope`, `provision-tenant`, `set-entitlements`) record it the same way,
+from the drain's own context: an intent that waits for a retry records none until it is settled
+`done`.
 
 Naive pull is too slow — the hosted control plane runs the platform sweep from its
 `scheduled()` handler on a cron of **every 15 minutes** (`*/15 * * * *`,
