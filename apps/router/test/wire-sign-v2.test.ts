@@ -1,0 +1,274 @@
+import { fileURLToPath } from 'node:url';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { generateScopeStoreKeyPair } from '@substrat-run/contracts/scope-store-envelope';
+import { assertPlatformCall } from '@substrat-run/contracts/wire-auth';
+import {
+  decodeWireEnvelope,
+  WIRE_AUDIENCE_VAR,
+  WIRE_ENVELOPE_HEADER,
+  WIRE_PLATFORM_KEYS_VAR,
+  WIRE_ROUTER_KEYS_VAR,
+  WIRE_STATE_VAR,
+  wireDigest,
+  wireVerifiedCallerOf,
+  type WireClaims,
+  type WireVerificationLine,
+} from '@substrat-run/contracts/wire-signing';
+import { readRoutedNode } from '@substrat-run/vertical-host';
+import worker, { handleBrokerRelay, handleConnectorCall, handlePeerCall, type Env } from '../src/worker.js';
+import { routerWireVersionOf } from '../src/wire-version.js';
+
+/**
+ * The router signing `substrat-wire/2` (K-66, #3372): opt-in by `WIRE_SIGN_VERSION`, off by default.
+ * On, a peer invocation and a broker relay name the calling app and scope from the dispatch and the
+ * actor; a connector call names the platform; a route changes only its tag. Every envelope is judged
+ * by the verifier the platform's entry wraps around a deployment, in `signed-only`, and what the
+ * receiver reads back is what the entry recorded. A call that cannot go as version 2 is refused and
+ * never sent: not as version 1, not with the legacy credential alone. Version 1 itself is held by
+ * `wire-sign.test.ts`, unchanged.
+ */
+
+const T = '01JZ0000000000000000000001';
+const S = '01JZ0000000000000000000002';
+const TARGET_SCOPE = '01JZ0000000000000000TARGET';
+const CALLER_SCOPE = '01JZ0000000000000000CA11R2';
+const SECRET = 'router-legacy-value';
+const CALL_SECRET = 'platform-legacy-value';
+const REF = 'fsm-01ky535a';
+const PEER_REF = 'crm-01jz';
+
+let active: { privateKey: string; publicKey: string };
+let platformPair: { publicKey: string };
+
+type Gate = <E>(
+  worker: { fetch(request: Request, env: E, ctx: unknown): unknown },
+  options: {
+    routedNode: (headers: Headers, env: E) => { tenantId: string; scopeId: string; surface: string; verticalSlug: string | null } | null;
+    routerSecret: (env: E) => string | undefined;
+    platformSecret: (env: E) => string | undefined;
+    nonceCache?: (env: E, scopeId: string) => { claim(nonce: string, exp: number): boolean | Promise<boolean> } | undefined;
+    log?: (line: string) => void;
+  },
+) => { fetch?(request: Request, env: E, ctx: unknown): unknown };
+let withWireGate: Gate;
+
+beforeAll(async () => {
+  [active, platformPair] = await Promise.all([generateScopeStoreKeyPair(), generateScopeStoreKeyPair()]);
+  const gatePath = fileURLToPath(new URL('../../../packages/control-plane-api/platform-entry/wire-gate.ts', import.meta.url).href);
+  ({ withWireGate } = (await import(/* @vite-ignore */ gatePath)) as { withWireGate: Gate });
+});
+
+afterEach(() => vi.restoreAllMocks());
+
+const V2 = () => ({ WIRE_SIGN: 'on', WIRE_ROUTER_KEY: active.privateKey, WIRE_SIGN_VERSION: '2' });
+
+const claimsOf = (request: Request): WireClaims => decodeWireEnvelope(request.headers.get(WIRE_ENVELOPE_HEADER) ?? '')!.claims;
+
+function captured() {
+  const out: Record<string, unknown>[] = [];
+  const err: Record<string, unknown>[] = [];
+  vi.spyOn(console, 'log').mockImplementation((line: unknown) => {
+    if (typeof line === 'string') out.push(JSON.parse(line) as Record<string, unknown>);
+  });
+  vi.spyOn(console, 'error').mockImplementation((line: unknown) => {
+    err.push(JSON.parse(String(line)) as Record<string, unknown>);
+  });
+  return { lines: out, errors: err };
+}
+
+/** A deployment in `signed-only` behind the entry's verifier, for audience `aud`, recording what it was handed. */
+function deployment(aud: string) {
+  const env = {
+    ROUTER_SECRET: SECRET,
+    CALL_SECRET,
+    [WIRE_ROUTER_KEYS_VAR]: active.publicKey,
+    [WIRE_PLATFORM_KEYS_VAR]: platformPair.publicKey,
+    [WIRE_AUDIENCE_VAR]: aud,
+    [WIRE_STATE_VAR]: 'signed-only',
+  };
+  const lines: WireVerificationLine[] = [];
+  const handed: Request[] = [];
+  const sent: Request[] = [];
+  const gate = withWireGate<typeof env>(
+    {
+      fetch: async (request: Request, e: typeof env) => {
+        handed.push(request);
+        if (new URL(request.url).pathname.startsWith('/internal/')) {
+          assertPlatformCall(request.headers, { expectedSecret: e.CALL_SECRET });
+          if (new URL(request.url).pathname === '/internal/broker-relay') return Response.json({ outcome: 'accepted', duplicate: false });
+          return Response.json({ result: { ok: true } });
+        }
+        return Response.json({ node: readRoutedNode(request.headers, { expectedSecret: e.ROUTER_SECRET }) });
+      },
+    },
+    {
+      routedNode: (headers, e) => readRoutedNode(headers, { expectedSecret: e.ROUTER_SECRET }),
+      routerSecret: (e) => e.ROUTER_SECRET,
+      platformSecret: (e) => e.CALL_SECRET,
+      nonceCache: () => ({ claim: () => true }),
+      log: (line) => lines.push(JSON.parse(line) as WireVerificationLine),
+    },
+  );
+  const ns = {
+    get: () => ({
+      fetch: (request: Request) => {
+        sent.push(request);
+        return gate.fetch!(request, env, {}) as Promise<Response>;
+      },
+    }),
+  };
+  return Object.assign(ns, { lines, handed, sent });
+}
+
+/** A directory resolving the peer target at `ref`, and one hostname for a route. */
+function directory(ref = PEER_REF) {
+  const row = { tenant_id: T, scope_id: S, vertical_slug: 'fsm', surface: 'app', region: null, status: 'active', deployment_ref: REF };
+  return {
+    idFromName: () => 'id',
+    get: () => ({
+      readRoute: async (hostname: string) => (hostname === 'acme.example.com' ? row : undefined),
+      peerCallTarget: async (tenantId: string, _scope: string, _caller: string, vertical: string) => ({
+        caller: { state: 'ok', status: 'active' },
+        outcome: 'resolved',
+        count: 0,
+        target: { scope_id: TARGET_SCOPE, tenant_id: tenantId, vertical, deployment_ref: ref, outbound_json: '[]', calls_json: null },
+      }),
+    }),
+  } as unknown as DurableObjectNamespace;
+}
+
+const envOf = (dispatch: unknown, wire: Record<string, string | undefined>, ref = PEER_REF) =>
+  ({ ROUTER_SECRET: SECRET, PLATFORM_SECRET: CALL_SECRET, CONTROL_PLANE: directory(ref), DISPATCH: dispatch, ...wire }) as unknown as Env;
+
+/** The dispatch parameters egress reads: the calling app and the scope its dispatch served. */
+const CALLER = { vertical: 'acme/board-room', tenantId: T, scopeId: CALLER_SCOPE, calls: ['acme/crm'], depth: 0 };
+const peer = (env: Env, onBehalf?: string) =>
+  handlePeerCall(env, CALLER, { vertical: 'acme/crm', operation: 'customer/list', ...(onBehalf ? { onBehalf: { token: onBehalf } } : {}) });
+
+const relay = (env: Env) =>
+  handleBrokerRelay(env, { ...CALLER, calls: [] }, {
+    to: 'acme/crm',
+    message: { id: '01JZ00000000000000000MSG01', kind: 'event', scopeId: CALLER_SCOPE, type: 'order.placed', body: {}, committedAt: '2026-11-28T10:00:00.000Z' },
+  });
+
+const connection = { id: '01JZ00000000000000C0NNECT0', tenantId: T, vertical: 'fsm', provider: 'acme.docbox', externalAccountRef: null, expiresAt: null, secret: { k: 'v' } };
+const binding = { scopeId: S, operation: 'docs/land', permission: 'documents:land', options: {}, declared: {}, boundAt: '2026-10-01T00:00:00.000Z' };
+const sweep = (env: Env) =>
+  handleConnectorCall(env, { deploymentRef: REF, slug: 'fsm', tenantId: T, hosts: [], scopeId: S }, { role: 'sweep', provider: 'acme.docbox', connection, binding, state: [] });
+
+describe('the setting: version 2 only when asked for exactly', () => {
+  it.each([
+    ['2', 2],
+    [' 2\n', 2],
+    [undefined, 1],
+    ['', 1],
+    ['1', 1],
+    ['two', 1],
+    ['2.0', 1],
+    ['v2', 1],
+    [2, 1],
+  ] as const)('%j is version %d', (value, version) => {
+    expect(routerWireVersionOf(value)).toBe(version);
+  });
+
+  it('a value that is not exactly 2 signs version 1, with the lines version 1 writes', async () => {
+    const d = deployment(PEER_REF);
+    const log = captured();
+    expect(await peer(envOf(d, { ...V2(), WIRE_SIGN_VERSION: 'v2' }))).toMatchObject({ ok: true });
+    expect(claimsOf(d.sent[0]!)).toMatchObject({ v: 1, callerApp: null, callerScope: null, actor: null });
+    expect(log.lines).toEqual([{ router: 'wire-sign', kind: 'call', aud: PEER_REF, outcome: 'signed' }]);
+  });
+});
+
+describe('on: every row of K-66’s table, accepted by the entry in signed-only', () => {
+  it('a peer invocation names the dispatch’s app and scope, acting as itself', async () => {
+    const d = deployment(PEER_REF);
+    const log = captured();
+    expect(await peer(envOf(d, V2()))).toMatchObject({ ok: true });
+    expect(claimsOf(d.sent[0]!)).toMatchObject({ v: 2, iss: 'router', kind: 'call', callerApp: 'acme/board-room', callerScope: CALLER_SCOPE, actor: 'app' });
+    expect(d.lines).toEqual([expect.objectContaining({ outcome: 'signed-accepted', envelope: 2 })]);
+    expect(wireVerifiedCallerOf(d.handed[0]!)).toEqual({ iss: 'router', callerApp: 'acme/board-room', callerScope: CALLER_SCOPE, actor: 'app' });
+    expect(log.lines).toEqual([{ router: 'wire-sign', kind: 'call', aud: PEER_REF, v: 2, outcome: 'signed' }]);
+  });
+
+  it('a peer invocation for a person binds the digest of the very token it carries', async () => {
+    const d = deployment(PEER_REF);
+    captured();
+    const token = 'eyJ.a-delegated-token.sig';
+    expect(await peer(envOf(d, V2()), token)).toMatchObject({ ok: true });
+    const actor = `person:${await wireDigest(token)}`;
+    expect(claimsOf(d.sent[0]!)).toMatchObject({ callerApp: 'acme/board-room', callerScope: CALLER_SCOPE, actor });
+    expect(wireVerifiedCallerOf(d.handed[0]!)).toMatchObject({ actor });
+  });
+
+  it('a broker relay names the sending app and scope, acting as itself', async () => {
+    const d = deployment(PEER_REF);
+    captured();
+    expect(await relay(envOf(d, V2()))).toEqual({ ok: true, answer: { outcome: 'accepted', duplicate: false } });
+    expect(wireVerifiedCallerOf(d.handed[0]!)).toEqual({ iss: 'router', callerApp: 'acme/board-room', callerScope: CALLER_SCOPE, actor: 'app' });
+  });
+
+  it('a connector call names no caller and the platform', async () => {
+    const d = deployment(REF);
+    captured();
+    expect((await sweep(envOf(d, V2()))).status).toBe(200);
+    expect(wireVerifiedCallerOf(d.handed[0]!)).toEqual({ iss: 'router', callerApp: null, callerScope: null, actor: 'platform' });
+  });
+
+  it('a route changes only its tag: no caller, no actor, nothing recorded', async () => {
+    const d = deployment(REF);
+    captured();
+    const res = await worker.fetch(new Request('https://acme.example.com/api/orders'), envOf(d, V2()));
+    expect(res.status).toBe(200);
+    expect(claimsOf(d.sent[0]!)).toMatchObject({ v: 2, kind: 'route', callerApp: null, callerScope: null, actor: null });
+    expect(d.lines).toEqual([expect.objectContaining({ outcome: 'signed-accepted', envelope: 2 })]);
+    expect(wireVerifiedCallerOf(d.handed[0]!)).toBeNull();
+  });
+});
+
+describe('on, a call that cannot go as version 2: refused, never sent another way', () => {
+  it.each([
+    ['the sign flag off', { WIRE_SIGN: undefined }, PEER_REF, 'unsigned'],
+    ['no key', { WIRE_ROUTER_KEY: undefined }, PEER_REF, 'unset'],
+    ['a key that will not import', { WIRE_ROUTER_KEY: '!!not-a-key!!' }, PEER_REF, 'encoding'],
+    ['claims the encoder refuses (an over-long deployment name)', {}, 'r'.repeat(256), 'claims'],
+  ] as const)('a peer invocation with %s', async (_, over, ref, reason) => {
+    const d = deployment(ref);
+    const log = captured();
+    const outcome = await peer(envOf(d, { ...V2(), ...over }, ref));
+    expect(outcome).toMatchObject({ ok: false, status: 503, code: 'unavailable' });
+    expect(d.sent).toEqual([]);
+    expect(log.errors).toEqual([{ router: 'wire-sign-refused', kind: 'call', aud: ref, v: 2, reason }]);
+    if ('WIRE_ROUTER_KEY' in over && over.WIRE_ROUTER_KEY) expect(JSON.stringify([outcome, log])).not.toContain(over.WIRE_ROUTER_KEY);
+  });
+
+  it('its version 1 twin: the over-long deployment name goes with the legacy credential, as before', async () => {
+    const d = deployment('r'.repeat(256));
+    captured();
+    await peer(envOf(d, { ...V2(), WIRE_SIGN_VERSION: undefined }, 'r'.repeat(256)), undefined);
+    expect(d.sent).toHaveLength(1);
+    expect(d.sent[0]!.headers.has(WIRE_ENVELOPE_HEADER)).toBe(false);
+  });
+
+  it('a broker relay and a connector call with the sign flag off: a failure to retry, nothing sent', async () => {
+    const off = { ...V2(), WIRE_SIGN: 'off' };
+    const toPeer = deployment(PEER_REF);
+    const toConnector = deployment(REF);
+    captured();
+    expect(await relay(envOf(toPeer, off))).toEqual({ ok: false, status: 503, message: expect.stringContaining('(unsigned)') });
+    expect(await sweep(envOf(toConnector, off))).toEqual({ status: 503, body: { error: expect.stringContaining('(unsigned)') } });
+    expect([toPeer.sent, toConnector.sent]).toEqual([[], []]);
+  });
+
+  it('a route the signer cannot sign still goes with its legacy headers: it names no caller in either version', async () => {
+    const d = deployment(REF);
+    const log = captured();
+    const res = await worker.fetch(new Request('https://acme.example.com/api/orders'), envOf(d, { ...V2(), WIRE_ROUTER_KEY: undefined }));
+    expect(d.sent).toHaveLength(1);
+    expect(d.sent[0]!.headers.has(WIRE_ENVELOPE_HEADER)).toBe(false);
+    expect(d.sent[0]!.headers.get('x-substrat-router')).toBe(SECRET);
+    // signed-only refuses it, as it refuses every unsigned route: the fallback is version 1's, unchanged.
+    expect(res.status).toBe(401);
+    expect(log.errors).toEqual([{ router: 'wire-sign-failed', kind: 'route', aud: REF, reason: 'unset' }]);
+  });
+});

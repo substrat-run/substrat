@@ -82,6 +82,7 @@ import { wireEndpoint, wireSignerOf, type WireSignResult } from '@substrat-run/c
 import { fieldCoverageSampled, fieldCoverageSampleRate, mintDispatchId } from './field-coverage-sample.js';
 import { responseSizeOf, type ResponseSize } from './response-size.js';
 import { selectRateLimits } from './rate-limit-policy.js';
+import { routerCall, routerWireVersionOf, WireVersionRefused } from './wire-version.js';
 
 export interface Env {
   /**
@@ -180,6 +181,15 @@ export interface Env {
    * unset or unusable then, nothing is signed and an alarm line is written per request.
    */
   WIRE_ROUTER_KEY?: string;
+  /**
+   * The envelope version the router signs (K-66, #3372; `src/wire-version.ts`): exactly `2` asks for
+   * `substrat-wire/2`, which names a peer call's caller app, caller scope and actor from the
+   * dispatch; anything else, absent included, is version 1, as before. On version 2 a call that
+   * cannot be signed as version 2 (`WIRE_SIGN` off included) is refused, never sent without the
+   * envelope. Not set in any committed config: a person sets it once the readiness report's
+   * `version2` blockers are empty (`secrets/wire-keys.md`).
+   */
+  WIRE_SIGN_VERSION?: string;
   /**
    * Tenant-keyed request metering (design/observability.md §4.2). The router is the
    * one place that knows which TENANT a request belonged to — Cloudflare's own
@@ -761,9 +771,13 @@ async function dispatch(
   // is signed, since only those deployments carry the platform's entry; and a request to a path the
   // entry reads as the internal surface is never signed, as a route or as a call.
   const signer = aud === null ? null : routerSignerOf(env);
+  // K-66: on version 2 a route changes only its tag, since it names no caller and no actor in either
+  // version; one the signer cannot sign still goes with its legacy headers (`src/wire-version.ts`).
+  const version = routerWireVersionOf(env.WIRE_SIGN_VERSION);
   const forward = async (): Promise<Request> => {
     if (aud === null || !signer || wireEndpoint(new URL(request.url).pathname).kind !== 'route') return make();
     const result = await signer(make(), {
+      ...(version === 2 ? { v: 2 as const } : {}),
       iss: 'router',
       kind: 'route',
       aud,
@@ -1017,28 +1031,27 @@ export async function handlePeerCall(
   // RFC wire-signing step 2: the router signs the calls it makes itself (`iss` router, `kind` call),
   // beside the legacy credential, for the target deployment and the scope the resolver chose, and
   // binding the exact body. Signed per attempt, so the retry below carries a fresh nonce.
+  // The signer's count (RFC §8) is written per attempt by `routerCall`: a route's rides its request
+  // line, a peer invocation has its own, whatever the outcome, and a failure writes the alarm.
+  // K-66: on version 2 the caller is the dispatch's (`caller`, never the request's), and the actor is
+  // `app` or the digest of the very `onBehalf` token the body carries.
   const signer = routerSignerOf(env);
-  const invocation = async (): Promise<Request> => {
-    if (!signer) return unsigned();
-    const result = await signer(unsigned(), {
-      iss: 'router',
-      kind: 'call',
-      aud: decision.deploymentRef,
-      tenantId: decision.tenantId,
-      scopeId: decision.scopeId,
-      vertical: decision.vertical,
+  const invocation = (): Promise<Request> =>
+    routerCall({
+      signer,
+      version: routerWireVersionOf(env.WIRE_SIGN_VERSION),
+      unsigned,
+      claims: { iss: 'router', kind: 'call', aud: decision.deploymentRef, tenantId: decision.tenantId, scopeId: decision.scopeId, vertical: decision.vertical },
+      identity: { row: 'peer', callerApp: caller.vertical, callerScope: caller.scopeId, ...(request.onBehalf ? { onBehalfToken: request.onBehalf.token } : {}) },
     });
-    // The signer's count (RFC §8): a route's rides its request line, a peer invocation has its own,
-    // whatever the outcome. A failure also writes the alarm, in `sent`.
-    console.log(JSON.stringify({
-      router: 'wire-sign',
-      kind: 'call',
-      aud: decision.deploymentRef,
-      outcome: result.outcome,
-      ...(result.outcome === 'failed' ? { reason: result.reason } : {}),
-    }));
-    return sent(result, 'call', decision.deploymentRef);
-  };
+  // A call the router is set to sign as version 2 and cannot: nothing was sent, and a retry by the
+  // caller meets the same setting, so it is `unavailable` with no hint to retry.
+  const unsignable = (e: WireVersionRefused): PeerCallOutcome => ({
+    ok: false,
+    status: 503,
+    code: 'unavailable',
+    message: `this router could not sign the call to '${decision.vertical}' (${e.reason}). Nothing was sent.`,
+  });
   // The same bounded retry the public path takes, and for the same K-29 propagation gap
   // (#1719 review). Two differences, both in this path's favour: a peer call is always
   // replayable, because `Worker not found` is raised by the dispatch before the target's
@@ -1050,10 +1063,12 @@ export async function handlePeerCall(
   try {
     response = await target.fetch(await invocation());
   } catch (e) {
+    if (e instanceof WireVersionRefused) return unsignable(e);
     if (!isTransientDispatchFailure(e)) throw e;
     try {
       response = await target.fetch(await invocation());
     } catch (retryError) {
+      if (retryError instanceof WireVersionRefused) return unsignable(retryError);
       if (!isTransientDispatchFailure(retryError)) throw retryError;
       console.error(
         `router: peer call target '${decision.vertical}' not found on retry ` +
@@ -1175,20 +1190,17 @@ export async function handleBrokerRelay(
       },
       body,
     });
+  // K-66: on version 2 the caller is the dispatch's app and scope (the message's scope was held to it
+  // above), acting as itself, which is what the relay envelope's `caller` says.
   const signer = routerSignerOf(env);
-  const invocation = async (): Promise<Request> => {
-    if (!signer) return unsigned();
-    const result = await signer(unsigned(), {
-      iss: 'router',
-      kind: 'call',
-      aud: decision.deploymentRef,
-      tenantId: decision.tenantId,
-      scopeId: decision.scopeId,
-      vertical: decision.vertical,
+  const invocation = (): Promise<Request> =>
+    routerCall({
+      signer,
+      version: routerWireVersionOf(env.WIRE_SIGN_VERSION),
+      unsigned,
+      claims: { iss: 'router', kind: 'call', aud: decision.deploymentRef, tenantId: decision.tenantId, scopeId: decision.scopeId, vertical: decision.vertical },
+      identity: { row: 'peer', callerApp: caller.vertical, callerScope: caller.scopeId },
     });
-    console.log(JSON.stringify({ router: 'wire-sign', kind: 'call', aud: decision.deploymentRef, outcome: result.outcome, ...(result.outcome === 'failed' ? { reason: result.reason } : {}) }));
-    return sent(result, 'call', decision.deploymentRef);
-  };
   // The one retry a peer call takes, for the same K-29 gap: `Worker not found` is raised before the
   // target's code runs. Past it a failure is the sender's to retry, and the receiver drops the repeat.
   let response: Response;
@@ -1200,6 +1212,8 @@ export async function handleBrokerRelay(
       response = await target.fetch(await invocation());
     }
   } catch (e) {
+    // Not sent at all: the sending broker retries, and meets the same setting until it changes.
+    if (e instanceof WireVersionRefused) return { ok: false, status: 503, message: `this router could not sign the relay (${e.reason}). Nothing was sent.` };
     return { ok: false, status: 503, message: `the receiving deployment did not answer: ${e instanceof Error ? e.message : String(e)}` };
   }
   if (response.status === 404) {
@@ -1306,27 +1320,28 @@ export async function handleConnectorCall(
       },
       body,
     });
+  // K-66: a call the router makes for the platform names no caller, and the actor `platform`.
   const signer = routerSignerOf(env);
-  const call = async (): Promise<Request> => {
-    if (!signer) return unsigned();
-    const result = await signer(unsigned(), {
-      iss: 'router',
-      kind: 'call',
-      aud: target.deploymentRef,
-      // The envelope carries a tenant and a scope together or neither, so a probe names neither (the
-      // tenant still travels in the signed body); a scoped role always has both, checked above.
-      ...(isConnectionLevel(request) ? {} : { tenantId: target.tenantId, scopeId: target.scopeId }),
-      vertical: target.slug,
+  const call = (): Promise<Request> =>
+    routerCall({
+      signer,
+      version: routerWireVersionOf(env.WIRE_SIGN_VERSION),
+      unsigned,
+      claims: {
+        iss: 'router',
+        kind: 'call',
+        aud: target.deploymentRef,
+        // The envelope carries a tenant and a scope together or neither, so a probe names neither (the
+        // tenant still travels in the signed body); a scoped role always has both, checked above.
+        ...(isConnectionLevel(request) ? {} : { tenantId: target.tenantId, scopeId: target.scopeId }),
+        vertical: target.slug,
+      },
+      identity: { row: 'platform' },
     });
-    console.log(JSON.stringify({
-      router: 'wire-sign',
-      kind: 'call',
-      aud: target.deploymentRef,
-      outcome: result.outcome,
-      ...(result.outcome === 'failed' ? { reason: result.reason } : {}),
-    }));
-    return sent(result, 'call', target.deploymentRef);
-  };
+  const unsignable = (e: WireVersionRefused): ConnectorCallTransportResult => ({
+    status: 503,
+    body: { error: `this router could not sign the connector call to '${target.slug}' (${e.reason}). Nothing was sent.` },
+  });
   // The one retry `handlePeerCall` takes: `Worker not found` is raised by the dispatch before the
   // vertical's code runs, so nothing happened to repeat. Any other failure is not retried — a sweep
   // that reached the vertical may have landed rows.
@@ -1334,10 +1349,12 @@ export async function handleConnectorCall(
   try {
     response = await deployment.fetch(await call());
   } catch (e) {
+    if (e instanceof WireVersionRefused) return unsignable(e);
     if (!isTransientDispatchFailure(e)) throw e;
     try {
       response = await deployment.fetch(await call());
     } catch (retryError) {
+      if (retryError instanceof WireVersionRefused) return unsignable(retryError);
       if (!isTransientDispatchFailure(retryError)) throw retryError;
       console.error(`router: connector call target '${target.slug}' not found on retry (deployment ${target.deploymentRef})`);
       return {

@@ -247,8 +247,9 @@ most a setting or a vertical, never a key, a key id or a tenant.
   script whose record says its entry verifies version 1 only (`envelope: 1`), which refuses a version 2
   envelope as malformed, plus every unknown or unconfirmed record and an unknown confirming walk, as
   for every gate. A script uploaded without the entry verifies nothing and is not listed. It has no
-  standing blocker and reads no setting. The switch itself is a change to the signers' code, not a
-  setting, and no signer sends version 2 yet.
+  standing blocker and reads no setting. The router's switch is its own setting, off by default:
+  [The router signing version 2](#the-router-signing-version-2). No signer sends version 2 until a
+  person sets it.
 - **Standing blockers of `signed-only`.** Listed on every page until a later step answers them: each
   route a signer leaves unsigned by design, by method, path and reason (today the streamed attachment
   upload, `POST /internal/connector-attachment-stream`, RFC §3.6, Q5), and the cutover counters (§8),
@@ -276,6 +277,35 @@ most a setting or a vertical, never a key, a key id or a tenant.
 - **As of the records, not live.** The answer is as of each record's recorded time: run the
   confirming pass immediately before any flip or drop, and run the report after it. Every page says
   so (`asOf`).
+
+## The router signing version 2
+
+K-66's second envelope version names a peer call's calling app, calling scope and actor. The router
+signs it only when its `WIRE_SIGN_VERSION` setting is exactly `2` (`apps/router/src/wire-version.ts`).
+Unset, empty, `1` and anything else are version 1, and version 1 is what the router sent before the
+setting existed, line for line. No committed config and no env file carries the setting, and
+`secrets.mjs` does not push it.
+
+- **What it names.** A peer invocation and a broker relay name the calling app and scope from the
+  router's own dispatch, never from the caller's request, and the actor `app`, or `person:` and the
+  SHA-256 of the exact `onBehalf` token the call carries. A connector call or probe names no caller and
+  the actor `platform`. A route changes only its first line.
+- **It never falls back.** On version 2, a call the router cannot sign as version 2 is refused with
+  `unavailable` and is not sent, and the router writes a `wire-sign-refused` alarm with the reason:
+  `unsigned` (its `WIRE_SIGN` is not `on`), `unset`, a key form's refusal, or `claims`. It is never
+  sent as version 1 or with the shared credential alone. A route the signer cannot sign still goes
+  with its legacy headers, as on version 1, since a route names no caller in either version.
+- **When.** Only once every page of the readiness report, from the start of the fleet, lists no
+  `version2` blocker, right after a confirming pass. A script whose entry verifies version 1 only
+  refuses every version 2 envelope as malformed. In `dual` the call is then served on the shared
+  credential alone, counted `legacy-accepted` with the refusal's reason, so the receiver gets no
+  caller. In `signed-only` it is refused. Set `WIRE_SIGN` to `on` first, because version 2 with the
+  flag off refuses every peer call, relay and connector call.
+- **Revert.** Set the value to `1`, or delete it, and deploy the router. Nothing is stored about the
+  version, so this is always safe until version 1 is refused (K-66: a week with only version 2).
+
+The control plane's signer still sends version 1. Its calls carry the `platform` row and name no
+caller, so they are a separate switch, still to build.
 
 ## Turning signing off
 
