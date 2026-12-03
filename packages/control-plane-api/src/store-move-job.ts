@@ -1,5 +1,5 @@
-import { STORE_STAGE_MAX_AGE_MS, type PlatformActorId, type ScopeBackup } from '@substrat-run/contracts';
-import { ulid } from '@substrat-run/kernel';
+import { STORE_STAGE_MAX_AGE_MS, type PlatformActorId, type ScopeBackup, type ScopeId, type TenantId } from '@substrat-run/contracts';
+import { ulid, type HostAdmin } from '@substrat-run/kernel';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import type { ScopeBackupStore, ScopeBackupWritten, ScopeDumpHeader, StoredScopeBackup } from './backups.js';
 import type { PlatformScopeStores } from './platform-scope-stores.js';
@@ -26,6 +26,14 @@ import { backupEnds, restoreEnds, snapshotEnds, type StorePlace, type StoreSourc
  *   never both finish it. A stage the driver holds is dropped once unused for `STORE_STAGE_MAX_AGE_MS`,
  *   so a done job left unclaimed past `storeRestoreFinishableUntil` is refused and run again.
  *
+ * - **A snapshot's job only stages too** (#2854, opt-in: `snapshotStoreJobs`). The route copied the
+ *   scope's own file into the fork and recorded the fork as `provisioning`; the job stages the fork's
+ *   stores from the source's, page by page, and renews the fork's copy lease at every step, so the
+ *   script the fork's bytes were copied into stays the fork's (#1722). The call to the snapshot route
+ *   that names the fork after the job is done commits the stages, replays the source's erasures,
+ *   activates the fork and binds it to the version and script pinned when it started. Until then the
+ *   fork is routed nowhere and its stores hold nothing a call reads.
+ *
  * The job owns no authority of its own: store calls are signed for the platform audience as the
  * route's are, and it reads and writes only the place and the backup its spec names. A refusal fails
  * it and discards every move it made; a transient fault starts the current store's chain again after a
@@ -34,8 +42,8 @@ import { backupEnds, restoreEnds, snapshotEnds, type StorePlace, type StoreSourc
 export interface StoreMoveJobSpec {
   /** `storeMoveJobId(kind, tenantId, scopeId)`: one job of each kind per scope at a time. */
   id: string;
-  kind: 'store-backup' | 'store-restore';
-  /** Where the stores are: the scope backed up, or the scope restored into. */
+  kind: 'store-backup' | 'store-restore' | 'store-snapshot';
+  /** Where the stores are: the scope backed up, the scope restored into, or the fork a snapshot makes. */
   place: StorePlace;
   actor: PlatformActorId;
   /** Epoch ms. Past `deadline` the job fails. */
@@ -49,6 +57,25 @@ export interface StoreMoveJobSpec {
   };
   /** A restore's: the backup read, by the scope it was taken of and its capture time. */
   restore?: { sourceScopeId: string; capturedAt: string };
+  /**
+   * A snapshot's: the scope its stores are read from, of the same tenant, and what the fork is finished
+   * with, pinned when the snapshot started so a promote or a serving move meanwhile cannot change it.
+   */
+  snapshot?: SnapshotJobPin;
+}
+
+/** What a snapshot handed to a job was started with, and is finished with (#2854). */
+export interface SnapshotJobPin {
+  sourceScopeId: string;
+  /** The version the source was bound to: the fork is bound to it. Null when it was bound to none. */
+  versionId: string | null;
+  /** The source's serving pin, which the fork's store declaration was read through. */
+  sourceServingRef: string | null;
+  /**
+   * The copy move that put the fork's bytes in a script (#1722), its script, and the serving pin the
+   * fork takes once confirmed (null: it routes by its bound version). Null where no script was named.
+   */
+  move: { moveId: string; ref: string; servingRef: string | null; leaseMs: number } | null;
 }
 
 export interface StoreMoveJobRecord {
@@ -76,7 +103,7 @@ export const storeMoveJobId = (kind: StoreMoveJobSpec['kind'], tenantId: string,
 
 /** Whether a record in the copy-job object is a store move's (its kind) rather than a preview copy's. */
 export const isStoreMoveJob = (record: { spec: { kind: string } }): record is StoreMoveJobRecord =>
-  record.spec.kind === 'store-backup' || record.spec.kind === 'store-restore';
+  record.spec.kind === 'store-backup' || record.spec.kind === 'store-restore' || record.spec.kind === 'store-snapshot';
 
 /** How long a step of a store job may go without one before the route reads it as stopped, ms. */
 export const STORE_MOVE_JOB_STALL_MS = 10 * 60_000;
@@ -136,10 +163,12 @@ export const storeMoveJobAt = (job: StoreMoveJobRecord, now: number): StoreMoveJ
   return { ...job, status: 'failed', error: { status: 504, message }, nextDelayMs: 0 };
 };
 
-/** What a step needs: the stores, and the backups it writes or reads. */
+/** What a step needs: the stores, the backups it writes or reads, and the ledger a snapshot's lease is in. */
 export interface StoreMoveJobDeps {
   stores: PlatformScopeStores;
   backups?: ScopeBackupStore;
+  /** A snapshot's job renews its fork's copy lease here at every step (#1722). Without it, such a job fails. */
+  admin?: Pick<HostAdmin, 'renewScopeScriptCopy'>;
   /** Default `Date.now`. */
   now?: () => number;
 }
@@ -184,7 +213,7 @@ export async function advanceStoreMoveJob(
     if (writer && spec.backup) await writer.discard(spec.backup.scopeStage.stageId).catch(() => undefined);
     return { ...job, plan, status: 'failed', error: { status, message }, nextDelayMs: 0, updatedAt: now() };
   };
-  if (!backups) return { ...job, status: 'failed', error: { status: 501, message: 'no backup target configured' }, nextDelayMs: 0, updatedAt: now() };
+  if (!backups && !spec.snapshot) return { ...job, status: 'failed', error: { status: 501, message: 'no backup target configured' }, nextDelayMs: 0, updatedAt: now() };
   if (now() > spec.deadline) {
     return failed(job.plan, 504, `the store move of scope ${spec.place.scopeId} ran past its ${Math.round((spec.deadline - spec.startedAt) / 60_000)} min limit; nothing was changed`);
   }
@@ -192,7 +221,17 @@ export async function advanceStoreMoveJob(
   try {
     if (writer) {
       endsOf = backupEnds(deps.stores, spec.place, writer);
-    } else if (spec.restore) {
+    } else if (spec.snapshot) {
+      const { move } = spec.snapshot;
+      // The fork's bytes are in `move.ref` only while the move holds its lease: renewed first, so a step
+      // never stages for a fork a sweep has already settled, and the finish can still confirm it.
+      if (move) {
+        if (!deps.admin) throw new ControlPlaneError(501, `this control plane cannot renew the copy lease the snapshot of scope ${spec.snapshot.sourceScopeId} holds`);
+        const lease = await deps.admin.renewScopeScriptCopy(spec.actor, spec.place.tenantId as TenantId, spec.place.scopeId as ScopeId, move.moveId, { leaseMs: move.leaseMs });
+        if (!lease) throw new ControlPlaneError(409, `the copy of snapshot ${spec.place.scopeId} was settled before its stores were staged; nothing was changed`);
+      }
+      endsOf = snapshotEnds(deps.stores, { ...spec.place, scopeId: spec.snapshot.sourceScopeId }, spec.place);
+    } else if (spec.restore && backups) {
       const held = await backups.get({ tenantId: spec.place.tenantId, scopeId: spec.restore.sourceScopeId, capturedAt: spec.restore.capturedAt });
       if (!held) throw new ControlPlaneError(404, `no backup for scope ${spec.restore.sourceScopeId} at ${spec.restore.capturedAt}`);
       const sources = backupStoreSources(held);
@@ -202,7 +241,7 @@ export async function advanceStoreMoveJob(
         return source;
       });
     } else {
-      throw new ControlPlaneError(500, `store job ${spec.id} names neither a backup nor a restore`);
+      throw new ControlPlaneError(500, `store job ${spec.id} names no backup, restore or snapshot`);
     }
     const until = now() + (opts.stepMs ?? COPY_JOB_STEP_MS);
     const step = await stepStoreMoves(endsOf, plan, {
