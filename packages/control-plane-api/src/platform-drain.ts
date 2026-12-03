@@ -1251,7 +1251,15 @@ export function peerInvokeHandler(deps: PeerInvokeDeps): PlatformRequestHandler 
       // the caller's journal says only which call did not complete. Transient, as it always was.
       return withheldThrow(e, `the call to '${payload.vertical}' (operation '${payload.operation}') did not complete at its deployment`);
     }
-    return { status: 'done', result: { invoked: payload.operation, result: result ?? null } };
+    // #3473: the drain's own trigger while the app runs broker-live, as a sweep-runs landing records it.
+    return {
+      status: 'done',
+      result: {
+        invoked: payload.operation,
+        result: result ?? null,
+        ...(ctx.deliveryPath === undefined ? {} : { deliveryPath: ctx.deliveryPath }),
+      },
+    };
   };
 }
 

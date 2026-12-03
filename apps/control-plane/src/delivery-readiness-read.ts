@@ -22,8 +22,8 @@
  * Beside it, `evidenceByKind` accounts for every kind an install's journal settled: the newest
  * `READINESS_KIND_ROWS` settled intents of any kind, one more history read per install, grouped by
  * kind. A kind whose receipt writer records the path is counted by it: `provision-reconcile` (#3810),
- * every `connector:` kind, first-party and vertical-defined (#3834), `send-email`, `sweep-runs` and
- * `model-usage`.
+ * every `connector:` kind, first-party and vertical-defined (#3834), `send-email`, `sweep-runs`,
+ * `model-usage` and `peer-invoke`.
  * Every other kind is listed with all its rows `unattributed` and says why; its result is not read, so
  * nothing is inferred from configuration or from a field no writer owns. What the window cannot see
  * is named in `omitted`. This block is additive: `evidence`, `verdict` and `coverage` mean what they
@@ -38,6 +38,7 @@
 import {
   CONNECTOR_DISPATCH_KIND_PREFIX,
   MODEL_USAGE_KIND,
+  PEER_INVOKE_KIND,
   PROVISION_RECONCILE_KIND,
   SEND_EMAIL_KIND,
   SWEEP_RUNS_KIND,
@@ -72,10 +73,17 @@ export const READINESS_KIND_ROWS = 50;
  * Which receipt writer records a kind's `deliveryPath`, or `none`. A kind is attributed only where
  * the control plane's handler writes the path from the drain it ran in (`drainOneScope`), never from
  * the payload: `provision-reconcile` (#3810), every connector delivery (#3834), a sent mail
- * (`send-email`), a CP-less pass's landed schedule outcomes (`sweep-runs`) and a model host's
- * recorded usage line (`model-usage`).
+ * (`send-email`), a CP-less pass's landed schedule outcomes (`sweep-runs`), a model host's
+ * recorded usage line (`model-usage`) and a delivered peer call (`peer-invoke`).
  */
-export type KindAttribution = 'provision-reconcile' | 'connector' | 'send-email' | 'sweep-runs' | 'model-usage' | 'none';
+export type KindAttribution =
+  | 'provision-reconcile'
+  | 'connector'
+  | 'send-email'
+  | 'sweep-runs'
+  | 'model-usage'
+  | 'peer-invoke'
+  | 'none';
 export const attributionOfKind = (kind: string): KindAttribution =>
   kind === PROVISION_RECONCILE_KIND
     ? 'provision-reconcile'
@@ -85,9 +93,11 @@ export const attributionOfKind = (kind: string): KindAttribution =>
         ? 'sweep-runs'
         : kind === MODEL_USAGE_KIND
           ? 'model-usage'
-          : kind.startsWith(CONNECTOR_DISPATCH_KIND_PREFIX)
-            ? 'connector'
-            : 'none';
+          : kind === PEER_INVOKE_KIND
+            ? 'peer-invoke'
+            : kind.startsWith(CONNECTOR_DISPATCH_KIND_PREFIX)
+              ? 'connector'
+              : 'none';
 
 /** `KindEvidence.why` for a kind whose receipt writer records no delivery path. */
 export const KIND_RECORDS_NO_PATH = "this kind's receipt records no delivery path; its rows are unattributed and its result is not read";
@@ -118,8 +128,9 @@ export interface ScopeKindEvidence {
 
 /**
  * A connector delivery's result (`{ eventId, deliveryPath? }`), a sent mail's (`{ sent, sender,
- * messageId, deliveryPath? }`), a sweep-runs landing's (`{ recorded, deliveryPath? }`) and a model-usage
- * line's (`{ recorded, model, listUsd, deliveryPath? }`). Only the path is read.
+ * messageId, deliveryPath? }`), a sweep-runs landing's (`{ recorded, deliveryPath? }`), a model-usage
+ * line's (`{ recorded, model, listUsd, deliveryPath? }`) and a delivered peer call's (`{ invoked, result,
+ * deliveryPath? }`). Only the path is read.
  */
 const pathReceipt = z.object({ deliveryPath: z.enum(['broker-kick', 'drain']).optional() });
 
