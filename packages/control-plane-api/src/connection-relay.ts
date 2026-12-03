@@ -121,12 +121,16 @@ export type ConnectionCandidatePreparer = (provider: string) => ConnectionCandid
  * The declaration a vertical-defined provider's connection is held to (vertical-connectors.md
  * §7.2): the one its vertical's SERVING version declares (the version a connection-level call and
  * a candidate probe run), or why there is none. Its `grants` are the connection's standing grants,
- * whatever the caller asks for.
+ * whatever the caller asks for. Its `fields` say whether the connector needs a credential at all: one
+ * whose every field is optional may be connected with an empty secret (#3855).
  */
 export type VerticalConnectorDeclarationOf = (
   provider: string,
   context: { tenantId: TenantId; vertical: string },
-) => Promise<{ declaration: Pick<VerticalConnectorDeclaration, 'grants'> } | { refused: string }>;
+) => Promise<{ declaration: Pick<VerticalConnectorDeclaration, 'grants' | 'fields'> } | { refused: string }>;
+
+/** The sentence an empty secret is refused with — the one the schema's refinement used to give. */
+const EMPTY_SECRET_REFUSAL = 'invalid connection relay request: secret — secret must not be empty';
 
 /**
  * #3211: whether `provider`'s connections are keyed on the account its candidate probe names.
@@ -234,6 +238,14 @@ export async function relayConnectionUpsert(
     );
   }
   const input = parsed.data;
+  // #3855: an empty secret is a malformed request, except for a vertical-defined provider whose
+  // declaration makes every field optional — a connector that needs no credential, connected with
+  // its fields left empty. That is judged below, against the declaration; any other provider is
+  // refused here, before touching the host, as it always was.
+  const emptySecret = Object.keys(input.secret).length === 0;
+  if (emptySecret && !isVerticalConnectorProvider(input.provider)) {
+    throw new ConnectionRelayError(EMPTY_SECRET_REFUSAL, 400);
+  }
 
   // Can this deployment keep a credential at all? (#603) Knowable at boot, so it is
   // answered before anything else happens — ahead of the probe in particular, which
@@ -300,6 +312,9 @@ export async function relayConnectionUpsert(
     }
     const found = await options.declarationOf(input.provider, { tenantId: input.tenantId, vertical });
     if ('refused' in found) throw new ConnectionRelayError(found.refused, 409);
+    if (emptySecret && !found.declaration.fields.every((f) => f.optional)) {
+      throw new ConnectionRelayError(`${EMPTY_SECRET_REFUSAL}: '${input.provider}' declares a field that is not optional`, 400);
+    }
     grants = found.declaration.grants;
   }
 

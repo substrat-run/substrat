@@ -1116,12 +1116,16 @@ function keepsChosen(choiceField: string, chosen: string, form: FormState): bool
   return choice?.heldWhen?.some((k) => form.held?.includes(k)) ?? false;
 }
 
-/** What follows a field's label: nothing when required, what empty means otherwise. */
+/**
+ * What follows a field's label: nothing when required, what empty means otherwise. A label that
+ * already says "(optional)" is not told so twice (#3855): a vertical writes its own connector's labels.
+ */
 function fieldSuffix(f: ProviderField, form: FormState): string {
   if (fieldRequired(f, form)) return '';
-  return f.requiredWhen && f.showWhen && keepsChosen(f.showWhen.field, form.values[f.showWhen.field] ?? '', form)
-    ? ' (empty keeps the one stored)'
-    : ' (optional)';
+  if (f.requiredWhen && f.showWhen && keepsChosen(f.showWhen.field, form.values[f.showWhen.field] ?? '', form)) {
+    return ' (empty keeps the one stored)';
+  }
+  return /\(optional\)\s*$/i.test(f.label) ? '' : ' (optional)';
 }
 
 /** #3281: one choice between alternatives — Microsoft 365's sign-in method — and what it means. */
