@@ -854,6 +854,13 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   ENVIRONMENT_OWN_CONNECTION_RECONCILE?: string;
   /**
+   * D-83, #3530 step 6: `on` lets the drain send the mail (`send-email`) of a named environment given
+   * connections of its own, through a mail connection that environment's scope owns and none of the
+   * tenant's, never as the platform (`drainOwnConnectionKind`). Unset or anything else (the default):
+   * such mail is settled inert, as before. An install's mail is untouched either way.
+   */
+  ENVIRONMENT_OWN_MAIL?: string;
+  /**
    * Reads the Tier-2 lake with R2 SQL (#1334), pushed by `scripts/secrets.mjs`. Minted by
    * `scripts/env-provision.mjs` with read groups only, scoped to the lake bucket; that they are
    * enough is what `pnpm lake:smoke` checks. The catalog's write token never reaches a worker.
@@ -3862,6 +3869,18 @@ export const ownConnectionKind = (kind: string): boolean => {
   return isVerticalConnectorProvider(provider) || OWN_DISPATCH_PROVIDERS.has(provider);
 };
 
+/**
+ * #3530 step 6: what the drain lets a named environment given connections of its own raise: the
+ * connector kinds above, and its mail (`send-email`) when `ENVIRONMENT_OWN_MAIL` is `on`. Its mail then
+ * goes through a mail connection the environment's scope owns and none of the tenant's, and never as the
+ * platform (`sendEmailHandler`). Unset or anything else (the default): an environment's mail is settled
+ * inert, as every preview's is. An install's mail is untouched either way.
+ */
+export const drainOwnConnectionKind =
+  (env: Pick<Env, 'ENVIRONMENT_OWN_MAIL'>) =>
+  (kind: string): boolean =>
+    ownConnectionKind(kind) || (env.ENVIRONMENT_OWN_MAIL === 'on' && kind === SEND_EMAIL_KIND);
+
 function withoutAttempted({ attempted: _, ...report }: ScopeDrainReport & { attempted: string[] }): ScopeDrainReport {
   return report;
 }
@@ -4012,7 +4031,7 @@ async function drainOneScope(
       // registration above names: dispatched into the drained scope's own deployment.
       handlerFor: (kind) =>
         ownConnectionKind(kind) ? verticalConnectorDispatchHandler(verticalConnectorDepsFor(env, host, SWEEP_ACTOR)) : undefined,
-      ownConnectionKind,
+      ownConnectionKind: drainOwnConnectionKind(env),
       ...(opts?.skip?.length ? { skip: new Set(opts.skip) } : {}),
       // #3365: a kicked drain's rounds and budget (`PlatformDrainKickDO`); the sweep lists once.
       ...(opts?.rounds !== undefined ? { rounds: opts.rounds } : {}),

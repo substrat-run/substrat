@@ -24,6 +24,7 @@ import {
   type TenantId,
 } from '@substrat-run/contracts';
 import {
+  INERT_SCOPE_REASON,
   assertAllowed,
   requestEmail,
   ulid,
@@ -34,6 +35,8 @@ import {
 } from '@substrat-run/kernel';
 import {
   drainScopePlatformRequests,
+  ENVIRONMENT_OWN_MAIL_UNWIRED,
+  ENVIRONMENT_PLATFORM_MAIL_REFUSAL,
   MAX_EMAIL_SEND_ATTEMPTS,
   sendEmailHandler,
   VerticalClient,
@@ -111,7 +114,7 @@ const providerError = (status: number, retryAfter?: number) =>
 const relayed = (cause: Error) => Object.assign(new Error('the mail connection could not send', { cause }), { status: 502 });
 
 interface Sent {
-  as: 'platform' | 'tenant';
+  as: 'platform' | 'tenant' | 'own';
   to: string;
   from?: string;
 }
@@ -191,6 +194,29 @@ describe('send-email as a transactional platform intent (#2102)', () => {
         // A fresh handler per pass, as the control plane builds one per drain.
         { [SEND_EMAIL_KIND]: sendEmailHandler(deps) },
       );
+    // #3530 step 6: the same scope drained as a named environment's given connections of its own,
+    // whose mail the drain lets through only when the control plane says so (`ownConnectionKind`).
+    const ownDeps: SendEmailDeps = {
+      ...deps,
+      sendAsOwn: async (input) => {
+        sent.push({ as: 'own', to: input.to, from: input.from });
+        return { messageId: 'own-0' };
+      },
+    };
+    const drainEnvironment = (o: { mailLetThrough: boolean; wired?: boolean }) =>
+      drainScopePlatformRequests(
+        client,
+        {
+          tenantId: t,
+          scopeId: s,
+          vertical: 'mailer',
+          scope: { kind: 'preview', forkedFrom: null },
+          lifecycle: { scope: 'active', tenant: 'active' },
+          reach: 'own',
+        },
+        { [SEND_EMAIL_KIND]: sendEmailHandler(o.wired === false ? deps : ownDeps) },
+        o.mailLetThrough ? { ownConnectionKind: (kind) => kind === SEND_EMAIL_KIND } : {},
+      );
     const stub = await host.getScope(clerk, t, s);
     const deliveries = async () =>
       (await stub.invoke<{ request: string; type: string; payload: string }[]>('mailer/deliveries')).map((d) => ({
@@ -203,6 +229,7 @@ describe('send-email as a transactional platform intent (#2102)', () => {
       t,
       s,
       drain,
+      drainEnvironment,
       sent,
       senders,
       deliveries,
@@ -361,6 +388,37 @@ describe('send-email as a transactional platform intent (#2102)', () => {
     );
     expect(outcome).toMatchObject({ failed: 1 });
     expect(w.sent).toEqual([]);
+  });
+
+  it("an environment's mail goes through its own mail connection alone, and only once the control plane lets it through (#3530 step 6)", async () => {
+    const w = await world();
+    const from = 'kansli@acme.example';
+    const held = await w.stub.invoke<string>('mailer/send', { ...MAIL, from });
+
+    // The default: an environment's mail is settled inert, as every preview's is.
+    expect(await w.drainEnvironment({ mailLetThrough: false })).toMatchObject({ failed: 1 });
+    expect(await w.intent(held)).toMatchObject({ status: 'failed', lastError: INERT_SCOPE_REASON });
+    expect(w.sent).toEqual([]);
+
+    const id = await w.stub.invoke<string>('mailer/send', { ...MAIL, from });
+    expect(await w.drainEnvironment({ mailLetThrough: true })).toMatchObject({ done: 1 });
+    // Through its own connection, never the tenant's and never as the platform.
+    expect(w.sent).toEqual([{ as: 'own', to: 'ada@example.com', from }]);
+    expect((await w.intent(id)).result).toMatchObject({ sent: true, sender: 'tenant', own: true, messageId: 'own-0' });
+    expect(await w.deliveries()).toMatchObject([{ type: EMAIL_SENT, request: id, sender: 'tenant', messageId: 'own-0' }]);
+  });
+
+  it.each([
+    ['with no `from`, which would send as the platform', undefined, true, ENVIRONMENT_PLATFORM_MAIL_REFUSAL],
+    ['where no own-connection sender is wired', 'kansli@acme.example', false, ENVIRONMENT_OWN_MAIL_UNWIRED],
+  ] as const)("an environment's mail %s is refused, final, and nothing is sent (#3530 step 6)", async (_, from, wired, error) => {
+    const w = await world();
+    const id = await w.stub.invoke<string>('mailer/send', { ...MAIL, ...(from ? { from } : {}) });
+
+    expect(await w.drainEnvironment({ mailLetThrough: true, wired })).toMatchObject({ failed: 1 });
+    expect(w.sent).toEqual([]);
+    expect(await w.intent(id)).toMatchObject({ status: 'failed', lastError: error });
+    expect(await w.deliveries()).toMatchObject([{ type: EMAIL_REFUSED, request: id, code: 'precondition_failed' }]);
   });
 
   it('a subject erasure cancels a held send to that person and leaves no address in the row', async () => {

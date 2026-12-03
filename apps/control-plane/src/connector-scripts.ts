@@ -592,8 +592,9 @@ export function placedBind(
  * `MailSender.send` for a connector that sends mail. The email relay has already chosen the connection
  * (the one tenant connection whose senders cover the `from`), validated the message and read its
  * attachments as that connection; this opens that connection (`openFirstPartyConnection`, which refuses
- * any connection but `row.id`, and opens the tenant's alone: a scope's own is never a sender for the
- * tenant's mail), sends its credential, the message with each attachment named by file and size, and
+ * any connection but `row.id`, held to the row's owner: the tenant's for the tenant's mail, and a named
+ * environment's own for that environment's mail, #3530 step 6, which the relay chose among that scope's
+ * own connections alone), sends its credential, the message with each attachment named by file and size, and
  * the deployment's configuration in the call, and hands beside it the attachments' bytes, the
  * connection's state live (the connector records the sender as verified) and the use recorder.
  *
@@ -605,13 +606,17 @@ export function placedBind(
 export function placedSend(
   spec: ConnectorScriptSpec,
   io: { timeoutMs?: number } = {},
-): (host: ScopeHost, row: Pick<Connection, 'id' | 'tenantId' | 'vertical'>, mail: OutboundMail) => Promise<MailSendResult> {
+): (
+  host: ScopeHost,
+  row: Pick<Connection, 'id' | 'tenantId' | 'vertical'> & { ownerScopeId?: string | null },
+  mail: OutboundMail,
+) => Promise<MailSendResult> {
   return async (host, row, mail) => {
     // Read per send, so a missing setting fails that send alone.
     const config = spec.config();
     const conn = await openFirstPartyConnection(
       host,
-      { tenantId: row.tenantId, vertical: row.vertical, provider: spec.provider, connectionId: row.id },
+      { tenantId: row.tenantId, vertical: row.vertical, provider: spec.provider, connectionId: row.id, ownerScopeId: row.ownerScopeId ?? null },
       { fetch: globalFetch, ...(io.timeoutMs !== undefined ? { timeoutMs: io.timeoutMs } : {}), ...(spec.guard ? { guard: spec.guard } : {}) },
     );
     const id = conn.connection.id;

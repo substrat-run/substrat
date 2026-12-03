@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { platformActorId, substratError, type Connection } from '@substrat-run/contracts';
+import { platformActorId, substratError, type Connection, type ScopeId } from '@substrat-run/contracts';
 import { ConnectionRelayError, sendEmailHandler } from '@substrat-run/control-plane-api';
 import { ulid, type MailSender, type OpenedAttachment, type OutboundMail, type ScopeHost } from '@substrat-run/kernel';
 import {
@@ -144,6 +144,28 @@ describe('sending as a tenant address (#2098)', () => {
     const e = await refusal(sendAsTenant({ ...deps([], { microsoft365: own.sender }), host }, input()));
     expect(e.status).toBe(403);
     expect(own.sent).toHaveLength(0);
+  });
+
+  it("an environment's mail goes through its own connection alone: never the tenant's, never another scope's (#3530 step 6)", async () => {
+    const envScope = ulid() as ScopeId;
+    const tenants = connection('microsoft365');
+    const envs = connection('microsoft365', { ownerScopeId: envScope } as Partial<Connection>);
+    const others = connection('microsoft365', { ownerScopeId: ulid() } as Partial<Connection>);
+    const covers = recordingSender(['office@acme.example']);
+    // A host that ignores the filter and answers every connection: the resolver holds the owner itself.
+    const all = deps([tenants, others, envs], { microsoft365: covers.sender });
+
+    await sendAsTenant(all, input({ ownerScopeId: envScope }));
+    expect(covers.sent.map((x) => x.connection.id)).toEqual([envs.id]);
+    // The tenant's mail at the same address goes through the tenant's, as before.
+    await sendAsTenant(all, input());
+    expect(covers.sent.map((x) => x.connection.id)).toEqual([envs.id, tenants.id]);
+
+    // With none of its own covering the address, the tenant's is never a fallback.
+    const e = await refusal(sendAsTenant(deps([tenants, others], { microsoft365: covers.sender }), input({ ownerScopeId: envScope })));
+    expect(e.status).toBe(403);
+    expect(e.message).toContain(`environment scope ${envScope}`);
+    expect(covers.sent).toHaveLength(2);
   });
 
   it('refuses when two connections claim the address, rather than choosing one', async () => {
