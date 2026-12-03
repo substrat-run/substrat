@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { invocationLog } from '@substrat-run/vertical-host';
-import { createWfpUploader } from '../src/wfp.js';
+import { createWfpUploader, passBoxApplicationName } from '../src/wfp.js';
 import type { VerticalBundle } from '../src/deploy.js';
 import {
   PLATFORM_BROKER_BINDING,
@@ -431,20 +431,20 @@ describe('the platform supplies the pass box (D-85, #3752)', () => {
     expect(meta['bindings']).toContainEqual({ type: 'plain_text', name: PLATFORM_DOMAINS_VAR, text: 'substrat.run' });
     expect(meta['containers']).toEqual([{ class_name: PLATFORM_PASS_BOX_CLASS, images: { 'node24-ffmpeg': 'registry.cloudflare.com/a/x@sha256:1' } }]);
     const made = calls.find((c) => c.method === 'POST' && c.url.endsWith('/containers/applications'));
-    expect(JSON.parse(made!.body as string)).toMatchObject({ scheduling_policy: 'durable_object', durable_objects: { namespace_id: 'ns-1' } });
-    // A re-upload finds the application it made and makes no second one.
-    calls.length = 0;
+    expect(JSON.parse(made!.body as string)).toMatchObject({ name: passBoxApplicationName('ns-1'), scheduling_policy: 'durable_object', durable_objects: { namespace_id: 'ns-1' } });
+    // A re-upload's create conflicts with the application it made, which is bound to its namespace: success.
     vi.stubGlobal(
       'fetch',
       vi.fn(async (url: string, init: { method?: string } = {}) => {
-        calls.push({ url, method: init.method ?? 'GET' });
         if (url.endsWith('/bindings')) return Response.json({ result: [{ name: PLATFORM_PASSES_BINDING, namespace_id: 'ns-1' }] });
-        if (url.endsWith('/containers/applications')) return Response.json({ result: [{ durable_objects: { namespace_id: 'ns-1' } }] });
+        if (init.method === 'POST' && url.endsWith('/containers/applications')) return new Response('{}', { status: 409 });
+        if (url.includes('/containers/applications?page=')) {
+          return Response.json({ result: [{ name: passBoxApplicationName('ns-1'), durable_objects: { namespace_id: 'ns-1' } }] });
+        }
         return Response.json({ result: {} });
       }),
     );
-    await createWfpUploader({ accountId: 'a', namespace: 'n', apiToken: 't' })('acme-01k', full);
-    expect(calls.filter((c) => c.method === 'POST')).toEqual([]);
+    await expect(createWfpUploader({ accountId: 'a', namespace: 'n', apiToken: 't' })('acme-01k', full)).resolves.not.toThrow();
   });
 });
 

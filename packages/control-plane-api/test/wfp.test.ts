@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { assetHash } from '@substrat-run/contracts';
-import { createWfpUploader, createWfpModulesFetcher, clip } from '../src/wfp.js';
+import { createWfpUploader, createWfpModulesFetcher, clip, passBoxApplicationName } from '../src/wfp.js';
 import { upstreamStatusOf } from '../src/deploy.js';
 import type { VerticalBundle } from '../src/deploy.js';
 
@@ -535,6 +535,55 @@ describe('createWfpUploader — static assets (#340)', () => {
     const upload = createWfpUploader({ accountId: 'acct', namespace: 'ns', apiToken: 'tok' });
     const e = await upload('callout-01k', withAssets({ files: [{ path: '/a.js', hash: 'd'.repeat(32), size: 1, contentType: 'text/javascript', content: new Uint8Array([1]) }] })).catch((err) => err);
     expect(upstreamStatusOf(e)).toBe(400);
+  });
+});
+
+describe('createWfpUploader — the pass box container application (D-85, #3752)', () => {
+  const NS_ID = 'a'.repeat(32);
+  // A builder slug's stem plus a version ulid: past the 63 characters a name truncated from it kept.
+  const LONG = `${'tenant-with-a-long-name'}-${'app-with-a-long-name-too'}-01KBXZ7Q4M8N2P5R7T9V1X3Z5B`;
+  const passes: VerticalBundle = { ...bundle, supplyPasses: true };
+
+  function stub(conflict: { pages: { name: string; namespace_id: string }[][] } | null) {
+    const posted: { name: string; durable_objects: { namespace_id: string } }[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: { method?: string; body?: string }) => {
+        if (url.endsWith('/bindings')) return Response.json({ result: [{ name: 'SUBSTRAT_PASSES', namespace_id: NS_ID }] });
+        if (url.endsWith('/containers/applications') && init?.method === 'POST') {
+          posted.push(JSON.parse(init.body!));
+          return new Response('{}', { status: conflict ? 409 : 200 });
+        }
+        if (url.includes('/containers/applications?page=')) {
+          const page = Number(new URL(url).searchParams.get('page'));
+          const apps = conflict?.pages[page - 1] ?? [];
+          return Response.json({ result: apps.map((a) => ({ name: a.name, durable_objects: { namespace_id: a.namespace_id } })) });
+        }
+        return new Response('{}', { status: 200 });
+      }),
+    );
+    return posted;
+  }
+  const upload = () => createWfpUploader({ accountId: 'acct', namespace: 'substrat-verticals', apiToken: 'tok', injectSecrets: {} })(LONG, passes);
+  const filler = (n: number) => Array.from({ length: n }, (_, i) => ({ name: `other-${i}`, namespace_id: `x${i}` }));
+
+  it("names the application after the namespace id, whatever the script's name, so versions never share one", async () => {
+    const posted = stub(null);
+    await upload();
+    expect(posted).toEqual([{ name: passBoxApplicationName(NS_ID), scheduling_policy: 'durable_object', durable_objects: { namespace_id: NS_ID } }]);
+    expect(passBoxApplicationName(NS_ID).length).toBeLessThanOrEqual(63);
+    expect(passBoxApplicationName(NS_ID)).not.toBe(passBoxApplicationName('b'.repeat(32)));
+  });
+
+  it('admits a conflict only when the application holding the name is bound to this namespace, read across pages', async () => {
+    stub({ pages: [filler(100), [{ name: passBoxApplicationName(NS_ID), namespace_id: NS_ID }]] });
+    await expect(upload()).resolves.not.toThrow();
+
+    stub({ pages: [[{ name: passBoxApplicationName(NS_ID), namespace_id: 'f'.repeat(32) }]] });
+    await expect(upload()).rejects.toThrow(/bound to another namespace/);
+
+    stub({ pages: [filler(3)] });
+    await expect(upload()).rejects.toThrow(/no application of that name was found/);
   });
 });
 

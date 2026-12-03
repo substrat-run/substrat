@@ -160,6 +160,11 @@ interface ModuleLike {
   };
   /** A registration's operations — present on a ModuleRegistration, absent on a bare manifest (#1835). */
   operations?: { handlers: Record<string, unknown>; checks?: Record<string, CheckLike> };
+  /**
+   * D-85 (#3752): a registration's jobs. A job's `permissions` are seated on `system:<module>` at
+   * provisioning, scope-wide, so they are rendered beside the schedules' grants.
+   */
+  jobs?: Readonly<Record<string, { readonly permissions?: readonly string[] }>>;
 }
 /** #2384: what an operation declares it checks, as the binder carries it (`operationChecksOf`). */
 type CheckLike =
@@ -361,6 +366,15 @@ function render(name: string, pkg: string, src: Surface, regenerate: string, ent
     for (const s of m.manifest.schedules ?? []) {
       for (const p of s.permissions ?? []) {
         if (!declaredBy.has(p)) orphans.push(`schedule ${code(s.operation)} → ${code(p)}`);
+      }
+    }
+  }
+  // D-85 (#3752): a job's keys are seated on its module's system principal, as a schedule's are; an
+  // undeclared one would fail its pass's first file call, silently from the module's side.
+  for (const m of modules) {
+    for (const [job, d] of Object.entries(m.jobs ?? {})) {
+      for (const p of d.permissions ?? []) {
+        if (!declaredBy.has(p)) orphans.push(`job ${code(job)} → ${code(p)}`);
       }
     }
   }
@@ -581,6 +595,30 @@ function render(name: string, pkg: string, src: Surface, regenerate: string, ent
             ``,
           ]
         : []),
+    );
+    section += 1;
+  }
+
+  // §_. Jobs (D-85, #3752): each declared job that holds keys, and the system principal its passes
+  // hold them as. A job's keys are seated at provisioning like a schedule's, scope-wide, so widening
+  // what a pass may touch lands here, in the reviewed diff.
+  const jobs = modules
+    .flatMap((m) =>
+      Object.entries(m.jobs ?? {}).map(([job, d]) => ({ module: m.manifest.id, job, permissions: d.permissions ?? [] })),
+    )
+    .filter((j) => j.permissions.length > 0)
+    .sort((a, b) => a.job.localeCompare(b.job, 'en') || a.module.localeCompare(b.module, 'en'));
+  if (jobs.length) {
+    out.push(
+      `## ${section}. Jobs — the system principal's grants`,
+      ``,
+      `Each job's passes run under \`system:<module>\` and hold the permissions shown, on every`,
+      `scope the module runs on, from provisioning on. A pass can do exactly this and no more.`,
+      ``,
+      `| Job | System principal | Permissions |`,
+      `| --- | --- | --- |`,
+      ...jobs.map((j) => `| ${code(j.job)} | ${code(`system:${j.module}`)} | ${sorted([...j.permissions]).map(code).join(', ')} |`),
+      ``,
     );
     section += 1;
   }

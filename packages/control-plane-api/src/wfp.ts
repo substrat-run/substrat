@@ -430,11 +430,24 @@ function passImagesOf(opts: WfpUploaderOptions): Record<string, string> | undefi
 }
 
 /**
+ * D-85 (#3752): the container application a pass box's Durable Object namespace is assigned. Named
+ * after the namespace id, which is unique and fixed in length, so two scripts never share a name
+ * however long their names are, and a re-upload of one script finds the application it made.
+ */
+export function passBoxApplicationName(namespaceId: string): string {
+  return `substrat-passes-${namespaceId}`;
+}
+
+/**
  * D-85 (#3752): a script's container class runs nothing until a container application is assigned to
  * its Durable Object namespace ("There is no container application assigned to this Durable Object
  * namespace", the spike). So after the upload: read the pass box binding's namespace id (one call,
- * where wrangler lists every namespace in the account) and create the application for it, unless one
- * exists. Idempotent, so a re-upload of the same script finds the application it made the first time.
+ * where wrangler lists every namespace in the account) and create the application for it.
+ *
+ * Create first. A conflict is success only when the application holding the name is bound to THIS
+ * namespace: it is then the one an earlier upload of the same script made. Anything else (an
+ * application of that name bound elsewhere, or none found) fails the upload, because a script whose
+ * pass box has no application fails every pass at `start()` while the push reports success.
  *
  * One application per uploaded script, and version scripts are never deleted, so applications
  * accumulate with versions; reaping them is a follow-up (#3752), not this upload's job.
@@ -455,22 +468,34 @@ async function ensurePassBoxApplication(opts: WfpUploaderOptions, deploymentRef:
   if (!namespaceId) {
     throw new DeployUploadError(502, `container passes: the script '${deploymentRef}' carries no ${PLATFORM_PASSES_BINDING} namespace after its upload`);
   }
-  const listed = await fetch(`${account}/containers/applications`, { headers: auth });
-  if (!listed.ok) await fail('listing container applications', listed);
-  const apps = ((await listed.json()) as { result?: { durable_objects?: { namespace_id?: string } }[] }).result ?? [];
-  if (apps.some((a) => a.durable_objects?.namespace_id === namespaceId)) return;
+  const name = passBoxApplicationName(namespaceId);
   const made = await fetch(`${account}/containers/applications`, {
     method: 'POST',
     headers: { ...auth, 'content-type': 'application/json' },
-    body: JSON.stringify({
-      name: `${opts.namespace}-${deploymentRef}-passes`.slice(0, 63),
-      scheduling_policy: 'durable_object',
-      durable_objects: { namespace_id: namespaceId },
-    }),
+    body: JSON.stringify({ name, scheduling_policy: 'durable_object', durable_objects: { namespace_id: namespaceId } }),
   });
-  // A list is paged: an application the first page did not show is a conflict here, and already there.
-  if (!made.ok && made.status !== 409) await fail('creating the container application', made);
+  if (made.ok) return;
+  if (made.status !== 409) await fail('creating the container application', made);
+  // The name is taken: read the application holding it, paging, and admit it only if it is ours.
+  for (let page = 1; page <= PASS_APPLICATION_PAGES; page += 1) {
+    const listed = await fetch(`${account}/containers/applications?page=${page}&per_page=100`, { headers: auth });
+    if (!listed.ok) await fail('listing container applications', listed);
+    const apps = ((await listed.json()) as { result?: { name?: string; durable_objects?: { namespace_id?: string } }[] }).result ?? [];
+    const held = apps.find((a) => a.name === name);
+    if (held) {
+      if (held.durable_objects?.namespace_id === namespaceId) return;
+      throw new DeployUploadError(
+        409,
+        `container passes: the application '${name}' is bound to another namespace (${held.durable_objects?.namespace_id ?? 'none'}), not '${deploymentRef}'s (${namespaceId})`,
+      );
+    }
+    if (apps.length < 100) break;
+  }
+  throw new DeployUploadError(502, `container passes: creating '${name}' for '${deploymentRef}' conflicted, and no application of that name was found`);
 }
+
+/** How many pages of container applications a conflict is looked up through (100 each). */
+const PASS_APPLICATION_PAGES = 50;
 
 /**
  * One D1 binding to guarantee on a dispatch script — the shape `PatchScriptBindingsFn`
