@@ -1,0 +1,131 @@
+import { createControlPlaneApi } from './setup/build-fixtures.js';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
+import { ulid } from '@substrat-run/kernel';
+import { platformActorId, scopeId, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
+import {
+  DEV_ACTOR_HEADER,
+  SERVICE_TOKEN_HEADER,
+  stableDeploymentRefFor,
+  tenantTokenAuth,
+  UNSAFE_devPlatformActorAuth,
+} from '../src/index.js';
+
+/**
+ * #3611, the read half: before a tenant installs an app, the apps the version it would bind names in
+ * `calls` and `people.master`, and the tenant's live installs of each. It refuses nothing, so what is
+ * asserted is the answer, and who may read it.
+ */
+describe('the install preflight (#3611)', () => {
+  const SECRET = 'install-preflight-tenant-secret';
+  const staff = platformActorId.parse(ulid());
+  const service = platformActorId.parse('01JZ00000000000000000000SV');
+  const asStaff = { [DEV_ACTOR_HEADER]: staff };
+  const installer = tenantId.parse(ulid());
+  const publisher = tenantId.parse(ulid());
+
+  let dir: string;
+  let host: SqliteScopeHost;
+  let app: ReturnType<typeof createControlPlaneApi>;
+  let asInstaller: Record<string, string>;
+  let asPublisher: Record<string, string>;
+  let todo100: string;
+  let notes100: string;
+
+  /** Register `slug` as `publisher`'s app and serve one admitted version of it in place, carrying `manifest`. */
+  const served = async (slug: string, version: string, manifest: Record<string, unknown>, listed = true): Promise<string> => {
+    await host.admin.registerVertical(staff, { slug, name: slug, source: 'cli', ownerTenant: publisher, listed });
+    const id = ulid();
+    await host.admin.publishVersion(staff, {
+      id, verticalSlug: slug, version, manifestDigest: `m-${slug}`, permissionDigest: 'p', migrationDigest: 'g',
+      deploymentRef: `${slug}-${id.toLowerCase()}`, manifestJson: JSON.stringify({ doClasses: ['ScopeDO'], ...manifest }),
+    });
+    await host.admin.admitVersion(staff, id).catch(() => undefined);
+    await host.admin.setVerticalServing(staff, slug, { ref: stableDeploymentRefFor(slug), versionId: id, doClasses: ['ScopeDO'], migrationTag: 'v1' });
+    return id;
+  };
+  /** An install of `slug` in `t`, on the script `slug` serves now, bound to `bound`. */
+  const install = async (t: TenantId, slug: string, bound: string): Promise<ScopeId> => {
+    const id = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: t, scopeId: id, vertical: slug });
+    await host.admin.activateScope(staff, t, id);
+    await host.admin.bindScopeVersion(staff, t, id, bound);
+    return id;
+  };
+  const preflight = (vertical: string, headers: Record<string, string> = asInstaller, t: TenantId = installer) =>
+    app.request(`/tenants/${t}/install-preflight?vertical=${encodeURIComponent(vertical)}`, { headers });
+
+  beforeAll(async () => {
+    dir = mkdtempSync(join(tmpdir(), 'cp-install-preflight-'));
+    host = new SqliteScopeHost({ dir });
+    app = createControlPlaneApi({
+      host,
+      authenticate: UNSAFE_devPlatformActorAuth(),
+      authenticateTenantService: tenantTokenAuth(SECRET, service),
+      tenantTokenSecret: SECRET,
+    });
+    for (const [id, name] of [[installer, 'installer'], [publisher, 'publisher']] as const) {
+      await host.admin.createTenant(staff, { id, slug: name, name });
+    }
+    const token = async (t: TenantId) => {
+      const minted = await app.request('/tenant-tokens', { method: 'POST', headers: { ...asStaff, 'content-type': 'application/json' }, body: JSON.stringify({ tenantId: t }) });
+      return { [SERVICE_TOKEN_HEADER]: ((await minted.json()) as { token: string }).token };
+    };
+    asInstaller = await token(installer);
+    asPublisher = await token(publisher);
+
+    todo100 = await served('todo', '1.0.0', { calls: [] });
+    // A plugin-shaped app as it is declared today: it calls todo and takes its people from it.
+    notes100 = await served('notes', '1.2.0', { calls: ['todo', 'notes'], people: { master: 'todo' } });
+    // A version pushed before `calls` existed says nothing of the apps it calls.
+    await served('legacy', '0.1.0', {});
+    await served('hidden', '1.0.0', { calls: ['todo'] }, false);
+  });
+  afterAll(async () => {
+    await host.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('names the apps the version calls or takes its people from, and finds only live, primary installs of them', async () => {
+    const before = await preflight('notes');
+    expect(before.status, await before.clone().text()).toBe(200);
+    expect(await before.json()).toEqual({
+      vertical: 'notes',
+      version: { versionId: notes100, version: '1.2.0', major: 1 },
+      declared: true,
+      // Its own slug in `calls` is not a dependency.
+      named: [{ app: 'todo', via: ['calls', 'people'], installs: [] }],
+      missing: ['todo'],
+    });
+
+    // An archived install, and another tenant's live one, are not this tenant's live install.
+    await host.admin.archiveScope(staff, installer, await install(installer, 'todo', todo100));
+    await install(publisher, 'todo', todo100);
+    expect((await (await preflight('notes')).json()).missing).toEqual(['todo']);
+
+    const live = await install(installer, 'todo', todo100);
+    expect(await (await preflight('notes')).json()).toMatchObject({
+      named: [{ app: 'todo', installs: [{ scopeId: live, status: 'active', major: 1, versionId: todo100 }] }],
+      missing: [],
+    });
+  });
+
+  it('says a version pushed before `calls` declared nothing, and names nothing for an app that names none', async () => {
+    expect(await (await preflight('legacy')).json()).toMatchObject({ version: { version: '0.1.0', major: 0 }, declared: false, named: [], missing: [] });
+    expect(await (await preflight('todo')).json()).toMatchObject({ declared: true, named: [], missing: [] });
+  });
+
+  it("answers another tenant's private app as it answers an unknown one, and refuses another tenant's path", async () => {
+    const hidden = await preflight('hidden');
+    const unknown = await preflight('nope');
+    expect([hidden.status, unknown.status]).toEqual([404, 404]);
+    expect(await hidden.text()).toBe(await unknown.text());
+    // Its owner and staff read it.
+    expect((await preflight('hidden', asPublisher, publisher)).status).toBe(200);
+    expect((await preflight('hidden', asStaff)).status).toBe(200);
+    expect((await preflight('notes', asPublisher)).status).toBe(403);
+  });
+});
