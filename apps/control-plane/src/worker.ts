@@ -4020,6 +4020,7 @@ interface DirectorySplitDirectory {
   directoryCutoverStatus(query: { tenantId?: string; after?: string; limit?: number }): Promise<unknown>;
   cutOverTenantDirectory(tenantId: string, to: 'on' | 'off', actor: string): Promise<{ row: unknown } | { refused: string }>;
   directoryCutoverParity(query: { after?: string; limit?: number }): Promise<unknown>;
+  directoryTenantCutoverParity(tenantId: string): Promise<unknown>;
 }
 const directorySplit = (env: Env): DirectorySplitDirectory =>
   env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName('control-plane')) as unknown as DirectorySplitDirectory;
@@ -5612,12 +5613,15 @@ export default {
       );
     });
     // K-68 step 3e: whether the registry's record of each tenant's flag agrees with the directory's (the
-    // one acted on), a page at a time. Reads only, on both sides, and only when asked; staff only, as the
-    // status beside it, since it lists tenant ids.
+    // one acted on), a page at a time, or one tenant's standing (`?tenant=`, as the status takes): parity,
+    // a record still on its way, no evidence on either side, or drift. Reads only, on both sides, and only
+    // when asked; staff only, as the status beside it, since it lists tenant ids.
     app.get('/api/directory-split/cutover/parity', async (c) => {
       const actor = await authFor(c.env)(c.req.raw);
       if (!actor) return refuse('unauthenticated', 'unauthenticated');
       if (actor === SERVICE_ACTOR) return refuse('forbidden', 'staff only');
+      const tenantId = c.req.query('tenant') ?? undefined;
+      if (tenantId) return c.json(await directorySplit(c.env).directoryTenantCutoverParity(tenantId));
       const after = c.req.query('after') ?? undefined;
       const limit = Number(c.req.query('limit') ?? '100');
       return c.json(await directorySplit(c.env).directoryCutoverParity({ ...(after ? { after } : {}), limit: Number.isFinite(limit) ? limit : 100 }));
