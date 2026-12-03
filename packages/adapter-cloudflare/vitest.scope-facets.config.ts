@@ -35,12 +35,20 @@ writeFileSync(
       bindings: [
         { name: 'SCOPE', class_name: 'ScopeDO' },
         { name: 'SCRATCH', class_name: 'ScratchDO' },
+        // #3466: a supervised scope with a broker, a sweeper and a control plane to reach.
+        { name: 'PLATFORM_SCOPE', class_name: 'PlatformScopeDO' },
+        { name: 'FACET_BROKER', class_name: 'FacetBrokerDO' },
+        { name: 'FACET_SWEEPER', class_name: 'FacetSweeperDO' },
       ],
     },
-    migrations: [{ tag: 'v1', new_sqlite_classes: ['ScopeDO', 'ScratchDO'] }],
+    migrations: [
+      { tag: 'v1', new_sqlite_classes: ['ScopeDO', 'ScratchDO'] },
+      { tag: 'v2', new_sqlite_classes: ['PlatformScopeDO', 'FacetBrokerDO', 'FacetSweeperDO'] },
+    ],
     worker_loaders: [{ binding: 'SCOPE_LOADER' }],
     vars: {
       FACET_BUNDLE: new TextDecoder().decode(await bundledEntry(join(fixture, 'facet.ts'), { nodeCompat: true })),
+      PLATFORM_FACET_BUNDLE: new TextDecoder().decode(await bundledEntry(join(fixture, 'platform-facet.ts'), { nodeCompat: true })),
       SUBSTRAT_VERSION_ID: '01JTESTFACETRE1EASE0000000A',
       SUBSTRAT_VERTICAL: 'facets-fixture',
     },

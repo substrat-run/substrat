@@ -18,6 +18,8 @@
  *   the default class would otherwise answer from the object's empty storage while the scope's rows
  *   sit in the facet, and a provision there would split one scope into two.
  */
+import type { ScopePurgeAnswer } from './scope-sweeper-do.js';
+import type { WakeAnswer, WakeKick } from './scope-wake.js';
 
 /**
  * The table a supervisor keeps in its object's own storage, and the marker the rollback fence reads.
@@ -126,6 +128,51 @@ export interface SupervisedReply<T = unknown> {
   readonly wakeAt: number | null;
   /** The tenant the facet's scope was provisioned for, once it has been. */
   readonly tenant: string | null;
+}
+
+/**
+ * The platform's switches a supervised call carries (#3466): what the scope class reads from its env
+ * as an object, read here from the supervisor's env and passed with every call, since a facet's env is
+ * empty. Each is what the object would read; absent, the path is off, as it is in every environment
+ * today.
+ */
+export interface ScopePlatformSwitches {
+  /** `SUBSTRAT_DELIVERY_BROKER` is bound: the scope hands its commits off (K-74). */
+  readonly broker: boolean;
+  /** `SUBSTRAT_DELIVERY_HANDOFF`. */
+  readonly deliveryHandoff?: string;
+  /** `SUBSTRAT_PURGE_DUE` (#3540). */
+  readonly purgeDue?: string;
+  /** `SWEEPER` is bound: the due alarm has a sweeper to ask. */
+  readonly sweeper: boolean;
+  /** `CONTROL_PLANE_URL` and `PLATFORM_SECRET` are both set: the scope may ask for its own drains (K-69). */
+  readonly wake: boolean;
+}
+
+/**
+ * What a facet may ask its supervisor for, during a call (#3466, broker RFC §6.2: "only references
+ * the supervisor passes with the call"). Every method is pinned by the supervisor to the scope it
+ * serves: the tenant it pinned from the platform's own call and the scope its object is named for. A
+ * call naming anything else is refused. The platform secret stays in the supervisor, which makes the
+ * K-69 kick itself; the facet gets the answer.
+ */
+export interface ScopePlatformHandle {
+  /** K-69: the scope's kick to the control plane (`kickControlPlane`), made by the supervisor. */
+  kick(body: WakeKick, timeoutMs?: number): Promise<WakeAnswer | null>;
+  /** K-74: one call on this scope's own broker, `(tenant, app, environment)`. */
+  broker(environment: string | undefined, method: ScopeBrokerMethod, args: unknown[]): Promise<unknown>;
+  /** #3540: the sweeper's run of this scope's due work (`runScopeDue`), or of its purges alone. */
+  sweep(tenantId: string, scopeId: string, schedules: boolean): Promise<ScopePurgeAnswer>;
+}
+
+/** The broker methods a scope calls; the broker's staff reads are not among them. */
+export const SCOPE_BROKER_METHODS = ['marks', 'handOff', 'eraseSubject'] as const;
+export type ScopeBrokerMethod = (typeof SCOPE_BROKER_METHODS)[number];
+
+/** What a supervised call carries besides its arguments: the switches, and the handle when any is on. */
+export interface ScopePlatformCall {
+  readonly switches: ScopePlatformSwitches;
+  readonly handle?: ScopePlatformHandle;
 }
 
 /** The two calls the facet makes back to the supervisor while it fans out. */

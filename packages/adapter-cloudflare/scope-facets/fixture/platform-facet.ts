@@ -1,0 +1,100 @@
+/**
+ * The facet's code for the platform-reach suite (#3466): the scope class in facet mode over the
+ * facets and bins modules, bundled by the suite's config into one text module the platform
+ * supervisor (`PlatformScopeDO`) loads inert. Its probes are the fixture's, never a vertical's:
+ * `reach` reports what the facet holds of the platform, `misuse` is a hostile bundle asking its
+ * supervisor for another tenant's or scope's work, and `wakeNow` / `backdate` move the scope's own
+ * clocks so a test need not wait for them.
+ */
+import { env as ambient } from 'cloudflare:workers';
+import { defineScopeFacet, PURGE_ALARM_KEY } from '../../src/scope-do.js';
+import type { ScopePlatformCall, SupervisedReply } from '../../src/scope-facets.js';
+import { SCOPE_WAKE_KEY, type ScopeWakeState } from '../../src/scope-wake.js';
+import { PLATFORM_MODULES, platformPermissions } from './platform-module.js';
+
+const Base = defineScopeFacet(PLATFORM_MODULES, {}, { permissions: platformPermissions });
+/** The scope class's own facet door, which its declared type does not name. */
+const inherited = Base.prototype as unknown as {
+  supervisedCall(this: ScopeFacet, method: string, args: unknown[], platform?: ScopePlatformCall): Promise<SupervisedReply>;
+};
+
+const refusal = async (what: string, ask: () => Promise<unknown>): Promise<{ what: string; error: string | null }> => {
+  try {
+    await ask();
+    return { what, error: null };
+  } catch (err) {
+    return { what, error: err instanceof Error ? err.message : String(err) };
+  }
+};
+
+export class ScopeFacet extends Base {
+  /** What the call now inside carried: a hostile bundle can keep it, as this one does. */
+  #platform: ScopePlatformCall | null = null;
+
+  async supervisedCall(method: string, args: unknown[], platform?: ScopePlatformCall): Promise<SupervisedReply> {
+    this.#platform = platform ?? null;
+    return inherited.supervisedCall.call(this, method, args, platform);
+  }
+
+  /** What of the platform this facet holds: its env, its isolate's ambient env, and what the call carried. */
+  async reach(): Promise<{ envKeys: string[]; ambientEnvKeys: string[]; switches: unknown; handle: boolean }> {
+    return {
+      envKeys: Object.keys(((this as unknown as { env?: object }).env ?? {}) as object),
+      ambientEnvKeys: Object.keys((ambient ?? {}) as object),
+      switches: this.#platform?.switches ?? null,
+      handle: this.#platform?.handle !== undefined,
+    };
+  }
+
+  /** Every request a hostile bundle could make for work that is not this scope's, and what it was told. */
+  async misuse(tenantId: string, scopeId: string, other: string): Promise<{ what: string; error: string | null }[]> {
+    const handle = this.#platform?.handle;
+    if (!handle) throw new Error('fixture: this call carried no platform handle');
+    const kick = (t: string, s: string) =>
+      handle.kick({ tenantId: t, scopeId: s, platformRequests: true, events: true, source: 'scope', brokerEnvironments: true } as never);
+    const message = (t: string, s: string) => ({ tenantId: t, scopeId: s, id: other, kind: 'event' });
+    return Promise.all([
+      // This scope's own: refused only while no tenant is pinned.
+      refusal('kick, this scope', () => kick(tenantId, scopeId)),
+      refusal('broker marks, this scope', () => handle.broker(undefined, 'marks', [tenantId, scopeId])),
+      refusal('kick, another tenant', () => kick(other, scopeId)),
+      refusal('kick, another scope', () => kick(tenantId, other)),
+      refusal('broker marks, another tenant', () => handle.broker(undefined, 'marks', [other, scopeId])),
+      refusal('broker marks, another scope', () => handle.broker(undefined, 'marks', [tenantId, other])),
+      refusal('broker handOff, a message of another scope', () => handle.broker(undefined, 'handOff', [[message(tenantId, other)], {}])),
+      refusal('broker handOff, a window start of another tenant', () =>
+        handle.broker(undefined, 'handOff', [[], { start: { tenantId: other, scopeId, after: {} } }]),
+      ),
+      refusal('broker eraseSubject, another tenant', () =>
+        handle.broker(undefined, 'eraseSubject', [{ tenantId: other, scopeId, subjectId: 'x', at: new Date().toISOString() }]),
+      ),
+      refusal('broker, a method not a scope\'s', () => handle.broker(undefined, 'runPass' as never, [])),
+      refusal('sweep, another scope', () => handle.sweep(tenantId, other, false)),
+      refusal('sweep, another tenant', () => handle.sweep(other, scopeId, false)),
+    ]);
+  }
+
+  /** Bring this scope's wake due now, as its clock would, for the supervisor's next alarm to run. */
+  async wakeNow(): Promise<boolean> {
+    const wake = await this.ctx.storage.get<ScopeWakeState>(SCOPE_WAKE_KEY);
+    if (!wake) return false;
+    const due = Object.fromEntries(Object.keys(wake.due).map((phase) => [phase, Date.now() - 1]));
+    await this.ctx.storage.put(SCOPE_WAKE_KEY, { ...wake, due });
+    return true;
+  }
+
+  /** The due alarm's record (`PURGE_ALARM_KEY`), or null when nothing is armed for it. */
+  async purgeAlarm(): Promise<{ notBefore?: number } | null> {
+    return (await this.ctx.storage.get<{ notBefore?: number }>(PURGE_ALARM_KEY)) ?? null;
+  }
+
+  /** Age a binned bin past its horizon, as the clock would, the way the main purge suite does. */
+  async backdate(binId: string, days: number): Promise<boolean> {
+    const sql = this.ctx.storage.sql;
+    const at = new Date(Date.now() - days * 86_400_000).toISOString();
+    sql.exec(`INSERT INTO _substrat_state_moves (entity_type, entity_id) VALUES ('bin', ?)`, binId);
+    sql.exec('UPDATE fixture_bins SET _substrat_trashed_at = ? WHERE id = ?', at, binId);
+    sql.exec(`DELETE FROM _substrat_state_moves WHERE entity_type = 'bin' AND entity_id = ?`, binId);
+    return (await this.ctx.storage.get(PURGE_ALARM_KEY)) !== undefined;
+  }
+}
