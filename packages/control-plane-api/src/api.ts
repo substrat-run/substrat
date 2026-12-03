@@ -8422,17 +8422,17 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     return replay;
   };
 
-  /**
-   * A call naming a snapshot handed to a job (#2854): answered with where it got to while it stages,
-   * finished once it is done, refused with its failure once it failed. A fork of another source, or one
-   * no job is making, is unknown; one already finished is answered as it stands.
-   */
   /** D-69 (#2854): whether a new snapshot of this tenant's scope of `app` may start in a store job. */
   const snapshotJobsStartFor = (tenantId: TenantId, app: string | null | undefined): boolean => {
     const opt = options.snapshotStoreJobs;
     return typeof opt === 'function' ? !!app && opt(tenantId, app) : opt === true;
   };
 
+  /**
+   * A call naming a snapshot handed to a job (#2854): answered with where it got to while it stages,
+   * finished once it is done, refused with its failure once it failed. A fork of another source, or one
+   * no job is making, is unknown; one already finished is answered as it stands.
+   */
   const continueSnapshot = async (c: Context<{ Variables: Vars }>, jobs: StoreMoveJobs, tenantId: TenantId, source: Scope, snapshotId: ScopeId) => {
     const actor = c.get('actor');
     const jobId = storeMoveJobId('store-snapshot', tenantId, snapshotId);

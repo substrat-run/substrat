@@ -249,7 +249,8 @@ describe('a snapshot past the store budget goes on in a job, when switched on (#
         const s = await big(off);
         expect((await snapshot(off, s)).status).toBe(409);
         expect(off.jobs.jobs.size).toBe(0);
-        expect(await forksOf(off, s)).toBe(0);
+        // As switched off: refused with nothing staged or committed (the provisioning row is the GC sweep's).
+        expect(off.driver.callsOf('substrat.commit-stage')).toBe(0);
       }
     });
 
