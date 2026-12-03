@@ -21,6 +21,10 @@
       "types": "./dist/public-read.d.ts",
       "default": "./dist/public-read.js"
     },
+    "./connector-attachment-limits": {
+      "types": "./dist/connector-attachment-limits.d.ts",
+      "default": "./dist/connector-attachment-limits.js"
+    },
     "./invocation-record": {
       "types": "./dist/invocation-record.d.ts",
       "default": "./dist/invocation-record.js"

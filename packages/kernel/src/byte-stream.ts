@@ -13,7 +13,7 @@
  * without either being required.
  */
 
-import { CONNECTOR_ATTACHMENT_BUFFERED_MAX_BYTES } from '@substrat-run/contracts';
+import { CONNECTOR_ATTACHMENT_BUFFERED_MAX_BYTES } from '@substrat-run/contracts/connector-attachment-limits';
 
 /** One read from a {@link ByteStreamReader}: a chunk, or the end. */
 export interface ByteStreamRead {
