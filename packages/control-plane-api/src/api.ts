@@ -289,6 +289,7 @@ import {
 } from './copy-job.js';
 import type { DeclaredScopeStore, PlatformScopeStores } from './platform-scope-stores.js';
 import { dependentsOf, erasePersonAtScope } from './dependent-people.js';
+import { installPreflightOf } from './install-preflight.js';
 import type { SubjectShredReceipt } from '@substrat-run/contracts';
 import { exportStoreDumps, runningVersionOf, runningVersionStoresOf, scopeStoreReachOf, scopeStoresOf, unrouteScope, type RunningVersion } from './platform-scope-stores.js';
 import { liveApprovalOf, type ScopeStoreEnsurerOptions, type StoreCanaryTarget, type StoreDriverApprovals } from './store-script.js';
@@ -2247,6 +2248,8 @@ const TENANT_ROUTES: readonly { method: string; re: RegExp; pin: TenantPin }[] =
   // notice that tells it one is there, and about each update within its major.
   { method: 'POST', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/adopt-major$/, pin: 'path' },
   { method: 'GET', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/release-notice$/, pin: 'path' },
+  // #3611: before an install, the apps the version it would bind names, and which this tenant has.
+  { method: 'GET', re: /\/tenants\/[^/]+\/install-preflight$/, pin: 'path' },
   { method: 'POST', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/rebind-vertical$/, pin: 'path' },
   // #2347: the review a rebind's migration acknowledgement answers; visible exactly as the rebind is.
   { method: 'GET', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/rebind-review$/, pin: 'path' },
@@ -10252,6 +10255,22 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       if (v) versions.set(id, { version: v.version, migrationDigest: v.migrationDigest });
     }));
     return c.json({ vertical: slug, ...installReleaseNoticeOf({ scope, served, versions, history }) });
+  });
+
+  // #3611 (plugin-listing.md §3), the read half: before a tenant installs `vertical`, the apps the
+  // version the install would bind names in `calls` and `people.master`, and the tenant's live
+  // installs of each, with the major each runs. Refuses nothing: which named app is a plugin's host
+  // is owner question Q1, and the install refusal waits on it. Staff, and a tenant credential
+  // pinned to the path's tenant (TENANT_ROUTES). An app the caller may not read answers 404, the
+  // same bytes as an unknown one.
+  app.get('/tenants/:tenantId/install-preflight', async (c) => {
+    const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
+    const vertical = z.string().min(1).parse(c.req.query('vertical'));
+    const actor = c.get('actor');
+    if ((await notReadable(c.get('principal'), vertical)) || !(await verticalOf(c.var.admin, actor, vertical))) {
+      return crossingNotFound(c);
+    }
+    return c.json(await installPreflightOf({ admin: c.var.admin, actor, majorsServed: (app) => majorsServedOf(c, app) }, tenantId, vertical));
   });
 
   // Backfill EVERY still-legacy active scope of a vertical in one call — the vertical-wide
