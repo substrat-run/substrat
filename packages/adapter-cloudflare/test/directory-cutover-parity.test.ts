@@ -2,7 +2,7 @@ import { env, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 import { ulid } from '@substrat-run/kernel';
 import { registryStub } from '../src/directory-objects.js';
-import { cutoverParityOf, type CutoverParityPage } from '../src/directory-cutover.js';
+import { cutoverParityOf, cutoverParityPage, type CutoverParityPage } from '../src/directory-cutover.js';
 import { seed } from './directory-split-fixture.js';
 
 /**
@@ -83,7 +83,7 @@ describe('directory cut-over parity, the registry against the directory (K-68 st
     const page = await parity(directory, { limit: 500 });
     expect(page.next).toBeNull();
     expect(page.truncated).toBe(false);
-    expect(page.counts).toMatchObject({ agrees: 2, missing: 1, behind: 1, ahead: 1, differs: 1, extra: 1, recordPending: 0 });
+    expect(page.counts).toMatchObject({ agrees: 2, draining: 0, missing: 1, behind: 1, ahead: 1, differs: 1, extra: 1, recordPending: 0 });
     expect(page.drift.map((r) => [r.tenantId, r.verdict])).toEqual([
       [id('ahead'), 'ahead'],
       [id('behind'), 'behind'],
@@ -133,12 +133,28 @@ describe('directory cut-over parity, the registry against the directory (K-68 st
     expect(agrees).toBe(3);
   });
 
-  it('counts a flip the directory has not recorded yet as on its way, not as drift', () => {
+  it('counts a flip the directory has not recorded yet as on its way, and a tenant draining back as the expected transition, not as drift', () => {
     const owed = { state: 'on' as const, sinceVersion: 7, recorded: false };
     expect(cutoverParityOf('t', owed, null)).toMatchObject({ verdict: 'missing', recordPending: true });
     expect(cutoverParityOf('t', owed, { state: 'off', sinceVersion: 3 })).toMatchObject({ verdict: 'behind', recordPending: true });
     // Recorded, and still missing: drift.
     expect(cutoverParityOf('t', { ...owed, recorded: true }, null)).toMatchObject({ verdict: 'missing', recordPending: false });
+    // Draining back from a recorded `on`: the registry records only the `off` that ends it, at a new flip.
+    const draining = { state: 'draining' as const, sinceVersion: 7, recorded: true };
+    expect(cutoverParityOf('t', draining, { state: 'on', sinceVersion: 7 })).toMatchObject({ verdict: 'draining', recordPending: false });
+    // Counterexamples stay drift: another state at the same flip, or `on` recorded at another flip.
+    expect(cutoverParityOf('t', draining, { state: 'off', sinceVersion: 7 })).toMatchObject({ verdict: 'differs' });
+    expect(cutoverParityOf('t', { ...draining, state: 'on' }, { state: 'draining', sinceVersion: 7 })).toMatchObject({ verdict: 'differs' });
+    expect(cutoverParityOf('t', draining, { state: 'on', sinceVersion: 6 })).toMatchObject({ verdict: 'behind' });
+    // A page counts a drain apart and lists only the counterexample as drift.
+    const page = cutoverParityPage(
+      [{ tenantId: 'a', ...draining }, { tenantId: 'b', ...draining }],
+      [{ tenantId: 'a', state: 'on', sinceVersion: 7, changedAt: '', changedBy: '' }, { tenantId: 'b', state: 'off', sinceVersion: 7, changedAt: '', changedBy: '' }],
+      null,
+      false,
+    );
+    expect(page.counts).toMatchObject({ draining: 1, differs: 1, agrees: 0 });
+    expect(page.drift.map((r) => r.tenantId)).toEqual(['b']);
     // Ahead of an unrecorded flip is not the record on its way.
     expect(cutoverParityOf('t', owed, { state: 'on', sinceVersion: 9 })).toMatchObject({ verdict: 'ahead', recordPending: false });
   });

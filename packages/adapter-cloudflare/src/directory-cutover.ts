@@ -307,13 +307,21 @@ export function cutoverRecordsIn(sql: SqlStorage, range: { after: string; upTo: 
  * How the registry's record of a tenant's flag stands against the directory's, which is authoritative
  * in 3e (the directory dispatches; the registry only records):
  * - `agrees`: the same flip (`sinceVersion`) and state;
+ * - `draining`: the expected transition, not drift. The directory drains the tenant back (`draining`)
+ *   and the registry still records the same flip as `on`: a flip off, or the alarm with
+ *   `DIRECTORY_CUTOVER` off, moves `on` to `draining` without a new flip, and only the `off` that ends
+ *   it is recorded (`settleDraining`), at a new version. Dispatch treats `draining` as on too
+ *   (`tablesOf`: `state <> 'off'`). It lasts until the object's owed writes are applied;
  * - `missing`: the directory has a flag, the registry no record of it;
  * - `behind`: the registry holds an older flip than the directory's;
  * - `ahead`: the registry holds a newer flip than the directory has made (a restore, or drift);
- * - `differs`: the same flip in a different state (neither side writes that: drift);
+ * - `differs`: the same flip in any other pair of states (no path writes one: drift);
  * - `extra`: the registry holds a record of a tenant the directory has no flag for.
  */
-export type CutoverParityVerdict = 'agrees' | 'missing' | 'behind' | 'ahead' | 'differs' | 'extra';
+export type CutoverParityVerdict = 'agrees' | 'draining' | 'missing' | 'behind' | 'ahead' | 'differs' | 'extra';
+
+/** The verdicts that are not drift: a page lists every other one. */
+const EXPECTED: ReadonlySet<CutoverParityVerdict> = new Set(['agrees', 'draining']);
 
 export interface CutoverParityRow {
   tenantId: string;
@@ -340,7 +348,8 @@ export function cutoverParityOf(
   else if (!registry) verdict = 'missing';
   else if (registry.sinceVersion < directory.sinceVersion) verdict = 'behind';
   else if (registry.sinceVersion > directory.sinceVersion) verdict = 'ahead';
-  else verdict = registry.state === directory.state ? 'agrees' : 'differs';
+  else if (registry.state === directory.state) verdict = 'agrees';
+  else verdict = directory.state === 'draining' && registry.state === 'on' ? 'draining' : 'differs';
   const recordPending = !!directory && !directory.recorded && (verdict === 'missing' || verdict === 'behind');
   return { tenantId, verdict, directory, registry, recordPending };
 }
@@ -349,7 +358,7 @@ export interface CutoverParityPage {
   enabled: true;
   /** Tenants per verdict on this page, and how many of the `missing`/`behind` are a record still owed. */
   counts: Record<CutoverParityVerdict, number> & { recordPending: number };
-  /** Every tenant on the page that does not agree, in id order. */
+  /** Every tenant on the page that is drift (neither `agrees` nor `draining`), in id order. */
   drift: CutoverParityRow[];
   /** The last tenant id this page covered: pass it as `after` for the next page; null when done. */
   next: string | null;
@@ -373,7 +382,7 @@ export function cutoverParityPage(
   const byTenant = new Map<string, { d: (typeof flags)[number] | null; r: CutoverRecord | null }>();
   for (const f of flags) byTenant.set(f.tenantId, { d: f, r: null });
   for (const r of records) byTenant.set(r.tenantId, { d: byTenant.get(r.tenantId)?.d ?? null, r });
-  const counts = { agrees: 0, missing: 0, behind: 0, ahead: 0, differs: 0, extra: 0, recordPending: 0 };
+  const counts = { agrees: 0, draining: 0, missing: 0, behind: 0, ahead: 0, differs: 0, extra: 0, recordPending: 0 };
   const drift: CutoverParityRow[] = [];
   for (const tenantId of [...byTenant.keys()].sort()) {
     const { d, r } = byTenant.get(tenantId)!;
@@ -384,7 +393,7 @@ export function cutoverParityPage(
     );
     counts[row.verdict]++;
     if (row.recordPending) counts.recordPending++;
-    if (row.verdict !== 'agrees') drift.push(row);
+    if (!EXPECTED.has(row.verdict)) drift.push(row);
   }
   return { enabled: true, counts, drift, next, truncated };
 }
