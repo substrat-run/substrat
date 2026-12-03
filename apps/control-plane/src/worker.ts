@@ -254,6 +254,7 @@ import {
   unreapedChildrenOf,
   archiveScopeHandler,
   peerInvokeHandler,
+  type EnvironmentPeerCallOutcome,
   provisionTenantHandler,
   setEntitlementsHandler,
   modelUsageHandler,
@@ -1372,6 +1373,20 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * Absent ⇒ every such call fails, naming this binding, and first-party connectors are unaffected.
    */
   CONNECTOR_CALLS?: ConnectorCallsBinding;
+  /**
+   * #3530 step 5: the router's `PeerCalls` entrypoint (#1706), the one the egress worker binds for the
+   * synchronous leg. The queued leg of a named environment's peer call is placed through it, because
+   * only the router dispatches the pair non-primary on its environment's own script. Read only while
+   * `ENVIRONMENT_QUEUED_PEER_CALLS` is `on`; an install's queued call never goes through it.
+   */
+  PEER_CALLS?: { invoke(caller: unknown, request: unknown, context?: unknown): Promise<EnvironmentPeerCallOutcome> };
+  /**
+   * D-83, #3530 step 5: `on` lets the drain place the queued peer call (`peer-invoke`) of a named
+   * environment's scope, answered by the same environment of the target app and never production's
+   * install, through `PEER_CALLS` (`environmentPeerCallsFor`). Unset or anything else (the default),
+   * or with `PEER_CALLS` unbound: such a call is settled inert, as before. An install's is untouched.
+   */
+  ENVIRONMENT_QUEUED_PEER_CALLS?: string;
   /**
    * PKCS8 Ed25519 private key, base64url, for audience `platform` (#2287). The
    * store script holds only the public key. A vertical is not given this one.
@@ -3890,6 +3905,21 @@ export const drainOwnConnectionKind =
   (kind: string): boolean =>
     ownConnectionKind(kind) || (env.ENVIRONMENT_OWN_MAIL === 'on' && kind === SEND_EMAIL_KIND);
 
+/**
+ * #3530 step 5: what the drain needs to place a named environment's queued peer call, or `undefined`
+ * while `ENVIRONMENT_QUEUED_PEER_CALLS` is not `on` or `PEER_CALLS` is unbound, which keeps every such
+ * call inert. `kind` lets `peer-invoke` reach its handler for a scope that is not an install; the
+ * handler then refuses every caller but a named environment's with a pair, and `place` hands the call
+ * to the router.
+ */
+export function environmentPeerCallsFor(
+  env: Pick<Env, 'ENVIRONMENT_QUEUED_PEER_CALLS' | 'PEER_CALLS'>,
+): { kind: (kind: string) => boolean; place: NonNullable<Parameters<typeof peerInvokeHandler>[0]['placeEnvironmentCall']> } | undefined {
+  const calls = env.PEER_CALLS;
+  if (env.ENVIRONMENT_QUEUED_PEER_CALLS !== 'on' || !calls) return undefined;
+  return { kind: (kind) => kind === PEER_INVOKE_KIND, place: (caller, request) => calls.invoke(caller, request) };
+}
+
 function withoutAttempted({ attempted: _, ...report }: ScopeDrainReport & { attempted: string[] }): ScopeDrainReport {
   return report;
 }
@@ -3945,6 +3975,7 @@ async function drainOneScope(
     hostnameDomain: platformBaseDomains(env)[0],
   };
   const attempted: string[] = [];
+  const environmentPeerCalls = environmentPeerCallsFor(env);
   const report = await drainScopePlatformRequests(
     client,
     // #3695: the scope's delivery mode rides the pending read, for a deployment with no scope wake
@@ -3970,7 +4001,13 @@ async function drainOneScope(
       // where it has no network and no egress worker to name it, so a handler asks for the
       // call instead and this delivers it — with the caller taken from the scope this drain
       // found the row in, never from the payload.
-      [PEER_INVOKE_KIND]: peerInvokeHandler({ host, actor: SWEEP_ACTOR, resolveVerticalForScope }),
+      [PEER_INVOKE_KIND]: peerInvokeHandler({
+        host,
+        actor: SWEEP_ACTOR,
+        resolveVerticalForScope,
+        // #3530 step 5: a named environment's queued call, through the router, only while switched on.
+        ...(environmentPeerCalls ? { placeEnvironmentCall: environmentPeerCalls.place } : {}),
+      }),
       [PROVISION_TENANT_KIND]: provisionTenantHandler(managedTenantDeps),
       [SET_ENTITLEMENTS_KIND]: setEntitlementsHandler(managedTenantDeps),
       // #1054: a vertical's model host produced a usage line; the platform's ledger (meter 3).
@@ -4041,6 +4078,7 @@ async function drainOneScope(
       handlerFor: (kind) =>
         ownConnectionKind(kind) ? verticalConnectorDispatchHandler(verticalConnectorDepsFor(env, host, SWEEP_ACTOR)) : undefined,
       ownConnectionKind: drainOwnConnectionKind(env),
+      ...(environmentPeerCalls ? { environmentKind: environmentPeerCalls.kind } : {}),
       ...(opts?.skip?.length ? { skip: new Set(opts.skip) } : {}),
       // #3365: a kicked drain's rounds and budget (`PlatformDrainKickDO`); the sweep lists once.
       ...(opts?.rounds !== undefined ? { rounds: opts.rounds } : {}),
