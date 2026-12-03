@@ -76,6 +76,13 @@ The gates that read an entry read the declared one: boundary-lint's R10 (which `
 `lint:host-permissions`, `lint:worker-node-imports` and `lint:worker-entry-exports` already did. They
 stay, because they also judge the entries that are still written by hand.
 
+`substrat push` does not refuse a hand-written entry by default: an app laid before the template
+moved keeps its own. A push opts in to refusing one with `--require-generated-entry` (or
+`SUBSTRAT_REQUIRE_GENERATED_ENTRY=1`, on `--check` too): a deployable tree, one with a deploy config
+naming an entry, that declares no `substrat.entry` is then refused, with the remedy named
+(`assertEntryGeneratedIfRequired` in the CLI's `entry.ts`). The platform build judges nothing of it
+(#3525).
+
 The platform entry (`tools/platform-entry-emit.mts`) stays in front of the generated one and is not
 absorbed: the stamp, the envelope check and the supplied sweeper are the platform's, at the
 platform's version. The generated entry is the vertical's, at the version it pinned.
