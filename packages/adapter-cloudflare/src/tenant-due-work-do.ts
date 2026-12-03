@@ -155,6 +155,8 @@ export interface TenantDueWorkConfig<Env> {
    *   handoff check, the next directory write, or a re-check.
    * - Stamps never go backwards in one object, even on a host whose clock is behind the last
    *   note's, so a note is never `stale` against this object's own earlier one.
+   * - A clear leaves a tombstone at its stamp, so an older note acknowledged after it is never
+   *   recorded and cannot let the object arm while the index holds `null`.
    *
    * One case is left to the pass's handoff check. If the first note of an object that holds no
    * alarm fails, no alarm and no index row stand for its rows. The handoff check's next `ensure`
@@ -166,7 +168,11 @@ export interface TenantDueWorkConfig<Env> {
 }
 
 const TENANT_KEY = 'tenant';
-/** `'note-first'`: the newest note the index took (`kept`), the earliest it covers and its stamp. */
+/**
+ * `'note-first'`: the newest note the index took (`kept`), the earliest it covers and its stamp. After
+ * a clear it is a tombstone, `earliestAt: Infinity` at the clear's stamp, and is the one key an empty
+ * object keeps, as the index keeps a cleared tenant's stamp.
+ */
 const NOTED_KEY = 'noted';
 interface Noted {
   earliestAt: number;
@@ -192,6 +198,12 @@ export function defineTenantDueWorkDO<Env>(
   return class TenantDueWorkDO extends DurableObject<Env> {
     /** `'note-first'`: the last stamp this instance sent, so its stamps never go backwards. */
     #lastStamp = 0;
+    /**
+     * `'note-first'`: the stamp of the last clear this instance noted. A note older than it that the
+     * index acknowledges afterwards is never recorded, even once a reset has wiped the tombstone that
+     * says the same in storage. A reply in flight is lost with the instance, so memory is enough.
+     */
+    #clearedAt = 0;
 
     /** The index to note into first, when this deployment orders the note before the arm. */
     #noteFirstIndex(): Pick<TenantDueIndexDo, 'note'> | undefined {
@@ -378,8 +390,15 @@ export function defineTenantDueWorkDO<Env>(
           const noted = await this.ctx.storage.get<Noted>(NOTED_KEY);
           const rows = await this.#rows();
           const stamp = this.#stamp(noted);
-          // Nothing held: clear first. Clearing sets no alarm, so it needs no note ahead of it.
-          if (rows.length === 0) await this.#clear();
+          if (rows.length === 0) {
+            // Nothing held: clear first. Clearing sets no alarm, so it needs no note ahead of it. What is
+            // recorded becomes a tombstone at the clear's stamp: an older note acknowledged after it is
+            // refused by the stamp guard below, no earliest covers an arm until a newer note is taken,
+            // and the stamp floor outlives the clear.
+            await this.#clear();
+            await this.ctx.storage.put(NOTED_KEY, { earliestAt: Number.POSITIVE_INFINITY, stamp } satisfies Noted);
+            this.#clearedAt = Math.max(this.#clearedAt, stamp);
+          }
           return { stamp, want: rows.length === 0 ? null : Math.min(...rows.map((r) => r.nextAt)) };
         });
         want = read.want;
@@ -396,7 +415,7 @@ export function defineTenantDueWorkDO<Env>(
       if (want === null && taken === undefined) return { earliestAt: null, acknowledged };
       return this.ctx.blockConcurrencyWhile(async () => {
         let noted = await this.ctx.storage.get<Noted>(NOTED_KEY);
-        if (taken && (!noted || noted.stamp < taken.stamp)) {
+        if (taken && taken.stamp > this.#clearedAt && (!noted || noted.stamp < taken.stamp)) {
           noted = taken;
           await this.ctx.storage.put(NOTED_KEY, noted);
         }
@@ -462,9 +481,10 @@ export function defineTenantDueWorkDO<Env>(
       if (current === null || current > earliest || reset) await this.ctx.storage.setAlarm(earliest);
     }
 
+    /** Under `'note-first'` the caller leaves its tombstone in `NOTED_KEY`; the default order never writes it. */
     async #clear(): Promise<void> {
       await this.ctx.storage.deleteAlarm();
-      await this.ctx.storage.delete([TENANT_KEY, NOTED_KEY]);
+      await this.ctx.storage.delete(TENANT_KEY);
     }
   };
 }

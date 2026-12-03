@@ -249,7 +249,11 @@ is in the selection within the overdue bound.
 - A note's stamp is taken with the read it describes, and never goes backwards in one object, even on a
   host whose clock is behind the last taken note's. So a retry cannot overwrite a newer state.
 - A clear sets no alarm, so it goes first and its note follows. If that note fails, the index keeps an
-  earlier row, which the nudge's re-check clears.
+  earlier row, which the nudge's re-check clears. The clear leaves a tombstone where the taken note was
+  recorded: no earliest, at the clear's stamp. So a note taken before the clear whose reply arrives
+  after it is never recorded, and the object cannot arm on it while the index holds `null`. The same
+  stamp is also kept in memory, so the refusal holds after a reset wipes the tombstone. The tombstone
+  is the one key an empty object keeps, as the index keeps a cleared tenant's stamp.
 
 What is left is an object whose first note failed: it holds rows, and neither an alarm nor an index row.
 In both orders the pass's handoff check, whose every `ensure` notes the tenant again, is the fallback

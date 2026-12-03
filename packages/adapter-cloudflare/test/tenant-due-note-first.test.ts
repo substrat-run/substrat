@@ -16,7 +16,7 @@ import { tenantDueWorkName, type TenantDueItem, type TenantDueWorkDo } from '../
 import type { TenantDueFaultyIndexDO, TenantDueIndexFault } from './worker.js';
 
 const H = 60 * 60_000;
-type FaultyIndex = Pick<TenantDueFaultyIndexDO, 'note' | 'overdue' | 'fault' | 'forget' | 'row'>;
+type FaultyIndex = Pick<TenantDueFaultyIndexDO, 'note' | 'overdue' | 'fault' | 'forget' | 'row' | 'isHeld' | 'release'>;
 const index = () =>
   env.TENANT_DUE_FAULTY_INDEX.get(env.TENANT_DUE_FAULTY_INDEX.idFromName(TENANT_DUE_INDEX_NAME)) as unknown as FaultyIndex;
 const stubOf = (tenant: string) => env.TENANT_DUE_NOTE_FIRST_WORK.get(env.TENANT_DUE_NOTE_FIRST_WORK.idFromName(tenantDueWorkName(tenant)));
@@ -149,11 +149,51 @@ describe('the note before the arm (K-69, indexOrder: note-first)', () => {
     await objectOf(done).ensure(done, [item('done', now - 60_000)]);
     await fault(done, 'down');
     await runDurableObjectAlarm(stubOf(done));
-    expect(await stateOf(done)).toEqual({ rows: [], alarm: null, noted: null });
+    // An empty object keeps only its clear's tombstone: no earliest, and the stamp its next note beats.
+    expect(await stateOf(done)).toEqual({ rows: [], alarm: null, noted: { earliestAt: Infinity, stamp: expect.any(Number) } });
     expect((await index().row(done))?.earliestAt).toBe(now - 60_000);
     await fault(done, null);
     expect(await objectOf(done).recheck(done)).toMatchObject({ outcome: 'cleared', rows: 0, earliestAt: null });
     expect((await index().row(done))?.earliestAt).toBeNull();
+  });
+
+  it.each([
+    ['as it stands', false],
+    ['after a reset wiped the tombstone', true],
+  ])('refuses an acknowledgement older than a clear (%s), so it never arms while the index holds null', async (_case, reset) => {
+    const now = Date.now();
+    const t = ulid();
+    await objectOf(t).ensure(t, [item('done-r', now - 60_000)]);
+    const first = (await stateOf(t)).noted;
+
+    // A handoff's `ensure` moves the row's generation, and its note is written with its reply held.
+    await fault(t, 'hold');
+    const handoff = objectOf(t).ensure(t, [item('done-r', now - 60_000)]);
+    while (!(await index().isHeld(t))) await new Promise((resolve) => setTimeout(resolve, 5));
+    // Meanwhile the alarm runs the row to `done`, clears the object, and notes null after it.
+    expect(await runDurableObjectAlarm(stubOf(t))).toBe(true);
+    expect((await index().row(t))?.earliestAt).toBeNull();
+    const tomb = (await stateOf(t)).noted;
+    expect(tomb).toEqual({ earliestAt: Infinity, stamp: expect.any(Number) });
+    expect(tomb?.stamp).toBeGreaterThan(first?.stamp ?? Number.MAX_VALUE);
+    if (reset) await runInDurableObject(stubOf(t), (_i, state) => state.storage.deleteAll());
+
+    // The handoff's reply comes last, older than the clear: it is never recorded.
+    await index().release(t);
+    expect(await handoff).toEqual({ held: 1, started: 0, overdue: 0 });
+    expect((await stateOf(t)).noted).toEqual(reset ? null : tomb);
+
+    // So the next note that fails arms nothing: the index holds null, and a lost alarm would be unseen.
+    await fault(t, 'down');
+    await objectOf(t).ensure(t, [item('later', now + H)]);
+    expect(await stateOf(t)).toMatchObject({ rows: ['row:tenant:later'], alarm: null });
+    expect((await index().row(t))?.earliestAt).toBeNull();
+
+    // The next `ensure` the index takes notes the row, and only then arms.
+    await fault(t, null);
+    expect(await objectOf(t).ensure(t, [item('later', now + H)])).toEqual({ held: 1, started: 0, overdue: 0 });
+    expect(await stateOf(t)).toMatchObject({ alarm: now + H, noted: { earliestAt: now + H } });
+    expect((await index().row(t))?.earliestAt).toBe(now + H);
   });
 
   it('loses no work when the alarm is lost after the note: the index names the tenant and its re-check arms', async () => {
