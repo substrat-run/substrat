@@ -691,13 +691,16 @@ export class HoldingBrokerScopeDO extends BrokerScopeBase {
 }
 /**
  * #3474: a broker and its scopes with `SUBSTRAT_BROKER_TELEMETRY` bound to a recorder, and the broker
- * with `SUBSTRAT_BROKER_LAKE` bound to one too (`lake`, what its counts shipped)
- * (delivery-broker-telemetry.test.ts). Its own state, so the handoff suite's counts are untouched.
+ * with `SUBSTRAT_BROKER_LAKE` bound to one too (`lake`, what its counts shipped), and #3472's
+ * `SUBSTRAT_BROKER_DELIVERY_LAKE` to a third (`deliveryLake`, its delivery events; `deliveryLakeFailures`
+ * sends to refuse first) (delivery-broker-telemetry.test.ts). Its own state, so the handoff suite's counts are untouched.
  */
 export const BROKER_TELEMETRY_TEST = Symbol.for('substrat.test.broker-telemetry');
 export interface BrokerTelemetryTestState extends DeliveryBrokerTestState {
   written: { indexes: string[]; blobs: string[]; doubles: number[] }[];
   lake: object[];
+  deliveryLake: object[];
+  deliveryLakeFailures: number;
 }
 export const brokerTelemetryTest = (): BrokerTelemetryTestState =>
   ((globalThis as Record<symbol, BrokerTelemetryTestState>)[BROKER_TELEMETRY_TEST] ??= {
@@ -709,6 +712,8 @@ export const brokerTelemetryTest = (): BrokerTelemetryTestState =>
     rejections: 0,
     written: [],
     lake: [],
+    deliveryLake: [],
+    deliveryLakeFailures: 0,
   });
 const brokerTelemetryRecorder = {
   writeDataPoint(point: { indexes?: string[]; blobs?: string[]; doubles?: number[] }): void {
@@ -733,9 +738,24 @@ const brokerLakeRecorder = {
     brokerTelemetryTest().lake.push(...records);
   },
 };
+const brokerDeliveryLakeRecorder = {
+  async send(records: object[]): Promise<void> {
+    const state = brokerTelemetryTest();
+    if (state.deliveryLakeFailures > 0) {
+      state.deliveryLakeFailures--;
+      throw new Error('stream down');
+    }
+    state.deliveryLake.push(...records);
+  },
+};
 export class TelemetryDeliveryBrokerDO extends TelemetryDeliveryBrokerBase {
   constructor(ctx: DurableObjectState, env: Record<string, unknown>) {
-    super(ctx, { ...env, SUBSTRAT_BROKER_TELEMETRY: brokerTelemetryRecorder, SUBSTRAT_BROKER_LAKE: brokerLakeRecorder });
+    super(ctx, {
+      ...env,
+      SUBSTRAT_BROKER_TELEMETRY: brokerTelemetryRecorder,
+      SUBSTRAT_BROKER_LAKE: brokerLakeRecorder,
+      SUBSTRAT_BROKER_DELIVERY_LAKE: brokerDeliveryLakeRecorder,
+    });
   }
   override async handOff(messages: BrokerMessage[]): Promise<HandOffAnswer> {
     const state = brokerTelemetryTest();

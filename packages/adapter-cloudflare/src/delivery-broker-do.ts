@@ -39,6 +39,12 @@
  * bound it ships those counts to the lake at most every five minutes, from its alarm. `counts()`
  * answers them to a staff read. Unbound, they are kept, bounded, and shipped nowhere.
  *
+ * #3472: with `SUBSTRAT_BROKER_DELIVERY_LAKE` bound, it also records its own delivery events (each
+ * retry, slow-down, dead letter and what became of it, and a receiver's pause starting and ending) in
+ * the transaction that decides them, and ships them to the lake's delivery stream from its alarm,
+ * right after the pass that made them (the kernel's `broker-delivery-events.ts`). Unbound, it records
+ * none: the store is opened without them.
+ *
  * Given a `relay` (#3469), the broker also hands events to other apps' brokers through the router
  * and takes theirs (`acceptRelayed`, which vertical-host's `/internal/broker-relay` door calls), sends
  * requests and pairs their replies: the kernel's `BrokerRelay`, over the same SQLite, registered as
@@ -63,7 +69,9 @@ import {
   RELAY_SUBSCRIPTION,
   runDeliveryPass,
   BROKER_COUNT_SHIP_MS,
+  BROKER_DELIVERY_EVENT_RETRY_MS,
   type BrokerCountDay,
+  type BrokerDeliveryEventSink,
   type BrokerLakeSink,
   type BrokerErasure,
   type BrokerErasureTarget,
@@ -82,7 +90,7 @@ import {
   type WaitRecord,
 } from '@substrat-run/kernel';
 import { analyticsBrokerSink, brokerIdsOf, brokerTelemetryDataset } from './broker-telemetry.js';
-import { brokerLakeStream, pipelineBrokerLakeSink } from './broker-lake.js';
+import { brokerDeliveryLakeStream, brokerLakeStream, pipelineBrokerDeliveryEventSink, pipelineBrokerLakeSink } from './broker-lake.js';
 import { relayEnvelope, type RelayAnswer, type RelayEnvelope } from '@substrat-run/contracts';
 
 /** One receiver of the broker, made from the script's env. */
@@ -131,6 +139,12 @@ export interface DeliveryBrokerOptions<Env> {
    * when the script binds one; null, nowhere. A test passes a recorder.
    */
   lake?: (env: Env) => BrokerLakeSink | null;
+  /**
+   * #3472: where the broker's own delivery events are shipped. Omitted, the
+   * `SUBSTRAT_BROKER_DELIVERY_LAKE` Pipelines binding when the script binds one; null, nowhere, and
+   * then none is recorded. A test passes a recorder.
+   */
+  deliveryLake?: (env: Env) => BrokerDeliveryEventSink | null;
 }
 
 /** The broker as a scope reaches it over RPC. */
@@ -202,6 +216,10 @@ export function defineDeliveryBrokerDO<Env = unknown>(options: DeliveryBrokerOpt
     private readonly environment: string | undefined;
     /** #3474: epoch ms before which no ship is tried again, after one that failed. In memory: a reset retries at once. */
     private shipBlockedUntil = 0;
+    /** #3472: where the delivery events go, or null: then the store records none. */
+    private readonly deliveryLake: BrokerDeliveryEventSink | null;
+    /** #3472: as `shipBlockedUntil`, for the delivery events. */
+    private deliveryShipBlockedUntil = 0;
 
     constructor(ctx: DurableObjectState, env: Env) {
       super(ctx, env);
@@ -230,6 +248,12 @@ export function defineDeliveryBrokerDO<Env = unknown>(options: DeliveryBrokerOpt
         ...(this.relay ? [{ name: RELAY_SUBSCRIPTION, receiver: this.relay.receiver(), ...(relayPolicy ? { policy: relayPolicy } : {}) }] : []),
       ];
       this.receivers = Object.fromEntries(all.map((s) => [s.name, s.receiver]));
+      if (options.deliveryLake) {
+        this.deliveryLake = options.deliveryLake(env);
+      } else {
+        const stream = brokerDeliveryLakeStream(env);
+        this.deliveryLake = stream ? pipelineBrokerDeliveryEventSink(stream) : null;
+      }
       this.store = new BrokerStore(
         brokerSql,
         {
@@ -237,6 +261,8 @@ export function defineDeliveryBrokerDO<Env = unknown>(options: DeliveryBrokerOpt
           ...(options.timing ? { timing: options.timing } : {}),
           ...(options.random ? { random: options.random } : {}),
           now,
+          // #3472: only a broker with a delivery lake to ship to records its delivery events.
+          deliveryEvents: this.deliveryLake !== null,
         },
       );
       // #3474: points and state reports, only when the script binds the dataset.
@@ -267,8 +293,23 @@ export function defineDeliveryBrokerDO<Env = unknown>(options: DeliveryBrokerOpt
       try {
         await this.store.shipCounts(this.lake, this.app, at, this.environment);
       } catch (err) {
-        this.shipBlockedUntil = at + BROKER_COUNT_SHIP_MS;
+        // From the refusal, not the ship's start: a ship that hung for minutes still waits its back-off.
+        this.shipBlockedUntil = now() + BROKER_COUNT_SHIP_MS;
         console.error('substrat: broker counts could not be shipped; the next ship retries them', err);
+      }
+    }
+
+    /** #3472: ship the delivery events the lake does not have, when a delivery lake is bound and one is due. Never throws. */
+    private async shipDeliveryEventsIfDue(): Promise<void> {
+      if (!this.deliveryLake) return;
+      const at = now();
+      const due = this.store.nextDeliveryEventShipAt();
+      if (due === null || due > at || this.deliveryShipBlockedUntil > at) return;
+      try {
+        await this.store.shipDeliveryEvents(this.deliveryLake, this.app, this.environment);
+      } catch (err) {
+        this.deliveryShipBlockedUntil = now() + BROKER_DELIVERY_EVENT_RETRY_MS;
+        console.error('substrat: broker delivery events could not be shipped; the next ship retries them', err);
       }
     }
 
@@ -342,6 +383,7 @@ export function defineDeliveryBrokerDO<Env = unknown>(options: DeliveryBrokerOpt
       this.recorder?.prune(now());
       this.telemetry?.settle(now());
       await this.shipCountsIfDue();
+      await this.shipDeliveryEventsIfDue();
       await this.armFor();
       return pass;
     }
@@ -387,11 +429,14 @@ export function defineDeliveryBrokerDO<Env = unknown>(options: DeliveryBrokerOpt
     private async armFor(): Promise<void> {
       // #3474: a due ship of the counts wakes the broker too, but only with a lake to ship to.
       const ship = this.lake ? this.store.nextCountShipAt() : null;
+      // #3472: unshipped delivery events (a resend or discard records one outside a pass) wake it too.
+      const deliveryShip = this.deliveryLake ? this.store.nextDeliveryEventShipAt() : null;
       const times = [
         this.store.nextWakeAt(),
         this.relay?.nextWakeAt() ?? null,
         this.recorder?.nextWakeAt() ?? null,
         ship === null ? null : Math.max(ship, this.shipBlockedUntil),
+        deliveryShip === null ? null : Math.max(deliveryShip, this.deliveryShipBlockedUntil),
       ].filter((t): t is number => t !== null);
       const at = times.length ? Math.min(...times) : null;
       if (at === null) return;

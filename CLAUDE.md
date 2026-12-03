@@ -658,7 +658,9 @@ in front of every vertical's bundle, #1893, bundled from vertical-host's `withIn
 and the scope sweeper it supplies beside it to a vertical that declares schedules and exports
 none, #1902, bundled from adapter-cloudflare's `defineScopeSweeperDO`),
 `lint:auth-schema`, `lint:lake-schema` (`tools/lake-schema-emit.mjs`: the Tier-2 stream
-schema, derived from the outbox DDL the same way `lint:spine-ddl` reads it), `lint:mtls-wasm`
+schemas, derived from the outbox DDL the same way `lint:spine-ddl` reads it, from the directory
+outbox's, and (#3472) from the broker's `broker_delivery_events` as the kernel's built
+`migrateBrokerStore` creates it, so it needs the build), `lint:mtls-wasm`
 (`tools/mtls-wasm-emit.mjs`: the social relay's TLS module, rustls compiled to WebAssembly from
 `apps/social-relay/mtls-wasm/` inside a digest-pinned image as linux/amd64. A `.wasm` is the one
 artifact a reviewer cannot read, so CI's `mtls-wasm` job rebuilds it and refuses one differing

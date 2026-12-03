@@ -52,6 +52,12 @@ export const INDEX_VALUE_EXPORTS = [
   'BROKER_COUNT_SHIP_MS',
   // #3474: the broker telemetry's published Analytics Engine layout, and the binding both sides write through.
   'BROKER_DATA_POINT_LAYOUT',
+  // #3472: the broker's delivery events for the lake's own stream: its binding, steps and bounds.
+  'BROKER_DELIVERY_EVENT_MAX_MS',
+  'BROKER_DELIVERY_EVENT_RETRY_MS',
+  'BROKER_DELIVERY_EVENT_SHIP_BATCH',
+  'BROKER_DELIVERY_EVENT_STEPS',
+  'BROKER_DELIVERY_LAKE_BINDING',
   // K-74: how long a broker with no receiver holds a message; the Durable Object broker arms its prune on it.
   'BROKER_HELD_RETENTION_MS',
   // #3474: the Pipelines binding a broker ships its exact counts through.

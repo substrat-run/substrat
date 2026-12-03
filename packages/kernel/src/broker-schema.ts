@@ -272,6 +272,35 @@ export const BROKER_SCHEMA: readonly BrokerSchemaStep[] = [
       'CREATE INDEX broker_messages_expiry ON broker_messages (expires_at) WHERE expires_at IS NOT NULL',
     ],
   },
+  {
+    by: "#3472: the broker's own delivery events, queued for the lake's delivery stream",
+    // `broker-delivery-events.ts`. The lake's stream schema is derived from this table
+    // (`tools/lake-schema-emit.mjs`), so a column added here is a stream schema change.
+    statements: [
+      `CREATE TABLE broker_delivery_events (
+         -- the order recorded in; with the broker's (tenant, app, environment), the lake's key
+         seq INTEGER PRIMARY KEY AUTOINCREMENT,
+         -- ISO 8601, when the decision was made
+         at TEXT NOT NULL,
+         tenant_id TEXT NOT NULL,
+         scope_id TEXT NOT NULL,
+         -- the message's kind: event | intent
+         channel TEXT NOT NULL,
+         receiver TEXT NOT NULL,
+         message_id TEXT NOT NULL,
+         trace_id TEXT,
+         -- retry | dead-letter | pause-start | pause-end
+         step TEXT NOT NULL,
+         -- scheduled | slowed | dead | resent | discarded | expired | paused | resumed
+         outcome TEXT NOT NULL,
+         attempts INTEGER NOT NULL,
+         -- the receiver's HTTP status, where it answered one
+         status INTEGER,
+         -- retry: until the next attempt; pause-start: the pause's length
+         wait_ms INTEGER
+       )`,
+    ],
+  },
 ];
 
 /** Run the steps a broker's database has not run yet, each in one transaction. */

@@ -11,7 +11,13 @@ import { BROKER_COUNT_SHIP_MS, brokerName, ulid, type BrokerCountDay, type Broke
 import { DELIVERY_HANDOFF_KEY, type HandoffState } from '../src/delivery-handoff.js';
 import type { DeliveryBrokerRpc } from '../src/delivery-broker-do.js';
 import { CloudflareScopeHost } from './test-host.js';
-import { DELIVERY_BROKER_APP, brokerTelemetryTest, type TelemetryDeliveryBrokerDO } from './worker.js';
+import {
+  DELIVERY_BROKER_APP,
+  brokerTelemetryTest,
+  deliveryBrokerTest,
+  type TelemetryDeliveryBrokerDO,
+  type TestDeliveryBrokerDO,
+} from './worker.js';
 
 const brokerStub = (ns: DurableObjectNamespace, t: TenantId) => ns.get(ns.idFromName(brokerName(t, DELIVERY_BROKER_APP)));
 
@@ -77,5 +83,51 @@ describe('broker counts to the lake (#3474): adapter-cloudflare', () => {
     ]);
     const counts = (await (stub as unknown as DeliveryBrokerRpc).counts()) as BrokerCountDay[];
     expect(counts.every((c) => c.shipped === c.n)).toBe(true);
+  });
+});
+
+describe("the broker's delivery events to the lake (#3472): adapter-cloudflare", () => {
+  const message = (t: TenantId): BrokerMessage => ({
+    id: ulid(), kind: 'event', tenantId: t, scopeId: ulid(), type: 'thing.happened', body: '{"secret":1}', committedAt: new Date().toISOString(),
+  });
+  const queued = (st: DurableObjectState) => st.storage.sql.exec('SELECT step, outcome FROM broker_delivery_events').toArray();
+
+  it('ships each retry through the bound stream right after the pass, and keeps it while the stream is down', async () => {
+    const t = tenantId.parse(ulid());
+    const state = brokerTelemetryTest();
+    Object.assign(state, { received: [], refusals: 0, failures: 1, deliveryLake: [], deliveryLakeFailures: 1 });
+    const sent = message(t);
+    await runInDurableObject(brokerStub(env.TELEMETRY_DELIVERY_BROKER, t), async (instance, st) => {
+      const broker = instance as unknown as TelemetryDeliveryBrokerDO;
+      await broker.handOff([sent]);
+      await broker.drive(); // the receiver fails: one retry recorded, and the stream refuses it
+      expect(state.deliveryLake).toEqual([]);
+      expect(queued(st)).toEqual([{ step: 'retry', outcome: 'scheduled' }]);
+      expect(await st.storage.getAlarm()).not.toBeNull();
+      // The minute's back-off after a refused ship, run out rather than waited for.
+      (broker as unknown as { deliveryShipBlockedUntil: number }).deliveryShipBlockedUntil = 0;
+      await broker.drive(); // the retry lands; the event goes once and leaves the broker
+      expect(queued(st)).toEqual([]);
+    });
+    expect(state.received.map((m) => m.id)).toEqual([sent.id]);
+    expect(state.deliveryLake).toEqual([
+      {
+        seq: 1, at: expect.any(Number), tenant_id: t, app: DELIVERY_BROKER_APP, environment: null, scope_id: sent.scopeId,
+        channel: 'event', receiver: 'default', message_id: sent.id, trace_id: null, step: 'retry', outcome: 'scheduled',
+        attempts: 1, status: null, wait_ms: 0, bytes: expect.any(Number),
+      },
+    ]);
+    expect(JSON.stringify(state.deliveryLake)).not.toContain('secret');
+  });
+
+  it('a broker whose script binds no delivery lake records none', async () => {
+    const t = tenantId.parse(ulid());
+    Object.assign(deliveryBrokerTest(), { received: [], refusals: 0, failures: 1, rejections: 0 });
+    await runInDurableObject(brokerStub(env.TEST_DELIVERY_BROKER, t), async (instance, st) => {
+      const broker = instance as unknown as TestDeliveryBrokerDO;
+      await broker.handOff([message(t)]);
+      await broker.drive();
+      expect(queued(st)).toEqual([]);
+    });
   });
 });
