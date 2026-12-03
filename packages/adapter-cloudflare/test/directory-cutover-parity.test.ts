@@ -2,7 +2,7 @@ import { env, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 import { ulid } from '@substrat-run/kernel';
 import { registryStub } from '../src/directory-objects.js';
-import { cutoverParityOf, cutoverParityPage, type CutoverParityPage } from '../src/directory-cutover.js';
+import { cutoverParityOf, cutoverParityPage, tenantCutoverParityOf, type CutoverParityPage, type CutoverRow, type TenantCutoverParity } from '../src/directory-cutover.js';
 import { seed } from './directory-split-fixture.js';
 
 /**
@@ -42,12 +42,21 @@ async function parity(directory: Directory, query: { after?: string; limit?: num
   return page;
 }
 
-/** A tenant compared clean and flipped on for real, so its registry record is the one the flip wrote. */
-async function flippedForReal(directory: Directory): Promise<string> {
-  const t = await runInDurableObject(directory, (_i, s) => {
+async function tenantParity(directory: Directory, tenantId: string): Promise<TenantCutoverParity> {
+  const one = await directory.directoryTenantCutoverParity(tenantId);
+  if (!one.enabled) throw new Error(one.reason);
+  return one;
+}
+
+/**
+ * A tenant compared clean and flipped on for real, so its registry record is the one the flip wrote;
+ * `other` is a second tenant of the same world, never flipped.
+ */
+async function flippedForReal(directory: Directory): Promise<{ t: string; other: string }> {
+  const { t, other } = await runInDurableObject(directory, (_i, s) => {
     const w = seed(s.storage.sql);
     s.storage.sql.exec(`DELETE FROM directory_mirror_outbox`);
-    return w.t;
+    return { t: w.t, other: w.other };
   });
   await directory.settleDirectoryBackfill();
   for (let i = 0; i < 50; i++) {
@@ -59,13 +68,13 @@ async function flippedForReal(directory: Directory): Promise<string> {
   await directory.settleDirectoryMirror();
   const r = await directory.cutOverTenantDirectory(t, 'on', 'staff:test');
   if ('refused' in r) throw new Error(r.refused);
-  return t;
+  return { t, other };
 }
 
 describe('directory cut-over parity, the registry against the directory (K-68 step 3e)', () => {
   it('names every kind of drift in a mixed fleet, agrees with a real flip, and writes nothing on either side', async () => {
     const directory = directoryOf();
-    const real = await flippedForReal(directory);
+    const { t: real } = await flippedForReal(directory);
     const p = `p${ulid()}`;
     const id = (n: string) => `${p}-${n}`;
     await plantFlag(directory, id('agrees'), 'off', 10);
@@ -157,5 +166,44 @@ describe('directory cut-over parity, the registry against the directory (K-68 st
     expect(page.drift.map((r) => r.tenantId)).toEqual(['b']);
     // Ahead of an unrecorded flip is not the record on its way.
     expect(cutoverParityOf('t', owed, { state: 'on', sinceVersion: 9 })).toMatchObject({ verdict: 'ahead', recordPending: false });
+  });
+
+  it('tells one tenant in parity from one with no evidence, an unknown id, and drift, and writes nothing on either side', async () => {
+    const directory = directoryOf();
+    const { t, other } = await flippedForReal(directory);
+    const extra = `x${ulid()}`;
+    await plantRecord(extra, 'on', 2);
+    const before = await both(directory);
+
+    // Flipped on for real: the registry holds the flip the directory acts on.
+    const on = await tenantParity(directory, t);
+    expect(on).toMatchObject({ tenantId: t, known: true, standing: 'parity', verdict: 'agrees', directory: { state: 'on', recorded: true }, registry: { state: 'on' } });
+    expect(on.registry!.sinceVersion).toBe(on.directory!.sinceVersion);
+    // A tenant of the same world never flipped: nothing to compare, which a page leaves silent.
+    expect(await tenantParity(directory, other)).toMatchObject({ known: true, standing: 'no-evidence', verdict: null, directory: null, registry: null });
+    // An id the directory has no tenant for: no evidence, and said to be unknown.
+    expect(await tenantParity(directory, `nope-${ulid()}`)).toMatchObject({ known: false, standing: 'no-evidence', verdict: null });
+    // A registry record with no flag: drift.
+    expect(await tenantParity(directory, extra)).toMatchObject({ known: false, standing: 'drift', verdict: 'extra', directory: null, registry: { state: 'on', sinceVersion: 2 } });
+    expect(await both(directory)).toEqual(before);
+
+    // Flipped off: once settled, the registry records the off, and the tenant is in parity again.
+    const off = await directory.cutOverTenantDirectory(t, 'off', 'staff:test');
+    if ('refused' in off) throw new Error(off.refused);
+    await directory.settleDirectoryCutover();
+    expect(await tenantParity(directory, t)).toMatchObject({ standing: 'parity', verdict: 'agrees', directory: { state: 'off', recorded: true }, registry: { state: 'off' } });
+  });
+
+  it('calls a flip not recorded yet incomplete evidence, a drain parity, and a recorded flip with no record drift', () => {
+    const flag = (over: Partial<CutoverRow>): CutoverRow => ({
+      tenantId: 't', state: 'on', sinceVersion: 7, appliedSeq: 0, verifiedAt: null, changedAt: AT, changedBy: 'staff:test', recorded: false, tables: [], ...over,
+    });
+    const record = (state: 'on' | 'draining' | 'off', sinceVersion: number) => ({ tenantId: 't', state, sinceVersion, changedAt: AT, changedBy: 'staff:test' });
+    expect(tenantCutoverParityOf('t', true, flag({}), null)).toMatchObject({ standing: 'record-pending', verdict: 'missing' });
+    expect(tenantCutoverParityOf('t', true, flag({}), record('off', 3))).toMatchObject({ standing: 'record-pending', verdict: 'behind' });
+    expect(tenantCutoverParityOf('t', true, flag({ recorded: true }), null)).toMatchObject({ standing: 'drift', verdict: 'missing' });
+    expect(tenantCutoverParityOf('t', true, flag({ state: 'draining', recorded: true }), record('on', 7))).toMatchObject({ standing: 'parity', verdict: 'draining' });
+    expect(tenantCutoverParityOf('t', true, flag({}), record('on', 9))).toMatchObject({ standing: 'drift', verdict: 'ahead' });
+    expect(tenantCutoverParityOf('t', true, null, null)).toMatchObject({ standing: 'no-evidence', verdict: null });
   });
 });

@@ -412,6 +412,49 @@ export function cutoverParityPage(
   return { enabled: true, counts, drift, next, truncated };
 }
 
+/**
+ * One tenant's standing, which a page cannot give: a page lists drift only, so a tenant in parity and a
+ * tenant with nothing on either side both leave it silent.
+ * - `parity`: `agrees` or `draining`, the registry's copy holds what the directory acts on;
+ * - `record-pending`: the directory's latest flip is not recorded yet (the alarm retries it), so the
+ *   registry's copy is behind for now: incomplete evidence, not parity and not drift;
+ * - `no-evidence`: neither side holds a flag or a record (never flipped, or not a tenant at all): there
+ *   is nothing to compare, which is not parity;
+ * - `drift`: every other verdict.
+ */
+export type TenantCutoverStanding = 'parity' | 'record-pending' | 'no-evidence' | 'drift';
+
+export interface TenantCutoverParity {
+  enabled: true;
+  tenantId: string;
+  /** The directory has a tenant row for this id: `no-evidence` of an unknown id is a wrong id, not an unflipped tenant. */
+  known: boolean;
+  standing: TenantCutoverStanding;
+  /** The verdict a page would give, or null when neither side holds anything. */
+  verdict: CutoverParityVerdict | null;
+  /** The directory's whole flag row, or null. */
+  directory: CutoverRow | null;
+  /** The registry's record, or null. */
+  registry: CutoverRecord | null;
+}
+
+/** One tenant judged from the directory's flag and the registry's record, either or both absent. */
+export function tenantCutoverParityOf(
+  tenantId: string,
+  known: boolean,
+  directory: CutoverRow | null,
+  registry: CutoverRecord | null,
+): TenantCutoverParity {
+  if (!directory && !registry) return { enabled: true, tenantId, known, standing: 'no-evidence', verdict: null, directory, registry };
+  const row = cutoverParityOf(
+    tenantId,
+    directory && { state: directory.state, sinceVersion: directory.sinceVersion, recorded: directory.recorded },
+    registry && { state: registry.state, sinceVersion: registry.sinceVersion },
+  );
+  const standing: TenantCutoverStanding = EXPECTED.has(row.verdict) ? 'parity' : row.recordPending ? 'record-pending' : 'drift';
+  return { enabled: true, tenantId, known, standing, verdict: row.verdict, directory, registry };
+}
+
 // ---------------------------------------------------------------------------
 // The directory's half.
 // ---------------------------------------------------------------------------
@@ -464,14 +507,27 @@ export function cutoverLive(sql: SqlStorage): boolean {
  * no tenant was ever flipped (the table is not there).
  */
 export function cutoverFlagsPage(sql: SqlStorage, after: string, limit: number): CutoverRow[] {
+  const select = flagSelect(sql);
+  if (!select) return [];
+  const rows = sql.exec(`${select} WHERE tenant_id > ? ORDER BY tenant_id LIMIT ?`, after, limit).toArray() as unknown as FlagRow[];
+  return rows.map(rowOf);
+}
+
+/** One tenant's flag, whatever the switch, or null (never flipped, or no tenant was ever flipped). Read-only. */
+export function cutoverFlagIn(sql: SqlStorage, tenantId: string): CutoverRow | null {
+  const select = flagSelect(sql);
+  if (!select) return null;
+  const [row] = sql.exec(`${select} WHERE tenant_id = ?`, tenantId).toArray() as unknown as FlagRow[];
+  return row ? rowOf(row) : null;
+}
+
+/** The flags' SELECT as this build's table holds them, or null when the table is not there. */
+function flagSelect(sql: SqlStorage): string | null {
   const has = sql.exec(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?`, FLAGS).toArray().length > 0;
-  if (!has) return [];
+  if (!has) return null;
   // The `tables` column may be absent on a flag table from the first family's build: read it when there.
   const columns = new Set((sql.exec(`SELECT name FROM pragma_table_info('${FLAGS}')`).toArray() as { name: string }[]).map((c) => c.name));
-  const rows = sql
-    .exec(`SELECT *${columns.has('tables') ? '' : ', NULL AS tables'} FROM ${FLAGS} WHERE tenant_id > ? ORDER BY tenant_id LIMIT ?`, after, limit)
-    .toArray() as unknown as FlagRow[];
-  return rows.map(rowOf);
+  return `SELECT *${columns.has('tables') ? '' : ', NULL AS tables'} FROM ${FLAGS}`;
 }
 
 function dropCutoverTriggers(sql: SqlStorage): void {
