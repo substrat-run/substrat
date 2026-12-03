@@ -116,6 +116,7 @@
     "test:docs-union": "node --test tools/docs-union-check.test.mjs",
     "test:docs-parity": "node --test tools/docs-type-parity.test.mjs",
     "test:ci-scope": "node --test tools/ci-scope.test.mjs",
+    "test:secrets-token-probes": "node --test tools/secrets-token-probes.test.mjs",
     "test:preview-scope": "node --test tools/preview-scope.test.mjs",
     "test:builder-toolchain-wait": "node --test tools/builder-toolchain-wait.test.mjs",
     "test:test-affected": "node --test tools/test-affected.test.mjs",

@@ -233,7 +233,9 @@
 	// Pushed verticals are reached through the WfP dispatch namespace, not static
 	// bindings: `resolveVertical` maps a slug → its prod version → env.DISPATCH.get()
 	// to provision an instance (orchestration.md §5.4). A `substrat push` also uploads
-	// into this namespace via CF_API_TOKEN. `wrangler secret put PLATFORM_SECRET`
+	// into this namespace via CF_API_TOKEN (Workers Scripts Write, and Account → Containers →
+	// Edit for the pass box's container application a push creates, D-85: read and list need
+	// it too). `wrangler secret put PLATFORM_SECRET`
 	// (matching each vertical's own) is still required for provisioning.
 	// Verticals are reached dynamically through the WfP dispatch namespace:
 	// `resolveVertical` maps a slug → its prod version → env.DISPATCH.get(deploymentRef)
