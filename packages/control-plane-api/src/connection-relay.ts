@@ -217,8 +217,12 @@ export async function relayConnectionUpsert(
      * that failed for want of it are pending in the tenant's scopes, and this is the moment to
      * drain them rather than wait for the sweep. Never awaited for the answer, and never a reason
      * to fail the upsert that has already happened.
+     *
+     * `ownerScopeId` (#3530 step 6): the scope whose own connection was stored, or null for the
+     * tenant's. A named environment's scope learns its own connection's key only through a reconcile,
+     * which the caller may run for that scope (`reconcileEnvironmentOwnScope`).
      */
-    onUpserted?: (connection: { tenantId: TenantId; vertical: string; provider: string }) => void;
+    onUpserted?: (connection: { tenantId: TenantId; vertical: string; provider: string; ownerScopeId: ScopeId | null }) => void;
   } = {},
 ): Promise<ConnectionRelayResult> {
   const parsed = connectionRelayRequest.safeParse(body);
@@ -454,7 +458,7 @@ export async function relayConnectionUpsert(
   if (probe?.ok) await host.admin.recordConnectionUse(id, { ok: true });
 
   try {
-    options.onUpserted?.({ tenantId: input.tenantId, vertical, provider: input.provider });
+    options.onUpserted?.({ tenantId: input.tenantId, vertical, provider: input.provider, ownerScopeId: owner });
   } catch {
     // The credential is stored; a drain that could not be asked for is the sweep's.
   }

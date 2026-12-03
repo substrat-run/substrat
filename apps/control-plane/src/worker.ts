@@ -191,6 +191,7 @@ import {
   pruneAccessLogBatches,
   pruneScopeBackups,
   createCustomHostnameProvisioner,
+  reconcileEnvironmentOwnScope,
   reconcilePayloadFor,
   reconcileOutcomeOf,
   reconcileThenReassert,
@@ -562,6 +563,45 @@ export async function kickConnectionDrains(env: Env, tenantId: TenantId, vertica
 }
 
 /**
+ * D-83, #3530 step 6: a scope's own connection was just stored. When `ENVIRONMENT_OWN_CONNECTION_RECONCILE`
+ * is `on` and that scope is a named environment's given connections of its own, reconcile it now, so its
+ * deployment holds its own connection's sealing key before its next request is sealed. Never throws: the
+ * credential is stored, and a failed reconcile leaves the scope where it was before this existed, to be
+ * repaired by `substrat scope provision`.
+ */
+export async function reconcileOwnConnectionScope(
+  env: Env,
+  connection: { tenantId: TenantId; ownerScopeId: ScopeId | null },
+): Promise<void> {
+  if (env.ENVIRONMENT_OWN_CONNECTION_RECONCILE !== 'on' || connection.ownerScopeId === null) return;
+  try {
+    const outcome = await reconcileEnvironmentOwnScope(
+      {
+        admin: hostFor(env).admin as unknown as Parameters<typeof reconcileEnvironmentOwnScope>[0]['admin'],
+        actor: SWEEP_ACTOR,
+        deploymentFor: deploymentForScopeFor(env),
+      },
+      connection,
+    );
+    console.log(JSON.stringify({
+      cp: 'environment-own-reconcile',
+      tenantId: connection.tenantId,
+      scopeId: connection.ownerScopeId,
+      outcome: outcome.outcome,
+      ...(outcome.outcome === 'skipped' ? { reason: outcome.reason } : {}),
+    }));
+  } catch (e) {
+    console.error(JSON.stringify({
+      cp: 'environment-own-reconcile',
+      tenantId: connection.tenantId,
+      scopeId: connection.ownerScopeId,
+      outcome: 'failed',
+      error: e instanceof Error ? e.message : String(e),
+    }));
+  }
+}
+
+/**
  * #2450 step 2: one object per background preview copy, stepped by alarm. Each step renews the
  * move's lease in the directory and moves pages between the two scripts the route resolved, by
  * their names; the object itself decides only when the next step runs. A control plane with no
@@ -788,6 +828,14 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * environment's events stay the drain's.
    */
   DELIVERY_BROKER_LAKE_ENVIRONMENTS?: string;
+  /**
+   * D-83, #3530 step 6: `on` reconciles the scope of a named environment given connections of its own
+   * as soon as its own connection is stored (`reconcileEnvironmentOwnScope`), so a hosted scope seals
+   * to its own Scrive account's key without a `substrat scope provision`. Unset or anything else (the
+   * default): nothing runs, and that scope takes the key at its next reconcile, as before. Installs and
+   * the tenant's connections are never reconciled by it.
+   */
+  ENVIRONMENT_OWN_CONNECTION_RECONCILE?: string;
   /**
    * Reads the Tier-2 lake with R2 SQL (#1334), pushed by `scripts/secrets.mjs`. Minted by
    * `scripts/env-provision.mjs` with read groups only, scoped to the lake bucket; that they are
@@ -5110,7 +5158,14 @@ export default {
               readLandings: (slug, versionId) => hostFor(c.env).versionConnectionLandings(slug, versionId),
             },
             // #3365: a credential just stored — drain what waited for it, rather than the next sweep.
-            onUpserted: ({ tenantId: t, vertical }) => c.executionCtx.waitUntil(kickConnectionDrains(c.env, t, vertical).catch(() => undefined)),
+            // #3530 step 6: and an environment's own connection reaches its scope's deployment now.
+            onUpserted: ({ tenantId: t, vertical, ownerScopeId }) =>
+              c.executionCtx.waitUntil(
+                Promise.all([
+                  kickConnectionDrains(c.env, t, vertical).catch(() => undefined),
+                  reconcileOwnConnectionScope(c.env, { tenantId: t, ownerScopeId }),
+                ]),
+              ),
           },
         );
         return c.json(result);
@@ -5650,7 +5705,10 @@ export default {
         // D-81 (#3640): the stored connectors of a running version, for the unbound-credentials read.
         versionConnectors: (vertical, versionId) => apiHost.versionConnectors(vertical, versionId),
         // #3365: a credential just stored — drain what waited for it, rather than the next sweep.
-        onConnectionUpserted: ({ tenantId: t, vertical }) => kickConnectionDrains(env, t, vertical),
+        // #3530 step 6: and a named environment's own connection, made by a consent round, reaches its scope now.
+        onConnectionUpserted: async ({ tenantId: t, vertical, ownerScopeId }) => {
+          await Promise.all([kickConnectionDrains(env, t, vertical), reconcileOwnConnectionScope(env, { tenantId: t, ownerScopeId })]);
+        },
         // #3365: a re-driven delivery is the scope's drain's to run now.
         onDeliveryRedriven: async (scope) => {
           await kickPlatformDrain(env, scope);
