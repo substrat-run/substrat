@@ -133,6 +133,43 @@ describe('the broker counts exactly, per day (#3474)', () => {
     expect(await s.shipCounts(sink, 'shop', NOW)).toBe(0);
   });
 
+  it('keeps the original deadline while a busy counter keeps increasing', async () => {
+    const { sql } = open();
+    const s = store(sql, () => NOW);
+    const due = NOW + BROKER_COUNT_SHIP_MS;
+    for (let at = NOW; at <= due; at += 60_000) s.accept(messages([event()]), at);
+    expect(s.nextCountShipAt()).toBe(due);
+
+    let shipped = 0;
+    await s.shipCounts({ ship: async ([row]) => { shipped = JSON.parse(row!.row).n; } }, 'shop', due);
+    expect(shipped).toBe(6);
+    expect(s.nextCountShipAt()).toBeNull();
+
+    s.accept(messages([event()]), due + 60_000);
+    expect(s.nextCountShipAt()).toBe(due + 60_000 + BROKER_COUNT_SHIP_MS);
+  });
+
+  it('retains the next window for an increase during a ship even when an older acknowledgement arrives late', async () => {
+    const { sql } = open();
+    const s = store(sql, () => NOW);
+    s.accept(messages([event()]), NOW);
+    const due = NOW + BROKER_COUNT_SHIP_MS;
+    let releaseOlder!: () => void;
+    const delayed = new Promise<void>((resolve) => { releaseOlder = resolve; });
+    const older = s.shipCounts({ ship: () => delayed }, 'shop', due);
+
+    const newerAt = due + 1_000;
+    s.accept(messages([event()]), newerAt);
+    await s.shipCounts({ ship: async () => { s.accept(messages([event()]), newerAt + 1_000); } }, 'shop', newerAt);
+    expect(s.counts()[0]).toMatchObject({ n: 3, shipped: 2 });
+    expect(s.nextCountShipAt()).toBe(newerAt + BROKER_COUNT_SHIP_MS);
+
+    releaseOlder();
+    await older;
+    expect(s.counts()[0]).toMatchObject({ n: 3, shipped: 2 });
+    expect(s.nextCountShipAt()).toBe(newerAt + BROKER_COUNT_SHIP_MS);
+  });
+
   it('drops a day the lake has once it is 62 days old, and any day once 400', () => {
     const { sql } = open();
     const s = store(sql, () => NOW);

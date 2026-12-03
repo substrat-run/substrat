@@ -15,8 +15,9 @@
  * **Shipped, then bounded (K-70).** A row is shipped when its count moves past what the lake has: it
  * carries its whole count, so the lake keeps a key's latest version (`BrokerLakeRow`, the directory's
  * outbox shape, dataset `broker_count_days`). What was shipped is recorded as the count shipped, not
- * as "shipped": a count that moved while the ship was in flight goes again. Shipping is at most
- * every `BROKER_COUNT_SHIP_MS` (D-77's five minutes), from the broker's own alarm, so K-69 holds.
+ * as "shipped": a count that moved while the ship was in flight goes again. The first unshipped
+ * change starts a `BROKER_COUNT_SHIP_MS` window. Later increases cannot postpone that alarm. When
+ * a successful ship leaves an increase made in flight, its next window starts at the ship's start.
  * A day is dropped once the lake has all of it and it is older than `BROKER_COUNT_KEEP_DAYS` (the
  * current and the previous billing period, as the directory keeps meter days); a day never shipped,
  * because no lake was ever bound, is dropped at `BROKER_COUNT_MAX_DAYS`, so an unbound broker is
@@ -38,7 +39,7 @@ export const BROKER_COUNT_OUTCOMES: readonly BrokerCountOutcome[] = ['received',
  */
 export const BROKER_LAKE_BINDING = 'SUBSTRAT_BROKER_LAKE';
 
-/** The least time between two ships of one broker's counts: D-77's freshness bound. */
+/** Time to gather changes to one count before its ship is due. */
 export const BROKER_COUNT_SHIP_MS = 5 * 60_000;
 /** Days kept once the lake has them all: the current and the previous billing period. */
 export const BROKER_COUNT_KEEP_DAYS = 62;
@@ -77,7 +78,8 @@ export function addBrokerCounts(sql: BrokerSql, counts: readonly BrokerCount[], 
       `INSERT INTO broker_count_days (day, tenant_id, scope_id, channel, receiver, outcome, n, updated_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT (day, tenant_id, scope_id, channel, receiver, outcome)
-       DO UPDATE SET n = n + excluded.n, updated_at = excluded.updated_at`,
+       DO UPDATE SET updated_at = CASE WHEN n = shipped_n THEN excluded.updated_at ELSE updated_at END,
+                     n = n + excluded.n`,
       day, c.tenantId, c.scopeId, c.channel, c.receiver, c.outcome, c.n, now,
     );
   }
@@ -121,14 +123,16 @@ export function unshippedBrokerCounts(sql: BrokerSql, limit = BROKER_COUNT_SHIP_
     .map(dayOf);
 }
 
-/** Record that the lake has each row up to the count it was shipped with. Never moves one back. */
-export function markBrokerCountsShipped(sql: BrokerSql, rows: readonly BrokerCountDay[]): void {
+/** Record each acknowledgement. If the count moved in flight, start another window at this ship. */
+export function markBrokerCountsShipped(sql: BrokerSql, rows: readonly BrokerCountDay[], startedAt: number): void {
   sql.transaction(() => {
     for (const r of rows) {
       sql.run(
-        `UPDATE broker_count_days SET shipped_n = MAX(shipped_n, ?)
-          WHERE day = ? AND tenant_id = ? AND scope_id = ? AND channel = ? AND receiver = ? AND outcome = ?`,
-        r.n, r.day, r.tenantId, r.scopeId, r.channel, r.receiver, r.outcome,
+        `UPDATE broker_count_days SET shipped_n = ?,
+                updated_at = CASE WHEN n > ? THEN MAX(updated_at, ?) ELSE updated_at END
+          WHERE day = ? AND tenant_id = ? AND scope_id = ? AND channel = ? AND receiver = ? AND outcome = ?
+            AND shipped_n < ?`,
+        r.n, r.n, startedAt, r.day, r.tenantId, r.scopeId, r.channel, r.receiver, r.outcome, r.n,
       );
     }
   });
@@ -217,6 +221,6 @@ export async function shipBrokerCounts(
   const rows = unshippedBrokerCounts(sql);
   if (rows.length === 0) return 0;
   await sink.ship(brokerLakeRows(rows, app, new Date(now).toISOString(), environment));
-  markBrokerCountsShipped(sql, rows);
+  markBrokerCountsShipped(sql, rows, now);
   return rows.length;
 }
