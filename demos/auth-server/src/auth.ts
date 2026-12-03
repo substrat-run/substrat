@@ -720,6 +720,31 @@ export function createAsSignUpScreen(
   return { ...query, prompt: ['login', ...rest].join(' '), screen_hint: 'signup' };
 }
 
+/**
+ * `prompt=select_account`, answered as `prompt=login` — what a relying party's "switch user"
+ * sends, in a form `oauthProvider` can finish.
+ *
+ * The plugin advertises `select_account` in discovery and then refuses it with
+ * `unsupported_prompt_select_account` unless `selectAccount.page` is configured. Configuring it
+ * would not be enough: an account chooser only has something to choose from with several
+ * sessions at once, which this issuer does not keep, and the resume after a sign-in strips only
+ * `login`, so a leftover `select_account` would send the person back to the page they just left
+ * (the failure `createAsSignUpScreen` exists for). With one session, choosing an account IS
+ * signing in again, possibly as someone else: `login` asks for that screen even when a session
+ * exists, and is answered on every resume.
+ *
+ * A `prompt` the plugin would refuse (`none` beside anything) is left alone, so it is refused
+ * in the plugin's words. Returns `undefined` when there is nothing to rewrite.
+ */
+export function selectAccountAsLogin(
+  query: Record<string, string | undefined> | undefined,
+): Record<string, string | undefined> | undefined {
+  const prompts = (query?.prompt ?? '').split(' ').filter(Boolean);
+  if (!query || !prompts.includes('select_account') || prompts.includes('none')) return undefined;
+  const rest = prompts.filter((p) => p !== 'select_account' && p !== 'login');
+  return { ...query, prompt: ['login', ...rest].join(' ') };
+}
+
 async function verificationReturnsToClient(ctx: {
   path: string;
   body?: Record<string, unknown>;
@@ -1134,10 +1159,12 @@ function betterAuthFor(deps: AuthDeps) {
         if (!clientId) return;
         // First, so everything below (and the plugin) judges the request as rewritten.
         const created = createAsSignUpScreen(asked);
-        const query = created ?? asked;
+        const switched = selectAccountAsLogin(created ?? asked);
+        const rewritten = switched ?? created;
+        const query = rewritten ?? asked;
         // Before the policy, so a refusal below re-asks with the narrowed scope too.
         const scope = await withoutMachineScopes(ctx, clientId, query?.scope, machineScopes);
-        const narrowed = scope === undefined ? (created ? { context: { query } } : undefined) : { context: { query: { ...query, scope } } };
+        const narrowed = scope === undefined ? (rewritten ? { context: { query } } : undefined) : { context: { query: { ...query, scope } } };
         const policy = deps.signInPolicyFor?.(clientId);
         // No session is not this hook's business: the plugin already sends that person to the
         // login screen, which applies the same policy to what it draws (`straightToUpstream`
