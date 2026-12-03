@@ -202,6 +202,22 @@ one when the vertical declares schedules and exports none). That sweeper is a si
 alarm that walks its own roster of scopes and runs `drainDue` and the due schedules for
 each.
 
+**Who ships a scope's events to Tier 2.** By default, the pass does, as listed above. Two
+platform switches can take a scope's events off it. Both are off by default and are set per tenant
+or app.
+
+- **The scope's own wake.** The scope's drain object can own the event drain, shipping a batch
+  whenever the scope wakes. The pass then only checks that phase.
+- **The delivery broker.** Where a tenant's app runs on the delivery broker, the lake can become
+  one more subscriber of that broker. The scope hands each event to the broker, and the broker
+  asks the platform to ship it. The ship runs through the scope's drain object and seals payloads
+  as the drain does. The pass then hands such a scope to its drain object and ships nothing for
+  it, so each scope has one shipper at a time.
+
+A named environment that has connections of its own gets this only through a separate opt-in.
+Whichever path ships an event, the scope stamps it shipped once, and every other path finds it
+stamped and skips it. Turning a switch off hands the scope back to the pass straight away.
+
 Because module operations run in the vertical's own runtime — where its code and its
 scopes' data live — a vertical's **schedules** run there, in that vertical's sweeper, not in
 the control plane (whose scope storage is empty by design). The control plane's pass does
