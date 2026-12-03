@@ -43,6 +43,29 @@ test('a pilot that went right passes, and the delivery stream with no row is onl
   assert.equal(v.checks.find((c) => c.id === 'delivery-stream').verdict, 'unproven');
 });
 
+test('before the event, with no commit time, nothing is judged on an empty lake or comparison: exit 2', () => {
+  const before = {
+    ...passing(),
+    eventId: undefined,
+    committedAt: undefined,
+    eventRows: undefined,
+    messageDeliveryEvents: undefined,
+    comparison: { filter: { scopeId: SCOPE, since }, event: { compared: 0, both: 0, drainOnly: 0, brokerOnly: 0, neither: 0, latencyMs: { drain: null, broker: null } } },
+  };
+  const v = judgePilot(before);
+  assert.equal(v.checks.find((c) => c.id === 'latency').verdict, 'unproven');
+  assert.equal(v.outcome, 'inconclusive');
+  assert.equal(exitCodeOf(v.outcome), 2);
+});
+
+test('an event named with --event but no commit time, not in the lake yet, is not judged either: exit 2', () => {
+  const named = { ...passing(), eventRows: [], committedAt: undefined, now: T0 + 60_000 };
+  const v = judgePilot(named);
+  assert.equal(v.checks.find((c) => c.id === 'once').verdict, 'unproven');
+  assert.equal(v.checks.find((c) => c.id === 'latency').verdict, 'unproven');
+  assert.equal(exitCodeOf(v.outcome), 2);
+});
+
 test('ownership fails where the lake is still the drain’s', () => {
   const input = passing();
   input.readiness.scopes[0].configured.lake = { path: 'drain', why: 'lake-not-switched' };

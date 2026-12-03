@@ -132,9 +132,11 @@ export function judgePilot({ scopeId, eventId, since, now, committedAt, readines
   else if (!eventRows) checks.push(check('once', 'unproven', 'the lake read was not made'));
   else if (eventRows.length === 0) {
     checks.push(
-      age !== undefined && age < LAKE_VISIBLE_AFTER_MS
-        ? check('once', 'pending', `not in the lake yet; the lake shows a row up to ${LAKE_VISIBLE_AFTER_MS / 60_000} min after its ship`)
-        : check('once', 'fail', `not in the lake ${age === undefined ? '(commit time unknown)' : `${secs(age)} after commit`}`),
+      age === undefined
+        ? check('once', 'unproven', 'not in the lake, and the commit time is unknown: pass --committed-at')
+        : age < LAKE_VISIBLE_AFTER_MS
+          ? check('once', 'pending', `not in the lake yet; the lake shows a row up to ${LAKE_VISIBLE_AFTER_MS / 60_000} min after its ship`)
+          : check('once', 'fail', `not in the lake ${secs(age)} after commit`),
     );
   } else if (eventRows.length > 1) checks.push(check('once', 'fail', `${eventRows.length} copies in the lake: shipped more than once`));
   else if (eventRows[0].scope_id !== scopeId) checks.push(check('once', 'fail', `the lake row names another scope`));
@@ -157,7 +159,9 @@ export function judgePilot({ scopeId, eventId, since, now, committedAt, readines
 
   // 4. Latency, commit to stamped shipped, from the comparison (the drain's witness is `drained_at`).
   let shipMs;
-  if (age !== undefined && age < SHADOW_GRACE_MS) {
+  // Without a commit time an empty comparison is not evidence: the event may simply be younger than the grace.
+  if (age === undefined) checks.push(check('latency', 'unproven', 'the commit time is unknown: pass --committed-at'));
+  else if (age < SHADOW_GRACE_MS) {
     checks.push(check('latency', 'pending', `the comparison counts an event ${SHADOW_GRACE_MS / 60_000} min after commit; ${secs(SHADOW_GRACE_MS - age)} to go`));
   } else if (!comparison) checks.push(check('latency', 'unproven', 'the comparison read was not made'));
   else if (comparison.filter?.scopeId !== scopeId || comparison.filter?.since === undefined) {
