@@ -19,20 +19,19 @@
 // WIRE_SIGN is exactly `on`; off, the router sends what it sent before. Pushed with
 // scripts/secrets.mjs as WIRE_ROUTER_KEY and WIRE_ROUTER_SIGN; runbook secrets/wire-keys.md.
 //
-// Optional (#3395): how routes are read. Absent is `off` — the control plane's directory on every
-// request, as before. `compare` serves from the directory and logs every route the KV read model
-// disagrees on (`router: 'route-read-model'`); `on` reads memory → KV → the directory. A secret,
-// like the sample rate above, so it changes without a code deploy and no deploy resets it:
-//   wrangler secret put ROUTE_READ_MODEL        # `compare`, then `on`; `wrangler secret delete` is off
+// Route reads (#3395). `off` reads the control plane's directory on every request.
+// `compare` serves from the directory and logs disagreements with the KV read model
+// (`router: 'route-read-model'`). `on` reads memory → KV → the directory.
+// Use a secret to override the environment's default without rebuilding the router.
+//   wrangler secret put ROUTE_READ_MODEL
 // Turn it on only after the control plane publishes to the ROUTES namespace below and the
 // backfill has run (scripts/route-read-model-backfill.mjs). A secret cannot be read back: the
 // mode that runs is on every request line and datapoint (`routeMode`, `routeSource`, #3707),
 // and docs/architecture/control-plane.md §4.7 has the query that reads it and the script that
 // judges its answer (scripts/route-read-evidence.mjs).
-// The default is a plain var, ROUTE_READ_MODEL_DEFAULT in `vars` below (#3707): the mode when the
-// secret is not set. The secret, while it exists, wins whatever it says. To make the mode readable
-// in config: confirm with that query, set the var to the same value, deploy, then
-// `wrangler secret delete ROUTE_READ_MODEL`. A var cannot share the secret's name, so it has its own.
+// ROUTE_READ_MODEL_DEFAULT in `vars` below is `on` in production and `off` in test (#3707).
+// `wrangler secret delete ROUTE_READ_MODEL` restores the deployed environment's default.
+// Production has used its committed default since the verified cutover in #3707.
 //
 // Optional (#3395 follow-up): how peer-call answers are read, on the same three values and off
 // unless set. Its own secret, so turning routes on never moves peer calls:

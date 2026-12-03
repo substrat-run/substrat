@@ -1176,9 +1176,10 @@ while it exists, overrides it whatever it says: a value it does not read is `off
 default, so a mistyped override falls back to the directory. Both are absent-means-`off`, and the
 committed default is `on` in production and `off` in test. The two cannot share a name:
 Cloudflare refuses a variable and a secret with the same
-binding name. Making the mode readable in configuration is three steps, none of them a code
-change: establish the running mode with the query below, set `ROUTE_READ_MODEL_DEFAULT` to it and
-deploy, then delete the secret.
+binding name. Production runs from the committed default after the verified deploy and removal
+of its override on 2026-12-03 (#3707). Removing an override restores the deployed environment's
+default. Check a fresh traffic window after that change. To restore an explicit mode, set the
+`ROUTE_READ_MODEL` secret to the previously verified value.
 
 A secret's value cannot be read from configuration or read back from Cloudflare, so while one is
 set, what establishes the mode is the router's own traffic. Every request the router routes writes a line
