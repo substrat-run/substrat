@@ -64,6 +64,14 @@ export interface JobDeclaration {
   readonly start: { readonly permission: PermissionKey };
   /** The payload a run is started with: ids and configuration, parsed before anything is written. */
   readonly payload: z.ZodType;
+  /**
+   * #3752: the keys a pass of this job holds, as the module's system principal `system:<module>`, on
+   * every scope the module runs on. A container pass opens and puts files with them (the target's read
+   * and write keys), and nothing else. Seated at provisioning beside the module's schedule keys, listed
+   * in `PERMISSIONS.md` beside them, and switched off with them (#1666). Each is a key the manifest
+   * declares.
+   */
+  readonly permissions?: readonly PermissionKey[];
 }
 
 /** A module's jobs, keyed by name. A name is unique across every module a host registers. */
@@ -129,10 +137,24 @@ export function declaredJobsOf(
       if (!keys.has(declaration.start.permission)) {
         throw new Error(`${where} started by '${declaration.start.permission}', which its manifest does not declare`);
       }
+      for (const key of declaration.permissions ?? []) {
+        if (!keys.has(key)) throw new Error(`${where} holding '${key}', which its manifest does not declare`);
+      }
       out.set(name, { moduleId, name, declaration });
     }
   }
   return out;
+}
+
+/**
+ * #3752: the keys a module's declared jobs hold as its system principal, deduplicated. Each host seats
+ * them where it seats the module's schedule keys, with the same statement, so a revoked one stays
+ * revoked and a module switched off gets none.
+ */
+export function jobSystemKeysOf(jobs: JobDeclarations | undefined): string[] {
+  const keys = new Set<string>();
+  for (const declaration of Object.values(jobs ?? {})) for (const key of declaration.permissions ?? []) keys.add(key);
+  return [...keys].sort();
 }
 
 export interface JobVerbDeps {
@@ -275,6 +297,7 @@ export function jobRunEndedOutbox(
     lastError: run.status === 'failed' ? run.last_error : null,
     startedAt: run.started_at,
     endedAt,
+    ...(run.status === 'done' && run.cursor !== null ? { result: resultOf(run.cursor) } : {}),
   });
   const event = domainEvent.parse({
     id: eventId.parse(stamp.mintEventId(Date.parse(stamp.now))),
@@ -289,6 +312,15 @@ export function jobRunEndedOutbox(
     payload,
   });
   return kernelOutboxInsertSql(event, stamp.version);
+}
+
+/** A done run's last cursor, decoded; a cursor that does not decode is carried as its text. */
+function resultOf(raw: string): unknown {
+  try {
+    return JSON.parse(raw) as unknown;
+  } catch {
+    return raw;
+  }
 }
 
 /** A run's counters as its record holds them: JSON numbers, or none when the column does not read. */

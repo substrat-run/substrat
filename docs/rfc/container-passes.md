@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 layer: plan
 description: "Heavy work, such as an hour of ffmpeg, as a job run (#1577) whose pass the platform runs in a container it supplies, instead of the companion service #3752 sketched. One record in the scope, a pass started from an operation, a container per pass with no authority and no network of its own, images built by the platform from the release, metering per tenant priced as cost with markup. Proposes D-85 and D-86 (a public read egress class). Design only; five spikes come first."
 ---
@@ -12,9 +12,14 @@ description: "Heavy work, such as an hour of ffmpeg, as a job run (#1577) whose 
 > is built, or not built, was true on the day it merged; the current state is in
 > [target-architecture.md](../target-architecture.md) and only there.
 
-**Status: proposed.** The owner chose the direction on 2026-12-02: a job run with a container
-placement rather than a companion service, and the public read class for egress. The records wait for
-ratification of their text. Nothing here is built. **Answers:** #3752. **Builds on:** #1577 (job runs),
+**Status: accepted.** The owner chose the direction on 2026-12-02 (a job run with a container
+placement rather than a companion service, and the public read class for egress) and ratified D-85 and
+D-86 on 2026-12-03. The build departs from this text in three places, which the records' **As
+ratified** sections carry: the pass's code travels in the release (`substrat-passes.js`) and reaches
+the container over the door, instead of as an image layer; a pass's file access is its job's declared
+`permissions`, seated for `system:<module>`; and the public read is built for a container pass first.
+The spikes of §8 ran as one, on the production account in an isolated namespace, and are written up in
+[spikes/container-passes](../../spikes/container-passes/README.md). **Answers:** #3752. **Builds on:** #1577 (job runs),
 D-73 (placement is a registration fact), D-66 (the platform builds every release), D-46 and target §8
 (the one exit), K-62 (no outside call inside a transaction), K-69 (work starts from the owning
 object's alarm), #3316 (cost per tenant).
@@ -189,6 +194,11 @@ where it marks an episode published or shows the import's error. Nothing polls, 
 said "Reading the feed…" forever reads a run that is `failed` with a reason.
 
 ### 3.7 Images
+
+> **Amended at ratification (D-85, As ratified 1).** No image is built per release. The runtimes below
+> are the only images, built once by the platform and pinned by digest; the pass's bundle travels in
+> the release as `substrat-passes.js` and the container fetches it from the door when it starts. The
+> rest of this section is the proposal as it was argued.
 
 The platform curates the runtimes (first `node22` and `node22-ffmpeg`, later Python), each built from a
 Dockerfile in this repository and pinned by digest. The release build (D-66) bundles each job's entry

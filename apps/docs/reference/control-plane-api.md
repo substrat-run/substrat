@@ -297,6 +297,14 @@ surface — `ControlPlaneClient` (Console/CLI) and the narrowed, tenant-scoped `
 (an app provisioning itself) — plus the deploy helpers (`deployManifest`, `createWfpUploader`)
 that validate a bundle against the sandbox contract and upload it to Workers-for-Platforms.
 
+The upload puts the platform's entry (`withPlatformEntry`) in front of every pushed vertical. A
+bundle that places a job in a container (D-85, its `substrat-passes.js` written by `substrat push`)
+also gets the platform's pass box: the container class the passes run in, declared with the runtime
+images the platform curates (`PASS_RUNTIME_IMAGES`, pinned by digest and resolved per account with
+`passRuntimeImagesIn`), and the container application its Durable Object namespace needs, which the
+upload creates under a name derived from that namespace. The box admits a pass's outbound request only
+as a public read (D-86), and refuses the platform's own domains.
+
 ## The audited-transport role
 
 The one property that must not be retrofitted (K-20): a surface that can act on the

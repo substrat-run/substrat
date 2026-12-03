@@ -264,6 +264,8 @@ function connectorCallRequestOf<P extends z.ZodType<string, string>, C extends z
           ...probeExtra,
         })
         .strict(),
+      // A bind takes the sweep's extras (#3377, Microsoft 365 first): a first-party call's `config`,
+      // which provider hosts the options are resolved against.
       z
         .object({
           role: z.literal('bind'),
@@ -271,6 +273,7 @@ function connectorCallRequestOf<P extends z.ZodType<string, string>, C extends z
           connection,
           scopeId,
           options: z.record(z.string(), z.unknown()),
+          ...sweepExtra,
         })
         .strict(),
       z
@@ -367,8 +370,9 @@ export const connectorScriptConfig = z
  * needs the deployment's configuration for, so each is answered from the call alone rather than from
  * configuration handed beside it: `dispatch` (which provider environment a lookup reaches) and `sweep`
  * (which provider hosts one scope's poll reads, and the consent it is held to), and, with the sweep's
- * extras, `reconcile` (which provider environment a record is read back from) and `sweep-connection`
- * (which provider host a whole connection's sweep reads). Optional on each, so
+ * extras, `reconcile` (which provider environment a record is read back from), `sweep-connection`
+ * (which provider host a whole connection's sweep reads) and `bind` (which provider hosts a binding's
+ * options are resolved against). Optional on each, so
  * a call that carries none parses as before. A vertical's call carries none: it has no deployment
  * configuration of its own.
  */

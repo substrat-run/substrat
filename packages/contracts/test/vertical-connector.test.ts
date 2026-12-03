@@ -276,7 +276,7 @@ describe('first-party connector scripts (docs/rfc/connector-scripts.md)', () => 
     expect(connectorCallRequest.safeParse({ ...vertical, config: {} }).success).toBe(false);
   });
 
-  it('carries a per-call config on a dispatch too (#3377), and never on a bind', () => {
+  it('carries a per-call config on a dispatch and a bind too (#3377), never on a vertical’s', () => {
     const connection = { id: '01HZ0000000000000000000009', tenantId: '01HZ0000000000000000000000', vertical: 'todo', provider: 'bolagsverket', externalAccountRef: null, expiresAt: null, secret: {} };
     const event = {
       id: '01HZ000000000000000000000E',
@@ -297,8 +297,14 @@ describe('first-party connector scripts (docs/rfc/connector-scripts.md)', () => 
     // Held to the same bound as a probe's.
     const tooMany = Object.fromEntries(Array.from({ length: 17 }, (_, i) => [`k${i}`, 'v']));
     expect(connectorScriptCallRequest.safeParse({ ...dispatch, config: tooMany }).success).toBe(false);
-    // A bind carries its options, not the deployment's; a vertical's dispatch carries no config at all.
-    expect(connectorScriptCallRequest.safeParse({ role: 'bind', provider: 'bolagsverket', connection, scopeId: event.scopeId, options: {}, config: {} }).success).toBe(false);
+    // A first-party bind carries the deployment's configuration beside its options (which hosts they
+    // resolve against); a vertical's bind and dispatch carry none at all.
+    const bind = { role: 'bind', provider: 'bolagsverket', connection, scopeId: event.scopeId, options: {}, config: { environment: 'test' } };
+    expect(connectorScriptCallRequest.parse(bind)).toMatchObject({ role: 'bind', config: { environment: 'test' } });
+    const verticalConnection = { ...connection, provider: 'acme.docbox' };
+    expect(connectorCallRequest.safeParse({ ...bind, provider: 'acme.docbox', connection: verticalConnection }).success).toBe(false);
+    const { config: _bindConfig, ...bareBind } = bind;
+    expect(connectorCallRequest.safeParse({ ...bareBind, provider: 'acme.docbox', connection: verticalConnection }).success).toBe(true);
     const vertical = { ...bare, provider: 'acme.docbox', connection: { ...connection, provider: 'acme.docbox' } };
     expect(connectorCallRequest.safeParse(vertical).success).toBe(true);
     expect(connectorCallRequest.safeParse({ ...vertical, config: { environment: 'test' } }).success).toBe(false);

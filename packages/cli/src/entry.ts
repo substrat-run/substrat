@@ -26,7 +26,7 @@ import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { deployedEntryOf } from '@substrat-run/boundary-lint';
 import { CannotRun } from './changeset.js';
-import { importBundledAsData } from './push.js';
+import { deployConfigIfAny, importBundledAsData } from './push.js';
 import { firstDifference, type RevisionReader } from './surface.js';
 
 const MODEL_EMIT = '@substrat-run/model-emit';
@@ -450,6 +450,70 @@ export async function assertGeneratedEntryCurrent(dirArg: string, verb: 'push' |
     );
   }
   return formatEntryResult(result);
+}
+
+const TRUTHY = /^(1|true|yes)$/i;
+const FALSY = /^(0|false|no)?$/i;
+
+/** The opt-in's two spellings, named once for the help text, the refusal and the tests. */
+export const REQUIRE_GENERATED_ENTRY_FLAG = '--require-generated-entry';
+export const REQUIRE_GENERATED_ENTRY_ENV = 'SUBSTRAT_REQUIRE_GENERATED_ENTRY';
+
+/**
+ * Has this push opted in to refusing a hand-written entry (#3525): the flag, or
+ * `SUBSTRAT_REQUIRE_GENERATED_ENTRY` set to `1`, `true` or `yes` (any case). Off by default, and
+ * that default is the point: an app laid before the template moved keeps its hand-written entry
+ * and pushes as it always did. Any other non-empty value is warned about rather than read as no,
+ * because a CI job that meant yes would otherwise get the permissive default without a word.
+ */
+export function generatedEntryRequired(
+  argv: readonly string[],
+  env: NodeJS.ProcessEnv = process.env,
+  warn: (message: string) => void = console.error,
+): boolean {
+  if (argv.includes(REQUIRE_GENERATED_ENTRY_FLAG)) return true;
+  const value = (env[REQUIRE_GENERATED_ENTRY_ENV] ?? '').trim();
+  if (TRUTHY.test(value)) return true;
+  if (!FALSY.test(value)) {
+    warn(
+      `⚠ ${REQUIRE_GENERATED_ENTRY_ENV}=${value} is not one of 1/true/yes or 0/false/no — read as no, so a hand-written entry is still pushed`,
+    );
+  }
+  return false;
+}
+
+/**
+ * The opt-in half of #3525's last box: with {@link generatedEntryRequired} on, a deployable
+ * vertical whose worker entry is not generated is refused, naming the remedy. Nothing changes for
+ * a push that does not opt in, and the platform build judges nothing here either.
+ *
+ * Judged only when there is something to deploy: a deploy config (`substrat.runtimeNeeds`, or an
+ * authored `wrangler.jsonc`) naming an entry. A tree with none is the push's own refusal, in its
+ * own words. A project that declares `substrat.entry` is generated: whether that entry is current,
+ * and whether it is the file the push deploys, is {@link assertGeneratedEntryCurrent}'s, which
+ * runs on every push whatever this says.
+ *
+ * Resolves to the line to print when the entry is generated, undefined when the policy is off or
+ * there is nothing to judge; throws an `Error` naming the remedy when the entry is hand-written.
+ */
+export function assertEntryGeneratedIfRequired(dirArg: string, required: boolean): string | undefined {
+  if (!required) return undefined;
+  const dir = resolve(dirArg);
+  const cfg = deployConfigIfAny(dir);
+  const main = cfg?.main;
+  if (typeof main !== 'string' || main.length === 0) return undefined;
+  if (declaredEntry(dir) !== undefined) return `✓ ${main} is generated (substrat.entry), as ${REQUIRE_GENERATED_ENTRY_FLAG} requires`;
+  throw new Error(
+    `substrat push refused: ${REQUIRE_GENERATED_ENTRY_FLAG} is set (or ${REQUIRE_GENERATED_ENTRY_ENV}), and this vertical's worker entry is written by hand.\n` +
+      `  ✗ ${main} is the entry it deploys, and package.json declares no substrat.entry to generate it from (D-76).\n` +
+      '  Remedy, in this order (`substrat entry` refuses while either of steps 2 and 3 is undone):\n' +
+      '    1. declare substrat.entry in package.json (out, the model, the operation bags, the owner role: the block\n' +
+      '       a new `npm create substrat` project declares is the shape), and add @substrat-run/model-emit as a devDependency;\n' +
+      `    2. move what ${main} does by hand into the modules substrat.entry names (routes, door, host), then delete ${main};\n` +
+      "    3. point substrat.runtimeNeeds.entry (or wrangler.jsonc's main) at substrat.entry.out;\n" +
+      '    4. run `substrat entry`, commit the result, and push again.\n' +
+      `  Without ${REQUIRE_GENERATED_ENTRY_FLAG}, a hand-written entry is still pushed.`,
+  );
 }
 
 /** What the platform build found of a declared entry: the line for its log, and the refusal, if any. */

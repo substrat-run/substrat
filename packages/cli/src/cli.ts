@@ -76,7 +76,13 @@ import { writeCiWorkflow, detectDefaultBranch, nextStepsMessage } from './init.j
 import { writeModelView } from './model.js';
 import { CannotRun, changesetCommand } from './changeset.js';
 import { syncConceptFile } from './concept.js';
-import { assertGeneratedEntryCurrent, emitEntry, formatEntryResult } from './entry.js';
+import {
+  assertEntryGeneratedIfRequired,
+  assertGeneratedEntryCurrent,
+  emitEntry,
+  formatEntryResult,
+  generatedEntryRequired,
+} from './entry.js';
 import { checkSurface, formatSurfaceReport, formatSurfaceWrite, writeSurface } from './surface.js';
 import { planCommand } from './plan.js';
 import { dev } from './dev.js';
@@ -221,6 +227,12 @@ Usage:
                                                --require-data-loss-check (or
                                                SUBSTRAT_REQUIRE_DATA_LOSS_CHECK=1/true/yes)
                                                makes it a refusal
+                                               --require-generated-entry (or
+                                               SUBSTRAT_REQUIRE_GENERATED_ENTRY=1/true/yes)
+                                               refuses a vertical whose worker entry is
+                                               written by hand (no substrat.entry), naming
+                                               the remedy; off by default, so a
+                                               hand-written entry still pushes
                                                --async-build (or SUBSTRAT_ASYNC_BUILD=1)
                                                has the platform accept the build and
                                                answer at once; the push follows it to
@@ -624,6 +636,10 @@ async function cmdPush(): Promise<void> {
   // built or uploaded (#3525, D-76), on `--check` too. A project declaring none is not judged.
   const entryNote = await assertGeneratedEntryCurrent(dir, 'push');
   if (entryNote) (jsonCheck ? console.error : console.log)(entryNote);
+  // Opt-in, off by default (#3525): with --require-generated-entry (or its env var) a deployable
+  // vertical whose entry is hand-written is refused, on `--check` too. Without it, nothing changes.
+  const generatedNote = assertEntryGeneratedIfRequired(dir, generatedEntryRequired(argv));
+  if (generatedNote) (jsonCheck ? console.error : console.log)(generatedNote);
 
   const meta = readVerticalMeta(dir);
   // The slug the push deploys as; `--check` judges the declared surface for the same one.

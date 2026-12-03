@@ -12,6 +12,7 @@
  * A run of a job no module declares (the kernel's own text run, a host's `startJobRun`) writes none.
  */
 import { z } from 'zod';
+import { PUBLIC_READ_MAX_BYTES_CEILING, PUBLIC_READ_MAX_BYTES_DEFAULT } from './public-read.js';
 
 export const JOB_RUN_ENDED = 'job.run-ended';
 
@@ -33,5 +34,94 @@ export const jobRunEndedPayload = z.strictObject({
   lastError: z.string().nullable(),
   startedAt: z.string().min(1),
   endedAt: z.string().min(1),
+  /**
+   * A `done` run's result: the cursor its last pass committed, which a container pass that ends with
+   * `{ done: true, result }` sets to that result (#3752). Absent on `failed`, and on a run that ended
+   * with no cursor.
+   */
+  result: z.unknown().optional(),
 });
 export type JobRunEndedPayload = z.infer<typeof jobRunEndedPayload>;
+
+// ── D-85 (#3752): where a container-placed job's passes run ─────────────────────────────────
+// In contracts, not the kernel, because `substrat push` (Apache-2.0) reads the same declaration.
+
+/** Where a container-placed job's passes run, as its package declares it (`substrat.jobs`). */
+export interface ContainerPlacement {
+  /** A runtime the platform curates: `node24`, `node24-ffmpeg`. */
+  readonly runtime: string;
+  /** A Cloudflare instance type: `lite`, `standard-1` … `standard-4`. */
+  readonly instance: string;
+  /** How long one pass may run before the platform stops its container and fails the pass. */
+  readonly passDeadlineMs: number;
+  /** How a failed pass is retried: the kernel's `ExecutorRetryPolicy`. A package declares only `maxAttempts`. */
+  readonly retry?: { readonly maxAttempts?: number; readonly baseDelayMs?: number; readonly maxDelayMs?: number };
+  /**
+   * D-86: whether the pass may read public addresses it was not told about (a feed, the files it links
+   * to), and the most bytes one such read may carry. Absent: the container reaches nothing but its door.
+   */
+  readonly publicRead?: { readonly maxBytes: number };
+}
+
+/** The runtimes a container pass may name. Each is an image the platform builds and pins. */
+export const CONTAINER_RUNTIMES = ['node24', 'node24-ffmpeg'] as const;
+export type ContainerRuntime = (typeof CONTAINER_RUNTIMES)[number];
+
+/** The instance types a container pass may name (Cloudflare's, for the `durable_object` policy). */
+export const CONTAINER_INSTANCES = ['lite', 'standard-1', 'standard-2', 'standard-3', 'standard-4'] as const;
+
+/** The longest a pass may be declared to run. A run of longer work is several passes, with a cursor. */
+export const CONTAINER_PASS_DEADLINE_MAX_MS = 6 * 60 * 60_000;
+
+/** The deadline a placement that names none gets. */
+export const CONTAINER_PASS_DEADLINE_DEFAULT_MS = 30 * 60_000;
+
+
+/** Parse one placement as a package declares it; the message names what is wrong. */
+export function containerPlacementOf(job: string, raw: unknown): ContainerPlacement {
+  const where = `job '${job}'`;
+  if (typeof raw !== 'object' || raw === null) throw new Error(`${where}: a placement is an object`);
+  const r = raw as Record<string, unknown>;
+  if (r.placement !== 'container') throw new Error(`${where}: placement must be 'container'`);
+  if (typeof r.runtime !== 'string' || !(CONTAINER_RUNTIMES as readonly string[]).includes(r.runtime)) {
+    throw new Error(`${where}: runtime must be one of ${CONTAINER_RUNTIMES.join(', ')}`);
+  }
+  const instance = r.instance ?? 'lite';
+  if (typeof instance !== 'string' || !(CONTAINER_INSTANCES as readonly string[]).includes(instance)) {
+    throw new Error(`${where}: instance must be one of ${CONTAINER_INSTANCES.join(', ')}`);
+  }
+  const deadline = r.passDeadline === undefined ? CONTAINER_PASS_DEADLINE_DEFAULT_MS : durationMs(r.passDeadline);
+  if (deadline === null || deadline < 60_000 || deadline > CONTAINER_PASS_DEADLINE_MAX_MS) {
+    throw new Error(`${where}: passDeadline is an ISO 8601 duration from PT1M to PT6H, such as 'PT30M'`);
+  }
+  const retry = r.maxAttempts === undefined ? undefined : Number(r.maxAttempts);
+  if (retry !== undefined && (!Number.isSafeInteger(retry) || retry < 1 || retry > 20)) {
+    throw new Error(`${where}: maxAttempts is an integer from 1 to 20`);
+  }
+  let publicRead: { maxBytes: number } | undefined;
+  if (r.publicRead === true) publicRead = { maxBytes: PUBLIC_READ_MAX_BYTES_DEFAULT };
+  else if (typeof r.publicRead === 'object' && r.publicRead !== null) {
+    const max = (r.publicRead as { maxBytes?: unknown }).maxBytes ?? PUBLIC_READ_MAX_BYTES_DEFAULT;
+    if (typeof max !== 'number' || !Number.isSafeInteger(max) || max < 1 || max > PUBLIC_READ_MAX_BYTES_CEILING) {
+      throw new Error(`${where}: publicRead.maxBytes is a whole number of bytes, at most ${PUBLIC_READ_MAX_BYTES_CEILING}`);
+    }
+    publicRead = { maxBytes: max };
+  } else if (r.publicRead !== undefined && r.publicRead !== false) {
+    throw new Error(`${where}: publicRead is true, false or { maxBytes }`);
+  }
+  return {
+    runtime: r.runtime,
+    instance,
+    passDeadlineMs: deadline,
+    ...(retry !== undefined ? { retry: { maxAttempts: retry } } : {}),
+    ...(publicRead ? { publicRead } : {}),
+  };
+}
+
+/** `PT2H`, `PT30M`, `PT1H30M`, `PT90S` → milliseconds; null for anything else. */
+function durationMs(raw: unknown): number | null {
+  if (typeof raw !== 'string') return null;
+  const m = /^PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?$/.exec(raw);
+  if (!m || (m[1] === undefined && m[2] === undefined && m[3] === undefined)) return null;
+  return ((Number(m[1] ?? 0) * 60 + Number(m[2] ?? 0)) * 60 + Number(m[3] ?? 0)) * 1000;
+}

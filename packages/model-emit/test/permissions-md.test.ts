@@ -64,4 +64,19 @@ describe('renderPermissionsMd', () => {
     expect(() => renderPermissionsMd({ pkg: 'acme-desk', entry: 'src/provision.ts', permissions: undefined })).toThrow(PermissionsEmitError);
     expect(() => renderPermissionsMd({ pkg: 'acme-desk', entry: 'src/provision.ts', permissions: undefined })).toThrow(/src\/provision\.ts exports no `permissions`/);
   });
+
+  it("renders a job's system grant, so widening what a pass holds shows in the reviewed diff, and refuses an undeclared key (D-85)", () => {
+    const withJob = (permissions: string[]) => [{ ...modules[0]!, jobs: { 'encode-episode': { permissions }, idle: {} } }];
+    const md = renderPermissionsMd({ pkg: 'acme-desk', entry: 'src/provision.ts', permissions: { modules: withJob(['ticket:write', 'ticket:read']), roles, entityGrants } });
+    expect(md).toContain("Jobs — the system principal's grants");
+    expect(md).toContain('| `encode-episode` | `system:desk` | `ticket:read`, `ticket:write` |');
+    // A job holding nothing seats nothing, so it has no row.
+    expect(md).not.toContain('`idle`');
+    // The artifact moves with the declaration: this is what `lint:permissions --check` refuses a drift on.
+    const widened = renderPermissionsMd({ pkg: 'acme-desk', entry: 'src/provision.ts', permissions: { modules: withJob(['ticket:write', 'ticket:read', 'Ticket:admin']), roles, entityGrants } });
+    expect(widened).not.toBe(md);
+    expect(() =>
+      renderPermissionsMd({ pkg: 'acme-desk', entry: 'src/provision.ts', permissions: { modules: withJob(['ticket:delete']), roles, entityGrants } }),
+    ).toThrow(/job `encode-episode` → `ticket:delete`/);
+  });
 });

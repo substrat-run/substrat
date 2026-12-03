@@ -90,6 +90,12 @@ export interface VerticalBundle {
   supplySweeper?: boolean;
   /** Carry the platform's delivery broker (K-74, A5) — the push's recorded decision (`platformBroker`). */
   supplyBroker?: boolean;
+  /**
+   * Carry the platform's pass box (D-85, #3752): `platformPassesDecision` read from the bundle, or kept
+   * on a serving script that already has the class. The uploader then declares the box's container
+   * and makes sure its container application exists.
+   */
+  supplyPasses?: boolean;
   /** The version REGISTRY id this bundle deploys (#1242) — injected as the
    *  `SUBSTRAT_VERSION_ID` plain-text binding so the running scope host can stamp the
    *  signals `version` dimension (#1231) on the records it writes. Optional: a caller

@@ -4,7 +4,13 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { assertGeneratedEntryCurrent, emitEntry, entryVerdict } from '../src/entry.js';
+import {
+  assertEntryGeneratedIfRequired,
+  assertGeneratedEntryCurrent,
+  emitEntry,
+  entryVerdict,
+  generatedEntryRequired,
+} from '../src/entry.js';
 import { CannotRun } from '../src/changeset.js';
 import { committedRevision, workingTree } from '../src/surface.js';
 
@@ -268,6 +274,52 @@ describe('the generated-entry preflight of substrat push and substrat serve (#35
   it('refuses a declared entry nobody can re-emit: no model-emit pinned', async () => {
     write(root, 'src/worker.generated.ts', '// emitted once\n');
     await expect(assertGeneratedEntryCurrent(root, 'push')).rejects.toThrow(/substrat push refused[^]*add it as a devDependency/);
+  });
+});
+
+describe('the opt-in refusal of a hand-written entry, --require-generated-entry (#3525)', () => {
+  /** The fixture as an app laid before the template moved: no substrat.entry, its own worker. */
+  const handWritten = () => {
+    const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+    delete pkg.substrat.entry;
+    pkg.substrat.runtimeNeeds.entry = 'src/worker.ts';
+    write(root, 'package.json', JSON.stringify(pkg));
+    write(root, 'src/worker.ts', 'export default {};\n');
+  };
+
+  it('changes nothing by default: a hand-written entry and a generated one both pass with the policy off', () => {
+    expect(generatedEntryRequired([], {})).toBe(false);
+    expect(assertEntryGeneratedIfRequired(root, false)).toBeUndefined();
+    handWritten();
+    expect(assertEntryGeneratedIfRequired(root, false)).toBeUndefined();
+  });
+
+  it('opted in, accepts a generated entry and refuses a hand-written one, naming the remedy', () => {
+    expect(assertEntryGeneratedIfRequired(root, true)).toMatch(/src\/worker\.generated\.ts is generated \(substrat\.entry\)/);
+    handWritten();
+    expect(() => assertEntryGeneratedIfRequired(root, true)).toThrow(
+      /substrat push refused: --require-generated-entry is set[^]*src\/worker\.ts is the entry it deploys[^]*no substrat\.entry[^]*Remedy, in this order[^]*1\. declare substrat\.entry[^]*2\. [^]*then delete src\/worker\.ts[^]*3\. point substrat\.runtimeNeeds\.entry[^]*substrat\.entry\.out[^]*4\. run `substrat entry`[^]*Without --require-generated-entry, a hand-written entry is still pushed/,
+    );
+  });
+
+  it('opted in, judges nothing in a tree with no deploy config: the push refuses that in its own words', () => {
+    const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+    delete pkg.substrat.entry;
+    delete pkg.substrat.runtimeNeeds;
+    write(root, 'package.json', JSON.stringify(pkg));
+    expect(assertEntryGeneratedIfRequired(root, true)).toBeUndefined();
+  });
+
+  it.each([
+    [['--require-generated-entry'], {}, true, false],
+    [[], { SUBSTRAT_REQUIRE_GENERATED_ENTRY: 'TRUE' }, true, false],
+    [[], { SUBSTRAT_REQUIRE_GENERATED_ENTRY: 'yes' }, true, false],
+    [[], { SUBSTRAT_REQUIRE_GENERATED_ENTRY: '0' }, false, false],
+    [[], { SUBSTRAT_REQUIRE_GENERATED_ENTRY: 'maybe' }, false, true],
+  ])('reads the opt-in from %j and %j as %s (warned: %s)', (argv, env, expected, warned) => {
+    const warnings: string[] = [];
+    expect(generatedEntryRequired(argv, env, (m) => warnings.push(m))).toBe(expected);
+    expect(warnings.length > 0).toBe(warned);
   });
 });
 

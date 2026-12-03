@@ -28,6 +28,14 @@ function subpathsOf(pkgDir: string): (readonly [string, string])[] {
 const TEST_ONLY = new Set(['./testing']);
 
 /**
+ * The kernel subpath bundled somewhere other than the entry, by name: `./container-pass` (D-85,
+ * #3752) is what a container-placed job's pass imports. `substrat push` bundles it into the pass,
+ * which runs in Node inside the container, never in front of a vertical, so what it imports lands
+ * in a pass bundle and not in an upload's entry.
+ */
+const NOT_IN_ENTRY = new Set(['./container-pass']);
+
+/**
  * The one contracts subpath held to nothing above, by name: `./assistant-stream` (#2304) is the
  * assistant's stream schema, a subpath because it is experimental, not because an entry bundles it.
  * It is zod schemas through and through, so it cannot be import-free, and the platform entry
@@ -36,7 +44,7 @@ const TEST_ONLY = new Set(['./testing']);
  */
 const CONTRACTS_NOT_IN_ENTRY = new Set(['./assistant-stream']);
 
-const KERNEL = subpathsOf(join(import.meta.dirname, '..')).filter(([path]) => !TEST_ONLY.has(path));
+const KERNEL = subpathsOf(join(import.meta.dirname, '..')).filter(([path]) => !TEST_ONLY.has(path) && !NOT_IN_ENTRY.has(path));
 const CONTRACTS = subpathsOf(join(import.meta.dirname, '../../contracts')).filter(([path]) => !CONTRACTS_NOT_IN_ENTRY.has(path));
 
 /** The specifiers a module imports at run time: every `import`/`export … from` that is not type-only. */
@@ -70,14 +78,15 @@ function strayImports(
 }
 
 describe('zero-import subpaths (#1998)', () => {
-  it('the kernel has the two the platform entry reaches, contracts the seven', () => {
+  it('the kernel has the two the platform entry reaches, contracts the eight', () => {
     expect(KERNEL.map(([path]) => path).sort()).toEqual(['./invocation-line', './ulid']);
     // And the exemption names a subpath that exists, so it cannot outlive what it exempts.
     const all = subpathsOf(join(import.meta.dirname, '..')).map(([path]) => path);
-    expect([...TEST_ONLY].filter((path) => !all.includes(path))).toEqual([]);
+    expect([...TEST_ONLY, ...NOT_IN_ENTRY].filter((path) => !all.includes(path))).toEqual([]);
     expect(CONTRACTS.map(([path]) => path).sort()).toEqual([
       './auth-diagnostics',
       './invocation-record',
+      './public-read',
       './scope-store-envelope',
       './trace-sink',
       './wire-auth',

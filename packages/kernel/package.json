@@ -25,6 +25,10 @@
       "types": "./dist/ulid.d.ts",
       "default": "./dist/ulid.js"
     },
+    "./container-pass": {
+      "types": "./dist/container-pass-sdk.d.ts",
+      "default": "./dist/container-pass-sdk.js"
+    },
     "./testing": {
       "types": "./dist/testing.d.ts",
       "default": "./dist/testing.js"

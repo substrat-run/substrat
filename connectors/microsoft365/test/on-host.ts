@@ -127,11 +127,13 @@ export function bindMicrosoft365Scope(
         },
         scopeId: input.scopeId,
         options: { folder: path },
+        // The provider hosts ride in the call (#3377), as the control plane's `placedBind` sends them.
+        ...(Object.keys(microsoft365CallConfig(options)).length > 0 ? { config: microsoft365CallConfig(options) } : {}),
       },
       {
         fetch: conn.unrecordedFetch,
-        // A bind carries no configuration over the contract: in process, it is handed beside the call.
-        options: { ...microsoft365CallConfig(options), ...(options.now ? { now: options.now } : {}) },
+        // Only a test's clock is handed beside the call.
+        ...(options.now ? { options: { now: options.now } } : {}),
         recordUse: conn.recordUse,
         rethrow: true,
       },
