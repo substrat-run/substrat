@@ -47,6 +47,8 @@ describe('#3443: pass.attachments()', () => {
     const removed: string[] = [];
     const surface: SystemAttachments = {
       open: async () => null,
+      openStream: async () => null,
+      upload: async () => { throw new Error('not used here'); },
       remove: async (id) => (removed.push(id), null),
     };
     const { report } = drive(

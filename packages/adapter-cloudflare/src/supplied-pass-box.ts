@@ -293,7 +293,7 @@ export class SubstratPassEgress extends WorkerEntrypoint {
     if (props.maxBytes === null) {
       return refuse(403, `the job '${props.ticket.job}' declares no public read, so its container reaches nothing but its door. Declare publicRead on the job in package.json substrat.jobs (D-86)`);
     }
-    const domains = String((this.env as Record<string, unknown>)[PLATFORM_DOMAINS_VAR] ?? '').split(',');
+    const domains = String((this.env as unknown as Record<string, unknown>)[PLATFORM_DOMAINS_VAR] ?? '').split(',');
     const why = publicReadRefusal({ method: request.method, url: request.url, hasBody: request.body !== null }, domains);
     if (why) return refuse(403, why);
     const headers = new Headers(request.headers);
@@ -303,7 +303,7 @@ export class SubstratPassEgress extends WorkerEntrypoint {
       upstream = await fetch(url, { method: request.method, headers, redirect: 'manual', signal: AbortSignal.timeout(PUBLIC_READ_TIMEOUT_MS) });
     } catch (err) {
       line('failed', { detail: String(err) });
-      return Response.json({ type: 'about:blank', title: 'public read failed', status: 502, detail: String(err) }, { status: 502 });
+      return Response.json({ type: 'about:blank', title: 'public read failed', status: 502, detail: String(err) }, { status: 502, headers: { 'content-type': 'application/problem+json' } });
     }
     const out = new Headers(upstream.headers);
     for (const h of PUBLIC_READ_DROPPED_RESPONSE_HEADERS) out.delete(h);
