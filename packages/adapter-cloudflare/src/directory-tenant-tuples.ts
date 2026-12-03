@@ -41,6 +41,19 @@ import {
   type EntitlementRow,
 } from './directory-tenant-entitlements.js';
 import { dumpIdentityRows, linkIdentityIn, resolveIdentityIn, unlinkIdentityIn, type IdentityRow } from './directory-tenant-identities.js';
+import type { ConnectLink, ConnectLinkConsume } from '@substrat-run/contracts';
+import type { ConnectLinkKeyRow } from '@substrat-run/kernel';
+import {
+  consumeConnectLinkIn,
+  listConnectLinksIn,
+  mintConnectLinkIn,
+  readConnectLinkIn,
+  restoreConnectLinkIn,
+  revokeConnectLinkIn,
+  type ConnectLinkConsumeInput,
+  type ConnectLinkFilter,
+  type ConnectLinkMint,
+} from './directory-tenant-connect-links.js';
 
 export const TENANT_TUPLES = '_substrat_tenant_tuples';
 export const MEMBERSHIP_FENCES = '_substrat_membership_fences';
@@ -235,7 +248,8 @@ export function applyMembershipIn(
 // -- step 3e: the units a cut-over tenant's object runs first -----------------
 
 /**
- * One unit of a cut-over family (tuples and fences, then orgs, then entitlements, then identity links), as the directory hands it to a cut-over
+ * One unit of a cut-over family (tuples and fences, then orgs, then entitlements, then identity links,
+ * then connect links), as the directory hands it to a cut-over
  * tenant's object (`tupleFirst`). Whatever the directory alone holds is decided there first and handed
  * in: whether an org exists while orgs are still the directory's (`orgKnown`; an org is never removed
  * from a live tenant, so the answer cannot go stale; null once orgs are the object's, which then reads
@@ -256,14 +270,21 @@ export type TupleOp =
   | { kind: 'revokeEntitlement'; key: string; audit: TupleAdminEntry | null }
   // The fifth family: identity links, judged a no-op or a conflict in the object.
   | { kind: 'linkIdentity'; provider: string; externalId: string; principal: string; scopeId: string | null; createdAt: string; audit: TupleAdminEntry | null }
-  | { kind: 'unlinkIdentity'; principal: string; audit: TupleAdminEntry | null };
+  | { kind: 'unlinkIdentity'; principal: string; audit: TupleAdminEntry | null }
+  // The sixth family: connect links, minted, revoked, spent and restored in the object with the
+  // kernel's statements. Each admin row is completed here from what the move changed.
+  | { kind: 'mintConnectLink'; row: ConnectLinkMint; audit: TupleAdminEntry }
+  | { kind: 'revokeConnectLink'; key: ConnectLinkKeyRow; audit: TupleAdminEntry }
+  | { kind: 'consumeConnectLink'; input: ConnectLinkConsumeInput; now: string; audit: TupleAdminEntry }
+  | { kind: 'restoreConnectLink'; key: ConnectLinkKeyRow; now: string; audit: TupleAdminEntry };
 
 /**
  * What each op answers: `write` nothing, `assignRole` its refusal, `membership` its result,
  * `revokeAndFence` whether it changed, `orgTuple` nothing or an unknown org, `createOrg` whether it
  * created or the slug's conflict (refusals cross the hop as data, so their code survives it),
  * `grantEntitlement` its before/after, `revokeEntitlement` the row it removed, `linkIdentity` whether it
- * linked or the binding's conflict, `unlinkIdentity` whether it removed anything.
+ * linked or the binding's conflict, `unlinkIdentity` whether it removed anything, a connect-link move
+ * the link it moved (`null` for none; a revocation with whether it changed it), a consume its outcome.
  */
 export type TupleOpResult =
   | Record<string, never>
@@ -276,7 +297,15 @@ export type TupleOpResult =
   | { grant: EntitlementGrantResult }
   | { revoked: EntitlementRow | null }
   | { linked: boolean }
-  | { unlinked: boolean };
+  | { unlinked: boolean }
+  | { connectLink: ConnectLink | null }
+  | { connectLinkMove: { link: ConnectLink; changed: boolean } | null }
+  | { consumed: ConnectLinkConsume };
+
+/** A connect-link unit names its tenant in its key: one of another tenant's is not this object's to run. */
+function sameTenant(tenantId: string, named: string): void {
+  if (named !== tenantId) throw new Error(`a connect link of ${named} is not ${tenantId}'s`);
+}
 
 /** Run one op in the caller's transaction. */
 export function runTupleOp(store: TupleStore, tenantId: string, op: TupleOp): TupleOpResult {
@@ -342,6 +371,18 @@ export function runTupleOp(store: TupleStore, tenantId: string, op: TupleOp): Tu
       if (unlinked && op.audit) store.admin(op.audit);
       return { unlinked };
     }
+    case 'mintConnectLink':
+      sameTenant(tenantId, op.row.tenantId);
+      return { connectLink: mintConnectLinkIn(store, op.row, op.audit) };
+    case 'revokeConnectLink':
+      sameTenant(tenantId, op.key.tenantId);
+      return { connectLinkMove: revokeConnectLinkIn(store, op.key, op.audit) ?? null };
+    case 'consumeConnectLink':
+      sameTenant(tenantId, op.input.tenantId);
+      return { consumed: consumeConnectLinkIn(store, op.input, op.now, op.audit) };
+    case 'restoreConnectLink':
+      sameTenant(tenantId, op.key.tenantId);
+      return { connectLink: restoreConnectLinkIn(store, op.key, op.now, op.audit) ?? null };
     default:
       // An op this build does not know (a newer directory against an older object) writes nothing.
       throw new Error(`unknown tuple op ${(op as { kind: string }).kind}`);
@@ -359,7 +400,9 @@ export type TupleRead =
   | { kind: 'entitlements' }
   | { kind: 'holdsEntitlement'; key: string; now: string }
   | { kind: 'identity'; provider: string; externalId: string }
-  | { kind: 'identities' };
+  | { kind: 'identities' }
+  | { kind: 'connectLink'; key: ConnectLinkKeyRow }
+  | { kind: 'connectLinks'; filter: ConnectLinkFilter; now: string };
 
 export function runTupleRead(
   sql: SqlStorage,
@@ -374,6 +417,8 @@ export function runTupleRead(
   | OrgRow[]
   | EntitlementRow[]
   | IdentityRow[]
+  | ConnectLink
+  | ConnectLink[]
   | { principal: string; scopeId: string | null }
   | boolean
   | null {
@@ -399,5 +444,12 @@ export function runTupleRead(
       return resolveIdentityIn(sql, tenantId, q.provider, q.externalId) ?? null;
     case 'identities':
       return dumpIdentityRows(sql, tenantId);
+    case 'connectLink':
+      sameTenant(tenantId, q.key.tenantId);
+      // An absent link is answered null: `undefined` is not a value every hop keeps.
+      return readConnectLinkIn(sql, q.key) ?? null;
+    case 'connectLinks':
+      sameTenant(tenantId, q.filter.tenantId);
+      return listConnectLinksIn(sql, q.filter, q.now);
   }
 }
