@@ -95,7 +95,8 @@ delivered `peer-invoke` intent, a settled intent of the provisioning family (`pr
 `provision-child`, `archive-scope`, `provision-tenant`, `set-entitlements`) and an applied relay write
 (`connection-bind`, `connection-unbind`, `connect-link-revoke`, `mail-in-address`) record it the same way,
 from the drain's own context: an intent that waits for a retry records none until it is settled
-`done`.
+`done`. A `connect-provider` intent records none: the platform's consent page settles it when a
+person redeems it, and a drain only leaves a fresh one alone or settles an expired one `failed`.
 
 Naive pull is too slow — the hosted control plane runs the platform sweep from its
 `scheduled()` handler on a cron of **every 15 minutes** (`*/15 * * * *`,
