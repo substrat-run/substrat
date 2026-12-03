@@ -108,6 +108,16 @@ describe('peerInvokeHandler (#1706)', () => {
     });
   });
 
+  // #3473: the readiness read attributes a peer-invoke receipt by this field alone, so it must be the drain's.
+  it.each(['broker-kick', 'drain', undefined] as const)('a delivered call records the drain context’s delivery path (%s) in its receipt', async (deliveryPath) => {
+    const request = intent({ payload: { vertical: 'acme/crm', operation: 'customer/list' } });
+    const outcome = await handler()({ ...ctx, ...(deliveryPath ? { deliveryPath } : {}) }, request);
+    expect(outcome).toEqual({
+      status: 'done',
+      result: { invoked: 'customer/list', result: { listed: 2 }, ...(deliveryPath ? { deliveryPath } : {}) },
+    });
+  });
+
   it('a queued call to a bare slug reaches the tenant\'s pinned install, and hands the door the directory\'s slug (#2252)', async () => {
     calls.length = 0;
     const pinned = scopeId.parse(ulid());
