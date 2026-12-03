@@ -50,10 +50,17 @@ and the app slug, reaches it as frozen constants in a generated entry module
 (`facetEntrySource`), never as bindings. The Worker Loader caches an isolate's env under its id, so
 a value that differs per scope must never be passed that way.
 
-The isolate id is `(release, tenant, app)`. Two tenants never share an isolate. A scope's tenant is
-unknown until it is provisioned, so until the facet's first reply names it, the id carries the
-object's own id in the tenant's place (`unbound-<object id>`), which also shares with nothing. Once
-the tenant is known the supervisor restarts the facet under the tenant's id, between calls only.
+The isolate id is `(release, tenant, app)`. Two tenants never share an isolate. The facet is the
+app's code, so the tenant in that id never comes from it alone. The supervisor pins the tenant once,
+from the tenant argument of `invoke`, which the platform resolved before the call. It pins it only
+when the facet's receipt (the tenant the scope was provisioned for, returned with the reply) names
+the same tenant. Until then, and whenever the two disagree, the id carries the object's own id in the
+tenant's place (`unbound-<object id>`), which shares with no other scope. A pinned tenant never
+moves, whatever the facet claims later.
+
+Once the tenant is pinned, the supervisor restarts the facet under the tenant's id, but only when no
+call is inside the facet: no forwarded call, no alarm, no catch-up pass, no plain fetch. Until then
+the running facet keeps serving, and a later call restarts it.
 
 ## 3. The wake is armed before the write
 
