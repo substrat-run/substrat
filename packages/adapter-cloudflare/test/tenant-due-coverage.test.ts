@@ -39,7 +39,7 @@ const handOver = (tenant: string, dueAt: number): Promise<TenantDueCheck> =>
 describe('the coverage reading (K-69 safety net)', () => {
   it("judges each tenant the handoff rescues by what the index held before it, and names the ones it did not cover", async () => {
     const now = Date.now();
-    const t = Object.fromEntries(['onTime', 'covered', 'late', 'missed', 'cleared', 'failing', 'unheld'].map((k) => [k, ulid()])) as Record<string, string>;
+    const t = Object.fromEntries(['onTime', 'covered', 'late', 'lowered', 'missed', 'cleared', 'failing', 'unheld'].map((k) => [k, ulid()])) as Record<string, string>;
 
     // On time: the object armed and noted itself; the handoff only finds it so.
     await handOver(t.onTime!, now + H);
@@ -49,6 +49,11 @@ describe('the coverage reading (K-69 safety net)', () => {
     await index().note(t.covered!, 1, now - 2 * H);
     await plant(t.late!, now - 2 * H, null);
     await index().note(t.late!, 1, now + H);
+    // Not lost, but lowered: an unattempted row the index holds at its old, later deadline, whose
+    // directory write's own handoff never landed. The handoff lowers it to two hours gone, so it is
+    // due by then, and the index's later row would have the nudge name it only past its bound.
+    await plant(t.lowered!, now + H, now + H);
+    await index().note(t.lowered!, 1, now + H);
     await plant(t.missed!, now - 2 * H, null);
     await plant(t.cleared!, now - 2 * H, null);
     await index().note(t.cleared!, 1, null);
@@ -67,14 +72,15 @@ describe('the coverage reading (K-69 safety net)', () => {
       verdicts[name] = coverage.add(tenant, await handOver(tenant, name === 'onTime' ? now + H : now - 2 * H), before.get(tenant));
     }
     expect(verdicts).toEqual({
-      onTime: 'quiet', covered: 'covered', late: 'late', missed: 'missed', cleared: 'missed', failing: 'covered', unheld: 'quiet',
+      onTime: 'quiet', covered: 'covered', late: 'late', lowered: 'late', missed: 'missed', cleared: 'missed', failing: 'covered', unheld: 'quiet',
     });
     expect(coverage.report()).toEqual({
-      tenants: 7, rescued: 5, covered: 2, late: 1, missed: 2, unread: 0, unheld: 1,
+      tenants: 8, rescued: 6, covered: 2, late: 2, missed: 2, unread: 0, unheld: 1,
       named: [
-        { tenantId: t.late, verdict: 'late', heldEarliestAt: now - 2 * H, indexedAt: now + H },
-        { tenantId: t.missed, verdict: 'missed', heldEarliestAt: now - 2 * H, indexedAt: 'absent' },
-        { tenantId: t.cleared, verdict: 'missed', heldEarliestAt: now - 2 * H, indexedAt: null },
+        { tenantId: t.late, verdict: 'late', dueAt: now - 2 * H, indexedAt: now + H },
+        { tenantId: t.lowered, verdict: 'late', dueAt: now - 2 * H, indexedAt: now + H },
+        { tenantId: t.missed, verdict: 'missed', dueAt: now - 2 * H, indexedAt: 'absent' },
+        { tenantId: t.cleared, verdict: 'missed', dueAt: now - 2 * H, indexedAt: null },
       ],
     });
 
@@ -107,11 +113,11 @@ describe('the coverage reading (K-69 safety net)', () => {
 
     // Every page unread: each rescue is `unread`, counted whole and named only up to the bound.
     const coverage = tenantDueCoverage();
-    const lost = { held: 1, started: 0, overdue: 0, heldEarliestAt: 10, unarmed: true };
+    const lost = { held: 1, started: 0, overdue: 0, heldEarliestAt: 10, heldDueAt: 10, unarmed: true };
     for (const id of ids.slice(100, 200)) coverage.add(id, lost, read.get(id));
     expect(coverage.report()).toMatchObject({ tenants: 100, rescued: 100, unread: 100, covered: 0 });
     expect(coverage.report().named).toHaveLength(TENANT_DUE_COVERAGE_NAMED);
-    expect(coverage.report().named[0]).toEqual({ tenantId: 't-100', verdict: 'unread', heldEarliestAt: 10, indexedAt: 'unread' });
+    expect(coverage.report().named[0]).toEqual({ tenantId: 't-100', verdict: 'unread', dueAt: 10, indexedAt: 'unread' });
 
     // The index itself refuses more than a page in one read.
     await expect(() => index().rows(ids.slice(0, 101))).rejects.toThrow(/at most 100/);

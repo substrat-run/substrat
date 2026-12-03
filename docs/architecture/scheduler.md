@@ -267,10 +267,13 @@ finds. The control plane binds the index (`TENANT_DUE_INDEX`, class migration `v
 each handoff site of the pass (reaps, copies, custom-domain steps, platform-hostname heals, lifecycle
 deliveries) reads the index for its tenants **before** it hands over, since each `ensure` notes its
 object as it leaves. `ensure` says what the object held before the check: the earliest row's time
-(`heldEarliestAt`) and whether an alarm stood for its rows (`unarmed` when none did). A tenant the check
-**rescued**, a lost alarm or a row past the hour, is then judged (`tenant-due-coverage.ts`):
-`covered` when the index held an earliest at or before the object's, so the nudge's selection would
-have named it within its bound; `late` when it held a later one (a note on an earlier row was lost);
+(`heldEarliestAt`), the earliest of those rows once the check had lowered any of them to an earlier
+deadline the directory gives (`heldDueAt`), and whether an alarm stood for its rows (`unarmed` when
+none did). A tenant the check **rescued**, a lost alarm or a row past the hour, is then judged
+(`tenant-due-coverage.ts`) against `heldDueAt`, the deadline it is actually due by: `covered` when the
+index held an earliest at or before it, so the nudge's selection would have named it within its bound;
+`late` when it held a later one (a note on an earlier row was lost, or a lowered deadline whose own
+handoff never landed never reached the object, so the index still holds the old one);
 `missed` when it held nothing or a cleared row; `unread` when the read failed. Work the check
 *started*, rows no object held, is counted apart (`unheld`): no index can cover it, and the site says
 whether it is the event path's miss or a heal the pass still owns. Each site logs one line,

@@ -77,6 +77,12 @@ export interface TenantDueCheck {
    * was due, and null when it held none.
    */
   heldEarliestAt: number | null;
+  /**
+   * The earliest of those same rows once this check had lowered any of them: a handoff moves an
+   * unattempted row to an earlier deadline the directory gives it, and that deadline is what a rescue
+   * is due by. Null when it held none. The coverage reading judges the index against this.
+   */
+  heldDueAt: number | null;
   /** It held rows before this check and no alarm stood for them: a lost alarm, which the check armed. */
   unarmed: boolean;
 }
@@ -238,6 +244,7 @@ export function defineTenantDueWorkDO<Env>(
           started: 0,
           overdue: 0,
           heldEarliestAt: before.length === 0 ? null : Math.min(...before.map((r) => r.nextAt)),
+          heldDueAt: before.length === 0 ? null : Math.min(...before.map((r) => r.nextAt)),
           unarmed: before.length > 0 && (await this.ctx.storage.getAlarm()) === null,
         };
         if (items.length === 0) return check;
@@ -259,6 +266,7 @@ export function defineTenantDueWorkDO<Env>(
           // alarm, unless a failed run already has a back-off.
           const nextAt = row.attempts === 0 ? Math.min(row.nextAt, item.dueAt) : row.nextAt;
           await this.ctx.storage.put(key, { ...row, nextAt, generation: row.generation + 1 });
+          check.heldDueAt = Math.min(check.heldDueAt ?? nextAt, nextAt);
           if (nextAt < now - overdueAfterMs) check.overdue += 1;
           else check.held += 1;
         }

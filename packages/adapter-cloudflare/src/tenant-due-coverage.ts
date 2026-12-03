@@ -10,10 +10,13 @@ import type { TenantDueCheck } from './tenant-due-work-do.js';
  * alarm), or held a row more than its overdue bound past due (an alarm that keeps failing): `ensure`
  * arms it in both cases and says so (`unarmed`, `overdue`). The nudge would have found that tenant
  * only if the index held, before the handoff, an earliest row at or before the earliest the object
- * held (`heldEarliestAt`): the selection names it within the overdue bound of that time. So:
+ * held as the check left it (`heldDueAt`): the selection names it within the overdue bound of that
+ * time. That is the earliest after the check, not before it: a handoff lowers an unattempted row to an
+ * earlier deadline the directory gives it when the directory write's own handoff never landed, and the
+ * tenant is due by that deadline, which the index never held. So:
  * - `covered`: the index held such a row;
- * - `late`: the index held a later earliest, so a note on an earlier row was lost and the selection
- *   would name the tenant only past its bound;
+ * - `late`: the index held a later earliest, so a note on an earlier row was lost, or a lowered
+ *   deadline never reached the object, and the selection would name the tenant only past its bound;
  * - `missed`: the index held nothing for the tenant, or a cleared row;
  * - `unread`: the index could not be read, so nothing is claimed either way.
  *
@@ -36,13 +39,13 @@ export type TenantDueCoverageVerdict = 'quiet' | 'covered' | 'late' | 'missed' |
  * the row, `null` when the index has no row for the tenant, `undefined` when it could not be read.
  */
 export function judgeTenantDueCoverage(
-  check: Pick<TenantDueCheck, 'heldEarliestAt' | 'unarmed' | 'overdue'>,
+  check: Pick<TenantDueCheck, 'heldDueAt' | 'unarmed' | 'overdue'>,
   indexed: TenantDueIndexRow | null | undefined,
 ): TenantDueCoverageVerdict {
-  if (check.heldEarliestAt === null || (!check.unarmed && check.overdue === 0)) return 'quiet';
+  if (check.heldDueAt === null || (!check.unarmed && check.overdue === 0)) return 'quiet';
   if (indexed === undefined) return 'unread';
   if (indexed === null || indexed.earliestAt === null) return 'missed';
-  return indexed.earliestAt <= check.heldEarliestAt ? 'covered' : 'late';
+  return indexed.earliestAt <= check.heldDueAt ? 'covered' : 'late';
 }
 
 /**
@@ -72,8 +75,8 @@ export async function readTenantDueIndexRows(
 export interface TenantDueCoverageNamed {
   tenantId: string;
   verdict: 'late' | 'missed' | 'unread';
-  /** The earliest row the object held before the check. */
-  heldEarliestAt: number;
+  /** The earliest row the object held, as the check left it (`heldDueAt`): what the index was judged against. */
+  dueAt: number;
   /** The earliest the index held; null for a cleared row; `absent` for none; `unread` when it could not be read. */
   indexedAt: number | null | 'absent' | 'unread';
 }
@@ -111,7 +114,7 @@ export function tenantDueCoverage(): {
         report.named.push({
           tenantId,
           verdict,
-          heldEarliestAt: check.heldEarliestAt!,
+          dueAt: check.heldDueAt!,
           indexedAt: indexed === undefined ? 'unread' : indexed === null ? 'absent' : indexed.earliestAt,
         });
       }
