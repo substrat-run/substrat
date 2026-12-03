@@ -25,7 +25,7 @@ if (push && !account) {
   process.exit(2);
 }
 
-const run = (cmd, args, opts = {}) => execFileSync(cmd, args, { stdio: ['ignore', 'pipe', 'inherit'], encoding: 'utf8', ...opts }).trim();
+const run = (cmd, args, opts = {}) => execFileSync(cmd, args, { stdio: ['ignore', 'pipe', 'inherit'], encoding: 'utf8', ...opts })?.trim() ?? '';
 const pins = {};
 for (const runtime of readdirSync(RUNTIMES)) {
   const repository = `substrat-pass-${runtime}`;
