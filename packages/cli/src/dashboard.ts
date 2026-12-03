@@ -6,7 +6,12 @@
  *
  * Reads only: the dashboard refuses any other method with this login, and the command sends none.
  * A change is made signed in to the dashboard itself.
+ *
+ * The request goes through the CLI's one transport (#971), pointed at the dashboard rather than
+ * the control plane: its `request` applies the base URL and the headers and hands back the
+ * answer, which this module reads in the dashboard's own terms.
  */
+import { ControlPlaneTransport } from '@substrat-run/control-plane-client';
 import { failureMessage } from './problem.js';
 
 /**
@@ -44,7 +49,7 @@ export function teamRoute(teamId: string, path: string): string {
   return `/api/teams/${encodeURIComponent(teamId)}/${pathname}${query.length ? `?${query.join('?')}` : ''}`;
 }
 
-export type Fetch = (url: string, init: RequestInit) => Promise<Response>;
+export type Fetch = typeof globalThis.fetch;
 
 /** Read one team route. Throws the dashboard's refusal, read as every other command reads one. */
 export async function readDashboard(opts: {
@@ -55,9 +60,17 @@ export async function readDashboard(opts: {
   path: string;
   fetch?: Fetch;
 }): Promise<unknown> {
-  const url = `${opts.dashboardUrl.replace(/\/+$/, '')}${teamRoute(opts.teamId, opts.path)}`;
-  const send: Fetch = opts.fetch ?? ((u, init) => fetch(u, init));
-  const res = await send(url, { method: 'GET', headers: { authorization: `Bearer ${opts.bearerToken}`, accept: 'application/json' } });
+  const route = teamRoute(opts.teamId, opts.path);
+  const dashboard = new ControlPlaneTransport({
+    baseUrl: opts.dashboardUrl.replace(/\/+$/, ''),
+    actor: null,
+    // A read carries no body, so no content type.
+    contentType: null,
+    headers: { authorization: `Bearer ${opts.bearerToken}`, accept: 'application/json' },
+    ...(opts.fetch ? { fetch: opts.fetch } : {}),
+  });
+  const url = dashboard.urlFor(route);
+  const res = await dashboard.request(route, { method: 'GET' });
   const body = await res.text();
   if (!res.ok) {
     const hint =

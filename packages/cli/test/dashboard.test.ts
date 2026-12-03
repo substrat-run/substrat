@@ -23,12 +23,12 @@ describe('substrat dashboard', () => {
   });
 
   it('reads with the browser login alone, and says what a refusal means', async () => {
-    const sent: Array<{ url: string; init: RequestInit }> = [];
+    const sent: Array<{ url: string; init: RequestInit | undefined }> = [];
     const answer = (status: number, body: string, type = 'application/json') =>
-      async (url: string, init: RequestInit) => {
-        sent.push({ url, init });
+      (async (url: string | URL | Request, init?: RequestInit) => {
+        sent.push({ url: String(url), init });
         return new Response(body, { status, headers: { 'content-type': type } });
-      };
+      }) as typeof fetch;
 
     const ok = await readDashboard({
       dashboardUrl: 'https://app.substrat.net/',
@@ -40,6 +40,8 @@ describe('substrat dashboard', () => {
     expect(ok).toEqual({ entries: [] });
     expect(sent[0]!.url).toBe(`https://app.substrat.net/api/teams/${TEAM}/apps`);
     expect(sent[0]!.init).toEqual({ method: 'GET', headers: { authorization: 'Bearer tok', accept: 'application/json' } });
+    // The transport's own credential headers are not added to a dashboard read.
+    expect(Object.keys(sent[0]!.init!.headers as Record<string, string>).sort()).toEqual(['accept', 'authorization']);
 
     const problem = JSON.stringify({ type: 'about:blank', title: 'Unauthorized', status: 401, detail: 'not signed in', code: 'unauthenticated' });
     await expect(
