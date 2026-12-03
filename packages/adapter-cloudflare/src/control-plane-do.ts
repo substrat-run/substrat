@@ -387,7 +387,7 @@ import type {
   ErrorCode,
 } from '@substrat-run/contracts';
 import type { DependentErasure, OwedDependentErasure } from '@substrat-run/contracts';
-import { assertReplayableDump, AUTO_ADMISSION_NOTE, instant, isRuntimeTable, opsFailureFingerprint, ROUTE_SCOPE_HOSTNAMES_MAX, SCOPE_DUMP_PAGE_MAX_BYTES, SCOPE_GATE_REASONS, substratError } from '@substrat-run/contracts';
+import { admittedBundleAudit, assertReplayableDump, AUTO_ADMISSION_NOTE, instant, isRuntimeTable, opsFailureFingerprint, ROUTE_SCOPE_HOSTNAMES_MAX, SCOPE_DUMP_PAGE_MAX_BYTES, SCOPE_GATE_REASONS, substratError } from '@substrat-run/contracts';
 import type { AccessLogMethod, DeploymentWireAuth, FindingEntry, FindingFilter, FindingRuleEntry, FindingRuleInput, FindingStatusInput } from '@substrat-run/contracts';
 import type { ConnectLink, ConnectLinkConsume } from '@substrat-run/contracts';
 
@@ -645,6 +645,8 @@ export interface VersionRow {
   manifest_json: string | null;
   /** Push provenance (`versionOrigin` JSON) — null for a pre-tracking push. */
   origin_json: string | null;
+  /** #3612: the sha256 the control plane took of the module bytes; null before it took one. */
+  bundle_digest?: string | null;
   created_at: string;
 }
 
@@ -1227,6 +1229,8 @@ const DIRECTORY_DDL = `
     migration_digest_derived INTEGER,
     -- #2351: the digest of the migrations read from the version's bundle. NULL = never read.
     migrations_extracted TEXT,
+    -- #3612: the sha256 the control plane took of the module bytes it stored. NULL = pushed before.
+    bundle_digest     TEXT,
     created_at        TEXT NOT NULL,
     UNIQUE (vertical_slug, version)
   );
@@ -2778,6 +2782,8 @@ export class ControlPlaneDO extends DurableObject {
     this.addColumn('vertical_versions', 'migration_digest_derived INTEGER');
     // #2351: the digest of the migrations read from the bundle; NULL = never read.
     this.addColumn('vertical_versions', 'migrations_extracted TEXT');
+    // #3612: the sha256 the control plane took of the module bytes; NULL = pushed before.
+    this.addColumn('vertical_versions', 'bundle_digest TEXT');
     // #33: the SKU flag learns to express a plan. All nullable — a legacy row
     // reads as a perpetual boolean flag, exactly its pre-widening semantics.
     this.addColumn('_substrat_entitlements', 'expires_at TEXT');
@@ -5468,6 +5474,8 @@ export class ControlPlaneDO extends DurableObject {
     admission: string; admissionNote: string | null; manifestJson: string | null;
     originJson: string | null;
     migrations: DeclaredMigration[] | null;
+    /** #3612: absent from a caller older than the digest, which stores none. */
+    bundleDigest?: string | null;
     createdAt: string;
   }, audit?: AdminEntryInput): void {
     // #2528: whether it self-admits is judged on the vertical as this unit reads it — a PRIVATE
@@ -5483,11 +5491,11 @@ export class ControlPlaneDO extends DurableObject {
         `INSERT INTO vertical_versions
            (id, vertical_slug, version, manifest_digest, permission_digest,
             migration_digest, deployment_ref, admission, admission_note, manifest_json,
-            origin_json, migration_count, migrations_split, migration_digest_derived, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, ?)`,
+            origin_json, migration_count, migrations_split, migration_digest_derived, bundle_digest, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, ?, ?)`,
         v.id, v.verticalSlug, v.version, v.manifestDigest, v.permissionDigest,
         v.migrationDigest, v.deploymentRef, admission, selfAdmits ? AUTO_ADMISSION_NOTE : null, v.manifestJson,
-        v.originJson, v.migrations?.length ?? null, v.createdAt,
+        v.originJson, v.migrations?.length ?? null, v.bundleDigest ?? null, v.createdAt,
       );
       writeVersionMigrations(this.kernelSql, v.id, v.migrations);
       // #2286: the version's scope-store bindings, refusing one moved to another driver, in the insert's transaction.
@@ -5654,7 +5662,7 @@ export class ControlPlaneDO extends DurableObject {
       this.sql
         .exec(
           `SELECT id, vertical_slug, version, manifest_digest, permission_digest, migration_digest,
-                  migration_digest_derived, deployment_ref, admission, admission_note, origin_json, created_at,
+                  migration_digest_derived, deployment_ref, admission, admission_note, origin_json, bundle_digest, created_at,
                   CASE WHEN json_valid(manifest_json) THEN manifest_json -> '$.outbound' END AS outbound_json,
                   CASE WHEN json_valid(manifest_json) THEN manifest_json -> '$.calls' END AS calls_json
              FROM vertical_versions WHERE ${where.join(' AND ')}${tail}`,
@@ -5688,11 +5696,11 @@ export class ControlPlaneDO extends DurableObject {
       const v = this.versionAdmission(id);
       if (v.admission === 'admitted') {
         if (v.admission_note !== AUTO_ADMISSION_NOTE) return false;
-        row = { before: { admission: v.admission, note: v.admission_note }, after: { admission: 'admitted', note: null } };
+        row = { before: { admission: v.admission, note: v.admission_note }, after: { admission: 'admitted', note: null, ...admittedBundleAudit(id, v.bundle_digest) } };
       } else if (v.admission === 'rejected') {
         throw substratError('conflict', `version ${id} was rejected — publish a new one`);
       } else {
-        row = { before: { admission: v.admission }, after: { admission: 'admitted' } };
+        row = { before: { admission: v.admission }, after: { admission: 'admitted', ...admittedBundleAudit(id, v.bundle_digest) } };
       }
       return this.sql.exec("UPDATE vertical_versions SET admission = 'admitted', admission_note = NULL WHERE id = ?", id)
         .rowsWritten > 0;
@@ -5712,9 +5720,9 @@ export class ControlPlaneDO extends DurableObject {
     }, audit && (() => ({ ...audit, before, after: { admission: 'rejected', note } })));
   }
 
-  private versionAdmission(id: string): { admission: string; admission_note: string | null } {
-    const v = this.sql.exec('SELECT admission, admission_note FROM vertical_versions WHERE id = ?', id)
-      .toArray()[0] as { admission: string; admission_note: string | null } | undefined;
+  private versionAdmission(id: string): { admission: string; admission_note: string | null; bundle_digest: string | null } {
+    const v = this.sql.exec('SELECT admission, admission_note, bundle_digest FROM vertical_versions WHERE id = ?', id)
+      .toArray()[0] as { admission: string; admission_note: string | null; bundle_digest: string | null } | undefined;
     if (!v) throw substratError('not_found', `unknown version ${id}`);
     return v;
   }

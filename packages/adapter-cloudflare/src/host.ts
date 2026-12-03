@@ -68,7 +68,7 @@ import {
   bindHostnameInput,
   channelHistoryEntry,
   hostnameBinding,
-  publishVersionInput,
+  storedVersionInput,
   AUTO_ADMISSION_NOTE,
   registerVerticalInput,
   vertical as verticalSchema,
@@ -247,7 +247,7 @@ import {
   type PromotionAcknowledgement,
   type BindHostnameInput,
   type HostnameBinding,
-  type PublishVersionInput,
+  type StoredVersionInput,
   type RegisterVerticalInput,
   type Vertical,
   type VerticalVersion,
@@ -1168,6 +1168,7 @@ interface ControlPlaneStub {
     admission: string; admissionNote: string | null; manifestJson: string | null;
     originJson: string | null;
     migrations: DeclaredMigration[] | null;
+    bundleDigest?: string | null;
     createdAt: string;
   }, audit: AdminEntry): Promise<void>;
   verticalScopeStores(slug: string): Promise<VerticalScopeStore[]>;
@@ -8465,6 +8466,7 @@ export class CloudflareScopeHost implements ScopeHost {
         origin: r.origin_json ? JSON.parse(r.origin_json) : null,
         outbound,
         calls,
+        bundleDigest: r.bundle_digest ?? null,
         createdAt: r.created_at,
       });
 
@@ -9877,8 +9879,9 @@ export class CloudflareScopeHost implements ScopeHost {
         await this.recordAccess(actor, 'listVerticals', {}, page ?? null, rows.length);
         return rows.map(mapVertical);
       },
-      publishVersion: async (actor, input: PublishVersionInput) => {
-        const parsed = publishVersionInput.parse(input);
+      publishVersion: async (actor, input: StoredVersionInput) => {
+        // #3612: the stored input, whose `bundleDigest` only the control plane's own push sets.
+        const parsed = storedVersionInput.parse(input);
         const owning = await this.cp.readVertical(parsed.verticalSlug);
         if (!owning) {
           throw substratError('not_found', `unknown vertical '${parsed.verticalSlug}'`);
