@@ -72,11 +72,25 @@ export interface TenantDueLag {
   oldestTenantId: string | null;
 }
 
+/** One tenant's row as the index holds it. */
+export interface TenantDueIndexRow {
+  tenantId: string;
+  /** Epoch ms of the earliest due row last noted; null once the tenant's object cleared. */
+  earliestAt: number | null;
+  stamp: number;
+}
+
 /** The RPC surface a `defineTenantDueIndexDO` class exposes over its stub. */
 export interface TenantDueIndexDo {
   note(tenantId: string, stamp: number, earliestAt: number | null): Promise<TenantDueNote>;
   overdue(query: TenantDueOverdueQuery): Promise<TenantDueOverduePage>;
   lag(query: { now: number; overdueAfterMs?: number; cap?: number }): Promise<TenantDueLag>;
+  /**
+   * The rows held for these tenants, at most {@link TENANT_DUE_INDEX_PAGE} a call; a tenant the index
+   * has never been told about is left out. A read by primary key, for the pass's coverage reading
+   * (`tenant-due-coverage.ts`): it wakes, arms and runs nothing.
+   */
+  rows(tenantIds: readonly string[]): Promise<TenantDueIndexRow[]>;
 }
 
 const cursorOf = (earliestAt: number, tenantId: string) => `${earliestAt}:${tenantId}`;
@@ -132,6 +146,18 @@ export function defineTenantDueIndexDO<Env>(): new (ctx: DurableObjectState, env
         tenants: page.map((r) => ({ tenantId: r.tenant_id, earliestAt: r.earliest_at, lagMs: query.now - r.earliest_at })),
         next: rows.length > limit && last ? cursorOf(last.earliest_at, last.tenant_id) : null,
       };
+    }
+
+    async rows(tenantIds: readonly string[]): Promise<TenantDueIndexRow[]> {
+      if (tenantIds.length > TENANT_DUE_INDEX_PAGE) {
+        throw new Error(`at most ${TENANT_DUE_INDEX_PAGE} tenants a read, not ${tenantIds.length}`);
+      }
+      if (tenantIds.length === 0) return [];
+      // One bound parameter however many ids, so the read stays inside a Durable Object's limits.
+      return this.ctx.storage.sql.exec<{ tenant_id: string; earliest_at: number | null; stamp: number }>(
+        `SELECT tenant_id, earliest_at, stamp FROM tenant_due WHERE tenant_id IN (SELECT value FROM json_each(?))`,
+        JSON.stringify(tenantIds),
+      ).toArray().map((r) => ({ tenantId: r.tenant_id, earliestAt: r.earliest_at, stamp: r.stamp }));
     }
 
     async lag(query: { now: number; overdueAfterMs?: number; cap?: number }): Promise<TenantDueLag> {

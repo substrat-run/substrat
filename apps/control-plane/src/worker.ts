@@ -121,9 +121,15 @@ import {
   defineConnectionSweepDO,
   defineTenantDueWorkDO,
   tenantDueWorkName,
+  type TenantDueCheck,
   type TenantDueItem,
   type TenantDueKind,
   type TenantDueWorkDo,
+  defineTenantDueIndexDO,
+  readTenantDueIndexRows,
+  tenantDueCoverage,
+  TENANT_DUE_INDEX_NAME,
+  type TenantDueIndexDo,
   kickCoalescerName,
   type KickCoalescerDo,
   type KickOutcome,
@@ -1034,6 +1040,16 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   /** K-69, step 4.2: one Durable Object per connection, whose alarm runs its sweep (`ConnectionSweepDO`). */
   CONNECTION_SWEEP?: DurableObjectNamespace;
   TENANT_DUE_WORK?: DurableObjectNamespace;
+  /** K-69's safety net (#3540): the one tenant due index (`TenantDueIndexDO`). Read only under `TENANT_DUE_INDEX_NOTES`. */
+  TENANT_DUE_INDEX?: DurableObjectNamespace;
+  /**
+   * K-69 (#3540): 'on' gives the tenants' due-work objects the index to note into (after the arm, the
+   * adapter's default order), and has the pass's handoff check read the index before it hands over and
+   * log what it rescued that the index did and did not cover (`tenantDueIndex: 'coverage'`). Unset,
+   * nothing notes into or reads the index, and the objects and the pass run as before. It moves no
+   * work: the nudge stays unbound and the handoff check stays the fallback.
+   */
+  TENANT_DUE_INDEX_NOTES?: string;
   /** K-69 (#3650): use tenant alarms for the respective phase when set to 'tenant'. */
   REAP_OWNER?: string;
   SCOPE_COPY_OWNER?: string;
@@ -3042,15 +3058,8 @@ function lifecycleRetryOwnerFor(env: Env): LifecycleRetryOwner {
         due.push({ kind: 'lifecycle', unit: item.scopeId, dueAt: item.dueAt });
         byTenant.set(item.tenantId, due);
       }
-      let failures = 0;
-      for (const [tenant, due] of byTenant) {
-        try {
-          await ensureTenantDueWork(env, tenant, due);
-        } catch (err) {
-          failures += 1;
-          console.error('lifecycle alarm check failed', { tenantId: tenant, err });
-        }
-      }
+      const failures = await handOverTenantDueWork(env, 'lifecycle', byTenant, (tenant, err) =>
+        console.error('lifecycle alarm check failed', { tenantId: tenant, err }));
       if (failures) throw new Error(`could not arm lifecycle alarms for ${failures} tenants`);
     },
   };
@@ -3073,23 +3082,58 @@ async function handOverHostnames(
     items.push({ kind, unit: row.hostname, dueAt });
     byTenant.set(row.tenantId, items);
   }
-  let failures = 0;
-  for (const [tenant, items] of byTenant) {
-    try {
-      await ensureTenantDueWork(env, tenant, items);
-    } catch (err) {
-      failures += 1;
-      console.error('hostname alarm check failed', { tenantId: tenant, kind, err });
-    }
-  }
+  const failures = await handOverTenantDueWork(env, kind, byTenant, (tenant, err) =>
+    console.error('hostname alarm check failed', { tenantId: tenant, kind, err }));
   if (failures) throw new Error(`could not arm hostname alarms for ${failures} tenants`);
 }
 
-async function ensureTenantDueWork(env: Env, tenant: string, items: readonly TenantDueItem[]): Promise<void> {
+async function ensureTenantDueWork(env: Env, tenant: string, items: readonly TenantDueItem[]): Promise<TenantDueCheck> {
   const ns = env.TENANT_DUE_WORK!;
   const owner = ns.get(ns.idFromName(tenantDueWorkName(tenant))) as unknown as TenantDueWorkDo;
   const check = await owner.ensure(tenant, items);
   if (check.overdue) console.warn(JSON.stringify({ tenantDueWork: 'overdue', tenantId: tenant, ...check }));
+  return check;
+}
+
+/** K-69's safety net (#3540): the tenant due index, when `TENANT_DUE_INDEX_NOTES` is on. */
+function tenantDueIndexFor(env: Env): TenantDueIndexDo | undefined {
+  if (env.TENANT_DUE_INDEX_NOTES !== 'on' || !env.TENANT_DUE_INDEX) return undefined;
+  return env.TENANT_DUE_INDEX.get(env.TENANT_DUE_INDEX.idFromName(TENANT_DUE_INDEX_NAME)) as unknown as TenantDueIndexDo;
+}
+
+/**
+ * The pass's handoff check for one site: `ensure` each tenant's items, a failure reported and the
+ * rest handed over all the same. Returns how many tenants failed.
+ *
+ * With `TENANT_DUE_INDEX_NOTES` on it is also K-69's coverage reading (#3540,
+ * `tenant-due-coverage.ts`): the index is read for these tenants BEFORE the handoff (each `ensure`
+ * notes its object as it leaves), and one line says, of the tenants this check rescued (a lost alarm,
+ * an overdue row), how many the index held and would have had the nudge find, and names those it did
+ * not. That line is the evidence the check's retirement waits on; a read that fails is `unread`.
+ */
+async function handOverTenantDueWork(
+  env: Env,
+  site: string,
+  byTenant: ReadonlyMap<string, readonly TenantDueItem[]>,
+  onFailure: (tenant: string, err: unknown) => void,
+): Promise<number> {
+  const index = byTenant.size > 0 ? tenantDueIndexFor(env) : undefined;
+  const before = index
+    ? await readTenantDueIndexRows(index, [...byTenant.keys()], (err) => console.error('tenant due index read failed', { site, err }))
+    : undefined;
+  const coverage = index ? tenantDueCoverage() : undefined;
+  let failures = 0;
+  for (const [tenant, items] of byTenant) {
+    try {
+      const check = await ensureTenantDueWork(env, tenant, items);
+      coverage?.add(tenant, check, before?.get(tenant));
+    } catch (err) {
+      failures += 1;
+      onFailure(tenant, err);
+    }
+  }
+  if (coverage) console.log(JSON.stringify({ tenantDueIndex: 'coverage', site, ...coverage.report() }));
+  return failures;
 }
 
 async function checkTenantReapAlarms(env: Env, due: readonly OwnedReap[]): Promise<void> {
@@ -3099,15 +3143,8 @@ async function checkTenantReapAlarms(env: Env, due: readonly OwnedReap[]): Promi
     items.push({ kind: reap.kind, unit: reap.scopeId ?? reap.tenantId, dueAt: Date.parse(reap.dueAt) });
     byTenant.set(reap.tenantId, items);
   }
-  let failures = 0;
-  for (const [tenant, items] of byTenant) {
-    try {
-      await ensureTenantDueWork(env, tenant, items);
-    } catch (err) {
-      failures += 1;
-      console.error('reap alarm check failed', { tenantId: tenant, err });
-    }
-  }
+  const failures = await handOverTenantDueWork(env, 'reap', byTenant, (tenant, err) =>
+    console.error('reap alarm check failed', { tenantId: tenant, err }));
   if (failures) throw new Error(`Could not arm reap alarms for ${failures} tenants`);
 }
 
@@ -3124,20 +3161,23 @@ async function checkTenantCopyAlarms(env: Env): Promise<void> {
   let after = '';
   for (;;) {
     const page = await directory.listDueScopeCopyTenants({ after, now, by, limit });
-    for (const row of page) {
-      try {
-        await ensureTenantDueWork(env, row.tenantId, [{ kind: 'copies', unit: row.tenantId, dueAt: Date.parse(row.dueAt) }]);
-      } catch (err) {
-        console.error('copy alarm check failed', { tenantId: row.tenantId, err });
-      }
-      after = row.tenantId;
-    }
+    const byTenant = new Map<string, TenantDueItem[]>(
+      page.map((row) => [row.tenantId, [{ kind: 'copies', unit: row.tenantId, dueAt: Date.parse(row.dueAt) }]]),
+    );
+    await handOverTenantDueWork(env, 'copies', byTenant, (tenant, err) =>
+      console.error('copy alarm check failed', { tenantId: tenant, err }));
+    after = page.at(-1)?.tenantId ?? after;
     if (page.length < limit) return;
   }
 }
 
+/** K-69's safety net (#3540): where the tenants' due-work objects note their earliest row, under `TENANT_DUE_INDEX_NOTES`. */
+export const TenantDueIndexDO = defineTenantDueIndexDO<Env>();
+
 export const TenantDueWorkDO = defineTenantDueWorkDO<Env>({
   owned: tenantOwnsDueWork,
+  // After the arm, the adapter's default: K-69's note-first order and its cadence are still the owner's.
+  index: tenantDueIndexFor,
   async run(env, tenant, row) {
     const t = tenantId.parse(tenant);
     const host = hostFor(env);

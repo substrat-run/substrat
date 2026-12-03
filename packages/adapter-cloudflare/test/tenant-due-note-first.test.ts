@@ -39,13 +39,13 @@ describe('the note before the arm (K-69, indexOrder: note-first)', () => {
 
     // The index refuses: the row is held, no alarm is set, and the index holds nothing.
     await fault(t, 'down');
-    expect(await objectOf(t).ensure(t, [item('later', now + H)])).toEqual({ held: 0, started: 1, overdue: 0 });
+    expect(await objectOf(t).ensure(t, [item('later', now + H)])).toEqual({ held: 0, started: 1, overdue: 0, heldEarliestAt: null, unarmed: false });
     expect(await stateOf(t)).toEqual({ rows: ['row:tenant:later'], alarm: null, noted: null });
     expect(await index().row(t)).toBeNull();
 
     // The pass's handoff check is the next invocation: it notes, and only then arms.
     await fault(t, null);
-    expect(await objectOf(t).ensure(t, [item('later', now + H)])).toEqual({ held: 1, started: 0, overdue: 0 });
+    expect(await objectOf(t).ensure(t, [item('later', now + H)])).toEqual({ held: 1, started: 0, overdue: 0, heldEarliestAt: now + H, unarmed: true });
     const after = await stateOf(t);
     expect(after).toMatchObject({ rows: ['row:tenant:later'], alarm: now + H, noted: { earliestAt: now + H } });
     expect(await index().row(t)).toEqual({ earliestAt: now + H, stamp: after.noted?.stamp });
@@ -180,7 +180,7 @@ describe('the note before the arm (K-69, indexOrder: note-first)', () => {
 
     // The handoff's reply comes last, older than the clear: it is never recorded.
     await index().release(t);
-    expect(await handoff).toEqual({ held: 1, started: 0, overdue: 0 });
+    expect(await handoff).toEqual({ held: 1, started: 0, overdue: 0, heldEarliestAt: now - 60_000, unarmed: false });
     expect((await stateOf(t)).noted).toEqual(reset ? null : tomb);
 
     // So the next note that fails arms nothing: the index holds null, and a lost alarm would be unseen.
@@ -191,7 +191,7 @@ describe('the note before the arm (K-69, indexOrder: note-first)', () => {
 
     // The next `ensure` the index takes notes the row, and only then arms.
     await fault(t, null);
-    expect(await objectOf(t).ensure(t, [item('later', now + H)])).toEqual({ held: 1, started: 0, overdue: 0 });
+    expect(await objectOf(t).ensure(t, [item('later', now + H)])).toEqual({ held: 1, started: 0, overdue: 0, heldEarliestAt: now + H, unarmed: true });
     expect(await stateOf(t)).toMatchObject({ alarm: now + H, noted: { earliestAt: now + H } });
     expect((await index().row(t))?.earliestAt).toBe(now + H);
   });

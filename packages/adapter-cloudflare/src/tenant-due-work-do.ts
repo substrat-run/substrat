@@ -71,6 +71,14 @@ export interface TenantDueCheck {
   started: number;
   /** Held, and due more than `overdueAfterMs` ago: the alarm was lost or keeps failing; armed for now. */
   overdue: number;
+  /**
+   * What the object held before this check, so the pass can say whether the safety net would have
+   * found what it rescued (`tenant-due-coverage.ts`, #3540): the earliest time any row already held
+   * was due, and null when it held none.
+   */
+  heldEarliestAt: number | null;
+  /** It held rows before this check and no alarm stood for them: a lost alarm, which the check armed. */
+  unarmed: boolean;
 }
 
 /**
@@ -224,7 +232,14 @@ export function defineTenantDueWorkDO<Env>(
           throw new Error(`this object holds the due work of tenant ${stored}, not ${tenantId}`);
         }
         const now = Date.now();
-        const check: TenantDueCheck = { held: 0, started: 0, overdue: 0 };
+        const before = await this.#rows();
+        const check: TenantDueCheck = {
+          held: 0,
+          started: 0,
+          overdue: 0,
+          heldEarliestAt: before.length === 0 ? null : Math.min(...before.map((r) => r.nextAt)),
+          unarmed: before.length > 0 && (await this.ctx.storage.getAlarm()) === null,
+        };
         if (items.length === 0) return check;
         for (const item of items) {
           if (!KIND_ORDER.includes(item.kind) || !Number.isFinite(item.dueAt)) {

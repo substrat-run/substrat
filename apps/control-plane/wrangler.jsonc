@@ -180,7 +180,10 @@
 			// K-69, step 4.2 (#3376): one per connection, whose alarm runs that connection's sweep
 			// when CONNECTOR_SWEEP_OWNER is `connection`. Its address and its alarm, nothing else.
 			{ "name": "CONNECTION_SWEEP", "class_name": "ConnectionSweepDO" },
-			{ "name": "TENANT_DUE_WORK", "class_name": "TenantDueWorkDO" }
+			{ "name": "TENANT_DUE_WORK", "class_name": "TenantDueWorkDO" },
+			// K-69's safety net (#3540): one index of the tenants' earliest due rows. Bound and EMPTY
+			// unless TENANT_DUE_INDEX_NOTES is `on`: nothing notes into it or reads it otherwise.
+			{ "name": "TENANT_DUE_INDEX", "class_name": "TenantDueIndexDO" }
 		]
 	},
 	"migrations": [
@@ -231,6 +234,11 @@
 		{
 			"tag": "v10",
 			"new_sqlite_classes": ["TenantDueWorkDO"]
+		},
+		{
+			// K-69's safety net (#3540): the tenant due index. Removing it later needs a `deleted_classes` migration.
+			"tag": "v11",
+			"new_sqlite_classes": ["TenantDueIndexDO"]
 		}
 	],
 	// Pushed verticals are reached through the WfP dispatch namespace, not static
@@ -432,7 +440,8 @@
 					{ "name": "DIRECTORY_REGISTRY", "class_name": "DirectoryRegistryDO" },
 					{ "name": "TENANT_DIRECTORY", "class_name": "TenantDirectoryDO" },
 					{ "name": "CONNECTION_SWEEP", "class_name": "ConnectionSweepDO" },
-					{ "name": "TENANT_DUE_WORK", "class_name": "TenantDueWorkDO" }
+					{ "name": "TENANT_DUE_WORK", "class_name": "TenantDueWorkDO" },
+					{ "name": "TENANT_DUE_INDEX", "class_name": "TenantDueIndexDO" }
 				]
 			},
 			"migrations": [
@@ -445,7 +454,8 @@
 				{ "tag": "v7", "new_sqlite_classes": ["PlatformDrainKickDO"] },
 				{ "tag": "v8", "new_sqlite_classes": ["DirectoryRegistryDO", "TenantDirectoryDO"] },
 				{ "tag": "v9", "new_sqlite_classes": ["ConnectionSweepDO"] },
-				{ "tag": "v10", "new_sqlite_classes": ["TenantDueWorkDO"] }
+				{ "tag": "v10", "new_sqlite_classes": ["TenantDueWorkDO"] },
+				{ "tag": "v11", "new_sqlite_classes": ["TenantDueIndexDO"] }
 			],
 			// Own dispatch namespace — a test control plane must never push verticals
 			// into prod's `substrat-verticals`. Create: wrangler dispatch-namespace create substrat-verticals-test

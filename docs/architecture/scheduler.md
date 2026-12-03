@@ -260,6 +260,25 @@ In both orders the pass's handoff check, whose every `ensure` notes the tenant a
 for that, and is not retired by the nudge. Nothing binds the order: the control plane's object keeps
 the default.
 
+**The coverage reading (#3540): what the index covers of what the check rescues.** The handoff
+check can be retired only on evidence that the index, read by the nudge, finds every tenant the check
+finds. The control plane binds the index (`TENANT_DUE_INDEX`, class migration `v11`), and with
+`TENANT_DUE_INDEX_NOTES=on` (unset by default) its due-work objects note into it after each arm, and
+each handoff site of the pass (reaps, copies, custom-domain steps, platform-hostname heals, lifecycle
+deliveries) reads the index for its tenants **before** it hands over, since each `ensure` notes its
+object as it leaves. `ensure` says what the object held before the check: the earliest row's time
+(`heldEarliestAt`) and whether an alarm stood for its rows (`unarmed` when none did). A tenant the check
+**rescued**, a lost alarm or a row past the hour, is then judged (`tenant-due-coverage.ts`):
+`covered` when the index held an earliest at or before the object's, so the nudge's selection would
+have named it within its bound; `late` when it held a later one (a note on an earlier row was lost);
+`missed` when it held nothing or a cleared row; `unread` when the read failed. Work the check
+*started*, rows no object held, is counted apart (`unheld`): no index can cover it, and the site says
+whether it is the event path's miss or a heal the pass still owns. Each site logs one line,
+`{"tenantDueIndex":"coverage","site":…,"rescued":…,"covered":…,"late":…,"missed":…,"unread":…,"unheld":…,"named":[…]}`,
+naming up to 20 of the tenants not covered. The check is retirable once, across a period the owner
+sets, `late`, `missed` and `unread` stay at zero and `unheld` is explained site by site. The switch
+moves no work: with it on the check still rescues every tenant it did, and the nudge stays unbound.
+
 ### 3.3 The CP-less vertical's own timer (#461) — landed
 
 A **CP-less dispatch vertical** (scope-local-permissions.md §8 stage 3 — what `substrat push`
