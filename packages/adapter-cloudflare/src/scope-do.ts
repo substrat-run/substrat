@@ -402,6 +402,9 @@ import {
   type LiveSocketsHandle,
   type SupervisedLiveSocket,
   type SupervisedReply,
+  type ScopeBrokerMethod,
+  type ScopePlatformCall,
+  type ScopePlatformSwitches,
 } from './scope-facets.js';
 import { OperationQueue } from './serialization.js';
 import type { AnalyticsEngineDatasetLike } from './connector-calls.js';
@@ -610,7 +613,7 @@ import {
 } from '@substrat-run/kernel';
 import type { DeliveryBrokerRpc } from './delivery-broker-do.js';
 import { SCOPE_SWEEPER_NAME, kickPlatformDrain, runScopeDueWork, type ScopePurgeAnswer, type ScopeSweepHost } from './scope-sweeper-do.js';
-import { SCOPE_WAKE_KEY, keepRegisteredMeanwhile, kickControlPlane, runWake, wakeAfterCommit, wakeDueAt, type CommitWork, type ScopeWakeState, type WakeWork } from './scope-wake.js';
+import { SCOPE_WAKE_KEY, keepRegisteredMeanwhile, kickControlPlane, runWake, wakeAfterCommit, wakeDueAt, type CommitWork, type ScopeWakeState, type WakeAnswer, type WakeKick, type WakeWork } from './scope-wake.js';
 import { CARRIED_AWAY_KEY, COPY_MARK_CLEARED_KEY, KEPT_COPY_REFUSAL, KEPT_DIVERGENT_KEY, LOAD_STAMP_KEY, STORE_LOCAL_META_KEYS, WRITE_REVISION_KEY, carriedAwayDump, isCopyMarkInsert, isWriteStatement, type CarriedAway, type KeptCopy, type LoadMarker, assertSpineTablesBuilt, clearCopyMarker, dumpRowsInsert, isSpineTable, markCopyOrigin, repointScopeGrants, settleCopiedWork, emittedHere, IS_COPY_SQL, CLEAN_ROOM_COPY_SQL, isCopyLoad, isLifecycleWrite, readLifecycle, settleLifecycleAfterLoad, writeLifecycle, spineColumnAdditions, type RepointSource } from '@substrat-run/kernel';
 import { GRANT_CHILDREN_INDEX_DDL, SHAPE_MARKER_INDEX_DDL, grantedEntitiesForContext, type ShapeCursor } from '@substrat-run/kernel';
 
@@ -2181,6 +2184,13 @@ function scopeClass(
     #facetWakeAt: number | null = null;
     /** Track B: the tenant this facet's scope was provisioned for, once read (it never changes). */
     #facetTenant: string | null = null;
+    /**
+     * #3466: what each supervised call now inside this facet carries (`ScopePlatformCall`), newest
+     * last. A facet's env is empty, so this is the only way its platform switches and reach arrive:
+     * per call, and gone with it. Every path that reaches out runs inside a call; with none inside,
+     * every switch reads off, as a facet's always did.
+     */
+    #platformCalls: ScopePlatformCall[] = [];
 
     constructor(ctx: DurableObjectState, env: ScopeDoEnv) {
       super(ctx, env);
@@ -3213,7 +3223,7 @@ function scopeClass(
       // K-74: with a broker bound, only what it has acknowledged may go: the scope's own marks,
       // which are only ever at or below what the broker holds, so the prune keeps more, never less.
       // A5: only while this scope hands off at all; off, the broker holds nothing it still owes.
-      const handedOffThrough = this.env.SUBSTRAT_DELIVERY_BROKER && (await this.handoffOptions()) !== null
+      const handedOffThrough = this.platformSwitches().broker && (await this.handoffOptions()) !== null
         ? ((await this.ctx.storage.get<HandoffState>(DELIVERY_HANDOFF_KEY))?.marks?.event ?? null)
         : undefined;
       return this.queue.enqueue(() =>
@@ -4651,13 +4661,21 @@ function scopeClass(
      * A call that throws carries no wake: the supervisor keeps the alarm it armed before the call,
      * and the wake stays here for the next call to carry.
      */
-    async supervisedCall(method: string, args: unknown[]): Promise<SupervisedReply> {
+    async supervisedCall(method: string, args: unknown[], platform?: ScopePlatformCall): Promise<SupervisedReply> {
       this.assertFacet('supervisedCall');
       const callable =
         method === 'alarm' || method === 'liveAdmit' || (typeof method === 'string' && !SUPERVISOR_OWNED_METHODS.has(method) && definedHere(this, method));
       const fn = callable ? (this as unknown as Record<string, unknown>)[method] : undefined;
       if (typeof fn !== 'function') throw new Error(`scope facet: no forwarded method '${String(method)}'`);
-      const value = await (fn as (...a: unknown[]) => unknown).apply(this, Array.isArray(args) ? args : []);
+      // #3466: the platform this call carries, live for exactly as long as the call is inside.
+      const live = platform && typeof platform === 'object' ? platform : null;
+      if (live) this.#platformCalls.push(live);
+      let value: unknown;
+      try {
+        value = await (fn as (...a: unknown[]) => unknown).apply(this, Array.isArray(args) ? args : []);
+      } finally {
+        if (live) this.#platformCalls.splice(this.#platformCalls.lastIndexOf(live), 1);
+      }
       const wakeAt = this.#facetWakeAt;
       this.#facetWakeAt = null;
       return { value, wakeAt, tenant: this.facetTenant() };
@@ -4732,6 +4750,49 @@ function scopeClass(
     }
 
     /**
+     * #3466: the platform switches this scope runs under. As an object, its own env, exactly as it
+     * always read them. As a facet, whose env is empty, what the supervised call inside carries
+     * (`ScopePlatformCall`), and off with none inside. Every read of a platform switch goes here.
+     */
+    private platformSwitches(): ScopePlatformSwitches {
+      if (runtime === 'facet') {
+        return this.#platformCalls.at(-1)?.switches ?? { broker: false, sweeper: false, wake: false };
+      }
+      const env = this.env;
+      return {
+        broker: env.SUBSTRAT_DELIVERY_BROKER !== undefined,
+        ...(env.SUBSTRAT_DELIVERY_HANDOFF !== undefined ? { deliveryHandoff: env.SUBSTRAT_DELIVERY_HANDOFF } : {}),
+        ...(env.SUBSTRAT_PURGE_DUE !== undefined ? { purgeDue: env.SUBSTRAT_PURGE_DUE } : {}),
+        sweeper: env.SWEEPER !== undefined,
+        wake: Boolean(env.CONTROL_PLANE_URL && env.PLATFORM_SECRET),
+      };
+    }
+
+    /** #3466: the supervisor's handle for the call inside, when its switches reach out. A facet's only reach. */
+    private platformHandle() {
+      return runtime === 'facet' ? (this.#platformCalls.at(-1)?.handle ?? null) : null;
+    }
+
+    /**
+     * #3540, #3466: ask the sweeper to run this scope's due work (`runScopeDue`) or purges. As an
+     * object, through its own `SWEEPER`; as a facet, through its supervisor, which holds the binding
+     * and names the pair it pinned.
+     */
+    private async sweepVia(tenantId: TenantId, scopeId: ScopeId, schedules: boolean): Promise<ScopePurgeAnswer> {
+      if (runtime === 'facet') {
+        const handle = this.platformHandle();
+        if (!handle) throw new Error('scope facet: no sweeper reaches this call');
+        return handle.sweep(tenantId, scopeId, schedules);
+      }
+      const sweeper = this.env.SWEEPER!;
+      const stub = sweeper.get(sweeper.idFromName(SCOPE_SWEEPER_NAME)) as unknown as {
+        runScopePurges(tenantId: TenantId, scopeId: ScopeId): Promise<ScopePurgeAnswer>;
+        runScopeDue(tenantId: TenantId, scopeId: ScopeId): Promise<ScopePurgeAnswer>;
+      };
+      return schedules ? stub.runScopeDue(tenantId, scopeId) : stub.runScopePurges(tenantId, scopeId);
+    }
+
+    /**
      * #3540: whether this scope's purges are due by event: the switch is `event`, a sweeper is bound
      * for the alarm to ask, and a registered module declares a purge horizon.
      */
@@ -4741,7 +4802,8 @@ function scopeClass(
 
     /** #3540: the switch is `event` and a sweeper is bound for the alarm to ask. */
     private dueByEventSwitched(): boolean {
-      return this.env.SUBSTRAT_PURGE_DUE === PURGE_DUE_BY_EVENT && this.env.SWEEPER !== undefined;
+      const switches = this.platformSwitches();
+      return switches.purgeDue === PURGE_DUE_BY_EVENT && switches.sweeper;
     }
 
     /**
@@ -4830,6 +4892,9 @@ function scopeClass(
      * own) or building it throws: the alarm then asks the sweeper, so the work is never stranded.
      */
     private dueRunHost(): ScopeSweepHost | null {
+      // #3466: a facet's env is empty, so a host built from it reaches nothing: its supervisor asks
+      // the sweeper instead (`sweepVia`).
+      if (runtime === 'facet') return null;
       const hostFor = (globalThis as unknown as Record<symbol, unknown>)[Symbol.for(SCOPE_DUE_HOST_KEY)];
       if (typeof hostFor !== 'function') return null;
       try {
@@ -4893,7 +4958,6 @@ function scopeClass(
           await this.armAlarmBy(Math.max(at, notBefore));
           return;
         }
-        const sweeper = this.env.SWEEPER!;
         let answer: ScopePurgeAnswer | { error: string };
         this.#purgeAlarmRunning = true;
         try {
@@ -4907,13 +4971,7 @@ function scopeClass(
               kickPlatformDrain: () => this.ctx.waitUntil(kickPlatformDrain(this.env, tenantId, scopeId).catch(() => {})),
             });
           } else {
-            const stub = sweeper.get(sweeper.idFromName(SCOPE_SWEEPER_NAME)) as unknown as {
-              runScopePurges(tenantId: TenantId, scopeId: ScopeId): Promise<ScopePurgeAnswer>;
-              runScopeDue(tenantId: TenantId, scopeId: ScopeId): Promise<ScopePurgeAnswer>;
-            };
-            answer = schedules
-              ? await stub.runScopeDue(state.tenantId, state.scopeId)
-              : await stub.runScopePurges(state.tenantId, state.scopeId);
+            answer = await this.sweepVia(state.tenantId, state.scopeId, schedules);
           }
         } catch (err) {
           answer = { error: err instanceof Error ? err.message : String(err) };
@@ -4954,11 +5012,21 @@ function scopeClass(
       }
     }
 
-    /** K-69: a scope with the control plane's origin and secret asks for its own drains. */
-    private wakeTransport(): { controlPlaneUrl: string; secret: string } | null {
+    /**
+     * K-69: a scope with the control plane's origin and secret asks for its own drains, or null when
+     * it has neither. #3466: a facet asks through its supervisor, which holds both: the secret never
+     * enters the facet.
+     */
+    private wakeKick(): ((body: WakeKick, timeoutMs?: number) => Promise<WakeAnswer | null>) | null {
+      if (runtime === 'facet') {
+        const handle = this.platformSwitches().wake ? this.platformHandle() : null;
+        return handle ? (body, timeoutMs) => handle.kick(body, timeoutMs) : null;
+      }
       const url = this.env.CONTROL_PLANE_URL;
       const secret = this.env.PLATFORM_SECRET;
-      return url && secret ? { controlPlaneUrl: url, secret } : null;
+      if (!url || !secret) return null;
+      const transport = { controlPlaneUrl: url, secret };
+      return (body, timeoutMs) => kickControlPlane(transport, body, timeoutMs ? AbortSignal.timeout(timeoutMs) : undefined);
     }
 
     /**
@@ -4988,7 +5056,7 @@ function scopeClass(
      * follows: a wake not armed costs latency, and the pass (or its check) is the backstop.
      */
     private async noteScopeWake(tenantId: TenantId, scopeId: ScopeId): Promise<void> {
-      if (!this.wakeTransport()) return;
+      if (!this.wakeKick()) return;
       try {
         const prior = (await this.ctx.storage.get<ScopeWakeState>(SCOPE_WAKE_KEY)) ?? null;
         const next = wakeAfterCommit(prior, { tenantId, scopeId }, this.commitWork(), Date.now());
@@ -5003,11 +5071,11 @@ function scopeClass(
 
     /** K-69: the wake's half of the alarm. Never throws: a thrown alarm is retried by the runtime. */
     private async runScopeWake(): Promise<void> {
-      const transport = this.wakeTransport();
+      const kick = this.wakeKick();
       try {
         const state = (await this.ctx.storage.get<ScopeWakeState>(SCOPE_WAKE_KEY)) ?? null;
         if (!state) return;
-        if (!transport) {
+        if (!kick) {
           // The binding went away (a re-upload without it): nothing can be asked, so nothing is kept.
           await this.ctx.storage.delete(SCOPE_WAKE_KEY);
           return;
@@ -5016,7 +5084,7 @@ function scopeClass(
         let answeredEnvironment: string | undefined;
         let answeredLake = false;
         const ran = await runWake(state, Date.now(), () => this.wakeWork(), async (body) => {
-          const answer = await kickControlPlane(transport, body);
+          const answer = await kick(body);
           answered = answer?.broker;
           answeredEnvironment = answer?.brokerEnvironment;
           answeredLake = answer?.brokerLake === true;
@@ -5046,6 +5114,14 @@ function scopeClass(
      * when it names none.
      */
     private deliveryBroker(tenantId: TenantId, environment?: string): DeliveryBrokerRpc | null {
+      if (runtime === 'facet') {
+        // #3466: through the supervisor, which reaches only the broker of the (tenant, app) it
+        // pinned and refuses a call naming another tenant or scope.
+        const handle = this.platformSwitches().broker ? this.platformHandle() : null;
+        if (!handle) return null;
+        const via = (method: ScopeBrokerMethod) => (...args: unknown[]) => handle.broker(environment, method, args);
+        return { marks: via('marks'), handOff: via('handOff'), eraseSubject: via('eraseSubject') } as unknown as DeliveryBrokerRpc;
+      }
       const ns = this.env.SUBSTRAT_DELIVERY_BROKER;
       if (!ns) return null;
       const app = this.env.SUBSTRAT_VERTICAL ?? 'vertical';
@@ -5069,12 +5145,11 @@ function scopeClass(
      * This request reads the mode only. A timeout leaves the ordinary wake and drain backstops.
      */
     private async refreshShadowHandoff(tenantId: TenantId, scopeId: ScopeId, environment?: string): Promise<boolean> {
-      const transport = this.wakeTransport();
-      if (!transport) return false;
-      const answer = await kickControlPlane(
-        transport,
+      const kick = this.wakeKick();
+      if (!kick) return false;
+      const answer = await kick(
         { tenantId, scopeId, platformRequests: false, events: false, source: 'scope', brokerEnvironments: true },
-        AbortSignal.timeout(2_000),
+        2_000,
       ).catch(() => null);
       if (answer?.broker !== 'live' || answer.brokerEnvironment !== environment) return false;
 
@@ -5102,7 +5177,7 @@ function scopeClass(
       /** #3474: the invocation whose commit this follows, and its trace: its own rows carry the trace. */
       commit?: { invocationId: string | null; traceId: string | null },
     ): Promise<void> {
-      if (!this.env.SUBSTRAT_DELIVERY_BROKER) return;
+      if (!this.platformSwitches().broker) return;
       // A5 (#3471): only while the tenant is in shadow or live, and under that mode.
       const options = await this.handoffOptions(tenantId, scopeId);
       if (options === null) return;
@@ -5182,7 +5257,7 @@ function scopeClass(
      * `SUBSTRAT_DELIVERY_HANDOFF=always` hands off naming no mode, owing every receiver (A1–A4).
      */
     private async handoffOptions(tenantId?: TenantId, scopeId?: ScopeId): Promise<HandOffOptions | null> {
-      if (this.env.SUBSTRAT_DELIVERY_HANDOFF === 'always') return {};
+      if (this.platformSwitches().deliveryHandoff === 'always') return {};
       const state = (await this.ctx.storage.get<DeliveryModeState>(DELIVERY_MODE_KEY)) ?? null;
       if (!state) return null;
       return {
@@ -11329,7 +11404,7 @@ function scopeClass(
      * neither refuses: fail closed, before the key.
      */
     private async eraseSubjectFromBroker(subjectId: string, at: string): Promise<void> {
-      if (!this.env.SUBSTRAT_DELIVERY_BROKER) return;
+      if (!this.platformSwitches().broker) return;
       const handed = (await this.ctx.storage.get<HandoffState>(DELIVERY_HANDOFF_KEY)) ?? null;
       const tenant = tenantIdOf.safeParse(handed?.tenantId ?? this.provisionedFor() ?? this.soleRoleTenant());
       const scope = scopeIdOf.safeParse(handed?.scopeId ?? this.ctx.id.name);

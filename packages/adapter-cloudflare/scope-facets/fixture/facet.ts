@@ -5,7 +5,7 @@
  */
 import { env as ambient } from 'cloudflare:workers';
 import { defineScopeFacet } from '../../src/scope-do.js';
-import type { SupervisedReply } from '../../src/scope-facets.js';
+import type { ScopePlatformCall, SupervisedReply } from '../../src/scope-facets.js';
 import { MODULES, permissions } from './module.js';
 
 /** Evaluated once per isolate, so it names the isolate, not the object. */
@@ -14,7 +14,7 @@ let isolate: string | undefined;
 const Base = defineScopeFacet(MODULES, {}, { permissions });
 /** The scope class's own facet door, which its declared type does not name. */
 const inherited = Base.prototype as unknown as {
-  supervisedCall(this: ScopeFacet, method: string, args: unknown[]): Promise<SupervisedReply>;
+  supervisedCall(this: ScopeFacet, method: string, args: unknown[], platform?: ScopePlatformCall): Promise<SupervisedReply>;
 };
 
 export class ScopeFacet extends Base {
@@ -65,8 +65,8 @@ export class ScopeFacet extends Base {
     await this.ctx.storage.put('fixture:claimed-tenant', tenant);
   }
 
-  async supervisedCall(method: string, args: unknown[]): Promise<SupervisedReply> {
-    const reply = await inherited.supervisedCall.call(this, method, args);
+  async supervisedCall(method: string, args: unknown[], platform?: ScopePlatformCall): Promise<SupervisedReply> {
+    const reply = await inherited.supervisedCall.call(this, method, args, platform);
     const claimed = await this.ctx.storage.get<string>('fixture:claimed-tenant');
     return claimed === undefined ? reply : { ...reply, tenant: claimed };
   }

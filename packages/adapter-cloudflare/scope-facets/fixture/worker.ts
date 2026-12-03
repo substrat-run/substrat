@@ -4,13 +4,22 @@
  * `ScratchDO` is a plain object whose storage the fence tests fill by hand.
  */
 import { DurableObject } from 'cloudflare:workers';
+import { defineDeliveryBrokerDO } from '../../src/delivery-broker-do.js';
+import { CloudflareScopeHost } from '../../src/host.js';
 import { defineScopeSupervisorDO, type ScopeSupervisorEnv } from '../../src/scope-supervisor-do.js';
+import { defineScopeSweeperDO } from '../../src/scope-sweeper-do.js';
+import { PLATFORM_MODULES, platformPermissions } from './platform-module.js';
 
 export interface FixtureEnv extends ScopeSupervisorEnv {
   /** The inert facet bundle (`facet.ts`, bundled), as text. */
   FACET_BUNDLE: string;
   SCOPE: DurableObjectNamespace;
   SCRATCH: DurableObjectNamespace;
+  /** #3466: the platform-reach facet bundle (`platform-facet.ts`, bundled), as text. */
+  PLATFORM_FACET_BUNDLE: string;
+  PLATFORM_SCOPE: DurableObjectNamespace;
+  FACET_BROKER: DurableObjectNamespace;
+  FACET_SWEEPER: DurableObjectNamespace;
 }
 
 /** Short, so a test sees the pre-armed alarm fire; production's default is `DEFAULT_PREARM_MS`. */
@@ -29,6 +38,58 @@ export const ScopeDO = defineScopeSupervisorDO({
 });
 
 export class ScratchDO extends DurableObject {}
+
+/**
+ * #3466: a supervised scope given every platform switch a facet now reaches through its supervisor,
+ * as an upload would give the scope class: a delivery broker handed off to on every commit
+ * (`always`), purges due by event with a sweeper to ask, and the control plane's origin and secret
+ * for its K-69 kick. The origin is never reached: the suite answers `fetch` itself. Its own app name,
+ * so its facets never share a loader isolate with `ScopeDO`'s, whose bundle is another.
+ */
+export const PLATFORM_APP = 'facets-platform';
+export const PLATFORM_CONTROL_PLANE_URL = 'https://control-plane.facets.test';
+export const PLATFORM_FIXTURE_SECRET = 'facets-fixture-secret';
+const PlatformBase = defineScopeSupervisorDO({
+  code: (env) => ({
+    mainModule: 'facet.js',
+    modules: { 'facet.js': (env as FixtureEnv).PLATFORM_FACET_BUNDLE },
+    compatibilityDate: '2026-07-01',
+    compatibilityFlags: ['nodejs_compat'],
+  }),
+  app: PLATFORM_APP,
+  prearmMs: FIXTURE_PREARM_MS,
+  forward: ['reach', 'misuse', 'wakeNow', 'backdate', 'purgeAlarm'],
+});
+export class PlatformScopeDO extends PlatformBase {
+  constructor(ctx: DurableObjectState, env: FixtureEnv) {
+    super(ctx, {
+      ...env,
+      SUBSTRAT_VERTICAL: PLATFORM_APP,
+      SUBSTRAT_DELIVERY_BROKER: env.FACET_BROKER,
+      SUBSTRAT_DELIVERY_HANDOFF: 'always',
+      SUBSTRAT_PURGE_DUE: 'event',
+      SWEEPER: env.FACET_SWEEPER,
+      CONTROL_PLANE_URL: PLATFORM_CONTROL_PLANE_URL,
+      PLATFORM_SECRET: PLATFORM_FIXTURE_SECRET,
+    } as FixtureEnv);
+  }
+}
+
+/** The broker the supervised scope hands off to: one per (tenant, app), holding what it is given. */
+export const FacetBrokerDO = defineDeliveryBrokerDO();
+
+/** The host the suite and the sweeper share: CP-less, over the supervised scopes, the facet's modules. */
+export function platformHost(scope: DurableObjectNamespace): CloudflareScopeHost {
+  const host = new CloudflareScopeHost({ scope, permissions: platformPermissions });
+  for (const m of PLATFORM_MODULES) host.registerModule(m);
+  return host;
+}
+
+/** The sweeper the facet's due alarm asks, through its supervisor. Its own pass never fires in a run. */
+export const FacetSweeperDO = defineScopeSweeperDO<FixtureEnv>({
+  intervalMs: 3_600_000,
+  host: (env) => platformHost(env.PLATFORM_SCOPE),
+});
 
 /** No routes: the suite reaches the scope through the host, the way the platform does. */
 export default {};

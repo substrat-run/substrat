@@ -50,7 +50,8 @@ is refused by the runtime ("not permitted to access the internet"), and the ambi
 `cloudflare:workers` is empty inside it. What the scope class reads from its env, the release id
 and the app slug, reaches it as frozen constants in a generated entry module
 (`facetEntrySource`), never as bindings. The Worker Loader caches an isolate's env under its id, so
-a value that differs per scope must never be passed that way.
+a value that differs per scope must never be passed that way. The platform's switches, and the
+facet's only way to reach the platform, come with each call instead (§7).
 
 The isolate id is `(release, tenant, app)`. Two tenants never share an isolate. The facet is the
 app's code, so the tenant in that id never comes from it alone. The supervisor pins the tenant once,
@@ -201,14 +202,38 @@ generated entry opts in with `substrat.entry.scopes: "supervised"` (`renderEntry
   code, and not the facet, so a change to the scope's modules needs a restart. The outside-app
   suite (`packages/template-check/outside`) serves a scaffold opted in that way, from the packages
   it pins, and is refused `substrat push --check` of the same entry.
-- **What a facet's env leaves off.** The scope class reads a few platform switches from its env:
-  the delivery broker's handoff, the purge due by event, scope work, and the control plane's reads.
-  A facet's env is empty, so in a supervised scope each finds no binding and takes the path it
-  takes when off, which is every environment's default today. Each is to be carried as a constant
-  or through the supervisor before it is switched on for a supervised scope.
+- **What comes with each call (#3466).** As an object, the scope class reads its platform switches
+  from its env. A facet's env is empty, so the supervisor reads them from its own env and passes
+  them with every call it forwards, the alarm included (`ScopePlatformCall`). Following the broker
+  RFC §6.2, the references go with the call, never as constants: a binding cannot be a constant,
+  and a value the loader caches under the isolate's id must not differ per scope (§2). A call
+  carries which switches are on and, when any of them reaches out, a handle
+  (`ScopePlatformHandle`) the facet holds only while that call is inside. Through the handle the
+  facet asks its supervisor for three things:
+  - the K-69 kick, which the supervisor sends with the control plane's origin and the platform
+    secret from its own env, so the secret never enters the facet;
+  - a call on the delivery broker (`marks`, `handOff` or `eraseSubject`, nothing else), which
+    reaches only the broker of the (tenant, app) the supervisor serves, so the commit's handoff and
+    a subject's erasure work in a supervised scope;
+  - the scope sweeper's run of this scope's due work, which is how purges due by event run. In a
+    facet the due alarm always asks the sweeper, since the vertical's own host registry lives in the
+    script's isolate and not the facet's.
+
+  Each request is checked against the tenant the supervisor pinned (§2) and the scope its object is
+  named for, and refused when it names another, or when no tenant is pinned yet. Until the
+  platform's first `invoke` pins it, a facet's handoff, kick and sweep are refused like any failure
+  of theirs: the handoff keeps its retry, and the pass covers the rest. The scope class reads every
+  switch through one seam (`platformSwitches`), so an object reads its env exactly as before, and a
+  facet with no call inside reads every switch as off.
+
+  Not carried, and waiting on an owner decision: scope work (its meter) and the control plane's
+  reads. In a supervised scope both stay off, the path every environment takes by default today.
 - **The other callers.** The control plane, the delivery broker, the scope sweeper and scope work
   reach a scope through the RPC methods the supervisor forwards, which the local suite drives
-  through `CloudflareScopeHost`. Each is still to be run against a supervised scope in its own suite.
+  through `CloudflareScopeHost`. `scope-facets/platform.test.ts` runs a supervised scope against a
+  real delivery broker and a real scope sweeper, with the control plane's answer to the kick given
+  by the suite. The control plane's own calls into a supervised scope, and scope work, are still to
+  be run against one in a suite of their own.
 - **Resuming from a browser.** `vertical-host` hands the scope the client's raw request, so a
   client that can set a header resumes today. A browser cannot set a header on a WebSocket, so a
   browser client resumes only once the live route maps something it can send (a query parameter)

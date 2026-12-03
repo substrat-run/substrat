@@ -38,7 +38,8 @@
  * is never skipped for a socket; it may be pushed twice.
  */
 import { DurableObject, RpcTarget } from 'cloudflare:workers';
-import { PLATFORM_SCOPE_FACET_KEY } from '@substrat-run/contracts';
+import { environmentName, PLATFORM_SCOPE_FACET_KEY } from '@substrat-run/contracts';
+import { brokerName } from '@substrat-run/kernel';
 import {
   isUpgradeRequest,
   readSubscription,
@@ -54,6 +55,11 @@ import {
   servedBySupervisor,
   ScopeFacetFenced,
   LIVE_RESUME_HEADER,
+  SCOPE_BROKER_METHODS,
+  type ScopeBrokerMethod,
+  type ScopePlatformCall,
+  type ScopePlatformHandle,
+  type ScopePlatformSwitches,
   type LiveAdmission,
   type LiveAdmitRequest,
   type LiveCatchUp,
@@ -61,6 +67,8 @@ import {
   type SupervisedLiveSocket,
   type SupervisedReply,
 } from './scope-facets.js';
+import { SCOPE_SWEEPER_NAME, type ScopePurgeAnswer } from './scope-sweeper-do.js';
+import { kickControlPlane, type WakeAnswer, type WakeKick } from './scope-wake.js';
 
 /** What the inert scope bundle is: modules as text, and the export `defineScopeFacet` produced. */
 export interface ScopeFacetCode {
@@ -89,6 +97,18 @@ export interface ScopeSupervisorEnv {
    * `PLATFORM_SCOPE_FACET_KEY`. Never imported by the script.
    */
   SCOPE_FACET?: string;
+  /**
+   * #3466: the platform's switches and bindings the scope class reads as an object. The supervisor
+   * reads them and passes the facet the switches and a handle pinned to this scope with each call
+   * (`ScopePlatformCall`); the bindings and the secret never reach the facet. Each is set or bound
+   * exactly where it would be for the scope class as an object, and absent, its path is off.
+   */
+  SUBSTRAT_DELIVERY_BROKER?: DurableObjectNamespace;
+  SUBSTRAT_DELIVERY_HANDOFF?: string;
+  SUBSTRAT_PURGE_DUE?: string;
+  SWEEPER?: DurableObjectNamespace;
+  CONTROL_PLANE_URL?: string;
+  PLATFORM_SECRET?: string;
 }
 
 export interface ScopeSupervisorOptions {
@@ -198,7 +218,7 @@ export function facetEntrySource(mainModule: string, className: string, constant
 
 /** The stub the supervisor holds for its facet: the doors `defineScopeFacet` adds. */
 interface FacetStub {
-  supervisedCall(method: string, args: unknown[]): Promise<SupervisedReply>;
+  supervisedCall(method: string, args: unknown[], platform?: ScopePlatformCall): Promise<SupervisedReply>;
   liveCatchUp(sockets: SupervisedLiveSocket[], handle: LiveSocketsHandle): Promise<LiveCatchUp>;
   fetch(request: Request): Promise<Response>;
 }
@@ -228,6 +248,102 @@ class LiveSockets extends RpcTarget implements LiveSocketsHandle {
       }
     }
   }
+}
+
+/** Who the supervisor serves, read at each request the facet makes, never at the handle's making. */
+interface PlatformPins {
+  /** The tenant pinned from the platform's own call (`#pinTenant`), or null until it is. */
+  tenant(): string | null;
+  /** The scope the object is named for (`idFromName(scopeId)`), or null for an unnamed object. */
+  readonly scopeId: string | null;
+  readonly app: string;
+  readonly env: ScopeSupervisorEnv;
+}
+
+/**
+ * #3466: what a facet may ask its supervisor for during one call (`ScopePlatformHandle`). Built per
+ * call and passed with it, so the facet holds it only while that call is inside. Each request is
+ * pinned: the tenant must be the one this supervisor pinned from the platform's own call, the scope
+ * the one its object is named for, and a broker call reaches only that tenant's broker for this app.
+ * The secret the K-69 kick carries is read here and never handed on.
+ */
+class ScopePlatform extends RpcTarget implements ScopePlatformHandle {
+  readonly #pins: PlatformPins;
+  constructor(pins: PlatformPins) {
+    super();
+    this.#pins = pins;
+  }
+
+  /** The pinned tenant, after checking `tenantId` (and `scopeId`, when given) name this scope. */
+  #pinned(what: string, tenantId: unknown, scopeId?: unknown): string {
+    const tenant = this.#pins.tenant();
+    if (tenant === null) throw new Error(`scope supervisor: ${what} refused: no tenant is pinned for this scope yet`);
+    if (tenantId !== tenant) throw new Error(`scope supervisor: ${what} refused: it names another tenant than this scope's`);
+    if (scopeId !== undefined && (this.#pins.scopeId === null || scopeId !== this.#pins.scopeId)) {
+      throw new Error(`scope supervisor: ${what} refused: it names another scope than this one`);
+    }
+    return tenant;
+  }
+
+  async kick(body: WakeKick, timeoutMs?: number): Promise<WakeAnswer | null> {
+    this.#pinned('a drain kick', body?.tenantId, body?.scopeId);
+    const { CONTROL_PLANE_URL: controlPlaneUrl, PLATFORM_SECRET: secret } = this.#pins.env;
+    if (!controlPlaneUrl || !secret) throw new Error('scope supervisor: a drain kick refused: no control plane is bound');
+    const signal = typeof timeoutMs === 'number' && timeoutMs > 0 ? AbortSignal.timeout(timeoutMs) : undefined;
+    return kickControlPlane({ controlPlaneUrl, secret }, body, signal);
+  }
+
+  async broker(environment: string | undefined, method: ScopeBrokerMethod, args: unknown[]): Promise<unknown> {
+    const ns = this.#pins.env.SUBSTRAT_DELIVERY_BROKER;
+    if (!ns) throw new Error('scope supervisor: a broker call refused: no broker is bound');
+    if (!(SCOPE_BROKER_METHODS as readonly string[]).includes(method)) {
+      throw new Error(`scope supervisor: a broker call refused: '${String(method)}' is not a scope's`);
+    }
+    const list = Array.isArray(args) ? args : [];
+    // Every tenant and scope the call names is this scope's: the marks it asks for, each message it
+    // hands off, the window start it names, the subject it erases.
+    let tenant: string;
+    if (method === 'marks') {
+      tenant = this.#pinned('a broker call', list[0], list[1]);
+    } else if (method === 'eraseSubject') {
+      const target = list[0] as { tenantId?: unknown; scopeId?: unknown } | undefined;
+      tenant = this.#pinned('a broker call', target?.tenantId, target?.scopeId);
+    } else {
+      const messages = Array.isArray(list[0]) ? (list[0] as { tenantId?: unknown; scopeId?: unknown }[]) : [];
+      const start = (list[1] as { start?: { tenantId?: unknown; scopeId?: unknown } } | undefined)?.start;
+      tenant = this.#pinned('a broker call', this.#pins.tenant());
+      for (const m of messages) this.#pinned('a broker call', m?.tenantId, m?.scopeId);
+      if (start !== undefined) this.#pinned('a broker call', start.tenantId, start.scopeId);
+    }
+    const named = environment === undefined ? undefined : environmentName.parse(environment);
+    const stub = ns.get(ns.idFromName(brokerName(tenant, this.#pins.app, named))) as unknown as Record<
+      ScopeBrokerMethod,
+      (...a: unknown[]) => Promise<unknown>
+    >;
+    return stub[method](...list);
+  }
+
+  async sweep(tenantId: string, scopeId: string, schedules: boolean): Promise<ScopePurgeAnswer> {
+    const tenant = this.#pinned('a sweeper call', tenantId, scopeId);
+    const ns = this.#pins.env.SWEEPER;
+    if (!ns) throw new Error('scope supervisor: a sweeper call refused: no sweeper is bound');
+    const stub = ns.get(ns.idFromName(SCOPE_SWEEPER_NAME)) as unknown as {
+      runScopePurges(tenantId: string, scopeId: string): Promise<ScopePurgeAnswer>;
+      runScopeDue(tenantId: string, scopeId: string): Promise<ScopePurgeAnswer>;
+    };
+    return schedules === true ? stub.runScopeDue(tenant, scopeId) : stub.runScopePurges(tenant, scopeId);
+  }
+}
+
+/** The switches a supervised call carries, read from the supervisor's env (`ScopePlatformSwitches`). */
+export function platformSwitchesOf(env: ScopeSupervisorEnv): ScopePlatformSwitches {
+  return {
+    broker: env.SUBSTRAT_DELIVERY_BROKER !== undefined,
+    ...(env.SUBSTRAT_DELIVERY_HANDOFF !== undefined ? { deliveryHandoff: env.SUBSTRAT_DELIVERY_HANDOFF } : {}),
+    ...(env.SUBSTRAT_PURGE_DUE !== undefined ? { purgeDue: env.SUBSTRAT_PURGE_DUE } : {}),
+    sweeper: env.SWEEPER !== undefined,
+    wake: Boolean(env.CONTROL_PLANE_URL && env.PLATFORM_SECRET),
+  };
 }
 
 /** A held socket, read back from its attachment. */
@@ -334,6 +450,24 @@ export function defineScopeSupervisorDO(
     #isolateId(): string {
       const tenant = this.#read(KEY_TENANT);
       return `${this.#release()}:${tenant ?? `unbound-${this.ctx.id.toString()}`}:${this.#app()}`;
+    }
+
+    /**
+     * #3466: what one call carries besides its arguments: the switches, and a handle pinned to this
+     * scope when any of them reaches out. Made per call (broker RFC §6.2).
+     */
+    #platformCall(): ScopePlatformCall {
+      const switches = platformSwitchesOf(this.env);
+      if (!switches.broker && !switches.sweeper && !switches.wake) return { switches };
+      return {
+        switches,
+        handle: new ScopePlatform({
+          tenant: () => this.#read(KEY_TENANT),
+          scopeId: this.ctx.id.name ?? null,
+          app: this.#app(),
+          env: this.env,
+        }),
+      };
     }
 
     /**
@@ -460,7 +594,7 @@ export function defineScopeSupervisorDO(
       let reply: SupervisedReply | undefined;
       try {
         await this.#preArm();
-        reply = await this.#inside((facet) => facet.supervisedCall(method, args));
+        reply = await this.#inside((facet) => facet.supervisedCall(method, args, this.#platformCall()));
         return reply.value;
       } finally {
         this.#inflight -= 1;
@@ -487,7 +621,7 @@ export function defineScopeSupervisorDO(
         const want = this.#wantAt();
         if (want !== null && want <= Date.now()) this.#write(KEY_WANT_AT, null);
         this.#closeEnded();
-        reply = await this.#inside((facet) => facet.supervisedCall('alarm', []));
+        reply = await this.#inside((facet) => facet.supervisedCall('alarm', [], this.#platformCall()));
       } catch (err) {
         console.error('substrat: scope facet alarm failed; armed again', err);
       } finally {
