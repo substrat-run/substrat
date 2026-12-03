@@ -66,6 +66,28 @@ describe('delivery broker switches (A5)', () => {
     expect([bad.modeFor(a, app), bad.lakeFor(a, app)]).toEqual(['live', false]);
   });
 
+  it("A6: gives a named environment's lake to its broker only where the environments switch names it too", () => {
+    const app = 'acme/shop';
+    const on = { DELIVERY_BROKER_LIVE: a, DELIVERY_BROKER_LAKE: a };
+    // Off by default: the lake switch alone reaches production and no environment.
+    expect(deliveryBrokerSwitchesOf(on).lakeEnvironmentsFor(a, app)).toBe(false);
+    expect([deliveryBrokerSwitchesOf(on).lakeFor(a, app, 'prod'), deliveryBrokerSwitchesOf(on).lakeFor(a, app, 'staging')]).toEqual([true, false]);
+    // A tenant, or its exact pair, opts its environments in, beside live and the lake.
+    for (const named of [a, `${a}:${app}`, 'all']) {
+      const s = deliveryBrokerSwitchesOf({ ...on, DELIVERY_BROKER_LAKE_ENVIRONMENTS: named });
+      expect([s.lakeEnvironmentsFor(a, app), s.lakeFor(a, app, 'staging')]).toEqual([true, true]);
+    }
+    const pair = deliveryBrokerSwitchesOf({ ...on, DELIVERY_BROKER_LAKE_ENVIRONMENTS: `${a}:${app}` });
+    expect([pair.lakeFor(a, 'acme/crm', 'staging'), pair.lakeFor(b, app, 'staging')]).toEqual([false, false]);
+    // The reach gate asks per tenant and app, so a tenant or app outside the rollout is ruled out unread.
+    expect([pair.lakeEnvironmentsFor(a, 'acme/crm'), pair.lakeEnvironmentsFor(b, app)]).toEqual([false, false]);
+    // Never without the lake or live, and a value it cannot read is off (and production keeps its lake).
+    expect(deliveryBrokerSwitchesOf({ DELIVERY_BROKER_LIVE: a, DELIVERY_BROKER_LAKE_ENVIRONMENTS: a }).lakeFor(a, app, 'staging')).toBe(false);
+    expect(deliveryBrokerSwitchesOf({ DELIVERY_BROKER_SHADOW: a, DELIVERY_BROKER_LAKE: a, DELIVERY_BROKER_LAKE_ENVIRONMENTS: a }).lakeFor(a, app, 'staging')).toBe(false);
+    const bad = deliveryBrokerSwitchesOf({ ...on, DELIVERY_BROKER_LAKE_ENVIRONMENTS: `${a},acme` });
+    expect([bad.lakeEnvironmentsFor(a, app), bad.lakeFor(a, app, 'staging'), bad.lakeFor(a, app)]).toEqual([false, false, true]);
+  });
+
   it("holds a live tenant's young intents from every kick but its broker's", () => {
     const now = Date.parse('2026-11-28T10:00:00Z');
     expect(brokerHoldFrom('live', false, now)).toBe(new Date(now - BROKER_LIVE_HOLD_MS).toISOString());

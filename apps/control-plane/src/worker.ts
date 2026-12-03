@@ -492,7 +492,8 @@ function scopeWakeAnswerFor(env: Env) {
  * scopes own the lake drain (`SCOPE_WAKE_PHASES` names `events`). Answers how many it shipped; 0
  * where the phase is the pass's, so a kick never ships beside a pass that is shipping too.
  *
- * A6 (#3472): a scope whose lake its broker owns (`DELIVERY_BROKER_LAKE`) is shipped here whoever
+ * A6 (#3472): a scope whose lake its broker owns (`DELIVERY_BROKER_LAKE`, and for a named
+ * environment's scope `DELIVERY_BROKER_LAKE_ENVIRONMENTS` too) is shipped here whoever
  * owns the phase, since the pass hands it here too (`eventDrainDelegate`): this object, one pass at a
  * time, is then the scope's one shipper. A kick that is not the broker's leaves its young events to
  * the broker (`BROKER_LIVE_HOLD_MS`) and ships the older ones, which is the broker's backstop.
@@ -516,7 +517,7 @@ async function drainScopeLake(env: Env, t: TenantId, s: ScopeId, opts: { byBroke
  * broker retries its ask, and the next pass kicks again, so no two runners ever ship one scope.
  */
 export async function delegateLakeToDrainObject(env: Env, scope: Scope): Promise<boolean> {
-  if (deliveryOfScope(env, scope).lake !== true) return false;
+  if (!(await brokerOwnsLakeOf(env, scope))) return false;
   await kickPlatformDrain(env, { tenantId: scope.tenantId, scopeId: scope.id }, ['events']);
   return true;
 }
@@ -780,6 +781,13 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * Unset or `off` (the default): none, and the drain ships every event as before.
    */
   DELIVERY_BROKER_LAKE?: string;
+  /**
+   * A6 (#3472): the tenants or exact `<tenant id>:<registry app slug>` pairs whose named environments'
+   * lakes are their brokers' too, where the app is also live and in `DELIVERY_BROKER_LAKE`. A second
+   * opt-in, so no earlier value reaches an environment. Unset or `off` (the default): a named
+   * environment's events stay the drain's.
+   */
+  DELIVERY_BROKER_LAKE_ENVIRONMENTS?: string;
   /**
    * Reads the Tier-2 lake with R2 SQL (#1334), pushed by `scripts/secrets.mjs`. Minted by
    * `scripts/env-provision.mjs` with read groups only, scoped to the lake bucket; that they are
@@ -3447,7 +3455,17 @@ export function deliveryModeForScope(env: Pick<Env, 'DELIVERY_BROKER_SHADOW' | '
  * (`drainKickOf`'s `brokerEnvironments`), since one from before would hand off to production's.
  */
 export function deliveryOfScope(
-  env: Pick<Env, 'DELIVERY_BROKER_SHADOW' | 'DELIVERY_BROKER_LIVE' | 'DELIVERY_BROKER_LAKE' | 'PLATFORM_DRAIN_KICK' | 'SUBSTRAT_OUTBOX_STREAM' | 'DISPATCH' | 'PLATFORM_SECRET'>,
+  env: Pick<
+    Env,
+    | 'DELIVERY_BROKER_SHADOW'
+    | 'DELIVERY_BROKER_LIVE'
+    | 'DELIVERY_BROKER_LAKE'
+    | 'DELIVERY_BROKER_LAKE_ENVIRONMENTS'
+    | 'PLATFORM_DRAIN_KICK'
+    | 'SUBSTRAT_OUTBOX_STREAM'
+    | 'DISPATCH'
+    | 'PLATFORM_SECRET'
+  >,
   rec: Scope | null | undefined,
   reach?: ConnectionReach,
 ): { mode: DeliveryBrokerMode; environment?: string; lake?: true } {
@@ -3456,11 +3474,12 @@ export function deliveryOfScope(
   if (environment === null) return { mode: 'off' };
   const switches = deliveryBrokerSwitchesOf(env);
   const mode = switches.modeFor(rec.tenantId, rec.vertical);
-  if (mode === 'off' || environment !== PRODUCTION_ENVIRONMENT) return mode === 'off' ? { mode } : { mode, environment };
-  // A6 (#3472): the lake is the broker's for a production install whose tenant and app are switched
-  // on, where this deployment ships the lake from the scope's drain object. A named environment's
-  // events stay the drain's: its broker has no lake of its own yet.
-  return switches.lakeFor(rec.tenantId, rec.vertical) && lakeShipsFromDrainObject(env) ? { mode, lake: true } : { mode };
+  if (mode === 'off') return { mode };
+  const named = environment === PRODUCTION_ENVIRONMENT ? {} : { environment };
+  // A6 (#3472): the lake is the broker's for a scope whose tenant and app are switched on, where this
+  // deployment ships the lake from the scope's drain object. A named environment's scope needs its
+  // own opt-in as well (`DELIVERY_BROKER_LAKE_ENVIRONMENTS`); without it, its events stay the drain's.
+  return switches.lakeFor(rec.tenantId, rec.vertical, environment) && lakeShipsFromDrainObject(env) ? { mode, ...named, lake: true } : { mode, ...named };
 }
 
 /** A6: this deployment can ship a scope's lake from its drain object: the object, the stream, and a way to the vertical. */
@@ -3476,7 +3495,23 @@ async function brokerOwnsLakeFor(env: Env, t: TenantId, s: ScopeId): Promise<boo
   const text = env.DELIVERY_BROKER_LAKE?.trim();
   if (!text || text === 'off') return false;
   const rec = await hostFor(env).admin.getScopeRecord(SWEEP_ACTOR, t, s).catch(() => undefined);
-  return deliveryOfScope(env, rec).lake === true;
+  return rec ? brokerOwnsLakeOf(env, rec) : false;
+}
+
+/**
+ * A6: whether the broker owns this scope's lake. A named environment's scope is its broker's only by
+ * its reach (`own`), which is read only for a scope whose tenant and app the switches could give an
+ * environment's lake (`lakeEnvironmentsFor`) where this deployment ships from the drain object. So an
+ * install, and every scope of a tenant or app outside that rollout, costs the pass no directory read.
+ * A failed read is `none`: the drain keeps the lake. The same rule the drain route applies to the
+ * broker's ask, so the pass and the ask never disagree about who ships a scope.
+ */
+async function brokerOwnsLakeOf(env: Env, rec: Scope): Promise<boolean> {
+  const reach =
+    !isPrimaryScope(rec) && lakeShipsFromDrainObject(env) && deliveryBrokerSwitchesOf(env).lakeEnvironmentsFor(rec.tenantId, rec.vertical)
+      ? await hostFor(env).admin.connectionReach(SWEEP_ACTOR, rec.tenantId, rec.id).catch(() => 'none' as const)
+      : undefined;
+  return deliveryOfScope(env, rec, reach).lake === true;
 }
 
 /**

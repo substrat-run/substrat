@@ -214,8 +214,10 @@ scope:
   event to the broker, and the broker asks the platform to ship it. The ship runs through the
   scope's drain object and seals payloads as the drain does. The pass then hands such a scope to
   its drain object and ships nothing for it, so each scope has one owner of its event drain at a
-  time. This covers production. A named environment's events stay with the pass or the scope's
-  own wake: handing them to the broker is not available yet.
+  time. This covers production. A named environment that has connections of its own needs a
+  second opt-in, also set per tenant or app, on top of the first; until it is set, its events
+  stay with the pass or the scope's own wake. A preview without connections of its own is not on
+  the broker at all.
 
 Whichever path ships them, events are marked shipped in the scope only after a send, and every
 drain reads only events not yet marked. So a path that runs later skips what another has
