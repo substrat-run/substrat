@@ -1,5 +1,27 @@
 # @substrat-run/kernel
 
+## 0.230.0
+
+### Minor Changes
+
+- 7f2a326: The delivery broker records its own delivery events (retries, slow-downs, dead letters and what became of them, a receiver's pause) for a lake stream of their own, in the transaction that decides each, when the store is opened with `deliveryEvents` (#3472).
+  The broker Durable Object records and ships them from its alarm only when the app's script binds `SUBSTRAT_BROKER_DELIVERY_LAKE`, and nothing binds it yet (#3472). A hosted app cannot add that binding itself, because push refuses the reserved `SUBSTRAT_` name and any Pipelines binding. Turning the stream on for hosted apps needs the platform to supply the binding, and `env-provision` to provision this lake.
+- 466355b: A version records `bundleDigest` (never accepted from a publish request: hosts store `storedVersionInput`), the sha256 the control plane takes of the module bytes it receives at a push, before it uploads them. A staff admission records the digest it vouched for, and every upload from a version's archive script re-hashes the bytes it reads back and logs what it found. With `bundleAdmission: 'enforce'` (off by default) an upload of other bytes is refused, and so is a listed app's version pushed before the digest, at admission, promote and listing (#3612).
+- 757a159: Container passes (D-85): a job declared in `substrat.jobs` with `placement: "container"` runs its passes in a platform-supplied container on a curated runtime. `substrat push` bundles each pass into the release, and the upload adds the pass box that starts the container and serves the pass its run, steps, files and end through the app's own scope host. A job may declare `publicRead` (D-86): GET and HEAD to public hosts with no credentials, capped and logged. `PERMISSIONS.md` renders each job's system grant beside the schedules'.
+- 4fd000f: A peer call from a named environment of an app now reaches the same environment of the app it calls (D-83): `staging` calls `staging`, `qa` calls `qa`, and production calls production as before. An app with no environment of that name answers nothing, and production is never called in its place. The call needs no connections of its own and causes no outside effects at the other end. A preview that no environment names still cannot make peer calls.
+
+### Patch Changes
+
+- 82d72a7: A held backup restores into another scope of the same tenant with `{ "sourceScopeId" }`, so a reaped or fenced scope's backup of any size has a way back (D-69, #2854); the fenced-store refusal names that route.
+- Updated dependencies [5417126]
+- Updated dependencies [466355b]
+- Updated dependencies [757a159]
+- Updated dependencies [741944d]
+- Updated dependencies [3722dcf]
+- Updated dependencies [b8db919]
+- Updated dependencies [3dfbdc0]
+  - @substrat-run/contracts@0.226.0
+
 ## 0.229.0
 
 ### Minor Changes

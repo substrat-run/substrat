@@ -1,5 +1,11 @@
 # @substrat-run/docs
 
+## 0.1.44
+
+### Patch Changes
+
+- 2e9e30d: `substrat push --require-generated-entry` (or `SUBSTRAT_REQUIRE_GENERATED_ENTRY=1`) refuses a vertical whose worker entry is written by hand, naming how to declare `substrat.entry`; off by default, so a hand-written entry still pushes.
+
 ## 0.1.43
 
 ### Patch Changes

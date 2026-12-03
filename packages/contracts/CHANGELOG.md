@@ -1,5 +1,19 @@
 # @substrat-run/contracts
 
+## 0.226.0
+
+### Minor Changes
+
+- 5417126: contracts: a first-party `bind` call may carry the deployment's `config`, which hosts its options resolve against (#3377).
+- 466355b: A version records `bundleDigest` (never accepted from a publish request: hosts store `storedVersionInput`), the sha256 the control plane takes of the module bytes it receives at a push, before it uploads them. A staff admission records the digest it vouched for, and every upload from a version's archive script re-hashes the bytes it reads back and logs what it found. With `bundleAdmission: 'enforce'` (off by default) an upload of other bytes is refused, and so is a listed app's version pushed before the digest, at admission, promote and listing (#3612).
+- 757a159: Container passes (D-85): a job declared in `substrat.jobs` with `placement: "container"` runs its passes in a platform-supplied container on a curated runtime. `substrat push` bundles each pass into the release, and the upload adds the pass box that starts the container and serves the pass its run, steps, files and end through the app's own scope host. A job may declare `publicRead` (D-86): GET and HEAD to public hosts with no credentials, capped and logged. `PERMISSIONS.md` renders each job's system grant beside the schedules'.
+- 741944d: The credential-injection contract (a reference header, the resolver's answer, the ways a value is injected) and the egress gate's decision, `judgeEgress` (#3476).
+- 3722dcf: A platform build can be reported to GitHub as check runs (#2957): one per stage (`substrat/build`, and `substrat/typecheck` and `substrat/test` once the project's own script ran), mapped from the build's record and written through the team's GitHub connection at `POST /source/github-check-runs` as an upsert keyed by build and stage. Summaries are the platform's own sentences; what a build printed reaches a check only on a private repository. Behind the builder's `GITHUB_CHECK_RUNS` switch, off by default, for accepted builds of a pinned revision of a GitHub project.
+- b8db919: contracts: a first-party `sweep-connection` call may carry the deployment's `config` (#3377).
+  control-plane-api: `sweepFirstPartyConnection` makes `sweep-connection` contract calls, the bindings, their state and the configuration in the call (#3377).
+  connector-planima: `runPlanimaCall` serves `sweep-connection`, reading the provider host from the call's `config`; the kernel and contracts peer floor is now 0.217.0 (#3377).
+- 3dfbdc0: Staff can read how the on-wake provision reconcile compares with the batched pass, one row per version (K-69, #3540). `GET /verticals/:slug/reconcile-parity?since=<promote>` (`readReconcileParity`, the staff client's `readReconcileParity`) counts each version's installs settled and still pending, and the receipts written in the window by the path that wrote them, under the version each receipt names. It reads the existing scope rows and admin-log receipts and wakes nothing. `PLATFORM_SWEEP_ACTOR` names the sweep's actor beside `RECONCILE_ON_WAKE_ACTOR`. The batched phase and its default are unchanged.
+
 ## 0.225.0
 
 ### Minor Changes

@@ -1,5 +1,36 @@
 # @substrat-run/control-plane
 
+## 0.19.33
+
+### Patch Changes
+
+- 7b22c01: A named environment's lake can now be its own broker's, behind `DELIVERY_BROKER_LAKE_ENVIRONMENTS`, which is off by default. The environment must have connections of its own, and its tenant or app must also be live and listed in `DELIVERY_BROKER_LAKE`. A value set before this switch existed reaches production only.
+- 3722dcf: A platform build can be reported to GitHub as check runs (#2957): one per stage (`substrat/build`, and `substrat/typecheck` and `substrat/test` once the project's own script ran), mapped from the build's record and written through the team's GitHub connection at `POST /source/github-check-runs` as an upsert keyed by build and stage. Summaries are the platform's own sentences; what a build printed reaches a check only on a private repository. Behind the builder's `GITHUB_CHECK_RUNS` switch, off by default, for accepted builds of a pinned revision of a GitHub project.
+- 3dfbdc0: Staff can read how the on-wake provision reconcile compares with the batched pass, one row per version (K-69, #3540). `GET /verticals/:slug/reconcile-parity?since=<promote>` (`readReconcileParity`, the staff client's `readReconcileParity`) counts each version's installs settled and still pending, and the receipts written in the window by the path that wrote them, under the version each receipt names. It reads the existing scope rows and admin-log receipts and wakes nothing. `PLATFORM_SWEEP_ACTOR` names the sweep's actor beside `RECONCILE_ON_WAKE_ACTOR`. The batched phase and its default are unchanged.
+- Updated dependencies [5417126]
+- Updated dependencies [e2bf691]
+- Updated dependencies [7f2a326]
+- Updated dependencies [466355b]
+- Updated dependencies [757a159]
+- Updated dependencies [741944d]
+- Updated dependencies [f07af36]
+- Updated dependencies [b58c8e8]
+- Updated dependencies [4fd000f]
+- Updated dependencies [3722dcf]
+- Updated dependencies [82d72a7]
+- Updated dependencies [b8db919]
+- Updated dependencies [3dfbdc0]
+- Updated dependencies [81b38e0]
+- Updated dependencies [d19b592]
+- Updated dependencies [0cf0a00]
+- Updated dependencies [01011ce]
+  - @substrat-run/contracts@0.226.0
+  - @substrat-run/adapter-cloudflare@0.230.0
+  - @substrat-run/kernel@0.230.0
+  - @substrat-run/control-plane-api@0.230.0
+  - @substrat-run/connector-planima@0.6.0
+  - @substrat-run/vertical-host@0.230.0
+
 ## 0.19.32
 
 ### Patch Changes

@@ -1,5 +1,36 @@
 # @substrat-run/adapter-cloudflare
 
+## 0.230.0
+
+### Minor Changes
+
+- 7f2a326: The delivery broker records its own delivery events (retries, slow-downs, dead letters and what became of them, a receiver's pause) for a lake stream of their own, in the transaction that decides each, when the store is opened with `deliveryEvents` (#3472).
+  The broker Durable Object records and ships them from its alarm only when the app's script binds `SUBSTRAT_BROKER_DELIVERY_LAKE`, and nothing binds it yet (#3472). A hosted app cannot add that binding itself, because push refuses the reserved `SUBSTRAT_` name and any Pipelines binding. Turning the stream on for hosted apps needs the platform to supply the binding, and `env-provision` to provision this lake.
+- 466355b: A version records `bundleDigest` (never accepted from a publish request: hosts store `storedVersionInput`), the sha256 the control plane takes of the module bytes it receives at a push, before it uploads them. A staff admission records the digest it vouched for, and every upload from a version's archive script re-hashes the bytes it reads back and logs what it found. With `bundleAdmission: 'enforce'` (off by default) an upload of other bytes is refused, and so is a listed app's version pushed before the digest, at admission, promote and listing (#3612).
+- 757a159: Container passes (D-85): a job declared in `substrat.jobs` with `placement: "container"` runs its passes in a platform-supplied container on a curated runtime. `substrat push` bundles each pass into the release, and the upload adds the pass box that starts the container and serves the pass its run, steps, files and end through the app's own scope host. A job may declare `publicRead` (D-86): GET and HEAD to public hosts with no credentials, capped and logged. `PERMISSIONS.md` renders each job's system grant beside the schedules'.
+- f07af36: K-68 (directory split), step 3e, the fifth family: a tenant flipped to its own directory object now also links and unlinks its identity links there first and resolves and reads them there, the scopes' identity projection included. The cross-tenant login reads still read the directory's copy. A tenant flipped before this release keeps its identity links in the directory until it is flipped off and on again. Off unless `DIRECTORY_CUTOVER` is `on`.
+- b58c8e8: K-68 (directory split), step 3e: `ControlPlaneDO.directoryCutoverParity` compares the registry's record of each tenant's cut-over flag with the directory's, a page at a time, and names every tenant that does not agree (missing, behind, ahead, differs, or a registry record with no flag), telling a record still on its way from drift. It reads both sides and writes neither, runs only when asked, and changes no dispatch.
+- 4fd000f: A peer call from a named environment of an app now reaches the same environment of the app it calls (D-83): `staging` calls `staging`, `qa` calls `qa`, and production calls production as before. An app with no environment of that name answers nothing, and production is never called in its place. The call needs no connections of its own and causes no outside effects at the other end. A preview that no environment names still cannot make peer calls.
+- 81b38e0: `defineScopeSupervisorDO` and `defineScopeFacet`: a scope served by a platform supervisor, its code a facet loaded with no network and an empty env (Track B). Used by no deployed scope; the scope class now refuses storage a supervisor served.
+- d19b592: A tenant due index for K-69's safety net (#3540). `defineTenantDueIndexDO` keeps one row per tenant with the earliest time any of its due-work rows is due. It selects the tenants overdue past the hour a bounded page at a time (`overdue`), and says how far behind they are (`lag`). Both are reads: nothing is woken, armed or run. `defineTenantDueWorkDO` takes an optional `index`, which it notes its earliest row into after every arm and clear. A failed note is logged and never thrown. Without `index`, nothing changes.
+- 0cf0a00: The nudge for K-69's safety net (#3540). `runTenantDueNudge` reads the tenant due index's overdue selection a bounded page at a time and asks each selected tenant's due-work object, once per run, to re-check itself with the new `recheck`. The object judges its own rows and alarm: it arms a lost alarm, drops a kind its deployment no longer owns, refuses a tenant it does not hold, and notes what it found, which corrects a stale index row. Nothing calls it, so no deployment's behaviour changes.
+
+### Patch Changes
+
+- e2bf691: The broker Durable Object sends its exact counts to `SUBSTRAT_BROKER_LAKE` in the directory stream's shape (snake_case fields, epoch-ms times, `row` as an object, `bytes`), so a stream bound there accepts them; it sent them camelCase with ISO times before (#3472).
+- Updated dependencies [5417126]
+- Updated dependencies [7f2a326]
+- Updated dependencies [466355b]
+- Updated dependencies [757a159]
+- Updated dependencies [741944d]
+- Updated dependencies [4fd000f]
+- Updated dependencies [3722dcf]
+- Updated dependencies [82d72a7]
+- Updated dependencies [b8db919]
+- Updated dependencies [3dfbdc0]
+  - @substrat-run/contracts@0.226.0
+  - @substrat-run/kernel@0.230.0
+
 ## 0.229.0
 
 ### Minor Changes

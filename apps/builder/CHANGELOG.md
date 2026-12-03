@@ -1,5 +1,39 @@
 # @substrat-run/builder
 
+## 0.16.4
+
+### Patch Changes
+
+- 3722dcf: A platform build can be reported to GitHub as check runs (#2957): one per stage (`substrat/build`, and `substrat/typecheck` and `substrat/test` once the project's own script ran), mapped from the build's record and written through the team's GitHub connection at `POST /source/github-check-runs` as an upsert keyed by build and stage. Summaries are the platform's own sentences; what a build printed reaches a check only on a private repository. Behind the builder's `GITHUB_CHECK_RUNS` switch, off by default, for accepted builds of a pinned revision of a GitHub project.
+- Updated dependencies [5417126]
+- Updated dependencies [e2bf691]
+- Updated dependencies [7f2a326]
+- Updated dependencies [466355b]
+- Updated dependencies [757a159]
+- Updated dependencies [741944d]
+- Updated dependencies [f07af36]
+- Updated dependencies [b58c8e8]
+- Updated dependencies [4fd000f]
+- Updated dependencies [3722dcf]
+- Updated dependencies [82d72a7]
+- Updated dependencies [b8db919]
+- Updated dependencies [2e9e30d]
+- Updated dependencies [3dfbdc0]
+- Updated dependencies [81b38e0]
+- Updated dependencies [d19b592]
+- Updated dependencies [0cf0a00]
+- Updated dependencies [01011ce]
+  - @substrat-run/contracts@0.226.0
+  - @substrat-run/adapter-cloudflare@0.230.0
+  - @substrat-run/kernel@0.230.0
+  - @substrat-run/control-plane-api@0.230.0
+  - @substrat-run/cli@0.71.0
+  - @substrat-run/engine-assistant@0.2.0
+  - @substrat-run/engine-metering@0.8.0
+  - @substrat-run/builder-workspace@0.14.7
+  - @substrat-run/model-providers@0.6.11
+  - @substrat-run/builder-generator@0.12.43
+
 ## 0.16.3
 
 ### Patch Changes

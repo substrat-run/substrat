@@ -1,5 +1,23 @@
 # @substrat-run/cli
 
+## 0.71.0
+
+### Minor Changes
+
+- 757a159: Container passes (D-85): a job declared in `substrat.jobs` with `placement: "container"` runs its passes in a platform-supplied container on a curated runtime. `substrat push` bundles each pass into the release, and the upload adds the pass box that starts the container and serves the pass its run, steps, files and end through the app's own scope host. A job may declare `publicRead` (D-86): GET and HEAD to public hosts with no credentials, capped and logged. `PERMISSIONS.md` renders each job's system grant beside the schedules'.
+- 2e9e30d: `substrat push --require-generated-entry` (or `SUBSTRAT_REQUIRE_GENERATED_ENTRY=1`) refuses a vertical whose worker entry is written by hand, naming how to declare `substrat.entry`; off by default, so a hand-written entry still pushes.
+
+### Patch Changes
+
+- Updated dependencies [5417126]
+- Updated dependencies [466355b]
+- Updated dependencies [757a159]
+- Updated dependencies [741944d]
+- Updated dependencies [3722dcf]
+- Updated dependencies [b8db919]
+- Updated dependencies [3dfbdc0]
+  - @substrat-run/contracts@0.226.0
+
 ## 0.70.0
 
 ### Minor Changes
