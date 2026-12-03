@@ -2,6 +2,7 @@ import { useState } from 'react';
 import type { CSSProperties, ReactNode } from 'react';
 import { Badge, IconButton, Tag } from '@substrat-run/ui/wa';
 import { Ic } from '../lib/icons';
+import type { DeploymentVersion } from '../lib/api';
 import { relativeTime } from '../lib/format';
 
 /** The card surface every screen composes with. */
@@ -65,7 +66,8 @@ export function MonoTag({ children, color }: { children: ReactNode; color?: stri
  * repo@commit linking to GitHub) vs `cli` (someone's terminal). For a version with no
  * origin the source stays visibly absent rather than being guessed at — but the gate
  * flag still renders, because there "ungated" is not a guess: no receipt means nothing
- * checked the layer rules (contracts `versionOrigin.gate`, #955).
+ * checked the layer rules (contracts `versionOrigin.gate`, #955). Beside it, the project's
+ * own checks as the platform build ran them (`versionOrigin.checks`, #2956), when it ran them.
  */
 export function OriginTag({
   origin,
@@ -76,6 +78,7 @@ export function OriginTag({
     gitCommit?: string;
     gitRef?: string;
     gate?: 'passed' | 'skipped' | 'none';
+    checks?: VersionChecks;
   } | null;
 }) {
   // The push-time layer-rule receipt (#955). Everything but `passed` is flagged: `skipped`
@@ -133,6 +136,7 @@ export function OriginTag({
         <Ic name="terminal" size={11} />
         cli
         {ungated}
+        <ChecksVerdict checks={origin.checks} />
       </span>
     );
   }
@@ -162,6 +166,53 @@ export function OriginTag({
         <span style={labelStyle}>{label}</span>
       )}
       {ungated}
+      <ChecksVerdict checks={origin.checks} />
+    </span>
+  );
+}
+
+/** `versionOrigin.checks` (#2956), as the dashboard's generated client types it. */
+type VersionChecks = NonNullable<DeploymentVersion['origin']>['checks'];
+
+/**
+ * The project's own checks as the platform build ran them (#2956). Opt-in, so an absent verdict
+ * renders nothing: the project did not ask, the version predates it, or the platform did not build
+ * it, and none of those says the code went unchecked, since its own workflow may run them. A check
+ * that fails stops the release, so no version carries a failure; the build's record does.
+ */
+function ChecksVerdict({ checks }: { checks?: VersionChecks }) {
+  if (!checks) return null;
+  const chip: CSSProperties = { borderRadius: 4, padding: '0 4px', flexShrink: 0 };
+  if (checks.status === 'passed') {
+    return (
+      <span
+        data-checks="passed"
+        style={{ ...chip, display: 'inline-flex', alignItems: 'center', gap: 2, color: 'var(--status-success-fg)' }}
+        title={`The platform build ran ${checks.ran.join(', ')} before releasing this version, and they passed`}
+      >
+        <Ic name="check" size={11} />
+        checks
+      </span>
+    );
+  }
+  if (checks.status === 'skipped') {
+    return (
+      <span
+        data-checks="skipped"
+        style={{ ...chip, background: 'var(--surface-inset)' }}
+        title={`The project skips its checks in the platform build: ${checks.reason}`}
+      >
+        checks skipped
+      </span>
+    );
+  }
+  return (
+    <span
+      data-checks="none"
+      style={{ ...chip, color: 'var(--status-warning-fg)', background: 'var(--status-warning-bg)' }}
+      title="The project asked the platform build to run its checks, but its package.json declares none of typecheck, test or lint:boundaries"
+    >
+      no checks
     </span>
   );
 }
