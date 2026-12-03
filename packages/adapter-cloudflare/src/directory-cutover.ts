@@ -54,7 +54,8 @@
  * **The gate, in code** (`refusal`, in the same transaction as the flag's write): the switch is on;
  * 3b's dual-write is on for every table a tenant object holds; 3d's comparison is on and its last
  * finished comparison of this tenant verified, with nothing in flight, nothing truncated, after the
- * last table was switched on and within `verifyMaxAgeMs`; 3c's backfill filled it if it ran; the
+ * last table was switched on, within `verifyMaxAgeMs`, and its receipt (`DirectoryVerify.receiptOf`)
+ * shows every table the flip freezes in (`CUTOVER_TABLES`) compared; 3c's backfill filled it if it ran; the
  * tenant is `active`; nothing for it is queued in the dual-write's outbox or its claim work; and the
  * object holds nothing parked (asked just before).
  *
@@ -467,9 +468,9 @@ export function tenantCutoverParityOf(
  * - `verified`: the comparison found nothing and compared every frozen table;
  * - `differs`: it found differences in the tenant's rows or read-model entries;
  * - `incomplete`: it found nothing, but some frozen tables are not shown compared (`uncompared`).
- *   Either its run started before the mirror switched them on, so the gate's "newer than every
- *   table" check passed on a run that never read them, or no row keeps the tables it compared (it
- *   finished in an earlier run). Incomplete too when it stopped on an error, a range was truncated, or
+ *   Either its run started before the mirror switched them on (the gate refuses such a flip since
+ *   #3842, so a tenant flipped before then may still show it), or no row keeps the tables it compared
+ *   (it finished in an earlier run). Incomplete too when it stopped on an error, a range was truncated, or
  *   it had changes in flight (keys set aside unjudged, or read-model entries not compared);
  * - `none`: no comparison of the tenant has finished, or the comparison is off.
  */
@@ -775,6 +776,15 @@ export class DirectoryCutover {
     if (result.filled === false) return 'the backfill had not filled this tenant when it was compared';
     const lastSince = [...since.values()].sort().at(-1) ?? '';
     if (report.checkedAt < lastSince) return 'the last comparison is older than a table the dual-write copies';
+    // Finishing after every switch-on is not having read every table: a run fixes its tables when it
+    // starts (`DirectoryVerify.ensureRun`), so a table switched on while it walked is not compared in
+    // it, even for a tenant it reaches later. The flip freezes in every CUTOVER_TABLES entry, so the
+    // comparison judged must show each of them read (#3842).
+    const receipt = verify.receiptOf(owner);
+    if (!receipt?.tables) return 'the last comparison of this tenant finished in an earlier run, and no row keeps the tables it compared; compare again';
+    const read = new Set(receipt.tables);
+    const uncompared = CUTOVER_TABLES.filter((t) => !read.has(t));
+    if (uncompared.length > 0) return `the last comparison of this tenant did not compare ${uncompared.join(', ')}; compare again`;
     if (Date.parse(report.checkedAt) < this.now() - (this.options.verifyMaxAgeMs ?? 24 * 60 * 60 * 1000)) return 'the last comparison is too old; compare again';
     if (this.sql.exec(`SELECT 1 FROM directory_mirror_outbox WHERE target = ? LIMIT 1`, owner).toArray().length > 0) {
       return 'the dual-write has changes for this tenant not yet delivered';
