@@ -1,5 +1,18 @@
 # @substrat-run/cli
 
+## 0.73.0
+
+### Minor Changes
+
+- 9f8a774: `substrat dashboard <path>` reads one of the dashboard's team routes as JSON with your browser login (`substrat dashboard apps`, `substrat dashboard apps/<appId>/members`). Reads only: the dashboard accepts the CLI's login on its team routes for `GET` and refuses any other method with it. The Substrat pane in Claude uses it for an app's traffic, people and settings.
+
+### Patch Changes
+
+- 0434719: Package a supervised entry's scope facet from the versions the vertical pins (`bundleScopeFacet`); nothing ships it yet, and push still refuses a supervised entry.
+- 9f8a774: A refused promote now points at the Substrat pane (`/substrat` in Claude), the plugin's new name for the approvals pane.
+- Updated dependencies [771d729]
+  - @substrat-run/contracts@0.228.0
+
 ## 0.72.1
 
 ### Patch Changes

@@ -1,5 +1,15 @@
 # @substrat-run/engine-test-kit
 
+## 0.3.161
+
+### Patch Changes
+
+- Updated dependencies [e047994]
+- Updated dependencies [771d729]
+  - @substrat-run/kernel@0.234.0
+  - @substrat-run/contracts@0.228.0
+  - @substrat-run/adapter-sqlite@0.234.0
+
 ## 0.3.160
 
 ### Patch Changes

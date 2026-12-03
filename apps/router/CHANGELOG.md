@@ -1,5 +1,16 @@
 # @substrat-run/router
 
+## 0.9.4
+
+### Patch Changes
+
+- 7080c96: Make the production router's verified KV read-model mode visible as its configured default. The
+  existing override takes precedence until operators verify the deployment and remove it.
+- Updated dependencies [8b0e3a1]
+- Updated dependencies [771d729]
+  - @substrat-run/adapter-cloudflare@0.234.0
+  - @substrat-run/contracts@0.228.0
+
 ## 0.9.3
 
 ### Patch Changes

@@ -1,5 +1,13 @@
 # @substrat-run/kernel
 
+## 0.234.0
+
+### Patch Changes
+
+- e047994: A subject erasure of an install on an earlier major refuses its claim when a release into that major lands before the key is destroyed, as a promote of the newest major already did.
+- Updated dependencies [771d729]
+  - @substrat-run/contracts@0.228.0
+
 ## 0.233.0
 
 ## 0.232.0

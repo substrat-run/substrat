@@ -1,5 +1,23 @@
 # @substrat-run/dashboard
 
+## 0.49.53
+
+### Patch Changes
+
+- 9f8a774: `substrat dashboard <path>` reads one of the dashboard's team routes as JSON with your browser login (`substrat dashboard apps`, `substrat dashboard apps/<appId>/members`). Reads only: the dashboard accepts the CLI's login on its team routes for `GET` and refuses any other method with it. The Substrat pane in Claude uses it for an app's traffic, people and settings.
+- Updated dependencies [8b0e3a1]
+- Updated dependencies [e047994]
+- Updated dependencies [f96c643]
+- Updated dependencies [771d729]
+- Updated dependencies [9d4ab70]
+- Updated dependencies [2c93a91]
+  - @substrat-run/adapter-cloudflare@0.234.0
+  - @substrat-run/kernel@0.234.0
+  - @substrat-run/control-plane-api@0.234.0
+  - @substrat-run/connector-fortnox@0.15.0
+  - @substrat-run/contracts@0.228.0
+  - @substrat-run/vertical-host@0.234.0
+
 ## 0.49.52
 
 ### Patch Changes
