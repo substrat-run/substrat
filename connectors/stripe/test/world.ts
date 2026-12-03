@@ -24,7 +24,7 @@ import {
   type OperationHandler,
 } from '@substrat-run/kernel';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { connectionStateOf, firstPartyConnectionDoor, keyedInspection } from '@substrat-run/control-plane-api';
+import { connectionStateOf, firstPartyConnectionDoor, firstPartyPassReturnDoor, keyedInspection } from '@substrat-run/control-plane-api';
 import {
   createStripeCheckout,
   handleStripeCallback,
@@ -32,6 +32,8 @@ import {
   runStripeCall,
   stripeConnectionActivity,
   stripeCredentialHosts,
+  stripeReturnCalls,
+  stripeSweepPass,
   sweepStripe,
   type StripeConnectionDoor,
   type StripeConnectorOptions,
@@ -56,17 +58,32 @@ interface Row {
  * connector and the wiring together. The connector itself is never handed the host.
  */
 function doors(host: SqliteScopeHost, fetch: FetchLike, options: StripeConnectorOptions) {
+  /** Each call the platform made of the connector over the contract, as it was made. */
+  const served: { role: string; scopeId?: string; record?: string }[] = [];
   const inspection = keyedInspection({ provider: 'stripe', serve: (request, io) => runStripeCall(request, { ...io, options }) }, { fetch });
   const checkoutDoor = (row: Row): StripeConnectionDoor => {
     const door = firstPartyConnectionDoor(host, row.id, 'stripe', { fetch, timeoutMs: 20_000 });
     return { connectionId: door.connectionId, state: door.state, open: () => door.open({ tenantId: row.tenantId, vertical: row.vertical, externalAccountRef: row.externalAccountRef }) };
   };
   return {
+    served,
     /** Over the contract's `bind` role, as the control plane binds: opened by the account the row is keyed on. */
     bind: (row: Row, scope: string, options?: Record<string, unknown>) =>
       inspection.bind(host, { ...row, ownerScopeId: null }, { tenantId: row.tenantId, scopeId: scope, vertical: 'shop', operation: OPERATION, permission: RECORD }, options),
     checkout: (row: Row, scope: string, request: Parameters<typeof createStripeCheckout>[2]) => createStripeCheckout(checkoutDoor(row), scope, request, options),
-    sweep: (id: ConnectionId) => sweepStripe(firstPartyConnectionDoor(host, id, 'stripe', { fetch, timeoutMs: 30_000 }), options),
+    /** As the control plane sweeps: each checkout row one `reconcile` call over the connection the pass opened. */
+    sweep: (id: ConnectionId) => {
+      const pass = stripeSweepPass(options);
+      const calls = stripeReturnCalls(pass);
+      const door = firstPartyPassReturnDoor(firstPartyConnectionDoor(host, id, 'stripe', { fetch, timeoutMs: 30_000 }), 'stripe', {
+        config: calls.config,
+        serve: (request, io) => {
+          served.push({ role: request.role, ...('scopeId' in request ? { scopeId: request.scopeId } : {}), ...('record' in request ? { record: request.record } : {}) });
+          return calls.serve(request, io);
+        },
+      });
+      return sweepStripe(door, pass);
+    },
     probe: (row: Row) => inspection.probe(host, { ...row, ownerScopeId: null }),
     /** As the control plane's route: a connection id that is not one is refused before anything is read. */
     deliver: (connection: string, token: string, request: { body: string; signature: string | null }) => {
@@ -173,6 +190,8 @@ export async function world(
     clock,
     landed,
     options,
+    /** The calls the sweep made of the connector over the contract, in order. */
+    served: via.served,
     order,
     bind: (options?: Record<string, unknown>) => via.bind(connection, s, options),
     checkout: (over: Record<string, unknown> = {}) => via.checkout(connection, s, order(over)),

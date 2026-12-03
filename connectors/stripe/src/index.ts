@@ -13,8 +13,8 @@ import {
   type PaymentCheckoutStatus,
 } from '@substrat-run/contracts';
 import type { ConnectionContext, FetchLike } from '@substrat-run/kernel';
-import { deadlineFetch } from '@substrat-run/kernel';
-import type { StripeConnection, StripeConnectionDoor, StripeReturnDoor, StripeState } from './connection.js';
+import { ConnectorRefusal, deadlineFetch } from '@substrat-run/kernel';
+import type { StripeConnection, StripeConnectionDoor, StripeReturnDoor, StripeScopeDoor, StripeState, StripeSweepDoor } from './connection.js';
 import {
   isLiveKey,
   maskKeys,
@@ -23,6 +23,7 @@ import {
   stripeAccountRef,
   stripeSecret,
   STRIPE_API_VERSION,
+  type StripeAccountMemo,
   type StripeCheckoutSession,
   type StripeSecret,
 } from './api.js';
@@ -41,6 +42,7 @@ export {
   STRIPE_API_VERSION,
   STRIPE_KEY_PERMISSIONS,
   type FormValue,
+  type StripeAccountMemo,
   type StripeApiOptions,
   type StripeCheckoutSession,
   type StripeSecret,
@@ -48,15 +50,17 @@ export {
 export { currencyOf, fromMinorUnits, stripeExponent, StripeMoneyError, STRIPE_MAX_AMOUNT, toMinorUnits } from './money.js';
 export { stripeSignatureHeader, verifyStripeSignature, STRIPE_SIGNATURE_TOLERANCE_SECONDS } from './signature.js';
 export { StripeMock, type StripeMockOptions } from './mock.js';
-export type { StripeConnection, StripeConnectionDoor, StripeReturnDoor, StripeScopeDoor, StripeState } from './connection.js';
+export type { StripeConnection, StripeConnectionDoor, StripeReturnDoor, StripeScopeDoor, StripeState, StripeSweepDoor } from './connection.js';
 export {
   runStripeCall,
   stripeCallOptionsOf,
+  stripeReturnCalls,
   STRIPE_PROBE_TIMEOUT_MS,
   STRIPE_CHECKOUT_TIMEOUT_MS,
   STRIPE_CALLBACK_TIMEOUT_MS,
   STRIPE_SWEEP_TIMEOUT_MS,
   type StripeCallDeps,
+  type StripeCallLanding,
 } from './call.js';
 
 /**
@@ -261,6 +265,17 @@ export interface StripeCallOptions {
   callbackBase?: string;
   /** Checkouts one sweep re-reads; {@link STRIPE_CHECKOUTS_PER_SWEEP} unless a test says otherwise. */
   checkoutsPerSweep?: number;
+  /**
+   * In process only: one sweep pass's memory of the account an unpinned key belongs to, shared by the
+   * pass's webhook check and each row's `reconcile` call, so the pass asks Stripe at most once, as it
+   * did when it read every row itself. The platform makes one per pass ({@link stripeSweepPass}).
+   */
+  accountMemo?: StripeAccountMemo;
+}
+
+/** What one sweep pass shares across its calls: the options with a fresh {@link StripeCallOptions.accountMemo}. */
+export function stripeSweepPass<O extends StripeCallOptions>(options: O): O & { accountMemo: StripeAccountMemo } {
+  return { ...options, accountMemo: {} };
 }
 
 /**
@@ -619,6 +634,40 @@ export async function reconcileStripeCheckout(
   return { status, landed: true };
 }
 
+/** What a `reconcile` call of the contract is served with in process: the call's half, and the doors beside it. */
+export interface StripeReconcileCall {
+  /** The connection the call carries, without its credential. */
+  connection: StripeConnection['connection'];
+  secret: Readonly<Record<string, string>>;
+  /** The opened connection's egress, recorded against it. */
+  fetch: FetchLike;
+  /** This connection's state, live: the row is re-read and written by compare and swap as the call runs. */
+  state: StripeState;
+  /** The call's one scope. */
+  scopeId: string;
+  /** A door into that scope, as the connection. */
+  scope(): Promise<StripeScopeDoor>;
+}
+
+/**
+ * The body of one `reconcile` call (#3377): the checkout row `record` names, re-read from Stripe on the
+ * account it was opened on and landed in the scope it names ({@link reconcileStripeCheckout}). The call
+ * reaches its one scope alone: a row that names another is refused, and nothing is asked of Stripe.
+ */
+export async function reconcileStripeRecord(
+  call: StripeReconcileCall,
+  record: string,
+  options: StripeCallOptions,
+): Promise<{ status: PaymentCheckoutStatus; landed: boolean }> {
+  const row = await checkoutRowOf(call.state, record);
+  if (!row) throw new Error(`this connection holds no checkout ${record}`);
+  if (row.scopeId !== call.scopeId) throw new ConnectorRefusal(`checkout ${record} lands in another scope than the one this call is for`);
+  const api = new StripeApi({ secret: call.secret, fetch: call.fetch }, { apiBase: options.apiBase, sleep: options.sleep, accountMemo: options.accountMemo });
+  const scope = (scopeId: string): Promise<StripeScopeDoor> =>
+    scopeId === call.scopeId ? call.scope() : Promise.reject(new ConnectorRefusal(`this call reaches scope ${call.scopeId} alone`));
+  return reconcileStripeCheckout({ connection: call.connection, state: call.state, scope }, api, row, options);
+}
+
 export interface StripeSweepResult {
   /** Scopes bound to this connection. */
   found: number;
@@ -643,8 +692,13 @@ export interface StripeSweepResult {
  * opened), and each outcome lands in the scope its row names, through that scope's binding. The
  * connection is opened where its bindings and rows say it lives, on the account they record, and
  * only if it is this one.
+ *
+ * Each row is re-read as one call of the contract's `reconcile` role (#3377), made by the platform over
+ * the connection this pass opened ({@link StripeSweepDoor}); the pass itself reads its ledger, registers
+ * the webhook and lets settled rows go. A pass handed `accountMemo` ({@link stripeSweepPass}) asks
+ * Stripe for an unpinned key's account at most once, across the webhook check and every call.
  */
-export async function sweepStripe(door: StripeReturnDoor, options: StripeCallOptions): Promise<StripeSweepResult> {
+export async function sweepStripe(door: StripeSweepDoor, options: StripeCallOptions): Promise<StripeSweepResult> {
   const { state } = door;
   const bindings = await listStripeBindings(state);
   const rows = (await state.list(CHECKOUT_PREFIX))
@@ -659,7 +713,7 @@ export async function sweepStripe(door: StripeReturnDoor, options: StripeCallOpt
   // names the account its key reached, which is the one a keyed connection is for (#3211).
   const account = bindings.find((b) => b.externalAccountRef)?.externalAccountRef ?? rows[0]?.account;
   const conn = await door.open({ tenantId: anchor.tenantId, vertical: anchor.vertical, externalAccountRef: account ?? null });
-  const api = new StripeApi(conn, { apiBase: options.apiBase, sleep: options.sleep });
+  const api = new StripeApi(conn, { apiBase: options.apiBase, sleep: options.sleep, accountMemo: options.accountMemo });
   if (options.callbackBase) {
     result.webhook = (await ensureStripeWebhook(conn, api, options)).state;
   }
@@ -681,7 +735,8 @@ export async function sweepStripe(door: StripeReturnDoor, options: StripeCallOpt
   for (const row of batch) {
     result.checked += 1;
     try {
-      if ((await reconcileStripeCheckout(conn, api, row, options)).landed) result.landed += 1;
+      const reconciled = (await door.reconcile({ record: row.checkoutId, scopeId: row.scopeId })) as { landed: boolean };
+      if (reconciled.landed) result.landed += 1;
     } catch (err) {
       const error = maskKeys(err instanceof Error ? err.message : String(err));
       if (err instanceof StripeCheckoutMissing) {

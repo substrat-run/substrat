@@ -59,3 +59,14 @@ export interface StripeReturnDoor {
   readonly state: StripeState;
   open(at: { tenantId: string; vertical: string; externalAccountRef?: string | null }): Promise<StripeConnection>;
 }
+
+/**
+ * The sweep's door (#3377): the return door, opened once by the pass (to register the webhook, on the
+ * account its rows name), and `reconcile`, by which each checkout row the pass reads is one call of the
+ * contract's `reconcile` role, made by the platform over the connection the pass opened: the row's
+ * checkout as the call's record and the scope it names as the call's one scope, with the live state and
+ * a door into that scope alone beside it. What the call threw reaches the sweep as thrown.
+ */
+export interface StripeSweepDoor extends StripeReturnDoor {
+  reconcile(target: { record: string; scopeId: string }): Promise<unknown>;
+}

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { credentialBoundFetch, ulid, type ScopeHost } from '@substrat-run/kernel';
 import type { ConnectorCallResponse, ConnectorScriptCallRequest } from '@substrat-run/contracts';
-import { firstPartyConnectionDoor, landConnectionSweep, sweepFirstPartyConnection, type FirstPartyConnectionBinding } from '../src/first-party-connections.js';
+import { firstPartyConnectionDoor, firstPartyPassReturnDoor, landConnectionSweep, sweepFirstPartyConnection, type FirstPartyConnectionBinding } from '../src/first-party-connections.js';
 
 /**
  * One connection's worth of a host (#3377). What a first-party connector is handed must be bound to
@@ -195,5 +195,53 @@ describe('a first-party connection sweep over the call contract', () => {
     });
     expect(sizes).toEqual([100, 1]);
     expect(swept).toMatchObject({ found: 101, failed: [] });
+  });
+});
+
+/**
+ * A pass that reads the provider beside its records (Stripe's sweep registers its webhook) opens its
+ * connection once, on the account its records name, and each record is then one `reconcile` call over
+ * that same connection (#3377): one credential, one account and one egress for the whole pass.
+ */
+describe('a pass reconciling its records over the connection it opened', () => {
+  it('opens once, makes one parsed reconcile call per record, reaches each call’s scope alone, and refuses a second place', async () => {
+    const tenantId = ulid();
+    const id = ulid();
+    const [a, b] = [ulid(), ulid()];
+    const opened: (string | undefined)[] = [];
+    const reached: string[] = [];
+    const h = {
+      admin: {
+        openConnection: async (_t: string, _v: string, _p: string, account?: string) => (
+          opened.push(account),
+          { id, tenantId, vertical: 'shop', provider: 'stripe', secret: { secretKey: 'rk_test_1' }, expiresAt: null }
+        ),
+      },
+      getConnectorScope: async (_id: string, scope: string) => (reached.push(scope), { invoke: async () => undefined }),
+    } as unknown as ScopeHost;
+    const calls: ConnectorScriptCallRequest[] = [];
+    const door = firstPartyPassReturnDoor(firstPartyConnectionDoor(h, id, 'stripe', { fetch: async () => new Response('{}') }), 'stripe', {
+      config: () => ({ apiBase: 'https://stub.test' }),
+      serve: async (request, io): Promise<ConnectorCallResponse> => {
+        calls.push(request);
+        await io.scope();
+        return { ok: true, result: (request as { record: string }).record, state: [], uses: [] };
+      },
+    });
+    await expect(door.reconcile({ record: 'cs_1', scopeId: a })).rejects.toThrow(/none is open/);
+
+    const at = { tenantId, vertical: 'shop', externalAccountRef: 'acct_1:test' };
+    await door.open(at);
+    expect([await door.reconcile({ record: 'cs_1', scopeId: a }), await door.reconcile({ record: 'cs_2', scopeId: b })]).toEqual(['cs_1', 'cs_2']);
+    expect(await door.open(at)).toBe(await door.open(at));
+    expect(opened).toEqual(['acct_1:test']);
+    expect(calls).toEqual([
+      expect.objectContaining({ role: 'reconcile', provider: 'stripe', scopeId: a, record: 'cs_1', state: [], config: { apiBase: 'https://stub.test' } }),
+      expect.objectContaining({ role: 'reconcile', scopeId: b, record: 'cs_2' }),
+    ]);
+    expect(calls[0]).toMatchObject({ connection: { id, externalAccountRef: 'acct_1:test', secret: { secretKey: 'rk_test_1' } } });
+    expect(reached).toEqual([a, b]);
+    await expect(door.open({ ...at, externalAccountRef: 'acct_2:test' })).rejects.toThrow(/in one place/);
+    expect(opened).toHaveLength(1);
   });
 });

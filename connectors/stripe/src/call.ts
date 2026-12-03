@@ -1,6 +1,7 @@
 import { connectorScriptCallRequest, type ConnectorCallResponse, type ConnectorScriptCallRequest } from '@substrat-run/contracts';
 import { ConnectorRefusal, isConnectorRefusal, type FetchLike } from '@substrat-run/kernel';
-import { probeStripeConnection, probeStripeSecret, type StripeCallOptions } from './index.js';
+import type { StripeScopeDoor, StripeState } from './connection.js';
+import { probeStripeConnection, probeStripeSecret, reconcileStripeRecord, type StripeCallOptions } from './index.js';
 
 /**
  * Stripe over the one call contract (D-73: `connectorScriptCallRequest` → `connectorCallResponse`,
@@ -8,8 +9,9 @@ import { probeStripeConnection, probeStripeSecret, type StripeCallOptions } from
  *
  * The control plane calls {@link runStripeCall} in its own process for the roles the contract has and
  * Stripe serves: `probe-candidate` (the connect-time check), `probe` (the stored connection's,
- * opened by the account it is keyed on) and `bind`. Nothing else of the platform is handed in: no
- * `ScopeHost`, no `HostAdmin`, no tenant to choose.
+ * opened by the account it is keyed on), `bind` and `reconcile` (the sweep's re-read of one
+ * checkout). Nothing else of the platform is handed in: no `ScopeHost`, no `HostAdmin`, no tenant
+ * to choose.
  *
  * A `bind` is where the connector says what a binding of it may carry. A Stripe binding names the
  * scope, the operation each outcome lands through and the key it checks, which the platform holds,
@@ -20,19 +22,28 @@ import { probeStripeConnection, probeStripeSecret, type StripeCallOptions } from
  * (`keyedInspection`'s `bind` in `@substrat-run/control-plane-api`), in the shape the checkout, the
  * webhook and the sweep read back.
  *
+ * The sweep (#3377) is the contract's `reconcile` role, one call per checkout row it reads, as
+ * Scrive's return path is: the row's checkout is the call's `record`, and the scope the row names is
+ * the call's one scope. The platform makes each call over the connection the pass opened, on the
+ * account the rows name (`firstPartyPassReturnDoor` in `@substrat-run/control-plane-api`), and hands
+ * beside it what no hop carries: the ledger, live, since a landing is decided against the row re-read
+ * just before it and written back by compare and swap only over what was read, and a door into that
+ * one scope. A reconcile without them is refused. Neither `sweep` nor `sweep-connection` fits: the
+ * first carries one binding where the pass walks the connection's whole ledger, with one cursor and
+ * one webhook across every scope, and the second lands its answer after the call, where Stripe's
+ * landing is decided and swapped inside it. What decides WHICH rows (the pass's cursor and cap), the
+ * webhook registration and the pruning of settled rows stay the pass's own (`sweepStripe`).
+ *
  * The rest of the payment round trip is no role of the contract, and is handed one connection's door
  * instead (`StripeConnectionDoor`, `StripeReturnDoor`):
  *
  * - **the checkout** opens a session inside the vertical's request and answers its page, which no
  *   role does;
- * - **the webhook and the sweep** read the connection's own ledger (the checkouts it opened) and land
- *   each outcome in the scope its row names, through that scope's binding, rather than through the
- *   one binding a scoped call carries;
- * - all three write that ledger by compare and swap as they run (a reference's claim, a checkout's
- *   landed status), which a hop's state snapshot cannot carry. So they run in the control plane's
- *   process, against the live state. `sweep-connection` (#3376) is not served for the same reason:
- *   its answer lands inputs and then writes state, where a Stripe landing is decided against a row
- *   re-read just before it, and written back only over what was read.
+ * - **the webhook** reads the connection's own ledger (the checkouts it opened) and lands each
+ *   outcome in the scope its row names, through that scope's binding;
+ * - both write that ledger by compare and swap as they run (a reference's claim, a checkout's landed
+ *   status), which a hop's state snapshot cannot carry. So they run in the control plane's process,
+ *   against the live state.
  */
 
 /** The bound on a stored connection's probe, and on a candidate's: a person is waiting on a form. */
@@ -51,6 +62,17 @@ export interface StripeCallDeps {
   options?: StripeCallOptions;
   /** Throw what the connector threw instead of answering `ok: false`. */
   rethrow?: boolean;
+  /**
+   * In process only: what a `reconcile` is served with, and without which it is refused: this
+   * connection's ledger, live, and a door into the one scope the call names.
+   */
+  landing?: StripeCallLanding;
+}
+
+/** The doors a `reconcile` is handed beside the call, in process: see {@link StripeCallDeps.landing}. */
+export interface StripeCallLanding {
+  state: StripeState;
+  scope(): Promise<StripeScopeDoor>;
 }
 
 const ERROR_MAX = 600;
@@ -78,13 +100,14 @@ export async function runStripeCall(body: unknown, deps: StripeCallDeps): Promis
   }
   const req = parsed.data;
   if (req.provider !== 'stripe') throw new Error(`this connector serves stripe, not ${req.provider}`);
-  const served = ['probe-candidate', 'probe', 'bind'];
+  const served = ['probe-candidate', 'probe', 'bind', ...(deps.landing ? ['reconcile'] : [])];
   if (!served.includes(req.role)) throw new Error(`${req.role} is not served by this connector; it serves ${served.join(', ')}`);
   const options = 'config' in req && req.config !== undefined ? { ...deps.options, ...stripeCallOptionsOf(req.config) } : (deps.options ?? {});
 
   try {
     const result = await runRole(req, options, deps);
-    // A probe or a bind writes no state, and every call a probe made went through the platform's recorded `fetch`.
+    // A probe or a bind writes no state, and a reconcile writes the ledger through the live state it was
+    // handed; every provider call went through the platform's recorded `fetch`.
     return { ok: true, result, state: [], uses: [] };
   } catch (e) {
     if (deps.rethrow) throw e;
@@ -95,6 +118,16 @@ export async function runStripeCall(body: unknown, deps: StripeCallDeps): Promis
 async function runRole(req: ConnectorScriptCallRequest, options: StripeCallOptions, deps: StripeCallDeps): Promise<unknown> {
   if (req.role === 'probe-candidate') return probeStripeSecret(req.secret, { ...options, fetch: deps.fetch, timeoutMs: STRIPE_PROBE_TIMEOUT_MS });
   if (req.role === 'probe') return probeStripeConnection({ secret: req.connection.secret, fetch: deps.fetch }, options);
+  // Read structurally: the contracts at this package's peer floor carry no `reconcile` role, so its
+  // type cannot name one (`lint:peer-floor`), while the contracts the platform runs parsed it whole.
+  const role: string = req.role;
+  if (role === 'reconcile') {
+    const call = req as unknown as StripeReconcileRequest;
+    if (!deps.landing) throw new ConnectorRefusal('reconcile is not served by the Stripe connector without its ledger and the scope’s door');
+    const { secret, ...connection } = call.connection;
+    const { state, scope } = deps.landing;
+    return reconcileStripeRecord({ connection, secret, fetch: deps.fetch, state, scopeId: call.scopeId, scope }, call.record, options);
+  }
   if (req.role === 'bind') {
     // The names only, never the values: an option is the declaring app's, and is refused, not echoed.
     const given = Object.keys(req.options);
@@ -102,4 +135,33 @@ async function runRole(req: ConnectorScriptCallRequest, options: StripeCallOptio
     return { options: {} };
   }
   throw new ConnectorRefusal(`${req.role} is not served by the Stripe connector`);
+}
+
+/** The connection a call carries, as every role at this package's peer floor names it. */
+type CallConnection = Extract<ConnectorScriptCallRequest, { role: 'probe' }>['connection'];
+
+/** The half of the contract's `reconcile` call Stripe reads. */
+interface StripeReconcileRequest {
+  connection: CallConnection;
+  scopeId: string;
+  record: string;
+}
+
+/**
+ * What the platform's pass door (`firstPartyPassReturnDoor` in `@substrat-run/control-plane-api`) makes
+ * the sweep's `reconcile` calls through, in process (#3377): the configuration each call carries (the
+ * API base, for a deployment pointed at a stub), and the call served by {@link runStripeCall} with the
+ * ledger and the call's one scope's door handed beside it. `options` are one pass's
+ * ({@link stripeSweepPass}), so the pass's calls share what it remembers. A call the connector does
+ * not admit throws.
+ */
+export function stripeReturnCalls(options: StripeCallOptions): {
+  config(): Record<string, string>;
+  serve(request: unknown, io: { fetch: FetchLike; state: StripeState; scope(): Promise<StripeScopeDoor>; rethrow?: boolean }): Promise<ConnectorCallResponse>;
+} {
+  return {
+    config: (): Record<string, string> => (options.apiBase ? { apiBase: options.apiBase } : {}),
+    serve: (request, io) =>
+      runStripeCall(request, { fetch: io.fetch, landing: { state: io.state, scope: io.scope }, options, ...(io.rethrow ? { rethrow: true } : {}) }),
+  };
 }
