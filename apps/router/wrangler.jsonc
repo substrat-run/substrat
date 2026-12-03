@@ -135,8 +135,8 @@
 	"vars": {
 		"RATE_LIMITS": { "credential": { "limit": 1200, "period": 60 }, "ip": { "limit": 6000, "period": 60 } },
 		// #3707: the route read-model mode when the ROUTE_READ_MODEL secret is not set (see the header).
-		// `off` is what an unset secret already meant, so this changes nothing that runs.
-		"ROUTE_READ_MODEL_DEFAULT": "off"
+		// Production already resolves from the read model. Keep the override through deploy verification.
+		"ROUTE_READ_MODEL_DEFAULT": "on"
 	},
 
 	// Tenant hostnames route here: `<slug>.<jurisdiction>.substrat.run`. The wildcard
@@ -190,7 +190,7 @@
 			],
 			"vars": {
 				"RATE_LIMITS": { "credential": { "limit": 1200, "period": 60 }, "ip": { "limit": 6000, "period": 60 } },
-				"ROUTE_READ_MODEL_DEFAULT": "off" // #3707, as prod: the test router's own secret overrides it
+				"ROUTE_READ_MODEL_DEFAULT": "off" // #3707: the test router's own secret overrides this default
 			},
 			// Test tenant hostnames: <slug>.global.test.substrat.run. This two-level
 			// wildcard needs an ACM advanced cert for `*.global.test.substrat.run` + a
