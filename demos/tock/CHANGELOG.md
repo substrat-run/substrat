@@ -1,5 +1,15 @@
 # @substrat-run/demo-tock
 
+## 0.2.6
+
+### Patch Changes
+
+- Updated dependencies [4ff7ea5]
+  - @substrat-run/adapter-cloudflare@0.233.0
+  - @substrat-run/kernel@0.233.0
+  - @substrat-run/adapter-sqlite@0.233.0
+  - @substrat-run/vertical-host@0.233.0
+
 ## 0.2.5
 
 ### Patch Changes
