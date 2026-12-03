@@ -4,7 +4,7 @@ Evidence for [D-85](../../docs/decisions/D-085-heavy-work-is-a-job-run-whose-pas
 and [D-86](../../docs/decisions/D-086-a-public-read-is-an-egress-class-get-and-head-to-any-public-host-without-credentials-capped-and-metered-through-the-one-exit.md)
 (#3752): can a vertical pushed into a Workers for Platforms dispatch namespace start a container from
 its own Durable Object, hand it the pass's code, and keep it off the internet except through the
-platform? Only the findings are kept here. The experiment code is not: it ran from commit `e3bf7adc3`
+platform? Only the findings are kept here. The experiment code is not: it ran from commit `d0088a22f`
 of this directory's PR, whose commits hold it. It ran on 3 December 2026 in an isolated dispatch
 namespace on the production account, and every resource it created (namespace, scripts, container
 applications, dispatcher, registry image) was deleted afterwards.

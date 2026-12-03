@@ -34,7 +34,7 @@ between what's shared and what isn't is the design:
 | **Entitlements** | The entitlement store, operation gate and scope-local projection | The `entitlementKey` each manifest declares; how its plan and quota are used |
 | **History & analytics** | The event spine and its history tier | — |
 | **Copies** | Snapshots, forks, per-PR previews, per-scope PITR, directory backup/restore | — |
-| **The outside world** | Connections and their sealed credentials, the outbound egress seam, the email relay, inbound mail on the platform's receiving subdomain ([mail-in](/connectors/mail-in)) | The declared allowlist, the connectors a manifest requires, and [connectors it ships itself](/connectors/your-own) |
+| **The outside world** | Connections and their sealed credentials, the outbound egress seam and its public-read class (D-86), the email relay, inbound mail on the platform's receiving subdomain ([mail-in](/connectors/mail-in)) | The declared allowlist, the connectors a manifest requires, and [connectors it ships itself](/connectors/your-own) |
 | **Admin** | Directory, audit log, access log, ops-failure log; the [console](/platform/console) and the builder [dashboard](/platform/dashboard) | — |
 | **Execution** | — | **The scope's code**: kernel + engines + your modules, and their migrations |
 
@@ -212,6 +212,25 @@ each due operation under a system actor, recording per-scope outcomes and steppi
 failure rather than letting it sink the pass. A schedule fires no more often than its
 cadence, tracked per scope; a fork or snapshot is skipped, so a test copy never runs real
 recurring side effects.
+
+### Heavy work in a container {#container-passes}
+
+Work a worker cannot do, such as an hour of audio encoding, is a [job run](/concepts/attachments)
+whose passes the platform runs in a container (D-85). The vertical declares the job on its module
+as usual, and places it in `package.json` under `substrat.jobs`: a curated runtime (`node24`, or
+`node24-ffmpeg`), an instance size, a pass deadline and the entry whose default export is
+`containerPass(handler)` from `@substrat-run/kernel/container-pass`. `substrat push` bundles each
+entry into the release, and the upload adds the platform's pass box to the vertical's own script, so
+a vertical deploys no service and builds no image.
+
+The scope's drive claims a run and hands its pass to the box, which starts a container with no
+network of its own. The pass reaches its run only through one door, served by the vertical's own
+scope host: its payload, its steps' memos, its files (as `system:<module>`, holding only the keys
+the job declares, listed in `PERMISSIONS.md`), and its end, which writes `job.run-ended` with the
+run's result. A pass past its deadline is failed and its container destroyed, and the run retries
+as any job does. A job that declares `publicRead` may also `GET` or `HEAD` public hosts with no
+credentials, capped and logged; everything else its container asks for is refused. Locally the
+same pass runs in process against the same door.
 
 ## Entitlements gate operations and carry plans
 
