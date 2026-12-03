@@ -536,6 +536,27 @@ describe('vertical-defined connectors — the platform side', () => {
     expect(await host.admin.listConnections(staff, { tenantId: t, provider: 'acme.other' })).toEqual([]);
   });
 
+  it('connects a connector that needs no credential with every field left empty, and refuses an empty secret otherwise (#3855)', async () => {
+    const FEED = 'acme.feed';
+    const upsert = (fields: VerticalConnectorDeclaration['fields']) =>
+      relayConnectionUpsert(
+        host,
+        staff,
+        { tenantId: t, scopeId: b, provider: FEED, secret: {}, createdBy: 'someone' },
+        { declarationOf: async () => ({ declaration: declare({ provider: FEED, fields }) }) },
+      );
+    const name = { key: 'name', label: 'Name', secret: false } as const;
+
+    await expect(upsert([{ ...name, optional: true }, { key: 'token', label: 'Token', secret: false }])).rejects.toMatchObject({
+      status: 400,
+      message: `invalid connection relay request: secret — secret must not be empty: '${FEED}' declares a field that is not optional`,
+    });
+    expect(await host.admin.listConnections(staff, { tenantId: t, provider: FEED })).toEqual([]);
+
+    expect((await upsert([{ ...name, optional: true }])).created).toBe(true);
+    expect((await host.admin.openConnection(t, SLUG, FEED))?.secret).toEqual({});
+  });
+
   describe('a routed event, drained', () => {
     const INSTALL = { kind: 'app', forkedFrom: null };
     const LIVE = { scope: 'active', tenant: 'active' } as const;

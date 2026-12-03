@@ -1741,8 +1741,12 @@ export const connectionRelayRequest = z.object({
   scopes: z.array(z.string()).max(64).default([]),
   /** When the grant itself lapses, if known. */
   expiresAt: instant.optional(),
-  /** The credential — sealed by the platform's SecretBox, never stored or echoed in the clear. */
-  secret: connectionSecret.refine((s) => Object.keys(s).length > 0, 'secret must not be empty'),
+  /**
+   * The credential — sealed by the platform's SecretBox, never stored or echoed in the clear.
+   * Empty only for a vertical-defined provider whose declaration makes every field optional
+   * (#3855): the relay judges that against the declaration, which this schema cannot see.
+   */
+  secret: connectionSecret,
   /**
    * Permission keys to grant the connection on the calling scope (`grantToConnection`,
    * #97) — e.g. `protocol:record-signature` so the connector may write back. Applied on

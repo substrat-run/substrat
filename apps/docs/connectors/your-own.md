@@ -79,6 +79,12 @@ mountPlatformSurface(app, { /* … */ connectors });
 `probe` and `probeCandidate` are required, as they are for every connector: a connection a tenant
 cannot test is a button that fails. A probe may answer `{ ok: true }` alone.
 
+`fields` is the form the tenant fills in to connect. A field marked `optional: true` may be left
+empty, and is then left out of `ctx.secret`. The form adds " (optional)" after its label for you, so
+write the label without it: `{ key: 'name', label: 'Name', secret: false, optional: true }`. A
+connector that needs no credential marks every field optional; it is connected with them all empty,
+and its `ctx.secret` is `{}`.
+
 ## Saying where a secret may go
 
 Every field marked `secret: true` names the hosts its value may be sent to, in `sentTo`. A push

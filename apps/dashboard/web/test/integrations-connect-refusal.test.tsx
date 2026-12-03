@@ -21,14 +21,15 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-async function submitConnection(response: Response) {
+async function submitConnection(response: Response, fields: unknown[] = [], sent: unknown[] = []) {
   const requests: string[] = [];
-  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const path = String(input);
     requests.push(path);
+    if (init?.body) sent.push(JSON.parse(String(init.body)));
     if (path === '/api/teams/team-a/apps/app-a/integrations') {
       return Response.json({ providers: [{
-        provider: 'acme.docbox', name: 'Docbox', description: 'Archive', monogram: 'D', fields: [],
+        provider: 'acme.docbox', name: 'Docbox', description: 'Archive', monogram: 'D', fields,
         connectFlow: null, multiAccount: false, required: true, connection: null, connections: [],
       }] });
     }
@@ -62,4 +63,19 @@ it('keeps a deployment refusal separate from a provider rejection', async () => 
   expect(dialog.textContent).toContain('This deployment can’t store credentials right now');
   expect(dialog.textContent).toContain('Connection store unavailable');
   expect(dialog.textContent).not.toContain('rejected these credentials');
+});
+
+it('says "(optional)" once, and connects a connector whose only field is optional with it left empty (#3855)', async () => {
+  const sent: unknown[] = [];
+  const dialog = await submitConnection(
+    Response.json({ connectionId: 'c1', created: true }),
+    [
+      { key: 'name', label: 'Name (optional)', secret: false, optional: true },
+      { key: 'note', label: 'Note', secret: false, optional: true },
+    ],
+    sent,
+  );
+  const labels = [...dialog.querySelectorAll('wa-input')].map((i) => i.getAttribute('label'));
+  expect(labels).toEqual(['Name (optional)', 'Note (optional)']);
+  expect(sent).toEqual([expect.objectContaining({ secret: {} })]);
 });
