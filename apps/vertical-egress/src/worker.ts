@@ -42,6 +42,11 @@
  *    through unenforced until its next push — but every verdict, including that one, is
  *    metered (D-30: meter, don't bill), so the unenforced tail is visible, not silent.
  *
+ * 3. **Does this call ask for a credential?** (#3476, broker RFC §8.2, D-81) Only with
+ *    `CREDENTIAL_INJECTION=on`: a request to a declared third-party host that names a credential
+ *    by reference has it resolved, checked against its binding and added here, and nowhere else.
+ *    Off by default, and off means the reference header is never read (`credential-injection.ts`).
+ *
  * Deliberately transparent on the allowed path: verticals need no SDK, no special
  * client, no code change — a plain `fetch('https://api.example.com/…')` just works once
  * declared.
@@ -89,6 +94,7 @@ import {
   type Problem,
   type StoreResponse,
 } from '@substrat-run/contracts';
+import { inject, injectionReference, type InjectionEnv } from './credential-injection.js';
 
 /** What the router passes per dispatch (its `OutboundPolicy` — one shape, two ends). */
 export interface OutboundPolicy {
@@ -133,7 +139,7 @@ export interface OutboundPolicy {
   hostnames?: string[];
 }
 
-export interface Env {
+export interface Env extends InjectionEnv {
   /**
    * The router's PEER entrypoint (#1706) — `substrat-router`'s `PeerCalls` class, bound with
    * `entrypoint`. A peer call is not an HTTP forward: what crosses is the CALLER, which the
@@ -372,7 +378,12 @@ function outboundRefused(
 
 /** The structured `egress.refused` line; `verdict` tells the refusals apart (`peer` is a peer
  *  call refused for carrying no caller identity — already metered as `peer`, so not again). */
-function logRefusal(env: Env, verdict: 'refused' | 'inert' | 'peer', hostname: string, slug: string | null): void {
+function logRefusal(
+  env: Env,
+  verdict: 'refused' | 'inert' | 'peer' | 'credential',
+  hostname: string,
+  slug: string | null,
+): void {
   console.warn(
     JSON.stringify({
       event: 'egress.refused',
@@ -382,6 +393,29 @@ function logRefusal(env: Env, verdict: 'refused' | 'inert' | 'peer', hostname: s
       tenant: env.OUTBOUND_POLICY?.tenant ?? null,
     }),
   );
+}
+
+/**
+ * A request that asked for a credential and was refused it (#3476): metered and logged as
+ * `credential`, marked as the platform's like every refusal here. Never the value; the request is
+ * not sent.
+ */
+function credentialRefused(env: Env, hostname: string, problem: Problem): Response {
+  const slug = env.OUTBOUND_POLICY?.slug ?? null;
+  meter(env, hostname, 'credential');
+  logRefusal(env, 'credential', hostname, slug);
+  return problemResponse(problem, { [EGRESS_HEADER]: 'refused' }, { error: 'credential refused', host: hostname, vertical: slug });
+}
+
+/** Resolve, check the binding, inject, send (#3476). Only reached with injection on and a declared host. */
+async function injectAndSend(request: Request, hostname: string, reference: string, env: Env): Promise<Response> {
+  const injected = await inject(request, hostname, reference, env.OUTBOUND_POLICY, env);
+  if (!injected.ok) {
+    const problem = 'code' in injected ? byCode(injected.code, injected.detail) : problemForStatus(injected.status, injected.detail);
+    return credentialRefused(env, hostname, problem);
+  }
+  meter(env, hostname, 'injected');
+  return passThrough((r) => fetch(r), injected.request, hostname, env);
 }
 
 /** What the router's peer entrypoint answers. */
@@ -395,9 +429,11 @@ type StoreCallOutcome =
   | { ok: true; status: number; body: StoreResponse }
   | { ok: false; status: number; code?: string; message: string };
 
-/** Where a subrequest ended up: the seven verdicts the meter distinguishes. `inert` is a
- *  third-party subrequest refused because the scope is not primary (#2005). */
-type Verdict = 'platform' | 'relay' | 'allowed' | 'unenforced' | 'refused' | 'peer' | 'store' | 'inert';
+/** Where a subrequest ended up: the verdicts the meter distinguishes. `inert` is a third-party
+ *  subrequest refused because the scope is not primary (#2005). `injected` is a declared host's
+ *  request sent with a credential the fence added, and `credential` one that asked for a credential
+ *  and was refused it (#3476); both only with `CREDENTIAL_INJECTION=on`. */
+type Verdict = 'platform' | 'relay' | 'allowed' | 'unenforced' | 'refused' | 'peer' | 'store' | 'inert' | 'injected' | 'credential';
 
 /** One datapoint per decision — append-only shape, like the router's request meter:
  *  index [slug]; blobs [hostname, verdict, tenant]. A `redirect` is not a verdict but is written
@@ -560,6 +596,22 @@ async function storeCall(request: Request, env: Env): Promise<Response> {
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const hostname = new URL(request.url).hostname;
+    // #3476: `null` unless injection is switched on AND the request names a credential, so with the
+    // switch off nothing below reads the header and every path is the one it always was.
+    const reference = injectionReference(request, env);
+    if (
+      reference !== null &&
+      (isPeerCallHost(hostname) ||
+        isStoreCallHost(hostname) ||
+        isPlatformHost(hostname, baseDomains(env)) ||
+        hostname.toLowerCase() === relayHost(env))
+    ) {
+      return credentialRefused(
+        env,
+        hostname,
+        byCode('forbidden', 'a credential is injected only into a call to a third-party host the version declares, never into a call to the platform (#3476)'),
+      );
+    }
     // #1706: a PEER call, checked before everything else. It is neither platform egress nor a
     // third-party destination, and its address (`peer.substrat.internal`) is in no DNS zone —
     // so a call made where this worker cannot see it (from inside a Durable Object, which
@@ -624,10 +676,19 @@ export default {
       // No declared surface travelled with this dispatch: a pre-#303 version (or a
       // dispatcher that passed no policy). Unenforced by design — least privilege
       // arrives version by version, not as a fleet outage — but never invisible.
+      if (reference !== null) {
+        // A credential never leaves where no declared surface bounds it.
+        return credentialRefused(
+          env,
+          hostname,
+          byCode('forbidden', 'this version declares no outbound surface, so no credential is injected into its calls: declare package.json substrat.outbound and push (#3476)'),
+        );
+      }
       meter(env, hostname, 'unenforced');
       return passThrough((r) => fetch(r), request, hostname, env);
     }
     if (matchesOutboundHost(hostname, policy.hosts)) {
+      if (reference !== null) return injectAndSend(request, hostname, reference, env);
       // The one place a vertical's subrequest actually leaves for the public internet.
       meter(env, hostname, 'allowed');
       return passThrough((r) => fetch(r), request, hostname, env);

@@ -1,0 +1,92 @@
+import { matchesOutboundHost } from './outbound-host.js';
+
+/**
+ * The gate's decision (broker RFC §8.1, Track D, #3476): whether one outward call from an app may
+ * leave, judged on three levels of rule, then a rate limit. The gate is the app's common exit to the
+ * internet; the fence behind it (`apps/vertical-egress`) is the only place a credential is injected.
+ *
+ * **The gate never touches a credential, and its input cannot carry one.** It is handed the host and
+ * the method, never a header, a body or a resolver. A call that asks the fence to inject a
+ * credential names it by reference (`CREDENTIAL_REF_HEADER`), and the gate passes that reference on
+ * as it came: the request it lets out is the request it was given.
+ *
+ * Order, first refusal wins:
+ * 1. the platform's deny list, which holds for every app, a version with no declared surface included;
+ * 2. the hosts the app's version declares (D-46); `null` is a version pushed before the declaration,
+ *    passed as `unenforced` exactly as the fence passes it today;
+ * 3. the tenant's own policy, which narrows and never widens: a host it denies is refused, and when it
+ *    names an allow list, a host outside it is refused;
+ * 4. a rate limit per (tenant, app, host), through a port the gate's host supplies.
+ *
+ * Not wired: the gate's home is an entrypoint in the broker's script that a facet's `fetch` points at
+ * (Track B, #3466). Until a facet exists there is nothing to point at it, and a worker's calls reach
+ * the fence directly, judged as they are today. Hosts use the outbound grammar (D-46).
+ */
+
+/** What the gate judges: where the call goes and how. Deliberately no headers, body or credential. */
+export interface EgressGateTarget {
+  hostname: string;
+  method: string;
+}
+
+/** The tenant's own rule for one app's calls. It narrows what the app declares, never widens it. */
+export interface EgressTenantPolicy {
+  /** Hosts this tenant refuses to let the app call. */
+  deny?: readonly string[];
+  /** When present, the only hosts this tenant lets the app call. Absent: whatever the app declares. */
+  allow?: readonly string[];
+}
+
+export interface EgressGateRules {
+  /** Hosts no app may call. The platform's, held for every app and version. */
+  platformDeny: readonly string[];
+  /** The version's declared outbound surface; `null` for a version pushed before it existed. */
+  appHosts: readonly string[] | null;
+  /** The calling tenant's policy, when it set one. */
+  tenant?: EgressTenantPolicy;
+}
+
+/** The key a rate limit is counted under: the calling tenant and app, and the destination host. */
+export interface EgressRateKey {
+  tenant: string;
+  app: string;
+  host: string;
+}
+
+/** Counts one call against its key's limit. `false`: the limit is spent, and the call is refused. */
+export interface EgressRateLimiter {
+  take(key: EgressRateKey): boolean;
+}
+
+export type EgressGateRefusal = 'platform-denied' | 'undeclared' | 'tenant-denied' | 'rate-limited';
+
+/** What the gate decided, as the meter records it. A refusal says which rule refused, never a value. */
+export type EgressGateVerdict =
+  | { allowed: true; verdict: 'allowed' | 'unenforced' }
+  | { allowed: false; verdict: EgressGateRefusal; detail: string };
+
+/** Judge one call. Pure but for the limiter, which is asked only once every rule has admitted the call. */
+export function judgeEgress(
+  target: EgressGateTarget,
+  rules: EgressGateRules,
+  limit?: { limiter: EgressRateLimiter; key: Omit<EgressRateKey, 'host'> },
+): EgressGateVerdict {
+  const host = target.hostname.toLowerCase();
+  if (matchesOutboundHost(host, rules.platformDeny)) {
+    return { allowed: false, verdict: 'platform-denied', detail: `'${host}' is on the platform's deny list, and no app may call it` };
+  }
+  const declared = rules.appHosts !== null;
+  if (declared && !matchesOutboundHost(host, rules.appHosts!)) {
+    return { allowed: false, verdict: 'undeclared', detail: `'${host}' is not in this app's declared outbound surface` };
+  }
+  if (rules.tenant?.deny && matchesOutboundHost(host, rules.tenant.deny)) {
+    return { allowed: false, verdict: 'tenant-denied', detail: `this tenant does not let the app call '${host}'` };
+  }
+  if (rules.tenant?.allow && !matchesOutboundHost(host, rules.tenant.allow)) {
+    return { allowed: false, verdict: 'tenant-denied', detail: `'${host}' is outside the hosts this tenant lets the app call` };
+  }
+  if (limit && !limit.limiter.take({ ...limit.key, host })) {
+    return { allowed: false, verdict: 'rate-limited', detail: `the rate limit for '${host}' is spent` };
+  }
+  return { allowed: true, verdict: declared ? 'allowed' : 'unenforced' };
+}
