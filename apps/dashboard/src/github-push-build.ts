@@ -21,8 +21,9 @@
  *    already somebody else's. A push whose sender is one of `platformActors` builds nothing.
  * 7. **Touches the vertical.** In a monorepo, a push that changes nothing under the project's
  *    directory, nor the files the generated workflow's `paths:` filter also watches, builds
- *    nothing, as it would start no workflow. A file list GitHub may have cut short counts as a
- *    touch: an opted-in vertical missing a release is worse than one extra build.
+ *    nothing, as it would start no workflow. A file list GitHub may have cut short, or a push
+ *    listing no commits (a rollback that moved the tip), counts as a touch: an opted-in vertical
+ *    missing a release is worse than one extra build.
  * 8. **Once per project and commit.** Deliveries repeat, a redelivery from the App's settings among
  *    them, and GitHub states no ordering. The commit is claimed in a ledger keyed by project and
  *    commit before the build is accepted; a claim that is held, or settled with a build, answers
@@ -90,8 +91,9 @@ export interface PushEvent {
   /** Who pushed, as GitHub names the sender; `null` when the payload names nobody. */
   sender: string | null;
   /**
-   * Every file the listed commits add, remove or modify; `null` when the list may be incomplete
-   * (GitHub listed as many commits as it ever does).
+   * Every file the listed commits add, remove or modify; `null` when the list says nothing about
+   * what the push changed: GitHub listed as many commits as it ever does, or none at all (a push
+   * that moved the tip without introducing a commit, a rollback among them).
    */
   files: string[] | null;
 }
@@ -113,7 +115,9 @@ export function parsePushWebhook(eventName: string, rawBody: string): PushEvent 
   if (!parsed.success) return null;
   const p = parsed.data;
   if (p.head_commit && p.head_commit.id !== p.after) return null;
-  const files = p.commits.length >= PUSH_PAYLOAD_COMMITS_MAX
+  // No listed commits is not "nothing changed": a force push rewinding the branch, or a branch
+  // created at an existing commit, moves the tip and introduces no commit, so GitHub lists none.
+  const files = p.commits.length === 0 || p.commits.length >= PUSH_PAYLOAD_COMMITS_MAX
     ? null
     : [...new Set(p.commits.flatMap((c) => [...c.added, ...c.removed, ...c.modified]))];
   return {

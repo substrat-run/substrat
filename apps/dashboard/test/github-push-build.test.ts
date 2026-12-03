@@ -166,6 +166,13 @@ describe('a push to a connected repository', () => {
     }
   });
 
+  it('builds a monorepo push that moved the tip without listing a commit, a rollback among them', async () => {
+    // `git push --force origin <older>:main`: before..after introduces no commit, so GitHub lists none.
+    const t = target({ project: { ...github, directory: 'apps/hr' } });
+    const rollback = pushBody({ forced: true, before: OTHER_SHA, after: SHA, commits: [], head_commit: { id: SHA } });
+    expect(await harness({ t }).deliver(rollback)).toMatchObject({ outcome: 'accepted', revision: SHA });
+  });
+
   it('builds a push by somebody else, a bot of the tenant\'s own among them', async () => {
     const h = harness();
     expect((await h.deliver(pushBody({ sender: { login: 'github-actions[bot]', type: 'Bot' } }))).outcome).toBe('accepted');
