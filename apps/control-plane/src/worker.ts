@@ -596,7 +596,7 @@ export async function reconcileOwnConnectionScope(
       tenantId: connection.tenantId,
       scopeId: connection.ownerScopeId,
       outcome: 'failed',
-      error: e instanceof Error ? e.message : String(e),
+      reason: e instanceof Error ? e.message : String(e),
     }));
   }
 }
