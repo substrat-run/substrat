@@ -1,5 +1,18 @@
 # @substrat-run/demo-shop
 
+## 0.2.146
+
+### Patch Changes
+
+- Updated dependencies [8b0e3a1]
+- Updated dependencies [e047994]
+- Updated dependencies [771d729]
+  - @substrat-run/adapter-cloudflare@0.234.0
+  - @substrat-run/kernel@0.234.0
+  - @substrat-run/contracts@0.228.0
+  - @substrat-run/vertical-host@0.234.0
+  - @substrat-run/adapter-sqlite@0.234.0
+
 ## 0.2.145
 
 ### Patch Changes

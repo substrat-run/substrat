@@ -1,5 +1,20 @@
 # @substrat-run/control-plane-api
 
+## 0.234.0
+
+### Minor Changes
+
+- 9d4ab70: `snapshotStoreJobs` also takes a predicate over a scope's tenant and app, and `snapshotStoreJobStarts` builds one from exact `<tenant id>:<vertical slug>` pairs (`SNAPSHOT_STORE_JOBS`, #2854); a malformed value admits nothing. The option now decides starts only: wherever `storeMoveJobs` is, a snapshot job already started is continued, finished and read whatever the option says later.
+- 2c93a91: control-plane-api: `firstPartyPassReturnDoor` opens a connection once for a pass and makes one contract `reconcile` call per record over it. connector-stripe: the sweep re-reads each outstanding checkout as one `reconcile` call for the scope its row names (`runStripeCall` serves it with the ledger and that scope's door handed beside it, `stripeReturnCalls`, `stripeSweepPass`); an unpinned key's account is still asked at most once a pass. control-plane: Stripe's sweep is made over the contract (#3377).
+
+### Patch Changes
+
+- e047994: A subject erasure of an install on an earlier major refuses its claim when a release into that major lands before the key is destroyed, as a promote of the newest major already did.
+- Updated dependencies [e047994]
+- Updated dependencies [771d729]
+  - @substrat-run/kernel@0.234.0
+  - @substrat-run/contracts@0.228.0
+
 ## 0.233.0
 
 ### Minor Changes

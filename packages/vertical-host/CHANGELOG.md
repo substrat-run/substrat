@@ -1,5 +1,15 @@
 # @substrat-run/vertical-host
 
+## 0.234.0
+
+### Patch Changes
+
+- 771d729: The connector call contract gains a connection-level `send` role: one message sent as a connection, with each attachment named by file and size and its bytes handed beside the call in process, answered as `connectorSendResult`. Microsoft 365's send through the email relay is now that call, made in the control plane's process; the relay still chooses the connection, reads the attachments and decides retries from the provider's status. A vertical-defined connector refuses a `send` call.
+- Updated dependencies [e047994]
+- Updated dependencies [771d729]
+  - @substrat-run/kernel@0.234.0
+  - @substrat-run/contracts@0.228.0
+
 ## 0.233.0
 
 ### Patch Changes

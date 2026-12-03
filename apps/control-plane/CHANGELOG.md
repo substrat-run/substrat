@@ -1,5 +1,29 @@
 # @substrat-run/control-plane
 
+## 0.19.37
+
+### Patch Changes
+
+- 5b7356c: Give one pilot app's production uploads the dedicated broker delivery-events stream. Other apps keep
+  their existing bindings.
+- e047994: A subject erasure of an install on an earlier major refuses its claim when a release into that major lands before the key is destroyed, as a promote of the newest major already did.
+- f96c643: connector-fortnox: a `sweep` call can be one part of a pass over every binding (`FortnoxCallDeps.pass`, from `fortnoxSweepPass()`), spending the pass's one budget of invoice details and one rate window. It answers the scope's part of the pass beside its poll (`swept`). `fortnoxBoundScopes` and `fortnoxSweepResultOf` list a connection's bound scopes and read the calls back as one pass. control-plane: Fortnox's scheduled sweep is one contract `sweep` call per bound scope, with the deployment's hosts and consent set carried in each call (#3377).
+- 771d729: The connector call contract gains a connection-level `send` role: one message sent as a connection, with each attachment named by file and size and its bytes handed beside the call in process, answered as `connectorSendResult`. Microsoft 365's send through the email relay is now that call, made in the control plane's process; the relay still chooses the connection, reads the attachments and decides retries from the provider's status. A vertical-defined connector refuses a `send` call.
+- 2c93a91: control-plane-api: `firstPartyPassReturnDoor` opens a connection once for a pass and makes one contract `reconcile` call per record over it. connector-stripe: the sweep re-reads each outstanding checkout as one `reconcile` call for the scope its row names (`runStripeCall` serves it with the ledger and that scope's door handed beside it, `stripeReturnCalls`, `stripeSweepPass`); an unpinned key's account is still asked at most once a pass. control-plane: Stripe's sweep is made over the contract (#3377).
+- Updated dependencies [8b0e3a1]
+- Updated dependencies [e047994]
+- Updated dependencies [f96c643]
+- Updated dependencies [771d729]
+- Updated dependencies [9d4ab70]
+- Updated dependencies [2c93a91]
+  - @substrat-run/adapter-cloudflare@0.234.0
+  - @substrat-run/kernel@0.234.0
+  - @substrat-run/control-plane-api@0.234.0
+  - @substrat-run/connector-fortnox@0.15.0
+  - @substrat-run/contracts@0.228.0
+  - @substrat-run/vertical-host@0.234.0
+  - @substrat-run/connector-stripe@0.3.0
+
 ## 0.19.36
 
 ### Patch Changes
