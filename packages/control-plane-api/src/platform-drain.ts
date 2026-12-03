@@ -2053,7 +2053,11 @@ export function sweepRunsHandler(deps: { host: ScopeHost }): PlatformRequestHand
         requestId: request.id,
       });
     }
-    return { status: 'done', result: { recorded: parsed.data.entries.length } };
+    // #3473: the drain's own trigger while the app runs broker-live, as a connector delivery records it.
+    return {
+      status: 'done',
+      result: { recorded: parsed.data.entries.length, ...(ctx.deliveryPath === undefined ? {} : { deliveryPath: ctx.deliveryPath }) },
+    };
   };
 }
 

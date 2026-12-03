@@ -177,7 +177,7 @@ describe('send-email as a transactional platform intent (#2102)', () => {
       },
       now: () => clock,
     };
-    const drain = () =>
+    const drain = (deliveryPath?: 'broker-kick' | 'drain') =>
       drainScopePlatformRequests(
         client,
         {
@@ -186,6 +186,7 @@ describe('send-email as a transactional platform intent (#2102)', () => {
           vertical: 'mailer',
           scope: { kind: 'app', forkedFrom: null },
           lifecycle: { scope: 'active', tenant: 'active' },
+          ...(deliveryPath ? { deliveryPath } : {}),
         },
         // A fresh handler per pass, as the control plane builds one per drain.
         { [SEND_EMAIL_KIND]: sendEmailHandler(deps) },
@@ -240,6 +241,18 @@ describe('send-email as a transactional platform intent (#2102)', () => {
     // Over: the next pass finds nothing to send.
     expect(await w.drain()).toMatchObject({ drained: 0 });
     expect(w.sent).toHaveLength(1);
+  });
+
+  // #3473: the readiness read attributes a sent mail by this field alone, so it must be the drain's.
+  it.each(['broker-kick', 'drain', undefined] as const)('a sent mail records the drain context’s delivery path (%s) in its receipt', async (deliveryPath) => {
+    const w = await world();
+    const id = await w.stub.invoke<string>('mailer/send', MAIL);
+
+    expect(await w.drain(deliveryPath)).toMatchObject({ done: 1 });
+    const { result } = await w.intent(id);
+    expect(result).toMatchObject({ sent: true, sender: 'platform' });
+    if (deliveryPath) expect(result).toMatchObject({ deliveryPath });
+    else expect(result).not.toHaveProperty('deliveryPath');
   });
 
   it.each([

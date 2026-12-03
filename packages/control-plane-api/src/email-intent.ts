@@ -164,7 +164,14 @@ export function sendEmailHandler(deps: SendEmailDeps): PlatformRequestHandler {
 
     return {
       status: 'done',
-      result: { sent: true, sender, messageId: sent.messageId ?? null },
+      // #3473: which driver settled it while the app runs broker-live, from the drain's own context
+      // (`drainOneScope`), never the payload. A pending retry records none: only a sent mail does.
+      result: {
+        sent: true,
+        sender,
+        messageId: sent.messageId ?? null,
+        ...(ctx.deliveryPath === undefined ? {} : { deliveryPath: ctx.deliveryPath }),
+      },
       event: {
         type: EMAIL_SENT,
         entity: entityOf(request, about),
