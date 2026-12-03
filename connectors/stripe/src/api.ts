@@ -196,6 +196,16 @@ export interface StripeApiOptions {
   sleep?: (ms: number) => Promise<void>;
   /** How many 429s in a row a request sits out. Zero disables the retry, which is what a probe wants. */
   maxRateLimitRetries?: number;
+  /**
+   * Where the account an unpinned key belongs to is remembered once asked: a pass's, so the clients of
+   * one pass over one opened connection ask Stripe at most once between them. Absent, this client's own.
+   */
+  accountMemo?: StripeAccountMemo;
+}
+
+/** The account an unpinned key names ({@link StripeApi.accountRef}), asked at most once by whoever shares it. */
+export interface StripeAccountMemo {
+  asked?: Promise<string>;
 }
 
 /** The first wait after a 429; doubled each time. Stripe sends no `Retry-After` to read instead. */
@@ -212,12 +222,14 @@ export class StripeApi {
   private readonly apiBase: string;
   private readonly sleep: (ms: number) => Promise<void>;
   private readonly maxRateLimitRetries: number;
+  private readonly memo: StripeAccountMemo;
 
   constructor(conn: StripeApiConnection, options?: StripeApiOptions) {
     this.conn = conn;
     this.apiBase = (options?.apiBase ?? STRIPE_API_BASE).replace(/\/+$/, '');
     this.sleep = options?.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
     this.maxRateLimitRetries = options?.maxRateLimitRetries ?? 2;
+    this.memo = options?.accountMemo ?? {};
   }
 
   private secret(): StripeSecret {
@@ -232,8 +244,6 @@ export class StripeApi {
     return isLiveKey(this.secret().secretKey);
   }
 
-  private asked: Promise<string> | undefined;
-
   /**
    * The account and mode this connection is pinned to ({@link stripeAccountRef}): the one stored with
    * the key, or, for a credential stored without one, what Stripe names for the key (asked once).
@@ -241,8 +251,8 @@ export class StripeApi {
   accountRef(): Promise<string> {
     const pinned = this.secret().account;
     if (pinned) return Promise.resolve(pinned);
-    this.asked ??= this.namedAccount().then(({ id }) => stripeAccountRef(id, this.live()));
-    return this.asked;
+    this.memo.asked ??= this.namedAccount().then(({ id }) => stripeAccountRef(id, this.live()));
+    return this.memo.asked;
   }
 
   /**

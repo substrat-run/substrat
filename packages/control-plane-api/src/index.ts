@@ -613,6 +613,7 @@ export {
   connectionStateOf,
   deliveryConnectionOf,
   firstPartyConnectionDoor,
+  firstPartyPassReturnDoor,
   firstPartyReturnDoor,
   environmentOwnableConnectionDoor,
   landConnectionSweep,

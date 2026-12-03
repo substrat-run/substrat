@@ -18,9 +18,13 @@ Full documentation: **[substrat.net/connectors/stripe](https://substrat.net/conn
   read back from Stripe; only Stripe's answers land.
 - **Money is exact.** Decimal strings to minor units by `BigInt`, never rounded, with the
   currencies Stripe counts differently refused by name (`src/money.ts`).
-- **One connection per call** (#3377). The probes are calls over the one connector call contract
-  (`runStripeCall`), made in the control plane's process. The checkout, the webhook and the sweep
-  are handed one connection's door (its state, with a compare-and-swap write, and an opener the
-  platform holds to that connection), never a `ScopeHost` or a `HostAdmin`. They run in process
-  because they claim and publish the ledger by swap as they go, which no hop carries.
+- **One connection per call** (#3377). The probes, the bind and the sweep's re-read of each
+  checkout are calls over the one connector call contract (`runStripeCall`), made in the control
+  plane's process. The sweep opens its connection once a pass, on the account its rows name, and
+  each outstanding row is one `reconcile` call over it (`firstPartyPassReturnDoor`): the row's
+  checkout is the record, its scope the call's one scope, and the ledger (live) and a door into that
+  scope are handed beside the call. The checkout and the webhook are handed one connection's door
+  (its state, with a compare-and-swap write, and an opener the platform holds to that connection),
+  never a `ScopeHost` or a `HostAdmin`. All of it runs in process, because it claims and publishes
+  the ledger by swap as it goes, which no hop carries.
 - **Host code**, never module code.

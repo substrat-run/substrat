@@ -11,6 +11,7 @@ import {
   type ConnectorScriptCallRequest,
   type DomainEvent,
   type PlatformActorId,
+  type ScopeId,
   z,
 } from '@substrat-run/contracts';
 import {
@@ -700,27 +701,87 @@ export function firstPartyReturnDoor<R = unknown>(
       const scope = scopeIdSchema.parse(scopeId);
       const config = connector.config();
       const conn = await door.open({ tenantId, vertical, scopeId: scope });
-      const secret = callSecretOf(door.connectionId, conn.secret);
-      // Parsed here, so a record or a configuration past the contract's bounds is the platform's failure, before the connector runs.
-      const request = connectorScriptCallRequest.parse({
-        role: 'reconcile',
-        provider,
-        connection: { ...conn.connection, secret },
-        scopeId: scope,
-        record,
-        state: [],
-        ...(Object.keys(config).length > 0 ? { config } : {}),
-      });
-      const response = await connector.serve(request, {
-        fetch: conn.fetch,
-        state: conn.state,
-        scope: () => conn.scope(scope),
-        attachments: () => conn.attachments(scope),
-        rethrow: true,
-      });
-      if (!response.ok) throw new ConnectorCallFailed(response);
-      if (response.state.length > 0) throw new Error(`the ${provider} connector wrote connector state, which no first-party call carries yet`);
-      return response.result as R;
+      return reconcileOver<R>(conn, door.connectionId, provider, connector, record, scope, config);
     },
   };
 }
+
+/** One `reconcile` call over a connection already opened, with that one scope's doors and the live state beside it. */
+async function reconcileOver<R>(
+  conn: FirstPartyConnection,
+  connectionId: ConnectionId,
+  provider: string,
+  connector: { serve(request: ConnectorScriptCallRequest, io: FirstPartyReturnIo): Promise<ConnectorCallResponse> },
+  record: string,
+  scope: ScopeId,
+  config: Record<string, string>,
+): Promise<R> {
+  const secret = callSecretOf(connectionId, conn.secret);
+  // Parsed here, so a record or a configuration past the contract's bounds is the platform's failure, before the connector runs.
+  const request = connectorScriptCallRequest.parse({
+    role: 'reconcile',
+    provider,
+    connection: { ...conn.connection, secret },
+    scopeId: scope,
+    record,
+    state: [],
+    ...(Object.keys(config).length > 0 ? { config } : {}),
+  });
+  const response = await connector.serve(request, {
+    fetch: conn.fetch,
+    state: conn.state,
+    scope: () => conn.scope(scope),
+    attachments: () => conn.attachments(scope),
+    rethrow: true,
+  });
+  if (!response.ok) throw new ConnectorCallFailed(response);
+  if (response.state.length > 0) throw new Error(`the ${provider} connector wrote connector state, which no first-party call carries yet`);
+  return response.result as R;
+}
+
+/**
+ * {@link firstPartyReturnDoor} for a pass that opens its connection ONCE and reconciles many records over
+ * it (#3377, Stripe's sweep first): the pass reads the provider beside its records (Stripe registers its
+ * webhook), on the account its records name, so it opens the connection itself, and each record is then
+ * one call of the contract's `reconcile` role over that same opened connection, carrying its credential,
+ * the record's one scope and the deployment's configuration, with the live state and doors into that one
+ * scope beside it.
+ *
+ * One door is one pass: `open` opens where it is first asked and hands the same connection back after,
+ * and refuses a second place, so every call of the pass is made with the credential, the account and the
+ * egress the pass opened, and a connection that cannot be opened fails the pass before any record is
+ * read. `reconcile` before `open` is refused. What the connector throws reaches the caller as thrown.
+ */
+export function firstPartyPassReturnDoor<At, R = unknown>(
+  door: { connectionId: ConnectionId; state: FirstPartyConnectionState; open(at: At): Promise<FirstPartyConnection> },
+  provider: string,
+  connector: {
+    /** The deployment's configuration, carried in each call. Read per call, so a missing setting fails that call alone. */
+    config(): Record<string, string>;
+    serve(request: ConnectorScriptCallRequest, io: FirstPartyReturnIo): Promise<ConnectorCallResponse>;
+  },
+): {
+  connectionId: ConnectionId;
+  state: FirstPartyConnectionState;
+  open(at: At): Promise<FirstPartyConnection>;
+  reconcile(target: { record: string; scopeId: string }): Promise<R>;
+} {
+  let opened: { at: string; conn: Promise<FirstPartyConnection> } | undefined;
+  return {
+    connectionId: door.connectionId,
+    state: door.state,
+    open: (at) => {
+      const where = JSON.stringify(at);
+      if (opened && opened.at !== where) return Promise.reject(new Error(`one pass opens connection ${door.connectionId} in one place`));
+      opened ??= { at: where, conn: door.open(at) };
+      return opened.conn;
+    },
+    reconcile: async ({ record, scopeId }) => {
+      if (!opened) throw new Error(`connection ${door.connectionId} is reconciled over the connection its pass opened, and none is open`);
+      const scope = scopeIdSchema.parse(scopeId);
+      const config = connector.config();
+      return reconcileOver<R>(await opened.conn, door.connectionId, provider, connector, record, scope, config);
+    },
+  };
+}
+

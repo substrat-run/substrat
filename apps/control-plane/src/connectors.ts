@@ -45,6 +45,7 @@ import {
   connectionBindingDoor,
   environmentOwnableConnectionDoor,
   firstPartyConnectionDoor,
+  firstPartyPassReturnDoor,
   firstPartyReturnDoor,
   mintedConnectionDoor,
   openFirstPartyConnection,
@@ -172,6 +173,8 @@ import {
   stripeConnectionActivity,
   stripeCredentialSummary,
   stripeCredentialHosts,
+  stripeReturnCalls,
+  stripeSweepPass,
   sweepStripe,
   type StripeConnectorOptions,
 } from '@substrat-run/connector-stripe';
@@ -1103,8 +1106,13 @@ const STRIPE: ConnectorRegistration = {
       },
     };
   },
-  sweep: (env) => async (h, id, o) =>
-    sweepStripe(firstPartyConnectionDoor(h, id, 'stripe', { fetch: o.fetch, timeoutMs: STRIPE_SWEEP_TIMEOUT_MS, guard: guardFor(env, 'stripe') }), stripeOptions(env)),
+  // Each checkout row the pass reads is one `reconcile` call of the contract (#3377), made over the
+  // connection the pass opened; one pass's options, so its calls share what the pass remembers.
+  sweep: (env) => async (h, id, o) => {
+    const pass = stripeSweepPass(stripeOptions(env));
+    const door = firstPartyConnectionDoor(h, id, 'stripe', { fetch: o.fetch, timeoutMs: STRIPE_SWEEP_TIMEOUT_MS, guard: guardFor(env, 'stripe') });
+    return sweepStripe(firstPartyPassReturnDoor(door, 'stripe', stripeReturnCalls(pass)), pass);
+  },
   checkout: (env) => async (h, row, scopeId, request) => {
     try {
       // The connection the relay chose, opened by the account it is keyed on and refused if it is not this one.

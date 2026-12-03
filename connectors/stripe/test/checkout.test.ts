@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import type { FetchLike } from '@substrat-run/kernel';
-import { STRIPE_API_VERSION, STRIPE_WEBHOOK_EVENTS, StripeApi, StripeCheckoutRefusal, prepareStripeCandidate } from '../src/index.js';
+import { scopeId } from '@substrat-run/contracts';
+import { ulid, type FetchLike } from '@substrat-run/kernel';
+import { connectionStateOf } from '@substrat-run/control-plane-api';
+import { STRIPE_API_VERSION, STRIPE_WEBHOOK_EVENTS, StripeApi, StripeCheckoutRefusal, prepareStripeCandidate, runStripeCall } from '../src/index.js';
 import { StripeMock } from '../src/mock.js';
 import { CALLBACK_BASE, world, type World } from './world.js';
 
@@ -50,6 +52,52 @@ describe('stripe connector — binding a scope over the contract (#3377)', () =>
     await expect(w.bind({ window: 30 })).rejects.toThrow(/a Stripe binding takes no options; it was given window/);
     expect(await w.host.admin.getConnectorState(w.connId, `stripe:binding:${w.scopeId}`)).toBeUndefined();
     expect(mock.requests).toEqual([]);
+  });
+});
+
+describe('stripe connector — the sweep over the contract (#3377)', () => {
+  it('re-reads each outstanding checkout as one reconcile call for the scope its row names, asking an unpinned key’s account once a pass', async () => {
+    const mock = new StripeMock();
+    w = await world(mock);
+    await w.bind();
+    const first = await w.checkout({ reference: 'order-1' });
+    w.clock.ms += 1000;
+    const second = await w.checkout({ reference: 'order-2' });
+    // Stored with no account, as a key stored before pinning is: the account is Stripe's to name.
+    await w.overwriteKey({ secretKey: mock.secretKey });
+    mock.pay(first.checkoutId);
+    const before = mock.requests.length;
+
+    expect(await w.sweep()).toMatchObject({ checked: 2, webhook: 'registered', failed: [] });
+    expect(w.served).toEqual([
+      { role: 'reconcile', scopeId: w.scopeId, record: first.checkoutId },
+      { role: 'reconcile', scopeId: w.scopeId, record: second.checkoutId },
+    ]);
+    expect(w.landed.filter((c) => c.status === 'paid').map((c) => c.checkoutId)).toEqual([first.checkoutId]);
+    // The webhook check and both calls share the pass's answer, as one pass reading every row did.
+    expect(mock.requests.slice(before).filter((r) => r === 'GET /v1/account')).toHaveLength(1);
+  });
+
+  it('holds a reconcile call to its one scope, and serves none without the ledger and the scope’s door', async () => {
+    const mock = new StripeMock();
+    w = await world(mock);
+    await w.bind();
+    const { checkoutId } = await w.checkout();
+    mock.pay(checkoutId);
+    const before = mock.requests.length;
+    const call = {
+      role: 'reconcile',
+      provider: 'stripe',
+      connection: { id: w.connId, tenantId: w.tenantId, vertical: 'shop', provider: 'stripe', externalAccountRef: null, expiresAt: null, secret: mock.secret },
+      scopeId: scopeId.parse(ulid()),
+      record: checkoutId,
+      state: [],
+    };
+    const landing = { state: connectionStateOf(w.host.admin, w.connId), scope: () => Promise.reject(new Error('no scope door is opened')) };
+    await expect(runStripeCall(call, { fetch: mock.fetch, landing, rethrow: true })).rejects.toThrow(/lands in another scope/);
+    await expect(runStripeCall({ ...call, scopeId: w.scopeId }, { fetch: mock.fetch })).rejects.toThrow(/reconcile is not served/);
+    expect(mock.requests.length).toBe(before);
+    expect(w.landed).toEqual([]);
   });
 });
 
