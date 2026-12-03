@@ -2078,6 +2078,15 @@ export function modelUsageHandler(deps: { host: ScopeHost }): PlatformRequestHan
     }
     const line = { ...parsed.data, attribution: { ...attribution, vertical: ctx.vertical } };
     const { recorded } = await deps.host.admin.recordModelUsage({ requestId: request.id, line });
-    return { status: 'done', result: { recorded, model: line.model, listUsd: line.listUsd } };
+    // #3473: the drain's own trigger while the app runs broker-live, as a sweep-runs landing records it.
+    return {
+      status: 'done',
+      result: {
+        recorded,
+        model: line.model,
+        listUsd: line.listUsd,
+        ...(ctx.deliveryPath === undefined ? {} : { deliveryPath: ctx.deliveryPath }),
+      },
+    };
   };
 }

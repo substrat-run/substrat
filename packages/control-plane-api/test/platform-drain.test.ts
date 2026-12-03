@@ -2328,6 +2328,17 @@ describe('modelUsageHandler — meter 3, idempotent on the intent id (#1054)', (
     expect(listed[0]!.requestId).toBe(req.id);
   });
 
+  // #3473: the readiness read attributes a model-usage receipt by this field alone. With no path in
+  // the drain context (not broker-live) the receipt carries none, as the `toEqual` above pins.
+  it.each(['broker-kick', 'drain'] as const)('records the drain context’s delivery path (%s) in its receipt', async (deliveryPath) => {
+    const handler = modelUsageHandler({ host });
+    const outcome = await handler({ ...ctx, deliveryPath }, intent('model-usage', { payload: line() }));
+    expect(outcome).toEqual({
+      status: 'done',
+      result: { recorded: true, model: 'anthropic:claude-opus-5', listUsd: '0.75', deliveryPath },
+    });
+  });
+
   it('refuses, terminally, a line attributed to another tenant or scope — a vertical cannot bill its neighbour', async () => {
     const handler = modelUsageHandler({ host });
     const other = tenantId.parse(ulid());
