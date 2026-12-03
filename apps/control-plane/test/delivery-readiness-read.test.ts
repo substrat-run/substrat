@@ -261,7 +261,7 @@ describe('delivery retirement readiness, read for one tenant and app (#3473)', (
     expect(reads.journal).toEqual([]);
   });
 
-  it('accounts for every settled kind by its own receipt writer: connectors, send-email and sweep-runs attributed, the rest never inferred', async () => {
+  it('accounts for every settled kind by its own receipt writer: connectors, send-email, sweep-runs and model-usage attributed, the rest never inferred', async () => {
     const live = scope({ tenantId: a });
     const { deps } = depsOf({
       scopes: [live],
@@ -278,8 +278,11 @@ describe('delivery retirement readiness, read for one tenant and app (#3473)', (
           settled({ sent: true, sender: 'platform', messageId: 'm2', deliveryPath: 'broker-kick' }, 'send-email'),
           settled({ recorded: 3, deliveryPath: 'drain' }, 'sweep-runs'),
           settled({ recorded: 1 }, 'sweep-runs'),
-          // A model-usage receipt records no path: a field of that name in it is not read as one.
-          settled({ recorded: true, deliveryPath: 'broker-kick' }, 'model-usage'),
+          // #3473: a recorded usage line records the drain's path; one from before, or not live, none.
+          settled({ recorded: true, model: 'anthropic:claude-opus-5', listUsd: '0.75', deliveryPath: 'broker-kick' }, 'model-usage'),
+          settled({ recorded: false, model: 'anthropic:claude-opus-5', listUsd: '0.75' }, 'model-usage'),
+          // A peer-invoke receipt records no path: a field of that name in it is not read as one.
+          settled({ delivered: true, deliveryPath: 'broker-kick' }, 'peer-invoke'),
           // Not settled done: no receipt, so not counted anywhere.
           settled(null, 'send-email', 'failed'),
           settled(null, 'connector:scrive', 'pending'),
@@ -290,12 +293,13 @@ describe('delivery retirement readiness, read for one tenant and app (#3473)', (
     const kinds = [
       { kind: 'connector:acme.crm-sync', attribution: 'connector', settled: 3, brokerKick: 1, drain: 0, unattributed: 2, unreadable: 0, why: null },
       { kind: 'connector:scrive', attribution: 'connector', settled: 2, brokerKick: 0, drain: 1, unattributed: 0, unreadable: 1, why: null },
-      { kind: 'model-usage', attribution: 'none', settled: 1, brokerKick: 0, drain: 0, unattributed: 1, unreadable: 0, why: KIND_RECORDS_NO_PATH },
+      { kind: 'model-usage', attribution: 'model-usage', settled: 2, brokerKick: 1, drain: 0, unattributed: 1, unreadable: 0, why: null },
+      { kind: 'peer-invoke', attribution: 'none', settled: 1, brokerKick: 0, drain: 0, unattributed: 1, unreadable: 0, why: KIND_RECORDS_NO_PATH },
       { kind: 'provision-reconcile', attribution: 'provision-reconcile', settled: 1, brokerKick: 1, drain: 0, unattributed: 0, unreadable: 0, why: null },
       { kind: 'send-email', attribution: 'send-email', settled: 2, brokerKick: 1, drain: 0, unattributed: 1, unreadable: 0, why: null },
       { kind: 'sweep-runs', attribution: 'sweep-runs', settled: 2, brokerKick: 0, drain: 1, unattributed: 1, unreadable: 0, why: null },
     ];
-    expect(r.scopes[0]!.evidenceByKind).toEqual({ read: 11, limited: false, kinds });
+    expect(r.scopes[0]!.evidenceByKind).toEqual({ read: 13, limited: false, kinds });
     expect(r.evidenceByKind).toEqual({ window: READINESS_KIND_ROWS, kinds, omitted: [...KIND_WINDOW_OMISSIONS] });
     // The provision-reconcile evidence, the verdict and the coverage are what they were.
     expect(r).toMatchObject({
