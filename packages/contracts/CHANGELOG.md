@@ -1,5 +1,11 @@
 # @substrat-run/contracts
 
+## 0.227.0
+
+### Minor Changes
+
+- 0bb7447: Record which path settled a provision-reconcile intent during broker-live. The optional receipt field distinguishes a broker kick from the ordinary drain and preserves the reconciliation outcome.
+
 ## 0.226.0
 
 ### Minor Changes

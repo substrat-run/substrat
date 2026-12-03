@@ -1,5 +1,18 @@
 # @substrat-run/router
 
+## 0.9.1
+
+### Patch Changes
+
+- dd55d74: The router can sign `substrat-wire/2` behind `WIRE_SIGN_VERSION` (off by default, exactly `2` to opt in). Peer calls and broker relays then name the calling app, scope and actor from the dispatch. A call that cannot be signed as version 2 is refused, never sent as version 1.
+- Updated dependencies [4b04443]
+- Updated dependencies [e273102]
+- Updated dependencies [0bb7447]
+- Updated dependencies [65ad95f]
+- Updated dependencies [a434960]
+  - @substrat-run/adapter-cloudflare@0.231.0
+  - @substrat-run/contracts@0.227.0
+
 ## 0.9.0
 
 ### Minor Changes

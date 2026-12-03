@@ -1,5 +1,25 @@
 # @substrat-run/dashboard
 
+## 0.49.50
+
+### Patch Changes
+
+- 79f1f47: A version shows the project's own checks as the platform build ran them: passed, skipped with its reason, or asked for with none declared.
+- Updated dependencies [0e2b219]
+- Updated dependencies [4b04443]
+- Updated dependencies [e273102]
+- Updated dependencies [ffa77fb]
+- Updated dependencies [58a718d]
+- Updated dependencies [0bb7447]
+- Updated dependencies [65ad95f]
+- Updated dependencies [a434960]
+- Updated dependencies [90fcad2]
+  - @substrat-run/control-plane-api@0.231.0
+  - @substrat-run/kernel@0.231.0
+  - @substrat-run/adapter-cloudflare@0.231.0
+  - @substrat-run/contracts@0.227.0
+  - @substrat-run/vertical-host@0.231.0
+
 ## 0.49.49
 
 ### Patch Changes

@@ -1,5 +1,23 @@
 # @substrat-run/control-plane-api
 
+## 0.231.0
+
+### Minor Changes
+
+- 0e2b219: Allow the control plane to grant the broker delivery-event stream to specific apps using exact registry app IDs. The upload applies the same selection to version scripts and serving scripts. Invalid selections refuse the binding.
+- ffa77fb: A named environment's scope can be reconciled as soon as its own connection is stored, so a hosted scope seals to its own Scrive account's key without a `substrat scope provision` (`reconcileEnvironmentOwnScope`; the relay's `onUpserted` now names the owning scope). The control plane runs it behind `ENVIRONMENT_OWN_CONNECTION_RECONCILE`, off by default.
+
+### Patch Changes
+
+- 4b04443: The uploader can bind the delivery broker's delivery-events stream on every pushed app (#3472), behind the control plane's `BROKER_DELIVERY_LAKE_STREAM`, which is unset by default. The setting names the stream as `<stream id>@<schema identity>`. The uploader binds the stream only when that identity matches the schema the build ships (`brokerDeliveryLakeReadiness`, `BROKER_DELIVERY_STREAM_SCHEMA_ID`), so a stream made from an older schema binds nothing. A broker whose binding is absent or not a stream records none of its delivery events, as before.
+- 58a718d: A container pass can run on `node24-ffmpeg`: its image is pushed to the platform account's registry and pinned by digest.
+- 0bb7447: Record which path settled a provision-reconcile intent during broker-live. The optional receipt field distinguishes a broker kick from the ordinary drain and preserves the reconciliation outcome.
+- 90fcad2: `wireVersion2Preflight` folds every page of one wire readiness walk into a fail-closed recommendation for the router signing `substrat-wire/2`. It holds on a missing or unreadable page, a moved or unknown confirming walk, and any v1-only, unknown or unconfirmed record.
+- Updated dependencies [4b04443]
+- Updated dependencies [0bb7447]
+  - @substrat-run/kernel@0.231.0
+  - @substrat-run/contracts@0.227.0
+
 ## 0.230.0
 
 ### Minor Changes
