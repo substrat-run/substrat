@@ -68,6 +68,12 @@ export async function inject(
   if (ref === null) {
     return { ok: false, code: 'validation_failed', detail: `the ${CREDENTIAL_REF_HEADER} header does not name a credential: {"provider", "field", "account"?} (#3476)` };
   }
+  // A credential goes on the wire encrypted or not at all: the app never held it, so cleartext
+  // would be the platform's choice alone. Refused before the resolver is asked.
+  const url = new URL(request.url);
+  if (url.protocol !== 'https:') {
+    return { ok: false, code: 'forbidden', detail: `a credential is injected only into an https request; this one is ${url.protocol.replace(/:$/, '')} (#3476)` };
+  }
   if (!env.CREDENTIALS) {
     return {
       ok: false,
@@ -94,7 +100,6 @@ export async function inject(
     return { ok: false, code: 'unavailable', detail: `the credential resolver gave no usable answer for ${ref.provider} field '${ref.field}'` };
   }
   if (!resolved.data.ok) return { ok: false, status: resolved.data.status, detail: resolved.data.reason };
-  const url = new URL(request.url);
   const target = { hostname: hostname.toLowerCase(), method: request.method.toUpperCase(), pathname: url.pathname };
   const { binding } = resolved.data;
   if (!credentialBindingAdmits(binding, target)) {

@@ -99,6 +99,7 @@ describe('credential injection in the fence', () => {
     ['another declared host', 'https://other.example/v1/x', {}, 403, true],
     ['a path outside the binding', 'https://api.crm.example/admin', {}, 403, true],
     ['a method outside the binding', 'https://api.crm.example/v1/x', { method: 'DELETE' }, 403, true],
+    ['plain http to the bound host', 'http://api.crm.example/v1/contacts', {}, 403, false],
     ['a platform host', 'https://acme-t1.substrat.run/api', {}, 403, false],
     ['the relay', 'https://console.substrat.net/internal/email/send', {}, 403, false],
     ['an undeclared host', 'https://evil.example.net/v1', {}, 403, false],
