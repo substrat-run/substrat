@@ -734,12 +734,18 @@ export interface ControlPlaneApiOptions {
   storeMoveJobs?: StoreMoveJobs;
   /**
    * D-69 (#2854): whether a snapshot (`POST …/snapshots`) whose stores take more than one request's
-   * budget goes on in a store job (`storeMoveJobs`), answered 202 with the fork it is making, rather
-   * than refused (409) with nothing changed. Off by default, and nothing in the hosted worker sets it:
-   * with it off, or with no `storeMoveJobs`, a snapshot past the budget refuses as before. The other
-   * snapshot paths (a pre-promote snapshot, a tenant's, a reap's) never hand off whatever it says.
+   * budget may START in a store job (`storeMoveJobs`), answered 202 with the fork it is making, rather
+   * than refused (409) with nothing changed: for every snapshot (`true`), or for a scope whose tenant
+   * and app it admits. The hosted worker passes the exact pairs of `SNAPSHOT_STORE_JOBS`, unset
+   * everywhere. Off by default: with it off, or with no `storeMoveJobs`, a snapshot past the budget
+   * refuses as before. The other snapshot paths (a pre-promote snapshot, a tenant's, a reap's) never
+   * hand off whatever it says.
+   *
+   * It decides starts only. A job already started is continued and finished (`POST …/snapshots` with
+   * `{ snapshotId }`) and read (`GET …/snapshots/:snapshotId/status`) wherever `storeMoveJobs` is,
+   * under the same tenant and source checks, so taking a pair out strands nothing it started.
    */
-  snapshotStoreJobs?: boolean;
+  snapshotStoreJobs?: boolean | ((tenantId: TenantId, app: string) => boolean);
   /**
    * The registered scope-store drivers (#2207) this control plane judges a scope's stores against
    * (`mayHoldScopeStores`, #2242), and a push's declared drivers and both uploads' plans
@@ -1666,8 +1672,9 @@ const snapshotScopeBody = z.object({
   kind: z.string().min(1).optional(),
   expiresAt: z.string().datetime({ offset: true }).optional(),
 });
-// D-69 (#2854), read only where `snapshotStoreJobs` is on: the fork a snapshot handed to a job is
-// making, to ask where it got to and, once its stores are staged, to finish it.
+// D-69 (#2854), read wherever a store job can be (`storeMoveJobs`): the fork a snapshot handed to a job
+// is making, to ask where it got to and, once its stores are staged, to finish it. Whether a NEW
+// snapshot may start in a job is `snapshotStoreJobs`'s alone, so removing an opt-in strands nothing.
 const snapshotContinuationBody = z.object({ snapshotId: scopeIdSchema.optional() });
 
 // Move a fork's GC deadline (#3314): an instant, or `null` to pin it until deliberately deleted.
@@ -8420,6 +8427,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
    * finished once it is done, refused with its failure once it failed. A fork of another source, or one
    * no job is making, is unknown; one already finished is answered as it stands.
    */
+  /** D-69 (#2854): whether a new snapshot of this tenant's scope of `app` may start in a store job. */
+  const snapshotJobsStartFor = (tenantId: TenantId, app: string | null | undefined): boolean => {
+    const opt = options.snapshotStoreJobs;
+    return typeof opt === 'function' ? !!app && opt(tenantId, app) : opt === true;
+  };
+
   const continueSnapshot = async (c: Context<{ Variables: Vars }>, jobs: StoreMoveJobs, tenantId: TenantId, source: Scope, snapshotId: ScopeId) => {
     const actor = c.get('actor');
     const jobId = storeMoveJobId('store-snapshot', tenantId, snapshotId);
@@ -8464,15 +8477,17 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const body = snapshotScopeBody.parse(raw);
     const scope = await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId);
     if (!scope) return refuse(c, 'not_found', `unknown scope for tenant: (${tenantId}, ${scopeId})`);
-    // D-69 (#2854): off by default. Where it is on, a snapshot past the store budget is handed to a job
-    // and a call naming the fork (`snapshotId`) asks for it or finishes it.
-    const jobs = options.snapshotStoreJobs ? options.storeMoveJobs : undefined;
+    // D-69 (#2854): a call naming the fork (`snapshotId`) asks for it or finishes it wherever a job can
+    // be, whatever the opt-in now says; only a new snapshot past the store budget asks the opt-in,
+    // which is off by default and admits exact tenant and app pairs.
+    const jobs = options.storeMoveJobs;
+    const startsJobs = jobs && snapshotJobsStartFor(tenantId, scope.vertical) ? jobs : undefined;
     try {
       if (jobs) {
         const { snapshotId } = snapshotContinuationBody.parse(raw);
         if (snapshotId !== undefined) return await continueSnapshot(c, jobs, tenantId, scope, snapshotId);
       }
-      const { snapId, replay, job } = await orchestratedSnapshot(c, tenantId, scope, body, undefined, jobs);
+      const { snapId, replay, job } = await orchestratedSnapshot(c, tenantId, scope, body, undefined, startsJobs);
       if (job) return c.json(snapshotJobAnswer(job), 202);
       const record = await c.var.admin.getScopeRecord(c.get('actor'), tenantId, snapId);
       // #2207: the fork's erasure replay, under the restore's rule: present only with something to report.
@@ -8486,7 +8501,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   });
 
   // Where a snapshot handed to a job is (D-69, #2854), read and never acted on: staff only (on no
-  // tenant or builder allowlist), and only where `snapshotStoreJobs` is on. It reads the job record
+  // tenant or builder allowlist), wherever a job can be (`storeMoveJobs`), whether or not the opt-in
+  // still admits its tenant and app. It reads the job record
   // (through `storeMoveJobs.get`, which never claims or steps it), the source and fork rows, and one page
   // of the fork's copy ledger, and writes nothing a later call reads: finishing a done job, or giving
   // up a failed one, stays `POST …/snapshots` with `{ snapshotId }`. A fork no job record names any more
@@ -8497,7 +8513,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const scopeId = scopeIdSchema.parse(c.req.param('scopeId'));
     const snapshotId = scopeIdSchema.parse(c.req.param('snapshotId'));
     const actor = c.get('actor');
-    const jobs = options.snapshotStoreJobs ? options.storeMoveJobs : undefined;
+    const jobs = options.storeMoveJobs;
     if (!jobs) return refuseStatus(c, 501, 'this control plane hands no snapshot to a job, so it reports none');
     const source = await c.var.admin.getScopeRecord(actor, tenantId, scopeId);
     if (!source) return refuse(c, 'not_found', `unknown scope for tenant: (${tenantId}, ${scopeId})`);
