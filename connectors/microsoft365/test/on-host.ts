@@ -221,11 +221,13 @@ export function microsoft365Dispatch(options: Microsoft365Options, opts?: { own:
           binding: null,
           event,
           state: [],
+          // The deployment's host overrides ride in the call, as the control plane sends them (#3377).
+          ...(Object.keys(microsoft365CallConfig(options)).length > 0 ? { config: microsoft365CallConfig(options) } : {}),
         },
         {
           fetch: conn.fetch,
-          // A dispatch carries no configuration over the contract: in process, it is handed beside the call.
-          options: { ...microsoft365CallConfig(options), ...(options.now ? { now: options.now } : {}) },
+          // Only a test's clock is handed beside the call.
+          ...(options.now ? { options: { now: options.now } } : {}),
           state: connectionStateOf(ctx.admin, conn.id),
           delivery: { openAttachmentStream: (id) => conn.openAttachmentStream(id) },
           rethrow: true,
