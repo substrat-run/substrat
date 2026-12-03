@@ -1,5 +1,19 @@
 # @substrat-run/control-plane-api
 
+## 0.232.0
+
+### Minor Changes
+
+- 1548ea9: Add a read-only install preflight (`GET /tenants/:tenantId/install-preflight?vertical=`): the apps the version an install would bind names in `calls` and `people.master`, and the tenant's live installs of each.
+- 2590234: control-plane-api: `sweepFirstPartyScopes` sweeps every bound scope of a first-party connection with one contract `sweep` call each, through a door the caller builds (`sweepFirstPartyScopeThrough`), and a scoped sweep is handed the unrecorded egress and the use recorder beside the call. control-plane: Microsoft 365's channel-folder sweep is those calls, carrying the deployment's sign-in and Graph hosts in each call rather than having them handed beside it (#3377).
+- 7751124: A snapshot whose stores take more than one request can go on in a store job, behind `snapshotStoreJobs` (off by default): the fork stays unrouted with its stores staged until the call naming it finishes it (#2854).
+
+### Patch Changes
+
+- bf5d912: Keep young broker-live intents with the broker even when the scope wake has yet to ask for a drain. The scope-wake backstop still applies outside the broker window, and both holds yield before the pending queue fills.
+- Updated dependencies [918f7dc]
+  - @substrat-run/kernel@0.232.0
+
 ## 0.231.0
 
 ### Minor Changes
