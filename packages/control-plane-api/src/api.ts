@@ -1,4 +1,4 @@
-import { addDecimal, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, sourceBuildResult, RESPOND_ASYNC, type SourceDeployAccepted, type SourceDeployProgress, type SourceBuildRequest, type SourceBuildService, type RepositoryAssociationResult, type BuiltSource, type VerticalChange, type VerticalChanges } from '@substrat-run/contracts';
+import { addDecimal, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, reconcileParityQuery, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, sourceBuildResult, RESPOND_ASYNC, type SourceDeployAccepted, type SourceDeployProgress, type SourceBuildRequest, type SourceBuildService, type RepositoryAssociationResult, type BuiltSource, type VerticalChange, type VerticalChanges } from '@substrat-run/contracts';
 import type { VerticalVersion } from '@substrat-run/contracts';
 import type { BuilderTurnsService } from './builder-turns.js';
 import type { BuilderSandboxObjectsService } from './builder-sandbox-objects.js';
@@ -464,7 +464,7 @@ import {
   type StorePlace,
 } from './store-move-ends.js';
 import { backupDirectoryIfDue } from './directory-backup.js';
-import { readReconcileProgress } from './reconcile-progress.js';
+import { readReconcileParity, readReconcileProgress } from './reconcile-progress.js';
 import { deployedDoClasses, platformBrokerDecision, platformSweeperDecision } from './platform-entry.js';
 import {
   extractedMigrationsDigest,
@@ -11698,6 +11698,16 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   app.get('/verticals/:slug/reconcile-progress', async (c) => {
     const slug = verticalSlug.parse(c.req.param('slug'));
     return c.json(await readReconcileProgress(c.var.admin, c.get('actor'), slug));
+  });
+
+  // K-69 (#3540): the on-wake reconcile against the batched pass, per version, from the same scope
+  // rows and the receipts' admin-log rows filed by the path that wrote them. Staff-only for the same
+  // reason as the progress count, and the same way: absent from BUILDER_ROUTES and the tenant pins.
+  // `since` is required (the promote the reading is about): the admin log is never pruned.
+  app.get('/verticals/:slug/reconcile-parity', async (c) => {
+    const slug = verticalSlug.parse(c.req.param('slug'));
+    const query = reconcileParityQuery.parse({ since: c.req.query('since'), until: c.req.query('until'), version: c.req.query('version') });
+    return c.json(await readReconcileParity(c.var.admin, c.get('actor'), slug, query));
   });
 
   app.get('/verticals/:slug/channels', async (c) => {

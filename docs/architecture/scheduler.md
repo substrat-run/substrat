@@ -294,6 +294,22 @@ the sweep's. So after a promote, with nothing woken to read it:
   the receipts the scopes' own asks wrote, and the same query with the sweep's actor the ones the pass
   wrote. An install the pass reconciled that woke after the promote is a miss on the on-wake path; one
   that slept through it is the pass doing its job.
+- `GET /verticals/:slug/reconcile-parity?since=<promote>` puts the two together, one row per version
+  (`readReconcileParity`, #3540). For each version: the installs running it, how many are settled
+  and how many still pending (on their receipt, or on its follow-up), the installs with a receipt
+  naming it in the window by the path that wrote their latest one (`onWake`, `pass`, `other`), and
+  the settled installs by that same path, `before` for one with no receipt for the version found in
+  the window read (settled before `since`, after `until`, or past a `truncated` read's cap). A
+  receipt is filed under the version it names, never the one its scope runs now, so a version's row
+  holds only work done for it. `until` bounds the receipts and not the scope rows, which are always
+  read as they stand; `version` returns one row. A window that ends before it starts is refused. The
+  receipts are read from the directory, which keeps the admin log whole, newest first and at most
+  10 000 rows; past that it says `truncated`. A vertical installed in at most 10 tenants is read one
+  installing tenant at a time (a receipt's row names its tenant and scope, not its vertical), so
+  another vertical's receipts count against the cap only where a tenant installs both. One installed
+  in more is read from the whole log, so a reading stays a few directory calls however widely the
+  vertical is listed; there a busy promote elsewhere can crowd it out, and it says `truncated`.
+  Staff-only, like the progress count: absent from `BUILDER_ROUTES` and the tenant pins.
 
 `control-plane-api/test/provision-reconcile-parity.test.ts` holds the parity in CI: over one directory
 with an install on the serving script, one on an earlier major's script (K-65), a pinned one, one

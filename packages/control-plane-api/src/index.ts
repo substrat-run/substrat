@@ -187,9 +187,10 @@ export {
   provisionReconcileHandler,
   reconcileOnWakeEnabled,
   RECONCILE_ON_WAKE_ACTOR,
+  PLATFORM_SWEEP_ACTOR,
   type ProvisionReconcileIntentDeps,
 } from './provision-reconcile-intent.js';
-export { readReconcileProgress } from './reconcile-progress.js';
+export { readReconcileParity, readReconcileProgress } from './reconcile-progress.js';
 export { attributeFailure, ConnectorCallFailed, terminalFailureNote } from './failure-attribution.js';
 export {
   sendEmailHandler,
