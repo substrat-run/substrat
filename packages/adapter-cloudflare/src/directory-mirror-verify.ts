@@ -203,6 +203,14 @@ export interface VerifyOwner {
   inProgress: VerifyTally | null;
 }
 
+/** An owner's last finished comparison (`DirectoryVerify.receiptOf`). */
+export interface ComparisonReceipt {
+  checkedAt: string;
+  result: VerifyTally & { verified: boolean };
+  /** The tables it compared, or null when no row keeps them (it finished in an earlier run). */
+  tables: string[] | null;
+}
+
 export interface VerifyStatus {
   enabled: true;
   run: number | null;
@@ -582,6 +590,21 @@ export class DirectoryVerify implements MirrorBackfillRunner {
       errored: Number(counts.errored ?? 0),
       nextRunAt: next === null ? null : this.iso(next),
     };
+  }
+
+  /**
+   * The owner's last finished comparison, and the tables it compared when a row still says so. A run
+   * fixes its tables when it starts (`ensureRun`), and only the run row keeps them, so they are known
+   * only for a comparison that finished in the run the row holds. Null `tables`: it finished in an
+   * earlier run, or this run is comparing the owner again. A table the mirror switched on during a
+   * run is not in that run's tables. Null: no comparison of this owner has finished. Read-only.
+   */
+  receiptOf(owner: string): ComparisonReceipt | null {
+    const row = this.ownerRow(owner);
+    if (!row || row.checked_at === null || row.result === null) return null;
+    const run = this.runRow();
+    const tables = run && row.run === run.run && run.current !== owner ? this.tablesOf(run, owner) : null;
+    return { checkedAt: row.checked_at, result: JSON.parse(row.result) as NonNullable<VerifyOwner['result']>, tables };
   }
 
   /** A page of owners' reports in owner order after `after`, or the one `owner` names. */

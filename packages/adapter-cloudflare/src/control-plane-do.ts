@@ -279,6 +279,7 @@ import {
   installsReconciledOf,
   PROVISIONED_VERSIONS_SQL,
   provisionedVersionsParams,
+  tenantOwnerOf,
   type InstallsReconciled,
   type ServingPointer,
 } from '@substrat-run/kernel';
@@ -308,7 +309,7 @@ import { directoryBackfillFor, type BackfillLimits, type BackfillOwner, type Bac
 import type { MirrorBackfillPass } from './directory-mirror.js';
 import { directoryVerifyFor, type DirectoryVerify, type VerifyLimits, type VerifyOwner, type VerifyStatus } from './directory-mirror-verify.js';
 // K-68 step 3e: a tenant's role definitions read from, and first written to, its own object (off by default).
-import { cutoverFlagIn, cutoverFlagsPage, cutoverLive, cutoverParityPage, directoryCutoverFor, PARITY_PAGE_MAX, tenantCutoverParityOf, type CarriedWrite, type CutoverParityPage, type CutoverAdminEntry, type CutoverRow, type CutoverStatus, type DirectoryCutover, type TenantCutoverParity } from './directory-cutover.js';
+import { cutoverCoverageOf, cutoverFlagIn, cutoverFlagsPage, cutoverLive, cutoverParityPage, directoryCutoverFor, PARITY_PAGE_MAX, tenantCutoverParityOf, type CarriedWrite, type CutoverParityPage, type CutoverAdminEntry, type CutoverRow, type CutoverStatus, type DirectoryCutover, type TenantCutoverParity } from './directory-cutover.js';
 // K-68 step 3e, the second family: a tenant's tuples and removal fences (directory-tenant-tuples.ts).
 import {
   applyMembershipIn,
@@ -2226,8 +2227,10 @@ export class ControlPlaneDO extends DurableObject {
    * One tenant's standing in the parity above (`tenantCutoverParityOf`): the directory's flag and the
    * registry's record side by side, and whether they agree, the record is still on its way, neither side
    * holds anything, or they drift. A page lists drift only, so this is the read that tells a tenant in
-   * parity from one with no evidence. Reads only, on both sides, and only when asked; refused only where
-   * the registry is not bound, as the page is.
+   * parity from one with no evidence. `coverage` says whether the tenant's rows of the tables its flag
+   * froze in were compared by its last finished comparison (3d), from that comparison's own receipt: the
+   * flags can agree while a frozen table was never read. Reads only, on both sides, and only when asked;
+   * refused only where the registry is not bound, as the page is.
    */
   async directoryTenantCutoverParity(tenantId: string): Promise<TenantCutoverParity | { enabled: false; reason: string }> {
     const registry = Reflect.get(this.env as object, 'DIRECTORY_REGISTRY') as DurableObjectNamespace<DirectoryRegistryDO> | undefined;
@@ -2235,7 +2238,9 @@ export class ControlPlaneDO extends DurableObject {
     const known = this.sql.exec('SELECT 1 FROM tenants WHERE tenant_id = ?', tenantId).toArray().length > 0;
     const flag = cutoverFlagIn(this.sql, tenantId);
     const record = await registryStub(registry).tenantCutover(tenantId);
-    return tenantCutoverParityOf(tenantId, known, flag, record);
+    // The data behind the flags: the frozen tables against the tenant's last comparison, from its receipt.
+    const coverage = flag ? cutoverCoverageOf(flag.tables, this.directoryVerify?.receiptOf(tenantOwnerOf(tenantId)) ?? null) : null;
+    return tenantCutoverParityOf(tenantId, known, flag, record, coverage);
   }
 
   // -- the routing read model (#3395) -------------------------------------------

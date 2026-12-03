@@ -98,7 +98,7 @@ import { REGISTRY_OWNER, tenantOwnerOf } from '@substrat-run/kernel';
 import { substratError, type RoleDefinition } from '@substrat-run/contracts';
 import { MIRRORED_TABLES, mirrorOwnerRowsSql, quoteIdent, takeMirrorVersion, type DirectoryMirror, type MirrorChange } from './directory-mirror.js';
 import { writeMirrorChange } from './directory-mirror-apply.js';
-import type { DirectoryVerify } from './directory-mirror-verify.js';
+import type { ComparisonReceipt, DirectoryVerify } from './directory-mirror-verify.js';
 import type { RoleFilterRows, RoleReservation, RoleRow } from './directory-tenant-roles.js';
 import type { TupleOp, TupleOpResult, TupleRead } from './directory-tenant-tuples.js';
 
@@ -436,6 +436,11 @@ export interface TenantCutoverParity {
   directory: CutoverRow | null;
   /** The registry's record, or null. */
   registry: CutoverRecord | null;
+  /**
+   * What the tenant's rows were last compared on, for the tables its flag froze in (`cutoverCoverageOf`).
+   * `standing` judges the two flags only. This is the data behind them. Null when the directory holds no flag.
+   */
+  coverage: CutoverDataCoverage | null;
 }
 
 /** One tenant judged from the directory's flag and the registry's record, either or both absent. */
@@ -444,15 +449,64 @@ export function tenantCutoverParityOf(
   known: boolean,
   directory: CutoverRow | null,
   registry: CutoverRecord | null,
+  coverage: CutoverDataCoverage | null = null,
 ): TenantCutoverParity {
-  if (!directory && !registry) return { enabled: true, tenantId, known, standing: 'no-evidence', verdict: null, directory, registry };
+  if (!directory && !registry) return { enabled: true, tenantId, known, standing: 'no-evidence', verdict: null, directory, registry, coverage };
   const row = cutoverParityOf(
     tenantId,
     directory && { state: directory.state, sinceVersion: directory.sinceVersion, recorded: directory.recorded },
     registry && { state: registry.state, sinceVersion: registry.sinceVersion },
   );
   const standing: TenantCutoverStanding = EXPECTED.has(row.verdict) ? 'parity' : row.recordPending ? 'record-pending' : 'drift';
-  return { enabled: true, tenantId, known, standing, verdict: row.verdict, directory, registry };
+  return { enabled: true, tenantId, known, standing, verdict: row.verdict, directory, registry, coverage };
+}
+
+/**
+ * How the tenant's last finished comparison (3d) covers the tables its flag froze in. The flags can
+ * agree while the rows were never compared, so this is judged apart from them:
+ * - `verified`: the comparison found nothing and compared every frozen table;
+ * - `differs`: it found differences in the tenant's rows or read-model entries;
+ * - `incomplete`: it found nothing, but some frozen tables are not shown compared (`uncompared`).
+ *   Either its run started before the mirror switched them on, so the gate's "newer than every
+ *   table" check passed on a run that never read them, or no row keeps the tables it compared (it
+ *   finished in an earlier run). Incomplete too when it stopped on an error or a range was truncated;
+ * - `none`: no comparison of the tenant has finished, or the comparison is off.
+ */
+export type CutoverCoverageStanding = 'verified' | 'differs' | 'incomplete' | 'none';
+
+export interface CutoverDataCoverage {
+  standing: CutoverCoverageStanding;
+  /** When the comparison judged here finished, or null for `none`. */
+  checkedAt: string | null;
+  /** The frozen tables the comparison is shown to have compared, and the rest. */
+  compared: string[];
+  uncompared: string[];
+  /** Why it is not `verified`, for staff; null when it is. */
+  reason: string | null;
+}
+
+/** The flag's frozen tables judged against the tenant's comparison receipt (`DirectoryVerify.receiptOf`). */
+export function cutoverCoverageOf(frozen: readonly string[], receipt: ComparisonReceipt | null): CutoverDataCoverage {
+  if (!receipt) {
+    return { standing: 'none', checkedAt: null, compared: [], uncompared: [...frozen], reason: 'no comparison of this tenant has finished, or the comparison (DIRECTORY_VERIFY) is off' };
+  }
+  const { result, checkedAt } = receipt;
+  // A comparison that stopped on an error read its tables only up to where it stopped.
+  const read = receipt.tables && result.error === null ? new Set(receipt.tables) : new Set<string>();
+  const compared = frozen.filter((t) => read.has(t));
+  const uncompared = frozen.filter((t) => !read.has(t));
+  const at = { checkedAt, compared, uncompared };
+  if (result.missing + result.extra + result.differs > 0 || (result.entries?.differ ?? 0) > 0) {
+    return { standing: 'differs', ...at, reason: 'the last comparison of this tenant found differences' };
+  }
+  if (result.error !== null) return { standing: 'incomplete', ...at, reason: `the last comparison of this tenant stopped on an error: ${result.error}` };
+  if (result.truncated > 0) return { standing: 'incomplete', ...at, reason: 'the last comparison of this tenant read a range only in part (truncated)' };
+  if (!result.verified) return { standing: 'incomplete', ...at, reason: 'the last comparison of this tenant did not verify' };
+  if (receipt.tables === null) {
+    return { standing: 'incomplete', ...at, reason: 'the last comparison of this tenant finished in an earlier run, and no row keeps the tables it compared' };
+  }
+  if (uncompared.length > 0) return { standing: 'incomplete', ...at, reason: `the last comparison of this tenant did not compare ${uncompared.join(', ')}` };
+  return { standing: 'verified', ...at, reason: null };
 }
 
 // ---------------------------------------------------------------------------
