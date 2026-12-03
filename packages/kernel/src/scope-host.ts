@@ -133,7 +133,7 @@ import type {
   HostnameStatus,
   PromotionAcknowledgement,
   BindAcknowledgement,
-  PublishVersionInput,
+  StoredVersionInput,
   RegisterVerticalInput,
   VerticalServingState,
   DeploymentWireAuth,
@@ -2523,7 +2523,7 @@ export interface HostAdmin {
    * Refuses (`conflict`) a version that declares a scope-store binding the vertical already
    * declared as another driver (#2286): see `verticalScopeStores`.
    */
-  publishVersion(actor: PlatformActorId, input: PublishVersionInput): Promise<void>;
+  publishVersion(actor: PlatformActorId, input: StoredVersionInput): Promise<void>;
   /** Ordered by id (ULID = publish order), `asc` unless `page.order` says otherwise. */
   listVersions(
     actor: PlatformActorId,

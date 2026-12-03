@@ -144,6 +144,39 @@ describe('a release admitted on the bytes the control plane stores (#3612)', () 
     });
   });
 
+  it('a digest named in a JSON publish is never stored: its admission vouches for no bytes, and enforce refuses it', async () => {
+    const { slug, first } = await tenantApp(true);
+    const id = ulid();
+    const res = await off.request(`/verticals/${encodeURIComponent(slug)}/versions`, {
+      method: 'POST',
+      headers: json,
+      body: JSON.stringify({
+        id,
+        verticalSlug: slug,
+        version: `0.0.${id.toLowerCase()}`,
+        manifestDigest: 'm0',
+        permissionDigest: 'p1',
+        migrationDigest: 'g1',
+        deploymentRef: first.deploymentRef,
+        // A real digest of real bytes, named by the caller: the control plane did not take it here.
+        bundleDigest: first.bundleDigest,
+      }),
+    });
+    expect(res.status, await res.clone().text()).toBe(201);
+    expect((await host.admin.getVersion(staff, id, slug))?.bundleDigest ?? null).toBeNull();
+
+    expect((await admit(on, slug, id)).status).toBe(409);
+    expect((await admit(off, slug, id)).status).toBe(200);
+    const vouched = (await host.admin.auditLog(staff, { action: 'admitVersion' })).filter(
+      (e) => (e.after as { versionId?: string } | null)?.versionId === id,
+    );
+    expect(vouched).toEqual([]);
+    readBack = [module('worker.js', SOURCE)];
+    deployVertical.mockClear();
+    expect((await promote(on, slug, id)).status).toBe(409);
+    expect(deployVertical).not.toHaveBeenCalled();
+  });
+
   it('enforce: a listed app’s version pushed before the digest is refused at admission, promote and listing; off admits it as before', async () => {
     const { slug, first } = await tenantApp(true);
     // Pushed before the control plane took a digest: the same row, with none.

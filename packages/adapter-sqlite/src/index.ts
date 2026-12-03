@@ -97,7 +97,7 @@ import {
   bindHostnameInput,
   channelHistoryEntry,
   hostnameBinding,
-  publishVersionInput,
+  storedVersionInput,
   AUTO_ADMISSION_NOTE,
   admittedBundleAudit,
   routeTarget,
@@ -198,7 +198,7 @@ import {
   type PromotionAcknowledgement,
   type BindHostnameInput,
   type HostnameBinding,
-  type PublishVersionInput,
+  type StoredVersionInput,
   type RegisterVerticalInput,
   type Vertical,
   type VerticalVersion,
@@ -11832,8 +11832,9 @@ export class SqliteScopeHost implements ScopeHost {
         this.recordAccess(actor, 'listVerticals', {}, page ?? null, rows.length);
         return rows.map(mapVertical);
       },
-      publishVersion: async (actor: PlatformActorId, input: PublishVersionInput) => {
-        const parsed = publishVersionInput.parse(input);
+      publishVersion: async (actor: PlatformActorId, input: StoredVersionInput) => {
+        // #3612: the stored input, whose `bundleDigest` only the control plane's own push sets.
+        const parsed = storedVersionInput.parse(input);
         const unknownVertical = () => substratError('not_found', `unknown vertical '${parsed.verticalSlug}'`);
         if (!readVertical(parsed.verticalSlug)) throw unknownVertical();
         // Lands PENDING — a push is not a deploy — except for a PRIVATE vertical

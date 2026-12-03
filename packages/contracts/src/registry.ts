@@ -470,7 +470,6 @@ export const publishVersionInput = verticalVersion
     migrationDigest: true,
     deploymentRef: true,
     origin: true,
-    bundleDigest: true,
   })
   .extend({
     /**
@@ -483,6 +482,17 @@ export const publishVersionInput = verticalVersion
     manifestJson: z.string().nullish(),
   });
 export type PublishVersionInput = z.infer<typeof publishVersionInput>;
+
+/**
+ * #3612: what a host stores for a published version: the publish input, plus the `bundleDigest`
+ * the control plane took of the module bytes it received. Never parsed from a request:
+ * `publishVersionInput` has no such field and strips it, so no caller of a publish route can name
+ * the digest. Only the control plane's own push, which hashed the bytes it uploads, sets it.
+ */
+export const storedVersionInput = publishVersionInput.extend({
+  bundleDigest: verticalVersion.shape.bundleDigest,
+});
+export type StoredVersionInput = z.infer<typeof storedVersionInput>;
 
 /**
  * Where a version is promoted to (#31 step 2).
