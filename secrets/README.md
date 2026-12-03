@@ -88,6 +88,7 @@ throwaway — never reuse a prod secret locally.
 |---|---|
 | `secrets.mjs check` | Print the worker→secret map, the store-only keys, and anything the file carries that nothing reads. No values. |
 | `secrets.mjs push --env prod\|test` | Upload the file's secrets to each deployed worker, **then** re-put `PLATFORM_SECRET`/`ROUTER_SECRET` on every vertical. Also `pnpm secrets:platform`. |
+| `secrets.mjs status --env prod\|test` | Which secrets are live on each worker against the file, then read-only probes of what `CF_API_TOKEN` may do. A probe the API refuses names the missing permission and exits non-zero; today that means **Account → Containers → Edit** (D-85). |
 | `secrets.mjs verticals --env prod\|test` | Just that second step, on its own. |
 | `secrets.mjs dev` | Write `apps/*/.dev.vars` from the dev file. |
 | `secrets.mjs generate` | Fill blank *generatable* random secrets in the file. |
@@ -192,6 +193,17 @@ as `CLOUDFLARE_API_TOKEN_TEST`. For prod it leaves the shared `CLOUDFLARE_API_TO
 which every release deploys with, for a person to replace. `--deploy` also builds and deploys
 every worker. A dry run skips the features check, which mints a short-lived probe token;
 `--check-features` runs it on its own.
+
+`CF_API_TOKEN` carries Workers Scripts, D1, R2 and Containers write on the account, Account
+Analytics Read, Workers Observability Write, and SSL and Certificates on the SaaS zone. A token made
+by hand needs the same set. **Account → Containers → Edit** is the one most often missing (D-85,
+#3814): every push of a vertical with a container-placed job creates the pass box's container
+application, and lists the applications on a conflict, with this token. Without the permission that
+push fails with `creating the container application failed (403)`. To grant it with no dashboard
+clicks, re-run `pnpm env:provision --env <env>` (prod: `--confirm-prod`). It finds the token by name
+and updates its policies in place, without rolling its value. Then
+`node scripts/secrets.mjs status --env <env>` should print `✓ Containers`. A permission change can
+take a few minutes to reach the API.
 
 **The lakes, for prod.** Every lake the control plane's prod deploy binds
 (`apps/control-plane/wrangler.deploy.json`, declared in `scripts/lake/lakes.mjs`) is provisioned

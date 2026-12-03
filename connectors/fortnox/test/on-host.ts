@@ -14,6 +14,9 @@ import {
   fortnoxCallConfig,
   fortnoxCredentialHosts,
   fortnoxScopeBinding,
+  fortnoxBoundScopes,
+  fortnoxSweepPass,
+  fortnoxSweepResultOf,
   fortnoxConnectionActivity as activityOf,
   listFortnoxBindings as listIn,
   pollFortnoxScope as pollWith,
@@ -29,6 +32,8 @@ import {
   type FortnoxConnectorOptions,
   type FortnoxOpened,
   type FortnoxScopePoll,
+  type FortnoxSweepPass,
+  type FortnoxSweepResult,
 } from '../src/index.js';
 
 export function stateOn(host: ScopeHost, id: string): FortnoxConnectionState {
@@ -130,12 +135,12 @@ export const pollFortnoxScope = (host: ScopeHost, id: string, scopeId: string, o
   pollWith(doorOn(host, id, io(options)), scopeId, pass(options));
 
 /**
- * A poll of one scope as the platform makes it (`sweepFirstPartyScope`, #3377): the scope's binding
- * read, the connection opened where it says, and one contract `sweep` call carrying the deployment's
- * configuration (`config`) and nothing beside it but the doors no hop carries. `null` when the scope
- * has no binding. The suite's options reach the poll only through `config`.
+ * One scope's contract `sweep` call as the platform makes it (`sweepFirstPartyScopeThrough`, #3377): the
+ * scope's binding read, the connection opened where it says, and one call carrying the deployment's
+ * configuration (`config`) and handed nothing beside it but the doors no hop carries, the pass it is
+ * part of, if any, and the suite's clock. `null` when the scope has no binding.
  */
-export async function pollFortnoxScopeOverContract(host: ScopeHost, id: string, scopeId: string, options: FortnoxConnectorOptions): Promise<FortnoxScopePoll | null> {
+async function sweepCall(host: ScopeHost, id: string, scopeId: string, options: FortnoxConnectorOptions, pass?: FortnoxSweepPass) {
   const door = doorOn(host, id, io(options));
   const found = await fortnoxScopeBinding(id, door.state, scopeId);
   if (found === null) return null;
@@ -150,10 +155,37 @@ export async function pollFortnoxScopeOverContract(host: ScopeHost, id: string, 
       state: [],
       config: fortnoxCallConfig(options),
     },
-    { fetch, state, scope, attachments, rethrow: true },
+    { fetch, state, scope, attachments, rethrow: true, ...(pass ? { pass } : {}), ...(options.now ? { options: { now: options.now } } : {}) },
   );
   if (!response.ok) throw new Error(response.error);
-  return (response.result as { poll: FortnoxScopePoll }).poll;
+  return response.result as { poll: FortnoxScopePoll; swept: FortnoxSweepResult };
+}
+
+/**
+ * A poll of one scope as the platform makes it (`sweepFirstPartyScope`, #3377): one contract `sweep`
+ * call. `null` when the scope has no binding. The suite's options reach the poll only through `config`.
+ */
+export async function pollFortnoxScopeOverContract(host: ScopeHost, id: string, scopeId: string, options: FortnoxConnectorOptions): Promise<FortnoxScopePoll | null> {
+  return (await sweepCall(host, id, scopeId, options))?.poll ?? null;
+}
+
+/**
+ * The scheduled pass as the platform makes it (`sweepFirstPartyScopes`, #3377): one contract `sweep` call
+ * per bound scope, each handed the same pass, and their answers read back as one pass. A scope whose
+ * call could not be made or threw is that scope's failure; one unbound since the listing is passed by.
+ */
+export async function sweepFortnoxLedgerOverContract(host: ScopeHost, id: string, options: FortnoxConnectorOptions, pass: FortnoxSweepPass = fortnoxSweepPass()): Promise<FortnoxSweepResult> {
+  const parts: FortnoxSweepResult[] = [];
+  const unanswered: { scopeId: string; error: string }[] = [];
+  for (const scopeId of await fortnoxBoundScopes(stateOn(host, id))) {
+    try {
+      const answer = await sweepCall(host, id, scopeId, options, pass);
+      if (answer) parts.push(answer.swept);
+    } catch (e) {
+      unanswered.push({ scopeId, error: e instanceof Error ? e.message : String(e) });
+    }
+  }
+  return fortnoxSweepResultOf(parts, unanswered);
 }
 
 /** One binding's sync, opened where the binding says, as the sweep opens it. */

@@ -2,7 +2,7 @@ import { connectorScriptCallRequest, type ConnectorCallResponse, type ConnectorS
 import { ConnectorRefusal, isConnectorRefusal, type FetchLike } from '@substrat-run/kernel';
 import type { FortnoxConnectionDoor, FortnoxConnectionState, FortnoxOpened } from './connection.js';
 import { fortnoxConsentWrite } from './consent.js';
-import { fortnoxScopePollOf, probeFortnoxConnection, probeFortnoxSecret, sweepFortnoxLedger, type FortnoxPassOptions } from './index.js';
+import { fortnoxScopePollOf, probeFortnoxConnection, probeFortnoxSecret, sweepFortnoxLedger, type FortnoxPassOptions, type FortnoxSweepPass } from './index.js';
 
 /**
  * Fortnox over the one call contract (D-73: `connectorScriptCallRequest` → `connectorCallResponse`,
@@ -23,11 +23,15 @@ import { fortnoxScopePollOf, probeFortnoxConnection, probeFortnoxSecret, sweepFo
  * it is served in process only: the caller hands in the connection's state (live: the poll's lease
  * and cursors) and doors into its scopes and their attachments, and without them a sweep is
  * refused. Its `result` is a `connectorSweepResult` (`landed`, `more`) with the poll's own answer
- * beside it (`poll`).
+ * beside it (`poll`) and the scope's part of a pass (`swept`, a `FortnoxSweepResult`).
  *
- * Fortnox has no dispatch: nothing in a scope asks it for anything. Its bindings and its sweep of
- * every binding are no role of the contract (the sweep shares one budget and rate window across a
- * connection's bindings), and each is handed one connection's door in process instead.
+ * The scheduled sweep of every binding is the same role, one `sweep` call per bound scope. Every
+ * binding on a connection reads the same company, so a pass spends one budget of invoice details and
+ * one rate window across them: the caller hands the same pass (`pass`) beside each call of it, in
+ * process only, and the calls together spend what one pass spent.
+ *
+ * Fortnox has no dispatch: nothing in a scope asks it for anything. Its bindings are no role of the
+ * contract (a bind asks Fortnox nothing) and are handed one connection's binding door in process.
  *
  * The server is this package's own rather than the kernel's, because a connector compiles against
  * the oldest kernel its peer range admits (`lint:peer-floor`), and that kernel has none.
@@ -52,6 +56,12 @@ export interface FortnoxCallDeps {
   scope?: FortnoxOpened['scope'];
   /** In process only: a `sweep`'s door into that scope's attachments, as the connection. */
   attachments?: FortnoxOpened['attachments'];
+  /**
+   * In process only: the pass a `sweep` is one part of (the scheduled sweep of every binding), whose
+   * budget and rate window it spends from, shared with the pass's other calls. Absent, a `sweep` is
+   * a pass of its own, as a poll on request is.
+   */
+  pass?: FortnoxSweepPass;
   /** Throw what the connector threw instead of answering `ok: false`. */
   rethrow?: boolean;
 }
@@ -126,11 +136,15 @@ async function runRole(req: ConnectorScriptCallRequest, options: NonNullable<For
     return { ok: true, result, state: result.consent ? [fortnoxConsentWrite(result.consent)] : [], uses: [] };
   }
   if (req.role === 'sweep') {
-    const swept = await sweepFortnoxLedger(sweepDoor(req, deps), { ...options, scopeId: req.binding.scopeId });
+    const swept = await sweepFortnoxLedger(sweepDoor(req, deps), {
+      ...options,
+      scopeId: req.binding.scopeId,
+      ...(deps.pass ? { budget: deps.pass.budget, rateWindow: deps.pass.rateWindow } : {}),
+    });
     const poll = fortnoxScopePollOf(swept);
     const landed = swept.synced.length + swept.invoices.reduce((n, i) => n + i.landed, 0);
     // The poll wrote its lease and cursors through the state it was handed, as it ran: none in the answer.
-    return { ok: true, result: { landed, more: poll.pending, poll }, state: [], uses: [] };
+    return { ok: true, result: { landed, more: poll.pending, poll, swept }, state: [], uses: [] };
   }
   throw new ConnectorRefusal(`${req.role} is not served by the Fortnox connector`);
 }

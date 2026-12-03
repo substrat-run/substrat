@@ -483,9 +483,15 @@ export function passBoxApplicationName(namespaceId: string): string {
 async function ensurePassBoxApplication(opts: WfpUploaderOptions, deploymentRef: string): Promise<void> {
   const account = `https://api.cloudflare.com/client/v4/accounts/${opts.accountId}`;
   const auth = { authorization: `Bearer ${opts.apiToken}` };
-  const fail = async (what: string, res: Response): Promise<never> => {
+  const fail = async (what: string, res: Response, containersApi = false): Promise<never> => {
     const body = await res.text().catch(() => '');
-    throw new DeployUploadError(res.status >= 500 ? 502 : res.status, `container passes: ${what} failed (${res.status}) for '${deploymentRef}': ${clip(body)}`);
+    // Cloudflare answers a token without the Containers permission with a bare "Authentication
+    // error", which names nothing an operator can act on: say which permission it is (#3814).
+    const missing = containersApi && (res.status === 401 || res.status === 403) ? ` ${CONTAINERS_PERMISSION_HINT}.` : '';
+    throw new DeployUploadError(
+      res.status >= 500 ? 502 : res.status,
+      `container passes: ${what} failed (${res.status}) for '${deploymentRef}':${missing} ${clip(body)}`,
+    );
   };
   const bound = await fetch(`${account}/workers/dispatch/namespaces/${opts.namespace}/scripts/${encodeURIComponent(deploymentRef)}/bindings`, {
     headers: auth,
@@ -503,11 +509,11 @@ async function ensurePassBoxApplication(opts: WfpUploaderOptions, deploymentRef:
     body: JSON.stringify({ name, scheduling_policy: 'durable_object', durable_objects: { namespace_id: namespaceId } }),
   });
   if (made.ok) return;
-  if (made.status !== 409) await fail('creating the container application', made);
+  if (made.status !== 409) await fail('creating the container application', made, true);
   // The name is taken: read the application holding it, paging, and admit it only if it is ours.
   for (let page = 1; page <= PASS_APPLICATION_PAGES; page += 1) {
     const listed = await fetch(`${account}/containers/applications?page=${page}&per_page=100`, { headers: auth });
-    if (!listed.ok) await fail('listing container applications', listed);
+    if (!listed.ok) await fail('listing container applications', listed, true);
     const apps = ((await listed.json()) as { result?: { name?: string; durable_objects?: { namespace_id?: string } }[] }).result ?? [];
     const held = apps.find((a) => a.name === name);
     if (held) {
@@ -521,6 +527,13 @@ async function ensurePassBoxApplication(opts: WfpUploaderOptions, deploymentRef:
   }
   throw new DeployUploadError(502, `container passes: creating '${name}' for '${deploymentRef}' conflicted, and no application of that name was found`);
 }
+
+/**
+ * What a 401/403 from the Containers API means for the uploader: the control plane's Cloudflare
+ * API token lacks the permission. Creating an application and listing them (on a 409) both need
+ * Account → Containers → Edit. `scripts/secrets.mjs status` probes for it before a push does.
+ */
+export const CONTAINERS_PERMISSION_HINT = 'CF_API_TOKEN lacks Account → Containers → Edit (needed by D-85 container passes)';
 
 /** How many pages of container applications a conflict is looked up through (100 each). */
 const PASS_APPLICATION_PAGES = 50;

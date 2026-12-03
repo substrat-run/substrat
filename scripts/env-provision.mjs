@@ -169,10 +169,13 @@ const TOKENS = [
     key: 'CF_API_TOKEN',
     name: `substrat-${ENV}-control-plane`,
     // secrets/platform.prod.env.example names these: push (Workers Scripts), per-tenant stores
-    // (D1, R2), custom hostnames (SSL on the SaaS zone), and the observability reads.
+    // (D1, R2), custom hostnames (SSL on the SaaS zone), the observability reads, and the pass
+    // box's container application a push creates (Containers, D-85; the dashboard's
+    // Account → Containers → Edit, #3814).
     why: 'the running control plane: vertical pushes, tenant stores, custom hostnames, telemetry',
     account: [
       'Workers Scripts Write',
+      'Containers Write',
       'D1 Write',
       'Workers R2 Storage Write',
       'Account Analytics Read',

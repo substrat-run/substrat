@@ -8,6 +8,7 @@ import { platformActorId, type PlatformRequestEntry, type Scope, type ScopeId, t
 import { DEV_ACTOR_HEADER, SERVICE_TOKEN_HEADER } from '@substrat-run/control-plane-api';
 import { ulid } from '@substrat-run/kernel';
 import {
+  NOT_AN_INSTALL_EVIDENCE,
   READINESS_EVIDENCE_ROWS,
   ReadinessNotFound,
   readDeliveryReadiness,
@@ -183,14 +184,74 @@ describe('delivery retirement readiness, read for one tenant and app (#3473)', (
     expect(versionDown.reads.manifest).toEqual(['v-new']);
   });
 
-  it('answers a team issuer unsupported and reads no journal for it', async () => {
-    const issuer = scope({ tenantId: a, vertical: ISSUER, slug: 'sign-in' });
-    const { deps, reads } = depsOf({ scopes: [issuer], switches: { DELIVERY_BROKER_LIVE: 'all', DELIVERY_BROKER_LAKE: 'all' } });
-    expect(await readDeliveryReadiness(deps, { tenantId: a, app: ISSUER })).toMatchObject({
-      issuer: true,
-      verdict: 'unsupported',
-      scopes: [{ mode: 'live', configured: { intents: { path: 'unsupported', why: 'issuer-mail-shadow-only' } }, evidence: null }],
+  it('reads no journal of an archive: not applicable rather than a gap, its configured path kept, the installs beside it read as before', async () => {
+    const live = scope({ tenantId: a });
+    const down = scope({ tenantId: a });
+    // A snapshot of `live`: its journal carries the source's settled receipts, which must not count twice.
+    const archive = scope({ tenantId: a, kind: 'archive', forkedFrom: live.id, slug: 'crm-snapshot' });
+    const receipts = [settled({ outcome: 'reconciled', versionId: 'v-new', deliveryPath: 'broker-kick' })];
+    const journals = { [live.id]: receipts, [down.id]: new Error('vertical 502'), [archive.id]: [...receipts, ...receipts] };
+    const { deps, reads } = depsOf({ scopes: [live, down, archive], journals });
+    const r = await readDeliveryReadiness(deps, { tenantId: a, app: CRM });
+    expect(r.scopes.find((s) => s.scopeId === archive.id)).toEqual({
+      scopeId: archive.id,
+      status: 'active',
+      kind: 'archive',
+      primary: false,
+      mode: 'off',
+      platformBroker: true,
+      configured: { environment: null, intents: { path: 'drain', why: 'hands-off-nothing' }, lake: { path: 'drain', why: 'hands-off-nothing' } },
+      evidence: null,
+      evidenceNotApplicable: NOT_AN_INSTALL_EVIDENCE,
+      errors: [],
     });
+    expect(r.scopes.find((s) => s.scopeId === live.id)).toMatchObject({ evidence: { read: 1, brokerKick: 1 }, evidenceNotApplicable: null });
+    expect(r.scopes.find((s) => s.scopeId === down.id)).toMatchObject({ evidence: null, evidenceNotApplicable: null, errors: ['journal: vertical 502'] });
+    // The archive still configures the drain; only the unreadable install is an evidence gap.
+    expect(r).toMatchObject({
+      verdict: 'drain-required',
+      evidence: { brokerKick: 1, drain: 0, unattributed: 0, unreadable: 0 },
+      coverage: { complete: false, scopesRead: 3, scopesListed: 3, configured: [], evidence: [`scope ${down.id}: journal: vertical 502`] },
+    });
+    expect(reads.journal).toHaveLength(2);
+    expect(reads.journal).not.toContain(archive.id);
+    // Named, the archive answers the same; beside a readable install alone, coverage is whole.
+    const whole = depsOf({ scopes: [live, archive], journals });
+    expect(await readDeliveryReadiness(whole.deps, { tenantId: a, app: CRM, scopeIds: [live.id, archive.id] as ScopeId[] })).toMatchObject({
+      coverage: { complete: true, configured: [], evidence: [] },
+      evidence: { brokerKick: 1 },
+    });
+    expect(whole.reads.journal).toEqual([live.id]);
+  });
+
+  it('keeps mixed adapters and an unknown environment unknown with an archive among them', async () => {
+    const live = scope({ tenantId: a });
+    const archive = scope({ tenantId: a, kind: 'archive', forkedFrom: live.id, servingRef: 'crm-v1', verticalVersionId: 'v-old' });
+    const staging = scope({ tenantId: a, kind: 'preview', slug: 'crm--staging' });
+    const { deps, reads } = depsOf({ scopes: [live, archive, staging], reach: { [staging.id]: 'own' } });
+    const r = await readDeliveryReadiness(deps, { tenantId: a, app: CRM });
+    expect(r).toMatchObject({ verdict: 'unknown', adapters: 'mixed', coverage: { complete: true, configured: [], evidence: [] } });
+    const byId = new Map(r.scopes.map((s) => [s.scopeId, s]));
+    expect(byId.get(archive.id)).toMatchObject({ platformBroker: null, configured: { intents: { path: 'drain' } }, evidenceNotApplicable: NOT_AN_INSTALL_EVIDENCE });
+    expect(byId.get(staging.id)).toMatchObject({
+      mode: 'live',
+      configured: { environment: 'staging', intents: { path: 'unknown', why: 'environment-adapter-unrecorded' } },
+      evidenceNotApplicable: NOT_AN_INSTALL_EVIDENCE,
+    });
+    expect(byId.get(live.id)).toMatchObject({ evidence: { read: 0 }, evidenceNotApplicable: null });
+    expect(reads.journal).toEqual([live.id]);
+  });
+
+  it('answers a team issuer unsupported and reads no journal for it, an archive of it included', async () => {
+    const issuer = scope({ tenantId: a, vertical: ISSUER, slug: 'sign-in' });
+    const archive = scope({ tenantId: a, vertical: ISSUER, slug: 'sign-in-snapshot', kind: 'archive', forkedFrom: issuer.id });
+    const { deps, reads } = depsOf({ scopes: [issuer, archive], switches: { DELIVERY_BROKER_LIVE: 'all', DELIVERY_BROKER_LAKE: 'all' } });
+    const r = await readDeliveryReadiness(deps, { tenantId: a, app: ISSUER });
+    expect(r).toMatchObject({ issuer: true, verdict: 'unsupported', coverage: { evidence: [] } });
+    expect(r.scopes.map((s) => [s.scopeId, s.configured?.intents, s.evidence, s.evidenceNotApplicable])).toEqual(
+      [issuer, archive].map((s) => [s.id, { path: 'unsupported', why: 'issuer-mail-shadow-only' }, null, null]),
+    );
+    expect(r.scopes.find((s) => s.scopeId === issuer.id)).toMatchObject({ mode: 'live' });
     expect(reads.journal).toEqual([]);
   });
 

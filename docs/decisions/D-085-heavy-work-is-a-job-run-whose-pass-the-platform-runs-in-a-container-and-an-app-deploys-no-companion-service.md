@@ -165,3 +165,10 @@ Ratified 2026-12-03 with three departures from the proposed text, each settled b
    pass commits or fails through the door, under its lease, and the scope writes `job.run-ended` in
    that transaction, carrying the run's `result`.
 
+**Operator prerequisite.** The upload creates the pass box's container application with the control
+plane's Cloudflare API token (`CF_API_TOKEN`), and lists the account's applications when the name is
+taken. Both need **Account → Containers → Edit** on that token. `pnpm env:provision` mints the token
+with it, and `node scripts/secrets.mjs status --env <env>` probes for it read-only. A token without
+it fails the first push of a vertical declaring a container-placed job, and the error names the
+permission (#3814).
+

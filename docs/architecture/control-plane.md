@@ -1174,8 +1174,8 @@ The mode comes from two places ([#3707](https://github.com/substrat-run/substrat
 production and in test), read in configuration like any other. The `ROUTE_READ_MODEL` secret,
 while it exists, overrides it whatever it says: a value it does not read is `off`, never the
 default, so a mistyped override falls back to the directory. Both are absent-means-`off`, and the
-committed default is `off`, so a deployment with no secret runs what it ran before the variable
-existed. The two cannot share a name: Cloudflare refuses a variable and a secret with the same
+committed default is `on` in production and `off` in test. The two cannot share a name:
+Cloudflare refuses a variable and a secret with the same
 binding name. Making the mode readable in configuration is three steps, none of them a code
 change: establish the running mode with the query below, set `ROUTE_READ_MODEL_DEFAULT` to it and
 deploy, then delete the secret.
