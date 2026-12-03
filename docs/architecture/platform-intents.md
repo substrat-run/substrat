@@ -77,6 +77,11 @@ contract is **untouched**.
 > an intent is delivered ([target §5](../target-architecture.md#5-delivery-the-broker)). The intent
 > record and `ctx.requestPlatform` stay.
 
+While an app runs broker-live, the scheduled pass leaves young intents with the broker even if the
+scope's wake has not asked for a drain. Outside that broker window, the usual K-69 scope-wake check
+applies. Both holds yield when the pending journal reaches half its cap so the scope can keep
+accepting intents during delivery trouble.
+
 A `provision-reconcile` intent settled while its app runs broker-live includes `deliveryPath` in its
 journal result. `broker-kick` means the drain ran with a broker's kick and `drain` means the ordinary
 drain settled it. This field identifies the runner even when the scope was already up to date. Older
