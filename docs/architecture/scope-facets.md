@@ -167,7 +167,11 @@ generated entry opts in with `substrat.entry.scopes: "supervised"` (`renderEntry
 - **Wiring.** The generated entry (D-76) emits a supervisor when declared (§6), but `substrat push`
   does not bundle the facet and the uploader ships neither the facet as `SCOPE_FACET` nor the
   `SCOPE_LOADER` binding, so a deployed vertical cannot opt in yet. A supervised script uploaded
-  without its facet fails each call with that reason, and never serves an empty scope.
+  without its facet would fail each call with that reason, and never serve an empty scope, so it is
+  not uploaded: `substrat push` (`--check` too) and `substrat preview create` refuse an entry that
+  declares `scopes: "supervised"` before anything is built, and so does the platform build
+  (`entryVerdict`), for a release from the studio as well. `substrat serve` does not, since a local
+  run is where a supervised entry is tried today. The refusal goes when the platform ships the facet.
 - **What a facet's env leaves off.** The scope class reads a few platform switches from its env:
   the delivery broker's handoff, the purge due by event, scope work, and the control plane's reads.
   A facet's env is empty, so in a supervised scope each finds no binding and takes the path it
