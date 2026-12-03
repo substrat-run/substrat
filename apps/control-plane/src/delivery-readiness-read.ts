@@ -8,7 +8,10 @@
  * - **evidence**: what the scope's own intent journal attributes. Only #3810's receipt does: a
  *   settled `provision-reconcile` intent's `result.deliveryPath`, `broker-kick` or `drain`, written
  *   only while the app was live. Every other kind, and every row from before #3810 or from while the
- *   app was not live, carries none, and is counted as `unattributed`, not guessed at.
+ *   app was not live, carries none, and is counted as `unattributed`, not guessed at. Only an install
+ *   has any: a scope `isPrimaryScope` refuses (an archive, a fork, a preview) runs no reconcile and
+ *   carries its source's journal, so its journal is not read and its evidence is not applicable,
+ *   which is no gap. Its configured paths are still reported.
  *
  * Bounded and read-only: one tenant and one app, named by the caller; at most `READINESS_SCOPES_MAX`
  * scopes, each verified as the tenant's and the app's; at most `READINESS_EVIDENCE_ROWS` journal rows
@@ -96,8 +99,17 @@ export interface ScopeReadiness {
   platformBroker: boolean | null | 'unread';
   /** Null when a read it needs failed. */
   configured: { environment: string | null; intents: ConfiguredPath; lake: ConfiguredPath } | null;
-  /** Null for an issuer, or when the journal could not be read. */
+  /** Null for an issuer, for a scope whose journal is not evidence (`evidenceNotApplicable`), or when the journal could not be read. */
   evidence: ScopeEvidence | null;
+  /**
+   * Why this scope's journal is not evidence, or null when it is. Set for a scope that is not an
+   * install (`isPrimaryScope`): an archive, a fork or a preview. No `provision-reconcile` intent of
+   * one runs (the drain settles it inert, #2005, and the handler refuses it `not-an-install`), and
+   * a copy carries its source's settled journal (`settleCopiedWork` settles only what was pending),
+   * so a read would count the source's receipts a second time. Not a coverage gap: its journal is
+   * not read, and its configured paths are reported as for any other scope.
+   */
+  evidenceNotApplicable: string | null;
   errors: string[];
 }
 
@@ -168,6 +180,10 @@ async function platformBrokerOf(
 }
 
 const reason = (e: unknown) => (e instanceof Error ? e.message : String(e)).slice(0, 200);
+
+/** `ScopeReadiness.evidenceNotApplicable` for a scope that is not an install. */
+export const NOT_AN_INSTALL_EVIDENCE =
+  "not an install (an archive, a fork or a preview): no provision reconcile runs in it, and a copy carries its source's journal";
 
 /** The read. Throws `ReadinessNotFound` for an app not in the registry or a named scope not the tenant's app's. */
 export async function readDeliveryReadiness(deps: ReadinessReadDeps, q: ReadinessQuery): Promise<DeliveryReadiness> {
@@ -257,8 +273,11 @@ export async function readDeliveryReadiness(deps: ReadinessReadDeps, q: Readines
       mode = issuer || paths.environment !== null ? switches.modeFor(q.tenantId, q.app) : 'off';
     }
 
+    // Eligibility is the directory's rule, the one the reconcile handler and the drain apply, read
+    // off the record the scope was verified by. A record that does not say it is a copy is read.
+    const evidenceNotApplicable = !issuer && !isPrimaryScope(scope) ? NOT_AN_INSTALL_EVIDENCE : null;
     let evidence: ScopeEvidence | null = null;
-    if (!issuer) {
+    if (!issuer && evidenceNotApplicable === null) {
       try {
         const journal = await deps.journalFor(scope);
         if (!journal) throw new Error('no deployment resolves for this scope');
@@ -282,7 +301,7 @@ export async function readDeliveryReadiness(deps: ReadinessReadDeps, q: Readines
     if (errors.length > 0) configuredGaps.push(`scope ${scope.id}: ${errors.join('; ')}`);
     if (journalErrors.length > 0) evidenceGaps.push(`scope ${scope.id}: ${journalErrors.join('; ')}`);
     if (evidence?.limited) evidenceGaps.push(`scope ${scope.id}: evidence limit, read the newest ${READINESS_EVIDENCE_ROWS} settled ${PROVISION_RECONCILE_KIND} intents`);
-    rows.push({ scopeId: scope.id, status: scope.status, kind: scope.kind, primary: isPrimaryScope(scope), mode, platformBroker, configured, evidence, errors: [...errors, ...journalErrors] });
+    rows.push({ scopeId: scope.id, status: scope.status, kind: scope.kind, primary: isPrimaryScope(scope), mode, platformBroker, configured, evidence, evidenceNotApplicable, errors: [...errors, ...journalErrors] });
   }
 
   const decided = rows.filter((r) => r.platformBroker !== 'unread').map((r) => r.platformBroker === true);
