@@ -171,8 +171,7 @@ generated entry opts in with `substrat.entry.scopes: "supervised"` (`renderEntry
   not uploaded: `substrat push` (`--check` too) and `substrat preview create` refuse an entry that
   declares `scopes: "supervised"` before anything is built, and so does the platform build
   (`entryVerdict`), for a release from the studio as well. `substrat serve` does not refuse one,
-  though it does not yet bind what one needs (below). The refusal goes when the platform ships the
-  facet.
+  and binds what one needs itself (below). The refusal goes when the platform ships the facet.
 - **Packaging.** What the upload would carry as `SCOPE_FACET` is built by the CLI's
   `bundleScopeFacet` (`packages/cli/src/scope-facet.ts`): `renderScopeFacet` from the model-emit
   the vertical pins, bundled with esbuild from the vertical's own directory, so the adapter, the
@@ -181,8 +180,13 @@ generated entry opts in with `substrat.entry.scopes: "supervised"` (`renderEntry
   beyond it; a pinned model-emit or adapter too old to render or export the facet is refused by
   name. Todo's supervised workerd suite loads its facet from that function, so the fresh-scope,
   no-network and fence tests run on the packaged module. Nothing that ships calls it: push stays
-  refused, and `substrat serve` binds neither `SCOPE_FACET` nor `SCOPE_LOADER` either, so today a
-  supervised entry runs only in the workerd suites.
+  refused. A local run does: `substrat serve` packages the facet of an entry that declares
+  `scopes: "supervised"` when it starts, and binds it as the `SCOPE_FACET` var beside a Worker
+  Loader as `SCOPE_LOADER` (`localConfigFor`), so the scope is provisioned and its world seated in
+  the facet. It is packaged once per run: wrangler's watch rebuilds the entry, which is platform
+  code, and not the facet, so a change to the scope's modules needs a restart. The outside-app
+  suite (`packages/template-check/outside`) serves a scaffold opted in that way, from the packages
+  it pins, and is refused a push of the same entry.
 - **What a facet's env leaves off.** The scope class reads a few platform switches from its env:
   the delivery broker's handoff, the purge due by event, scope work, and the control plane's reads.
   A facet's env is empty, so in a supervised scope each finds no binding and takes the path it

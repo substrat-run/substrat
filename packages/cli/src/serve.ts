@@ -49,6 +49,15 @@
  * bearer minted for one is refused by another (`localClientIds`); a project served alone keeps
  * `substrat-local` and the bearer path it always had.
  *
+ * **Supervised scopes** (#3466, Track B). An entry that declares `substrat.entry.scopes: "supervised"`
+ * exports the platform's supervisor as its scope class and loads the app's scope code as a facet:
+ * the module `SCOPE_FACET` carries, through the `SCOPE_LOADER` Worker Loader binding. A push refuses
+ * such an entry, since the uploader binds neither name. A local run binds both: the facet packaged
+ * by `bundleScopeFacet`, from the versions the vertical pins, as the text var, and a Worker Loader
+ * under the loader's name. It is packaged once, when the run starts: wrangler's watch rebuilds the
+ * entry, which is platform code, and not the facet, so a change to the scope's modules needs a
+ * restart.
+ *
  * Not here, and said so: the platform entry the uploader puts in front of a pushed bundle (its stamp
  * and envelope check), a router assertion (the entry runs with `ALLOW_DEV_NODE`), more than one scope
  * of a vertical, the declared outbound surface (other fetches leave unchanged), and any intent but mail.
@@ -86,8 +95,15 @@ import {
   type TenantId,
 } from '@substrat-run/contracts';
 import { deployConfigIfAny, readAssetsNeed, readRuntimeNeeds, readVerticalMeta, resolveWrangler, wranglerEnv } from './push.js';
-import { assertGeneratedEntryCurrent } from './entry.js';
+import { assertGeneratedEntryCurrent, servesScopesSupervised } from './entry.js';
+import { bundleScopeFacet } from './scope-facet.js';
 import { localPeerRouter } from './serve-peers.js';
+
+/** The Worker Loader binding a supervised entry loads its scope facet through (`ScopeSupervisorEnv`). */
+export const SCOPE_LOADER_BINDING = 'SCOPE_LOADER';
+
+/** The var a supervised entry reads its facet bundle from, as text (`scopeFacetCodeFrom`). */
+export const SCOPE_FACET_VAR = 'SCOPE_FACET';
 
 /** The dev node every local request is answered from: the generated entry's own. */
 export const LOCAL_NODE: Readonly<{ tenantId: TenantId; scopeId: ScopeId }> = {
@@ -210,8 +226,17 @@ function localSecret(): string {
  * than to wrangler, so the config it derives has none; a local run has no platform to hand them
  * to, so it gives them to wrangler, whose build has just written them. A file a desk serves as an
  * asset (ticket0's `widget.js`) is then served locally as it is hosted.
+ *
+ * `scopeFacet` is the packaged facet of a supervised entry (#3466): bound as `SCOPE_FACET`, beside a
+ * Worker Loader as `SCOPE_LOADER`, the two a push cannot carry yet. An authored binding under either
+ * name is refused rather than replaced, as the attachment store's is.
  */
-export function localConfigFor(project: string, secret: string, modelVars: Record<string, string> = {}): Record<string, unknown> {
+export function localConfigFor(
+  project: string,
+  secret: string,
+  modelVars: Record<string, string> = {},
+  scopeFacet?: string,
+): Record<string, unknown> {
   const cfg = deployConfigIfAny(project);
   if (!cfg) {
     throw new Error(
@@ -234,6 +259,13 @@ export function localConfigFor(project: string, secret: string, modelVars: Recor
         `scope's attachments by (${ATTACHMENT_BLOB_BINDING}__<tenant>), which substrat serve binds itself. Rename the binding.`,
     );
   }
+  const loaders = Array.isArray(cfg.worker_loaders) ? (cfg.worker_loaders as { binding?: unknown }[]) : [];
+  if (scopeFacet !== undefined && (loaders.some((l) => l.binding === SCOPE_LOADER_BINDING) || SCOPE_FACET_VAR in vars)) {
+    throw new Error(
+      `the deploy config in ${project} binds '${SCOPE_LOADER_BINDING}' or '${SCOPE_FACET_VAR}', the names a supervised entry ` +
+        'loads its scope facet through, which substrat serve binds itself. Rename the binding.',
+    );
+  }
   return {
     ...rest,
     main: isAbsolute(main) ? main : resolve(project, main),
@@ -245,7 +277,14 @@ export function localConfigFor(project: string, secret: string, modelVars: Recor
     r2_buckets: [...buckets, { binding: LOCAL_ATTACHMENT_BINDING, bucket_name: 'substrat-local-attachments' }],
     // Never the platform's secrets: a fresh one per run, and no router to assert a node. The model
     // relay's two values, when a relay runs, are the relay's own, never a provider's (#3420).
-    vars: { ...vars, ...modelVars, ALLOW_DEV_NODE: 'true', PLATFORM_SECRET: secret },
+    vars: {
+      ...vars,
+      ...modelVars,
+      ...(scopeFacet !== undefined ? { [SCOPE_FACET_VAR]: scopeFacet } : {}),
+      ALLOW_DEV_NODE: 'true',
+      PLATFORM_SECRET: secret,
+    },
+    ...(scopeFacet !== undefined ? { worker_loaders: [...loaders, { binding: SCOPE_LOADER_BINDING }] } : {}),
   };
 }
 
@@ -547,7 +586,12 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
       const configFile = join(s.local, 'wrangler.json');
       const models = await serveModelRelay(s.project, s.slug, s.local, options);
       if (models) relays.push(models.relay);
-      writeFileSync(configFile, `${JSON.stringify(localConfigFor(s.project, s.secret, models?.vars), null, 2)}\n`);
+      // A supervised entry's facet, packaged from the versions the vertical pins, before workerd starts.
+      const facet = servesScopesSupervised(s.project) ? await bundleScopeFacet(s.project) : undefined;
+      if (facet !== undefined) {
+        process.stdout.write(`${s.slug}: scopes served through the supervisor, the facet packaged once (restart to pick up a module change)\n`);
+      }
+      writeFileSync(configFile, `${JSON.stringify(localConfigFor(s.project, s.secret, models?.vars, facet), null, 2)}\n`);
       const worker = await startWorker({
         config: configFile,
         dev: {

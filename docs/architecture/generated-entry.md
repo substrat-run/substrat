@@ -158,7 +158,8 @@ platform's version. The generated entry is the vertical's, at the version it pin
   every call, which makes this a switch for an app with no scopes yet. Needs `substrat.slug`, which
   names the facet's isolate. No vertical declares it, and the uploader does not ship the facet yet,
   so `substrat push`, `substrat preview create` and the platform build refuse a release that
-  declares it ([scope-facets.md](scope-facets.md) §6–§7).
+  declares it ([scope-facets.md](scope-facets.md) §6–§7). `substrat serve` runs it locally: it
+  packages the facet from the app's own pins (`bundleScopeFacet`) and binds both names itself.
 
 The provision module is the one `substrat.permissions` names. It must export `MODULES`, `ROLES` and
 `permissions`, and may export `envSpec`; with `services` it must export `SERVICE_ROLES`, roles it

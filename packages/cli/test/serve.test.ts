@@ -118,6 +118,24 @@ describe('localConfigFor', () => {
       { binding: `ATTACHMENTS__${DEV_NODE_TENANT_ID}`, bucket_name: 'substrat-local-attachments' },
     ]);
   });
+
+  it("binds a supervised entry's facet and loader (#3466), refusing an authored binding under either name", () => {
+    const project = scratch();
+    writeFileSync(join(project, 'package.json'), JSON.stringify({ name: 'demo' }));
+    const write = (extra: Record<string, unknown>) =>
+      writeFileSync(join(project, 'wrangler.jsonc'), JSON.stringify({ name: 'demo', main: 'src/worker.ts', ...extra }));
+    write({ worker_loaders: [{ binding: 'OWN' }] });
+    // An object-form entry gets neither: its config is what it was.
+    expect(localConfigFor(project, SECRET)).not.toHaveProperty('vars.SCOPE_FACET');
+    expect(localConfigFor(project, SECRET).worker_loaders).toEqual([{ binding: 'OWN' }]);
+    const cfg = localConfigFor(project, SECRET, {}, 'export class ScopeFacet {}');
+    expect(cfg.worker_loaders).toEqual([{ binding: 'OWN' }, { binding: 'SCOPE_LOADER' }]);
+    expect(cfg.vars).toEqual({ SCOPE_FACET: 'export class ScopeFacet {}', ALLOW_DEV_NODE: 'true', PLATFORM_SECRET: SECRET });
+    write({ worker_loaders: [{ binding: 'SCOPE_LOADER' }] });
+    expect(() => localConfigFor(project, SECRET, {}, 'x')).toThrow(/binds 'SCOPE_LOADER' or 'SCOPE_FACET'[^]*Rename the binding/);
+    write({ vars: { SCOPE_FACET: 'own' } });
+    expect(() => localConfigFor(project, SECRET, {}, 'x')).toThrow(/Rename the binding/);
+  });
 });
 
 describe('localPlatform.bootstrap', () => {

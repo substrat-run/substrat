@@ -447,6 +447,11 @@ function declaredEntry(dir: string): EntryDeclaration | undefined {
   }
 }
 
+/** Whether the project's `substrat.entry` serves its scopes through the supervisor (#3466). */
+export function servesScopesSupervised(dirArg: string): boolean {
+  return declaredEntry(resolve(dirArg))?.scopes === 'supervised';
+}
+
 /**
  * The preflight `substrat push` and `substrat serve` run before they build anything (#3525): a
  * project that declares `substrat.entry` has its emitted entry held to the declaration, as
@@ -511,8 +516,8 @@ export function supervisedScopesRefusal(decl: EntryDeclaration | undefined): str
 /**
  * The preflight `substrat push` and `substrat preview create` run before anything is built or
  * uploaded: a project whose `substrat.entry` declares supervised scopes is refused, naming the
- * remedy (see {@link supervisedScopesRefusal}). `substrat serve` does not run it: a local run is
- * where a supervised entry is tried today.
+ * remedy (see {@link supervisedScopesRefusal}). `substrat serve` does not run it: a local run binds
+ * the facet and the loader itself (`localConfigFor`), so that is where a supervised entry runs today.
  */
 export function assertScopesDeployable(dirArg: string, verb: 'push' | 'preview'): void {
   const why = supervisedScopesRefusal(declaredEntry(resolve(dirArg)));
