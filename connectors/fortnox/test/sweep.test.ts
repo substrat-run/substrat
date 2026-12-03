@@ -40,6 +40,7 @@ import {
   pollFortnoxScopeOverContract,
   probeFortnoxConnection,
   sweepFortnoxLedger,
+  sweepFortnoxLedgerOverContract,
   syncFortnoxScope,
   syncFortnoxSupplierInvoices,
   unbindFortnoxScope,
@@ -322,6 +323,36 @@ describe('fortnox connector — inbound sync', () => {
     expect([first, again]).toEqual([{ outcome: 'landed', pending: false, errors: [] }, { outcome: 'unchanged', pending: false, errors: [] }]);
     expect([fortnox.mints.length, landed.length]).toEqual([2, 1]);
     expect(await pollFortnoxScopeOverContract(host, connId, scopeId.parse(ulid()), config)).toBeNull();
+  });
+
+  /** A second scope of the tenant, granted the landing key, for a pass over more than one binding. */
+  const secondScope = async () => {
+    const other = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: t, scopeId: other, jurisdiction: 'eu', vertical: 'forecast' });
+    await host.admin.activateScope(staff, t, other);
+    await host.admin.grantToConnection(staff, { connectionId: connId, permission: LEDGER_RECORD, node: { tenantId: t, scopeId: other }, grantedBy: staff });
+    return other;
+  };
+
+  it('sweeps every bound scope as one contract call each, and answers the pass one pass answered (#3377)', async () => {
+    const other = await secondScope();
+    await bind();
+    await bindFortnoxScope(host, { connectionId: connId, tenantId: t, scopeId: other, vertical: 'forecast', operation: REFUSING_OPERATION, permission: LEDGER_RECORD });
+    const { period: _, ...config } = options();
+
+    // The stub hosts reach each call only through its `config`; the year is the clock's, as on a timer.
+    const pass = await sweepFortnoxLedgerOverContract(host, connId, { ...config, now: () => Date.parse('2026-06-15T12:00:00.000Z') });
+
+    expect(pass).toEqual({
+      found: 2,
+      synced: [expect.objectContaining({ scopeId: s, changed: true, financialYearId: 2 })],
+      invoices: [],
+      unchanged: 0,
+      // One scope's landing refusing never stops another's.
+      failed: [{ scopeId: other, error: expect.stringMatching(/ledger closed for the period/) }],
+      busy: [],
+    });
+    expect(landed).toHaveLength(1);
   });
 
   it('skips a binding another poll holds, in a pass and on request, and takes over a lease that expired (#2672)', async () => {
@@ -618,6 +649,25 @@ describe('fortnox connector — inbound sync', () => {
       // Summer time (UTC+2): the cursor, less the overlap.
       expect(fortnox.calls).toEqual(['/3/supplierinvoices?lastmodified=2026-06-15%2013%3A55&limit=500&page=1']);
       expect(invoicesLanded).toHaveLength(1);
+    });
+
+    it('spends one budget across the scopes of a pass made as contract calls (#3377)', async () => {
+      const other = await secondScope();
+      await bindInvoices();
+      await bindInvoices(INVOICE_OPERATION, other);
+      invoice('12', '2026-06-10 09:00');
+      invoice('13', '2026-06-10 09:00');
+      // Both bindings read the same company, so the pass's two reads go to the first scope it reaches.
+      const pass = { budget: { details: 2 }, rateWindow: [] };
+
+      const result = await sweepFortnoxLedgerOverContract(host, connId, at(NOW), pass);
+
+      expect(result.invoices).toEqual([
+        { scopeId: s, landed: 2, files: 0, held: 0, written: 0, pending: false },
+        { scopeId: other, landed: 0, files: 0, held: 0, written: 0, pending: true },
+      ]);
+      expect([pass.budget.details, invoicesLanded.length]).toEqual([0, 1]);
+      expect(pass.rateWindow.length).toBeGreaterThan(0);
     });
 
     it('says nothing about what Fortnox leaves unset, rather than guessing a zero', async () => {

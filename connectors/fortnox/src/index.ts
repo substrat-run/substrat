@@ -124,18 +124,18 @@ export {
  * vertical does not *ask* for last month's bookkeeping the way it asks for a signature;
  * the bookkeeping simply changes at Fortnox, and the platform finds out by looking.
  *
- * So there is no `registerFortnoxConnector`. `sweepFortnoxLedger` is what the platform's
- * sweeper calls for each connection, handed that one connection's door (#3377), and that is
- * the whole trigger surface.
+ * So there is no `registerFortnoxConnector`. The platform's sweeper polls each connection as
+ * one `sweep` call of {@link runFortnoxCall} per bound scope (#3377), and that is the whole
+ * trigger surface.
  *
  * ## One connection per call, and nothing past it (#3377)
  *
  * Every function here is handed one connection's worth of the platform ({@link FortnoxOpened},
  * {@link FortnoxConnectionDoor}, {@link FortnoxBindingDoor}, or its state), never a `ScopeHost`
- * or a `HostAdmin`. The probes and a poll of one scope on request are calls of the one connector
- * call contract ({@link runFortnoxCall}); a poll is its `sweep` role, carrying the deployment's
- * configuration. The bindings and the sweep are no role of it and are handed the connection's
- * door, which the platform builds.
+ * or a `HostAdmin`. The probes, a poll of one scope on request and the scheduled sweep of every
+ * binding are calls of the one connector call contract ({@link runFortnoxCall}); a poll and each
+ * scope of the sweep are its `sweep` role, carrying the deployment's configuration. The bindings
+ * are no role of it and are handed the connection's binding door, which the platform builds.
  *
  * ## Where the data lands, and why the connector does not decide
  *
@@ -1818,8 +1818,9 @@ async function releasePollLease(state: FortnoxConnectionState, scopeId: string, 
 }
 
 /**
- * Poll Fortnox for every scope this connection is bound to — what the platform's sweeper runs
- * for each connection, handed its door (#3377). A ledger binding syncs its year of books
+ * Poll Fortnox for every scope this connection is bound to, or (`scopeId`) for one: the body of a
+ * contract `sweep` call (#3377), which the platform makes once per bound scope, handing each call of
+ * one scheduled pass the same budget and rate window. A ledger binding syncs its year of books
  * ({@link syncFortnoxScope}); an invoice binding lands the supplier invoices changed since its
  * cursor ({@link syncFortnoxSupplierInvoices}). The name predates invoices and is kept.
  *
@@ -1837,6 +1838,12 @@ export async function sweepFortnoxLedger(
     period?: { from: string; to: string };
     /** Poll only this scope's bindings (#2672): the same pass, budget and deadline, for one scope. */
     scopeId?: string;
+    /**
+     * The invoice budget this pass spends from, when it is one part of a larger pass (#3377): a pass
+     * over every binding made as one call per bound scope hands each call the same budget, with the
+     * same `rateWindow`, so together they spend what one pass spent. Absent, the pass has its own.
+     */
+    budget?: { details: number };
   },
 ): Promise<FortnoxSweepResult> {
   const connectionId = door.connectionId;
@@ -1844,7 +1851,7 @@ export async function sweepFortnoxLedger(
   const rows = await state.list(options.scopeId === undefined ? BINDING_PREFIX : bindingKey(options.scopeId));
   const result: FortnoxSweepResult = { found: 0, synced: [], invoices: [], unchanged: 0, failed: [], busy: [] };
   // One budget and one rate window per pass: every binding on this connection reads the same company.
-  const budget = { details: INVOICE_DETAILS_PER_PASS };
+  const budget = options.budget ?? { details: INVOICE_DETAILS_PER_PASS };
   const pass = { ...options, rateWindow: options.rateWindow ?? [] };
   const clock = () => options.now?.() ?? Date.now();
 
@@ -1913,6 +1920,50 @@ export async function sweepFortnoxLedger(
   }
 
   return result;
+}
+
+/**
+ * What one pass over every binding of a connection shares (#3377): one budget of invoice details and
+ * one rate window, because every binding on the connection reads the same company. The scheduled pass
+ * is made as one contract `sweep` call per bound scope, and the same pass is handed beside each call,
+ * in process only, so the calls together spend what one {@link sweepFortnoxLedger} pass spent.
+ */
+export interface FortnoxSweepPass {
+  budget: { details: number };
+  rateWindow: number[];
+}
+
+/** A fresh pass: the whole budget, and a rate window no read has entered yet. */
+export function fortnoxSweepPass(): FortnoxSweepPass {
+  return { budget: { details: INVOICE_DETAILS_PER_PASS }, rateWindow: [] };
+}
+
+/** The scopes this connection's live bindings name, in the order a pass reads them. */
+export async function fortnoxBoundScopes(state: Pick<FortnoxConnectionState, 'list'>): Promise<string[]> {
+  return (await listFortnoxBindings(state)).map((b) => b.scopeId);
+}
+
+/**
+ * A pass over every binding as one answer, from the calls that made it (#3377): each answered call's
+ * part of the pass (`swept`, as the `sweep` role answers it beside its poll), and each scope whose call
+ * was never answered (a binding that could not be opened there, or a call that threw), a failure of
+ * that scope. What {@link sweepFortnoxLedger} over every binding answers, so the sweeper reads the same.
+ */
+export function fortnoxSweepResultOf(
+  parts: readonly FortnoxSweepResult[],
+  unanswered: readonly { scopeId: string; error: string }[],
+): FortnoxSweepResult {
+  const out: FortnoxSweepResult = { found: unanswered.length, synced: [], invoices: [], unchanged: 0, failed: [], busy: [] };
+  for (const part of parts) {
+    out.found += part.found;
+    out.synced.push(...part.synced);
+    out.invoices.push(...part.invoices);
+    out.unchanged += part.unchanged;
+    out.failed.push(...part.failed);
+    out.busy.push(...part.busy);
+  }
+  out.failed.push(...unanswered);
+  return out;
 }
 
 /** What polling one scope's bindings on request did (#2672): the sync relay's answer for it. */
