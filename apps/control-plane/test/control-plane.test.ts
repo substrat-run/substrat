@@ -550,6 +550,20 @@ describe('router kick — /internal/drain-scope', () => {
       const rec = (await host.admin.getScopeRecord(staff, t, staging))!;
       const passEnv = { ...env, PLATFORM_SECRET: SECRET } as never as Parameters<typeof delegateLakeToDrainObject>[0];
 
+      // The pass reads a preview's reach only for a tenant and app inside the rollout: a canary for
+      // another app, or the lake switch alone, costs no directory call at all, and the drain keeps the lake.
+      let reads = 0;
+      const directory = {
+        idFromName: (name: string) => env.CONTROL_PLANE.idFromName(name),
+        get: (id: DurableObjectId) => (reads++, env.CONTROL_PLANE.get(id)),
+      };
+      for (const over of [lakeOn, { ...lakeOn, DELIVERY_BROKER_LAKE_ENVIRONMENTS: `${t}:acme/shop` }, { ...lakeOn, DELIVERY_BROKER_LAKE_ENVIRONMENTS: ulid() }]) {
+        expect(await delegateLakeToDrainObject({ ...passEnv, ...over, CONTROL_PLANE: directory } as never, rec)).toBe(false);
+      }
+      expect(reads).toBe(0);
+      expect(await delegateLakeToDrainObject({ ...passEnv, ...envsOn, CONTROL_PLANE: directory } as never, rec)).toBe(true);
+      expect(reads).toBeGreaterThan(0);
+      asks.length = 0;
       // The lake switch alone: the environment's broker is live, but its lake stays the drain's.
       expect(await ask(lakeOn)).toMatchObject({ brokerLake: 'declined', wake: { broker: 'live', brokerEnvironment: 'staging' } });
       expect((await ask(lakeOn)).wake.brokerLake).toBeUndefined();

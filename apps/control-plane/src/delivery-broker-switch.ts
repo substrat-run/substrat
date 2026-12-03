@@ -102,8 +102,12 @@ export function deliveryBrokerSwitchesOf(env: {
    * `DELIVERY_BROKER_LAKE_ENVIRONMENTS` as well.
    */
   lakeFor(tenantId: string, app?: string | null, environment?: string): boolean;
-  /** Whether any named environment's lake can be its broker's: a caller reads a scope's reach only then. */
-  lakeEnvironmentsOn: boolean;
+  /**
+   * Whether a named environment of this tenant and app can have its lake be its broker's: `lakeFor` for
+   * any environment but production's. A caller reads a scope's reach only when this is true, so a
+   * tenant outside the rollout costs no directory read.
+   */
+  lakeEnvironmentsFor(tenantId: string, app?: string | null): boolean;
 } {
   const read = <T>(parse: () => T, fallback: T): T => {
     try {
@@ -124,13 +128,15 @@ export function deliveryBrokerSwitchesOf(env: {
   const listed = (s: typeof live, tenantId: string, app?: string | null) => holds(s.tenants, tenantId) || (!!app && s.apps.has(`${tenantId}:${app}`));
   const modeFor = (tenantId: string, app?: string | null): DeliveryBrokerMode =>
     listed(live, tenantId, app) ? 'live' : holds(shadow, tenantId) ? 'shadow' : 'off';
+  const lakeEnvironmentsFor = (tenantId: string, app?: string | null): boolean =>
+    modeFor(tenantId, app) === 'live' && listed(lake, tenantId, app) && listed(lakeEnvironments, tenantId, app);
   return {
     modeFor,
     lakeFor: (tenantId, app, environment) =>
-      modeFor(tenantId, app) === 'live' &&
-      listed(lake, tenantId, app) &&
-      (environment === undefined || environment === PRODUCTION_ENVIRONMENT || listed(lakeEnvironments, tenantId, app)),
-    lakeEnvironmentsOn: lakeEnvironments.tenants.all || lakeEnvironments.tenants.tenants.size > 0 || lakeEnvironments.apps.size > 0,
+      environment === undefined || environment === PRODUCTION_ENVIRONMENT
+        ? modeFor(tenantId, app) === 'live' && listed(lake, tenantId, app)
+        : lakeEnvironmentsFor(tenantId, app),
+    lakeEnvironmentsFor,
   };
 }
 

@@ -3500,14 +3500,15 @@ async function brokerOwnsLakeFor(env: Env, t: TenantId, s: ScopeId): Promise<boo
 
 /**
  * A6: whether the broker owns this scope's lake. A named environment's scope is its broker's only by
- * its reach (`own`), which is read only while `DELIVERY_BROKER_LAKE_ENVIRONMENTS` names anyone, so an
- * install's pass and every scope with that switch off cost no read. A failed read is `none`: the
- * drain keeps the lake. The same rule the drain route applies to the broker's ask, so the pass and
- * the ask never disagree about who ships a scope.
+ * its reach (`own`), which is read only for a scope whose tenant and app the switches could give an
+ * environment's lake (`lakeEnvironmentsFor`) where this deployment ships from the drain object. So an
+ * install, and every scope of a tenant or app outside that rollout, costs the pass no directory read.
+ * A failed read is `none`: the drain keeps the lake. The same rule the drain route applies to the
+ * broker's ask, so the pass and the ask never disagree about who ships a scope.
  */
 async function brokerOwnsLakeOf(env: Env, rec: Scope): Promise<boolean> {
   const reach =
-    !isPrimaryScope(rec) && deliveryBrokerSwitchesOf(env).lakeEnvironmentsOn
+    !isPrimaryScope(rec) && lakeShipsFromDrainObject(env) && deliveryBrokerSwitchesOf(env).lakeEnvironmentsFor(rec.tenantId, rec.vertical)
       ? await hostFor(env).admin.connectionReach(SWEEP_ACTOR, rec.tenantId, rec.id).catch(() => 'none' as const)
       : undefined;
   return deliveryOfScope(env, rec, reach).lake === true;
