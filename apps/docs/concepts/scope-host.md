@@ -35,7 +35,10 @@ store (`provisionTenantStore` / `openTenantStore`), scope import/restore/snapsho
 (`importScope`, `restoreScope`, `snapshotScope`), connector methods, and a scheduler seam
 (`getSystemScope` opens a stub whose authority is a module on a timer, and
 `registeredSchedules` / `runDueSchedules` let the [platform sweep](/concepts/platform#scheduled-work)
-run a vertical's [recurring work](/concepts/modules#recurring-work-schedules)) — surfaces
+run a vertical's [recurring work](/concepts/modules#recurring-work-schedules)), resumable job
+runs (`registerJob`, `startJobRun`, `runDueJobs`, shown in [Attachments](/concepts/attachments)),
+and child scopes under a parent (`getChildScope`, see
+[Scope types and child scopes](/reference/adapter-sqlite#scope-types-and-child-scopes)) — surfaces
 the rest of these docs introduce where they belong.
 
 `getSystemScope(moduleId, tenantId, scopeId)` is the mirror of `getConnectorScope`: a door
