@@ -27,7 +27,9 @@
  * 8. **Once per project and commit.** Deliveries repeat, a redelivery from the App's settings among
  *    them, and GitHub states no ordering. The commit is claimed in a ledger keyed by project and
  *    commit before the build is accepted; a claim that is held, or settled with a build, answers
- *    `duplicate`. A failed accept releases its claim, so a redelivery can try again.
+ *    `duplicate`. A failed accept releases its claim, so a redelivery can try again. A claim carries
+ *    a token, and only its holder settles or releases it: a holder whose stale claim was taken over
+ *    changes nothing.
  *
  * Forks: a fork's push is a delivery for the fork, a repository no link of this vertical names,
  * and a pull request (a fork's included) starts nothing here, so a fork's code is never built
@@ -216,8 +218,13 @@ export function pushBuildRequest(build: PushBuild): SourceBuildRequest {
   });
 }
 
-/** One project and commit, as the ledger knows it. */
-export type PushLedgerEntry = { state: 'claimed'; at: number } | { state: 'accepted'; at: number; buildId: string };
+/** One project and commit, as the ledger knows it. A claim names its holder by `token`. */
+export type PushLedgerEntry =
+  | { state: 'claimed'; at: number; token: string }
+  | { state: 'accepted'; at: number; buildId: string };
+
+/** A claim taken (`claimed`, the token its holder settles or releases it with), or the entry holding the key. */
+export type PushClaim = { claimed: string } | { held: PushLedgerEntry };
 
 /** The ledger's key: the project and the commit, which is what a build is once per. */
 export const pushLedgerKey = (projectId: string, revision: string): string => `push-build:${projectId}:${revision}`;
@@ -236,42 +243,61 @@ export interface PushLedgerStorage {
 }
 
 /**
- * The ledger over the repo link object's storage. Claims run one at a time through this instance,
- * so two deliveries of one commit arriving together cannot both claim it whatever the storage
- * interleaves; one instance per object.
+ * The ledger over the repo link object's storage. Every claim, settle and release runs one at a
+ * time through this instance, so each reads and writes the key with no other ledger change in
+ * between, whatever the storage interleaves: two deliveries of one commit cannot both claim it, and
+ * a holder's check of its token is the state its write lands on. One instance per object.
  */
 export class PushLedger {
   #tail: Promise<unknown> = Promise.resolve();
 
   constructor(
     private readonly storage: PushLedgerStorage,
-    private readonly opts: { staleMs?: number; retainMs?: number } = {},
+    private readonly opts: { staleMs?: number; retainMs?: number; token?: () => string } = {},
   ) {}
 
-  /** Claims the key and answers `null`, or answers the entry that holds it. */
-  claim(key: string, now: number): Promise<PushLedgerEntry | null> {
-    const run = this.#tail.then(async () => {
-      const held = await this.storage.get<PushLedgerEntry>(key);
-      if (held && !(held.state === 'claimed' && now - held.at > (this.opts.staleMs ?? PUSH_CLAIM_STALE_MS))) return held;
-      await this.storage.put(key, { state: 'claimed', at: now } satisfies PushLedgerEntry);
-      return null;
-    });
+  #serial<T>(step: () => Promise<T>): Promise<T> {
+    const run = this.#tail.then(step);
     this.#tail = run.catch(() => undefined);
     return run;
   }
 
-  /** Records the build a claim became, and forgets settled builds past their retention. */
-  async settle(key: string, buildId: string, now: number): Promise<void> {
-    await this.storage.put(key, { state: 'accepted', at: now, buildId } satisfies PushLedgerEntry);
-    const retain = this.opts.retainMs ?? PUSH_LEDGER_RETAIN_MS;
-    for (const [k, entry] of await this.storage.list<PushLedgerEntry>({ prefix: 'push-build:' })) {
-      if (entry.state === 'accepted' && now - entry.at > retain) await this.storage.delete(k);
-    }
+  /** Whether the key is still the claim `token` holds. */
+  async #heldBy(key: string, token: string): Promise<boolean> {
+    const entry = await this.storage.get<PushLedgerEntry>(key);
+    return entry?.state === 'claimed' && entry.token === token;
   }
 
-  /** Gives a claim up, so a redelivery may claim it again. */
-  async release(key: string): Promise<void> {
-    await this.storage.delete(key);
+  /** Claims the key, or answers the entry holding it. A claim gone stale may be taken over. */
+  claim(key: string, now: number): Promise<PushClaim> {
+    return this.#serial(async () => {
+      const held = await this.storage.get<PushLedgerEntry>(key);
+      if (held && !(held.state === 'claimed' && now - held.at > (this.opts.staleMs ?? PUSH_CLAIM_STALE_MS))) return { held };
+      const token = (this.opts.token ?? (() => crypto.randomUUID()))();
+      await this.storage.put(key, { state: 'claimed', at: now, token } satisfies PushLedgerEntry);
+      return { claimed: token };
+    });
+  }
+
+  /**
+   * Records the build the claim `token` holds became, and forgets settled builds past their
+   * retention. Answers false, writing nothing, when that claim was taken over since.
+   */
+  settle(key: string, token: string, buildId: string, now: number): Promise<boolean> {
+    return this.#serial(async () => {
+      if (!(await this.#heldBy(key, token))) return false;
+      await this.storage.put(key, { state: 'accepted', at: now, buildId } satisfies PushLedgerEntry);
+      const retain = this.opts.retainMs ?? PUSH_LEDGER_RETAIN_MS;
+      for (const [k, entry] of await this.storage.list<PushLedgerEntry>({ prefix: 'push-build:' })) {
+        if (entry.state === 'accepted' && now - entry.at > retain) await this.storage.delete(k);
+      }
+      return true;
+    });
+  }
+
+  /** Gives the claim `token` holds up, so a redelivery may claim it again; nothing once taken over. */
+  release(key: string, token: string): Promise<boolean> {
+    return this.#serial(async () => (await this.#heldBy(key, token)) && this.storage.delete(key));
   }
 }
 
@@ -328,16 +354,18 @@ export async function receivePushDelivery(delivery: PushDelivery, deps: PushBuil
   const { build } = decision;
   const now = deps.now ?? Date.now;
   const key = pushLedgerKey(build.projectId, build.revision);
-  const held = await deps.ledger.claim(key, now());
-  if (held) return { outcome: 'duplicate', buildId: held.state === 'accepted' ? held.buildId : null };
+  const claim = await deps.ledger.claim(key, now());
+  if ('held' in claim) return { outcome: 'duplicate', buildId: claim.held.state === 'accepted' ? claim.held.buildId : null };
   const request = pushBuildRequest(build);
   let buildId: string;
   try {
     ({ buildId } = await deps.accept(build.tenantId, build.slug, request));
   } catch (e) {
-    await deps.ledger.release(key);
+    await deps.ledger.release(key, claim.claimed);
     return { outcome: 'failed', stage: 'accept', detail: e instanceof Error ? e.message : String(e) };
   }
-  await deps.ledger.settle(key, buildId, now());
+  // A claim taken over while this accept ran keeps its own record: this build stays accepted, and a
+  // second publish of the commit is refused by its version label.
+  await deps.ledger.settle(key, claim.claimed, buildId, now());
   return { outcome: 'accepted', buildId, revision: build.revision, version: request.version };
 }

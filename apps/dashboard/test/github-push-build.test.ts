@@ -221,25 +221,45 @@ describe('repeated deliveries', () => {
 });
 
 describe('the ledger', () => {
+  // Tokens a test can name: the n-th claim holds `t<n>`.
+  const counted = (storage = mapStorage()) => {
+    let n = 0;
+    return { storage, ledger: new PushLedger(storage, { token: () => `t${++n}` }) };
+  };
+
   it('holds a claim until it goes stale, then lets it be claimed again', async () => {
-    const ledger = new PushLedger(mapStorage());
+    const { ledger } = counted();
     const key = pushLedgerKey('proj_1', SHA);
-    expect(await ledger.claim(key, 0)).toBeNull();
-    expect(await ledger.claim(key, PUSH_CLAIM_STALE_MS)).toEqual({ state: 'claimed', at: 0 });
-    expect(await ledger.claim(key, PUSH_CLAIM_STALE_MS + 1)).toBeNull();
+    expect(await ledger.claim(key, 0)).toEqual({ claimed: 't1' });
+    expect(await ledger.claim(key, PUSH_CLAIM_STALE_MS)).toEqual({ held: { state: 'claimed', at: 0, token: 't1' } });
+    expect(await ledger.claim(key, PUSH_CLAIM_STALE_MS + 1)).toEqual({ claimed: 't2' });
+  });
+
+  it('lets a holder whose stale claim was taken over neither release nor settle the newer one', async () => {
+    const { storage, ledger } = counted();
+    const key = pushLedgerKey('proj_1', SHA);
+    await ledger.claim(key, 0);
+    await ledger.claim(key, PUSH_CLAIM_STALE_MS + 1);
+    // The first holder's accept rejects late: the newer claim stays.
+    expect(await ledger.release(key, 't1')).toBe(false);
+    expect(storage.map.get(key)).toEqual({ state: 'claimed', at: PUSH_CLAIM_STALE_MS + 1, token: 't2' });
+    expect(await ledger.settle(key, 't2', 'build-new', PUSH_CLAIM_STALE_MS + 2)).toBe(true);
+    // ... or succeeds late: the newer build's record stays, and the key is no longer anybody's claim.
+    expect(await ledger.settle(key, 't1', 'build-old', PUSH_CLAIM_STALE_MS + 3)).toBe(false);
+    expect(await ledger.release(key, 't2')).toBe(false);
+    expect(storage.map.get(key)).toEqual({ state: 'accepted', at: PUSH_CLAIM_STALE_MS + 2, buildId: 'build-new' });
   });
 
   it('keys on project and commit, and forgets settled builds past retention', async () => {
-    const storage = mapStorage();
-    const ledger = new PushLedger(storage);
+    const { storage, ledger } = counted();
     const old = pushLedgerKey('proj_1', SHA);
-    expect(await ledger.claim(old, 0)).toBeNull();
-    await ledger.settle(old, 'build-old', 0);
+    expect(await ledger.claim(old, 0)).toEqual({ claimed: 't1' });
+    await ledger.settle(old, 't1', 'build-old', 0);
     // Same commit, another project: its own key.
-    expect(await ledger.claim(pushLedgerKey('proj_2', SHA), 0)).toBeNull();
+    expect(await ledger.claim(pushLedgerKey('proj_2', SHA), 0)).toEqual({ claimed: 't2' });
     const fresh = pushLedgerKey('proj_1', OTHER_SHA);
-    expect(await ledger.claim(fresh, PUSH_LEDGER_RETAIN_MS + 1)).toBeNull();
-    await ledger.settle(fresh, 'build-new', PUSH_LEDGER_RETAIN_MS + 1);
+    expect(await ledger.claim(fresh, PUSH_LEDGER_RETAIN_MS + 1)).toEqual({ claimed: 't3' });
+    await ledger.settle(fresh, 't3', 'build-new', PUSH_LEDGER_RETAIN_MS + 1);
     expect(storage.map.has(old)).toBe(false);
     expect(storage.map.get(fresh)).toEqual({ state: 'accepted', at: PUSH_LEDGER_RETAIN_MS + 1, buildId: 'build-new' });
   });
