@@ -254,11 +254,11 @@ describe('drainScopePlatformRequests — the kind→handler dispatcher', () => {
       expect(report).toEqual({ drained: 20, done: 20, failed: 0, pending: 0, unwoken: 20 });
     });
 
-    it('a waking scope at half the cap is not held, whichever hold asks (the broker has no reader)', async () => {
+    it('a waking scope at half the cap is not held, whichever hold asks', async () => {
       const young = Array.from({ length: PLATFORM_REQUEST_HOLD_CEILING }, (_, i) => intent('provision-sibling', { requestedAt: at(i + 1) }));
-      for (const reader of [{ scopeWokeAt: async () => at(59) }, {}]) {
+      for (const options of [{ holdFrom: hold, scopeWokeAt: async () => at(59) }, { brokerHoldFrom: hold }]) {
         const { client, settled } = fakeTransport(young);
-        const report = await drainScopePlatformRequests(client, ctx, { 'provision-sibling': done }, { holdFrom: hold, ...reader });
+        const report = await drainScopePlatformRequests(client, ctx, { 'provision-sibling': done }, options);
         expect(settled).toHaveLength(PLATFORM_REQUEST_HOLD_CEILING);
         expect(report).toEqual({ drained: 16, done: 16, failed: 0, pending: 0, crowded: 16 });
       }
@@ -267,6 +267,28 @@ describe('drainScopePlatformRequests — the kind→handler dispatcher', () => {
       const report = await drainScopePlatformRequests(client, ctx, { 'provision-sibling': done }, { holdFrom: hold, scopeWokeAt: async () => at(59) });
       expect(settled).toEqual([]);
       expect(report).toMatchObject({ drained: 0, leftToScope: 15 });
+    });
+
+    it('keeps new live intents with the broker even when the scope wake has never asked', async () => {
+      const young = intent('provision-sibling', { requestedAt: at(20) });
+      const older = intent('provision-sibling', { requestedAt: at(5) });
+      const { client, settled } = fakeTransport([older, young]);
+      const report = await drainScopePlatformRequests(client, ctx, { 'provision-sibling': done }, {
+        holdFrom: hold, brokerHoldFrom: at(10), scopeWokeAt: async () => null,
+      });
+      expect(settled.map((row) => row.id)).toEqual([older.id]);
+      expect(report).toEqual({ drained: 1, done: 1, failed: 0, pending: 1, leftToBroker: 1, unwoken: 1 });
+    });
+
+    it('keeps the scope-wake hold for an intent older than the broker window', async () => {
+      const young = intent('provision-sibling', { requestedAt: at(20) });
+      const older = intent('provision-sibling', { requestedAt: at(5) });
+      const { client, settled } = fakeTransport([older, young]);
+      const report = await drainScopePlatformRequests(client, ctx, { 'provision-sibling': done }, {
+        holdFrom: hold, brokerHoldFrom: at(10), scopeWokeAt: async () => at(7),
+      });
+      expect(settled).toEqual([]);
+      expect(report).toEqual({ drained: 0, done: 0, failed: 0, pending: 2, leftToScope: 1, leftToBroker: 1 });
     });
 
     it('a reader that fails runs the intent', async () => {

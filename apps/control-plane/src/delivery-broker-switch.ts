@@ -14,9 +14,10 @@
  * so it never hands off at all. What a live tenant changes here:
  *
  * - a kick that is not the broker's (the router's, a scope's own wake, the scope sweeper's) leaves
- *   that tenant's intents younger than `BROKER_LIVE_HOLD_MS` to the broker (`holdFrom`, the drain
+ *   that tenant's intents younger than `BROKER_LIVE_HOLD_MS` to the broker (`brokerHoldFrom`, the drain
  *   engine's own check mode), and still runs the older ones;
- * - the pass does the same with K-69's hour (`SCOPE_WAKE_CHECK_GRACE_MS`);
+ * - the pass does the same with K-69's hour (`SCOPE_WAKE_CHECK_GRACE_MS`). The broker's hold needs
+ *   no receipt from the scope's own wake. Both holds yield when the pending queue nears its cap;
  * - a kick that is the broker's (`broker: true`) drains the scope as any kick did before. For a
  *   tenant that is not live, it is declined and drains nothing, so a broker never causes an effect
  *   the platform has not switched on.

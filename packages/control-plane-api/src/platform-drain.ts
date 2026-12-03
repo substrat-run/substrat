@@ -219,6 +219,8 @@ export interface PlatformDrainReport {
    * hold, left to their scope's own wake and counted in `pending`, not run. Absent when none were.
    */
   leftToScope?: number;
+  /** Young live intents left for the broker, independent of the scope's wake. */
+  leftToBroker?: number;
   /**
    * #3461, with `PlatformDrainOptions.scopeWokeAt`: intents run because the scope's own wake had not
    * asked for a drain since they were requested (an older adapter that never wakes itself, or a
@@ -316,6 +318,8 @@ export interface PlatformDrainOptions {
    * come. Unset: every pending intent is run.
    */
   holdFrom?: string;
+  /** A non-broker drain leaves live intents at or after this instant for the broker. */
+  brokerHoldFrom?: string;
   /**
    * #3461: when this scope's own wake last asked the control plane to drain its intents (an ISO
    * instant), or null when it never has. With `holdFrom`, an intent is held only if it was
@@ -648,14 +652,14 @@ export async function drainScopePlatformRequests(
       delete report.unsettleable;
       Object.assign(report, reported);
     }
-    const hold = opts?.holdFrom !== undefined ? await holdOf(listed, untried, opts.holdFrom, wokeAt) : null;
-    const leftToScope = hold?.leftToScope ?? [];
-    const pending = untried.filter((e) => !leftToScope.includes(e));
+    const hold = opts?.holdFrom !== undefined || opts?.brokerHoldFrom !== undefined
+      ? await holdOf(listed, untried, opts.holdFrom, opts.brokerHoldFrom, wokeAt)
+      : null;
+    const pending = hold ? untried.filter((e) => !hold.held.has(e)) : untried;
     if (first && hold) {
-      if (leftToScope.length > 0) {
-        report.pending += leftToScope.length;
-        report.leftToScope = leftToScope.length;
-      }
+      report.pending += hold.held.size;
+      if (hold.leftToScope > 0) report.leftToScope = hold.leftToScope;
+      if (hold.leftToBroker > 0) report.leftToBroker = hold.leftToBroker;
       if (hold.unwoken) report.unwoken = hold.unwoken;
       if (hold.overdue) report.overdue = hold.overdue;
       if (hold.crowded) report.crowded = hold.crowded;
@@ -689,30 +693,41 @@ export async function drainScopePlatformRequests(
 }
 
 /**
- * K-69 check mode, made safe (#3461): which of a listing's untried intents the drain leaves to the
- * scope's own wake, and how it classified the rest. The hold can only delay an intent, never fail
- * an operation, because it applies only where the scope drives its own drain (`scopeWokeAt`) and
- * never where the scope is near the cap (`PLATFORM_REQUEST_HOLD_CEILING`).
+ * Leave young intents to the broker while live and apply K-69's check to the rest. The scope's
+ * wake receipt tells the sweep what the scope can handle. The broker owns its hold even if that
+ * receipt is missing. Both holds yield when the queue is near the cap.
  */
 async function holdOf(
   listed: readonly PlatformRequestEntry[],
   untried: readonly PlatformRequestEntry[],
-  holdFrom: string,
+  holdFrom: string | undefined,
+  brokerHoldFrom: string | undefined,
   scopeWokeAt: PlatformDrainOptions['scopeWokeAt'],
-): Promise<{ leftToScope: PlatformRequestEntry[]; unwoken: number; overdue: number; crowded: number }> {
+) {
   const decoded = untried.filter((e): e is PlatformRequest => !isUndecodablePlatformRequest(e) && e.decodeError === undefined);
-  const out = { leftToScope: [] as PlatformRequestEntry[], unwoken: 0, overdue: 0, crowded: 0 };
+  const out = { held: new Set<PlatformRequestEntry>(), leftToScope: 0, leftToBroker: 0, unwoken: 0, overdue: 0, crowded: 0 };
   if (decoded.length === 0) return out;
-  // A reader that fails is read as "never asked": the intent is run, which is the safe side.
-  const wokeAt = scopeWokeAt ? await scopeWokeAt().catch(() => null) : undefined;
+  // A reader that fails counts as "never asked" for K-69 only.
+  const needsScopeWake = holdFrom !== undefined && decoded.some((e) => brokerHoldFrom === undefined || e.requestedAt < brokerHoldFrom);
+  const wokeAt = scopeWokeAt && needsScopeWake ? await scopeWokeAt().catch(() => null) : undefined;
   // Every pending row counts toward the cap, whatever this drain has tried or will.
-
   const crowded = listed.length >= PLATFORM_REQUEST_HOLD_CEILING;
   for (const e of decoded) {
-    if (wokeAt !== undefined && (wokeAt === null || e.requestedAt > wokeAt)) out.unwoken++;
-    else if (e.requestedAt < holdFrom) out.overdue++;
-    else if (crowded) out.crowded++;
-    else out.leftToScope.push(e);
+    if (brokerHoldFrom !== undefined && e.requestedAt >= brokerHoldFrom) {
+      if (crowded) out.crowded++;
+      else {
+        out.held.add(e);
+        out.leftToBroker++;
+      }
+    } else if (holdFrom !== undefined) {
+      if (wokeAt !== undefined && (wokeAt === null || e.requestedAt > wokeAt)) out.unwoken++;
+      else if (e.requestedAt < holdFrom) out.overdue++;
+      else if (crowded) out.crowded++;
+      else {
+        out.held.add(e);
+        out.leftToScope++;
+      }
+    }
   }
   // Without a reader nothing says the scope wakes itself, so an old intent is just old.
   if (wokeAt === undefined) out.overdue = 0;
