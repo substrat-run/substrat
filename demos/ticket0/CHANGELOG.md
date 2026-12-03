@@ -1,5 +1,20 @@
 # @substrat-run/demo-ticket0
 
+## 1.2.9
+
+### Patch Changes
+
+- Updated dependencies [4b04443]
+- Updated dependencies [e273102]
+- Updated dependencies [0bb7447]
+- Updated dependencies [65ad95f]
+- Updated dependencies [a434960]
+  - @substrat-run/kernel@0.231.0
+  - @substrat-run/adapter-cloudflare@0.231.0
+  - @substrat-run/contracts@0.227.0
+  - @substrat-run/adapter-sqlite@0.231.0
+  - @substrat-run/vertical-host@0.231.0
+
 ## 1.2.8
 
 ### Patch Changes

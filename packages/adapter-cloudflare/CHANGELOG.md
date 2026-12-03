@@ -1,5 +1,21 @@
 # @substrat-run/adapter-cloudflare
 
+## 0.231.0
+
+### Minor Changes
+
+- e273102: K-68 (directory split), step 3e, the sixth family: a tenant flipped to its own directory object now also mints, revokes, spends and restores its connect links there first, and reads and lists them there. The rest of a connection (its record, credential, sealing keys, connector state and grants) is still the directory's. A tenant flipped before this release keeps its connect links in the directory until it is flipped off and on again. Off unless `DIRECTORY_CUTOVER` is `on`.
+- 65ad95f: A generated entry can serve its scopes through the platform's supervisor, with the app's modules running in a facet that has no network: declare `substrat.entry.scopes: "supervised"`. It is off by default, and an entry that declares nothing is rendered exactly as before. A supervised entry serves new scopes only: an object that already holds a scope is refused on every call. The facet module is derived from the provision module when the bundle is built (`renderScopeFacet`), and `scopeFacetCodeFrom` reads its bundle from `SCOPE_FACET`. `substrat push` does not ship the facet yet, so no deployed app can opt in.
+- a434960: A tenant's due-work object can note the due index before it arms its alarm (`indexOrder: 'note-first'`, K-69's order); the default order is unchanged.
+
+### Patch Changes
+
+- 4b04443: The uploader can bind the delivery broker's delivery-events stream on every pushed app (#3472), behind the control plane's `BROKER_DELIVERY_LAKE_STREAM`, which is unset by default. The setting names the stream as `<stream id>@<schema identity>`. The uploader binds the stream only when that identity matches the schema the build ships (`brokerDeliveryLakeReadiness`, `BROKER_DELIVERY_STREAM_SCHEMA_ID`), so a stream made from an older schema binds nothing. A broker whose binding is absent or not a stream records none of its delivery events, as before.
+- Updated dependencies [4b04443]
+- Updated dependencies [0bb7447]
+  - @substrat-run/kernel@0.231.0
+  - @substrat-run/contracts@0.227.0
+
 ## 0.230.0
 
 ### Minor Changes

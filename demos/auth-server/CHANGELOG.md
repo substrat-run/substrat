@@ -1,5 +1,20 @@
 # @substrat-run/demo-auth-server
 
+## 0.22.20
+
+### Patch Changes
+
+- b4c4557: `prompt=select_account` (an app's "switch user") opens the sign-in screen even when someone is signed in, and returns to the app as whoever signs in, instead of ending on `unsupported_prompt_select_account`.
+- Updated dependencies [4b04443]
+- Updated dependencies [e273102]
+- Updated dependencies [0bb7447]
+- Updated dependencies [65ad95f]
+- Updated dependencies [a434960]
+  - @substrat-run/kernel@0.231.0
+  - @substrat-run/adapter-cloudflare@0.231.0
+  - @substrat-run/contracts@0.227.0
+  - @substrat-run/vertical-host@0.231.0
+
 ## 0.22.19
 
 ### Patch Changes
