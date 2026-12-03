@@ -8,11 +8,13 @@
  * config renders the declaration as it stands and refuses to run unless that equals the checked-in
  * `src/worker.generated.ts` byte for byte: what runs below is Todo's entry, not a hand-written copy.
  *
- * The facet's code is what a supervised upload would carry as `SCOPE_FACET`: the module
- * `renderScopeFacet` derives from the provision module, bundled into one text module the script
- * never imports. One addition is bundled with it, a subclass adding `probe()`, which the suite
- * reaches through the supervisor's own facet handle to see what the facet's isolate can reach; it
- * changes nothing the scope class does.
+ * The facet's code is what a supervised upload would carry as `SCOPE_FACET`: the CLI's
+ * `bundleScopeFacet` over Todo, the module `renderScopeFacet` derives from the provision module,
+ * rendered by the model-emit Todo pins and bundled from Todo's own packages into one module. So the
+ * fresh-scope, no-network and fence tests below hold the artifact a push would ship, not a copy
+ * built another way. One addition is bundled on top of it, a subclass adding `probe()`, which the
+ * suite reaches through the supervisor's own facet handle to see what the facet's isolate can reach;
+ * it changes nothing the scope class does.
  *
  * The pool's main module is the generated entry re-exported beside one plain object, `ScratchDO`,
  * whose storage the fence test fills before it constructs the generated scope class over it.
@@ -26,7 +28,8 @@ import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cloudflareTest } from '@cloudflare/vitest-plugin';
 import { resolveWranglerConfig } from '@substrat-run/cli/dist/push.js';
-import { renderEntry, renderScopeFacet, type EntryConfig } from '@substrat-run/model-emit';
+import { bundleScopeFacet } from '@substrat-run/cli/dist/scope-facet.js';
+import { renderEntry, type EntryConfig } from '@substrat-run/model-emit';
 import { defineConfig } from 'vitest/config';
 import { bundledEntry } from '../../tools/bundled-entry.mjs';
 import { workerdTestTimeout } from '../../tools/vitest/timeout-policy.mjs';
@@ -86,10 +89,11 @@ if (envSpec === undefined) {
 
 const entry = join(out, 'worker.generated.ts');
 writeFileSync(entry, renderEntry({ ...configAt(out, envSpec), supervisor: { app: slug } }));
-writeFileSync(join(out, 'scope-facet.ts'), renderScopeFacet({ name, provision: specifier(out, permissions) }));
+// The packaged facet, as a push would carry it; the probe below is bundled on top of it.
+writeFileSync(join(out, 'scope-facet.js'), await bundleScopeFacet(here));
 writeFileSync(
   join(out, 'probe-facet.ts'),
-  `// The derived facet, plus what the suite reads of the facet's isolate. Never part of an upload.
+  `// The packaged facet, plus what the suite reads of the facet's isolate. Never part of an upload.
 import { env as ambient } from 'cloudflare:workers';
 import { ScopeFacet as Derived } from './scope-facet.js';
 

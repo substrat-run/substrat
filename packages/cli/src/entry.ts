@@ -72,9 +72,10 @@ interface Pkg {
   };
 }
 
-/** The part of the vertical's model-emit this command calls. Typed here, never imported. */
-interface EntryEmitter {
+/** The part of the vertical's model-emit the CLI calls. Typed here, never imported. */
+export interface EntryEmitter {
   renderEntry?: (config: unknown) => string;
+  renderScopeFacet?: (config: { name: string; provision: string }) => string;
   EntryEmitError?: new (...args: never[]) => Error;
 }
 
@@ -100,8 +101,34 @@ function specifierFor(out: string, file: string): string {
   return rel.startsWith('.') ? rel : `./${rel}`;
 }
 
+/**
+ * The vertical's own `@substrat-run/model-emit`, imported where the vertical resolves it (see the
+ * header), and its version. Throws `CannotRun`, naming the remedy, when it does not resolve.
+ */
+export async function pinnedModelEmit(dir: string): Promise<{ emit: EntryEmitter; version: string | undefined }> {
+  // The specifier is spelled through `q` so `lint:deps`, which reads text, does not count it as
+  // this CLI's dependency: it is the vertical's.
+  const q = JSON.stringify;
+  const emitter = await importBundledAsData<{ emit: EntryEmitter | null; url: string | null; error: string | null }>(
+    dir,
+    'entry-emitter',
+    `let emit = null, error = null;\n` +
+      `try { emit = await import(${q(MODEL_EMIT)}); } catch (e) { error = String(e && e.message || e); }\n` +
+      `export { emit, error };\n` +
+      `export const url = (() => { try { return import.meta.resolve(${q(MODEL_EMIT)}); } catch { return null; } })();\n`,
+  );
+  const version = emitter.url ? versionAt(emitter.url, MODEL_EMIT) : undefined;
+  if (!emitter.emit) {
+    throw new CannotRun(
+      `${MODEL_EMIT} does not resolve from ${dir}${emitter.error ? ` (${emitter.error.split('\n')[0]})` : ''}.\n` +
+        `  Remedy: add it as a devDependency (npm i -D ${MODEL_EMIT}); the entry is rendered by the version the vertical pins.`,
+    );
+  }
+  return { emit: emitter.emit, version };
+}
+
 /** The version in the package.json above `url`, the resolved entry of `name`. */
-function versionAt(url: string, name: string): string | undefined {
+export function versionAt(url: string, name: string): string | undefined {
   let dir = dirname(fileURLToPath(url));
   for (;;) {
     const pkg = join(dir, 'package.json');
@@ -171,25 +198,9 @@ export async function emitEntry(
   if (!s.permissions) throw new CannotRun('substrat.entry needs substrat.permissions, the provision module the host is built from');
 
   // ── The emitter: the vertical's own model-emit, resolved from its node_modules.
-  // The specifier is spelled through `q` so `lint:deps`, which reads text, does not count it as
-  // this CLI's dependency: it is the vertical's.
   const q = JSON.stringify;
-  const emitter = await importBundledAsData<{ emit: EntryEmitter | null; url: string | null; error: string | null }>(
-    dir,
-    'entry-emitter',
-    `let emit = null, error = null;\n` +
-      `try { emit = await import(${q(MODEL_EMIT)}); } catch (e) { error = String(e && e.message || e); }\n` +
-      `export { emit, error };\n` +
-      `export const url = (() => { try { return import.meta.resolve(${q(MODEL_EMIT)}); } catch { return null; } })();\n`,
-  );
-  const version = emitter.url ? versionAt(emitter.url, MODEL_EMIT) : undefined;
-  if (!emitter.emit) {
-    throw new CannotRun(
-      `${MODEL_EMIT} does not resolve from ${dir}${emitter.error ? ` (${emitter.error.split('\n')[0]})` : ''}.\n` +
-        `  Remedy: add it as a devDependency (npm i -D ${MODEL_EMIT}); the entry is rendered by the version the vertical pins.`,
-    );
-  }
-  const { renderEntry, EntryEmitError } = emitter.emit;
+  const { emit, version } = await pinnedModelEmit(dir);
+  const { renderEntry, EntryEmitError } = emit;
   if (typeof renderEntry !== 'function') {
     throw new CannotRun(
       `${MODEL_EMIT}${version ? ` ${version}` : ''} has no renderEntry.\n  Remedy: upgrade it to a release that exports renderEntry.`,
