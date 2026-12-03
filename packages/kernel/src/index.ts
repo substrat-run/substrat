@@ -1299,33 +1299,15 @@ export type {
 // D-85 (#3752): jobs a module declares, and the verb an operation starts one with.
 export { createJobVerbs, declaredJobsOf, jobRunDueAt, jobRunEndedOutbox, jobSystemKeysOf } from './job-start.js';
 export type { DeclaredJob, JobDeclaration, JobDeclarations, JobRunScope, JobStartInput, JobStarted, JobVerbs } from './job-start.js';
-// D-85 (#3752): a declared job's pass, detached from the drive and run in a container.
-export {
-  JOB_PASS_DETACHED,
-  JOB_DETACHED_ERROR_MAX,
-  detachedPassCommit,
-  detachedPassFail,
-  detachedPassRenew,
-  detachedPassStepBegin,
-  detachedPassStepRecord,
-} from './job-run.js';
+// D-85 (#3752): a declared job's pass, detached from the drive and run in a container. Only what
+// the adapters and the contract suites reach is a value here; the placement vocabulary is contracts'.
 export type { DetachedPassTicket, DetachedStepBegun } from './job-run.js';
 export {
-  CONTAINER_INSTANCES,
   CONTAINER_PASSES_KEY,
-  CONTAINER_PASS_DEADLINE_DEFAULT_MS,
-  CONTAINER_PASS_DEADLINE_MAX_MS,
   CONTAINER_PASS_DOOR_HOST,
-  CONTAINER_PASS_DOOR_JSON_MAX,
-  CONTAINER_PASS_FILE_HEADER,
-  CONTAINER_PASS_FILE_MAX,
-  CONTAINER_PASS_LEASE_MS,
-  CONTAINER_RUNTIMES,
   containerPassRegistration,
-  containerPlacementOf,
   localContainerPasses,
   passDoorRequestOf,
-  registerContainerPasses,
   registeredContainerPasses,
   serveContainerPassDoor,
 } from './container-pass.js';
