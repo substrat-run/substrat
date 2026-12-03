@@ -290,6 +290,22 @@ naming up to 20 of the tenants not covered. The check is retirable once, across 
 sets, `late`, `missed` and `unread` stay at zero and `unheld` is explained site by site. The switch
 retires nothing: with it on the check still runs on every pass and rescues every tenant the nudge left.
 
+**The evidence kept (#3540): what a watch period reads.** Workers Logs keeps those lines a week, and
+the watch period is the owner's, so the same readings are also kept in the index object, in tables of
+its own beside `tenant_due` (`tenant-due-evidence.ts`). Behind the same switch, each handoff site
+records its coverage reading and the nudge records its report (`record`): a tally per UTC day and
+source (the site, or `nudge`) that each reading adds to, and the tenants each named, one row per day,
+source and tenant with the latest verdict and how many readings named it: a rescue the index did not
+cover (`late`, `missed`, `unread`), or a re-check the nudge could not make (`failed`). At most 100
+tenants are named a day per source and the rest are counted as `namedDropped`. The index keeps 90 days
+and drops older ones on the next record. A record that fails is logged and never fails the pass.
+`GET /tenant-due/evidence?since=&until=` (staff only, the staff client's `readTenantDueEvidence`) reads
+up to 90 days back: each day's tallies per source, the totals, `reserve` (the coverage verdicts summed
+over every site, which is what retirement is judged on) and the named tenants. The route reads wherever
+`TENANT_DUE_INDEX` is bound, switch on or off, so a watch period's evidence outlives the switch, and
+answers 501 on a control plane with no index. It is a read: retiring the reserve is a person's call
+on it.
+
 ### 3.3 The CP-less vertical's own timer (#461) — landed
 
 A **CP-less dispatch vertical** (scope-local-permissions.md §8 stage 3 — what `substrat push`

@@ -193,6 +193,13 @@ export {
   type ProvisionReconcileIntentDeps,
 } from './provision-reconcile-intent.js';
 export { readReconcileParity, readReconcileProgress } from './reconcile-progress.js';
+export {
+  tenantDueEvidenceRange,
+  TENANT_DUE_EVIDENCE_MAX_DAYS,
+  type TenantDueEvidenceQuery,
+  type TenantDueEvidenceReader,
+  type TenantDueEvidenceReading,
+} from './tenant-due-evidence.js';
 export { attributeFailure, ConnectorCallFailed, terminalFailureNote } from './failure-attribution.js';
 export {
   sendEmailHandler,

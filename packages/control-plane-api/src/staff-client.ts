@@ -82,6 +82,7 @@ import type { BlobStoreRecord, TenantStoreRecord } from '@substrat-run/kernel';
 import type { ClientProvisionScopeInput, RebindReview } from '@substrat-run/control-plane-client';
 import type { DoNamespaceRecord } from './do-namespaces.js';
 import { logsIncompleteOf, type ConnectorCallsBucket } from './observability.js';
+import type { TenantDueEvidenceReading } from './tenant-due-evidence.js';
 import type { PlatformRuntime } from './platform-runtime.js';
 import { ControlPlaneTransport } from '@substrat-run/control-plane-client';
 
@@ -772,6 +773,10 @@ export class ControlPlaneStaffClient extends ControlPlaneTransport {
   // pending, and the receipts in the window filed by the path that wrote them.
   readReconcileParity = (slug: string, q: ReconcileParityQuery): Promise<ReconcileParityReading> =>
     this.call(`/verticals/${seg(slug)}/reconcile-parity${query({ since: q.since, until: q.until, version: q.version })}`);
+  // K-69's safety net (#3540): the reserve's rescues against the tenant due index, and the nudge's
+  // re-checks, per UTC day and source. Both days default to today.
+  readTenantDueEvidence = (q: { since?: string; until?: string } = {}): Promise<TenantDueEvidenceReading> =>
+    this.call(`/tenant-due/evidence${query({ since: q.since, until: q.until })}`);
   promoteVersion = (
     slug: string,
     channel: ChannelName,

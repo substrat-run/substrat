@@ -125,13 +125,27 @@ export {
   type TenantDueCoverageReport,
   type TenantDueCoverageVerdict,
 } from './tenant-due-coverage.js';
-// …and the nudge that acts on its selection, bound nowhere: the cadence and the bound are the owner's.
+// …and the nudge that acts on its selection, which the control plane runs behind its switch.
 export {
   runTenantDueNudge,
   TENANT_DUE_NUDGE_MAX_TENANTS,
   type TenantDueNudgeOptions,
   type TenantDueNudgeReport,
 } from './tenant-due-nudge.js';
+// …and the evidence both readings leave behind, which the reserve's retirement waits on.
+export {
+  coverageEvidence,
+  nudgeEvidence,
+  TENANT_DUE_EVIDENCE_DAYS,
+  TENANT_DUE_EVIDENCE_NAMED_PER_DAY,
+  TENANT_DUE_EVIDENCE_NUDGE,
+  type TenantDueEvidence,
+  type TenantDueEvidenceEntry,
+  type TenantDueEvidenceNamed,
+  type TenantDueEvidenceNamedRow,
+  type TenantDueEvidenceQuery,
+  type TenantDueEvidenceRecorded,
+} from './tenant-due-evidence.js';
 export type { PlatformSweeperDoConfig, PlatformSweepOutcome } from './platform-sweeper-do.js';
 // #2450 step 2: one object per background scope copy, stepped by alarm.
 export { defineCopyJobDO, type CopyJobDo, type CopyJobDoConfig, type CopyJobDoRecord, type CopyJobStep } from './copy-job-do.js';
