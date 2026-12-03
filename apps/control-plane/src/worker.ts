@@ -169,6 +169,7 @@ import {
   createCfObservabilityReader,
   brokerDatasetReadiness,
   brokerDeliveryLakeApps,
+  snapshotStoreJobStarts,
   brokerDeliveryLakeReadiness,
   type BrokerDeliveryLakeReadiness,
   controlPlaneDatasetsTaken,
@@ -1204,6 +1205,13 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   BROKER_DELIVERY_LAKE_STREAM?: string;
   /** Exact registry app IDs to give the stream to, on their next upload or in-place serve. */
   BROKER_DELIVERY_LAKE_APPS?: string;
+  /**
+   * D-69 (#2854): the exact `<tenant id>:<vertical slug>` pairs whose snapshots past one request's
+   * store budget may start in a store job. Unset in every environment; a malformed value is refused
+   * whole and starts none. Starts only: a job a pair started is continued, finished and read after
+   * the pair is removed.
+   */
+  SNAPSHOT_STORE_JOBS?: string;
   /**
    * #1054: `on` makes the scheduled pass reconcile each closed day of model usage against
    * Cloudflare's AI analytics and file the gaps for staff. A checked-in var, set in production
@@ -5735,6 +5743,7 @@ export default {
         resolveVerticalVersion: resolveVerticalVersionFor(env),
         resolveVerticalRef: resolveVerticalRefFor(env),
         ...(env.COPY_JOBS ? { copyJobs: durableCopyJobs(env.COPY_JOBS), storeMoveJobs: durableStoreMoveJobs(env.COPY_JOBS) } : {}),
+        snapshotStoreJobs: snapshotStoreJobStarts(env.SNAPSHOT_STORE_JOBS),
         ...(env.DIRECTORY_LAKE_STREAM ? { directoryLakeSink: createPipelinesDirectoryLakeSink(env.DIRECTORY_LAKE_STREAM) } : {}),
         platformScopeStores: platformStoresFor(env),
         deployVertical: deployVerticalFor(env),

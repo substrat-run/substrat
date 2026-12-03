@@ -11,6 +11,7 @@ import {
   createR2BackupStore,
   DEV_ACTOR_HEADER,
   memoryStoreMoveJobs,
+  snapshotStoreJobStarts,
   UNSAFE_devPlatformActorAuth,
   type VerticalClient,
 } from '../src/index.js';
@@ -75,7 +76,8 @@ describe('a snapshot past the store budget goes on in a job, when switched on (#
     rmSync(dir, { recursive: true, force: true });
   });
 
-  const world = (opts: { switched?: boolean } = {}) => {
+  /** `switched`: the start opt-in (`true` by default); `jobs: false`: a control plane with no job store. */
+  const world = (opts: { switched?: boolean | ((tenantId: TenantId, app: string) => boolean); jobs?: false } = {}) => {
     const deployment = { snapshotScope: async () => ({ tables: 1 }) };
     const driver = fakeStoreDriver({ pageRows: 10 });
     const { bucket } = fakeBucket();
@@ -90,8 +92,8 @@ describe('a snapshot past the store budget goes on in a job, when switched on (#
       platformScopeStores: platformOver(driver),
       storeDrivers: [graph],
       storeMoveBudget: tight,
-      storeMoveJobs: jobs,
-      ...(opts.switched === false ? {} : { snapshotStoreJobs: true }),
+      ...(opts.jobs === false ? {} : { storeMoveJobs: jobs }),
+      ...(opts.switched === false ? {} : { snapshotStoreJobs: opts.switched ?? true }),
     });
     const settle = async (): Promise<void> => {
       for (let steps = 0; [...jobs.jobs.values()].some((job) => job.status === 'copying'); steps++) {
@@ -123,6 +125,8 @@ describe('a snapshot past the store budget goes on in a job, when switched on (#
     const { snapshotId: fork } = (await res.json()) as { snapshotId: ScopeId };
     return { s, fork };
   };
+  const status = (w: World, s: string, fork: string, tenant: string = t) =>
+    w.app.request(`/tenants/${tenant}/scopes/${s}/snapshots/${fork}/status`, { headers: auth });
   const statusOf = async (s: string) => (await host.admin.getScopeRecord(staff, t, s as ScopeId))?.status;
 
   it('switched off, a snapshot past the budget still refuses with a job store to hand to, and starts no job', async () => {
@@ -224,9 +228,64 @@ describe('a snapshot past the store budget goes on in a job, when switched on (#
     expect([...w.jobs.jobs.values()].map((job) => job.status)).toEqual(['copying']);
   });
 
+  describe('a snapshot starts in a job only for an exact tenant and app pair, and a pair taken out strands nothing (#2854)', () => {
+    /** A source of tenant `tenant` whose GRAPH store is past the budget. */
+    const big = async (w: World, tenant: TenantId = t) => {
+      const s = await install(tenant);
+      w.driver.put(store(s, 'GRAPH', tenant), 25);
+      return s;
+    };
+    const forksOf = async (w: World, s: string, tenant: string = t) =>
+      ((await (await w.app.request(`/tenants/${tenant}/scopes/${s}/snapshots`, { headers: auth })).json()) as unknown[]).length;
+
+    it('starts for the pair it names, and refuses as before for the app under another tenant, another app, a refused value and none', async () => {
+      const w = world({ switched: snapshotStoreJobStarts(`${t}:${VERTICAL}`) });
+      expect((await snapshot(w, await big(w))).status).toBe(202);
+      const elsewhere = await big(w, u);
+      expect((await snapshot(w, elsewhere, {}, u)).status).toBe(409);
+      expect(w.jobs.jobs.size).toBe(1);
+      for (const setting of [`${t}:otherapp`, `${t}:${VERTICAL},all`, `${t}:${VERTICAL},${u}`, undefined]) {
+        const off = world({ switched: snapshotStoreJobStarts(setting, () => undefined) });
+        const s = await big(off);
+        expect((await snapshot(off, s)).status).toBe(409);
+        expect(off.jobs.jobs.size).toBe(0);
+        expect(await forksOf(off, s)).toBe(0);
+      }
+    });
+
+    it('with starts off, a call naming a fork no job is making is unknown and takes no snapshot', async () => {
+      const w = world({ switched: false });
+      const s = await big(w);
+      expect((await snapshot(w, s, { snapshotId: scopeId.parse(ulid()) })).status).toBe(404);
+      expect(await forksOf(w, s)).toBe(0);
+      expect(w.jobs.jobs.size).toBe(0);
+    });
+
+    it('a pair taken out while its job runs: the job is still read, continued and finished, no new one starts, and its fork stays its source\'s', async () => {
+      let starts = snapshotStoreJobStarts(`${t}:${VERTICAL}`);
+      const w = world({ switched: (tenantId, app) => starts(tenantId, app) });
+      const { s, fork } = await started(w);
+      starts = snapshotStoreJobStarts(undefined);
+
+      expect((await (await status(w, s, fork)).json()) as object).toMatchObject({ state: 'copying' });
+      expect((await snapshot(w, s, { snapshotId: fork })).status).toBe(202);
+      const other = await big(w);
+      expect((await snapshot(w, other)).status).toBe(409);
+      expect((await snapshot(w, other, { snapshotId: fork })).status).toBe(404);
+      expect((await status(w, other, fork)).status).toBe(404);
+      expect(w.jobs.jobs.size).toBe(1);
+
+      await w.settle();
+      expect((await (await status(w, s, fork)).json()) as object).toMatchObject({ state: 'staged' });
+      const finished = await snapshot(w, s, { snapshotId: fork });
+      expect(finished.status, await finished.clone().text()).toBe(201);
+      expect(await finished.json()).toMatchObject({ id: fork, status: 'active', verticalVersionId: versionId });
+      expect(await statusOf(fork)).toBe('active');
+      expect((await snapshot(w, s, { snapshotId: fork })).status).toBe(201);
+    });
+  });
+
   describe('a status read reports where a snapshot is and changes nothing (#2854)', () => {
-    const status = (w: World, s: string, fork: string, tenant: string = t) =>
-      w.app.request(`/tenants/${tenant}/scopes/${s}/snapshots/${fork}/status`, { headers: auth });
     /** Every call on the job store the route makes that could change a job, counted; and the world as it was. */
     const watched = (w: World) => {
       const changes: string[] = [];
@@ -253,10 +312,10 @@ describe('a snapshot past the store budget goes on in a job, when switched on (#
       return (await res.json()) as Record<string, unknown>;
     };
 
-    it('switched off, there is nothing to report, even with a job store', async () => {
-      const w = world({ switched: false });
+    it('with no job store there is nothing to report; with one, a fork no job names is unknown whether or not starts are on', async () => {
       const s = await install();
-      expect((await status(w, s, scopeId.parse(ulid()))).status).toBe(501);
+      expect((await status(world({ jobs: false }), s, scopeId.parse(ulid()))).status).toBe(501);
+      expect((await status(world({ switched: false }), s, scopeId.parse(ulid()))).status).toBe(404);
     });
 
     it('reads copying, then staged, then finished, and never claims, steps or finishes the job', async () => {
