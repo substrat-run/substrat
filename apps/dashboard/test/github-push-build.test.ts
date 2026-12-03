@@ -166,11 +166,15 @@ describe('a push to a connected repository', () => {
     }
   });
 
-  it('builds a monorepo push that moved the tip without listing a commit, a rollback among them', async () => {
-    // `git push --force origin <older>:main`: before..after introduces no commit, so GitHub lists none.
-    const t = target({ project: { ...github, directory: 'apps/hr' } });
-    const rollback = pushBody({ forced: true, before: OTHER_SHA, after: SHA, commits: [], head_commit: { id: SHA } });
-    expect(await harness({ t }).deliver(rollback)).toMatchObject({ outcome: 'accepted', revision: SHA });
+  // Both move the tip and introduce no commit, so GitHub lists none: unknown coverage, not no change.
+  it.each([
+    ['a force push rolling the branch back', { forced: true, before: OTHER_SHA }],
+    ['the branch created at an existing commit', { created: true, before: ZERO }],
+  ])('builds a monorepo push listing no commits: %s, at exactly the pushed tip', async (_, over) => {
+    const h = harness({ t: target({ project: { ...github, directory: 'apps/hr' } }) });
+    expect(await h.deliver(pushBody({ ...over, after: SHA, commits: [], head_commit: { id: SHA } })))
+      .toMatchObject({ outcome: 'accepted', revision: SHA });
+    expect(h.accepted.map((a) => a.request.revision)).toEqual([SHA]);
   });
 
   it('builds a push by somebody else, a bot of the tenant\'s own among them', async () => {
