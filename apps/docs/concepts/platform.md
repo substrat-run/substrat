@@ -255,7 +255,9 @@ the job declares, listed in `PERMISSIONS.md`), and its end, which writes `job.ru
 run's result. A pass past its deadline is failed and its container destroyed, and the run retries
 as any job does. A job that declares `publicRead` may also `GET` or `HEAD` public hosts with no
 credentials, capped and logged; everything else its container asks for is refused. Locally the
-same pass runs in process against the same door.
+same pass runs in process against the same door (`localContainerPasses`), and each job may be given
+its own `fetch` for what lies outside it, so a job with a public read and one without run as they
+would hosted.
 
 ## Entitlements gate operations and carry plans
 
