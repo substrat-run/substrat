@@ -110,7 +110,8 @@ export interface WireReadinessReport {
      * What blocks the signers sending version 2 (K-66, #3373): every script whose record says its
      * entry verifies version 1 only, every script whose record is unknown or not confirmed, and an
      * unknown confirming walk. A script uploaded without the entry verifies nothing and is not listed.
-     * Advisory like the rest: the switch is a code change to the signers, which nothing here makes.
+     * Advisory like the rest, and per page: `wireVersion2Preflight` folds a whole walk of pages into
+     * one fail-closed answer. The router's switch is its `WIRE_SIGN_VERSION`, which nothing here sets.
      */
     readonly version2: readonly WireBlocker[];
   };

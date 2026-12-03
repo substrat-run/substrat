@@ -16,6 +16,7 @@ import { MANIFEST } from '../scripts/secrets.mjs';
 import { repoRoot } from './repo-path.mjs';
 import { readRepoFile, wireKeyProblems } from './store-key-inventory.mjs';
 import { doctor, generate, main, rotatePlan, StoreKeysError, WIRE_FAMILY, type GenerateIo } from './store-keys.mts';
+import { version2Preflight } from './wire-keys.mts';
 
 const ROOT = repoRoot(import.meta.url);
 const b64u = (hex: string) => Buffer.from(hex, 'hex').toString('base64url');
@@ -273,4 +274,38 @@ test('inventory: a wire private key on a second worker, a list off the uploader,
   assert.match(wireKeyProblems(MANIFEST, read).join('\n'), /README\.md does not name `WIRE_ROUTER_KEY`/);
   const undeclared = (rel: string) => (rel === 'apps/router/src/worker.ts' ? readRepoFile(rel)!.replace(/WIRE_ROUTER_KEY\?: string;/, '') : readRepoFile(rel));
   assert.match(wireKeyProblems(MANIFEST, undeclared).join('\n'), /apps\/router\/src\/worker\.ts declares no `WIRE_ROUTER_KEY\?: string`/);
+});
+
+// ── version2-preflight ──────────────────────────────────────────────────────────
+
+test('version2-preflight: a whole walk saved page by page activates (0); a missing last page or a file that is not a page holds (1); no file is a misuse (2)', () => {
+  const dir = privateDir();
+  const page = (from: string | null, next: string | null, ref: string) => ({
+    from,
+    next,
+    confirmation: { status: 'confirmed', startedAt: '2026-12-01T09:00:00.000Z', passes: 1 },
+    scripts: [{ deploymentRef: ref, vertical: 'crm', versionId: null, kind: 'version', status: 'verifies', state: 'dual', confirmed: true }],
+    blockers: { signedOnly: [], credentialWithdrawal: [], version2: [] },
+  });
+  const save = (name: string, body: string) => (writeFileSync(join(dir, name), body), join(dir, name));
+  const first = save('1.json', JSON.stringify(page(null, 'c1', 'crm-a')));
+  const last = save('2.json', JSON.stringify(page('c1', null, 'crm-b')));
+  const curlError = save('3.json', '<html>502</html>');
+
+  const ok = recorder();
+  assert.equal(version2Preflight([first, last], ok), 0);
+  assert.match(ok.out, /^activate: 2 page\(s\), 2 script\(s\)/);
+
+  const cut = recorder();
+  assert.equal(version2Preflight([first], cut), 1);
+  assert.match(cut.out, /the last page does not reach the end of the fleet/);
+
+  const broken = recorder();
+  assert.equal(version2Preflight([first, curlError], broken), 1);
+  assert.match(broken.err, /3\.json: not JSON/);
+  assert.match(broken.out, /a page of the readiness report could not be read/);
+
+  const none = recorder();
+  assert.equal(version2Preflight([], none), 2);
+  assert.equal(none.out, '');
 });

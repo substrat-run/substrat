@@ -29,6 +29,7 @@ import {
   type WireReadinessReport,
 } from '../src/wire-readiness.js';
 import type { ScriptBinding, WireSettingsApi } from '../src/wire-settings.js';
+import { WIRE_VERSION2_HOLDS as H, wireVersion2Preflight } from '../src/wire-version2-preflight.js';
 import type { WireUploadSettings } from '../src/wire-upload.js';
 import type { WireWalkPass } from '../src/wire-walk.js';
 import { heldManifest } from './held-manifest.js';
@@ -293,6 +294,24 @@ describe('the readiness report', () => {
     expect((await host.admin.auditLog(person)).length).toBe(rowsBefore);
     expect([settingsCalls, moduleFetches]).toEqual([calls, fetches]);
     expectNothingSecret(r.pages);
+  });
+
+  it('the version 2 preflight over the real pages: activate only for a whole, confirmed walk; hold for a v1 entry, a missing page or a page that failed', async () => {
+    const app = appWith(fleet());
+    const v = await vertical(app, 'ready-v2');
+    await confirmWalk(app);
+    const r = await report(app);
+    expect(r.pages).toHaveLength(2);
+    const confirmedAt = (r.first.confirmation as { startedAt: string }).startedAt;
+    expect(wireVersion2Preflight(r.pages)).toEqual({ recommend: 'activate', confirmedAt, pages: 2, scripts: 3 });
+    // A walk cut short at either end, or with a page that could not be read, is not the fleet.
+    expect(wireVersion2Preflight(r.pages.slice(0, 1))).toEqual({ recommend: 'hold', reasons: [H.notToEnd] });
+    expect(wireVersion2Preflight(r.pages.slice(1))).toEqual({ recommend: 'hold', reasons: [H.notFromStart] });
+    expect(wireVersion2Preflight([r.pages[0]!, { failed: 'HTTP 502' }])).toEqual({ recommend: 'hold', reasons: [H.failed] });
+    // An entry that verifies version 1 only holds it, by name, with the report's own sentence.
+    const [, served] = v.scripts as [string, string];
+    await rewrite(await recordOf(v.slug, served), { envelope: 1 });
+    expect(wireVersion2Preflight((await report(app)).pages)).toEqual({ recommend: 'hold', reasons: [`${v.slug} (${served}): ${R.versionOneOnly}`] });
   });
 
   it('a script the walk holds, one it could not verify, and one with no record are unknown, and block every gate', async () => {
