@@ -269,6 +269,23 @@ export const PLATFORM_BROKER_CLASS = 'SubstratDeliveryBrokerDO';
 export const PLATFORM_BROKER_BINDING = 'SUBSTRAT_DELIVERY_BROKER';
 /** The `Symbol.for` key adapter-cloudflare's `defineScopeDO` registers its broker class under. */
 export const PLATFORM_DELIVERY_BROKER_KEY = 'substrat.delivery-broker';
+/**
+ * D-85 (#3752): the names the platform's pass box takes in an upload. The class is a Durable Object
+ * that starts a container for one detached job pass; the entrypoint is the door that container
+ * reaches at `run.substrat.internal`, which forwards to the vertical's own scope host, so the pass
+ * runs against the kernel the vertical shipped. The binding is the name the launcher finds its box
+ * by, and the module is the one `substrat push` writes into the bundle: each container-placed job's
+ * placement and bundled code.
+ */
+export const PLATFORM_PASS_BOX_CLASS = 'SubstratPassBox';
+export const PLATFORM_PASS_DOOR_ENTRYPOINT = 'SubstratPassDoor';
+export const PLATFORM_PASSES_BINDING = 'SUBSTRAT_PASSES';
+export const PLATFORM_PASSES_MODULE = 'substrat-passes.js';
+/**
+ * The `Symbol.for` key {@link PLATFORM_PASSES_MODULE} publishes its jobs under, when the entry
+ * imports it: `{ [job]: { placement: ContainerPlacement, source: string } }`.
+ */
+export const PLATFORM_PASS_JOBS_KEY = 'substrat.container-pass-jobs';
 /** A5: the door a deployment answers its tenant's shadow comparison at, for the control plane's staff read. */
 export const DELIVERY_COMPARISON_PATH = '/internal/delivery-comparison';
 

@@ -346,7 +346,18 @@ import {
   storeDriverDumpPageBytes,
 } from '@substrat-run/contracts';
 import { normalizeHostname, toRouteTarget } from './route-resolver.js';
-import { prePromoteSnapshotExpiresAt, jobSystemKeysOf, containerPassRegistration, registeredContainerPasses, type ContainerPassLauncher, type SystemAttachments } from '@substrat-run/kernel';
+import {
+  prePromoteSnapshotExpiresAt,
+  jobSystemKeysOf,
+  containerPassRegistration,
+  registeredContainerPasses,
+  serveContainerPassDoor,
+  passDoorRequestOf,
+  type ContainerPassDoorDeps,
+  type ContainerPassLauncher,
+  type DetachedPassTicket,
+  type SystemAttachments,
+} from '@substrat-run/kernel';
 import { breakingWithinMajorRefusal, earlierMajorReleaseTarget, earlierMajorsOf, releaseWithinMajorRefusal, type SupersedeMajor } from '@substrat-run/kernel';
 import { classify as classifyRelease } from '@substrat-run/model-view/bump';
 import { ACCESS_SUMMARY_METHOD, AccessSummary, openAccessSummary } from '@substrat-run/kernel';
@@ -4367,12 +4378,7 @@ export class CloudflareScopeHost implements ScopeHost {
         containerPassRegistration(this.containerPasses ?? registeredContainerPasses(), run, {
           tenantId,
           scopeId,
-          door: async (ticket) => ({
-            store: this.jobStore(tenantId, scopeId),
-            ticket,
-            now: () => new Date().toISOString(),
-            files: () => this.getSystemAttachments(ticket.moduleId, tenantId, scopeId),
-          }),
+          door: async (ticket) => this.containerPassDoorDeps(tenantId, scopeId, ticket),
         }) ??
         this.jobs.get(`${run.module_id}/${run.job}`),
       // D-85: a declared job's run with no handler here fails on its record instead of waiting forever.
@@ -4386,6 +4392,39 @@ export class CloudflareScopeHost implements ScopeHost {
       maxPasses: options?.maxPasses,
       limit: options?.limit,
     });
+  }
+
+  /** D-85 (#3752): what one detached container pass's door works with: its run's store and its module's files. */
+  private containerPassDoorDeps(tenantId: TenantId, scopeId: ScopeId, ticket: DetachedPassTicket): ContainerPassDoorDeps {
+    return {
+      store: this.jobStore(tenantId, scopeId),
+      ticket,
+      now: () => new Date().toISOString(),
+      files: () => this.getSystemAttachments(ticket.moduleId, tenantId, scopeId),
+    };
+  }
+
+  /**
+   * D-85 (#3752): the door one detached container pass reaches its run through, served by this
+   * (the vertical's own) host, so the pass runs against the kernel the vertical shipped. The platform's
+   * pass box calls it for every request its container makes to `run.substrat.internal`, with the
+   * ticket the launch carried; `bundle` is the pass's code and `ended` tells the box the pass is over.
+   * Every write is conditional on the ticket's lease, so a box that serves a stale ticket changes
+   * nothing (`lease_lost`, 409).
+   */
+  async serveContainerPass(
+    tenantId: TenantId,
+    scopeId: ScopeId,
+    ticket: DetachedPassTicket,
+    request: Request,
+    options: Pick<ContainerPassDoorDeps, 'bundle' | 'ended'> = {},
+  ): Promise<Response> {
+    const reply = await serveContainerPassDoor(passDoorRequestOf(request), {
+      ...this.containerPassDoorDeps(tenantId, scopeId, ticket),
+      ...options,
+    });
+    const body = reply.body === null || typeof reply.body === 'string' ? reply.body : (reply.body.stream as ReadableStream);
+    return new Response(body, { status: reply.status, headers: reply.headers });
   }
 
   async jobRuns(tenantId: TenantId, scopeId: ScopeId, filter?: JobRunFilter): Promise<JobRun[]> {
