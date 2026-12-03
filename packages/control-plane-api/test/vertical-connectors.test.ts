@@ -564,21 +564,40 @@ describe('vertical-defined connectors — the platform side', () => {
       requestedAt: NOW as PlatformRequest['requestedAt'],
       settledAt: null,
     });
-    const drain = async (pending: PlatformRequestEntry[], withHook: boolean, scope: ScopeId = a) => {
-      const settled = new Map<string, { status: string; lastError?: string | null }>();
+    const drain = async (
+      pending: PlatformRequestEntry[],
+      withHook: boolean,
+      scope: ScopeId = a,
+      deliveryPath?: Parameters<typeof drainScopePlatformRequests>[1]['deliveryPath'],
+    ) => {
+      const settled = new Map<string, { status: string; lastError?: string | null; result?: unknown }>();
       const client = {
         listPlatformRequests: async () => pending,
-        settlePlatformRequest: async (_t: unknown, _s: unknown, id: string, o: { status: string; lastError?: string | null }) => void settled.set(id, o),
+        settlePlatformRequest: async (_t: unknown, _s: unknown, id: string, o: { status: string; lastError?: string | null; result?: unknown }) => void settled.set(id, o),
       } as unknown as Pick<VerticalClient, 'listPlatformRequests' | 'settlePlatformRequest'>;
       const handler = verticalConnectorDispatchHandler(deps());
       await drainScopePlatformRequests(
         client,
-        { tenantId: t, scopeId: scope, vertical: SLUG, scope: INSTALL, lifecycle: LIVE },
+        { tenantId: t, scopeId: scope, vertical: SLUG, scope: INSTALL, lifecycle: LIVE, ...(deliveryPath ? { deliveryPath } : {}) },
         { 'connector:scrive': async () => ({ status: 'done' }) },
         withHook ? { handlerFor: (kind) => (kind.startsWith('connector:') && kind.includes('.') ? handler : undefined) } : {},
       );
       return settled;
     };
+
+    it.each(['broker-kick', 'drain'] as const)('records %s on a settled vertical connector delivery', async (deliveryPath) => {
+      await bind(a);
+      answer = async () => ok();
+      const routed = event('delivered');
+      const requested = intent(`connector:${PROVIDER}`, { executorId: PROVIDER, event: routed });
+
+      const settled = await drain([requested], true, a, deliveryPath);
+
+      expect(settled.get(requested.id)).toMatchObject({
+        status: 'done',
+        result: { eventId: routed.id, deliveryPath },
+      });
+    });
 
     it('settles a delivery done, a refusal failed, a retryable failure pending, and refuses a forged stamp', async () => {
       await bind(a);

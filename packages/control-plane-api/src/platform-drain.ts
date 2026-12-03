@@ -46,6 +46,7 @@ import {
   type PlatformRequestFailure,
   type PlatformOutcomeEvent,
   type ConnectionReach,
+  type ProvisionReconcileResult,
   type Scope,
   type ScopeId,
   type ScopeLifecycle,
@@ -98,6 +99,8 @@ export interface PlatformRequestContext {
    * refuses a non-install a connection it does not own.
    */
   connections?: ConnectionReach;
+  /** The control plane's trigger for this drain while the app runs broker-live. */
+  deliveryPath?: ProvisionReconcileResult['deliveryPath'];
 }
 
 /**
@@ -1917,7 +1920,10 @@ export function connectorDispatchHandler(deps: ConnectorDispatchDeps): PlatformR
       }
       throw e; // transient (5xx, timeout, rate limit, no live connection yet) — drain retries
     }
-    return { status: 'done', result: { eventId: payload.event.id } };
+    return {
+      status: 'done',
+      result: { eventId: payload.event.id, ...(ctx.deliveryPath === undefined ? {} : { deliveryPath: ctx.deliveryPath }) },
+    };
   };
 }
 

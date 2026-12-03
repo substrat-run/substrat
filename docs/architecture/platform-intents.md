@@ -87,6 +87,10 @@ journal result. `broker-kick` means the drain ran with a broker's kick and `drai
 drain settled it. This field identifies the runner even when the scope was already up to date. Older
 results and results written with broker-live off omit the field.
 
+Successful connector dispatches also include `deliveryPath` in the journal result during broker-live.
+The control plane supplies it for both platform and vertical-defined connectors. The event payload
+does not determine the path, and a pending retry records the path only once a delivery succeeds.
+
 Naive pull is too slow — the hosted control plane runs the platform sweep from its
 `scheduled()` handler on a cron of **every 15 minutes** (`*/15 * * * *`,
 [`apps/control-plane/wrangler.jsonc`](../../apps/control-plane/wrangler.jsonc)). It binds no

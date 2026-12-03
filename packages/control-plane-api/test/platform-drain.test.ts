@@ -832,6 +832,22 @@ describe('connectorDispatchHandler — executes a routed connector delivery (#57
     });
   });
 
+  it('records the drain trigger from platform context instead of the routed event', async () => {
+    const event = routedEvent({ payload: { deliveryPath: 'drain' } });
+    const req = intent('connector:scrive', { payload: { executorId: 'scrive', event } });
+    const { client, settled } = fakeTransport([req]);
+    const { host } = recordingHost();
+
+    await drainScopePlatformRequests(client, { ...ctx, deliveryPath: 'broker-kick' }, {
+      'connector:scrive': connectorDispatchHandler({ host, connector }),
+    });
+
+    expect(settled[0]).toMatchObject({
+      status: 'done',
+      result: { eventId: event.id, deliveryPath: 'broker-kick' },
+    });
+  });
+
   it('refuses an event whose kernel stamps disagree with the drained scope — terminal, no dispatch', async () => {
     const forged = routedEvent({ tenantId: tenantId.parse(ulid()) });
     const req = intent('connector:scrive', { payload: { executorId: 'scrive', event: forged } });
