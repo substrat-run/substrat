@@ -452,6 +452,7 @@ import {
   storeMoveJobAt,
   storeMoveJobId,
   storeRestoreFinishableUntil,
+  type SnapshotJobPin,
   type StoreMoveJobRecord,
   type StoreMoveJobs,
 } from './store-move-job.js';
@@ -731,6 +732,14 @@ export interface ControlPlaneApiOptions {
    * never hand off: the one must be durable before the wipe, the other's body is gone with its request.
    */
   storeMoveJobs?: StoreMoveJobs;
+  /**
+   * D-69 (#2854): whether a snapshot (`POST …/snapshots`) whose stores take more than one request's
+   * budget goes on in a store job (`storeMoveJobs`), answered 202 with the fork it is making, rather
+   * than refused (409) with nothing changed. Off by default, and nothing in the hosted worker sets it:
+   * with it off, or with no `storeMoveJobs`, a snapshot past the budget refuses as before. The other
+   * snapshot paths (a pre-promote snapshot, a tenant's, a reap's) never hand off whatever it says.
+   */
+  snapshotStoreJobs?: boolean;
   /**
    * The registered scope-store drivers (#2207) this control plane judges a scope's stores against
    * (`mayHoldScopeStores`, #2242), and a push's declared drivers and both uploads' plans
@@ -1657,6 +1666,9 @@ const snapshotScopeBody = z.object({
   kind: z.string().min(1).optional(),
   expiresAt: z.string().datetime({ offset: true }).optional(),
 });
+// D-69 (#2854), read only where `snapshotStoreJobs` is on: the fork a snapshot handed to a job is
+// making, to ask where it got to and, once its stores are staged, to finish it.
+const snapshotContinuationBody = z.object({ snapshotId: scopeIdSchema.optional() });
 
 // Move a fork's GC deadline (#3314): an instant, or `null` to pin it until deliberately deleted.
 // The key is required, so an empty body is a 400 rather than a silent pin.
@@ -8182,7 +8194,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     scope: Scope,
     opts: { kind?: string; expiresAt?: string },
     resolvedDeployment?: ScopeDeployment,
-  ): Promise<{ snapId: ScopeId; replay?: StoreErasureReplay }> => {
+    /**
+     * D-69 (#2854): where a store move past one request's budget goes on. Without it such a move
+     * refuses (409). With it the fork stays `provisioning`, its stores staged by the job, and this
+     * answers `{ snapId, job }` with nothing activated, bound or confirmed (`finishSnapshotJob`).
+     */
+    handOff?: StoreMoveJobs,
+  ): Promise<{ snapId: ScopeId; replay?: StoreErasureReplay; job?: StoreMoveJobRecord }> => {
     const actor = c.get('actor');
     const deployment = resolvedDeployment ?? await deploymentForScope(c, scope);
     const vertical = deployment?.client;
@@ -8245,7 +8263,37 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       if (reach) {
         const from = { tenantId, scopeId: scope.id, vertical: reach.vertical };
         const to = { ...from, scopeId: snapId };
-        const moved = await moveStores(snapshotEnds(reach.caller, from, to), reach.stores, `scope ${scope.id}'s stores`, options.storeMoveBudget);
+        const ends = snapshotEnds(reach.caller, from, to);
+        let moved: MovedStore[];
+        if (handOff) {
+          const step = await moveStoresOrHandOff(ends, reach.stores, options.storeMoveBudget);
+          if ('plan' in step) {
+            // Pinned now, so the fork is finished with the version and the script its bytes were
+            // copied under, whatever a promote or a serving move does to the source meanwhile.
+            const pin: SnapshotJobPin = {
+              sourceScopeId: scope.id,
+              versionId: scope.verticalVersionId,
+              sourceServingRef: scope.servingRef ?? null,
+              move: moveId && ref
+                ? { moveId, ref, servingRef: deployment.via === 'bound-version' ? null : ref, leaseMs: copyLeaseMs }
+                : null,
+            };
+            const record = newStoreMoveJob(
+              { id: storeMoveJobId('store-snapshot', tenantId, snapId), kind: 'store-snapshot', place: to, actor, snapshot: pin },
+              step.plan,
+            );
+            // The id names a fork minted here, so no other call can have started it. The copy's lease
+            // stays the move's: the job renews it, and the finish confirms it or the give-up settles it.
+            const job = await handOff.start(record).catch(async (e: unknown) => {
+              await discardMoves(ends, movesOf(step.plan));
+              throw e;
+            });
+            return { snapId, job };
+          }
+          moved = step.moved;
+        } else {
+          moved = await moveStores(ends, reach.stores, `scope ${scope.id}'s stores`, options.storeMoveBudget);
+        }
         try {
           await commitStages(reach.caller, to, moved, retryTransient);
         } finally {
@@ -8276,6 +8324,126 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     return { snapId, replay };
   };
 
+  /** The 202 a snapshot handed to a job answers (#2854): the fork it is making, and how far it got. */
+  const snapshotJobAnswer = (job: StoreMoveJobRecord) => ({
+    status: 'copying' as const,
+    snapshotId: job.spec.place.scopeId,
+    pages: job.pages,
+    storesMoved: job.plan ? job.plan.at : job.moved?.length ?? 0,
+    stores: job.plan?.stores.length ?? job.moved?.length ?? 0,
+    startedAt: new Date(job.spec.startedAt).toISOString(),
+  });
+
+  /**
+   * Give up a snapshot a job was staging (#2854): every stage it made at the fork's stores goes, best
+   * effort (the driver drops one left unused anyway), its copy settles as `retained` so reap and erasure
+   * still reach the bytes in the script (as a snapshot that fails in its request leaves them), and the
+   * job is forgotten. The fork stays `provisioning`: routed nowhere, never activated.
+   */
+  const giveUpSnapshotJob = async (c: ReqCtx, job: StoreMoveJobRecord): Promise<void> => {
+    const { spec } = job;
+    const move = spec.snapshot?.move;
+    if (options.platformScopeStores) {
+      const atFork = snapshotEnds(options.platformScopeStores, spec.place, spec.place);
+      await discardMoves(atFork, [...(job.moved ?? []), ...(job.plan ? movesOf(job.plan) : [])]);
+    }
+    if (move) {
+      await c.var.admin.settleScopeScriptCopy(c.get('actor'), tenantIdSchema.parse(spec.place.tenantId), scopeIdSchema.parse(spec.place.scopeId),
+        move.ref, move.moveId, 'retained').catch(() => undefined);
+    }
+    await options.storeMoveJobs?.forget(spec.id).catch(() => undefined);
+  };
+
+  /**
+   * Finish a snapshot whose stores a job staged (#2854), in the order a snapshot taken in one request
+   * runs: the stages committed, the source's erasures replayed, then the fork activated, bound to the
+   * version pinned at its start and routed onto the script its bytes were copied into, which confirms
+   * the copy. Before anything is committed it is refused, and given up, when the stages may have lapsed
+   * at the driver, when the fork is no longer the `provisioning` copy of `source` the job was started
+   * for (a sweep reaped it), or when its copy's lease can no longer be renewed. A failure past that
+   * settles the copy `retained` and forgets the job; the fork is left `provisioning`, as a snapshot that
+   * fails in its request leaves it.
+   */
+  const finishSnapshotJob = async (c: ReqCtx, source: Scope, job: StoreMoveJobRecord): Promise<StoreErasureReplay | undefined> => {
+    const actor = c.get('actor');
+    const { spec } = job;
+    const pin = spec.snapshot!;
+    const tenantId = tenantIdSchema.parse(spec.place.tenantId);
+    const fork = scopeIdSchema.parse(spec.place.scopeId);
+    const refuseAndGiveUp = async (message: string): Promise<never> => {
+      await giveUpSnapshotJob(c, job);
+      throw new ControlPlaneError(409, message);
+    };
+    if (Date.now() > storeRestoreFinishableUntil(job)) {
+      return refuseAndGiveUp(`the stores staged for snapshot ${fork} of scope ${source.id} were left too long and their stages lapse; take the snapshot again`);
+    }
+    const forkRecord = await c.var.admin.getScopeRecord(actor, tenantId, fork);
+    if (!forkRecord || forkRecord.status !== 'provisioning' || forkRecord.forkedFrom !== source.id) {
+      return refuseAndGiveUp(`snapshot ${fork} of scope ${source.id} is no longer being taken; take the snapshot again`);
+    }
+    if (pin.move && !(await c.var.admin.renewScopeScriptCopy(actor, tenantId, fork, pin.move.moveId, { leaseMs: pin.move.leaseMs }))) {
+      return refuseAndGiveUp(`the copy of snapshot ${fork} was settled before its stores were committed; take the snapshot again`);
+    }
+    let replay: StoreErasureReplay | undefined;
+    try {
+      const moved = job.moved ?? [];
+      if (moved.length > 0) {
+        if (!options.platformScopeStores) throw new ControlPlaneError(501, 'this control plane reaches no scope stores to commit the snapshot into');
+        try {
+          await commitStages(options.platformScopeStores, spec.place, moved, retryTransient);
+        } finally {
+          // The fork reads its stores through the version pinned at the start, as the source did.
+          replay = await replayPlatformStoreErasures(
+            c, { ...source, id: fork, verticalVersionId: pin.versionId, servingRef: pin.sourceServingRef }, scopeIdSchema.parse(source.id),
+          );
+        }
+      }
+      await c.var.admin.activateScope(actor, tenantId, fork);
+      if (pin.versionId) await c.var.admin.bindScopeVersion(actor, tenantId, fork, pin.versionId);
+      if (pin.move) {
+        await c.var.admin.setScopeServingRef(actor, tenantId, fork, pin.move.servingRef,
+          { confirmMove: { moveId: pin.move.moveId, source: 'retained' } });
+      }
+    } catch (e) {
+      if (pin.move) {
+        await c.var.admin.settleScopeScriptCopy(actor, tenantId, fork, pin.move.ref, pin.move.moveId, 'retained').catch(() => undefined);
+      }
+      await options.storeMoveJobs?.forget(spec.id).catch(() => undefined);
+      throw e;
+    }
+    await options.storeMoveJobs?.forget(spec.id).catch(() => undefined);
+    return replay;
+  };
+
+  /**
+   * A call naming a snapshot handed to a job (#2854): answered with where it got to while it stages,
+   * finished once it is done, refused with its failure once it failed. A fork of another source, or one
+   * no job is making, is unknown; one already finished is answered as it stands.
+   */
+  const continueSnapshot = async (c: Context<{ Variables: Vars }>, jobs: StoreMoveJobs, tenantId: TenantId, source: Scope, snapshotId: ScopeId) => {
+    const actor = c.get('actor');
+    const jobId = storeMoveJobId('store-snapshot', tenantId, snapshotId);
+    const found = await jobs.get(jobId);
+    const unknown = () => refuse(c, 'not_found', `no snapshot ${snapshotId} of scope ${source.id} is being taken`);
+    if (!found) {
+      const record = await c.var.admin.getScopeRecord(actor, tenantId, snapshotId);
+      return record && record.forkedFrom === source.id && record.status === 'active' ? c.json(record, 201) : unknown();
+    }
+    // The id carries the tenant; the source is the job's own, so a fork of another scope is not this one's.
+    if (found.spec.kind !== 'store-snapshot' || found.spec.snapshot?.sourceScopeId !== source.id) return unknown();
+    const job = storeMoveJobAt(found, Date.now());
+    if (job.status === 'copying') return c.json(snapshotJobAnswer(job), 202);
+    if (job.status !== 'done') {
+      await giveUpSnapshotJob(c, job);
+      return refuseStatus(c, job.error?.status ?? 500, job.error?.message ?? `snapshot ${snapshotId} of scope ${source.id} did not finish`);
+    }
+    const claimed = await jobs.claim(jobId, STORE_RESTORE_FINISH_HOLD_MS);
+    if (!claimed) return refuseStatus(c, 409, `snapshot ${snapshotId} of scope ${source.id} is being finished by another call`);
+    const replay = await finishSnapshotJob(c, source, claimed);
+    const record = await c.var.admin.getScopeRecord(actor, tenantId, snapshotId);
+    return c.json({ ...record, ...storeReplayFields(replay ? [replay] : []) }, 201);
+  };
+
   // The forks OF one scope — what a Snapshots UI lists. A directory read (kind,
   // provenance, expiry all live on the scope row); newest first.
   app.get('/tenants/:tenantId/scopes/:scopeId/snapshots', async (c) => {
@@ -8292,11 +8460,20 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   app.post('/tenants/:tenantId/scopes/:scopeId/snapshots', async (c) => {
     const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
     const scopeId = scopeIdSchema.parse(c.req.param('scopeId'));
-    const body = snapshotScopeBody.parse(await c.req.json().catch(() => ({})));
+    const raw: unknown = await c.req.json().catch(() => ({}));
+    const body = snapshotScopeBody.parse(raw);
     const scope = await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId);
     if (!scope) return refuse(c, 'not_found', `unknown scope for tenant: (${tenantId}, ${scopeId})`);
+    // D-69 (#2854): off by default. Where it is on, a snapshot past the store budget is handed to a job
+    // and a call naming the fork (`snapshotId`) asks for it or finishes it.
+    const jobs = options.snapshotStoreJobs ? options.storeMoveJobs : undefined;
     try {
-      const { snapId, replay } = await orchestratedSnapshot(c, tenantId, scope, body);
+      if (jobs) {
+        const { snapshotId } = snapshotContinuationBody.parse(raw);
+        if (snapshotId !== undefined) return await continueSnapshot(c, jobs, tenantId, scope, snapshotId);
+      }
+      const { snapId, replay, job } = await orchestratedSnapshot(c, tenantId, scope, body, undefined, jobs);
+      if (job) return c.json(snapshotJobAnswer(job), 202);
       const record = await c.var.admin.getScopeRecord(c.get('actor'), tenantId, snapId);
       // #2207: the fork's erasure replay, under the restore's rule: present only with something to report.
       return c.json({ ...record, ...storeReplayFields(replay ? [replay] : []) }, 201);

@@ -1,0 +1,275 @@
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
+import { ulid } from '@substrat-run/kernel';
+import { platformActorId, scopeId, tenantId, type ScopeId, type StoreDriverRegistration, type TenantId } from '@substrat-run/contracts';
+import {
+  advanceStoreMoveJob,
+  createControlPlaneApi,
+  createR2BackupStore,
+  DEV_ACTOR_HEADER,
+  memoryStoreMoveJobs,
+  UNSAFE_devPlatformActorAuth,
+  type VerticalClient,
+} from '../src/index.js';
+import { newStoreMovePlan, type StoreRequestBudget } from '../src/store-move.js';
+import { newStoreMoveJob, storeMoveJobId } from '../src/store-move-job.js';
+import { fakeBucket } from './fake-r2-bucket.js';
+import { fakeStoreDriver, platformOver, storeObject } from './helpers/store-fakes.js';
+
+/**
+ * A snapshot whose stores take more than one request's budget goes on in a store job (D-69, #2854),
+ * behind `snapshotStoreJobs`, off by default. The fork stays `provisioning` with its stores staged
+ * until the call naming it commits them, replays the source's erasures and activates it on the version
+ * pinned when it started. The driver cuts a page at 10 rows and the budget is two pages, so a GRAPH
+ * store of 25 rows always hands off.
+ */
+describe('a snapshot past the store budget goes on in a job, when switched on (#2854)', () => {
+  const staff = platformActorId.parse(ulid());
+  const t = tenantId.parse(ulid());
+  const u = tenantId.parse(ulid());
+  const auth = { [DEV_ACTOR_HEADER]: staff, 'content-type': 'application/json' };
+  const VERTICAL = 'snapdocs';
+  const graph: StoreDriverRegistration = { driver: 'graph', isolationBasis: { kind: 'writtenInRepo' }, dumpPageMaxBytes: 900_000 };
+  const tight: StoreRequestBudget = { pages: 2, ms: 60_000, sleep: async () => undefined };
+  let dir: string;
+  let host: SqliteScopeHost;
+  let versionId: string;
+
+  const publish = async (): Promise<string> => {
+    const id = ulid();
+    await host.admin.publishVersion(staff, {
+      id,
+      verticalSlug: VERTICAL,
+      version: `1.0.${id.toLowerCase()}`,
+      manifestDigest: `m-${id}`,
+      permissionDigest: 'p',
+      migrationDigest: 'g',
+      deploymentRef: `${VERTICAL}-${id.toLowerCase()}`,
+      manifestJson: JSON.stringify({
+        version: '1.0.0',
+        entry: 'index.js',
+        compatibilityDate: '2026-07-01',
+        registry: { permissions: [], roles: [], entityGrants: [] },
+        digests: { manifest: 'm', permission: 'p', migration: 'g' },
+        scopeStores: [{ binding: 'DOCS', driver: 'graph' }, { binding: 'GRAPH', driver: 'graph' }],
+      }),
+    });
+    await host.admin.admitVersion(staff, id);
+    return id;
+  };
+
+  beforeAll(async () => {
+    dir = mkdtempSync(join(tmpdir(), 'cp-snapshot-store-job-'));
+    host = new SqliteScopeHost({ dir });
+    await host.admin.createTenant(staff, { id: t, slug: 'snapshot-jobs-co', name: 'Snapshot Jobs Co' });
+    await host.admin.createTenant(staff, { id: u, slug: 'snapshot-jobs-other', name: 'Other Co' });
+    await host.admin.registerVertical(staff, { slug: VERTICAL, name: VERTICAL, source: 'cli' });
+    versionId = await publish();
+  });
+
+  afterAll(async () => {
+    await host.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const world = (opts: { switched?: boolean } = {}) => {
+    const deployment = { snapshotScope: async () => ({ tables: 1 }) };
+    const driver = fakeStoreDriver({ pageRows: 10 });
+    const { bucket } = fakeBucket();
+    const backups = createR2BackupStore(bucket);
+    // `stepMs: 0`: a job step moves one page, so a job takes several steps.
+    const jobs = memoryStoreMoveJobs({ stores: platformOver(driver), backups }, { stepMs: 0 });
+    const app = createControlPlaneApi({
+      host,
+      authenticate: UNSAFE_devPlatformActorAuth(),
+      verticals: { [VERTICAL]: deployment as unknown as VerticalClient },
+      scopeBackups: backups,
+      platformScopeStores: platformOver(driver),
+      storeDrivers: [graph],
+      storeMoveBudget: tight,
+      storeMoveJobs: jobs,
+      ...(opts.switched === false ? {} : { snapshotStoreJobs: true }),
+    });
+    const settle = async (): Promise<void> => {
+      for (let steps = 0; [...jobs.jobs.values()].some((job) => job.status === 'copying'); steps++) {
+        if (steps > 200) throw new Error('a store job did not end');
+        await jobs.pump();
+      }
+    };
+    return { app, driver, jobs, settle };
+  };
+  type World = ReturnType<typeof world>;
+
+  const install = async (tenant: TenantId = t): Promise<ScopeId> => {
+    const s = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: tenant, scopeId: s, vertical: VERTICAL });
+    await host.admin.activateScope(staff, tenant, s);
+    await host.admin.bindScopeVersion(staff, tenant, s, versionId);
+    return s;
+  };
+  const store = (s: string, binding: string, tenant: string = t) => storeObject(tenant, VERTICAL, s, binding);
+  const snapshot = (w: World, s: string, body: unknown = {}, tenant: string = t) =>
+    w.app.request(`/tenants/${tenant}/scopes/${s}/snapshots`, { method: 'POST', headers: auth, body: JSON.stringify(body) });
+  /** A source whose GRAPH store holds 25 rows (n0…n24) and DOCS 3, and a snapshot of it handed to a job. */
+  const started = async (w: World) => {
+    const s = await install();
+    w.driver.put(store(s, 'GRAPH'), 25);
+    w.driver.put(store(s, 'DOCS'), 3);
+    const res = await snapshot(w, s);
+    expect(res.status, await res.clone().text()).toBe(202);
+    const { snapshotId: fork } = (await res.json()) as { snapshotId: ScopeId };
+    return { s, fork };
+  };
+  const statusOf = async (s: string) => (await host.admin.getScopeRecord(staff, t, s as ScopeId))?.status;
+
+  it('switched off, a snapshot past the budget still refuses with a job store to hand to, and starts no job', async () => {
+    const w = world({ switched: false });
+    const s = await install();
+    w.driver.put(store(s, 'GRAPH'), 25);
+    const refused = await snapshot(w, s);
+    expect(refused.status).toBe(409);
+    expect(JSON.stringify(await refused.json())).toMatch(/budget of 2 pages/);
+    expect(w.jobs.jobs.size).toBe(0);
+    expect(w.driver.callsOf('substrat.commit-stage')).toBe(0);
+  });
+
+  it('switched on, the fork stays unrouted with its stores staged until the call naming it finishes it on the pinned version, with the source erasure made meanwhile replayed', async () => {
+    const w = world();
+    const { s, fork } = await started(w);
+    expect(await statusOf(fork)).toBe('provisioning');
+    const [job] = [...w.jobs.jobs.values()];
+    expect(job?.spec).toMatchObject({ kind: 'store-snapshot', place: { tenantId: t, scopeId: fork }, snapshot: { sourceScopeId: s, versionId } });
+    // Asked while it stages: where it got to, and nothing finished.
+    expect((await snapshot(w, s, { snapshotId: fork })).status).toBe(202);
+
+    // Meanwhile the source is erased for one subject and moved to another version.
+    await host.admin.shredSubject(staff, t, s, 'n0');
+    await host.admin.bindScopeVersion(staff, t, s, await publish());
+    await w.settle();
+    expect(await statusOf(fork)).toBe('provisioning');
+    expect(w.driver.idsOf(store(fork, 'GRAPH'))).toEqual([]);
+    expect(w.driver.stageOf(store(fork, 'GRAPH'))).toBeDefined();
+    expect(w.driver.callsOf('substrat.commit-stage')).toBe(0);
+
+    const done = await snapshot(w, s, { snapshotId: fork });
+    expect(done.status, await done.clone().text()).toBe(201);
+    const answer = (await done.json()) as { id: string; status: string; verticalVersionId: string; storeErasuresReplayed?: number };
+    expect(answer).toMatchObject({ id: fork, status: 'active', verticalVersionId: versionId });
+    expect(answer.storeErasuresReplayed).toBeGreaterThan(0);
+    expect(w.driver.idsOf(store(fork, 'GRAPH'))).toEqual(Array.from({ length: 24 }, (_, i) => `n${i + 1}`));
+    expect(w.driver.idsOf(store(fork, 'DOCS'))).toEqual(['n1', 'n2']);
+    expect(w.jobs.jobs.size).toBe(0);
+    // Asked again once finished, the fork is answered as it stands.
+    expect((await snapshot(w, s, { snapshotId: fork })).status).toBe(201);
+  });
+
+  it('a job refused part-way drops every stage it made, answers its refusal once, leaves the fork unrouted, and a new snapshot starts afresh', async () => {
+    const w = world();
+    const s = await install();
+    w.driver.put(store(s, 'GRAPH'), 25);
+    w.driver.put(store(s, 'DOCS'), 3);
+    let fork = '';
+    w.driver.intercept((call) => call.operation === 'substrat.stage-page' && call.objectName === store(fork, 'GRAPH') && (call.input as { seq: number }).seq === 2
+      ? Response.json({ error: { code: 'validation_failed', status: 422 } })
+      : undefined);
+    const res = await snapshot(w, s);
+    expect(res.status).toBe(202);
+    fork = ((await res.json()) as { snapshotId: string }).snapshotId;
+    await w.settle();
+    expect([...w.jobs.jobs.values()][0]?.status).toBe('failed');
+    expect(w.driver.stageOf(store(fork, 'GRAPH'))).toBeUndefined();
+    expect(w.driver.stageOf(store(fork, 'DOCS'))).toBeUndefined();
+
+    const refused = await snapshot(w, s, { snapshotId: fork });
+    expect(refused.status).toBe(422);
+    expect(w.jobs.jobs.size).toBe(0);
+    expect(await statusOf(fork)).toBe('provisioning');
+    expect(w.driver.callsOf('substrat.commit-stage')).toBe(0);
+    expect((await snapshot(w, s, { snapshotId: fork })).status).toBe(404);
+
+    w.driver.intercept(() => undefined);
+    const again = await snapshot(w, s);
+    expect(again.status).toBe(202);
+    expect(((await again.json()) as { snapshotId: string }).snapshotId).not.toBe(fork);
+  });
+
+  it('a done job left past its stages\' age is given up: its stages dropped, nothing committed, the fork never activated', async () => {
+    const w = world();
+    const { s, fork } = await started(w);
+    await w.settle();
+    const [id, job] = [...w.jobs.jobs.entries()][0]!;
+    w.jobs.jobs.set(id, { ...job, updatedAt: job.updatedAt - 8 * 3_600_000 });
+    const lapsed = await snapshot(w, s, { snapshotId: fork });
+    expect(lapsed.status).toBe(409);
+    expect(JSON.stringify(await lapsed.json())).toMatch(/left too long/);
+    expect(w.driver.stageOf(store(fork, 'GRAPH'))).toBeUndefined();
+    expect(w.driver.stageOf(store(fork, 'DOCS'))).toBeUndefined();
+    expect(w.driver.callsOf('substrat.commit-stage')).toBe(0);
+    expect(await statusOf(fork)).toBe('provisioning');
+    expect(w.jobs.jobs.size).toBe(0);
+  });
+
+  it('a fork is unknown under another source scope or another tenant, and the job is left as it was', async () => {
+    const w = world();
+    const { fork } = await started(w);
+    const other = await install();
+    const elsewhere = await install(u);
+    for (const res of [await snapshot(w, other, { snapshotId: fork }), await snapshot(w, elsewhere, { snapshotId: fork }, u)]) {
+      expect(res.status).toBe(404);
+    }
+    expect((await snapshot(w, other, { snapshotId: scopeId.parse(ulid()) })).status).toBe(404);
+    expect([...w.jobs.jobs.values()].map((job) => job.status)).toEqual(['copying']);
+  });
+
+  describe('the job holds the copy lease of the script the fork was copied into (#1722)', () => {
+    const place = (fork: string) => ({ tenantId: t, scopeId: fork, vertical: VERTICAL });
+    const snapshotJob = (source: string, fork: string) => newStoreMoveJob({
+      id: storeMoveJobId('store-snapshot', t, fork),
+      kind: 'store-snapshot',
+      place: place(fork),
+      actor: staff,
+      snapshot: { sourceScopeId: source, versionId, sourceServingRef: null, move: { moveId: 'm1', ref: 'script-a', servingRef: 'script-a', leaseMs: 60_000 } },
+    }, newStoreMovePlan([{ binding: 'GRAPH', driver: 'graph' }]));
+
+    it('renews the lease at every step, and stages from the source into the fork', async () => {
+      const driver = fakeStoreDriver({ pageRows: 10 });
+      const [source, fork] = [ulid(), ulid()];
+      driver.put(store(source, 'GRAPH'), 25);
+      const renewed: string[] = [];
+      const admin = { renewScopeScriptCopy: async (_a: unknown, _t: unknown, s: string, moveId: string) => {
+        renewed.push(`${s}/${moveId}`);
+        return { renewedAt: Date.now(), leaseUntil: new Date(Date.now() + 60_000).toISOString() };
+      } };
+      let job = snapshotJob(source, fork);
+      for (let steps = 0; job.status === 'copying'; steps++) {
+        if (steps > 20) throw new Error('the job did not end');
+        job = await advanceStoreMoveJob({ stores: platformOver(driver), admin }, job, { stepMs: 0 });
+      }
+      expect(job.status).toBe('done');
+      expect(renewed.length).toBeGreaterThanOrEqual(3);
+      expect(new Set(renewed)).toEqual(new Set([`${fork}/m1`]));
+      expect(driver.stageOf(store(fork, 'GRAPH'))?.pages).toHaveLength(3);
+      expect(driver.idsOf(store(fork, 'GRAPH'))).toEqual([]);
+    });
+
+    it.each([
+      ['a lease a sweep settled', { renewScopeScriptCopy: async () => null }, 409],
+      ['no ledger to renew it in', undefined, 501],
+    ])('fails on %s and drops the stage it made', async (_, admin, status) => {
+      const driver = fakeStoreDriver({ pageRows: 10 });
+      const [source, fork] = [ulid(), ulid()];
+      driver.put(store(source, 'GRAPH'), 25);
+      const first = await advanceStoreMoveJob(
+        { stores: platformOver(driver), admin: { renewScopeScriptCopy: async () => ({ renewedAt: 0, leaseUntil: '' }) } },
+        snapshotJob(source, fork), { stepMs: 0 },
+      );
+      expect(driver.stageOf(store(fork, 'GRAPH'))).toBeDefined();
+      const failed = await advanceStoreMoveJob({ stores: platformOver(driver), ...(admin ? { admin } : {}) }, first, { stepMs: 0 });
+      expect(failed).toMatchObject({ status: 'failed', error: { status } });
+      expect(driver.stageOf(store(fork, 'GRAPH'))).toBeUndefined();
+    });
+  });
+});

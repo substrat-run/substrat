@@ -612,10 +612,15 @@ export async function reconcileOwnConnectionScope(
  */
 export const ScopeCopyJobDO = defineCopyJobDO<Env, CopyJobRecord | StoreMoveJobRecord>({
   advance: async (env, job, step) => {
-    // D-69 (#2854): a backup's or a restore's store move past one request, in the same class.
+    // D-69 (#2854): a backup's, a restore's or a snapshot's store move past one request, in the same
+    // class. A snapshot's renews its fork's copy lease in the directory, as a preview copy's does.
     if (isStoreMoveJob(job)) {
       const backups = env.SCOPE_BACKUPS ? createR2BackupStore(env.SCOPE_BACKUPS) : undefined;
-      return advanceStoreMoveJob({ stores: platformStoresFor(env), ...(backups ? { backups } : {}) }, job, { stopped: step.stopped });
+      return advanceStoreMoveJob(
+        { stores: platformStoresFor(env), admin: hostFor(env).admin, ...(backups ? { backups } : {}) },
+        job,
+        { stopped: step.stopped },
+      );
     }
     const clientForRef = resolveVerticalRefFor(env);
     if (!clientForRef) {
