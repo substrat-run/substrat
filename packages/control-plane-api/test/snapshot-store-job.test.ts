@@ -294,6 +294,18 @@ describe('a snapshot past the store budget goes on in a job, when switched on (#
       watch.changes.length = 0;
       expect(await read(w, stalled.s, stalled.fork, watch)).toMatchObject({ state: 'failed', stalled: true, error: { status: 504 } });
       expect(w.jobs.jobs.get(id)?.status).toBe('copying');
+
+      // A step that lands while the route reads the fork and its ledger is judged on the record it left.
+      const get = w.jobs.get.bind(w.jobs);
+      let reads = 0;
+      w.jobs.get = async (jobId) => {
+        const held = await get(jobId);
+        if (jobId === id && reads++ === 0) w.jobs.jobs.set(id, { ...job, updatedAt: Date.now() });
+        return held;
+      };
+      watch.changes.length = 0;
+      expect(await status(w, stalled.s, stalled.fork).then((res) => res.json())).toMatchObject({ state: 'copying' });
+      expect(reads).toBe(2);
     });
 
     it('a fork no job names any more is unknown, never failed, unless its row says it was activated', async () => {

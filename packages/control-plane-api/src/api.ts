@@ -8503,7 +8503,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if (!source) return refuse(c, 'not_found', `unknown scope for tenant: (${tenantId}, ${scopeId})`);
     const unknownFork = () => refuse(c, 'not_found', `no snapshot ${snapshotId} of scope ${scopeId}`);
     // The job id carries the tenant; its source is the job's own, so a fork of another scope is not this one's.
-    const found = await jobs.get(storeMoveJobId('store-snapshot', tenantId, snapshotId));
+    const jobId = storeMoveJobId('store-snapshot', tenantId, snapshotId);
+    const found = await jobs.get(jobId);
     if (found && (found.spec.kind !== 'store-snapshot' || found.spec.snapshot?.sourceScopeId !== scopeId)) return unknownFork();
     const fork = await c.var.admin.getScopeRecord(actor, tenantId, snapshotId);
     if (!found && fork?.forkedFrom !== scopeId) return unknownFork();
@@ -8512,12 +8513,16 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       .map(({ scriptRef, moveId, state, role }) => ({ scriptRef, moveId, state, role }));
     const scope = fork ? { status: fork.status, forkedAt: fork.forkedAt ?? null, verticalVersionId: fork.verticalVersionId } : null;
     const base = { snapshotId, sourceScopeId: scopeId, scope, copies };
-    if (!found) {
-      return c.json(fork!.status === 'active'
+    // Judged on the record read after the reads above, against the clock taken with it: a step that landed
+    // meanwhile would otherwise read as a stall. A record gone meanwhile is answered as one no job names.
+    const current = found ? await jobs.get(jobId) : null;
+    const now = Date.now();
+    if (!current) {
+      return c.json(fork?.status === 'active'
         ? { ...base, state: 'finished' as const }
         : { ...base, state: 'unknown' as const, reason: 'no job record names this snapshot any more, and its scope is not active' });
     }
-    const job = storeMoveJobAt(found, Date.now());
+    const job = storeMoveJobAt(current, now);
     const progress = {
       pages: job.pages,
       storesMoved: job.plan ? job.plan.at : job.moved?.length ?? 0,
@@ -8529,14 +8534,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if (job.status === 'done') {
       return c.json({
         ...base, ...progress, state: 'staged' as const,
-        finishing: (job.claimedUntil ?? 0) > Date.now(),
+        finishing: (job.claimedUntil ?? 0) > now,
         finishableUntil: new Date(storeRestoreFinishableUntil(job)).toISOString(),
       });
     }
     return c.json({
       ...base, ...progress, state: 'failed' as const,
       // Read as failed here because its steps stopped; its record still says copying.
-      ...(found.status === 'copying' ? { stalled: true } : {}),
+      ...(current.status === 'copying' ? { stalled: true } : {}),
       error: job.error ?? { status: 500, message: `snapshot ${snapshotId} of scope ${scopeId} did not finish` },
     });
   });
