@@ -6,7 +6,7 @@ import { MockEmailTransport } from '@substrat-run/adapter-email';
 import { resolveScopedEnvSpec } from '@substrat-run/contracts';
 import { schema } from '../src/auth-schema.generated.js';
 import { SCHEMA_STATEMENTS } from '../db/ddl.generated.js';
-import { buildAuth, createAsSignUpScreen, type Auth } from '../src/auth.js';
+import { buildAuth, createAsSignUpScreen, selectAccountAsLogin, type Auth } from '../src/auth.js';
 import { AUTH_SERVER_ENV } from '../src/manifest.js';
 import { createAdminApi } from '../src/admin-api.js';
 import { ACCOUNT_LINKING, ALLOW_SIGNUP, REQUIRE_EMAIL_VERIFICATION, deliveredConfig, isTruthy, putDeliveredConfig } from '../src/settings.js';
@@ -433,6 +433,76 @@ describe('prompt=create opens sign-up and still resumes to the relying party (#3
   it('still advertises create in discovery', async () => {
     const res = await call('/.well-known/openid-configuration');
     expect(((await res.json()) as { prompt_values_supported: string[] }).prompt_values_supported).toContain('create');
+  });
+});
+
+describe('prompt=select_account is a fresh sign-in that returns to the relying party', () => {
+  it('lets someone signed in switch to another person and land at the application with that person’s code', async () => {
+    const registered = await call('/api/auth/oauth2/register', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ redirect_uris: [RP_REDIRECT], client_name: 'Switcher', application_type: 'native' }),
+    });
+    const rp = (await registered.json()) as { client_id: string; client_secret: string };
+    const newcomer = await authFor({ allowSignup: true }).api.signUpEmail({ body: NEWCOMER });
+    const verifier = base64url(crypto.getRandomValues(new Uint8Array(32)).buffer);
+    const challenge = base64url(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier)));
+
+    // Signed in as the administrator, the application asks to switch user.
+    const authorize = await call(
+      `/api/auth/oauth2/authorize?${new URLSearchParams({
+        response_type: 'code', client_id: rp.client_id, redirect_uri: RP_REDIRECT, scope: 'openid profile',
+        state: 'st-switch', code_challenge: challenge, code_challenge_method: 'S256', prompt: 'select_account',
+      })}`,
+      { headers: { 'sec-fetch-mode': 'navigate', cookie: await adminCookie() } },
+    );
+    // The sign-in screen despite the session, not `unsupported_prompt_select_account`.
+    const loginAt = authorize.headers.get('location') ?? '';
+    expect(loginAt.startsWith('/login?')).toBe(true);
+    const oauthQuery = new URL(`http://x${loginAt}`).search.slice(1);
+    expect(new URLSearchParams(oauthQuery).get('prompt')).toBe('login');
+
+    // They sign in as somebody else, and the request resumes to consent rather than `/login`.
+    const signedIn = await call('/api/auth/sign-in/email', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'sec-fetch-mode': 'cors' },
+      body: JSON.stringify({ email: NEWCOMER.email, password: NEWCOMER.password, oauth_query: oauthQuery }),
+    });
+    expect(signedIn.status).toBe(200);
+    const consentAt = ((await signedIn.json()) as { url?: string }).url ?? '';
+    expect(consentAt.startsWith('/consent?')).toBe(true);
+    const cookie = cookiesFrom(signedIn);
+    const consent = await call('/api/auth/oauth2/consent', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'sec-fetch-mode': 'cors', cookie },
+      body: JSON.stringify({ accept: true, oauth_query: new URL(`http://x${consentAt}`).search.slice(1) }),
+    });
+    const back = new URL(((await consent.json()) as { url: string }).url);
+    expect(`${back.origin}${back.pathname}`).toBe(RP_REDIRECT);
+    expect(back.searchParams.get('state')).toBe('st-switch');
+
+    // The code is the person switched to, not the one who was signed in.
+    const exchanged = await call('/api/auth/oauth2/token', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/x-www-form-urlencoded',
+        authorization: `Basic ${btoa(`${encodeURIComponent(rp.client_id)}:${encodeURIComponent(rp.client_secret)}`)}`,
+      },
+      body: new URLSearchParams({
+        grant_type: 'authorization_code', code: back.searchParams.get('code') ?? '', redirect_uri: RP_REDIRECT, code_verifier: verifier,
+      }).toString(),
+    });
+    expect(exchanged.status).toBe(200);
+    const idToken = ((await exchanged.json()) as { id_token: string }).id_token;
+    const claims = JSON.parse(atob(idToken.split('.')[1]!.replace(/-/g, '+').replace(/_/g, '/'))) as { sub: string };
+    expect(claims.sub).toBe(newcomer.user.id);
+  });
+
+  it('rewrites only what the plugin would accept, and leaves `none` for it to refuse', () => {
+    expect(selectAccountAsLogin({ client_id: 'c', prompt: 'select_account' })).toEqual({ client_id: 'c', prompt: 'login' });
+    expect(selectAccountAsLogin({ client_id: 'c', prompt: 'select_account consent login' })).toEqual({ client_id: 'c', prompt: 'login consent' });
+    expect(selectAccountAsLogin({ client_id: 'c', prompt: 'none select_account' })).toBeUndefined();
+    expect(selectAccountAsLogin({ client_id: 'c', prompt: 'consent' })).toBeUndefined();
   });
 });
 
