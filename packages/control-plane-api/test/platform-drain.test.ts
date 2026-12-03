@@ -39,6 +39,7 @@ import {
   modelUsageHandler,
   sweepRunsHandler,
   type PlatformRequestHandler,
+  type PlatformRequestOutcome,
   ControlPlaneError,
   VerticalClient,
 } from '../src/index.js';
@@ -976,6 +977,18 @@ describe('connectorDispatchHandler — executes a routed connector delivery (#57
   });
 });
 
+/**
+ * #3473: the readiness read attributes a provision-family receipt by its `deliveryPath` alone, so a
+ * settled one carries exactly the drain context's, and none without one (not broker-live).
+ */
+const DELIVERY_PATHS = ['broker-kick', 'drain', undefined] as const;
+const pathCtx = (deliveryPath: (typeof DELIVERY_PATHS)[number]) => (deliveryPath ? { deliveryPath } : {});
+function expectReceiptPath(outcome: PlatformRequestOutcome, deliveryPath: (typeof DELIVERY_PATHS)[number]): void {
+  expect(outcome.status).toBe('done');
+  if (deliveryPath) expect(outcome.result).toMatchObject({ deliveryPath });
+  else expect(outcome.result).not.toHaveProperty('deliveryPath');
+}
+
 describe('provisionSiblingHandler — provisions a sibling of the drained scope', () => {
   let dir: string;
   let host: SqliteScopeHost;
@@ -1076,6 +1089,12 @@ describe('provisionSiblingHandler — provisions a sibling of the drained scope'
     const next = fakeTransport([{ ...req, attempts: 1 }]);
     expect(await drainScopePlatformRequests(next.client, drainCtx, handler)).toMatchObject({ done: 1 });
   });
+
+  it.each(DELIVERY_PATHS)('a provisioned sibling records the drain context’s delivery path (%s) in its receipt', async (deliveryPath) => {
+    const handler = provisionSiblingHandler({ host, actor: staff, resolveVerticalForScope: async () => fakeVertical });
+    const req = intent('provision-sibling', { payload: { slug: `path-${ulid().slice(-8).toLowerCase()}`, name: 'Path', owner } });
+    expectReceiptPath(await handler({ tenantId: t, scopeId: parent, vertical: 'demo-vert', ...pathCtx(deliveryPath) }, req), deliveryPath);
+  });
 });
 
 describe('provisionChildHandler — provisions a child of the drained scope (#2995)', () => {
@@ -1170,6 +1189,12 @@ describe('provisionChildHandler — provisions a child of the drained scope (#29
     });
     expect(await host.admin.listScopes(staff, { tenantId: t })).toHaveLength(before);
   });
+
+  it.each(DELIVERY_PATHS)('a provisioned child records the drain context’s delivery path (%s) in its receipt', async (deliveryPath) => {
+    const req = intent('provision-child', { payload: { scopeType: 'record', slug: `path-${ulid().slice(-8).toLowerCase()}`, name: 'Path', owner } });
+    const outcome = await handlers()['provision-child']({ tenantId: t, scopeId: parent, vertical: 'demo-vert', ...pathCtx(deliveryPath) }, req);
+    expectReceiptPath(outcome, deliveryPath);
+  });
 });
 
 describe('archiveScopeHandler — archives a sibling named in the intent', () => {
@@ -1215,6 +1240,15 @@ describe('archiveScopeHandler — archives a sibling named in the intent', () =>
     const outcome = await handler()(ctx, intent('archive-scope', { payload: { scopeId: foreign } }));
     expect(outcome.status).toBe('failed');
     expect((await host.admin.getScopeRecord(staff, t, foreign))?.status).toBe('active'); // untouched
+  });
+
+  it.each(DELIVERY_PATHS)('an archive, and its idempotent re-run, record the drain context’s delivery path (%s)', async (deliveryPath) => {
+    const own = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: t, scopeId: own, vertical: 'demo-vert' });
+    await host.admin.activateScope(staff, t, own);
+    const drained = { ...ctx, ...pathCtx(deliveryPath) };
+    expectReceiptPath(await handler()(drained, intent('archive-scope', { payload: { scopeId: own } })), deliveryPath);
+    expectReceiptPath(await handler()(drained, intent('archive-scope', { payload: { scopeId: own } })), deliveryPath);
   });
 });
 
@@ -1687,6 +1721,14 @@ describe('provisionTenantHandler — a manager vertical creates a NEW customer t
     expect(adopted?.verticalVersionId).toBe(vId);
     expect(adopted?.status).toBe('active');
   });
+
+  it.each(DELIVERY_PATHS)('a provisioned tenant records the drain context’s delivery path (%s) in its receipt', async (deliveryPath) => {
+    const outcome = await provisionTenantHandler(deps())(
+      { ...ctx, ...pathCtx(deliveryPath) },
+      intent('provision-tenant', { payload: payloadFor(ulid(), ulid()) }),
+    );
+    expectReceiptPath(outcome, deliveryPath);
+  });
 });
 
 describe("provisionTenantHandler — a managed tenant signs in at the manager's team auth-server, and is a place there (#3202, D-72)", () => {
@@ -1947,6 +1989,16 @@ describe("provisionTenantHandler — a managed tenant signs in at the manager's 
       expect(JSON.parse(place.value)).toEqual([expect.objectContaining({ clientId: 'client-1' })]);
     }
   });
+
+  it.each(DELIVERY_PATHS)('a provisioned tenant with its sign-in records the drain context’s delivery path (%s)', async (deliveryPath) => {
+    fresh();
+    const outcome = await provisionTenantHandler(deps())(
+      { ...ctx, ...pathCtx(deliveryPath) },
+      intent('provision-tenant', { payload: payloadFor(ulid(), ulid()) }),
+    );
+    expect(outcome).toMatchObject({ result: { signIn: { clientId: expect.any(String) } } });
+    expectReceiptPath(outcome, deliveryPath);
+  });
 });
 
 describe('setEntitlementsHandler — reconcile a managed tenant to a plan\'s target set (#412)', () => {
@@ -2070,6 +2122,16 @@ describe('setEntitlementsHandler — reconcile a managed tenant to a plan\'s tar
     });
     // The reconcile's revoke side never ran: a 'flows' grant the other tenant held is still held.
     expect((await host.admin.listEntitlements(staff, other)).map((e) => e.entitlementKey)).toEqual(held);
+  });
+
+  it.each(DELIVERY_PATHS)('a reconciled plan records the drain context’s delivery path (%s) in its receipt', async (deliveryPath) => {
+    const outcome = await setEntitlementsHandler(deps())(
+      { ...ctx, ...pathCtx(deliveryPath) },
+      intent('set-entitlements', {
+        payload: { tenantId: customer, authScopeId: authScope, plan: 'enterprise', entitlements: [{ key: 'vault', plan: 'enterprise' }] },
+      }),
+    );
+    expectReceiptPath(outcome, deliveryPath);
   });
 });
 
