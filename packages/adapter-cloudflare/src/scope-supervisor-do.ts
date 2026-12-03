@@ -81,6 +81,11 @@ export interface ScopeSupervisorEnv {
   SUBSTRAT_VERSION_ID?: string;
   /** The app's slug: the last part of the isolate id. */
   SUBSTRAT_VERTICAL?: string;
+  /**
+   * The facet bundle as text, for a supervisor that reads its code from the env
+   * (`scopeFacetCodeFrom`, what a generated entry passes). Never imported by the script.
+   */
+  SCOPE_FACET?: string;
 }
 
 export interface ScopeSupervisorOptions {
@@ -101,6 +106,36 @@ export interface ScopeSupervisorOptions {
    * one (a test fixture's probe). Never read from the bundle.
    */
   readonly forward?: readonly string[];
+}
+
+/** The module a generated entry's facet bundle is loaded as (`scopeFacetCodeFrom`). */
+export const SCOPE_FACET_MODULE = 'scope-facet.js';
+
+/**
+ * The date a generated entry's facet runs at: the one the Track B spikes and the scope-facets suite
+ * ran facets and the Worker Loader on. Platform code's choice, never the app's.
+ */
+export const SCOPE_FACET_COMPATIBILITY_DATE = '2026-07-01';
+
+/**
+ * The facet's code as a generated entry supplies it (#3466): the bundle the upload carries as
+ * `SCOPE_FACET` text, built from the provision module's scope class (`renderScopeFacet` in
+ * `@substrat-run/model-emit`). An env without it is a supervised script shipped without its scope
+ * code, which fails the call that needed it, loudly, rather than serving an empty scope.
+ */
+export function scopeFacetCodeFrom(env: ScopeSupervisorEnv): ScopeFacetCode {
+  const text = env.SCOPE_FACET;
+  if (typeof text !== 'string' || text.length === 0) {
+    throw new Error(
+      'scope bundle: SCOPE_FACET holds no facet bundle; a supervised entry is served with its scope code as text (docs/architecture/scope-facets.md §7)',
+    );
+  }
+  return {
+    mainModule: SCOPE_FACET_MODULE,
+    modules: { [SCOPE_FACET_MODULE]: text },
+    compatibilityDate: SCOPE_FACET_COMPATIBILITY_DATE,
+    compatibilityFlags: ['nodejs_compat'],
+  };
 }
 
 /** See `ScopeSupervisorOptions.prearmMs`. */
