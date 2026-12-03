@@ -2,7 +2,7 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import { assetHash } from '@substrat-run/contracts';
 import { scopeWorkBindings } from '../src/deploy.js';
 import { createWfpUploader, createWfpModulesFetcher, clip, passBoxApplicationName } from '../src/wfp.js';
-import { upstreamStatusOf } from '../src/deploy.js';
+import { DeployUploadError, upstreamStatusOf } from '../src/deploy.js';
 import type { VerticalBundle } from '../src/deploy.js';
 
 /**
@@ -633,6 +633,28 @@ describe('createWfpUploader — the pass box container application (D-85, #3752)
 
     stub({ pages: [filler(3)] });
     await expect(upload()).rejects.toThrow(/no application of that name was found/);
+  });
+
+  it('names the missing Containers permission when the API refuses the token, keeping the status and the body', async () => {
+    const refusal = '{"success":false,"errors":[{"code":10000,"message":"Authentication error"}]}';
+    for (const at of ['create', 'list'] as const) {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (url: string, init?: { method?: string }) => {
+          if (url.endsWith('/bindings')) return Response.json({ result: [{ name: 'SUBSTRAT_PASSES', namespace_id: NS_ID }] });
+          if (url.endsWith('/containers/applications') && init?.method === 'POST') {
+            return new Response(at === 'create' ? refusal : '{}', { status: at === 'create' ? 403 : 409 });
+          }
+          if (url.includes('/containers/applications?page=')) return new Response(refusal, { status: 403 });
+          return new Response('{}', { status: 200 });
+        }),
+      );
+      const err = await upload().catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(DeployUploadError);
+      expect((err as DeployUploadError).message).toContain('(403)');
+      expect((err as DeployUploadError).message).toContain('CF_API_TOKEN lacks Account → Containers → Edit (needed by D-85 container passes)');
+      expect((err as DeployUploadError).message).toContain('Authentication error');
+    }
   });
 });
 

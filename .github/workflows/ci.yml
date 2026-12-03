@@ -71,6 +71,8 @@ jobs:
       - run: pnpm test:test-affected
       # The override advisory check's own tests (#1601); the check itself runs in audit.yml.
       - run: pnpm test:override-advisories
+      # The CF_API_TOKEN permission probes `secrets.mjs status` runs (#3814).
+      - run: pnpm test:secrets-token-probes
       - id: scope
         run: node tools/ci-scope.mjs
       # Whole on purpose, scoped PR or not: the lints below read built output from

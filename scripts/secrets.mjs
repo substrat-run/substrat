@@ -10,7 +10,8 @@
  * from a single flat env file you can keep in a password manager.
  *
  *   node scripts/secrets.mjs check                 # show the map + what the file covers (no values)
- *   node scripts/secrets.mjs status --env prod     # cross-check the file vs what's LIVE in Cloudflare
+ *   node scripts/secrets.mjs status --env prod     # cross-check the file vs what's LIVE in Cloudflare,
+ *                                                  # and probe CF_API_TOKEN's permissions (read-only)
  *   node scripts/secrets.mjs push --env prod       # upload to the deployed workers, THEN re-put
  *                                                  # the pair on every vertical (both rotation steps)
  *   node scripts/secrets.mjs push --env test       # same, for the CI test workers (<name>-test)
@@ -565,7 +566,43 @@ function liveSecretNames(dir, envFlag) {
   }
 }
 
-function cmdStatus() {
+/**
+ * The control plane's CF_API_TOKEN, asked for what a push needs before a tenant's push asks it
+ * (#3814). Each probe is one read-only call; a 401/403 names the permission the token lacks.
+ * Containers: D-85's uploader creates a container application per pass box, and lists them on a
+ * 409, both under Account → Containers → Edit, so a token without it fails the first push of a
+ * vertical declaring a container-placed job with a bare "Authentication error".
+ */
+const TOKEN_PROBES = [
+  {
+    what: 'Containers',
+    path: (account) => `/accounts/${account}/containers/applications?per_page=1`,
+    lacks: 'CF_API_TOKEN lacks Account → Containers → Edit (needed by D-85 container passes)',
+  },
+];
+
+/**
+ * Runs {@link TOKEN_PROBES} against the account. Returns one line per probe: `ok`, or the
+ * failure with its status. Never prints or returns the token.
+ */
+async function probeTokenPermissions({ token, accountId, fetchFn = fetch }) {
+  const results = [];
+  for (const p of TOKEN_PROBES) {
+    let res;
+    try {
+      res = await fetchFn(`https://api.cloudflare.com/client/v4${p.path(accountId)}`, { headers: { Authorization: `Bearer ${token}` } });
+    } catch (e) {
+      results.push({ what: p.what, ok: false, message: `${p.what}: could not reach the Cloudflare API (${e?.message ?? e})` });
+      continue;
+    }
+    if (res.ok) results.push({ what: p.what, ok: true });
+    else if (res.status === 401 || res.status === 403) results.push({ what: p.what, ok: false, message: `${p.lacks} (${res.status})` });
+    else results.push({ what: p.what, ok: false, message: `${p.what}: the probe answered ${res.status}` });
+  }
+  return results;
+}
+
+async function cmdStatus() {
   const values = parseEnvFile(filePath);
   const envFlag = env === 'prod' ? [] : ['--env', env];
   console.log(`file: ${filePath}   vs   LIVE Cloudflare secrets (env: ${env})\n`);
@@ -592,6 +629,20 @@ function cmdStatus() {
       console.log(`    [${l}${f}] ${secretName}${note}`);
     }
     console.log();
+  }
+  // What the control plane's token can do, not only that it is set: a missing permission is
+  // otherwise found by a tenant's push.
+  if (env === 'dev') return;
+  if (!values.CF_API_TOKEN || !values.CF_ACCOUNT_ID) {
+    console.log('● CF_API_TOKEN permissions  (skipped: CF_API_TOKEN or CF_ACCOUNT_ID is not in the file)');
+    return;
+  }
+  console.log('● CF_API_TOKEN permissions  (read-only probes)');
+  const results = await probeTokenPermissions({ token: values.CF_API_TOKEN, accountId: values.CF_ACCOUNT_ID });
+  for (const r of results) console.log(r.ok ? `    ✓ ${r.what}` : `    ✗ ${r.message}`);
+  if (results.some((r) => !r.ok)) {
+    console.error(`\n✗ fix the token's permissions: pnpm env:provision --env ${env}${env === 'prod' ? ' --confirm-prod' : ''} updates it in place`);
+    process.exitCode = 1;
   }
 }
 
@@ -869,7 +920,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       cmdCheck();
       break;
     case 'status':
-      cmdStatus();
+      await cmdStatus();
       break;
     case 'push':
       await cmdPush();
@@ -887,15 +938,17 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       await cmdGithub();
       break;
     default:
-      // Lines 3–30 of this file: the intro, the command list and the flags. Kept as a
+      // Lines 3–31 of this file: the intro, the command list and the flags. Kept as a
       // slice rather than a duplicated string so the help cannot drift from the header.
-      console.log(readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n').slice(2, 30).join('\n').replace(/^ \*?/gm, ''));
+      console.log(readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n').slice(2, 31).join('\n').replace(/^ \*?/gm, ''));
       if (cmd) fail(`unknown command '${cmd}'`);
   }
 }
 
 export {
   MANIFEST,
+  probeTokenPermissions,
+  TOKEN_PROBES,
   connectStateKeyGap,
   GENERATABLE,
   STORE_KEY_AUDIENCES,
