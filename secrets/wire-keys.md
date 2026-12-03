@@ -230,8 +230,8 @@ curl -sS -X POST "$CONTROL_PLANE/wire-auth/readiness" -H 'content-type: applicat
 ```
 
 `since` is required for a key drop, and refused when it is missing, not an instant, or in the future;
-the report echoes it back. Each page lists its scripts and three lists of blockers: `signedOnly`,
-`keyDrop` (only when one is asked about) and `credentialWithdrawal`. A gate is clear only when no
+the report echoes it back. Each page lists its scripts and four lists of blockers: `signedOnly`,
+`keyDrop` (only when one is asked about), `credentialWithdrawal` and `version2`. A gate is clear only when no
 page, from the start of the fleet, lists a blocker for it. Every reason is a fixed sentence, naming at
 most a setting or a vertical, never a key, a key id or a tenant.
 
@@ -243,6 +243,12 @@ most a setting or a vertical, never a key, a key id or a tenant.
   confirming one after it, a row the report cannot read, or a walk longer than the rows it reads), the
   confirmation is unknown, and `signed-only` and every key drop are blocked until a confirming walk
   runs again. For a key drop, that walk must also have begun after `since`.
+- **Version 2 (`version2`).** What blocks the signers sending `substrat-wire/2` (K-66, #3373): each
+  script whose record says its entry verifies version 1 only (`envelope: 1`), which refuses a version 2
+  envelope as malformed, plus every unknown or unconfirmed record and an unknown confirming walk, as
+  for every gate. A script uploaded without the entry verifies nothing and is not listed. It has no
+  standing blocker and reads no setting. The switch itself is a change to the signers' code, not a
+  setting, and no signer sends version 2 yet.
 - **Standing blockers of `signed-only`.** Listed on every page until a later step answers them: each
   route a signer leaves unsigned by design, by method, path and reason (today the streamed attachment
   upload, `POST /internal/connector-attachment-stream`, RFC §3.6, Q5), and the cutover counters (§8),

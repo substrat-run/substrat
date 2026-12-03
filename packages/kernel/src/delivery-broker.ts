@@ -40,6 +40,15 @@ import {
   type BrokerLakeSink,
 } from './broker-counts.js';
 import {
+  BROKER_DELIVERY_EVENT_MAX_MS,
+  nextDeliveryEventShipAt,
+  pruneBrokerDeliveryEvents,
+  recordDeliveryEvents,
+  shipBrokerDeliveryEvents,
+  type BrokerDeliveryEventOutcome,
+  type BrokerDeliveryEventSink,
+} from './broker-delivery-events.js';
+import {
   eraseSubjectFromBroker,
   screenErasedSubjects,
   type BrokerErasure,
@@ -355,6 +364,12 @@ export interface BrokerStoreOptions {
   random?: () => number;
   /** Epoch ms when the store opens, to judge what it held against its bound. Defaults to `Date.now`. */
   now?: () => number;
+  /**
+   * #3472: record each retry, dead letter and pause for the lake's delivery stream
+   * (`broker-delivery-events.ts`), in the transaction that decides it. Off by default: a broker with
+   * no delivery lake to ship to records none.
+   */
+  deliveryEvents?: boolean;
 }
 
 /** One delivery due: a message, and the receiver it is for. */
@@ -497,6 +512,8 @@ export class BrokerStore {
   private readonly receivers: string;
   private readonly timing: BrokerTiming;
   private readonly random: () => number;
+  /** #3472: whether delivery events are recorded for the lake. */
+  private readonly events: boolean;
 
   constructor(
     private readonly sql: BrokerSql,
@@ -507,6 +524,7 @@ export class BrokerStore {
     this.receivers = JSON.stringify([...this.policies.keys()]);
     this.timing = { ...BROKER_TIMING, ...opts.timing };
     this.random = opts.random ?? Math.random;
+    this.events = opts.deliveryEvents === true;
     migrateBrokerStore(sql);
     // A store opened with receivers over rows held while it had none: those still inside their bound
     // become due, from when they arrived, at every receiver it has now. One past it is dropped first,
@@ -653,6 +671,8 @@ export class BrokerStore {
   delivered(id: string, receiver: string, now: number): void {
     this.sql.transaction(() => {
       this.count(id, receiver, 'delivered', "d.state = 'pending'", now);
+      // #3472: a landed delivery closes the receiver's pause, if it was open.
+      if (this.events && this.paused(receiver)) this.note(id, receiver, 'pause-end', 'resumed', now);
       this.sql.run(
         `UPDATE broker_deliveries SET state = 'delivered', next_at = NULL, settled_at = ?, last_error = NULL, last_status = NULL
           WHERE message_id = ? AND receiver = ? AND state = 'pending'`,
@@ -683,6 +703,7 @@ export class BrokerStore {
         const until = Math.max(r.blocked_until ?? 0, now + wait);
         this.saveReceiver(receiver, { ...r, blocked_until: until });
         if (row) {
+          this.note(id, receiver, 'retry', 'slowed', now, { attempts: row.attempts, status, waitMs: wait });
           this.sql.run(
             'UPDATE broker_deliveries SET next_at = ?, last_error = ?, last_status = ? WHERE message_id = ? AND receiver = ?',
             now + wait, failure.error, status, id, receiver,
@@ -692,6 +713,7 @@ export class BrokerStore {
       }
       if (failure.kind === 'fail') {
         // The receiver answered: it is up, and this message will never land there.
+        if (r.open) this.note(id, receiver, 'pause-end', 'resumed', now, { status });
         this.sql.run('DELETE FROM broker_receivers WHERE receiver = ?', receiver);
       } else if (r.open) {
         // A failed probe: paused again, for longer.
@@ -699,6 +721,7 @@ export class BrokerStore {
         this.saveReceiver(receiver, { failures: r.failures + 1, open: 1, pause_ms: pause, blocked_until: now + pause });
       } else if (r.failures + 1 >= this.timing.pauseAfterFailures) {
         this.saveReceiver(receiver, { failures: r.failures + 1, open: 1, pause_ms: this.timing.pauseMs, blocked_until: now + this.timing.pauseMs });
+        this.note(id, receiver, 'pause-start', 'paused', now, { attempts: row ? row.attempts + 1 : 0, status, waitMs: this.timing.pauseMs });
       } else {
         this.saveReceiver(receiver, { ...r, failures: r.failures + 1 });
       }
@@ -707,6 +730,7 @@ export class BrokerStore {
       const policy = this.policies.get(receiver) ?? DEFAULT_DELIVERY_POLICY;
       if (failure.kind === 'fail' || attempts >= policy.attempts) {
         this.count(id, receiver, 'dead', "d.state = 'pending'", now);
+        this.note(id, receiver, 'dead-letter', 'dead', now, { attempts, status });
         this.sql.run(
           `UPDATE broker_deliveries SET state = 'dead', attempts = ?, next_at = NULL, dead_at = ?, last_error = ?, last_status = ?
             WHERE message_id = ? AND receiver = ?`,
@@ -715,9 +739,11 @@ export class BrokerStore {
         return 'dead';
       }
       this.count(id, receiver, 'retried', "d.state = 'pending'", now);
+      const backoff = backoffMs(policy, attempts, this.random);
+      this.note(id, receiver, 'retry', 'scheduled', now, { attempts, status, waitMs: backoff });
       this.sql.run(
         'UPDATE broker_deliveries SET attempts = ?, next_at = ?, last_error = ?, last_status = ? WHERE message_id = ? AND receiver = ?',
-        attempts, now + backoffMs(policy, attempts, this.random), failure.error, status, id, receiver,
+        attempts, now + backoff, failure.error, status, id, receiver,
       );
       return 'retry';
     });
@@ -813,6 +839,15 @@ export class BrokerStore {
       const args = [id, now - this.timing.deadLetterRetentionMs, receiver ?? null, receiver ?? null];
       const moved = this.sql.all<{ receiver: string }>(`SELECT receiver FROM broker_deliveries ${where}`, ...args);
       for (const m of moved) this.count(id, m.receiver, outcome, "d.state = 'dead'", now);
+      if (this.events) {
+        recordDeliveryEvents(
+          this.sql,
+          { step: 'dead-letter', outcome, receiver: { column: 'd.receiver' }, attempts: { column: 'd.attempts' }, status: null, now },
+          `FROM broker_deliveries d JOIN broker_messages m ON m.id = d.message_id
+            WHERE d.message_id = ? AND d.state = 'dead' AND d.dead_at > ? AND (? IS NULL OR d.receiver = ?)`,
+          ...args,
+        );
+      }
       this.sql.run(`${update} ${where}`, now, ...args);
       return moved.length;
     });
@@ -831,6 +866,43 @@ export class BrokerStore {
       receiver,
     );
     addBrokerCounts(this.sql, rows.map((r) => ({ tenantId: r.tenant_id, scopeId: r.scope_id, channel: r.kind, receiver, outcome, n: 1 })), now);
+  }
+
+  /**
+   * #3472: record one delivery event about (message, receiver), in the caller's transaction, when the
+   * store records them. `status` is the receiver's answer; `waitMs` the wait the broker chose.
+   */
+  private note(
+    id: string,
+    receiver: string,
+    step: 'retry' | 'dead-letter' | 'pause-start' | 'pause-end',
+    outcome: BrokerDeliveryEventOutcome,
+    now: number,
+    more: { attempts?: number; status?: number | null; waitMs?: number | null } = {},
+  ): void {
+    if (!this.events) return;
+    const attempts =
+      more.attempts ??
+      Number(
+        this.sql.all<{ attempts: number }>('SELECT attempts FROM broker_deliveries WHERE message_id = ? AND receiver = ?', id, receiver)[0]
+          ?.attempts ?? 0,
+      );
+    recordDeliveryEvents(
+      this.sql,
+      { step, outcome, receiver, attempts, status: more.status ?? null, waitMs: more.waitMs ?? null, now },
+      'FROM broker_messages m WHERE m.id = ?',
+      id,
+    );
+  }
+
+  /** #3472: ship one batch of the delivery events the lake does not have; a throwing sink drops nothing. */
+  shipDeliveryEvents(sink: BrokerDeliveryEventSink, app: string, environment?: string): Promise<number> {
+    return shipBrokerDeliveryEvents(this.sql, sink, app, environment);
+  }
+
+  /** #3472: when the delivery events are next due to ship (the oldest one's time), or null with none. */
+  nextDeliveryEventShipAt(): number | null {
+    return nextDeliveryEventShipAt(this.sql);
   }
 
   /** #3474: the exact counts on or after `since` (a UTC day). */
@@ -852,7 +924,8 @@ export class BrokerStore {
    * Epoch ms the store next has work: the earliest of the next delivery that can go (a lane's head, at
    * a receiver it has, after the receiver's pause or slow-down) and the moment a kept row's bound runs
    * out (a settled message's `deliveredRetentionMs`, a dead letter's `deadLetterRetentionMs`, a held
-   * message's `heldRetentionMs`). Null only when it holds nothing, so an idle broker arms nothing and
+   * message's `heldRetentionMs`, an unshipped delivery event's `BROKER_DELIVERY_EVENT_MAX_MS`, whether
+   * or not this store still records them). Null only when it holds nothing, so an idle broker arms nothing and
    * a busy one never keeps a row past its bound for want of an alarm. A message waiting behind its
    * lane's head is not work: the head's settling is what wakes it.
    */
@@ -878,6 +951,8 @@ export class BrokerStore {
       row?.dead == null ? null : row.dead + this.timing.deadLetterRetentionMs,
       row?.held == null ? null : row.held + this.timing.heldRetentionMs,
       row?.ttl ?? null,
+      // The prune drops an event strictly older than the bound, so the wake is one ms past it.
+      ((oldest) => (oldest === null ? null : oldest + BROKER_DELIVERY_EVENT_MAX_MS + 1))(nextDeliveryEventShipAt(this.sql)),
     ].filter((t): t is number => t !== null);
     return times.length ? Math.min(...times) : null;
   }
@@ -904,6 +979,16 @@ export class BrokerStore {
         now,
       );
       pruneBrokerCounts(this.sql, now);
+      if (this.events) {
+        recordDeliveryEvents(
+          this.sql,
+          { step: 'dead-letter', outcome: 'expired', receiver: { column: 'd.receiver' }, attempts: { column: 'd.attempts' }, now },
+          `FROM broker_deliveries d JOIN broker_messages m ON m.id = d.message_id WHERE d.state = 'dead' AND d.dead_at <= ?`,
+          now - this.timing.deadLetterRetentionMs,
+        );
+      }
+      // Bounded whether or not this broker records: one whose delivery lake was unbound keeps no rows forever.
+      pruneBrokerDeliveryEvents(this.sql, now);
       this.sql.run(
         "UPDATE broker_deliveries SET state = 'expired', settled_at = dead_at WHERE state = 'dead' AND dead_at <= ?",
         now - this.timing.deadLetterRetentionMs,
@@ -943,6 +1028,15 @@ export class BrokerStore {
       expiring.map((r) => ({ tenantId: r.tenant_id, scopeId: r.scope_id, channel: r.kind, receiver: r.receiver, outcome: 'dead', n: Number(r.n) })),
       now,
     );
+    if (this.events) {
+      recordDeliveryEvents(
+        this.sql,
+        { step: 'dead-letter', outcome: 'dead', receiver: { column: 'd.receiver' }, attempts: { column: 'd.attempts' }, now },
+        `FROM broker_deliveries d JOIN broker_messages m ON m.id = d.message_id
+          WHERE d.state = 'pending' AND m.expires_at IS NOT NULL AND m.expires_at <= ?`,
+        now,
+      );
+    }
     this.sql.run(
       `UPDATE broker_deliveries SET state = 'dead', next_at = NULL, dead_at = ?, last_error = ?, last_status = NULL
         WHERE state = 'pending'

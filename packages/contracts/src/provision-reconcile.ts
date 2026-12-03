@@ -77,3 +77,77 @@ export const reconcileProgressReading = z.object({
   asOf: instant,
 });
 export type ReconcileProgressReading = z.infer<typeof reconcileProgressReading>;
+
+/** `GET /verticals/:slug/reconcile-parity`'s query: the receipts' window, and optionally one version. */
+export const reconcileParityQuery = z
+  .object({
+    /** The promote the reading is about. Required: the admin log is never pruned, so an open window reads it all. */
+    since: instant,
+    until: instant.optional(),
+    version: z.string().min(1).optional(),
+  })
+  .refine((q) => q.until === undefined || Date.parse(q.since) <= Date.parse(q.until), {
+    message: '`since` is later than `until`',
+    path: ['until'],
+  });
+/** What a caller writes: the instants as ISO strings. */
+export type ReconcileParityQuery = z.input<typeof reconcileParityQuery>;
+
+/** Which path wrote a receipt, read off its admin-log row's actor. */
+const byPath = z.object({
+  /** Written by the on-wake handler (`RECONCILE_ON_WAKE_ACTOR`): the scope's own ask. */
+  onWake: count,
+  /** Written by the batched phase (the platform sweep's actor). */
+  pass: count,
+  /** Written by anyone else: a provision, a staff reconcile, a restore. */
+  other: count,
+});
+
+/**
+ * The on-wake reconcile against the batched pass, one row per version (K-69, RFC §7.5, #3540): the
+ * evidence the batched phase is retired on, read from what is already kept — the directory's scope
+ * rows (the progress count's rule) and the receipts' admin-log rows (`markScopeProvisioned`), which
+ * name the path that wrote them. Nothing is woken to read it. Staff only.
+ *
+ * Every count is of the vertical's active primary installs. A receipt is counted under the version
+ * it NAMES, never the one its scope runs now, so a version's row says only what was done for it.
+ */
+export const reconcileParityReading = z.object({
+  vertical: z.string().min(1),
+  /** What the vertical's stable serving script runs, or null before its first in-place serve. */
+  servingVersionId: z.string().min(1).nullable(),
+  /** The receipts read: written at or after `since`, before `until` when given. */
+  since: instant,
+  until: instant.nullable(),
+  versions: z.array(
+    z.object({
+      versionId: z.string().min(1),
+      /** Installs running this version now. */
+      installs: count,
+      /** Of those, the ones neither reconcile has anything left to do for. */
+      settled: count,
+      /** Of those, the ones still behind: what the next pass would reconcile against this version. */
+      pending: z.object({ total: count, receipt: count, followUp: count }),
+      /** Installs with a receipt naming this version in the window, by the path that wrote their latest one. */
+      receipts: byPath,
+      /**
+       * The settled installs by the path of their latest receipt for this version in the window. `before`:
+       * no receipt for this version was found in the window read — settled before `since`, after
+       * `until` (the scope rows are read as they stand), or past a `truncated` read's cap.
+       */
+      settledBy: byPath.extend({ before: count }),
+    }),
+  ),
+  /** Installs whose running version the directory cannot name. */
+  unknown: count,
+  /** Previews and forks: not installs, never reconciled. */
+  copies: count,
+  /** Receipt rows read from the admin log, newest first: each installing tenant's in the window, or, for a vertical installed in more tenants than the read has pages, the whole log's. */
+  receiptsRead: count,
+  /** True when the reading stopped at its row cap (its installing tenants' receipts, or the whole log's for a widely installed vertical): older receipts in the window may be left out, so narrow `since`. */
+  truncated: z.boolean(),
+  /** The whole vertical's count: no install of any version is behind. */
+  complete: z.boolean(),
+  asOf: instant,
+});
+export type ReconcileParityReading = z.infer<typeof reconcileParityReading>;

@@ -211,6 +211,19 @@ connection, `apps/control-plane/src/connection-sweep.ts`).
 The pass still walks the connections in this phase. Replacing the walk with the safety net's query
 over a due index (rfc/tenant-scale.md §7.4) is the follow-up, once `started` has been watched.
 
+**The tenant due index (#3540), the safety net's first half.** A tenant's due-work object (reaps,
+copy cleanup, hostname steps, lifecycle retries) can note its earliest due row, after every arm, in
+one index object per environment (`defineTenantDueIndexDO`, adapter-cloudflare), and `null` once it
+holds nothing. The index keeps one row per tenant, ordered by that time, so the tenants whose earliest
+row is more than an hour gone are the head of one index range: `overdue` reads it a bounded page at a
+time (100), and `lag` counts it (up to 1 000) with the oldest wait. A note carries a stamp read from
+the object's clock: a note older than the row's is dropped, so notes arriving out of order leave the
+later one standing; a clear keeps its stamp, so a late arm cannot bring the tenant back; and a reset
+object's next note is newer than any it sent. A note that fails is logged and never thrown, so the
+object's alarm and rows, and the pass's handoff check, stand without the index. Nothing binds it yet,
+and nothing acts on the selection: the hourly nudger that would, and retiring the pass's check, are
+the next steps.
+
 ### 3.3 The CP-less vertical's own timer (#461) — landed
 
 A **CP-less dispatch vertical** (scope-local-permissions.md §8 stage 3 — what `substrat push`
@@ -294,6 +307,22 @@ the sweep's. So after a promote, with nothing woken to read it:
   the receipts the scopes' own asks wrote, and the same query with the sweep's actor the ones the pass
   wrote. An install the pass reconciled that woke after the promote is a miss on the on-wake path; one
   that slept through it is the pass doing its job.
+- `GET /verticals/:slug/reconcile-parity?since=<promote>` puts the two together, one row per version
+  (`readReconcileParity`, #3540). For each version: the installs running it, how many are settled
+  and how many still pending (on their receipt, or on its follow-up), the installs with a receipt
+  naming it in the window by the path that wrote their latest one (`onWake`, `pass`, `other`), and
+  the settled installs by that same path, `before` for one with no receipt for the version found in
+  the window read (settled before `since`, after `until`, or past a `truncated` read's cap). A
+  receipt is filed under the version it names, never the one its scope runs now, so a version's row
+  holds only work done for it. `until` bounds the receipts and not the scope rows, which are always
+  read as they stand; `version` returns one row. A window that ends before it starts is refused. The
+  receipts are read from the directory, which keeps the admin log whole, newest first and at most
+  10 000 rows; past that it says `truncated`. A vertical installed in at most 10 tenants is read one
+  installing tenant at a time (a receipt's row names its tenant and scope, not its vertical), so
+  another vertical's receipts count against the cap only where a tenant installs both. One installed
+  in more is read from the whole log, so a reading stays a few directory calls however widely the
+  vertical is listed; there a busy promote elsewhere can crowd it out, and it says `truncated`.
+  Staff-only, like the progress count: absent from `BUILDER_ROUTES` and the tenant pins.
 
 `control-plane-api/test/provision-reconcile-parity.test.ts` holds the parity in CI: over one directory
 with an install on the serving script, one on an earlier major's script (K-65), a pinned one, one

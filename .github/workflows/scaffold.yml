@@ -82,7 +82,10 @@ jobs:
   # Separate job, so a red example never reads as a red scaffold or hides one. It runs
   # the three scripts the example's README tells a user to run, with npm rather than
   # pnpm because npm refuses an unmet peer where pnpm only warns. What it proves is that
-  # the pins still install, compile and bundle — not that they are the latest release;
+  # the pins still install and compile, and that `substrat push --check` holds: the
+  # committed generated entry is what the pinned model-emit renders, the layer rules,
+  # the migration replay, and the entry bundled for a Worker (#3378) — not that they
+  # are the latest release;
   # a caret on a `0.x` pin keeps resolving the older minor, and bumping it stays a
   # maintenance edit. `inputs.from` does not apply: the example has no local mode.
   external-vertical:
@@ -107,4 +110,4 @@ jobs:
       # exactly what this example must not do.
       - run: npm install --no-audit --no-fund
       - run: npm run typecheck
-      - run: npm run dry-run
+      - run: npm run check

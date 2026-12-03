@@ -1,0 +1,164 @@
+/**
+ * Track B (broker RFC §6, #3466): what the scope supervisor and the scope class in facet mode
+ * share, and the two fences between a scope as it runs today and a scope as a facet.
+ *
+ * Imports nothing from `scope-do.ts`, so the scope class can call the rollback fence without a
+ * cycle, and the supervisor can read the same names.
+ *
+ * **Nothing here moves data.** A facet's SQLite is separate from the storage a scope object holds
+ * today (D-70), so an existing scope's rows stay where they are. The fences make that safe in both
+ * directions, and the move itself is parked (RFC §6.6, `docs/architecture/scope-facets.md`):
+ *
+ * - **Forward fence.** A supervisor woken on an object whose own storage holds a scope's data (it ran
+ *   as a scope before facets) refuses every call. Facet mode admits new scopes only. Serving such an
+ *   object from an empty facet would answer as if the scope had no rows.
+ * - **Rollback fence.** A supervisor that serves an object writes `SUPERVISOR_MARKER_TABLE` into the
+ *   object's own storage before its first call into the facet. The scope class running as an object
+ *   (today's default) refuses to construct on storage carrying that marker. Rolling a script back to
+ *   the default class would otherwise answer from the object's empty storage while the scope's rows
+ *   sit in the facet, and a provision there would split one scope into two.
+ */
+
+/**
+ * The table a supervisor keeps in its object's own storage, and the marker the rollback fence reads.
+ * Never in a facet's storage, never in the spine a module can see: the supervisor's database is not
+ * the scope's.
+ */
+export const SUPERVISOR_MARKER_TABLE = '_substrat_supervisor';
+
+/**
+ * The tables whose rows mean a scope object holds data — the scope class's own `holdsData` set,
+ * which `scope-do.ts` reads from here. A table that exists but is empty means an object woke and
+ * made its spine, and nothing more: no row to lose.
+ */
+export const HOLDS_DATA_TABLES = ['_substrat_migrations', '_substrat_tuples', '_substrat_outbox', '_substrat_schedule_state'] as const;
+
+/** What the forward fence answers with. A class, so a caller can tell it from an operation's own error. */
+export class ScopeFacetFenced extends Error {
+  override readonly name = 'ScopeFacetFenced';
+}
+
+/** What the rollback fence throws from the scope class's constructor. */
+export class ScopeSupervisedFenced extends Error {
+  override readonly name = 'ScopeSupervisedFenced';
+}
+
+/** The narrow storage read both fences need: synchronous SQL over the object's own database. */
+interface FenceStorage {
+  readonly sql: { exec(query: string, ...params: unknown[]): { toArray(): unknown[] } };
+}
+
+function hasTable(storage: FenceStorage, name: string): boolean {
+  return storage.sql.exec(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?`, name).toArray().length > 0;
+}
+
+/** Does this object's own storage hold a scope's rows (the forward fence's question)? */
+export function holdsScopeData(storage: FenceStorage): boolean {
+  return HOLDS_DATA_TABLES.some(
+    (table) => hasTable(storage, table) && storage.sql.exec(`SELECT 1 FROM ${table} LIMIT 1`).toArray().length > 0,
+  );
+}
+
+/** Has a supervisor served this object (the rollback fence's question)? */
+export function servedBySupervisor(storage: FenceStorage): boolean {
+  return hasTable(storage, SUPERVISOR_MARKER_TABLE);
+}
+
+/**
+ * The rollback fence, run by the scope class as an object before it creates any table of its own.
+ * Read-only: one `sqlite_master` lookup per wake, and on an object no supervisor ever served it
+ * finds nothing and changes nothing.
+ */
+export function assertNotSupervised(storage: FenceStorage): void {
+  if (servedBySupervisor(storage)) {
+    throw new ScopeSupervisedFenced(
+      'this scope runs as a facet: its rows are in the facet, not in this object. The scope class ' +
+        'will not serve it as an object, which would answer from empty storage. Serve it through ' +
+        'the scope supervisor again; moving a scope out of its facet is not built',
+    );
+  }
+}
+
+/**
+ * The header a live subscriber names the last event it heard with, so a socket opened again after
+ * a reset, a deploy or a dropped connection resumes from there rather than from now. Read by the
+ * supervisor only; the scope as an object keeps its own rule (the poll is the floor).
+ */
+export const LIVE_RESUME_HEADER = 'x-substrat-live-since';
+
+/**
+ * What the supervisor tells the facet about each socket it holds: the socket's tag, the
+ * subscription the facet admitted, and the last event this socket's walk has passed.
+ */
+export interface SupervisedLiveSocket {
+  readonly sid: string;
+  readonly attachment: unknown;
+  readonly cursor: string;
+}
+
+/** The facet's answer to a catch-up pass: each socket's new cursor, and whether rows remain. */
+export interface LiveCatchUp {
+  readonly cursors: Record<string, string>;
+  readonly behind: boolean;
+}
+
+/** A subscription request as the supervisor hands it to the facet: plain values, no `Request` object. */
+export interface LiveAdmitRequest {
+  readonly url: string;
+  readonly headers: [string, string][];
+}
+
+/** The facet's answer to an admission: a refusal, or the subscription to hold and where it starts. */
+export type LiveAdmission =
+  | {
+      readonly admitted: false;
+      /** The refusal, as plain values: rebuilt into a `Response` by the supervisor. */
+      readonly status: number;
+      readonly headers: [string, string][];
+      readonly body: string;
+    }
+  | { readonly admitted: true; readonly subscription: Record<string, unknown>; readonly cursor: string };
+
+/** What one forwarded call returns besides its value: a wake the facet asked for, and its tenant. */
+export interface SupervisedReply<T = unknown> {
+  readonly value: T;
+  /** The earliest instant (epoch ms) the facet asked to be woken at during the call, or null. */
+  readonly wakeAt: number | null;
+  /** The tenant the facet's scope was provisioned for, once it has been. */
+  readonly tenant: string | null;
+}
+
+/** The two calls the facet makes back to the supervisor while it fans out. */
+export interface LiveSocketsHandle {
+  liveSend(sid: string, frame: string): void;
+  liveClose(sid: string, code: number, reason: string): void;
+}
+
+/**
+ * The scope class's methods a supervisor does not forward as RPC: the ones it answers itself
+ * (`fetch`, `alarm`, the socket handlers) and the facet-only entry points it calls by name.
+ */
+export const SUPERVISOR_OWNED_METHODS: ReadonlySet<string> = new Set([
+  'constructor',
+  'fetch',
+  'alarm',
+  'webSocketMessage',
+  'webSocketClose',
+  'webSocketError',
+  'supervisedCall',
+  'liveAdmit',
+  'liveCatchUp',
+]);
+
+/**
+ * The scope class's RPC surface a supervisor forwards: every method on its prototype but the ones
+ * the supervisor answers itself. Read from the platform's own class, never from a bundle, so an app
+ * cannot widen what its supervisor forwards.
+ */
+export function scopeRpcMethods(prototype: object): string[] {
+  return Object.getOwnPropertyNames(prototype).filter((name) => {
+    if (SUPERVISOR_OWNED_METHODS.has(name)) return false;
+    const descriptor = Object.getOwnPropertyDescriptor(prototype, name);
+    return typeof descriptor?.value === 'function';
+  });
+}

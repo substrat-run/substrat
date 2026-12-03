@@ -13,33 +13,48 @@ minor, and a stale one silently installs code a release has moved past.
 
 ## What it is
 
-One deployable Cloudflare Worker that composes:
+One vertical, on a **generated** worker entry. You write what exists; the entry is
+rendered from it:
 
-- `@substrat-run/kernel` + `@substrat-run/contracts` — the runtime and vocabulary
-- `@substrat-run/adapter-cloudflare` — the Durable-Object scope host
-- `@substrat-run/vertical-auth` — the OIDC relying party (login, callback,
-  session cookie); `@substrat-run/dev-issuer` is the local issuer it signs in at
-- `@substrat-run/engine-workorder` — a **published engine**, proving engines
-  resolve and bundle from npm
-- [`src/notes.ts`](src/notes.ts) — **your own module**, a minimal one
+- [`spec/model.ts`](spec/model.ts) — **what exists**: a `note` entity, the two
+  operations on it (`notes/create`, `notes/list`) with the HTTP route each declares,
+  and the composed engine's `workorder/list` at `/api/workorders`
+- [`src/notes.ts`](src/notes.ts) — **your own module**, a minimal one: its handlers
+  bound to that declaration, its migration and its manifest
+- [`src/provision.ts`](src/provision.ts) — the modules the scope runs
+  (`@substrat-run/engine-workorder`, a **published engine**, and yours), the one
+  `member` role, and the permission surface `substrat push` reads
+- [`src/world.ts`](src/world.ts) and [`src/personas.ts`](src/personas.ts) — the
+  sample world: Ada, a member, and Bo, signed in and holding no role
+- [`public/index.html`](public/index.html) — a tiny buildless page, served as the
+  vertical's static asset at `/`
+- `src/worker.generated.ts` — **the entry, generated** by `substrat entry` with the
+  `@substrat-run/model-emit` this package pins. It mounts the declared operations,
+  sign-in (`@substrat-run/vertical-host`'s door, with the tenant's identity
+  directory), the scope's Durable Object and the platform's contract. Do not edit
+  it: change a declaration and re-emit.
 
-It is self-contained: it embeds its own control plane and seeds its own tenant and
-scope. Registering into a separately-deployed shared control plane is what
-`substrat push` does, and this example deliberately does not.
+The `substrat` block in [`package.json`](package.json) is the declaration the entry
+is rendered from (`entry`) and the runtime needs a push derives the deploy config
+from (`runtimeNeeds`), so there is no `wrangler.jsonc` to author.
 
 ## Run it
 
 ```sh
 npm install        # or pnpm install --ignore-workspace, from inside this repo
-npm run dev        # the dev issuer on :8879 + wrangler dev on :8787 — no Cloudflare account needed
+npm run dev        # the dev issuer on :8879 + `substrat serve` on :8787 — no Cloudflare account needed
 ```
 
-Then **open <http://localhost:8787> in your browser**: a tiny built-in page lets
-you *Seed world*, **Sign in**, add notes, and see them — driving the same API
-below. Signing in is a real OpenID Connect round-trip to
-`@substrat-run/dev-issuer`, whose only shortcut is that it lists names instead of
-asking for a password. Pick **Ada** (a member) to write notes, or **Bo** (signed
-in, holds no role) to see the permission check refuse.
+`substrat serve` runs the generated entry in workerd as the platform runs it: it
+provisions one scope, seats the sample world in it (Ada and Bo, each linked to a
+principal of their own), and points sign-in at the dev issuer. `PORT` moves the API
+and `ISSUER_PORT` the issuer.
+
+Then **open <http://localhost:8787> in your browser**: the page lets you **Sign
+in**, add notes, and see them — driving the same API below. Signing in is a real
+OpenID Connect round-trip to `@substrat-run/dev-issuer`, whose only shortcut is that
+it lists names instead of asking for a password. Pick **Ada** (a member) to write
+notes, or **Bo** (signed in, holds no role) to see the permission check refuse.
 
 > **Running from inside this repo:** `examples/` is deliberately **not** a pnpm
 > workspace member, so a plain `pnpm install` here would target the whole
@@ -56,9 +71,6 @@ in, holds no role) to see the permission check refuse.
 ### Or drive the API directly
 
 ```sh
-# provision the world once (tenant → entitlements → scope → activate → role → identity links)
-curl -s -X POST http://localhost:8787/seed
-
 # a token for a persona, minted by the dev issuer — impersonation lives at the
 # issuer, never in the vertical
 T=$(curl -s -X POST localhost:8879/dev/token -d '{"sub":"dev|ada"}' | jq -r .access_token)
@@ -75,66 +87,51 @@ Both list routes are **paged**. The body is the entries and the walk rides in a
 
 ```sh
 curl -si -H "$A" 'http://localhost:8787/api/notes?limit=2' | grep -i '^link:'
-# link: <http://localhost:8787/api/notes?limit=2&cursor=01M1…>; rel="next"
+# link: <http://localhost:8787/api/notes?limit=2&cursor=eyJ2…>; rel="next"
 ```
 
-No `rel="next"` means the walk is over.
+No `rel="next"` means the walk is over. Notes come newest first.
+
+A refusal is a problem document (RFC 9457) with the status it names: Bo's token
+gets `403` and `"detail": "permission denied: notes:write"`, and an empty note a
+`400`.
 
 ## Deploy it
 
 ```sh
-npm run cf:deploy   # needs a Workers Paid plan (Durable Object SQLite)
+npx substrat login     # once
+npm run push           # substrat push: the platform builds and serves this vertical
 ```
 
-The four OIDC settings are passed by the `dev` script only, so a deployed worker
-authenticates nobody until you give it an issuer — every `/api/*` call answers
-401 and says which settings are missing:
-
-```sh
-npx wrangler secret put OIDC_ISSUER          # your issuer's origin
-npx wrangler secret put OIDC_CLIENT_ID
-npx wrangler secret put OIDC_CLIENT_SECRET
-npx wrangler secret put SESSION_SECRET       # signs the session cookie
-npx wrangler secret put OIDC_AUDIENCE        # optional — the `aud` your issuer sets, if any
-```
-
-`POST /seed` links the dev cast **only when `OIDC_ISSUER` is a local origin**:
-anyone can pick those names at the dev issuer, so linking them against a real
-issuer would hand principals to whoever it happens to call `dev|ada`. Against a
-real issuer, link your own subjects yourself — two calls, not one, because a link
-into an unregistered pool is refused:
-
-```ts
-const provider = `oidc:${OIDC_ISSUER}`; // the pool key the contract names, per issuer
-await host.admin.registerIdentityPool(STAFF, { provider, topology: 'tenant-bound', tenantId: T });
-await host.admin.linkIdentity(STAFF, { provider, externalId: sub, principal, tenantId: T, scopeId: S });
-```
-
-The pool is keyed by issuer because a `sub` only means something within the issuer
-that minted it — the worker resolves logins under the same key, so repointing
-`OIDC_ISSUER` starts a fresh namespace rather than inheriting the old one's links.
-If your issuer sets an `aud` on the tokens it mints, set `OIDC_AUDIENCE` too, or a
-token it minted for some other API is accepted here.
+A pushed vertical runs behind the platform's router, which names the tenant and
+scope each request is for, and signs in at the issuer the tenant's install is
+configured with. Nothing here carries a secret or an issuer of its own: the
+platform delivers those settings. `npm run check` (`substrat push --check`) runs
+the push's whole local gate with no login: the layer rules, the entry still
+matching its declarations, the migrations replayed against a populated scope, the
+permission surface, and the entry bundled for a Worker.
 
 ## The shape to copy
 
-- **Your module** ([`src/notes.ts`](src/notes.ts)) is a manifest + migrations +
-  operations + the schemas the host parses them against. Every operation checks a
-  permission first, reads the clock as `ctx.now()`, returns a page rather than a
-  table, and emits a kernel-stamped event — the rules the platform enforces
-  mechanically.
-- **Parsing is the host's job.** The module hands over `operationInputs`, and the
-  scope parses an invocation against them before the guards and the handler run,
-  on every path in (HTTP, test, seed, schedule). Handlers do not hand-parse.
-- **The worker** ([`src/worker.ts`](src/worker.ts)) bundles the modules into a
-  `ScopeDO`, exports the `ControlPlaneDO`, and resolves the caller → `getScope` →
-  `invoke`. Resolving the caller is two steps, the same two every OIDC-only
-  vertical takes: verify the request against the issuer to get a `sub`, then ask
-  the identity directory which principal that subject is. Adding another engine is one import plus one entry in `MODULES` and its
-  entitlement key in the seed.
-- **Provisioning is two calls, not one** (K-31): `provisionScope` writes the
-  directory row as `provisioning` and `activateScope` is the vertical's
-  confirmation that the scope exists. `getScope` fails closed in between.
+- **Your module** ([`src/notes.ts`](src/notes.ts)) binds its handlers to the
+  declaration with `operationsFor`, so a handler whose input or return disagrees
+  with `spec/model.ts` is a compile error. Every operation checks a permission
+  first, reads the clock as `ctx.now()`, and emits a kernel-stamped event; the list
+  is `derive: 'list'`, so the kernel writes its check and its keyset walk.
+- **Parsing is the host's job.** The same binding hands the host the declared
+  schemas, and the scope parses an invocation against them before the guards and
+  the handler run, on every path in (HTTP, test, seed, schedule). Handlers do not
+  hand-parse.
+- **The entry is generated, not written.** Adding an operation to a declared bag
+  needs no re-emit; changing the `substrat.entry` declaration or the provision
+  module's exports does: run `npm run entry`. `substrat serve` and `substrat push`
+  refuse an entry that no longer matches what the pinned model-emit renders, and
+  name that command. Adding another engine is one import plus one entry in
+  `MODULES`, and its keys in `NOTES_PERMISSIONS`.
+- **People are the door's.** The generated entry resolves the caller in two steps,
+  the same two every OIDC-only vertical takes: verify the request against the issuer
+  to get a `sub`, then ask the tenant's identity directory which principal that
+  subject is. The vertical runs no credential store and never sees a password.
 
 ## Keeping it alive
 
@@ -143,25 +140,18 @@ This example is only worth having if it still installs. The pins in
 PR gate resolves them. The `external-vertical` job in
 [`.github/workflows/scaffold.yml`](../../.github/workflows/scaffold.yml) runs the
 three commands below against the registry after every release and weekly, so a
-pin that no longer installs or compiles goes red there. It does not catch a pin
-that is merely *behind*: a caret on a `0.x` package pins the *minor*, so a stale
-pin installs an older release rather than failing. To check by hand:
+pin that no longer installs, compiles or renders the same entry goes red there. It
+does not catch a pin that is merely *behind*: a caret on a `0.x` package pins the
+*minor*, so a stale pin installs an older release rather than failing. To check by
+hand:
 
 ```sh
 npm install                                # must not error on a peer
 npm run typecheck                          # the published surfaces still compile
-npm run dry-run                            # …and still bundle into a worker
+npm run check                              # …the entry is current, and the push's local gate holds
 ```
 
 If `npm install` refuses on a peer, or `typecheck` reports a surface that moved,
 that is the example doing its job: it is the earliest place an external consumer's
-breakage shows up.
-
-## What this example does *not* show
-
-The per-tenant `IdentityDO` from `@substrat-run/vertical-auth`, with its
-owner-claim and invite flows. This example is self-contained and embeds its own
-control plane, so that control plane's identity directory is where `sub` →
-principal lives. A vertical deployed with `substrat push` keeps no control plane
-and would use the `IdentityDO` instead — the auth seam in the `npm create substrat`
-template's `src/worker.ts` marks where it goes.
+breakage shows up. After bumping `@substrat-run/model-emit`, run `npm run entry`
+and commit the re-rendered entry: `check` refuses a stale one.

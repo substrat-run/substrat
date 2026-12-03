@@ -6,7 +6,7 @@ import { openRequestInUrl } from '../lib/request-url';
 import { msLabel } from '../lib/request-detail';
 import { DEV_MOCK } from '../lib/mock';
 import { mockTrace } from '../lib/mock-trace';
-import { hopLabel, offsetLabel, sourceLine, traceLayout, type TraceRow } from '../lib/trace';
+import { hopLabel, offsetLabel, traceCoverage, traceLayout, type TraceCoverage, type TraceRow } from '../lib/trace';
 import { useEscapeLayer } from '../lib/escape-stack';
 
 /**
@@ -66,6 +66,7 @@ export function TraceSlideOver({
 
   const view = s.state === 'ready' ? s.view : null;
   const layout = view ? traceLayout(view) : null;
+  const coverage = view ? traceCoverage(view, Date.now()) : null;
 
   return (
     <>
@@ -102,7 +103,7 @@ export function TraceSlideOver({
         <div style={{ padding: 20, display: 'flex', flexDirection: 'column', gap: 20 }}>
           {s.state === 'loading' && <Quiet>Following the trace…</Quiet>}
           {s.state === 'error' && <Quiet tone="danger">The trace could not be read ({s.message}).</Quiet>}
-          {view && layout && (
+          {view && layout && coverage && (
             <>
               <div>
                 <div style={{ fontSize: 17, fontWeight: 600 }}>
@@ -111,11 +112,12 @@ export function TraceSlideOver({
                   {layout.spanMs > 1 ? <span style={{ ...mono, fontSize: 13, color: 'var(--text-secondary)', fontWeight: 400 }}> · {msLabel(layout.spanMs)}</span> : null}
                 </div>
                 <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', marginTop: 6 }}>
-                  {layout.apps.join(' → ') || 'No app recorded a hop under this trace in the window read.'}
+                  {layout.apps.join(' → ') ||
+                    (view.sources.logs.state === 'read' ? 'No app recorded a hop under this trace in the window read.' : 'Which apps it reached is not known: the request and app lines were not read.')}
                 </div>
               </div>
 
-              <Sources view={view} />
+              <Sources coverage={coverage} />
 
               {view.awaiting.length > 0 && (
                 <Section title="Not received yet">
@@ -134,7 +136,7 @@ export function TraceSlideOver({
 
               <Section title="Hops" hint="in order, timed from the first">
                 {layout.rows.length === 0 ? (
-                  <Quiet>No hop of this trace was found between {view.since.slice(11, 19)} and {view.until.slice(11, 19)} UTC.</Quiet>
+                  <Quiet>{coverage.emptyText}</Quiet>
                 ) : (
                   <div role="list" style={{ border: '1px solid var(--border-subtle)', borderRadius: 8, overflow: 'hidden' }}>
                     {layout.rows.map((row, i) => (
@@ -142,7 +144,7 @@ export function TraceSlideOver({
                     ))}
                   </div>
                 )}
-                {view.incomplete && <Quiet>More was recorded under this trace than one read takes; the list is its first part.</Quiet>}
+                {coverage.incompleteText && <Quiet>{coverage.incompleteText}</Quiet>}
               </Section>
             </>
           )}
@@ -152,19 +154,41 @@ export function TraceSlideOver({
   );
 }
 
-function Sources({ view }: { view: TraceView }) {
+/**
+ * Each store the trace is read from, as a row: whether it was read, what it puts on the list, and
+ * the plane's own reason when it has one. A source not read is said with what the list lacks
+ * because of it, so a missing kind of hop never reads as one that did not happen.
+ */
+function Sources({ coverage }: { coverage: TraceCoverage }) {
   return (
-    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-      {(['logs', 'lake', 'broker'] as const).map((key) => {
-        const line = sourceLine(key, view.sources[key]);
-        const color = line.tone === 'ok' ? 'var(--status-success-fg)' : line.tone === 'danger' ? 'var(--status-danger-fg)' : 'var(--text-tertiary)';
-        return (
-          <span key={key} title={view.sources[key].detail ?? undefined} style={{ fontSize: 12, padding: '3px 10px', borderRadius: 999, border: '1px solid var(--border-subtle)', background: 'var(--surface-inset)' }}>
-            <span style={{ fontWeight: 600 }}>{line.name}</span> <span style={{ color }}>{line.tone === 'ok' ? '✓ ' : ''}{line.text}</span>
-          </span>
-        );
-      })}
-    </div>
+    <Section title="Sources" hint={coverage.summary}>
+      <div role="list" aria-label="Sources" style={{ border: '1px solid var(--border-subtle)', borderRadius: 8, overflow: 'hidden' }}>
+        {coverage.sources.map((s, i) => {
+          const color = s.tone === 'ok' ? 'var(--status-success-fg)' : s.tone === 'danger' ? 'var(--status-danger-fg)' : 'var(--text-tertiary)';
+          return (
+            <div
+              key={s.key}
+              role="listitem"
+              data-source={s.key}
+              data-state={s.read ? 'read' : 'unread'}
+              style={{ padding: '7px 12px', borderTop: i === 0 ? undefined : '1px solid var(--border-subtle)', fontSize: 12.5, background: s.read ? undefined : 'var(--surface-inset)' }}
+            >
+              <div style={{ display: 'flex', gap: 8, alignItems: 'baseline', flexWrap: 'wrap' }}>
+                <span style={{ fontWeight: 600 }}>{s.name}</span>
+                <span style={{ color }}>
+                  {s.read ? '✓ ' : ''}
+                  {s.text}
+                </span>
+              </div>
+              <div style={{ color: 'var(--text-secondary)', marginTop: 2 }}>
+                {s.read ? `Gives ${s.gives}.` : `Not on the list: ${s.gives}.`}
+                {s.detail ? <span style={{ color: 'var(--text-tertiary)' }}> {s.detail}</span> : null}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </Section>
   );
 }
 

@@ -80,6 +80,8 @@ export * from './connections.js';
 export * from './connection-landing.js';
 export * from './vertical-connector.js';
 export * from './credential-binding.js';
+export * from './credential-injection.js';
+export * from './egress-gate.js';
 export * from './connector-call-target.js';
 export * from './connection-health.js';
 export * from './control-plane.js';

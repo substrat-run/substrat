@@ -52,6 +52,12 @@ export const INDEX_VALUE_EXPORTS = [
   'BROKER_COUNT_SHIP_MS',
   // #3474: the broker telemetry's published Analytics Engine layout, and the binding both sides write through.
   'BROKER_DATA_POINT_LAYOUT',
+  // #3472: the broker's delivery events for the lake's own stream: its binding, steps and bounds.
+  'BROKER_DELIVERY_EVENT_MAX_MS',
+  'BROKER_DELIVERY_EVENT_RETRY_MS',
+  'BROKER_DELIVERY_EVENT_SHIP_BATCH',
+  'BROKER_DELIVERY_EVENT_STEPS',
+  'BROKER_DELIVERY_LAKE_BINDING',
   // K-74: how long a broker with no receiver holds a message; the Durable Object broker arms its prune on it.
   'BROKER_HELD_RETENTION_MS',
   // #3474: the Pipelines binding a broker ships its exact counts through.
@@ -666,6 +672,9 @@ export const INDEX_VALUE_EXPORTS = [
   'environmentOfPreviewSlug',
   // #3639: the environment a scope belongs to whatever its effects, what erasure finds its broker by.
   'environmentOfScopeIn',
+  // D-83 (#3530 step 5): an edge per environment. Which instance answers a peer call from a scope that
+  // is no install; both adapters' resolvePeerInstance and the hosted peerCallTarget apply it.
+  'environmentPeerResolutionIn',
   // #3638: the named environment a scope is the preview of, or null.
   'environmentPreviewOfScopeIn',
   'environmentServedVersionIn',
@@ -886,6 +895,8 @@ export const INDEX_VALUE_EXPORTS = [
   'moduleRowsErased',
   'moveImportCursor',
   'moveSwitch',
+  // D-83 (#3530 step 5): the named environment a scope is and may act as now (active, pinned), or null.
+  'namedEnvironmentScopeIn',
   'newImpersonationSession',
   'newMarkupRow',
   // K-63 (#3624): an erasure at a master reaches its dependents; both adapters keep what is owed.

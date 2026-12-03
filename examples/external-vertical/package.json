@@ -4,28 +4,66 @@
   "private": true,
   "type": "module",
   "description": "A Substrat vertical built from published packages — the 'build an app outside the repo' example, deliberately not a workspace member so it proves an npm install works",
+  "substrat": {
+    "slug": "external-vertical",
+    "permissions": "src/provision.ts",
+    "entry": {
+      "out": "src/worker.generated.ts",
+      "model": "spec/model.ts",
+      "operations": [
+        "notesOperations",
+        "workorderRoutes"
+      ],
+      "ownerRole": "member",
+      "world": "src/world.ts"
+    },
+    "runtimeNeeds": {
+      "entry": "src/worker.generated.ts",
+      "stores": [
+        {
+          "binding": "SCOPE",
+          "class": "ScopeDO"
+        },
+        {
+          "binding": "SWEEPER",
+          "class": "SweeperDO"
+        },
+        {
+          "binding": "AUTH",
+          "class": "IdentityDO"
+        }
+      ],
+      "assets": {
+        "directory": "public"
+      }
+    }
+  },
   "scripts": {
-    "typecheck": "tsc -p tsconfig.json --noEmit",
-    "dev": "concurrently -n issuer,worker -c magenta,blue \"npm run issuer\" \"npm run worker\"",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.worker.json --noEmit",
+    "dev": "concurrently -n issuer,api -c magenta,blue \"npm run issuer\" \"npm run server\"",
     "issuer": "substrat-dev-issuer --personas src/personas.ts",
-    "worker": "wrangler dev --var OIDC_ISSUER:http://localhost:8879 --var OIDC_CLIENT_ID:substrat-dev --var OIDC_CLIENT_SECRET:dev-issuer-checks-no-secret --var SESSION_SECRET:substrat-local-dev-session-secret",
-    "cf:deploy": "wrangler deploy",
-    "dry-run": "wrangler deploy --dry-run --outdir dist-worker"
+    "server": "substrat serve --port ${PORT:-8787}",
+    "entry": "substrat entry",
+    "check": "substrat push --check",
+    "push": "substrat push"
   },
   "dependencies": {
-    "@substrat-run/adapter-cloudflare": "^0.113.0",
-    "@substrat-run/contracts": "^0.113.0",
-    "@substrat-run/engine-workorder": "^0.11.12",
-    "@substrat-run/kernel": "^0.113.0",
-    "@substrat-run/vertical-auth": "^0.14.2",
-    "hono": "^4.12.30",
-    "zod": "^4.4.3"
+    "@substrat-run/adapter-cloudflare": "^0.228.0",
+    "@substrat-run/attachment-extractors": "^0.2.89",
+    "@substrat-run/contracts": "^0.224.0",
+    "@substrat-run/engine-workorder": "^0.15.0",
+    "@substrat-run/kernel": "^0.228.0",
+    "@substrat-run/vertical-host": "^0.228.0",
+    "hono": "^4.12.30"
   },
   "devDependencies": {
-    "@cloudflare/workers-types": "^5.20260908.1",
-    "@substrat-run/dev-issuer": "^0.1.28",
+    "@cloudflare/workers-types": "^5.20261023.1",
+    "@substrat-run/cli": "^0.69.0",
+    "@substrat-run/dev-issuer": "^0.10.5",
+    "@substrat-run/model-emit": "^0.15.3",
+    "@types/node": "^22.0.0",
     "concurrently": "^10.0.5",
     "typescript": "^7.0.0",
-    "wrangler": "^4.110.0"
+    "wrangler": "^4.151.0"
   }
 }

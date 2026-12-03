@@ -392,6 +392,17 @@ import {
   type LiveWithin,
 } from './live-reads.js';
 import { replyOf, type DoReply } from './do-reply.js';
+import {
+  assertNotSupervised,
+  HOLDS_DATA_TABLES,
+  SUPERVISOR_OWNED_METHODS,
+  type LiveAdmission,
+  type LiveAdmitRequest,
+  type LiveCatchUp,
+  type LiveSocketsHandle,
+  type SupervisedLiveSocket,
+  type SupervisedReply,
+} from './scope-facets.js';
 import { OperationQueue } from './serialization.js';
 import type { AnalyticsEngineDatasetLike } from './connector-calls.js';
 import { reconcileOnWake } from './reconcile-on-wake.js';
@@ -820,8 +831,8 @@ const PROVISIONED_FOR_KEY = 'provisioned_for';
 const tenantReceiptRefusal = (held: string, asked: string): string =>
   `refused: this scope was provisioned for tenant ${held}, not ${asked}`;
 
-/** #2016: the spine tables whose rows say a scope holds state (`ScopeDO.holdsData`). */
-const HOLDS_DATA_TABLES = ['_substrat_migrations', '_substrat_tuples', '_substrat_outbox', '_substrat_schedule_state'] as const;
+// #2016: the spine tables whose rows say a scope holds state (`ScopeDO.holdsData`) are
+// `HOLDS_DATA_TABLES`, shared with the supervisor's forward fence (`scope-facets.ts`).
 
 /** #2016: how a tenant reads against a scope's record (`ScopeDO.tenantVerdict`). */
 export type TenantVerdict = 'recorded' | 'inferred' | 'foreign' | 'unknown';
@@ -1831,8 +1842,52 @@ class SystemDoorMovedError extends Error {}
 /** #1834: the brand only `assertSystemDoor` sets, so nothing else can make a `SystemDoorPass`. */
 const SYSTEM_DOOR_PASSED: unique symbol = Symbol('system door passed');
 
+/**
+ * What one live fan-out pass writes to (#938, Track B): a socket the object holds, or one its
+ * supervisor holds for a facet. Shaped like the socket, so the pass reads one way for both.
+ */
+interface LiveTarget {
+  /** The last event this target had passed when the pass began; rows above it are its business. */
+  readonly since: string;
+  /** Where this pass leaves it: never behind `since`, and only past a row decided for it. */
+  cursor: string;
+  /**
+   * A supervised socket resumes from its cursor, so a row still moving after every decision
+   * attempt stops its walk short (the next pass decides it again) rather than being passed over.
+   * The object's own sockets keep their rule: such a row is left to the client's poll.
+   */
+  readonly strict: boolean;
+  deserializeAttachment(): unknown;
+  send(frame: string): void;
+  close(code: number, reason: string): void;
+}
+
+/** One of the object's own hibernatable sockets, as a pass target that starts at `since`. */
+function liveTargetOfSocket(ws: WebSocket, since: string): LiveTarget {
+  return {
+    since,
+    cursor: since,
+    strict: false,
+    deserializeAttachment: () => ws.deserializeAttachment(),
+    send: (frame) => ws.send(frame),
+    close: (code, reason) => ws.close(code, reason),
+  };
+}
+
+/**
+ * Track B: is `name` a method of the object's own class chain, below `Object.prototype`? What a
+ * facet's `supervisedCall` may run: never an `Object.prototype` member, never a field.
+ */
+function definedHere(object: object, name: string): boolean {
+  for (let p = Object.getPrototypeOf(object); p !== null && p !== Object.prototype; p = Object.getPrototypeOf(p)) {
+    const d = Object.getOwnPropertyDescriptor(p, name);
+    if (d) return typeof d.value === 'function';
+  }
+  return false;
+}
+
 /** Close a live socket whose session has ended (#938). */
-function closeSessionEnded(ws: WebSocket): void {
+function closeSessionEnded(ws: Pick<WebSocket, 'close'>): void {
   try {
     ws.close(LIVE_CLOSE.revoked, 'the session that opened this subscription has ended');
   } catch {
@@ -1855,6 +1910,42 @@ export function defineScopeDO(
    * when the class is defined, as `registerModule` refuses one on either host.
    */
   options: { permissions?: DeclaredPermissions } = {},
+): new (ctx: DurableObjectState, env: ScopeDoEnv) => DurableObject<ScopeDoEnv> {
+  return scopeClass(modules, bareOps, options, 'object');
+}
+
+/**
+ * Track B (broker RFC §6, #3466): the same scope class, to run as a FACET a scope supervisor
+ * (`defineScopeSupervisorDO`) loads through the Worker Loader. Switched: nothing on `main` builds
+ * a scope bundle with it, so every deployed scope still runs `defineScopeDO`.
+ *
+ * Three differences, each because a facet cannot do what the object does:
+ *
+ * - **The alarm is the supervisor's.** A facet cannot set one (workerd: "Facets currently cannot
+ *   set alarms", `spikes/scope-facet-wakeups`). The one place the class arms (`armAlarmBy`) records
+ *   the instant instead, and the supervisor reads it back with the call's answer.
+ * - **The sockets are the supervisor's.** A socket a facet accepts dies with the facet, so a
+ *   rollout would drop every live reader. The facet decides who may subscribe (`liveAdmit`) and
+ *   what each socket is owed (`liveCatchUp`); the supervisor holds the sockets and sends.
+ * - **It is reached through `supervisedCall`**, which returns the wake and the scope's tenant with
+ *   the value. Its env is empty: no binding reaches it, and nothing in it reaches the network.
+ */
+export function defineScopeFacet(
+  modules: ModuleRegistration[],
+  bareOps: Record<string, OperationHandler<never, unknown>>,
+  options: { permissions?: DeclaredPermissions } = {},
+): new (ctx: DurableObjectState, env: ScopeDoEnv) => DurableObject<ScopeDoEnv> {
+  return scopeClass(modules, bareOps, options, 'facet');
+}
+
+/** Where the scope class runs: as its own Durable Object (today), or as a supervisor's facet. */
+type ScopeRuntime = 'object' | 'facet';
+
+function scopeClass(
+  modules: ModuleRegistration[],
+  bareOps: Record<string, OperationHandler<never, unknown>>,
+  options: { permissions?: DeclaredPermissions },
+  runtime: ScopeRuntime,
 ): new (ctx: DurableObjectState, env: ScopeDoEnv) => DurableObject<ScopeDoEnv> {
   // At definition, not at construction: a worker whose module list drifted fails at its first
   // import, rather than at the first scope it wakes.
@@ -2081,8 +2172,23 @@ export function defineScopeDO(
       return this.scopeWorkTenantId;
     }
 
+    /**
+     * Track B: the earliest instant (epoch ms) this facet asked to be woken at and the supervisor
+     * has not yet read back (`supervisedCall`). Memory only, by design: if the object resets before
+     * the supervisor reads it, the alarm the supervisor armed before the call fires instead, and
+     * every alarm user re-arms from what the store holds.
+     */
+    #facetWakeAt: number | null = null;
+    /** Track B: the tenant this facet's scope was provisioned for, once read (it never changes). */
+    #facetTenant: string | null = null;
+
     constructor(ctx: DurableObjectState, env: ScopeDoEnv) {
       super(ctx, env);
+      // Track B's rollback fence (`scope-facets.ts`): an object a scope supervisor served keeps the
+      // scope's rows in its facet, not here. Refused before a single table is made, so a script
+      // rolled back to this class neither answers from empty storage nor marks the object as a
+      // scope's own. A facet's storage never holds the marker, so this is the object's check only.
+      if (runtime === 'object') assertNotSupervised(ctx.storage);
       // #1860: the client's 45s keep-alive (demos/ticket0/app/src/feed.ts) answered at
       // the runtime level, before this object wakes for it. Without this, every idle
       // subscriber's ping still reaches `webSocketMessage` and pins the DO in memory —
@@ -4339,7 +4445,14 @@ export function defineScopeDO(
      * anything the asserted principal could not, because the filter downstream re-checks
      * that principal against every frame.
      */
-    async fetch(request: Request): Promise<Response> {
+    /**
+     * Who may subscribe, decided once for both runtimes (Track B): the scope as an object accepts
+     * the socket itself (`fetch`), a facet answers its supervisor (`liveAdmit`). Every check that
+     * guards the handshake is here, so neither door can drift from the other.
+     */
+    private async admitLive(
+      request: Request,
+    ): Promise<Response | { subscriber: { principal: PrincipalId; tenantId: TenantId; scopeId: ScopeId }; within?: LiveWithin; expiresAt?: string }> {
       const url = new URL(request.url);
       if (url.pathname !== LIVE_SUBSCRIBE_PATH) {
         // The DO has exactly one fetch surface. Anything else reaching here is a
@@ -4399,6 +4512,13 @@ export function defineScopeDO(
       ) {
         return liveRefusal('forbidden', 'live reads: the subscriber may not watch this root', 'forbidden');
       }
+      return { subscriber, ...(within ? { within } : {}), ...(expiresAt ? { expiresAt } : {}) };
+    }
+
+    async fetch(request: Request): Promise<Response> {
+      const admitted = await this.admitLive(request);
+      if (admitted instanceof Response) return admitted;
+      const { subscriber, within, expiresAt } = admitted;
 
       const pair = new WebSocketPair();
       const [client, server] = Object.values(pair) as [WebSocket, WebSocket];
@@ -4484,6 +4604,12 @@ export function defineScopeDO(
 
     /** The one alarm, moved only earlier: every user of it arms through here (#938, K-69). */
     private async armAlarmBy(at: number): Promise<void> {
+      if (runtime === 'facet') {
+        // Track B: a facet has no alarm of its own. The supervisor reads this back with the call's
+        // answer and arms its own, earliest wins, as below.
+        if (this.#facetWakeAt === null || this.#facetWakeAt > at) this.#facetWakeAt = at;
+        return;
+      }
       const current = await this.ctx.storage.getAlarm();
       if (current === null || current > at) await this.ctx.storage.setAlarm(at);
     }
@@ -4499,6 +4625,110 @@ export function defineScopeDO(
       await this.runScopeWake();
       await this.retryHandoff();
       await this.runPurgeAlarm();
+    }
+
+    // -- Track B: the facet's doors for its supervisor (`defineScopeFacet`) ---------------
+
+    /** A facet-only door refuses on the scope as an object: there, nothing supervises it. */
+    private assertFacet(door: string): void {
+      if (runtime !== 'facet') {
+        throw new Error(`scope: '${door}' is a facet's door for its supervisor, and this scope runs as an object`);
+      }
+    }
+
+    /** Track B: the tenant this facet's scope was provisioned for, read once it is known. */
+    private facetTenant(): string | null {
+      return (this.#facetTenant ??= this.provisionedFor());
+    }
+
+    /**
+     * Track B: one call from the supervisor, by name, with the wake the call asked for and the
+     * scope's tenant beside its value. The supervisor arms its own alarm from the first and names
+     * the facet's isolate from the second. What it forwards is the supervisor's decision, read off
+     * the platform's own class (`scopeRpcMethods`); here, a method of this class's prototype chain
+     * that the supervisor does not answer itself is callable, plus the alarm and the admission.
+     *
+     * A call that throws carries no wake: the supervisor keeps the alarm it armed before the call,
+     * and the wake stays here for the next call to carry.
+     */
+    async supervisedCall(method: string, args: unknown[]): Promise<SupervisedReply> {
+      this.assertFacet('supervisedCall');
+      const callable =
+        method === 'alarm' || method === 'liveAdmit' || (typeof method === 'string' && !SUPERVISOR_OWNED_METHODS.has(method) && definedHere(this, method));
+      const fn = callable ? (this as unknown as Record<string, unknown>)[method] : undefined;
+      if (typeof fn !== 'function') throw new Error(`scope facet: no forwarded method '${String(method)}'`);
+      const value = await (fn as (...a: unknown[]) => unknown).apply(this, Array.isArray(args) ? args : []);
+      const wakeAt = this.#facetWakeAt;
+      this.#facetWakeAt = null;
+      return { value, wakeAt, tenant: this.facetTenant() };
+    }
+
+    /**
+     * Track B: may this request subscribe? The same checks as the object's own handshake
+     * (`admitLive`). Admitted, the subscription to hold and the outbox's mark to start from, so a
+     * socket hears every change that commits after it was let in. The supervisor accepts the socket.
+     */
+    async liveAdmit(asked: LiveAdmitRequest): Promise<LiveAdmission> {
+      this.assertFacet('liveAdmit');
+      const admitted = await this.admitLive(new Request(asked.url, { headers: asked.headers }));
+      if (admitted instanceof Response) {
+        return { admitted: false, status: admitted.status, headers: [...admitted.headers], body: await admitted.text() };
+      }
+      const mark =
+        (this.sql.exec('SELECT MAX(id) AS id FROM _substrat_outbox').toArray()[0] as { id: string | null } | undefined)
+          ?.id ?? '';
+      const subscription: LiveSubscription = {
+        ...admitted.subscriber,
+        since: new Date().toISOString(),
+        ...(admitted.within ? { within: admitted.within } : {}),
+        ...(admitted.expiresAt ? { expiresAt: admitted.expiresAt } : {}),
+      };
+      return { admitted: true, subscription: { ...subscription }, cursor: mark };
+    }
+
+    /**
+     * Track B: what each of the supervisor's sockets is owed since its own cursor, decided by the
+     * same pass the object runs (`fanOutLiveTo`), sent back through `handle`. Strict: a socket's
+     * cursor passes only rows decided for it, so a change committed while the supervisor was
+     * resetting, hibernating or between passes is decided on the next pass, never skipped. A frame
+     * may go out twice (a push lost after its send); the client reads a push as a hint to re-read,
+     * so a duplicate costs a read and a gap would cost a stale screen.
+     */
+    async liveCatchUp(sockets: SupervisedLiveSocket[], handle: LiveSocketsHandle): Promise<LiveCatchUp> {
+      this.assertFacet('liveCatchUp');
+      const cursors: Record<string, string> = {};
+      let behind = false;
+      const held = this.facetTenant();
+      const groups = new Map<string, { tenantId: TenantId; scopeId: ScopeId; targets: (LiveTarget & { sid: string })[] }>();
+      for (const socket of sockets) {
+        cursors[socket.sid] = socket.cursor;
+        const subscription = readSubscription(socket.attachment);
+        // Unnamed, or named for another tenant than the scope's own: never fed (the pass skips the
+        // first itself; the second is refused here, where the scope's own receipt is at hand).
+        if (!subscription || (held !== null && subscription.tenantId !== held)) continue;
+        const key = `${subscription.tenantId}\n${subscription.scopeId}`;
+        let group = groups.get(key);
+        if (!group) groups.set(key, (group = { tenantId: subscription.tenantId, scopeId: subscription.scopeId, targets: [] }));
+        const { sid } = socket;
+        group.targets.push({
+          sid,
+          since: socket.cursor,
+          cursor: socket.cursor,
+          strict: true,
+          deserializeAttachment: () => socket.attachment,
+          // Not awaited: the call is issued in order on the stub as the pass decides, which is what
+          // keeps no await between a decision and its send. A failure is the socket's, and the
+          // supervisor's next pass, or the client's reconnect from its cursor, covers it.
+          send: (frame) => void Promise.resolve(handle.liveSend(sid, frame)).catch(() => undefined),
+          close: (code, reason) => void Promise.resolve(handle.liveClose(sid, code, reason)).catch(() => undefined),
+        });
+      }
+      for (const group of groups.values()) {
+        const pass = await this.fanOutLiveTo(group.targets, group.tenantId, group.scopeId);
+        behind ||= pass.behind;
+        for (const t of group.targets) cursors[t.sid] = t.cursor;
+      }
+      return { cursors, behind };
     }
 
     /**
@@ -5273,6 +5503,25 @@ export function defineScopeDO(
     ): Promise<void> {
       const sockets = this.ctx.getWebSockets();
       if (sockets.length === 0) return;
+      await this.fanOutLiveTo(
+        sockets.map((ws) => liveTargetOfSocket(ws, sinceEventId)),
+        tenantId,
+        scopeId,
+      );
+    }
+
+    /**
+     * The pass `fanOutLive` describes, over any set of targets (Track B): the object's own sockets,
+     * all from one mark, or a supervisor's, each from its own cursor. One page of
+     * `LIVE_FANOUT_LIMIT` rows above the lowest mark; `behind` says rows remain past it.
+     */
+    private async fanOutLiveTo(
+      targets: LiveTarget[],
+      tenantId: TenantId,
+      scopeId: ScopeId,
+    ): Promise<{ behind: boolean }> {
+      if (targets.length === 0) return { behind: false };
+      const sinceEventId = targets.reduce((low, t) => (t.since < low ? t.since : low), targets[0]!.since);
       const rows = this.sql
         .exec(
           `SELECT id, type, entity_type, entity_id, occurred_at FROM _substrat_outbox
@@ -5290,8 +5539,23 @@ export function defineScopeDO(
       // Drop the undeclared entity types BEFORE any per-subscriber work. Not an
       // optimisation: it is the fail-closed rule stated once, in the one place that
       // decides, rather than relied upon inside the loop below.
+      const behind = rows.length === LIVE_FANOUT_LIMIT;
+      const last = rows.length > 0 ? rows[rows.length - 1]!.id : null;
+      /** A target's cursor moved up to `upTo`, never back. */
+      const advance = (t: LiveTarget, upTo: string | null) => {
+        if (upTo !== null && upTo > t.cursor) t.cursor = upTo;
+      };
+      /** The highest row of this page below `id`: where a walk that stopped at `id` has reached. */
+      const lastBelow = (id: string): string | null => {
+        let below: string | null = null;
+        for (const r of rows) if (r.id < id) below = r.id;
+        return below;
+      };
       const announceable = rows.filter((r) => this.liveTargets.has(r.entity_type));
-      if (announceable.length === 0) return;
+      if (announceable.length === 0) {
+        for (const t of targets) advance(t, last);
+        return { behind };
+      }
 
       /**
        * Is a row's entity beneath a `within` root (#1853)? Each row's ancestors are walked
@@ -5382,7 +5646,9 @@ export function defineScopeDO(
         return (await up).has(`${root.entityType}:${root.entityId}`);
       };
 
-      for (const ws of sockets) {
+      for (const ws of targets) {
+        /** The row this target's walk stopped short of (a strict target only), or null. */
+        let stalledAt: string | null = null;
         let subscription: LiveSubscription | null = null;
         try {
           subscription = readSubscription(ws.deserializeAttachment());
@@ -5519,6 +5785,8 @@ export function defineScopeDO(
         };
 
         rows: for (const row of announceable) {
+          // Already passed by this target's own walk (a supervised socket resuming from its cursor).
+          if (row.id <= ws.since) continue rows;
           for (let attempt = 0; attempt < LIVE_DECIDE_ATTEMPTS; attempt++) {
             const decidedAt = new Date().toISOString();
             const e = epochAt(decidedAt);
@@ -5551,10 +5819,17 @@ export function defineScopeDO(
             }
             continue rows;
           }
-          // Still moving after every attempt: this row is not announced, and the client's
-          // poll — the floor under every push — picks it up.
+          // Still moving after every attempt: on the object this row is not announced, and the
+          // client's poll — the floor under every push — picks it up. A supervised socket stops
+          // here instead, its cursor short of this row, so its next pass decides it again.
+          if (ws.strict) {
+            stalledAt = row.id;
+            break rows;
+          }
         }
+        advance(ws, stalledAt === null ? last : lastBelow(stalledAt));
       }
+      return { behind };
     }
 
     // -- attachments (#473): the metadata half of the attachment surface --------

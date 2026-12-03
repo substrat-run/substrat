@@ -1,5 +1,6 @@
-import { addDecimal, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, sourceBuildResult, RESPOND_ASYNC, type SourceDeployAccepted, type SourceDeployProgress, type SourceBuildRequest, type SourceBuildService, type RepositoryAssociationResult, type BuiltSource, type VerticalChange, type VerticalChanges } from '@substrat-run/contracts';
+import { addDecimal, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, reconcileParityQuery, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, sourceBuildResult, RESPOND_ASYNC, type SourceDeployAccepted, type SourceDeployProgress, type SourceBuildRequest, type SourceBuildService, type RepositoryAssociationResult, type BuiltSource, type VerticalChange, type VerticalChanges } from '@substrat-run/contracts';
 import type { VerticalVersion } from '@substrat-run/contracts';
+import { BUNDLE_NOT_ADMITTED_REASON, bundleAdmissionOutcome, bundleDigestOf } from './bundle-digest.js';
 import type { BuilderTurnsService } from './builder-turns.js';
 import type { BuilderSandboxObjectsService } from './builder-sandbox-objects.js';
 import { SourceBuildInterrupted } from './source-builds.js';
@@ -324,6 +325,7 @@ import { createPseudonymizer } from './pseudonymize.js';
 import { assembleSubjectAccess, renderSubjectAccessHtml } from './subject-access.js';
 import { SUBJECT_READ_PAGE_MAX, subjectAccessBody, type SubjectReadPage } from '@substrat-run/contracts';
 import { modelReconciliation } from '@substrat-run/contracts';
+import { githubCheckRunsRequest, type GithubCheckRunsAnswer, type GithubCheckRunsRequest } from '@substrat-run/contracts';
 import { daysBetween, reconcileModelDays, type ModelCostReader } from './model-reconcile.js';
 
 /**
@@ -463,7 +465,7 @@ import {
   type StorePlace,
 } from './store-move-ends.js';
 import { backupDirectoryIfDue } from './directory-backup.js';
-import { readReconcileProgress } from './reconcile-progress.js';
+import { readReconcileParity, readReconcileProgress } from './reconcile-progress.js';
 import { deployedDoClasses, platformBrokerDecision, platformSweeperDecision } from './platform-entry.js';
 import {
   extractedMigrationsDigest,
@@ -792,6 +794,12 @@ export interface ControlPlaneApiOptions {
    * part it could not read (checks). Absent ⇒ the route answers no provider and says why.
    */
   githubChanges?: (input: { tenantId: string; owner: string; repo: string; installationId: string }) => Promise<{ changes: GithubChange[]; reason?: string } | { unavailable: string }>;
+  /**
+   * Writes a platform build's check runs to one commit of a tenant's connected repository (#2957,
+   * `POST /source/github-check-runs`), each an upsert by its external id. Injected like
+   * `githubRepositoryAccess`; the token it mints is never returned. Absent ⇒ the route 501s.
+   */
+  githubCheckRuns?: (input: Omit<GithubCheckRunsRequest, 'tenantId'> & { tenantId: string; installationId: string }) => Promise<GithubCheckRunsAnswer>;
 
   /**
    * Uploads the store script for each declared scope store before the vertical's own
@@ -844,6 +852,16 @@ export interface ControlPlaneApiOptions {
    * place (the pre-#286 behavior: scopes stay on per-version dispatch).
    */
   fetchVerticalModules?: FetchVerticalModulesFn;
+  /**
+   * #3612 (plugin-listing.md §4): whether a listed release is held to the bytes the control plane
+   * stored. The digest is taken at every push and re-taken at every upload from a version's archive
+   * script whatever this says, and each upload writes one `bundle-admission` log line with what it
+   * found, so the fleet can be read before anything is refused. `'enforce'` refuses: an upload whose
+   * bytes read back are not the version's `bundleDigest`; and, for a LISTED app, a version pushed
+   * before the digest was taken, at its admission, at a promote before anything moves, at its upload,
+   * and as the prod version of a listing. Absent ⇒ nothing is refused on this account (the default).
+   */
+  bundleAdmission?: 'enforce';
   /**
    * #2351: evaluates a bundle in an isolate with no bindings and reads the migrations it
    * registers (`loaderMigrationExtractor`). Given, a push whose declared migrations are not the
@@ -8607,14 +8625,17 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if (!scope) return refuse(c, 'not_found', `unknown scope for tenant: (${tenantId}, ${scopeId})`);
     const held = await options.scopeBackups.get({ tenantId, scopeId, capturedAt });
     if (!held) return refuse(c, 'not_found', `no backup for scope ${scopeId} at ${capturedAt}`);
-    // Such a backup restores only into its own scope (D-69). One whose scope is reaped or fenced takes
-    // none, so the answer says that rather than name a restore that refuses (D-71).
+    // Such a backup is applied only by a restore (D-69): into its own scope, or into another of the
+    // tenant's scopes naming it as the source. One whose scope is reaped or fenced takes no restore into
+    // itself (D-71), so the answer names only the other way rather than a restore that refuses.
     const restoreOnly = async (what: string) => {
       const closed = scope.status === 'reaped' || (await c.var.admin.scopeStoresFencedAt(c.get('actor'), tenantId, scopeId)) !== null;
+      const elsewhere = `POST /tenants/${tenantId}/scopes/<scope>/backups/${capturedAt}/restore with { "sourceScopeId": "${scopeId}" }`;
       return refuseStatus(c, 413, closed
-        ? `backup ${capturedAt} of scope ${scopeId} ${what}, which only a restore into scope ${scopeId} applies, and that scope ` +
-          'is reaped or has its stores fenced. A backup like this cannot be restored into another scope yet.'
-        : `backup ${capturedAt} of scope ${scopeId} ${what}, which only a restore applies; restore it with POST /tenants/${tenantId}/scopes/${scopeId}/backups/${capturedAt}/restore`);
+        ? `backup ${capturedAt} of scope ${scopeId} ${what}, which only a restore applies, and scope ${scopeId} is reaped or has ` +
+          `its stores fenced. It restores into a new scope of the tenant: ${elsewhere}`
+        : `backup ${capturedAt} of scope ${scopeId} ${what}, which only a restore applies; restore it with POST /tenants/${tenantId}/scopes/${scopeId}/backups/${capturedAt}/restore, ` +
+          `or into another scope of the tenant with ${elsewhere}`);
     };
     if (held.entries > 1) {
       return restoreOnly(`is stored in ${held.entries} entries (its pages, and any writes caught while it was taken)`);
@@ -9702,6 +9723,23 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   /** #1869: the optional re-point hint a restore body may carry beside the dump. */
   const restoreSourceHint = z.object({ sourceScopeId: scopeIdSchema.optional() });
 
+  /** D-69 (#2854): the body a held backup's restore may carry, the scope the backup was taken of. */
+  const heldBackupRestoreBody = z.object({ sourceScopeId: scopeIdSchema.optional() }).strict();
+  /** The source a held backup's restore names, or why its body is refused. No body names none. */
+  const heldBackupSourceOf = async (c: Context<{ Variables: Vars }>): Promise<{ sourceScopeId?: ScopeId } | { refused: string }> => {
+    const text = await c.req.text();
+    if (text.trim() === '') return {};
+    let raw: unknown;
+    try {
+      raw = JSON.parse(text);
+    } catch {
+      return { refused: 'a backup restore takes no body, or { "sourceScopeId": "<scope>" }' };
+    }
+    const parsed = heldBackupRestoreBody.safeParse(raw);
+    if (!parsed.success) return { refused: 'a backup restore takes no body, or { "sourceScopeId": "<scope>" }' };
+    return parsed.data.sourceScopeId === undefined ? {} : { sourceScopeId: parsed.data.sourceScopeId };
+  };
+
   app.post('/tenants/:tenantId/scopes/:scopeId/restore', async (c) => {
     const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
     const scopeId = scopeIdSchema.parse(c.req.param('scopeId'));
@@ -9759,18 +9797,38 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   // backup's own provenance, and loaded from the stage, so no call holds the whole backup. One
   // stored whole loads as `POST …/restore` loads a dump, through the same path. Staff-only, as the
   // backup routes are (not in TENANT_ROUTES or BUILDER_ROUTES).
+  //
+  // D-69 (#2854): `{ sourceScopeId }` restores a backup of another scope of the same tenant into this
+  // one, the way out for a reaped or fenced scope whose backup is too large to download whole. The
+  // source is read, never written, so its own state does not matter; this scope keeps every refusal
+  // a restore into itself has. The load is the same one: the backup's own header names the source, so
+  // its sealed payloads open with the source's keys and the erasures replayed are the source's as well
+  // as this scope's. With no body, or the source named as this scope, nothing changes.
   app.post('/tenants/:tenantId/scopes/:scopeId/backups/:capturedAt/restore', async (c) => {
     const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
     const scopeId = scopeIdSchema.parse(c.req.param('scopeId'));
     const capturedAt = c.req.param('capturedAt');
     const store = options.scopeBackups;
     if (!store) return refuseStatus(c, 501, 'no backup target configured');
+    const named = await heldBackupSourceOf(c);
+    if ('refused' in named) return refuse(c, 'validation_failed', named.refused);
     const scope = await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId);
     if (!scope) return refuse(c, 'not_found', `unknown scope for tenant: (${tenantId}, ${scopeId})`);
     const fenced = await refuseStoresFenced(c, scope);
     if (fenced) return relayRefusal(c, fenced);
-    const held = await store.get({ tenantId, scopeId, capturedAt });
-    if (!held) return refuse(c, 'not_found', `no backup for scope ${scopeId} at ${capturedAt}`);
+    // The scope the backup is held under: this one, unless the body names another of the tenant.
+    let sourceScopeId: ScopeId = scopeId;
+    if (named.sourceScopeId !== undefined && named.sourceScopeId !== scopeId) {
+      // K-3: a scope of another tenant reads as unknown, as it does on every route.
+      const source = await c.var.admin.getScopeRecord(c.get('actor'), tenantId, named.sourceScopeId);
+      if (!source) return refuse(c, 'not_found', `unknown source scope for tenant: (${tenantId}, ${named.sourceScopeId})`);
+      if (source.vertical && scope.vertical && source.vertical !== scope.vertical) {
+        return refuseStatus(c, 409, `backup ${capturedAt} is of scope ${source.id}, which runs '${source.vertical}', and scope ${scopeId} runs '${scope.vertical}'; restore it into a scope of '${source.vertical}'`);
+      }
+      sourceScopeId = scopeIdSchema.parse(source.id);
+    }
+    const held = await store.get({ tenantId, scopeId: sourceScopeId, capturedAt });
+    if (!held) return refuse(c, 'not_found', `no backup for scope ${sourceScopeId} at ${capturedAt}`);
     const { header } = held;
     // A backup taken since D-69 holds its stores as store pages; one taken before, inline in its header.
     const pagedStores: RestoreStore[] = held.storeEntries.map((entry) => ({
@@ -9797,7 +9855,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if (jobs) {
       const found = await jobs.get(jobId);
       const job = found && storeMoveJobAt(found, Date.now());
-      const same = job?.spec.restore?.capturedAt === capturedAt;
+      // The same backup is the same source and capture time: two scopes' backups may share a time.
+      const same = job?.spec.restore?.capturedAt === capturedAt && job.spec.restore.sourceScopeId === sourceScopeId;
       const giveUp = async (record: StoreMoveJobRecord) => {
         if (options.platformScopeStores && record.moved && record.moved.length > 0) {
           await discardMoves(snapshotEnds(options.platformScopeStores, record.spec.place, record.spec.place), record.moved);
@@ -9828,10 +9887,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const handOff = jobs && !staged
       ? async (place: StorePlace, plan: StoreMovePlan) => {
           const record = newStoreMoveJob({
-            id: jobId, kind: 'store-restore', place, actor: c.get('actor'), restore: { sourceScopeId: scopeId, capturedAt },
+            id: jobId, kind: 'store-restore', place, actor: c.get('actor'), restore: { sourceScopeId, capturedAt },
           }, plan);
           const started = await jobs.start(record);
-          if (started.spec.restore?.capturedAt !== capturedAt || started.status !== 'copying') {
+          if (started.spec.restore?.capturedAt !== capturedAt || started.spec.restore.sourceScopeId !== sourceScopeId || started.status !== 'copying') {
             throw new ControlPlaneError(409, `another restore into scope ${scopeId} started first; ask for it, or restore again once it is done`);
           }
           return started;
@@ -11505,6 +11564,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   app.post('/verticals/:slug/versions/:id/admit', async (c) => {
     const slug = c.req.param('slug');
     const id = c.req.param('id');
+    // #3612: with the switch on, a listed app's version is admitted only on stored bytes. Read by id,
+    // as the admission itself is, and judged on the app the version belongs to, whatever the path names.
+    const version = options.bundleAdmission === 'enforce' ? await c.var.admin.getVersion(c.get('actor'), id) : undefined;
+    const undigested = version && await undigestedListedRefusal(c.var.admin, c.get('actor'), version.verticalSlug, version);
+    if (undigested) throw undigested;
     await c.var.admin.admitVersion(c.get('actor'), id);
     return c.json(await c.var.admin.getVersion(c.get('actor'), id, slug));
   });
@@ -11535,6 +11599,20 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   app.post('/verticals/:slug/listing', async (c) => {
     const slug = c.req.param('slug');
     const { listed } = z.object({ listed: z.boolean() }).parse(await c.req.json());
+    // #3612: with the switch on, an app is listed only while prod runs a version admitted on its bytes.
+    if (listed && options.bundleAdmission === 'enforce') {
+      const prod = (await c.var.admin.listChannels(c.get('actor'), slug)).find((ch) => ch.channel === 'prod');
+      const version = prod && await c.var.admin.getVersion(c.get('actor'), prod.versionId, slug);
+      if (version && !version.bundleDigest) {
+        return refuse(
+          c,
+          'conflict',
+          `prod runs version ${version.id}, pushed before the control plane took a digest of its bytes, so no admission ` +
+            `of it vouches for them; push the release again, admit it and promote it, then list '${slug}'`,
+          { reason: BUNDLE_NOT_ADMITTED_REASON, version: version.id },
+        );
+      }
+    }
     await c.var.admin.setVerticalListed(c.get('actor'), slug, listed);
     return c.json({ slug, listed });
   });
@@ -11650,6 +11728,16 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   app.get('/verticals/:slug/reconcile-progress', async (c) => {
     const slug = verticalSlug.parse(c.req.param('slug'));
     return c.json(await readReconcileProgress(c.var.admin, c.get('actor'), slug));
+  });
+
+  // K-69 (#3540): the on-wake reconcile against the batched pass, per version, from the same scope
+  // rows and the receipts' admin-log rows filed by the path that wrote them. Staff-only for the same
+  // reason as the progress count, and the same way: absent from BUILDER_ROUTES and the tenant pins.
+  // `since` is required (the promote the reading is about): the admin log is never pruned.
+  app.get('/verticals/:slug/reconcile-parity', async (c) => {
+    const slug = verticalSlug.parse(c.req.param('slug'));
+    const query = reconcileParityQuery.parse({ since: c.req.query('since'), until: c.req.query('until'), version: c.req.query('version') });
+    return c.json(await readReconcileParity(c.var.admin, c.get('actor'), slug, query));
   });
 
   app.get('/verticals/:slug/channels', async (c) => {
@@ -11915,6 +12003,62 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   };
 
   /**
+   * #3612: why a LISTED app's version is not admitted on its bytes: it was pushed before the control
+   * plane took a digest of them, so a staff admission of it vouches for no bytes. Null for a version
+   * that has a digest, for an app that is not listed (its owner admits it, D-36), and unless the
+   * switch is on. Needs no bytes, so a promote judges it before anything moves.
+   */
+  const undigestedListedRefusal = async (
+    admin: HostAdmin,
+    actor: PlatformActorId,
+    slug: string,
+    version: Pick<VerticalVersion, 'id' | 'bundleDigest'>,
+  ): Promise<Error | null> => {
+    if (options.bundleAdmission !== 'enforce' || version.bundleDigest) return null;
+    if ((await verticalOf(admin, actor, slug))?.listed !== true) return null;
+    return substratError(
+      'conflict',
+      `version ${version.id} of the listed app '${slug}' was pushed before the control plane took a digest of its ` +
+        'bytes, so no admission of it vouches for them; push the release again and admit the new version',
+      { reason: BUNDLE_NOT_ADMITTED_REASON },
+    );
+  };
+
+  /**
+   * #3612: judge the bytes an upload read back from `version`'s archive script against the digest the
+   * control plane took at its push, before they are uploaded anywhere. Every upload writes one
+   * `bundle-admission` line saying what it found, switch or no switch. Bytes that are not the stored
+   * ones are recorded as an operational failure, and refused when the switch is on; so is a listed
+   * app's version pushed before the digest (`undigestedListedRefusal`).
+   */
+  const judgeUploadBytes = async (
+    admin: HostAdmin,
+    actor: PlatformActorId,
+    slug: string,
+    version: Pick<VerticalVersion, 'id' | 'bundleDigest'>,
+    modules: VerticalBundle['modules'],
+    upload: 'serve' | 'environment',
+  ): Promise<void> => {
+    const outcome = await bundleAdmissionOutcome(version.bundleDigest, modules);
+    const enforced = options.bundleAdmission === 'enforce';
+    console.log(JSON.stringify({ substrat: 'bundle-admission', vertical: slug, versionId: version.id, upload, outcome: outcome.kind, enforced }));
+    if (outcome.kind === 'mismatched') {
+      const message =
+        `the module bytes read back from version ${version.id}'s archive script are not the ones the control plane ` +
+        `stored at its push (stored ${outcome.admitted.slice(0, 12)}…, read ${outcome.digest.slice(0, 12)}…)`;
+      recordFailure({ actor, operation: 'deploy.bundle-admission', stage: upload, vertical: slug, version: version.id, message });
+      if (enforced) {
+        throw substratError('conflict', `${message}; nothing was uploaded. Push the release again`, { reason: BUNDLE_NOT_ADMITTED_REASON });
+      }
+      return;
+    }
+    if (outcome.kind === 'undigested') {
+      const refusal = await undigestedListedRefusal(admin, actor, slug, version);
+      if (refusal) throw refusal;
+    }
+  };
+
+  /**
    * Serve a version IN PLACE (#286): upload its bundle onto the vertical's ONE stable
    * serving script, where every scope's data DO lives — this is the step that makes a
    * promote carry data forward instead of stranding it in the outgoing version's
@@ -11988,6 +12132,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const collision = platformScriptCollision(slug) ?? (PLATFORM_SCRIPT_NAMES.has(ref) ? ref : null);
     if (collision) throw new ControlPlaneError(422, platformScriptRefusal(slug, collision));
     const modules = await options.fetchVerticalModules(version.deploymentRef);
+    // #3612: the bytes read back are the ones stored at the push, or nothing is uploaded.
+    await judgeUploadBytes(admin, actor, slug, version, modules, 'serve');
     // #301 PR-2: every serving upload re-derives the per-tenant store D1 bindings from
     // the ledger and sends them WITH the bundle's own bindings — an upload's `bindings`
     // replaces the script's set, so deriving from the ledger (not from what the script
@@ -12254,6 +12400,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const supplyBroker = manifest.platformBroker === true || (prior?.doClasses.includes(PLATFORM_BROKER_CLASS) ?? false);
     const doClasses = deployedDoClasses(manifest.doClasses, manifest.platformSweeper, supplyBroker);
     const modules = await deps.fetchVerticalModules(archiveRef);
+    // #3612: the bytes read back are the ones stored at the push, or nothing is uploaded.
+    await judgeUploadBytes(admin, actor, slug, version, modules, 'environment');
     const wire = await deployVerticalScript(
       deps.deployVertical,
       admin,
@@ -12715,6 +12863,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       const refusal = entitlementRenameAnswer(rename, confinedTenant(p));
       if (refusal) return refuseStatus(c, 409, refusal.message, refusal.extra);
     }
+    // #3612: a listed app's version that no admission vouches bytes for is refused before anything moves.
+    const incoming = await c.var.admin.getVersion(c.get('actor'), versionId, slug);
+    const undigested = incoming && await undigestedListedRefusal(c.var.admin, c.get('actor'), slug, incoming);
+    if (undigested) throw undigested;
     // #2351: a version whose bundle was never read is read now, before anything moves.
     const bundleRefusal = await bundleMigrationsRefusal(c.var.admin, c.get('actor'), slug, versionId);
     if (bundleRefusal) return refuseStatus(c, 422, bundleRefusal);
@@ -12952,6 +13104,24 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const installationId = connection?.secret.installationId;
     if (typeof installationId !== 'string') return refuse(c, 'not_found', 'no connected GitHub installation for this tenant and owner');
     return c.json(await options.githubRepositoryAccess(input.tenantId, input.owner, input.repo, installationId, input.scope));
+  });
+
+  // #2957: the builder reports an eligible build to GitHub as check runs, through the tenant's own
+  // connection, as it reaches the repository through `/source/github-access` above.
+  app.post('/source/github-check-runs', async (c) => {
+    if (c.get('principal').kind !== 'staff') return refuse(c, 'forbidden', 'forbidden');
+    if (!options.githubCheckRuns) return refuseStatus(c, 501, 'GitHub check runs are not configured');
+    const input = githubCheckRunsRequest.parse(await c.req.json());
+    const tenantId = tenantIdSchema.parse(input.tenantId);
+    const connection = await c.var.admin.openConnection(tenantId, 'dashboard', 'github', input.owner);
+    const installationId = connection?.secret.installationId;
+    if (typeof installationId !== 'string') return refuse(c, 'not_found', 'no connected GitHub installation for this tenant and owner');
+    try {
+      return c.json(await options.githubCheckRuns({ ...input, tenantId, installationId }));
+    } catch (e) {
+      if (e instanceof ControlPlaneError) return refuseStatus(c, e.status, e.message);
+      throw e;
+    }
   });
 
   /**
@@ -13244,6 +13414,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if (read.kind === 'unavailable' && manifest.migrations) return refuseStatus(c, 503, read.message);
     const migrationsExtracted = read.kind === 'read' ? read.digest : null;
 
+    // #3612: the digest of the module bytes this control plane received, taken before anything is
+    // uploaded and stored with the version. A staff admission vouches for it, and every later upload
+    // from the archive script re-takes it. The pushed `digests.manifest` stays what the push said.
+    const bundleDigest = await bundleDigestOf(modules);
+
     // Mint the version id first: the deploymentRef (the dispatch script name) is keyed
     // on it, so it is CF-valid and unique per version.
     const id = ulid();
@@ -13374,6 +13549,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         permissionDigest: manifest.digests.permission,
         migrationDigest: manifest.digests.migration,
         deploymentRef,
+        bundleDigest,
         ...(origin ? { origin } : {}),
         // Retained for the serving upload (#286): the archive script keeps the module
         // bytes, this keeps their shape (entry, compat, doClasses, bindings).

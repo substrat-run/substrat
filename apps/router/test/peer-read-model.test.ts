@@ -76,7 +76,7 @@ describe('#3395 follow-up: the router reads peer-call answers from the read mode
     // …then misses, and the directory refuses, asked to publish.
     now += 1;
     expect(await resolve(caller, 'acme/crm')).toMatchObject({ outcome: 'refused', code: 'forbidden' });
-    expect(dir.asked).toEqual([[T, CALLER, 'acme/board-room', 'acme/crm', { publish: true }]]);
+    expect(dir.asked).toEqual([[T, CALLER, 'acme/board-room', 'acme/crm', { publish: true, environments: true }]]);
   });
 
   it('the depth and the declaration are refused before any read, the read model included', async () => {
@@ -96,7 +96,7 @@ describe('#3395 follow-up: the router reads peer-call answers from the read mode
       kv: routes, cache: new RouteMemoryCache(), mode: 'compare', report: (c) => reports.push(c),
     });
     expect(await resolve(caller, 'acme/crm')).toMatchObject({ outcome: 'refused' });
-    expect(dir.asked).toEqual([[T, CALLER, 'acme/board-room', 'acme/crm', { publish: true }]]);
+    expect(dir.asked).toEqual([[T, CALLER, 'acme/board-room', 'acme/crm', { publish: true, environments: true }]]);
     expect(reports).toEqual([
       expect.objectContaining({ key, outcome: 'mismatch', directory: expect.objectContaining({ outcome: 'refused' }), readModel: expect.objectContaining({ outcome: 'dispatch' }) }),
     ]);
@@ -114,7 +114,7 @@ describe('#3395 follow-up: the router reads peer-call answers from the read mode
     const off = await run({});
     expect(off.outcome).toEqual({ ok: true, result: { ok: 1 } });
     // Exactly the call a router before this change made: four arguments, no publish.
-    expect(off.dir.asked).toEqual([[T, CALLER, 'acme/board-room', 'acme/crm']]);
+    expect(off.dir.asked).toEqual([[T, CALLER, 'acme/board-room', 'acme/crm', { environments: true }]]);
     expect(routes.get).not.toHaveBeenCalled();
 
     const on = await run({ PEER_READ_MODEL: 'on' });

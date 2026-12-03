@@ -328,15 +328,13 @@ export function proofCheckedStoreInvoke(door: {
 
 /**
  * What a host answers an unarchive, an un-delete, a restore or a copy of a scope whose stores a deletion
- * has fenced (D-71). The objects refuse for good, so the way out is a new scope, with new objects. Only a
- * backup stored in one entry, with each store in one page, can get there today: it downloads whole and
- * restores into another scope. A larger one restores only into its own scope (D-69).
+ * has fenced (D-71). The objects refuse for good, so the way out is a new scope, with new objects: the
+ * backup the reap took restores into one of the tenant's other scopes, named as its source (D-69, #2854).
  */
 export const storesFencedRefusal = (scopeId: string): string =>
   `scope ${scopeId} had its stores fenced by a reap, and a fenced store refuses for good. Finish the reap. ` +
-  'Its data is in the backup the reap took, if it took one: a backup stored in one entry downloads whole ' +
-  '(GET …/backups/<capturedAt>) and restores into a new scope (POST …/scopes/<new>/restore). ' +
-  'A backup stored in several entries or pages cannot be restored into another scope yet.';
+  'Its data is in the backup the reap took, if it took one, and that backup restores into a new scope of the ' +
+  `tenant: POST …/scopes/<new>/backups/<capturedAt>/restore with { "sourceScopeId": "${scopeId}" }.`;
 
 const RESERVED_RESULT = {
   'substrat.export-page': storeExportPageResult,

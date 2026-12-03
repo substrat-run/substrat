@@ -313,9 +313,20 @@ describe('the agent runs accepted builds from its alarm', () => {
 	});
 
 	it('keeps a built release and leaves the record building until the control plane answers', () => {
-		expect(agent).toMatch(/if \(!release\.ok\) return 'finished';\s*await keepRelease\(this\.ctx\.storage, build\.buildId, release\);\s*return 'built';/);
+		expect(agent).toMatch(/if \(!release\.ok\) \{\s*void this\.#flushCheckRuns\(\);\s*return 'finished';\s*\}\s*await keepRelease\(this\.ctx\.storage, build\.buildId, release\);\s*return 'built';/);
 		expect(agent).toMatch(/if \(accepted\) \{[\s\S]*?await log\.begin\('hand the release to the control plane'\);\s*\} else \{\s*await log\.finish\('built'\);/);
 		// A given-up build drops what it kept.
 		expect(agent).toMatch(/async #abandonAccepted\(build: AcceptedBuild, reason: AbandonReason\): Promise<void> \{\s*await dropRelease\(this\.ctx\.storage, build\.buildId\);/);
+	});
+
+	it('reports an eligible build as check runs at its start and at each end, never failing the build (#2957)', () => {
+		// Queued before the build starts, read from the switch and the project's repository.
+		expect(agent).toMatch(/this\.#tenant \|\|= build\.tenant;\s*await this\.#queueCheckRuns\(build\);\s*try \{/);
+		expect(agent).toMatch(/enabled: this\.env\.GITHUB_CHECK_RUNS,/);
+		expect(agent).toMatch(/async #queueCheckRuns\(build: AcceptedBuild\): Promise<void> \{\s*try \{[\s\S]*?\} catch \(error\) \{\s*\/\/ A report must not stop a build\./);
+		// Sent again at a hand-over's end, at a give-up, and from the alarm.
+		expect(agent).toMatch(/if \(outcome === 'finished'\) void this\.#flushCheckRuns\(\);/);
+		expect(agent).toMatch(/await this\.#abandonAccepted\(build, reason\);\s*\} finally \{\s*void this\.#flushCheckRuns\(\);/);
+		expect(agent).toMatch(/await this\.#accepted\.tick\(\);\s*await this\.#flushCheckRuns\(\);/);
 	});
 });

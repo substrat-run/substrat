@@ -19,14 +19,35 @@ export interface PlanimaBindingDoor {
 }
 
 /**
- * A sweep of one connection, in the `sweep-connection` role's shape (#3376): the connection, and
- * every binding the platform sweeps in this call. No scope door: the connector answers what each
- * scope should land ({@link PlanimaConnectionSweep}), and the platform lands it in that scope, as
- * the connection, through the binding's operation.
+ * A sweep of one connection, in the `sweep-connection` role's shape (#3376): the connection, its
+ * credential and its recorded egress, and every binding the call carries. No state and no scope
+ * door: the connector answers what each scope should land ({@link PlanimaConnectionSweep}), and the
+ * platform lands it in that scope, as the connection, through the binding's operation.
  *
- * The bindings are Planima's own rows (`listPlanimaBindings`), which carry its options (organization,
- * currency, window) and its cursor beside the operation, so the platform hands them on as it read them.
+ * The bindings are Planima's own records, which carry its options (organization, currency, window)
+ * and its cursor beside the operation. Over the contract (#3377) they are rebuilt from the call:
+ * the binding it carries, and the cursor in the state it carries (`planimaBindingFromCall`).
  */
-export interface PlanimaSweepContext extends ConnectionContext {
+export interface PlanimaSweepContext extends Pick<ConnectionContext, 'connection' | 'secret' | 'fetch'> {
   readonly bindings: readonly PlanimaBinding[];
+}
+
+/**
+ * One binding as the platform carries it into a `sweep-connection` call (#3377), read off the
+ * connection's state by the connector (`planimaConnectionBindings`), so the platform never learns
+ * Planima's keys: the contract's binding, where the connection lives (the platform opens it there,
+ * and refuses any other), and the state entries the call carries for it (the binding's own row,
+ * whose cursor the answer rewrites once every page of the scope landed).
+ */
+export interface PlanimaCallBinding {
+  readonly binding: {
+    scopeId: string;
+    operation: string;
+    permission: string;
+    options: Record<string, unknown>;
+    declared: Record<string, unknown>;
+    boundAt: string;
+  };
+  readonly at: { tenantId: string; vertical: string };
+  readonly state: readonly { key: string; value: unknown }[];
 }

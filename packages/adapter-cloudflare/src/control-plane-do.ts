@@ -130,6 +130,7 @@ import {
   claimEnvironmentServeIn,
   defineEnvironmentIn,
   ENVIRONMENT_SCRIPT_JOIN_SQL,
+  environmentPeerResolutionIn,
   environmentsOf,
   HOME_SCOPE_TYPE,
   homeScopeIn,
@@ -314,7 +315,7 @@ import { directoryBackfillFor, type BackfillLimits, type BackfillOwner, type Bac
 import type { MirrorBackfillPass } from './directory-mirror.js';
 import { directoryVerifyFor, type DirectoryVerify, type VerifyLimits, type VerifyOwner, type VerifyStatus } from './directory-mirror-verify.js';
 // K-68 step 3e: a tenant's role definitions read from, and first written to, its own object (off by default).
-import { cutoverLive, directoryCutoverFor, type CarriedWrite, type CutoverAdminEntry, type CutoverRow, type CutoverStatus, type DirectoryCutover } from './directory-cutover.js';
+import { cutoverFlagsPage, cutoverLive, cutoverParityPage, directoryCutoverFor, PARITY_PAGE_MAX, type CarriedWrite, type CutoverParityPage, type CutoverAdminEntry, type CutoverRow, type CutoverStatus, type DirectoryCutover } from './directory-cutover.js';
 // K-68 step 3e, the second family: a tenant's tuples and removal fences (directory-tenant-tuples.ts).
 import {
   applyMembershipIn,
@@ -349,7 +350,7 @@ import {
 export type { EntitlementRow } from './directory-tenant-entitlements.js';
 // K-68 step 3e, the fifth family: a tenant's identity links (directory-tenant-identities.ts).
 import { dumpIdentityRows, IDENTITIES, linkIdentityIn, resolveIdentityIn, unlinkIdentityIn, type IdentityRow } from './directory-tenant-identities.js';
-import { durableCutoverSender } from './directory-objects.js';
+import { durableCutoverSender, registryStub, type DirectoryRegistryDO } from './directory-objects.js';
 import { defineRoleRow, listRoleRows, readRole, type RoleRow } from './directory-tenant-roles.js';
 import type {
   AdminLogEntry,
@@ -388,7 +389,7 @@ import type {
   ErrorCode,
 } from '@substrat-run/contracts';
 import type { DependentErasure, OwedDependentErasure } from '@substrat-run/contracts';
-import { assertReplayableDump, AUTO_ADMISSION_NOTE, instant, isRuntimeTable, opsFailureFingerprint, ROUTE_SCOPE_HOSTNAMES_MAX, SCOPE_DUMP_PAGE_MAX_BYTES, SCOPE_GATE_REASONS, substratError } from '@substrat-run/contracts';
+import { admittedBundleAudit, assertReplayableDump, AUTO_ADMISSION_NOTE, instant, isRuntimeTable, opsFailureFingerprint, ROUTE_SCOPE_HOSTNAMES_MAX, SCOPE_DUMP_PAGE_MAX_BYTES, SCOPE_GATE_REASONS, substratError } from '@substrat-run/contracts';
 import type { AccessLogMethod, DeploymentWireAuth, FindingEntry, FindingFilter, FindingRuleEntry, FindingRuleInput, FindingStatusInput } from '@substrat-run/contracts';
 import type { ConnectLink, ConnectLinkConsume } from '@substrat-run/contracts';
 
@@ -646,6 +647,8 @@ export interface VersionRow {
   manifest_json: string | null;
   /** Push provenance (`versionOrigin` JSON) — null for a pre-tracking push. */
   origin_json: string | null;
+  /** #3612: the sha256 the control plane took of the module bytes; null before it took one. */
+  bundle_digest?: string | null;
   created_at: string;
 }
 
@@ -1228,6 +1231,8 @@ const DIRECTORY_DDL = `
     migration_digest_derived INTEGER,
     -- #2351: the digest of the migrations read from the version's bundle. NULL = never read.
     migrations_extracted TEXT,
+    -- #3612: the sha256 the control plane took of the module bytes it stored. NULL = pushed before.
+    bundle_digest     TEXT,
     created_at        TEXT NOT NULL,
     UNIQUE (vertical_slug, version)
   );
@@ -2179,6 +2184,32 @@ export class ControlPlaneDO extends DurableObject {
     return this.directoryCutover.status();
   }
 
+  /**
+   * Whether the registry's record of each tenant's flag agrees with this directory's, which is the one
+   * acted on in 3e (`directory-cutover.ts`, `cutoverParityOf`): a page of tenants in id order after
+   * `after`, the drift among them, and where the next page starts. Staff only, and only when asked: it
+   * runs on no alarm, writes nothing on either side, and changes no dispatch, so a disagreement is
+   * reported here and nowhere acted on. Works whatever `DIRECTORY_CUTOVER` says, since a flag flipped
+   * off stays on record; refused only where the registry is not bound.
+   */
+  async directoryCutoverParity(query: { after?: string; limit?: number } = {}): Promise<CutoverParityPage | { enabled: false; reason: string }> {
+    const registry = Reflect.get(this.env as object, 'DIRECTORY_REGISTRY') as DurableObjectNamespace<DirectoryRegistryDO> | undefined;
+    if (!registry || typeof Reflect.get(registry, 'idFromName') !== 'function') return { enabled: false, reason: 'DIRECTORY_REGISTRY is not bound' };
+    const limit = Math.max(1, Math.min(Math.trunc(query.limit ?? 100) || 100, PARITY_PAGE_MAX));
+    const after = query.after ?? '';
+    const flags = cutoverFlagsPage(this.sql, after, limit);
+    // The same range on both sides: up to this page's last flag, or to the end when the page is the last.
+    const upTo = flags.length === limit ? flags.at(-1)!.tenantId : null;
+    const { records, truncated } = await registryStub(registry).tenantCutoversIn({ after, upTo, limit });
+    if (truncated) {
+      // The registry holds more in the range than one read carries: the page ends at its last record, so
+      // no flag past it is judged against a record not read.
+      const boundary = records.at(-1)!.tenantId;
+      return cutoverParityPage(flags.filter((f) => f.tenantId <= boundary), records, boundary, true);
+    }
+    return cutoverParityPage(flags, records, upTo, false);
+  }
+
   // -- the routing read model (#3395) -------------------------------------------
 
   /** Set where a `ROUTES` KV namespace is bound; null otherwise, and the read model is off. */
@@ -2779,6 +2810,8 @@ export class ControlPlaneDO extends DurableObject {
     this.addColumn('vertical_versions', 'migration_digest_derived INTEGER');
     // #2351: the digest of the migrations read from the bundle; NULL = never read.
     this.addColumn('vertical_versions', 'migrations_extracted TEXT');
+    // #3612: the sha256 the control plane took of the module bytes; NULL = pushed before.
+    this.addColumn('vertical_versions', 'bundle_digest TEXT');
     // #33: the SKU flag learns to express a plan. All nullable — a legacy row
     // reads as a perpetual boolean flag, exactly its pre-widening semantics.
     this.addColumn('_substrat_entitlements', 'expires_at TEXT');
@@ -4842,8 +4875,11 @@ export class ControlPlaneDO extends DurableObject {
 
   /** Binding is read at call execution, so a queued invoke follows the current explicit choice. */
   resolvePeerInstance(tenantId: string, callerScopeId: string, vertical: string): PeerInstanceResolution {
-    const binding = this.peerBinding(tenantId, callerScopeId, vertical);
     const tenant = this.peerTenant(tenantId);
+    // D-83 (#3530 step 5): a caller that is not an install is answered per environment.
+    const perEnvironment = environmentPeerResolutionIn(this.kernelSql, tenant, callerScopeId, vertical);
+    if (perEnvironment) return perEnvironment;
+    const binding = this.peerBinding(tenantId, callerScopeId, vertical);
     return resolvePeerInstanceFrom(this.peerCandidates(tenant, vertical), tenant, vertical, (binding?.target_scope_id as ScopeId | undefined) ?? null, binding?.invalidated === 1);
   }
 
@@ -5020,15 +5056,20 @@ export class ControlPlaneDO extends DurableObject {
    * `publish` (#3395, K-72) is the router's read-model miss: a dispatchable answer is queued for
    * publishing unless it is published already. A directory that predates it ignores the argument.
    * The answer is the same either way.
+   *
+   * `environments` (D-83, #3530 step 5) is a router that dispatches a named environment's pair as a
+   * scope that is no install: only it is answered with the pair (`readPeerCallTarget`).
    */
   peerCallTarget(
     tenantId: string,
     callerScopeId: string,
     callerVertical: string,
     vertical: string,
-    opts?: { publish?: boolean },
+    opts?: { publish?: boolean; environments?: boolean },
   ): PeerCallTargetRow {
-    const read = readPeerCallTarget(this.sql, tenantId, callerScopeId, callerVertical, vertical);
+    const read = readPeerCallTarget(this.sql, tenantId, callerScopeId, callerVertical, vertical, {
+      environments: opts?.environments === true,
+    });
     if (opts?.publish === true && this.routePublisher) {
       // Optional, as `readRoute`'s: a fill that cannot be queued must not fail a read that succeeded.
       // This method's own return starts the flush (`kickRouteReadModelAfterEveryCall`).
@@ -5466,6 +5507,8 @@ export class ControlPlaneDO extends DurableObject {
     admission: string; admissionNote: string | null; manifestJson: string | null;
     originJson: string | null;
     migrations: DeclaredMigration[] | null;
+    /** #3612: absent from a caller older than the digest, which stores none. */
+    bundleDigest?: string | null;
     createdAt: string;
   }, audit?: AdminEntryInput): void {
     // #2528: whether it self-admits is judged on the vertical as this unit reads it — a PRIVATE
@@ -5481,11 +5524,11 @@ export class ControlPlaneDO extends DurableObject {
         `INSERT INTO vertical_versions
            (id, vertical_slug, version, manifest_digest, permission_digest,
             migration_digest, deployment_ref, admission, admission_note, manifest_json,
-            origin_json, migration_count, migrations_split, migration_digest_derived, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, ?)`,
+            origin_json, migration_count, migrations_split, migration_digest_derived, bundle_digest, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, ?, ?)`,
         v.id, v.verticalSlug, v.version, v.manifestDigest, v.permissionDigest,
         v.migrationDigest, v.deploymentRef, admission, selfAdmits ? AUTO_ADMISSION_NOTE : null, v.manifestJson,
-        v.originJson, v.migrations?.length ?? null, v.createdAt,
+        v.originJson, v.migrations?.length ?? null, v.bundleDigest ?? null, v.createdAt,
       );
       writeVersionMigrations(this.kernelSql, v.id, v.migrations);
       // #2286: the version's scope-store bindings, refusing one moved to another driver, in the insert's transaction.
@@ -5652,7 +5695,7 @@ export class ControlPlaneDO extends DurableObject {
       this.sql
         .exec(
           `SELECT id, vertical_slug, version, manifest_digest, permission_digest, migration_digest,
-                  migration_digest_derived, deployment_ref, admission, admission_note, origin_json, created_at,
+                  migration_digest_derived, deployment_ref, admission, admission_note, origin_json, bundle_digest, created_at,
                   CASE WHEN json_valid(manifest_json) THEN manifest_json -> '$.outbound' END AS outbound_json,
                   CASE WHEN json_valid(manifest_json) THEN manifest_json -> '$.calls' END AS calls_json
              FROM vertical_versions WHERE ${where.join(' AND ')}${tail}`,
@@ -5686,11 +5729,11 @@ export class ControlPlaneDO extends DurableObject {
       const v = this.versionAdmission(id);
       if (v.admission === 'admitted') {
         if (v.admission_note !== AUTO_ADMISSION_NOTE) return false;
-        row = { before: { admission: v.admission, note: v.admission_note }, after: { admission: 'admitted', note: null } };
+        row = { before: { admission: v.admission, note: v.admission_note }, after: { admission: 'admitted', note: null, ...admittedBundleAudit(id, v.bundle_digest) } };
       } else if (v.admission === 'rejected') {
         throw substratError('conflict', `version ${id} was rejected — publish a new one`);
       } else {
-        row = { before: { admission: v.admission }, after: { admission: 'admitted' } };
+        row = { before: { admission: v.admission }, after: { admission: 'admitted', ...admittedBundleAudit(id, v.bundle_digest) } };
       }
       return this.sql.exec("UPDATE vertical_versions SET admission = 'admitted', admission_note = NULL WHERE id = ?", id)
         .rowsWritten > 0;
@@ -5710,9 +5753,9 @@ export class ControlPlaneDO extends DurableObject {
     }, audit && (() => ({ ...audit, before, after: { admission: 'rejected', note } })));
   }
 
-  private versionAdmission(id: string): { admission: string; admission_note: string | null } {
-    const v = this.sql.exec('SELECT admission, admission_note FROM vertical_versions WHERE id = ?', id)
-      .toArray()[0] as { admission: string; admission_note: string | null } | undefined;
+  private versionAdmission(id: string): { admission: string; admission_note: string | null; bundle_digest: string | null } {
+    const v = this.sql.exec('SELECT admission, admission_note, bundle_digest FROM vertical_versions WHERE id = ?', id)
+      .toArray()[0] as { admission: string; admission_note: string | null; bundle_digest: string | null } | undefined;
     if (!v) throw substratError('not_found', `unknown version ${id}`);
     return v;
   }

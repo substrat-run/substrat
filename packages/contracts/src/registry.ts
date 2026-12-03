@@ -336,6 +336,17 @@ export type AdmissionStatus = z.infer<typeof admissionStatus>;
 export const AUTO_ADMISSION_NOTE = 'auto-admitted: private vertical';
 
 /**
+ * #3612: what an admission adds to its admin-log line about the bytes it vouched for: the version
+ * and its `bundleDigest`, the digest the control plane took of the module bytes it stores. The
+ * line's actor and time say who and when. A version pushed before the digest was taken adds
+ * nothing, so its admission reads as it always did.
+ */
+export const admittedBundleAudit = (
+  versionId: string,
+  bundleDigest: string | null | undefined,
+): { versionId?: string; bundleDigest?: string } => (bundleDigest ? { versionId, bundleDigest } : {});
+
+/**
  * One published version of a vertical.
  *
  * The three digests are what make promotion answerable. "Has the permission surface
@@ -436,6 +447,15 @@ export const verticalVersion = z.object({
    * it to judge an asynchronous peer call, so the same rule holds on both legs.
    */
   calls: z.array(z.string()).nullish(),
+  /**
+   * #3612 (plugin-listing.md §4): the sha256 the CONTROL PLANE took over the module bytes it
+   * received for this version, before it uploaded them to the version's archive script
+   * (`bundleDigestOf` in control-plane-api). Unlike `manifestDigest`, which is what the push
+   * reported, it is never the pusher's word. A staff admission vouches for it, and every later
+   * upload of the version re-hashes the bytes read back from the archive and compares. Null or
+   * absent = pushed before the control plane took it.
+   */
+  bundleDigest: z.string().regex(/^[0-9a-f]{64}$/).nullish(),
   createdAt: instant,
 });
 export type VerticalVersion = z.infer<typeof verticalVersion>;
@@ -462,6 +482,17 @@ export const publishVersionInput = verticalVersion
     manifestJson: z.string().nullish(),
   });
 export type PublishVersionInput = z.infer<typeof publishVersionInput>;
+
+/**
+ * #3612: what a host stores for a published version: the publish input, plus the `bundleDigest`
+ * the control plane took of the module bytes it received. Never parsed from a request:
+ * `publishVersionInput` has no such field and strips it, so no caller of a publish route can name
+ * the digest. Only the control plane's own push, which hashed the bytes it uploads, sets it.
+ */
+export const storedVersionInput = publishVersionInput.extend({
+  bundleDigest: verticalVersion.shape.bundleDigest,
+});
+export type StoredVersionInput = z.infer<typeof storedVersionInput>;
 
 /**
  * Where a version is promoted to (#31 step 2).

@@ -96,6 +96,17 @@ export function checkCommand(dir: string, script: string, limitMs: number): stri
 }
 
 /**
+ * The script a recorded `checkCommand` ran, or null for any other command: how a build's record,
+ * which keeps commands and exit codes, is read back as the checks that ran (check-runs.ts).
+ */
+export function checkScriptOf(command: string): string | null {
+	for (const script of PROJECT_CHECK_SCRIPTS) {
+		if (command.includes(`pnpm run ${shellQuote(script)}`.replace(/'/g, `'"'"'`))) return script;
+	}
+	return null;
+}
+
+/**
  * Run as root before the checks: the release the runner wrote, and the directory that holds it,
  * are no longer the build user's, so a check cannot change what is collected. Hygiene rather than
  * a boundary: the project's code already ran inside the runner before the release was written.

@@ -1,0 +1,144 @@
+import { z } from 'zod';
+import { connectionProvider } from './connections.js';
+import { credentialBinding } from './credential-binding.js';
+
+/**
+ * Credential injection in the fence (broker RFC §8.2–8.3, Track D, #3476; D-81).
+ *
+ * App code that needs a connection's credential on a request does not hold it. It names the
+ * credential by reference, in {@link CREDENTIAL_REF_HEADER}, and the fence — the platform's
+ * outbound worker, `apps/vertical-egress` — asks a resolver for the value with the caller the
+ * router set on the dispatch (never one the request claims), checks the field's D-81 binding
+ * against the request's host, method and path, removes the reference, adds the value the way the
+ * resolver says, and sends it. The value is never in the app's request, its response, a log line
+ * or a meter point.
+ *
+ * What it covers is what §8.3 says: a credential sent as it is, as a bearer token or one header.
+ * A signed request, a JWT client assertion, mTLS or an OAuth refresh needs the platform to run the
+ * scheme, and is not offered here.
+ *
+ * Opt-in and off by default: the fence reads the reference only behind its `CREDENTIAL_INJECTION`
+ * switch, and only with a resolver bound. With either missing a request is sent as it always was,
+ * reference header and all; the header names a credential and carries none of it, so a request
+ * that bypasses the fence (a Durable Object's own fetch) sends no secret, only a name.
+ */
+
+/** The request header that names the credential to inject. A reference, never a value. */
+export const CREDENTIAL_REF_HEADER = 'x-substrat-credential';
+
+/** The most a reference header may hold. */
+export const CREDENTIAL_REF_MAX_LENGTH = 512;
+
+/**
+ * Which credential: the connector's provider, the secret field, and, for a provider keyed per
+ * account, the account. The tenant, app and scope are never part of it: the fence takes those from
+ * the dispatch, so a request cannot name another tenant's connection.
+ */
+export const credentialRef = z
+  .object({
+    provider: connectionProvider,
+    field: z.string().max(64).regex(/^[a-zA-Z][a-zA-Z0-9_]*$/, 'a field key is an identifier'),
+    account: z.string().min(1).max(200).optional(),
+  })
+  .strict();
+export type CredentialRef = z.infer<typeof credentialRef>;
+
+/** The header value for a reference: what app code (or the SDK that wraps it) sets. */
+export function credentialRefHeader(ref: CredentialRef): string {
+  return JSON.stringify(credentialRef.parse(ref));
+}
+
+/** The reference a header names, or `null` when it is not one. */
+export function parseCredentialRef(value: string): CredentialRef | null {
+  if (value.length === 0 || value.length > CREDENTIAL_REF_MAX_LENGTH) return null;
+  let raw: unknown;
+  try {
+    raw = JSON.parse(value);
+  } catch {
+    return null;
+  }
+  const parsed = credentialRef.safeParse(raw);
+  return parsed.success ? parsed.data : null;
+}
+
+/**
+ * Headers a credential is never injected into: those that frame the request or address it, the
+ * ones that carry another party's state, and the platform's own.
+ */
+const UNINJECTABLE_HEADERS: ReadonlySet<string> = new Set([
+  'host',
+  'connection',
+  'content-length',
+  'content-type',
+  'transfer-encoding',
+  'te',
+  'trailer',
+  'upgrade',
+  'keep-alive',
+  'proxy-authorization',
+  'cookie',
+  'forwarded',
+  'traceparent',
+  'tracestate',
+]);
+
+const injectableHeaderName = z
+  .string()
+  .min(1)
+  .max(64)
+  .regex(/^[a-z0-9][a-z0-9-]*$/, 'a header name is lowercase letters, digits and dashes')
+  .refine((n) => !UNINJECTABLE_HEADERS.has(n) && !n.startsWith('x-substrat-') && !n.startsWith('cf-'), 'a credential is never injected into that header');
+
+/**
+ * How the value rides on the request, which the connector declares and the resolver answers with;
+ * app code never chooses it. `bearer`: `Authorization: Bearer <value>`. `header`: the value alone,
+ * in the named header. Either replaces a header of that name the request already carried.
+ */
+export const credentialInjectionScheme = z.discriminatedUnion('as', [
+  z.object({ as: z.literal('bearer') }).strict(),
+  z.object({ as: z.literal('header'), name: injectableHeaderName }).strict(),
+]);
+export type CredentialInjectionScheme = z.infer<typeof credentialInjectionScheme>;
+
+/** The header a scheme writes, and its value. */
+export function injectedHeader(scheme: CredentialInjectionScheme, value: string): { name: string; value: string } {
+  return scheme.as === 'bearer' ? { name: 'authorization', value: `Bearer ${value}` } : { name: scheme.name, value };
+}
+
+/** Who is asking, as the router set it on the dispatch. */
+export const credentialResolutionCaller = z
+  .object({
+    vertical: z.string().min(1).max(200),
+    tenantId: z.string().min(1).max(200),
+    scopeId: z.string().min(1).max(200),
+  })
+  .strict();
+export type CredentialResolutionCaller = z.infer<typeof credentialResolutionCaller>;
+
+/** No control character: a value that could end a header line is never sent. */
+const injectableValue = z
+  .string()
+  .min(1)
+  .max(8192)
+  .regex(/^[^\u0000-\u001f\u007f]+$/, 'a credential to inject holds no control character');
+
+/**
+ * The resolver's answer. `ok`: the value, the field's D-81 binding and how to inject it. Otherwise
+ * the status the fence answers with and a reason it may show the app, which names no value.
+ */
+export const credentialResolution = z.discriminatedUnion('ok', [
+  z.object({ ok: z.literal(true), value: injectableValue, binding: credentialBinding, scheme: credentialInjectionScheme }).strict(),
+  z.object({ ok: z.literal(false), status: z.number().int().min(400).max(599), reason: z.string().min(1).max(600) }).strict(),
+]);
+export type CredentialResolution = z.infer<typeof credentialResolution>;
+
+/**
+ * The fence's port to whoever holds the sealed credential (the control plane, where it is stored).
+ * Arguments are `unknown` because the resolver parses them: the fence is not where a caller is
+ * decided to be valid. The resolver checks that the caller's app and tenant own a live connection
+ * for the reference, and answers its binding with the value.
+ */
+export interface CredentialResolver {
+  resolve(caller: unknown, ref: unknown): Promise<unknown>;
+}
+

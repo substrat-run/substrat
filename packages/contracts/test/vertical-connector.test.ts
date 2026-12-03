@@ -264,6 +264,18 @@ describe('first-party connector scripts (docs/rfc/connector-scripts.md)', () => 
     expect(connectorCallRequest.safeParse({ ...vertical, config: {} }).success).toBe(false);
   });
 
+  it('carries a per-call config on a whole-connection sweep (#3377), only on a first-party call', () => {
+    const connection = { id: '01HZ0000000000000000000009', tenantId: '01HZ0000000000000000000000', vertical: 'todo', provider: 'planima', externalAccountRef: null, expiresAt: null, secret: {} };
+    const binding = { scopeId: '01HZ0000000000000000000001', operation: 'maintenance/record-plan', permission: 'plan:record', options: {}, declared: {}, boundAt: '2026-06-01T00:00:00.000Z' };
+    const sweep = { role: 'sweep-connection', provider: 'planima', connection, bindings: [binding], state: [], config: { apiBase: 'https://planima.example' } };
+    expect(connectorScriptCallRequest.parse(sweep)).toMatchObject({ role: 'sweep-connection', config: { apiBase: 'https://planima.example' } });
+    const { config: _config, ...bare } = sweep;
+    expect(connectorScriptCallRequest.safeParse(bare).success).toBe(true);
+    const vertical = { ...bare, provider: 'acme.docbox', connection: { ...connection, provider: 'acme.docbox' } };
+    expect(connectorCallRequest.safeParse(vertical).success).toBe(true);
+    expect(connectorCallRequest.safeParse({ ...vertical, config: {} }).success).toBe(false);
+  });
+
   it('carries a per-call config on a dispatch too (#3377), and never on a bind', () => {
     const connection = { id: '01HZ0000000000000000000009', tenantId: '01HZ0000000000000000000000', vertical: 'todo', provider: 'bolagsverket', externalAccountRef: null, expiresAt: null, secret: {} };
     const event = {

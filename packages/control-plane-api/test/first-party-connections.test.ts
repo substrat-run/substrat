@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { credentialBoundFetch, ulid, type ScopeHost } from '@substrat-run/kernel';
-import { firstPartyConnectionDoor, landConnectionSweep } from '../src/first-party-connections.js';
+import type { ConnectorCallResponse, ConnectorScriptCallRequest } from '@substrat-run/contracts';
+import { firstPartyConnectionDoor, landConnectionSweep, sweepFirstPartyConnection, type FirstPartyConnectionBinding } from '../src/first-party-connections.js';
 
 /**
  * One connection's worth of a host (#3377). What a first-party connector is handed must be bound to
@@ -97,5 +98,102 @@ describe('landing a connection-level sweep', () => {
         { scopeId: 'c', error: expect.stringMatching(/did not carry/) },
       ],
     });
+  });
+});
+
+/**
+ * A first-party connection swept as calls of the contract's `sweep-connection` role (#3377, Planima
+ * first): the platform reads the bindings through the connector, opens the connection once, and makes
+ * one parsed call carrying everything the connector reads, with nothing beside it but the egress.
+ */
+describe('a first-party connection sweep over the call contract', () => {
+  const tenantId = ulid();
+  const id = ulid();
+  const okFetch = async () => ({ ok: true, status: 200, text: async () => '', json: async () => ({}), arrayBuffer: async () => new ArrayBuffer(0) });
+
+  function world(liveId = id) {
+    const calls: string[] = [];
+    const h = {
+      admin: {
+        openConnection: async () => ({ id: liveId, tenantId, vertical: 'meridian', provider: 'planima', secret: { token: 't' }, expiresAt: null }),
+        getConnectorState: async () => undefined,
+        putConnectorState: async (_: string, key: string) => void calls.push(`put ${key}`),
+        listConnectorState: async () => [],
+        recordConnectionUse: async () => undefined,
+      },
+      getConnectorScope: async (_: string, scope: string) => ({ invoke: async (operation: string, input: unknown) => void calls.push(`invoke ${scope} ${operation} ${String(input)}`) }),
+    } as unknown as ScopeHost;
+    return { h, calls };
+  }
+  const binding = (scopeId = ulid()): FirstPartyConnectionBinding => {
+    const options = { currency: 'SEK' };
+    return {
+      binding: { scopeId, operation: 'maintenance/record-plan', permission: 'plan:record', options, declared: options, boundAt: '2026-06-01T00:00:00.000Z' },
+      at: { tenantId, vertical: 'meridian' },
+      state: [{ key: `binding:${scopeId}`, value: { scopeId } }],
+    };
+  };
+
+  it('makes one parsed call carrying the bindings, their state and the config, hands it only the egress, and lands the answer', async () => {
+    const { h, calls } = world();
+    const a = binding();
+    const b = binding();
+    const seen: { request: ConnectorScriptCallRequest; io: string[] }[] = [];
+    const swept = await sweepFirstPartyConnection(h, id, 'planima', { fetch: okFetch }, {
+      bindings: async () => [a, b],
+      config: { apiBase: 'https://planima.example' },
+      serve: async (request, io) => {
+        seen.push({ request, io: Object.keys(io) });
+        const scopeId = a.binding.scopeId;
+        return { ok: true, result: { scopes: [{ scopeId, land: [1, 2], state: [{ key: `binding:${scopeId}`, value: 'cursor' }] }], more: false, report: 'its own' }, state: [], uses: [] };
+      },
+    });
+    expect(seen).toHaveLength(1);
+    expect(seen[0]!.io).toEqual(['fetch']);
+    expect(seen[0]!.request).toMatchObject({
+      role: 'sweep-connection',
+      provider: 'planima',
+      connection: { id, tenantId, vertical: 'meridian', secret: { token: 't' } },
+      bindings: [a.binding, b.binding],
+      state: [...a.state, ...b.state],
+      config: { apiBase: 'https://planima.example' },
+    });
+    expect(calls).toEqual([
+      `invoke ${a.binding.scopeId} maintenance/record-plan 1`,
+      `invoke ${a.binding.scopeId} maintenance/record-plan 2`,
+      `put binding:${a.binding.scopeId}`,
+    ]);
+    expect(swept).toEqual({ found: 2, results: [expect.objectContaining({ report: 'its own' })], landed: [a.binding.scopeId], failed: [] });
+  });
+
+  it.each<[string, () => Promise<ConnectorCallResponse>, RegExp]>([
+    ['answers ok: false', async () => ({ ok: false, refused: false, error: 'provider down', uses: [] }), /provider down/],
+    ['answers a result that is not the role\'s', async () => ({ ok: true, result: { landed: 3 }, state: [], uses: [] }), /does not read as one/],
+    ['throws', async () => { throw new Error('connector broke'); }, /connector broke/],
+  ])('fails every binding it carried, landing none, when the connector %s', async (_, serve, error) => {
+    const { h, calls } = world();
+    const carried = [binding(), binding()];
+    const swept = await sweepFirstPartyConnection(h, id, 'planima', { fetch: okFetch }, { bindings: async () => carried, config: {}, serve });
+    expect(calls).toEqual([]);
+    expect(swept.failed).toEqual(carried.map((c) => ({ scopeId: c.binding.scopeId, error: expect.stringMatching(error) })));
+  });
+
+  it('makes no call when the connection cannot be opened where the bindings say, and splits more than 100 bindings over calls', async () => {
+    const elsewhere = world(ulid());
+    let served = 0;
+    const count = async (): Promise<ConnectorCallResponse> => (served++, { ok: true, result: { scopes: [], more: false }, state: [], uses: [] });
+    const unopened = await sweepFirstPartyConnection(elsewhere.h, id, 'planima', { fetch: okFetch }, { bindings: async () => [binding()], config: {}, serve: count });
+    expect(served).toBe(0);
+    expect(unopened.failed).toEqual([{ scopeId: expect.any(String), error: expect.stringMatching(/live 'planima' connection/) }]);
+
+    const sizes: number[] = [];
+    const many = Array.from({ length: 101 }, () => binding());
+    const swept = await sweepFirstPartyConnection(world().h, id, 'planima', { fetch: okFetch }, {
+      bindings: async () => many,
+      config: {},
+      serve: async (request) => (sizes.push(request.role === 'sweep-connection' ? request.bindings.length : -1), count()),
+    });
+    expect(sizes).toEqual([100, 1]);
+    expect(swept).toMatchObject({ found: 101, failed: [] });
   });
 });

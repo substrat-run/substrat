@@ -61,6 +61,7 @@ import {
   CUTOVER_OBJECT_DDL,
   CUTOVER_REGISTRY_DDL,
   CUTOVER_TABLE_SET,
+  cutoverRecordsIn,
   owedAfterIn,
   owedKeysIn,
   readCutoverIn,
@@ -263,6 +264,14 @@ export class DirectoryRegistryDO extends DirectoryObjectBase {
   /** Step 3e: a tenant's cut-over flag as the registry holds it, or null. */
   tenantCutover(tenantId: string): CutoverRecord | null {
     return readCutoverIn(this.sql, tenantId);
+  }
+
+  /**
+   * Step 3e: the records with a tenant id in `(after, upTo]`, in id order, for the directory's parity
+   * read (`ControlPlaneDO.directoryCutoverParity`). Reads only.
+   */
+  tenantCutoversIn(range: { after: string; upTo: string | null; limit: number }): { records: CutoverRecord[]; truncated: boolean } {
+    return cutoverRecordsIn(this.sql, range);
   }
 
   /** Step 3d: the serving-policy entries of verticals, by slug, computed from this object's own rows. */

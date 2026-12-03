@@ -9,7 +9,8 @@ import {
 import type { ConnectionContext, FetchLike } from '@substrat-run/kernel';
 import { deadlineFetch } from '@substrat-run/kernel';
 import { PlanimaApi, PlanimaApiError, PLANIMA_API_BASE, planimaSecret, type PlanimaApiConnection } from './api.js';
-import type { PlanimaBindingDoor, PlanimaSweepContext } from './connection.js';
+import type { PlanimaBindingDoor, PlanimaCallBinding, PlanimaSweepContext } from './connection.js';
+import { BINDING_PREFIX, bindingKey } from './binding.js';
 import {
   actionFactIn,
   buildingFact,
@@ -57,8 +58,14 @@ export {
   type PlanimaFacilityFact,
 } from './plan.js';
 export { PlanimaMock, type PlanimaMockOptions } from './mock.js';
-export type { PlanimaBindingDoor, PlanimaSweepContext } from './connection.js';
-export { runPlanimaCall, planimaCallConfig, type PlanimaCallAnswer, type PlanimaCallDeps } from './call.js';
+export type { PlanimaBindingDoor, PlanimaCallBinding, PlanimaSweepContext } from './connection.js';
+export {
+  runPlanimaCall,
+  planimaCallConfig,
+  type PlanimaCallAnswer,
+  type PlanimaCallDeps,
+  type PlanimaConnectionSweepResult,
+} from './call.js';
 
 /**
  * The Planima connector — the INBOUND half of maintenance-plan integration.
@@ -121,8 +128,6 @@ export { runPlanimaCall, planimaCallConfig, type PlanimaCallAnswer, type Planima
 export const PLANIMA_CONNECTION_GRANTS = [] as const;
 
 /** The connector-state key prefix every binding lives under — what the sweep enumerates. */
-const BINDING_PREFIX = 'planima:binding:';
-const bindingKey = (scope: string): string => `${BINDING_PREFIX}${scope}`;
 
 /**
  * The currency a Planima plan's prices are in — a DECLARED fact, because the API does
@@ -384,6 +389,68 @@ export async function listPlanimaBindings(state: ConnectionContext['state']): Pr
   return rows
     .filter((r) => r.value !== null && typeof r.value === 'object')
     .map((r) => r.value as PlanimaBinding);
+}
+
+/**
+ * The options a Planima binding reads through, as a `sweep-connection` call carries them on the
+ * contract's binding (#3377): which organization, the currency, and the window or horizon.
+ */
+export const planimaBindingOptions = z
+  .object({
+    organizationId: z.number().int().positive().nullable(),
+    currency: z.string().min(1),
+    window: z.object({ fromYear: z.number().int(), toYear: z.number().int() }).strict().nullable(),
+    horizonYears: z.number().int().min(0),
+  })
+  .strict();
+export type PlanimaBindingOptions = z.infer<typeof planimaBindingOptions>;
+
+/**
+ * Every scope this connection syncs into, as a `sweep-connection` call carries it (#3377): the
+ * contract's binding (where it lands, and its options), where its connection lives, and the state the
+ * call carries for it, which is the binding's own row, its cursor included. The platform reads these
+ * through the connector rather than knowing Planima's keys; tombstones are left out, as everywhere.
+ */
+export async function planimaConnectionBindings(state: ConnectionContext['state']): Promise<PlanimaCallBinding[]> {
+  return (await listPlanimaBindings(state)).map((b) => {
+    const options: PlanimaBindingOptions = { organizationId: b.organizationId, currency: b.currency, window: b.window, horizonYears: b.horizonYears };
+    return {
+      binding: { scopeId: b.scopeId, operation: b.operation, permission: b.permission, options, declared: options, boundAt: b.boundAt },
+      at: { tenantId: b.tenantId, vertical: b.vertical },
+      state: [{ key: bindingKey(b.scopeId), value: b }],
+    };
+  });
+}
+
+/** A binding's cursor, as its row in the connection's state holds it. */
+const planimaLastSync = z
+  .object({ syncedAt: z.string(), contentHash: z.string().min(1), facilities: z.number().int().nonnegative(), actions: z.number().int().nonnegative() })
+  .strict();
+
+/**
+ * One binding as a `sweep-connection` call carries it, read back into Planima's own record: the
+ * contract's binding for where it lands and how it reads, the connection for its tenant and
+ * vertical, and the cursor (`lastSync`) from the row the call's state carries at its key. A cursor
+ * that does not read as one is dropped, so that scope's plan is read and landed again.
+ */
+export function planimaBindingFromCall(
+  connection: { tenantId: string; vertical: string },
+  binding: { scopeId: string; operation: string; permission: string; boundAt: string },
+  options: PlanimaBindingOptions,
+  row: unknown,
+): PlanimaBinding {
+  const lastSync = row !== null && typeof row === 'object' ? (row as { lastSync?: unknown }).lastSync : undefined;
+  const cursor = planimaLastSync.safeParse(lastSync);
+  return {
+    scopeId: binding.scopeId,
+    tenantId: connection.tenantId,
+    vertical: connection.vertical,
+    operation: binding.operation,
+    permission: binding.permission,
+    ...options,
+    boundAt: binding.boundAt,
+    ...(cursor.success ? { lastSync: cursor.data } : {}),
+  };
 }
 
 /**

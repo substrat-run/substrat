@@ -30,6 +30,13 @@ import type { PlatformRequestHandler } from './platform-drain.js';
  */
 export const RECONCILE_ON_WAKE_ACTOR: PlatformActorId = platformActorId.parse('01JZ00000000000000000000RW');
 
+/**
+ * The actor the control plane's scheduled sweep runs as, the batched reconcile phase included. Named
+ * here beside the on-wake actor so the parity reading (`readReconcileParity`) and the worker that
+ * runs the sweep read one constant, and a receipt is never misfiled as another path's.
+ */
+export const PLATFORM_SWEEP_ACTOR: PlatformActorId = platformActorId.parse('01JZ00000000000000000000SW');
+
 export interface ProvisionReconcileIntentDeps {
   admin: Pick<HostAdmin, 'getScopeRecord' | 'verticalServing' | 'markScopeProvisioned'>;
   /** `RECONCILE_ON_WAKE_ACTOR` in the control plane, so the receipt's admin-log row names this path. */

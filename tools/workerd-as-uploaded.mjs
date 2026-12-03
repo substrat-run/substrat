@@ -23,12 +23,11 @@
  * import of the vertical's TypeScript would never resolve.
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
-import { builtinModules } from 'node:module';
 import { join, relative, resolve } from 'node:path';
-import { build } from 'esbuild';
 import { deriveDeclaredSurface, sweeperClassesOf } from '../packages/cli/dist/push.js';
 import { platformBrokerDecision, platformSweeperDecision, withPlatformEntry } from '../packages/control-plane-api/dist/platform-entry.js';
 import { withStoreEntry } from '../packages/control-plane-api/dist/store-entry.js';
+import { bundledEntry } from './bundled-entry.mjs';
 
 /**
  * What a push of `dir` declares about its sweeper (#1902): the schedules its modules declare
@@ -48,42 +47,9 @@ export function declaredSweeper(dir, cfg) {
 }
 const memo = new Map();
 
-/**
- * The vertical's entry, bundled and minified the way `substrat push`'s wrangler build does
- * (esbuild, workerd conditions, `cloudflare:*` left as imports). The push route reads one fact
- * from these bytes — whether the bundle registers the scope host the supplied sweeper runs
- * (#1646) — so the decision is made over a real build rather than an empty stand-in, and a
- * registration a minifier dropped would refuse here first. Memoized per entry.
- *
- * A worker with `nodejs_compat` (`nodeCompat`) reaches node's builtins by their bare names too
- * (`crypto`), and wrangler's build leaves those as imports for the runtime, as it does `node:*`.
- *
- * @param {string} main  the entry's absolute path
- * @param {{ nodeCompat?: boolean }} [options]
- * @returns {Promise<Uint8Array>}
- */
-export function bundledEntry(main, options = {}) {
-  const key = `${main}${options.nodeCompat ? '#node' : ''}`;
-  let found = bundles.get(key);
-  if (!found) {
-    found = build({
-      entryPoints: [main],
-      bundle: true,
-      minify: true,
-      format: 'esm',
-      platform: 'neutral',
-      target: 'es2022',
-      conditions: ['workerd', 'worker', 'browser'],
-      mainFields: ['module', 'main'],
-      external: ['cloudflare:*', 'node:*', ...(options.nodeCompat ? builtinModules : [])],
-      write: false,
-      logLevel: 'silent',
-    }).then((r) => r.outputFiles[0].contents);
-    bundles.set(key, found);
-  }
-  return found;
-}
-const bundles = new Map();
+// `bundledEntry` lives in its own module so a suite that needs only the bundle (scope-facets)
+// does not load the CLI's and the control plane's built output.
+export { bundledEntry };
 
 /**
  * @param {string} dir  the vertical's directory

@@ -41,20 +41,29 @@ import {
   PlanimaMock,
   bindPlanimaScope,
   listPlanimaBindings,
-  sweepPlanimaConnection,
-  type PlanimaReadOptions,
+  planimaCallConfig,
+  planimaConnectionBindings,
+  runPlanimaCall,
+  type PlanimaConnectionSweepResult,
   type PlanimaPlanPage,
 } from '@substrat-run/connector-planima';
 import { connectionBindingOptions } from '../src/index.js';
 import { connectionBindingDoor, firstPartyConnectionDoor, sweepFirstPartyConnection } from '../src/first-party-connections.js';
 
-/** Planima's sweep as the control plane composes it (#3377): answered by the connector, landed by the platform. */
-async function planimaSweep(host: ScopeHost, id: string, fetch: FetchLike, options: PlanimaReadOptions) {
-  const swept = await sweepFirstPartyConnection(host, id, 'planima', { fetch }, {
-    bindings: listPlanimaBindings,
-    answer: (ctx) => sweepPlanimaConnection(ctx, options),
+/** Planima's sweep as the control plane composes it (#3377): a `sweep-connection` call answered by the connector, landed by the platform. */
+async function planimaSweep(host: ScopeHost, id: string, fetch: FetchLike, options: { apiBase?: string; now?: () => number; sleep?: (ms: number) => Promise<void> }) {
+  const { apiBase, ...clocks } = options;
+  const swept = await sweepFirstPartyConnection<PlanimaConnectionSweepResult>(host, id, 'planima', { fetch }, {
+    bindings: planimaConnectionBindings,
+    config: planimaCallConfig({ apiBase }),
+    serve: async (request, io) => {
+      // The test's clocks ride beside the call, as they do for the connector's own suite; the host is in the call.
+      const answer = await runPlanimaCall(request, { ...io, clocks });
+      if (answer.status !== 200) throw new Error(answer.body.error);
+      return answer.body;
+    },
   });
-  return { found: swept.bindings.length, failed: [...(swept.answer?.failed ?? []), ...swept.failed] };
+  return { found: swept.found, failed: [...swept.results.flatMap((r) => r.report.failed), ...swept.failed] };
 }
 import { heldVersion } from './held-manifest.js';
 

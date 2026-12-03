@@ -63,6 +63,8 @@ import type { DriveHandler, LakeShipAsk } from '@substrat-run/contract-tests';
 import { brokerName, DeliveryFailure, relayScopeEnds, type LakeShipAnswer, type BrokerErasure, type BrokerErasureTarget, type BrokerMessage, type DeliveryPass, type HandOffAnswer } from '@substrat-run/kernel';
 import { defineKickCoalescerDO } from '../src/kick-coalescer-do.js';
 import { defineConnectionSweepDO } from '../src/connection-sweep-do.js';
+import { defineTenantDueIndexDO, TENANT_DUE_INDEX_NAME, type TenantDueIndexDo } from '../src/tenant-due-index-do.js';
+import { defineTenantDueWorkDO } from '../src/tenant-due-work-do.js';
 import { defineCopyJobDO, type CopyJobDoRecord, type CopyJobStep } from '../src/copy-job-do.js';
 import { ControlPlaneDO } from '../src/control-plane-do.js';
 import { createPeerCallResolver, createReadModelRouteResolver, RouteMemoryCache } from '../src/route-resolver.js';
@@ -691,13 +693,16 @@ export class HoldingBrokerScopeDO extends BrokerScopeBase {
 }
 /**
  * #3474: a broker and its scopes with `SUBSTRAT_BROKER_TELEMETRY` bound to a recorder, and the broker
- * with `SUBSTRAT_BROKER_LAKE` bound to one too (`lake`, what its counts shipped)
- * (delivery-broker-telemetry.test.ts). Its own state, so the handoff suite's counts are untouched.
+ * with `SUBSTRAT_BROKER_LAKE` bound to one too (`lake`, what its counts shipped), and #3472's
+ * `SUBSTRAT_BROKER_DELIVERY_LAKE` to a third (`deliveryLake`, its delivery events; `deliveryLakeFailures`
+ * sends to refuse first) (delivery-broker-telemetry.test.ts). Its own state, so the handoff suite's counts are untouched.
  */
 export const BROKER_TELEMETRY_TEST = Symbol.for('substrat.test.broker-telemetry');
 export interface BrokerTelemetryTestState extends DeliveryBrokerTestState {
   written: { indexes: string[]; blobs: string[]; doubles: number[] }[];
   lake: object[];
+  deliveryLake: object[];
+  deliveryLakeFailures: number;
 }
 export const brokerTelemetryTest = (): BrokerTelemetryTestState =>
   ((globalThis as Record<symbol, BrokerTelemetryTestState>)[BROKER_TELEMETRY_TEST] ??= {
@@ -709,6 +714,8 @@ export const brokerTelemetryTest = (): BrokerTelemetryTestState =>
     rejections: 0,
     written: [],
     lake: [],
+    deliveryLake: [],
+    deliveryLakeFailures: 0,
   });
 const brokerTelemetryRecorder = {
   writeDataPoint(point: { indexes?: string[]; blobs?: string[]; doubles?: number[] }): void {
@@ -733,9 +740,24 @@ const brokerLakeRecorder = {
     brokerTelemetryTest().lake.push(...records);
   },
 };
+const brokerDeliveryLakeRecorder = {
+  async send(records: object[]): Promise<void> {
+    const state = brokerTelemetryTest();
+    if (state.deliveryLakeFailures > 0) {
+      state.deliveryLakeFailures--;
+      throw new Error('stream down');
+    }
+    state.deliveryLake.push(...records);
+  },
+};
 export class TelemetryDeliveryBrokerDO extends TelemetryDeliveryBrokerBase {
   constructor(ctx: DurableObjectState, env: Record<string, unknown>) {
-    super(ctx, { ...env, SUBSTRAT_BROKER_TELEMETRY: brokerTelemetryRecorder, SUBSTRAT_BROKER_LAKE: brokerLakeRecorder });
+    super(ctx, {
+      ...env,
+      SUBSTRAT_BROKER_TELEMETRY: brokerTelemetryRecorder,
+      SUBSTRAT_BROKER_LAKE: brokerLakeRecorder,
+      SUBSTRAT_BROKER_DELIVERY_LAKE: brokerDeliveryLakeRecorder,
+    });
   }
   override async handOff(messages: BrokerMessage[]): Promise<HandOffAnswer> {
     const state = brokerTelemetryTest();
@@ -1395,4 +1417,28 @@ export const ConnectionSweepUnownedDO = defineConnectionSweepDO<KickEnv>({
   owned: () => false,
   run: connectionSweepRun,
   firstDelayMs: () => 60_000,
+});
+
+/** K-69's safety net (#3540): the tenant due index, and due-work objects that note into it. */
+export const TenantDueIndexTestDO = defineTenantDueIndexDO();
+
+interface DueIndexEnv {
+  TENANT_DUE_INDEX_TEST: DurableObjectNamespace;
+}
+const dueIndexOf = (env: DueIndexEnv) =>
+  env.TENANT_DUE_INDEX_TEST.get(env.TENANT_DUE_INDEX_TEST.idFromName(TENANT_DUE_INDEX_NAME)) as unknown as TenantDueIndexDo;
+
+/** Owns every kind. A row whose unit starts `done` finishes; any other says "look again in an hour". */
+export const TenantDueIndexedWorkDO = defineTenantDueWorkDO<DueIndexEnv>({
+  owned: () => true,
+  run: async (_env, _tenant, row) => (row.unit.startsWith('done') ? 'done' : { at: Date.now() + 60 * 60_000 }),
+  index: dueIndexOf,
+});
+
+/** The same, over an index that refuses every note: the fallback. */
+export const TenantDueBrokenIndexWorkDO = defineTenantDueWorkDO<DueIndexEnv>({
+  owned: () => true,
+  run: async () => ({ at: Date.now() + 60 * 60_000 }),
+  index: () => ({ note: () => Promise.reject(new Error('the index is down')) }),
+  onIndexError: () => undefined,
 });

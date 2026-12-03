@@ -889,6 +889,19 @@ export type { EventLakeState, LakeEventReceiverDeps, LakeShipAnswer } from './br
 // #3474: the broker's exact counts per day, and their shape in the lake.
 export { BROKER_COUNT_OUTCOMES, BROKER_COUNT_SHIP_MS, BROKER_LAKE_BINDING, brokerLakeRows } from './broker-counts.js';
 export type { BrokerCountDay, BrokerCountOutcome, BrokerLakeRow, BrokerLakeSink } from './broker-counts.js';
+export {
+  BROKER_DELIVERY_EVENT_MAX_MS,
+  BROKER_DELIVERY_EVENT_RETRY_MS,
+  BROKER_DELIVERY_EVENT_SHIP_BATCH,
+  BROKER_DELIVERY_EVENT_STEPS,
+  BROKER_DELIVERY_LAKE_BINDING,
+} from './broker-delivery-events.js';
+export type {
+  BrokerDeliveryEventOutcome,
+  BrokerDeliveryEventRecord,
+  BrokerDeliveryEventSink,
+  BrokerDeliveryEventStep,
+} from './broker-delivery-events.js';
 export { BROKER_WAIT_MAX_MS, BrokerRelay, exportOneVia, RELAY_SUBSCRIPTION } from './broker-relay.js';
 // #3492: the relay's three seams over a host's own export, pushed-import and system doors.
 export { relayResumeKey, relayScopeEnds } from './broker-relay-scope.js';
@@ -1126,6 +1139,8 @@ export {
   environmentCheckpointRefusal,
   environmentOfPreviewSlug,
   environmentOfScopeIn,
+  environmentPeerResolutionIn,
+  namedEnvironmentScopeIn,
   environmentPreviewOfScopeIn,
   environmentServedVersionIn,
   environmentsOf,

@@ -1,3 +1,4 @@
+import { OBSERVABILITY_RETENTION_DAYS } from '@substrat-run/contracts';
 import type { TraceHop, TraceSource, TraceView } from './api';
 
 /**
@@ -93,10 +94,21 @@ const HOP_LABEL: Record<KnownKind, string> = {
 
 export const hopLabel = (kind: string): string => HOP_LABEL[kind as KnownKind] ?? kind;
 
+type SourceKey = keyof TraceView['sources'];
+
 const SOURCE_NAME = { logs: 'Request and app lines', lake: 'Events from the lake', broker: 'Broker deliveries' } as const;
 
+/** What each source puts on the list, so a source that was not read says what the list lacks. */
+const SOURCE_GIVES: Record<SourceKey, string> = {
+  logs: 'the request, each app’s call and the calls it made',
+  lake: 'the events',
+  broker: 'the broker’s hand-offs and deliveries',
+};
+
+const DAYS = `${OBSERVABILITY_RETENTION_DAYS} days`;
+
 /** One source as the panel says it: what it is, and whether this trace has it. */
-export function sourceLine(key: keyof TraceView['sources'], s: TraceSource): { name: string; text: string; tone: 'ok' | 'quiet' | 'danger' } {
+export function sourceLine(key: SourceKey, s: TraceSource): { name: string; text: string; tone: 'ok' | 'quiet' | 'danger' } {
   const name = SOURCE_NAME[key];
   switch (s.state) {
     case 'read':
@@ -114,12 +126,85 @@ export function sourceLine(key: keyof TraceView['sources'], s: TraceSource): { n
     case 'expired':
       return {
         name,
-        text: key === 'logs' ? 'no longer kept: request and app lines are kept for 7 days' : 'not read: the lake finds a trace’s events through its lines, and those are gone',
+        text: key === 'logs' ? `no longer kept: request and app lines are kept for ${DAYS}` : 'not read: the lake finds a trace’s events through its lines, and those are gone',
         tone: 'quiet',
       };
     default:
       return { name, text: s.detail ?? s.state, tone: 'quiet' };
   }
+}
+
+export interface SourceCoverage {
+  key: SourceKey;
+  name: string;
+  read: boolean;
+  text: string;
+  tone: 'ok' | 'quiet' | 'danger';
+  /** What the list holds from it when read, or lacks because it was not. */
+  gives: string;
+  /**
+   * The plane's own reason, where it says more than `text`: why a store is not set up (a refused
+   * broker dataset setting names what was refused). A failure's detail is already in `text`.
+   */
+  detail: string | null;
+}
+
+export interface TraceCoverage {
+  sources: SourceCoverage[];
+  /** One sentence: how many sources were read, and what is not on the list because of the rest. */
+  summary: string;
+  /** What an empty hop list means — never "nothing happened" when a source was not read. */
+  emptyText: string;
+  /** Why the list may be partial, or null when it is whole. */
+  incompleteText: string | null;
+}
+
+const joinAnd = (xs: readonly string[]) => (xs.length <= 1 ? (xs[0] ?? '') : `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1]}`);
+const capital = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+/** The plane's reason as a sentence: capitalised, ending once. */
+const sentence = (s: string) => capital(s.trim()).replace(/[.:;,\s]*$/, '.');
+const utc = (iso: string) => `${iso.slice(0, 10)} ${iso.slice(11, 19)}`;
+
+/**
+ * #3628: which stores this trace was read from, and what the list is missing because of the rest.
+ * Pure; `nowMs` is the reader's clock, which decides whether part of the window is past retention.
+ */
+export function traceCoverage(view: TraceView, nowMs: number): TraceCoverage {
+  const keys: SourceKey[] = ['logs', 'lake', 'broker'];
+  const sources = keys.map((key): SourceCoverage => {
+    const s = view.sources[key];
+    const line = sourceLine(key, s);
+    return { key, ...line, read: s.state === 'read', gives: SOURCE_GIVES[key], detail: s.state === 'not-configured' && s.detail ? sentence(s.detail) : null };
+  });
+  const unread = sources.filter((s) => !s.read);
+  const readNames = sources.filter((s) => s.read).map((s) => s.name.toLowerCase());
+  const summary =
+    unread.length === 0
+      ? 'Read from all three sources.'
+      : unread.length === sources.length
+        ? 'No source could be read, so nothing below is evidence that a hop did not happen.'
+        : `Read from ${sources.length - unread.length} of ${sources.length} sources: ${joinAnd(unread.map((s) => s.gives))} are not on this list.`;
+
+  const logsExpired = view.sources.logs.state === 'expired';
+  const window = `between ${utc(view.since)} and ${utc(view.until)} UTC`;
+  const emptyText = logsExpired
+    ? `This trace is older than the ${DAYS} request and app lines are kept, so its hops can no longer be followed.`
+    : unread.length === sources.length
+      ? `Nothing could be read ${window}; that is not the same as the trace having no hops.`
+      : unread.length > 0
+        ? `No hop of this trace was found ${window} in ${joinAnd(readNames)}. ${capital(joinAnd(unread.map((s) => s.gives)))} could not be looked for.`
+        : `No hop of this trace was found ${window}.`;
+
+  // A window that opens before the lines' retention: its earliest part may be gone, the request among it.
+  const keptSince = nowMs - OBSERVABILITY_RETENTION_DAYS * 86_400_000;
+  const partlyExpired = view.sources.logs.state === 'read' && Date.parse(view.since) < keptSince;
+  const incompleteText = partlyExpired
+    ? `Part of this trace’s window is older than the ${DAYS} request and app lines are kept: its earliest hops, the request among them, may be missing.`
+    : view.incomplete
+      ? 'More was recorded under this trace than one read takes; the list is its first part.'
+      : null;
+
+  return { sources, summary, emptyText, incompleteText };
 }
 
 /** A short offset: `+0 ms`, `+182 ms`, `+1.2 s`, `+2 min 3 s`. */

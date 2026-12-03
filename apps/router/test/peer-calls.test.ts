@@ -34,6 +34,8 @@ interface DirectoryShape {
   targetVertical?: string;
   /** The target instance; defaults to `TARGET_SCOPE`. */
   targetScope?: string;
+  /** D-83 (#3530 step 5): the named environment the caller is the scope of; absent for an install. */
+  environment?: string;
 }
 
 /** A control-plane namespace answering one `peerCallTarget`, recording what it was asked. */
@@ -55,6 +57,7 @@ function directory(shape: DirectoryShape = {}) {
             state: shape.callerState ?? 'ok',
             status: shape.callerStatus ?? 'active',
             ...(shape.tenantSlug === undefined ? {} : { tenantSlug: shape.tenantSlug }),
+            ...(shape.environment === undefined ? {} : { environment: shape.environment }),
           },
           outcome,
           count: shape.count ?? 0,
@@ -390,6 +393,28 @@ describe('the router’s peer entrypoint (#1706)', () => {
     }).invoke(caller(), request());
     expect(outcome).toMatchObject({ ok: false, status: 403 });
     expect((outcome as { message: string }).message).toMatch(/suspended/);
+  });
+
+  it('a named environment\'s call goes to its pair as a scope that is no install: no outbound effects (D-83)', async () => {
+    const d = dispatch();
+    const outcome = await entrypoint({ CONTROL_PLANE: directory({ environment: 'staging' }), DISPATCH: d as never })
+      .invoke(caller(), request());
+    expect(outcome).toMatchObject({ ok: true });
+    expect(d.seen()[0]!.args).toMatchObject({ OUTBOUND_POLICY: { scope: TARGET_SCOPE, depth: 1, primary: false } });
+    expect(d.seen()[0]!.args).not.toHaveProperty('OUTBOUND_POLICY.hostname');
+  });
+
+  it('refuses a named environment whose pair the target app lacks, and never dispatches to production in its place', async () => {
+    const d = dispatch();
+    const outcome = await entrypoint({
+      CONTROL_PLANE: directory({ environment: 'qa', outcome: 'not-installed' }),
+      DISPATCH: d as never,
+    }).invoke(caller(), request());
+    expect(outcome).toMatchObject({ ok: false, status: 404 });
+    const message = (outcome as { message: string }).message;
+    expect(message).toContain("has no environment 'qa'");
+    expect(message).toContain('nothing but production calls production');
+    expect(d.seen()).toHaveLength(0);
   });
 
   it('refuses a target that is not installed in this tenant', async () => {

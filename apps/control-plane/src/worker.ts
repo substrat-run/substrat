@@ -19,6 +19,7 @@ import { sourceBuildService, builderTurnsService, builderSandboxObjectsService, 
  */
 import { Hono, type Context } from 'hono';
 import { readGithubChanges } from './github-changes.js';
+import { writeGithubCheckRuns } from './github-check-runs.js';
 import { pruneReviews } from './review-store.js';
 import { createReviewApi, REVIEW_ENTITLEMENT } from './reviews.js';
 import { ReviewJobDO, REVIEW_SENTINEL_SCOPE, reviewConfig, spendDeps, spendReadsFor } from './review-job.js';
@@ -247,6 +248,7 @@ import {
   provisionReconcileHandler,
   reconcileOnWakeEnabled,
   RECONCILE_ON_WAKE_ACTOR,
+  PLATFORM_SWEEP_ACTOR,
   connectorDispatchHandler,
   sendEmailHandler,
   type ManagedTenantDeps,
@@ -1139,6 +1141,12 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   OBSERVABILITY_VOLUME_ROLLUP?: string;
   /**
+   * #3612: `enforce` holds a listed release to the bytes the control plane stored at its push
+   * (`bundleAdmission` in control-plane-api). Unset, every push still records the digest and every
+   * upload from an archive script logs what it found, and nothing is refused on this account.
+   */
+  BUNDLE_ADMISSION?: string;
+  /**
    * The environment's DEFAULT head sampling rate (0–1) for Workers traces on a vertical's serving
    * script (#858, #3358). An app's owner can ask for more (`setVerticalTraceSampling`), never for
    * less, so this is a floor: TEST sets `1` and traces everything, production sets nothing and
@@ -1883,8 +1891,9 @@ const SERVICE_ACTOR = platformActorId.parse('01JZ00000000000000000000SV');
 // The actor the persona issuer reads the directory as (#3108): a preview's record, its version.
 const PERSONA_ISSUER_ACTOR = platformActorId.parse('01JZ00000000000000000000PN');
 // The actor the scheduled sweep runs as (a machine pass, not staff): its directory
-// reads land in the access log and its reaps in the admin log under this id.
-const SWEEP_ACTOR = platformActorId.parse('01JZ00000000000000000000SW');
+// reads land in the access log and its reaps in the admin log under this id. Shared with the
+// parity reading, which files the batched pass's receipts by it (K-69).
+const SWEEP_ACTOR = PLATFORM_SWEEP_ACTOR;
 // The actor the connection relay effects as (connections.md §3.5.2). Distinct from the
 // sweep so the admin log reads honestly: a `createConnection` under this id was a tenant
 // admin's relayed act (the principal is in the row's `createdBy`/`rotatedBy`), not staff.
@@ -3864,6 +3873,7 @@ interface DirectorySplitDirectory {
   directoryVerifyStatus(query: { after?: string; owner?: string; limit?: number }): Promise<unknown>;
   directoryCutoverStatus(query: { tenantId?: string; after?: string; limit?: number }): Promise<unknown>;
   cutOverTenantDirectory(tenantId: string, to: 'on' | 'off', actor: string): Promise<{ row: unknown } | { refused: string }>;
+  directoryCutoverParity(query: { after?: string; limit?: number }): Promise<unknown>;
 }
 const directorySplit = (env: Env): DirectorySplitDirectory =>
   env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName('control-plane')) as unknown as DirectorySplitDirectory;
@@ -5448,6 +5458,17 @@ export default {
         await directorySplit(c.env).directoryCutoverStatus({ ...(after ? { after } : {}), ...(tenantId ? { tenantId } : {}), limit: Number.isFinite(limit) ? limit : 100 }),
       );
     });
+    // K-68 step 3e: whether the registry's record of each tenant's flag agrees with the directory's (the
+    // one acted on), a page at a time. Reads only, on both sides, and only when asked; staff only, as the
+    // status beside it, since it lists tenant ids.
+    app.get('/api/directory-split/cutover/parity', async (c) => {
+      const actor = await authFor(c.env)(c.req.raw);
+      if (!actor) return refuse('unauthenticated', 'unauthenticated');
+      if (actor === SERVICE_ACTOR) return refuse('forbidden', 'staff only');
+      const after = c.req.query('after') ?? undefined;
+      const limit = Number(c.req.query('limit') ?? '100');
+      return c.json(await directorySplit(c.env).directoryCutoverParity({ ...(after ? { after } : {}), limit: Number.isFinite(limit) ? limit : 100 }));
+    });
     app.post('/api/directory-split/cutover/:tenantId', async (c) => {
       const actor = await authFor(c.env)(c.req.raw);
       if (!actor) return refuse('unauthenticated', 'unauthenticated');
@@ -5538,6 +5559,11 @@ export default {
           if (!response.ok) throw new ControlPlaneError(404, 'repository is not accessible through this tenant connection');
           return { remote: `https://github.com/${owner}/${repo}.git`, token };
         },
+        githubCheckRuns: async (input) => {
+          const cfg = githubConfig(env);
+          if (!cfg) throw new ControlPlaneError(503, 'GitHub check runs are not configured');
+          return writeGithubCheckRuns(cfg, input);
+        },
         githubChanges: async ({ owner, repo, installationId }) => {
           const cfg = githubConfig(env);
           if (!cfg) return { unavailable: 'this control plane has no GitHub App configured' };
@@ -5550,6 +5576,7 @@ export default {
         storeReleases: storeReleasesFor(env),
         humanStaffActor: humanStaffActorFor(env),
         fetchVerticalModules: fetchVerticalModulesFor(env),
+        ...(env.BUNDLE_ADMISSION === 'enforce' ? { bundleAdmission: 'enforce' as const } : {}),
         ...(env.MIGRATION_LOADER ? { extractMigrations: loaderMigrationExtractor(env.MIGRATION_LOADER) } : {}),
         fetchVerticalAsset: fetchVerticalAssetFor(env),
         patchScriptBindings: patchScriptBindingsFor(env),
