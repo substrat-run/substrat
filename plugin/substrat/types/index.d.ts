@@ -55,6 +55,58 @@ export type OpenChanges = {
   }[];
 };
 
+/** The pane's tabs. */
+export type Tab = 'overview' | 'changes' | 'deploys';
+
+/** The vertical at a glance, as `substrat status --json` answers it (the fields the pane shows). */
+export type PaneStatus = {
+  readonly slug: string;
+  readonly prod: { readonly versionId: string; readonly version: string | null; readonly servingVersionId: string | null } | null;
+  readonly versions: readonly { readonly id: string; readonly version: string; readonly admission: string }[];
+  readonly waiting: { readonly versionId: string; readonly version: string; readonly needs: readonly string[] } | null;
+  readonly previews: readonly { readonly tag: string; readonly url: string | null; readonly expiresAt: string | null }[];
+  readonly failures: readonly {
+    readonly at: string;
+    readonly operation: string | null;
+    readonly stage: string | null;
+    readonly status: number | null;
+    readonly message: string | null;
+    readonly reference: string | null;
+  }[];
+};
+
+/** One branch of the vertical's repository, as `git for-each-ref` lists it. */
+export type Branch = {
+  readonly name: string;
+  readonly head: string;
+  readonly date: string;
+  readonly author: string;
+  readonly subject: string;
+  /** On `origin`; false for a local branch never pushed. */
+  readonly remote: boolean;
+  readonly local: boolean;
+  /** Commits ahead of and behind the base; null where git could not count them. */
+  readonly ahead: number | null;
+  readonly behind: number | null;
+};
+
+/** The repository's branches against its base, newest first, at most a page of them. */
+export type Branches = { readonly base: string; readonly branches: readonly Branch[]; readonly more: number };
+
+/** How a pull request merges where the repository allows it. */
+export type MergeMethod = 'squash' | 'merge' | 'rebase';
+
+/** A write the person asked for in the Changes tab: armed, under way, or what it answered. */
+export type ChangeAction = {
+  readonly kind: 'merge' | 'close' | 'delete';
+  /** A pull request's `#12`, or a branch name for `delete`. */
+  readonly target: string;
+  readonly status: { readonly kind: 'confirm' } | Status;
+};
+
+/** A project file the pane shows in its own tab. */
+export type Doc = { readonly path: string; readonly label: string; readonly markdown: string | null; readonly status: Status };
+
 declare module 'claude-code' {
   interface PluginState {
     substrat: {
@@ -62,6 +114,15 @@ declare module 'claude-code' {
       promote: Shaped<PromoteApproval | null>;
       review: Shaped<CodeReview | null>;
       changes: Shaped<OpenChanges | null>;
+      tab: Shaped<Tab>;
+      status: Shaped<PaneStatus | null>;
+      branches: Shaped<Branches | null>;
+      mergeMethod: Shaped<MergeMethod | null>;
+      action: Shaped<ChangeAction | null>;
+      doc: Shaped<Doc | null>;
+      refreshedAt: Shaped<string | null>;
+      /** The quick-link files this vertical has, relative to its directory. */
+      files: Shaped<readonly string[] | null>;
     };
   }
 }

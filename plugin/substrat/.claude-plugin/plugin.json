@@ -3,7 +3,7 @@
   "name": "substrat",
   "displayName": "Substrat",
   "description": "Build a multi-tenant business app on Substrat \u2014 scaffold a vertical, then follow the project's own playbook through the design gate and the two human checkpoints.",
-  "version": "0.12.1",
+  "version": "0.13.0",
   "author": {
     "name": "Substrat",
     "url": "https://github.com/substrat-run"
@@ -22,8 +22,8 @@
   "userConfig": {
     "approvals": {
       "type": "boolean",
-      "title": "Approvals pane",
-      "description": "Show design gates and refused promotes in a pane with Approve buttons, and stop Claude passing plan --approve or --ack-* itself.",
+      "title": "Substrat pane",
+      "description": "The Substrat pane (/substrat): design gates and promotes to approve, changes and branches to merge, deploys and project links. Also stops Claude passing plan --approve or --ack-* itself.",
       "default": true
     }
   }

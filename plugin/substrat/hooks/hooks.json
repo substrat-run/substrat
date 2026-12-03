@@ -12,6 +12,6 @@
     ]
   },
   "modules": [
-    "./approvals.tsx"
+    "./pane.tsx"
   ]
 }
