@@ -39,7 +39,7 @@
   "devDependencies": {
     "@substrat-run/engine-workorder": "workspace:*",
     "@types/node": "catalog:",
-    "ai": "7.0.179",
+    "ai": "7.0.185",
     "typescript": "catalog:",
     "vitest": "catalog:"
   }
