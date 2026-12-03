@@ -975,3 +975,81 @@ describe('the iCal connector, registered (#3562)', () => {
     for (const [what, value] of Object.entries({ refused, uses: enforced.uses, state: [...enforced.rows], lines })) holdsNoAddress(what, value);
   });
 });
+
+/**
+ * Microsoft 365's channel-file write over the one call contract, in this process (#3377): the write's
+ * dispatch carries the deployment's sign-in and Graph host overrides in the call, as Bolagsverket's
+ * lookup does, and nothing is handed beside it. A stub deployment's sign-in host is reached only if the
+ * call named it: without it the connector would sign in at Microsoft's own.
+ */
+describe('a Microsoft 365 channel-file write, in process over the call contract (#3377)', () => {
+  const T = tenantId.parse(ulid());
+  const S = scopeId.parse(ulid());
+  const C = connectionId.parse(ulid());
+  const ENV = { MICROSOFT365_LOGIN_BASE: 'https://login.m365.test', MICROSOFT365_GRAPH_BASE: 'https://graph.m365.test' };
+  const m365 = () => CONNECTORS.find((c) => c.provider === 'microsoft365')!;
+  const event = () => ({
+    id: ulid(),
+    type: 'microsoft365.channel-files-requested',
+    schemaVersion: 1,
+    occurredAt: '2026-12-03T09:00:00.000Z',
+    tenantId: T,
+    scopeId: S,
+    actor: ulid(),
+    entity: { entityType: 'document', entityId: 'doc-1' },
+    piiClass: 'none',
+    payload: { directory: '', files: [{ attachmentId: 'att-1', size: 3 }], conflict: 'replace' },
+  });
+
+  function world(opts: { own?: true } = {}) {
+    const calls: string[] = [];
+    const opened: string[] = [];
+    const state = new Map<string, unknown>([
+      [
+        `microsoft365:binding:${S}`,
+        { scopeId: S, tenantId: T, vertical: 'docs', operation: 'documents/land', permission: 'documents:land', folder: 'Shared/Board', driveId: 'drive-1', folderItemId: 'item-1', boundAt: '2026-12-01T00:00:00.000Z' },
+      ],
+    ]);
+    const fetch = async (url: string) => {
+      calls.push(url);
+      const body = JSON.stringify({ error: 'invalid_client', error_description: 'refused by the stub' });
+      return { ok: false, status: 401, headers: { get: () => null }, text: async () => body, json: async () => JSON.parse(body), arrayBuffer: async () => new ArrayBuffer(0) };
+    };
+    const ctx = {
+      tenantId: T,
+      scopeId: S,
+      vertical: 'docs',
+      admin: {
+        getConnectorState: async (id: string, key: string) => (id === C ? state.get(key) : undefined),
+        putConnectorState: async (id: string, key: string, value: unknown) => void (id === C && state.set(key, value)),
+        recordConnectionUse: async () => undefined,
+      },
+      connection: async (provider: string, how?: { own?: true }) => {
+        opened.push(how?.own ? `${provider} (own)` : provider);
+        return {
+          id: C, tenantId: T, vertical: 'docs', provider, expiresAt: null,
+          secret: { tenantId: 'contoso', clientId: 'client', senders: 'board@contoso.example', clientSecret: 'client-secret-value' },
+          fetch, grants: async () => [], unseal: async () => '', openAttachmentStream: async () => null,
+        };
+      },
+    };
+    const run = async (env: Record<string, string> = ENV) => (opts.own ? m365().ownDispatch! : m365().dispatch!)(env, null as never)(ctx as never, event() as never);
+    return { calls, opened, state, run };
+  }
+
+  it.each([{}, { own: true as const }])('signs in at the host the call names, through the connection it opens (%o)', async (opts) => {
+    const w = world(opts);
+    const err = await w.run().then(() => null, (e: unknown) => e);
+    expect((err as Error).message).toMatch(/Microsoft 365 sign-in failed/);
+    // The stub deployment's sign-in host, which only the dispatch call's own `config` names (#3377).
+    expect(w.calls).toEqual([expect.stringMatching(/^https:\/\/login\.m365\.test\/contoso\//)]);
+    // A named environment's write opens the scope's own connection, never the tenant's.
+    expect(w.opened).toEqual([opts.own ? 'microsoft365 (own)' : 'microsoft365']);
+    // The write's ledger is the connection's live state, written before the sign-in.
+    expect([...w.state.keys()].filter((k) => k.startsWith('microsoft365:write:'))).toHaveLength(1);
+    // The failure reaches the drain as it did with the overrides handed beside the call: a retry, not a refusal.
+    expect(attributeFailure(err)).toEqual({ origin: 'unknown', code: null, permission: null });
+    expect(isTerminalDispatchFailure(err)).toBe(false);
+    expect(isConnectorRefusal(err)).toBe(false);
+  });
+});

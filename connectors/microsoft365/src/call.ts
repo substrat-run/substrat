@@ -66,8 +66,9 @@ export interface Microsoft365CallDeps {
   /** The egress. A probe collects each deciding call of it as a use; a dispatch's is the drain's, recorded already. */
   fetch: FetchLike;
   /**
-   * Options a call's configuration does not carry: a dispatch's host overrides (the control plane
-   * sends no `config` on this connector's dispatch), a test's clock. A call's own `config` wins over them.
+   * Options a call's configuration does not carry: a test's clock. Every call the control plane makes,
+   * the write's dispatch included, carries its host overrides in its own `config` (#3377), which wins
+   * over anything handed here.
    */
   options?: Omit<Microsoft365Options, 'fetch'>;
   /** In process only: this connection's state, read and written as a dispatch runs. */

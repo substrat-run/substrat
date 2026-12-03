@@ -1238,10 +1238,12 @@ const BOLAGSVERKET: ConnectorRegistration = {
  * binding's operation.
  *
  * Over the one call contract (D-73, #3377), in this process: the probes and the file writes are
- * calls into `runMicrosoft365Call`. A probe carries the connection's mail-verified rows as its state;
- * a write is handed the connection's state live and the event's attachments as streams, which no hop
- * carries. Binding a folder resolves it with a `bind` call (`placedBind`), which records each use as
- * it settles; the binding door records the binding at its key. The sweep and a send are no role of
+ * calls into `runMicrosoft365Call`, and every call carries the deployment's configuration (its
+ * sign-in and Graph host overrides) in the call, the write's dispatch included. A probe carries the
+ * connection's mail-verified rows as its state; a write is handed the connection's state live and
+ * the event's attachments as streams, which no hop carries. Binding a folder resolves it with a
+ * `bind` call (`placedBind`), which records each use as it settles; the binding door records the
+ * binding at its key. The sweep and a send are no role of
  * the contract and are handed one opened connection or its door, built here from the host and held to
  * the connection id, so the connector is never handed the host. Every row keeps its key and shape.
  */
@@ -1253,8 +1255,7 @@ function microsoft365Spec(env: ConnectorEnv): ConnectorScriptSpec {
     serve: (request, io) =>
       runMicrosoft365Call(request, {
         fetch: io.fetch,
-        // A dispatch carries no configuration over the contract (a scoped role): the host overrides go beside it.
-        options: microsoft365CallConfig(microsoft365Options(env)),
+        // No configuration beside the call: a probe, a bind and the write's dispatch each carry it (#3377).
         ...(io.state ? { state: io.state } : {}),
         ...(io.delivery ? { delivery: { openAttachmentStream: io.delivery.openAttachmentStream } } : {}),
         ...(io.recordUse ? { recordUse: io.recordUse } : {}),
@@ -1284,7 +1285,8 @@ const openMicrosoft365 = (env: ConnectorEnv, h: ScopeHost, row: { id: string; te
  * connection holds for the delivering scope, so an environment's write lands in its own folder alone.
  */
 function microsoft365Dispatch(env: ConnectorEnv, opts?: { own: true }): ConnectorHandler {
-  const placed = placedDispatch(microsoft365Spec(env), { delivery: true, ...(opts?.own ? { own: true as const } : {}) });
+  // `config`: the write carries the deployment's host overrides in the call, as Bolagsverket's lookup does (#3377).
+  const placed = placedDispatch(microsoft365Spec(env), { delivery: true, config: true, ...(opts?.own ? { own: true as const } : {}) });
   return async (ctx, event) => {
     if (event.type === MICROSOFT365_FILES_EVENT) microsoft365FilesRequestOf(event);
     await placed(ctx, event);
