@@ -1324,6 +1324,7 @@ export type {
   ContainerPassStart,
   ContainerPlacement,
   ContainerRuntime,
+  LocalContainerPassJob,
   LocalContainerPasses,
   PassDoorReply,
   PassDoorRequest,

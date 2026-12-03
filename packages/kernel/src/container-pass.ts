@@ -396,6 +396,14 @@ export interface ContainerPassEnv {
   readonly fetch: FetchLike;
 }
 
+/** One job a local launcher runs: where it is placed, its pass's entry, and optionally its own `fetch`. */
+export interface LocalContainerPassJob {
+  readonly placement: ContainerPlacement;
+  readonly entry: ContainerPassEntry;
+  /** What this job's passes reach for every host but the door (#3824). Absent: the launcher's own `fetch`. */
+  readonly fetch?: FetchLike;
+}
+
 /** A launcher that runs each pass in this process, against a door served in-process. */
 export interface LocalContainerPasses extends ContainerPassLauncher {
   /** Resolves when every pass started so far has ended. For a test, or a dev server shutting down. */
@@ -408,11 +416,15 @@ export interface LocalContainerPasses extends ContainerPassLauncher {
  * same detached-pass rules as the hosted container, without the container.
  *
  * `fetch` is what the pass's `fetch` falls back to for every host but the door; left out, a pass
- * reaches nothing but its door. An entry that throws fails its pass, as a container that exits
- * without ending its pass is failed by its deadline on the hosted platform.
+ * reaches nothing but its door. A job's own `fetch` takes its place for that job's passes alone
+ * (#3824), so a job whose placement declares a public read (D-86) can reach a feed locally while
+ * another job, which declares none, still reaches nothing but its door, as each would hosted. An entry
+ * that throws fails its pass, as a container that exits without ending its pass is failed by its
+ * deadline on the hosted platform.
  */
 export function localContainerPasses(options: {
-  readonly jobs: Readonly<Record<string, { readonly placement: ContainerPlacement; readonly entry: ContainerPassEntry }>>;
+  readonly jobs: Readonly<Record<string, LocalContainerPassJob>>;
+  /** The fallback for every job that names no `fetch` of its own. */
   readonly fetch?: FetchLike;
 }): LocalContainerPasses {
   const running = new Set<Promise<void>>();
@@ -431,10 +443,11 @@ export function localContainerPasses(options: {
           await deps.ended?.(outcome);
         },
       };
+      const outside = job.fetch ?? options.fetch;
       const doorFetch: FetchLike = async (input, init) => {
         if (hostOf(input) !== CONTAINER_PASS_DOOR_HOST) {
-          if (!options.fetch) throw new Error(`a local pass reaches only its door, not ${hostOf(input)}`);
-          return options.fetch(input, init);
+          if (!outside) throw new Error(`a local pass of '${launch.ticket.job}' reaches only its door, not ${hostOf(input)}`);
+          return outside(input, init);
         }
         return responseOf(await serveContainerPassDoor(doorRequestOf(input, init), door));
       };
