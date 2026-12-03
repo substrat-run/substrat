@@ -30,6 +30,8 @@ import {
   type OperationSeriesResult,
   KERNEL_AUTHORED_EVENT_TYPES,
   EMAIL_SENT,
+  MAIL_IN_ADDRESS_APPLIED,
+  MAIL_IN_ADDRESS_KIND,
   PLATFORM_REQUEST_ENTITY_TYPE,
   SEND_EMAIL_KIND,
   type OrgId,
@@ -745,7 +747,7 @@ export function scopeHostContractSuite(
      * envelope. Pending, it is whole: the platform reads it to send. The twin that did not ask keeps
      * its message, so "cleared" is the flag's doing, not every settle's.
      */
-    describe('an email intent that asked is cleared once it settles (#3568)', () => {
+    describe('an intent that clears is cleared once it settles: a mail that asked (#3568), an allowlist (#3374)', () => {
       let s: ScopeId;
       const asked = {
         to: 'ada@example.com',
@@ -756,10 +758,8 @@ export function scopeHostContractSuite(
         clearOnSettle: true,
         clearAlso: ['fromName'],
       };
-      const request = async (payload: unknown): Promise<PlatformRequestId> =>
-        platformRequestId.parse(
-          await (await host.getScope(alice, t1, s)).invoke<string>('platform/request', { kind: SEND_EMAIL_KIND, payload }),
-        );
+      const request = async (payload: unknown, kind: string = SEND_EMAIL_KIND): Promise<PlatformRequestId> =>
+        platformRequestId.parse(await (await host.getScope(alice, t1, s)).invoke<string>('platform/request', { kind, payload }));
       const payloadAt = async (scope: ScopeId, id: string) =>
         whole(await host.listPlatformRequestHistory(t1, scope)).find((r) => r.id === id)?.payload as Record<string, unknown>;
       const outcome = (id: PlatformRequestId): PlatformOutcomeEvent => ({
@@ -807,8 +807,41 @@ export function scopeHostContractSuite(
         expect(await payloadAt(s, plain)).toMatchObject({ subject: 'Confirm your address', text: asked.text });
       });
 
+      /**
+       * #3374: a mail-in address request's allowlist is cleared by every settle, with no flag: the
+       * platform's address book is where the list is kept. A request carrying no list keeps its payload.
+       */
+      const allowlist = ['ada@example.com', '@example.org'];
+      const listCleared = (payload: Record<string, unknown>, action: string) =>
+        expect(payload).toEqual({ action, _substratCleared: { reason: 'settled', at: expect.any(String), fields: ['allowlist'] } });
+
+      it("a mail-in address request's allowlist goes with every settle; one with no list keeps its payload", async () => {
+        const applied = await request({ action: 'request', allowlist }, MAIL_IN_ADDRESS_KIND);
+        const refused = await request({ action: 'rotate', allowlist }, MAIL_IN_ADDRESS_KIND);
+        const bare = await request({ action: 'revoke' }, MAIL_IN_ADDRESS_KIND);
+
+        await host.settlePlatformRequest(t1, s, applied, { status: 'pending', lastError: 'try later' });
+        expect(await payloadAt(s, applied)).toEqual({ action: 'request', allowlist });
+
+        await host.settlePlatformRequest(t1, s, applied, {
+          status: 'done',
+          event: {
+            type: MAIL_IN_ADDRESS_APPLIED,
+            entity: { entityType: PLATFORM_REQUEST_ENTITY_TYPE, entityId: applied },
+            payload: { request: applied, attempts: 2, code: null, status: null, gaveUp: false, action: 'request', active: true },
+          },
+        });
+        await host.settlePlatformRequest(t1, s, refused, { status: 'failed', lastError: 'refused' });
+        await host.settlePlatformRequest(t1, s, bare, { status: 'done' });
+
+        listCleared(await payloadAt(s, applied), 'request');
+        listCleared(await payloadAt(s, refused), 'rotate');
+        expect(await payloadAt(s, bare)).toEqual({ action: 'revoke' });
+      });
+
       it("a copy settles the source's pending mail not carried, and that clears it; the source keeps it pending", async () => {
         const pending = await request(asked);
+        const listed = await request({ action: 'rotate', allowlist }, MAIL_IN_ADDRESS_KIND);
         const fork = scopeId.parse(ulid());
         await host.importScope(
           staff,
@@ -816,8 +849,11 @@ export function scopeHostContractSuite(
           await host.admin.exportScope(staff, t1, s),
         );
         cleared(await payloadAt(fork, pending));
+        listCleared(await payloadAt(fork, listed), 'rotate');
         expect(await payloadAt(s, pending)).toMatchObject({ text: asked.text });
+        expect(await payloadAt(s, listed)).toEqual({ action: 'rotate', allowlist });
         await host.settlePlatformRequest(t1, s, pending, { status: 'failed', lastError: 'done with it' });
+        await host.settlePlatformRequest(t1, s, listed, { status: 'failed', lastError: 'done with it' });
       });
     });
 

@@ -573,7 +573,7 @@ import type {
   SubjectReadRequest,
 } from '@substrat-run/contracts';
 import { createDoTupleChecker, createLocalControlPlaneReader, scopeTupleReader, type ControlPlaneReader } from './checker.js';
-import { clearSettledEmailIn, settlePlatformRequestIn, type PlatformRequestSettle } from '@substrat-run/kernel';
+import { clearSettledIntentIn, settlePlatformRequestIn, type PlatformRequestSettle } from '@substrat-run/kernel';
 import { loadDropsRowsOf, SCOPE_COPY_LEASE_MS, ulidTime } from '@substrat-run/kernel';
 import { handoffOutcome, reportHandoff, traceIdOf, type BrokerMessage, type BrokerTelemetrySink } from '@substrat-run/kernel';
 import { currentTraceparent } from '@substrat-run/kernel/invocation-line';
@@ -9188,9 +9188,10 @@ function scopeClass(
           status === 'pending' ? null : now,
           id,
         );
-        // #3568: a settled row's message is cleared when its sender asked, in this transaction, as
-        // the kernel's settle does on the other verb. Idempotent, and never a pending row.
-        if (status !== 'pending') clearSettledEmailIn(this.switchSql(), id, now);
+        // #3568: a settled row's message is cleared when its sender asked, and a mail-in address
+        // request's allowlist always, in this transaction, as the kernel's settle does on the other
+        // verb. Idempotent, and never a pending row.
+        if (status !== 'pending') clearSettledIntentIn(this.switchSql(), id, now);
       });
     }
 

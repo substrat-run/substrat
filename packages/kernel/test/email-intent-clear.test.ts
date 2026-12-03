@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { SEND_EMAIL_KIND, sendEmailRequest } from '@substrat-run/contracts';
-import { CLEARED_EMAIL_MARKER, clearedEmailPayload } from '../src/email-intent.js';
+import { MAIL_IN_ADDRESS_KIND, SEND_EMAIL_KIND, mailInAddressIntent, sendEmailRequest } from '@substrat-run/contracts';
+import { CLEARED_EMAIL_MARKER, clearedEmailPayload, clearedIntentPayload } from '../src/email-intent.js';
 import { messagesOf } from '../src/delivery-broker.js';
 
 /**
@@ -47,20 +47,51 @@ describe('clearedEmailPayload (#3568)', () => {
 });
 
 describe('the broker never holds a message that asked to be cleared (#3568)', () => {
-  const row = (payload: unknown) => ({
+  const row = (payload: unknown, kind: string = SEND_EMAIL_KIND) => ({
     id: '01JAAAAAAAAAAAAAAAAAAAAAAA',
-    kind: SEND_EMAIL_KIND,
+    kind,
     payload: JSON.stringify(payload),
     requested_by: '{}',
     impersonation: null,
     requested_at: AT,
   });
-  const bodyOf = (payload: unknown) =>
-    JSON.parse(JSON.parse(messagesOf('intent', [row(payload)], { tenantId: 'T', scopeId: 'S' })[0]!.body).payload);
+  const bodyOf = (payload: unknown, kind?: string) =>
+    JSON.parse(JSON.parse(messagesOf('intent', [row(payload, kind)], { tenantId: 'T', scopeId: 'S' })[0]!.body).payload);
 
   it('hands a flagged intent off cleared, and an unflagged one whole', () => {
     expect(bodyOf(asked)).toMatchObject({ to: 'ada@example.com', [CLEARED_EMAIL_MARKER]: { reason: 'handed-off', at: AT } });
     expect(JSON.stringify(bodyOf(asked))).not.toContain('capability-123');
     expect(bodyOf({ ...asked, clearOnSettle: undefined })).toMatchObject({ text: asked.text });
+  });
+
+  it('hands a mail-in address request off without its allowlist (#3374)', () => {
+    expect(bodyOf({ action: 'rotate', allowlist: ['ada@example.com'] }, MAIL_IN_ADDRESS_KIND)).toEqual({
+      action: 'rotate',
+      [CLEARED_EMAIL_MARKER]: { reason: 'handed-off', at: AT, fields: ['allowlist'] },
+    });
+  });
+});
+
+/**
+ * #3374, the follow-up #3618 named: a mail-in address request's allowlist has no reader once the
+ * request settles (the platform's address book holds the list), and no `subjectId` an erasure could
+ * reach it by, so every settle clears it. No flag asks for it.
+ */
+describe('clearedIntentPayload: a mail-in address request (#3374)', () => {
+  const ask = { action: 'request', allowlist: ['ada@example.com', '@example.org'] };
+
+  it('drops the allowlist, keeps the action, marks what went, and is never a request again', () => {
+    const out = JSON.parse(clearedIntentPayload(MAIL_IN_ADDRESS_KIND, JSON.stringify(ask), AT)!);
+    expect(out).toEqual({ action: 'request', [CLEARED_EMAIL_MARKER]: { reason: 'settled', at: AT, fields: ['allowlist'] } });
+    expect(mailInAddressIntent.safeParse(ask).success).toBe(true);
+    expect(mailInAddressIntent.safeParse(out).success).toBe(false);
+  });
+
+  it('leaves alone a request with no allowlist, one already cleared, what is not a payload, and every other kind', () => {
+    const once = clearedIntentPayload(MAIL_IN_ADDRESS_KIND, JSON.stringify(ask), AT)!;
+    expect(clearedIntentPayload(MAIL_IN_ADDRESS_KIND, once, '2026-12-01T00:00:00.000Z')).toBeNull();
+    expect(clearedIntentPayload(MAIL_IN_ADDRESS_KIND, JSON.stringify({ action: 'revoke' }), AT)).toBeNull();
+    expect(clearedIntentPayload(MAIL_IN_ADDRESS_KIND, 'not json', AT)).toBeNull();
+    expect(clearedIntentPayload('connection-bind', JSON.stringify({ ...ask, connectionId: 'c' }), AT)).toBeNull();
   });
 });

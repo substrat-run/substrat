@@ -550,8 +550,12 @@ export const INDEX_VALUE_EXPORTS = [
   'clearOrphanSweepLicence',
   // #3568: a settled email intent's message, cleared when its sender asked.
   'clearSettledEmailIn',
+  // #3374: every kind a settle clears — a mail-in address request's allowlist beside the email's message.
+  'clearSettledIntentIn',
   'clearSwitchOwed',
   'clearedEmailPayload',
+  'clearedIntentPayload',
+  'clearedMailInPayload',
   'closeVerticalOwnerRow',
   'collectPeers',
   // #3471 (A5): the shadow comparison per (tenant, app); both adapters' brokers.

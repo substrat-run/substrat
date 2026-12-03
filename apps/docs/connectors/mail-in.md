@@ -137,6 +137,10 @@ event (or `mail-in.address-refused`, with the code) naming `requestId`. The even
 app holds an address afterwards, never the address: show it by reading it (`action: 'get'`) from the
 worker, which needs no credential on the request path.
 
+The allowlist is kept with the address, on the platform's side. Your app's record of the request
+(`ctx.platformRequests`) holds it only until the platform has acted on it; after that the record says
+what was asked (`action`) and that the list was cleared, never the addresses in it.
+
 ## Who may send
 
 Cloudflare already refuses mail that fails the sending domain's DMARC policy, and mail that
