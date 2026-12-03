@@ -198,8 +198,15 @@ describe("the broker's delivery events for the lake (#3472)", () => {
     expect(sql.all('SELECT step, outcome, message_id FROM broker_delivery_events')).toEqual([
       { step: 'dead-letter', outcome: 'expired', message_id: b!.id },
     ]);
-    // The lake unbound: the broker records nothing more, and what it had left goes at the same bound.
-    store(sql, false).prune(NOW + 12 + 2 * BROKER_DELIVERY_EVENT_MAX_MS);
+    // The lake unbound: the broker records nothing more, and what it had left goes at the same bound,
+    // which wakes even an idle broker (b's own rows are gone by then).
+    const unbound = store(sql, false);
+    sql.run('DELETE FROM broker_deliveries');
+    sql.run('DELETE FROM broker_messages');
+    const left = sql.all<{ at: string }>('SELECT at FROM broker_delivery_events')[0]!;
+    expect(unbound.nextWakeAt()).toBe(Date.parse(left.at) + BROKER_DELIVERY_EVENT_MAX_MS + 1);
+    unbound.prune(unbound.nextWakeAt()!);
     expect(sql.all('SELECT seq FROM broker_delivery_events')).toEqual([]);
+    expect(unbound.nextWakeAt()).toBeNull();
   });
 });

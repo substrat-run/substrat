@@ -40,6 +40,7 @@ import {
   type BrokerLakeSink,
 } from './broker-counts.js';
 import {
+  BROKER_DELIVERY_EVENT_MAX_MS,
   nextDeliveryEventShipAt,
   pruneBrokerDeliveryEvents,
   recordDeliveryEvents,
@@ -923,7 +924,8 @@ export class BrokerStore {
    * Epoch ms the store next has work: the earliest of the next delivery that can go (a lane's head, at
    * a receiver it has, after the receiver's pause or slow-down) and the moment a kept row's bound runs
    * out (a settled message's `deliveredRetentionMs`, a dead letter's `deadLetterRetentionMs`, a held
-   * message's `heldRetentionMs`). Null only when it holds nothing, so an idle broker arms nothing and
+   * message's `heldRetentionMs`, an unshipped delivery event's `BROKER_DELIVERY_EVENT_MAX_MS`, whether
+   * or not this store still records them). Null only when it holds nothing, so an idle broker arms nothing and
    * a busy one never keeps a row past its bound for want of an alarm. A message waiting behind its
    * lane's head is not work: the head's settling is what wakes it.
    */
@@ -949,6 +951,8 @@ export class BrokerStore {
       row?.dead == null ? null : row.dead + this.timing.deadLetterRetentionMs,
       row?.held == null ? null : row.held + this.timing.heldRetentionMs,
       row?.ttl ?? null,
+      // The prune drops an event strictly older than the bound, so the wake is one ms past it.
+      ((oldest) => (oldest === null ? null : oldest + BROKER_DELIVERY_EVENT_MAX_MS + 1))(nextDeliveryEventShipAt(this.sql)),
     ].filter((t): t is number => t !== null);
     return times.length ? Math.min(...times) : null;
   }

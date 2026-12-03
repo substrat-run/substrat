@@ -293,7 +293,8 @@ export function defineDeliveryBrokerDO<Env = unknown>(options: DeliveryBrokerOpt
       try {
         await this.store.shipCounts(this.lake, this.app, at, this.environment);
       } catch (err) {
-        this.shipBlockedUntil = at + BROKER_COUNT_SHIP_MS;
+        // From the refusal, not the ship's start: a ship that hung for minutes still waits its back-off.
+        this.shipBlockedUntil = now() + BROKER_COUNT_SHIP_MS;
         console.error('substrat: broker counts could not be shipped; the next ship retries them', err);
       }
     }
@@ -307,7 +308,7 @@ export function defineDeliveryBrokerDO<Env = unknown>(options: DeliveryBrokerOpt
       try {
         await this.store.shipDeliveryEvents(this.deliveryLake, this.app, this.environment);
       } catch (err) {
-        this.deliveryShipBlockedUntil = at + BROKER_DELIVERY_EVENT_RETRY_MS;
+        this.deliveryShipBlockedUntil = now() + BROKER_DELIVERY_EVENT_RETRY_MS;
         console.error('substrat: broker delivery events could not be shipped; the next ship retries them', err);
       }
     }
