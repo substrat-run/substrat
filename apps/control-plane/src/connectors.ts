@@ -50,6 +50,7 @@ import {
   openFirstPartyConnection,
   sweepFirstPartyConnection,
   sweepFirstPartyScope,
+  sweepFirstPartyScopes,
 } from '@substrat-run/control-plane-api';
 import {
   bindFortnoxScope,
@@ -127,7 +128,8 @@ import {
   bindMicrosoft365Scope,
   listMicrosoft365Bindings,
   unbindMicrosoft365Scope,
-  sweepMicrosoft365Files,
+  microsoft365BoundScopes,
+  microsoft365ScopeBinding,
   microsoft365CallConfig,
   microsoft365Certificate,
   microsoft365CredentialSummary,
@@ -136,6 +138,8 @@ import {
   microsoft365Mail,
   prepareMicrosoft365,
   runMicrosoft365Call,
+  type Microsoft365SweepResult,
+  type Microsoft365SyncResult,
 } from '@substrat-run/connector-microsoft365';
 import {
   BOLAGSVERKET_CONNECTION_GRANTS,
@@ -1243,9 +1247,10 @@ const BOLAGSVERKET: ConnectorRegistration = {
  * connection's mail-verified rows as its state; a write is handed the connection's state live and
  * the event's attachments as streams, which no hop carries. Binding a folder resolves it with a
  * `bind` call (`placedBind`), which records each use as it settles; the binding door records the
- * binding at its key. The sweep and a send are no role of
- * the contract and are handed one opened connection or its door, built here from the host and held to
- * the connection id, so the connector is never handed the host. Every row keeps its key and shape.
+ * binding at its key. The sweep is one `sweep` call per bound scope (`sweepMicrosoft365`), carrying the
+ * same configuration. A send is no role of the contract and is handed one opened connection, built here
+ * from the host and held to the connection id, so the connector is never handed the host. Every row keeps
+ * its key and shape.
  */
 function microsoft365Spec(env: ConnectorEnv): ConnectorScriptSpec {
   return {
@@ -1342,17 +1347,9 @@ const MICROSOFT365: ConnectorRegistration = {
   ownDispatch: (env) => microsoft365Dispatch(env, { own: true }),
   // Each request of a pass is bounded by SYNC_TIMEOUT_MS: a file at the size cap must download. The
   // tenant's connection opens as before; an environment's own opens for the scope its binding names,
-  // while that scope may make effects (#3530 step 6).
-  sweep: (env) => async (h, id, o) =>
-    sweepMicrosoft365Files(
-      environmentOwnableConnectionDoor(h, id, MICROSOFT365_PROVIDER, {
-        fetch: o.fetch,
-        timeoutMs: SYNC_TIMEOUT_MS,
-        guard: guardFor(env, MICROSOFT365_PROVIDER),
-        actor: MICROSOFT365_SWEEP_ACTOR,
-      }),
-      microsoft365Options(env),
-    ),
+  // while that scope may make effects (#3530 step 6). Over the contract (#3377): one `sweep` call per
+  // bound scope, carrying the deployment's sign-in and Graph hosts in its `config`.
+  sweep: (env) => async (h, id, o) => sweepMicrosoft365(env, h, id, o.fetch),
   mail: (env) => {
     const mail = microsoft365Mail(microsoft365Options(env));
     return {
@@ -1381,6 +1378,30 @@ const MAIL_IN: ConnectorRegistration = {
   inspector: () => mailInProbes(),
   sweep: (env) => async (h, id) => sweepMailIn(mintedConnectionDoor(h, id), mailInInboundDeps(env)),
 };
+
+/**
+ * Microsoft 365's sweep over the one call contract (D-73, #3377): every bound scope swept with one call of
+ * the `sweep` role, opened where that scope's binding says the connection lives (the tenant's, or a named
+ * environment's scope's own while it may make effects) and carrying the deployment's configuration in the
+ * call, with nothing of it handed beside. What no hop carries is handed beside it, in this process: the
+ * connection's state live, the call's scope and its attachments, and the unrecorded egress with the use
+ * recorder. One scope failing never stops another, and the pass answers what it always answered.
+ */
+async function sweepMicrosoft365(env: ConnectorEnv, h: ScopeHost, id: string, fetch: FetchLike): Promise<Microsoft365SweepResult> {
+  const door = environmentOwnableConnectionDoor(h, id, MICROSOFT365_PROVIDER, {
+    fetch,
+    timeoutMs: SYNC_TIMEOUT_MS,
+    guard: guardFor(env, MICROSOFT365_PROVIDER),
+    actor: MICROSOFT365_SWEEP_ACTOR,
+  });
+  const swept = await sweepFirstPartyScopes<{ sync: Microsoft365SyncResult }>(door, MICROSOFT365_PROVIDER, {
+    scopes: microsoft365BoundScopes,
+    binding: microsoft365ScopeBinding,
+    config: microsoft365CallConfig(microsoft365Options(env)),
+    serve: (request, io) => runMicrosoft365Call(request, io),
+  });
+  return { found: swept.found, synced: swept.results.map((r) => r.sync), failed: swept.failed };
+}
 
 /** A `bind` call's answer, read as the folder it resolved. */
 function microsoft365FolderOf(options: Record<string, unknown>): { folder: string; driveId: string; folderItemId: string } {

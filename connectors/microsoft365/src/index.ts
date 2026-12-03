@@ -124,7 +124,8 @@ export {
   SYNC_VERIFY_PER_CALL,
   MAX_UNPLACED_ATTEMPTS,
   SKIPPED_NEEDS_REDEPLOY,
-  sweepMicrosoft365Files,
+  microsoft365BoundScopes,
+  microsoft365ScopeBinding,
   withSuffix,
 } from './files.js';
 export type {

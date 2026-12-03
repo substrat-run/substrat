@@ -1099,18 +1099,37 @@ export interface Microsoft365SweepResult {
 }
 
 /**
- * Sync every scope bound on a connection. One scope failing never stops another. Handed the
- * connection's door: each binding opens it where that binding says it lives.
+ * The scopes a connection binds, as a sweep reads them (#3377): the platform sweeps each with one call
+ * of the contract's `sweep` role, opened where {@link microsoft365ScopeBinding} says, and answered by
+ * `runMicrosoft365Call` syncing that one scope. One scope failing never stops another.
  */
-export async function sweepMicrosoft365Files(door: Microsoft365ConnectionDoor, options: Microsoft365Options): Promise<Microsoft365SweepResult> {
-  const result: Microsoft365SweepResult = { found: 0, synced: [], failed: [] };
-  for (const binding of await listMicrosoft365Bindings(door.state)) {
-    result.found += 1;
-    try {
-      result.synced.push(await syncMicrosoft365Scope(door, binding, options));
-    } catch (err) {
-      result.failed.push({ scopeId: binding.scopeId, error: err instanceof Error ? err.message : String(err) });
-    }
+export async function microsoft365BoundScopes(state: ConnectionContext['state']): Promise<string[]> {
+  return (await listMicrosoft365Bindings(state)).map((b) => b.scopeId);
+}
+
+/**
+ * One scope's binding, read for its sweep: what the call carries of it and where the connection lives
+ * (the tenant's, or the scope's own when the platform lets a named environment's scope own one). A
+ * folder found missing is refused here, before anything is opened, as the sync always refused it.
+ */
+export async function microsoft365ScopeBinding(
+  state: Pick<ConnectionContext['state'], 'get'>,
+  scopeId: string,
+): Promise<{ binding: { operation: string; permission: string; boundAt: string }; at: { tenantId: string; vertical: string } } | null> {
+  const binding = await readBinding(state, scopeId);
+  if (!binding) return null;
+  if (binding.folderMissing) throw folderMissingError();
+  return {
+    binding: { operation: binding.operation, permission: binding.permission, boundAt: binding.boundAt },
+    at: { tenantId: binding.tenantId, vertical: binding.vertical },
+  };
+}
+
+/** A sweep's binding as the call body syncs it: read live, and only while it is still the one the call was opened for. */
+export async function microsoft365SweptBinding(state: Pick<ConnectionContext['state'], 'get'>, scopeId: string, boundAt: string): Promise<Microsoft365Binding> {
+  const binding = await readBinding(state, scopeId);
+  if (!binding || binding.boundAt !== boundAt) {
+    throw new Error(`the binding of scope ${scopeId} changed after this sweep was opened; the next sweep reads it again`);
   }
-  return result;
+  return binding;
 }

@@ -13,8 +13,16 @@ import {
   type ConnectionContext,
   type FetchLike,
 } from '@substrat-run/kernel';
-import { MICROSOFT365_PROVIDER, recordedMicrosoft365, type Microsoft365Delivery, type Microsoft365Options, type Microsoft365Use } from './connection.js';
-import { microsoft365FilesConnector, resolveMicrosoft365Folder } from './files.js';
+import {
+  MICROSOFT365_PROVIDER,
+  recordedMicrosoft365,
+  type Microsoft365ConnectionDoor,
+  type Microsoft365Delivery,
+  type Microsoft365Opened,
+  type Microsoft365Options,
+  type Microsoft365Use,
+} from './connection.js';
+import { microsoft365FilesConnector, microsoft365SweptBinding, resolveMicrosoft365Folder, syncMicrosoft365Scope, type Microsoft365SyncResult } from './files.js';
 import { probeMicrosoft365Connection, probeMicrosoft365Secret } from './index.js';
 
 /**
@@ -41,8 +49,16 @@ import { probeMicrosoft365Connection, probeMicrosoft365Secret } from './index.js
  *   refused: the connection's state, live (the write ledger is read again after it is written), and
  *   the delivered event's attachments as streams, which go on to SharePoint as they are read.
  *
- * The sweep and sending mail are no role of the contract: each is handed one opened connection
- * (`Microsoft365Opened`) or its door instead.
+ * - `sweep`: one bound scope's channel-folder sync (#3377), the connection opened by the platform where
+ *   that scope's binding says it lives (`microsoft365ScopeBinding`), against the hosts the call's
+ *   `config` names. It reads the drive's change feed and lands each change through the binding's
+ *   operation, uploading bytes as attachments, so in process the caller hands what no hop carries beside
+ *   it: the connection's state live (the binding's cursor is written after every landed page), the
+ *   call's scope and its attachments as the connection, and the unrecorded egress with the use recorder
+ *   (a sign-in is one use, by the attempt that decided it). A sweep without them is refused. Every use is
+ *   recorded as it settles, so none is answered; the answer is `{ landed, more, sync }`.
+ *
+ * Sending mail is no role of the contract: it is handed one opened connection (`Microsoft365Opened`).
  */
 
 /** Each provider call of a probe is bounded, as a person is waiting on the form. */
@@ -66,13 +82,19 @@ export interface Microsoft365CallDeps {
   /** The egress. A probe collects each deciding call of it as a use; a dispatch's is the drain's, recorded already. */
   fetch: FetchLike;
   /**
-   * Options a call's configuration does not carry: a test's clock. Every call the control plane makes,
-   * the write's dispatch included, carries its host overrides in its own `config` (#3377), which wins
-   * over anything handed here.
+   * Options a call's configuration does not carry: a test's clock, and a test's page and check budgets
+   * of one sync. Every call the control plane makes, the write's dispatch and the sweep included, carries
+   * its host overrides in its own `config` (#3377), which wins over anything handed here.
    */
-  options?: Omit<Microsoft365Options, 'fetch'>;
-  /** In process only: this connection's state, read and written as a dispatch runs. */
+  options?: Omit<Microsoft365Options, 'fetch'> & { maxPages?: number; maxVerify?: number };
+  /** In process only: this connection's state, read and written as a dispatch or a sweep runs. */
   state?: ConnectionContext['state'];
+  /** In process only: a sweep's egress NOT recorded, beside `recordUse`, so a sign-in is one use by its deciding attempt. */
+  unrecordedFetch?: FetchLike;
+  /** In process only: a sweep's scope, as the connection. Asked for any other scope, the call refuses. */
+  scope?: Microsoft365Opened['scope'];
+  /** In process only: that scope's attachments, as the connection. */
+  attachments?: Microsoft365Opened['attachments'];
   /**
    * In process only: record a `bind` call's uses as each settles, rather than answer them, so a bind
    * that throws (`rethrow`) keeps the uses it made. A call handed this answers none.
@@ -98,9 +120,15 @@ export async function runMicrosoft365Call(body: unknown, deps: Microsoft365CallD
   }
   const req = parsed.data;
   if (req.provider !== MICROSOFT365_PROVIDER) throw new Error(`this connector serves ${MICROSOFT365_PROVIDER}, not ${req.provider}`);
-  const served = ['probe-candidate', 'probe', 'bind', ...(deps.state && deps.delivery ? ['dispatch'] : [])];
+  const served = [
+    'probe-candidate',
+    'probe',
+    'bind',
+    ...(deps.state && deps.delivery ? ['dispatch'] : []),
+    ...(sweepDeps(deps) ? ['sweep'] : []),
+  ];
   if (!served.includes(req.role)) throw new Error(`${req.role} is not served by this connector here; it serves ${served.join(', ')}`);
-  const options: Microsoft365Options = {
+  const options: SweepOptions = {
     ...deps.options,
     ...('config' in req && req.config !== undefined ? optionsOf(req.config) : {}),
     fetch: deps.fetch,
@@ -146,7 +174,7 @@ function snapshot(entries: readonly { key: string; value: unknown }[]): Pick<Con
   return { list: async (prefix = '') => entries.filter((e) => e.key.startsWith(prefix)).map(({ key, value }) => ({ key, value })) };
 }
 
-async function runRole(req: ConnectorScriptCallRequest, options: Microsoft365Options, deps: Microsoft365CallDeps, uses: ConnectionUseOutcomeWire[]): Promise<unknown> {
+async function runRole(req: ConnectorScriptCallRequest, options: SweepOptions, deps: Microsoft365CallDeps, uses: ConnectionUseOutcomeWire[]): Promise<unknown> {
   if (req.role === 'probe-candidate') return probeMicrosoft365Secret(req.secret, options);
   if (req.role === 'probe') {
     return probeMicrosoft365Connection({ secret: req.connection.secret, fetch: collecting(deps.fetch, answering(uses)), state: snapshot(req.state) }, options);
@@ -165,6 +193,12 @@ async function runRole(req: ConnectorScriptCallRequest, options: Microsoft365Opt
     });
     return { options: await resolveMicrosoft365Folder(conn, folder, options) };
   }
+  if (req.role === 'sweep') {
+    const io = sweepDeps(deps);
+    if (!io) throw new ConnectorRefusal('a Microsoft 365 sweep is served in process only, handed its state and doors');
+    const sync = await syncMicrosoft365Scope(sweepDoor(req, io), await microsoft365SweptBinding(io.state, req.binding.scopeId, req.binding.boundAt), options);
+    return { landed: sync.changes, more: !sync.complete, sync } satisfies { landed: number; more: boolean; sync: Microsoft365SyncResult };
+  }
   if (req.role !== 'dispatch' || !deps.state || !deps.delivery) throw new ConnectorRefusal(`${req.role} is not served by the Microsoft 365 connector`);
   const { secret, ...connection } = req.connection;
   const ctx: Microsoft365Delivery = {
@@ -177,4 +211,49 @@ async function runRole(req: ConnectorScriptCallRequest, options: Microsoft365Opt
   };
   await microsoft365FilesConnector(options)(ctx, req.event);
   return null;
+}
+
+/** A call's options: the configuration over what is handed beside it, and a test's budgets of one sync. */
+type SweepOptions = Microsoft365Options & { maxPages?: number; maxVerify?: number };
+
+type SweepIo = Required<Pick<Microsoft365CallDeps, 'state' | 'unrecordedFetch' | 'recordUse' | 'scope' | 'attachments'>> & { fetch: FetchLike };
+
+/** What a sweep is handed beside the call, all of it, or nothing: a sweep without its doors is not served. */
+function sweepDeps(deps: Microsoft365CallDeps): SweepIo | null {
+  const { fetch, state, unrecordedFetch, recordUse, scope, attachments } = deps;
+  return state && unrecordedFetch && recordUse && scope && attachments ? { fetch, state, unrecordedFetch, recordUse, scope, attachments } : null;
+}
+
+/**
+ * The door a `sweep` syncs through: the connection the call carries, opened by the platform where the
+ * call's binding says it lives, with the doors handed in beside it. It opens for the call's one scope
+ * alone, and its doors reach that scope alone: a binding naming another tenant, app or scope than the
+ * call's is refused rather than read through it.
+ */
+function sweepDoor(req: Extract<ConnectorScriptCallRequest, { role: 'sweep' }>, io: SweepIo): Microsoft365ConnectionDoor {
+  const { secret, ...connection } = req.connection;
+  const scopeId = req.binding.scopeId;
+  const held = (asked: string) => {
+    if (asked !== scopeId) throw new ConnectorRefusal(`this sweep was opened for scope ${scopeId}, not ${asked}`);
+  };
+  const opened: Microsoft365Opened = {
+    connection,
+    secret,
+    fetch: io.fetch,
+    unrecordedFetch: io.unrecordedFetch,
+    recordUse: io.recordUse,
+    state: io.state,
+    scope: async (asked) => (held(asked), io.scope(asked)),
+    attachments: async (asked) => (held(asked), io.attachments(asked)),
+  };
+  return {
+    connectionId: connection.id,
+    state: io.state,
+    open: async (at) => {
+      if (at.tenantId !== connection.tenantId || at.vertical !== connection.vertical || (at.scopeId ?? scopeId) !== scopeId) {
+        throw new Error(`the binding of scope ${scopeId} no longer names the connection this sweep was opened for; the next sweep reads it again`);
+      }
+      return opened;
+    },
+  };
 }

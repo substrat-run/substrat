@@ -611,6 +611,8 @@ export {
   registerFirstPartyConnector,
   sweepFirstPartyConnection,
   sweepFirstPartyScope,
+  sweepFirstPartyScopeThrough,
+  sweepFirstPartyScopes,
   type ConnectionSweepScopeAnswer,
   type DeliveryConnection,
   type FirstPartyConnectionBinding,
@@ -625,6 +627,8 @@ export {
   type FirstPartyReturnIo,
   type FirstPartyReturnTarget,
   type FirstPartyScopeSweepIo,
+  type FirstPartyScopeSweepDoor,
+  type FirstPartyScopeSweeper,
 } from './first-party-connections.js';
 export {
   mintedConnectionBook,
