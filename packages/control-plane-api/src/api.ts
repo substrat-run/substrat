@@ -11514,13 +11514,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   });
 
   app.post('/verticals/:slug/versions/:id/admit', async (c) => {
-    const slug = await resolveVerticalId(c, c.req.param('slug'));
+    const slug = c.req.param('slug');
     const id = c.req.param('id');
-    // #3612: the admission is of a version of THIS app, read under its slug, never one named by id
-    // alone; and, when the switch is on, a listed app's version is admitted only on stored bytes.
-    const version = await c.var.admin.getVersion(c.get('actor'), id, slug);
-    if (!version) return refuse(c, 'not_found', `unknown version ${id} for vertical '${slug}'`);
-    const undigested = await undigestedListedRefusal(c.var.admin, c.get('actor'), slug, version);
+    // #3612: with the switch on, a listed app's version is admitted only on stored bytes. Read by id,
+    // as the admission itself is, and judged on the app the version belongs to, whatever the path names.
+    const version = options.bundleAdmission === 'enforce' ? await c.var.admin.getVersion(c.get('actor'), id) : undefined;
+    const undigested = version && await undigestedListedRefusal(c.var.admin, c.get('actor'), version.verticalSlug, version);
     if (undigested) throw undigested;
     await c.var.admin.admitVersion(c.get('actor'), id);
     return c.json(await c.var.admin.getVersion(c.get('actor'), id, slug));

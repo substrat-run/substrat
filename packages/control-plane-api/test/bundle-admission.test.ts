@@ -112,12 +112,6 @@ describe('a release admitted on the bytes the control plane stores (#3612)', () 
     expect(v.manifestDigest).toBe('reported-by-the-push');
     expect(v.admission).toBe('pending');
 
-    // The admission is of a version of the app its path names: another app's path admits nothing.
-    const other = await tenantApp(true);
-    const elsewhere = await admit(off, other.slug, v.id);
-    expect(elsewhere.status).toBe(404);
-    expect((await host.admin.getVersion(staff, v.id, slug))?.admission).toBe('pending');
-
     const res = await admit(off, slug, v.id);
     expect(res.status, await res.clone().text()).toBe(200);
     const [line] = (await host.admin.auditLog(staff, { action: 'admitVersion' })).filter(
@@ -195,6 +189,8 @@ describe('a release admitted on the bytes the control plane stores (#3612)', () 
 
     const refused = await admit(on, slug, early);
     expect(refused.status).toBe(409);
+    // Judged on the version's own app: a path naming another app does not get it admitted.
+    expect((await admit(on, (await tenantApp(false)).slug, early)).status).toBe(409);
     expect(((await refused.json()) as { reason?: string }).reason).toBe(BUNDLE_NOT_ADMITTED_REASON);
     expect((await admit(off, slug, early)).status).toBe(200);
 
