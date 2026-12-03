@@ -1,0 +1,61 @@
+// tsx --test tools/broker-delivery-lake-preflight.test.mts
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { BROKER_DELIVERY_STREAM_SCHEMA_ID } from '../packages/control-plane-api/src/broker-delivery-lake.ts';
+import { streamSchemaIdentity } from '../scripts/lake/schema-identity.mjs';
+import { CONTROL_PLANE, readAppConfigs } from './broker-dataset-preflight.mts';
+import { brokerDeliveryLakeFindings, SETTING, STREAM_ID_PLACEHOLDER } from './broker-delivery-lake-preflight.mts';
+import { repoRoot } from './repo-path.mjs';
+
+const ROOT = repoRoot(import.meta.url);
+const STREAM = 'a1b2c3d4e5f60718293a4b5c6d7e8f90';
+
+/** The repo's control-plane config, with the setting given per environment. */
+function withSetting(production: unknown, test?: unknown) {
+  const cp = structuredClone(readAppConfigs(ROOT)[CONTROL_PLANE]) as { vars: Record<string, unknown>; env: { test: { vars: Record<string, unknown> } } };
+  if (production !== undefined) cp.vars[SETTING] = production;
+  if (test !== undefined) cp.env.test.vars[SETTING] = test;
+  return brokerDeliveryLakeFindings(cp);
+}
+
+test('the build carries the identity of the generated schema file, as lake-provision computes it', () => {
+  const text = readFileSync(join(ROOT, 'scripts/lake/broker-delivery-stream-schema.generated.json'), 'utf8');
+  assert.equal(BROKER_DELIVERY_STREAM_SCHEMA_ID, streamSchemaIdentity(text));
+});
+
+test('the committed config passes, every environment unset; blank stays unset', () => {
+  const { findings, report } = brokerDeliveryLakeFindings(readAppConfigs(ROOT)[CONTROL_PLANE]!);
+  assert.deepEqual(findings, []);
+  assert.deepEqual(report.map((l) => l.split(':')[0]), ['production', 'test']);
+  assert.ok(report.every((l) => l.includes('not configured')));
+  assert.deepEqual(withSetting('  ', '').findings, []);
+});
+
+test("production's stream with this build's identity passes", () => {
+  const { findings, report } = withSetting(`${STREAM}@${BROKER_DELIVERY_STREAM_SCHEMA_ID}`);
+  assert.deepEqual(findings, []);
+  assert.match(report[0]!, new RegExp(`^production: stream ${STREAM}, schema ${BROKER_DELIVERY_STREAM_SCHEMA_ID} `));
+});
+
+test('the id spliced from the repository variable at deploy passes; any other placeholder does not', () => {
+  const { findings, report } = withSetting(`${STREAM_ID_PLACEHOLDER}@${BROKER_DELIVERY_STREAM_SCHEMA_ID}`);
+  assert.deepEqual(findings, []);
+  assert.ok(report[0]!.startsWith(`production: stream ${STREAM_ID_PLACEHOLDER}, schema ${BROKER_DELIVERY_STREAM_SCHEMA_ID} `));
+  assert.match(withSetting(`${STREAM_ID_PLACEHOLDER}@sha256:0000000000000000`).findings.join('\n'), /provisioned for schema/);
+  assert.match(withSetting('${CF_PIPELINE_OUTBOX_STREAM_ID}@' + BROKER_DELIVERY_STREAM_SCHEMA_ID).findings.join('\n'), /not a Pipelines stream id/);
+});
+
+test('refuses another schema, no identity, a malformed id and a value that is not a string', () => {
+  assert.match(withSetting(`${STREAM}@sha256:0000000000000000`).findings.join('\n'), /^production: .* provisioned for schema sha256:0{16}, and this build ships/);
+  assert.match(withSetting(STREAM).findings.join('\n'), /names no schema identity/);
+  assert.match(withSetting(`substrat_broker_delivery_stream@${BROKER_DELIVERY_STREAM_SCHEMA_ID}`).findings.join('\n'), /not a Pipelines stream id/);
+  assert.match(withSetting(7).findings.join('\n'), /^production: BROKER_DELIVERY_LAKE_STREAM is 7, not a string/);
+});
+
+test('refuses the setting in any environment but production, even a ready value', () => {
+  const { findings } = withSetting(undefined, `${STREAM}@${BROKER_DELIVERY_STREAM_SCHEMA_ID}`);
+  assert.deepEqual(findings.length, 1);
+  assert.match(findings[0]!, /^test: .* only production may set it/);
+});

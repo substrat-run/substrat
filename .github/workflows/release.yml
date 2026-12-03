@@ -141,6 +141,7 @@ jobs:
           CF_D1_AUTH_DB_ID_TEST: ${{ vars.CF_D1_AUTH_DB_ID_TEST }}
           CF_PIPELINE_OUTBOX_STREAM_ID: ${{ vars.CF_PIPELINE_OUTBOX_STREAM_ID }}
           CF_PIPELINE_DIRECTORY_STREAM_ID: ${{ vars.CF_PIPELINE_DIRECTORY_STREAM_ID }}
+          CF_PIPELINE_BROKER_DELIVERY_STREAM_ID: ${{ vars.CF_PIPELINE_BROKER_DELIVERY_STREAM_ID }}
           CF_KV_ROUTES_ID: ${{ vars.CF_KV_ROUTES_ID }}
           CF_KV_ROUTES_ID_TEST: ${{ vars.CF_KV_ROUTES_ID_TEST }}
       - name: Deploy control-plane
@@ -157,6 +158,7 @@ jobs:
           CF_D1_AUTH_DB_ID_TEST: ${{ vars.CF_D1_AUTH_DB_ID_TEST }}
           CF_PIPELINE_OUTBOX_STREAM_ID: ${{ vars.CF_PIPELINE_OUTBOX_STREAM_ID }}
           CF_PIPELINE_DIRECTORY_STREAM_ID: ${{ vars.CF_PIPELINE_DIRECTORY_STREAM_ID }}
+          CF_PIPELINE_BROKER_DELIVERY_STREAM_ID: ${{ vars.CF_PIPELINE_BROKER_DELIVERY_STREAM_ID }}
           CF_KV_ROUTES_ID: ${{ vars.CF_KV_ROUTES_ID }}
           CF_KV_ROUTES_ID_TEST: ${{ vars.CF_KV_ROUTES_ID_TEST }}
       # The dispatch namespace's outbound worker (#442). Deploys BEFORE the router: the

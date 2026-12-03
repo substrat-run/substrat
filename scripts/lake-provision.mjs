@@ -94,6 +94,7 @@ import { dirname, join, resolve } from 'node:path';
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 
 import { LAKES } from './lake/lakes.mjs';
+import { streamSchemaIdentity } from './lake/schema-identity.mjs';
 
 const argv = process.argv.slice(2);
 const has = (n) => argv.includes(`--${n}`);
@@ -601,6 +602,19 @@ if (drifted.length > 0) {
   );
 }
 
+// #3472: the delivery lake is bound on every pushed app's script, not the control plane's, by the
+// control plane's BROKER_DELIVERY_LAKE_STREAM setting: `<stream id>@<schema identity>`. The identity is
+// that of the generated schema file the drift check above has just held the live stream to, so it is
+// printed only here, past that check, and on every run: a person turning the stream on needs it whether
+// or not this run made the stream. The uploader binds nothing while it differs from the build's.
+if (lakeName === 'delivery') {
+  const identity = streamSchemaIdentity(readFileSync(join(ROOT, LAKE.schemaFile), 'utf8'));
+  console.log(`● schema identity: ${identity}`);
+  console.log(`● stream id: ${stream.live?.id ?? '<none yet — dry run>'}  (${LAKE.idVar})`);
+  console.log(`● bind setting, production's vars in apps/control-plane/wrangler.jsonc:`);
+  console.log(`    "BROKER_DELIVERY_LAKE_STREAM": "\${${LAKE.idVar}}@${identity}"`);
+}
+
 // Printed only when a stream was actually made. On a plain check nothing changed and a
 // paragraph of next steps would be noise that trains people to skip it.
 if (stream.created && has('no-epilogue')) {
@@ -621,6 +635,24 @@ repository variable. Run these ONE AT A TIME:
 
 On the first scheduled pass after that deploy, the admin log starts capturing (the code's
 DIRECTORY_LAKE_CAPTURE_DEFAULT; the DIRECTORY_LAKE_CAPTURE variable overrides it).`);
+} else if (stream.created && lakeName === 'delivery') {
+  // Nothing binds an old id but the setting, and the broker's rows are deleted once shipped, so a
+  // recreate has no history to redrain: what the dropped table held is gone with it.
+  console.log(`
+The delivery lake's stream was created. Every pushed app binds it by id, through the control
+plane's BROKER_DELIVERY_LAKE_STREAM setting (printed above), only once a PR sets it. Run these
+ONE AT A TIME:
+
+  1. In ${secretsFile} set:
+       ${LAKE.idVar}=${stream.live?.id ?? '<the id the create returned — dry run, none yet>'}
+  2. node scripts/secrets.mjs github   (with the same --file, relative to the repo root)
+  3. Open the PR that sets the bind setting above in production's vars. CI's
+     lint:broker-delivery-lake holds its identity to the build's; its release deploys the control
+     plane, and a deploy before step 2 fails: tools/wrangler-config.mjs refuses an unresolved id.
+     Each app is bound at its next upload or serve.
+
+The broker deletes a delivery event once the stream has it, so a recreate leaves nothing to
+redrain: the table it dropped is the only copy of what it held.`);
 } else if (stream.created) {
   const id = stream.live?.id;
   console.log(`

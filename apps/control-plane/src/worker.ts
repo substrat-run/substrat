@@ -168,6 +168,8 @@ import {
   createWfpWireSettingsApi,
   createCfObservabilityReader,
   brokerDatasetReadiness,
+  brokerDeliveryLakeReadiness,
+  type BrokerDeliveryLakeReadiness,
   controlPlaneDatasetsTaken,
   type BrokerDatasetReadiness,
   type CfObservabilityOptions,
@@ -1134,6 +1136,18 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   BROKER_ANALYTICS_DATASET?: string;
   /**
+   * #3472: the Pipelines stream each pushed app's delivery broker ships its own delivery events
+   * through (each retry, slow-down, dead letter and what became of it, and a receiver's pause), as
+   * `<stream id>@<schema identity>`, both printed by `lake-provision --lake delivery`. Unset
+   * (everywhere today) ⇒ no script is given `SUBSTRAT_BROKER_DELIVERY_LAKE`, and every broker records
+   * none of its delivery events. Set and judged ready (`brokerDeliveryLakeReadinessOf`: a stream id
+   * whose identity is the schema this build ships), a script gets the binding at its next upload or
+   * serve. A malformed value, a placeholder id or another schema's identity binds nothing, and
+   * `pnpm lint:broker-delivery-lake` refuses it in wrangler.jsonc first, as it refuses the setting in
+   * any environment but production: the lake has no test twin.
+   */
+  BROKER_DELIVERY_LAKE_STREAM?: string;
+  /**
    * #1054: `on` makes the scheduled pass reconcile each closed day of model usage against
    * Cloudflare's AI analytics and file the gaps for staff. A checked-in var, set in production
    * only: the environments share one Cloudflare account (wrangler.jsonc says why).
@@ -1375,6 +1389,8 @@ export function wfpUploaderOptionsFor(env: Env): Parameters<typeof createWfpUplo
     platformBaseDomains: parsePlatformBaseDomains(env.PLATFORM_BASE_DOMAINS),
     // #3628: the same name the trace read takes broker points from (`observabilityOptionsFor`).
     brokerTelemetryDataset: brokerDatasetOf(env),
+    // #3472: the delivery-events stream, only when its schema identity is this build's.
+    brokerDeliveryLakeStream: brokerDeliveryLakeStreamOf(env),
     ...(env.VERTICAL_PURGE_DUE?.trim() === PURGE_DUE_BY_EVENT ? { purgeDue: PURGE_DUE_BY_EVENT } : {}),
   };
 }
@@ -1390,6 +1406,27 @@ export function brokerDatasetReadinessOf(
   env: Pick<Env, 'BROKER_ANALYTICS_DATASET' | 'ROUTER_ANALYTICS_DATASET' | 'CONNECTOR_ANALYTICS_DATASET' | 'SCOPE_WORK_DATASET'>,
 ): BrokerDatasetReadiness {
   return brokerDatasetReadiness(env.BROKER_ANALYTICS_DATASET, controlPlaneDatasetsTaken(env));
+}
+
+/**
+ * #3472: the delivery-events stream setting, judged against the schema identity this build ships
+ * (`brokerDeliveryLakeReadiness`). Only a ready setting is bound; a refused one binds nothing and is
+ * logged once per isolate with its reason, so the uploader's options, made per request, do not log
+ * per request.
+ */
+export function brokerDeliveryLakeReadinessOf(env: Pick<Env, 'BROKER_DELIVERY_LAKE_STREAM'>): BrokerDeliveryLakeReadiness {
+  return brokerDeliveryLakeReadiness(env.BROKER_DELIVERY_LAKE_STREAM);
+}
+
+let brokerDeliveryLakeRefusalLogged = false;
+
+function brokerDeliveryLakeStreamOf(env: Env): string | undefined {
+  const readiness = brokerDeliveryLakeReadinessOf(env);
+  if (readiness.state === 'refused' && !brokerDeliveryLakeRefusalLogged) {
+    brokerDeliveryLakeRefusalLogged = true;
+    console.warn(`BROKER_DELIVERY_LAKE_STREAM is refused, so no pushed script is given the delivery-events stream: ${readiness.reason}`);
+  }
+  return readiness.state === 'ready' ? readiness.stream : undefined;
 }
 
 function brokerDatasetOf(env: Env): string | undefined {

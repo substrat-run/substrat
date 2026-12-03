@@ -72,12 +72,13 @@ export const LAKES = {
  // became of it, and a receiver's pause — shipped by each app's broker (packages/kernel/src/
  // broker-delivery-events.ts) through a stream bound on the app's script as
  // SUBSTRAT_BROKER_DELIVERY_LAKE. Its own stream because a stream has one schema; same bucket,
- // namespace, format and roll settings as the other two. Declared, not provisioned: nothing binds it,
- // and env-provision creates only the lakes the control plane's deploy overlay binds. It is bound on
- // the app's script, never the control plane's, and a vertical cannot bind it itself (push refuses a
- // `SUBSTRAT_` name and any `pipelines` binding). Binding it means the uploader's platform entry
- // supplying it with this lake's stream id (`idVar`), and env-provision learning this lake; until
- // then `--lake delivery` is a person's step (docs/architecture/observability.md §4).
+ // namespace, format and roll settings as the other two. Declared, not provisioned: env-provision
+ // creates only the lakes the control plane's deploy overlay binds, so `--lake delivery` is a person's
+ // step. It is bound on the app's script, never the control plane's, and a vertical cannot bind it
+ // itself (push refuses a `SUBSTRAT_` name and any `pipelines` binding). The uploader binds it, by
+ // this lake's stream id (`idVar`), only when the control plane's BROKER_DELIVERY_LAKE_STREAM names
+ // that id with this schema's identity (scripts/lake/schema-identity.mjs), which is unset everywhere
+ // (docs/architecture/observability.md §4).
  delivery: {
   bucket: 'substrat-lake',
   namespace: 'kernel',

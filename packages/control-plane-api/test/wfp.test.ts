@@ -23,7 +23,14 @@ afterEach(() => vi.unstubAllGlobals());
 
 async function metadataOf(
   injectSecrets: Record<string, string | undefined>,
-  extra: { bundle?: VerticalBundle; scopeWorkDataset?: string; brokerTelemetryDataset?: string; purgeDue?: 'event' } = {},
+  extra: {
+    bundle?: VerticalBundle;
+    scopeWorkDataset?: string;
+    brokerTelemetryDataset?: string;
+    brokerDeliveryLakeStream?: string;
+    purgeDue?: 'event';
+    inPlace?: { priorDoClasses: string[]; priorMigrationTag: string };
+  } = {},
 ): Promise<Record<string, unknown>> {
   let body: FormData | undefined;
   vi.stubGlobal(
@@ -40,9 +47,10 @@ async function metadataOf(
     injectSecrets,
     ...(extra.scopeWorkDataset !== undefined ? { scopeWorkDataset: extra.scopeWorkDataset } : {}),
     ...(extra.brokerTelemetryDataset !== undefined ? { brokerTelemetryDataset: extra.brokerTelemetryDataset } : {}),
+    ...(extra.brokerDeliveryLakeStream !== undefined ? { brokerDeliveryLakeStream: extra.brokerDeliveryLakeStream } : {}),
     ...(extra.purgeDue !== undefined ? { purgeDue: extra.purgeDue } : {}),
   });
-  await upload('callout-01k', extra.bundle ?? bundle);
+  await upload('callout-01k', extra.bundle ?? bundle, extra.inPlace);
   const meta = await (body!.get('metadata') as File).text();
   return JSON.parse(meta) as Record<string, unknown>;
 }
@@ -134,6 +142,22 @@ describe('createWfpUploader — version identity (#1242)', () => {
       { type: 'analytics_engine', name: 'SUBSTRAT_BROKER_TELEMETRY', dataset: 'substrat_broker_test' },
     ]);
     expect(await datasets()).toEqual([]);
+  });
+
+  it("binds the broker's delivery-events stream only when the platform names one, never kept in place (#3472)", async () => {
+    const stream = 'a1b2c3d4e5f60718293a4b5c6d7e8f90';
+    const pipelines = (meta: Record<string, unknown>) => (meta['bindings'] as { type: string }[]).filter((b) => b.type === 'pipelines');
+    expect(pipelines(await metadataOf({}, { brokerDeliveryLakeStream: stream }))).toEqual([
+      { type: 'pipelines', name: 'SUBSTRAT_BROKER_DELIVERY_LAKE', stream },
+    ]);
+    expect(pipelines(await metadataOf({}))).toEqual([]);
+    // An in-place serve sends the binding afresh and keeps only secrets, so a setting taken away
+    // unbinds the stream at the next serve rather than the old one surviving it.
+    const priorScript = { priorDoClasses: [], priorMigrationTag: 'v1' };
+    const served = await metadataOf({}, { brokerDeliveryLakeStream: stream, inPlace: priorScript });
+    expect(pipelines(served)).toHaveLength(1);
+    expect(served['keep_bindings']).toEqual(['secret_text', 'secret_key']);
+    expect(pipelines(await metadataOf({}, { inPlace: priorScript }))).toEqual([]);
   });
 
   it('binds the purge-due switch only when the platform turns it on (#3540)', async () => {
