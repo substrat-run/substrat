@@ -25,18 +25,21 @@ export const provisionReconcilePayload = z.object({
 });
 export type ProvisionReconcilePayload = z.infer<typeof provisionReconcilePayload>;
 
+/** Which kick's drain settled the intent while the app was live. Absent on older rows. */
+const deliveryPath = z.enum(['broker-kick', 'drain']).optional();
+
 /** What a settled `provision-reconcile` intent's `result` holds. */
 export const provisionReconcileResult = z.discriminatedUnion('outcome', [
   /** The directory's receipt already matched what the scope runs: nothing ran. */
-  z.object({ outcome: z.literal('up-to-date'), versionId: z.string().min(1).nullable() }),
+  z.object({ outcome: z.literal('up-to-date'), versionId: z.string().min(1).nullable(), deliveryPath }),
   /** The reconcile ran against `versionId` and the receipt was written. */
-  z.object({ outcome: z.literal('reconciled'), versionId: z.string().min(1) }),
+  z.object({ outcome: z.literal('reconciled'), versionId: z.string().min(1), deliveryPath }),
   /** The vertical implements no reconcile (a 501): nothing ran, no receipt, as the batched pass counts it. */
-  z.object({ outcome: z.literal('unsupported'), versionId: z.string().min(1) }),
+  z.object({ outcome: z.literal('unsupported'), versionId: z.string().min(1), deliveryPath }),
   /** The control plane's switch is off: the batched pass is the one that reconciles. */
-  z.object({ outcome: z.literal('switched-off') }),
+  z.object({ outcome: z.literal('switched-off'), deliveryPath }),
   /** The scope is not an active primary install, so nothing reconciles it. */
-  z.object({ outcome: z.literal('not-an-install'), reason: z.string().min(1) }),
+  z.object({ outcome: z.literal('not-an-install'), reason: z.string().min(1), deliveryPath }),
 ]);
 export type ProvisionReconcileResult = z.infer<typeof provisionReconcileResult>;
 

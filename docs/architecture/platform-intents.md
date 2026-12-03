@@ -77,6 +77,11 @@ contract is **untouched**.
 > an intent is delivered ([target §5](../target-architecture.md#5-delivery-the-broker)). The intent
 > record and `ctx.requestPlatform` stay.
 
+A `provision-reconcile` intent settled while its app runs broker-live includes `deliveryPath` in its
+journal result. `broker-kick` means the drain ran with a broker's kick and `drain` means the ordinary
+drain settled it. This field identifies the runner even when the scope was already up to date. Older
+results and results written with broker-live off omit the field.
+
 Naive pull is too slow — the hosted control plane runs the platform sweep from its
 `scheduled()` handler on a cron of **every 15 minutes** (`*/15 * * * *`,
 [`apps/control-plane/wrangler.jsonc`](../../apps/control-plane/wrangler.jsonc)). It binds no

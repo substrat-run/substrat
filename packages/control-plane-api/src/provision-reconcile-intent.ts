@@ -49,6 +49,8 @@ export interface ProvisionReconcileIntentDeps {
   reconcile: (tenantId: TenantId, scopeId: ScopeId, target: string) => Promise<'unsupported' | ReconcileOutcome>;
   /** The switch (`PROVISION_RECONCILE_ON_WAKE`). Off: settled without reconciling, and the batched pass reconciles. */
   enabled: boolean;
+  /** The control plane's drain attribution for an app running broker-live. */
+  deliveryPath?: ProvisionReconcileResult['deliveryPath'];
 }
 
 /** `PROVISION_RECONCILE_ON_WAKE`: on unless it says `off` (or `0`, `false`). */
@@ -58,7 +60,10 @@ export function reconcileOnWakeEnabled(raw: string | undefined): boolean {
 }
 
 export function provisionReconcileHandler(deps: ProvisionReconcileIntentDeps): PlatformRequestHandler {
-  const done = (result: ProvisionReconcileResult) => ({ status: 'done' as const, result });
+  const done = (result: ProvisionReconcileResult) => ({
+    status: 'done' as const,
+    result: deps.deliveryPath === undefined ? result : { ...result, deliveryPath: deps.deliveryPath },
+  });
   return async (ctx) => {
     if (!deps.enabled) return done({ outcome: 'switched-off' });
     const rec = await deps.admin.getScopeRecord(deps.actor, ctx.tenantId, ctx.scopeId);
