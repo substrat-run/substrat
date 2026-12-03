@@ -892,6 +892,11 @@ delivery events, as before this setting existed. `pnpm lint:broker-delivery-lake
 same values in `apps/control-plane/wrangler.jsonc`, and refuses the setting in any environment but
 production, since the lake has no test twin.
 
+Before a control-plane deploy, the Pipelines preflight also reads the configured stream from the
+deployment's Cloudflare account. It checks the live schema and Worker binding against the same
+declaration as provisioning. A confirmed mismatch stops the deploy. A credential that cannot read
+the stream produces a warning with the result of the lookup.
+
 To turn it on, which nobody has done:
 1. `node scripts/lake-provision.mjs --lake delivery` creates the stream, checks it against the
    generated schema, and prints its id and the identity. `scripts/env-provision.mjs` does not do this
