@@ -1,0 +1,65 @@
+/**
+ * Track B (#3466): the scope supervisor and its facet, in workerd — `scope-facets/`, and nothing else.
+ *
+ * The fixture script (`scope-facets/fixture/worker.ts`) is platform code only: its scope class is
+ * `defineScopeSupervisorDO`. The app's code (`scope-facets/fixture/facet.ts`, the scope class in
+ * facet mode over a fixture module) is bundled here, once, into one text var the supervisor loads
+ * inert through the Worker Loader — the shape a supervised upload would carry it in.
+ *
+ * Its own config, because the adapter's main suite runs `test/worker.ts`, a different worker.
+ * Built output (kernel and contracts `dist`), like every caller of those packages from a config:
+ * run their build first.
+ */
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { cloudflareTest } from '@cloudflare/vitest-plugin';
+import { bundledEntry } from '../../tools/bundled-entry.mjs';
+import { defineConfig } from 'vitest/config';
+import { workerdTestTimeout } from '../../tools/vitest/timeout-policy.mjs';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const fixture = join(here, 'scope-facets', 'fixture');
+
+const config = join(here, 'node_modules/.cache/scope-facets/wrangler.json');
+mkdirSync(dirname(config), { recursive: true });
+writeFileSync(
+  config,
+  JSON.stringify({
+    name: 'scope-facets-fixture',
+    main: join(fixture, 'worker.ts'),
+    // Facets and the Worker Loader, at the date the Track B spikes ran on.
+    compatibility_date: '2026-07-01',
+    compatibility_flags: ['nodejs_compat'],
+    durable_objects: {
+      bindings: [
+        { name: 'SCOPE', class_name: 'ScopeDO' },
+        { name: 'SCRATCH', class_name: 'ScratchDO' },
+      ],
+    },
+    migrations: [{ tag: 'v1', new_sqlite_classes: ['ScopeDO', 'ScratchDO'] }],
+    worker_loaders: [{ binding: 'SCOPE_LOADER' }],
+    vars: {
+      FACET_BUNDLE: new TextDecoder().decode(await bundledEntry(join(fixture, 'facet.ts'), { nodeCompat: true })),
+      SUBSTRAT_VERSION_ID: '01JTESTFACETRE1EASE0000000A',
+      SUBSTRAT_VERTICAL: 'facets-fixture',
+    },
+  }),
+);
+
+export default defineConfig({
+  plugins: [cloudflareTest({ wrangler: { configPath: config } })],
+  define: {
+    // `SUBSTRAT_PROBE_HIBERNATION=1` runs the eviction probe: 15 s idle, so never part of the gate.
+    __PROBE_HIBERNATION__: JSON.stringify(process.env.SUBSTRAT_PROBE_HIBERNATION === '1'),
+  },
+  test: {
+    ...workerdTestTimeout,
+    // vitest 5.0.4+ turns the module cache on by default, which crashes the workerd pool (WebSocket 1009).
+    fsModuleCache: false,
+    include: ['scope-facets/**/*.test.ts'],
+    fileParallelism: false,
+    // A rejection nobody handles fails its test; one an RPC caller awaited does not (#2131).
+    setupFiles: ['../../tools/vitest/workerd-rejections.mjs'],
+  },
+});

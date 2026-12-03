@@ -189,6 +189,7 @@ How the platform works **today** — present tense. A document here may not open
 | [platform-neutral-surface.md](architecture/platform-neutral-surface.md) | `built` | What Substrat exposes, minus Cloudflare. |
 | [preview-and-snapshots.md](architecture/preview-and-snapshots.md) | `built` | Run a version against a copy of the data. |
 | [scheduler.md](architecture/scheduler.md) | `built` | The platform scheduler. |
+| [scope-facets.md](architecture/scope-facets.md) | `building` | A scope served by a platform supervisor, its code a facet loaded with no network and an empty env; the fences, and the order a move and a rollback would take. |
 | [scope-local-permissions.md](architecture/scope-local-permissions.md) | `built` | Permission checks off the control-plane hot path. |
 | [self-serve-deploy.md](architecture/self-serve-deploy.md) | `built` | The untrusted trust model and the sandbox contract. |
 | [signature-contact-carrier.md](architecture/signature-contact-carrier.md) | `built` | Reaching a signatory without putting them in the spine. |
