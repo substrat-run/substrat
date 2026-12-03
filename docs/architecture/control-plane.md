@@ -1189,17 +1189,28 @@ entries it already held or a directory answer it remembered, `kv` when an entry
 came from Workers KV, `directory` when the control plane answered, which in `on` means a miss or a
 KV failure). The router's datapoint carries the same two values as `ROUTER_REQUEST_POINT.routeMode`
 and `routeSource`, so one query over the `substrat_router` dataset gives the split across the
-fleet:
+fleet. The query and the judgement of its answer are code, in `apps/router/src/route-read-evidence.ts`,
+held by fixtures: `routeReadEvidenceQuery` writes one window bounded at both ends (at most a day)
+with a row cap, and `routeReadEvidence` judges the answer. It sends nothing. A person runs the query
+against the Analytics Engine SQL API with their own credential and pipes the answer back:
 
-```sql
-SELECT blob13 AS mode, blob14 AS source, SUM(_sample_interval) AS requests
-FROM substrat_router
-WHERE timestamp > NOW() - INTERVAL '1' HOUR
-GROUP BY mode, source
+```sh
+node apps/router/scripts/route-read-evidence.mjs --sql --dataset substrat_router \
+  --from 2026-12-03T10:00:00Z --to 2026-12-03T11:00:00Z   # prints the query
+node apps/router/scripts/route-read-evidence.mjs < answer.json  # exit 0: `on` is established
 ```
 
-`on` is established by `routeMode = 'on'` on current traffic, and serving from the edge by most
-of it answering from `memory` or `kv`. A share of `directory` that stays high under `on` is
+The judgement reports the mode every recorded request ran (`mixed` when they disagree), the `on`
+traffic's split between `memory`, `kv` and `directory` with the edge's and the directory's share, and
+whether any count is an estimate (a datapoint that stood for more than one request). It also lists
+each reason the window cannot establish the mode, rather than dropping the rows behind it:
+`no-traffic`; `unrecorded`, for datapoints with neither field, from a router built before them, and
+counted beside the recorded share; `unrecognised`, for a value or a pairing the router never writes
+(`off` and `compare` are always answered by the directory); and `saturated`, for an answer cut at the
+cap. `established` is `on` with none of them.
+
+Serving from the edge is most of the `on` traffic answering from `memory` or `kv`; the judgement
+reports the share and sets no threshold. A share of `directory` that stays high under `on` is
 the read model not answering, which has two causes the datapoint does not tell apart, since the
 router falls back to the directory for both: KV reads failing (check Workers KV's own status and
 the `ROUTES` namespace's read errors first, since a complete read model shows the same split
