@@ -3,10 +3,12 @@
  *
  * A generated entry that declares `substrat.entry.scopes: "supervised"` exports the platform's
  * supervisor as its scope class. The supervisor loads the vertical's scope code through the Worker
- * Loader, from the text the upload carries as `SCOPE_FACET` (`scopeFacetCodeFrom` in
- * `@substrat-run/adapter-cloudflare`), with an empty env and no network. That text is this module's
- * product: the facet module `renderScopeFacet` derives from the provision module, bundled into ONE
- * ES module, because the loader is handed that one module and resolves nothing beyond it.
+ * Loader, with an empty env and no network, from text: the `SCOPE_FACET` var a local run binds, or,
+ * in a deployed script, the Text module `substrat push` writes into the release
+ * (`PLATFORM_SCOPE_FACET_MODULE`), which the platform entry hands over (`scopeFacetCodeFrom` in
+ * `@substrat-run/adapter-cloudflare`). That text is this module's product: the facet module
+ * `renderScopeFacet` derives from the provision module, bundled into ONE ES module, because the
+ * loader is handed that one module and resolves nothing beyond it.
  *
  * ## From the versions the vertical pins
  *
@@ -20,15 +22,15 @@
  * the runtime supplies as imports: `cloudflare:*` and node's builtins (the facet runs with
  * `nodejs_compat`). Anything else either resolves from the vertical or refuses the build here.
  *
- * ## Not wired into a release
+ * ## Where it is called
  *
- * Nothing that ships calls this yet; `substrat serve` does, for a local run (`localConfigFor`).
- * `substrat push`, `substrat preview create` and the platform
- * build refuse a supervised entry (#3825), because the uploader binds neither `SCOPE_FACET` nor
- * `SCOPE_LOADER`. This is the packaging that refusal is replaced by once it does
- * (`docs/architecture/scope-facets.md` §7). Todo's supervised workerd suite loads its facet from
- * this function's output, so the bundle that suite holds to fresh scopes and no network is the one
- * a push would carry.
+ * `substrat serve` packages it once per local run (`localConfigFor`). `buildRelease` packages it into
+ * every release of a supervised entry, which ships only to a control plane that says it uploads the
+ * facet with its loader (`assertPlaneShipsScopeFacets`, behind the plane's switch, off by default);
+ * `--check` and a platform build not told so refuse it (`supervisedScopesRefusal`,
+ * `docs/architecture/scope-facets.md` §7). Todo's supervised workerd suite loads its facet from this
+ * function's output, as the uploader ships it, so the bundle that suite holds to fresh scopes and no
+ * network is the one a push carries.
  */
 import { existsSync, readFileSync } from 'node:fs';
 import { builtinModules } from 'node:module';

@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { ulid } from '@substrat-run/kernel';
-import { PLATFORM_FEATURES_HEADER, PLATFORM_FEATURE_SCOPE_SWEEPER, platformActorId } from '@substrat-run/contracts';
+import { PLATFORM_FEATURES_HEADER, PLATFORM_FEATURE_SCOPE_FACET, PLATFORM_FEATURE_SCOPE_SWEEPER, platformActorId } from '@substrat-run/contracts';
 import {
   createControlPlaneApi,
   CLI_LATEST_VERSION_HEADER,
@@ -118,5 +118,11 @@ describe('the platform features header (#1902)', () => {
     ];
     expect(answers.map((r) => r.status)).toEqual([200, 401, 404]);
     for (const r of answers) expect(r.headers.get(PLATFORM_FEATURES_HEADER)).toBe(PLATFORM_FEATURE_SCOPE_SWEEPER);
+  });
+
+  it('lists the scope facet only where its switch is on (#3466)', async () => {
+    const app = createControlPlaneApi({ host, authenticate: UNSAFE_devPlatformActorAuth(), scopeFacets: true });
+    const r = await app.request('/verticals/nope/versions?limit=1');
+    expect(r.headers.get(PLATFORM_FEATURES_HEADER)?.split(',')).toContain(PLATFORM_FEATURE_SCOPE_FACET);
   });
 });

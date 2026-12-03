@@ -30,7 +30,7 @@ describe('a surface refusal', () => {
 		expect(runner.indexOf('checkSurface(dir, committedRevision(dir))')).toBeGreaterThan(runner.indexOf("'run', 'build'"));
 		expect(runner.indexOf('process.exit(SURFACE_REFUSED_EXIT)')).toBeLessThan(runner.indexOf('await buildRelease('));
 		// A declared worker entry is judged the same way and refuses through the same hand-over (#3525).
-		const entry = runner.indexOf('await entryVerdict(dir, committedRevision(dir))');
+		const entry = runner.indexOf('await entryVerdict(dir, committedRevision(dir), { scopeFacets: input.scopeFacets === true })');
 		expect(entry).toBeGreaterThan(runner.indexOf("'run', 'build'"));
 		expect(entry).toBeLessThan(runner.indexOf('process.exit(SURFACE_REFUSED_EXIT)'));
 		const agent = read('agent.ts');

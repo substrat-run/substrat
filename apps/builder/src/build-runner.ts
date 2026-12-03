@@ -10,7 +10,7 @@ import { sourceBuildRequest } from '@substrat-run/contracts';
 import { writeRelease } from './release-write.js';
 import { SURFACE_REFUSAL_PATH, SURFACE_REFUSED_EXIT } from './surface-refusal.js';
 
-const input = JSON.parse(readFileSync(process.argv[2]!, 'utf8')) as { root: string; slug: string; request: unknown };
+const input = JSON.parse(readFileSync(process.argv[2]!, 'utf8')) as { root: string; slug: string; request: unknown; scopeFacets?: boolean };
 const request = sourceBuildRequest.parse(input.request);
 const dir = resolve(input.root);
 const meta = readVerticalMeta(dir);
@@ -35,7 +35,8 @@ try {
 // entry re-emitted by the model-emit it pins and compared the same way, so a release `substrat
 // push` uploads and one the studio builds are held alike, whatever checked it before. A project
 // declaring none is not judged: a hand-written entry is still a release the platform builds.
-const entry = await entryVerdict(dir, committedRevision(dir));
+// A supervised entry (#3466) is built only when the builder's switch says the plane ships its facet.
+const entry = await entryVerdict(dir, committedRevision(dir), { scopeFacets: input.scopeFacets === true });
 if (entry) console.log(entry.line);
 if (entry?.refusal) refusal = refusal ? `${refusal} ${entry.refusal}` : entry.refusal;
 if (refusal) {

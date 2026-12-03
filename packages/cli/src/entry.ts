@@ -493,38 +493,39 @@ export async function assertGeneratedEntryCurrent(dirArg: string, verb: 'push' |
 }
 
 /**
- * Why a release whose entry serves its scopes through the supervisor cannot ship yet (#3466), or
- * null when the declaration does not ask for it.
+ * Why a release whose entry serves its scopes through the supervisor is refused where nobody can say
+ * the platform ships it (#3466), or null when the declaration does not ask for it.
  *
- * A supervised entry loads the app's scope code as a facet: the module from `SCOPE_FACET`, through
- * the `SCOPE_LOADER` binding. Neither the push nor the platform build bundles that module, and the
- * upload binds neither name (scope-facets.md §7), so the release would deploy and then fail every
- * call on a scope with that reason. A binding the upload cannot carry is refused before upload rather
- * than dropped (`readAssetsNeed`'s rule), so this is refused the same way. It is lifted when the
- * platform ships the facet, not by a flag: no hosted scope can be served this way today.
+ * A supervised entry loads the app's scope code as a facet, through the `SCOPE_LOADER` binding. The
+ * push carries that code as a Text module (`substrat-scope-facet.txt`), and only a control plane that
+ * binds the loader beside it serves the release; one that does not would deploy it, and every call on
+ * a scope would fail. A plane says it does behind a switch it is deployed with, off by default
+ * (scope-facets.md §7). `substrat push` asks it (`assertPlaneShipsScopeFacets`); `--check` and the
+ * platform build, which cannot ask, refuse.
  */
 export function supervisedScopesRefusal(decl: EntryDeclaration | undefined): string | null {
   if (decl?.scopes !== 'supervised') return null;
   return (
-    'substrat.entry.scopes is "supervised", and a deployed app cannot serve its scopes through the supervisor yet. ' +
-    "The supervised entry loads the app's scope code as a facet, from SCOPE_FACET through the SCOPE_LOADER binding, " +
-    'and the platform neither bundles that module nor binds either name (scope-facets.md §7): the release would deploy ' +
-    'and every call on a scope would fail.'
+    'substrat.entry.scopes is "supervised": the app\'s scope code ships as a facet the supervisor loads through ' +
+    'the SCOPE_LOADER binding, which a control plane uploads only behind a switch it is deployed with, off by ' +
+    'default (scope-facets.md §7). Nothing here can tell that this platform ships it, and without it the release ' +
+    'would deploy and every call on a scope would fail.'
   );
 }
 
 /**
- * The preflight `substrat push` and `substrat preview create` run before anything is built or
- * uploaded: a project whose `substrat.entry` declares supervised scopes is refused, naming the
- * remedy (see {@link supervisedScopesRefusal}). `substrat serve` does not run it: a local run binds
- * the facet and the loader itself (`localConfigFor`), so that is where a supervised entry runs today.
+ * `substrat push --check`'s half (#3466): it asks no control plane, so a project whose `substrat.entry`
+ * declares supervised scopes is refused, naming the remedy (see {@link supervisedScopesRefusal}). A
+ * real push and `substrat preview create` ask the plane instead (`assertPlaneShipsScopeFacets`).
+ * `substrat serve` runs neither: a local run binds the facet and the loader itself (`localConfigFor`).
  */
-export function assertScopesDeployable(dirArg: string, verb: 'push' | 'preview'): void {
+export function assertScopesDeployable(dirArg: string): void {
   const why = supervisedScopesRefusal(declaredEntry(resolve(dirArg)));
   if (!why) return;
   throw new Error(
-    `substrat ${verb} refused: ${why}\n` +
-      '  Remedy: remove substrat.entry.scopes, run `substrat entry`, commit the result, then push again.',
+    `substrat push --check refused: ${why}\n` +
+      '  `substrat push` asks the control plane and uploads the facet when it ships one. ' +
+      'Otherwise remove substrat.entry.scopes, run `substrat entry`, commit the result, then push again.',
   );
 }
 
@@ -612,16 +613,21 @@ export interface EntryVerdict {
  * (no model-emit pinned, a declaration its modules do not bear out) is refused too, since nobody can
  * say what it should hold. Never throws `CannotRun`.
  */
-export async function entryVerdict(dirArg: string, read: RevisionReader): Promise<EntryVerdict | undefined> {
+export async function entryVerdict(
+  dirArg: string,
+  read: RevisionReader,
+  options: { readonly scopeFacets?: boolean } = {},
+): Promise<EntryVerdict | undefined> {
   const dir = resolve(dirArg);
   const decl = declaredEntry(dir);
   if (decl === undefined) return undefined;
-  // Before the re-emit: a supervised entry is refused however current it is, since the release
-  // this build makes would carry no facet and bind no loader (#3466).
-  const supervised = supervisedScopesRefusal(decl);
+  // Before the re-emit: a supervised entry is refused however current it is, unless the build is told
+  // the plane it hands the release to uploads the facet with its loader (`scopeFacets`, the builder's
+  // switch, off by default). Told so, it is judged like any declared entry (#3466).
+  const supervised = options.scopeFacets ? null : supervisedScopesRefusal(decl);
   if (supervised) {
     return {
-      line: 'entry: refused\n  ✗ substrat.entry.scopes is "supervised", which the platform does not ship yet',
+      line: 'entry: refused\n  ✗ substrat.entry.scopes is "supervised", and this build is not told the platform ships it',
       refusal: `the release's worker entry serves its scopes through the supervisor: ${supervised} Remove substrat.entry.scopes, run \`substrat entry\`, commit the result and push again.`,
     };
   }

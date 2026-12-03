@@ -164,14 +164,28 @@ generated entry opts in with `substrat.entry.scopes: "supervised"` (`renderEntry
 
 ## 7. What is not built, and what is not measured
 
-- **Wiring.** The generated entry (D-76) emits a supervisor when declared (§6), but `substrat push`
-  does not bundle the facet and the uploader ships neither the facet as `SCOPE_FACET` nor the
-  `SCOPE_LOADER` binding, so a deployed vertical cannot opt in yet. A supervised script uploaded
-  without its facet would fail each call with that reason, and never serve an empty scope, so it is
-  not uploaded: `substrat push` (`--check` too) and `substrat preview create` refuse an entry that
-  declares `scopes: "supervised"` before anything is built, and so does the platform build
-  (`entryVerdict`), for a release from the studio as well. `substrat serve` does not refuse one,
-  and binds what one needs itself (below). The refusal goes when the platform ships the facet.
+- **Wiring.** The generated entry (D-76) emits a supervisor when declared (§6), and a push can ship
+  its facet, behind two switches that are off in every environment (#3466). A deployed var holds
+  5 KB and a facet carries the kernel, so the upload does not use `SCOPE_FACET`: `substrat push`
+  adds the facet to the release as a Text module, `substrat-scope-facet.txt`, inside the bundle
+  digest, and the uploader adds a `worker_loader` binding named `SCOPE_LOADER` and has the platform
+  entry import that text and publish it under `Symbol.for('substrat.scope-facet')`, where
+  `scopeFacetCodeFrom` reads it when no `SCOPE_FACET` var is bound. Every upload of the version
+  (push, promote, re-serve, backout) decides the same from the bundle alone
+  (`platformScopeFacetDecision`), as the pass box's does: a bundle whose adapter predates reading
+  the key, that the platform entry would not wrap, or that binds `SCOPE_LOADER` itself is refused,
+  never uploaded with its scopes unservable. Three doors keep a release from deploying where the
+  facet is not shipped, so none deploys to fail every scope call:
+  - `substrat push` and `substrat preview create` ask the control plane first and refuse unless
+    its features header lists `scope-facet`, which it does only with its `SCOPE_FACETS` switch on;
+    an older control plane lists nothing, so the push is refused;
+  - the platform build refuses the entry (`entryVerdict`), for a release from the studio as well,
+    unless the builder's own `SCOPE_FACETS` switch is on;
+  - the push route refuses a bundle carrying a facet unless the control plane's switch is on.
+
+  `substrat push --check` asks no control plane, so it always refuses an entry that declares
+  `scopes: "supervised"`. `substrat serve` does not refuse one, and binds what one needs itself
+  (below). The switches are turned on together, by a person, once the rest of this section is built.
 - **Packaging.** What the upload would carry as `SCOPE_FACET` is built by the CLI's
   `bundleScopeFacet` (`packages/cli/src/scope-facet.ts`): `renderScopeFacet` from the model-emit
   the vertical pins, bundled with esbuild from the vertical's own directory, so the adapter, the
@@ -179,14 +193,14 @@ generated entry opts in with `substrat.entry.scopes: "supervised"` (`renderEntry
   module that imports only `cloudflare:*` and node's builtins, since the loader resolves nothing
   beyond it; a pinned model-emit or adapter too old to render or export the facet is refused by
   name. Todo's supervised workerd suite loads its facet from that function, so the fresh-scope,
-  no-network and fence tests run on the packaged module. Nothing that ships calls it: push stays
-  refused. A local run does: `substrat serve` packages the facet of an entry that declares
+  no-network and fence tests run on the packaged module. `buildRelease` calls it for a supervised
+  entry, once the release's other checks pass (above). A local run does too: `substrat serve` packages the facet of an entry that declares
   `scopes: "supervised"` when it starts, and binds it as the `SCOPE_FACET` var beside a Worker
   Loader as `SCOPE_LOADER` (`localConfigFor`), so the scope is provisioned and its world seated in
   the facet. It is packaged once per run: wrangler's watch rebuilds the entry, which is platform
   code, and not the facet, so a change to the scope's modules needs a restart. The outside-app
   suite (`packages/template-check/outside`) serves a scaffold opted in that way, from the packages
-  it pins, and is refused a push of the same entry.
+  it pins, and is refused `substrat push --check` of the same entry.
 - **What a facet's env leaves off.** The scope class reads a few platform switches from its env:
   the delivery broker's handoff, the purge due by event, scope work, and the control plane's reads.
   A facet's env is empty, so in a supervised scope each finds no binding and takes the path it

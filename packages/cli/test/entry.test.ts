@@ -400,7 +400,7 @@ describe("the platform build's check of a declared entry (#3525, D-76)", () => {
   });
 });
 
-describe('a supervised entry is refused before it ships (#3466, scope-facets.md §7)', () => {
+describe('a supervised entry ships only where the platform is known to ship its facet (#3466, scope-facets.md §7)', () => {
   const supervise = () => {
     const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
     pkg.substrat.slug = 'desk';
@@ -409,11 +409,11 @@ describe('a supervised entry is refused before it ships (#3466, scope-facets.md 
     pinEmitter(root, '9.9.9', RENDER_CONFIG);
   };
 
-  it.each(['push', 'preview'] as const)('substrat %s refuses it, naming the missing facet and the remedy; an object-form entry passes', (verb) => {
-    expect(() => assertScopesDeployable(root, verb)).not.toThrow();
+  it('substrat push --check, which asks no plane, refuses it, naming the loader and the remedy; an object-form entry passes', () => {
+    expect(() => assertScopesDeployable(root)).not.toThrow();
     supervise();
-    expect(() => assertScopesDeployable(root, verb)).toThrow(
-      new RegExp(`^substrat ${verb} refused: substrat\\.entry\\.scopes is "supervised"[^]*SCOPE_FACET through the SCOPE_LOADER binding[^]*Remedy: remove substrat\\.entry\\.scopes`),
+    expect(() => assertScopesDeployable(root)).toThrow(
+      /^substrat push --check refused: substrat\.entry\.scopes is "supervised"[^]*SCOPE_LOADER binding[^]*`substrat push` asks the control plane[^]*remove substrat\.entry\.scopes/,
     );
   });
 
@@ -423,12 +423,14 @@ describe('a supervised entry is refused before it ships (#3466, scope-facets.md 
     expect(await assertGeneratedEntryCurrent(root, 'serve')).toMatch(/matches its declarations/);
   });
 
-  it('the platform build refuses it even when the entry is current', async () => {
+  it('the platform build refuses it even when the entry is current, unless told the plane ships the facet', async () => {
     supervise();
     await emitEntry(root);
     expect((await emitEntry(root, { check: true })).status).toBe('clean');
     const verdict = await entryVerdict(root, workingTree(root));
-    expect(verdict?.line).toMatch(/^entry: refused\n {2}✗ substrat\.entry\.scopes is "supervised"/);
+    expect(verdict?.line).toMatch(/^entry: refused\n {2}✗ substrat\.entry\.scopes is "supervised", and this build is not told/);
     expect(verdict?.refusal).toMatch(/^the release's worker entry serves its scopes through the supervisor: [^]*scope-facets\.md §7[^]*Remove substrat\.entry\.scopes/);
+    // Told so, it is judged as any declared entry is: current here, so nothing is refused.
+    expect((await entryVerdict(root, workingTree(root), { scopeFacets: true }))?.refusal).toBeNull();
   });
 });

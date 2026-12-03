@@ -115,6 +115,13 @@ interface Env extends ProviderSecrets {
 	 * `Checks: write`, which an installation approved before it does not grant.
 	 */
 	GITHUB_CHECK_RUNS?: string;
+	/**
+	 * `on` builds a release whose entry declares supervised scopes (#3466), its facet packaged beside it
+	 * (`entryVerdict`'s `scopeFacets`). Unset, or anything else, refuses one as before. Turned on only
+	 * with the control plane's own switch of the same name: a plane without it refuses the release
+	 * anyway, and an older one would deploy it with no loader.
+	 */
+	SCOPE_FACETS?: string;
 	/** The studio's own kernel scope (#646) — usage metering lives here. */
 	SCOPE: DurableObjectNamespace;
 }
@@ -595,7 +602,13 @@ export class BuilderAgent extends DurableObject<Env> {
 				await this.#putEntry(entry);
 				await this.ctx.storage.put(`build:${buildId}`, { projectId: entry.id, revision, state: 'building', startedAt: new Date().toISOString() });
 				const toolchain = await checkedExec(sb, 'cat /workspace/substrat/.toolchain-id');
-				const input = { root: directory === '.' ? root : `${root}/${directory}`, slug, request: { ...request, snapshot: undefined, revision } };
+				const input = {
+					root: directory === '.' ? root : `${root}/${directory}`,
+					slug,
+					request: { ...request, snapshot: undefined, revision },
+					// #3466: the builder's switch, read here, since the build container gets no env of the agent's.
+					...(this.env.SCOPE_FACETS === 'on' ? { scopeFacets: true } : {}),
+				};
 				await sb.writeFile('/build/request.json', JSON.stringify(input));
 				// #2956: what the project asked of its own checks, read before any of its code runs.
 				const manifestRead = await sb.exec(`cat ${shellQuote(`${input.root}/package.json`)}`);

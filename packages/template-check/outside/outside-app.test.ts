@@ -244,7 +244,7 @@ describe('an app outside the repository, on the tooling it pins (#3525)', () => 
   // app's own pins, and the Worker Loader it is loaded through. The scope is then provisioned and the
   // world seated through the supervisor, in the facet, which is the only scope class the entry has.
   // Same budget as the serve above, plus one CLI run to re-emit and one to be refused a push.
-  it('serves a supervised entry in workerd, its scope a facet packaged from the app\'s own pins, and still refuses to push it', async () => {
+  it('serves a supervised entry in workerd, its scope a facet packaged from the app\'s own pins, and still refuses to check a push of it', async () => {
     const pkgFile = join(app, 'package.json');
     const entryFile = join(app, ENTRY);
     const pkg = readFileSync(pkgFile, 'utf8');
@@ -258,10 +258,10 @@ describe('an app outside the repository, on the tooling it pins (#3525)', () => 
     try {
       expect(substrat('entry').code).toBe(0);
       expect(readFileSync(entryFile, 'utf8')).toContain('export const ScopeDO = defineScopeSupervisorDO({ code: scopeFacetCodeFrom');
-      // The hosted half is unchanged: nothing uploads a supervised entry.
+      // `--check` asks no control plane, so it cannot know the platform ships the facet: refused.
       const push = substrat('push', '--check');
       expect(push.code).not.toBe(0);
-      expect(push.out).toMatch(/substrat push refused: substrat\.entry\.scopes is "supervised"/);
+      expect(push.out).toMatch(/substrat push --check refused: substrat\.entry\.scopes is "supervised"/);
 
       const port = await freePort();
       const run = await served(port);

@@ -92,8 +92,9 @@ export default {
 
 /**
  * A module as the loader takes it, by its content type. A push sends every part as an ES module
- * (the CLI labels each `application/javascript+module`), so a push reads as `js` throughout; the
- * other kinds are for an archive script read back, whose parts carry the runtime's own types.
+ * (the CLI labels each `application/javascript+module`), so a push reads as `js` throughout, but for
+ * a supervised scope's facet, a Text module nothing in the entry imports (#3466); the other kinds are
+ * for an archive script read back, whose parts carry the runtime's own types.
  */
 function moduleOf(m: VerticalBundle['modules'][number]) {
   const bytes = m.content;

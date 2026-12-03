@@ -17,6 +17,9 @@ import {
   PLATFORM_PASS_JOBS_KEY,
   PLATFORM_PASSES_BINDING,
   PLATFORM_PASSES_MODULE,
+  PLATFORM_SCOPE_FACET_KEY,
+  PLATFORM_SCOPE_FACET_MODULE,
+  PLATFORM_SCOPE_LOADER_BINDING,
   SCOPE_DUE_HOST_KEY,
   PLATFORM_SWEEPER_BINDING,
   PLATFORM_SWEEPER_CLASS,
@@ -37,9 +40,11 @@ import {
   PLATFORM_ENTRY_MODULE,
   PLATFORM_PASS_BOX_MODULE,
   PLATFORM_SWEEPER_MODULE,
+  TEXT_MODULE,
   platformEntryFlags,
   platformBrokerDecision,
   platformPassesDecision,
+  platformScopeFacetDecision,
   platformEntrySkipReason,
   platformSweeperDecision,
   withPlatformEntry,
@@ -445,6 +450,64 @@ describe('the platform supplies the pass box (D-85, #3752)', () => {
       }),
     );
     await expect(createWfpUploader({ accountId: 'a', namespace: 'n', apiToken: 't' })('acme-01k', full)).resolves.not.toThrow();
+  });
+});
+
+describe('the platform ships a supervised scope\'s facet (#3466)', () => {
+  /** A vertical whose adapter reads the facet the platform entry publishes, and the facet `substrat push` packaged. */
+  const current = js('worker.js', `globalThis[Symbol.for("${PLATFORM_SCOPE_FACET_KEY}")]; export default {}`);
+  // The facet's own text names the key too: only the vertical's scripts may say the adapter reads it.
+  const facet = { name: PLATFORM_SCOPE_FACET_MODULE, content: new TextEncoder().encode(`Symbol.for("${PLATFORM_SCOPE_FACET_KEY}")`), contentType: TEXT_MODULE };
+  const none = { bindings: [] };
+
+  it('ships it with a bundle carrying a facet its adapter reads, refuses one it cannot serve, and gives the rest none', () => {
+    expect(platformScopeFacetDecision(none, bundle([current, facet]))).toEqual({ supply: true });
+    expect(platformScopeFacetDecision(none, bundle([current]))).toEqual({ supply: false });
+    const older = js('worker.js', 'export default {}');
+    expect(platformScopeFacetDecision(none, bundle([older, facet]))).toEqual({ refuse: expect.stringMatching(/adapter-cloudflare predates/) });
+    // A copy read back from the archive with its type lost is still not the vertical's script.
+    expect(platformScopeFacetDecision(none, bundle([older, { ...facet, contentType: 'application/javascript+module' }]))).toEqual({
+      refuse: expect.stringMatching(/adapter-cloudflare predates/),
+    });
+    const own = { bindings: [{ type: 'kv_namespace', name: PLATFORM_SCOPE_LOADER_BINDING, id: 'k' }] } as unknown as typeof none;
+    expect(platformScopeFacetDecision(own, bundle([current, facet]))).toEqual({ refuse: expect.stringMatching(/binds 'SCOPE_LOADER'/) });
+    const unwrapped = { entry: 'missing.js', modules: [current, facet] };
+    expect(platformScopeFacetDecision(none, unwrapped)).toEqual({ refuse: expect.stringMatching(/through its entry module/) });
+  });
+
+  it('imports the facet as text, publishes it under the key, and binds the loader, beside other supplies or alone', () => {
+    const scope = { type: 'durable_object_namespace', name: 'SCOPE', class_name: 'ScopeDO' } as VerticalBundle['bindings'][number];
+    const loader = { type: 'worker_loader', name: PLATFORM_SCOPE_LOADER_BINDING };
+    const alone = withPlatformEntry({ ...bundle([current, { ...facet, contentType: 'application/javascript+module' }]), bindings: [scope], supplyScopeFacet: true });
+    const entry = textOf(alone.modules[0]!);
+    expect(entry).toContain(`import __substratScopeFacet from "./${PLATFORM_SCOPE_FACET_MODULE}";`);
+    expect(entry).toContain(`Symbol.for(${JSON.stringify(PLATFORM_SCOPE_FACET_KEY)}), { value: __substratScopeFacet }`);
+    expect(alone.modules.find((m) => m.name === PLATFORM_SCOPE_FACET_MODULE)?.contentType).toBe(TEXT_MODULE);
+    expect(alone.bindings).toEqual([scope, loader]);
+    const beside = withPlatformEntry({ ...bundle([current, facet]), bindings: [scope], doClasses: ['ScopeDO'], supplySweeper: true, supplyScopeFacet: true });
+    expect(beside.bindings.filter((b) => b.name === PLATFORM_SCOPE_LOADER_BINDING)).toEqual([loader]);
+    expect(beside.bindings).toContainEqual(expect.objectContaining({ name: PLATFORM_SWEEPER_BINDING }));
+    // No loader and no publication where the version records none.
+    const plain = withPlatformEntry({ ...bundle([current]), bindings: [scope] });
+    expect(textOf(plain.modules[0]!)).not.toContain(PLATFORM_SCOPE_FACET_KEY);
+    expect(plain.bindings).toEqual([scope]);
+  });
+
+  it('goes up as a Text module with the worker_loader binding in the upload metadata', async () => {
+    const calls: { body?: unknown }[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string, init: { body?: unknown } = {}) => {
+        calls.push({ body: init.body });
+        return Response.json({ result: {} });
+      }),
+    );
+    const full = { ...bundle([current, facet]), bindings: [], doClasses: [], compatibilityDate: '2026-01-01', compatibilityFlags: [], supplyScopeFacet: true } as unknown as VerticalBundle;
+    await createWfpUploader({ accountId: 'a', namespace: 'n', apiToken: 't' })('acme-01k', full);
+    const form = calls[0]!.body as FormData;
+    const meta = JSON.parse(await (form.get('metadata') as File).text()) as Record<string, unknown>;
+    expect(meta['bindings']).toContainEqual({ type: 'worker_loader', name: PLATFORM_SCOPE_LOADER_BINDING });
+    expect((form.get(PLATFORM_SCOPE_FACET_MODULE) as File).type).toBe(TEXT_MODULE);
   });
 });
 

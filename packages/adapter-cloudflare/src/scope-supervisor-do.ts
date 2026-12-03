@@ -38,6 +38,7 @@
  * is never skipped for a socket; it may be pushed twice.
  */
 import { DurableObject, RpcTarget } from 'cloudflare:workers';
+import { PLATFORM_SCOPE_FACET_KEY } from '@substrat-run/contracts';
 import {
   isUpgradeRequest,
   readSubscription,
@@ -83,7 +84,9 @@ export interface ScopeSupervisorEnv {
   SUBSTRAT_VERTICAL?: string;
   /**
    * The facet bundle as text, for a supervisor that reads its code from the env
-   * (`scopeFacetCodeFrom`, what a generated entry passes). Never imported by the script.
+   * (`scopeFacetCodeFrom`, what a generated entry passes): how `substrat serve` hands it over. A
+   * deployed script carries it as a Text module instead, which the platform entry publishes under
+   * `PLATFORM_SCOPE_FACET_KEY`. Never imported by the script.
    */
   SCOPE_FACET?: string;
 }
@@ -118,16 +121,24 @@ export const SCOPE_FACET_MODULE = 'scope-facet.js';
 export const SCOPE_FACET_COMPATIBILITY_DATE = '2026-07-01';
 
 /**
- * The facet's code as a generated entry supplies it (#3466): the bundle the upload carries as
- * `SCOPE_FACET` text, built from the provision module's scope class (`renderScopeFacet` in
- * `@substrat-run/model-emit`). An env without it is a supervised script shipped without its scope
- * code, which fails the call that needed it, loudly, rather than serving an empty scope.
+ * The facet's code as a generated entry supplies it (#3466), built from the provision module's
+ * scope class (`renderScopeFacet` in `@substrat-run/model-emit`). Two places, in this order:
+ *
+ * - `SCOPE_FACET` in the env, the var a local run binds (`substrat serve`);
+ * - the text the platform entry publishes under `Symbol.for(PLATFORM_SCOPE_FACET_KEY)` in a deployed
+ *   script, imported from the Text module `substrat push` writes into the bundle. A deployed var
+ *   holds 5 KB, and a facet carries the kernel, so the upload cannot use the first.
+ *
+ * Neither is a supervised script shipped without its scope code, which fails the call that needed
+ * it, loudly, rather than serving an empty scope.
  */
 export function scopeFacetCodeFrom(env: ScopeSupervisorEnv): ScopeFacetCode {
-  const text = env.SCOPE_FACET;
+  const fromEnv = env.SCOPE_FACET;
+  const published = (globalThis as Record<symbol, unknown>)[Symbol.for(PLATFORM_SCOPE_FACET_KEY)];
+  const text = typeof fromEnv === 'string' && fromEnv.length > 0 ? fromEnv : published;
   if (typeof text !== 'string' || text.length === 0) {
     throw new Error(
-      'scope bundle: SCOPE_FACET holds no facet bundle; a supervised entry is served with its scope code as text (docs/architecture/scope-facets.md §7)',
+      'scope bundle: neither SCOPE_FACET nor the platform entry holds a facet bundle; a supervised entry is served with its scope code as text (docs/architecture/scope-facets.md §7)',
     );
   }
   return {

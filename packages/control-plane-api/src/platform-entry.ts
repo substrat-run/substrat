@@ -38,6 +38,9 @@ import {
   PLATFORM_PASS_EGRESS_ENTRYPOINT,
   PLATFORM_PASSES_BINDING,
   PLATFORM_PASSES_MODULE,
+  PLATFORM_SCOPE_FACET_KEY,
+  PLATFORM_SCOPE_FACET_MODULE,
+  PLATFORM_SCOPE_LOADER_BINDING,
   SCOPE_DUE_HOST_KEY,
   PLATFORM_SWEEPER_BINDING,
   PLATFORM_SWEEPER_CLASS,
@@ -79,11 +82,15 @@ const SHARES_THE_STAMP = 'substrat.invocation-stamp';
 const isScript = (m: VerticalBundle['modules'][number]) =>
   m.contentType.includes('javascript') || /\.(m?js|cjs)$/.test(m.name);
 
-/** The text of each of the vertical's OWN script modules — never ours, never an asset. */
+/**
+ * The text of each of the vertical's OWN script modules — never ours, never an asset, and never a
+ * supervised scope's facet (#3466), which the script holds as text, by name too, since a copy read
+ * back from the archive with no type would otherwise pass for script.
+ */
 function* ownScripts(bundle: Pick<VerticalBundle, 'modules'>): Generator<string> {
   const decoder = new TextDecoder();
   for (const m of bundle.modules) {
-    if (!PLATFORM_MODULES.has(m.name) && isScript(m)) yield decoder.decode(m.content);
+    if (!PLATFORM_MODULES.has(m.name) && m.name !== PLATFORM_SCOPE_FACET_MODULE && isScript(m)) yield decoder.decode(m.content);
   }
 }
 
@@ -282,6 +289,42 @@ export function platformPassesDecision(
   return { supply: true };
 }
 
+/** The content type a Text module is uploaded with: inert text the script imports as a string. */
+export const TEXT_MODULE = 'text/plain';
+/**
+ * #3466: the Worker Loader a supervised scope's facet is loaded through. `worker_loader` is not a
+ * binding a vertical may declare; the platform writes this one, as it writes the sweeper's var.
+ */
+const scopeLoaderBinding = { type: 'worker_loader', name: PLATFORM_SCOPE_LOADER_BINDING } as unknown as VerticalBundle['bindings'][number];
+
+/**
+ * Whether the platform uploads a version's scope facet with its loader (#3466, Track B). Read from
+ * the bundle itself, as the pass box's decision is, so every upload of the version (push, promote,
+ * re-serve, backout) gives the same answer without a record: the bundle carries
+ * {@link PLATFORM_SCOPE_FACET_MODULE} exactly when `substrat push` built a supervised entry. Whether
+ * this plane ships facets at all is the push route's switch, not this; a version accepted at push is
+ * never refused later. Refused, never uploaded with its scopes unservable, when:
+ *
+ * - the platform entry would not wrap the bundle (it hands the facet over);
+ * - its adapter-cloudflare predates reading the facet the entry publishes: no own script carries
+ *   {@link PLATFORM_SCOPE_FACET_KEY}, the `Symbol.for` key `scopeFacetCodeFrom` reads;
+ * - or the version binds {@link PLATFORM_SCOPE_LOADER_BINDING} itself, which the platform binds.
+ */
+export function platformScopeFacetDecision(
+  declared: { bindings: DeployManifest['bindings'] },
+  bundle: Pick<VerticalBundle, 'entry' | 'modules'>,
+): { supply: boolean } | { refuse: string } {
+  if (!bundle.modules.some((m) => m.name === PLATFORM_SCOPE_FACET_MODULE)) return { supply: false };
+  const refuse = (why: string) => ({ refuse: `cannot serve this version's supervised scopes: ${why}` });
+  const skip = platformEntrySkipReason(bundle);
+  if (skip !== undefined) return refuse(`the platform hands the scope facet over through its entry module, and this bundle cannot take one (${skip})`);
+  if (declared.bindings.some((b) => b.name === PLATFORM_SCOPE_LOADER_BINDING)) {
+    return refuse(`the version binds '${PLATFORM_SCOPE_LOADER_BINDING}', the Worker Loader the platform binds for its supervisor. Rename the binding`);
+  }
+  for (const text of ownScripts(bundle)) if (text.includes(PLATFORM_SCOPE_FACET_KEY)) return { supply: true };
+  return refuse('its @substrat-run/adapter-cloudflare predates reading the facet the platform entry hands over: update it');
+}
+
 /**
  * The Durable Object classes an upload of a version actually DEPLOYS (#1902): the ones its
  * manifest declares, plus the platform's sweeper class when the version's recorded decision
@@ -348,10 +391,14 @@ export function platformEntryFlags(declared: readonly string[] | undefined): { f
 export function withPlatformEntry<
   B extends Pick<VerticalBundle, 'entry' | 'modules'> &
     Partial<
-      Pick<VerticalBundle, 'doClasses' | 'bindings' | 'supplySweeper' | 'supplyBroker' | 'supplyPasses' | 'compatibilityFlags' | 'compatibilityDate'>
+      Pick<
+        VerticalBundle,
+        'doClasses' | 'bindings' | 'supplySweeper' | 'supplyBroker' | 'supplyPasses' | 'supplyScopeFacet' | 'compatibilityFlags' | 'compatibilityDate'
+      >
     >,
 >(bundle: B): B {
   const supply = bundle.supplySweeper === true;
+  const facet = bundle.supplyScopeFacet === true;
   const broker = bundle.supplyBroker === true;
   const passes = bundle.supplyPasses === true;
   if (platformEntrySkipReason(bundle) !== undefined) return bundle;
@@ -372,6 +419,12 @@ export function withPlatformEntry<
     source += `export { ${PLATFORM_PASS_BOX_CLASS}, ${PLATFORM_PASS_DOOR_ENTRYPOINT}, ${PLATFORM_PASS_EGRESS_ENTRYPOINT} } from "./${PLATFORM_PASS_BOX_MODULE}";\n`;
     if ((bundle.compatibilityDate ?? '') < CTX_EXPORTS_DEFAULT_FROM && !flags.includes('enable_ctx_exports')) flags.push('enable_ctx_exports');
   }
+  // #3466: the supervised scope's facet, imported as text and published where `scopeFacetCodeFrom`
+  // reads it. Fixed once set, before any handler runs: module evaluation completes first.
+  if (facet) {
+    source += `import __substratScopeFacet from "./${PLATFORM_SCOPE_FACET_MODULE}";\n`;
+    source += `Object.defineProperty(globalThis, Symbol.for(${JSON.stringify(PLATFORM_SCOPE_FACET_KEY)}), { value: __substratScopeFacet });\n`;
+  }
   const kind = 'application/javascript+module';
   return {
     ...bundle,
@@ -383,8 +436,13 @@ export function withPlatformEntry<
       ...(broker ? [{ name: PLATFORM_BROKER_MODULE, content: encode(PLATFORM_BROKER_SOURCE), contentType: kind }] : []),
       ...(passes ? [{ name: PLATFORM_PASS_BOX_MODULE, content: encode(PLATFORM_PASS_BOX_SOURCE), contentType: kind }] : []),
       ...(passes && !ownPasses ? [{ name: PLATFORM_PASSES_MODULE, content: encode('export {};\n'), contentType: kind }] : []),
-      ...own,
+      // The facet is the vertical's own module, kept in the archive script; it is always a Text module,
+      // whatever type a copy read back from the archive came with.
+      ...own.map((m) => (m.name === PLATFORM_SCOPE_FACET_MODULE ? { ...m, contentType: TEXT_MODULE } : m)),
     ],
+    ...(facet && !(supply || broker || passes)
+      ? { bindings: [...(bundle.bindings ?? []), scopeLoaderBinding] }
+      : {}),
     ...(supply || broker || passes
       ? {
           // Deduplicated: a vertical that dropped its own `SweeperDO` keeps the class in its
@@ -407,6 +465,7 @@ export function withPlatformEntry<
             ...(passes
               ? [{ type: 'durable_object_namespace', name: PLATFORM_PASSES_BINDING, class_name: PLATFORM_PASS_BOX_CLASS } as VerticalBundle['bindings'][number]]
               : []),
+            ...(facet ? [scopeLoaderBinding] : []),
           ],
         }
       : {}),
