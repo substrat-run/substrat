@@ -41,10 +41,10 @@ In Claude Desktop: **+** → Plugins → Add plugin.
   that is, it tells the agent where the rules live and which docs slice describes the kernel
   version actually installed, so it does not answer from a cached memory of a 0.x API.
 - **The Substrat pane** (`/substrat`), a Claude Code mod: the dashboard's work for one
-  vertical, condensed beside the chat, so you rarely have to leave Claude. Three tabs:
+  vertical, condensed beside the chat, so you rarely have to leave Claude. Five tabs:
   - **Overview** — what waits for you (a design gate to approve, a promote to acknowledge),
     what prod serves and what failed there lately, each failure with an *Ask Claude* button,
-    and quick links: the concept, the model, its diagram, `PERMISSIONS.md`, `MIGRATIONS.md`,
+    the live app's traffic over the last day (requests, errors, the slowest p95), and quick links: the concept, the model, its diagram, `PERMISSIONS.md`, `MIGRATIONS.md`,
     `openapi.json`, the playbook, the dashboard, the repository and the live previews.
   - **Changes** — the open pull requests (or studio chats) with their checks and previews, and
     every branch of the repository against its base, ahead and behind. *Squash and merge* (or
@@ -55,11 +55,19 @@ In Claude Desktop: **+** → Plugins → Add plugin.
     --base origin/main`) and tells Claude the review's id.
   - **Deploys** — what prod serves, the newest versions and how their admission went, the live
     previews.
+  - **People** — the live app's members, their roles, who never signed in, and the open invites.
+  - **Settings** — the live app's environment (a secret shows as set or not, never its value)
+    and its hostnames.
+
+  People and Settings read what the dashboard shows you, and change nothing: an invite, a role or
+  a setting is changed in the dashboard, which each tab links to. Where your team installed the
+  vertical more than once, the pane lets you pick which app it reads.
 
   The pane reads everything again every minute while it is open, and after Claude pushes,
-  opens a pull request or deploys. It reads through the CLI (`substrat status`, `changes` and
-  `promote --review-only`, each `--json`) and the repository itself; nothing in it holds a
-  credential, and merging needs the GitHub CLI signed in (`gh auth login`).
+  opens a pull request or deploys; People and Settings are read when you open them. It reads
+  through the CLI (`substrat status`, `changes` and `promote --review-only`, each `--json`, and
+  `substrat dashboard` for the live app, with your `substrat login`) and the repository itself;
+  nothing in it holds a credential, and merging needs the GitHub CLI signed in (`gh auth login`).
 
   **`/substrat` and the design skill share a name.** A bare `/substrat` inside a vertical (a
   directory whose `package.json` declares `substrat.slug`) opens the pane; `/substrat` with
@@ -97,9 +105,8 @@ CI.
 - **Turn it off** in `/config` → *Substrat pane*. The guard and the pane go together.
 - **Without it** you approve as before: Claude prints the diff, you say yes in the chat, and
   the skills hold Claude to running the approval line only after that.
-- **Not yet in it**: live traffic, logs, members and settings. Those are the dashboard's own
-  reads, which take only its session cookie today; they join the pane once the CLI can reach
-  them.
+- **Not yet in it**: logs and request traces, and any change to people or settings. Those stay
+  in the dashboard.
 - **Tested** with `claude plugin validate --strict plugin/substrat` and
   `claude plugin test plugin/substrat`, which need no account. CI runs both on every change
   under `plugin/` and on every push to main.

@@ -23,7 +23,7 @@
     "approvals": {
       "type": "boolean",
       "title": "Substrat pane",
-      "description": "The Substrat pane (/substrat): design gates and promotes to approve, changes and branches to merge, deploys and project links. Also stops Claude passing plan --approve or --ack-* itself.",
+      "description": "The Substrat pane (/substrat): design gates and promotes to approve, changes and branches to merge, deploys, the live app's traffic, people and settings, and project links. Also stops Claude passing plan --approve or --ack-* itself.",
       "default": true
     }
   }

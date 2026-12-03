@@ -1,0 +1,80 @@
+/**
+ * `substrat dashboard <path>` — one of the dashboard's team reads, answered as JSON, with the
+ * browser login `substrat login` stored. The dashboard's pages read the same routes, as the same
+ * person, so what this prints is what that person's dashboard shows: an app's members, its
+ * traffic, its settings. The Substrat pane in Claude reads it this way.
+ *
+ * Reads only: the dashboard refuses any other method with this login, and the command sends none.
+ * A change is made signed in to the dashboard itself.
+ */
+import { failureMessage } from './problem.js';
+
+/**
+ * The dashboard that pairs with a control plane: `console[-env].substrat.net` serves its API and
+ * `app[-env].substrat.net` the dashboard. Undefined for any other host (a local plane, say),
+ * where `--dashboard` or SUBSTRAT_DASHBOARD_URL names it instead.
+ */
+export function dashboardUrlFor(controlPlaneUrl: string): string | undefined {
+  let url: URL;
+  try {
+    url = new URL(controlPlaneUrl);
+  } catch {
+    return undefined;
+  }
+  const m = /^console(-[a-z0-9]+)?\.substrat\.net$/.exec(url.hostname);
+  return m ? `${url.protocol}//app${m[1] ?? ''}.substrat.net` : undefined;
+}
+
+/**
+ * The route a path names, under the team: `apps`, `/apps/<id>/members?limit=5`. The path is
+ * always put after the team on the dashboard's own origin; one that climbs out of the team (`..`,
+ * spelled plainly or percent-encoded), names a URL of its own, or is empty is refused, so the
+ * command reaches the team routes and nothing else.
+ */
+export function teamRoute(teamId: string, path: string): string {
+  const trimmed = path.trim().replace(/^\/+/, '');
+  if (trimmed === '' || /^[a-z][a-z0-9+.-]*:/i.test(trimmed)) {
+    throw new Error(`not a dashboard path: '${path}' — name a team route such as \`apps\` or \`apps/<appId>/members\``);
+  }
+  const [pathname, ...query] = trimmed.split('?');
+  // A URL parser reads `%2e%2e` as `..` too, so a segment is judged as it decodes.
+  if (pathname!.split(/\/|\\/).some((seg) => /^(\.|%2e){1,2}$/i.test(seg))) {
+    throw new Error(`not a dashboard path: '${path}' — it may not leave the team's routes`);
+  }
+  return `/api/teams/${encodeURIComponent(teamId)}/${pathname}${query.length ? `?${query.join('?')}` : ''}`;
+}
+
+export type Fetch = (url: string, init: RequestInit) => Promise<Response>;
+
+/** Read one team route. Throws the dashboard's refusal, read as every other command reads one. */
+export async function readDashboard(opts: {
+  dashboardUrl: string;
+  /** The browser login, as `substrat login` stored it. */
+  bearerToken: string;
+  teamId: string;
+  path: string;
+  fetch?: Fetch;
+}): Promise<unknown> {
+  const url = `${opts.dashboardUrl.replace(/\/+$/, '')}${teamRoute(opts.teamId, opts.path)}`;
+  const send: Fetch = opts.fetch ?? ((u, init) => fetch(u, init));
+  const res = await send(url, { method: 'GET', headers: { authorization: `Bearer ${opts.bearerToken}`, accept: 'application/json' } });
+  const body = await res.text();
+  if (!res.ok) {
+    const hint =
+      res.status === 401
+        ? '\nThe dashboard did not accept the stored login: run `substrat login` again.'
+        : res.status === 404
+          ? '\nNo such route, or a team or app this login is not a member of.'
+          : '';
+    throw new Error(failureMessage('dashboard read failed', res.status, body) + hint);
+  }
+  try {
+    return JSON.parse(body) as unknown;
+  } catch {
+    throw new Error(
+      /^\s*</.test(body)
+        ? `got HTML, not JSON, from ${url} — is ${opts.dashboardUrl} the dashboard (pass --dashboard or set SUBSTRAT_DASHBOARD_URL)?`
+        : `got a non-JSON answer from ${url}: ${body.slice(0, 200)}`,
+    );
+  }
+}

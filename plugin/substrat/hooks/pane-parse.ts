@@ -5,7 +5,7 @@
  * when the person asks it to act. Pure, so it is tested without a session.
  */
 
-import type { Branch, Branches, MergeMethod, PaneStatus } from '../types'
+import type { AppSettings, Branch, Branches, LiveApp, MergeMethod, PaneStatus, People, Traffic } from '../types'
 
 const str = (x: unknown) => (typeof x === 'string' ? x : null)
 
@@ -219,3 +219,113 @@ export function modelViewIn(stdout: string): string | undefined {
 
 /** A local path as a link a surface opens. */
 export const fileHref = (path: string) => `file://${path.split('/').map(encodeURIComponent).join('/')}`
+
+const rows = (x: unknown): Record<string, unknown>[] =>
+  Array.isArray(x) ? x.filter((e): e is Record<string, unknown> => typeof e === 'object' && e !== null) : []
+const strings = (x: unknown): string[] => (Array.isArray(x) ? x.filter((e): e is string => typeof e === 'string') : [])
+const object = (stdout: string): Record<string, unknown> | undefined => {
+  const r = json(stdout)
+  return typeof r === 'object' && r !== null && !Array.isArray(r) ? (r as Record<string, unknown>) : undefined
+}
+
+/**
+ * The team's apps that run this vertical, newest first, read off `substrat dashboard apps`. The
+ * dashboard names a vertical by its registry id (`<workspace>/<slug>`), the project by its bare
+ * slug, so either matches. Undefined when the output is not that answer.
+ */
+export function appsIn(stdout: string, slug: string): LiveApp[] | undefined {
+  const r = object(stdout)
+  if (!r || !Array.isArray(r.entries)) return undefined
+  return rows(r.entries).flatMap(e => {
+    const v = str(e.vertical_slug)
+    const id = str(e.app_scope_id)
+    if (!id || !v || (v !== slug && !v.endsWith(`/${slug}`))) return []
+    return [{ id, name: str(e.name) ?? id, hostname: str(e.hostname) }]
+  })
+}
+
+/** An app's traffic over the window `substrat dashboard apps/<id>/traffic` answered, summed. */
+export function trafficIn(stdout: string): Traffic | undefined {
+  const r = object(stdout)
+  if (!r || !Array.isArray(r.buckets)) return undefined
+  const w = (r.window ?? {}) as Record<string, unknown>
+  const since = Date.parse(str(w.since) ?? '')
+  const until = Date.parse(str(w.until) ?? '')
+  const num = (x: unknown) => (typeof x === 'number' && Number.isFinite(x) ? x : 0)
+  let requests = 0
+  let errors = 0
+  let peak: number | null = null
+  for (const b of rows(r.buckets)) {
+    requests += num(b.requests)
+    errors += num(b.errors)
+    if (typeof b.durationP95 === 'number' && Number.isFinite(b.durationP95)) peak = Math.max(peak ?? 0, b.durationP95)
+  }
+  return {
+    hours: Number.isFinite(since) && Number.isFinite(until) && until > since ? Math.round((until - since) / 3_600_000) : 24,
+    requests,
+    errors,
+    peakP95Ms: peak,
+    available: r.available !== false,
+  }
+}
+
+/** An app's members and open invites, read off `substrat dashboard apps/<id>/members`. */
+export function peopleIn(stdout: string): People | undefined {
+  const r = object(stdout)
+  if (!r || !Array.isArray(r.members) || !Array.isArray(r.invites)) return undefined
+  return {
+    members: rows(r.members).map(m => ({
+      who: str(m.email) ?? str(m.principal) ?? '?',
+      roles: strings(m.roles),
+      owner: m.owner === true,
+      logins: typeof m.logins === 'number' ? m.logins : 0,
+    })),
+    invites: rows(r.invites).map(i => ({ who: str(i.email) ?? str(i.principal) ?? '?', roles: strings(i.roles) })),
+  }
+}
+
+/**
+ * An app's settings: its declared environment against the stored values, read off
+ * `substrat dashboard apps/<id>/env`, and its hostnames off `…/hostnames`. A secret's value is
+ * never carried, whatever the answer held: the pane says whether one is set, and nothing more.
+ */
+export function settingsIn(envStdout: string, hostStdout: string): AppSettings | undefined {
+  const env = object(envStdout)
+  const hosts = object(hostStdout)
+  if (!env || !Array.isArray(env.spec)) return undefined
+  const values = new Map(rows(env.values).flatMap(v => (str(v.key) ? [[str(v.key)!, v] as const] : [])))
+  const declared = rows(env.spec).flatMap(e => {
+    const key = str(e.key)
+    if (!key) return []
+    const v = values.get(key)
+    const secret = e.secret === true || v?.isSecret === true
+    return [
+      {
+        key,
+        label: str(e.label) ?? key,
+        secret,
+        required: e.required === true,
+        set: v?.hasValue === true,
+        value: secret ? null : (str(v?.value) ?? null),
+      },
+    ]
+  })
+  return {
+    env: declared,
+    hostnames: rows(hosts?.bindings).flatMap(b =>
+      str(b.hostname) ? [{ hostname: str(b.hostname)!, status: str(b.status) ?? '', canonical: b.canonical === true }] : [],
+    ),
+    defaultHostname: str(hosts?.defaultHostname),
+  }
+}
+
+/** Why `substrat dashboard` gave the pane nothing, in words a person acts on. */
+export function dashboardProblem(output: string): string {
+  if (/unknown command 'dashboard'/.test(output)) {
+    return 'Live traffic, people and settings need a newer Substrat CLI (one with `substrat dashboard`).'
+  }
+  if (/browser login|substrat login|\(401\b/.test(output)) return 'Sign in with `substrat login` to see live traffic, people and settings.'
+  if (/\(403\b/.test(output)) return 'Your role in this team does not show this.'
+  const first = output.split('\n').find(l => l.trim())?.trim() ?? ''
+  return first ? `The dashboard could not be read: ${first.slice(0, 200)}` : 'The dashboard could not be read.'
+}

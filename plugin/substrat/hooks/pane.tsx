@@ -1,13 +1,16 @@
 /**
  * The Substrat pane (`/substrat`): the dashboard's work for one vertical, condensed beside the
- * chat, so a person building in Claude rarely has to leave it. Three tabs:
+ * chat, so a person building in Claude rarely has to leave it. Five tabs:
  *
  *   - **Overview**: what waits for the person (a design gate, a promote to acknowledge), what
- *     prod serves and what failed there lately, and quick links to the project's own files.
+ *     prod serves and what failed there lately, the live app's traffic, and quick links to the
+ *     project's own files.
  *   - **Changes**: the open pull requests or studio chats with their checks and previews, every
  *     branch of the repository against its base, and the writes a person does by hand: merge,
  *     close, delete a branch. Or ask Claude to fix the checks or open the pull request.
  *   - **Deploys**: prod, the newest versions and how their admission went, the live previews.
+ *   - **People** and **Settings**: the live app's members and open invites, its environment and
+ *     hostnames, as the dashboard reads them. To read, not to change: a change is the dashboard's.
  *
  * It began as the approvals mod (#3146), and that part holds as it was: the design gate and the
  * promote checkpoints are approved by the person in the pane, not by flags the agent types.
@@ -22,14 +25,15 @@
  * plane's review token (#2333) and CI. Without mods the plugin works as before.
  *
  * Everything it reads comes from the `substrat` CLI (`status`, `changes`, `promote
- * --review-only`, each with `--json`) and from the repository itself (`git`); a GitHub pull
- * request is merged or closed with the person's own `gh`. Nothing here holds a credential.
+ * --review-only`, each with `--json`, and `dashboard` for the live app) and from the repository
+ * itself (`git`); a GitHub pull request is merged or closed with the person's own `gh`. Nothing
+ * here holds a credential.
  */
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface as Engine } from 'claude-code'
 import type { Register } from 'claude-code'
 
-import type { Branch, ChangeAction, Launch, OpenChanges, PaneStatus, Tab } from '../types'
+import type { Branch, ChangeAction, Launch, Live, OpenChanges, PaneStatus, Tab } from '../types'
 import {
   approveArgs,
   changesIn,
@@ -47,8 +51,10 @@ import {
 import {
   MERGE_LABEL,
   QUICK_FILES,
+  appsIn,
   baseIn,
   branchesIn,
+  dashboardProblem,
   deletableBranch,
   docMarkdown,
   failurePrompt,
@@ -58,9 +64,12 @@ import {
   modelViewIn,
   movesRemote,
   openPrPrompt,
+  peopleIn,
   prNumber,
   refFormat,
+  settingsIn,
   statusIn,
+  trafficIn,
 } from './pane-parse'
 
 const PANE = 'substrat'
@@ -83,6 +92,7 @@ const action = atom({ plugin: 'substrat', key: 'action' } as const, null, { shap
 const doc = atom({ plugin: 'substrat', key: 'doc' } as const, null, { shape: 'doc-1' })
 const refreshedAt = atom({ plugin: 'substrat', key: 'refreshedAt' } as const, null, { shape: 'refreshed-1' })
 const files = atom({ plugin: 'substrat', key: 'files' } as const, null, { shape: 'files-1' })
+const live = atom({ plugin: 'substrat', key: 'live' } as const, null, { shape: 'live-1' })
 
 /** A CLI run can wait on the control plane; a promote applies migrations. */
 const RUN_MS = 300_000
@@ -114,7 +124,11 @@ const TABS: readonly { id: Tab; label: string }[] = [
   { id: 'overview', label: 'Overview' },
   { id: 'changes', label: 'Changes' },
   { id: 'deploys', label: 'Deploys' },
+  { id: 'people', label: 'People' },
+  { id: 'settings', label: 'Settings' },
 ]
+/** The window the live traffic line covers. */
+const TRAFFIC_HOURS = 24
 
 /** Shows a design gate: kept who and why if it is the same gate, then rendered fresh. */
 async function showPlan($: Engine, launch: Launch, args: string[]) {
@@ -220,11 +234,89 @@ async function refresh($: Engine, opts: { fetch?: boolean } = {}) {
     const launch = { launcher: lastLauncher, cwd }
     if (opts.fetch) await fetchOrigin($, cwd)
     await Promise.all([checkStatus($, launch), checkChanges($, launch), checkBranches($, cwd), checkFiles($, cwd)])
+    await checkLive($, launch)
     await update($, refreshedAt, () => new Date().toISOString())
   })().finally(() => {
     refreshing = null
   })
   return refreshing
+}
+
+/** Runs `substrat dashboard <path>`: its stdout, or why it gave nothing. */
+async function dashboardRead($: Engine, launch: Launch, path: string): Promise<{ stdout: string } | { problem: string }> {
+  try {
+    const r = await $.process.run([...launch.launcher, 'dashboard', path], { cwd: launch.cwd, timeoutMs: RUN_MS })
+    return r.exitCode === 0 ? { stdout: r.stdout } : { problem: dashboardProblem(outputOf(r)) }
+  } catch (err) {
+    return { problem: dashboardProblem(String(err)) }
+  }
+}
+
+/** The live read under way, so a tab switch during a refresh does not start a second one. */
+let liveReading: Promise<void> | null = null
+
+/**
+ * The live app behind this vertical, as the dashboard reads it with the CLI's login: which of the
+ * team's apps runs it (asked once, and again after a problem), its traffic on every refresh, and
+ * its people or settings only while that tab is showing, so the minute's refresh starts one more
+ * CLI run, not four. Quiet where `status` found no vertical.
+ */
+async function checkLive($: Engine, launch: Launch) {
+  if (liveReading) return liveReading
+  liveReading = (async () => {
+    const slug = (await read($, status))?.slug
+    if (!slug) return
+    const before = await read($, live)
+    let apps = before?.apps ?? []
+    if (before === null || before.problem !== null || apps.length === 0) {
+      const r = await dashboardRead($, launch, 'apps')
+      if ('problem' in r) return void (await update($, live, () => ({ ...EMPTY_LIVE, problem: r.problem })))
+      apps = appsIn(r.stdout, slug) ?? []
+      if (apps.length === 0) {
+        return void (await update($, live, () => ({ ...EMPTY_LIVE, problem: `No app of this team runs ${slug} yet. Install it from the dashboard.` })))
+      }
+    }
+    const appId = apps.find(a => a.id === before?.appId)?.id ?? apps[0]!.id
+    const sameApp = before?.appId === appId
+    const on = await read($, tab)
+    const [traffic, people, env, hosts] = await Promise.all([
+      dashboardRead($, launch, `apps/${appId}/traffic?hours=${TRAFFIC_HOURS}`),
+      on === 'people' ? dashboardRead($, launch, `apps/${appId}/members`) : null,
+      on === 'settings' ? dashboardRead($, launch, `apps/${appId}/env`) : null,
+      on === 'settings' ? dashboardRead($, launch, `apps/${appId}/hostnames`) : null,
+    ])
+    const problem = [traffic, people, env, hosts].find((x): x is { problem: string } => x !== null && 'problem' in x)?.problem ?? null
+    const out = (x: { stdout: string } | { problem: string } | null) => (x && 'stdout' in x ? x.stdout : undefined)
+    await update($, live, () => ({
+      apps,
+      appId,
+      traffic: (out(traffic) !== undefined ? trafficIn(out(traffic)!) : undefined) ?? (sameApp ? (before?.traffic ?? null) : null),
+      people: (out(people) !== undefined ? peopleIn(out(people)!) : undefined) ?? (sameApp ? (before?.people ?? null) : null),
+      settings:
+        (out(env) !== undefined ? settingsIn(out(env)!, out(hosts) ?? '') : undefined) ?? (sameApp ? (before?.settings ?? null) : null),
+      problem,
+    }))
+  })().finally(() => {
+    liveReading = null
+  })
+  return liveReading
+}
+
+const EMPTY_LIVE: Live = { apps: [], appId: null, traffic: null, people: null, settings: null, problem: null }
+
+/** The live read alone, for a tab that needs it now rather than at the next minute. */
+async function readLiveNow($: Engine) {
+  await checkLive($, { launcher: lastLauncher, cwd: await $.session.cwd() })
+}
+
+async function showTab($: Engine, id: Tab) {
+  await update($, tab, () => id)
+  if (id === 'people' || id === 'settings') await readLiveNow($)
+}
+
+async function chooseApp($: Engine, appId: string) {
+  await update($, live, cur => (cur === null ? null : { ...cur, appId, traffic: null, people: null, settings: null }))
+  await readLiveNow($)
 }
 
 /** The older name of `refresh` for one button's worth: the control plane only. */
@@ -609,6 +701,8 @@ export const register: Register = (on, options) => {
     const present = await read($, files)
     const at = await read($, refreshedAt)
     const current = await read($, tab)
+    const l = await read($, live)
+    const app = l?.apps.find(x => x.id === l.appId) ?? null
     const failing = c?.changes.filter(ch => ch.checks.state === 'failure') ?? []
     const waitingCount = (q !== null ? 1 : 0) + (p?.digest ? 1 : 0)
 
@@ -621,7 +715,7 @@ export const register: Register = (on, options) => {
               key={`tab-${t.id}`}
               label={`${t.label}${badge}`}
               variant={current === t.id ? 'primary' : 'secondary'}
-              onPress={() => void update($, tab, () => t.id)}
+              onPress={() => void showTab($, t.id)}
             />
           )
         })}
@@ -731,6 +825,146 @@ export const register: Register = (on, options) => {
       <Text dimColor>Nothing is in prod yet.</Text>
     ) : null
 
+    // ── The live app, as the dashboard reads it ──
+    const appPicker = l !== null && l.apps.length > 1 && (
+      <Box gap={1} flexWrap="wrap">
+        <Text dimColor>App:</Text>
+        {l.apps.map(x => (
+          <Button
+            key={`app-${x.id}`}
+            label={x.name}
+            variant={x.id === l.appId ? 'primary' : 'secondary'}
+            onPress={() => void chooseApp($, x.id)}
+          />
+        ))}
+      </Box>
+    )
+    const t = l?.traffic
+    const trafficLine = t ? (
+      t.available ? (
+        <Text>
+          {t.requests} requests, <Text color={t.errors > 0 ? 'error' : undefined}>{t.errors} errors</Text>
+          {t.requests > 0 ? ` (${((100 * t.errors) / t.requests).toFixed(1)}%)` : ''} in the last {t.hours} h
+          {t.peakP95Ms !== null ? ` · slowest p95 ${Math.round(t.peakP95Ms)} ms` : ''}
+        </Text>
+      ) : (
+        <Text dimColor>The platform keeps no traffic for this app.</Text>
+      )
+    ) : (
+      <Text dimColor>Reading traffic…</Text>
+    )
+    const liveBlock = l !== null && (
+      <Box flexDirection="column">
+        <Text bold>Live{app ? ` · ${app.name}` : ''}</Text>
+        {appPicker}
+        {l.problem !== null ? <Text dimColor>{l.problem}</Text> : trafficLine}
+        {app?.hostname && <Link href={`https://${app.hostname}`} label={app.hostname} />}
+      </Box>
+    )
+    const liveHeader = (what: string) =>
+      l === null ? (
+        <Text dimColor>Reading the live app…</Text>
+      ) : (
+        <Box flexDirection="column">
+          <Text bold>
+            {what}
+            {app ? ` · ${app.name}` : ''}
+          </Text>
+          {appPicker}
+          {l.problem !== null && <Text dimColor>{l.problem}</Text>}
+        </Box>
+      )
+    const changeInDashboard = (what: string) => (
+      <Box gap={1} flexWrap="wrap">
+        <Text dimColor>{what}</Text>
+        <Link href={DASHBOARD} label="Open the dashboard" />
+      </Box>
+    )
+
+    // ── People ──
+    if (current === 'people') {
+      const people = l?.people
+      return (
+        <Box flexDirection="column" gap={1}>
+          {tabBar}
+          {liveHeader('People')}
+          {people && (
+            <Box flexDirection="column">
+              <Text bold>Members ({people.members.length})</Text>
+              {people.members.length === 0 && <Text dimColor>Nobody is a member yet.</Text>}
+              {people.members.map((m, i) => (
+                <Box key={`member-${i}`} gap={1} flexWrap="wrap">
+                  <Text>{m.who}</Text>
+                  <Text dimColor>{m.roles.join(', ') || 'no role'}</Text>
+                  {m.owner && <Text color="success">owner</Text>}
+                  {m.logins === 0 && <Text color="warning">never signed in</Text>}
+                </Box>
+              ))}
+            </Box>
+          )}
+          {people && people.invites.length > 0 && (
+            <Box flexDirection="column">
+              <Text bold>Open invites ({people.invites.length})</Text>
+              {people.invites.map((i, n) => (
+                <Box key={`invite-${n}`} gap={1}>
+                  <Text>{i.who}</Text>
+                  <Text dimColor>{i.roles.join(', ')}</Text>
+                </Box>
+              ))}
+            </Box>
+          )}
+          {l?.problem === null && !people && <Text dimColor>Reading the members…</Text>}
+          {changeInDashboard('Invite someone, change a role or remove a member in the dashboard.')}
+          {footer}
+        </Box>
+      )
+    }
+
+    // ── Settings ──
+    if (current === 'settings') {
+      const set = l?.settings
+      return (
+        <Box flexDirection="column" gap={1}>
+          {tabBar}
+          {liveHeader('Settings')}
+          {set && (
+            <Box flexDirection="column">
+              <Text bold>Environment</Text>
+              {set.env.length === 0 && <Text dimColor>This vertical declares no settings.</Text>}
+              {set.env.map(v => (
+                <Box key={`env-${v.key}`} gap={1} flexWrap="wrap">
+                  <Text>{v.key}</Text>
+                  {v.label !== v.key && <Text dimColor>{v.label}</Text>}
+                  {v.set ? (
+                    <Text color="success">{v.secret ? 'secret, set' : (v.value ?? 'set')}</Text>
+                  ) : (
+                    <Text color={v.required ? 'error' : 'warning'}>{v.required ? 'required, not set' : 'not set'}</Text>
+                  )}
+                </Box>
+              ))}
+            </Box>
+          )}
+          {set && (
+            <Box flexDirection="column">
+              <Text bold>Hostnames</Text>
+              {set.defaultHostname && <Link href={`https://${set.defaultHostname}`} label={`${set.defaultHostname} (default)`} />}
+              {set.hostnames.map(host => (
+                <Box key={`host-${host.hostname}`} gap={1}>
+                  <Link href={`https://${host.hostname}`} label={host.hostname} />
+                  <Text dimColor>{host.status}</Text>
+                  {host.canonical && <Text color="success">canonical</Text>}
+                </Box>
+              ))}
+              {set.hostnames.length === 0 && !set.defaultHostname && <Text dimColor>No hostname is bound.</Text>}
+            </Box>
+          )}
+          {l?.problem === null && !set && <Text dimColor>Reading the settings…</Text>}
+          {changeInDashboard('Change a setting or bind a hostname in the dashboard.')}
+          {footer}
+        </Box>
+      )
+    }
+
     // ── Overview ──
     if (current === 'overview') {
       return (
@@ -763,6 +997,7 @@ export const register: Register = (on, options) => {
               )}
             </Box>
           )}
+          {liveBlock}
           {s && s.failures.length > 0 && (
             <Box flexDirection="column">
               <Text bold>Recent failures in prod</Text>

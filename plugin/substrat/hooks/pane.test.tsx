@@ -3,7 +3,20 @@ import type { Engine as TestEngine } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
 import { changesIn, promoteRefusalIn, refusalFor, reviewUploadIn, slugIn, substratCalls, waitingPromoteIn } from './approvals-parse'
-import { branchesIn, deletableBranch, failurePrompt, mergeMethodIn, movesRemote, refFormat, statusIn } from './pane-parse'
+import {
+  appsIn,
+  branchesIn,
+  dashboardProblem,
+  deletableBranch,
+  failurePrompt,
+  mergeMethodIn,
+  movesRemote,
+  peopleIn,
+  refFormat,
+  settingsIn,
+  statusIn,
+  trafficIn,
+} from './pane-parse'
 
 // The test runner has a timer; the mod's type environment does not declare one, and CI runs
 // `claude plugin validate --strict`, where that missing name is an error.
@@ -701,6 +714,139 @@ describe('the Overview and Deploys tabs', () => {
     expect(await ui.find({ type: 'Text', text: /1\.4\.0/ })).toBeDefined()
     expect(await ui.find({ type: 'Text', text: ' prod' })).toBeDefined()
     expect(await ui.find({ type: 'Link', text: 'pr-12' })).toBeDefined()
+    await ui.unmount()
+  })
+})
+
+/** What `substrat dashboard <path>` answers for a team with the vertical installed twice. */
+const APPS = JSON.stringify({
+  entries: [
+    { id: 'i1', app_scope_id: 'S1', vertical_slug: 'shop/acme', name: 'Acme', status: 'active', hostname: 'acme.example.com', created_at: '2026-11-01' },
+    { id: 'i2', app_scope_id: 'S9', vertical_slug: 'shop/other', name: 'Other', status: 'active', hostname: null, created_at: '2026-11-02' },
+    { id: 'i3', app_scope_id: 'S2', vertical_slug: 'shop/acme', name: 'Acme staging', status: 'active', hostname: null, created_at: '2026-10-01' },
+  ],
+  nextCursor: null,
+})
+const TRAFFIC = JSON.stringify({
+  window: { since: '2026-12-02T10:00:00Z', until: '2026-12-03T10:00:00Z' },
+  buckets: [
+    { start: '2026-12-02T10:00:00Z', requests: 100, errors: 1, durationP95: 80, green: 99, yellow: 0 },
+    { start: '2026-12-02T11:00:00Z', requests: 20, errors: 1, durationP95: 240.4, green: 19, yellow: 0 },
+  ],
+  markers: [],
+  bucketMinutes: 60,
+  available: true,
+})
+const MEMBERS = JSON.stringify({
+  roles: ['owner', 'clerk'],
+  members: [
+    { principal: '01JX9ZV0AAAAAAAAAAAAAAAAAA', roles: ['owner'], logins: 12, email: 'ada@example.com', owner: true },
+    { principal: '01JX9ZV0BBBBBBBBBBBBBBBBBB', roles: ['clerk'], logins: 0, email: null, owner: false },
+  ],
+  invites: [{ principal: '01JX9ZV0CCCCCCCCCCCCCCCCCC', roleKey: 'clerk', roles: ['clerk'], email: 'bob@example.com', createdAt: 1, link: null }],
+})
+const ENV = JSON.stringify({
+  spec: [
+    { key: 'STRIPE_KEY', label: 'Stripe key', description: '', placeholder: '', kind: 'text', required: true, secret: true, previewCarry: false, default: '', group: '' },
+    { key: 'SHOP_NAME', label: 'Shop name', description: '', placeholder: '', kind: 'text', required: false, secret: false, previewCarry: true, default: '', group: '' },
+    { key: 'WEBHOOK_URL', label: 'WEBHOOK_URL', description: '', placeholder: '', kind: 'text', required: true, secret: false, previewCarry: false, default: '', group: '' },
+  ],
+  values: [
+    { key: 'STRIPE_KEY', isSecret: true, hasValue: true, value: 'sk_should_never_show', updatedAt: '2026-11-01' },
+    { key: 'SHOP_NAME', isSecret: false, hasValue: true, value: 'Acme Corner', updatedAt: '2026-11-01' },
+  ],
+  modelCatalog: [],
+})
+const HOSTNAMES = JSON.stringify({
+  bindings: [{ hostname: 'acme.example.com', surface: 'app', status: 'active', statusNote: null, canonical: true, createdAt: null, validationRecords: [] }],
+  surfaces: [],
+  defaultHostname: 'acme.shop.substrat.run',
+})
+
+/** The plane, plus `substrat dashboard` answering from `dash` by the path it was given. */
+const LIVE_PLANE = (dash: (path: string) => CliAnswer) => (argv: readonly string[]): CliAnswer =>
+  argv.includes('dashboard') ? dash(argv.at(-1)!) : PLANE()(argv)
+const DASH = (path: string): CliAnswer =>
+  path === 'apps'
+    ? { exitCode: 0, stdout: APPS }
+    : /^apps\/S\d\/traffic\?hours=24$/.test(path)
+      ? { exitCode: 0, stdout: TRAFFIC }
+      : path.endsWith('/members')
+        ? { exitCode: 0, stdout: MEMBERS }
+        : path.endsWith('/env')
+          ? { exitCode: 0, stdout: ENV }
+          : path.endsWith('/hostnames')
+            ? { exitCode: 0, stdout: HOSTNAMES }
+            : { exitCode: 1, stderr: 'dashboard read failed (404)' }
+const dashboardPaths = (runs: readonly string[][]) => runs.filter(r => r.includes('dashboard')).map(r => r.at(-1))
+
+describe('the live app', () => {
+  test('the dashboard answers are read as the pane shows them, a secret never by value', () => {
+    expect(appsIn(APPS, 'acme')?.map(a => a.id)).toEqual(['S1', 'S2'])
+    expect(appsIn(APPS, 'shop/acme')?.map(a => a.id)).toEqual(['S1', 'S2'])
+    expect(appsIn('{"error":"x"}', 'acme')).toBeUndefined()
+    expect(trafficIn(TRAFFIC)).toEqual({ hours: 24, requests: 120, errors: 2, peakP95Ms: 240.4, available: true })
+    expect(peopleIn(MEMBERS)?.members.map(m => m.who)).toEqual(['ada@example.com', '01JX9ZV0BBBBBBBBBBBBBBBBBB'])
+    const settings = settingsIn(ENV, HOSTNAMES)!
+    expect(JSON.stringify(settings)).not.toContain('sk_should_never_show')
+    expect(settings.env.map(e => [e.key, e.set, e.value])).toEqual([
+      ['STRIPE_KEY', true, null],
+      ['SHOP_NAME', true, 'Acme Corner'],
+      ['WEBHOOK_URL', false, null],
+    ])
+    expect(dashboardProblem("unknown command 'dashboard'\n\nsubstrat — authenticated deploy tooling")).toMatch(/newer Substrat CLI/)
+    expect(dashboardProblem('the dashboard reads with your browser login, not a service token — run `substrat login`')).toMatch(/Sign in/)
+    expect(dashboardProblem('dashboard read failed (401 unauthenticated): not signed in')).toMatch(/Sign in/)
+  })
+
+  test("Overview shows the app's traffic; People and Settings read only when their tab opens", async ($, on) => {
+    const { runs } = engine(on, LIVE_PLANE(DASH), {}, { git: GIT })
+    await $.session.start({ cwd: '/work/acme', surface: 'desktop', isInteractive: true })
+    const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+    await ui.press({ key: 'refresh' })
+    expect(await ui.find({ type: 'Text', text: /120 requests/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /slowest p95 240 ms/ })).toBeDefined()
+    expect(await ui.find({ type: 'Link', text: 'acme.example.com' })).toBeDefined()
+    expect(dashboardPaths(runs)).toEqual(['apps', 'apps/S1/traffic?hours=24'])
+
+    await ui.press({ key: 'tab-people' })
+    expect(dashboardPaths(runs)).toContain('apps/S1/members')
+    expect(await ui.find({ type: 'Text', text: 'ada@example.com' })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: 'owner' })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: 'never signed in' })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: 'bob@example.com' })).toBeDefined()
+    expect(dashboardPaths(runs)).not.toContain('apps/S1/env')
+
+    await ui.press({ key: 'tab-settings' })
+    expect(dashboardPaths(runs)).toEqual(expect.arrayContaining(['apps/S1/env', 'apps/S1/hostnames']))
+    expect(await ui.find({ type: 'Text', text: 'secret, set' })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: 'Acme Corner' })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: 'required, not set' })).toBeDefined()
+    expect(await ui.find({ type: 'Link', text: 'acme.shop.substrat.run (default)' })).toBeDefined()
+    // The team's apps are asked for once; a refresh after reads the open tab's app again.
+    await ui.press({ key: 'refresh' })
+    expect(dashboardPaths(runs).filter(p => p === 'apps')).toHaveLength(1)
+    await ui.unmount()
+  })
+
+  test('with two installs, the person picks the app the tabs read', async ($, on) => {
+    const { runs } = engine(on, LIVE_PLANE(DASH), {}, { git: GIT })
+    await $.session.start({ cwd: '/work/acme', surface: 'desktop', isInteractive: true })
+    const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+    await ui.press({ key: 'tab-people' })
+    await ui.press({ key: 'refresh' })
+    await ui.press({ key: 'app-S2' })
+    expect(dashboardPaths(runs)).toEqual(expect.arrayContaining(['apps/S2/traffic?hours=24', 'apps/S2/members']))
+    expect(await ui.find({ type: 'Text', text: /People · Acme staging/ })).toBeDefined()
+    await ui.unmount()
+  })
+
+  test('says what to do when the CLI cannot read the dashboard', async ($, on) => {
+    engine(on, LIVE_PLANE(() => ({ exitCode: 1, stderr: 'the dashboard reads with your browser login, not a service token — run `substrat login`' })), {}, { git: GIT })
+    await $.session.start({ cwd: '/work/acme', surface: 'terminal', isInteractive: true })
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    await ui.press({ key: 'refresh' })
+    expect(await ui.find({ type: 'Text', text: /Sign in with `substrat login`/ })).toBeDefined()
     await ui.unmount()
   })
 })

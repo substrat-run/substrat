@@ -56,7 +56,7 @@ export type OpenChanges = {
 };
 
 /** The pane's tabs. */
-export type Tab = 'overview' | 'changes' | 'deploys';
+export type Tab = 'overview' | 'changes' | 'deploys' | 'people' | 'settings';
 
 /** The vertical at a glance, as `substrat status --json` answers it (the fields the pane shows). */
 export type PaneStatus = {
@@ -107,6 +107,55 @@ export type ChangeAction = {
 /** A project file the pane shows in its own tab. */
 export type Doc = { readonly path: string; readonly label: string; readonly markdown: string | null; readonly status: Status };
 
+/** One of the team's apps that runs this vertical, as `substrat dashboard apps` lists it. */
+export type LiveApp = { readonly id: string; readonly name: string; readonly hostname: string | null };
+
+/** An app's traffic over a window, summed from `substrat dashboard apps/<id>/traffic`. */
+export type Traffic = {
+  readonly hours: number;
+  readonly requests: number;
+  readonly errors: number;
+  /** The slowest bucket's p95, in milliseconds; null when no bucket had one. */
+  readonly peakP95Ms: number | null;
+  /** False when the platform keeps no traffic for this app. */
+  readonly available: boolean;
+};
+
+/** An app's members and open invites, from `substrat dashboard apps/<id>/members`. */
+export type People = {
+  readonly members: readonly { readonly who: string; readonly roles: readonly string[]; readonly owner: boolean; readonly logins: number }[];
+  readonly invites: readonly { readonly who: string; readonly roles: readonly string[] }[];
+};
+
+/** An app's settings as the dashboard reads them: environment, hostnames. Secrets are never values. */
+export type AppSettings = {
+  readonly env: readonly {
+    readonly key: string;
+    readonly label: string;
+    readonly secret: boolean;
+    readonly required: boolean;
+    readonly set: boolean;
+    /** The stored value of a setting that is not secret; null for a secret or one never set. */
+    readonly value: string | null;
+  }[];
+  readonly hostnames: readonly { readonly hostname: string; readonly status: string; readonly canonical: boolean }[];
+  readonly defaultHostname: string | null;
+};
+
+/**
+ * The live app behind this vertical, read from the dashboard with the CLI's login: which of the
+ * team's apps runs it, and that app's traffic, people and settings. `problem` says why there is
+ * nothing to show (not signed in, a CLI without `substrat dashboard`, no app installed).
+ */
+export type Live = {
+  readonly apps: readonly LiveApp[];
+  readonly appId: string | null;
+  readonly traffic: Traffic | null;
+  readonly people: People | null;
+  readonly settings: AppSettings | null;
+  readonly problem: string | null;
+};
+
 declare module 'claude-code' {
   interface PluginState {
     substrat: {
@@ -123,6 +172,7 @@ declare module 'claude-code' {
       refreshedAt: Shaped<string | null>;
       /** The quick-link files this vertical has, relative to its directory. */
       files: Shaped<readonly string[] | null>;
+      live: Shaped<Live | null>;
     };
   }
 }

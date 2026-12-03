@@ -33281,12 +33281,20 @@
         "in": "cookie",
         "name": "sb_session",
         "description": "The dashboard's session cookie, set when you sign in. Same-origin requests carry it automatically."
+      },
+      "cli": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "The token `substrat login` stores, for the team routes (`/teams/{teamId}/…`) and for GET alone: any other method with it is refused (403). `substrat dashboard <path>` sends it."
       }
     }
   },
   "security": [
     {
       "session": []
+    },
+    {
+      "cli": []
     }
   ]
 }
