@@ -20,7 +20,7 @@
  *   (`scripts/lake-provision.mjs`), and a test plane must not write the Tier-2 stream
  *   (the deploy-only bindings note in wrangler.jsonc), so a test value is refused whatever it names.
  *
- * Unset is a pass and is reported as `not configured`: that is every environment today. Exit 0 =
+ * Unset is a pass and is reported as `not configured`. Exit 0 =
  * every configured environment is usable, 1 = a finding, 2 = the tool cannot read a config. Nothing is
  * deployed or written.
  */
