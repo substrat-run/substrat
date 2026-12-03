@@ -1,0 +1,161 @@
+import { env, runInDurableObject } from 'cloudflare:test';
+import { describe, expect, it } from 'vitest';
+import { ulid } from '@substrat-run/kernel';
+import { registryStub } from '../src/directory-objects.js';
+import { cutoverParityOf, cutoverParityPage, type CutoverParityPage } from '../src/directory-cutover.js';
+import { seed } from './directory-split-fixture.js';
+
+/**
+ * K-68 step 3e: the registry's record of each tenant's cut-over flag, compared with the directory's,
+ * which is the one acted on (`ControlPlaneDO.directoryCutoverParity`). Reads only, on both sides.
+ * `BACKFILL_CONTROL_PLANE` has the dual-write, the backfill, the comparison and the cut-over on.
+ */
+const directoryOf = () => env.BACKFILL_CONTROL_PLANE.get(env.BACKFILL_CONTROL_PLANE.idFromName(`parity-${ulid()}`));
+type Directory = ReturnType<typeof directoryOf>;
+const registry = () => registryStub(env.DIRECTORY_REGISTRY);
+const AT = '2026-12-01T00:00:00.000Z';
+
+/** A flag as the directory keeps it, `recorded` meaning the directory believes the registry holds it. */
+const plantFlag = (directory: Directory, tenantId: string, state: 'on' | 'draining' | 'off', sinceVersion: number) =>
+  runInDurableObject(directory, (_i, s) =>
+    s.storage.sql.exec(
+      `INSERT INTO directory_mirror_cutover (tenant_id, state, since_version, applied_seq, changed_at, changed_by, recorded_version)
+       VALUES (?, ?, ?, 0, ?, 'staff:test', ?)`,
+      tenantId, state, sinceVersion, AT, sinceVersion,
+    ),
+  );
+const plantRecord = (tenantId: string, state: 'on' | 'draining' | 'off', sinceVersion: number) =>
+  runInDurableObject(registry(), (_i, s) =>
+    s.storage.sql.exec(
+      `INSERT INTO directory_tenant_cutover (tenant_id, state, since_version, changed_at, changed_by) VALUES (?, ?, ?, ?, 'staff:test')`,
+      tenantId, state, sinceVersion, AT,
+    ),
+  );
+const both = async (directory: Directory) => ({
+  flags: await runInDurableObject(directory, (_i, s) => s.storage.sql.exec(`SELECT * FROM directory_mirror_cutover ORDER BY tenant_id`).toArray()),
+  records: await runInDurableObject(registry(), (_i, s) => s.storage.sql.exec(`SELECT * FROM directory_tenant_cutover ORDER BY tenant_id`).toArray()),
+});
+
+async function parity(directory: Directory, query: { after?: string; limit?: number } = {}): Promise<CutoverParityPage> {
+  const page = await directory.directoryCutoverParity(query);
+  if (!page.enabled) throw new Error(page.reason);
+  return page;
+}
+
+/** A tenant compared clean and flipped on for real, so its registry record is the one the flip wrote. */
+async function flippedForReal(directory: Directory): Promise<string> {
+  const t = await runInDurableObject(directory, (_i, s) => {
+    const w = seed(s.storage.sql);
+    s.storage.sql.exec(`DELETE FROM directory_mirror_outbox`);
+    return w.t;
+  });
+  await directory.settleDirectoryBackfill();
+  for (let i = 0; i < 50; i++) {
+    await directory.settleDirectoryVerify();
+    const status = await directory.directoryVerifyStatus();
+    if (status.enabled && status.phase === 'done') break;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  await directory.settleDirectoryMirror();
+  const r = await directory.cutOverTenantDirectory(t, 'on', 'staff:test');
+  if ('refused' in r) throw new Error(r.refused);
+  return t;
+}
+
+describe('directory cut-over parity, the registry against the directory (K-68 step 3e)', () => {
+  it('names every kind of drift in a mixed fleet, agrees with a real flip, and writes nothing on either side', async () => {
+    const directory = directoryOf();
+    const real = await flippedForReal(directory);
+    const p = `p${ulid()}`;
+    const id = (n: string) => `${p}-${n}`;
+    await plantFlag(directory, id('agrees'), 'off', 10);
+    await plantRecord(id('agrees'), 'off', 10);
+    await plantFlag(directory, id('missing'), 'off', 5);
+    await plantFlag(directory, id('behind'), 'off', 9);
+    await plantRecord(id('behind'), 'on', 4);
+    await plantFlag(directory, id('ahead'), 'off', 3);
+    await plantRecord(id('ahead'), 'on', 8);
+    await plantFlag(directory, id('differs'), 'off', 6);
+    await plantRecord(id('differs'), 'on', 6);
+    await plantRecord(id('extra'), 'on', 2);
+    const before = await both(directory);
+
+    const page = await parity(directory, { limit: 500 });
+    expect(page.next).toBeNull();
+    expect(page.truncated).toBe(false);
+    expect(page.counts).toMatchObject({ agrees: 2, draining: 0, missing: 1, behind: 1, ahead: 1, differs: 1, extra: 1, recordPending: 0 });
+    expect(page.drift.map((r) => [r.tenantId, r.verdict])).toEqual([
+      [id('ahead'), 'ahead'],
+      [id('behind'), 'behind'],
+      [id('differs'), 'differs'],
+      [id('extra'), 'extra'],
+      [id('missing'), 'missing'],
+    ]);
+    expect(page.drift.find((r) => r.verdict === 'differs')).toMatchObject({
+      directory: { state: 'off', sinceVersion: 6, recorded: true },
+      registry: { state: 'on', sinceVersion: 6 },
+    });
+    expect(page.drift.find((r) => r.verdict === 'extra')).toMatchObject({ directory: null, registry: { state: 'on', sinceVersion: 2 } });
+    // The real flip is not drift: the registry holds exactly what the directory recorded.
+    expect(page.drift.map((r) => r.tenantId)).not.toContain(real);
+
+    // Read-only: neither side changed, and the tenant on is still on.
+    expect(await both(directory)).toEqual(before);
+    expect(await directory.directoryCutoverStatus({ tenantId: real })).toMatchObject({ tenants: [{ tenantId: real, state: 'on', recorded: true }] });
+  });
+
+  it('pages both sides over the same range, so a run of registry-only records never makes a flag past it read as missing', async () => {
+    const directory = directoryOf();
+    const p = `q${ulid()}`;
+    const id = (n: number) => `${p}-${n}`;
+    // Directory flags 1, 4, 5; the registry records 1, 2, 3, 4, 5 (2 and 3 are extra).
+    for (const n of [1, 4, 5]) await plantFlag(directory, id(n), 'off', n);
+    for (const n of [1, 2, 3, 4, 5]) await plantRecord(id(n), 'off', n);
+
+    const seen: { tenantId: string; verdict: string }[] = [];
+    let agrees = 0;
+    let truncated = 0;
+    let after: string | undefined = p;
+    for (let pages = 0; after !== undefined && pages < 20; pages++) {
+      const page = await parity(directory, { after, limit: 2 });
+      // The registry is shared by this file's tests: judge this test's tenants only.
+      seen.push(...page.drift.filter((r) => r.tenantId.startsWith(p)).map((r) => ({ tenantId: r.tenantId, verdict: r.verdict })));
+      agrees += page.counts.agrees;
+      if (page.truncated) truncated++;
+      after = page.next !== null && page.next.startsWith(p) ? page.next : undefined;
+    }
+    // The first page reads flags 1 and 4 but the registry's 1, 2 (of 1–4): it stops at 2, so 4 is not missing.
+    expect(truncated).toBeGreaterThan(0);
+    expect(seen).toEqual([
+      { tenantId: id(2), verdict: 'extra' },
+      { tenantId: id(3), verdict: 'extra' },
+    ]);
+    expect(agrees).toBe(3);
+  });
+
+  it('counts a flip the directory has not recorded yet as on its way, and a tenant draining back as the expected transition, not as drift', () => {
+    const owed = { state: 'on' as const, sinceVersion: 7, recorded: false };
+    expect(cutoverParityOf('t', owed, null)).toMatchObject({ verdict: 'missing', recordPending: true });
+    expect(cutoverParityOf('t', owed, { state: 'off', sinceVersion: 3 })).toMatchObject({ verdict: 'behind', recordPending: true });
+    // Recorded, and still missing: drift.
+    expect(cutoverParityOf('t', { ...owed, recorded: true }, null)).toMatchObject({ verdict: 'missing', recordPending: false });
+    // Draining back from a recorded `on`: the registry records only the `off` that ends it, at a new flip.
+    const draining = { state: 'draining' as const, sinceVersion: 7, recorded: true };
+    expect(cutoverParityOf('t', draining, { state: 'on', sinceVersion: 7 })).toMatchObject({ verdict: 'draining', recordPending: false });
+    // Counterexamples stay drift: another state at the same flip, or `on` recorded at another flip.
+    expect(cutoverParityOf('t', draining, { state: 'off', sinceVersion: 7 })).toMatchObject({ verdict: 'differs' });
+    expect(cutoverParityOf('t', { ...draining, state: 'on' }, { state: 'draining', sinceVersion: 7 })).toMatchObject({ verdict: 'differs' });
+    expect(cutoverParityOf('t', draining, { state: 'on', sinceVersion: 6 })).toMatchObject({ verdict: 'behind' });
+    // A page counts a drain apart and lists only the counterexample as drift.
+    const page = cutoverParityPage(
+      [{ tenantId: 'a', ...draining }, { tenantId: 'b', ...draining }],
+      [{ tenantId: 'a', state: 'on', sinceVersion: 7, changedAt: '', changedBy: '' }, { tenantId: 'b', state: 'off', sinceVersion: 7, changedAt: '', changedBy: '' }],
+      null,
+      false,
+    );
+    expect(page.counts).toMatchObject({ draining: 1, differs: 1, agrees: 0 });
+    expect(page.drift.map((r) => r.tenantId)).toEqual(['b']);
+    // Ahead of an unrecorded flip is not the record on its way.
+    expect(cutoverParityOf('t', owed, { state: 'on', sinceVersion: 9 })).toMatchObject({ verdict: 'ahead', recordPending: false });
+  });
+});
