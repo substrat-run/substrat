@@ -270,7 +270,8 @@ its payload in `ModuleRegistration.emittedPayloads` (a Zod schema per type and v
 `x-substrat-payload`.
 An `events.consumes` entry with `from` may carry the receiver's `delivery` (`receiverDelivery`,
 K-74): `attempts` (1 to 50), `backoff: { initialMs, multiplier, maxMs }` (waits from 1 s to a day),
-`jitter` (0 to 1) and `ordered`. Whatever it leaves out is the platform's default.
+`jitter` (0 to 1) and `ordered`. Whatever it leaves out is the platform's default. A first wait
+longer than `maxMs` is refused. If `maxMs` is left out, the limit is the platform's 10 minutes.
 `moduleManifest.parse` refuses it on an in-scope consume, which no broker delivers. A host refuses
 two modules importing one (source, type) under different resolved policies. `asyncapi.json` states
 each relayed receive with the policy resolved and `declared` true or false. The broker does not yet

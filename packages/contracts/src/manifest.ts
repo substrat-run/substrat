@@ -96,6 +96,12 @@ export const MAX_RECEIVER_ATTEMPTS = 50;
 export const MAX_RECEIVER_BACKOFF_MS = 24 * 60 * 60_000;
 /** The shortest first wait a subscription may ask for: the platform's own default (`DEFAULT_DELIVERY_POLICY`). */
 export const MIN_RECEIVER_BACKOFF_MS = 1_000;
+/**
+ * The longest wait the platform's policy allows (`DEFAULT_DELIVERY_POLICY.backoff.maxMs` in the kernel,
+ * held equal to this by its tests). A declaration that leaves `maxMs` out is resolved over it, so a
+ * declared `initialMs` is judged against it.
+ */
+export const DEFAULT_RECEIVER_MAX_BACKOFF_MS = 10 * 60_000;
 
 /**
  * The receiver's half of delivery policy for one subscription to another vertical's events (K-74,
@@ -123,8 +129,10 @@ export const receiverDelivery = z
         maxMs: z.number().int().min(MIN_RECEIVER_BACKOFF_MS).max(MAX_RECEIVER_BACKOFF_MS).optional(),
       })
       .strict()
-      .refine((b) => b.initialMs === undefined || b.maxMs === undefined || b.initialMs <= b.maxMs, {
-        message: 'a backoff’s initialMs is at most its maxMs',
+      // Judged as resolved: an undeclared `maxMs` is the platform's, which would otherwise clamp a
+      // longer declared first wait without saying so.
+      .refine((b) => (b.initialMs ?? MIN_RECEIVER_BACKOFF_MS) <= (b.maxMs ?? DEFAULT_RECEIVER_MAX_BACKOFF_MS), {
+        message: `a backoff’s initialMs is at most its maxMs (${DEFAULT_RECEIVER_MAX_BACKOFF_MS} ms when maxMs is left out)`,
       })
       .optional(),
     jitter: z.number().min(0).max(1).optional(),

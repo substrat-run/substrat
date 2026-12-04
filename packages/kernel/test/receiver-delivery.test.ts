@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { moduleManifest } from '@substrat-run/contracts';
+import { DEFAULT_RECEIVER_MAX_BACKOFF_MS, MIN_RECEIVER_BACKOFF_MS, moduleManifest } from '@substrat-run/contracts';
 import { CrossVerticalRegistry, type ImportHandler } from '../src/index.js';
 import { deliveryContractOf } from '../src/delivery-contract.js';
 import { DEFAULT_DELIVERY_POLICY } from '../src/delivery-policy.js';
@@ -33,6 +33,13 @@ describe('one edge, one receiver policy (K-74)', () => {
     if (accepted) expect(again).not.toThrow();
     else expect(again).toThrow(/imported by @test\/a and @test\/b under different delivery policies/);
   });
+});
+
+it('the bounds contracts judges a declaration by are the platform’s own defaults', () => {
+  // A declaration is resolved over these, so contracts' refusal of `initialMs > maxMs` holds only
+  // while the two agree.
+  expect(DEFAULT_DELIVERY_POLICY.backoff.maxMs).toBe(DEFAULT_RECEIVER_MAX_BACKOFF_MS);
+  expect(DEFAULT_DELIVERY_POLICY.backoff.initialMs).toBe(MIN_RECEIVER_BACKOFF_MS);
 });
 
 describe('the generated contract states a declared receiver policy (K-74)', () => {

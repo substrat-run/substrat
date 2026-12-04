@@ -30,6 +30,7 @@ describe('a subscription’s receiver policy (K-74)', () => {
     ['a first wait under the platform’s', { backoff: { initialMs: 999 } }],
     ['a wait past a day', { backoff: { maxMs: 24 * 60 * 60_000 + 1 } }],
     ['a first wait past the longest', { backoff: { initialMs: 60_000, maxMs: 30_000 } }],
+    ['a first wait past the platform’s longest, with no maxMs', { backoff: { initialMs: 30 * 60_000 } }],
     ['a shrinking backoff', { backoff: { multiplier: 0.5 } }],
     ['jitter past 1', { jitter: 1.5 }],
     ['a field the platform does not read', { attempts: 3, retries: 4 }],
