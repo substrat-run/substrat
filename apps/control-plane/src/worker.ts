@@ -1088,6 +1088,8 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * the nudge did not reach, and its coverage line names those.
    */
   TENANT_DUE_INDEX_NOTES?: string;
+  /** One tenant ID for the note-before-arm pilot, with index notes enabled. Unset is arm-first. */
+  TENANT_DUE_INDEX_NOTE_FIRST_TENANT?: string;
   /** K-69 (#3650): use tenant alarms for the respective phase when set to 'tenant'. */
   REAP_OWNER?: string;
   /**
@@ -3369,8 +3371,8 @@ export const TenantDueWorkDO = defineTenantDueWorkDO<Env>({
     : tenantOwnsDueWork(env, kind),
   // #3540's copy probe: a named tenant's object acknowledges each copy handoff with a receipt.
   onEnsured: recordCopyHandoffReceipt,
-  // After the arm, the adapter's default: K-69's note-first order and its cadence are still the owner's.
   index: tenantDueIndexFor,
+  noteFirstFor: (env, tenant) => env.TENANT_DUE_INDEX_NOTE_FIRST_TENANT?.trim() === tenant,
   async run(env, tenant, row) {
     const t = tenantId.parse(tenant);
     const host = hostFor(env);

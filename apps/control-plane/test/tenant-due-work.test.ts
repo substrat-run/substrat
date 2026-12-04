@@ -71,6 +71,68 @@ async function provision(preview: boolean, expiresAt?: string) {
 describe('K-69 tenant due work', () => {
   beforeAll(async () => { await warmControlPlane(env.CONTROL_PLANE); });
 
+  it('can require one tenant’s index acknowledgement before arming, and resumes arm-first on rollback', async () => {
+    const pilot = ulid();
+    const other = ulid();
+    const dueAt = Date.now() + 60 * 60_000;
+    const due = (tenant: string): TenantDueItem[] => [{ kind: 'tenant', unit: tenant, dueAt }];
+    const notes: { tenant: string; stamp: number; earliestAt: number | null }[] = [];
+    let up = false;
+    const bindings = {
+      ...env,
+      REAP_OWNER: 'tenant',
+      TENANT_DUE_INDEX_NOTES: 'on',
+      TENANT_DUE_INDEX_NOTE_FIRST_TENANT: pilot,
+      TENANT_DUE_INDEX: {
+        idFromName: (name: string) => name,
+        get: () => ({
+          note: async (tenant: string, stamp: number, earliestAt: number | null) => {
+            notes.push({ tenant, stamp, earliestAt });
+            if (!up) throw new Error('test index unavailable');
+            return 'kept';
+          },
+        }),
+      },
+    };
+
+    await runInDurableObject(ownerOf(other), async (_instance, state) => {
+      await new TenantDueWorkDO(state, bindings as never).ensure(other, due(other));
+      expect(await state.storage.getAlarm()).toBe(dueAt);
+    });
+    await runInDurableObject(ownerOf(pilot), async (_instance, state) => {
+      const owner = new TenantDueWorkDO(state, bindings as never);
+      expect((await owner.ensure(pilot, due(pilot))).started).toBe(1);
+      expect(await state.storage.getAlarm()).toBeNull();
+      expect(notes.filter((note) => note.tenant === pilot)).toHaveLength(2);
+
+      up = true;
+      await owner.ensure(pilot, due(pilot));
+      expect(await state.storage.getAlarm()).toBe(dueAt);
+      const old = await state.storage.get<{ stamp: number }>('noted');
+      expect(old?.stamp).toBe(notes.at(-1)?.stamp);
+
+      up = false;
+      await state.storage.deleteAlarm();
+      // Old coverage cannot arm this pilot while it cannot confirm the index's current contents.
+      await new TenantDueWorkDO(state, bindings as never).ensure(pilot, due(pilot));
+      expect(await state.storage.getAlarm()).toBeNull();
+
+      const rolledBack = new TenantDueWorkDO(state, { ...bindings, TENANT_DUE_INDEX_NOTE_FIRST_TENANT: '' } as never);
+      await rolledBack.ensure(pilot, due(pilot));
+      expect(await state.storage.getAlarm()).toBe(dueAt);
+      const floor = await state.storage.get<{ earliestAt: number; stamp: number }>('noted');
+      expect(floor).toMatchObject({ earliestAt: Infinity });
+      expect(floor!.stamp).toBeGreaterThan(old!.stamp);
+
+      // Without the index feature itself, an explicit tenant selection also uses arm-first.
+      const notesBefore = notes.length;
+      await state.storage.deleteAlarm();
+      await new TenantDueWorkDO(state, { ...bindings, TENANT_DUE_INDEX_NOTES: '' } as never).ensure(pilot, due(pilot));
+      expect(await state.storage.getAlarm()).toBe(dueAt);
+      expect(notes).toHaveLength(notesBefore);
+    });
+  });
+
   it('hands a confirmed copy to the tenant alarm before returning from the directory move', async () => {
     const { h, t, s } = await provision(false);
     const other = await provision(false);

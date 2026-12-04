@@ -243,8 +243,14 @@ what it did not reach, which is exactly what their coverage line counts and name
 Running it every pass rather than hourly is this wiring's choice, not K-69's: the hour is the bound a row
 must pass, and a nudge over an index whose selection is empty reads one index page.
 
-**K-69's order, the note before the arm (#3540), built and bound nowhere.** A due-work object given
-`indexOrder: 'note-first'` notes first and arms after. It records in its own storage the newest note
+**K-69's order, the note before the arm (#3540).** A due-work object given
+`indexOrder: 'note-first'` notes first and arms after. The control plane can try that order for one
+tenant by naming its exact ID in `TENANT_DUE_INDEX_NOTE_FIRST_TENANT` alongside
+`TENANT_DUE_INDEX_NOTES=on`. A pilot arm requires a fresh acknowledgment. Clearing the tenant
+setting restores arm-first, keeps the stamp floor and clears what the pilot previously recorded
+as acknowledged coverage. The reserve pass still checks handoffs.
+
+The object records in its own storage the newest note
 the index took (`kept`, answered once the index row is written), and sets its alarm only for rows at or
 after an earliest the index took. So any alarm it holds is one the index knows about, and a lost alarm
 is in the selection within the overdue bound.

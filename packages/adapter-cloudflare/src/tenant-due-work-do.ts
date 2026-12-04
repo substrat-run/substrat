@@ -231,6 +231,8 @@ export interface TenantDueWorkConfig<Env> {
    * notes it again, so that check is not retired by this order.
    */
   indexOrder?: 'arm-first' | 'note-first';
+  /** One tenant can try note-first. An arm in this mode requires a note taken on this invocation. */
+  noteFirstFor?(env: Env, tenantId: string): boolean;
   /** Notes tried per invocation under `'note-first'`, each from a fresh read. Default 2. */
   indexNoteAttempts?: number;
 }
@@ -273,9 +275,9 @@ export function defineTenantDueWorkDO<Env>(
      */
     #clearedAt = 0;
 
-    /** The index to note into first, when this deployment orders the note before the arm. */
-    #noteFirstIndex(): Pick<TenantDueIndexDo, 'note'> | undefined {
-      return config.indexOrder === 'note-first' ? config.index?.(this.env) : undefined;
+    /** The index to note into first, when this deployment or tenant orders the note before the arm. */
+    #noteFirstIndex(tenantId: string): Pick<TenantDueIndexDo, 'note'> | undefined {
+      return config.indexOrder === 'note-first' || config.noteFirstFor?.(this.env, tenantId) ? config.index?.(this.env) : undefined;
     }
 
     /**
@@ -283,7 +285,7 @@ export function defineTenantDueWorkDO<Env>(
      * row itself, so the pass is never held by a tenant's reap.
      */
     async ensure(tenantId: string, items: readonly TenantDueItem[]): Promise<TenantDueCheck> {
-      const noteFirst = this.#noteFirstIndex();
+      const noteFirst = this.#noteFirstIndex(tenantId);
       let armed: Armed | undefined;
       let syncReset: boolean | undefined;
       const check = await this.ctx.blockConcurrencyWhile(async () => {
@@ -358,7 +360,7 @@ export function defineTenantDueWorkDO<Env>(
       if (stored !== undefined && stored !== tenantId) {
         throw new Error(`this object holds the due work of tenant ${stored}, not ${tenantId}`);
       }
-      const noteFirst = this.#noteFirstIndex();
+      const noteFirst = this.#noteFirstIndex(tenantId);
       if (noteFirst) {
         const found = await this.ctx.blockConcurrencyWhile(async () => {
           const now = Date.now();
@@ -446,7 +448,7 @@ export function defineTenantDueWorkDO<Env>(
           }
         });
       }
-      const noteFirst = this.#noteFirstIndex();
+      const noteFirst = this.#noteFirstIndex(tenantId);
       if (noteFirst) {
         // The recovery wake armed above stands if the note fails: it is this alarm's own retry.
         await this.#sync(tenantId, noteFirst, true);
@@ -507,7 +509,10 @@ export function defineTenantDueWorkDO<Env>(
         // Emptied meanwhile: the sync that emptied it clears it.
         if (rows.length === 0) return { earliestAt: null, acknowledged };
         const due = Math.min(...rows.map((r) => r.nextAt));
-        if (noted !== undefined && noted.earliestAt <= due) await this.#armFor(Date.now(), due, reset);
+        // A tenant may have run arm-first since its last pilot. Only a note taken now proves the
+        // index covers this arm. The deployment-wide note-first mode can reuse its saved coverage.
+        const coverage = config.indexOrder === 'note-first' || (taken !== undefined && taken.stamp === noted?.stamp);
+        if (coverage && noted !== undefined && noted.earliestAt <= due) await this.#armFor(Date.now(), due, reset);
         return { earliestAt: due, acknowledged };
       });
     }
@@ -524,9 +529,20 @@ export function defineTenantDueWorkDO<Env>(
     async #note(tenantId: string, armed: Armed): Promise<void> {
       const index = config.index?.(this.env);
       if (!index) return;
-      seq = (seq + 1) % 1_000;
       try {
-        await index.note(tenantId, Date.now() * 1_000 + seq, armed.earliestAt);
+        const note = config.noteFirstFor
+          ? await this.ctx.blockConcurrencyWhile(async () => {
+              const prior = await this.ctx.storage.get<Noted>(NOTED_KEY);
+              const stamp = this.#stamp(prior);
+              if (!prior) return { stamp, earliestAt: armed.earliestAt };
+              // Rollback can replace the index row. Preserve the stamp across evictions and clear
+              // the old coverage before sending a fresh view of the alarm's rows.
+              const rows = await this.#rows();
+              await this.ctx.storage.put(NOTED_KEY, { earliestAt: Number.POSITIVE_INFINITY, stamp } satisfies Noted);
+              return { stamp, earliestAt: rows.length ? Math.min(...rows.map((row) => row.nextAt)) : null };
+            })
+          : { stamp: this.#stamp(undefined), earliestAt: armed.earliestAt };
+        await index.note(tenantId, note.stamp, note.earliestAt);
       } catch (err) {
         if (config.onIndexError) config.onIndexError(err, this.env, tenantId);
         else console.error('tenant due work: the index note failed; the alarm and the pass still hold the work', { tenantId, err });
