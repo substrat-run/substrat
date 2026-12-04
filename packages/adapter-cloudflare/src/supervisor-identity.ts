@@ -109,7 +109,9 @@ export async function admitSignedRelay(input: {
   const refuse = (reason: SupervisorRelayRefusal, wire?: WireRefusalReason): SupervisorRelayVerdict =>
     wire === undefined ? { ok: false, reason } : { ok: false, reason, wire };
   const proof = input.proof as Partial<SignedRelayProof> | null | undefined;
-  if (typeof proof?.envelope !== 'string' || typeof proof.signature !== 'string' || typeof proof.body !== 'string') {
+  // Empty counts as absent, as `signedRelayProofOf` reads a header: no envelope or no signature is a
+  // relay nothing verified, never one the verifier refused.
+  if (!proof?.envelope || !proof.signature || typeof proof.envelope !== 'string' || typeof proof.signature !== 'string' || typeof proof.body !== 'string') {
     return refuse('missing');
   }
   // The lines, decoded but not yet believed. Refusing on them is safe, and spends nothing; admitting

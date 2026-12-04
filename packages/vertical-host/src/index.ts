@@ -2820,7 +2820,9 @@ export function mountPlatformSurface<Env extends object>(
     // #3466 (broker RFC §6.2): with the switch on, the scope's supervisor is what checks the envelope.
     // The door believes nothing here: it reads the target scope off the body only to address that
     // supervisor, and hands it the two wire headers and the exact body, which it verifies itself
-    // against the instance it serves. A call carrying no envelope is refused here, finally.
+    // against the instance it serves. A call carrying no envelope is refused here with a 503: the
+    // router is not signing for this deployment yet (a rollout out of order), so the sending broker
+    // keeps the message and retries rather than settling it.
     if (supervisorSignedRelayOn((c.env as Record<string, unknown> | undefined)?.[SUPERVISOR_SIGNED_RELAY_VAR])) {
       const text = await c.req.text();
       let json: unknown;
@@ -2833,7 +2835,7 @@ export function mountPlatformSurface<Env extends object>(
       const proof = signedRelayProofOf(c.req.raw.headers, text);
       if (!proof) {
         console.warn(JSON.stringify({ host: 'broker-relay-unsigned-refused', tenantId: addressed.tenantId, caller: addressed.caller.app }));
-        return externalJson(c, relayAnswer.parse({ outcome: 'refused', reason: 'forbidden', message: 'a relay to a supervised scope is signed by the router' }));
+        return refuseStatus(c, 503, 'a relay to a supervised scope is signed by the router, and this one is not (#3466); retry once the router signs it');
       }
       const host = deps.hostFor(c.env);
       if (!host.relaySignedLocal) {

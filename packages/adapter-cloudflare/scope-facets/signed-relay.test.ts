@@ -7,9 +7,11 @@
  * What it holds:
  *   - exactly the tenant, app, scope and environment the supervisor serves is admitted, and its
  *     broker takes the message once;
- *   - any other tenant, app, scope, audience or environment, and a body whose caller or target is
- *     not the signed one, is refused, and spends no nonce;
- *   - an unsigned call, a version 1 envelope, a signature by another key and a replay are refused;
+ *   - any other tenant, app, scope, audience or environment, a body whose caller or target is not
+ *     the signed one, a signature by another key and a replay are refused, finally, spending no
+ *     nonce on a refusal it can see first;
+ *   - a call with no signature or only a version 1 one is refused for now: it throws, so the sending
+ *     broker retries (a rollout out of order, the router not signing version 2 yet), never settles;
  *   - off by default, and a scope whose tenant no platform call has pinned refuses for now.
  *
  * Every scope is fresh: storage carries across `it`s in this pool.
@@ -113,15 +115,22 @@ describe('the supervisor checks a relayed message’s signed identity (#3466)', 
       { aud: 'dispatch-another-deployment' },
       { body: (en) => ({ ...en, caller: { ...en.caller, app: 'someone-else' } }) },
       { body: (en) => ({ ...en, target: { ...en.target, scopeId: scopeId.parse(ulid()) } }) },
-      // Missing verification: a version 1 envelope binds no caller, and another key is no router's.
-      { v: 1 },
+      // Another key is no router's.
       { privateKey: otherKey.privateKey },
     ];
     for (const change of changes) {
       expect(await host.relaySignedLocal(s, (await relayTo(t, s, change)).proof), JSON.stringify(Object.keys(change))).toEqual(FORBIDDEN);
     }
-    const { proof } = await relayTo(t, s);
-    expect(await host.relaySignedLocal(s, { ...proof, signature: '' })).toEqual(FORBIDDEN);
+    expect(await relayed(t)).toEqual([]);
+  });
+
+  it('refuses a relay with no signature, or only a version 1 one, for now, so the sender retries', async () => {
+    const { t, s } = await pinnedScope();
+    const unsigned = { ...(await relayTo(t, s)).proof, signature: '' };
+    const v1 = (await relayTo(t, s, { v: 1 })).proof;
+    for (const proof of [unsigned, v1]) {
+      await expect(() => host.relaySignedLocal(s, proof)).rejects.toThrow(/no version 2 router signature/);
+    }
     expect(await relayed(t)).toEqual([]);
   });
 

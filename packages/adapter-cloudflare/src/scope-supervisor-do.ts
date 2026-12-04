@@ -652,10 +652,17 @@ export function defineScopeSupervisorDO(
      * #3466 (broker RFC §6.2): take one message another app's broker relayed here through the router
      * (K-74), but only once this supervisor has verified, itself, that the router signed it for
      * exactly the instance it serves: its pinned tenant, its app, its own scope, production
-     * (`admitSignedRelay`). Admitted, the message goes to this (tenant, app)'s broker, the one the
-     * relay door reaches today; the facet is not called. A refusal is final for the sender
-     * (`forbidden`). Off unless `SUBSTRAT_SUPERVISOR_SIGNED_RELAY` is `on`, and a scope whose tenant
-     * no platform call has pinned yet throws, so the sender retries rather than settles.
+     * (`admitSignedRelay`). Admitted, the message goes to the broker bound as
+     * `SUBSTRAT_DELIVERY_BROKER` for this (tenant, app): the platform-supplied one, never a
+     * deployment's own `deliveryBroker`. The facet is not called. Off unless
+     * `SUBSTRAT_SUPERVISOR_SIGNED_RELAY` is `on`.
+     *
+     * Two answers. A signed envelope that names another instance is refused, finally (`forbidden`).
+     * A relay that carries no signature, or only a version 1 one, says the router is not signing
+     * version 2 for this deployment yet: a rollout out of order, not a forgery the sender could
+     * correct. That throws, so the sending broker keeps the message and retries (in time it reaches
+     * the dead letter, where someone sees it), rather than dropping it as settled. A scope whose
+     * tenant no platform call has pinned yet throws for the same reason.
      */
     async relaySigned(proof: unknown): Promise<RelayAnswer> {
       this.#refuseIfFenced();
@@ -679,6 +686,9 @@ export function defineScopeSupervisorDO(
         clockSeconds: now,
       });
       if (!verdict.ok) {
+        if (verdict.reason === 'missing' || verdict.reason === 'version') {
+          throw new Error('scope supervisor: a relay refused for now: it carries no version 2 router signature; the router does not sign version 2 for this deployment yet');
+        }
         console.warn(JSON.stringify({ supervisor: 'signed-relay-refused', reason: verdict.reason, wire: verdict.wire ?? null, scopeId }));
         return { outcome: 'refused', reason: 'forbidden', message: 'the relay was not signed for this scope' };
       }

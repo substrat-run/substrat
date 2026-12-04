@@ -130,10 +130,10 @@ describe('/internal/broker-relay with the supervisor switch on (#3466)', () => {
     expect(brokered).toEqual([]);
   });
 
-  it('refuses a relay carrying no envelope, finally, and hands nothing on', async () => {
+  it('refuses a relay carrying no envelope with a 503, so the sender retries, and hands nothing on', async () => {
     const { send, handed, brokered } = switched();
     const res = await send(JSON.stringify(envelope()), { [WIRE_SIGNATURE_HEADER]: 'the-signature' });
-    expect(await res.json()).toMatchObject({ outcome: 'refused', reason: 'forbidden' });
+    expect(res.status).toBe(503);
     expect(handed).toEqual([]);
     expect(brokered).toEqual([]);
   });
