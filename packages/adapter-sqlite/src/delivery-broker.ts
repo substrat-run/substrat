@@ -300,7 +300,7 @@ export class InProcessDeliveryBroker implements DeliveryBroker {
   }
 
   /** #3877: the queue: each receiver's share and pause, and the pending deliveries oldest first; `content` adds bodies. */
-  queue(opts: { receiver?: string; limit?: number; content?: boolean } = {}): BrokerQueue {
+  deliveryQueue(opts: { receiver?: string; limit?: number; content?: boolean } = {}): BrokerQueue {
     return this.store.queue(opts, this.now());
   }
 

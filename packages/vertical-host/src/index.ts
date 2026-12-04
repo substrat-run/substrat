@@ -1429,7 +1429,7 @@ export interface DeploymentBroker {
   resend?(messageId: string, receiver?: string): Promise<number>;
   discard?(messageId: string, receiver?: string): Promise<number>;
   /** #3877: what the broker still owes each receiver. A broker built before it has none, and the door answers 501. */
-  queue?(opts: { receiver?: string; limit?: number; content?: boolean }): Promise<Parameters<typeof queueOnTheWire>[0]>;
+  deliveryQueue?(opts: { receiver?: string; limit?: number; content?: boolean }): Promise<Parameters<typeof queueOnTheWire>[0]>;
 }
 
 export interface PlatformSurfaceDeps<Env> {
@@ -2868,8 +2868,8 @@ export function mountPlatformSurface<Env extends object>(
     const body = brokerQueueRequest.parse(await c.req.json());
     const broker = brokerFor(c.env, body.tenantId, body.environment);
     if (!broker) return refuseStatus(c, 404, 'this deployment runs no delivery broker (K-74)');
-    if (!broker.queue) return refuseStatus(c, 501, "this deployment's broker cannot list its queue (#3877) — redeploy it");
-    const read = await broker.queue({
+    if (!broker.deliveryQueue) return refuseStatus(c, 501, "this deployment's broker cannot list its queue (#3877) — redeploy it");
+    const read = await broker.deliveryQueue({
       ...(body.receiver ? { receiver: body.receiver } : {}),
       ...(body.limit ? { limit: body.limit } : {}),
       content: body.content,

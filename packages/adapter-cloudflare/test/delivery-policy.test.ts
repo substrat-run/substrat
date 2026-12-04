@@ -24,7 +24,7 @@ deliveryPolicyContractSuite('adapter-cloudflare', async (deliver) => {
         handOff: (messages) => stub.handOff(messages),
         deliverDue: () => runInDurableObject(stub, (instance) => (instance as unknown as PolicyDeliveryBrokerDO).drive()),
         deadLetters: (opts) => stub.deadLetters(opts),
-        queue: (opts) => stub.queue(opts),
+        deliveryQueue: (opts) => stub.deliveryQueue(opts),
         resend: (id, receiver) => stub.resend(id, receiver),
         discard: (id, receiver) => stub.discard(id, receiver),
       };

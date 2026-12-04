@@ -68,7 +68,7 @@ describe('/internal/broker/queue (#3877)', () => {
     const mine = delivery(T);
     const asked: unknown[] = [];
     const send = mounted({
-      queue: async (opts) => (asked.push(opts), read([mine, delivery(tenantId.parse(ulid()))])),
+      deliveryQueue: async (opts) => (asked.push(opts), read([mine, delivery(tenantId.parse(ulid()))])),
     });
 
     const withContent = await (await send({ tenantId: T, content: true, receiver: 'default', limit: 10 })).json();
@@ -98,6 +98,6 @@ describe('/internal/broker/queue (#3877)', () => {
   it('answers 404 with no broker, 501 for a broker built before the queue, and 400 for a body that does not say about content', async () => {
     expect((await mounted(null)({ tenantId: T, content: false })).status).toBe(404);
     expect((await mounted({})({ tenantId: T, content: false })).status).toBe(501);
-    expect((await mounted({ queue: async () => read([]) })({ tenantId: T })).status).toBe(400);
+    expect((await mounted({ deliveryQueue: async () => read([]) })({ tenantId: T })).status).toBe(400);
   });
 });

@@ -54,7 +54,7 @@ export interface PolicyBroker {
   deliverDue(): Promise<DeliveryPass>;
   deadLetters(opts?: { receiver?: string; content?: boolean }): Promise<DeadLetter[]>;
   /** #3877: the queue still owed, read at the fixture's clock. */
-  queue(opts?: { receiver?: string; limit?: number; content?: boolean }): Promise<BrokerQueue>;
+  deliveryQueue(opts?: { receiver?: string; limit?: number; content?: boolean }): Promise<BrokerQueue>;
   resend(messageId: string, receiver?: string): Promise<number>;
   discard(messageId: string, receiver?: string): Promise<number>;
 }
@@ -128,14 +128,14 @@ export function deliveryPolicyContractSuite(
       const t0 = fixture.now();
 
       // Before any pass: everything is due but key 17's second message, which waits on its head.
-      const before = await broker.queue({ receiver: 'ordered' });
+      const before = await broker.deliveryQueue({ receiver: 'ordered' });
       expect(before.deliveries.map((d) => [d.messageId, d.wait])).toEqual([
         [k17a.id, 'due'], [k17b.id, 'ordering'], [free1.id, 'due'], [free2.id, 'due'],
       ]);
 
       // One pass: `ordered` takes the free messages and k17a fails once; `plain` fails four in a row and pauses.
       await broker.deliverDue();
-      const q = await broker.queue();
+      const q = await broker.deliveryQueue();
       expect(q.stats).toEqual({ depth: 4, oldestAt: t0, pausedReceivers: 1, deadLetters: 0 });
       expect(q.held).toBe(0);
       expect(q.receivers).toEqual([
@@ -155,7 +155,7 @@ export function deliveryPolicyContractSuite(
       // Content only when asked for: the body as committed, and the receiver's error text.
       expect(q.deliveries[0]).not.toHaveProperty('body');
       expect(q.deliveries[0]).not.toHaveProperty('lastError');
-      const [first] = (await broker.queue({ content: true, limit: 1 })).deliveries;
+      const [first] = (await broker.deliveryQueue({ content: true, limit: 1 })).deliveries;
       expect(first).toMatchObject({ messageId: k17a.id, body: k17a.body, lastError: expect.stringMatching(/boom/) });
 
       // k17a gives up at `ordered`: it is dead there, and k17b still waits behind it rather than going.
@@ -163,7 +163,7 @@ export function deliveryPolicyContractSuite(
       await broker.deliverDue();
       fixture.advance(2_000);
       await broker.deliverDue();
-      const after = await broker.queue({ receiver: 'ordered' });
+      const after = await broker.deliveryQueue({ receiver: 'ordered' });
       expect(after.receivers).toEqual([
         // Two failures in a row since `free1` landed: under the four that pause it.
         { receiver: 'ordered', pending: 1, retrying: 0, dead: 1, oldestAt: t0, state: 'open', blockedUntil: null, failures: 2 },
