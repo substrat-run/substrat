@@ -20,3 +20,30 @@ export const SCOPE_WORK_KIND_BINDING = 'SUBSTRAT_SCRIPT_KIND';
 
 /** The two values {@link SCOPE_WORK_KIND_BINDING} holds. */
 export type ScopeWorkScriptKind = 'live' | 'preview';
+
+/**
+ * K-69, #3540: the origins a scope's declared schedules run under — the schedule's own operation
+ * (`schedule`), a derived purge (`purge`) and the sweeper's bookkeeping in the scope (`sweep`). The
+ * scope sweeper's pass runs them on a fixed cadence; the scope's own due alarm runs them when its
+ * rows say something is due. Which of the two ran a point is its trigger.
+ */
+export const SCOPE_WORK_SCHEDULED_ORIGINS = ['schedule', 'purge', 'sweep'] as const;
+
+/**
+ * What ran a point under a {@link SCOPE_WORK_SCHEDULED_ORIGINS | scheduled origin}: the sweeper's
+ * pass on its fixed cadence, or the scope's own alarm for work due by event.
+ *
+ * The object stamps it only where its due alarm can run at all (`SUBSTRAT_PURGE_DUE=event` and
+ * something declared due by event). Elsewhere there is no due alarm, so the point carries none and
+ * every such point is the cadence's, by construction.
+ */
+export type ScopeWorkTrigger = 'cadence' | 'due';
+
+/**
+ * Whether a point's rows are a fixed cadence's cost (#3540: "a fixed cadence is counted in the cost
+ * per tenant"): a scheduled origin, run by anything but the scope's due alarm. The one rule the
+ * scope host's stamp and a reader of the points share.
+ */
+export function isFixedCadenceWork(origin: string, trigger: string | null | undefined): boolean {
+  return (SCOPE_WORK_SCHEDULED_ORIGINS as readonly string[]).includes(origin) && trigger !== 'due';
+}

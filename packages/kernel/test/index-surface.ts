@@ -327,6 +327,8 @@ export const INDEX_VALUE_EXPORTS = [
   // (adapter-cloudflare) reads to count its rows by origin; neither may import the other.
   'SCOPE_WORK_BINDING',
   'SCOPE_WORK_KIND_BINDING',
+  // K-69 (#3540): the origins a declared schedule runs under, which a fixed cadence is counted by.
+  'SCOPE_WORK_SCHEDULED_ORIGINS',
   'SCOPE_WORK_VERTICAL_BINDING',
   // K-65 (#3539 part 2): the version a scope's serving script runs, an earlier major's included.
   'SCRIPT_SERVING_VERSION_SQL',
@@ -787,6 +789,8 @@ export const INDEX_VALUE_EXPORTS = [
   'isExportBreakRefusal',
   // #2540: `exportBreaksOf`'s refusal to judge, which a door phrases for its caller.
   'isExportBreakUnjudged',
+  // K-69 (#3540): whether a scope-work point is a fixed cadence's cost, for the host and a reader.
+  'isFixedCadenceWork',
   'isLifecycleWrite',
   'isMediaTypeEssence',
   'isModuleErasureCounts',

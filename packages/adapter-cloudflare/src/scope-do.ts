@@ -554,6 +554,7 @@ import {
   type ConsumerDelivery,
 } from '@substrat-run/kernel';
 import { assertSameAttachmentGate, attachmentGateOf, decideAttachmentRemove, type AttachmentGate } from '@substrat-run/kernel';
+import type { ScopeWorkTrigger } from '@substrat-run/kernel';
 import { COPY_RESTORE_FENCE_LAPSED, copyRestoreFenceLapsed, orphanSweepVersionRefusal, type CopyRestoreFence } from '@substrat-run/kernel';
 import type {
   DrainedEvent,
@@ -4820,6 +4821,22 @@ function scopeClass(
      */
     private dueAlarmApplies(): boolean {
       return this.dueByEventSwitched() && (this.purgeSchedules.size > 0 || this.dueSchedules.size > 0 || this.declaredJobs.size > 0);
+    }
+
+    /**
+     * K-69 (#3540): what is running this scope's scheduled work now, for its scope-work points: its
+     * own due alarm (`due`), or a sweeper's pass on its fixed cadence (`cadence`). Null where no due
+     * alarm can run here, so a point is stamped only where the two can differ; without one, all of it
+     * is the cadence's. Read when an entry starts, so a pass's call that lands on this object while
+     * its alarm runs counts as `due`. Never throws: a count must not fail the work it counts.
+     */
+    private scopeWorkTrigger(): ScopeWorkTrigger | null {
+      try {
+        if (!this.dueAlarmApplies()) return null;
+        return this.#purgeAlarmRunning ? 'due' : 'cadence';
+      } catch {
+        return null;
+      }
     }
 
     /** #3540: when this scope's purges are next due, read from its own rows (`purgeDueAt`). */
@@ -12737,12 +12754,19 @@ function scopeClass(
   // the vertical's own operation when a person or a connection calls it, and one of its declared
   // schedules when the platform's sweeper does (`systemModuleId`, its eighth argument) — a purge
   // schedule apart, since a binned row's purge is the platform's retention, not the vertical's work.
-  meterScopeWorkEntries(ScopeDO.prototype, (self) => (self as { scopeWork?: ScopeWorkMeter }).scopeWork, {
-    invoke: (self, args) => {
-      if (typeof args[7] !== 'string') return 'operation';
-      const purges = (self as { purgeSchedules?: ReadonlyMap<string, unknown> }).purgeSchedules;
-      return purges?.has(String(args[0])) ? 'purge' : 'schedule';
+  // K-69 (#3540): a scheduled origin's point says whether the sweeper's cadence or the scope's own
+  // due alarm ran it (`scopeWorkTrigger`), so a fixed cadence is counted in the cost per tenant.
+  meterScopeWorkEntries(
+    ScopeDO.prototype,
+    (self) => (self as { scopeWork?: ScopeWorkMeter }).scopeWork,
+    {
+      invoke: (self, args) => {
+        if (typeof args[7] !== 'string') return 'operation';
+        const purges = (self as { purgeSchedules?: ReadonlyMap<string, unknown> }).purgeSchedules;
+        return purges?.has(String(args[0])) ? 'purge' : 'schedule';
+      },
     },
-  });
+    (self) => (self as unknown as { scopeWorkTrigger(): ScopeWorkTrigger | null }).scopeWorkTrigger(),
+  );
   return ScopeDO;
 }

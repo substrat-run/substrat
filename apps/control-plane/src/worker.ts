@@ -1850,6 +1850,9 @@ export function observabilityOptionsFor(env: Env): CfObservabilityOptions | unde
     ...(env.REQUESTS_FROM_ROUTER_SINCE ? { requestsFromRouterSince: env.REQUESTS_FROM_ROUTER_SINCE } : {}),
     // #1691: the same never-defaulted rule for the connector-call dataset.
     connectorCallsDataset: env.CONNECTOR_ANALYTICS_DATASET,
+    // K-69 (#3540): the scope-work dataset the uploader binds on each app's script, read for what a
+    // fixed cadence costs each tenant (`GET /meters/scope-work`). Same never-defaulted rule.
+    ...(env.SCOPE_WORK_DATASET?.trim() ? { scopeWorkDataset: env.SCOPE_WORK_DATASET.trim() } : {}),
     // #3628: the broker's points, for a trace's deliveries. Same never-defaulted rule.
     ...(brokerDatasetOf(env) ? { brokerTelemetryDataset: brokerDatasetOf(env) } : {}),
   };

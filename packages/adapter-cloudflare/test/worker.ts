@@ -450,7 +450,15 @@ interface PurgeDueEnv {
 const PurgeDueBase = defineScopeDO([...contractTestModules, dueMod], contractTestBareOps);
 export class PurgeDueScopeDO extends PurgeDueBase {
   constructor(ctx: DurableObjectState, env: ScopeDoEnv & PurgeDueEnv) {
-    super(ctx, { ...env, SUBSTRAT_PURGE_DUE: 'event', SWEEPER: env.PURGE_DUE_SWEEPER });
+    // Metered too (#3316, K-69): purge-due.test.ts reads which trigger its scheduled points carry.
+    super(ctx, {
+      ...env,
+      SUBSTRAT_PURGE_DUE: 'event',
+      SWEEPER: env.PURGE_DUE_SWEEPER,
+      SUBSTRAT_SCOPE_WORK: scopeWorkRecorder,
+      SUBSTRAT_VERTICAL: 'acme',
+      SUBSTRAT_SCRIPT_KIND: 'live',
+    });
   }
 }
 /** The host purge-due.test.ts and the sweeper below share: CP-less, `trashMod` alone. */

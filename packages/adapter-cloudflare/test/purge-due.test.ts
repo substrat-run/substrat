@@ -14,7 +14,7 @@ import { JOB_NOT_PLACED_NOTE, ulid, type JobStarted } from '@substrat-run/kernel
 import { DUE_MODULE_ID, JOB_START_MODULE_ID, jobStartMod, purgeDueByEventContractSuite, scheduleDueByEventContractSuite, TBOX_PURGE_DAYS, TRASH_MODULE_ID } from '@substrat-run/contract-tests';
 import { PURGE_ALARM_KEY, type PurgeAlarmState } from '../src/scope-do.js';
 import { SCOPE_SWEEPER_NAME, type ScopeSweeperDo } from '../src/scope-sweeper-do.js';
-import { purgeDueHost } from './worker.js';
+import { purgeDueHost, SCOPE_WORK_POINTS } from './worker.js';
 import { warmDurableObject } from './do-warmup.js';
 
 const MODULE = moduleId.parse(TRASH_MODULE_ID);
@@ -131,6 +131,28 @@ describe('who a scope’s purge alarm asks, and what a no means (#3540)', () => 
     expect(await alarmAt(w.scope)).not.toBeNull();
     expect(await fire(w.scope)).toBe(true);
     expect(await w.exists(id)).toBe(false);
+  });
+
+  it('counts a purge a pass runs as the cadence’s and one the alarm runs as due (K-69)', async () => {
+    const w = await world();
+    const object = scopeDo(w.scope).id.toString();
+    const scheduled = () =>
+      ((globalThis as unknown as Record<symbol, unknown>)[SCOPE_WORK_POINTS] as { blobs: string[] }[] | undefined ?? [])
+        .filter((p) => p.blobs[2] === object && ['schedule', 'purge', 'sweep'].includes(p.blobs[5]!))
+        .map((p) => `${p.blobs[5]}/${p.blobs[7]}`);
+    // A pass on its cadence, from a sweeper that runs the purge itself.
+    await w.overdueBox();
+    expect((await host.runDueSchedules(MODULE, tenant, w.scope)).fired).toBe(1);
+    const byPass = scheduled();
+    expect(byPass).toContain('purge/cadence');
+    expect(byPass.every((p) => p.endsWith('/cadence'))).toBe(true);
+    // The scope's own alarm, for a row due by event.
+    await w.overdueBox();
+    await holdAlarm(tenant, w.scope);
+    expect(await fire(w.scope)).toBe(true);
+    const byAlarm = scheduled().slice(byPass.length);
+    expect(byAlarm).toContain('purge/due');
+    expect(byAlarm.every((p) => p.endsWith('/due'))).toBe(true);
   });
 
   it('a pass from a sweeper that cannot take the alarm’s call still purges, so a mixed deploy loses nothing', async () => {

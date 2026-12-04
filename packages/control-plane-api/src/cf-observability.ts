@@ -21,7 +21,7 @@ import {
   utcDay,
   type CloudflareUsageDay,
 } from '@substrat-run/contracts';
-import { RequestRollupSaturated, type RequestDayCount } from '@substrat-run/kernel';
+import { RequestRollupSaturated, isFixedCadenceWork, type RequestDayCount } from '@substrat-run/kernel';
 import { readFieldCoverage } from './field-coverage-read.js';
 import type { BrokerTracePoint } from './trace-view.js';
 import type {
@@ -31,6 +31,7 @@ import type {
   RecentLogs,
   TenantMetricsBucket,
   ConnectorCallsBucket,
+  ScopeWorkDay,
   TenantMetricsRow,
   RequestFacetKey,
   RequestRecord,
@@ -777,6 +778,13 @@ export interface CfObservabilityOptions {
    */
   brokerTelemetryDataset?: string;
   /**
+   * K-69 (#3540): the Analytics Engine dataset the scope host counts its rows into (#3316,
+   * `SUBSTRAT_SCOPE_WORK` on an app's script, `SCOPE_WORK_DATASET` on the control plane). Stated by
+   * the caller and defaulted nowhere, for `routerDataset`'s reason. Absent ⇒ `scopeWorkDays` is not
+   * exposed and the route 501s.
+   */
+  scopeWorkDataset?: string;
+  /**
    * #1904: the instant (ISO 8601) from which the request histogram and facets are read from
    * the router's Analytics Engine datapoints instead of Workers Logs — the deploy of the
    * router that writes blobs 6–9. Before it, those blobs are empty, so a window reaching
@@ -1326,6 +1334,14 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
         }
       : {}),
 
+    // K-69 (#3540): the same switch for the scope-work dataset — present only when named.
+    ...(opts.scopeWorkDataset
+      ? {
+          scopeWorkDays: (input: Parameters<NonNullable<ObservabilityReader['scopeWorkDays']>>[0]) =>
+            queryScopeWorkDays(opts.scopeWorkDataset!, input),
+        }
+      : {}),
+
     async tenantLogs(input) {
       return queryTenantLogs(input);
     },
@@ -1674,6 +1690,59 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
    * time its call cannot drag the latency line down to nothing — while every COUNT still
    * includes it.
    */
+  /**
+   * K-69 (#3540): the scope-work points of `[since, until]` (inclusive UTC days), summed per (day,
+   * tenant, vertical, script kind, origin, trigger) by the published ordinals
+   * (`SCOPE_WORK_DATA_POINT_LAYOUT` in adapter-cloudflare: index1 tenant, blob1 vertical, blob5
+   * kind, blob6 origin, blob8 trigger; double1–3 rows written, rows read, statements), each count
+   * weighted by `_sample_interval`. A point written before the trigger existed reads blob8 as `''`,
+   * which is what a point with no trigger holds.
+   */
+  async function queryScopeWorkDays(
+    dataset: string,
+    input: { since: string; until: string; tenantId?: string; limit: number },
+  ): Promise<ScopeWorkDay[]> {
+    const from = Date.parse(`${input.since}T00:00:00Z`) / 1000;
+    const to = Date.parse(`${input.until}T00:00:00Z`) / 1000 + 86_400;
+    if (!Number.isFinite(from) || !Number.isFinite(to) || to <= from) {
+      throw new Error('observability: the scope-work window is not a span of UTC days');
+    }
+    const where = [`timestamp >= toDateTime(${from})`, `timestamp < toDateTime(${to})`];
+    if (input.tenantId !== undefined) where.push(`index1 = ${aeLiteral(input.tenantId)}`);
+    const sql = `
+      SELECT
+        toStartOfInterval(timestamp, INTERVAL '1' DAY) AS day,
+        index1 AS tenant, blob1 AS vertical, blob5 AS kind, blob6 AS origin, blob8 AS trigger,
+        sum(_sample_interval * double1) AS rows_written,
+        sum(_sample_interval * double2) AS rows_read,
+        sum(_sample_interval * double3) AS statements
+      FROM ${aeDataset(dataset)}
+      WHERE ${where.join(' AND ')}
+      GROUP BY day, tenant, vertical, kind, origin, trigger
+      ORDER BY day ASC, tenant ASC, origin ASC
+      LIMIT ${Math.max(1, Math.floor(input.limit))}
+      FORMAT JSON`;
+    const rows = await analyticsEngineSql(sql);
+    return rows.flatMap((r) => {
+      const at = aeInstant(r['day']);
+      if (at === null) return [];
+      const origin = String(r['origin'] ?? '');
+      const trigger = blank(r['trigger']);
+      return [{
+        day: new Date(Date.parse(at)).toISOString().slice(0, 10),
+        tenantId: blank(r['tenant']),
+        vertical: blank(r['vertical']),
+        kind: blank(r['kind']),
+        origin,
+        trigger,
+        fixedCadence: isFixedCadenceWork(origin, trigger),
+        rowsWritten: aeNum(r['rows_written']),
+        rowsRead: aeNum(r['rows_read']),
+        statements: aeNum(r['statements']),
+      }];
+    });
+  }
+
   async function queryConnectorCallsSeries(
     dataset: string,
     input: { hours: number; provider?: string; tenantId?: string; since?: string; until?: string },
